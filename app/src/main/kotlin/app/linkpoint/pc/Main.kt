@@ -18,6 +18,8 @@ import app.linkpoint.core.model.NearbyAvatar
 import app.linkpoint.core.model.PendingOffer
 import app.linkpoint.core.model.ViewerNotice
 import app.linkpoint.core.net.UrlConnectionHttp
+import app.linkpoint.core.voice.VoiceController
+import app.linkpoint.core.voice.VoiceEngine
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Dimension
@@ -64,11 +66,51 @@ fun platformVersion(): String = "${System.getProperty("os.name")} ${System.getPr
 private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 private val http = UrlConnectionHttp()
 
+/**
+ * Install a voice media engine on the core's voice controller, the
+ * M5.1 deferred way: the engine is created by [makeEngine] only when
+ * this is called (after login, from the session window), and any
+ * failure — a constructor throw, a class-init error from the native
+ * library — is logged and reported as null with the controller left
+ * engine-less, so voice simply stays disabled. The grid key feeds the
+ * core's STUN defaults, which are Second Life hosts, so only the
+ * Linden grids pass theirs through. Covered by --selftest.
+ */
+internal fun <E : VoiceEngine> installVoiceEngine(
+    voice: VoiceController,
+    gridKey: String,
+    makeEngine: () -> E,
+): E? {
+    val engine = guarded("voice engine install") { makeEngine() } ?: return null
+    voice.engine = engine
+    voice.gridKey = gridKey.takeIf { it == Grid.AGNI.key || it == Grid.ADITI.key }
+    return engine
+}
+
 fun main(args: Array<String>) {
     if ("--selftest" in args) {
         kotlin.system.exitProcess(SelfTest.run())
     }
-    SwingUtilities.invokeLater { LoginWindow().show() }
+    // Crash evidence first (M5.1): an uncaught-exception handler plus a
+    // plain log file in the app folder, so a failure after the login
+    // window closes is written down instead of vanishing with javaw.
+    AppLog.install()
+    AppLog.info(
+        "Linkpoint PC starting (os=${System.getProperty("os.name")} ${System.getProperty("os.version")}, " +
+            "java=${System.getProperty("java.version")})",
+    )
+    SwingUtilities.invokeLater {
+        guarded("login window") { LoginWindow().show() }
+            ?: run {
+                JOptionPane.showMessageDialog(
+                    null,
+                    "Linkpoint could not open the login window.\nDetails are in linkpoint-pc.log, next to the app.",
+                    "Linkpoint",
+                    JOptionPane.ERROR_MESSAGE,
+                )
+                kotlin.system.exitProcess(1)
+            }
+    }
 }
 
 class LoginWindow {
@@ -115,6 +157,7 @@ class LoginWindow {
         frame.pack()
         frame.setLocationRelativeTo(null)
         frame.isVisible = true
+        AppLog.info("login window open")
     }
 
     private fun setBusy(busy: Boolean, status: String) {
@@ -135,6 +178,9 @@ class LoginWindow {
         }
         val grid = gridForSelection(gridCombo.selectedItem as? String, customUrlField.text)
         setBusy(true, "Contacting the login server…")
+        // Step logging for crash evidence: grid and avatar name only —
+        // the password is never logged, here or anywhere.
+        AppLog.info("login submitted (grid=${grid.key}, user=$username)")
         appScope.launch {
             var mfaToken = ""
             var attempts = 0
@@ -151,9 +197,11 @@ class LoginWindow {
                 )
                 try {
                     val result = LoginClient.login(http, req)
+                    AppLog.info("login response: success (${result.fullName})")
                     onLoggedIn(grid, username, result)
                     return@launch
                 } catch (e: LoginFailure) {
+                    AppLog.info("login response: failure (${e.message})")
                     if (e.mfaRequired && attempts <= 3) {
                         val token = promptForMfa(e.message)
                         if (token == null) {
@@ -167,6 +215,7 @@ class LoginWindow {
                     SwingUtilities.invokeLater { setBusy(false, e.message) }
                     return@launch
                 } catch (e: Exception) {
+                    AppLog.error("login attempt failed with an unexpected exception", e)
                     SwingUtilities.invokeLater {
                         setBusy(false, "Login failed: ${e.message ?: e.javaClass.simpleName}")
                     }
@@ -198,8 +247,21 @@ class LoginWindow {
         )
         config.save()
         SwingUtilities.invokeLater {
-            frame.dispose()
-            SessionWindow(result, grid.key).show()
+            // M5.1 hardening: build and show the session window FIRST and
+            // dispose the login window only once the session window is
+            // really up. Before this, the login window was disposed first
+            // and any failure while the session window was being built
+            // (a native library failing to load, a tab that would not
+            // construct) left no window at all and no trace — the app
+            // simply vanished at login. Now the failure is logged, the
+            // login window stays, and the status line says where to look.
+            val window = guarded("session window") { SessionWindow(result, grid.key).apply { show() } }
+            if (window != null) {
+                AppLog.info("session window open")
+                frame.dispose()
+            } else {
+                setBusy(false, "Logged in, but the session window failed to open — see linkpoint-pc.log next to the app.")
+            }
         }
     }
 }
@@ -285,8 +347,10 @@ class SessionWindow(
     private val soundVolumeSlider = JSlider(0, 100, 80)
     private val soundStatusLabel = JLabel(" ")
 
-    // Voice tab (Milestone 4 Phase B).
+    // Voice tab (Milestone 4 Phase B). The media engine itself is
+    // installed after the window is up — see scheduleVoiceEngineInstall.
     private var voicePanel: VoicePanel? = null
+    private var voiceEngine: WebRtcVoiceEngine? = null
 
     fun show() {
         // ---- Local chat tab -------------------------------------------------
@@ -440,10 +504,23 @@ class SessionWindow(
         tabs.addTab("Groups", groupsTab)
 
         // ---- 3D view tab ------------------------------------------------------------
-        val panel3d = View3DPanel(session, http, appScope)
-        view3d = panel3d
-        tabs.addTab("3D view", panel3d)
-        panel3d.start()
+        // Guarded (M5.1): constructing the panel creates its LWJGL canvas,
+        // whose platform class loads the LWJGL native library during class
+        // initialisation — on this thread, while the window is being built.
+        // If that load ever fails on a given machine, the tab degrades to a
+        // note and the rest of the session window still opens, instead of
+        // the failure escaping show() and taking the whole login with it.
+        val panel3d = guarded("3D view") { View3DPanel(session, http, appScope) }
+        if (panel3d != null) {
+            view3d = panel3d
+            tabs.addTab("3D view", panel3d)
+            panel3d.start()
+        } else {
+            tabs.addTab(
+                "3D view",
+                JLabel("The 3D view could not start on this machine — see linkpoint-pc.log next to the app. Everything else works."),
+            )
+        }
 
         // ---- Sound (M4 Phase A): the core's SoundScene over the app's backend ---------
         val prefs = AppConfig.load()
@@ -459,27 +536,24 @@ class SessionWindow(
         soundVolumeSlider.value = prefs.soundVolume
         soundStatusLabel.text = soundStatusText()
 
-        // ---- Voice tab (M4 Phase B, engine wired in M5) --------------------------------
-        // The media engine is the app's half of the core's voice stack:
-        // installed on the session's VoiceController before connect, so a
-        // region entry's gate evaluation already knows joins are possible.
-        // The engine itself stays lazy — its WebRTC natives load only on
-        // the first join. gridKey feeds the core's STUN defaults, which are
+        // ---- Voice tab (M4 Phase B, engine wired in M5, deferred in M5.1) ---------------
+        // The panel is built WITHOUT an engine. The engine — the app's half
+        // of the core's voice stack — is installed only after this window
+        // is up and the session is connecting (scheduleVoiceEngineInstall,
+        // below), so nothing voice-related is constructed or class-loaded
+        // on the login path at all. Until the install lands, the panel
+        // honestly reports that no engine is installed; if the install
+        // fails, voice stays disabled with a visible note and the session
+        // is unaffected. gridKey feeds the core's STUN defaults, which are
         // Second Life hosts, so only the Linden grids pass theirs through.
-        val voiceEngine = WebRtcVoiceEngine(
-            inputDeviceName = { AppConfig.load().inputDevice.takeIf { it.isNotBlank() } },
-            outputDeviceName = { AppConfig.load().outputDevice.takeIf { it.isNotBlank() } },
-        )
-        session.voice.engine = voiceEngine
-        session.voice.gridKey = gridKey.takeIf { it == Grid.AGNI.key || it == Grid.ADITI.key }
         val voice = VoicePanel(
             session,
-            voiceEngine,
+            null,
             prefs.inputDevice.takeIf { it.isNotBlank() },
             prefs.outputDevice.takeIf { it.isNotBlank() },
         ) { input, output ->
             AppConfig.load().copy(inputDevice = input ?: "", outputDevice = output ?: "").save()
-            voiceEngine.applyDeviceChoices()
+            voiceEngine?.applyDeviceChoices()
         }
         voicePanel = voice
         tabs.addTab("Voice", voice)
@@ -523,6 +597,35 @@ class SessionWindow(
 
         wireActions()
         collectSession()
+        scheduleVoiceEngineInstall()
+    }
+
+    /**
+     * Install the voice media engine now that login has completed and
+     * the session window is up (M5.1). Runs on the event thread after
+     * show(); any failure — including a class-init error from the
+     * engine's native library — disables voice with a visible note in
+     * the Voice tab and is written to the log. It can never take the
+     * session down: the install goes through [guarded].
+     */
+    private fun scheduleVoiceEngineInstall() {
+        SwingUtilities.invokeLater {
+            val engine = installVoiceEngine(session.voice, gridKey) {
+                WebRtcVoiceEngine(
+                    inputDeviceName = { AppConfig.load().inputDevice.takeIf { it.isNotBlank() } },
+                    outputDeviceName = { AppConfig.load().outputDevice.takeIf { it.isNotBlank() } },
+                )
+            }
+            if (engine != null) {
+                voiceEngine = engine
+                voicePanel?.setEngine(engine)
+                AppLog.info("voice engine installed")
+            } else {
+                voicePanel?.setEngineUnavailable(
+                    "The voice engine could not be loaded on this machine, so voice is disabled — see linkpoint-pc.log next to the app.",
+                )
+            }
+        }
     }
 
     private fun wireActions() {

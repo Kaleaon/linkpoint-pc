@@ -96,7 +96,36 @@ be that shell.
   plumbing suite — the real `VoiceController` driven over a fake
   engine and fake caps, asserting the boundary call order, trickle,
   participants and teardown.
-- `--selftest`: 110 non-network checks (grid selection, name parsing,
+- Milestone 5.1 (login-crash hardening): a field report — the app
+  vanished at login on a real PC — drove an audit of everything the
+  login path builds. The structural defect: the login window was
+  disposed before the session window was built, the whole session UI
+  was constructed on the event thread with no failure containment,
+  and the launcher (`javaw`, no console) left no trace when anything
+  threw. Now: the session window is built and shown first and the
+  login window disposed only once it is up, with any failure logged
+  and reported in the login window's status line; the app keeps a
+  plain log file (`linkpoint-pc.log`, next to the app) with an
+  uncaught-exception handler and step logging for the login flow
+  (grid + avatar name, response outcome, session window open —
+  never the password); the 3D view's construction is guarded (its
+  LWJGL canvas loads native libraries during class initialisation),
+  degrading to a note in its tab instead of taking the session down;
+  and the voice engine is no longer installed while the session
+  window is being built — the Voice panel is constructed
+  engine-less and the engine is installed, guarded, only after
+  login completes, a failure leaving voice visibly disabled and the
+  session untouched. The webrtc natives still load lazily, at the
+  first join.
+  One trade is carried knowingly: the login coroutine still catches
+  `Exception` only, so an `Error` during the login call aborts the
+  login — but it is now *logged* by the uncaught handler instead of
+  vanishing, and there is no sensible retry for a login-path `Error`.
+  The zip also ships a `LinkpointPC-debug.bat` launcher that runs
+  `java.exe` (not `javaw`) with output to `linkpoint-pc-console.log`
+  and the JVM exit code in `linkpoint-pc-exitcode.txt`, for the day
+  the app ever closes silently again.
+- `--selftest`: 121 non-network checks (grid selection, name parsing,
   password hashing, login-request construction through the real core,
   MFA failure mapping, config round-trip, the M2 helpers, plus the M3
   maths: matrix/camera behaviour, terrain mesh construction from a
@@ -106,8 +135,10 @@ be that shell.
   readiness matrix, the sound/device config round-trip, plus the M5
   checks: the engine adapter's ICE/candidate/data-channel
   translations, the join-gate matrix, participant rows, and the
-  join/leave plumbing through the real core voice controller) printing
-  PASS/FAIL and ending in `ALL CHECKS PASSED`.
+  join/leave plumbing through the real core voice controller, plus the
+  M5.1 checks: the log file's write round-trip, the guarded containment
+  of exceptions and class-init errors, and the deferred voice-engine
+  install) printing PASS/FAIL and ending in `ALL CHECKS PASSED`.
 
 ## Build
 
@@ -119,7 +150,7 @@ kotlinx-serialization 1.8.1) plus LWJGL 3.3.6 (core + OpenGL +
 lwjgl3-awt 0.2.1, with Windows natives) for the 3D view, JOrbis
 0.0.17.4 for sound decoding, and webrtc-java 1.0.2 (API + Windows
 x86_64 natives) for the voice engine. Verified in the build sandbox:
-compile 0 errors, selftest 110/110, including a run from the packaged
+compile 0 errors, selftest 121/121, including a run from the packaged
 layout.
 
 The sandbox cannot hold a grid session, but Joe's run of the M1

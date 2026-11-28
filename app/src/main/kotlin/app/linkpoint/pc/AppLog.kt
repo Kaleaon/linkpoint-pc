@@ -1,0 +1,81 @@
+package app.linkpoint.pc
+
+import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+
+/**
+ * Crash evidence for the bridge app (Milestone 5.1 hardening).
+ *
+ * The packaged launcher runs `javaw` with no console, so before this
+ * file existed a failure after the login window closed left no trace
+ * at all — the app simply vanished. AppLog appends one timestamped
+ * line per event to `linkpoint-pc.log` in the app folder (the
+ * launcher's working directory), and [install] registers a default
+ * uncaught-exception handler so a failure on any thread — the Swing
+ * event thread included — is written down before anything else
+ * happens.
+ *
+ * Nothing sensitive is ever logged: call sites log steps and outcomes
+ * (window opened, login submitted for a grid, response received,
+ * session window opened), never the password or any credential.
+ *
+ * Every function here is failure-proof: a logging problem must never
+ * become an app problem.
+ */
+object AppLog {
+    /** The log file. Tests point this at a temp file; the app uses the default. */
+    @Volatile
+    var file: File = File(System.getProperty("user.dir") ?: ".", "linkpoint-pc.log")
+
+    private val lock = Any()
+
+    /** Register the uncaught-exception handler. Call once, early, from main(). */
+    fun install() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            error("uncaught exception on thread '${thread.name}'", error)
+            // Keep whatever behaviour was there before (the JVM default prints
+            // to stderr; harmless under javaw, useful from a console).
+            runCatching { previous?.uncaughtException(thread, error) }
+        }
+    }
+
+    fun info(message: String) = write("INFO", message, null)
+
+    fun error(what: String, error: Throwable) = write("ERROR", what, error)
+
+    private fun write(level: String, message: String, error: Throwable?) {
+        runCatching {
+            val stamp = synchronized(lock) { SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(Date()) }
+            val text = buildString {
+                append(stamp).append(" [").append(level).append("] ").append(message).append('\n')
+                if (error != null) {
+                    val sw = StringWriter()
+                    error.printStackTrace(PrintWriter(sw))
+                    append(sw.toString())
+                    if (!endsWith("\n")) append('\n')
+                }
+            }
+            synchronized(lock) { file.appendText(text) }
+        }
+    }
+}
+
+/**
+ * Run [block], and on ANY failure — exceptions and class-init errors
+ * alike — log it and return null instead of letting it propagate.
+ * Used around the pieces of session-window construction that touch
+ * native libraries or hardware (the 3D canvas, the voice engine), so
+ * one broken optional subsystem can never take the login or the
+ * session down with it.
+ */
+fun <T> guarded(what: String, block: () -> T): T? =
+    try {
+        block()
+    } catch (t: Throwable) {
+        AppLog.error("$what failed; continuing without it", t)
+        null
+    }

@@ -671,6 +671,91 @@ object SelfTest {
             vivoxScope.cancel()
         }
 
+        // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
+        run {
+            // In the working directory, not the system temp dir: the
+            // build sandbox's /tmp is a small tmpfs that can be full
+            // under parallel builds, which made these checks flake —
+            // the log write is (by design) failure-proof, so a failed
+            // write reads back as an empty file.
+            val logFile = java.io.File.createTempFile(
+                "linkpoint-pc-selftest", ".log", java.io.File(System.getProperty("user.dir")),
+            )
+            val savedLogFile = AppLog.file
+            AppLog.file = logFile
+            try {
+                AppLog.info("selftest step marker")
+                AppLog.error("selftest error marker", IllegalStateException("probe failure"))
+                val logText = logFile.readText()
+                check("applog: step lines land in the log file", logText.contains("[INFO] selftest step marker"))
+                check(
+                    "applog: errors land in the log file with their stack trace",
+                    logText.contains("selftest error marker") && logText.contains("IllegalStateException: probe failure"),
+                )
+                check("guarded: a successful block returns its value", guarded("selftest ok") { 42 } == 42)
+                check(
+                    "guarded: a throwing block returns null instead of propagating",
+                    guarded<Int>("selftest boom") { throw IllegalStateException("probe") } == null,
+                )
+                check(
+                    "guarded: even an Error (the class-init failure shape) is contained",
+                    guarded<Int>("selftest linkage") { throw LinkageError("probe") } == null,
+                )
+                check(
+                    "guarded: contained failures are written to the log",
+                    logFile.readText().contains("selftest linkage failed; continuing without it"),
+                )
+            } finally {
+                AppLog.file = savedLogFile
+                logFile.delete()
+            }
+
+            // The deferred voice-engine install: the exact function the
+            // session window calls after login completes. A stub HTTP
+            // layer and a stub engine — installing must not touch the
+            // network or create peer connections.
+            val stubHttp = object : app.linkpoint.core.net.Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
+                    app.linkpoint.core.net.HttpResponse(404, ByteArray(0))
+
+                override suspend fun post(
+                    url: String, body: ByteArray, contentType: String,
+                    headers: Map<String, String>, timeoutMs: Int,
+                ) = app.linkpoint.core.net.HttpResponse(404, ByteArray(0))
+            }
+            class StubEngine : app.linkpoint.core.voice.VoiceEngine {
+                override fun createPeerConnection(
+                    iceServers: List<app.linkpoint.core.voice.IceServerConfig>,
+                ): app.linkpoint.core.voice.VoicePeerConnection =
+                    throw AssertionError("install must not create peer connections")
+            }
+            val installScope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+            )
+            val installCaps = mapOf("ProvisionVoiceAccountRequest" to "https://sim.test/provision")
+            fun newController() =
+                app.linkpoint.core.voice.VoiceController(stubHttp, installScope) { installCaps }
+
+            val c1 = newController()
+            check("voice install: the controller starts engine-less", c1.engine == null && c1.gridKey == null)
+            val stub = StubEngine()
+            val installed = installVoiceEngine(c1, "agni") { stub }
+            check("voice install: a successful install lands the engine", installed === stub && c1.engine === stub)
+            check("voice install: a Linden grid key passes through for STUN defaults", c1.gridKey == "agni")
+
+            val c2 = newController()
+            val failed = installVoiceEngine(c2, "agni") { throw LinkageError("native library failed to load (probe)") }
+            check(
+                "voice install: a failing engine factory disables voice and never propagates",
+                failed == null && c2.engine == null,
+            )
+
+            val c3 = newController()
+            installVoiceEngine(c3, "osgrid") { StubEngine() }
+            check("voice install: a non-Linden grid gets no STUN-default key", c3.engine != null && c3.gridKey == null)
+            installScope.cancel()
+        }
+
         println("================================")
         return if (failures == 0) {
             println("ALL CHECKS PASSED")

@@ -260,12 +260,26 @@ class MicCapture(private val deviceName: () -> String?) {
 
 class VoicePanel(
     private val session: ViewerSession,
-    private val engine: WebRtcVoiceEngine?,
+    engine: WebRtcVoiceEngine?,
     initialInput: String?,
     initialOutput: String?,
     private val onDevicesChosen: (input: String?, output: String?) -> Unit,
 ) : JPanel(BorderLayout()) {
     private val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    // The media engine, installed after login by the session window
+    // (M5.1 deferral): the panel is constructed engine-less, and the
+    // engine lands via setEngine — or never, via setEngineUnavailable,
+    // in which case joins stay refused and the footer says why.
+    @Volatile
+    private var engine: WebRtcVoiceEngine? = engine
+
+    /** True once a media engine has been installed on this panel. */
+    val engineInstalled: Boolean get() = engine != null
+
+    @Volatile
+    private var engineUnavailableNote: String? = null
+    private val engineNoteLabel = JLabel("")
     private val statusArea = JTextArea()
     private val joinButton = JButton("Join voice channel")
     private val checkButton = JButton("Check voice availability")
@@ -288,7 +302,8 @@ class VoicePanel(
 
     private val refreshTimer = Timer(120) {
         val inCall = session.voice.state.value == VoiceSessionState.CONNECTED
-        val level = if (inCall && engine != null) engine.localMicLevel() else mic.level
+        val eng = engine // snapshot: the engine is installed after construction (M5.1)
+        val level = if (inCall && eng != null) eng.localMicLevel() else mic.level
         levelBar.value = min(100, (level * 140).toInt())
         if (!mic.running && micTestButton.isSelected) micTestButton.isSelected = false
         mic.takeError()?.let {
@@ -422,20 +437,39 @@ class VoicePanel(
 
         add(JScrollPane(statusArea).apply { preferredSize = Dimension(600, 96) }, BorderLayout.NORTH)
         add(form, BorderLayout.CENTER)
-        add(
-            JLabel(
-                if (engine != null) {
-                    "Voice engine: WebRTC (webrtc-java) — mic and speakers above drive it. The mic check is local only."
-                } else {
-                    "No voice engine is installed in this build — joins are refused, never faked."
-                },
-            ),
-            BorderLayout.SOUTH,
-        )
+        engineNoteLabel.text = engineNoteText()
+        add(engineNoteLabel, BorderLayout.SOUTH)
 
         collectVoice()
         refreshTimer.start()
         syncPeerControls()
+    }
+
+    private fun engineNoteText(): String = when {
+        engineUnavailableNote != null -> engineUnavailableNote!!
+        engine != null ->
+            "Voice engine: WebRTC (webrtc-java) — mic and speakers above drive it. The mic check is local only."
+        else ->
+            "No voice engine is installed in this build — joins are refused, never faked."
+    }
+
+    /** Install the media engine after login (called by the session window). */
+    fun setEngine(installed: WebRtcVoiceEngine) {
+        engine = installed
+        engineUnavailableNote = null
+        SwingUtilities.invokeLater {
+            engineNoteLabel.text = engineNoteText()
+            refreshJoinButton()
+        }
+    }
+
+    /** Mark voice as disabled for this session, with the reason shown in the footer. */
+    fun setEngineUnavailable(note: String) {
+        engineUnavailableNote = note
+        SwingUtilities.invokeLater {
+            engineNoteLabel.text = engineNoteText()
+            refreshJoinButton()
+        }
     }
 
     private fun nameFor(id: UUID): String? =
@@ -531,9 +565,13 @@ class VoicePanel(
         panelScope.launch {
             try {
                 session.voice.joinLocal()
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
+                // Throwable, not just Exception: a native library that
+                // fails to initialise surfaces as an Error, and it must
+                // land here (and in the log), not in the void.
+                AppLog.error("voice join failed", t)
                 SwingUtilities.invokeLater {
-                    statusArea.text = "Join failed: ${e.message ?: e.javaClass.simpleName}"
+                    statusArea.text = "Join failed: ${t.message ?: t.javaClass.simpleName}"
                 }
             }
         }
@@ -549,9 +587,10 @@ class VoicePanel(
         panelScope.launch {
             try {
                 session.voice.joinMultiagent(channel, credentials)
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
+                AppLog.error("voice call join failed", t)
                 SwingUtilities.invokeLater {
-                    statusArea.text = "Call join failed: ${e.message ?: e.javaClass.simpleName}"
+                    statusArea.text = "Call join failed: ${t.message ?: t.javaClass.simpleName}"
                 }
             }
         }
