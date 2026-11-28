@@ -42,8 +42,10 @@ fetch lwjgl-3.3.6-natives-windows.jar org/lwjgl/lwjgl/3.3.6/lwjgl-3.3.6-natives-
 fetch lwjgl-opengl-3.3.6.jar org/lwjgl/lwjgl-opengl/3.3.6/lwjgl-opengl-3.3.6.jar
 fetch lwjgl-opengl-3.3.6-natives-windows.jar org/lwjgl/lwjgl-opengl/3.3.6/lwjgl-opengl-3.3.6-natives-windows.jar
 fetch lwjgl3-awt-0.2.1.jar org/lwjglx/lwjgl3-awt/0.2.1/lwjgl3-awt-0.2.1.jar
+# JOrbis (pure-Java Vorbis decoder) for the Milestone-4 sound playback.
+fetch jorbis-0.0.17.4.jar com/googlecode/soundlibs/jorbis/0.0.17.4/jorbis-0.0.17.4.jar
 
-CP="$DEPS_DIR/kotlinx-coroutines-core-jvm-1.10.2.jar:$DEPS_DIR/kotlinx-serialization-core-jvm-1.8.1.jar:$DEPS_DIR/kotlinx-serialization-json-jvm-1.8.1.jar:$DEPS_DIR/lwjgl-3.3.6.jar:$DEPS_DIR/lwjgl-opengl-3.3.6.jar:$DEPS_DIR/lwjgl3-awt-0.2.1.jar"
+CP="$DEPS_DIR/kotlinx-coroutines-core-jvm-1.10.2.jar:$DEPS_DIR/kotlinx-serialization-core-jvm-1.8.1.jar:$DEPS_DIR/kotlinx-serialization-json-jvm-1.8.1.jar:$DEPS_DIR/lwjgl-3.3.6.jar:$DEPS_DIR/lwjgl-opengl-3.3.6.jar:$DEPS_DIR/lwjgl3-awt-0.2.1.jar:$DEPS_DIR/jorbis-0.0.17.4.jar"
 
 find "$BASE_SEED/src/commonMain/kotlin" "$BASE_SEED/src/jvmMain/kotlin" "$APP_DIR/src/main/kotlin" \
   -name "*.kt" > "$OUT_DIR/sources.txt"

@@ -9,9 +9,14 @@ import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.Friend
 import app.linkpoint.core.model.NearbyAvatar
 import app.linkpoint.core.model.PendingOffer
+import app.linkpoint.core.audio.Listener
+import app.linkpoint.core.audio.SoundEvent
+import app.linkpoint.core.audio.SoundFetcher
+import app.linkpoint.core.audio.SoundScene
 import app.linkpoint.core.scene.PrimParams
 import app.linkpoint.core.scene.PrimVolume
 import app.linkpoint.core.scene.Quat
+import app.linkpoint.core.scene.SceneStore
 import app.linkpoint.core.scene.Vec3
 import java.util.Properties
 import java.util.UUID
@@ -35,6 +40,34 @@ object SelfTest {
             failures++
             println("FAIL: $name${if (detail.isNotEmpty()) " ($detail)" else ""}")
         }
+    }
+
+    private fun waitUntil(timeoutMs: Long, cond: () -> Boolean): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (cond()) return true
+            Thread.sleep(20)
+        }
+        return cond()
+    }
+
+    /** The smallest byte string the core's OggInfo accepts: one page carrying a Vorbis identification header. */
+    private fun fakeOggBytes(): ByteArray {
+        val body = ByteArray(30)
+        body[0] = 1
+        "vorbis".toByteArray(Charsets.ISO_8859_1).copyInto(body, 1)
+        body[11] = 2 // channels
+        body[12] = 0x44 // sample rate 44100 = 0xAC44, little-endian
+        body[13] = 0xAC.toByte()
+        body[29] = 1 // framing bit
+        val page = ByteArray(27 + 1 + body.size)
+        "OggS".toByteArray(Charsets.ISO_8859_1).copyInto(page, 0)
+        page[5] = 2 // beginning-of-stream flag
+        page[14] = 1 // serial number
+        page[26] = 1 // one segment
+        page[27] = body.size.toByte()
+        body.copyInto(page, 28)
+        return page
     }
 
     fun run(): Int {
@@ -252,6 +285,120 @@ object SelfTest {
             val bounds = PrimVolume.build(PrimParams(), 8).bounds()
             check("core prim volume builds a unit box",
                 bounds != null && close(bounds[0], -0.5f) && close(bounds[3], 0.5f) && close(bounds[5], 0.5f))
+        }
+
+        // ---- Milestone 4: sound + voice (fake line / stub cap, no network, no audio hardware) ----
+        run {
+            // PCM maths.
+            val g1 = shortArrayOf(10000, -10000, 20000, -20000)
+            PcmMath.applyStereoGain(g1, 0.5f, 0.25f)
+            check("stereo gain applies per ear", g1.contentEquals(shortArrayOf(5000, -2500, 10000, -5000)))
+            val g2 = shortArrayOf(30000, -30000)
+            PcmMath.applyStereoGain(g2, 2f, 2f)
+            check("stereo gain clips at full scale", g2.contentEquals(shortArrayOf(32767, -32768)))
+            val g3 = shortArrayOf(12345, -12345)
+            PcmMath.applyStereoGain(g3, 0f, 0f)
+            check("zero gain silences", g3.all { it.toInt() == 0 })
+            check("rms of a half-scale signal", abs(PcmMath.rms(ShortArray(64) { 16384 }) - 0.5f) < 0.001f)
+
+            // The core's sound fetcher, fed by a stub cap that serves the fake Ogg header.
+            val ogg = fakeOggBytes()
+            val stubHttp = object : app.linkpoint.core.net.Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
+                    app.linkpoint.core.net.HttpResponse(200, ogg)
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int) =
+                    throw UnsupportedOperationException("post not used")
+            }
+            val testScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+            val fetcher = SoundFetcher(stubHttp, testScope, { "http://cap.example/" })
+            val soundId = UUID.randomUUID()
+            fetcher.request(soundId)
+            check("sound fetcher readies a sound through the stub cap", waitUntil(3000) { fetcher.isReady(soundId) })
+
+            // The app backend over a fake line (throttled like a real line) and a fixed-clip decoder.
+            class FakeLine : PcmLine {
+                private val out = java.io.ByteArrayOutputStream()
+                @Volatile var closed = false
+                override fun write(bytes: ByteArray, off: Int, len: Int): Int {
+                    Thread.sleep(5)
+                    synchronized(out) { out.write(bytes, off, len) }
+                    return len
+                }
+                override fun drain() {}
+                override fun stop() {}
+                override fun close() { closed = true }
+                fun size(): Int = synchronized(out) { out.size() }
+                fun firstFrame(): Pair<Int, Int> {
+                    val b = synchronized(out) { out.toByteArray() }
+                    return ((b[0].toInt() and 0xFF) or (b[1].toInt() shl 8)) to ((b[2].toInt() and 0xFF) or (b[3].toInt() shl 8))
+                }
+            }
+            val fakeLines = java.util.concurrent.CopyOnWriteArrayList<FakeLine>()
+            val backend = JavaSoundBackend(
+                fetcher,
+                decoder = VorbisDecoder { DecodedPcm(8000, ShortArray(800) { 1000 }) },
+                lineFactory = LineFactory { _, _ -> FakeLine().also { fakeLines += it } },
+            )
+            val finished = java.util.concurrent.CountDownLatch(1)
+            backend.onFinished = { finished.countDown() }
+            backend.play(1, soundId, false, 0.5f, 0.5f)
+            val oneShotDone = waitUntil(3000) { fakeLines.isNotEmpty() && fakeLines[0].size() > 0 } &&
+                finished.await(3, java.util.concurrent.TimeUnit.SECONDS)
+            check("backend plays a one-shot to the line and reports it finished", oneShotDone)
+            check(
+                "backend applied the channel gains to the samples",
+                fakeLines.isNotEmpty() && fakeLines[0].firstFrame() == (500 to 500),
+                if (fakeLines.isEmpty()) "no line" else "${fakeLines[0].firstFrame()}",
+            )
+            backend.play(2, soundId, true, 1f, 1f)
+            val loopAlive = waitUntil(3000) { backend.activeCount == 1 } && run { Thread.sleep(250); backend.activeCount == 1 }
+            check("looped channel keeps playing", loopAlive)
+            backend.stop(2)
+            check("stop ends the looped channel", waitUntil(2000) { backend.activeCount == 0 && fakeLines.last().closed })
+
+            // The core's own mixer end to end: a trigger at the listener's position plays centred at its gain.
+            class RecBackend : app.linkpoint.core.audio.SoundBackend {
+                val plays = java.util.concurrent.CopyOnWriteArrayList<Triple<Int, Float, Float>>()
+                override fun play(channel: Int, soundId: UUID, loop: Boolean, left: Float, right: Float) {
+                    plays += Triple(channel, left, right)
+                }
+                override fun setVolume(channel: Int, left: Float, right: Float) {}
+                override fun stop(channel: Int) {}
+            }
+            val rec = RecBackend()
+            val soundScene = SoundScene(rec, fetcher)
+            soundScene.onEvent(SoundEvent.Trigger(soundId, UUID.randomUUID(), UUID.randomUUID(), Vec3(10f, 10f, 20f), 0.8f))
+            val played = waitUntil(3000) {
+                soundScene.tick(Listener(Vec3(10f, 10f, 20f)), SceneStore())
+                rec.plays.isNotEmpty()
+            }
+            check("core sound scene plays a trigger through the backend", played)
+            check(
+                "trigger at the listener plays centred at its gain",
+                rec.plays.isNotEmpty() && abs(rec.plays[0].second - 0.8f) < 0.01f && abs(rec.plays[0].third - 0.8f) < 0.01f,
+                if (rec.plays.isEmpty()) "no plays" else "${rec.plays[0].second}/${rec.plays[0].third}",
+            )
+
+            // Voice readiness: the core's caps, honestly read.
+            check("voice: no caps means no voice service", evaluateVoice(emptyMap()).stage == VoiceStage.NO_VOICE_CAPS)
+            val provOnly = evaluateVoice(mapOf("ProvisionVoiceAccountRequest" to "http://cap.example/voice"))
+            check(
+                "voice: provisioning cap alone stops at signaling",
+                provOnly.stage == VoiceStage.SIGNALING_NOT_IN_CORE && provOnly.provisioningCap && !provOnly.parcelCap,
+            )
+            val parcelOnly = evaluateVoice(mapOf("ParcelVoiceInfoRequest" to "http://cap.example/parcel"))
+            check(
+                "voice: parcel cap alone stops at signaling",
+                parcelOnly.stage == VoiceStage.SIGNALING_NOT_IN_CORE && parcelOnly.parcelCap && !parcelOnly.provisioningCap,
+            )
+
+            // Config: the sound + device settings round-trip.
+            val cfg = AppConfig(soundEnabled = false, soundVolume = 33, inputDevice = "Mic X", outputDevice = "Speakers Y")
+            val cfgBack = AppConfig.fromProperties(cfg.toProperties())
+            check(
+                "config round-trips sound and device settings",
+                !cfgBack.soundEnabled && cfgBack.soundVolume == 33 && cfgBack.inputDevice == "Mic X" && cfgBack.outputDevice == "Speakers Y",
+            )
         }
 
         println("================================")

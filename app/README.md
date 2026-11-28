@@ -56,12 +56,38 @@ be that shell.
   line reports skips), avatars are markers (no appearance, attachments
   or animation), grass and particles are not drawn, and the textured
   Filament scene belongs to the native shell's later M3 work.
-- `--selftest`: 67 non-network checks (grid selection, name parsing,
+- Milestone 4, Phase A (sound): the session window gains a sound
+  strip (enable toggle + master volume, both persisted, plus a live
+  "now playing" count). The core's own `SoundScene` mixer does the
+  deciding — session sound events (triggers, attached sounds, gain
+  changes, preloads) and object-carried sounds, spatialized by the
+  core's `SpatialAudio` against the avatar's position and facing,
+  loudest 16 channels — and the app supplies the ears: a Java Sound
+  backend that decodes the core-fetched Ogg Vorbis assets with JOrbis
+  and streams them with per-channel gain/pan applied live, through
+  the system default output or the speaker chosen on the Voice tab.
+- Milestone 4, Phase B (voice, honest slice): a Voice tab that reads
+  the region's granted voice caps live from the session and reports
+  the state plainly. The core requests the two provisioning caps
+  (`ProvisionVoiceAccountRequest`, `ParcelVoiceInfoRequest`) at seed
+  and consumes neither; there is no WebRTC signaling in the core (no
+  `VoiceSignalingRequest` flow, no `VoiceServerType` gate, no SDP/ICE),
+  so no voice channel can be joined yet and the panel never fakes one.
+  What is real: real mic/speaker enumeration, a working local
+  microphone check (live level meter + push-to-talk test — local
+  only, nothing is transmitted), and the readiness evaluation that
+  names the exact missing layer. The peer engine for when the core
+  lands signaling is `dev.onvoid.webrtc:webrtc-java`, following the
+  gated-off Kotlin voice design in the Lumiya tree.
+- `--selftest`: 82 non-network checks (grid selection, name parsing,
   password hashing, login-request construction through the real core,
   MFA failure mapping, config round-trip, the M2 helpers, plus the M3
   maths: matrix/camera behaviour, terrain mesh construction from a
-  synthetic heightfield, prim-volume sanity) printing PASS/FAIL and
-  ending in `ALL CHECKS PASSED`.
+  synthetic heightfield, prim-volume sanity, plus the M4 checks: PCM
+  gain/RMS maths, the sound fetcher through a stub cap, the playback
+  backend over a fake line, the core's mixer end-to-end, the voice
+  readiness matrix, the sound/device config round-trip) printing
+  PASS/FAIL and ending in `ALL CHECKS PASSED`.
 
 ## Build
 
@@ -70,9 +96,9 @@ checkout (pass `BASE_SEED=` if the checkout is not where the script's
 default arithmetic looks); dependency jars are the exact versions
 linkpoint-base declares (kotlinx-coroutines 1.10.2,
 kotlinx-serialization 1.8.1) plus LWJGL 3.3.6 (core + OpenGL +
-lwjgl3-awt 0.2.1, with Windows natives) for the 3D view. Verified in
-the build sandbox: compile 0 errors, selftest 67/67, including a run
-from the packaged layout.
+lwjgl3-awt 0.2.1, with Windows natives) for the 3D view and JOrbis
+0.0.17.4 for sound decoding. Verified in the build sandbox: compile
+0 errors, selftest 82/82, including a run from the packaged layout.
 
 The sandbox cannot hold a grid session, but Joe's run of the M1
 portable package on his Windows PC completed a live grid login on

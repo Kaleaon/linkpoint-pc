@@ -18,6 +18,10 @@ data class AppConfig(
     val username: String = "",
     val deviceId: String = UUID.randomUUID().toString(),
     val mfaHash: String = "",
+    val soundEnabled: Boolean = true,
+    val soundVolume: Int = 80,
+    val inputDevice: String = "",
+    val outputDevice: String = "",
 ) {
     fun toProperties(): Properties {
         val p = Properties()
@@ -26,6 +30,10 @@ data class AppConfig(
         p.setProperty("username", username)
         p.setProperty("deviceId", deviceId)
         p.setProperty("mfaHash", mfaHash)
+        p.setProperty("soundEnabled", soundEnabled.toString())
+        p.setProperty("soundVolume", soundVolume.toString())
+        p.setProperty("inputDevice", inputDevice)
+        p.setProperty("outputDevice", outputDevice)
         return p
     }
 
@@ -38,6 +46,10 @@ data class AppConfig(
             username = p.getProperty("username", ""),
             deviceId = p.getProperty("deviceId")?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
             mfaHash = p.getProperty("mfaHash", ""),
+            soundEnabled = p.getProperty("soundEnabled", "true") != "false",
+            soundVolume = p.getProperty("soundVolume", "80")?.toIntOrNull()?.coerceIn(0, 100) ?: 80,
+            inputDevice = p.getProperty("inputDevice", ""),
+            outputDevice = p.getProperty("outputDevice", ""),
         )
 
         fun load(file: File = FILE): AppConfig {

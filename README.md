@@ -56,7 +56,15 @@ design lands there first.
    environment lighting, orbit/pan/WASD camera). The full M3 is the
    textured Filament scene in the native C++/WinUI shell over the
    base DLL, which then becomes the app.
-4. **M4 — Inventory, appearance and voice parity** with a full viewer.
+4. **M4 — Sound and voice.** Sound landed in the bridge app (the
+   core's SoundScene mixer over a Java Sound + JOrbis backend,
+   spatialized, with volume/mute controls). Voice is at its honest
+   first slice: the core requests the provisioning caps but has no
+   WebRTC signaling consumer yet, so the app's Voice tab reports the
+   region's voice state, provides real device pickers and a local mic
+   check, and names the missing layer instead of faking a channel.
+   Full parity (inventory, appearance, voice channels) remains the
+   native shell's later work.
 
 ## Status
 
@@ -70,7 +78,10 @@ package has been built and handed to Joe; its Windows run is his next
 test. The M3 first slice (3D view) landed in the bridge app on
 Nov 28, 2026: compile 0 errors, selftest 67/67 including from the
 packaged layout, portable package built; its first Windows run is
-Joe's next test. The native shell has no code yet.
+Joe's next test. M4 followed the same day: sound (the core's mixer
+over the app's Java Sound backend) and the voice tab's honest first
+slice; compile 0 errors, selftest 82/82 including from the packaged
+layout, portable package built. The native shell has no code yet.
 
 ## Licence
 

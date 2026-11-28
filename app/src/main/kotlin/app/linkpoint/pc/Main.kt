@@ -1,6 +1,9 @@
 package app.linkpoint.pc
 
 import app.linkpoint.core.ViewerSession
+import app.linkpoint.core.audio.Listener
+import app.linkpoint.core.audio.SoundFetcher
+import app.linkpoint.core.audio.SoundScene
 import app.linkpoint.core.login.Grid
 import app.linkpoint.core.login.LoginClient
 import app.linkpoint.core.login.LoginFailure
@@ -272,6 +275,16 @@ class SessionWindow(private val loginResult: LoginResult) {
     // 3D view tab (Milestone 3): created in show(), stopped on logout/close.
     private var view3d: View3DPanel? = null
 
+    // Sound (Milestone 4 Phase A): the core's SoundScene over the app's Java Sound backend.
+    private var soundScene: SoundScene? = null
+    private var soundBackend: JavaSoundBackend? = null
+    private val soundEnabledBox = JCheckBox("Sound")
+    private val soundVolumeSlider = JSlider(0, 100, 80)
+    private val soundStatusLabel = JLabel(" ")
+
+    // Voice tab (Milestone 4 Phase B).
+    private var voicePanel: VoicePanel? = null
+
     fun show() {
         // ---- Local chat tab -------------------------------------------------
         localChatPane.isEditable = false
@@ -429,6 +442,31 @@ class SessionWindow(private val loginResult: LoginResult) {
         tabs.addTab("3D view", panel3d)
         panel3d.start()
 
+        // ---- Sound (M4 Phase A): the core's SoundScene over the app's backend ---------
+        val prefs = AppConfig.load()
+        val soundFetcher = SoundFetcher(http, appScope, { session.capabilities.value["ViewerAsset"] })
+        val backend = JavaSoundBackend(soundFetcher, outputDevice = { AppConfig.load().outputDevice.takeIf { it.isNotBlank() } })
+        val scene = SoundScene(backend, soundFetcher)
+        backend.onFinished = { ch -> scene.onChannelFinished(ch) }
+        scene.masterVolume = prefs.soundVolume / 100f
+        scene.enabled = prefs.soundEnabled
+        soundBackend = backend
+        soundScene = scene
+        soundEnabledBox.isSelected = prefs.soundEnabled
+        soundVolumeSlider.value = prefs.soundVolume
+        soundStatusLabel.text = soundStatusText()
+
+        // ---- Voice tab (M4 Phase B) ----------------------------------------------------
+        val voice = VoicePanel(
+            session,
+            prefs.inputDevice.takeIf { it.isNotBlank() },
+            prefs.outputDevice.takeIf { it.isNotBlank() },
+        ) { input, output ->
+            AppConfig.load().copy(inputDevice = input ?: "", outputDevice = output ?: "").save()
+        }
+        voicePanel = voice
+        tabs.addTab("Voice", voice)
+
         // ---- Frame -----------------------------------------------------------------
         val headerButtons = JPanel(FlowLayout(FlowLayout.RIGHT))
         headerButtons.add(refreshBalanceButton)
@@ -436,11 +474,21 @@ class SessionWindow(private val loginResult: LoginResult) {
         val header = JPanel(BorderLayout())
         header.add(headerLabel, BorderLayout.WEST)
         header.add(headerButtons, BorderLayout.EAST)
+        val soundStrip = JPanel(FlowLayout(FlowLayout.LEFT))
+        soundStrip.add(soundEnabledBox)
+        soundStrip.add(JLabel("Volume"))
+        soundVolumeSlider.preferredSize = Dimension(140, 24)
+        soundStrip.add(soundVolumeSlider)
+        soundStrip.add(soundStatusLabel)
+        val north = JPanel(BorderLayout())
+        north.add(header, BorderLayout.NORTH)
+        north.add(soundStrip, BorderLayout.SOUTH)
 
         frame.defaultCloseOperation = JFrame.DO_NOTHING_ON_CLOSE
         frame.addWindowListener(object : java.awt.event.WindowAdapter() {
             override fun windowClosing(e: java.awt.event.WindowEvent) {
                 view3d?.stop()
+                stopAudio()
                 appScope.launch {
                     runCatching { session.logout() }
                     SwingUtilities.invokeLater { kotlin.system.exitProcess(0) }
@@ -448,7 +496,7 @@ class SessionWindow(private val loginResult: LoginResult) {
             }
         })
         frame.contentPane.layout = BorderLayout()
-        frame.add(header, BorderLayout.NORTH)
+        frame.add(north, BorderLayout.NORTH)
         frame.add(tabs, BorderLayout.CENTER)
         frame.add(statusLabel, BorderLayout.SOUTH)
         frame.preferredSize = Dimension(880, 560)
@@ -520,11 +568,25 @@ class SessionWindow(private val loginResult: LoginResult) {
         refreshBalanceButton.addActionListener {
             runSessionAction("Balance refresh requested") { session.refreshBalance() }
         }
+        soundEnabledBox.addActionListener {
+            val on = soundEnabledBox.isSelected
+            soundScene?.enabled = on
+            if (!on) soundScene?.stopAll()
+            AppConfig.load().copy(soundEnabled = on).save()
+            soundStatusLabel.text = soundStatusText()
+        }
+        soundVolumeSlider.addChangeListener {
+            soundScene?.masterVolume = soundVolumeSlider.value / 100f
+            if (!soundVolumeSlider.valueIsAdjusting) {
+                AppConfig.load().copy(soundVolume = soundVolumeSlider.value).save()
+            }
+        }
         logoutButton.addActionListener {
             logoutButton.isEnabled = false
             sayButton.isEnabled = false
             statusLabel.text = "Logging out…"
             view3d?.stop()
+            stopAudio()
             appScope.launch {
                 runCatching { session.logout() }
                 SwingUtilities.invokeLater {
@@ -535,6 +597,31 @@ class SessionWindow(private val loginResult: LoginResult) {
         }
     }
 
+    private fun soundStatusText(): String {
+        val scene = soundScene ?: return " "
+        if (!scene.enabled) return "Sound off"
+        val n = soundBackend?.activeCount ?: 0
+        return if (n == 0) "Sound on" else "Sound on · $n playing"
+    }
+
+    /** One sound-scene evaluation: the listener stands where the avatar stands, facing its way. */
+    private fun tickSound() {
+        val scene = soundScene ?: return
+        val selfId = session.selfId ?: return
+        val self = session.scene.findByFullId(selfId) ?: return
+        val (pos, rot) = session.scene.worldTransform(self) ?: return
+        val forward = rot.rotate(app.linkpoint.core.scene.Vec3(1f, 0f, 0f))
+        scene.tick(Listener(pos, forward), session.scene)
+        val text = soundStatusText()
+        SwingUtilities.invokeLater { if (soundStatusLabel.text != text) soundStatusLabel.text = text }
+    }
+
+    private fun stopAudio() {
+        voicePanel?.stop()
+        runCatching { soundScene?.stopAll() }
+        runCatching { soundBackend?.shutdown() }
+    }
+
     private fun collectSession() {
         appScope.launch {
             try {
@@ -543,6 +630,15 @@ class SessionWindow(private val loginResult: LoginResult) {
                 SwingUtilities.invokeLater {
                     statusLabel.text = "Connection failed: ${e.message ?: e.javaClass.simpleName}"
                 }
+            }
+        }
+        appScope.launch {
+            session.soundEvents.collect { e -> soundScene?.onEvent(e) }
+        }
+        appScope.launch {
+            while (true) {
+                runCatching { tickSound() }
+                kotlinx.coroutines.delay(120)
             }
         }
         appScope.launch {
