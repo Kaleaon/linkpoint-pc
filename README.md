@@ -49,8 +49,13 @@ design lands there first.
    What the core does not have stays honestly absent: no group chat,
    no per-conversation unread counts, no remove-friend/rights/mute,
    no payments, and item offers are not actionable yet.
-3. **M3 — 3D scene + Filament rendering** in the native C++/WinUI shell
-   over the base DLL, which then becomes the app.
+3. **M3 — 3D scene.** First slice landed in the bridge app: an LWJGL
+   OpenGL view (terrain from the real heightfield with viewer-style
+   detail-texture composition, prims/meshes/sculpts with per-face
+   colours and fetched textures, avatar and tree markers, region
+   environment lighting, orbit/pan/WASD camera). The full M3 is the
+   textured Filament scene in the native C++/WinUI shell over the
+   base DLL, which then becomes the app.
 4. **M4 — Inventory, appearance and voice parity** with a full viewer.
 
 ## Status
@@ -62,7 +67,10 @@ behind it: the bridge app in `app/` compiles clean (0 errors,
 standalone kotlinc against linkpoint-base) and its non-network
 selftest passes 47/47 (21 M1 checks + 26 M2 checks). The M2 portable
 package has been built and handed to Joe; its Windows run is his next
-test. The native shell has no code yet; it starts at M3.
+test. The M3 first slice (3D view) landed in the bridge app on
+Nov 28, 2026: compile 0 errors, selftest 67/67 including from the
+packaged layout, portable package built; its first Windows run is
+Joe's next test. The native shell has no code yet.
 
 ## Licence
 

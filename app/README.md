@@ -1,4 +1,4 @@
-# app/ — Milestone 1+2 bridge app
+# app/ — Milestone 1–3 bridge app
 
 A small Kotlin/Swing front-end over the linkpoint-base core
 (`LoginClient` + `ViewerSession` from base-seed's `commonMain`/`jvmMain` —
@@ -39,12 +39,29 @@ be that shell.
   on the wire. It is never stored or logged. The settings file
   (`linkpoint-pc.properties`, next to the app) holds grid, user name,
   device id and the MFA device hash only.
-- `--selftest`: 47 non-network checks (grid selection, name parsing,
+- Milestone 3, first slice (the 3D view): a "3D view" tab with an
+  LWJGL OpenGL canvas embedded in the session window, rendering only
+  what the core surfaces — the region heightfield from decoded
+  LayerData with the viewer's own terrain composition blending of the
+  four detail textures (plain layer colours until a texture arrives)
+  and the water plane at the region's water level; prim geometry from
+  the core's `PrimVolume` at real positions/scales/rotations (linksets
+  composed), per-face colours and fetched textures from each object's
+  TextureEntry (repeat/offset/rotation, fullbright, glow); mesh and
+  sculpt objects from the core's decoded assets once fetched (a plain
+  box stands in until then); avatars and trees as simple markers;
+  sun/ambient/sky from the region environment (EEP/Windlight). Orbit /
+  pan / zoom / WASD camera on its own render thread. Honest limits:
+  at most 2,500 objects drawn (nearest the view centre, the status
+  line reports skips), avatars are markers (no appearance, attachments
+  or animation), grass and particles are not drawn, and the textured
+  Filament scene belongs to the native shell's later M3 work.
+- `--selftest`: 67 non-network checks (grid selection, name parsing,
   password hashing, login-request construction through the real core,
-  MFA failure mapping, config round-trip, plus the M2 helpers: IM
-  grouping, conversation summaries and display names, line formatting,
-  presence/friend/nearby/offer labels, UUID parsing) printing PASS/FAIL
-  and ending in `ALL CHECKS PASSED`.
+  MFA failure mapping, config round-trip, the M2 helpers, plus the M3
+  maths: matrix/camera behaviour, terrain mesh construction from a
+  synthetic heightfield, prim-volume sanity) printing PASS/FAIL and
+  ending in `ALL CHECKS PASSED`.
 
 ## Build
 
@@ -52,8 +69,10 @@ be that shell.
 checkout (pass `BASE_SEED=` if the checkout is not where the script's
 default arithmetic looks); dependency jars are the exact versions
 linkpoint-base declares (kotlinx-coroutines 1.10.2,
-kotlinx-serialization 1.8.1). Verified in the build sandbox: compile
-0 errors, selftest 47/47.
+kotlinx-serialization 1.8.1) plus LWJGL 3.3.6 (core + OpenGL +
+lwjgl3-awt 0.2.1, with Windows natives) for the 3D view. Verified in
+the build sandbox: compile 0 errors, selftest 67/67, including a run
+from the packaged layout.
 
 The sandbox cannot hold a grid session, but Joe's run of the M1
 portable package on his Windows PC completed a live grid login on

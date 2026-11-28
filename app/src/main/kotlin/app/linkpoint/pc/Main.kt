@@ -269,6 +269,9 @@ class SessionWindow(private val loginResult: LoginResult) {
     private val groupsModel = DefaultListModel<GroupInfo>()
     private val groupsList = JList(groupsModel)
 
+    // 3D view tab (Milestone 3): created in show(), stopped on logout/close.
+    private var view3d: View3DPanel? = null
+
     fun show() {
         // ---- Local chat tab -------------------------------------------------
         localChatPane.isEditable = false
@@ -420,6 +423,12 @@ class SessionWindow(private val loginResult: LoginResult) {
         )
         tabs.addTab("Groups", groupsTab)
 
+        // ---- 3D view tab ------------------------------------------------------------
+        val panel3d = View3DPanel(session, http, appScope)
+        view3d = panel3d
+        tabs.addTab("3D view", panel3d)
+        panel3d.start()
+
         // ---- Frame -----------------------------------------------------------------
         val headerButtons = JPanel(FlowLayout(FlowLayout.RIGHT))
         headerButtons.add(refreshBalanceButton)
@@ -431,6 +440,7 @@ class SessionWindow(private val loginResult: LoginResult) {
         frame.defaultCloseOperation = JFrame.DO_NOTHING_ON_CLOSE
         frame.addWindowListener(object : java.awt.event.WindowAdapter() {
             override fun windowClosing(e: java.awt.event.WindowEvent) {
+                view3d?.stop()
                 appScope.launch {
                     runCatching { session.logout() }
                     SwingUtilities.invokeLater { kotlin.system.exitProcess(0) }
@@ -514,6 +524,7 @@ class SessionWindow(private val loginResult: LoginResult) {
             logoutButton.isEnabled = false
             sayButton.isEnabled = false
             statusLabel.text = "Logging out…"
+            view3d?.stop()
             appScope.launch {
                 runCatching { session.logout() }
                 SwingUtilities.invokeLater {

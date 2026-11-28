@@ -9,8 +9,15 @@ import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.Friend
 import app.linkpoint.core.model.NearbyAvatar
 import app.linkpoint.core.model.PendingOffer
+import app.linkpoint.core.scene.PrimParams
+import app.linkpoint.core.scene.PrimVolume
+import app.linkpoint.core.scene.Quat
+import app.linkpoint.core.scene.Vec3
 import java.util.Properties
 import java.util.UUID
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sqrt
 
 /**
  * Non-network self-checks for the bridge app: grid selection, name parsing,
@@ -160,6 +167,92 @@ object SelfTest {
                 offerTitle(PendingOffer.Lure(alice, "Alice A", "join me")) == "Teleport offer from Alice A")
         check("parseUuid accepts a canonical UUID", parseUuid(" 11111111-1111-1111-1111-111111111111 ") == alice)
         check("parseUuid rejects junk", parseUuid("not-a-uuid") == null && parseUuid("") == null)
+
+        // ---- Milestone 3: 3D view maths (pure, no GL, no network) ----
+        fun close(a: Float, b: Float, eps: Float = 1e-4f) = abs(a - b) <= eps
+        fun vclose(a: Vec3, b: Vec3, eps: Float = 1e-4f) = close(a.x, b.x, eps) && close(a.y, b.y, eps) && close(a.z, b.z, eps)
+
+        check("matrix identity leaves a point unchanged",
+            vclose(Mat4.identity().transform(Vec3(3f, -2f, 7f)), Vec3(3f, -2f, 7f)))
+        check("model matrix translates",
+            vclose(Mat4.model(Vec3(10f, 20f, 30f), Quat.IDENTITY, Vec3(1f, 1f, 1f)).transform(Vec3(1f, 2f, 3f)), Vec3(11f, 22f, 33f)))
+        check("model matrix scales",
+            vclose(Mat4.model(Vec3.ZERO, Quat.IDENTITY, Vec3(2f, 3f, 4f)).transform(Vec3(1f, 1f, 1f)), Vec3(2f, 3f, 4f)))
+        val quarter = Quat.aroundZ((PI / 2).toFloat())
+        check("model matrix rotates +x to +y about z",
+            vclose(Mat4.model(Vec3.ZERO, quarter, Vec3(1f, 1f, 1f)).transform(Vec3(1f, 0f, 0f)), Vec3(0f, 1f, 0f), 1e-3f))
+        val packed = Quat.fromPacked(0.2f, 0.3f, 0.1f)
+        check("matrix rotation matches the core quaternion rotation",
+            vclose(Mat4.rotation(packed).transform(Vec3(0.4f, -0.7f, 1.2f)), packed.rotate(Vec3(0.4f, -0.7f, 1.2f)), 1e-4f))
+
+        // Normal matrix: under scale (2,1,1) a transformed normal stays perpendicular to its tangent.
+        run {
+            val nm = Mat4.normalMatrix(Mat4.model(Vec3.ZERO, Quat.IDENTITY, Vec3(2f, 1f, 1f)))
+            fun applyM3(x: Float, y: Float, z: Float): Vec3 = Vec3(
+                nm[0] * x + nm[3] * y + nm[6] * z,
+                nm[1] * x + nm[4] * y + nm[7] * z,
+                nm[2] * x + nm[5] * y + nm[8] * z,
+            )
+            val s = sqrt(0.5f)
+            val n2 = applyM3(s, s, 0f)
+            val t2 = Mat4.model(Vec3.ZERO, Quat.IDENTITY, Vec3(2f, 1f, 1f)).transformDir(Vec3(s, -s, 0f))
+            check("normal matrix keeps normals perpendicular under non-uniform scale",
+                abs(n2.dot(t2)) < 1e-4f && n2.x < n2.y)
+        }
+
+        // Perspective: near plane maps to NDC z = -1, far to +1 (after the divide the GPU does).
+        run {
+            val p = Mat4.perspective(1.0f, 1.5f, 0.5f, 500f)
+            fun ndcZ(viewZ: Float): Float {
+                val clipZ = p.m[10] * viewZ + p.m[14]
+                val w = -viewZ
+                return clipZ / w
+            }
+            check("perspective maps near to -1 and far to +1",
+                close(ndcZ(-0.5f), -1f, 1e-3f) && close(ndcZ(-500f), 1f, 1e-3f) && p.m[11] == -1f)
+        }
+
+        // Camera: yaw 0 looks north; the target lands at (0, 0, -distance) in view space.
+        run {
+            val cam = OrbitCamera()
+            cam.target = Vec3(128f, 128f, 25f); cam.yaw = 0f; cam.pitch = 0f; cam.distance = 10f
+            check("camera eye sits south of the target at yaw 0", vclose(cam.eye(), Vec3(128f, 118f, 25f)))
+            check("camera forward is north at yaw 0", vclose(cam.forward2d(), Vec3(0f, 1f, 0f)))
+            check("camera right is east at yaw 0", vclose(cam.right2d(), Vec3(1f, 0f, 0f)))
+            check("view matrix puts the target straight ahead",
+                vclose(cam.viewMatrix().transform(cam.target), Vec3(0f, 0f, -10f), 1e-3f))
+            cam.yaw = (PI / 2).toFloat()
+            check("camera forward is west at yaw 90 degrees", vclose(cam.forward2d(), Vec3(-1f, 0f, 0f), 1e-5f))
+            cam.orbit(0f, 99f)
+            check("camera pitch clamps", cam.pitch <= 1.52f)
+            cam.zoomBy(1e9f)
+            check("camera distance clamps", cam.distance <= 500f)
+        }
+
+        // Terrain mesh from a synthetic heightfield.
+        run {
+            val flat = FloatArray(256 * 256) { 5f }
+            val mesh = TerrainMeshBuilder.build(flat, 256, 2, null)
+            check("terrain grid covers the whole region", mesh.vertexCount == 129 * 129 && mesh.indices.size == 128 * 128 * 6)
+            val mid = (64 * 129 + 64) * 3
+            check("flat terrain normals point straight up",
+                close(mesh.normals[mid], 0f) && close(mesh.normals[mid + 1], 0f) && close(mesh.normals[mid + 2], 1f))
+            check("flat terrain heights are the field heights", close(mesh.positions[mid + 2], 5f))
+            val ramp = FloatArray(256 * 256) { (it % 256) * 0.5f }
+            val slope = TerrainMeshBuilder.build(ramp, 256, 2, null)
+            check("ramped terrain normals lean against the slope",
+                close(slope.normals[mid], -0.4472f, 1e-3f) && close(slope.normals[mid + 1], 0f) && slope.normals[mid + 2] > 0f)
+            val comp = FloatArray(256 * 256) { 2f }
+            val withComp = TerrainMeshBuilder.build(flat, 256, 4, comp)
+            check("terrain composition values ride along per-vertex", withComp.comps.all { it == 2f })
+        }
+
+        // Prim geometry through the core: the default prim is a half-metre unit box in unit space.
+        run {
+            val bounds = PrimVolume.build(PrimParams(), 8).bounds()
+            check("core prim volume builds a unit box",
+                bounds != null && close(bounds[0], -0.5f) && close(bounds[3], 0.5f) && close(bounds[5], 0.5f))
+        }
 
         println("================================")
         return if (failures == 0) {
