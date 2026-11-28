@@ -32,11 +32,30 @@ design lands there first.
   called at network rate, never per frame — see linkpoint-base
   `docs/PERFORMANCE.md`.
 
+## Milestones
+
+1. **M1 — Login/session bridge app** (`app/`): a portable, plug-and-play
+   Windows package that logs in to a real grid — a small Swing front-end
+   over the base core's JVM side (`LoginClient` + `ViewerSession`),
+   bundled with its own JRE on the base-tester pattern. This is a
+   **functional bridge**: it proves login, session and local chat on
+   Windows now. It is not the native shell, and it does not pretend to
+   be.
+2. **M2 — Chat, IM and friends presence** built out in full.
+3. **M3 — 3D scene + Filament rendering** in the native C++/WinUI shell
+   over the base DLL, which then becomes the app.
+4. **M4 — Inventory, appearance and voice parity** with a full viewer.
+
 ## Status
 
-Founding (Nov 28, 2026). No app code yet. First work: link the base DLL
-and bring up the login screen from the design. Nothing in this repo has
-been compiled yet, and it will say so until it has.
+M1 landed Nov 28, 2026: the bridge app in `app/` compiles clean
+(0 errors, standalone kotlinc against linkpoint-base) and its
+non-network selftest passes 21/21. The portable Windows package has
+been built and handed to Joe. Not yet verified anywhere: the Windows
+run itself and a live grid login — the build sandbox cannot hold a
+grid session and holds no credentials, so Joe's run on his PC is the
+first real login test. The native shell has no code yet; it starts at
+M3.
 
 ## Licence
 

@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Build the Milestone-1 bridge app (app/) against the linkpoint-base core
+# (base-seed commonMain + jvmMain) with standalone kotlinc — the same
+# two-source-set shape Gradle KMP uses, via -Xmulti-platform +
+# -Xcommon-sources. Then run the non-network selftest.
+#
+# Environment overrides (defaults match the build sandbox layout):
+#   BASE_SEED   linkpoint-base checkout   (default: ../../linkpoint-repos-work/base-seed sibling)
+#   KOTLINC     kotlinc binary
+#   JAVA_HOME   JDK 21 home
+#   DEPS_DIR    folder holding the three dependency jars (downloaded if absent)
+set -euo pipefail
+
+APP_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPOS_WORK="$(cd "$APP_DIR/../../.." && pwd)"   # linkpoint-repos-work/
+BASE_SEED="${BASE_SEED:-$REPOS_WORK/base-seed}"
+KOTLINC="${KOTLINC:-$HOME/workspace/tools/kotlin/v2.4.21/kotlinc/bin/kotlinc}"
+export JAVA_HOME="${JAVA_HOME:-$HOME/workspace/tools/jdk21/jdk-21.0.13.1+2}"
+export PATH="$JAVA_HOME/bin:$PATH"
+DEPS_DIR="${DEPS_DIR:-$APP_DIR/.deps}"
+OUT_DIR="$APP_DIR/build"
+PLUGIN="$(dirname "$(dirname "$KOTLINC")")/lib/kotlinx-serialization-compiler-plugin.jar"
+
+mkdir -p "$DEPS_DIR" "$OUT_DIR"
+# Dependency jars: the exact versions linkpoint-base declares.
+fetch() { # name maven-path
+  local file="$DEPS_DIR/$1"
+  if [ ! -f "$file" ]; then
+    curl -fsSL -o "$file" "https://repo1.maven.org/maven2/$2"
+  fi
+}
+fetch kotlinx-coroutines-core-jvm-1.10.2.jar \
+  org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.10.2/kotlinx-coroutines-core-jvm-1.10.2.jar
+fetch kotlinx-serialization-core-jvm-1.8.1.jar \
+  org/jetbrains/kotlinx/kotlinx-serialization-core-jvm/1.8.1/kotlinx-serialization-core-jvm-1.8.1.jar
+fetch kotlinx-serialization-json-jvm-1.8.1.jar \
+  org/jetbrains/kotlinx/kotlinx-serialization-json-jvm/1.8.1/kotlinx-serialization-json-jvm-1.8.1.jar
+
+CP="$DEPS_DIR/kotlinx-coroutines-core-jvm-1.10.2.jar:$DEPS_DIR/kotlinx-serialization-core-jvm-1.8.1.jar:$DEPS_DIR/kotlinx-serialization-json-jvm-1.8.1.jar"
+
+find "$BASE_SEED/src/commonMain/kotlin" "$BASE_SEED/src/jvmMain/kotlin" "$APP_DIR/src/main/kotlin" \
+  -name "*.kt" > "$OUT_DIR/sources.txt"
+COMMON="$(find "$BASE_SEED/src/commonMain/kotlin" -name "*.kt" | paste -sd, -)"
+
+"$KOTLINC" @"$OUT_DIR/sources.txt" \
+  -cp "$CP" \
+  -Xplugin="$PLUGIN" \
+  -Xmulti-platform "-Xcommon-sources=$COMMON" \
+  -include-runtime \
+  -d "$OUT_DIR/linkpoint-pc.jar"
+
+printf 'Main-Class: app.linkpoint.pc.MainKt\n' > "$OUT_DIR/manifest.mf"
+jar ufm "$OUT_DIR/linkpoint-pc.jar" "$OUT_DIR/manifest.mf"
+
+echo "Built $OUT_DIR/linkpoint-pc.jar"
+echo "Running selftest (no network)…"
+java -cp "$OUT_DIR/linkpoint-pc.jar:$CP" app.linkpoint.pc.MainKt --selftest
