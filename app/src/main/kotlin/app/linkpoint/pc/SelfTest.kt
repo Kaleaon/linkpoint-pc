@@ -756,6 +756,68 @@ object SelfTest {
             installScope.cancel()
         }
 
+        // ---- Milestone 5.2: packaged-classpath completeness (the JAWT lesson; load-only, no class init, no natives) ----
+        run {
+            // M5.1 shipped without lwjgl-jawt: lwjgl3-awt declares it as
+            // a compile dependency and its canvas classes link
+            // org.lwjgl.system.jawt.JAWT during class initialisation, so
+            // the 3D view died on a real PC with NoClassDefFoundError
+            // while every sandbox check passed (the sandbox never builds
+            // the canvas). These checks load — never initialise — the
+            // classes each feature path links, so a missing jar fails
+            // here instead of on Joe's machine. Load-only matters: class
+            // initialisation is where the native loads live, and this
+            // sandbox cannot load Windows natives.
+            fun loadable(name: String): Boolean =
+                try {
+                    Class.forName(name, false, SelfTest::class.java.classLoader)
+                    true
+                } catch (t: Throwable) {
+                    false
+                }
+
+            check(
+                "classpath: org.lwjgl.system.jawt.JAWT is loadable (the M5.2 fix)",
+                loadable("org.lwjgl.system.jawt.JAWT"),
+            )
+
+            fun checkFamily(label: String, classes: List<String>) {
+                val missing = classes.filterNot(::loadable)
+                check("classpath: $label classes all loadable", missing.isEmpty(), "missing: $missing")
+            }
+
+            checkFamily(
+                "3D canvas (lwjgl3-awt + jawt + lwjgl)",
+                listOf(
+                    "org.lwjgl.opengl.awt.AWTGLCanvas",
+                    "org.lwjgl.opengl.awt.PlatformWin32GLCanvas",
+                    "org.lwjgl.opengl.awt.GLData",
+                    "org.lwjgl.awt.AWT",
+                    "org.lwjgl.system.jawt.JAWTFunctions",
+                    "org.lwjgl.system.jawt.JAWTDrawingSurface",
+                    "org.lwjgl.system.jawt.JAWTWin32DrawingSurfaceInfo",
+                    "org.lwjgl.system.MemoryUtil",
+                    "org.lwjgl.opengl.GL",
+                    "org.lwjgl.opengl.GL11",
+                ),
+            )
+            checkFamily(
+                "voice engine (webrtc-java)",
+                listOf(
+                    "dev.onvoid.webrtc.PeerConnectionFactory",
+                    "dev.onvoid.webrtc.RTCPeerConnection",
+                    "dev.onvoid.webrtc.media.audio.AudioDeviceModule",
+                ),
+            )
+            checkFamily(
+                "sound decode (jorbis)",
+                listOf(
+                    "com.jcraft.jorbis.JOrbisException",
+                    "com.jcraft.jogg.Page",
+                ),
+            )
+        }
+
         println("================================")
         return if (failures == 0) {
             println("ALL CHECKS PASSED")

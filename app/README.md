@@ -125,7 +125,29 @@ be that shell.
   `java.exe` (not `javaw`) with output to `linkpoint-pc-console.log`
   and the JVM exit code in `linkpoint-pc-exitcode.txt`, for the day
   the app ever closes silently again.
-- `--selftest`: 121 non-network checks (grid selection, name parsing,
+- Milestone 5.2 (the 3D view's missing library): Joe's M5.1 log —
+  the hardening working as designed — showed the login succeeding
+  and the app surviving, but the 3D view degrading with
+  `NoClassDefFoundError: org/lwjgl/system/jawt/JAWT` from
+  `PlatformWin32GLCanvas.<clinit>`. lwjgl3-awt declares
+  `org.lwjgl:lwjgl-jawt` as a compile dependency and its canvas
+  classes link it during class initialisation; the jar was never
+  packed. It ships now (3.3.6, matching the pinned LWJGL; it has no
+  natives artifact — the bindings resolve the JDK's own jawt
+  library, `jawt.dll`, verified present in the bundled JRE's bin).
+  The full packaged classpath was then audited with `jdeps` against
+  lwjgl3-awt's and webrtc-java's declared dependencies: with jawt
+  packed, the only unresolved package anywhere in the set is
+  `org.lwjgl.vulkan`, referenced solely by lwjgl3-awt's Vulkan
+  canvas family (`org.lwjgl.vulkan.awt`), which this app never
+  loads — it uses the OpenGL canvas only, and class loading is
+  per-class, so the reference is unreachable. webrtc-java declares
+  and needs no third-party runtime dependencies. The selftest
+  gained load-only classpath checks (the JAWT class plus the 3D
+  canvas / voice / sound class families) so a missing jar fails
+  here, not on Joe's PC: initialisation is never triggered, since
+  that is where the Windows native loads live.
+- `--selftest`: 125 non-network checks (grid selection, name parsing,
   password hashing, login-request construction through the real core,
   MFA failure mapping, config round-trip, the M2 helpers, plus the M3
   maths: matrix/camera behaviour, terrain mesh construction from a
@@ -138,7 +160,9 @@ be that shell.
   join/leave plumbing through the real core voice controller, plus the
   M5.1 checks: the log file's write round-trip, the guarded containment
   of exceptions and class-init errors, and the deferred voice-engine
-  install) printing PASS/FAIL and ending in `ALL CHECKS PASSED`.
+  install, plus the M5.2 classpath checks: the JAWT class and the 3D
+  canvas / voice / sound class families loadable from the packaged
+  classpath) printing PASS/FAIL and ending in `ALL CHECKS PASSED`.
 
 ## Build
 
@@ -146,11 +170,11 @@ be that shell.
 checkout (pass `BASE_SEED=` if the checkout is not where the script's
 default arithmetic looks); dependency jars are the exact versions
 linkpoint-base declares (kotlinx-coroutines 1.10.2,
-kotlinx-serialization 1.8.1) plus LWJGL 3.3.6 (core + OpenGL +
+kotlinx-serialization 1.8.1) plus LWJGL 3.3.6 (core + OpenGL + jawt +
 lwjgl3-awt 0.2.1, with Windows natives) for the 3D view, JOrbis
 0.0.17.4 for sound decoding, and webrtc-java 1.0.2 (API + Windows
 x86_64 natives) for the voice engine. Verified in the build sandbox:
-compile 0 errors, selftest 121/121, including a run from the packaged
+compile 0 errors, selftest 125/125, including a run from the packaged
 layout.
 
 The sandbox cannot hold a grid session, but Joe's run of the M1

@@ -41,6 +41,12 @@ fetch lwjgl-3.3.6.jar org/lwjgl/lwjgl/3.3.6/lwjgl-3.3.6.jar
 fetch lwjgl-3.3.6-natives-windows.jar org/lwjgl/lwjgl/3.3.6/lwjgl-3.3.6-natives-windows.jar
 fetch lwjgl-opengl-3.3.6.jar org/lwjgl/lwjgl-opengl/3.3.6/lwjgl-opengl-3.3.6.jar
 fetch lwjgl-opengl-3.3.6-natives-windows.jar org/lwjgl/lwjgl-opengl/3.3.6/lwjgl-opengl-3.3.6-natives-windows.jar
+# lwjgl-jawt: a compile dependency of lwjgl3-awt (its canvas classes link
+# org.lwjgl.system.jawt.JAWT during class initialisation). It ships no
+# natives artifact — the bindings resolve the JDK's own jawt library
+# (jawt.dll in the bundled JRE's bin) at runtime. Missing from the M5.1
+# package, where its absence killed the 3D view on a real PC (M5.2 fix).
+fetch lwjgl-jawt-3.3.6.jar org/lwjgl/lwjgl-jawt/3.3.6/lwjgl-jawt-3.3.6.jar
 fetch lwjgl3-awt-0.2.1.jar org/lwjglx/lwjgl3-awt/0.2.1/lwjgl3-awt-0.2.1.jar
 # JOrbis (pure-Java Vorbis decoder) for the Milestone-4 sound playback.
 fetch jorbis-0.0.17.4.jar com/googlecode/soundlibs/jorbis/0.0.17.4/jorbis-0.0.17.4.jar
@@ -50,7 +56,7 @@ fetch jorbis-0.0.17.4.jar com/googlecode/soundlibs/jorbis/0.0.17.4/jorbis-0.0.17
 fetch webrtc-java-1.0.2.jar dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2.jar
 fetch webrtc-java-1.0.2-windows-x86_64.jar dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2-windows-x86_64.jar
 
-CP="$DEPS_DIR/kotlinx-coroutines-core-jvm-1.10.2.jar:$DEPS_DIR/kotlinx-serialization-core-jvm-1.8.1.jar:$DEPS_DIR/kotlinx-serialization-json-jvm-1.8.1.jar:$DEPS_DIR/lwjgl-3.3.6.jar:$DEPS_DIR/lwjgl-opengl-3.3.6.jar:$DEPS_DIR/lwjgl3-awt-0.2.1.jar:$DEPS_DIR/jorbis-0.0.17.4.jar:$DEPS_DIR/webrtc-java-1.0.2.jar:$DEPS_DIR/webrtc-java-1.0.2-windows-x86_64.jar"
+CP="$DEPS_DIR/kotlinx-coroutines-core-jvm-1.10.2.jar:$DEPS_DIR/kotlinx-serialization-core-jvm-1.8.1.jar:$DEPS_DIR/kotlinx-serialization-json-jvm-1.8.1.jar:$DEPS_DIR/lwjgl-3.3.6.jar:$DEPS_DIR/lwjgl-opengl-3.3.6.jar:$DEPS_DIR/lwjgl-jawt-3.3.6.jar:$DEPS_DIR/lwjgl3-awt-0.2.1.jar:$DEPS_DIR/jorbis-0.0.17.4.jar:$DEPS_DIR/webrtc-java-1.0.2.jar:$DEPS_DIR/webrtc-java-1.0.2-windows-x86_64.jar"
 
 find "$BASE_SEED/src/commonMain/kotlin" "$BASE_SEED/src/jvmMain/kotlin" "$APP_DIR/src/main/kotlin" \
   -name "*.kt" > "$OUT_DIR/sources.txt"
