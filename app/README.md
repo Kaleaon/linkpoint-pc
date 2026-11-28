@@ -1,4 +1,4 @@
-# app/ — Milestone 1–3 bridge app
+# app/ — Milestone 1–5 bridge app
 
 A small Kotlin/Swing front-end over the linkpoint-base core
 (`LoginClient` + `ViewerSession` from base-seed's `commonMain`/`jvmMain` —
@@ -66,27 +66,47 @@ be that shell.
   backend that decodes the core-fetched Ogg Vorbis assets with JOrbis
   and streams them with per-channel gain/pan applied live, through
   the system default output or the speaker chosen on the Voice tab.
-- Milestone 4, Phase B (voice, honest slice): a Voice tab that reads
-  the region's granted voice caps live from the session and reports
-  the state plainly. The core requests the two provisioning caps
-  (`ProvisionVoiceAccountRequest`, `ParcelVoiceInfoRequest`) at seed
-  and consumes neither; there is no WebRTC signaling in the core (no
-  `VoiceSignalingRequest` flow, no `VoiceServerType` gate, no SDP/ICE),
-  so no voice channel can be joined yet and the panel never fakes one.
-  What is real: real mic/speaker enumeration, a working local
-  microphone check (live level meter + push-to-talk test — local
-  only, nothing is transmitted), and the readiness evaluation that
-  names the exact missing layer. The peer engine for when the core
-  lands signaling is `dev.onvoid.webrtc:webrtc-java`, following the
-  gated-off Kotlin voice design in the Lumiya tree.
-- `--selftest`: 82 non-network checks (grid selection, name parsing,
+- Milestone 4, Phase B (voice, first slice): a Voice tab with real
+  mic/speaker enumeration, a working local microphone check, and a
+  readiness evaluation — written when the core had no signaling yet,
+  and kept (the readiness evaluation still runs) as the panel's
+  diagnostic layer.
+- Milestone 5 (voice channels): the core gained its WebRTC signaling
+  layer (linkpoint-base `voice/`: the SimulatorFeatures
+  `VoiceServerType` gate, parcel voice info, provisioning, SDP/ICE
+  trickle, the SLData protocol), and this app supplies the media
+  engine behind the core's `VoiceEngine` boundary — `WebRtcEngine.kt`
+  over `dev.onvoid.webrtc:webrtc-java` 1.0.2: a Windows Core Audio
+  device module, peer connections with max-bundle + required RTCP
+  mux, the ordered "SLData" data channel created before the offer,
+  the microphone capture track, and engine playout with the panel's
+  mic/speaker choices applied by device name (the engine owns voice
+  playback; the in-world sound backend is not in the voice path —
+  both honour the same chosen speaker). The natives load lazily, on
+  the first join only. The Voice tab is a real voice panel now:
+  join/leave gated by `evaluateJoin` over the core's availability
+  flow (a non-WebRTC region refuses cleanly; nothing is faked),
+  participants from the core's flow with live speaking levels,
+  per-peer mute/volume, microphone mute and a push-to-talk mode, the
+  local mic check, and a group/P2P (multiagent) join row taking the
+  channel + credentials from the call's invite (fetching them via
+  ChatSessionRequest is core work above this layer). Not fed yet:
+  spatial voice updates from the 3D view. A live call can only be
+  verified on a real grid; the sandbox proof is the selftest's
+  plumbing suite — the real `VoiceController` driven over a fake
+  engine and fake caps, asserting the boundary call order, trickle,
+  participants and teardown.
+- `--selftest`: 110 non-network checks (grid selection, name parsing,
   password hashing, login-request construction through the real core,
   MFA failure mapping, config round-trip, the M2 helpers, plus the M3
   maths: matrix/camera behaviour, terrain mesh construction from a
   synthetic heightfield, prim-volume sanity, plus the M4 checks: PCM
   gain/RMS maths, the sound fetcher through a stub cap, the playback
   backend over a fake line, the core's mixer end-to-end, the voice
-  readiness matrix, the sound/device config round-trip) printing
+  readiness matrix, the sound/device config round-trip, plus the M5
+  checks: the engine adapter's ICE/candidate/data-channel
+  translations, the join-gate matrix, participant rows, and the
+  join/leave plumbing through the real core voice controller) printing
   PASS/FAIL and ending in `ALL CHECKS PASSED`.
 
 ## Build
@@ -96,11 +116,17 @@ checkout (pass `BASE_SEED=` if the checkout is not where the script's
 default arithmetic looks); dependency jars are the exact versions
 linkpoint-base declares (kotlinx-coroutines 1.10.2,
 kotlinx-serialization 1.8.1) plus LWJGL 3.3.6 (core + OpenGL +
-lwjgl3-awt 0.2.1, with Windows natives) for the 3D view and JOrbis
-0.0.17.4 for sound decoding. Verified in the build sandbox: compile
-0 errors, selftest 82/82, including a run from the packaged layout.
+lwjgl3-awt 0.2.1, with Windows natives) for the 3D view, JOrbis
+0.0.17.4 for sound decoding, and webrtc-java 1.0.2 (API + Windows
+x86_64 natives) for the voice engine. Verified in the build sandbox:
+compile 0 errors, selftest 110/110, including a run from the packaged
+layout.
 
 The sandbox cannot hold a grid session, but Joe's run of the M1
 portable package on his Windows PC completed a live grid login on
 Nov 28, 2026 — the core's first live-grid proof. The M2 package's own
 Windows run is his next test.
+
+## Trademark notice
+
+Second Life is a trademark of Linden Lab; this project is not affiliated with or endorsed by Linden Lab.

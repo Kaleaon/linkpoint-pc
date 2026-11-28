@@ -20,6 +20,7 @@ import app.linkpoint.core.scene.SceneStore
 import app.linkpoint.core.scene.Vec3
 import java.util.Properties
 import java.util.UUID
+import kotlinx.coroutines.cancel
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sqrt
@@ -399,6 +400,275 @@ object SelfTest {
                 "config round-trips sound and device settings",
                 !cfgBack.soundEnabled && cfgBack.soundVolume == 33 && cfgBack.inputDevice == "Mic X" && cfgBack.outputDevice == "Speakers Y",
             )
+        }
+
+        // ---- Milestone 5: voice engine adapter (translations + gate + plumbing; no natives, no network) ----
+        run {
+            // ICE server translation: urls carry over, the credential lands in the engine's password field.
+            val coreServer = app.linkpoint.core.voice.IceServerConfig(
+                listOf("stun:stun1.agni.secondlife.io:3478", "turn:turn.example:3478"), "user", "secret",
+            )
+            val engineServer = VoiceEngineTranslation.iceServer(coreServer)
+            check("voice engine: ICE server urls translate", engineServer.urls == coreServer.urls)
+            check("voice engine: ICE username translates", engineServer.username == "user")
+            check("voice engine: ICE credential lands in the password field", engineServer.password == "secret")
+            val bareServer = VoiceEngineTranslation.iceServer(
+                app.linkpoint.core.voice.IceServerConfig(listOf("stun:x.example:3478")),
+            )
+            check(
+                "voice engine: credential-less ICE server stays credential-less",
+                bareServer.username == null && bareServer.password == null,
+            )
+
+            // The boundary's fixed RTC configuration.
+            val rtcConfig = VoiceEngineTranslation.configuration(listOf(coreServer))
+            check(
+                "voice engine: configuration carries the ICE servers",
+                rtcConfig.iceServers.size == 1 && rtcConfig.iceServers[0].urls == coreServer.urls,
+            )
+            check(
+                "voice engine: configuration is max-bundle with required rtcp-mux",
+                rtcConfig.bundlePolicy == dev.onvoid.webrtc.RTCBundlePolicy.MAX_BUNDLE &&
+                    rtcConfig.rtcpMuxPolicy == dev.onvoid.webrtc.RTCRtcpMuxPolicy.REQUIRE,
+            )
+
+            // Candidate translation into the trickle wire shape.
+            val coreCandidate = VoiceEngineTranslation.candidate(
+                dev.onvoid.webrtc.RTCIceCandidate("audio", 0, "candidate:1 1 udp 2122260223 192.0.2.1 54321 typ host"),
+            )
+            check(
+                "voice engine: candidate translates to wire shape",
+                coreCandidate.sdpMid == "audio" && coreCandidate.sdpMLineIndex == 0 &&
+                    coreCandidate.candidate.startsWith("candidate:1"),
+            )
+
+            // Data-channel frames: SLData text round-trips as UTF-8; binary frames are dropped.
+            val frame = "{\"j\":{\"p\":true}}"
+            check(
+                "voice engine: SLData text frame round-trips",
+                VoiceEngineTranslation.dataChannelText(VoiceEngineTranslation.dataChannelBuffer(frame)) == frame,
+            )
+            val binaryBuffer = dev.onvoid.webrtc.RTCDataChannelBuffer(java.nio.ByteBuffer.wrap(byteArrayOf(1, 2, 3)), true)
+            check("voice engine: binary data-channel frames are dropped", VoiceEngineTranslation.dataChannelText(binaryBuffer) == null)
+
+            // The join gate: engine presence, region type, caps and session state.
+            val provCaps = mapOf(
+                "ProvisionVoiceAccountRequest" to "https://sim.test/provision",
+                "ParcelVoiceInfoRequest" to "https://sim.test/parcel",
+                "VoiceSignalingRequest" to "https://sim.test/signaling",
+            )
+            val webrtc = app.linkpoint.core.voice.VoiceAvailability.WebRtc
+            val idle = app.linkpoint.core.voice.VoiceSessionState.IDLE
+            check("voice gate: no engine refuses the join", !evaluateJoin(webrtc, provCaps, idle, false).canJoin)
+            check("voice gate: WebRTC region with caps may join", evaluateJoin(webrtc, provCaps, idle, true).canJoin)
+            check(
+                "voice gate: non-WebRTC region refuses",
+                !evaluateJoin(app.linkpoint.core.voice.VoiceAvailability.Unavailable("vivox"), provCaps, idle, true).canJoin,
+            )
+            check("voice gate: no caps refuses", !evaluateJoin(webrtc, emptyMap(), idle, true).canJoin)
+            check(
+                "voice gate: unknown region type still tries (parcel decides)",
+                evaluateJoin(app.linkpoint.core.voice.VoiceAvailability.Unknown, provCaps, idle, true).canJoin,
+            )
+            check(
+                "voice gate: an active session is not joinable again",
+                !evaluateJoin(webrtc, provCaps, app.linkpoint.core.voice.VoiceSessionState.CONNECTED, true).canJoin,
+            )
+
+            // Participant rows.
+            val peerId = UUID.fromString("33333333-3333-3333-3333-333333333333")
+            val speakingPeer = app.linkpoint.core.voice.VoiceParticipant(peerId, level = 0.5f, speaking = true)
+            check(
+                "participant line names, levels and speaking state",
+                participantLine(peerId, "Alice A", speakingPeer).let {
+                    it.contains("Alice A") && it.contains("speaking") && it.contains("50%")
+                },
+            )
+            check(
+                "participant line falls back to the short id",
+                participantLine(peerId, null, speakingPeer).startsWith("33333333"),
+            )
+
+            // Join/leave plumbing: the REAL VoiceController over a fake
+            // engine and fake caps (the core suite's own pattern). This
+            // exercises the exact boundary the webrtc-java adapter
+            // implements — call order, trickle, participants, teardown.
+            class FakeVoiceChannel : app.linkpoint.core.voice.VoiceDataChannel {
+                override var listener: app.linkpoint.core.voice.VoiceDataChannelListener? = null
+                override var isOpen: Boolean = false
+                val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
+                var closed = false
+                override fun send(text: String): Boolean {
+                    if (!isOpen) return false
+                    sent += text
+                    return true
+                }
+                override fun close() { closed = true; isOpen = false }
+                fun simulateOpen() { isOpen = true; listener?.onOpen() }
+                fun simulateMessage(text: String) = listener?.onMessage(text)
+            }
+            class FakeVoicePeer : app.linkpoint.core.voice.VoicePeerConnection {
+                override var listener: app.linkpoint.core.voice.VoicePeerListener? = null
+                val calls = java.util.concurrent.CopyOnWriteArrayList<String>()
+                val channel = FakeVoiceChannel()
+                var closed = false
+                override fun createDataChannel(label: String): app.linkpoint.core.voice.VoiceDataChannel {
+                    calls += "createDataChannel:$label"
+                    return channel
+                }
+                override fun addMicrophoneTrack() { calls += "addMicrophoneTrack" }
+                override suspend fun createOffer(): String {
+                    calls += "createOffer"
+                    return "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n" +
+                        "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n"
+                }
+                override suspend fun setLocalDescription(sdp: String) { calls += "setLocalDescription" }
+                override suspend fun setRemoteDescription(sdp: String) { calls += "setRemoteDescription" }
+                override fun setMicrophoneEnabled(enabled: Boolean) { calls += "setMicrophoneEnabled:$enabled" }
+                override fun close() { closed = true }
+                fun ice(candidate: String) =
+                    listener?.onIceCandidate(app.linkpoint.core.voice.VoiceCandidate(candidate, "0", 0))
+                fun iceComplete() = listener?.onIceGatheringComplete()
+            }
+            class FakeVoiceEngine : app.linkpoint.core.voice.VoiceEngine {
+                val peers = java.util.concurrent.CopyOnWriteArrayList<FakeVoicePeer>()
+                var lastIceServers: List<app.linkpoint.core.voice.IceServerConfig>? = null
+                override fun createPeerConnection(
+                    iceServers: List<app.linkpoint.core.voice.IceServerConfig>,
+                ): app.linkpoint.core.voice.VoicePeerConnection {
+                    lastIceServers = iceServers
+                    val peer = FakeVoicePeer()
+                    peers += peer
+                    return peer
+                }
+            }
+            val signalingPosts = java.util.concurrent.CopyOnWriteArrayList<String>()
+            fun voiceHttpFor(serverType: String) = object : app.linkpoint.core.net.Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
+                    app.linkpoint.core.net.HttpResponse(404, ByteArray(0))
+
+                override suspend fun post(
+                    url: String, body: ByteArray, contentType: String,
+                    headers: Map<String, String>, timeoutMs: Int,
+                ): app.linkpoint.core.net.HttpResponse {
+                    val reply: Map<String, Any?> = when {
+                        url.endsWith("/parcel") -> mapOf(
+                            "parcel_local_id" to 42,
+                            "region_name" to "Test Region",
+                            "voice_credentials" to mapOf(
+                                "channel_uri" to "sip:channel",
+                                "channel_credentials" to "cred",
+                                "voice_server_type" to "webrtc",
+                            ),
+                        )
+                        url.endsWith("/provision") -> mapOf(
+                            "viewer_session" to "vs-123",
+                            "jsep" to mapOf("type" to "answer", "sdp" to "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n"),
+                            "ice_servers" to listOf(mapOf("urls" to listOf("stun:server.example:3478"))),
+                        )
+                        url.endsWith("/signaling") -> {
+                            signalingPosts += body.toString(Charsets.UTF_8)
+                            emptyMap()
+                        }
+                        url.endsWith("/seed") -> mapOf(
+                            "SimulatorFeatures" to mapOf("VoiceServerType" to serverType),
+                        )
+                        else -> emptyMap()
+                    }
+                    return app.linkpoint.core.net.HttpResponse(
+                        200, app.linkpoint.core.llsd.Llsd.toXml(reply).toByteArray(),
+                    )
+                }
+            }
+
+            val voiceScope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+            )
+            val controller = app.linkpoint.core.voice.VoiceController(voiceHttpFor("webrtc"), voiceScope) { provCaps }
+            val fakeEngine = FakeVoiceEngine()
+            controller.engine = fakeEngine
+            controller.gridKey = "agni"
+            kotlinx.coroutines.runBlocking { controller.onRegionEntered("https://sim.test/seed") }
+            check(
+                "voice plumbing: gate opens for a WebRTC region",
+                controller.availability.value == app.linkpoint.core.voice.VoiceAvailability.WebRtc,
+            )
+            kotlinx.coroutines.runBlocking { controller.joinLocal() }
+            check(
+                "voice plumbing: join reaches CONNECTED",
+                controller.state.value == app.linkpoint.core.voice.VoiceSessionState.CONNECTED,
+            )
+            check(
+                "voice plumbing: engine got the grid STUN defaults",
+                fakeEngine.lastIceServers?.size == 3 &&
+                    fakeEngine.lastIceServers!!.first().urls == listOf("stun:stun1.agni.secondlife.io:3478"),
+            )
+            val peer = fakeEngine.peers.single()
+            val callOrder = listOf(
+                "createDataChannel:SLData", "addMicrophoneTrack", "createOffer",
+                "setLocalDescription", "setRemoteDescription",
+            ).map { peer.calls.indexOf(it) }
+            check(
+                "voice plumbing: boundary call order (channel, mic, offer, descriptions)",
+                callOrder.all { it >= 0 } && callOrder == callOrder.sorted(),
+                peer.calls.toString(),
+            )
+            peer.channel.simulateOpen()
+            check(
+                "voice plumbing: join frame sent once the channel opens",
+                waitUntil(3000) { peer.channel.sent.any { it.contains("\"j\"") } },
+                peer.channel.sent.toString(),
+            )
+            peer.ice("candidate:1 1 udp 2122260223 192.0.2.1 54321 typ host")
+            peer.iceComplete()
+            check(
+                "voice plumbing: candidates trickle after the answer",
+                waitUntil(4000) { signalingPosts.any { it.contains("candidate:") } },
+            )
+            check(
+                "voice plumbing: trickle completion sentinel follows",
+                waitUntil(4000) { signalingPosts.any { it.contains("completed") } },
+            )
+            peer.channel.simulateMessage("{\"$peerId\":{\"j\":{\"p\":true}}}")
+            peer.channel.simulateMessage("{\"$peerId\":{\"p\":100,\"V\":true}}")
+            check(
+                "voice plumbing: participants flow tracks join + speaking level",
+                waitUntil(3000) {
+                    val p = controller.participants.value[peerId]
+                    p != null && p.speaking && p.level > 0.5f
+                },
+            )
+            kotlinx.coroutines.runBlocking { controller.leave() }
+            check(
+                "voice plumbing: leave returns to IDLE and closes the peer",
+                controller.state.value == app.linkpoint.core.voice.VoiceSessionState.IDLE &&
+                    peer.closed && peer.channel.closed,
+            )
+            voiceScope.cancel()
+
+            // A Vivox region: the gate refuses before the engine is touched.
+            val vivoxScope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+            )
+            val vivoxController = app.linkpoint.core.voice.VoiceController(voiceHttpFor("vivox"), vivoxScope) { provCaps }
+            val vivoxEngine = FakeVoiceEngine()
+            vivoxController.engine = vivoxEngine
+            kotlinx.coroutines.runBlocking { vivoxController.onRegionEntered("https://sim.test/seed") }
+            check(
+                "voice plumbing: gate refuses a Vivox region",
+                vivoxController.availability.value is app.linkpoint.core.voice.VoiceAvailability.Unavailable,
+            )
+            val refused = try {
+                kotlinx.coroutines.runBlocking { vivoxController.joinLocal() }
+                false
+            } catch (e: app.linkpoint.core.voice.VoiceException) {
+                true
+            }
+            check(
+                "voice plumbing: join on a Vivox region throws and creates no peer",
+                refused && vivoxEngine.peers.isEmpty(),
+            )
+            vivoxScope.cancel()
         }
 
         println("================================")

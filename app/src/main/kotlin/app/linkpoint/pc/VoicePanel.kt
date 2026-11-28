@@ -1,6 +1,9 @@
 package app.linkpoint.pc
 
 import app.linkpoint.core.ViewerSession
+import app.linkpoint.core.voice.VoiceAvailability
+import app.linkpoint.core.voice.VoiceParticipant
+import app.linkpoint.core.voice.VoiceSessionState
 import java.awt.BorderLayout
 import java.awt.Dimension
 import java.awt.GridBagConstraints
@@ -8,41 +11,47 @@ import java.awt.GridBagLayout
 import java.awt.Insets
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.util.UUID
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.DataLine
 import javax.sound.sampled.SourceDataLine
 import javax.sound.sampled.TargetDataLine
 import javax.swing.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlin.math.min
 
 /**
- * Voice (Milestone 4, Phase B) — the honest state of voice in this app.
+ * Voice (Milestone 5) — the panel over the core's real voice stack.
  *
- * What the base core actually has today (verified against its sources):
- * the seed capability request asks regions for the two voice-account
- * provisioning caps, `ProvisionVoiceAccountRequest` and
- * `ParcelVoiceInfoRequest` — and nothing in the core consumes them.
- * There is no WebRTC signaling in the core at all: no
- * `VoiceSignalingRequest` flow, no SimulatorFeatures `VoiceServerType`
- * gate, no SDP/ICE handling. A voice channel therefore cannot be joined
- * from the app layer yet, and this panel never pretends otherwise.
+ * The base core now carries the whole signaling layer (landed in
+ * linkpoint-base, docs/VOICE-SIGNALING.md): the SimulatorFeatures
+ * `VoiceServerType` gate, parcel voice info, provisioning, SDP/ICE
+ * trickle and the SLData channel protocol. The media engine is the
+ * app's [WebRtcVoiceEngine] (webrtc-java), installed on
+ * `session.voice` by the session window. This panel is the controls:
  *
- * What IS real here: the region's granted caps are read live from the
- * session; the microphone/speaker pickers enumerate the machine's real
- * audio devices (the speaker choice is honoured by the in-world sound
- * output too); and the microphone check captures from the chosen mic
- * and meters the real level — a local check only, since there is no
- * channel to transmit to. The join button runs the readiness evaluation
- * below and reports exactly where the path stops.
+ * - Join/Leave for the local (region/parcel) channel, gated by
+ *   [evaluateJoin] — when the region is not WebRTC, or granted no
+ *   voice caps, Join stays inoperative and the panel says exactly why
+ *   instead of faking a connection.
+ * - A participants list fed by the core's participants flow (the
+ *   SLData mixer frames), with per-peer mute and volume.
+ * - Mic/speaker pickers that drive BOTH the in-world sound output and
+ *   the voice engine's device module (matched by device name).
+ * - Open-mic mute, a push-to-talk mode, and the M4 local microphone
+ *   check (real capture + meter; local only, used before joining).
+ * - A group/P2P (multiagent) join row: channel + credentials are
+ *   pasted from the call's invite — obtaining them via
+ *   ChatSessionRequest is core work above this layer and is not
+ *   pretended here.
  *
- * When the core gains the signaling consumer, the engine for the peer
- * connection is `dev.onvoid.webrtc:webrtc-java` (native WebRTC with
- * Windows binaries), following the gated-off Kotlin voice design kept
- * in the Lumiya tree (WebRtcVoiceGate / SdpMunger / SLDataProtocol) and
- * the secondlife_voice_webrtc skill's account of the grid flow:
- * provision → VoiceSignalingRequest → SDP offer/answer → ICE → data
- * channel for gain/PTT state.
+ * A live call can only be verified on a real grid from a real PC;
+ * everything in this panel is wired to the real core APIs regardless.
  */
 
 enum class VoiceStage {
@@ -87,6 +96,70 @@ fun evaluateVoice(capabilities: Map<String, String>): VoiceReadiness {
     }
 }
 
+data class VoiceGate(
+    val canJoin: Boolean,
+    val headline: String,
+    val detail: String,
+)
+
+/**
+ * Whether the local channel may be joined right now, and the words for
+ * why not. Pure over the core's gate state, the granted caps, the
+ * session state and engine presence. Covered by --selftest.
+ */
+fun evaluateJoin(
+    availability: VoiceAvailability,
+    capabilities: Map<String, String>,
+    state: VoiceSessionState,
+    engineInstalled: Boolean,
+): VoiceGate {
+    if (!engineInstalled) {
+        return VoiceGate(
+            false,
+            "No voice engine is installed in this build.",
+            "The core's signaling is complete, but it speaks SDP and ICE only — a platform media engine " +
+                "(here: webrtc-java) must be installed on the session before any channel can carry audio.",
+        )
+    }
+    when (state) {
+        VoiceSessionState.CONNECTING -> return VoiceGate(false, "Joining the voice channel…", "Provisioning and negotiating with the region's voice service.")
+        VoiceSessionState.CONNECTED -> return VoiceGate(false, "You are in the voice channel.", "Leave ends the channel: the core sends the SLData leave frame and logs the voice session out.")
+        VoiceSessionState.CLOSING -> return VoiceGate(false, "Leaving the voice channel…", "Tearing the channel down.")
+        VoiceSessionState.FAILED -> Unit // fall through: a fresh join may be attempted
+        VoiceSessionState.IDLE, VoiceSessionState.CLOSED -> Unit
+    }
+    if (availability is VoiceAvailability.Unavailable) {
+        return VoiceGate(
+            false,
+            "This region's voice is not WebRTC.",
+            availability.reason + " The core initialises voice only for WebRTC regions " +
+                "(SimulatorFeatures VoiceServerType), and never starts a second voice stack.",
+        )
+    }
+    val readiness = evaluateVoice(capabilities)
+    if (readiness.stage == VoiceStage.NO_VOICE_CAPS) {
+        return VoiceGate(false, readiness.headline, readiness.detail)
+    }
+    val capsNote = "Granted here: " + listOfNotNull(
+        if (readiness.provisioningCap) "ProvisionVoiceAccountRequest" else null,
+        if (readiness.parcelCap) "ParcelVoiceInfoRequest" else null,
+        if (capabilities.containsKey("VoiceSignalingRequest")) "VoiceSignalingRequest" else null,
+    ).joinToString(", ") + "."
+    return when (availability) {
+        VoiceAvailability.WebRtc -> VoiceGate(
+            true,
+            "Voice is available here (WebRTC).",
+            "$capsNote Join provisions the channel, negotiates with the region's voice service, and opens the SLData control channel.",
+        )
+        VoiceAvailability.Unknown -> VoiceGate(
+            true,
+            "This region has not confirmed its voice type.",
+            "$capsNote The core lets the join proceed: the parcel check and the provisioning answer decide, and an explicit non-WebRTC answer still refuses.",
+        )
+        is VoiceAvailability.Unavailable -> error("unreachable: handled above")
+    }
+}
+
 /** Names of the machine's real capture devices (mixers that can open a target line). */
 fun listCaptureDevices(): List<String> = runCatching {
     AudioSystem.getMixerInfo().filter { info ->
@@ -104,6 +177,15 @@ fun listPlaybackDevices(): List<String> = runCatching {
         }.getOrDefault(false)
     }.map { it.name }
 }.getOrDefault(emptyList())
+
+/** One participant row's text: name when the session knows one, else the short id; level and state appended. */
+fun participantLine(id: UUID, name: String?, p: VoiceParticipant): String = buildString {
+    append(name?.takeIf { it.isNotBlank() } ?: (id.toString().substring(0, 8) + "…"))
+    if (p.speaking) append(" — speaking")
+    append(" — level ").append((p.level * 100).toInt()).append('%')
+    if (p.muted) append(" — muted")
+    p.gain?.let { append(" — gain ").append(it) }
+}
 
 /**
  * Captures the chosen microphone and keeps a smoothed RMS [level] (0..1).
@@ -178,32 +260,50 @@ class MicCapture(private val deviceName: () -> String?) {
 
 class VoicePanel(
     private val session: ViewerSession,
+    private val engine: WebRtcVoiceEngine?,
     initialInput: String?,
     initialOutput: String?,
     private val onDevicesChosen: (input: String?, output: String?) -> Unit,
 ) : JPanel(BorderLayout()) {
+    private val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val statusArea = JTextArea()
-    private val joinButton = JButton("Check voice availability")
+    private val joinButton = JButton("Join voice channel")
+    private val checkButton = JButton("Check voice availability")
+    private val participantsModel = DefaultListModel<UUID>()
+    private val participantsList = JList(participantsModel)
+    private val peerMuteBox = JCheckBox("Mute them")
+    private val peerVolumeSlider = JSlider(0, 100, 100)
     private val micCombo = JComboBox<String>()
     private val speakerCombo = JComboBox<String>()
     private val levelBar = JProgressBar(0, 100)
     private val micTestButton = JToggleButton("Test microphone")
-    private val pttButton = JButton("Hold to test (push-to-talk)")
+    private val micMuteBox = JCheckBox("Mute microphone")
+    private val pttModeBox = JCheckBox("Push-to-talk")
+    private val pttButton = JButton("Hold to talk")
+    private val channelField = JTextField()
+    private val credentialsField = JTextField()
+    private val joinCallButton = JButton("Join call")
     private val mic = MicCapture { micCombo.selectedItem?.toString()?.takeIf { it != DEFAULT_DEVICE } }
-    private val meterTimer = Timer(90) {
-        levelBar.value = min(100, (mic.level * 140).toInt())
+    @Volatile private var participantsSnapshot: Map<UUID, VoiceParticipant> = emptyMap()
+
+    private val refreshTimer = Timer(120) {
+        val inCall = session.voice.state.value == VoiceSessionState.CONNECTED
+        val level = if (inCall && engine != null) engine.localMicLevel() else mic.level
+        levelBar.value = min(100, (level * 140).toInt())
         if (!mic.running && micTestButton.isSelected) micTestButton.isSelected = false
         mic.takeError()?.let {
             statusArea.text = "Microphone check failed: $it"
             micTestButton.isSelected = false
         }
+        refreshJoinButton()
+        refreshParticipantRows()
     }
 
     init {
         statusArea.isEditable = false
         statusArea.lineWrap = true
         statusArea.wrapStyleWord = true
-        statusArea.text = "Not checked yet — press the button to read this region's voice state from the session."
+        statusArea.text = "Reading this region's voice state…"
 
         micCombo.addItem(DEFAULT_DEVICE)
         listCaptureDevices().forEach { micCombo.addItem(it) }
@@ -220,46 +320,287 @@ class VoicePanel(
         micCombo.addActionListener(deviceListener)
         speakerCombo.addActionListener(deviceListener)
 
-        joinButton.addActionListener {
-            val r = evaluateVoice(session.capabilities.value)
-            statusArea.text = r.headline + "\n\n" + r.detail
+        joinButton.addActionListener { onJoinLeaveClicked() }
+        checkButton.addActionListener { onCheckClicked() }
+        joinCallButton.addActionListener { onJoinCallClicked() }
+
+        participantsList.selectionMode = ListSelectionModel.SINGLE_SELECTION
+        participantsList.cellRenderer = object : DefaultListCellRenderer() {
+            override fun getListCellRendererComponent(
+                list: JList<*>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean,
+            ): java.awt.Component {
+                val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
+                val id = value as? UUID
+                val p = id?.let { participantsSnapshot[it] }
+                text = if (id == null || p == null) "" else participantLine(id, nameFor(id), p)
+                return c
+            }
         }
+        participantsList.addListSelectionListener { e ->
+            if (!e.valueIsAdjusting) syncPeerControls()
+        }
+        peerMuteBox.addActionListener {
+            selectedParticipant()?.let { session.voice.setPeerMuted(it, peerMuteBox.isSelected) }
+        }
+        peerVolumeSlider.addChangeListener {
+            if (!peerVolumeSlider.valueIsAdjusting) {
+                selectedParticipant()?.let { session.voice.setPeerVolume(it, peerVolumeSlider.value / 100f) }
+            }
+        }
+
         micTestButton.addActionListener {
             if (micTestButton.isSelected) mic.start() else mic.stop()
         }
+        micMuteBox.addActionListener {
+            session.voice.setMicrophoneMuted(micMuteBox.isSelected)
+        }
+        pttModeBox.addActionListener {
+            val ptt = pttModeBox.isSelected
+            micMuteBox.isEnabled = !ptt
+            pttButton.isEnabled = ptt
+            if (ptt) session.voice.setMicrophoneMuted(true)
+            else session.voice.setMicrophoneMuted(micMuteBox.isSelected)
+        }
+        pttButton.isEnabled = false
         pttButton.addMouseListener(object : MouseAdapter() {
-            override fun mousePressed(e: MouseEvent) { mic.start() }
-            override fun mouseReleased(e: MouseEvent) { if (!micTestButton.isSelected) mic.stop() }
+            override fun mousePressed(e: MouseEvent) {
+                if (pttModeBox.isSelected) session.voice.setMicrophoneMuted(false) else mic.start()
+            }
+
+            override fun mouseReleased(e: MouseEvent) {
+                if (pttModeBox.isSelected) {
+                    session.voice.setMicrophoneMuted(true)
+                } else if (!micTestButton.isSelected) {
+                    mic.stop()
+                }
+            }
         })
-        meterTimer.start()
+        pttButton.text = "Hold to talk / test"
 
         val form = JPanel(GridBagLayout())
         val c = GridBagConstraints().apply { insets = Insets(4, 6, 4, 6); anchor = GridBagConstraints.WEST }
         fun row(y: Int, label: String, comp: java.awt.Component) {
-            c.gridx = 0; c.gridy = y; c.fill = GridBagConstraints.NONE; form.add(JLabel(label), c)
+            c.gridx = 0; c.gridy = y; c.fill = GridBagConstraints.NONE; c.weightx = 0.0; form.add(JLabel(label), c)
             c.gridx = 1; c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1.0; form.add(comp, c)
             c.weightx = 0.0
         }
-        row(0, "Voice channel", joinButton)
-        row(1, "Microphone", micCombo)
-        row(2, "Speakers", speakerCombo)
-        row(3, "Mic level", levelBar)
+        val joinRow = JPanel()
+        joinRow.add(joinButton)
+        joinRow.add(checkButton)
+        row(0, "Voice channel", joinRow)
+        val participantsPane = JScrollPane(participantsList).apply { preferredSize = Dimension(600, 96) }
+        row(1, "Participants", participantsPane)
+        val peerRow = JPanel()
+        peerRow.add(peerMuteBox)
+        peerRow.add(JLabel("Volume"))
+        peerVolumeSlider.preferredSize = Dimension(140, 24)
+        peerRow.add(peerVolumeSlider)
+        row(2, "Participant", peerRow)
+        row(3, "Microphone", micCombo)
+        row(4, "Speakers", speakerCombo)
+        row(5, "Mic level", levelBar)
         val micRow = JPanel()
-        micRow.add(micTestButton)
+        micRow.add(micMuteBox)
+        micRow.add(pttModeBox)
         micRow.add(pttButton)
-        row(4, "Mic check", micRow)
+        micRow.add(micTestButton)
+        row(6, "Microphone use", micRow)
+        val callRow = JPanel(BorderLayout(4, 0))
+        val callFields = JPanel(GridBagLayout())
+        val cc = GridBagConstraints().apply { insets = Insets(0, 2, 0, 2); anchor = GridBagConstraints.WEST }
+        cc.gridx = 0; cc.gridy = 0; callFields.add(JLabel("Channel"), cc)
+        cc.gridx = 1; cc.fill = GridBagConstraints.HORIZONTAL; cc.weightx = 1.0
+        channelField.columns = 18
+        callFields.add(channelField, cc)
+        cc.gridx = 2; cc.fill = GridBagConstraints.NONE; cc.weightx = 0.0; callFields.add(JLabel("Credentials"), cc)
+        cc.gridx = 3; cc.fill = GridBagConstraints.HORIZONTAL; cc.weightx = 1.0
+        credentialsField.columns = 18
+        callFields.add(credentialsField, cc)
+        callRow.add(callFields, BorderLayout.CENTER)
+        callRow.add(joinCallButton, BorderLayout.EAST)
+        row(7, "Group / P2P call", callRow)
 
-        add(JScrollPane(statusArea).apply { preferredSize = Dimension(600, 110) }, BorderLayout.NORTH)
+        add(JScrollPane(statusArea).apply { preferredSize = Dimension(600, 96) }, BorderLayout.NORTH)
         add(form, BorderLayout.CENTER)
         add(
-            JLabel("The mic check is local only — nothing is transmitted. Voice channels wait on the core's WebRTC signaling."),
+            JLabel(
+                if (engine != null) {
+                    "Voice engine: WebRTC (webrtc-java) — mic and speakers above drive it. The mic check is local only."
+                } else {
+                    "No voice engine is installed in this build — joins are refused, never faked."
+                },
+            ),
             BorderLayout.SOUTH,
         )
+
+        collectVoice()
+        refreshTimer.start()
+        syncPeerControls()
+    }
+
+    private fun nameFor(id: UUID): String? =
+        session.friends.value.firstOrNull { it.id == id }?.name
+            ?: session.nearby.value.firstOrNull { it.id == id }?.name
+
+    private fun selectedParticipant(): UUID? = participantsList.selectedValue
+
+    private fun syncPeerControls() {
+        val id = selectedParticipant()
+        val p = id?.let { participantsSnapshot[it] }
+        peerMuteBox.isEnabled = id != null
+        peerVolumeSlider.isEnabled = id != null
+        if (p != null) {
+            peerMuteBox.isSelected = p.muted
+            p.gain?.let { peerVolumeSlider.value = (it / 2.2f).toInt().coerceIn(0, 100) }
+        }
+    }
+
+    private fun refreshParticipantRows() {
+        val ids = participantsSnapshot.keys.toList()
+        val current = (0 until participantsModel.size()).map { participantsModel.getElementAt(it) }
+        if (current != ids) {
+            val selected = selectedParticipant()
+            participantsModel.clear()
+            ids.forEach { participantsModel.addElement(it) }
+            if (selected != null) {
+                val idx = ids.indexOf(selected)
+                if (idx >= 0) participantsList.selectedIndex = idx
+            }
+        } else {
+            participantsList.repaint()
+        }
+    }
+
+    private fun refreshJoinButton() {
+        val state = session.voice.state.value
+        val gate = evaluateJoin(session.voice.availability.value, session.capabilities.value, state, engine != null)
+        when (state) {
+            VoiceSessionState.CONNECTED -> {
+                joinButton.text = "Leave voice channel"
+                joinButton.isEnabled = true
+            }
+            VoiceSessionState.CONNECTING -> {
+                joinButton.text = "Joining…"
+                joinButton.isEnabled = false
+            }
+            VoiceSessionState.CLOSING -> {
+                joinButton.text = "Leaving…"
+                joinButton.isEnabled = false
+            }
+            else -> {
+                joinButton.text = "Join voice channel"
+                joinButton.isEnabled = gate.canJoin
+            }
+        }
+        joinCallButton.isEnabled = state != VoiceSessionState.CONNECTED && state != VoiceSessionState.CONNECTING &&
+            engine != null && session.voice.availability.value !is VoiceAvailability.Unavailable
+    }
+
+    private fun showGate() {
+        val gate = evaluateJoin(
+            session.voice.availability.value, session.capabilities.value,
+            session.voice.state.value, engine != null,
+        )
+        val parcel = session.voice.parcelVoice.value
+        val parcelNote = if (parcel != null) {
+            "\n\nParcel voice: ${parcel.regionName.ifEmpty { "this parcel" }} — " +
+                if (parcel.channelUri.isEmpty()) "voice is disabled on this parcel." else "channel offered by the parcel."
+        } else {
+            ""
+        }
+        val failure = session.voice.failure.value
+        val failureNote = if (failure != null && session.voice.state.value == VoiceSessionState.FAILED) {
+            "\n\nLast attempt failed: $failure"
+        } else {
+            ""
+        }
+        statusArea.text = gate.headline + "\n\n" + gate.detail + parcelNote + failureNote
+    }
+
+    private fun onJoinLeaveClicked() {
+        val state = session.voice.state.value
+        if (state == VoiceSessionState.CONNECTED) {
+            panelScope.launch { runCatching { session.voice.leave() } }
+            return
+        }
+        val gate = evaluateJoin(session.voice.availability.value, session.capabilities.value, state, engine != null)
+        if (!gate.canJoin) {
+            showGate()
+            return
+        }
+        panelScope.launch {
+            try {
+                session.voice.joinLocal()
+            } catch (e: Exception) {
+                SwingUtilities.invokeLater {
+                    statusArea.text = "Join failed: ${e.message ?: e.javaClass.simpleName}"
+                }
+            }
+        }
+    }
+
+    private fun onJoinCallClicked() {
+        val channel = channelField.text.trim()
+        val credentials = credentialsField.text.trim()
+        if (channel.isEmpty() || credentials.isEmpty()) {
+            statusArea.text = "A group/P2P call needs both the channel and its credentials — they come from the call's invite."
+            return
+        }
+        panelScope.launch {
+            try {
+                session.voice.joinMultiagent(channel, credentials)
+            } catch (e: Exception) {
+                SwingUtilities.invokeLater {
+                    statusArea.text = "Call join failed: ${e.message ?: e.javaClass.simpleName}"
+                }
+            }
+        }
+    }
+
+    private fun onCheckClicked() {
+        panelScope.launch {
+            runCatching { session.voice.refreshParcelVoice() }
+            SwingUtilities.invokeLater { showGate() }
+        }
+    }
+
+    private fun collectVoice() {
+        panelScope.launch {
+            session.voice.state.collect {
+                SwingUtilities.invokeLater {
+                    refreshJoinButton()
+                    showGate()
+                }
+            }
+        }
+        panelScope.launch {
+            session.voice.availability.collect {
+                SwingUtilities.invokeLater {
+                    refreshJoinButton()
+                    showGate()
+                }
+            }
+        }
+        panelScope.launch {
+            session.voice.participants.collect { participants ->
+                participantsSnapshot = participants
+                SwingUtilities.invokeLater {
+                    refreshParticipantRows()
+                    syncPeerControls()
+                }
+            }
+        }
+        panelScope.launch {
+            session.voice.failure.collect {
+                SwingUtilities.invokeLater { showGate() }
+            }
+        }
     }
 
     fun stop() {
-        meterTimer.stop()
+        refreshTimer.stop()
         mic.stop()
+        panelScope.cancel()
     }
 
     companion object {

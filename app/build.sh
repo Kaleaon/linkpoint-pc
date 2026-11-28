@@ -44,8 +44,13 @@ fetch lwjgl-opengl-3.3.6-natives-windows.jar org/lwjgl/lwjgl-opengl/3.3.6/lwjgl-
 fetch lwjgl3-awt-0.2.1.jar org/lwjglx/lwjgl3-awt/0.2.1/lwjgl3-awt-0.2.1.jar
 # JOrbis (pure-Java Vorbis decoder) for the Milestone-4 sound playback.
 fetch jorbis-0.0.17.4.jar com/googlecode/soundlibs/jorbis/0.0.17.4/jorbis-0.0.17.4.jar
+# webrtc-java (Milestone 5): the voice media engine — API jar plus the
+# Windows x86_64 natives jar (the native DLL rides inside it and is
+# extracted by the library's own loader at first use).
+fetch webrtc-java-1.0.2.jar dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2.jar
+fetch webrtc-java-1.0.2-windows-x86_64.jar dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2-windows-x86_64.jar
 
-CP="$DEPS_DIR/kotlinx-coroutines-core-jvm-1.10.2.jar:$DEPS_DIR/kotlinx-serialization-core-jvm-1.8.1.jar:$DEPS_DIR/kotlinx-serialization-json-jvm-1.8.1.jar:$DEPS_DIR/lwjgl-3.3.6.jar:$DEPS_DIR/lwjgl-opengl-3.3.6.jar:$DEPS_DIR/lwjgl3-awt-0.2.1.jar:$DEPS_DIR/jorbis-0.0.17.4.jar"
+CP="$DEPS_DIR/kotlinx-coroutines-core-jvm-1.10.2.jar:$DEPS_DIR/kotlinx-serialization-core-jvm-1.8.1.jar:$DEPS_DIR/kotlinx-serialization-json-jvm-1.8.1.jar:$DEPS_DIR/lwjgl-3.3.6.jar:$DEPS_DIR/lwjgl-opengl-3.3.6.jar:$DEPS_DIR/lwjgl3-awt-0.2.1.jar:$DEPS_DIR/jorbis-0.0.17.4.jar:$DEPS_DIR/webrtc-java-1.0.2.jar:$DEPS_DIR/webrtc-java-1.0.2-windows-x86_64.jar"
 
 find "$BASE_SEED/src/commonMain/kotlin" "$BASE_SEED/src/jvmMain/kotlin" "$APP_DIR/src/main/kotlin" \
   -name "*.kt" > "$OUT_DIR/sources.txt"

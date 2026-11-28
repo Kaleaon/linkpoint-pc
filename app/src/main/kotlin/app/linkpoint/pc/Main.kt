@@ -199,12 +199,15 @@ class LoginWindow {
         config.save()
         SwingUtilities.invokeLater {
             frame.dispose()
-            SessionWindow(result).show()
+            SessionWindow(result, grid.key).show()
         }
     }
 }
 
-class SessionWindow(private val loginResult: LoginResult) {
+class SessionWindow(
+    private val loginResult: LoginResult,
+    private val gridKey: String = Grid.AGNI.key,
+) {
     private val frame = JFrame("Linkpoint — ${loginResult.fullName}")
     private val session = ViewerSession(http, appScope)
     private val headerLabel = JLabel("Connecting…")
@@ -456,13 +459,27 @@ class SessionWindow(private val loginResult: LoginResult) {
         soundVolumeSlider.value = prefs.soundVolume
         soundStatusLabel.text = soundStatusText()
 
-        // ---- Voice tab (M4 Phase B) ----------------------------------------------------
+        // ---- Voice tab (M4 Phase B, engine wired in M5) --------------------------------
+        // The media engine is the app's half of the core's voice stack:
+        // installed on the session's VoiceController before connect, so a
+        // region entry's gate evaluation already knows joins are possible.
+        // The engine itself stays lazy — its WebRTC natives load only on
+        // the first join. gridKey feeds the core's STUN defaults, which are
+        // Second Life hosts, so only the Linden grids pass theirs through.
+        val voiceEngine = WebRtcVoiceEngine(
+            inputDeviceName = { AppConfig.load().inputDevice.takeIf { it.isNotBlank() } },
+            outputDeviceName = { AppConfig.load().outputDevice.takeIf { it.isNotBlank() } },
+        )
+        session.voice.engine = voiceEngine
+        session.voice.gridKey = gridKey.takeIf { it == Grid.AGNI.key || it == Grid.ADITI.key }
         val voice = VoicePanel(
             session,
+            voiceEngine,
             prefs.inputDevice.takeIf { it.isNotBlank() },
             prefs.outputDevice.takeIf { it.isNotBlank() },
         ) { input, output ->
             AppConfig.load().copy(inputDevice = input ?: "", outputDevice = output ?: "").save()
+            voiceEngine.applyDeviceChoices()
         }
         voicePanel = voice
         tabs.addTab("Voice", voice)

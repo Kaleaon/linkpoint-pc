@@ -65,6 +65,19 @@ design lands there first.
    check, and names the missing layer instead of faking a channel.
    Full parity (inventory, appearance, voice channels) remains the
    native shell's later work.
+5. **M5 — Voice channels.** The core's WebRTC signaling (linkpoint-base:
+   SimulatorFeatures gate, provisioning, SDP/ICE trickle, SLData —
+   landed Nov 28, 2026) meets its first platform engine: the bridge
+   app implements the core's `VoiceEngine` boundary over
+   `dev.onvoid.webrtc:webrtc-java` (native WebRTC, Windows binaries) —
+   peer connection, the ordered "SLData" data channel, microphone
+   capture, and playback through the engine's device module with the
+   panel's mic/speaker choices applied by name. The Voice tab is a
+   real voice panel: join/leave for the region channel (a non-WebRTC
+   region refuses cleanly — never a fake connection), participants
+   with live speaking levels, per-peer mute/volume, microphone mute
+   and push-to-talk, and a group/P2P join row (channel + credentials
+   from the call's invite). The first live call is Joe's on-grid test.
 
 ## Status
 
@@ -81,7 +94,16 @@ packaged layout, portable package built; its first Windows run is
 Joe's next test. M4 followed the same day: sound (the core's mixer
 over the app's Java Sound backend) and the voice tab's honest first
 slice; compile 0 errors, selftest 82/82 including from the packaged
-layout, portable package built. The native shell has no code yet.
+layout, portable package built. M5 followed the same day: the voice
+media engine (webrtc-java) wired into the bridge app over the core's
+new signaling, with the Voice tab rebuilt as a real voice panel;
+compile 0 errors, selftest 110/110 including from the packaged
+layout, portable package built; its first live voice call is Joe's
+on-grid test. The native shell has no code yet.
+
+## Trademark notice
+
+Second Life is a trademark of Linden Lab; this project is not affiliated with or endorsed by Linden Lab.
 
 ## Licence
 
