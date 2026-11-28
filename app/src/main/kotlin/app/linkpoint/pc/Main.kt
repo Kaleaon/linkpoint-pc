@@ -6,28 +6,41 @@ import app.linkpoint.core.login.LoginClient
 import app.linkpoint.core.login.LoginFailure
 import app.linkpoint.core.login.LoginRequest
 import app.linkpoint.core.login.LoginResult
+import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.ConnectionState
+import app.linkpoint.core.model.Friend
+import app.linkpoint.core.model.GroupInfo
+import app.linkpoint.core.model.NearbyAvatar
+import app.linkpoint.core.model.PendingOffer
+import app.linkpoint.core.model.ViewerNotice
 import app.linkpoint.core.net.UrlConnectionHttp
 import java.awt.BorderLayout
+import java.awt.Color
 import java.awt.Dimension
+import java.awt.FlowLayout
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
+import java.util.UUID
 import javax.swing.*
+import javax.swing.text.SimpleAttributeSet
+import javax.swing.text.StyleConstants
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * Linkpoint PC — Milestone 1 bridge app.
+ * Linkpoint PC — Milestone 1+2 bridge app.
  *
  * A small Swing front-end over the linkpoint-base core (the same core code the
  * Android app uses): a login window (grid picker, MFA prompt-and-retry) and a
- * session window (agent + region, local chat). This is a functional bridge
- * that proves real grid login on Windows today; the native C++ / WinUI 3 shell
- * in this repo remains the destination and replaces it milestone by milestone.
+ * session window with local chat, IM conversations, friends with live
+ * presence, nearby people, pending offers (friend requests and teleport
+ * lures), groups, and the L$ balance. This is a functional bridge that runs
+ * on Windows today; the native C++ / WinUI 3 shell in this repo remains the
+ * destination and replaces it milestone by milestone.
  *
  * The password is held only in memory for the duration of a login call; the
  * core hashes it before anything goes on the wire, and nothing here stores or
@@ -193,29 +206,227 @@ class SessionWindow(private val loginResult: LoginResult) {
     private val session = ViewerSession(http, appScope)
     private val headerLabel = JLabel("Connecting…")
     private val statusLabel = JLabel(" ")
-    private val chatArea = JTextArea()
+    private val refreshBalanceButton = JButton("Refresh L$")
+    private val logoutButton = JButton("Log out")
+    private val tabs = JTabbedPane()
+
+    // Text styles for the chat panes.
+    private val normalAttrs = SimpleAttributeSet()
+    private val systemAttrs = SimpleAttributeSet().apply {
+        StyleConstants.setItalic(this, true)
+        StyleConstants.setForeground(this, Color.GRAY)
+    }
+    private val objectAttrs = SimpleAttributeSet().apply {
+        StyleConstants.setForeground(this, Color(0x1F, 0x4E, 0x79))
+    }
+    private val outgoingAttrs = SimpleAttributeSet().apply {
+        StyleConstants.setForeground(this, Color(0x1E, 0x6B, 0x2E))
+    }
+
+    // Local chat tab.
+    private val localChatPane = JTextPane()
     private val sayField = JTextField()
     private val sayButton = JButton("Say")
-    private val logoutButton = JButton("Log out")
-    private var shownChatIds = HashSet<Long>()
+    private var shownLocalIds = HashSet<Long>()
+
+    // IM tab.
+    private val conversationModel = DefaultListModel<ConversationSummary>()
+    private val conversationList = JList(conversationModel)
+    private val imTranscript = JTextPane()
+    private val imField = JTextField()
+    private val imSendButton = JButton("Send IM")
+    private val newImField = JTextField()
+    private val newImButton = JButton("Open")
+    private var selectedPartner: UUID? = null
+    private val manualPartners = LinkedHashSet<UUID>()
+    private var updatingConversations = false
+
+    // Friends tab.
+    private val friendsModel = DefaultListModel<Friend>()
+    private val friendsList = JList(friendsModel)
+    private val friendImButton = JButton("IM")
+    private val friendTeleportButton = JButton("Offer teleport")
+    private val friendUuidField = JTextField()
+    private val friendMessageField = JTextField("Would you like to be my friend?")
+    private val friendRequestButton = JButton("Send friend request")
+
+    // Nearby tab.
+    private val nearbyModel = DefaultListModel<NearbyAvatar>()
+    private val nearbyList = JList(nearbyModel)
+    private val nearbyImButton = JButton("IM")
+    private val nearbyFriendButton = JButton("Friend request")
+    private val nearbyTeleportButton = JButton("Offer teleport")
+
+    // Offers tab.
+    private val offersModel = DefaultListModel<PendingOffer>()
+    private val offersList = JList(offersModel)
+    private val offerDetailArea = JTextArea()
+    private val acceptOfferButton = JButton("Accept")
+    private val declineOfferButton = JButton("Decline")
+    private var offersTabIndex = -1
+
+    // Groups tab (list only — the core has no group chat yet).
+    private val groupsModel = DefaultListModel<GroupInfo>()
+    private val groupsList = JList(groupsModel)
 
     fun show() {
-        chatArea.isEditable = false
-        chatArea.lineWrap = true
-        chatArea.wrapStyleWord = true
-        val chatScroll = JScrollPane(chatArea)
-
-        val header = JPanel(BorderLayout())
-        header.add(headerLabel, BorderLayout.WEST)
-        header.add(logoutButton, BorderLayout.EAST)
-
+        // ---- Local chat tab -------------------------------------------------
+        localChatPane.isEditable = false
         val sayRow = JPanel(BorderLayout())
         sayRow.add(sayField, BorderLayout.CENTER)
         sayRow.add(sayButton, BorderLayout.EAST)
+        val localTab = JPanel(BorderLayout())
+        localTab.add(JScrollPane(localChatPane), BorderLayout.CENTER)
+        localTab.add(sayRow, BorderLayout.SOUTH)
+        tabs.addTab("Local chat", localTab)
 
-        val south = JPanel(BorderLayout())
-        south.add(sayRow, BorderLayout.NORTH)
-        south.add(statusLabel, BorderLayout.SOUTH)
+        // ---- IM tab ----------------------------------------------------------
+        conversationList.selectionMode = ListSelectionModel.SINGLE_SELECTION
+        conversationList.cellRenderer = object : DefaultListCellRenderer() {
+            override fun getListCellRendererComponent(
+                list: JList<*>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean,
+            ): java.awt.Component {
+                val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
+                val s = value as? ConversationSummary
+                text = if (s == null) "" else {
+                    val snippet = s.lastText.take(40)
+                    if (s.messageCount == 0) s.title else "${s.title} — $snippet"
+                }
+                return c
+            }
+        }
+        conversationList.addListSelectionListener { e ->
+            if (e.valueIsAdjusting || updatingConversations) return@addListSelectionListener
+            val s = conversationList.selectedValue ?: return@addListSelectionListener
+            selectedPartner = s.partnerId
+            renderImTranscript()
+        }
+        imTranscript.isEditable = false
+        val imSendRow = JPanel(BorderLayout())
+        imSendRow.add(imField, BorderLayout.CENTER)
+        imSendRow.add(imSendButton, BorderLayout.EAST)
+        val imRight = JPanel(BorderLayout())
+        imRight.add(JScrollPane(imTranscript), BorderLayout.CENTER)
+        imRight.add(imSendRow, BorderLayout.SOUTH)
+        val newImRow = JPanel(BorderLayout())
+        newImRow.add(JLabel("Avatar UUID: "), BorderLayout.WEST)
+        newImRow.add(newImField, BorderLayout.CENTER)
+        newImRow.add(newImButton, BorderLayout.EAST)
+        val imLeft = JPanel(BorderLayout())
+        imLeft.add(JScrollPane(conversationList), BorderLayout.CENTER)
+        imLeft.add(newImRow, BorderLayout.SOUTH)
+        imLeft.preferredSize = Dimension(280, 0)
+        val imTab = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, imLeft, imRight)
+        tabs.addTab("Messages", imTab)
+
+        // ---- Friends tab ------------------------------------------------------
+        friendsList.selectionMode = ListSelectionModel.SINGLE_SELECTION
+        friendsList.cellRenderer = object : DefaultListCellRenderer() {
+            override fun getListCellRendererComponent(
+                list: JList<*>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean,
+            ): java.awt.Component {
+                val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
+                (value as? Friend)?.let { text = friendLine(it) }
+                return c
+            }
+        }
+        val friendActions = JPanel(FlowLayout(FlowLayout.LEFT))
+        friendActions.add(friendImButton)
+        friendActions.add(friendTeleportButton)
+        val friendRequestForm = JPanel(GridBagLayout())
+        fun frow(y: Int, label: String, field: JComponent, button: JButton?) {
+            val c = GridBagConstraints()
+            c.insets = Insets(3, 6, 3, 6); c.anchor = GridBagConstraints.WEST
+            c.gridx = 0; c.gridy = y; friendRequestForm.add(JLabel(label), c)
+            c.gridx = 1; c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1.0; friendRequestForm.add(field, c)
+            if (button != null) { c.gridx = 2; c.fill = GridBagConstraints.NONE; c.weightx = 0.0; friendRequestForm.add(button, c) }
+        }
+        frow(0, "Avatar UUID", friendUuidField, friendRequestButton)
+        frow(1, "Message", friendMessageField, null)
+        val friendsSouth = JPanel(BorderLayout())
+        friendsSouth.add(friendActions, BorderLayout.NORTH)
+        friendsSouth.add(friendRequestForm, BorderLayout.SOUTH)
+        val friendsTab = JPanel(BorderLayout())
+        friendsTab.add(JScrollPane(friendsList), BorderLayout.CENTER)
+        friendsTab.add(friendsSouth, BorderLayout.SOUTH)
+        tabs.addTab("Friends", friendsTab)
+
+        // ---- Nearby tab --------------------------------------------------------
+        nearbyList.selectionMode = ListSelectionModel.SINGLE_SELECTION
+        nearbyList.cellRenderer = object : DefaultListCellRenderer() {
+            override fun getListCellRendererComponent(
+                list: JList<*>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean,
+            ): java.awt.Component {
+                val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
+                (value as? NearbyAvatar)?.let { text = nearbyLine(it) }
+                return c
+            }
+        }
+        val nearbyActions = JPanel(FlowLayout(FlowLayout.LEFT))
+        nearbyActions.add(nearbyImButton)
+        nearbyActions.add(nearbyFriendButton)
+        nearbyActions.add(nearbyTeleportButton)
+        val nearbyTab = JPanel(BorderLayout())
+        nearbyTab.add(JScrollPane(nearbyList), BorderLayout.CENTER)
+        nearbyTab.add(nearbyActions, BorderLayout.SOUTH)
+        tabs.addTab("Nearby", nearbyTab)
+
+        // ---- Offers tab ---------------------------------------------------------
+        offersList.selectionMode = ListSelectionModel.SINGLE_SELECTION
+        offersList.cellRenderer = object : DefaultListCellRenderer() {
+            override fun getListCellRendererComponent(
+                list: JList<*>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean,
+            ): java.awt.Component {
+                val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
+                (value as? PendingOffer)?.let { text = offerTitle(it) }
+                return c
+            }
+        }
+        offersList.addListSelectionListener { e ->
+            if (e.valueIsAdjusting) return@addListSelectionListener
+            updateOfferDetail()
+        }
+        offerDetailArea.isEditable = false
+        offerDetailArea.lineWrap = true
+        offerDetailArea.wrapStyleWord = true
+        val offerButtons = JPanel(FlowLayout(FlowLayout.LEFT))
+        offerButtons.add(acceptOfferButton)
+        offerButtons.add(declineOfferButton)
+        val offersSplit = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, JScrollPane(offersList), JScrollPane(offerDetailArea))
+        offersSplit.dividerLocation = 280
+        val offersTab = JPanel(BorderLayout())
+        offersTab.add(offersSplit, BorderLayout.CENTER)
+        offersTab.add(offerButtons, BorderLayout.SOUTH)
+        tabs.addTab("Offers", offersTab)
+        offersTabIndex = tabs.indexOfTab("Offers")
+
+        // ---- Groups tab -----------------------------------------------------------
+        groupsList.cellRenderer = object : DefaultListCellRenderer() {
+            override fun getListCellRendererComponent(
+                list: JList<*>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean,
+            ): java.awt.Component {
+                val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
+                (value as? GroupInfo)?.let {
+                    text = "${it.name} — group notices ${if (it.acceptNotices) "on" else "off"}"
+                }
+                return c
+            }
+        }
+        val groupsTab = JPanel(BorderLayout())
+        groupsTab.add(JScrollPane(groupsList), BorderLayout.CENTER)
+        groupsTab.add(
+            JLabel("Group chat is not in the core yet — this is your groups list only."),
+            BorderLayout.SOUTH,
+        )
+        tabs.addTab("Groups", groupsTab)
+
+        // ---- Frame -----------------------------------------------------------------
+        val headerButtons = JPanel(FlowLayout(FlowLayout.RIGHT))
+        headerButtons.add(refreshBalanceButton)
+        headerButtons.add(logoutButton)
+        val header = JPanel(BorderLayout())
+        header.add(headerLabel, BorderLayout.WEST)
+        header.add(headerButtons, BorderLayout.EAST)
 
         frame.defaultCloseOperation = JFrame.DO_NOTHING_ON_CLOSE
         frame.addWindowListener(object : java.awt.event.WindowAdapter() {
@@ -228,15 +439,77 @@ class SessionWindow(private val loginResult: LoginResult) {
         })
         frame.contentPane.layout = BorderLayout()
         frame.add(header, BorderLayout.NORTH)
-        frame.add(chatScroll, BorderLayout.CENTER)
-        frame.add(south, BorderLayout.SOUTH)
-        frame.preferredSize = Dimension(640, 480)
+        frame.add(tabs, BorderLayout.CENTER)
+        frame.add(statusLabel, BorderLayout.SOUTH)
+        frame.preferredSize = Dimension(880, 560)
         frame.pack()
         frame.setLocationRelativeTo(null)
         frame.isVisible = true
 
+        wireActions()
+        collectSession()
+    }
+
+    private fun wireActions() {
         sayButton.addActionListener { say() }
         sayField.addActionListener { say() }
+        imSendButton.addActionListener { sendIm() }
+        imField.addActionListener { sendIm() }
+        newImButton.addActionListener {
+            val id = parseUuid(newImField.text)
+            if (id == null) {
+                statusLabel.text = "That is not a valid avatar UUID."
+            } else {
+                openConversation(id)
+            }
+        }
+        friendImButton.addActionListener {
+            friendsList.selectedValue?.let { openConversation(it.id) }
+                ?: run { statusLabel.text = "Pick a friend first." }
+        }
+        friendTeleportButton.addActionListener {
+            val f = friendsList.selectedValue
+            if (f == null) statusLabel.text = "Pick a friend first." else offerTeleportTo(f.id)
+        }
+        friendRequestButton.addActionListener {
+            val id = parseUuid(friendUuidField.text)
+            if (id == null) {
+                statusLabel.text = "Enter a valid avatar UUID for the friend request."
+            } else {
+                sendFriendRequestTo(id, friendMessageField.text)
+            }
+        }
+        nearbyImButton.addActionListener {
+            nearbyList.selectedValue?.let { openConversation(it.id) }
+                ?: run { statusLabel.text = "Pick someone nearby first." }
+        }
+        nearbyFriendButton.addActionListener {
+            val a = nearbyList.selectedValue
+            if (a == null) statusLabel.text = "Pick someone nearby first." else sendFriendRequestTo(a.id, "Would you like to be my friend?")
+        }
+        nearbyTeleportButton.addActionListener {
+            val a = nearbyList.selectedValue
+            if (a == null) statusLabel.text = "Pick someone nearby first." else offerTeleportTo(a.id)
+        }
+        acceptOfferButton.addActionListener {
+            val offer = offersList.selectedValue
+            if (offer == null) {
+                statusLabel.text = "Pick an offer first."
+            } else {
+                runSessionAction("${offerKindLabel(offer)} accepted") { session.acceptOffer(offer) }
+            }
+        }
+        declineOfferButton.addActionListener {
+            val offer = offersList.selectedValue
+            if (offer == null) {
+                statusLabel.text = "Pick an offer first."
+            } else {
+                runSessionAction("${offerKindLabel(offer)} declined") { session.declineOffer(offer) }
+            }
+        }
+        refreshBalanceButton.addActionListener {
+            runSessionAction("Balance refresh requested") { session.refreshBalance() }
+        }
         logoutButton.addActionListener {
             logoutButton.isEnabled = false
             sayButton.isEnabled = false
@@ -249,7 +522,9 @@ class SessionWindow(private val loginResult: LoginResult) {
                 }
             }
         }
+    }
 
+    private fun collectSession() {
         appScope.launch {
             try {
                 session.connect(loginResult)
@@ -272,29 +547,208 @@ class SessionWindow(private val loginResult: LoginResult) {
                 }
             }
         }
-        appScope.launch {
-            session.region.collect { SwingUtilities.invokeLater { updateHeader() } }
-        }
-        appScope.launch {
-            session.balance.collect { SwingUtilities.invokeLater { updateHeader() } }
-        }
+        appScope.launch { session.region.collect { SwingUtilities.invokeLater { updateHeader() } } }
+        appScope.launch { session.balance.collect { SwingUtilities.invokeLater { updateHeader() } } }
         appScope.launch {
             session.chat.collect { entries ->
-                val fresh = entries.filter { it.id !in shownChatIds }
-                if (fresh.isEmpty()) return@collect
-                shownChatIds.addAll(fresh.map { it.id })
                 SwingUtilities.invokeLater {
-                    for (entry in fresh) {
-                        val line = when (entry.kind) {
-                            ChatKind.SYSTEM -> entry.text
-                            else -> "${entry.fromName}: ${entry.text}"
-                        }
-                        chatArea.append(line + "\n")
-                    }
-                    chatArea.caretPosition = chatArea.document.length
+                    appendFreshLocalEntries(entries)
+                    rebuildConversations()
                 }
             }
         }
+        appScope.launch {
+            session.friends.collect { friends ->
+                SwingUtilities.invokeLater {
+                    rebuildFriends(friends)
+                    rebuildConversations()
+                }
+            }
+        }
+        appScope.launch {
+            session.nearby.collect { nearby ->
+                SwingUtilities.invokeLater {
+                    rebuildNearby(nearby)
+                    rebuildConversations()
+                }
+            }
+        }
+        appScope.launch {
+            session.offers.collect { offers ->
+                SwingUtilities.invokeLater { rebuildOffers(offers) }
+            }
+        }
+        appScope.launch {
+            session.groups.collect { groups ->
+                SwingUtilities.invokeLater {
+                    groupsModel.clear()
+                    groups.forEach { groupsModel.addElement(it) }
+                }
+            }
+        }
+        appScope.launch {
+            session.notices.collect { notice ->
+                val text = when (notice) {
+                    is ViewerNotice.Teleport -> notice.text
+                    is ViewerNotice.Disconnected -> "Disconnected: ${notice.reason}"
+                    is ViewerNotice.Error -> notice.text
+                }
+                SwingUtilities.invokeLater {
+                    statusLabel.text = text
+                    appendLocalLine(text, systemAttrs)
+                }
+            }
+        }
+    }
+
+    // ---- local chat ------------------------------------------------------------
+
+    private fun appendLocalLine(text: String, attrs: SimpleAttributeSet) {
+        val doc = localChatPane.styledDocument
+        runCatching { doc.insertString(doc.length, text + "\n", attrs) }
+        localChatPane.caretPosition = doc.length
+    }
+
+    private fun appendFreshLocalEntries(entries: List<ChatEntry>) {
+        val fresh = entries.filter { it.kind != ChatKind.IM && it.id !in shownLocalIds }
+        if (fresh.isEmpty()) return
+        shownLocalIds.addAll(fresh.map { it.id })
+        for (entry in fresh) {
+            val attrs = when (entry.kind) {
+                ChatKind.SYSTEM -> systemAttrs
+                ChatKind.OBJECT_IM -> objectAttrs
+                else -> normalAttrs
+            }
+            appendLocalLine(formatLocalChatLine(entry), attrs)
+        }
+    }
+
+    // ---- IM conversations --------------------------------------------------------
+
+    private fun openConversation(partner: UUID) {
+        manualPartners += partner
+        selectedPartner = partner
+        rebuildConversations()
+        tabs.selectedIndex = tabs.indexOfTab("Messages")
+        imField.requestFocusInWindow()
+    }
+
+    private fun rebuildConversations() {
+        val entries = session.chat.value
+        val friends = session.friends.value
+        val nearby = session.nearby.value
+        var summaries = conversationSummaries(entries, friends, nearby)
+        val have = summaries.map { it.partnerId }.toSet()
+        val extras = manualPartners.filter { it !in have }.map { p ->
+            ConversationSummary(p, conversationDisplayName(p, emptyList(), friends, nearby), "", 0L, 0)
+        }
+        summaries = summaries + extras
+        updatingConversations = true
+        try {
+            conversationModel.clear()
+            summaries.forEach { conversationModel.addElement(it) }
+            val sel = selectedPartner
+            if (sel != null) {
+                val idx = summaries.indexOfFirst { it.partnerId == sel }
+                if (idx >= 0) conversationList.selectedIndex = idx
+            }
+        } finally {
+            updatingConversations = false
+        }
+        renderImTranscript()
+    }
+
+    private fun renderImTranscript() {
+        val doc = imTranscript.styledDocument
+        runCatching {
+            doc.remove(0, doc.length)
+            val partner = selectedPartner
+            if (partner == null) {
+                doc.insertString(0, "Pick a conversation, or open one by avatar UUID.\n", systemAttrs)
+                return
+            }
+            val entries = groupImConversations(session.chat.value)[partner].orEmpty()
+            if (entries.isEmpty()) {
+                doc.insertString(0, "No messages yet — say hello.\n", systemAttrs)
+                return
+            }
+            for (entry in entries) {
+                doc.insertString(
+                    doc.length,
+                    formatImLine(entry, loginResult.fullName) + "\n",
+                    if (entry.outgoing) outgoingAttrs else normalAttrs,
+                )
+            }
+            imTranscript.caretPosition = doc.length
+        }
+    }
+
+    // ---- friends / nearby / offers -------------------------------------------------
+
+    private fun rebuildFriends(friends: List<Friend>) {
+        val selectedId = friendsList.selectedValue?.id
+        friendsModel.clear()
+        friends.forEach { friendsModel.addElement(it) }
+        if (selectedId != null) {
+            val idx = (0 until friendsModel.size()).firstOrNull { friendsModel.getElementAt(it).id == selectedId }
+            if (idx != null) friendsList.selectedIndex = idx
+        }
+    }
+
+    private fun rebuildNearby(nearby: List<NearbyAvatar>) {
+        val selectedId = nearbyList.selectedValue?.id
+        nearbyModel.clear()
+        nearby.forEach { nearbyModel.addElement(it) }
+        if (selectedId != null) {
+            val idx = (0 until nearbyModel.size()).firstOrNull { nearbyModel.getElementAt(it).id == selectedId }
+            if (idx != null) nearbyList.selectedIndex = idx
+        }
+    }
+
+    private fun rebuildOffers(offers: List<PendingOffer>) {
+        val selected = offersList.selectedValue
+        offersModel.clear()
+        offers.forEach { offersModel.addElement(it) }
+        if (selected != null) {
+            val idx = (0 until offersModel.size()).firstOrNull { offersModel.getElementAt(it) == selected }
+            if (idx != null) offersList.selectedIndex = idx
+        }
+        if (offersTabIndex >= 0) {
+            tabs.setTitleAt(offersTabIndex, if (offers.isEmpty()) "Offers" else "Offers (${offers.size})")
+        }
+        updateOfferDetail()
+    }
+
+    private fun updateOfferDetail() {
+        val offer = offersList.selectedValue
+        offerDetailArea.text = when (offer) {
+            null -> "Friend requests and teleport offers land here. Pick one to see its message, then Accept or Decline."
+            is PendingOffer.Friend ->
+                "Friend request from ${offer.fromName}\n\n${offer.text}\n\nAccepting adds them to your friends and sends a calling card, as the core does it."
+            is PendingOffer.Lure ->
+                "Teleport offer from ${offer.fromName}\n\n${offer.text}\n\nAccepting starts the teleport to where they are."
+        }
+    }
+
+    // ---- actions ----------------------------------------------------------------------
+
+    private fun runSessionAction(doneStatus: String, action: () -> Unit) {
+        try {
+            action()
+            statusLabel.text = doneStatus
+        } catch (e: Exception) {
+            statusLabel.text = "Could not: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    private fun sendFriendRequestTo(id: UUID, message: String) {
+        runSessionAction("Friend request sent") {
+            session.sendFriendRequest(id, message.trim().ifEmpty { "Would you like to be my friend?" })
+        }
+    }
+
+    private fun offerTeleportTo(id: UUID) {
+        runSessionAction("Teleport offer sent") { session.offerTeleport(id) }
     }
 
     private fun updateHeader() {
@@ -315,6 +769,22 @@ class SessionWindow(private val loginResult: LoginResult) {
             sayField.text = ""
         } catch (e: Exception) {
             statusLabel.text = "Could not send: ${e.message ?: "not connected"}"
+        }
+    }
+
+    private fun sendIm() {
+        val partner = selectedPartner
+        val text = imField.text
+        if (partner == null) {
+            statusLabel.text = "Pick or open a conversation first."
+            return
+        }
+        if (text.isBlank()) return
+        try {
+            session.sendInstantMessage(partner, text)
+            imField.text = ""
+        } catch (e: Exception) {
+            statusLabel.text = "Could not send IM: ${e.message ?: "not connected"}"
         }
     }
 }

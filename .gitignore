@@ -17,3 +17,7 @@ TestResults/
 .DS_Store
 Thumbs.db
 Desktop.ini
+
+# Bridge app build outputs (app/build.sh)
+app/build/
+app/.deps/

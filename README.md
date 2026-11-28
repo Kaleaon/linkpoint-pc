@@ -41,21 +41,28 @@ design lands there first.
    **functional bridge**: it proves login, session and local chat on
    Windows now. It is not the native shell, and it does not pretend to
    be.
-2. **M2 — Chat, IM and friends presence** built out in full.
+2. **M2 — Chat, IM and friends presence** built out in the bridge app:
+   timestamped local chat with system lines styled apart, IM
+   conversations (list + per-person panes), friends with live presence,
+   friend requests sent and answered, nearby people, teleport offers
+   accepted/declined, groups list, and the L$ balance with refresh.
+   What the core does not have stays honestly absent: no group chat,
+   no per-conversation unread counts, no remove-friend/rights/mute,
+   no payments, and item offers are not actionable yet.
 3. **M3 — 3D scene + Filament rendering** in the native C++/WinUI shell
    over the base DLL, which then becomes the app.
 4. **M4 — Inventory, appearance and voice parity** with a full viewer.
 
 ## Status
 
-M1 landed Nov 28, 2026: the bridge app in `app/` compiles clean
-(0 errors, standalone kotlinc against linkpoint-base) and its
-non-network selftest passes 21/21. The portable Windows package has
-been built and handed to Joe. Not yet verified anywhere: the Windows
-run itself and a live grid login — the build sandbox cannot hold a
-grid session and holds no credentials, so Joe's run on his PC is the
-first real login test. The native shell has no code yet; it starts at
-M3.
+M1 landed Nov 28, 2026, and Joe verified it the same day: the portable
+package ran on his Windows PC and completed a **live grid login** —
+the first live-grid proof of the linkpoint-base core. M2 landed right
+behind it: the bridge app in `app/` compiles clean (0 errors,
+standalone kotlinc against linkpoint-base) and its non-network
+selftest passes 47/47 (21 M1 checks + 26 M2 checks). The M2 portable
+package has been built and handed to Joe; its Windows run is his next
+test. The native shell has no code yet; it starts at M3.
 
 ## Licence
 

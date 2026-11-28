@@ -1,4 +1,4 @@
-# app/ — Milestone 1 bridge app
+# app/ — Milestone 1+2 bridge app
 
 A small Kotlin/Swing front-end over the linkpoint-base core
 (`LoginClient` + `ViewerSession` from base-seed's `commonMain`/`jvmMain` —
@@ -22,23 +22,40 @@ be that shell.
 - Session window: agent name, region name and balance from the session's
   StateFlows, a local-chat view fed by `ViewerSession.chat`, a say box
   wired to `ViewerSession.sendChat`, and a clean `logout()`.
+- Milestone 2 (chat/social), all wired to the core's real session APIs:
+  local chat with timestamps and system lines styled apart; IM
+  conversations grouped app-side by partner (list + per-person panes,
+  open-by-UUID, IM buttons on the Friends and Nearby tabs); friends list
+  with live presence from the session's `OnlineStatus` handling, friend
+  requests sent by UUID and incoming offers accepted/declined; nearby
+  people with distances; teleport offers accepted/declined; groups list;
+  balance display with a refresh button. Honest gaps, not faked: the
+  core has no group chat (groups are list-only), no per-conversation
+  unread counts or typing indicators, no remove-friend/rights/mute, no
+  payments or transaction history, and incoming item offers arrive as
+  system text only, not actionable offers.
 - The password is held only in memory during a login call; the core
   hashes it (`$1$` + MD5 of the first 16 characters) before anything goes
   on the wire. It is never stored or logged. The settings file
   (`linkpoint-pc.properties`, next to the app) holds grid, user name,
   device id and the MFA device hash only.
-- `--selftest`: 21 non-network checks (grid selection, name parsing,
+- `--selftest`: 47 non-network checks (grid selection, name parsing,
   password hashing, login-request construction through the real core,
-  MFA failure mapping, config round-trip) printing PASS/FAIL and ending
-  in `ALL CHECKS PASSED`.
+  MFA failure mapping, config round-trip, plus the M2 helpers: IM
+  grouping, conversation summaries and display names, line formatting,
+  presence/friend/nearby/offer labels, UUID parsing) printing PASS/FAIL
+  and ending in `ALL CHECKS PASSED`.
 
 ## Build
 
 `./build.sh` — standalone kotlinc 2.4.21 + JDK 21 against a base-seed
-checkout; dependency jars are the exact versions linkpoint-base declares
-(kotlinx-coroutines 1.10.2, kotlinx-serialization 1.8.1). Verified in the
-build sandbox: compile 0 errors, selftest 21/21.
+checkout (pass `BASE_SEED=` if the checkout is not where the script's
+default arithmetic looks); dependency jars are the exact versions
+linkpoint-base declares (kotlinx-coroutines 1.10.2,
+kotlinx-serialization 1.8.1). Verified in the build sandbox: compile
+0 errors, selftest 47/47.
 
-A live grid login has NOT been verified in the sandbox (its loopback is
-restricted and it holds no credentials) — the first real login test is
-Joe's run of the portable package on his PC.
+The sandbox cannot hold a grid session, but Joe's run of the M1
+portable package on his Windows PC completed a live grid login on
+Nov 28, 2026 — the core's first live-grid proof. The M2 package's own
+Windows run is his next test.
