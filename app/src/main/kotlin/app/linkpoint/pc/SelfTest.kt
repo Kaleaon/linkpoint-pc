@@ -7,6 +7,8 @@ import app.linkpoint.core.login.LoginRequest
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.Friend
+import app.linkpoint.core.model.InventoryFolder
+import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.model.NearbyAvatar
 import app.linkpoint.core.model.PendingOffer
 import app.linkpoint.core.audio.Listener
@@ -872,6 +874,103 @@ object SelfTest {
                 app.linkpoint.core.mute.MuteType.RESIDENT, alice, "Alice A", app.linkpoint.core.mute.MuteFlags.ALL,
             )
             check("mute line names kind and resident", muteLine(mute) == "Resident: Alice A")
+
+            // Inventory helpers: tree building, filtering, and item line formatting (pure, no session).
+            val invRootId = Uuid.fromString("66666666-6666-6666-6666-666666666661")
+            val invClothingId = Uuid.fromString("66666666-6666-6666-6666-666666666662")
+            val invObjectsId = Uuid.fromString("66666666-6666-6666-6666-666666666663")
+            val invShirtsId = Uuid.fromString("66666666-6666-6666-6666-666666666664")
+            val invUnknownId = Uuid.fromString("66666666-6666-6666-6666-666666666669")
+            val fRoot = InventoryFolder(invRootId, null, "My Inventory", 8, 1)
+            val fObjects = InventoryFolder(invObjectsId, invRootId, "Objects", 6, 1)
+            val fClothing = InventoryFolder(invClothingId, invRootId, "Clothing", 5, 1)
+            val fShirts = InventoryFolder(invShirtsId, invClothingId, "Shirts", -1, 1)
+            val iRedShirt = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777771"), invShirtsId, "Red Shirt",
+                5, 5, "a red shirt", null, ownerMask = PERM_MODIFY or PERM_COPY,
+            )
+            val iBlueShirt = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777772"), invShirtsId, "Blue Shirt",
+                5, 5, "", null, ownerMask = 0x7FFFFFFF,
+            )
+            val iChair = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777773"), invObjectsId, "Wooden Chair",
+                6, 6, "oak", null, ownerMask = PERM_TRANSFER,
+            )
+            val iOrphan = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777774"), invUnknownId, "Stray Texture",
+                0, 0, "", null,
+            )
+            val invTree = buildInventoryTree(
+                listOf(fObjects, fShirts, fRoot, fClothing),
+                listOf(iRedShirt, iBlueShirt, iChair, iOrphan),
+                invRootId,
+            )
+            check("inventory tree: empty folders build empty tree",
+                buildInventoryTree(emptyList(), listOf(iChair)).isEmpty())
+            check("inventory tree: attaches children sorted by name under root",
+                invTree.size == 1 && invTree[0].folder.id == invRootId &&
+                    invTree[0].children.map { it.folder.name } == listOf("Clothing", "Objects"))
+            val shirtsNode = invTree[0].children[0].children.single()
+            check("inventory tree: attaches items sorted by name to their folder",
+                shirtsNode.folder.id == invShirtsId &&
+                    shirtsNode.items.map { it.name } == listOf("Blue Shirt", "Red Shirt"))
+            val cycA = Uuid.fromString("88888888-8888-8888-8888-888888888881")
+            val cycB = Uuid.fromString("88888888-8888-8888-8888-888888888882")
+            val cycTree = buildInventoryTree(
+                listOf(
+                    InventoryFolder(cycA, cycB, "Cycle A", -1, 1),
+                    InventoryFolder(cycB, cycA, "Cycle B", -1, 1),
+                ),
+                emptyList(),
+            )
+            check("inventory tree: breaks parent cycles cleanly",
+                cycTree.size == 1 && cycTree[0].children.size == 1)
+            val folderMap = listOf(fRoot, fClothing, fObjects, fShirts).associateBy { it.id }
+            check("inventory tree: descendant check blocks self and child moves",
+                isFolderDescendantOrSelf(folderMap, invClothingId, invClothingId) &&
+                    isFolderDescendantOrSelf(folderMap, invClothingId, invShirtsId) &&
+                    !isFolderDescendantOrSelf(folderMap, invClothingId, invObjectsId))
+            check("inventory tree: flattenFolderChoices builds slash paths",
+                flattenFolderChoices(invTree).any { it.id == invShirtsId && it.path == "My Inventory / Clothing / Shirts" })
+
+            // Inventory filtering by name.
+            check("inventory filter: blank query keeps tree unchanged",
+                filterInventoryTree(invTree, "   ") == invTree)
+            val redOnly = filterInventoryTree(invTree, "red")
+            check("inventory filter: item match preserves ancestor path and drops non-matches",
+                redOnly.size == 1 &&
+                    redOnly[0].children.map { it.folder.name } == listOf("Clothing") &&
+                    redOnly[0].children[0].children.single().items.map { it.name } == listOf("Red Shirt"))
+            val objectsMatch = filterInventoryTree(invTree, "OBJECTS")
+            check("inventory filter: folder name match is case-insensitive and retains folder items",
+                objectsMatch.size == 1 &&
+                    objectsMatch[0].children.map { it.folder.name } == listOf("Objects") &&
+                    objectsMatch[0].children[0].items.map { it.name } == listOf("Wooden Chair"))
+            check("inventory filter: non-matching query empties tree",
+                filterInventoryTree(invTree, "nonexistent-xyz").isEmpty())
+            check("inventory filter: flat item filter matches case-insensitively",
+                filterInventoryItems(listOf(iRedShirt, iBlueShirt, iChair), "SHIRT").map { it.name } ==
+                    listOf("Red Shirt", "Blue Shirt"))
+
+            // Inventory item and folder line formatting.
+            check("inventory line: full-perm item shows name, type and M/C/T",
+                inventoryItemLine(iBlueShirt) == "Blue Shirt [Clothing] (M/C/T)")
+            check("inventory line: partial-perm item shows granted rights",
+                inventoryItemLine(iRedShirt) == "Red Shirt [Clothing] (M/C)")
+            check("inventory line: transfer-only object shows T",
+                inventoryItemLine(iChair) == "Wooden Chair [Object] (T)")
+            check("inventory line: zero mask omits permissions suffix",
+                inventoryItemLine(iOrphan) == "Stray Texture [Texture]")
+            val blankItem = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777775"), invObjectsId, "  ",
+                99, -1, "", null,
+            )
+            check("inventory line: blank name falls back to UUID and unknown type shows code",
+                inventoryItemLine(blankItem) == "77777777-7777-7777-7777-777777777775 [Type 99]")
+            check("inventory folder line: shows count only when loaded",
+                inventoryFolderLine(fObjects, loaded = true, itemCount = 3) == "Objects (3)" &&
+                    inventoryFolderLine(fObjects, loaded = false, itemCount = 0) == "Objects")
         }
 
         // ---- Milestone 6.0.1: logout teardown is quiet (Joe's 6.0.0 log) ----

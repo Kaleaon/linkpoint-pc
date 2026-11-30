@@ -1,0 +1,762 @@
+package app.linkpoint.pc
+
+import app.linkpoint.base.Uuid
+import app.linkpoint.core.ViewerSession
+import app.linkpoint.core.model.ConnectionState
+import app.linkpoint.core.model.InventoryFolder
+import app.linkpoint.core.model.InventoryItem
+import app.linkpoint.core.model.InventoryState
+import java.awt.BorderLayout
+import java.awt.Component
+import java.awt.Dimension
+import java.awt.FlowLayout
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
+import javax.swing.DefaultListCellRenderer
+import javax.swing.DefaultListModel
+import javax.swing.JButton
+import javax.swing.JLabel
+import javax.swing.JList
+import javax.swing.JOptionPane
+import javax.swing.JPanel
+import javax.swing.JScrollPane
+import javax.swing.JSplitPane
+import javax.swing.JTextField
+import javax.swing.JTree
+import javax.swing.ListSelectionModel
+import javax.swing.SwingUtilities
+import javax.swing.event.DocumentEvent
+import javax.swing.event.DocumentListener
+import javax.swing.tree.DefaultMutableTreeNode
+import javax.swing.tree.DefaultTreeCellRenderer
+import javax.swing.tree.DefaultTreeModel
+import javax.swing.tree.TreePath
+import javax.swing.tree.TreeSelectionModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+/**
+ * Inventory (Milestone 6+) — pure tree/filter/formatting helpers and the Swing
+ * [InventoryPanel] over the core's real [ViewerSession] inventory state and
+ * mutation APIs.
+ *
+ * The pure helpers below have no Swing or session dependency and are exercised
+ * directly by `--selftest`.
+ */
+
+/** Second Life permission mask bits (llpermissionsflags.h) carried in [InventoryItem.ownerMask]. */
+const val PERM_TRANSFER = 0x00002000
+const val PERM_MODIFY = 0x00004000
+const val PERM_COPY = 0x00008000
+
+/** A folder node in the assembled inventory tree, with sorted child folders and items. */
+data class InventoryTreeNode(
+    val folder: InventoryFolder,
+    val children: List<InventoryTreeNode>,
+    val items: List<InventoryItem>,
+)
+
+/** One slash-separated folder choice for move/copy destination pickers. */
+data class FolderChoice(val id: Uuid, val path: String) {
+    override fun toString(): String = path
+}
+
+/** Human-readable name for a Second Life asset type code ([InventoryItem.assetType]). */
+fun inventoryAssetTypeLabel(assetType: Int): String = when (assetType) {
+    0 -> "Texture"
+    1 -> "Sound"
+    2 -> "Calling card"
+    3 -> "Landmark"
+    5 -> "Clothing"
+    6 -> "Object"
+    7 -> "Notecard"
+    10 -> "Script"
+    13 -> "Body part"
+    20 -> "Animation"
+    21 -> "Gesture"
+    24 -> "Link"
+    25 -> "Folder link"
+    49 -> "Mesh"
+    56 -> "Settings"
+    57 -> "Material"
+    else -> "Type $assetType"
+}
+
+/**
+ * Short permission summary for a Second Life permission bitmask (such as
+ * [InventoryItem.ownerMask]): `M` modify, `C` copy, `T` transfer, `"none"` when
+ * a non-zero mask grants none of those three, or `""` when [mask] is 0.
+ */
+fun formatPermissionMask(mask: Int): String {
+    if (mask == 0) return ""
+    val parts = mutableListOf<String>()
+    if (mask and PERM_MODIFY != 0) parts += "M"
+    if (mask and PERM_COPY != 0) parts += "C"
+    if (mask and PERM_TRANSFER != 0) parts += "T"
+    return if (parts.isEmpty()) "none" else parts.joinToString("/")
+}
+
+/** One item row's display text: name, asset type, and owner permissions summary when carried. */
+fun inventoryItemLine(item: InventoryItem): String {
+    val name = item.name.ifBlank { item.id.toString() }
+    val type = inventoryAssetTypeLabel(item.assetType)
+    val perms = formatPermissionMask(item.ownerMask)
+    return if (perms.isEmpty()) "$name [$type]" else "$name [$type] ($perms)"
+}
+
+/** One folder row's display text: name, plus item count once its contents have been loaded. */
+fun inventoryFolderLine(folder: InventoryFolder, loaded: Boolean, itemCount: Int): String {
+    val name = folder.name.ifBlank { folder.id.toString() }
+    return if (loaded) "$name ($itemCount)" else name
+}
+
+/**
+ * Build a sorted folder tree from flat [folders] and [items] collections.
+ *
+ * Top-level roots are folders whose parent is null, [Uuid.ZERO], themselves, or
+ * absent from [folders]; if [rootId] is among them it is placed first. Parent
+ * cycles are broken safely so malformed trees cannot loop infinitely, and any
+ * folders in a rootless cycle are still surfaced deterministically.
+ */
+fun buildInventoryTree(
+    folders: Collection<InventoryFolder>,
+    items: Collection<InventoryItem>,
+    rootId: Uuid? = null,
+): List<InventoryTreeNode> {
+    if (folders.isEmpty()) return emptyList()
+    val byId = folders.associateBy { it.id }
+    val childrenByParent = HashMap<Uuid, MutableList<InventoryFolder>>()
+    for (folder in byId.values) {
+        val parent = folder.parentId
+        if (parent != null && parent != Uuid.ZERO && parent != folder.id && parent in byId) {
+            childrenByParent.getOrPut(parent) { mutableListOf() }.add(folder)
+        }
+    }
+    val itemsByParent = items.groupBy { it.parentId }
+        .mapValues { (_, list) -> list.sortedWith(compareBy({ it.name.lowercase() }, { it.id.toString() })) }
+
+    val topFolders = byId.values
+        .filter { f ->
+            val p = f.parentId
+            p == null || p == Uuid.ZERO || p == f.id || p !in byId
+        }
+        .sortedWith(
+            compareBy<InventoryFolder>(
+                { if (rootId != null && it.id == rootId) 0 else 1 },
+                { it.name.lowercase() },
+                { it.id.toString() },
+            ),
+        )
+
+    val visited = HashSet<Uuid>()
+    fun buildNode(folder: InventoryFolder, ancestry: Set<Uuid>): InventoryTreeNode {
+        visited += folder.id
+        val nextAncestry = ancestry + folder.id
+        val childFolders = childrenByParent[folder.id]
+            .orEmpty()
+            .filter { it.id !in nextAncestry }
+            .sortedWith(compareBy({ it.name.lowercase() }, { it.id.toString() }))
+        return InventoryTreeNode(
+            folder = folder,
+            children = childFolders.map { buildNode(it, nextAncestry) },
+            items = itemsByParent[folder.id].orEmpty(),
+        )
+    }
+
+    val roots = mutableListOf<InventoryTreeNode>()
+    for (top in topFolders) {
+        if (top.id !in visited) roots += buildNode(top, emptySet())
+    }
+    val remaining = byId.values
+        .filter { it.id !in visited }
+        .sortedWith(compareBy({ it.name.lowercase() }, { it.id.toString() }))
+    for (folder in remaining) {
+        if (folder.id !in visited) roots += buildNode(folder, emptySet())
+    }
+    return roots
+}
+
+/** Build a folder tree directly from a core [InventoryState]. */
+fun buildInventoryTree(state: InventoryState): List<InventoryTreeNode> =
+    buildInventoryTree(state.folders.values, state.items.values.flatten(), state.rootId)
+
+/** Filter a flat list of items by case-insensitive substring match on [InventoryItem.name]. */
+fun filterInventoryItems(items: List<InventoryItem>, query: String): List<InventoryItem> {
+    val needle = query.trim()
+    if (needle.isEmpty()) return items
+    return items.filter { it.name.contains(needle, ignoreCase = true) }
+}
+
+/**
+ * Filter a folder tree by case-insensitive substring match on folder and item names.
+ *
+ * A folder is kept if its own name matches, if any of its items match, or if any
+ * descendant folder is kept. When a folder's own name matches, its direct items
+ * remain visible; otherwise only items matching [query] are retained.
+ */
+fun filterInventoryTree(roots: List<InventoryTreeNode>, query: String): List<InventoryTreeNode> {
+    val needle = query.trim()
+    if (needle.isEmpty()) return roots
+    fun filterNode(node: InventoryTreeNode): InventoryTreeNode? {
+        val folderMatches = node.folder.name.contains(needle, ignoreCase = true)
+        val matchingItems = filterInventoryItems(node.items, needle)
+        val matchingChildren = node.children.mapNotNull { filterNode(it) }
+        if (!folderMatches && matchingItems.isEmpty() && matchingChildren.isEmpty()) return null
+        val keptItems = if (folderMatches) node.items else matchingItems
+        return InventoryTreeNode(node.folder, matchingChildren, keptItems)
+    }
+    return roots.mapNotNull { filterNode(it) }
+}
+
+/**
+ * True when [candidateParentId] is [folderId] itself or lies inside [folderId]'s
+ * subtree in [folders]. Used to prevent moving a folder into itself or a descendant.
+ */
+fun isFolderDescendantOrSelf(
+    folders: Map<Uuid, InventoryFolder>,
+    folderId: Uuid,
+    candidateParentId: Uuid,
+): Boolean {
+    var cur: Uuid? = candidateParentId
+    val seen = HashSet<Uuid>()
+    while (cur != null && cur != Uuid.ZERO && seen.add(cur)) {
+        if (cur == folderId) return true
+        cur = folders[cur]?.parentId
+    }
+    return false
+}
+
+/** Flatten a folder tree into depth-first slash-separated paths for destination pickers. */
+fun flattenFolderChoices(roots: List<InventoryTreeNode>): List<FolderChoice> {
+    val out = mutableListOf<FolderChoice>()
+    fun walk(node: InventoryTreeNode, prefix: String) {
+        val name = node.folder.name.ifBlank { node.folder.id.toString() }
+        val path = if (prefix.isEmpty()) name else "$prefix / $name"
+        out += FolderChoice(node.folder.id, path)
+        for (child in node.children) walk(child, path)
+    }
+    for (root in roots) walk(root, "")
+    return out
+}
+
+/**
+ * Swing inventory browser wired to [ViewerSession.inventory] and the session's
+ * real fetch/mutation methods (`fetchInventoryFolder`, `createInventoryFolder`,
+ * `renameInventoryFolder`, `renameInventoryItem`, `moveInventoryFolder`,
+ * `moveInventoryItem`, `copyInventoryItem`, `deleteInventoryFolder`,
+ * `deleteInventoryItem`).
+ */
+class InventoryPanel(
+    private val session: ViewerSession,
+    private val onStatus: (String) -> Unit = {},
+) : JPanel(BorderLayout()) {
+
+    private data class FolderTreeEntry(
+        val folder: InventoryFolder,
+        val loaded: Boolean,
+        val itemCount: Int,
+    )
+
+    private val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private val filterField = JTextField()
+    private val clearFilterButton = JButton("Clear")
+    private val fetchFolderButton = JButton("Fetch folder")
+
+    private val treeModel = DefaultTreeModel(DefaultMutableTreeNode("Inventory"))
+    private val folderTree = JTree(treeModel)
+
+    private val itemModel = DefaultListModel<InventoryItem>()
+    private val itemList = JList(itemModel)
+    private val detailLabel = JLabel("Pick a folder to inspect its contents.")
+
+    private val newFolderButton = JButton("New folder")
+    private val renameButton = JButton("Rename")
+    private val moveButton = JButton("Move…")
+    private val copyItemButton = JButton("Copy item…")
+    private val deleteButton = JButton("Delete")
+    private val statusLabel = JLabel(" ")
+
+    private var currentState: InventoryState = session.inventory.value
+    private var displayedItemsByFolder: Map<Uuid, List<InventoryItem>> = emptyMap()
+    private var selectedFolderId: Uuid? = null
+    private var rebuildingTree = false
+    private val inFlightFetches = HashSet<Uuid>()
+
+    init {
+        val filterRow = JPanel(BorderLayout(6, 0))
+        filterRow.add(JLabel("Filter:"), BorderLayout.WEST)
+        filterRow.add(filterField, BorderLayout.CENTER)
+        val filterRight = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0))
+        filterRight.add(clearFilterButton)
+        filterRight.add(fetchFolderButton)
+        filterRow.add(filterRight, BorderLayout.EAST)
+
+        folderTree.isRootVisible = false
+        folderTree.showsRootHandles = true
+        folderTree.selectionModel.selectionMode = TreeSelectionModel.SINGLE_TREE_SELECTION
+        folderTree.cellRenderer = object : DefaultTreeCellRenderer() {
+            override fun getTreeCellRendererComponent(
+                tree: JTree, value: Any?, sel: Boolean, expanded: Boolean, leaf: Boolean, row: Int, hasFocus: Boolean,
+            ): Component {
+                val c = super.getTreeCellRendererComponent(tree, value, sel, expanded, leaf, row, hasFocus)
+                val node = value as? DefaultMutableTreeNode
+                val entry = node?.userObject as? FolderTreeEntry
+                if (entry != null) {
+                    text = inventoryFolderLine(entry.folder, entry.loaded, entry.itemCount)
+                }
+                return c
+            }
+        }
+        folderTree.addTreeSelectionListener {
+            if (rebuildingTree) return@addTreeSelectionListener
+            val folder = selectedTreeFolder()
+            selectedFolderId = folder?.id
+            itemList.clearSelection()
+            refreshItemList()
+            updateButtons()
+            if (folder != null && folder.id !in currentState.loaded) {
+                triggerFetch(folder.id, automatic = true)
+            }
+        }
+        // Clicking the tree again when the same folder is already selected lets
+        // the user clear item selection and target the folder for Rename/Move/Delete.
+        folderTree.addMouseListener(object : MouseAdapter() {
+            override fun mousePressed(e: MouseEvent) {
+                if (itemList.selectedIndex >= 0) {
+                    itemList.clearSelection()
+                    updateButtons()
+                }
+            }
+        })
+
+        itemList.selectionMode = ListSelectionModel.SINGLE_SELECTION
+        itemList.cellRenderer = object : DefaultListCellRenderer() {
+            override fun getListCellRendererComponent(
+                list: JList<*>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean,
+            ): Component {
+                val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
+                (value as? InventoryItem)?.let { text = inventoryItemLine(it) }
+                return c
+            }
+        }
+        itemList.addListSelectionListener { e ->
+            if (!e.valueIsAdjusting) {
+                updateDetailLabel()
+                updateButtons()
+            }
+        }
+
+        val leftPane = JScrollPane(folderTree).apply { preferredSize = Dimension(280, 0) }
+        val rightPane = JPanel(BorderLayout())
+        rightPane.add(JScrollPane(itemList), BorderLayout.CENTER)
+        rightPane.add(detailLabel, BorderLayout.SOUTH)
+        val split = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, leftPane, rightPane)
+        split.dividerLocation = 280
+
+        val actions = JPanel(FlowLayout(FlowLayout.LEFT))
+        actions.add(newFolderButton)
+        actions.add(renameButton)
+        actions.add(moveButton)
+        actions.add(copyItemButton)
+        actions.add(deleteButton)
+        val south = JPanel(BorderLayout())
+        south.add(actions, BorderLayout.NORTH)
+        south.add(statusLabel, BorderLayout.SOUTH)
+
+        add(filterRow, BorderLayout.NORTH)
+        add(split, BorderLayout.CENTER)
+        add(south, BorderLayout.SOUTH)
+
+        wireControls()
+        applyState(currentState)
+        collectInventory()
+    }
+
+    private fun wireControls() {
+        filterField.document.addDocumentListener(object : DocumentListener {
+            override fun insertUpdate(e: DocumentEvent) = rebuildTree()
+            override fun removeUpdate(e: DocumentEvent) = rebuildTree()
+            override fun changedUpdate(e: DocumentEvent) = rebuildTree()
+        })
+        clearFilterButton.addActionListener {
+            filterField.text = ""
+            filterField.requestFocusInWindow()
+        }
+        fetchFolderButton.addActionListener {
+            val folderId = selectedFolderId ?: currentState.rootId
+            if (folderId == null) {
+                reportStatus("Pick a folder to fetch.")
+            } else {
+                triggerFetch(folderId, automatic = false)
+            }
+        }
+        newFolderButton.addActionListener { onNewFolder() }
+        renameButton.addActionListener { onRename() }
+        moveButton.addActionListener { onMove() }
+        copyItemButton.addActionListener { onCopyItem() }
+        deleteButton.addActionListener { onDelete() }
+    }
+
+    private fun collectInventory() {
+        panelScope.launch {
+            session.inventory.collect { state ->
+                SwingUtilities.invokeLater { applyState(state) }
+            }
+        }
+    }
+
+    private fun applyState(state: InventoryState) {
+        currentState = state
+        rebuildTree()
+    }
+
+    private fun selectedTreeFolder(): InventoryFolder? {
+        val node = folderTree.lastSelectedPathComponent as? DefaultMutableTreeNode ?: return null
+        return (node.userObject as? FolderTreeEntry)?.folder
+    }
+
+    private fun treePathFor(node: DefaultMutableTreeNode): TreePath {
+        val nodes = node.path
+        return TreePath(Array<Any>(nodes.size) { nodes[it] })
+    }
+
+    private fun rebuildTree() {
+        val expandedIds = HashSet<Uuid>()
+        for (row in 0 until folderTree.rowCount) {
+            if (folderTree.isExpanded(row)) {
+                val node = folderTree.getPathForRow(row)?.lastPathComponent as? DefaultMutableTreeNode
+                val entry = node?.userObject as? FolderTreeEntry
+                if (entry != null) expandedIds += entry.folder.id
+            }
+        }
+        val query = filterField.text
+        val filteredRoots = filterInventoryTree(buildInventoryTree(currentState), query)
+        val itemsIndex = HashMap<Uuid, List<InventoryItem>>()
+        val nodeMap = HashMap<Uuid, DefaultMutableTreeNode>()
+
+        fun toSwingNode(treeNode: InventoryTreeNode): DefaultMutableTreeNode {
+            itemsIndex[treeNode.folder.id] = treeNode.items
+            val entry = FolderTreeEntry(
+                folder = treeNode.folder,
+                loaded = treeNode.folder.id in currentState.loaded,
+                itemCount = treeNode.items.size,
+            )
+            val swingNode = DefaultMutableTreeNode(entry)
+            nodeMap[treeNode.folder.id] = swingNode
+            for (child in treeNode.children) {
+                swingNode.add(toSwingNode(child))
+            }
+            return swingNode
+        }
+
+        val swingRoot = DefaultMutableTreeNode("Inventory")
+        for (root in filteredRoots) {
+            swingRoot.add(toSwingNode(root))
+        }
+        displayedItemsByFolder = itemsIndex
+
+        rebuildingTree = true
+        try {
+            treeModel.setRoot(swingRoot)
+            treeModel.reload()
+            val filtering = query.isNotBlank()
+            if (filtering) {
+                for (node in nodeMap.values) {
+                    if (node.childCount > 0) folderTree.expandPath(treePathFor(node))
+                }
+            } else {
+                for (root in filteredRoots) {
+                    nodeMap[root.folder.id]?.let { folderTree.expandPath(treePathFor(it)) }
+                }
+                for (id in expandedIds) {
+                    nodeMap[id]?.let { folderTree.expandPath(treePathFor(it)) }
+                }
+            }
+            val selId = selectedFolderId
+            if (selId != null) {
+                val targetNode = nodeMap[selId]
+                if (targetNode != null) {
+                    folderTree.selectionPath = treePathFor(targetNode)
+                } else {
+                    selectedFolderId = null
+                }
+            }
+        } finally {
+            rebuildingTree = false
+        }
+
+        refreshItemList()
+        updateButtons()
+    }
+
+    private fun refreshItemList() {
+        val previousItemId = itemList.selectedValue?.id
+        val folderId = selectedFolderId
+        val items = if (folderId != null) displayedItemsByFolder[folderId].orEmpty() else emptyList()
+        itemModel.clear()
+        items.forEach { itemModel.addElement(it) }
+        if (previousItemId != null) {
+            val idx = items.indexOfFirst { it.id == previousItemId }
+            if (idx >= 0) itemList.selectedIndex = idx
+        }
+        updateDetailLabel()
+    }
+
+    private fun updateDetailLabel() {
+        val item = itemList.selectedValue
+        if (item != null) {
+            val desc = item.description.takeIf { it.isNotBlank() }?.let { " — $it" } ?: ""
+            detailLabel.text = "Item: ${inventoryItemLine(item)}$desc"
+            return
+        }
+        val folderId = selectedFolderId
+        if (folderId == null) {
+            detailLabel.text = if (currentState.folders.isEmpty()) {
+                "Inventory skeleton not loaded yet."
+            } else {
+                "Pick a folder to inspect its contents."
+            }
+            return
+        }
+        val folderName = currentState.folders[folderId]?.name?.ifBlank { folderId.toString() } ?: folderId.toString()
+        val count = itemModel.size()
+        detailLabel.text = when {
+            folderId in inFlightFetches -> "Folder: $folderName — fetching…"
+            folderId in currentState.loaded -> "Folder: $folderName — $count item(s)"
+            else -> "Folder: $folderName — not fetched yet (click Fetch folder to load)"
+        }
+    }
+
+    private fun updateButtons() {
+        val hasFolders = currentState.folders.isNotEmpty()
+        val folderId = selectedFolderId
+        val item = itemList.selectedValue
+        val isRoot = folderId != null && folderId == currentState.rootId
+
+        fetchFolderButton.isEnabled = folderId != null || currentState.rootId != null
+        newFolderButton.isEnabled = folderId != null || currentState.rootId != null
+        renameButton.isEnabled = item != null || folderId != null
+        moveButton.isEnabled = hasFolders && (item != null || (folderId != null && !isRoot))
+        copyItemButton.isEnabled = hasFolders && item != null
+        deleteButton.isEnabled = item != null || (folderId != null && !isRoot)
+    }
+
+    private fun triggerFetch(folderId: Uuid, automatic: Boolean) {
+        if (session.state.value != ConnectionState.CONNECTED) {
+            if (!automatic) reportStatus("Not connected.")
+            return
+        }
+        if (!inFlightFetches.add(folderId)) return
+        updateDetailLabel()
+        panelScope.launch {
+            try {
+                session.fetchInventoryFolder(folderId)
+                SwingUtilities.invokeLater {
+                    inFlightFetches.remove(folderId)
+                    updateDetailLabel()
+                    if (!automatic) reportStatus("Folder fetched.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.error("inventory fetch failed", e)
+                SwingUtilities.invokeLater {
+                    inFlightFetches.remove(folderId)
+                    updateDetailLabel()
+                    reportStatus("Could not fetch folder: ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        }
+    }
+
+    private fun runInventoryAction(actionName: String, doneStatus: String, block: suspend () -> Unit) {
+        panelScope.launch {
+            try {
+                block()
+                SwingUtilities.invokeLater { reportStatus(doneStatus) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.error("inventory $actionName failed", e)
+                SwingUtilities.invokeLater {
+                    reportStatus("Could not $actionName: ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        }
+    }
+
+    private fun onNewFolder() {
+        val parentId = selectedFolderId ?: currentState.rootId
+        if (parentId == null) {
+            reportStatus("Pick a parent folder first.")
+            return
+        }
+        val parentName = currentState.folders[parentId]?.name?.ifBlank { parentId.toString() } ?: "Inventory"
+        val name = JOptionPane.showInputDialog(
+            this,
+            "New folder name inside \"$parentName\":",
+            "New folder",
+            JOptionPane.PLAIN_MESSAGE,
+        )?.trim()
+        if (name.isNullOrEmpty()) return
+        runInventoryAction("create folder", "Created folder \"$name\".") {
+            session.createInventoryFolder(parentId, name)
+        }
+    }
+
+    private fun onRename() {
+        val item = itemList.selectedValue
+        if (item != null) {
+            val newName = JOptionPane.showInputDialog(
+                this,
+                "Rename item \"${item.name}\" to:",
+                item.name,
+            )?.trim()
+            if (newName.isNullOrEmpty() || newName == item.name) return
+            runInventoryAction("rename item", "Renamed item to \"$newName\".") {
+                session.renameInventoryItem(item.id, newName)
+            }
+            return
+        }
+        val folderId = selectedFolderId
+        val folder = folderId?.let { currentState.folders[it] }
+        if (folder == null) {
+            reportStatus("Pick a folder or item to rename.")
+            return
+        }
+        val newName = JOptionPane.showInputDialog(
+            this,
+            "Rename folder \"${folder.name}\" to:",
+            folder.name,
+        )?.trim()
+        if (newName.isNullOrEmpty() || newName == folder.name) return
+        runInventoryAction("rename folder", "Renamed folder to \"$newName\".") {
+            session.renameInventoryFolder(folder.id, newName)
+        }
+    }
+
+    private fun pickDestinationFolder(title: String, prompt: String, excludeFolderId: Uuid? = null): FolderChoice? {
+        val allChoices = flattenFolderChoices(buildInventoryTree(currentState))
+        val choices = if (excludeFolderId != null) {
+            allChoices.filterNot { isFolderDescendantOrSelf(currentState.folders, excludeFolderId, it.id) }
+        } else {
+            allChoices
+        }
+        if (choices.isEmpty()) {
+            reportStatus("No valid destination folder available.")
+            return null
+        }
+        return JOptionPane.showInputDialog(
+            this,
+            prompt,
+            title,
+            JOptionPane.PLAIN_MESSAGE,
+            null,
+            choices.toTypedArray(),
+            choices.first(),
+        ) as? FolderChoice
+    }
+
+    private fun onMove() {
+        val item = itemList.selectedValue
+        if (item != null) {
+            val dest = pickDestinationFolder("Move item", "Move \"${item.name}\" into:") ?: return
+            if (dest.id == item.parentId) {
+                reportStatus("\"${item.name}\" is already in that folder.")
+                return
+            }
+            runInventoryAction("move item", "Moved \"${item.name}\" to ${dest.path}.") {
+                session.moveInventoryItem(item.id, dest.id)
+            }
+            return
+        }
+        val folderId = selectedFolderId
+        val folder = folderId?.let { currentState.folders[it] }
+        if (folder == null) {
+            reportStatus("Pick a folder or item to move.")
+            return
+        }
+        if (folder.id == currentState.rootId) {
+            reportStatus("Cannot move the root inventory folder.")
+            return
+        }
+        val dest = pickDestinationFolder(
+            "Move folder",
+            "Move folder \"${folder.name}\" into:",
+            excludeFolderId = folder.id,
+        ) ?: return
+        if (dest.id == folder.parentId) {
+            reportStatus("\"${folder.name}\" is already in that folder.")
+            return
+        }
+        runInventoryAction("move folder", "Moved folder \"${folder.name}\" to ${dest.path}.") {
+            session.moveInventoryFolder(folder.id, dest.id)
+        }
+    }
+
+    private fun onCopyItem() {
+        val item = itemList.selectedValue
+        if (item == null) {
+            reportStatus("Pick an item to copy.")
+            return
+        }
+        val dest = pickDestinationFolder("Copy item", "Copy \"${item.name}\" into:") ?: return
+        runInventoryAction("copy item", "Copied \"${item.name}\" to ${dest.path}.") {
+            session.copyInventoryItem(item.id, dest.id)
+        }
+    }
+
+    private fun onDelete() {
+        val item = itemList.selectedValue
+        if (item != null) {
+            val go = JOptionPane.showConfirmDialog(
+                this,
+                "Delete item \"${item.name}\"?",
+                "Delete item",
+                JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.WARNING_MESSAGE,
+            )
+            if (go != JOptionPane.OK_OPTION) return
+            runInventoryAction("delete item", "Deleted item \"${item.name}\".") {
+                session.deleteInventoryItem(item.id)
+            }
+            return
+        }
+        val folderId = selectedFolderId
+        val folder = folderId?.let { currentState.folders[it] }
+        if (folder == null) {
+            reportStatus("Pick a folder or item to delete.")
+            return
+        }
+        if (folder.id == currentState.rootId) {
+            reportStatus("Cannot delete the root inventory folder.")
+            return
+        }
+        val go = JOptionPane.showConfirmDialog(
+            this,
+            "Delete folder \"${folder.name}\" and its contents?",
+            "Delete folder",
+            JOptionPane.OK_CANCEL_OPTION,
+            JOptionPane.WARNING_MESSAGE,
+        )
+        if (go != JOptionPane.OK_OPTION) return
+        runInventoryAction("delete folder", "Deleted folder \"${folder.name}\".") {
+            session.deleteInventoryFolder(folder.id)
+        }
+    }
+
+    private fun reportStatus(message: String) {
+        statusLabel.text = message
+        onStatus(message)
+    }
+
+    /** Cancel background coroutines when the session window closes or logs out. */
+    fun stop() {
+        panelScope.cancel()
+    }
+}

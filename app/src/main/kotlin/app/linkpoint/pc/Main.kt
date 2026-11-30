@@ -375,6 +375,9 @@ class SessionWindow(
     private val muteAddButton = JButton("Mute")
     private val muteRemoveButton = JButton("Unmute selected")
 
+    // Inventory tab: folder tree + item list over session.inventory.
+    private var inventoryPanel: InventoryPanel? = null
+
     // 3D view tab (Milestone 3): created in show(), stopped on logout/close.
     private var view3d: View3DPanel? = null
 
@@ -608,6 +611,11 @@ class SessionWindow(
         muteTab.add(muteSouth, BorderLayout.SOUTH)
         tabs.addTab("Mute", muteTab)
 
+        // ---- Inventory tab ------------------------------------------------------------
+        val inventory = InventoryPanel(session) { msg -> statusLabel.text = msg }
+        inventoryPanel = inventory
+        tabs.addTab("Inventory", inventory)
+
         // ---- 3D view tab ------------------------------------------------------------
         // Guarded (M5.1): constructing the panel creates its LWJGL canvas,
         // whose platform class loads the LWJGL native library during class
@@ -685,6 +693,7 @@ class SessionWindow(
         frame.addWindowListener(object : java.awt.event.WindowAdapter() {
             override fun windowClosing(e: java.awt.event.WindowEvent) {
                 view3d?.stop()
+                inventoryPanel?.stop()
                 stopAudio()
                 appScope.launch {
                     runCatching { session.logout() }
@@ -920,6 +929,7 @@ class SessionWindow(
             sayButton.isEnabled = false
             statusLabel.text = "Logging out…"
             view3d?.stop()
+            inventoryPanel?.stop()
             stopAudio()
             appScope.launch {
                 runCatching { session.logout() }
