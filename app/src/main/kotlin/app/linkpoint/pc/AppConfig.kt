@@ -3,6 +3,7 @@ package app.linkpoint.pc
 import java.io.File
 import java.util.Properties
 import app.linkpoint.base.Uuid
+import app.linkpoint.core.scene.AnimeshSettings
 
 /**
  * Local settings for the bridge app, kept in a plain properties file next to the
@@ -22,7 +23,23 @@ data class AppConfig(
     val soundVolume: Int = 80,
     val inputDevice: String = "",
     val outputDevice: String = "",
+    // Animesh (U-58): the official viewer's AnimatedObjects* settings.
+    // The core owns the shape and the defaults; this file is the shell's
+    // per-account store for them (the D57.9 pattern). Defaults are the
+    // viewer defaults: left-click off, max offset 3.0 m, max size 64.0 m.
+    val animeshAllowLeftClick: Boolean = false,
+    val animeshMaxLegalOffset: Float = 3.0f,
+    val animeshMaxLegalSize: Float = 64.0f,
+    val animeshDebug: Boolean = false,
 ) {
+    /** The core's [AnimeshSettings] for this account's stored values. */
+    fun toAnimeshSettings(): AnimeshSettings = AnimeshSettings(
+        allowLeftClick = animeshAllowLeftClick,
+        maxLegalOffset = animeshMaxLegalOffset,
+        maxLegalSize = animeshMaxLegalSize,
+        debug = animeshDebug,
+    )
+
     fun toProperties(): Properties {
         val p = Properties()
         p.setProperty("grid", gridKey)
@@ -34,6 +51,10 @@ data class AppConfig(
         p.setProperty("soundVolume", soundVolume.toString())
         p.setProperty("inputDevice", inputDevice)
         p.setProperty("outputDevice", outputDevice)
+        p.setProperty("animeshAllowLeftClick", animeshAllowLeftClick.toString())
+        p.setProperty("animeshMaxLegalOffset", animeshMaxLegalOffset.toString())
+        p.setProperty("animeshMaxLegalSize", animeshMaxLegalSize.toString())
+        p.setProperty("animeshDebug", animeshDebug.toString())
         return p
     }
 
@@ -50,6 +71,10 @@ data class AppConfig(
             soundVolume = p.getProperty("soundVolume", "80")?.toIntOrNull()?.coerceIn(0, 100) ?: 80,
             inputDevice = p.getProperty("inputDevice", ""),
             outputDevice = p.getProperty("outputDevice", ""),
+            animeshAllowLeftClick = p.getProperty("animeshAllowLeftClick", "false") == "true",
+            animeshMaxLegalOffset = p.getProperty("animeshMaxLegalOffset", "3.0")?.toFloatOrNull()?.coerceIn(0.5f, 30.0f) ?: 3.0f,
+            animeshMaxLegalSize = p.getProperty("animeshMaxLegalSize", "64.0")?.toFloatOrNull()?.coerceIn(1.0f, 512.0f) ?: 64.0f,
+            animeshDebug = p.getProperty("animeshDebug", "false") == "true",
         )
 
         fun load(file: File = FILE): AppConfig {

@@ -394,6 +394,24 @@ class SessionWindow(
     private val soundVolumeSlider = JSlider(0, 100, 80)
     private val soundStatusLabel = JLabel(" ")
 
+    // Animesh settings (U-58): the official viewer's AnimatedObjects*
+    // settings, persisted per account in AppConfig and applied to the
+    // session at login. Defaults are the viewer defaults (left-click off,
+    // max offset 3.0 m, max size 64.0 m, debug off).
+    private val animeshLeftClickBox = JCheckBox("Allow left-click on animated objects")
+    private val animeshOffsetSpinner = JSpinner(SpinnerNumberModel(3.0, 0.5, 30.0, 0.5))
+    private val animeshSizeSpinner = JSpinner(SpinnerNumberModel(64.0, 1.0, 512.0, 1.0))
+    private val animeshDebugBox = JCheckBox("Debug animated objects")
+    private val animeshApplyButton = JButton("Apply animesh settings")
+    private val animeshDefaultsButton = JButton("Reset to viewer defaults")
+
+    // Animesh line on the Nearby tab (U-58): the bridge app's form of the
+    // U-57 warning-bar animesh line — how many animated objects are in
+    // this region and what they cost as control avatars. The bridge app
+    // has no warning bar yet; this is the honest list-only half until
+    // the M3 renderer draws control avatars and culls by animesh bounds.
+    private val animeshLineLabel = JLabel("No animated objects in this region yet.")
+
     // Voice tab (Milestone 4 Phase B). The media engine itself is
     // installed after the window is up — see scheduleVoiceEngineInstall.
     private var voicePanel: VoicePanel? = null
@@ -506,6 +524,14 @@ class SessionWindow(
         nearbyActions.add(nearbyFriendButton)
         nearbyActions.add(nearbyTeleportButton)
         val nearbyTab = JPanel(BorderLayout())
+        // U-58: the animesh line — animated objects in this region and
+        // their control-avatar cost (see updateAnimeshLine). It sits
+        // above the list so it is visible without scrolling; the list
+        // itself stays avatars only (an animesh root is a control avatar,
+        // not a resident — it is not also an attachment).
+        val nearbyNorth = JPanel(FlowLayout(FlowLayout.LEFT))
+        nearbyNorth.add(animeshLineLabel)
+        nearbyTab.add(nearbyNorth, BorderLayout.NORTH)
         nearbyTab.add(JScrollPane(nearbyList), BorderLayout.CENTER)
         nearbyTab.add(nearbyActions, BorderLayout.SOUTH)
         tabs.addTab("Nearby", nearbyTab)
@@ -638,6 +664,52 @@ class SessionWindow(
         val areaSearch = AreaSearchPanel(session) { msg -> statusLabel.text = msg }
         areaSearchPanel = areaSearch
         tabs.addTab("Area search", areaSearch)
+
+        // ---- Settings tab: animesh (U-58) ---------------------------------------------
+        // The bridge app's first Settings tab section. The login form has
+        // no start-location control (cycle-1 finding) — that omission is
+        // NOT copied here: this tab only offers settings the core can
+        // actually apply, and every control states what it does. The
+        // animesh controls write through to the session immediately and
+        // persist per account in AppConfig (the core owns the shape and
+        // the defaults; the shell owns the file). Click-through and the
+        // offset/size clamps are enforced where the 3D view draws — M3
+        // catch-up, not this tab.
+        val animeshPrefs = AppConfig.load()
+        animeshLeftClickBox.isSelected = animeshPrefs.animeshAllowLeftClick
+        animeshOffsetSpinner.value = animeshPrefs.animeshMaxLegalOffset.toDouble()
+        animeshSizeSpinner.value = animeshPrefs.animeshMaxLegalSize.toDouble()
+        animeshDebugBox.isSelected = animeshPrefs.animeshDebug
+        val settingsForm = JPanel(GridBagLayout())
+        val sc = GridBagConstraints().apply {
+            fill = GridBagConstraints.HORIZONTAL
+            insets = Insets(4, 4, 4, 4)
+            weightx = 1.0
+        }
+        fun srow(y: Int, comp: JComponent) {
+            sc.gridx = 0; sc.gridy = y; sc.gridwidth = 2
+            settingsForm.add(comp, sc)
+        }
+        srow(0, JLabel("Animated objects (animesh)"))
+        srow(1, JLabel("Viewer defaults: left-click off, max offset 3.0 m, max size 64.0 m."))
+        srow(2, animeshLeftClickBox)
+        sc.gridx = 0; sc.gridy = 3; sc.gridwidth = 1
+        settingsForm.add(JLabel("Max visual offset (m):"), sc)
+        sc.gridx = 1; sc.gridy = 3
+        settingsForm.add(animeshOffsetSpinner, sc)
+        sc.gridx = 0; sc.gridy = 4
+        settingsForm.add(JLabel("Max bounding-box size (m):"), sc)
+        sc.gridx = 1; sc.gridy = 4
+        settingsForm.add(animeshSizeSpinner, sc)
+        srow(5, animeshDebugBox)
+        val animeshButtons = JPanel(FlowLayout(FlowLayout.LEFT))
+        animeshButtons.add(animeshApplyButton)
+        animeshButtons.add(animeshDefaultsButton)
+        srow(6, animeshButtons)
+        srow(7, JLabel("Applies to this session immediately and is saved for this account."))
+        val settingsTab = JPanel(BorderLayout())
+        settingsTab.add(settingsForm, BorderLayout.NORTH)
+        tabs.addTab("Settings", settingsTab)
 
         // ---- 3D view tab ------------------------------------------------------------
         // Guarded (M5.1): constructing the panel creates its LWJGL canvas,
@@ -851,6 +923,15 @@ class SessionWindow(
         refreshBalanceButton.addActionListener {
             runSessionAction("Balance refresh requested") { session.refreshBalance() }
         }
+        // U-58: the Settings tab's animesh controls.
+        animeshApplyButton.addActionListener { applyAnimeshSettingsFromUi() }
+        animeshDefaultsButton.addActionListener {
+            animeshLeftClickBox.isSelected = false
+            animeshOffsetSpinner.value = 3.0
+            animeshSizeSpinner.value = 64.0
+            animeshDebugBox.isSelected = false
+            applyAnimeshSettingsFromUi()
+        }
         checkUpdatesButton.addActionListener { checkForUpdatesInteractive(frame) }
         friendRemoveButton.addActionListener {
             val f = friendsList.selectedValue
@@ -996,6 +1077,11 @@ class SessionWindow(
     }
 
     private fun collectSession() {
+        // U-58: apply this account's stored animesh settings before the
+        // session connects. The settings are per-account and are not
+        // cleared on connect/disconnect; the core owns the shape and the
+        // defaults — the shell only hands over what it persisted.
+        session.setAnimeshSettings(AppConfig.load().toAnimeshSettings())
         appScope.launch {
             try {
                 session.connect(loginResult)
@@ -1102,6 +1188,19 @@ class SessionWindow(
                     statusLabel.text = text
                     appendLocalLine(text, systemAttrs)
                 }
+            }
+        }
+        // U-58: the animesh line on the Nearby tab follows the store and
+        // the control-avatar cost map. Either flow changing recomputes
+        // the line from both current values.
+        appScope.launch {
+            session.animesh.objects.collect {
+                SwingUtilities.invokeLater { updateAnimeshLine() }
+            }
+        }
+        appScope.launch {
+            session.controlAvatarComplexity.collect {
+                SwingUtilities.invokeLater { updateAnimeshLine() }
             }
         }
     }
@@ -1218,6 +1317,46 @@ class SessionWindow(
             val idx = (0 until nearbyModel.size()).firstOrNull { nearbyModel.getElementAt(it).id == selectedId }
             if (idx != null) nearbyList.selectedIndex = idx
         }
+    }
+
+    // ---- animesh (U-58) -----------------------------------------------------------
+
+    /**
+     * The Nearby tab's animesh line: how many animated objects are in
+     * this region and what they cost as control avatars. A root with no
+     * cost yet (its mesh has not arrived) is counted separately — the
+     * viewer drops an unknown mesh's cost before the +1250 base term, so
+     * an uncosted root is not a zero-cost root. Attached roots also join
+     * their owner's avatar total; that join lives in the core's
+     * complexity map, this line only reports the in-region total.
+     */
+    private fun updateAnimeshLine() {
+        val roots = session.animesh.snapshot()
+        if (roots.isEmpty()) {
+            animeshLineLabel.text = "No animated objects in this region yet."
+            return
+        }
+        val costs = session.controlAvatarComplexity.value
+        val total = roots.sumOf { costs[it.objectId] ?: 0L }
+        val uncosted = roots.count { !costs.containsKey(it.objectId) }
+        animeshLineLabel.text = "Animated objects in this region: ${roots.size} — control-avatar cost $total" +
+            (if (uncosted > 0) " ($uncosted not costed yet)" else "") +
+            ". Attached roots also count toward their owner's avatar total."
+    }
+
+    /** Read the Settings tab's animesh controls, persist them for this account, and apply them to the live session. */
+    private fun applyAnimeshSettingsFromUi() {
+        val offset = (animeshOffsetSpinner.value as Number).toFloat().coerceIn(0.5f, 30.0f)
+        val size = (animeshSizeSpinner.value as Number).toFloat().coerceIn(1.0f, 512.0f)
+        val saved = AppConfig.load().copy(
+            animeshAllowLeftClick = animeshLeftClickBox.isSelected,
+            animeshMaxLegalOffset = offset,
+            animeshMaxLegalSize = size,
+            animeshDebug = animeshDebugBox.isSelected,
+        )
+        saved.save()
+        session.setAnimeshSettings(saved.toAnimeshSettings())
+        statusLabel.text = "Animesh settings applied and saved for this account."
     }
 
     private fun rebuildOffers(offers: List<PendingOffer>) {

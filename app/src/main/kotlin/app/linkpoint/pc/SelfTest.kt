@@ -136,6 +136,52 @@ object SelfTest {
         val fresh = AppConfig.fromProperties(Properties())
         check("fresh config generates a device id", fresh.deviceId.isNotBlank())
 
+        // U-58 animesh settings: the shell persists the official viewer's
+        // AnimatedObjects* values per account; the core owns the shape
+        // and the defaults (D57.9 pattern, like the sound settings).
+        val aniCfg = AppConfig(
+            animeshAllowLeftClick = true, animeshMaxLegalOffset = 5.5f,
+            animeshMaxLegalSize = 128.0f, animeshDebug = true,
+        )
+        val aniBack = AppConfig.fromProperties(aniCfg.toProperties())
+        check(
+            "config round-trips animesh settings",
+            aniBack.animeshAllowLeftClick && aniBack.animeshMaxLegalOffset == 5.5f &&
+                aniBack.animeshMaxLegalSize == 128.0f && aniBack.animeshDebug,
+        )
+        check(
+            "config maps to the core AnimeshSettings",
+            aniBack.toAnimeshSettings() == app.linkpoint.core.scene.AnimeshSettings(
+                allowLeftClick = true, maxLegalOffset = 5.5f, maxLegalSize = 128.0f, debug = true,
+            ),
+        )
+        val aniDefault = app.linkpoint.core.scene.AnimeshSettings.DEFAULT
+        check(
+            "AnimeshSettings.DEFAULT is the official viewer defaults",
+            !aniDefault.allowLeftClick && aniDefault.maxLegalOffset == 3.0f &&
+                aniDefault.maxLegalSize == 64.0f && !aniDefault.debug,
+        )
+        val aniCorrupt = Properties().apply {
+            setProperty("animeshAllowLeftClick", "maybe")
+            setProperty("animeshMaxLegalOffset", "not-a-number")
+            setProperty("animeshMaxLegalSize", "not-a-number")
+            setProperty("animeshDebug", "yes")
+        }
+        val aniFallback = AppConfig.fromProperties(aniCorrupt)
+        check(
+            "corrupt animesh settings fail open to viewer defaults",
+            aniFallback.toAnimeshSettings() == app.linkpoint.core.scene.AnimeshSettings.DEFAULT,
+        )
+        val aniRange = Properties().apply {
+            setProperty("animeshMaxLegalOffset", "99")
+            setProperty("animeshMaxLegalSize", "0")
+        }
+        val aniClamped = AppConfig.fromProperties(aniRange)
+        check(
+            "out-of-range animesh settings clamp to the spinner range",
+            aniClamped.animeshMaxLegalOffset == 30.0f && aniClamped.animeshMaxLegalSize == 1.0f,
+        )
+
         // ---- Milestone 2: chat / social helpers (pure, no network) ----
         val alice = Uuid.fromString("11111111-1111-1111-1111-111111111111")
         val bob = Uuid.fromString("22222222-2222-2222-2222-222222222222")
