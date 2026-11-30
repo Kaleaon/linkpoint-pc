@@ -4,6 +4,14 @@ import app.linkpoint.core.ViewerIdentity
 import app.linkpoint.core.login.Grid
 import app.linkpoint.core.login.LoginClient
 import app.linkpoint.core.login.LoginRequest
+import app.linkpoint.core.macro.MacroActions
+import app.linkpoint.core.macro.MacroCallbackKind
+import app.linkpoint.core.macro.MacroEngine
+import app.linkpoint.core.macro.MacroError
+import app.linkpoint.core.macro.MacroOutcome
+import app.linkpoint.core.macro.MacroRunResult
+import app.linkpoint.core.macro.MacroSettings
+import app.linkpoint.core.macro.MacroSource
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.Friend
@@ -181,6 +189,103 @@ object SelfTest {
             "out-of-range animesh settings clamp to the spinner range",
             aniClamped.animeshMaxLegalOffset == 30.0f && aniClamped.animeshMaxLegalSize == 1.0f,
         )
+
+        // U-59 macros: the shell's automation-script file store
+        // (MacroStore), the /lua console result formatting, and the core
+        // engine through a recording fake — all offline, no grid, no
+        // live sockets. The session-level macro tests live in the core's
+        // MacroSessionTest (scripted socket only).
+        val macroSettings = MacroSettings(
+            automationScriptName = "automation.macro", commandPrefix = "/lua",
+            acceptLslCommands = true, lslCommandPrefix = "/lua!", maxStepsPerRun = 500,
+        )
+        val macroBack = MacroSettings.parse(macroSettings.serialize())
+        check("macro settings round-trip", macroBack == macroSettings)
+        check("macro settings file header is the v1 marker",
+            macroSettings.serialize().startsWith("# linkpoint-macro-settings v1"))
+        val macroCorrupt = MacroSettings.parse(
+            "# linkpoint-macro-settings v1\nautomation_script=\naccept_lsl_commands=maybe\nmax_steps_per_run=999999\n",
+        )
+        check("corrupt macro settings fail safe (LSL stays off, steps clamp)",
+            !macroCorrupt.acceptLslCommands && macroCorrupt.maxStepsPerRun == 100_000 &&
+                macroCorrupt.automationScriptName == "automation.macro")
+        check("macro settings default is LSL off with /lua prefix",
+            !MacroSettings.DEFAULT.acceptLslCommands && MacroSettings.DEFAULT.commandPrefix == "/lua" &&
+                MacroSettings.DEFAULT.maxStepsPerRun == 1000)
+        val macroDir = java.nio.file.Files.createTempDirectory("linkpoint-macro-selftest").toFile()
+        try {
+            MacroStore.saveSettings(macroSettings, macroDir)
+            check("macro store round-trips settings through a file",
+                MacroStore.loadSettings(macroDir) == macroSettings)
+            check("missing macro script reads as null",
+                MacroStore.loadScript(macroSettings, macroDir) == null)
+            MacroStore.saveScript(macroSettings, "print \"hi\"\n", macroDir)
+            check("macro store round-trips the automation script",
+                MacroStore.loadScript(macroSettings, macroDir) == "print \"hi\"\n")
+            check("macro store keeps the script inside the app dir",
+                MacroStore.scriptFile(macroSettings.copy(automationScriptName = "../escape.macro"), macroDir).parentFile == macroDir)
+        } finally {
+            macroDir.deleteRecursively()
+        }
+        check("chat-bar /lua line is detected", isMacroChatLine("/lua say \"hi\"", "/lua"))
+        check("bare /lua prefix is a macro line", isMacroChatLine("/lua", "/lua"))
+        check("/luax is not the /lua prefix", !isMacroChatLine("/luax say \"hi\"", "/lua"))
+        check("plain chat is not a macro line", !isMacroChatLine("hello there", "/lua"))
+        check("leading spaces do not hide the /lua prefix", isMacroChatLine("  /lua print \"x\"", "/lua"))
+        val macroDone = MacroRunResult(MacroOutcome.COMPLETED, 2, listOf("hello"), null)
+        check("console formats print output with the outcome",
+            formatMacroResult(macroDone).contains("hello") &&
+                formatMacroResult(macroDone).contains("completed", ignoreCase = true))
+        val macroBad = MacroRunResult(
+            MacroOutcome.FAILED, 0, emptyList(), MacroError.ParseError(3, "unterminated quoted string"),
+        )
+        check("console reports parse errors with line numbers",
+            formatMacroResult(macroBad).contains("Line 3"))
+        check("console reports the step budget plainly",
+            formatMacroResult(MacroRunResult(MacroOutcome.FAILED, 1000, emptyList(), MacroError.BudgetExceeded))
+                .contains("budget", ignoreCase = true))
+        check("console reports a denial with its reason",
+            formatMacroResult(MacroRunResult(
+                MacroOutcome.FAILED, 1, emptyList(),
+                MacroError.Denied("teleport", "LSL commands are not accepted"),
+            )).contains("teleport"))
+        val said = mutableListOf<String>()
+        val fakeActions = object : MacroActions {
+            override suspend fun say(text: String, chatType: Int) { said += text }
+            override suspend fun im(toId: Uuid, text: String) { error("im not used here") }
+            override suspend fun teleport(region: String, x: Float, y: Float, z: Float) { error("teleport not used here") }
+            override suspend fun teleportHome() { error("home not used here") }
+            override suspend fun sit() { error("sit not used here") }
+            override suspend fun stand() { error("stand not used here") }
+            override suspend fun moveItem(itemId: Uuid, folderId: Uuid, newName: String) { error("moveitem not used here") }
+            override fun log(text: String) { /* the run log carries print lines */ }
+        }
+        val engine = MacroEngine()
+        val macroResult = kotlinx.coroutines.runBlocking {
+            engine.executeText(
+                "print \"hi\"\nsay \"yo\"\non chat say \"echo\"\n",
+                MacroSource.CONSOLE, fakeActions, MacroSettings.DEFAULT,
+            )
+        }
+        check("macro engine runs print + say through the shell's fake actions",
+            macroResult.outcome == MacroOutcome.COMPLETED && macroResult.log == listOf("hi") && said == listOf("yo"))
+        check("macro engine registers the on-chat callback",
+            engine.registeredCallbacks.size == 1 && engine.registeredCallbacks[0].kind == MacroCallbackKind.CHAT)
+        check("console lists the registered callback",
+            formatMacroCallbacks(engine.registeredCallbacks).contains("on chat") &&
+                formatMacroCallbacks(engine.registeredCallbacks).contains("echo"))
+        val macroLslDenied = kotlinx.coroutines.runBlocking {
+            engine.executeText("print \"nope\"", MacroSource.LSL, fakeActions, MacroSettings.DEFAULT)
+        }
+        check("LSL macros are refused while the channel is off",
+            macroLslDenied.outcome == MacroOutcome.FAILED && macroLslDenied.error is MacroError.Denied)
+        val fireEntry = ChatEntry(
+            900, ChatKind.LOCAL,
+            Uuid.fromString("11111111-1111-1111-1111-111111111111"),
+            "Alice A", "hello", 1, null, false, 9_000,
+        )
+        kotlinx.coroutines.runBlocking { engine.fire(fireEntry, fakeActions, MacroSettings.DEFAULT) }
+        check("an inbound chat line fires the on-chat callback", said == listOf("yo", "echo"))
 
         // ---- Milestone 2: chat / social helpers (pure, no network) ----
         val alice = Uuid.fromString("11111111-1111-1111-1111-111111111111")

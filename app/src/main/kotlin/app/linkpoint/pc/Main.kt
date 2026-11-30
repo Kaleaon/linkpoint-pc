@@ -9,6 +9,8 @@ import app.linkpoint.core.login.LoginClient
 import app.linkpoint.core.login.LoginFailure
 import app.linkpoint.core.login.LoginRequest
 import app.linkpoint.core.login.LoginResult
+import app.linkpoint.core.macro.MacroSettings
+import app.linkpoint.core.macro.MacroSource
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.ConnectionState
@@ -412,6 +414,20 @@ class SessionWindow(
     // the M3 renderer draws control avatars and culls by animesh bounds.
     private val animeshLineLabel = JLabel("No animated objects in this region yet.")
 
+    // Macro settings (U-59): the core's MacroSettings, persisted per
+    // account in MacroStore and applied to the session at login. The
+    // LSL channel stays OFF unless the user ticks the box — another
+    // resident's object must not drive this viewer without an opt-in.
+    private val macroLslBox = JCheckBox("Allow in-world objects to run /lua commands (llOwnerSay)")
+    private val macroPrefixField = JTextField("/lua", 8)
+    private val macroLslPrefixField = JTextField("/lua", 8)
+    private val macroScriptNameField = JTextField("automation.macro", 20)
+    private val macroMaxStepsSpinner = JSpinner(SpinnerNumberModel(1000, 1, 100000, 100))
+    private val macroApplyButton = JButton("Apply macro settings")
+
+    // Automation tab (U-59): the /lua console — created in show().
+    private var macroConsolePanel: MacroConsolePanel? = null
+
     // Voice tab (Milestone 4 Phase B). The media engine itself is
     // installed after the window is up — see scheduleVoiceEngineInstall.
     private var voicePanel: VoicePanel? = null
@@ -707,9 +723,56 @@ class SessionWindow(
         animeshButtons.add(animeshDefaultsButton)
         srow(6, animeshButtons)
         srow(7, JLabel("Applies to this session immediately and is saved for this account."))
+
+        // ---- Settings tab: macros (U-59) ------------------------------------------
+        // The second Settings tab section. The LSL channel is OFF by
+        // default and only turns on here, with an explicit tick; the
+        // prefix fields default to /lua (the Cool VL prefix, kept for
+        // familiarity). These settings are per-account and survive
+        // disconnect; the automation file itself lives on the Automation
+        // tab. No variables, conditionals, or loops exist in the DSL,
+        // and every macro action goes through the same enforcement
+        // points as the equivalent manual action — nothing here is a
+        // botting affordance.
+        val macroPrefs = MacroStore.loadSettings()
+        macroLslBox.isSelected = macroPrefs.acceptLslCommands
+        macroPrefixField.text = macroPrefs.commandPrefix
+        macroLslPrefixField.text = macroPrefs.lslCommandPrefix
+        macroScriptNameField.text = macroPrefs.automationScriptName
+        macroMaxStepsSpinner.value = macroPrefs.maxStepsPerRun
+        srow(8, JLabel("Automation scripts (macros)"))
+        srow(9, JLabel("Scripts are one command per line; the automation file runs once after login."))
+        srow(10, macroLslBox)
+        sc.gridx = 0; sc.gridy = 11; sc.gridwidth = 1
+        settingsForm.add(JLabel("Chat-bar / console prefix:"), sc)
+        sc.gridx = 1; sc.gridy = 11
+        settingsForm.add(macroPrefixField, sc)
+        sc.gridx = 0; sc.gridy = 12
+        settingsForm.add(JLabel("In-world (llOwnerSay) prefix:"), sc)
+        sc.gridx = 1; sc.gridy = 12
+        settingsForm.add(macroLslPrefixField, sc)
+        sc.gridx = 0; sc.gridy = 13
+        settingsForm.add(JLabel("Automation file name:"), sc)
+        sc.gridx = 1; sc.gridy = 13
+        settingsForm.add(macroScriptNameField, sc)
+        sc.gridx = 0; sc.gridy = 14
+        settingsForm.add(JLabel("Max steps per run:"), sc)
+        sc.gridx = 1; sc.gridy = 14
+        settingsForm.add(macroMaxStepsSpinner, sc)
+        srow(15, macroApplyButton)
+        srow(16, JLabel("Saved for this account; the LSL channel stays OFF unless you tick the box."))
         val settingsTab = JPanel(BorderLayout())
         settingsTab.add(settingsForm, BorderLayout.NORTH)
         tabs.addTab("Settings", settingsTab)
+
+        // ---- Automation tab: the /lua console (U-59) --------------------------------
+        // The bridge app's console home. The WinUI 3 shell has no console
+        // home yet — its session-window spec lists no Automation tab — so
+        // this panel is the parity reference the WinUI tab translates
+        // later; no second console is built here.
+        val macroConsole = MacroConsolePanel(session, appScope) { msg -> statusLabel.text = msg }
+        macroConsolePanel = macroConsole
+        tabs.addTab("Automation", macroConsole)
 
         // ---- 3D view tab ------------------------------------------------------------
         // Guarded (M5.1): constructing the panel creates its LWJGL canvas,
@@ -925,6 +988,7 @@ class SessionWindow(
         }
         // U-58: the Settings tab's animesh controls.
         animeshApplyButton.addActionListener { applyAnimeshSettingsFromUi() }
+        macroApplyButton.addActionListener { applyMacroSettingsFromUi() }
         animeshDefaultsButton.addActionListener {
             animeshLeftClickBox.isSelected = false
             animeshOffsetSpinner.value = 3.0
@@ -1082,9 +1146,16 @@ class SessionWindow(
         // cleared on connect/disconnect; the core owns the shape and the
         // defaults — the shell only hands over what it persisted.
         session.setAnimeshSettings(AppConfig.load().toAnimeshSettings())
+        // U-59: the same pattern for macro settings — applied before
+        // connect, per-account, surviving disconnect. The automation
+        // file runs once, after a successful connect, as LOCAL_FILE;
+        // a missing or blank file is the normal first-run state and
+        // runs nothing.
+        session.updateMacroSettings(MacroStore.loadSettings())
         appScope.launch {
             try {
                 session.connect(loginResult)
+                macroConsolePanel?.runAutomationFile()
             } catch (e: Exception) {
                 SwingUtilities.invokeLater {
                     statusLabel.text = "Connection failed: ${e.message ?: e.javaClass.simpleName}"
@@ -1359,6 +1430,28 @@ class SessionWindow(
         statusLabel.text = "Animesh settings applied and saved for this account."
     }
 
+    /** Read the Settings tab's macro controls, persist them for this account, and apply them to the live session. */
+    private fun applyMacroSettingsFromUi() {
+        val prefix = macroPrefixField.text.trim().ifEmpty { MacroSettings.DEFAULT.commandPrefix }
+        val lslPrefix = macroLslPrefixField.text.trim().ifEmpty { MacroSettings.DEFAULT.lslCommandPrefix }
+        // The file name is reduced to its bare name, like MacroStore
+        // does — a stored name can never escape the app dir.
+        val scriptName = java.io.File(
+            macroScriptNameField.text.trim().ifEmpty { MacroSettings.DEFAULT.automationScriptName },
+        ).name
+        val maxSteps = (macroMaxStepsSpinner.value as Number).toInt().coerceIn(1, 100000)
+        val settings = MacroSettings(
+            automationScriptName = scriptName,
+            commandPrefix = prefix,
+            acceptLslCommands = macroLslBox.isSelected,
+            lslCommandPrefix = lslPrefix,
+            maxStepsPerRun = maxSteps,
+        )
+        MacroStore.saveSettings(settings)
+        session.updateMacroSettings(settings)
+        statusLabel.text = "Macro settings applied and saved for this account."
+    }
+
     private fun rebuildOffers(offers: List<PendingOffer>) {
         val selected = offersList.selectedValue
         offersModel.clear()
@@ -1428,6 +1521,27 @@ class SessionWindow(
     private fun say() {
         val text = sayField.text
         if (text.isBlank()) return
+        // U-59: a chat-bar line starting with the configured prefix
+        // (default /lua) is a macro line, not chat — it runs through the
+        // core's macro engine as CHAT_LINE and its result is shown in
+        // the local chat pane and on the Automation tab. It never goes
+        // on the wire as chat.
+        if (isMacroChatLine(text, session.macroSettings.value.commandPrefix)) {
+            sayField.text = ""
+            appScope.launch {
+                val result = runCatching { session.runMacroCommand(text, MacroSource.CHAT_LINE) }.getOrNull()
+                SwingUtilities.invokeLater {
+                    if (result == null) {
+                        statusLabel.text = "Could not run macro: not connected"
+                        return@invokeLater
+                    }
+                    appendLocalLine(formatMacroResult(result), systemAttrs)
+                    macroConsolePanel?.appendResult(result)
+                    statusLabel.text = "Macro ${result.outcome.name.lowercase()} — ${result.stepsUsed} step(s)."
+                }
+            }
+            return
+        }
         try {
             session.sendChat(text)
             sayField.text = ""
