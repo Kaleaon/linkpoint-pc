@@ -1,4 +1,4 @@
-# app/ — Milestone 1–5 bridge app
+# app/ — Milestone 1–6 bridge app
 
 A small Kotlin/Swing front-end over the linkpoint-base core
 (`LoginClient` + `ViewerSession` from base-seed's `commonMain`/`jvmMain` —
@@ -29,13 +29,17 @@ be that shell.
   with live presence from the session's `OnlineStatus` handling, friend
   requests sent by UUID and incoming offers accepted/declined; nearby
   people with distances; teleport offers accepted/declined; groups list;
-  balance display with a refresh button. Honest gaps, not faked: the
-  core has no group chat (groups are list-only), no per-conversation
-  unread counts or typing indicators, no remove-friend/rights/mute, no
-  payments or transaction history, and incoming item offers arrive as
-  system text only, not actionable offers.
+  balance display with a refresh button. Honest gaps at the time, not
+  faked: the core then had no group chat (groups were list-only), no
+  per-conversation unread counts or typing indicators, no
+  remove-friend/rights/mute, no payments or transaction history, and
+  incoming item offers arrived as system text only, not actionable
+  offers. Milestone 6 (below) closed every one of those gaps against
+  the current core.
 - The password is held only in memory during a login call; the core
-  hashes it (`$1$` + MD5 of the first 16 characters) before anything goes
+  hashes it (`$1$` + MD5; truncated to 16 characters only for Linden
+  hosts, mirroring the official viewer — other grids get the full
+  password) before anything goes
   on the wire. It is never stored or logged. The settings file
   (`linkpoint-pc.properties`, next to the app) holds grid, user name,
   device id and the MFA device hash only.
@@ -147,7 +151,35 @@ be that shell.
   canvas / voice / sound class families) so a missing jar fails
   here, not on Joe's PC: initialisation is never triggered, since
   that is where the Windows native loads live.
-- `--selftest`: 125 non-network checks (grid selection, name parsing,
+- Milestone 6 (6.0.0 — base refresh + self-update): the app was
+  rebuilt against the current linkpoint-base (the core's full
+  standard-feature pass: U-14–U-31, U-51–U-56, the native CME fix).
+  The base API moved under the app — the common `Uuid` replaced
+  `java.util.UUID` across the models, the JVM/Android-shared actuals
+  moved to a `javaMain` source set, and atomicfu + kotlinx-datetime
+  joined the dependency set (build.sh packs both) — and every tab
+  was re-wired to the current surface. Newly wired: all seven
+  `PendingOffer` kinds in the Offers tab (script dialogs answer
+  through `respondToScriptDialog` with the dialog's own buttons;
+  page offers open in the browser); per-conversation unread counts,
+  mark-read-on-open and typing indicators both ways in Messages
+  (U-18, via `conversationStore`); real group chat in the Groups tab
+  (U-14 — group-session entries are separated from one-to-one IM by
+  their session id); Remove friend (U-16); a Transactions tab fed by
+  `transactionHistory` (U-21, session-only by protocol design); and
+  a Mute tab over `muteStore` + the add/remove mute verbs (U-15).
+  Plus self-update: a "Check for Updates" button on the login window
+  and in the session header fetches `update.json` from this repo's
+  main branch, compares versions, downloads the release zip with
+  progress, verifies its SHA-256 before applying, and hands the swap
+  to `apply-update.bat`, which waits for the app process to exit,
+  copies the staged tree over the install, and relaunches. 6.0.0 is
+  the first release the button can find. Still shell-side follow-up
+  (core surfaces exist, no PC UI yet): directory search, profiles/
+  picks, inventory mutation UI, area search/derender, the animation
+  override, poser/photo tools, chat-history sync, game control, and
+  the simplified-mode shell trim.
+- `--selftest`: 144 non-network checks (grid selection, name parsing,
   password hashing, login-request construction through the real core,
   MFA failure mapping, config round-trip, the M2 helpers, plus the M3
   maths: matrix/camera behaviour, terrain mesh construction from a
@@ -162,7 +194,10 @@ be that shell.
   of exceptions and class-init errors, and the deferred voice-engine
   install, plus the M5.2 classpath checks: the JAWT class and the 3D
   canvas / voice / sound class families loadable from the packaged
-  classpath) printing PASS/FAIL and ending in `ALL CHECKS PASSED`.
+  classpath, plus the M6 checks: the update manifest parser, the
+  version comparison, the SHA-256 digest against the FIPS vector, the
+  apply-script shape, group-session separation, and the transaction /
+  mute line helpers) printing PASS/FAIL and ending in `ALL CHECKS PASSED`.
 
 ## Build
 
@@ -170,17 +205,23 @@ be that shell.
 checkout (pass `BASE_SEED=` if the checkout is not where the script's
 default arithmetic looks); dependency jars are the exact versions
 linkpoint-base declares (kotlinx-coroutines 1.10.2,
-kotlinx-serialization 1.8.1) plus LWJGL 3.3.6 (core + OpenGL + jawt +
-lwjgl3-awt 0.2.1, with Windows natives) for the 3D view, JOrbis
-0.0.17.4 for sound decoding, and webrtc-java 1.0.2 (API + Windows
-x86_64 natives) for the voice engine. Verified in the build sandbox:
-compile 0 errors, selftest 125/125, including a run from the packaged
-layout.
+kotlinx-serialization 1.8.1, atomicfu 0.29.0, kotlinx-datetime 0.6.2)
+plus LWJGL 3.3.6 (core + OpenGL + jawt + lwjgl3-awt 0.2.1, with
+Windows natives) for the 3D view, JOrbis 0.0.17.4 for sound decoding,
+and webrtc-java 1.0.2 (API + Windows x86_64 natives) for the voice
+engine. Verified in the build sandbox: compile 0 errors, selftest
+144/144, including a run from the packaged layout.
 
-The sandbox cannot hold a grid session, but Joe's run of the M1
-portable package on his Windows PC completed a live grid login on
-Nov 28, 2026 — the core's first live-grid proof. The M2 package's own
-Windows run is his next test.
+The sandbox cannot hold a grid session (its network never delivers
+simulator-to-viewer UDP), but the 6.0.0 sign-in path was exercised
+headlessly through the build's own classes — the same `LoginClient`
+request the login window sends, over the app's own HTTP stack —
+against the local OpenSim test grid: the login succeeded and the
+full response (identity, inventory skeleton, session details) came
+back correctly. Joe's runs of the M1, M2 and M5.1 packages on his
+Windows PC completed live grid logins — the M5.1 log showed the
+session window open with only the 3D view failing, which 5.2 fixed.
+The 6.0.0 package's own Windows run is his next test.
 
 ## Trademark notice
 

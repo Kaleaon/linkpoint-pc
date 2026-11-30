@@ -10,7 +10,7 @@ import com.jcraft.jorbis.Block
 import com.jcraft.jorbis.Comment
 import com.jcraft.jorbis.DspState
 import com.jcraft.jorbis.Info
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import java.util.concurrent.ConcurrentHashMap
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
@@ -251,7 +251,7 @@ class JavaSoundBackend(
     private val channels = ConcurrentHashMap<Int, Chan>()
     val activeCount: Int get() = channels.size
 
-    override fun play(channel: Int, soundId: UUID, loop: Boolean, left: Float, right: Float) {
+    override fun play(channel: Int, soundId: Uuid, loop: Boolean, left: Float, right: Float) {
         val sound = fetcher.peek(soundId)
         if (sound == null) {
             onFinished(channel)

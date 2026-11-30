@@ -11,7 +11,7 @@ import java.awt.GridBagLayout
 import java.awt.Insets
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.DataLine
@@ -179,7 +179,7 @@ fun listPlaybackDevices(): List<String> = runCatching {
 }.getOrDefault(emptyList())
 
 /** One participant row's text: name when the session knows one, else the short id; level and state appended. */
-fun participantLine(id: UUID, name: String?, p: VoiceParticipant): String = buildString {
+fun participantLine(id: Uuid, name: String?, p: VoiceParticipant): String = buildString {
     append(name?.takeIf { it.isNotBlank() } ?: (id.toString().substring(0, 8) + "…"))
     if (p.speaking) append(" — speaking")
     append(" — level ").append((p.level * 100).toInt()).append('%')
@@ -283,7 +283,7 @@ class VoicePanel(
     private val statusArea = JTextArea()
     private val joinButton = JButton("Join voice channel")
     private val checkButton = JButton("Check voice availability")
-    private val participantsModel = DefaultListModel<UUID>()
+    private val participantsModel = DefaultListModel<Uuid>()
     private val participantsList = JList(participantsModel)
     private val peerMuteBox = JCheckBox("Mute them")
     private val peerVolumeSlider = JSlider(0, 100, 100)
@@ -298,7 +298,7 @@ class VoicePanel(
     private val credentialsField = JTextField()
     private val joinCallButton = JButton("Join call")
     private val mic = MicCapture { micCombo.selectedItem?.toString()?.takeIf { it != DEFAULT_DEVICE } }
-    @Volatile private var participantsSnapshot: Map<UUID, VoiceParticipant> = emptyMap()
+    @Volatile private var participantsSnapshot: Map<Uuid, VoiceParticipant> = emptyMap()
 
     private val refreshTimer = Timer(120) {
         val inCall = session.voice.state.value == VoiceSessionState.CONNECTED
@@ -345,7 +345,7 @@ class VoicePanel(
                 list: JList<*>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean,
             ): java.awt.Component {
                 val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
-                val id = value as? UUID
+                val id = value as? Uuid
                 val p = id?.let { participantsSnapshot[it] }
                 text = if (id == null || p == null) "" else participantLine(id, nameFor(id), p)
                 return c
@@ -472,11 +472,11 @@ class VoicePanel(
         }
     }
 
-    private fun nameFor(id: UUID): String? =
+    private fun nameFor(id: Uuid): String? =
         session.friends.value.firstOrNull { it.id == id }?.name
             ?: session.nearby.value.firstOrNull { it.id == id }?.name
 
-    private fun selectedParticipant(): UUID? = participantsList.selectedValue
+    private fun selectedParticipant(): Uuid? = participantsList.selectedValue
 
     private fun syncPeerControls() {
         val id = selectedParticipant()

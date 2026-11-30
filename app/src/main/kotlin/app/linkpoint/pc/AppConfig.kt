@@ -2,7 +2,7 @@ package app.linkpoint.pc
 
 import java.io.File
 import java.util.Properties
-import java.util.UUID
+import app.linkpoint.base.Uuid
 
 /**
  * Local settings for the bridge app, kept in a plain properties file next to the
@@ -16,7 +16,7 @@ data class AppConfig(
     val gridKey: String = "agni",
     val customUrl: String = "",
     val username: String = "",
-    val deviceId: String = UUID.randomUUID().toString(),
+    val deviceId: String = Uuid.random().toString(),
     val mfaHash: String = "",
     val soundEnabled: Boolean = true,
     val soundVolume: Int = 80,
@@ -44,7 +44,7 @@ data class AppConfig(
             gridKey = p.getProperty("grid", "agni"),
             customUrl = p.getProperty("customUrl", ""),
             username = p.getProperty("username", ""),
-            deviceId = p.getProperty("deviceId")?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString(),
+            deviceId = p.getProperty("deviceId")?.takeIf { it.isNotBlank() } ?: Uuid.random().toString(),
             mfaHash = p.getProperty("mfaHash", ""),
             soundEnabled = p.getProperty("soundEnabled", "true") != "false",
             soundVolume = p.getProperty("soundVolume", "80")?.toIntOrNull()?.coerceIn(0, 100) ?: 80,

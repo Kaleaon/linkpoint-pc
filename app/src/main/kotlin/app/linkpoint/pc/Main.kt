@@ -27,7 +27,7 @@ import java.awt.FlowLayout
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import javax.swing.*
 import javax.swing.text.SimpleAttributeSet
 import javax.swing.text.StyleConstants
@@ -145,7 +145,13 @@ class LoginWindow {
         loginButton.addActionListener { startLogin() }
         frame.rootPane.defaultButton = loginButton
 
+        val updateButton = JButton("Check for Updates")
+        updateButton.addActionListener { checkForUpdatesInteractive(frame) }
+        val west = JPanel(FlowLayout(FlowLayout.LEFT))
+        west.add(updateButton)
+        west.add(JLabel("v$LINKPOINT_PC_VERSION"))
         val south = JPanel(BorderLayout())
+        south.add(west, BorderLayout.WEST)
         south.add(statusLabel, BorderLayout.CENTER)
         south.add(loginButton, BorderLayout.EAST)
 
@@ -275,6 +281,7 @@ class SessionWindow(
     private val headerLabel = JLabel("Connecting…")
     private val statusLabel = JLabel(" ")
     private val refreshBalanceButton = JButton("Refresh L$")
+    private val checkUpdatesButton = JButton("Check for Updates")
     private val logoutButton = JButton("Log out")
     private val tabs = JTabbedPane()
 
@@ -305,8 +312,10 @@ class SessionWindow(
     private val imSendButton = JButton("Send IM")
     private val newImField = JTextField()
     private val newImButton = JButton("Open")
-    private var selectedPartner: UUID? = null
-    private val manualPartners = LinkedHashSet<UUID>()
+    private val imTypingLabel = JLabel(" ")
+    private var typingSignalled = false
+    private var selectedPartner: Uuid? = null
+    private val manualPartners = LinkedHashSet<Uuid>()
     private var updatingConversations = false
 
     // Friends tab.
@@ -314,6 +323,7 @@ class SessionWindow(
     private val friendsList = JList(friendsModel)
     private val friendImButton = JButton("IM")
     private val friendTeleportButton = JButton("Offer teleport")
+    private val friendRemoveButton = JButton("Remove friend")
     private val friendUuidField = JTextField()
     private val friendMessageField = JTextField("Would you like to be my friend?")
     private val friendRequestButton = JButton("Send friend request")
@@ -333,9 +343,30 @@ class SessionWindow(
     private val declineOfferButton = JButton("Decline")
     private var offersTabIndex = -1
 
-    // Groups tab (list only — the core has no group chat yet).
+    // Groups tab: the groups list plus the selected group's chat (U-14).
     private val groupsModel = DefaultListModel<GroupInfo>()
     private val groupsList = JList(groupsModel)
+    private val groupTranscript = JTextPane()
+    private val groupChatField = JTextField()
+    private val groupChatSendButton = JButton("Send")
+    private val groupOpenButton = JButton("Open chat")
+    private val groupLeaveButton = JButton("Leave chat")
+    private var selectedGroup: Uuid? = null
+    private val openGroups = HashSet<Uuid>()
+
+    // Transactions tab (U-21): the session's money ledger from the core.
+    private val transactionsModel = DefaultListModel<String>()
+    private val transactionsList = JList(transactionsModel)
+    private val transactionsTotalsLabel = JLabel(" ")
+
+    // Mute tab (U-15): the core's mute list, with add/unmute.
+    private val muteModel = DefaultListModel<app.linkpoint.core.mute.MuteEntry>()
+    private val muteList = JList(muteModel)
+    private val muteUuidField = JTextField()
+    private val muteNameField = JTextField()
+    private val muteTypeCombo = JComboBox(arrayOf("Resident", "Object", "Group", "Name"))
+    private val muteAddButton = JButton("Mute")
+    private val muteRemoveButton = JButton("Unmute selected")
 
     // 3D view tab (Milestone 3): created in show(), stopped on logout/close.
     private var view3d: View3DPanel? = null
@@ -373,7 +404,9 @@ class SessionWindow(
                 val s = value as? ConversationSummary
                 text = if (s == null) "" else {
                     val snippet = s.lastText.take(40)
-                    if (s.messageCount == 0) s.title else "${s.title} — $snippet"
+                    val base = if (s.messageCount == 0) s.title else "${s.title} — $snippet"
+                    val unread = s.sessionKey?.let { session.unreadCount(it) } ?: 0
+                    if (unread > 0) "$base  ($unread new)" else base
                 }
                 return c
             }
@@ -382,15 +415,21 @@ class SessionWindow(
             if (e.valueIsAdjusting || updatingConversations) return@addListSelectionListener
             val s = conversationList.selectedValue ?: return@addListSelectionListener
             selectedPartner = s.partnerId
+            // Opening a conversation names it active in the core, which
+            // marks it read and stops its traffic counting as unread.
+            runCatching { session.setActiveConversation(s.sessionKey) }
             renderImTranscript()
         }
         imTranscript.isEditable = false
         val imSendRow = JPanel(BorderLayout())
         imSendRow.add(imField, BorderLayout.CENTER)
         imSendRow.add(imSendButton, BorderLayout.EAST)
+        val imSouth = JPanel(BorderLayout())
+        imSouth.add(imTypingLabel, BorderLayout.NORTH)
+        imSouth.add(imSendRow, BorderLayout.SOUTH)
         val imRight = JPanel(BorderLayout())
         imRight.add(JScrollPane(imTranscript), BorderLayout.CENTER)
-        imRight.add(imSendRow, BorderLayout.SOUTH)
+        imRight.add(imSouth, BorderLayout.SOUTH)
         val newImRow = JPanel(BorderLayout())
         newImRow.add(JLabel("Avatar UUID: "), BorderLayout.WEST)
         newImRow.add(newImField, BorderLayout.CENTER)
@@ -416,6 +455,7 @@ class SessionWindow(
         val friendActions = JPanel(FlowLayout(FlowLayout.LEFT))
         friendActions.add(friendImButton)
         friendActions.add(friendTeleportButton)
+        friendActions.add(friendRemoveButton)
         val friendRequestForm = JPanel(GridBagLayout())
         fun frow(y: Int, label: String, field: JComponent, button: JButton?) {
             val c = GridBagConstraints()
@@ -484,6 +524,7 @@ class SessionWindow(
         offersTabIndex = tabs.indexOfTab("Offers")
 
         // ---- Groups tab -----------------------------------------------------------
+        groupsList.selectionMode = ListSelectionModel.SINGLE_SELECTION
         groupsList.cellRenderer = object : DefaultListCellRenderer() {
             override fun getListCellRendererComponent(
                 list: JList<*>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean,
@@ -495,13 +536,70 @@ class SessionWindow(
                 return c
             }
         }
+        groupsList.addListSelectionListener { e ->
+            if (e.valueIsAdjusting) return@addListSelectionListener
+            selectedGroup = groupsList.selectedValue?.id
+            renderGroupTranscript()
+        }
+        groupTranscript.isEditable = false
+        val groupButtons = JPanel(FlowLayout(FlowLayout.LEFT))
+        groupButtons.add(groupOpenButton)
+        groupButtons.add(groupLeaveButton)
+        val groupSendRow = JPanel(BorderLayout())
+        groupSendRow.add(groupChatField, BorderLayout.CENTER)
+        groupSendRow.add(groupChatSendButton, BorderLayout.EAST)
+        val groupRight = JPanel(BorderLayout())
+        groupRight.add(JScrollPane(groupTranscript), BorderLayout.CENTER)
+        val groupRightSouth = JPanel(BorderLayout())
+        groupRightSouth.add(groupButtons, BorderLayout.NORTH)
+        groupRightSouth.add(groupSendRow, BorderLayout.SOUTH)
+        groupRight.add(groupRightSouth, BorderLayout.SOUTH)
+        val groupsLeft = JPanel(BorderLayout())
+        groupsLeft.add(JScrollPane(groupsList), BorderLayout.CENTER)
+        groupsLeft.preferredSize = Dimension(280, 0)
+        val groupsSplit = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, groupsLeft, groupRight)
         val groupsTab = JPanel(BorderLayout())
-        groupsTab.add(JScrollPane(groupsList), BorderLayout.CENTER)
-        groupsTab.add(
-            JLabel("Group chat is not in the core yet — this is your groups list only."),
-            BorderLayout.SOUTH,
-        )
+        groupsTab.add(groupsSplit, BorderLayout.CENTER)
         tabs.addTab("Groups", groupsTab)
+
+        // ---- Transactions tab -------------------------------------------------------
+        transactionsList.selectionMode = ListSelectionModel.SINGLE_SELECTION
+        val transactionsTab = JPanel(BorderLayout())
+        transactionsTab.add(JScrollPane(transactionsList), BorderLayout.CENTER)
+        transactionsTab.add(transactionsTotalsLabel, BorderLayout.SOUTH)
+        tabs.addTab("Transactions", transactionsTab)
+
+        // ---- Mute tab -----------------------------------------------------------------
+        muteList.selectionMode = ListSelectionModel.SINGLE_SELECTION
+        muteList.cellRenderer = object : DefaultListCellRenderer() {
+            override fun getListCellRendererComponent(
+                list: JList<*>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean,
+            ): java.awt.Component {
+                val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
+                (value as? app.linkpoint.core.mute.MuteEntry)?.let { text = muteLine(it) }
+                return c
+            }
+        }
+        val muteForm = JPanel(GridBagLayout())
+        fun mrow(y: Int, label: String, field: JComponent) {
+            val c = GridBagConstraints()
+            c.insets = Insets(3, 6, 3, 6); c.anchor = GridBagConstraints.WEST
+            c.gridx = 0; c.gridy = y; muteForm.add(JLabel(label), c)
+            c.gridx = 1; c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1.0; muteForm.add(field, c)
+        }
+        mrow(0, "UUID", muteUuidField)
+        mrow(1, "Name", muteNameField)
+        mrow(2, "Kind", muteTypeCombo)
+        val muteButtons = JPanel(FlowLayout(FlowLayout.LEFT))
+        muteButtons.add(muteAddButton)
+        muteButtons.add(muteRemoveButton)
+        val muteSouth = JPanel(BorderLayout())
+        muteSouth.add(muteForm, BorderLayout.CENTER)
+        muteSouth.add(muteButtons, BorderLayout.SOUTH)
+        val muteTab = JPanel(BorderLayout())
+        muteTab.add(JScrollPane(muteList), BorderLayout.CENTER)
+        muteTab.add(muteSouth, BorderLayout.SOUTH)
+        tabs.addTab("Mute", muteTab)
 
         // ---- 3D view tab ------------------------------------------------------------
         // Guarded (M5.1): constructing the panel creates its LWJGL canvas,
@@ -561,6 +659,7 @@ class SessionWindow(
         // ---- Frame -----------------------------------------------------------------
         val headerButtons = JPanel(FlowLayout(FlowLayout.RIGHT))
         headerButtons.add(refreshBalanceButton)
+        headerButtons.add(checkUpdatesButton)
         headerButtons.add(logoutButton)
         val header = JPanel(BorderLayout())
         header.add(headerLabel, BorderLayout.WEST)
@@ -673,6 +772,28 @@ class SessionWindow(
             val offer = offersList.selectedValue
             if (offer == null) {
                 statusLabel.text = "Pick an offer first."
+            } else if (offer is PendingOffer.ScriptDialog) {
+                // A dialog is answered with one of its own buttons, not a
+                // generic yes: ask which, then answer through the core's
+                // respondToScriptDialog. Cancelling the chooser leaves the
+                // offer in place.
+                val choice = JOptionPane.showOptionDialog(
+                    frame, offer.text, "Dialog from ${offer.fromName}",
+                    JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null,
+                    offer.buttons.toTypedArray(), null,
+                )
+                if (choice >= 0) {
+                    runSessionAction("Dialog answered: ${offer.buttons[choice]}") {
+                        session.respondToScriptDialog(offer, choice)
+                    }
+                }
+            } else if (offer is PendingOffer.LoadUrl) {
+                // No wire reply exists for a page offer: accepting means
+                // the shell opens the page (the core clears the offer).
+                guarded("open offered web page") {
+                    java.awt.Desktop.getDesktop().browse(java.net.URI(offer.url))
+                }
+                runSessionAction("Web page offer accepted") { session.acceptOffer(offer) }
             } else {
                 runSessionAction("${offerKindLabel(offer)} accepted") { session.acceptOffer(offer) }
             }
@@ -688,6 +809,92 @@ class SessionWindow(
         refreshBalanceButton.addActionListener {
             runSessionAction("Balance refresh requested") { session.refreshBalance() }
         }
+        checkUpdatesButton.addActionListener { checkForUpdatesInteractive(frame) }
+        friendRemoveButton.addActionListener {
+            val f = friendsList.selectedValue
+            if (f == null) {
+                statusLabel.text = "Pick a friend first."
+            } else {
+                val name = f.name?.takeIf { it.isNotBlank() } ?: f.id.toString()
+                val go = JOptionPane.showConfirmDialog(
+                    frame, "Remove $name from your friends?", "Remove friend",
+                    JOptionPane.OK_CANCEL_OPTION, JOptionPane.QUESTION_MESSAGE,
+                )
+                if (go == JOptionPane.OK_OPTION) {
+                    runSessionAction("$name removed from friends") { session.removeFriend(f.id) }
+                }
+            }
+        }
+        groupOpenButton.addActionListener {
+            val g = selectedGroup
+            if (g == null) {
+                statusLabel.text = "Pick a group first."
+            } else {
+                runSessionAction("Group chat opened") {
+                    session.openGroupChat(g)
+                    openGroups += g
+                }
+                renderGroupTranscript()
+            }
+        }
+        groupLeaveButton.addActionListener {
+            val g = selectedGroup
+            if (g == null) {
+                statusLabel.text = "Pick a group first."
+            } else {
+                runSessionAction("Group chat left") {
+                    session.leaveGroupChat(g)
+                    openGroups -= g
+                }
+                renderGroupTranscript()
+            }
+        }
+        groupChatSendButton.addActionListener { sendGroupChat() }
+        groupChatField.addActionListener { sendGroupChat() }
+        muteAddButton.addActionListener {
+            val id = parseUuid(muteUuidField.text)
+            val name = muteNameField.text.trim()
+            if (id == null && name.isEmpty()) {
+                statusLabel.text = "Enter a UUID or a name to mute."
+            } else {
+                val type = when (muteTypeCombo.selectedItem as? String) {
+                    "Object" -> app.linkpoint.core.mute.MuteType.OBJECT
+                    "Group" -> app.linkpoint.core.mute.MuteType.GROUP
+                    "Name" -> app.linkpoint.core.mute.MuteType.BY_NAME
+                    else -> app.linkpoint.core.mute.MuteType.RESIDENT
+                }
+                val entryId = id ?: Uuid.ZERO
+                runSessionAction("Muted $name") { session.addMute(type, entryId, name) }
+            }
+        }
+        muteRemoveButton.addActionListener {
+            val entry = muteList.selectedValue
+            if (entry == null) {
+                statusLabel.text = "Pick a mute entry first."
+            } else {
+                runSessionAction("Unmuted ${entry.name}") { session.removeMute(entry.id, entry.name) }
+            }
+        }
+        // Outgoing typing (U-18): signal once when text appears, clear
+        // when the field empties or the message goes out. Fire-and-forget
+        // in the core; guarded here so a not-yet-connected session cannot
+        // throw on the EDT.
+        imField.document.addDocumentListener(object : javax.swing.event.DocumentListener {
+            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = typingChanged()
+            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = typingChanged()
+            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = typingChanged()
+            private fun typingChanged() {
+                val partner = selectedPartner ?: return
+                val hasText = imField.text.isNotEmpty()
+                if (hasText && !typingSignalled) {
+                    typingSignalled = true
+                    runCatching { session.sendTyping(partner, true) }
+                } else if (!hasText && typingSignalled) {
+                    typingSignalled = false
+                    runCatching { session.sendTyping(partner, false) }
+                }
+            }
+        })
         soundEnabledBox.addActionListener {
             val on = soundEnabledBox.isSelected
             soundScene?.enabled = on
@@ -781,7 +988,23 @@ class SessionWindow(
                 SwingUtilities.invokeLater {
                     appendFreshLocalEntries(entries)
                     rebuildConversations()
+                    renderGroupTranscript()
                 }
+            }
+        }
+        appScope.launch {
+            session.conversationStore.conversations.collect {
+                SwingUtilities.invokeLater { rebuildConversations() }
+            }
+        }
+        appScope.launch {
+            session.transactionHistory.entries.collect { entries ->
+                SwingUtilities.invokeLater { rebuildTransactions(entries) }
+            }
+        }
+        appScope.launch {
+            session.muteStore.entries.collect { entries ->
+                SwingUtilities.invokeLater { rebuildMute(entries) }
             }
         }
         appScope.launch {
@@ -808,8 +1031,17 @@ class SessionWindow(
         appScope.launch {
             session.groups.collect { groups ->
                 SwingUtilities.invokeLater {
+                    val selectedId = groupsList.selectedValue?.id
                     groupsModel.clear()
                     groups.forEach { groupsModel.addElement(it) }
+                    if (selectedId != null) {
+                        val idx = (0 until groupsModel.size()).firstOrNull { groupsModel.getElementAt(it).id == selectedId }
+                        if (idx != null) groupsList.selectedIndex = idx
+                    }
+                    // Group ids arriving also settles which chat entries
+                    // are group traffic — refresh both IM views.
+                    rebuildConversations()
+                    renderGroupTranscript()
                 }
             }
         }
@@ -852,7 +1084,7 @@ class SessionWindow(
 
     // ---- IM conversations --------------------------------------------------------
 
-    private fun openConversation(partner: UUID) {
+    private fun openConversation(partner: Uuid) {
         manualPartners += partner
         selectedPartner = partner
         rebuildConversations()
@@ -861,7 +1093,8 @@ class SessionWindow(
     }
 
     private fun rebuildConversations() {
-        val entries = session.chat.value
+        val groupIds = session.groups.value.map { it.id }.toSet()
+        val entries = session.chat.value.filterNot { isGroupSessionEntry(it, groupIds) }
         val friends = session.friends.value
         val nearby = session.nearby.value
         var summaries = conversationSummaries(entries, friends, nearby)
@@ -891,10 +1124,19 @@ class SessionWindow(
             doc.remove(0, doc.length)
             val partner = selectedPartner
             if (partner == null) {
+                imTypingLabel.text = " "
                 doc.insertString(0, "Pick a conversation, or open one by avatar UUID.\n", systemAttrs)
                 return
             }
-            val entries = groupImConversations(session.chat.value)[partner].orEmpty()
+            val groupIds = session.groups.value.map { it.id }.toSet()
+            val oneToOne = session.chat.value.filterNot { isGroupSessionEntry(it, groupIds) }
+            val entries = groupImConversations(oneToOne)[partner].orEmpty()
+            // Typing indication (U-18) for the open conversation.
+            val key = entries.firstOrNull { it.sessionId != null }?.sessionId
+            val typing = key?.let {
+                session.conversationStore.typingIn(it, System.currentTimeMillis())
+            }.orEmpty()
+            imTypingLabel.text = if (partner in typing) "Typing…" else " "
             if (entries.isEmpty()) {
                 doc.insertString(0, "No messages yet — say hello.\n", systemAttrs)
                 return
@@ -949,11 +1191,21 @@ class SessionWindow(
     private fun updateOfferDetail() {
         val offer = offersList.selectedValue
         offerDetailArea.text = when (offer) {
-            null -> "Friend requests and teleport offers land here. Pick one to see its message, then Accept or Decline."
+            null -> "Friend requests, teleport offers and other requests land here. Pick one to see its message, then Accept or Decline."
             is PendingOffer.Friend ->
                 "Friend request from ${offer.fromName}\n\n${offer.text}\n\nAccepting adds them to your friends and sends a calling card, as the core does it."
             is PendingOffer.Lure ->
                 "Teleport offer from ${offer.fromName}\n\n${offer.text}\n\nAccepting starts the teleport to where they are."
+            is PendingOffer.Inventory ->
+                "Inventory offer from ${offer.fromName}\n\n${offer.text}\n\nAccepting files the offered item into your inventory; declining refuses it."
+            is PendingOffer.GroupInvite ->
+                "Invitation to join a group, from ${offer.fromName}\n\n${offer.text}\n\nJoining fee: L\$${offer.fee}. Accepting joins the group; declining refuses the invitation."
+            is PendingOffer.ScriptDialog ->
+                "Dialog from the object ${offer.fromName}\n\n${offer.text}\n\nButtons: ${offer.buttons.joinToString(", ")}\n\nAccept asks you to pick a button and answers with it; Decline dismisses the dialog without answering."
+            is PendingOffer.ScriptPermissions ->
+                "The object ${offer.fromName} asks for script permissions (bits ${offer.questions}).\n\n${offer.text}\n\nAccepting grants them; declining answers with no permissions granted."
+            is PendingOffer.LoadUrl ->
+                "Offer to open a web page, from ${offer.fromName}\n\n${offer.text}\n\n${offer.url}\n\nAccepting opens the page in your browser; declining just dismisses the offer."
         }
     }
 
@@ -968,13 +1220,13 @@ class SessionWindow(
         }
     }
 
-    private fun sendFriendRequestTo(id: UUID, message: String) {
+    private fun sendFriendRequestTo(id: Uuid, message: String) {
         runSessionAction("Friend request sent") {
             session.sendFriendRequest(id, message.trim().ifEmpty { "Would you like to be my friend?" })
         }
     }
 
-    private fun offerTeleportTo(id: UUID) {
+    private fun offerTeleportTo(id: Uuid) {
         runSessionAction("Teleport offer sent") { session.offerTeleport(id) }
     }
 
@@ -1009,9 +1261,84 @@ class SessionWindow(
         if (text.isBlank()) return
         try {
             session.sendInstantMessage(partner, text)
+            if (typingSignalled) {
+                typingSignalled = false
+                runCatching { session.sendTyping(partner, false) }
+            }
             imField.text = ""
         } catch (e: Exception) {
             statusLabel.text = "Could not send IM: ${e.message ?: "not connected"}"
+        }
+    }
+
+    private fun sendGroupChat() {
+        val group = selectedGroup
+        val text = groupChatField.text
+        if (group == null) {
+            statusLabel.text = "Pick a group first."
+            return
+        }
+        if (text.isBlank()) return
+        if (group !in openGroups) {
+            statusLabel.text = "Open the group chat first."
+            return
+        }
+        try {
+            session.sendGroupChat(group, text)
+            groupChatField.text = ""
+        } catch (e: Exception) {
+            statusLabel.text = "Could not send group chat: ${e.message ?: "not connected"}"
+        }
+    }
+
+    private fun renderGroupTranscript() {
+        val doc = groupTranscript.styledDocument
+        runCatching {
+            doc.remove(0, doc.length)
+            val group = selectedGroup
+            if (group == null) {
+                doc.insertString(0, "Pick a group to see its chat.\n", systemAttrs)
+                return
+            }
+            if (group !in openGroups) {
+                doc.insertString(0, "This group's chat is not open — use Open chat to join it.\n", systemAttrs)
+                return
+            }
+            val entries = groupChatEntries(session.chat.value, group)
+            if (entries.isEmpty()) {
+                doc.insertString(0, "No group messages yet.\n", systemAttrs)
+                return
+            }
+            for (entry in entries) {
+                doc.insertString(
+                    doc.length,
+                    formatImLine(entry, loginResult.fullName) + "\n",
+                    if (entry.outgoing) outgoingAttrs else normalAttrs,
+                )
+            }
+            groupTranscript.caretPosition = doc.length
+        }
+    }
+
+    private fun rebuildTransactions(entries: List<app.linkpoint.core.money.TransactionHistoryEntry>) {
+        transactionsModel.clear()
+        entries.forEach { transactionsModel.addElement(transactionLine(it)) }
+        val totals = session.transactionHistory.totals()
+        transactionsTotalsLabel.text =
+            "This session: earned L\$${totals.earned}, spent L\$${totals.spent}, ${totals.count} settled transaction(s). " +
+                "History covers this session only — the protocol has no older ledger to fetch."
+    }
+
+    private fun rebuildMute(entries: List<app.linkpoint.core.mute.MuteEntry>) {
+        val selected = muteList.selectedValue
+        muteModel.clear()
+        entries.forEach { muteModel.addElement(it) }
+        if (selected != null) {
+            val idx = (0 until muteModel.size()).firstOrNull {
+                val e = muteModel.getElementAt(it)
+                e.id == selected.id && e.name == selected.name
+            }
+            if (idx != null) muteList.selectedIndex = idx
         }
     }
 }

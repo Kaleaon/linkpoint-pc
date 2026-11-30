@@ -78,6 +78,17 @@ design lands there first.
    with live speaking levels, per-peer mute/volume, microphone mute
    and push-to-talk, and a group/P2P join row (channel + credentials
    from the call's invite). The first live call is Joe's on-grid test.
+6. **M6 — Base refresh + self-update (version 6.0.0).** The bridge app
+   rebuilt on the current base core (the standard-feature pass and
+   the native CME fix): every tab re-wired to the core's current
+   APIs, and the surfaces M2 had to leave absent are wired — all
+   seven offer kinds, conversation unread counts and typing, group
+   chat, remove-friend, a session Transactions tab, and a Mute tab.
+   A "Check for Updates" button (login window + session header)
+   fetches `update.json` from this repo's main, downloads the newest
+   GitHub Release with progress, verifies its SHA-256, and applies
+   it via a generated `apply-update.bat` that swaps the files once
+   the app exits and relaunches it. 6.0.0 is the first release.
 
 ## Status
 
@@ -99,7 +110,13 @@ media engine (webrtc-java) wired into the bridge app over the core's
 new signaling, with the Voice tab rebuilt as a real voice panel;
 compile 0 errors, selftest 110/110 including from the packaged
 layout, portable package built; its first live voice call is Joe's
-on-grid test. The native shell has no code yet.
+on-grid test. M6 (6.0.0) followed on Nov 30, 2026: the base-refresh
+rebuild described above — compile 0 errors, selftest 144/144
+including from the packaged layout, the sign-in path exercised
+headlessly through the app's own classes against the local OpenSim
+(login succeeded; the sandbox cannot hold a full session), portable
+package published as this repo's first GitHub Release with the
+update manifest on main. The native shell has no code yet.
 
 ## Trademark notice
 

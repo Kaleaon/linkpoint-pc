@@ -19,7 +19,7 @@ import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.SceneStore
 import app.linkpoint.core.scene.Vec3
 import java.util.Properties
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import kotlinx.coroutines.cancel
 import kotlin.math.PI
 import kotlin.math.abs
@@ -135,10 +135,10 @@ object SelfTest {
         check("fresh config generates a device id", fresh.deviceId.isNotBlank())
 
         // ---- Milestone 2: chat / social helpers (pure, no network) ----
-        val alice = UUID.fromString("11111111-1111-1111-1111-111111111111")
-        val bob = UUID.fromString("22222222-2222-2222-2222-222222222222")
+        val alice = Uuid.fromString("11111111-1111-1111-1111-111111111111")
+        val bob = Uuid.fromString("22222222-2222-2222-2222-222222222222")
         fun entry(
-            id: Long, kind: ChatKind, from: UUID?, name: String, text: String,
+            id: Long, kind: ChatKind, from: Uuid?, name: String, text: String,
             outgoing: Boolean = false, at: Long = 0L,
         ) = ChatEntry(id, kind, from, name, text, 1, null, outgoing, at)
 
@@ -186,7 +186,7 @@ object SelfTest {
         check("IM line attributes incoming to the sender",
             formatImLine(imIn1, "Me Myself").contains("Alice A: hi"))
 
-        // Presence, friends, nearby, offers, UUID parsing.
+        // Presence, friends, nearby, offers, Uuid parsing.
         check("presence labels", presenceLabel(true) == "Online" && presenceLabel(false) == "Offline" && presenceLabel(null) == "Presence unknown")
         check("friend line shows name and presence",
             friendLine(Friend(alice, "Alice A", true, 0, 0)).let { it.contains("Alice A") && it.contains("Online") })
@@ -197,8 +197,8 @@ object SelfTest {
         check("nearby line handles unknown distance",
             nearbyLine(NearbyAvatar(alice, "Alice A", 10, 20, 30, null)).contains("distance unknown"))
         check("offer titles name the kind and sender",
-            offerTitle(PendingOffer.Friend(alice, "Alice A", "be friends")) == "Friend request from Alice A" &&
-                offerTitle(PendingOffer.Lure(alice, "Alice A", "join me")) == "Teleport offer from Alice A")
+            offerTitle(PendingOffer.Friend(bob, alice, "Alice A", "be friends")) == "Friend request from Alice A" &&
+                offerTitle(PendingOffer.Lure(bob, alice, "Alice A", "join me")) == "Teleport offer from Alice A")
         check("parseUuid accepts a canonical UUID", parseUuid(" 11111111-1111-1111-1111-111111111111 ") == alice)
         check("parseUuid rejects junk", parseUuid("not-a-uuid") == null && parseUuid("") == null)
 
@@ -312,7 +312,7 @@ object SelfTest {
             }
             val testScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
             val fetcher = SoundFetcher(stubHttp, testScope, { "http://cap.example/" })
-            val soundId = UUID.randomUUID()
+            val soundId = Uuid.random()
             fetcher.request(soundId)
             check("sound fetcher readies a sound through the stub cap", waitUntil(3000) { fetcher.isReady(soundId) })
 
@@ -360,7 +360,7 @@ object SelfTest {
             // The core's own mixer end to end: a trigger at the listener's position plays centred at its gain.
             class RecBackend : app.linkpoint.core.audio.SoundBackend {
                 val plays = java.util.concurrent.CopyOnWriteArrayList<Triple<Int, Float, Float>>()
-                override fun play(channel: Int, soundId: UUID, loop: Boolean, left: Float, right: Float) {
+                override fun play(channel: Int, soundId: Uuid, loop: Boolean, left: Float, right: Float) {
                     plays += Triple(channel, left, right)
                 }
                 override fun setVolume(channel: Int, left: Float, right: Float) {}
@@ -368,7 +368,7 @@ object SelfTest {
             }
             val rec = RecBackend()
             val soundScene = SoundScene(rec, fetcher)
-            soundScene.onEvent(SoundEvent.Trigger(soundId, UUID.randomUUID(), UUID.randomUUID(), Vec3(10f, 10f, 20f), 0.8f))
+            soundScene.onEvent(SoundEvent.Trigger(soundId, Uuid.random(), Uuid.random(), Vec3(10f, 10f, 20f), 0.8f))
             val played = waitUntil(3000) {
                 soundScene.tick(Listener(Vec3(10f, 10f, 20f)), SceneStore())
                 rec.plays.isNotEmpty()
@@ -476,7 +476,7 @@ object SelfTest {
             )
 
             // Participant rows.
-            val peerId = UUID.fromString("33333333-3333-3333-3333-333333333333")
+            val peerId = Uuid.fromString("33333333-3333-3333-3333-333333333333")
             val speakingPeer = app.linkpoint.core.voice.VoiceParticipant(peerId, level = 0.5f, speaking = true)
             check(
                 "participant line names, levels and speaking state",
@@ -816,6 +816,62 @@ object SelfTest {
                     "com.jcraft.jogg.Page",
                 ),
             )
+        }
+
+        // ---- Milestone 6: base-refresh wirings + self-update (pure helpers; no network) ----
+        run {
+            // Update manifest parsing, version comparison, digest, apply script.
+            val digest = "a".repeat(64)
+            val parsed = parseUpdateManifest(
+                """{"version":"6.1.0","downloadUrl":"https://example.invalid/linkpoint.zip","sha256":"$digest"}""",
+            )
+            check("update: manifest parses", parsed?.version == "6.1.0" && parsed?.sha256 == digest &&
+                parsed?.downloadUrl == "https://example.invalid/linkpoint.zip")
+            check("update: garbage manifest refused", parseUpdateManifest("not json") == null)
+            check("update: missing field refused",
+                parseUpdateManifest("""{"version":"6.1.0","sha256":"$digest"}""") == null)
+            check("update: short digest refused",
+                parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"https://x.invalid/","sha256":"abc"}""") == null)
+            check("update: newer patch counts as newer", isNewerVersion("6.0.1", "6.0.0"))
+            check("update: same version is not newer", !isNewerVersion("6.0.0", "6.0.0"))
+            check("update: older is not newer", !isNewerVersion("5.9.9", "6.0.0"))
+            check("update: a higher minor beats a higher patch", isNewerVersion("6.1", "6.0.9"))
+            check("update: sha256 of abc matches the FIPS vector",
+                sha256Hex("abc".encodeToByteArray()) ==
+                    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+            val script = Updater.applyScriptText(4242, "update-staging", "linkpoint-update-6.1.0.zip")
+            check("update: apply script waits for this process to exit",
+                script.contains("PID=4242") && script.contains("tasklist"))
+            check("update: apply script swaps the staging tree in and relaunches",
+                script.contains("update-staging") && script.contains("LinkpointPC.bat"))
+            check("update: the running version is the shipped one", LINKPOINT_PC_VERSION == "6.0.0")
+
+            // Group-session traffic is not a one-to-one conversation.
+            val groupId = Uuid.fromString("44444444-4444-4444-4444-444444444444")
+            val dmKey = Uuid.fromString("55555555-5555-5555-5555-555555555555")
+            val groupEntry = ChatEntry(91, ChatKind.IM, alice, "Alice A", "group hello", 1, groupId, false, 5_000)
+            val dmEntry = ChatEntry(92, ChatKind.IM, alice, "Alice A", "dm hello", 1, dmKey, false, 6_000)
+            check("group session entry is recognised", isGroupSessionEntry(groupEntry, setOf(groupId)))
+            check("one-to-one entry is not group traffic", !isGroupSessionEntry(dmEntry, setOf(groupId)))
+            check("group transcript holds only that group's entries",
+                groupChatEntries(listOf(groupEntry, dmEntry), groupId).map { it.id } == listOf(91L))
+            check("summary carries the conversation session key",
+                conversationSummaries(listOf(dmEntry), emptyList(), emptyList())
+                    .first { it.partnerId == alice }.sessionKey == dmKey)
+
+            // Transactions + mute lines.
+            val txn = app.linkpoint.core.money.MoneyTransaction(999999, alice, false, bob, false, 50, "Test payment", true)
+            val txnRefused = app.linkpoint.core.money.MoneyTransaction(999999, bob, false, alice, false, 50, "Test payment", false)
+            val inEntry = app.linkpoint.core.money.TransactionHistoryEntry(txn, true, alice, false, 50, 150, 7_000)
+            val outRefused = app.linkpoint.core.money.TransactionHistoryEntry(txnRefused, false, bob, false, -50, 150, 8_000)
+            check("transaction line shows a signed incoming amount",
+                transactionLine(inEntry).contains("+L\$50") && transactionLine(inEntry).contains("Test payment"))
+            check("transaction line marks a refused outgoing payment",
+                transactionLine(outRefused).contains("-L\$50") && transactionLine(outRefused).contains("(refused)"))
+            val mute = app.linkpoint.core.mute.MuteEntry(
+                app.linkpoint.core.mute.MuteType.RESIDENT, alice, "Alice A", app.linkpoint.core.mute.MuteFlags.ALL,
+            )
+            check("mute line names kind and resident", muteLine(mute) == "Resident: Alice A")
         }
 
         println("================================")

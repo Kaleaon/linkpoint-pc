@@ -16,7 +16,7 @@ import app.linkpoint.core.terrain.TerrainComposition
 import java.nio.ByteBuffer
 import java.nio.FloatBuffer
 import java.nio.IntBuffer
-import java.util.UUID
+import app.linkpoint.base.Uuid
 import org.lwjgl.BufferUtils
 import org.lwjgl.opengl.GL11
 import org.lwjgl.opengl.GL12
@@ -40,13 +40,13 @@ import org.lwjgl.opengl.GL20
  * region's four detail textures.
  */
 class SceneRenderer(
-    private val textureRequest: (UUID) -> Unit,
-    private val texturePeek: (UUID) -> TextureData?,
-    private val textureUploaded: (UUID) -> Unit,
-    private val meshRequest: (UUID) -> Unit,
-    private val meshPeek: (UUID) -> LlMesh.Decoded?,
-    private val sculptRequest: (UUID) -> Unit,
-    private val sculptPeek: (UUID) -> J2kImage?,
+    private val textureRequest: (Uuid) -> Unit,
+    private val texturePeek: (Uuid) -> TextureData?,
+    private val textureUploaded: (Uuid) -> Unit,
+    private val meshRequest: (Uuid) -> Unit,
+    private val meshPeek: (Uuid) -> LlMesh.Decoded?,
+    private val sculptRequest: (Uuid) -> Unit,
+    private val sculptPeek: (Uuid) -> J2kImage?,
     private val onError: (String) -> Unit,
 ) {
     // ---- GL resources (render thread only) ----
@@ -63,14 +63,14 @@ class SceneRenderer(
     private var whiteTex = 0
     private val primCache = HashMap<PrimParams, List<GpuFace>>()
     private val primDetailCache = HashMap<PrimParams, Int>()
-    private val meshCache = HashMap<UUID, List<GpuFace>>()
+    private val meshCache = HashMap<Uuid, List<GpuFace>>()
     private val sculptCache = HashMap<String, List<GpuFace>>()
-    private val texCache = HashMap<UUID, Int>()
+    private val texCache = HashMap<Uuid, Int>()
     private var terrainGpu: GpuMesh? = null
     private var terrainCompTex = 0
     private var terrainBuiltVersion = -1
     private var terrainBuiltAt = 0L
-    private var terrainDetailIds: List<UUID> = emptyList()
+    private var terrainDetailIds: List<Uuid> = emptyList()
     private val layerFallbackTex = HashMap<Int, Int>()
     private var waterGpu: GpuMesh? = null
     private var glReady = false
@@ -471,7 +471,7 @@ class SceneRenderer(
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, id)
     }
 
-    private fun glTexture(id: UUID): Int? {
+    private fun glTexture(id: Uuid): Int? {
         texCache[id]?.let { return it }
         val data = texturePeek(id) ?: return null
         val tex = uploadTextureData(data)

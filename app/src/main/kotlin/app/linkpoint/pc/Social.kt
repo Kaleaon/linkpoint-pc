@@ -5,10 +5,13 @@ import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.Friend
 import app.linkpoint.core.model.NearbyAvatar
 import app.linkpoint.core.model.PendingOffer
+import app.linkpoint.core.money.TransactionHistoryEntry
+import app.linkpoint.core.mute.MuteEntry
+import app.linkpoint.core.mute.MuteType
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.UUID
+import app.linkpoint.base.Uuid
 
 /**
  * Pure, non-network helpers behind the Milestone-2 chat/social UI: IM
@@ -30,10 +33,10 @@ fun formatChatTime(timestampMs: Long): String = TIME_FORMAT.format(Instant.ofEpo
  * outgoing IM entry carries its recipient there (see ViewerSession's
  * sendInstantMessage). Non-IM entries have no IM partner.
  */
-fun imPartnerId(entry: ChatEntry): UUID? = if (entry.kind == ChatKind.IM) entry.fromId else null
+fun imPartnerId(entry: ChatEntry): Uuid? = if (entry.kind == ChatKind.IM) entry.fromId else null
 
 /** IM entries grouped by conversation partner, each conversation in arrival order. */
-fun groupImConversations(entries: List<ChatEntry>): Map<UUID, List<ChatEntry>> =
+fun groupImConversations(entries: List<ChatEntry>): Map<Uuid, List<ChatEntry>> =
     entries.filter { it.kind == ChatKind.IM }
         .groupBy { imPartnerId(it) }
         .filterKeys { it != null }
@@ -42,7 +45,7 @@ fun groupImConversations(entries: List<ChatEntry>): Map<UUID, List<ChatEntry>> =
 
 /** Best known display name for a conversation partner: friend name, then nearby name, then an incoming IM's sender name. */
 fun conversationDisplayName(
-    partnerId: UUID,
+    partnerId: Uuid,
     entries: List<ChatEntry>,
     friends: List<Friend>,
     nearby: List<NearbyAvatar>,
@@ -55,11 +58,13 @@ fun conversationDisplayName(
 }
 
 data class ConversationSummary(
-    val partnerId: UUID,
+    val partnerId: Uuid,
     val title: String,
     val lastText: String,
     val lastTimestampMs: Long,
     val messageCount: Int,
+    /** The conversation's IM session id — the core's unread/typing key (U-18); null before any entry carries one. */
+    val sessionKey: Uuid? = null,
 )
 
 /** One summary per IM conversation, most recent first — the conversation list's model. */
@@ -76,8 +81,48 @@ fun conversationSummaries(
             lastText = last.text,
             lastTimestampMs = last.timestampMs,
             messageCount = list.size,
+            sessionKey = list.firstOrNull { it.sessionId != null }?.sessionId,
         )
     }.sortedByDescending { it.lastTimestampMs }
+
+/**
+ * True when [entry] is group-session traffic: an IM entry whose session
+ * id is one of our group ids. Group chat (U-14) shares the chat model
+ * with one-to-one IM, keyed by the group id as its session id — the
+ * one-to-one views must not mistake it for a conversation with whoever
+ * happened to speak.
+ */
+fun isGroupSessionEntry(entry: ChatEntry, groupIds: Set<Uuid>): Boolean =
+    entry.kind == ChatKind.IM && entry.sessionId != null && entry.sessionId in groupIds
+
+/** A group's chat entries in arrival order — the Groups tab transcript model. */
+fun groupChatEntries(entries: List<ChatEntry>, groupId: Uuid): List<ChatEntry> =
+    entries.filter { it.kind == ChatKind.IM && it.sessionId == groupId }
+        .sortedWith(compareBy({ it.timestampMs }, { it.id }))
+
+/** One Transactions-tab line: signed amount, counterparty, description, refusal marked. */
+fun transactionLine(entry: TransactionHistoryEntry): String {
+    val sign = if (entry.signedAmount < 0) "-" else "+"
+    val amount = "L\$${kotlin.math.abs(entry.signedAmount)}"
+    val direction = if (entry.incoming) "from" else "to"
+    val counterpart = entry.counterpartId.toString().take(8) + "..."
+    val desc = entry.description.takeIf { it.isNotBlank() } ?: (entry.type?.name ?: "Transaction")
+    val status = if (entry.success) "" else " (refused)"
+    return "[${formatChatTime(entry.atEpochMs)}] $sign$amount $direction $counterpart — $desc$status"
+}
+
+/** One Mute-tab line: the entry's kind and who or what it names. */
+fun muteLine(entry: MuteEntry): String {
+    val kind = when (entry.type) {
+        MuteType.BY_NAME -> "Name"
+        MuteType.RESIDENT -> "Resident"
+        MuteType.OBJECT -> "Object"
+        MuteType.GROUP -> "Group"
+        MuteType.EXTERNAL -> "External"
+    }
+    val name = entry.name.ifBlank { entry.id.toString() }
+    return "$kind: $name"
+}
 
 /** One local-chat line: timestamped; system lines are marked so the UI can style them apart. */
 fun formatLocalChatLine(entry: ChatEntry): String = when (entry.kind) {
@@ -118,12 +163,22 @@ fun nearbyLine(avatar: NearbyAvatar): String {
 fun offerTitle(offer: PendingOffer): String = when (offer) {
     is PendingOffer.Friend -> "Friend request from ${offer.fromName}"
     is PendingOffer.Lure -> "Teleport offer from ${offer.fromName}"
+    is PendingOffer.Inventory -> "Inventory offer from ${offer.fromName}"
+    is PendingOffer.GroupInvite -> "Group invitation from ${offer.fromName}"
+    is PendingOffer.ScriptDialog -> "Dialog from ${offer.fromName}"
+    is PendingOffer.ScriptPermissions -> "Permission request from ${offer.fromName}"
+    is PendingOffer.LoadUrl -> "Web page offer from ${offer.fromName}"
 }
 
 fun offerKindLabel(offer: PendingOffer): String = when (offer) {
     is PendingOffer.Friend -> "Friend request"
     is PendingOffer.Lure -> "Teleport offer"
+    is PendingOffer.Inventory -> "Inventory offer"
+    is PendingOffer.GroupInvite -> "Group invitation"
+    is PendingOffer.ScriptDialog -> "Script dialog"
+    is PendingOffer.ScriptPermissions -> "Permission request"
+    is PendingOffer.LoadUrl -> "Web page offer"
 }
 
-/** Parse a typed avatar UUID; null when the text is not one. */
-fun parseUuid(text: String): UUID? = runCatching { UUID.fromString(text.trim()) }.getOrNull()
+/** Parse a typed avatar Uuid; null when the text is not one. */
+fun parseUuid(text: String): Uuid? = runCatching { Uuid.fromString(text.trim()) }.getOrNull()
