@@ -103,6 +103,32 @@ object VoiceEngineTranslation {
         RTCDataChannelBuffer(ByteBuffer.wrap(text.toByteArray(Charsets.UTF_8)), false)
 }
 
+/**
+ * Convert anything the native layer throws into the boundary's
+ * [VoiceException]. This conversion is load-bearing, not cosmetic: the
+ * core's join path catches `Exception` only, so a native load failure
+ * surfacing as an `Error` (UnsatisfiedLinkError, NoClassDefFoundError,
+ * ExceptionInInitializerError — the shape a missing Media Foundation /
+ * failed DLL load takes) used to escape the core entirely and wedge
+ * the voice session in CONNECTING forever, with Join dead and no
+ * failure ever recorded. As a VoiceException the same failure lands in
+ * the core's FAILED state, the panel shows it, and Join can be retried.
+ * Covered by --selftest.
+ */
+internal fun voiceEngineFailure(what: String, t: Throwable): VoiceException {
+    if (t is VoiceException) return t
+    val detail = t.message ?: t.javaClass.simpleName
+    return when (t) {
+        is UnsatisfiedLinkError, is NoClassDefFoundError, is ExceptionInInitializerError ->
+            VoiceException(
+                "The voice engine's native library could not load on this PC ($detail). " +
+                    "Voice needs the Windows media components the WebRTC library is built on; " +
+                    "the exact load error is in linkpoint-pc.log.",
+            )
+        else -> VoiceException("$what failed: $detail")
+    }
+}
+
 class WebRtcVoiceEngine(
     private val inputDeviceName: () -> String?,
     private val outputDeviceName: () -> String?,
@@ -115,9 +141,18 @@ class WebRtcVoiceEngine(
     private var localTrack: AudioTrack? = null
 
     override fun createPeerConnection(iceServers: List<IceServerConfig>): VoicePeerConnection {
-        val f = factory()
-        val peer = Peer(f, VoiceEngineTranslation.configuration(iceServers))
-        return peer
+        // First use is where the WebRTC natives actually load (the
+        // factory is lazy so login never touches them). Any failure —
+        // including Errors from the native loader — is converted and
+        // logged here; see voiceEngineFailure for why raw Errors must
+        // never cross this boundary.
+        try {
+            val f = factory()
+            return Peer(f, VoiceEngineTranslation.configuration(iceServers))
+        } catch (t: Throwable) {
+            AppLog.error("voice engine: peer connection creation failed", t)
+            throw voiceEngineFailure("Voice engine start", t)
+        }
     }
 
     /** Re-apply the panel's current mic/speaker choices to the live device module. */
@@ -151,15 +186,46 @@ class WebRtcVoiceEngine(
         }
     }
 
+    /**
+     * Apply the panel's chosen devices to the engine's module. The
+     * panel's pickers list Java Sound mixer names while the engine
+     * enumerates its own device names, so a chosen name can legitimately
+     * be absent here — that used to fail silently inside runCatching,
+     * leaving the user on the default device with no hint. Now every
+     * miss and every failure is logged with both the wanted name and
+     * what the engine actually offers, so a returned log shows it.
+     */
     private fun applyDevices(module: AudioDeviceModuleBase) {
         inputDeviceName()?.takeIf { it.isNotBlank() }?.let { wanted ->
-            runCatching {
-                module.recordingDevices.firstOrNull { it.name == wanted }?.let { module.setRecordingDevice(it) }
+            try {
+                val devices = module.recordingDevices
+                val match = devices.firstOrNull { it.name == wanted }
+                if (match != null) {
+                    module.setRecordingDevice(match)
+                } else {
+                    AppLog.info(
+                        "voice engine: chosen microphone \"$wanted\" is not one of the engine's " +
+                            "recording devices ${devices.map { it.name }} — the engine default is used",
+                    )
+                }
+            } catch (t: Throwable) {
+                AppLog.error("voice engine: applying the chosen microphone failed", t)
             }
         }
         outputDeviceName()?.takeIf { it.isNotBlank() }?.let { wanted ->
-            runCatching {
-                module.playoutDevices.firstOrNull { it.name == wanted }?.let { module.setPlayoutDevice(it) }
+            try {
+                val devices = module.playoutDevices
+                val match = devices.firstOrNull { it.name == wanted }
+                if (match != null) {
+                    module.setPlayoutDevice(match)
+                } else {
+                    AppLog.info(
+                        "voice engine: chosen speakers \"$wanted\" are not one of the engine's " +
+                            "playout devices ${devices.map { it.name }} — the engine default is used",
+                    )
+                }
+            } catch (t: Throwable) {
+                AppLog.error("voice engine: applying the chosen speakers failed", t)
             }
         }
     }
@@ -177,23 +243,37 @@ class WebRtcVoiceEngine(
         override var listener: VoicePeerListener? = null
 
         override fun createDataChannel(label: String): VoiceDataChannel {
-            val init = dev.onvoid.webrtc.RTCDataChannelInit().apply { ordered = true }
-            val created = Channel(pc.createDataChannel(label, init))
-            channel = created
-            return created
+            try {
+                val init = dev.onvoid.webrtc.RTCDataChannelInit().apply { ordered = true }
+                val created = Channel(pc.createDataChannel(label, init))
+                channel = created
+                return created
+            } catch (t: Throwable) {
+                AppLog.error("voice engine: data channel creation failed", t)
+                throw voiceEngineFailure("Voice data channel creation", t)
+            }
         }
 
         override fun addMicrophoneTrack() {
-            val source = factory.createAudioSource(AudioOptions())
-            val track = factory.createAudioTrack("linkpoint-mic", source)
-            pc.addTrack(track, listOf("linkpoint-voice"))
-            micSource = source
-            micTrack = track
-            localTrack = track
+            // A missing/busy microphone surfaces here, at native track
+            // creation. Convert (and log) like every other engine entry
+            // point so the core fails the join cleanly instead of the
+            // raw native error escaping past its Exception catch.
+            try {
+                val source = factory.createAudioSource(AudioOptions())
+                val track = factory.createAudioTrack("linkpoint-mic", source)
+                pc.addTrack(track, listOf("linkpoint-voice"))
+                micSource = source
+                micTrack = track
+                localTrack = track
+            } catch (t: Throwable) {
+                AppLog.error("voice engine: microphone track creation failed", t)
+                throw voiceEngineFailure("Microphone start", t)
+            }
         }
 
         override suspend fun createOffer(): String = suspendCancellableCoroutine { cont ->
-            pc.createOffer(RTCOfferOptions(), object : CreateSessionDescriptionObserver {
+            val observer = object : CreateSessionDescriptionObserver {
                 override fun onSuccess(description: RTCSessionDescription) {
                     if (cont.isActive) cont.resume(description.sdp)
                 }
@@ -201,7 +281,13 @@ class WebRtcVoiceEngine(
                 override fun onFailure(error: String) {
                     if (cont.isActive) cont.resumeWithException(VoiceException("Engine createOffer failed: $error"))
                 }
-            })
+            }
+            try {
+                pc.createOffer(RTCOfferOptions(), observer)
+            } catch (t: Throwable) {
+                AppLog.error("voice engine: createOffer call failed", t)
+                if (cont.isActive) cont.resumeWithException(voiceEngineFailure("Voice offer creation", t))
+            }
         }
 
         override suspend fun setLocalDescription(sdp: String) =
@@ -225,7 +311,12 @@ class WebRtcVoiceEngine(
                         }
                     }
                 }
-                if (local) pc.setLocalDescription(description, observer) else pc.setRemoteDescription(description, observer)
+                try {
+                    if (local) pc.setLocalDescription(description, observer) else pc.setRemoteDescription(description, observer)
+                } catch (t: Throwable) {
+                    AppLog.error("voice engine: set${if (local) "Local" else "Remote"}Description call failed", t)
+                    if (cont.isActive) cont.resumeWithException(voiceEngineFailure("Voice negotiation", t))
+                }
             }
 
         override fun setMicrophoneEnabled(enabled: Boolean) {
@@ -255,6 +346,14 @@ class WebRtcVoiceEngine(
         }
 
         override fun onIceConnectionChange(state: RTCIceConnectionState) {
+            // Engine thread: log the transitions that matter so a call
+            // that connects-then-dies (or never connects) leaves its
+            // story in linkpoint-pc.log, not just a panel line.
+            if (state == RTCIceConnectionState.FAILED || state == RTCIceConnectionState.DISCONNECTED ||
+                state == RTCIceConnectionState.CONNECTED
+            ) {
+                AppLog.info("voice engine: ICE connection state $state")
+            }
             if (state == RTCIceConnectionState.FAILED) listener?.onIceConnectionFailed()
         }
     }
@@ -296,6 +395,11 @@ class WebRtcVoiceEngine(
             if (isOpen && !openNotified) {
                 openNotified = true
                 listener?.onOpen()
+            } else if (!isOpen && openNotified) {
+                // The control channel died mid-call: participants and
+                // spatial updates stop with it. Logged because the
+                // panel otherwise just goes quietly stale.
+                AppLog.info("voice engine: SLData channel closed after having opened")
             }
         }
 

@@ -334,7 +334,12 @@ class JavaSoundBackend(
             }
             if (finishedNaturally && !ch.stopped) runCatching { line.drain() }
         } catch (e: Exception) {
-            finishedNaturally = true // undecodable clip or no audio device: end the channel, never wedge the scene
+            // Undecodable clip, missing output device, no audio
+            // hardware: end the channel, never wedge the scene — but
+            // log it. This used to be completely silent, so "no sound"
+            // reports carried no evidence at all.
+            AppLog.error("sound: playback failed on channel ${ch.id}", e)
+            finishedNaturally = true
         } finally {
             ch.line?.close()
             channels.remove(ch.id, ch)

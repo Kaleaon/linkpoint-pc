@@ -537,6 +537,56 @@ object SelfTest {
                 participantLine(peerId, null, speakingPeer).startsWith("33333333"),
             )
 
+            // Error wording: every failure a user can hit maps to plain
+            // words with a next step; the raw string is for the log.
+            check(
+                "voice errors: a missing provisioning cap names the real cause",
+                voiceFailureMessage("ProvisionVoiceAccountRequest cap not granted").contains("did not grant the voice provisioning cap"),
+            )
+            check(
+                "voice errors: a silent provision answer tells the user to retry",
+                voiceFailureMessage("ProvisionVoiceAccountRequest failed").contains("did not answer the join request"),
+            )
+            check(
+                "voice errors: parcel voice off says so plainly",
+                voiceFailureMessage("Voice is disabled on this parcel").contains("turned off on this parcel"),
+            )
+            check(
+                "voice errors: a non-WebRTC parcel is explained, not dumped raw",
+                voiceFailureMessage("Parcel voice server is vivox, not WebRTC").contains("cannot use"),
+            )
+            check(
+                "voice errors: ICE failure names the likely cause",
+                voiceFailureMessage("ICE connection failed").contains("firewall"),
+            )
+            check(
+                "voice errors: an unknown failure still tells the user what to send",
+                voiceFailureMessage(null).contains("linkpoint-pc.log") &&
+                    voiceFailureMessage("something odd happened").contains("something odd happened"),
+            )
+            check(
+                "voice errors: a native load Error reads as a native load problem",
+                voiceThrowableMessage(UnsatisfiedLinkError("no webrtc-java")).contains("native library could not load"),
+            )
+
+            // Engine failure conversion: native Errors become the
+            // boundary's VoiceException (the core catches Exception
+            // only — a raw Error wedged the session in CONNECTING).
+            val converted = voiceEngineFailure("Voice engine start", UnsatisfiedLinkError("no webrtc-java in java.library.path"))
+            check(
+                "voice engine: a native load Error converts to VoiceException with plain wording",
+                converted.message?.contains("native library could not load") == true,
+            )
+            check(
+                "voice engine: an ordinary failure keeps its detail",
+                voiceEngineFailure("Microphone start", RuntimeException("device busy")).message?.contains("device busy") == true,
+            )
+            val original = app.linkpoint.core.voice.VoiceException("already a voice exception")
+            check(
+                "voice engine: a VoiceException passes through unchanged",
+                voiceEngineFailure("anything", original) === original,
+            )
+
             // Join/leave plumbing: the REAL VoiceController over a fake
             // engine and fake caps (the core suite's own pattern). This
             // exercises the exact boundary the webrtc-java adapter
@@ -591,7 +641,7 @@ object SelfTest {
                 }
             }
             val signalingPosts = java.util.concurrent.CopyOnWriteArrayList<String>()
-            fun voiceHttpFor(serverType: String) = object : app.linkpoint.core.net.Http {
+            fun voiceHttpFor(serverType: String, parcelType: String = "webrtc") = object : app.linkpoint.core.net.Http {
                 override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
                     app.linkpoint.core.net.HttpResponse(404, ByteArray(0))
 
@@ -606,7 +656,7 @@ object SelfTest {
                             "voice_credentials" to mapOf(
                                 "channel_uri" to "sip:channel",
                                 "channel_credentials" to "cred",
-                                "voice_server_type" to "webrtc",
+                                "voice_server_type" to parcelType,
                             ),
                         )
                         url.endsWith("/provision") -> mapOf(
@@ -694,7 +744,12 @@ object SelfTest {
             )
             voiceScope.cancel()
 
-            // A Vivox region: the gate refuses before the engine is touched.
+            // A region advertising "vivox": since the official viewer
+            // 26.5.1 removed Vivox entirely, the gate defaults to WebRTC
+            // (empty/absent values included) — this is the region type
+            // Joe's Pailistia report came from, where the old strict
+            // gate refused a join the parcel was offering. The join
+            // proceeds; strictness lives at the parcel check below.
             val vivoxScope = kotlinx.coroutines.CoroutineScope(
                 kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
             )
@@ -703,20 +758,56 @@ object SelfTest {
             vivoxController.engine = vivoxEngine
             kotlinx.coroutines.runBlocking { vivoxController.onRegionEntered("https://sim.test/seed") }
             check(
-                "voice plumbing: gate refuses a Vivox region",
-                vivoxController.availability.value is app.linkpoint.core.voice.VoiceAvailability.Unavailable,
+                "voice plumbing: gate opens even when the region advertises vivox (viewer 26.5.1 rule)",
+                vivoxController.availability.value == app.linkpoint.core.voice.VoiceAvailability.WebRtc,
             )
-            val refused = try {
-                kotlinx.coroutines.runBlocking { vivoxController.joinLocal() }
+            kotlinx.coroutines.runBlocking { vivoxController.joinLocal() }
+            check(
+                "voice plumbing: join proceeds on a vivox-advertising region whose parcel offers WebRTC",
+                // waitUntil: the controller's state is mirrored from the
+                // session by a collector coroutine, so it can land a
+                // beat after joinLocal returns.
+                waitUntil(3000) {
+                    vivoxController.state.value == app.linkpoint.core.voice.VoiceSessionState.CONNECTED &&
+                        vivoxEngine.peers.size == 1
+                },
+                "state=${vivoxController.state.value} peers=${vivoxEngine.peers.size} failure=${vivoxController.failure.value}",
+            )
+            kotlinx.coroutines.runBlocking { vivoxController.leave() }
+            vivoxScope.cancel()
+
+            // The strict check that remains: a parcel whose OWN voice
+            // report is not WebRTC refuses the join before any peer is
+            // created, and the session lands in FAILED (retryable), not
+            // wedged in CONNECTING.
+            val strictScope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+            )
+            val strictController = app.linkpoint.core.voice.VoiceController(
+                voiceHttpFor("webrtc", parcelType = "vivox"), strictScope,
+            ) { provCaps }
+            val strictEngine = FakeVoiceEngine()
+            strictController.engine = strictEngine
+            kotlinx.coroutines.runBlocking { strictController.onRegionEntered("https://sim.test/seed") }
+            val parcelRefused = try {
+                kotlinx.coroutines.runBlocking { strictController.joinLocal() }
                 false
             } catch (e: app.linkpoint.core.voice.VoiceException) {
                 true
             }
             check(
-                "voice plumbing: join on a Vivox region throws and creates no peer",
-                refused && vivoxEngine.peers.isEmpty(),
+                "voice plumbing: a non-WebRTC parcel refuses the join and creates no peer",
+                parcelRefused && strictEngine.peers.isEmpty(),
             )
-            vivoxScope.cancel()
+            check(
+                "voice plumbing: the refused join lands in FAILED with the parcel's reason",
+                waitUntil(3000) {
+                    strictController.state.value == app.linkpoint.core.voice.VoiceSessionState.FAILED &&
+                        (strictController.failure.value ?: "").contains("vivox")
+                },
+                strictController.failure.value ?: "no failure recorded",
+            )
+            strictScope.cancel()
         }
 
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
@@ -1214,6 +1305,20 @@ object SelfTest {
             check(
                 "teardown: guarded canvas dispose runs exactly once",
                 first && !second && !third && disposeRuns == 1,
+            )
+
+            // hs_err_pid18096.log (Nov 30, 2026): freeing a JAWT surface
+            // that was never created segfaults natively — the dispose
+            // gate is the decision table that prevents it.
+            check(
+                "teardown: a never-created GL surface is never freed",
+                !shouldFreeGlSurface(surfaceCreated = false, displayable = false) &&
+                    !shouldFreeGlSurface(surfaceCreated = false, displayable = true),
+            )
+            check(
+                "teardown: a created surface is freed only while displayable",
+                shouldFreeGlSurface(surfaceCreated = true, displayable = true) &&
+                    !shouldFreeGlSurface(surfaceCreated = true, displayable = false),
             )
 
             check(

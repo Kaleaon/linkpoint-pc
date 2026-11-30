@@ -46,9 +46,13 @@ import kotlin.math.min
  * - Open-mic mute, a push-to-talk mode, and the M4 local microphone
  *   check (real capture + meter; local only, used before joining).
  * - A group/P2P (multiagent) join row: channel + credentials are
- *   pasted from the call's invite — obtaining them via
- *   ChatSessionRequest is core work above this layer and is not
- *   pretended here.
+ *   pasted from the call's invite. The viewer's way of fetching them —
+ *   ChatSessionRequest method "call", whose answer's voice_credentials
+ *   carry exactly this channel + credentials (verified against the
+ *   official viewer, Apple goal Session 77) — is not implemented in
+ *   the base yet (its ChatSessionRequest code covers "accept
+ *   invitation" for text sessions only), so the paste row stays and is
+ *   not pretended to be more than it is.
  *
  * A live call can only be verified on a real grid from a real PC;
  * everything in this panel is wired to the real core APIs regardless.
@@ -160,23 +164,97 @@ fun evaluateJoin(
     }
 }
 
+/**
+ * Turn a raw core/engine voice failure into words a user can act on:
+ * what happened, in plain terms, and what to do next. The raw string
+ * is kept in the log (the panel logs every failure it shows); it is
+ * never the only thing the user sees. Pure; covered by --selftest.
+ */
+fun voiceFailureMessage(raw: String?): String {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return "Voice failed for an unknown reason. Send linkpoint-pc.log (next to the app) so it can be looked at."
+    val lower = text.lowercase()
+    return when {
+        "native library could not load" in lower -> text
+        "provisionvoiceaccountrequest cap not granted" in lower ->
+            "This region did not grant the voice provisioning cap, so there is no voice service here to join. " +
+                "Voice works where the region grants its voice caps and the parcel offers a channel."
+        "provisionvoiceaccountrequest failed" in lower ->
+            "The region's voice service did not answer the join request. It may be busy or down, or this " +
+                "parcel's channel may not accept a join right now. Wait a moment and press Join again — if it " +
+                "keeps failing, send linkpoint-pc.log (next to the app)."
+        "voice is disabled on this parcel" in lower ->
+            "Voice is turned off on this parcel. Move to a parcel where voice is enabled, then press Join."
+        "parcel voice server is" in lower ->
+            "This parcel's voice runs on a system Linkpoint cannot use — only WebRTC voice works. " +
+                "The parcel reported: ${text.substringAfter("is ").substringBefore(",")}."
+        "not webrtc" in lower || "vivox" in lower ->
+            "This voice channel is not WebRTC, and Linkpoint speaks WebRTC only. Nothing is wrong with your " +
+                "microphone — this parcel/region's voice runs on a different system."
+        "ice connection failed" in lower ->
+            "You joined, but the voice connection itself could not be kept up (the network path for the audio " +
+                "failed). This is usually a firewall or NAT problem. Leave, check the connection, and join again."
+        "ice" in lower && "failed" in lower ->
+            "The voice connection could not be set up (the network path for the audio failed). " +
+                "This is usually a firewall or NAT problem. Try Join again."
+        "microphone not found" in lower || "output device not found" in lower ->
+            "The chosen audio device is not there any more — it may have been unplugged or renamed. " +
+                "Pick the device again in the Voice tab (or use System default) and try again."
+        "microphone" in lower || "mic" in lower ->
+            "The microphone could not be started. It may be unplugged, busy in another app, or blocked by " +
+                "Windows microphone privacy settings. Check those, then try again."
+        "no voice engine installed" in lower ->
+            "No voice engine is installed in this build, so voice cannot start. The rest of the viewer is unaffected."
+        "not idle" in lower ->
+            "The previous voice session has not finished closing yet. Wait a second and press Join again."
+        "data channel" in lower ->
+            "The voice control channel could not be opened, so the call cannot start. Try Join again; " +
+                "if it keeps failing, send linkpoint-pc.log (next to the app)."
+        else -> "Voice hit a problem: $text — if it keeps happening, send linkpoint-pc.log (next to the app)."
+    }
+}
+
+/** [voiceFailureMessage] for a thrown failure (engine Errors arrive here already converted by the engine). */
+fun voiceThrowableMessage(t: Throwable): String = when (t) {
+    is UnsatisfiedLinkError, is NoClassDefFoundError, is ExceptionInInitializerError ->
+        "The voice engine's native library could not load on this PC. Voice needs the Windows media " +
+            "components the WebRTC library is built on; the exact load error is in linkpoint-pc.log (next to the app)."
+    else -> voiceFailureMessage(t.message ?: t.javaClass.simpleName)
+}
+
 /** Names of the machine's real capture devices (mixers that can open a target line). */
-fun listCaptureDevices(): List<String> = runCatching {
-    AudioSystem.getMixerInfo().filter { info ->
-        runCatching {
-            AudioSystem.getMixer(info).isLineSupported(DataLine.Info(TargetDataLine::class.java, null))
-        }.getOrDefault(false)
-    }.map { it.name }
-}.getOrDefault(emptyList())
+fun listCaptureDevices(): List<String> =
+    try {
+        val names = AudioSystem.getMixerInfo().filter { info ->
+            runCatching {
+                AudioSystem.getMixer(info).isLineSupported(DataLine.Info(TargetDataLine::class.java, null))
+            }.getOrDefault(false)
+        }.map { it.name }
+        if (names.isEmpty()) {
+            AppLog.info("voice: no microphone (capture) devices found on this machine — the mic picker only offers the system default")
+        }
+        names
+    } catch (t: Throwable) {
+        AppLog.error("voice: listing microphone devices failed", t)
+        emptyList()
+    }
 
 /** Names of the machine's real playback devices (mixers that can open a source line). */
-fun listPlaybackDevices(): List<String> = runCatching {
-    AudioSystem.getMixerInfo().filter { info ->
-        runCatching {
-            AudioSystem.getMixer(info).isLineSupported(DataLine.Info(SourceDataLine::class.java, null))
-        }.getOrDefault(false)
-    }.map { it.name }
-}.getOrDefault(emptyList())
+fun listPlaybackDevices(): List<String> =
+    try {
+        val names = AudioSystem.getMixerInfo().filter { info ->
+            runCatching {
+                AudioSystem.getMixer(info).isLineSupported(DataLine.Info(SourceDataLine::class.java, null))
+            }.getOrDefault(false)
+        }.map { it.name }
+        if (names.isEmpty()) {
+            AppLog.info("voice: no speaker (playback) devices found on this machine — the speaker picker only offers the system default")
+        }
+        names
+    } catch (t: Throwable) {
+        AppLog.error("voice: listing speaker devices failed", t)
+        emptyList()
+    }
 
 /** One participant row's text: name when the session knows one, else the short id; level and state appended. */
 fun participantLine(id: Uuid, name: String?, p: VoiceParticipant): String = buildString {
@@ -196,10 +274,10 @@ class MicCapture(private val deviceName: () -> String?) {
         private set
     @Volatile var running: Boolean = false
         private set
-    @Volatile private var pendingError: String? = null
+    @Volatile private var pendingError: Throwable? = null
 
     /** Returns and clears the last capture error, if any. */
-    fun takeError(): String? {
+    fun takeError(): Throwable? {
         val e = pendingError
         pendingError = null
         return e
@@ -237,7 +315,13 @@ class MicCapture(private val deviceName: () -> String?) {
                     level = maxOf(rms, level * 0.75f)
                 }
             } catch (e: Exception) {
-                if (running) pendingError = e.message ?: e.javaClass.simpleName
+                if (running) {
+                    // Logged here, at the failure site: a mic check that
+                    // only wrote its error into the panel text left
+                    // nothing in linkpoint-pc.log to send back.
+                    AppLog.error("voice: microphone check capture failed", e)
+                    pendingError = e
+                }
             } finally {
                 runCatching { line?.stop() }
                 runCatching { line?.close() }
@@ -307,7 +391,7 @@ class VoicePanel(
         levelBar.value = min(100, (level * 140).toInt())
         if (!mic.running && micTestButton.isSelected) micTestButton.isSelected = false
         mic.takeError()?.let {
-            statusArea.text = "Microphone check failed: $it"
+            statusArea.text = "Microphone check failed. ${voiceThrowableMessage(it)}"
             micTestButton.isSelected = false
         }
         refreshJoinButton()
@@ -527,6 +611,7 @@ class VoicePanel(
             }
         }
         joinCallButton.isEnabled = state != VoiceSessionState.CONNECTED && state != VoiceSessionState.CONNECTING &&
+            state != VoiceSessionState.CLOSING &&
             engine != null && session.voice.availability.value !is VoiceAvailability.Unavailable
     }
 
@@ -544,7 +629,7 @@ class VoicePanel(
         }
         val failure = session.voice.failure.value
         val failureNote = if (failure != null && session.voice.state.value == VoiceSessionState.FAILED) {
-            "\n\nLast attempt failed: $failure"
+            "\n\nLast attempt failed: ${voiceFailureMessage(failure)}"
         } else {
             ""
         }
@@ -554,7 +639,16 @@ class VoicePanel(
     private fun onJoinLeaveClicked() {
         val state = session.voice.state.value
         if (state == VoiceSessionState.CONNECTED) {
-            panelScope.launch { runCatching { session.voice.leave() } }
+            AppLog.info("voice: leave requested")
+            panelScope.launch {
+                try {
+                    session.voice.leave()
+                    AppLog.info("voice: left the channel")
+                } catch (t: Throwable) {
+                    if (t is kotlinx.coroutines.CancellationException) throw t
+                    AppLog.error("voice leave failed", t)
+                }
+            }
             return
         }
         val gate = evaluateJoin(session.voice.availability.value, session.capabilities.value, state, engine != null)
@@ -562,35 +656,52 @@ class VoicePanel(
             showGate()
             return
         }
+        AppLog.info("voice: join requested (local channel)")
         panelScope.launch {
             try {
                 session.voice.joinLocal()
+                AppLog.info("voice: joined the local channel")
             } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
                 // Throwable, not just Exception: a native library that
                 // fails to initialise surfaces as an Error, and it must
                 // land here (and in the log), not in the void.
                 AppLog.error("voice join failed", t)
                 SwingUtilities.invokeLater {
-                    statusArea.text = "Join failed: ${t.message ?: t.javaClass.simpleName}"
+                    statusArea.text = "Join failed. ${voiceThrowableMessage(t)}"
                 }
             }
         }
     }
 
     private fun onJoinCallClicked() {
+        val state = session.voice.state.value
+        if (state == VoiceSessionState.CONNECTED || state == VoiceSessionState.CONNECTING ||
+            state == VoiceSessionState.CLOSING
+        ) {
+            statusArea.text = "Voice is busy right now (${state.name.lowercase()}). Leave the current channel or wait for it to finish, then join the call."
+            return
+        }
+        if (engine == null || session.voice.availability.value is VoiceAvailability.Unavailable) {
+            showGate()
+            return
+        }
         val channel = channelField.text.trim()
         val credentials = credentialsField.text.trim()
         if (channel.isEmpty() || credentials.isEmpty()) {
             statusArea.text = "A group/P2P call needs both the channel and its credentials — they come from the call's invite."
             return
         }
+        AppLog.info("voice: join requested (group/P2P call)")
         panelScope.launch {
             try {
                 session.voice.joinMultiagent(channel, credentials)
+                AppLog.info("voice: joined the group/P2P call")
             } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
                 AppLog.error("voice call join failed", t)
                 SwingUtilities.invokeLater {
-                    statusArea.text = "Call join failed: ${t.message ?: t.javaClass.simpleName}"
+                    statusArea.text = "Call join failed. ${voiceThrowableMessage(t)}"
                 }
             }
         }
@@ -630,11 +741,25 @@ class VoicePanel(
             }
         }
         panelScope.launch {
-            session.voice.failure.collect {
+            session.voice.failure.collect { failure ->
+                // Failures that happen AFTER a join returned — the ICE
+                // connection dying is the big one — arrive only on this
+                // flow. They used to reach nothing but this panel's text
+                // area: never the log, so a user reporting "voice broke"
+                // had nothing to send back. Log each distinct failure
+                // once, with its raw text.
+                if (failure != null && failure != lastLoggedFailure) {
+                    lastLoggedFailure = failure
+                    AppLog.info("voice session failed: $failure")
+                }
+                if (failure == null) lastLoggedFailure = null
                 SwingUtilities.invokeLater { showGate() }
             }
         }
     }
+
+    @Volatile
+    private var lastLoggedFailure: String? = null
 
     fun stop() {
         refreshTimer.stop()

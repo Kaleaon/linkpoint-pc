@@ -54,6 +54,25 @@ internal fun sleepUnlessStopped(ms: Long): Boolean =
     }
 
 /**
+ * Whether the GL canvas's native drawing surface may be freed at all.
+ * Pure decision, covered by --selftest.
+ *
+ * Joe's hs_err_pid18096.log (Nov 30, 2026, 6.0.2-era build): logout on
+ * a machine where the 3D view never rendered called disposeCanvas on a
+ * canvas whose JAWT drawing surface was never validly created, and
+ * JAWT_FreeDrawingSurface segfaulted natively (EXCEPTION_ACCESS_
+ * VIOLATION in awt.dll) — an access violation is not a Java exception,
+ * so the 6.0.1 OnceOnly + runCatching guard could not catch it and the
+ * whole JVM died with no log line. The rule that follows from that:
+ * free the surface ONLY when a surface is known to have been created
+ * (initGL ran / a frame rendered) AND the canvas is still displayable;
+ * in every other state nothing native was allocated, so skipping the
+ * free loses nothing and can never crash.
+ */
+internal fun shouldFreeGlSurface(surfaceCreated: Boolean, displayable: Boolean): Boolean =
+    surfaceCreated && displayable
+
+/**
  * The Milestone-3 "3D view" tab: an LWJGL OpenGL canvas embedded in the
  * session window, fed by the core's scene store, heightmap and asset
  * fetchers. Rendering runs on its own thread, never on the Swing EDT.
@@ -106,11 +125,21 @@ class View3DPanel(
         }
     }
 
+    /**
+     * True once the canvas's native drawing surface is known to exist:
+     * initGL ran (the surface was created for the GL context) or a frame
+     * rendered successfully. Read by the canvas's dispose gate — see
+     * [shouldFreeGlSurface] for why freeing anything else can segfault.
+     */
+    @Volatile
+    private var glSurfaceCreated = false
+
     private val canvas: AWTGLCanvas = object : AWTGLCanvas(GLData().apply { swapInterval = 1 }) {
         private val disposeOnce = OnceOnly()
 
         override fun initGL() {
             GL.createCapabilities()
+            glSurfaceCreated = true
             renderer.init()
         }
 
@@ -119,18 +148,35 @@ class View3DPanel(
         }
 
         /**
-         * lwjgl3-awt's own dispose is not idempotent: on Windows a
-         * second call frees an already-freed JAWT drawing surface and
-         * faults inside JAWT_FreeDrawingSurface (Joe's 6.0.0 logout log
-         * — the Java NPE form; the native form crashed 6.0.1 outright,
-         * see [View3DPanel.stop]). Disposal has exactly one owner: AWT
-         * itself, calling here from removeNotify as the frame tears the
-         * component down. This guard stays as belt-and-braces for that
-         * single path, so even a repeated removeNotify cannot run the
-         * native dispose twice.
+         * Two distinct native hazards live behind this one call, and
+         * disposal has exactly one owner: AWT itself, calling here from
+         * removeNotify as the frame tears the component down.
+         *
+         * - lwjgl3-awt's dispose is not idempotent: a second call frees
+         *   an already-freed JAWT drawing surface (Joe's 6.0.0 logout
+         *   log — an NPE inside JAWT_FreeDrawingSurface). The
+         *   [OnceOnly] funnel keeps the native free exactly-once.
+         * - Worse (Joe's hs_err_pid18096.log, Nov 30, 2026): when the
+         *   3D view never rendered, the drawing surface was never
+         *   validly created, and freeing it segfaulted natively —
+         *   runCatching cannot catch an access violation. So the free
+         *   only runs when [shouldFreeGlSurface] says a surface is
+         *   known to exist and the canvas is still displayable;
+         *   otherwise this is a no-op by design, and the skip is
+         *   logged so a future crash log can be told apart from a
+         *   clean teardown.
          */
         override fun disposeCanvas() {
-            disposeOnce.run { runCatching { super.disposeCanvas() } }
+            disposeOnce.run {
+                if (shouldFreeGlSurface(glSurfaceCreated, isDisplayable)) {
+                    runCatching { super.disposeCanvas() }
+                } else {
+                    AppLog.info(
+                        "3D canvas dispose skipped (surface created: $glSurfaceCreated, " +
+                            "displayable: $isDisplayable) — nothing native to free",
+                    )
+                }
+            }
         }
     }
 
@@ -227,6 +273,7 @@ class View3DPanel(
                     applyKeys(dt)
                     try {
                         canvas.render()
+                        glSurfaceCreated = true
                     } catch (t: Throwable) {
                         noteRenderError("3D render error: ${t.message ?: t.javaClass.simpleName}", t)
                         if (!sleepUnlessStopped(250)) break
@@ -275,7 +322,8 @@ class View3DPanel(
         // By the time stop() runs, the canvas's JAWT drawing surface is
         // already invalid, and freeing it faults. Canvas disposal now
         // has exactly one owner — AWT's removeNotify path, reached when
-        // the session frame disposes the component — with the canvas
-        // override's OnceOnly guard kept for that path alone.
+        // the session frame disposes the component — landing in the
+        // gated disposeCanvas override above: exactly once, and only
+        // when a surface actually exists.
     }
 }
