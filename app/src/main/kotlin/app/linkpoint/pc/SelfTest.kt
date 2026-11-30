@@ -866,6 +866,62 @@ object SelfTest {
             )
         }
 
+        // ---- 6.0.3: the 3D view actually draws + stop() never disposes the canvas ----
+        run {
+            // Defect 1: the jar shipped without the base's bundled
+            // Windlight presets, so the fallback environment's sample()
+            // threw "missing windlight preset A-12AM" on every frame and
+            // the 3D canvas stayed unpainted gray (reproduced live under
+            // Xvfb, Nov 30 2026). Pin the resources' presence in the
+            // built artifact itself — this check runs identically from
+            // the build tree and the packaged layout because both run
+            // against the built jar.
+            val presetNames = listOf(
+                "A-12AM.xml", "A-12PM.xml", "A-3AM.xml", "A-3PM.xml",
+                "A-6AM.xml", "A-6PM.xml", "A-9AM.xml", "A-9PM.xml",
+            )
+            val missingPresets = presetNames.filter {
+                SelfTest::class.java.getResource("/windlight/$it") == null
+            }
+            check(
+                "3D resources: all 8 bundled Windlight presets are in the jar (the 6.0.3 fix)",
+                missingPresets.isEmpty(), "missing: $missingPresets",
+            )
+            // The exact call that threw on every frame pre-fix: the
+            // fallback environment must sample without throwing.
+            val fallbackSample = runCatching {
+                app.linkpoint.core.env.RegionEnvironment.FALLBACK.sample(1_783_000_000.0)
+            }
+            check(
+                "3D resources: the fallback environment samples without throwing",
+                fallbackSample.isSuccess && fallbackSample.getOrThrow().estimated,
+                "error: ${fallbackSample.exceptionOrNull()}",
+            )
+
+            // Defect 2: 6.0.1's stop() disposed the canvas explicitly and
+            // the JVM died natively in JAWT_FreeDrawingSurface
+            // (hs_err_pid18096.log). Disposal is now AWT removeNotify's
+            // alone. Pin it on the compiled artifact: View3DPanel's own
+            // class (which holds stop()) must not reference disposeCanvas
+            // at all, while the canvas subclass must still carry the
+            // guarded override the removeNotify path lands in.
+            fun classBytes(className: String): ByteArray? =
+                SelfTest::class.java.getResourceAsStream(
+                    "/" + className.replace('.', '/') + ".class",
+                )?.use { it.readBytes() }
+            fun referencesDisposeCanvas(bytes: ByteArray?): Boolean =
+                bytes != null && String(bytes, Charsets.ISO_8859_1).contains("disposeCanvas")
+            check(
+                "3D teardown: View3DPanel (stop) never references disposeCanvas (the 6.0.3 fix)",
+                classBytes("app.linkpoint.pc.View3DPanel") != null &&
+                    !referencesDisposeCanvas(classBytes("app.linkpoint.pc.View3DPanel")),
+            )
+            check(
+                "3D teardown: the canvas subclass still owns the guarded disposeCanvas override",
+                referencesDisposeCanvas(classBytes("app.linkpoint.pc.View3DPanel\$canvas\$1")),
+            )
+        }
+
         // ---- Milestone 6: base-refresh wirings + self-update (pure helpers; no network) ----
         run {
             // Update manifest parsing, version comparison, digest, apply script.
@@ -907,7 +963,7 @@ object SelfTest {
             check("update: apply script gives up on a stuck PID wait instead of looping forever",
                 script.contains("if %WAITS% GEQ 120 goto giveup") &&
                     script.contains("update NOT applied, staging kept"))
-            check("update: the running version is the shipped one", LINKPOINT_PC_VERSION == "6.0.2")
+            check("update: the running version is the shipped one", LINKPOINT_PC_VERSION == "6.0.3")
 
             // Group-session traffic is not a one-to-one conversation.
             val groupId = Uuid.fromString("44444444-4444-4444-4444-444444444444")

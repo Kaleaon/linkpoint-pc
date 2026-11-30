@@ -79,6 +79,7 @@ class View3DPanel(
     private val resetButton = JButton("Reset view")
 
     @Volatile private var rendererError: String? = null
+    private val errorLogOnce = OnceOnly()
     private val renderer = SceneRenderer(
         textureRequest = { textureFetcher.request(it) },
         texturePeek = { textureFetcher.peek(it) },
@@ -87,8 +88,23 @@ class View3DPanel(
         meshPeek = { meshFetcher.peek(it) },
         sculptRequest = { sculptFetcher.request(it) },
         sculptPeek = { sculptFetcher.peek(it) },
-        onError = { rendererError = it },
+        onError = { noteRenderError(it) },
     )
+
+    /**
+     * Record a render failure for the status strip, and write the FIRST
+     * one this session to AppLog. Before 6.0.3 render errors lived only
+     * in this tab's status label and never reached linkpoint-pc.log, so
+     * a permanently broken 3D view left a perfectly clean log — the
+     * missing-Windlight-preset failure hid exactly that way, behind a
+     * logout log with no 3D lines at all.
+     */
+    private fun noteRenderError(message: String, cause: Throwable? = null) {
+        rendererError = message
+        errorLogOnce.run {
+            AppLog.error("3D view render error (first this session): $message", cause ?: RuntimeException(message))
+        }
+    }
 
     private val canvas: AWTGLCanvas = object : AWTGLCanvas(GLData().apply { swapInterval = 1 }) {
         private val disposeOnce = OnceOnly()
@@ -105,13 +121,13 @@ class View3DPanel(
         /**
          * lwjgl3-awt's own dispose is not idempotent: on Windows a
          * second call frees an already-freed JAWT drawing surface and
-         * throws a NullPointerException inside JAWT_FreeDrawingSurface
-         * (Joe's 6.0.0 logout log — stop() disposed the canvas, then
-         * AWT's removeNotify disposed it again during Frame.dispose).
-         * Every dispose path funnels through this override — the
-         * explicit call in [View3DPanel.stop] and AWT's removeNotify
-         * alike — so the native dispose runs exactly once and later
-         * calls are no-ops.
+         * faults inside JAWT_FreeDrawingSurface (Joe's 6.0.0 logout log
+         * — the Java NPE form; the native form crashed 6.0.1 outright,
+         * see [View3DPanel.stop]). Disposal has exactly one owner: AWT
+         * itself, calling here from removeNotify as the frame tears the
+         * component down. This guard stays as belt-and-braces for that
+         * single path, so even a repeated removeNotify cannot run the
+         * native dispose twice.
          */
         override fun disposeCanvas() {
             disposeOnce.run { runCatching { super.disposeCanvas() } }
@@ -212,7 +228,7 @@ class View3DPanel(
                     try {
                         canvas.render()
                     } catch (t: Throwable) {
-                        rendererError = "3D render error: ${t.message ?: t.javaClass.simpleName}"
+                        noteRenderError("3D render error: ${t.message ?: t.javaClass.simpleName}", t)
                         if (!sleepUnlessStopped(250)) break
                     }
                     frames++
@@ -240,19 +256,26 @@ class View3DPanel(
         if (thread != null) {
             // The interrupt is the loop's normal stop signal (its sleeps
             // read it as "exit quietly" via sleepUnlessStopped). Wait
-            // for the loop to leave the canvas before the native dispose
-            // below, so no render call is in flight against freed
-            // native state; the loop's sleeps are interruptible, so
-            // this is milliseconds in practice, and the cap keeps a
-            // wedged frame from hanging the logout.
+            // for the loop to leave the canvas, so no render call is in
+            // flight when AWT later disposes it; the loop's sleeps are
+            // interruptible, so this is milliseconds in practice, and
+            // the cap keeps a wedged frame from hanging the logout.
             thread.interrupt()
             if (thread !== Thread.currentThread()) {
                 runCatching { thread.join(1_000) }
             }
         }
-        // Exactly-once, guarded inside the canvas itself: AWT calls
-        // disposeCanvas again from removeNotify when the frame is
-        // disposed, and that second call must be a no-op.
-        runCatching { canvas.disposeCanvas() }
+        // Deliberately NO canvas dispose here (6.0.3). 6.0.1 funnelled
+        // an explicit disposeCanvas() through the OnceOnly guard, which
+        // fixed 6.0.0's double-dispose Java NPE — but on Joe's PC the
+        // surviving explicit dispose crashed the whole JVM natively
+        // (hs_err_pid18096.log, 2026-11-30 15:21 CST):
+        // EXCEPTION_ACCESS_VIOLATION in JAWT_FreeDrawingSurface on the
+        // EDT, stop() → disposeCanvas() → PlatformWin32GLCanvas.dispose.
+        // By the time stop() runs, the canvas's JAWT drawing surface is
+        // already invalid, and freeing it faults. Canvas disposal now
+        // has exactly one owner — AWT's removeNotify path, reached when
+        // the session frame disposes the component — with the canvas
+        // override's OnceOnly guard kept for that path alone.
     }
 }

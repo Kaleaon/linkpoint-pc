@@ -1,6 +1,8 @@
 package app.linkpoint.pc
 
 import app.linkpoint.core.ViewerSession
+import app.linkpoint.core.env.Env
+import app.linkpoint.core.env.EnvSample
 import app.linkpoint.core.image.J2kImage
 import app.linkpoint.core.image.TextureData
 import app.linkpoint.core.scene.LlMesh
@@ -151,7 +153,7 @@ class SceneRenderer(
 
     fun frame(session: ViewerSession, camera: OrbitCamera, width: Int, height: Int) {
         if (!glReady || width <= 0 || height <= 0) return
-        val env = session.environment.value.sample(System.currentTimeMillis() / 1000.0)
+        val env = sampleEnvironment(session)
         val horizon = env.sky.blueHorizon
         GL11.glViewport(0, 0, width, height)
         GL11.glClearColor(horizon[0].toFloat(), horizon[1].toFloat(), horizon[2].toFloat(), 1f)
@@ -182,6 +184,29 @@ class SceneRenderer(
         lastStats = "Region $regionName — ${items.size} objects in view set" +
             (if (skippedByCap > 0) " ($skippedByCap beyond the draw cap)" else "") +
             ", terrain patches ${session.heightmap.patchCount}/256"
+    }
+
+    private var sampleFailureReported = false
+
+    /**
+     * The environment for this frame. Sampling must never kill the
+     * frame (6.0.3): before 6.0.3 the PC jar shipped without the base's
+     * bundled Windlight presets, so the fallback environment's
+     * sample() threw "missing windlight preset A-12AM" here, frame()
+     * died before glClear, and the canvas stayed unpainted gray for
+     * the whole session. On ANY sampling failure, report it once and
+     * draw with the hard-coded fallback sky instead.
+     */
+    private fun sampleEnvironment(session: ViewerSession): EnvSample {
+        return try {
+            session.environment.value.sample(System.currentTimeMillis() / 1000.0)
+        } catch (t: Throwable) {
+            if (!sampleFailureReported) {
+                sampleFailureReported = true
+                onError("3D environment sample failed (${t.message ?: t.javaClass.simpleName}) — drawing with the fallback sky")
+            }
+            FALLBACK_ENV
+        }
     }
 
     private fun refreshItems(session: ViewerSession, camera: OrbitCamera) {
@@ -568,6 +593,9 @@ class SceneRenderer(
     private companion object {
         /** Most objects drawn per frame; the rest (farthest from the camera target) are skipped and counted. */
         const val MAX_DRAW_OBJECTS = 2500
+
+        /** Hard-coded sky/water/light used when environment sampling fails; see [sampleEnvironment]. */
+        val FALLBACK_ENV: EnvSample = EnvSample(Env.DEFAULT_SKY, Env.DEFAULT_WATER, Env.skyState(Env.DEFAULT_SKY), estimated = true)
         const val TERRAIN_STRIDE = 2
         const val TERRAIN_REBUILD_MS = 500L
         const val HeightmapSize = 256

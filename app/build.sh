@@ -82,6 +82,16 @@ COMMON="$(find "$BASE_SEED/src/commonMain/kotlin" -name "*.kt" | paste -sd, -)"
 printf 'Main-Class: app.linkpoint.pc.MainKt\n' > "$OUT_DIR/manifest.mf"
 jar ufm "$OUT_DIR/linkpoint-pc.jar" "$OUT_DIR/manifest.mf"
 
+# Bundled resources (6.0.3): the base's commonMain resources — above all
+# the Windlight preset XMLs the 3D view's fallback sky loads by classpath
+# name ("/windlight/A-12AM.xml" and its seven siblings) — must ride
+# inside the jar. Before 6.0.3 they were never copied, so on every PC
+# install the lookup returned null, SceneRenderer.frame() threw
+# "missing windlight preset A-12AM" before glClear on every frame, and
+# the 3D view stayed unpainted gray forever. The Android AAR build has
+# always wired these in; the PC jar build simply never did.
+jar uf "$OUT_DIR/linkpoint-pc.jar" -C "$BASE_SEED/src/commonMain/resources" .
+
 echo "Built $OUT_DIR/linkpoint-pc.jar"
 echo "Running selftest (no network)…"
 java -cp "$OUT_DIR/linkpoint-pc.jar:$CP" app.linkpoint.pc.MainKt --selftest

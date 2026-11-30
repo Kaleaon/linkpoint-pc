@@ -116,7 +116,15 @@ including from the packaged layout, the sign-in path exercised
 headlessly through the app's own classes against the local OpenSim
 (login succeeded; the sandbox cannot hold a full session), portable
 package published as this repo's first GitHub Release with the
-update manifest on main. The native shell has no code yet.
+update manifest on main. 6.0.3 followed the same day, a 3D-view fix
+release: the jar now carries the base's bundled Windlight presets
+(without them every 3D frame threw before glClear and the view never
+drew), the renderer falls back to a hard-coded sky if environment
+sampling fails, the first render error per session is written to
+AppLog, and the GL canvas's native dispose belongs to AWT's
+removeNotify alone — stop() no longer disposes it (6.0.1's guarded
+explicit dispose crashed the JVM natively on logout). The native
+shell has no code yet.
 
 ## Trademark notice
 
