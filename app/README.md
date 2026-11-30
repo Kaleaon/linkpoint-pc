@@ -179,7 +179,23 @@ be that shell.
   picks, inventory mutation UI, area search/derender, the animation
   override, poser/photo tools, chat-history sync, game control, and
   the simplified-mode shell trim.
-- `--selftest`: 144 non-network checks (grid selection, name parsing,
+- Milestone 6.0.1 (the logout teardown fix): Joe's 6.0.0 log — a
+  successful live-grid login and ~80 s in-world — showed two uncaught
+  exceptions during logout. (1) The 3D render loop's bare
+  `Thread.sleep` calls let stop()'s interrupt escape as an
+  InterruptedException to the uncaught handler; the loop now sleeps
+  through `sleepUnlessStopped`, which reads interruption as the
+  normal stop signal, and stop() joins the render thread (1 s cap)
+  before disposing the canvas. (2) The canvas was disposed twice —
+  stop()'s explicit `disposeCanvas()` and AWT's removeNotify during
+  Frame.dispose — and lwjgl3-awt's second dispose NPEs inside
+  JAWT_FreeDrawingSurface on the freed surface; the canvas subclass
+  now funnels every dispose through a `OnceOnly` guard so the native
+  dispose runs exactly once. The uncaught handler and AppLog stay —
+  they worked as designed; a normal logout now produces no ERROR
+  entries. AppLog's startup line also carries the version now
+  (`startupLogLine()`), so a returned log names its build.
+- `--selftest`: 148 non-network checks (grid selection, name parsing,
   password hashing, login-request construction through the real core,
   MFA failure mapping, config round-trip, the M2 helpers, plus the M3
   maths: matrix/camera behaviour, terrain mesh construction from a
@@ -197,7 +213,9 @@ be that shell.
   classpath, plus the M6 checks: the update manifest parser, the
   version comparison, the SHA-256 digest against the FIPS vector, the
   apply-script shape, group-session separation, and the transaction /
-  mute line helpers) printing PASS/FAIL and ending in `ALL CHECKS PASSED`.
+  mute line helpers, plus the 6.0.1 checks: the render loop's quiet
+  interrupted stop, the exactly-once guarded dispose, and the
+  versioned startup log line) printing PASS/FAIL and ending in `ALL CHECKS PASSED`.
 
 ## Build
 
@@ -210,7 +228,7 @@ plus LWJGL 3.3.6 (core + OpenGL + jawt + lwjgl3-awt 0.2.1, with
 Windows natives) for the 3D view, JOrbis 0.0.17.4 for sound decoding,
 and webrtc-java 1.0.2 (API + Windows x86_64 natives) for the voice
 engine. Verified in the build sandbox: compile 0 errors, selftest
-144/144, including a run from the packaged layout.
+148/148, including a run from the packaged layout.
 
 The sandbox cannot hold a grid session (its network never delivers
 simulator-to-viewer UDP), but the 6.0.0 sign-in path was exercised

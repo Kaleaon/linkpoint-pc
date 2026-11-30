@@ -844,7 +844,7 @@ object SelfTest {
                 script.contains("PID=4242") && script.contains("tasklist"))
             check("update: apply script swaps the staging tree in and relaunches",
                 script.contains("update-staging") && script.contains("LinkpointPC.bat"))
-            check("update: the running version is the shipped one", LINKPOINT_PC_VERSION == "6.0.0")
+            check("update: the running version is the shipped one", LINKPOINT_PC_VERSION == "6.0.1")
 
             // Group-session traffic is not a one-to-one conversation.
             val groupId = Uuid.fromString("44444444-4444-4444-4444-444444444444")
@@ -872,6 +872,52 @@ object SelfTest {
                 app.linkpoint.core.mute.MuteType.RESIDENT, alice, "Alice A", app.linkpoint.core.mute.MuteFlags.ALL,
             )
             check("mute line names kind and resident", muteLine(mute) == "Resident: Alice A")
+        }
+
+        // ---- Milestone 6.0.1: logout teardown is quiet (Joe's 6.0.0 log) ----
+        run {
+            check("teardown: an uninterrupted sleep completes", sleepUnlessStopped(30))
+
+            // The 6.0.0 bug: stop() interrupted the render thread and the
+            // loop's bare Thread.sleep let the InterruptedException escape
+            // to the uncaught handler, logging an ERROR on every logout.
+            val escaped = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+            val sleepResult = java.util.concurrent.atomic.AtomicReference<Boolean?>(null)
+            val sleeper = Thread {
+                try {
+                    sleepResult.set(sleepUnlessStopped(60_000))
+                } catch (t: Throwable) {
+                    escaped.set(t)
+                }
+            }
+            sleeper.start()
+            Thread.sleep(150)
+            sleeper.interrupt()
+            sleeper.join(3_000)
+            check(
+                "teardown: an interrupted sleep reads as a stop, not an error",
+                !sleeper.isAlive && sleepResult.get() == false && escaped.get() == null,
+            )
+
+            // The 6.0.0 bug, second half: the canvas was disposed twice
+            // (stop(), then AWT removeNotify during Frame.dispose) and
+            // the second native dispose threw inside lwjgl3-awt. The
+            // canvas's dispose override funnels through OnceOnly.
+            var disposeRuns = 0
+            val disposeOnce = OnceOnly()
+            val first = disposeOnce.run { disposeRuns++ }
+            val second = disposeOnce.run { disposeRuns++ }
+            val third = disposeOnce.run { disposeRuns++ }
+            check(
+                "teardown: guarded canvas dispose runs exactly once",
+                first && !second && !third && disposeRuns == 1,
+            )
+
+            check(
+                "startup log line carries the version",
+                startupLogLine().startsWith("Linkpoint PC starting") &&
+                    startupLogLine().contains(LINKPOINT_PC_VERSION),
+            )
         }
 
         println("================================")

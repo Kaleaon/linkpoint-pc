@@ -23,6 +23,37 @@ import org.lwjgl.opengl.awt.AWTGLCanvas
 import org.lwjgl.opengl.awt.GLData
 
 /**
+ * Run [block] at most once, ever; later calls do nothing and return
+ * false. Thread-safe. Used to make the GL canvas's native dispose
+ * exactly-once (see the canvas below).
+ */
+internal class OnceOnly {
+    private val done = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun run(block: () -> Unit): Boolean {
+        if (!done.compareAndSet(false, true)) return false
+        block()
+        return true
+    }
+}
+
+/**
+ * Sleep for [ms]; returns false when the sleep was interrupted. The
+ * render thread's stop signal IS an interrupt (see [View3DPanel.stop]),
+ * so interruption is the normal exit path, never an error — before
+ * 6.0.1 the loop's bare `Thread.sleep` calls let the
+ * InterruptedException escape to the uncaught handler, where it logged
+ * as an ERROR on every logout.
+ */
+internal fun sleepUnlessStopped(ms: Long): Boolean =
+    try {
+        Thread.sleep(ms)
+        true
+    } catch (e: InterruptedException) {
+        false
+    }
+
+/**
  * The Milestone-3 "3D view" tab: an LWJGL OpenGL canvas embedded in the
  * session window, fed by the core's scene store, heightmap and asset
  * fetchers. Rendering runs on its own thread, never on the Swing EDT.
@@ -60,6 +91,8 @@ class View3DPanel(
     )
 
     private val canvas: AWTGLCanvas = object : AWTGLCanvas(GLData().apply { swapInterval = 1 }) {
+        private val disposeOnce = OnceOnly()
+
         override fun initGL() {
             GL.createCapabilities()
             renderer.init()
@@ -67,6 +100,21 @@ class View3DPanel(
 
         override fun paintGL() {
             renderer.frame(session, camera, framebufferWidth.coerceAtLeast(1), framebufferHeight.coerceAtLeast(1))
+        }
+
+        /**
+         * lwjgl3-awt's own dispose is not idempotent: on Windows a
+         * second call frees an already-freed JAWT drawing surface and
+         * throws a NullPointerException inside JAWT_FreeDrawingSurface
+         * (Joe's 6.0.0 logout log — stop() disposed the canvas, then
+         * AWT's removeNotify disposed it again during Frame.dispose).
+         * Every dispose path funnels through this override — the
+         * explicit call in [View3DPanel.stop] and AWT's removeNotify
+         * alike — so the native dispose runs exactly once and later
+         * calls are no-ops.
+         */
+        override fun disposeCanvas() {
+            disposeOnce.run { runCatching { super.disposeCanvas() } }
         }
     }
 
@@ -165,7 +213,7 @@ class View3DPanel(
                         canvas.render()
                     } catch (t: Throwable) {
                         rendererError = "3D render error: ${t.message ?: t.javaClass.simpleName}"
-                        Thread.sleep(250)
+                        if (!sleepUnlessStopped(250)) break
                     }
                     frames++
                     if (now - fpsStamp >= 500) {
@@ -177,9 +225,9 @@ class View3DPanel(
                             statusLabel.text = if (stats.isEmpty()) "3D view" else "$stats — $fps fps"
                         }
                     }
-                    Thread.sleep(10)
+                    if (!sleepUnlessStopped(10)) break
                 } else {
-                    Thread.sleep(120)
+                    if (!sleepUnlessStopped(120)) break
                 }
             }
         }, "linkpoint-3d-render").apply { isDaemon = true; start() }
@@ -187,8 +235,24 @@ class View3DPanel(
 
     fun stop() {
         running = false
-        renderThread?.interrupt()
+        val thread = renderThread
         renderThread = null
+        if (thread != null) {
+            // The interrupt is the loop's normal stop signal (its sleeps
+            // read it as "exit quietly" via sleepUnlessStopped). Wait
+            // for the loop to leave the canvas before the native dispose
+            // below, so no render call is in flight against freed
+            // native state; the loop's sleeps are interruptible, so
+            // this is milliseconds in practice, and the cap keeps a
+            // wedged frame from hanging the logout.
+            thread.interrupt()
+            if (thread !== Thread.currentThread()) {
+                runCatching { thread.join(1_000) }
+            }
+        }
+        // Exactly-once, guarded inside the canvas itself: AWT calls
+        // disposeCanvas again from removeNotify when the frame is
+        // disposed, and that second call must be a no-op.
         runCatching { canvas.disposeCanvas() }
     }
 }

@@ -87,6 +87,16 @@ internal fun <E : VoiceEngine> installVoiceEngine(
     return engine
 }
 
+/**
+ * The first log line of every run. It carries the build's version so a
+ * returned linkpoint-pc.log names the build that wrote it (Joe's 6.0.0
+ * log had no version string, which made the run harder to identify).
+ */
+internal fun startupLogLine(): String =
+    "Linkpoint PC starting (version $LINKPOINT_PC_VERSION, " +
+        "os=${System.getProperty("os.name")} ${System.getProperty("os.version")}, " +
+        "java=${System.getProperty("java.version")})"
+
 fun main(args: Array<String>) {
     if ("--selftest" in args) {
         kotlin.system.exitProcess(SelfTest.run())
@@ -95,10 +105,7 @@ fun main(args: Array<String>) {
     // plain log file in the app folder, so a failure after the login
     // window closes is written down instead of vanishing with javaw.
     AppLog.install()
-    AppLog.info(
-        "Linkpoint PC starting (os=${System.getProperty("os.name")} ${System.getProperty("os.version")}, " +
-            "java=${System.getProperty("java.version")})",
-    )
+    AppLog.info(startupLogLine())
     SwingUtilities.invokeLater {
         guarded("login window") { LoginWindow().show() }
             ?: run {
