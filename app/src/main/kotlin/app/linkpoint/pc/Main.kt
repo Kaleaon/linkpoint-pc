@@ -378,6 +378,12 @@ class SessionWindow(
     // Inventory tab: folder tree + item list over session.inventory.
     private var inventoryPanel: InventoryPanel? = null
 
+    // Search / Profile / Area search tabs (U-25 / U-26 / U-51 shell wiring).
+    private var searchPanel: SearchPanel? = null
+    private var profilePanel: ProfilePanel? = null
+    private var areaSearchPanel: AreaSearchPanel? = null
+    private var profileTabIndex = -1
+
     // 3D view tab (Milestone 3): created in show(), stopped on logout/close.
     private var view3d: View3DPanel? = null
 
@@ -616,6 +622,23 @@ class SessionWindow(
         inventoryPanel = inventory
         tabs.addTab("Inventory", inventory)
 
+        // ---- Search / Profile / Area search tabs (U-25 / U-26 / U-51) ------------------
+        // Profile is built first: the Search tab's "View profile" hands the
+        // resident's UUID to it and brings its tab forward.
+        val profile = ProfilePanel(session) { msg -> statusLabel.text = msg }
+        profilePanel = profile
+        val search = SearchPanel(session, { msg -> statusLabel.text = msg }) { id ->
+            profile.showProfile(id)
+            if (profileTabIndex >= 0) tabs.selectedIndex = profileTabIndex
+        }
+        searchPanel = search
+        tabs.addTab("Search", search)
+        tabs.addTab("Profile", profile)
+        profileTabIndex = tabs.indexOfTab("Profile")
+        val areaSearch = AreaSearchPanel(session) { msg -> statusLabel.text = msg }
+        areaSearchPanel = areaSearch
+        tabs.addTab("Area search", areaSearch)
+
         // ---- 3D view tab ------------------------------------------------------------
         // Guarded (M5.1): constructing the panel creates its LWJGL canvas,
         // whose platform class loads the LWJGL native library during class
@@ -694,6 +717,9 @@ class SessionWindow(
             override fun windowClosing(e: java.awt.event.WindowEvent) {
                 view3d?.stop()
                 inventoryPanel?.stop()
+                searchPanel?.stop()
+                profilePanel?.stop()
+                areaSearchPanel?.stop()
                 stopAudio()
                 appScope.launch {
                     runCatching { session.logout() }
@@ -930,6 +956,9 @@ class SessionWindow(
             statusLabel.text = "Logging out…"
             view3d?.stop()
             inventoryPanel?.stop()
+            searchPanel?.stop()
+            profilePanel?.stop()
+            areaSearchPanel?.stop()
             stopAudio()
             appScope.launch {
                 runCatching { session.logout() }

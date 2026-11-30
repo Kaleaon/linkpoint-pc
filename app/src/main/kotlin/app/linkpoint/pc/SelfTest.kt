@@ -846,7 +846,22 @@ object SelfTest {
                 script.contains("PID=4242") && script.contains("tasklist"))
             check("update: apply script swaps the staging tree in and relaunches",
                 script.contains("update-staging") && script.contains("LinkpointPC.bat"))
-            check("update: the running version is the shipped one", LINKPOINT_PC_VERSION == "6.0.1")
+            // 6.0.2 hardening: Joe's 6.0.1 self-update never applied and
+            // left no trace (log 2026-11-30 14:44:19, next start still
+            // 6.0.0). The script must log itself, wait on the exact PID,
+            // and check the copy before cleaning anything up.
+            check("update: apply script waits on the exact PID, not a bare substring",
+                script.contains("findstr /C:\" %PID% \"") && !script.contains("find \"%PID%\""))
+            check("update: apply script logs its steps to update-apply.log",
+                script.contains("set LOG=update-apply.log") &&
+                    script.contains("update applied and relaunched"))
+            check("update: apply script checks xcopy's errorlevel and retries before failing",
+                script.contains("if not errorlevel 1 goto copied") &&
+                    script.contains("xcopy FAILED after %TRIES% attempts"))
+            check("update: apply script gives up on a stuck PID wait instead of looping forever",
+                script.contains("if %WAITS% GEQ 120 goto giveup") &&
+                    script.contains("update NOT applied, staging kept"))
+            check("update: the running version is the shipped one", LINKPOINT_PC_VERSION == "6.0.2")
 
             // Group-session traffic is not a one-to-one conversation.
             val groupId = Uuid.fromString("44444444-4444-4444-4444-444444444444")
@@ -971,6 +986,93 @@ object SelfTest {
             check("inventory folder line: shows count only when loaded",
                 inventoryFolderLine(fObjects, loaded = true, itemCount = 3) == "Objects (3)" &&
                     inventoryFolderLine(fObjects, loaded = false, itemCount = 0) == "Objects")
+
+            // Directory search lines (U-25 shell wiring, pure formatting).
+            val hitLyra = app.linkpoint.core.names.PeopleHit(alice, "Lyra", "Sunspire", "The Builders", false, 0)
+            val hitCove = app.linkpoint.core.names.PeopleHit(bob, "Cove", "Ashworth", "", true, 0)
+            check("people line: name plus group title when carried",
+                peopleHitLine(hitLyra) == "Lyra Sunspire — The Builders")
+            check("people line: bare name without a group, obsolete online flag never rendered",
+                peopleHitLine(hitCove) == "Cove Ashworth")
+            val placeSale = app.linkpoint.core.directory.PlaceHit(
+                Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"), "Sunset Parcel", true, false, 123.9f)
+            val placeAuction = app.linkpoint.core.directory.PlaceHit(
+                Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2"), "Old Mill", false, true, 7.2f)
+            val placePlain = app.linkpoint.core.directory.PlaceHit(
+                Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3"), "Quiet Corner", false, false, 0f)
+            check("place line: for-sale marker and whole dwell",
+                placeHitLine(placeSale) == "Sunset Parcel (for sale) — dwell 123")
+            check("place line: auction beats for-sale wording",
+                placeHitLine(placeAuction) == "Old Mill (auction) — dwell 7")
+            check("place line: no marker for a plain parcel",
+                placeHitLine(placePlain) == "Quiet Corner — dwell 0")
+            val eventLive = app.linkpoint.core.directory.EventHit(
+                alice, "Live Music Night", 42, "11/30 7:00 PM", 1_700_000_000, app.linkpoint.core.directory.DirEventFlags.MATURE)
+            check("event line: name, grid date string and maturity",
+                eventHitLine(eventLive) == "Live Music Night — 11/30 7:00 PM [Mature]")
+            check("event maturity: PG / Adult / unknown",
+                eventMaturityLabel(app.linkpoint.core.directory.DirEventFlags.PG) == "PG" &&
+                    eventMaturityLabel(app.linkpoint.core.directory.DirEventFlags.ADULT) == "Adult" &&
+                    eventMaturityLabel(9) == "Rating 9")
+            check("directory status note: banned word and disabled search surface, clean status is silent",
+                directoryStatusNote(app.linkpoint.core.directory.DirSearchStatus.BANNED_WORD) != null &&
+                    directoryStatusNote(app.linkpoint.core.directory.DirSearchStatus.SEARCH_DISABLED) != null &&
+                    directoryStatusNote(0) == null &&
+                    directoryStatusNote(app.linkpoint.core.directory.DirSearchStatus.FOUND_NONE) == null)
+
+            // Profile text (U-26 shell wiring, pure formatting).
+            check("profile flags: summary names only the rendered bits",
+                profileFlagsSummary(
+                    app.linkpoint.core.profile.ProfileFlags.IDENTIFIED or
+                        app.linkpoint.core.profile.ProfileFlags.AGE_VERIFIED,
+                ) == "payment info on file, age verified" &&
+                    profileFlagsSummary(0) == "")
+            val profFull = app.linkpoint.core.model.AvatarProfile(
+                alice, "About me text.", "2006-03-04", bob, "https://example.invalid/p",
+                app.linkpoint.core.profile.ProfileFlags.IDENTIFIED, flAbout = "Real life text.")
+            val profText = profileText("Lyra Sunspire", profFull, "met at the fair")
+            check("profile text: carries name, born date, partner, about, first life and notes",
+                profText.startsWith("Lyra Sunspire") && profText.contains("Resident since 2006-03-04") &&
+                    profText.contains("Partner: $bob") && profText.contains("About me text.") &&
+                    profText.contains("First Life:") && profText.contains("Real life text.") &&
+                    profText.contains("Your notes:") && profText.contains("met at the fair"))
+            val profBare = app.linkpoint.core.model.AvatarProfile(alice, "", "", null, "", 0)
+            check("profile text: blank sections are omitted, never padded",
+                profileText("Cove Ashworth", profBare, null) == "Cove Ashworth" &&
+                    profileText("Cove Ashworth", profBare, "  ") == "Cove Ashworth")
+            val pick = app.linkpoint.core.profile.ProfilePick(
+                Uuid.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb1"), "Home")
+            check("pick line: the pick's name", pickLine(pick) == "Home")
+            val pickDetail = app.linkpoint.core.profile.ProfilePickDetail(
+                pick.id, alice, false, Uuid.ZERO, "Home", "A quiet spot.",
+                Uuid.ZERO, "Lyra Sunspire", "Home", "Blake Sea",
+                app.linkpoint.core.profile.Vec3d(300.0, 700.0, 25.0), 0, true)
+            check("pick detail: region plus region-local position from global coords",
+                pickDetailText(pickDetail).contains("Blake Sea (44, 188, 25)") &&
+                    pickDetailText(pickDetail).contains("A quiet spot."))
+
+            // Area search lines + ordering (U-51 shell wiring, pure formatting).
+            val chairId = Uuid.fromString("cccccccc-cccc-cccc-cccc-ccccccccccc1")
+            val chairProps = app.linkpoint.core.scene.ObjectProperties(
+                chairId, alice, Uuid.ZERO, 0, 0, 0, 0, 0, 0, 0, 0, 0, Uuid.ZERO,
+                "Wooden Chair", "oak")
+            val chairObj = app.linkpoint.core.scene.SimObject(42, chairId)
+            val chairHit = app.linkpoint.core.scene.AreaHit(chairObj, chairProps, 12.34f, "Lyra Sunspire")
+            check("area line: name, owner and one-decimal distance",
+                areaHitLine(chairHit, derendered = false) == "Wooden Chair — owner Lyra Sunspire — 12.3 m")
+            check("area line: derendered marker appended",
+                areaHitLine(chairHit, derendered = true).endsWith("(derendered)"))
+            val anonObj = app.linkpoint.core.scene.SimObject(77, null)
+            val anonHit = app.linkpoint.core.scene.AreaHit(anonObj, null, null, null)
+            check("area line: unfetched properties fall back to the local id",
+                areaHitLine(anonHit, derendered = false) == "Object 77")
+            val farHit = app.linkpoint.core.scene.AreaHit(
+                app.linkpoint.core.scene.SimObject(9, null), null, 90f, null)
+            check("area sort: nearest first, unknown distance last",
+                sortedAreaHits(listOf(farHit, anonHit, chairHit)) == listOf(chairHit, farHit, anonHit))
+            check("area distance parse: blank and junk mean no bound, positive parses",
+                parseMaxDistance("") == null && parseMaxDistance("abc") == null &&
+                    parseMaxDistance("-5") == null && parseMaxDistance(" 25.5 ") == 25.5f)
         }
 
         // ---- Milestone 6.0.1: logout teardown is quiet (Joe's 6.0.0 log) ----

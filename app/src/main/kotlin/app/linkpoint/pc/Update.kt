@@ -28,7 +28,7 @@ import kotlinx.serialization.json.jsonPrimitive
  * tag carries it, and update.json's "version" must exceed it before the
  * updater offers anything.
  */
-const val LINKPOINT_PC_VERSION = "6.0.1"
+const val LINKPOINT_PC_VERSION = "6.0.2"
 
 /** Where the update manifest lives (committed to linkpoint-pc main). */
 const val UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/Kaleaon/linkpoint-pc/main/update.json"
@@ -159,23 +159,68 @@ object Updater {
      * The apply script: waits until [pid] (this app's process) is gone,
      * copies the staged tree over the install directory, cleans up, and
      * relaunches LinkpointPC.bat. Written next to the app, run detached.
+     *
+     * Hardened for 6.0.2 after Joe's 6.0.1 self-update silently never
+     * applied (his 2026-11-30 log: "update 6.0.1 staged" at 14:44:19, no
+     * relaunch, next start ten minutes later still 6.0.0). The old
+     * script could fail at three points and leave no trace anywhere:
+     * the PID wait used a bare substring `find` (the PID digits anywhere
+     * in the tasklist output counted as "still running"), xcopy's
+     * output went to nul with no errorlevel check (a failed copy still
+     * deleted the staging tree, relaunched the OLD version, and the
+     * script deleted itself). This script therefore:
+     *
+     *  - logs every step to update-apply.log beside the app, xcopy's
+     *    own output included (the file list is the copy's receipt);
+     *  - waits on an exact PID match — the digits bounded by spaces in
+     *    the tasklist row, so a longer PID or a memory figure that
+     *    merely contains the digits cannot hold the wait open — and
+     *    gives up after 120 s, logging and touching nothing;
+     *  - checks xcopy's errorlevel, retries up to 5 times, and on
+     *    final failure keeps the staging tree, the zip, and itself
+     *    for inspection instead of cleaning up the evidence;
+     *  - only cleans up and self-deletes after a verified copy.
      */
     fun applyScriptText(pid: Long, stagingDirName: String, zipName: String): String = buildString {
         appendLine("@echo off")
         appendLine("setlocal")
         appendLine("cd /d \"%~dp0\"")
         appendLine("set PID=$pid")
+        appendLine("set LOG=update-apply.log")
+        appendLine("echo [%DATE% %TIME%] apply-update: waiting for PID %PID% to exit >> \"%LOG%\"")
+        appendLine("set /a WAITS=0")
         appendLine(":waitloop")
-        appendLine("tasklist /FI \"PID eq %PID%\" 2>nul | find \"%PID%\" >nul")
-        appendLine("if not errorlevel 1 (")
-        appendLine("  timeout /t 1 /nobreak >nul")
-        appendLine("  goto waitloop")
-        appendLine(")")
-        appendLine("xcopy /E /Y /Q \"$stagingDirName\\*\" \".\" >nul")
+        appendLine("tasklist /FI \"PID eq %PID%\" /NH 2>nul | findstr /C:\" %PID% \" >nul")
+        appendLine("if errorlevel 1 goto apply")
+        appendLine("set /a WAITS+=1")
+        appendLine("if %WAITS% GEQ 120 goto giveup")
+        appendLine("timeout /t 1 /nobreak >nul")
+        appendLine("goto waitloop")
+        appendLine(":giveup")
+        appendLine("echo [%DATE% %TIME%] apply-update: PID %PID% still running after %WAITS% seconds - update NOT applied, staging kept >> \"%LOG%\"")
+        appendLine("goto end")
+        appendLine(":apply")
+        appendLine("echo [%DATE% %TIME%] apply-update: PID %PID% exited after %WAITS% seconds; copying the staged update >> \"%LOG%\"")
+        appendLine("set /a TRIES=0")
+        appendLine(":copyloop")
+        appendLine("set /a TRIES+=1")
+        appendLine("xcopy /E /Y \"$stagingDirName\\*\" \".\" >> \"%LOG%\" 2>&1")
+        appendLine("if not errorlevel 1 goto copied")
+        appendLine("echo [%DATE% %TIME%] apply-update: xcopy attempt %TRIES% failed >> \"%LOG%\"")
+        appendLine("if %TRIES% GEQ 5 goto copyfailed")
+        appendLine("timeout /t 2 /nobreak >nul")
+        appendLine("goto copyloop")
+        appendLine(":copyfailed")
+        appendLine("echo [%DATE% %TIME%] apply-update: xcopy FAILED after %TRIES% attempts - update NOT applied, staging kept for inspection >> \"%LOG%\"")
+        appendLine("goto end")
+        appendLine(":copied")
+        appendLine("echo [%DATE% %TIME%] apply-update: copy complete on attempt %TRIES%; cleaning up and relaunching >> \"%LOG%\"")
         appendLine("rmdir /S /Q \"$stagingDirName\"")
         appendLine("del /F /Q \"$zipName\" 2>nul")
         appendLine("start \"\" \"LinkpointPC.bat\"")
+        appendLine("echo [%DATE% %TIME%] apply-update: update applied and relaunched >> \"%LOG%\"")
         appendLine("del \"%~f0\"")
+        appendLine(":end")
     }
 
     private fun openGet(url: String): HttpURLConnection {
@@ -278,12 +323,34 @@ private fun downloadAndApply(owner: java.awt.Component?, installDir: File, info:
                         "Linkpoint will now close, install it, and restart.",
                     "Update ready", JOptionPane.INFORMATION_MESSAGE,
                 )
-                runCatching {
+                // The handover itself is logged only once it is proven:
+                // before 6.0.2 the "handing over" line was written BEFORE
+                // this launch and a failed launch was swallowed by
+                // runCatching, so the app exited, nothing applied, and the
+                // log still read as if the update had been handed over
+                // (Joe's 2026-11-30 log, 14:44:19 — no relaunch followed).
+                // A failed launch now keeps the app running and says so.
+                val launched = try {
                     ProcessBuilder("cmd", "/c", "apply-update.bat")
                         .directory(installDir)
                         .start()
+                    true
+                } catch (e: Exception) {
+                    AppLog.error("apply-update.bat could not be launched — update staged but NOT applied", e)
+                    false
                 }
-                kotlin.system.exitProcess(0)
+                if (launched) {
+                    AppLog.info("apply-update.bat launched; exiting so it can swap the files")
+                    kotlin.system.exitProcess(0)
+                } else {
+                    JOptionPane.showMessageDialog(
+                        owner,
+                        "The update is downloaded, but the install script could not be started.\n" +
+                            "Linkpoint will stay on $LINKPOINT_PC_VERSION. The staged update is kept in\n" +
+                            "the update-staging folder — see linkpoint-pc.log for the launch error.",
+                        "Update not applied", JOptionPane.ERROR_MESSAGE,
+                    )
+                }
             }
         }
     }.apply { isDaemon = true; name = "linkpoint-update-download" }.start()
