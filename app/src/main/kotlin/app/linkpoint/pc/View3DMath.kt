@@ -8,6 +8,8 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
+import kotlin.math.asin
+import kotlin.math.atan2
 
 /**
  * Pure 3D maths for the Milestone-3 view: column-major 4x4 matrices in the
@@ -160,6 +162,26 @@ class OrbitCamera {
 
     fun zoomBy(factor: Float) {
         distance = (distance * factor).coerceIn(1.5f, 500f)
+    }
+
+    /**
+     * Point the orbit camera so its eye sits at [eye] looking at [target]
+     * (U-61 live-camera drive): distance / pitch / yaw are derived from
+     * the eye–target vector, the inverse of [eye]. The pitch and distance
+     * clamps are the same ones [orbit] / [zoomBy] enforce ([0.02, 1.52]
+     * rad, [1.5, 500] m), so a preset whose eye sits level with its focus
+     * (pitch 0, e.g. Front View) lands at the 0.02 floor instead of a
+     * degenerate flat view; a zero-length vector leaves the camera alone.
+     * Pure — the selftest checks the eye()/target round-trip directly.
+     */
+    fun lookFrom(eye: Vec3, target: Vec3) {
+        val offset = eye - target
+        val d = offset.length()
+        if (d < 1e-6f) return
+        this.target = target
+        distance = d.coerceIn(1.5f, 500f)
+        pitch = asin((offset.z / d).coerceIn(-1f, 1f)).coerceIn(0.02f, 1.52f)
+        yaw = atan2(offset.x, -offset.y)
     }
 
     /** Move the target; amounts in metres along view-forward, view-right and world-up. */

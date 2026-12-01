@@ -209,6 +209,9 @@ class SceneRenderer(
         return prog
     }
 
+    /** Vertical field of view for the projection, radians. The 1.05 default predates U-61 and differs from a preset's 60° (1.0472) by 0.16° — kept so the view does not shift until a camera preset is applied, at which point [View3DPanel.applyCameraState] drives it from the preset. */
+    var fovRadians: Float = 1.05f
+
     // ------------------------------------------------------------------ frame
 
     fun frame(session: ViewerSession, camera: OrbitCamera, width: Int, height: Int) {
@@ -223,7 +226,7 @@ class SceneRenderer(
         GL11.glClear(GL11.GL_COLOR_BUFFER_BIT or GL11.GL_DEPTH_BUFFER_BIT)
 
         val view = camera.viewMatrix()
-        val proj = Mat4.perspective(1.05f, width.toFloat() / height.toFloat(), 0.1f, FAR_CLIP)
+        val proj = Mat4.perspective(fovRadians, width.toFloat() / height.toFloat(), 0.1f, FAR_CLIP)
         val sunDir = env.lightDirection
         val sunLen = kotlin.math.sqrt(sunDir[0] * sunDir[0] + sunDir[1] * sunDir[1] + sunDir[2] * sunDir[2]).coerceAtLeast(1e-6)
         val sun = floatArrayOf((sunDir[0] / sunLen).toFloat(), (sunDir[1] / sunLen).toFloat(), (sunDir[2] / sunLen).toFloat())

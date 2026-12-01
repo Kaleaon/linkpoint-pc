@@ -19,7 +19,11 @@ import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.model.NearbyAvatar
 import app.linkpoint.core.model.PendingOffer
+import app.linkpoint.core.ViewerSession
+import app.linkpoint.core.mode.CameraOffset
 import app.linkpoint.core.mode.TextModeSettings
+import app.linkpoint.core.net.Http
+import app.linkpoint.core.net.HttpResponse
 import app.linkpoint.core.net.Messages
 import app.linkpoint.core.net.Msg
 import app.linkpoint.core.audio.Listener
@@ -27,13 +31,19 @@ import app.linkpoint.core.audio.SoundEvent
 import app.linkpoint.core.audio.SoundFetcher
 import app.linkpoint.core.audio.SoundScene
 import app.linkpoint.core.image.TextureData
+import app.linkpoint.core.scene.CameraMode
+import app.linkpoint.core.scene.CameraPreset
+import app.linkpoint.core.scene.CameraPresetSettings
+import app.linkpoint.core.scene.LeapCameraApi
 import app.linkpoint.core.scene.PrimParams
 import app.linkpoint.core.scene.PrimVolume
 import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.SceneStore
 import app.linkpoint.core.scene.Vec3
+import java.io.File
 import java.util.Properties
 import app.linkpoint.base.Uuid
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
 import kotlin.math.PI
 import kotlin.math.abs
@@ -688,6 +698,229 @@ object SelfTest {
             evictStore3.frameCount == 2L)
         check("eviction: Filament spec budget matches the bridge budget",
             FilamentTextureEvictionSpec.BUDGET_BYTES == TextureEviction.DEFAULT_BUDGET_BYTES)
+
+        // ---- U-61: camera presets + LEAP-style camera API (pure + session verbs; no network) ----
+        // Pinned against base remote main fe95aaba (local c32d129, tree
+        // 9e63fb91): official viewer preset files at cf586871 + Penny
+        // Patton over-the-shoulder table. The bridge port
+        // (BridgeCameraPresets) is checked against the core on every
+        // field, so a drift in either copy fails here, not on Joe's PC.
+        fun u61close(a: Float, b: Float, eps: Float = 1e-4f) = abs(a - b) <= eps
+        fun u61vclose(a: Vec3, b: Vec3, eps: Float = 1e-4f) =
+            u61close(a.x, b.x, eps) && u61close(a.y, b.y, eps) && u61close(a.z, b.z, eps)
+
+        // Preset vectors, exact numbers from the core landing record.
+        check("camera: Front preset vectors are the official file values",
+            CameraPreset.FRONT.cameraOffset == CameraOffset(2.2f, 0.0f, 0.0f) &&
+                CameraPreset.FRONT.focusOffset == CameraOffset(0.0f, 0.0f, 0.0f))
+        check("camera: Rear preset vectors are the official file values",
+            CameraPreset.REAR.cameraOffset == CameraOffset(-3.0f, 0.0f, 0.75f) &&
+                CameraPreset.REAR.focusOffset == CameraOffset(1.0f, 0.0f, 1.0f))
+        check("camera: Side preset vectors are the official file values",
+            CameraPreset.SIDE.cameraOffset == CameraOffset(-1.0f, 0.7f, 0.5f) &&
+                CameraPreset.SIDE.focusOffset == CameraOffset(1.5f, 0.7f, 1.0f))
+        check("camera: Penny Patton over-the-shoulder presets carry scale 1.5",
+            CameraPreset.OVER_SHOULDER_LEFT.offsetScale == 1.5f &&
+                CameraPreset.OVER_SHOULDER_CENTRE.offsetScale == 1.5f &&
+                CameraPreset.OVER_SHOULDER_RIGHT.offsetScale == 1.5f &&
+                CameraPreset.OVER_SHOULDER_LEFT.cameraOffset == CameraOffset(-2.0f, 0.4f, -0.2f) &&
+                CameraPreset.OVER_SHOULDER_CENTRE.cameraOffset == CameraOffset(-2.0f, 0.0f, -0.2f) &&
+                CameraPreset.OVER_SHOULDER_RIGHT.cameraOffset == CameraOffset(-2.0f, -0.4f, -0.2f))
+        check("camera: FoV is 60 degrees in radians, zoom fraction is the preset-file value",
+            u61close(CameraPreset.DEFAULT_FOV_RADIANS, 1.047197551f, 1e-6f) &&
+                u61close(CameraPreset.DEFAULT_ZOOM_FRACTION, 0.90322577953338623f, 1e-6f) &&
+                CameraPreset.DEFAULT_OFFSET_SCALE == 1.0f &&
+                CameraPreset.DEFAULT_ACTIVE_NAME == "Rear View")
+        // The bridge port equals the core on every built-in (drift guard).
+        check("camera: bridge port matches the core on all six built-ins",
+            BridgeCameraPresets.BUILT_INS.size == 6 &&
+                BridgeCameraPresets.FRONT == CameraPreset.FRONT &&
+                BridgeCameraPresets.REAR == CameraPreset.REAR &&
+                BridgeCameraPresets.SIDE == CameraPreset.SIDE &&
+                BridgeCameraPresets.OVER_SHOULDER_LEFT == CameraPreset.OVER_SHOULDER_LEFT &&
+                BridgeCameraPresets.OVER_SHOULDER_CENTRE == CameraPreset.OVER_SHOULDER_CENTRE &&
+                BridgeCameraPresets.OVER_SHOULDER_RIGHT == CameraPreset.OVER_SHOULDER_RIGHT &&
+                BridgeCameraPresets.DEFAULT_FOV_RADIANS == CameraPreset.DEFAULT_FOV_RADIANS &&
+                BridgeCameraPresets.DEFAULT_ZOOM_FRACTION == CameraPreset.DEFAULT_ZOOM_FRACTION &&
+                BridgeCameraPresets.DEFAULT_OFFSET_SCALE == CameraPreset.DEFAULT_OFFSET_SCALE &&
+                BridgeCameraPresets.DEFAULT_ACTIVE_NAME == CameraPreset.DEFAULT_ACTIVE_NAME)
+
+        // Resolve vectors at the origin, facing +X (identity rotation).
+        // Rear: focus (1,0,1) unscaled; offset (-3,0,0.75) x 0.9032257795.
+        val rearResolved = CameraPreset.REAR.resolve(Vec3.ZERO, Quat.IDENTITY)
+        check("camera: Rear resolves with the focus unscaled and the offset scaled",
+            u61vclose(rearResolved.focus, Vec3(1f, 0f, 1f)) &&
+                u61vclose(rearResolved.position, Vec3(-1.7096773f, 0f, 1.6774193f)) &&
+                rearResolved.mode == CameraMode.ThirdPerson &&
+                u61close(rearResolved.fovRadians, 1.047197551f, 1e-6f))
+        val frontResolved = CameraPreset.FRONT.resolve(Vec3.ZERO, Quat.IDENTITY)
+        check("camera: Front resolves in front of the avatar at focus (0,0,0)",
+            u61vclose(frontResolved.focus, Vec3.ZERO) &&
+                u61vclose(frontResolved.position, Vec3(1.9870968f, 0f, 0f)))
+        val sideResolved = CameraPreset.SIDE.resolve(Vec3.ZERO, Quat.IDENTITY)
+        check("camera: Side resolves with the scaled side offset",
+            u61vclose(sideResolved.focus, Vec3(1.5f, 0.7f, 1.0f)) &&
+                u61vclose(sideResolved.position, Vec3(0.5967742f, 1.3322581f, 1.4516129f)))
+        val pattonResolved = CameraPreset.OVER_SHOULDER_LEFT.resolve(Vec3.ZERO, Quat.IDENTITY)
+        check("camera: Penny Patton Left resolves with offset scale 1.5 on the camera offset only",
+            u61vclose(pattonResolved.focus, Vec3(0.9f, 0.7f, 0.2f)) &&
+                u61vclose(pattonResolved.position, Vec3(-1.8096774f, 1.2419355f, -0.0709677f)))
+        // The lookAt rotation maps +X onto the focus direction.
+        check("camera: resolved rotation looks from the eye at the focus",
+            run {
+                val dir = (rearResolved.focus - rearResolved.position).normalized()
+                val mapped = rearResolved.rotation.rotate(Vec3(1f, 0f, 0f))
+                u61vclose(mapped, dir, 1e-3f)
+            })
+        // The bridge resolve equals the core resolve, including a rotated avatar frame.
+        val yaw90 = Quat.aroundZ(PI.toFloat() / 2f)
+        check("camera: bridge resolve matches the core resolve, rotated frame included",
+            BridgeCameraPresets.resolve(CameraPreset.REAR, Vec3.ZERO, Quat.IDENTITY) == rearResolved &&
+                BridgeCameraPresets.resolve(CameraPreset.SIDE, Vec3(10f, 20f, 30f), yaw90) ==
+                    CameraPreset.SIDE.resolve(Vec3(10f, 20f, 30f), yaw90))
+
+        // Settings round-trip + corrupt fail-safe (the core format, the shell's file).
+        val settingsWithCustom = CameraPresetSettings.DEFAULT
+            .withCustom(CameraPreset("My Closeup", CameraOffset(-1.5f, 0.3f, 0.4f), CameraOffset(0.8f, 0.2f, 0.9f)))
+            .copy(activeName = "My Closeup")
+        val settingsRoundTrip = CameraPresetSettings.parse(settingsWithCustom.serialize())
+        check("camera: settings serialize then parse back identically",
+            settingsRoundTrip == settingsWithCustom &&
+                settingsWithCustom.serialize().startsWith("# linkpoint-camera-presets v1"))
+        check("camera: unknown active name fails safe to Rear View",
+            CameraPresetSettings.parse("active=No Such Preset\n").activePreset() == CameraPreset.REAR)
+        check("camera: corrupt numbers fail safe to the preset defaults",
+            run {
+                val parsed = CameraPresetSettings.parse(
+                    "[preset \"Broken\"]\ncamera_offset=banana\nfocus_offset=1,2\nfov=not-a-number\n",
+                )
+                val broken = parsed.presetByName("Broken")
+                broken != null && broken.cameraOffset == CameraOffset(-3.0f, 0.0f, 0.75f) &&
+                    broken.focusOffset == CameraOffset(1.0f, 0.0f, 1.0f) &&
+                    u61close(broken.fovRadians, 1.047197551f, 1e-6f)
+            })
+        check("camera: blank custom block is dropped, comments and unknown keys ignored",
+            run {
+                val parsed = CameraPresetSettings.parse(
+                    "# a comment\nunknown_key=1\n[preset \"\"]\ncamera_offset=1,2,3\n[preset \"Kept\"]\ncamera_offset=-2,0,0.5\n",
+                )
+                parsed.customs.size == 1 && parsed.customs[0].name == "Kept"
+            })
+
+        // Custom preset CRUD at the settings level.
+        val afterAdd = CameraPresetSettings.DEFAULT.withCustom(
+            CameraPreset("Mine", CameraOffset(-2f, 0f, 0.5f), CameraOffset(1f, 0f, 1f)),
+        )
+        check("camera: withCustom stores a custom and it becomes the active lookup",
+            afterAdd.presetByName("Mine")?.cameraOffset == CameraOffset(-2f, 0f, 0.5f))
+        val afterReplace = afterAdd.withCustom(
+            CameraPreset("Mine", CameraOffset(-1f, 0f, 0.5f), CameraOffset(1f, 0f, 1f)),
+        )
+        check("camera: saving the same name replaces the custom instead of duplicating it",
+            afterReplace.customs.size == 1 &&
+                afterReplace.presetByName("Mine")?.cameraOffset == CameraOffset(-1f, 0f, 0.5f))
+        val afterDelete = afterReplace.withoutCustom("Mine")
+        check("camera: withoutCustom drops the custom",
+            afterDelete.customs.isEmpty() && afterDelete.presetByName("Mine") == null)
+        check("camera: reset restores Rear View active with no customs",
+            afterAdd.reset() == CameraPresetSettings.DEFAULT &&
+                afterAdd.reset().activeName == "Rear View")
+
+        // The per-account file store round-trips through a scratch dir (removed afterwards).
+        val u61Scratch = File(System.getProperty("java.io.tmpdir"), "u61-camera-selftest-${System.nanoTime()}")
+        u61Scratch.mkdirs()
+        try {
+            CameraPresetStore.saveSettings(settingsWithCustom, u61Scratch)
+            val loaded = CameraPresetStore.loadSettings(u61Scratch)
+            check("camera: store round-trips settings through the per-account file",
+                loaded == settingsWithCustom)
+            CameraPresetStore.settingsFile(u61Scratch).writeText("active=Rear View\ncamera_offset=garbage\n")
+            check("camera: store loads a corrupt file as the defaults, not a crash",
+                CameraPresetStore.loadSettings(u61Scratch) == CameraPresetSettings.DEFAULT)
+            check("camera: store loads a missing file as the defaults",
+                CameraPresetStore.loadSettings(File(u61Scratch, "no-such-dir")) == CameraPresetSettings.DEFAULT)
+        } finally {
+            u61Scratch.deleteRecursively()
+        }
+
+        // Session verbs through the real ViewerSession (stub Http — no network is touched).
+        val stubHttp = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                throw UnsupportedOperationException("selftest stub — no network")
+            override suspend fun post(
+                url: String, body: ByteArray, contentType: String,
+                headers: Map<String, String>, timeoutMs: Int,
+            ): HttpResponse = throw UnsupportedOperationException("selftest stub — no network")
+        }
+        val cameraScope = CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val cameraSession = ViewerSession(stubHttp, cameraScope)
+        check("camera: session starts on Rear View at the default state",
+            cameraSession.cameraPresetSettings.value == CameraPresetSettings.DEFAULT &&
+                cameraSession.cameraState.value == CameraPresetSettings.DEFAULT_STATE)
+        val applied = cameraSession.applyCameraPreset("Rear View")
+        val appliedState = cameraSession.cameraState.value
+        check("camera: session apply resolves Rear View at the fallback avatar position (128,128,30)",
+            applied && cameraSession.cameraPresetSettings.value.activeName == "Rear View" &&
+                u61vclose(appliedState.focus, Vec3(129f, 128f, 31f)) &&
+                u61vclose(appliedState.position, Vec3(126.29032f, 128f, 31.67742f)))
+        check("camera: session apply of an unknown preset returns false",
+            !cameraSession.applyCameraPreset("No Such Preset"))
+        val customPreset = CameraPreset("Session Custom", CameraOffset(-1f, 0.5f, 0.3f), CameraOffset(0.9f, 0f, 0.8f))
+        check("camera: session save + apply + delete of a custom preset",
+            cameraSession.saveCameraPreset(customPreset) &&
+                cameraSession.applyCameraPreset("Session Custom") &&
+                cameraSession.cameraPresetSettings.value.activeName == "Session Custom" &&
+                cameraSession.deleteCameraPreset("Session Custom") &&
+                cameraSession.cameraPresetSettings.value.presetByName("Session Custom") == null)
+        check("camera: session refuses to delete a built-in preset",
+            !cameraSession.deleteCameraPreset("Rear View"))
+        cameraSession.resetCameraPresets()
+        check("camera: session reset restores Rear View with no customs",
+            cameraSession.cameraPresetSettings.value == CameraPresetSettings.DEFAULT)
+
+        // LEAP getCamera read-out over the live session state.
+        cameraSession.applyCameraPreset("Side View")
+        val leapReply = cameraSession.leapCameraReply()
+        check("camera: LEAP getCamera reply carries position, rotation, fov and focus_position",
+            (leapReply["position"] as? List<*>)?.size == 3 &&
+                (leapReply["rotation"] as? List<*>)?.size == 4 &&
+                (leapReply["fov"] as? Double)?.let { u61close(it.toFloat(), 1.047197551f, 1e-6f) } == true &&
+                (leapReply["focus_position"] as? List<*>)?.size == 3)
+        check("camera: LEAP dispatch answers LLAgent/getCamera and nothing else",
+            LeapCameraApi.dispatch("LLAgent", "getCamera", cameraSession.cameraState.value) != null &&
+                LeapCameraApi.dispatch("LLAgent", "setCamera", cameraSession.cameraState.value) == null &&
+                LeapCameraApi.dispatch("LLLeap", "getCamera", cameraSession.cameraState.value) == null)
+        check("camera: LEAP read-out formatter prints the four reply keys",
+            run {
+                val text = formatLeapCameraReply(leapReply)
+                text.contains("position") && text.contains("rotation") &&
+                    text.contains("fov") && text.contains("focus_position")
+            })
+        check("camera: offset parser accepts \"x, y, z\" and rejects the rest",
+            parseCameraOffset("-3, 0, 0.75") == CameraOffset(-3.0f, 0.0f, 0.75f) &&
+                parseCameraOffset("banana") == null &&
+                parseCameraOffset("1, 2") == null)
+        check("camera: FoV helper converts 60 degrees to the preset radians",
+            u61close(fovDegrees(1.047197551f), 60f, 1e-3f))
+        cameraScope.cancel()
+
+        // The 3D view drive: OrbitCamera.lookFrom inverts eye() (U-61 live-camera drive).
+        val driveCam = OrbitCamera()
+        driveCam.lookFrom(rearResolved.position, rearResolved.focus)
+        check("camera: lookFrom points the orbit camera at the resolved eye + focus",
+            u61vclose(driveCam.eye(), rearResolved.position, 1e-3f) &&
+                u61vclose(driveCam.target, rearResolved.focus, 1e-3f))
+        val levelCam = OrbitCamera()
+        levelCam.lookFrom(frontResolved.position, frontResolved.focus)
+        check("camera: lookFrom clamps a level preset to the 0.02 pitch floor",
+            levelCam.pitch == 0.02f && u61close(levelCam.distance, 1.9870968f, 1e-3f))
+        val stillCam = OrbitCamera()
+        stillCam.lookFrom(Vec3(5f, 5f, 5f), Vec3(5f, 5f, 5f))
+        check("camera: lookFrom with a zero-length vector leaves the camera alone",
+            stillCam.distance == 35f && stillCam.target == Vec3(128f, 128f, 25f))
+        check("camera: Filament spec constants match the bridge port",
+            FilamentCameraSpec.DEFAULT_FOV_RADIANS == BridgeCameraPresets.DEFAULT_FOV_RADIANS &&
+                FilamentCameraSpec.DEFAULT_ACTIVE_NAME == BridgeCameraPresets.DEFAULT_ACTIVE_NAME)
 
         // ---- Milestone 2: chat / social helpers (pure, no network) ----
         val alice = Uuid.fromString("11111111-1111-1111-1111-111111111111")

@@ -3,6 +3,7 @@ package app.linkpoint.pc
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.image.TextureFetcher
 import app.linkpoint.core.net.Http
+import app.linkpoint.core.scene.CameraState
 import app.linkpoint.core.scene.MeshFetcher
 import app.linkpoint.core.scene.SculptFetcher
 import app.linkpoint.core.scene.Vec3
@@ -211,6 +212,20 @@ class View3DPanel(
         val wt = session.scene.worldTransform(obj) ?: return
         camera.target = wt.first
         centredOnAvatar = true
+    }
+
+    /**
+     * Drive the 3D view from a resolved [CameraState] (U-61 live-camera
+     * drive): the orbit camera takes the preset's eye + focus, and the
+     * projection takes the preset's FoV. This sets the camera once — it
+     * does not lock it: drag / wheel / WASD keep working afterwards, and
+     * the next frame the render loop's `centredOnAvatar` follow does not
+     * run (it only centres once, at startup). No-op-safe when called
+     * before the first frame; the FoV applies on the next frame.
+     */
+    fun applyCameraState(state: CameraState) {
+        camera.lookFrom(state.position, state.focus)
+        renderer.fovRadians = state.fovRadians
     }
 
     private fun installInput() {

@@ -847,6 +847,20 @@ class SessionWindow(
             )
         }
 
+        // ---- Camera tab: U-61 preset picker + LEAP read-out -----------------
+        // The bridge app's camera panel (preset picker, custom save/apply/
+        // delete/reset, LEAP getCamera read-out). Applying a preset drives
+        // the 3D view above through View3DPanel.applyCameraState when the
+        // view started; when it did not (guarded tab), the drive is a
+        // no-op and the preset still applies in the session. The WinUI 3
+        // camera floater + FoV slider translate this tab later; this panel
+        // is the parity reference, not a second camera shell.
+        val cameraPanel = CameraPanel(
+            session,
+            onCameraApplied = { state -> view3d?.applyCameraState(state) },
+        ) { msg -> statusLabel.text = msg }
+        tabs.addTab("Camera", cameraPanel)
+
         // ---- Sound (M4 Phase A): the core's SoundScene over the app's backend ---------
         val prefs = AppConfig.load()
         val soundFetcher = SoundFetcher(http, appScope, { session.capabilities.value["ViewerAsset"] })
@@ -1212,6 +1226,10 @@ class SessionWindow(
         // keeps its current shape until then); the gate is live on the
         // next fetch.
         session.updateTextModeSettings(TextModeStore.loadSettings())
+        // U-61: the same pattern for camera presets — applied before
+        // connect, per-account, surviving disconnect. The shell owns the
+        // per-account file next to the app; the core owns the format.
+        session.updateCameraPresetSettings(CameraPresetStore.loadSettings())
         appScope.launch {
             try {
                 session.connect(loginResult)
