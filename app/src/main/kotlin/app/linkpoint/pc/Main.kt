@@ -1643,17 +1643,55 @@ class SessionWindow(
                 statusLabel.text = "Pick an offer first."
             } else if (offer is PendingOffer.ScriptDialog) {
                 // A dialog is answered with one of its own buttons, not a
-                // generic yes: ask which, then answer through the core's
-                // respondToScriptDialog. Cancelling the chooser leaves the
-                // offer in place.
-                val choice = JOptionPane.showOptionDialog(
-                    frame, offer.text, "Dialog from ${offer.fromName}",
-                    JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null,
-                    offer.buttons.toTypedArray(), null,
-                )
-                if (choice >= 0) {
-                    runSessionAction("Dialog answered: ${offer.buttons[choice]}") {
-                        session.respondToScriptDialog(offer, choice)
+                // generic yes. A text box (one button labelled
+                // !!llTextBox!!) asks for typed text instead: the marker is
+                // never offered as a choice, the typed text goes back as
+                // the marker button's label, and empty / over-254-byte
+                // text is refused with the offer left in place (mirror
+                // cycle 37, script dialogs; see ScriptDialogs.kt).
+                if (ScriptDialogs.isTextBox(offer.buttons)) {
+                    val messageArea = JTextArea(offer.text, 3, 30)
+                    messageArea.isEditable = false
+                    messageArea.lineWrap = true
+                    messageArea.wrapStyleWord = true
+                    val field = JTextField(30)
+                    val panel = JPanel(BorderLayout(0, 6))
+                    panel.add(JScrollPane(messageArea), BorderLayout.NORTH)
+                    panel.add(field, BorderLayout.CENTER)
+                    panel.add(
+                        JLabel("Reply (max ${ScriptDialogs.MAX_REPLY_BYTES} UTF-8 bytes; empty text is not an answer):"),
+                        BorderLayout.SOUTH,
+                    )
+                    val choice = JOptionPane.showOptionDialog(
+                        frame, panel, "Dialog from ${offer.fromName}",
+                        JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null,
+                        arrayOf("Submit", "Ignore"), null,
+                    )
+                    if (choice == 0) {
+                        when (val v = ScriptDialogs.validateTextReply(field.text)) {
+                            is ScriptDialogs.TextReplyValidation.Valid -> runSessionAction("Dialog answered") {
+                                session.respondToScriptDialog(ScriptDialogs.textReplyOffer(offer, field.text), 0)
+                            }
+                            is ScriptDialogs.TextReplyValidation.Empty ->
+                                statusLabel.text = "Type a reply first — empty text is not an answer."
+                            is ScriptDialogs.TextReplyValidation.TooLong ->
+                                statusLabel.text = "Reply is ${v.bytes} UTF-8 bytes — the limit is ${ScriptDialogs.MAX_REPLY_BYTES}."
+                        }
+                    }
+                    // Ignore (or closing the dialog) leaves the offer in
+                    // place; Decline dismisses it without answering.
+                } else {
+                    val visible = ScriptDialogs.visibleButtons(offer.buttons)
+                    val choice = JOptionPane.showOptionDialog(
+                        frame, offer.text, "Dialog from ${offer.fromName}",
+                        JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null,
+                        visible.toTypedArray(), null,
+                    )
+                    if (choice >= 0) {
+                        val wireIndex = ScriptDialogs.wireIndex(offer.buttons, choice)
+                        runSessionAction("Dialog answered: ${visible[choice]}") {
+                            session.respondToScriptDialog(offer, wireIndex)
+                        }
                     }
                 }
             } else if (offer is PendingOffer.LoadUrl) {
@@ -2437,7 +2475,10 @@ class SessionWindow(
             is PendingOffer.GroupInvite ->
                 "Invitation to join a group, from ${offer.fromName}\n\n${offer.text}\n\nJoining fee: L\$${offer.fee}. Accepting joins the group; declining refuses the invitation."
             is PendingOffer.ScriptDialog ->
-                "Dialog from the object ${offer.fromName}\n\n${offer.text}\n\nButtons: ${offer.buttons.joinToString(", ")}\n\nAccept asks you to pick a button and answers with it; Decline dismisses the dialog without answering."
+                if (ScriptDialogs.isTextBox(offer.buttons))
+                    "Text-box dialog from the object ${offer.fromName}\n\n${offer.text}\n\nType your reply and Accept to send it (max ${ScriptDialogs.MAX_REPLY_BYTES} UTF-8 bytes; empty text is not an answer). Decline dismisses the dialog without answering."
+                else
+                    "Dialog from the object ${offer.fromName}\n\n${offer.text}\n\nButtons: ${offer.buttons.joinToString(", ")}\n\nAccept asks you to pick a button and answers with it; Decline dismisses the dialog without answering."
             is PendingOffer.ScriptPermissions ->
                 "The object ${offer.fromName} asks for script permissions (bits ${offer.questions}).\n\n${offer.text}\n\nAccepting grants them; declining answers with no permissions granted."
             is PendingOffer.LoadUrl ->

@@ -37,8 +37,11 @@ import app.linkpoint.core.mode.CameraOffset
 import app.linkpoint.core.mode.TextModeSettings
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpResponse
+import app.linkpoint.core.net.Incoming
 import app.linkpoint.core.net.Messages
 import app.linkpoint.core.net.Msg
+import app.linkpoint.core.net.WireReader
+import app.linkpoint.core.net.WireWriter
 import app.linkpoint.core.audio.Listener
 import app.linkpoint.core.audio.SoundEvent
 import app.linkpoint.core.audio.SoundFetcher
@@ -1481,139 +1484,16 @@ object SelfTest {
         // separate function for the same 64 KB reason.
         runHudChecks()
 
+        // Script dialogs + PBR water glint / underwater variant checks
+        // (mirror cycle 37) — separate functions for the same 64 KB reason.
+        runScriptDialogChecks()
+        runWaterGlintChecks()
 
-        // ---- Mesh LOD policy (design §6; mirror of Android MeshLodTest + MeshFetcherTest, sessions 234/235) ----
-        // The resolver is a pure port (MeshLod.kt); the fetcher checks run
-        // the bridge MeshLodFetcher against a two-LOD fixture asset built
-        // with a minimal binary-LLSD writer (same shape as the Android
-        // test's MeshB). No network: the fake Http answers from memory.
-        // Radius 1, lodFactor 1: tan = 1/distance.
-        check("lod: closest is highest detail",
-            MeshLod.selectDetail(1f, 1f) == 3 && MeshLod.selectDetail(4f, 1f) == 3 &&
-                MeshLod.selectLodName(4f, 1f) == "high_lod")
-        check("lod: detail steps down with distance",
-            MeshLod.selectDetail(4.2f, 1f) == 2 && MeshLod.selectDetail(15f, 1f) == 2 &&
-                MeshLod.selectDetail(16f, 1f) == 1 && MeshLod.selectDetail(16.7f, 1f) == 1 &&
-                MeshLod.selectDetail(100f, 1f) == 0 && MeshLod.selectLodName(100f, 1f) == "lowest_lod")
-        check("lod: rounding to hundredths moves the boundary",
-            MeshLod.selectDetail(29f, 1f) == 0 && MeshLod.selectDetail(28f, 1f) == 1 &&
-                MeshLod.selectDetail(16f, 1f) == 1)
-        check("lod: lodFactor scales the apparent angle",
-            MeshLod.selectDetail(8f, 1f, 1f) == 2 && MeshLod.selectDetail(8f, 1f, 2f) == 3 &&
-                MeshLod.selectDetail(8f, 1f, 0.1f) == 0)
-        check("lod: radius scales the apparent angle",
-            MeshLod.selectDetail(40f, 10f) == 3 && MeshLod.selectDetail(40f, 1f) == 0)
-        check("lod: degenerate inputs are safe",
-            MeshLod.selectDetail(0f, 1f) == 3 && MeshLod.selectDetail(-5f, 1f) == 3 &&
-                MeshLod.selectDetail(Float.NaN, 1f) == 3 &&
-                MeshLod.selectDetail(10f, 0f) == 0 && MeshLod.selectDetail(10f, -1f) == 0 &&
-                MeshLod.selectDetail(1f, 1f, 0f) == 0 && MeshLod.selectDetail(1f, 1f, -3f) == 0)
-        check("lod: names map detail to header keys",
-            MeshLod.lodName(0) == "lowest_lod" && MeshLod.lodName(1) == "low_lod" &&
-                MeshLod.lodName(2) == "medium_lod" && MeshLod.lodName(3) == "high_lod" &&
-                MeshLod.lodName(-1) == "lowest_lod" && MeshLod.lodName(99) == "high_lod")
-        check("lod: defaults match the viewer",
-            MeshLod.DEFAULT_LOD_FACTOR == 1.0f &&
-                MeshLod.DETAIL_THRESHOLDS.contentEquals(floatArrayOf(0.03f, 0.06f, 0.24f, 3.0f)))
-        // Radius rule (trunk choice): radius is 0.5·|scale| — a 2 m scale
-        // subtends like radius 1, a zero scale subtends nothing.
-        check("lod: meshLodFor uses half the scale length as the radius",
-            meshLodFor(4f, Vec3(2f, 0f, 0f)) == "high_lod" &&
-                meshLodFor(100f, Vec3(2f, 0f, 0f)) == "lowest_lod" &&
-                meshLodFor(1f, Vec3(0f, 0f, 0f)) == "lowest_lod")
-        // MeshLodFetcher: download-once / decode-per-LOD (Android
-        // MeshFetcherTest vectors, ported). The fixture asset carries two
-        // LODs: high = 2 triangles, lowest = 1.
-        class MeshB {
-            val out = java.io.ByteArrayOutputStream()
-            fun raw(vararg b: Int) = apply { b.forEach { out.write(it) } }
-            fun i32(v: Int) = apply { out.write(java.nio.ByteBuffer.allocate(4).putInt(v).array()) }
-            fun key(k: String) = apply { raw('k'.code).i32(k.length); out.write(k.toByteArray()) }
-            fun int(v: Int) = apply { raw('i'.code).i32(v) }
-            fun real(v: Double) = apply { raw('r'.code); out.write(java.nio.ByteBuffer.allocate(8).putDouble(v).array()) }
-            fun bin(b: ByteArray) = apply { raw('b'.code).i32(b.size); out.write(b) }
-            fun map(n: Int) = raw('{'.code).i32(n)
-            fun endMap() = raw('}'.code)
-            fun arr(n: Int) = raw('['.code).i32(n)
-            fun endArr() = raw(']'.code)
-            fun bytes() = out.toByteArray()
-        }
-        fun lodU16s(vararg v: Int): ByteArray {
-            val o = java.io.ByteArrayOutputStream()
-            for (x in v) { o.write(x and 0xFF); o.write(x ushr 8) }
-            return o.toByteArray()
-        }
-        fun lodDeflate(b: ByteArray): ByteArray {
-            val d = java.util.zip.Deflater(); d.setInput(b); d.finish()
-            val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(1024)
-            while (!d.finished()) out.write(buf, 0, d.deflate(buf))
-            d.end(); return out.toByteArray()
-        }
-        fun lodSubmesh(tris: IntArray): ByteArray {
-            val verts = intArrayOf(0, 0, 0, 65535, 0, 0, 0, 65535, 0, 65535, 65535, 0)
-            return MeshB().arr(1).map(5)
-                .key("Position").bin(lodU16s(*verts))
-                .key("Normal").bin(lodU16s(32768, 32768, 65535, 32768, 32768, 65535, 32768, 32768, 65535, 32768, 32768, 65535))
-                .key("TexCoord0").bin(lodU16s(0, 0, 65535, 0, 0, 65535, 65535, 65535))
-                .key("TriangleList").bin(lodU16s(*tris))
-                .key("PositionDomain").map(2)
-                .key("Min").arr(3).real(-0.5).real(-0.5).real(-0.5).endArr()
-                .key("Max").arr(3).real(0.5).real(0.5).real(0.5).endArr()
-                .endMap().endMap().endArr().bytes()
-        }
-        fun lodTwoLodAsset(): ByteArray {
-            val high = lodDeflate(lodSubmesh(intArrayOf(0, 1, 2, 1, 3, 2)))
-            val low = lodDeflate(lodSubmesh(intArrayOf(0, 1, 2)))
-            val header = MeshB().map(2)
-                .key("high_lod").map(2).key("offset").int(0).key("size").int(high.size).endMap()
-                .key("lowest_lod").map(2).key("offset").int(high.size).key("size").int(low.size).endMap()
-                .endMap().bytes()
-            return header + high + low
-        }
-        fun lodHttp(asset: ByteArray, gets: IntArray, status: Int = 200): Http = object : Http {
-            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
-                if (url.contains("mesh_id=")) { gets[0]++; return HttpResponse(status, asset) }
-                return HttpResponse(404, ByteArray(0))
-            }
-            override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
-                HttpResponse(404, ByteArray(0))
-        }
-        val lodId = Uuid(0L, 42L)
-        run {
-            val gets = intArrayOf(0)
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            try {
-                val f = MeshLodFetcher(lodHttp(lodTwoLodAsset(), gets), scope, { "http://sim.test/GetMesh2" })
-                val d = kotlinx.coroutines.runBlocking { f.request(lodId)!!.await().getOrThrow() }
-                check("lod fetcher: request decodes highest by default, one download",
-                    d.lod == "high_lod" && d.faces.single().indices.size / 3 == 2 &&
-                        f.peek(lodId) === d && gets[0] == 1)
-                val low = f.peek(lodId, "lowest_lod")
-                check("lod fetcher: peek decodes the requested LOD from the same download",
-                    low != null && low.lod == "lowest_lod" &&
-                        low.faces.single().indices.size / 3 == 1 &&
-                        f.peek(lodId, "lowest_lod") === low && gets[0] == 1)
-                check("lod fetcher: a missing LOD falls back to the highest available",
-                    f.peek(lodId, "medium_lod")?.lod == "high_lod" && gets[0] == 1)
-            } finally { scope.cancel() }
-        }
-        run {
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            try {
-                val f = MeshLodFetcher(lodHttp(lodTwoLodAsset(), intArrayOf(0)), scope, { "http://sim.test/GetMesh2" })
-                check("lod fetcher: peek before any request is null",
-                    f.peek(lodId) == null && f.peek(lodId, "lowest_lod") == null)
-            } finally { scope.cancel() }
-        }
-        run {
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            try {
-                val f = MeshLodFetcher(lodHttp(ByteArray(0), intArrayOf(0), 404), scope, { "http://sim.test/GetMesh2" })
-                val failed = kotlinx.coroutines.runBlocking { f.request(lodId)!!.await().isFailure }
-                check("lod fetcher: failed download reports failure",
-                    failed && f.peek(lodId) == null && f.failure(lodId) != null)
-            } finally { scope.cancel() }
-        }
+        // Mesh LOD policy checks live in runMeshLodChecks() below — a
+        // separate function because run() hit the JVM 64 KB method limit
+        // (mirror cycle 37: the HUD + script-dialog / water-glint
+        // registrations pushed it over).
+        runMeshLodChecks()
 
         // ---- Mesh LOD UI (design §6; lod-ui-spec.md §11, mirror cycle 14) ----
         // The §11 test vectors T2–T4/T7–T9 as resolver checks (T1/T5/T6/T10
@@ -5927,6 +5807,302 @@ object SelfTest {
             Hud.separate(listOf(worldRoot, worldChild), emptySet()).let { (w, h) -> w.size == 2 && h.isEmpty() })
         check("hud: linkset members of root 2 are exactly {2, 3}",
             Hud.linksetMembers(listOf(avatar, hudRoot, hudChild, worldRoot), 2L).map { it.localId } == listOf(2L, 3L))
+    }
+
+    /**
+     * Script-dialog checks (mirror cycle 37): the wire numbers, the decode
+     * + reply builder against the core this bridge actually builds on, and
+     * the bridge-side llTextBox semantics (marker, 254-byte cap, answer
+     * path). The numbers check is the load-bearing one: the Android trunk
+     * landing da6e1b062 used Low 430/431, but the official template says
+     * ScriptDialog is Low 190 and ScriptDialogReply Low 191 (430 is
+     * LargeGenericMessage, 431 ObjectBypassModUpdate) — these checks pin
+     * the bridge's core to the right numbers so that error can never land
+     * here. Session-level queue/answer behaviour is the core's (offers
+     * list, respondToScriptDialog) and is covered by the core's own
+     * OfferSessionTest; the bridge pins only what it owns + what it
+     * depends on. No live-socket tests: the wire vectors are built +
+     * parsed in-process, exactly like the core's OfferCodecTest.
+     */
+    private fun runScriptDialogChecks() {
+        val obj = Uuid(4000L, 1L)
+        val owner = Uuid(4000L, 2L)
+        val agent = Uuid(4000L, 3L)
+        val sessionId = Uuid(4000L, 4L)
+        fun dialogBody(buttons: List<String>, channel: Int = -1234, withOwner: Boolean = false): ByteArray {
+            val w = WireWriter().uuid(obj).str1("Object").str1("Owner").str1("Vendor Door")
+                .str2("Pick one").s32(channel).uuid(Uuid.ZERO).u8(buttons.size)
+            buttons.forEach { w.str1(it) }
+            if (withOwner) w.u8(1).uuid(owner)
+            return w.toByteArray()
+        }
+        check("script dialog: the numbers are Low 190 / Low 191 per message_template.msg — NOT the trunk's 430/431 (LargeGenericMessage / ObjectBypassModUpdate)",
+            Msg.ScriptDialog == (0xFFFF0000L or 190L).toInt() &&
+                Msg.ScriptDialogReply == (0xFFFF0000L or 191L).toInt())
+        check("script dialog: a body at Low 430 does NOT decode as a dialog (the trunk's wrong number)",
+            Messages.parse((0xFFFF0000L or 430L).toInt(), dialogBody(listOf("Open", "Close"))) !is Incoming.ScriptDialog)
+        val parsed = Messages.parse(Msg.ScriptDialog, dialogBody(listOf("Open", "Close"), withOwner = true)) as? Incoming.ScriptDialog
+        check("script dialog: decodes Data + Buttons + OwnerData blocks in template order",
+            parsed != null && parsed.objectId == obj && parsed.firstName == "Object" &&
+                parsed.lastName == "Owner" && parsed.objectName == "Vendor Door" &&
+                parsed.message == "Pick one" && parsed.chatChannel == -1234 &&
+                parsed.imageId == Uuid.ZERO && parsed.buttons == listOf("Open", "Close") &&
+                parsed.ownerId == owner)
+        val noOwner = Messages.parse(Msg.ScriptDialog, dialogBody(listOf("OK"))) as? Incoming.ScriptDialog
+        check("script dialog: the OwnerData block is optional (older simulators end after the buttons)",
+            noOwner != null && noOwner.ownerId == null && noOwner.buttons == listOf("OK"))
+        check("script dialog: a truncated body is Unhandled, not a crash",
+            Messages.parse(Msg.ScriptDialog, ByteArray(10)) is Incoming.Unhandled)
+        val reply = Messages.scriptDialogReply(agent, sessionId, obj, -1234, 1, "Close")
+        check("script dialog: the reply builder carries object, channel, index and label, reliable, nothing trailing",
+            reply.id == Msg.ScriptDialogReply && reply.reliable && run {
+                val r = WireReader(reply.body)
+                r.uuid() == agent && r.uuid() == sessionId && r.uuid() == obj &&
+                    r.s32() == -1234 && r.s32() == 1 && r.str1() == "Close" && r.remaining == 0
+            })
+        check("script dialog: the marker makes it a text box and is not a choice",
+            ScriptDialogs.isTextBox(listOf(ScriptDialogs.TEXT_BOX_MARKER)) &&
+                ScriptDialogs.textBoxIndex(listOf(ScriptDialogs.TEXT_BOX_MARKER)) == 0 &&
+                ScriptDialogs.visibleButtons(listOf(ScriptDialogs.TEXT_BOX_MARKER)).isEmpty())
+        check("script dialog: a plain dialog is not a text box and keeps its buttons in wire order",
+            !ScriptDialogs.isTextBox(listOf("A", "B")) &&
+                ScriptDialogs.textBoxIndex(listOf("A", "B")) == -1 &&
+                ScriptDialogs.visibleButtons(listOf("A", "B")) == listOf("A", "B"))
+        check("script dialog: a marker among buttons hides only the marker (index 1) and keeps the rest",
+            ScriptDialogs.textBoxIndex(listOf("A", ScriptDialogs.TEXT_BOX_MARKER, "B")) == 1 &&
+                ScriptDialogs.visibleButtons(listOf("A", ScriptDialogs.TEXT_BOX_MARKER, "B")) == listOf("A", "B"))
+        check("script dialog: a visible choice maps back to its wire index across the marker",
+            ScriptDialogs.wireIndex(listOf("A", ScriptDialogs.TEXT_BOX_MARKER, "B"), 0) == 0 &&
+                ScriptDialogs.wireIndex(listOf("A", ScriptDialogs.TEXT_BOX_MARKER, "B"), 1) == 2 &&
+                ScriptDialogs.wireIndex(listOf("A", "B"), 1) == 1 &&
+                ScriptDialogs.wireIndex(listOf("A", "B"), 2) == -1)
+        check("script dialog: empty text is not an answer; 254 UTF-8 bytes pass, 255 fail",
+            ScriptDialogs.validateTextReply("") is ScriptDialogs.TextReplyValidation.Empty &&
+                ScriptDialogs.validateTextReply("x".repeat(254)) is ScriptDialogs.TextReplyValidation.Valid &&
+                (ScriptDialogs.validateTextReply("x".repeat(255)) as? ScriptDialogs.TextReplyValidation.TooLong)?.bytes == 255)
+        check("script dialog: the cap counts UTF-8 bytes, not characters (127 × 'é' = 254 bytes passes, 128 × 'é' = 256 fails)",
+            ScriptDialogs.validateTextReply("é".repeat(127)) is ScriptDialogs.TextReplyValidation.Valid &&
+                (ScriptDialogs.validateTextReply("é".repeat(128)) as? ScriptDialogs.TextReplyValidation.TooLong)?.bytes == 256)
+        val offer = PendingOffer.ScriptDialog(
+            Uuid(4000L, 9L), owner, "Vendor Door", "Sign it", obj, owner, -9,
+            listOf(ScriptDialogs.TEXT_BOX_MARKER),
+        )
+        val textOffer = ScriptDialogs.textReplyOffer(offer, "Kilroy was here")
+        check("script dialog: the text-box answer offer keeps the dialog's identity and carries the typed text as its only button",
+            textOffer.id == offer.id && textOffer.objectId == obj && textOffer.chatChannel == -9 &&
+                textOffer.buttons == listOf("Kilroy was here"))
+    }
+
+    /**
+     * PBR water-glint checks (mirror cycle 37, E-4 remainder): the CPU
+     * side of the GGX `pbrPunctual` port, re-pinned from the trunk's
+     * `WaterGlintTest` (its expected values are hand-computed and
+     * cross-checked against an independent Python implementation of the
+     * same formulas), plus the shader-side hooks for the glint term and
+     * the underwater surface variant in `SceneRenderer.LIT_FRAGMENT`.
+     * The probe-lod vector uses the trunk's 7-level cubemap; the bridge
+     * has no reflection cubemap yet, so the lod is computed but has no
+     * sampler to feed — see WaterGlint.kt.
+     */
+    private fun runWaterGlintChecks() {
+        fun closeToD(a: Double, b: Double, eps: Double = 0.002) = abs(a - b) < eps
+        fun closeArr(a: DoubleArray, b: DoubleArray, eps: Double = 0.002) =
+            a.size == b.size && a.indices.all { closeToD(a[it], b[it], eps) }
+        check("water glint: roughness is twice the blurMultiplier (default water 0.04 → 0.08)",
+            WaterGlint.glintRoughness(0.04) == 0.08 && WaterGlint.glintRoughness(0.0) == 0.0 &&
+                WaterGlint.glintRoughness(0.5) == 1.0)
+        check("water glint: roughness clamps negative and above-one settings into [0, 1]",
+            WaterGlint.glintRoughness(-1.0) == 0.0 && WaterGlint.glintRoughness(0.6) == 1.0 &&
+                WaterGlint.glintRoughness(2.0) == 1.0)
+        check("water glint: probe lod is roughness × (levels − 1) (0.08 × 6 = 0.48 on the trunk's 7-level cubemap)",
+            closeToD(WaterGlint.probeLod(0.08, 7), 0.48, 1e-12) && WaterGlint.probeLod(0.0, 7) == 0.0 &&
+                WaterGlint.probeLod(1.0, 7) == 6.0 && WaterGlint.probeLod(0.5, 1) == 0.0)
+        val sun = doubleArrayOf(0.7342, 0.7815, 0.8999)
+        check("water glint: WATER_SPECULAR is the scaled light colour — 1.5× overhead, 7.5× at the horizon",
+            closeArr(WaterGlint.waterSpecular(sun, doubleArrayOf(0.0, 0.0, 1.0)), doubleArrayOf(0.78672, 0.83740, 0.96427), 1e-4) &&
+                closeArr(WaterGlint.waterSpecular(sun, doubleArrayOf(1.0, 0.0, 0.0)), doubleArrayOf(3.93360, 4.18702, 4.82137), 1e-4))
+        check("water glint: zero light stays zero (no normalisation of a zero colour)",
+            WaterGlint.waterSpecular(doubleArrayOf(0.0, 0.0, 0.0), doubleArrayOf(0.0, 0.0, 1.0)).contentEquals(doubleArrayOf(0.0, 0.0, 0.0)))
+        check("water glint: the punctual normal flattens with distance at grazing (factor 2 at 64 m)",
+            closeArr(WaterGlint.punctualNormal(doubleArrayOf(0.6, 0.0, 0.8), 64.0, 0.0), doubleArrayOf(0.20953, 0.0, 0.97780), 1e-4))
+        check("water glint: the punctual normal is unchanged overhead (vdu = 1, no flattening)",
+            WaterGlint.punctualNormal(doubleArrayOf(0.6, 0.0, 0.8), 10.0, 1.0).contentEquals(doubleArrayOf(0.6, 0.0, 0.8)))
+        val smooth = WaterGlint.pbrPunctualSpec(
+            doubleArrayOf(1.0, 1.0, 1.0), 0.08,
+            doubleArrayOf(0.0, 0.0, 1.0), doubleArrayOf(0.0, 0.0, 1.0), doubleArrayOf(0.0, 0.0, 1.0))
+        check("water glint: GGX overhead, smooth white — the peak (spec 1942.8094, nl 1.0)",
+            smooth.nl == 1.0 && closeArr(smooth.spec, doubleArrayOf(1942.8094, 1942.8094, 1942.8094), 0.01))
+        val rough = WaterGlint.pbrPunctualSpec(
+            doubleArrayOf(0.5, 0.5, 0.5), 1.0,
+            doubleArrayOf(0.0, 0.0, 1.0), doubleArrayOf(0.0, 0.0, 1.0), doubleArrayOf(0.0, 0.0, 1.0))
+        check("water glint: GGX overhead, fully rough mid-grey (D = 1/pi, F = 0.5, G = 1)",
+            rough.nl == 1.0 && closeArr(rough.spec, doubleArrayOf(0.039789, 0.039789, 0.039789), 1e-6))
+        val angled = WaterGlint.pbrPunctualSpec(
+            doubleArrayOf(0.8, 0.7, 0.6), 0.08,
+            doubleArrayOf(0.0, 0.0, 1.0), doubleArrayOf(0.5, 0.0, 0.8660254), doubleArrayOf(0.0, 0.0, 1.0))
+        check("water glint: GGX 30° off-normal — far off-peak, lobe pinned",
+            angled.nl == 1.0 && closeArr(angled.spec, doubleArrayOf(0.000670, 0.000586, 0.000503), 1e-6))
+        val floored = WaterGlint.pbrPunctualSpec(
+            doubleArrayOf(1.0, 1.0, 1.0), 0.0,
+            doubleArrayOf(0.0, 0.0, 1.0), doubleArrayOf(0.0, 0.0, 1.0), doubleArrayOf(0.0, 0.0, 1.0))
+        val atFloor = WaterGlint.pbrPunctualSpec(
+            doubleArrayOf(1.0, 1.0, 1.0), 8.0 / 255.0,
+            doubleArrayOf(0.0, 0.0, 1.0), doubleArrayOf(0.0, 0.0, 1.0), doubleArrayOf(0.0, 0.0, 1.0))
+        check("water glint: the 8/255 roughness floor applies (roughness 0.0 == roughness 8/255)",
+            floored.spec.contentEquals(atFloor.spec))
+        val glintRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        check("water glint: the lit shader declares the glint / underwater-variant uniforms",
+            glintRenderer.litShaderHasWaterGlintUniforms())
+        check("water glint: the lit shader carries the GGX term (one definition, one gated call, punctual clamped to 10; no Blinn-Phong pow-220)",
+            glintRenderer.litShaderHasWaterGlintTerm())
+        check("water glint: the lit shader carries the underwater surface variant (refracted fog colour + water fog + fog-density opacity + fragAlpha)",
+            glintRenderer.litShaderHasWaterUnderwaterVariant())
+    }
+
+
+    /**
+     * Mesh LOD policy checks (design §6; mirror of Android MeshLodTest +
+     * MeshFetcherTest, sessions 234/235) — extracted verbatim from run()
+     * when run() hit the JVM 64 KB method limit (mirror cycle 37). The
+     * resolver is a pure port (MeshLod.kt); the fetcher checks run the
+     * bridge MeshLodFetcher against a two-LOD fixture asset built with a
+     * minimal binary-LLSD writer (same shape as the Android test's MeshB).
+     * No network: the fake Http answers from memory. Radius 1, lodFactor
+     * 1: tan = 1/distance.
+     */
+    private fun runMeshLodChecks() {
+    // ---- Mesh LOD policy (design §6; mirror of Android MeshLodTest + MeshFetcherTest, sessions 234/235) ----
+    // The resolver is a pure port (MeshLod.kt); the fetcher checks run
+    // the bridge MeshLodFetcher against a two-LOD fixture asset built
+    // with a minimal binary-LLSD writer (same shape as the Android
+    // test's MeshB). No network: the fake Http answers from memory.
+    // Radius 1, lodFactor 1: tan = 1/distance.
+    check("lod: closest is highest detail",
+        MeshLod.selectDetail(1f, 1f) == 3 && MeshLod.selectDetail(4f, 1f) == 3 &&
+            MeshLod.selectLodName(4f, 1f) == "high_lod")
+    check("lod: detail steps down with distance",
+        MeshLod.selectDetail(4.2f, 1f) == 2 && MeshLod.selectDetail(15f, 1f) == 2 &&
+            MeshLod.selectDetail(16f, 1f) == 1 && MeshLod.selectDetail(16.7f, 1f) == 1 &&
+            MeshLod.selectDetail(100f, 1f) == 0 && MeshLod.selectLodName(100f, 1f) == "lowest_lod")
+    check("lod: rounding to hundredths moves the boundary",
+        MeshLod.selectDetail(29f, 1f) == 0 && MeshLod.selectDetail(28f, 1f) == 1 &&
+            MeshLod.selectDetail(16f, 1f) == 1)
+    check("lod: lodFactor scales the apparent angle",
+        MeshLod.selectDetail(8f, 1f, 1f) == 2 && MeshLod.selectDetail(8f, 1f, 2f) == 3 &&
+            MeshLod.selectDetail(8f, 1f, 0.1f) == 0)
+    check("lod: radius scales the apparent angle",
+        MeshLod.selectDetail(40f, 10f) == 3 && MeshLod.selectDetail(40f, 1f) == 0)
+    check("lod: degenerate inputs are safe",
+        MeshLod.selectDetail(0f, 1f) == 3 && MeshLod.selectDetail(-5f, 1f) == 3 &&
+            MeshLod.selectDetail(Float.NaN, 1f) == 3 &&
+            MeshLod.selectDetail(10f, 0f) == 0 && MeshLod.selectDetail(10f, -1f) == 0 &&
+            MeshLod.selectDetail(1f, 1f, 0f) == 0 && MeshLod.selectDetail(1f, 1f, -3f) == 0)
+    check("lod: names map detail to header keys",
+        MeshLod.lodName(0) == "lowest_lod" && MeshLod.lodName(1) == "low_lod" &&
+            MeshLod.lodName(2) == "medium_lod" && MeshLod.lodName(3) == "high_lod" &&
+            MeshLod.lodName(-1) == "lowest_lod" && MeshLod.lodName(99) == "high_lod")
+    check("lod: defaults match the viewer",
+        MeshLod.DEFAULT_LOD_FACTOR == 1.0f &&
+            MeshLod.DETAIL_THRESHOLDS.contentEquals(floatArrayOf(0.03f, 0.06f, 0.24f, 3.0f)))
+    // Radius rule (trunk choice): radius is 0.5·|scale| — a 2 m scale
+    // subtends like radius 1, a zero scale subtends nothing.
+    check("lod: meshLodFor uses half the scale length as the radius",
+        meshLodFor(4f, Vec3(2f, 0f, 0f)) == "high_lod" &&
+            meshLodFor(100f, Vec3(2f, 0f, 0f)) == "lowest_lod" &&
+            meshLodFor(1f, Vec3(0f, 0f, 0f)) == "lowest_lod")
+    // MeshLodFetcher: download-once / decode-per-LOD (Android
+    // MeshFetcherTest vectors, ported). The fixture asset carries two
+    // LODs: high = 2 triangles, lowest = 1.
+    class MeshB {
+        val out = java.io.ByteArrayOutputStream()
+        fun raw(vararg b: Int) = apply { b.forEach { out.write(it) } }
+        fun i32(v: Int) = apply { out.write(java.nio.ByteBuffer.allocate(4).putInt(v).array()) }
+        fun key(k: String) = apply { raw('k'.code).i32(k.length); out.write(k.toByteArray()) }
+        fun int(v: Int) = apply { raw('i'.code).i32(v) }
+        fun real(v: Double) = apply { raw('r'.code); out.write(java.nio.ByteBuffer.allocate(8).putDouble(v).array()) }
+        fun bin(b: ByteArray) = apply { raw('b'.code).i32(b.size); out.write(b) }
+        fun map(n: Int) = raw('{'.code).i32(n)
+        fun endMap() = raw('}'.code)
+        fun arr(n: Int) = raw('['.code).i32(n)
+        fun endArr() = raw(']'.code)
+        fun bytes() = out.toByteArray()
+    }
+    fun lodU16s(vararg v: Int): ByteArray {
+        val o = java.io.ByteArrayOutputStream()
+        for (x in v) { o.write(x and 0xFF); o.write(x ushr 8) }
+        return o.toByteArray()
+    }
+    fun lodDeflate(b: ByteArray): ByteArray {
+        val d = java.util.zip.Deflater(); d.setInput(b); d.finish()
+        val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(1024)
+        while (!d.finished()) out.write(buf, 0, d.deflate(buf))
+        d.end(); return out.toByteArray()
+    }
+    fun lodSubmesh(tris: IntArray): ByteArray {
+        val verts = intArrayOf(0, 0, 0, 65535, 0, 0, 0, 65535, 0, 65535, 65535, 0)
+        return MeshB().arr(1).map(5)
+            .key("Position").bin(lodU16s(*verts))
+            .key("Normal").bin(lodU16s(32768, 32768, 65535, 32768, 32768, 65535, 32768, 32768, 65535, 32768, 32768, 65535))
+            .key("TexCoord0").bin(lodU16s(0, 0, 65535, 0, 0, 65535, 65535, 65535))
+            .key("TriangleList").bin(lodU16s(*tris))
+            .key("PositionDomain").map(2)
+            .key("Min").arr(3).real(-0.5).real(-0.5).real(-0.5).endArr()
+            .key("Max").arr(3).real(0.5).real(0.5).real(0.5).endArr()
+            .endMap().endMap().endArr().bytes()
+    }
+    fun lodTwoLodAsset(): ByteArray {
+        val high = lodDeflate(lodSubmesh(intArrayOf(0, 1, 2, 1, 3, 2)))
+        val low = lodDeflate(lodSubmesh(intArrayOf(0, 1, 2)))
+        val header = MeshB().map(2)
+            .key("high_lod").map(2).key("offset").int(0).key("size").int(high.size).endMap()
+            .key("lowest_lod").map(2).key("offset").int(high.size).key("size").int(low.size).endMap()
+            .endMap().bytes()
+        return header + high + low
+    }
+    fun lodHttp(asset: ByteArray, gets: IntArray, status: Int = 200): Http = object : Http {
+        override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+            if (url.contains("mesh_id=")) { gets[0]++; return HttpResponse(status, asset) }
+            return HttpResponse(404, ByteArray(0))
+        }
+        override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+            HttpResponse(404, ByteArray(0))
+    }
+    val lodId = Uuid(0L, 42L)
+    run {
+        val gets = intArrayOf(0)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val f = MeshLodFetcher(lodHttp(lodTwoLodAsset(), gets), scope, { "http://sim.test/GetMesh2" })
+            val d = kotlinx.coroutines.runBlocking { f.request(lodId)!!.await().getOrThrow() }
+            check("lod fetcher: request decodes highest by default, one download",
+                d.lod == "high_lod" && d.faces.single().indices.size / 3 == 2 &&
+                    f.peek(lodId) === d && gets[0] == 1)
+            val low = f.peek(lodId, "lowest_lod")
+            check("lod fetcher: peek decodes the requested LOD from the same download",
+                low != null && low.lod == "lowest_lod" &&
+                    low.faces.single().indices.size / 3 == 1 &&
+                    f.peek(lodId, "lowest_lod") === low && gets[0] == 1)
+            check("lod fetcher: a missing LOD falls back to the highest available",
+                f.peek(lodId, "medium_lod")?.lod == "high_lod" && gets[0] == 1)
+        } finally { scope.cancel() }
+    }
+    run {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val f = MeshLodFetcher(lodHttp(lodTwoLodAsset(), intArrayOf(0)), scope, { "http://sim.test/GetMesh2" })
+            check("lod fetcher: peek before any request is null",
+                f.peek(lodId) == null && f.peek(lodId, "lowest_lod") == null)
+        } finally { scope.cancel() }
+    }
+    run {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val f = MeshLodFetcher(lodHttp(ByteArray(0), intArrayOf(0), 404), scope, { "http://sim.test/GetMesh2" })
+            val failed = kotlinx.coroutines.runBlocking { f.request(lodId)!!.await().isFailure }
+            check("lod fetcher: failed download reports failure",
+                failed && f.peek(lodId) == null && f.failure(lodId) != null)
+        } finally { scope.cancel() }
+    }
     }
 
 }

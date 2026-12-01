@@ -37,8 +37,10 @@ import kotlin.math.sqrt
  * Above-water fragments are unchanged (the viewer would run
  * `atmosFragLighting` there; the trunk has no such term — E-2 CLOSED).
  * Shoreline/depth fade is CLOSED as a non-gap (`SHORELINE_FADE` never
- * defined, fade = 1). Still open after this chunk (NOT mirrored here):
- * the `gUnderWaterProgram` surface variant + PBR glint.
+ * defined, fade = 1). The `gUnderWaterProgram` surface variant + PBR glint
+ * are mirrored in cycle 37 (`WaterGlint.kt` + `SceneRenderer`'s
+ * `uUseWaterGlint` / `uWaterUnderwater` branches) — the "still open" line
+ * from cycle 32 is closed by this chunk.
  */
 object WaterFog {
     /** The viewer's F constant (`waterFogF.glsl:111`, `F = 0.98`). */

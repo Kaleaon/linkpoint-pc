@@ -402,6 +402,49 @@ class SceneRenderer(
             countOccurrences(LIT_FRAGMENT, "vec3 srgbToLinear(vec3 c) {") == 1 &&
             countOccurrences(LIT_FRAGMENT, "srgbToLinear(uWaterFogColor)") == 1
 
+    /**
+     * Selftest hook: the lit fragment shader declares the E-4 remainder
+     * glint / underwater-variant uniforms, in the shader and in the
+     * uniform lookup list.
+     */
+    fun litShaderHasWaterGlintUniforms(): Boolean =
+        LIT_FRAGMENT.contains("uniform float uUseWaterGlint") &&
+            LIT_FRAGMENT.contains("uniform float uGlintRoughness") &&
+            LIT_FRAGMENT.contains("uniform vec3 uGlintSpecular") &&
+            LIT_FRAGMENT.contains("uniform float uWaterUnderwater") &&
+            LIT_UNIFORMS.contains("uUseWaterGlint") &&
+            LIT_UNIFORMS.contains("uGlintRoughness") &&
+            LIT_UNIFORMS.contains("uGlintSpecular") &&
+            LIT_UNIFORMS.contains("uWaterUnderwater")
+
+    /**
+     * Selftest hook: the lit fragment shader carries the GGX glint term
+     * (one definition, one call gated on uUseWaterGlint, punctual clamped
+     * to 10, sun colour as the sunlit_linear role) — the trunk water.mat
+     * port, not the old Blinn-Phong pow-220 term (which must be gone).
+     */
+    fun litShaderHasWaterGlintTerm(): Boolean =
+        LIT_FRAGMENT.contains("vec3 waterGlint(vec3 n, vec3 viewDir, float dist, vec3 lightDir, float roughness, vec3 specular) {") &&
+            LIT_FRAGMENT.contains("if (uUseWaterGlint > 0.5) {") &&
+            LIT_FRAGMENT.contains("col += waterGlint(n, glintViewDir, glintDist, normalize(uSunDir), uGlintRoughness, uGlintSpecular) * uSunColor;") &&
+            LIT_FRAGMENT.contains("return clamp(nDotL * specTerm, vec3(0.0), vec3(10.0));") &&
+            countOccurrences(LIT_FRAGMENT, "waterGlint(") == 2 &&
+            !LIT_FRAGMENT.contains("pow(max(dot(reflect(")
+
+    /**
+     * Selftest hook: the lit fragment shader carries the underwater
+     * surface variant (gUnderWaterProgram): the refracted fog-colour term,
+     * the water-fog call on it, the fog-density opacity, the fragAlpha
+     * override, and the distance-haze skip while underwater.
+     */
+    fun litShaderHasWaterUnderwaterVariant(): Boolean =
+        LIT_FRAGMENT.contains("if (uWaterUnderwater > 0.5) {") &&
+            LIT_FRAGMENT.contains("vec3 underRefracted = pow(clamp(uColor.rgb * (uAmbient + uSunColor * 0.6) * 1.6, 0.0, 1.0), vec3(1.0 / 2.2));") &&
+            LIT_FRAGMENT.contains("col = waterFog(underRefracted, vWorld);") &&
+            LIT_FRAGMENT.contains("fragAlpha = clamp(1.0 - exp(-uWaterFogDensity * 0.6 / facing), 0.45, 0.97);") &&
+            LIT_FRAGMENT.contains("gl_FragColor = vec4(col, fragAlpha);") &&
+            LIT_FRAGMENT.contains("if (uWaterUnderwater < 0.5) {")
+
     private fun countOccurrences(haystack: String, needle: String): Int =
         if (needle.isEmpty()) 0 else haystack.split(needle).size - 1
 
@@ -651,7 +694,7 @@ class SceneRenderer(
         GL11.glEnable(GL11.GL_BLEND)
         GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA)
         GL11.glDepthMask(false)
-        drawWater(session, view, proj, sun, sunColor, ambient, horizon, eye, env.water.fogColor)
+        drawWater(session, view, proj, sun, sunColor, ambient, horizon, eye, env.water)
         drawObjects(session, view, proj, sun, sunColor, ambient, horizon, eye, transparent = true, env.water, waterHeight)
         lastLodHistogram = LodUi.LodHistogram(
             frameLodCounts[0], frameLodCounts[1], frameLodCounts[2], frameLodCounts[3],
@@ -928,7 +971,7 @@ class SceneRenderer(
 
     private fun drawWater(
         session: ViewerSession, view: Mat4, proj: Mat4,
-        sun: FloatArray, sunColor: DoubleArray, ambient: DoubleArray, fog: DoubleArray, eye: Vec3, fogColor: DoubleArray,
+        sun: FloatArray, sunColor: DoubleArray, ambient: DoubleArray, fog: DoubleArray, eye: Vec3, water: Water,
     ) {
         if (session.heightmap.patchCount == 0) return
         val z = session.region.value?.waterHeight ?: 20f
@@ -948,9 +991,29 @@ class SceneRenderer(
         // open (gUnderWaterProgram), and the fog term is the alpha-pass
         // term for prim faces. Same program-state reset as the projector.
         GL20.glUniform1f(litU["uUseWaterFog"] ?: -1, 0f)
+        // PBR glint + underwater surface variant (design §6, water bullet;
+        // mirror cycle 37, E-4 remainder): the trunk's EnvironmentRenderer
+        // binds uRoughness / uReflectionLod / uSpecular and swaps the water
+        // entity to the underwater material when the eye is below the
+        // plane. The bridge has no reflection cubemap, so the probe-mip
+        // level (WaterGlint.probeLod) has no sampler to feed — the glint
+        // term and the variant switch ride as uniforms on the one lit
+        // program instead. The underwater variant reads the fog uniforms
+        // directly (its opacity + water-fog call), so they are uploaded
+        // here rather than relying on the object passes' values.
+        val underwater = WaterFog.cameraUnderWater(eye.z.toDouble(), z.toDouble())
+        val rough = WaterGlint.glintRoughness(water.blurMultiplier)
+        val spec = WaterGlint.waterSpecular(sunColor, sun.map { it.toDouble() }.toDoubleArray())
+        GL20.glUniform1f(litU["uUseWaterGlint"] ?: -1, 1f)
+        GL20.glUniform1f(litU["uGlintRoughness"] ?: -1, rough.toFloat())
+        GL20.glUniform3f(litU["uGlintSpecular"] ?: -1, spec[0].toFloat(), spec[1].toFloat(), spec[2].toFloat())
+        GL20.glUniform1f(litU["uWaterUnderwater"] ?: -1, if (underwater) 1f else 0f)
+        GL20.glUniform3f(litU["uWaterFogColor"] ?: -1, water.fogColor[0].toFloat(), water.fogColor[1].toFloat(), water.fogColor[2].toFloat())
+        GL20.glUniform1f(litU["uWaterFogDensity"] ?: -1, WaterFog.modifiedWaterFogDensity(water.fogDensity, water.fogMod, underwater).toFloat())
+        GL20.glUniform1f(litU["uWaterHeight"] ?: -1, z)
         setMatrix(litU, "uModel", Mat4.translation(Vec3(128f, 128f, z)))
         GL20.glUniformMatrix3fv(litU["uNormalMat"] ?: -1, false, Mat4.normalMatrix(Mat4.translation(Vec3(128f, 128f, z))))
-        GL20.glUniform4f(litU["uColor"] ?: -1, fogColor[0].toFloat(), fogColor[1].toFloat(), fogColor[2].toFloat(), 0.78f)
+        GL20.glUniform4f(litU["uColor"] ?: -1, water.fogColor[0].toFloat(), water.fogColor[1].toFloat(), water.fogColor[2].toFloat(), 0.78f)
         GL20.glUniform1f(litU["uUseTex"] ?: -1, 0f)
         GL20.glUniform1f(litU["uFullbright"] ?: -1, 0f)
         GL20.glUniform3f(litU["uEmissive"] ?: -1, 0f, 0f, 0f)
@@ -993,6 +1056,12 @@ class SceneRenderer(
         // already modified for the underwater state. Water resets the
         // gate itself.
         setWaterFog(litU, resolveWaterFog(water, waterHeight, sun[2].toDouble(), eye.z.toDouble(), transparent))
+        // The water glint + underwater variant (design §6, E-4 remainder,
+        // mirror cycle 37): program state persists across the water draw
+        // between this pass and the next, so the object passes reset both
+        // gates — prim faces never take either branch.
+        GL20.glUniform1f(litU["uUseWaterGlint"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uWaterUnderwater"] ?: -1, 0f)
         GL20.glUniform1i(litU["uTex"] ?: -1, 0)
         for (item in items) {
             // Distance cull (design §6, mirror cycle 14): objects beyond
@@ -1414,6 +1483,12 @@ class SceneRenderer(
             "uProjCenter", "uProjShadow", "uProjMap",
             // Water fog (design §6, E-4 underwater, mirror cycle 32).
             "uUseWaterFog", "uWaterFogColor", "uWaterFogDensity", "uWaterFogKS", "uWaterHeight",
+            // PBR water glint + underwater surface variant (design §6, E-4
+            // remainder, mirror cycle 37): the trunk's uRoughness /
+            // uReflectionLod / uSpecular + the gUnderWaterProgram swap,
+            // as uniforms on the one lit program (drawWater sets them,
+            // drawObjects resets them).
+            "uUseWaterGlint", "uGlintRoughness", "uGlintSpecular", "uWaterUnderwater",
         )
         val TERRAIN_UNIFORMS = listOf(
             "uView", "uProj", "uSunDir", "uSunColor", "uAmbient", "uFogColor", "uCamPos",
@@ -1511,6 +1586,52 @@ uniform vec3 uWaterFogColor;
 uniform float uWaterFogDensity;
 uniform float uWaterFogKS;
 uniform float uWaterHeight;
+// PBR water glint + underwater surface variant (design §6, water bullet;
+// mirror cycle 37, E-4 remainder): the trunk water.mat / underwater.mat
+// port. uUseWaterGlint gates the GGX sun glint on the water surface;
+// uGlintRoughness is 2x the blurMultiplier setting (the C++ bind),
+// uGlintSpecular the WATER_SPECULAR colour (the scaled light colour, raw —
+// linearised in-shader with the trunk's 2.2-gamma pair); uWaterUnderwater
+// selects the stripped gUnderWaterProgram surface (refracted fog colour +
+// water fog, no glint, no fresnel, no reflection) when the eye is below
+// the plane. Only drawWater sets these; drawObjects resets them to 0, so
+// prim faces never take either branch. The bridge has no reflection
+// cubemap, so the probe-mip level (WaterGlint.probeLod) has no sampler to
+// feed yet — the glint term below is the punctual half only.
+uniform float uUseWaterGlint;
+uniform float uGlintRoughness;
+uniform vec3 uGlintSpecular;
+uniform float uWaterUnderwater;
+// PBR water glint — GGX pbrPunctual (class1/deferred/deferredUtil.glsl:
+// 457-517, called from class3/environment/waterF.glsl:321), the trunk
+// water.mat port. Metallic 1.0, so the term is purely specular; the caller
+// multiplies by the sun colour (the sunlit_linear role). The normal is the
+// distance-flattened wave normal (waterF:321): vdu is 1 overhead (no
+// flattening) and 0 at grazing (full flattening, growing with distance).
+// The bridge has no normal maps, so the base normal is the flat face
+// normal the water quad already carries. Punctual is clamped to 10 like
+// the viewer (:323); shadow/atten are 1.0 (no shadows yet, no attenuation).
+vec3 waterGlint(vec3 n, vec3 viewDir, float dist, vec3 lightDir, float roughness, vec3 specular) {
+    float rough = max(roughness, 8.0 / 255.0);
+    float alphaRough = rough * rough;
+    vec3 specLinear = pow(specular, vec3(2.2));
+    float vdu = clamp(2.0 * viewDir.z, 0.0, 1.0);
+    vec3 puncN = normalize(n + vec3(0.0, 0.0, 1.0) * (max(dist, 32.0) / 32.0 * (1.0 - vdu)));
+    vec3 h = normalize(lightDir + viewDir);
+    float nDotL = clamp(dot(puncN, lightDir), 0.001, 1.0);
+    float nDotV = clamp(abs(dot(puncN, viewDir)), 0.001, 1.0);
+    float nDotH = clamp(dot(puncN, h), 0.0, 1.0);
+    float vDotH = clamp(dot(viewDir, h), 0.0, 1.0);
+    float refl90 = clamp(max(max(specLinear.r, specLinear.g), specLinear.b) * 25.0, 0.0, 1.0);
+    vec3 fresnel = specLinear + (vec3(refl90) - specLinear) * pow(clamp(1.0 - vDotH, 0.0, 1.0), 5.0);
+    float attL = 2.0 * nDotL / (nDotL + sqrt(alphaRough * alphaRough + (1.0 - alphaRough * alphaRough) * (nDotL * nDotL)));
+    float attV = 2.0 * nDotV / (nDotV + sqrt(alphaRough * alphaRough + (1.0 - alphaRough * alphaRough) * (nDotV * nDotV)));
+    float roughSq = alphaRough * alphaRough;
+    float fDen = (nDotH * roughSq - nDotH) * nDotH + 1.0;
+    float distr = roughSq / (3.14159265 * fDen * fDen);
+    vec3 specTerm = fresnel * (attL * attV) * distr / (4.0 * nDotL * nDotV);
+    return clamp(nDotL * specTerm, vec3(0.0), vec3(10.0));
+}
 // sRGB→linear EOTF (design §6, sRGB bullet; pinned srgbF.glsl:26-42) — the
 // fog colour is linearised with it, exactly as the viewer does
 // (waterFogF.glsl:73, srgb_to_linear(kc.rgb)). The bridge's only sRGB
@@ -1689,10 +1810,42 @@ void main() {
     if (uUseWaterFog > 0.5) {
         col = waterFog(col, vWorld);
     }
+    // PBR water glint + underwater surface variant (design §6, water
+    // bullet; mirror cycle 37, E-4 remainder): only the water draw sets
+    // these gates — drawObjects resets them to 0, so prim faces never take
+    // either branch. The underwater variant comes first: from below the
+    // surface shows the stripped gUnderWaterProgram (underWaterF.glsl:
+    // 60-87), never the glint.
+    float fragAlpha = base.a;
+    if (uWaterUnderwater > 0.5) {
+        // Refracted colour: the water's fog tint, lit by what reaches the
+        // surface — the same term water.mat uses — then the water fog
+        // (WaterFog.getWaterFogViewNoClip, the eye-below branch: the ray
+        // starts at the eye). No reflection, no glint, no fresnel. The
+        // bridge has no screenTex/exclusionTex, so the bump distortion
+        // and mask are absent, exactly as in the trunk's underwater.mat.
+        vec3 underRefracted = pow(clamp(uColor.rgb * (uAmbient + uSunColor * 0.6) * 1.6, 0.0, 1.0), vec3(1.0 / 2.2));
+        col = waterFog(underRefracted, vWorld);
+        // Opacity from the fog density along the view path, as in
+        // underwater.mat. Viewed from below viewDir.z is negative, so
+        // facing clamps to 0.12 and the surface is nearly opaque — the
+        // fog colour dominates.
+        vec3 underViewDir = normalize(uCamPos - vWorld);
+        float facing = max(underViewDir.z, 0.12);
+        fragAlpha = clamp(1.0 - exp(-uWaterFogDensity * 0.6 / facing), 0.45, 0.97);
+    } else if (uUseWaterGlint > 0.5) {
+        vec3 glintViewDir = normalize(uCamPos - vWorld);
+        float glintDist = length(vWorld - uCamPos);
+        col += waterGlint(n, glintViewDir, glintDist, normalize(uSunDir), uGlintRoughness, uGlintSpecular) * uSunColor;
+    }
     float dist = length(vWorld - uCamPos);
-    float f = 1.0 - exp(-dist * 0.0011);
-    col = mix(col, uFogColor, clamp(f, 0.0, 1.0));
-    gl_FragColor = vec4(col, base.a);
+    // The distance haze is a surface term: the underwater variant already
+    // fogs through the water itself, so it skips this mix.
+    if (uWaterUnderwater < 0.5) {
+        float f = 1.0 - exp(-dist * 0.0011);
+        col = mix(col, uFogColor, clamp(f, 0.0, 1.0));
+    }
+    gl_FragColor = vec4(col, fragAlpha);
 }
 """
 
