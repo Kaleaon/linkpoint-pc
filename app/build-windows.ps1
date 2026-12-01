@@ -15,6 +15,15 @@ param(
 )
 $ErrorActionPreference = "Stop"
 
+# Surface any failure as workflow annotations (::error:: lines are
+# readable through the check-runs API, unlike the raw step log).
+trap {
+    Write-Host "::error::build-windows.ps1 failed: $($_.Exception.Message)"
+    Write-Host "::error::at: $($_.InvocationInfo.PositionMessage)"
+    Write-Host "::error::stack: $($_.ScriptStackTrace -replace "`n", ' | ')"
+    exit 1
+}
+
 $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $DepsDir = Join-Path $AppDir ".deps"
 $OutDir = Join-Path $AppDir "build"
