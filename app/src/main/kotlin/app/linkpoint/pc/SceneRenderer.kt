@@ -47,7 +47,7 @@ class SceneRenderer(
     private val texturePeek: (Uuid) -> TextureData?,
     private val textureUploaded: (Uuid) -> Unit,
     private val meshRequest: (Uuid) -> Unit,
-    private val meshPeek: (Uuid) -> LlMesh.Decoded?,
+    private val meshPeek: (Uuid, String) -> LlMesh.Decoded?,
     private val sculptRequest: (Uuid) -> Unit,
     private val sculptPeek: (Uuid) -> J2kImage?,
     private val onError: (String) -> Unit,
@@ -66,7 +66,7 @@ class SceneRenderer(
     private var whiteTex = 0
     private val primCache = HashMap<PrimParams, List<GpuFace>>()
     private val primDetailCache = HashMap<PrimParams, Int>()
-    private val meshCache = HashMap<Uuid, List<GpuFace>>()
+    private val meshCache = HashMap<Pair<Uuid, String>, List<GpuFace>>()
     private val sculptCache = HashMap<String, List<GpuFace>>()
     /**
      * Uploaded fetched textures (design §6, mirror cycle 8): the
@@ -238,6 +238,13 @@ class SceneRenderer(
 
     /** Vertical field of view for the projection, radians. The 1.05 default predates U-61 and differs from a preset's 60° (1.0472) by 0.16° — kept so the view does not shift until a camera preset is applied, at which point [View3DPanel.applyCameraState] drives it from the preset. */
     var fovRadians: Float = 1.05f
+
+    /**
+     * `RenderVolumeLODFactor` (design §6, mirror cycle 13): the viewer
+     * default 1.0; Prefs wiring is a follow-up, not this chunk. Drives
+     * [meshLodFor] for every mesh object each frame.
+     */
+    var lodFactor: Float = MeshLod.DEFAULT_LOD_FACTOR
 
     // ------------------------------------------------------------------ frame
 
@@ -484,7 +491,7 @@ class SceneRenderer(
             when {
                 o.isAvatar -> if (!transparent) drawAvatarMarker(session, item)
                 o.pcode == PCode.TREE || o.pcode == PCode.NEW_TREE -> if (!transparent) drawTreeMarker(item)
-                else -> drawObjectFaces(session, item, transparent)
+                else -> drawObjectFaces(session, item, transparent, eye)
             }
         }
         GL20.glUseProgram(0)
@@ -545,9 +552,9 @@ class SceneRenderer(
         GL20.glUniform3fv(dirLoc, dir)
     }
 
-    private fun drawObjectFaces(session: ViewerSession, item: Item, transparent: Boolean) {
+    private fun drawObjectFaces(session: ViewerSession, item: Item, transparent: Boolean, eye: Vec3) {
         val o = item.obj
-        val faces = facesFor(o) ?: return
+        val faces = facesFor(o, eye, item.pos) ?: return
         val model = Mat4.model(item.pos, item.rot, o.scale)
         setMatrix(litU, "uModel", model)
         GL20.glUniformMatrix3fv(litU["uNormalMat"] ?: -1, false, Mat4.normalMatrix(model))
@@ -586,16 +593,28 @@ class SceneRenderer(
         }
     }
 
-    /** Geometry for an object: decoded mesh/sculpt when fetched, prim volume otherwise (box stand-in while fetching). */
-    private fun facesFor(o: SimObject): List<GpuFace>? {
+    /**
+     * Geometry for an object: decoded mesh/sculpt when fetched, prim volume otherwise (box stand-in while fetching).
+     *
+     * Mesh LOD (design §6, mirror cycle 13 — the Android trunk's
+     * `WorldRenderer.facesFor`, session 235): the LOD is selected from the
+     * camera distance + the object's bounding-sphere radius and carried in
+     * the cache key, so approaching an object rebuilds it at a higher LOD
+     * and retreating drops it again — no hysteresis, viewer-faithful.
+     * [eye] is the camera eye; [pos] the object's world position.
+     */
+    private fun facesFor(o: SimObject, eye: Vec3, pos: Vec3): List<GpuFace>? {
         val sculpt = o.sculpt
         if (sculpt != null) {
             when (sculpt.kind) {
                 app.linkpoint.core.scene.SculptKind.MESH -> {
                     meshRequest(sculpt.assetId)
-                    val decoded = meshPeek(sculpt.assetId)
+                    val lod = meshLodFor(kotlin.math.sqrt(distanceSq(pos, eye)), o.scale, lodFactor)
+                    val key = sculpt.assetId to lod
+                    meshCache[key]?.let { return it }
+                    val decoded = meshPeek(sculpt.assetId, lod)
                     if (decoded != null) {
-                        return meshCache.getOrPut(sculpt.assetId) {
+                        return meshCache.getOrPut(key) {
                             decoded.faces.map { GpuFace(it.faceIndex, uploadMesh(it.positions, it.normals, it.uvs, null, it.indices)) }
                         }
                     }
@@ -1016,3 +1035,17 @@ internal fun sceneLight(state: SkyState): Pair<DoubleArray, DoubleArray> {
         else doubleArrayOf(0.0, 0.0, 0.0)
     return dir to diffuse
 }
+
+/**
+ * The `LlMesh` header key for a mesh object [distance] metres from the
+ * camera with the given [scale], at [lodFactor] (design §6, mirror cycle
+ * 13 — the Android trunk's `WorldRenderer.meshRadius` + `MeshLod`,
+ * session 235). The bounding-sphere radius is half the length of the
+ * scale vector (trunk choice — the viewer's `mLODScaleBias` is
+ * unmodelled; 0.5·|scale| is the bounding sphere of the scaled unit
+ * prim). Avatars never reach here (they draw as prims). The [SceneRenderer]
+ * calls this per mesh object per frame, so the selected LOD rides in the
+ * mesh-cache key and approach/retreat rebuilds the object at the new LOD.
+ */
+internal fun meshLodFor(distance: Float, scale: Vec3, lodFactor: Float = MeshLod.DEFAULT_LOD_FACTOR): String =
+    MeshLod.selectLodName(distance, 0.5f * scale.length(), lodFactor)

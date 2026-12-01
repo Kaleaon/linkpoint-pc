@@ -49,16 +49,19 @@ import kotlin.math.min
  * - Rigged volumes are NOT excluded from culling (dynamic
  *   LastAnimExtents bounds instead) — recorded here because the design
  *   §6 LOD text once said otherwise; it is not this chunk's work
- *   (LOD policy is the following chunk, not this one).
+ *   (LOD policy landed in mirror cycle 13: MeshLod.kt +
+ *   MeshLodFetcher.kt + SceneRenderer wiring).
  *
  * NOT in this chunk (later chunks): the lazy-flush shape (a
  * pressure-independent 30 s unreferenced-eviction trigger would
  * re-fetch on re-entry and needs its own call), fetch priority by
- * virtual size (the fetcher has no per-face pixel area), LOD policy
- * (`selectMeshLod` resolver + MeshFetcher wiring), the 2-uploads-per-
- * frame cap the Android `GpuTextures` carries (the bridge uploads on
- * demand in `SceneRenderer.glTexture`, so a burst can still stall one
- * frame — follow-up, not silently assumed present).
+ * virtual size (the fetcher has no per-face pixel area), the
+ * 2-uploads-per-frame cap the Android `GpuTextures` carries (the
+ * bridge uploads on demand in `SceneRenderer.glTexture`, so a burst
+ * can still stall one frame — follow-up, not silently assumed present).
+ * LOD policy is NOT in this list any more: it landed in mirror cycle
+ * 13 (`MeshLod` resolver + `MeshLodFetcher` + `SceneRenderer`
+ * mesh-cache keyed by (asset, LOD)).
  */
 object TextureEviction {
     /**

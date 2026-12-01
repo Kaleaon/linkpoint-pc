@@ -47,6 +47,8 @@ import java.io.File
 import java.util.Properties
 import app.linkpoint.base.Uuid
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlin.math.PI
 import kotlin.math.abs
@@ -591,7 +593,7 @@ object SelfTest {
             })
         // Constructing the renderer is GL-free (init() does the GL work),
         // so the shader-string pins run here without a context.
-        val e3renderer = SceneRenderer({ }, { null }, { }, { }, { null }, { }, { null }, { })
+        val e3renderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
         check("E-3: lit shader declares the punctual uniforms",
             e3renderer.litShaderHasPunctualUniforms())
         check("E-3: cutoff reaches no shader uniform (it has no renderer caller)",
@@ -832,6 +834,139 @@ object SelfTest {
             evictStore3.frameCount == 2L)
         check("eviction: Filament spec budget matches the bridge budget",
             FilamentTextureEvictionSpec.BUDGET_BYTES == TextureEviction.DEFAULT_BUDGET_BYTES)
+
+        // ---- Mesh LOD policy (design §6; mirror of Android MeshLodTest + MeshFetcherTest, sessions 234/235) ----
+        // The resolver is a pure port (MeshLod.kt); the fetcher checks run
+        // the bridge MeshLodFetcher against a two-LOD fixture asset built
+        // with a minimal binary-LLSD writer (same shape as the Android
+        // test's MeshB). No network: the fake Http answers from memory.
+        // Radius 1, lodFactor 1: tan = 1/distance.
+        check("lod: closest is highest detail",
+            MeshLod.selectDetail(1f, 1f) == 3 && MeshLod.selectDetail(4f, 1f) == 3 &&
+                MeshLod.selectLodName(4f, 1f) == "high_lod")
+        check("lod: detail steps down with distance",
+            MeshLod.selectDetail(4.2f, 1f) == 2 && MeshLod.selectDetail(15f, 1f) == 2 &&
+                MeshLod.selectDetail(16f, 1f) == 1 && MeshLod.selectDetail(16.7f, 1f) == 1 &&
+                MeshLod.selectDetail(100f, 1f) == 0 && MeshLod.selectLodName(100f, 1f) == "lowest_lod")
+        check("lod: rounding to hundredths moves the boundary",
+            MeshLod.selectDetail(29f, 1f) == 0 && MeshLod.selectDetail(28f, 1f) == 1 &&
+                MeshLod.selectDetail(16f, 1f) == 1)
+        check("lod: lodFactor scales the apparent angle",
+            MeshLod.selectDetail(8f, 1f, 1f) == 2 && MeshLod.selectDetail(8f, 1f, 2f) == 3 &&
+                MeshLod.selectDetail(8f, 1f, 0.1f) == 0)
+        check("lod: radius scales the apparent angle",
+            MeshLod.selectDetail(40f, 10f) == 3 && MeshLod.selectDetail(40f, 1f) == 0)
+        check("lod: degenerate inputs are safe",
+            MeshLod.selectDetail(0f, 1f) == 3 && MeshLod.selectDetail(-5f, 1f) == 3 &&
+                MeshLod.selectDetail(Float.NaN, 1f) == 3 &&
+                MeshLod.selectDetail(10f, 0f) == 0 && MeshLod.selectDetail(10f, -1f) == 0 &&
+                MeshLod.selectDetail(1f, 1f, 0f) == 0 && MeshLod.selectDetail(1f, 1f, -3f) == 0)
+        check("lod: names map detail to header keys",
+            MeshLod.lodName(0) == "lowest_lod" && MeshLod.lodName(1) == "low_lod" &&
+                MeshLod.lodName(2) == "medium_lod" && MeshLod.lodName(3) == "high_lod" &&
+                MeshLod.lodName(-1) == "lowest_lod" && MeshLod.lodName(99) == "high_lod")
+        check("lod: defaults match the viewer",
+            MeshLod.DEFAULT_LOD_FACTOR == 1.0f &&
+                MeshLod.DETAIL_THRESHOLDS.contentEquals(floatArrayOf(0.03f, 0.06f, 0.24f, 3.0f)))
+        // Radius rule (trunk choice): radius is 0.5·|scale| — a 2 m scale
+        // subtends like radius 1, a zero scale subtends nothing.
+        check("lod: meshLodFor uses half the scale length as the radius",
+            meshLodFor(4f, Vec3(2f, 0f, 0f)) == "high_lod" &&
+                meshLodFor(100f, Vec3(2f, 0f, 0f)) == "lowest_lod" &&
+                meshLodFor(1f, Vec3(0f, 0f, 0f)) == "lowest_lod")
+        // MeshLodFetcher: download-once / decode-per-LOD (Android
+        // MeshFetcherTest vectors, ported). The fixture asset carries two
+        // LODs: high = 2 triangles, lowest = 1.
+        class MeshB {
+            val out = java.io.ByteArrayOutputStream()
+            fun raw(vararg b: Int) = apply { b.forEach { out.write(it) } }
+            fun i32(v: Int) = apply { out.write(java.nio.ByteBuffer.allocate(4).putInt(v).array()) }
+            fun key(k: String) = apply { raw('k'.code).i32(k.length); out.write(k.toByteArray()) }
+            fun int(v: Int) = apply { raw('i'.code).i32(v) }
+            fun real(v: Double) = apply { raw('r'.code); out.write(java.nio.ByteBuffer.allocate(8).putDouble(v).array()) }
+            fun bin(b: ByteArray) = apply { raw('b'.code).i32(b.size); out.write(b) }
+            fun map(n: Int) = raw('{'.code).i32(n)
+            fun endMap() = raw('}'.code)
+            fun arr(n: Int) = raw('['.code).i32(n)
+            fun endArr() = raw(']'.code)
+            fun bytes() = out.toByteArray()
+        }
+        fun lodU16s(vararg v: Int): ByteArray {
+            val o = java.io.ByteArrayOutputStream()
+            for (x in v) { o.write(x and 0xFF); o.write(x ushr 8) }
+            return o.toByteArray()
+        }
+        fun lodDeflate(b: ByteArray): ByteArray {
+            val d = java.util.zip.Deflater(); d.setInput(b); d.finish()
+            val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(1024)
+            while (!d.finished()) out.write(buf, 0, d.deflate(buf))
+            d.end(); return out.toByteArray()
+        }
+        fun lodSubmesh(tris: IntArray): ByteArray {
+            val verts = intArrayOf(0, 0, 0, 65535, 0, 0, 0, 65535, 0, 65535, 65535, 0)
+            return MeshB().arr(1).map(5)
+                .key("Position").bin(lodU16s(*verts))
+                .key("Normal").bin(lodU16s(32768, 32768, 65535, 32768, 32768, 65535, 32768, 32768, 65535, 32768, 32768, 65535))
+                .key("TexCoord0").bin(lodU16s(0, 0, 65535, 0, 0, 65535, 65535, 65535))
+                .key("TriangleList").bin(lodU16s(*tris))
+                .key("PositionDomain").map(2)
+                .key("Min").arr(3).real(-0.5).real(-0.5).real(-0.5).endArr()
+                .key("Max").arr(3).real(0.5).real(0.5).real(0.5).endArr()
+                .endMap().endMap().endArr().bytes()
+        }
+        fun lodTwoLodAsset(): ByteArray {
+            val high = lodDeflate(lodSubmesh(intArrayOf(0, 1, 2, 1, 3, 2)))
+            val low = lodDeflate(lodSubmesh(intArrayOf(0, 1, 2)))
+            val header = MeshB().map(2)
+                .key("high_lod").map(2).key("offset").int(0).key("size").int(high.size).endMap()
+                .key("lowest_lod").map(2).key("offset").int(high.size).key("size").int(low.size).endMap()
+                .endMap().bytes()
+            return header + high + low
+        }
+        fun lodHttp(asset: ByteArray, gets: IntArray, status: Int = 200): Http = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+                if (url.contains("mesh_id=")) { gets[0]++; return HttpResponse(status, asset) }
+                return HttpResponse(404, ByteArray(0))
+            }
+            override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                HttpResponse(404, ByteArray(0))
+        }
+        val lodId = Uuid(0L, 42L)
+        run {
+            val gets = intArrayOf(0)
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val f = MeshLodFetcher(lodHttp(lodTwoLodAsset(), gets), scope, { "http://sim.test/GetMesh2" })
+                val d = kotlinx.coroutines.runBlocking { f.request(lodId)!!.await().getOrThrow() }
+                check("lod fetcher: request decodes highest by default, one download",
+                    d.lod == "high_lod" && d.faces.single().indices.size / 3 == 2 &&
+                        f.peek(lodId) === d && gets[0] == 1)
+                val low = f.peek(lodId, "lowest_lod")
+                check("lod fetcher: peek decodes the requested LOD from the same download",
+                    low != null && low.lod == "lowest_lod" &&
+                        low.faces.single().indices.size / 3 == 1 &&
+                        f.peek(lodId, "lowest_lod") === low && gets[0] == 1)
+                check("lod fetcher: a missing LOD falls back to the highest available",
+                    f.peek(lodId, "medium_lod")?.lod == "high_lod" && gets[0] == 1)
+            } finally { scope.cancel() }
+        }
+        run {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val f = MeshLodFetcher(lodHttp(lodTwoLodAsset(), intArrayOf(0)), scope, { "http://sim.test/GetMesh2" })
+                check("lod fetcher: peek before any request is null",
+                    f.peek(lodId) == null && f.peek(lodId, "lowest_lod") == null)
+            } finally { scope.cancel() }
+        }
+        run {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val f = MeshLodFetcher(lodHttp(ByteArray(0), intArrayOf(0), 404), scope, { "http://sim.test/GetMesh2" })
+                val failed = kotlinx.coroutines.runBlocking { f.request(lodId)!!.await().isFailure }
+                check("lod fetcher: failed download reports failure",
+                    failed && f.peek(lodId) == null && f.failure(lodId) != null)
+            } finally { scope.cancel() }
+        }
 
         // ---- U-61: camera presets + LEAP-style camera API (pure + session verbs; no network) ----
         // Pinned against base remote main fe95aaba (local c32d129, tree

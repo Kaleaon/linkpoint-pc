@@ -4,7 +4,6 @@ import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.image.TextureFetcher
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.scene.CameraState
-import app.linkpoint.core.scene.MeshFetcher
 import app.linkpoint.core.scene.SculptFetcher
 import app.linkpoint.core.scene.Vec3
 import java.awt.BorderLayout
@@ -89,7 +88,12 @@ class View3DPanel(
 ) : JPanel(BorderLayout()) {
 
     private val textureFetcher = TextureFetcher(http, scope, { session.capabilities.value["GetTexture"] })
-    private val meshFetcher = MeshFetcher(http, scope, { session.capabilities.value["GetMesh2"] ?: session.capabilities.value["GetMesh"] })
+    // Mesh LOD (design §6, mirror cycle 13): the bridge-side
+    // MeshLodFetcher replaces the base MeshFetcher here — the base
+    // snapshot predates the LOD landing and its fetcher has no per-LOD
+    // peek, so the panel feeds the renderer the LOD-aware one (see
+    // MeshLodFetcher.kt; it deletes when the base lands its own).
+    private val meshFetcher = MeshLodFetcher(http, scope, { session.capabilities.value["GetMesh2"] ?: session.capabilities.value["GetMesh"] })
     private val sculptFetcher = SculptFetcher(http, scope, { session.capabilities.value["GetTexture"] })
 
     val camera = OrbitCamera()
@@ -105,7 +109,7 @@ class View3DPanel(
         texturePeek = { textureFetcher.peek(it) },
         textureUploaded = { textureFetcher.release(it) },
         meshRequest = { meshFetcher.request(it) },
-        meshPeek = { meshFetcher.peek(it) },
+        meshPeek = { id, lod -> meshFetcher.peek(id, lod) },
         sculptRequest = { sculptFetcher.request(it) },
         sculptPeek = { sculptFetcher.peek(it) },
         onError = { noteRenderError(it) },
