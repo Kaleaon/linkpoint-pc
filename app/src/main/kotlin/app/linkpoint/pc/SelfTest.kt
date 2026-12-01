@@ -1041,6 +1041,166 @@ object SelfTest {
             LodUi.withinDrawDistance(192f, 192) && !LodUi.withinDrawDistance(192.01f, 192) &&
                 !LodUi.withinDrawDistance(Float.NaN, 192) && LodUi.withinDrawDistance(0f, 192))
 
+        // ---- Retry-teleport race hardening (Android sessions 236/237, remote 37e6d3af; mirror cycle 15) ----
+        // Pure port (TeleportSession.kt): the bridge app has no live teleport
+        // session surface yet, so these checks pin the guard rules against
+        // the tracker itself, mirroring TeleportSessionLifecycleTest — the
+        // two new trunk tests plus the lifecycle/unguarded behaviour they
+        // build on. The trunk's connected-restart async path (INITIATING
+        // set, coroutine launched) is covered by its socket suite
+        // (RegionSwitchTest, excluded in this sandbox); here the restart
+        // is a synchronous callback, so determinism is asserted by the
+        // callback never firing on the disconnected path.
+        run {
+            val t = TeleportSessionTracker { 1_700_000_000_000L }
+            check("retry-teleport: lifecycle walks INITIATING -> CONTACTING -> PREPARING -> ARRIVING -> COMPLETED",
+                run {
+                    t.startTeleportSession("Ahern")
+                    val initiating = t.current
+                    t.updateTeleportProgress(PcTeleportPhase.CONTACTING, 40, "Contacting destination region...")
+                    val contacting = t.current
+                    t.updateTeleportProgress(PcTeleportPhase.PREPARING, 65, "Preparing avatar transfer...")
+                    val preparing = t.current
+                    t.updateTeleportProgress(PcTeleportPhase.ARRIVING, 90, "Arriving at destination...")
+                    val arriving = t.current
+                    t.completeTeleportSession("Ahern")
+                    val completed = t.current
+                    initiating?.phase == PcTeleportPhase.INITIATING && initiating?.stepPercent == 15 &&
+                        initiating?.statusText?.contains("Ahern") == true &&
+                        initiating?.attemptId == 1L && initiating?.startedAt == 1_700_000_000_000L &&
+                        contacting?.phase == PcTeleportPhase.CONTACTING && contacting?.stepPercent == 40 &&
+                        preparing?.phase == PcTeleportPhase.PREPARING && preparing?.stepPercent == 65 &&
+                        arriving?.phase == PcTeleportPhase.ARRIVING && arriving?.stepPercent == 90 &&
+                        completed?.phase == PcTeleportPhase.COMPLETED && completed?.stepPercent == 100 &&
+                        completed?.statusText == "Arrived at destination" &&
+                        completed?.regionName == "Ahern" && completed?.completedAt == 1_700_000_000_000L
+                })
+        }
+        run {
+            val t = TeleportSessionTracker { 0L }
+            check("retry-teleport: unguarded failure marks FAILED and cancel clears it",
+                run {
+                    t.startTeleportSession("Full Region")
+                    t.failTeleportSession("Target region is full")
+                    val failed = t.current
+                    t.cancelTeleportSession()
+                    failed?.phase == PcTeleportPhase.FAILED && failed?.error == "Target region is full" &&
+                        failed?.statusText?.contains("Target region is full") == true &&
+                        t.current == null
+                })
+        }
+        run {
+            val t = TeleportSessionTracker { 0L }
+            check("retry-teleport: unguarded failure on a null session fabricates FAILED (legacy, message handlers)",
+                run {
+                    t.failTeleportSession("late message")
+                    val fabricated = t.current
+                    fabricated?.phase == PcTeleportPhase.FAILED && fabricated?.error == "late message" &&
+                        fabricated?.destination == "Destination"
+                })
+        }
+        run {
+            val t = TeleportSessionTracker { 0L }
+            check("retry-teleport: stale-attempt failure is a no-op once a newer attempt exists (s236 test 1)",
+                run {
+                    val first = t.startTeleportSession("First Target")
+                    val second = t.startTeleportSession("Second Target")
+                    t.failTeleportSession("stale lookup failed", attemptId = first.attemptId)
+                    val kept = t.current
+                    val staleNoop = second.attemptId > first.attemptId &&
+                        kept?.destination == "Second Target" &&
+                        kept?.phase == PcTeleportPhase.INITIATING && kept?.error == null
+                    t.failTeleportSession("current lookup failed", attemptId = second.attemptId)
+                    val failed = t.current
+                    staleNoop && failed?.destination == "Second Target" &&
+                        failed?.phase == PcTeleportPhase.FAILED &&
+                        failed?.error == "current lookup failed"
+                })
+        }
+        run {
+            val t = TeleportSessionTracker { 0L }
+            check("retry-teleport: guarded failure does not resurrect a cleared session (s236 test 2)",
+                run {
+                    val started = t.startTeleportSession("Gone Target")
+                    t.cancelTeleportSession()
+                    t.failTeleportSession("late lookup failure", attemptId = started.attemptId)
+                    t.current == null
+                })
+        }
+        run {
+            val t = TeleportSessionTracker { 0L }
+            check("retry-teleport: disconnected retry fails synchronously, session still FAILED, no restart launched (s236)",
+                run {
+                    t.startTeleportSession("Retry Target")
+                    t.failTeleportSession("Connection lost")
+                    var restarts = 0
+                    t.retryTeleport(connected = false) { restarts++ }
+                    val retried = t.current
+                    retried?.destination == "Retry Target" &&
+                        retried?.phase == PcTeleportPhase.FAILED &&
+                        retried?.error == "Not connected to Second Life" && restarts == 0
+                })
+        }
+        run {
+            val t = TeleportSessionTracker { 0L }
+            check("retry-teleport: connected retry restarts under a new attempt id",
+                run {
+                    val first = t.startTeleportSession("Retry Target")
+                    t.failTeleportSession("Connection lost")
+                    var restartedWith: String? = null
+                    t.retryTeleport(connected = true) { restartedWith = it }
+                    val retried = t.current
+                    restartedWith == "Retry Target" &&
+                        retried?.destination == "Retry Target" &&
+                        retried?.phase == PcTeleportPhase.INITIATING &&
+                        retried?.attemptId == first.attemptId + 1L
+                })
+        }
+        run {
+            val t = TeleportSessionTracker { 0L }
+            check("retry-teleport: a restart that throws before starting fails under the new attempt id",
+                run {
+                    t.startTeleportSession("Retry Target")
+                    t.retryTeleport(connected = true) { throw IllegalStateException("logout raced the retry") }
+                    val failed = t.current
+                    failed?.phase == PcTeleportPhase.FAILED &&
+                        failed?.error == "logout raced the retry"
+                })
+        }
+        run {
+            val t = TeleportSessionTracker { 0L }
+            check("retry-teleport: beginLookup stamps the attempt id the lookup failure is guarded with",
+                run {
+                    val attempt = t.beginLookup("Lookup Target")
+                    val newer = t.startTeleportSession("Newer Target")
+                    t.failTeleportSession("lookup failed", attemptId = attempt)
+                    val kept = t.current
+                    attempt > 0L && newer.attemptId > attempt &&
+                        kept?.destination == "Newer Target" &&
+                        kept?.phase == PcTeleportPhase.INITIATING
+                })
+        }
+        run {
+            val t = TeleportSessionTracker { 0L }
+            check("retry-teleport: retry with no session does nothing and never restarts",
+                run {
+                    var restarts = 0
+                    t.retryTeleport(connected = true) { restarts++ }
+                    t.retryTeleport(connected = false) { restarts++ }
+                    t.current == null && restarts == 0
+                })
+        }
+        run {
+            val t = TeleportSessionTracker { 0L }
+            check("retry-teleport: progress on a null session starts a stamped session, percent clamped",
+                run {
+                    t.updateTeleportProgress(PcTeleportPhase.CONTACTING, 140, "Contacting...")
+                    val cur = t.current
+                    cur?.phase == PcTeleportPhase.CONTACTING && cur?.stepPercent == 100 &&
+                        cur?.attemptId == 1L
+                })
+        }
+
         // ---- U-61: camera presets + LEAP-style camera API (pure + session verbs; no network) ----
         // Pinned against base remote main fe95aaba (local c32d129, tree
         // 9e63fb91): official viewer preset files at cf586871 + Penny
