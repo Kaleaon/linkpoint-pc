@@ -86,7 +86,12 @@ import kotlin.math.pow
  *   field assignment does not compile on 1.81).
  * - Caster/receiver flags per [sunShadowParticipation]: prims, terrain,
  *   avatars, trees, grass `castShadows(true)` + `receiveShadows(true)`;
- *   water `castShadows(false)` + `receiveShadows(true)`; sky, clouds,
+ *   water `castShadows(false)` + `receiveShadows(false)` (the trunk as
+ *   landed — `EnvironmentRenderer.buildWater()` sets both flags false;
+ *   the viewer DOES receive on water, `waterF.glsl` sampling the
+ *   directional shadow under `HAS_SUN_SHADOW`, so the trunk's false/false
+ *   is a recorded viewer deviation, corrected here in mirror cycle 40);
+ *   sky, clouds,
  *   stars, sun/moon discs `castShadows(false)` + `receiveShadows(false)`;
  *   particles `castShadows(false)` (unlit — the receive flag is a
  *   no-op there). `RenderableManager` defaults are `castShadows`
@@ -377,8 +382,12 @@ enum class SunShadowSubject {
  * carried verbatim): prims, terrain, avatars, trees and grass cast and
  * receive (the viewer's `renderShadow` casters, `pipeline.cpp:9480–9682`,
  * and every deferred-lit surface receives via the soften pass); water
- * receives and never casts (`waterF.glsl` samples the directional shadow
- * under `HAS_SUN_SHADOW`); sky, clouds, stars and the sun/moon discs
+ * neither casts nor receives as the trunk landed it
+ * (`EnvironmentRenderer.buildWater()` sets both flags false — the viewer
+ * DOES receive on water, `waterF.glsl` sampling the directional shadow
+ * under `HAS_SUN_SHADOW`, so this is a recorded trunk-vs-viewer
+ * deviation, corrected here in mirror cycle 40); sky, clouds, stars and
+ * the sun/moon discs
  * neither cast nor receive; particles never cast — and their receive flag
  * is a no-op because the particle material is unlit, so no shadow factor
  * is ever sampled for them (the trunk records the same: "particles cast
@@ -392,7 +401,7 @@ fun sunShadowParticipation(subject: SunShadowSubject): ShadowParticipation = whe
     SunShadowSubject.AVATAR -> ShadowParticipation(true, true)
     SunShadowSubject.TREE -> ShadowParticipation(true, true)
     SunShadowSubject.GRASS -> ShadowParticipation(true, true)
-    SunShadowSubject.WATER -> ShadowParticipation(false, true)
+    SunShadowSubject.WATER -> ShadowParticipation(false, false)
     SunShadowSubject.SKY -> ShadowParticipation(false, false)
     SunShadowSubject.CLOUDS -> ShadowParticipation(false, false)
     SunShadowSubject.STARS -> ShadowParticipation(false, false)

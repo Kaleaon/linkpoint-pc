@@ -6125,15 +6125,18 @@ object SelfTest {
             !sunR6.optionsApplied && sunR6.casterChanged && !sunR6.appliedCaster)
         // The caster/receiver audit (design §6, E-7; trunk session 251):
         // prims + terrain + avatars + trees + grass cast and receive,
-        // water receives and never casts, sky / clouds / stars / discs /
+        // water neither casts nor receives as the trunk landed it
+        // (buildWater() sets both flags false — the viewer DOES receive
+        // on water; recorded trunk-vs-viewer deviation, corrected here
+        // in mirror cycle 40), sky / clouds / stars / discs /
         // particles neither cast nor receive.
-        check("sun shadows: the caster/receiver matrix (prims+terrain+avatar+tree+grass cast+receive, water receives only, sky/clouds/stars/discs/particles neither)",
+        check("sun shadows: the caster/receiver matrix (prims+terrain+avatar+tree+grass cast+receive, water neither casts nor receives, sky/clouds/stars/discs/particles neither)",
             SunShadowSubject.entries.all { subject ->
                 val p = sunShadowParticipation(subject)
                 when (subject) {
                     SunShadowSubject.PRIM, SunShadowSubject.TERRAIN, SunShadowSubject.AVATAR,
                     SunShadowSubject.TREE, SunShadowSubject.GRASS -> p.casts && p.receives
-                    SunShadowSubject.WATER -> !p.casts && p.receives
+                    SunShadowSubject.WATER -> !p.casts && !p.receives
                     SunShadowSubject.SKY, SunShadowSubject.CLOUDS, SunShadowSubject.STARS,
                     SunShadowSubject.SUN_MOON_DISC, SunShadowSubject.PARTICLES -> !p.casts && !p.receives
                 }
