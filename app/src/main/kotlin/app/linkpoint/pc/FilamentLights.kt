@@ -53,11 +53,13 @@ import kotlin.math.PI
  * (mirror cycle 29, [SpotProjector.kt]): the pure resolver, the
  * per-sync residency prefetch, and the bound-projector selection.
  * The material-side `postLighting` term that CONSUMES the bound
- * projector is NOT — it is the next cycle's target (Android session
- * 246, in flight at this cycle's start), and neither is the
- * Filament spot-entity suppression for the bound projector (keeping
- * the entity AND adding the term would double-count; suppressing
- * without the term would make textured spots dark). Spot shadows ARE
+ * projector landed in mirror cycle 31 (the lit program's
+ * `LIT_FRAGMENT` in SceneRenderer.kt), and so did the Filament
+ * spot-entity suppression for the bound projector: the sync excludes
+ * it from the spec list the entity sync receives, so the stale sweep
+ * destroys any entity it held — keeping the entity AND adding the
+ * term would double-count, and suppressing without the term would
+ * make textured spots dark. Spot shadows ARE
  * in this chunk (mirror cycle 25, [SpotShadow.kt]): the ≤ 2 winners
  * are selected per sync and the sync rebuilds an entity when it wins
  * or loses a slot — Filament 1.53.4 has no `setCastShadows`, only

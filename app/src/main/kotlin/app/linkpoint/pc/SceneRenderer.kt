@@ -131,11 +131,17 @@ class SceneRenderer(
     /** Filament light entities currently held by the sync model (0 in spec-only mode until the base export lands). */
     val filamentLightCount: Int get() = filamentLightSync.lightCount
 
-    /** Feed one object's decoded light blocks into the store (see PunctualLights.kt). */
+    /**
+     * Feed one object's decoded light blocks into the store (see
+     * PunctualLights.kt). [scale] is the prim's scale — the projector
+     * uses the object's own scale (the viewer's `setupSpotLight`
+     * reading); the base E-3 port passes it at ingest, unit scale
+     * until then.
+     */
     fun ingestLight(
         localId: Long, position: Vec3, lightPayload: ByteArray?, imagePayload: ByteArray? = null,
-        rotation: Quat = Quat.IDENTITY,
-    ) = lightStore.ingest(localId, position, lightPayload, imagePayload, rotation = rotation)
+        rotation: Quat = Quat.IDENTITY, scale: Vec3 = Vec3(1f, 1f, 1f),
+    ) = lightStore.ingest(localId, position, lightPayload, imagePayload, rotation = rotation, scale = scale)
 
     /**
      * Drop one light entirely — its object was killed, or its update
@@ -154,6 +160,8 @@ class SceneRenderer(
         lightFader.reset()
         filamentLightSync.teardown()
         lastProjectorTextures = emptySet()
+        lastBoundProjector = null
+        lastBoundProjectorTexture = null
     }
 
     /**
@@ -177,16 +185,16 @@ class SceneRenderer(
      * store ([prefetchProjectorTextures]) — residency only, null
      * while downloading/failed, retried next sync — and the resident
      * set is published in [lastProjectorTextures] for the status
-     * line. The bound-projector RESOLVE is NOT wired here yet: it
-     * needs the prim scale, which the light store does not carry
-     * ([ingestLight] takes no scale — the scale-carrying store is
-     * the follow-up), and the fetched texture width, which
-     * [GpuTextureStore] does not remember (same open flag as the
-     * Android trunk). The pure resolver ([resolveSpotProjector]) and
-     * selection ([selectBoundProjector]) are landed and selftested;
-     * the sync calls them once both inputs exist. The store is
-     * empty until the base E-3 port lands, so this is a no-op that
-     * still proves the cadence gate.
+     * line. The bound projector IS resolved here (design §6, E-3
+     * material pass, mirror cycle 31): the prim scale now rides the
+     * scale-carrying light store ([ingestLight] takes it) and the
+     * fetched widths ride [GpuTextureStore] (remembered at upload).
+     * The FIRST textured spot in selection order whose texture is
+     * resident becomes the bound projector ([selectBoundProjector]);
+     * its entity is suppressed (the light IS the material-side
+     * `postLighting` term) and it is excluded from the spot shadow
+     * slots. The store is empty until the base E-3 port lands, so
+     * this is a no-op that still proves the cadence gate.
      */
     private fun syncFilamentLights(camera: OrbitCamera) {
         val nowNs = System.nanoTime()
@@ -195,22 +203,52 @@ class SceneRenderer(
         lastFilamentSyncNs = nowNs
         val specs = resolveFilamentLights(
             currentPunctual.map {
-                NearbyLight(it.localId, it.position, it.params, it.distance, it.image, it.rotation)
+                NearbyLight(it.localId, it.position, it.params, it.distance, it.image, it.rotation, it.scale)
             },
         )
         // Projector prefetch (design §6, E-3 material pass, mirror
         // cycle 29): residency only — a missing texture is absent
         // from the set and retried next sync, never an error.
         lastProjectorTextures = prefetchProjectorTextures(specs) { texStore.get(it) }
+        // The bound projector (design §6, E-3 material pass, mirror
+        // cycle 31): the FIRST textured spot in selection order
+        // (closest-first) whose projection texture is resident — the
+        // fetched widths come from the eviction store, which remembers
+        // them at upload; a width-less entry counts as not resident.
+        // Its Filament entity is suppressed below — the light IS the
+        // material-side `postLighting` term — and it is excluded from
+        // the spot shadow slots (no shadow map exists for a suppressed
+        // entity, and the next spots still win shadows). Published for
+        // the status line + the per-frame `setProjector` bind; null
+        // when no textured spot is resident.
+        val residentWidths = HashMap<Uuid, Int>()
+        for (tex in lastProjectorTextures) texStore.width(tex)?.let { residentWidths[tex] = it }
+        val fadedById = currentPunctual.associateBy { it.localId }
+        val projectorCandidates = specs.mapNotNull { spec ->
+            val faded = fadedById[spec.localId] ?: return@mapNotNull null
+            val image = faded.image ?: return@mapNotNull null
+            if (!spec.isSpot || spec.projectionTexture == null) null
+            else ProjectorCandidate(spec, image, faded.rotation, faded.scale)
+        }
+        val boundProjector = selectBoundProjector(projectorCandidates) { residentWidths[it] }
+        lastBoundProjector = boundProjector
+        lastBoundProjectorTexture = boundProjector?.texture
         // Spot shadow slots (design §6, E-3 spot shadows): the ≤ 2
         // winning spots by projected pixel area, gated on shadowDetail
         // ≥ 2. The camera forward axis is the lookAt direction
-        // (target − eye), the trunk's camAt.
+        // (target − eye), the trunk's camAt. The bound projector is
+        // excluded — see above.
         val eye = camera.eye()
         val camAt = (camera.target - eye).normalized()
-        val shadowWinners = selectSpotShadowLights(specs, eye, camAt, shadowDetail)
+        val shadowWinners = selectSpotShadowLights(
+            specs.filter { it.localId != boundProjector?.localId }, eye, camAt, shadowDetail)
         lastSpotShadowWinners = shadowWinners
-        filamentLightSync.sync(specs, currentPunctual.associate { it.localId to it.visibility }, shadowWinners)
+        // The entity sync excludes the bound projector too — leaving
+        // it out of the spec list makes the stale sweep destroy any
+        // entity it held, so the term is the light, not an addition.
+        filamentLightSync.sync(
+            specs.filter { it.localId != boundProjector?.localId },
+            currentPunctual.associate { it.localId to it.visibility }, shadowWinners)
     }
 
     /** Textures currently held in the eviction store (0 until the first upload). */
@@ -246,6 +284,63 @@ class SceneRenderer(
 
     fun litShaderHasNoCutoff(): Boolean =
         !LIT_FRAGMENT.contains("uCutoff") && !TERRAIN_FRAGMENT.contains("uCutoff")
+
+    /**
+     * Selftest hooks: the lit fragment shader declares the E-3 material-pass
+     * projector uniforms, and the uniform map carries them (the bound
+     * projector's frustum + texture for the `postLighting` term).
+     */
+    fun litShaderHasProjectorUniforms(): Boolean =
+        LIT_FRAGMENT.contains("uniform float uUseProjector") &&
+            LIT_FRAGMENT.contains("uniform vec3 uProjOrigin") &&
+            LIT_FRAGMENT.contains("uniform vec3 uProjAxis") &&
+            LIT_FRAGMENT.contains("uniform vec3 uProjRight") &&
+            LIT_FRAGMENT.contains("uniform vec3 uProjUp") &&
+            LIT_FRAGMENT.contains("uniform float uProjTanHalfFov") &&
+            LIT_FRAGMENT.contains("uniform float uProjAspect") &&
+            LIT_FRAGMENT.contains("uniform float uProjNear") &&
+            LIT_FRAGMENT.contains("uniform float uProjRange") &&
+            LIT_FRAGMENT.contains("uniform float uProjFocus") &&
+            LIT_FRAGMENT.contains("uniform float uProjAmbiance") &&
+            LIT_FRAGMENT.contains("uniform float uProjLod") &&
+            LIT_FRAGMENT.contains("uniform vec3 uProjColor") &&
+            LIT_FRAGMENT.contains("uniform float uProjFalloff") &&
+            LIT_FRAGMENT.contains("uniform float uProjSize") &&
+            LIT_FRAGMENT.contains("uniform vec3 uProjCenter") &&
+            LIT_FRAGMENT.contains("uniform float uProjShadow") &&
+            LIT_FRAGMENT.contains("uniform sampler2D uProjMap") &&
+            LIT_UNIFORMS.contains("uUseProjector") &&
+            LIT_UNIFORMS.contains("uProjOrigin") &&
+            LIT_UNIFORMS.contains("uProjMap")
+
+    /**
+     * Selftest hook: the lit fragment shader carries the E-3 material-pass
+     * `postLighting` term (design §6, mirror cycle 31) — the gate, the
+     * clip + cone test, the focus ramp, the diffuse edge fade, the x3.25
+     * diffuse + ambiance, the 1.0 shadow factor, and the `col +=` add
+     * after the lit BRDF. Plus the two deliberate bridge deviations from
+     * the Android Filament term: the sample uses the GLSL ES 1.00
+     * `texture2D` lod-bias form (no absolute-lod fetch in this shader
+     * version) and no sRGB-to-linear decode (the bridge samples every
+     * texture raw — no linear pipeline). The companion holding the shader
+     * strings is private, so the pins live here instead of in SelfTest.
+     */
+    fun litShaderHasProjectorTerm(): Boolean =
+        LIT_FRAGMENT.contains("if (uUseProjector > 0.5) {") &&
+            LIT_FRAGMENT.contains("if (projCenterDist < uProjSize && projZ >= uProjNear) {") &&
+            LIT_FRAGMENT.contains("if (all(greaterThan(projTc, vec2(0.0))) && all(lessThan(projTc, vec2(1.0)))) {") &&
+            LIT_FRAGMENT.contains("float projLdist = dot(projPos - uProjCenter, uProjAxis);") &&
+            LIT_FRAGMENT.contains("float projDiff = clamp((projLdist - uProjFocus) / uProjRange, 0.0, 1.0);") &&
+            LIT_FRAGMENT.contains("float projLod = projDiff * uProjLod;") &&
+            LIT_FRAGMENT.contains("vec4 projPlcol = texture2D(uProjMap, projTc, projLod);") &&
+            LIT_FRAGMENT.contains("float projEdgeFade = projEdge > 0.0 ? clamp(projDmin / projEdge, 0.0, 1.0) : 1.0;") &&
+            LIT_FRAGMENT.contains("vec3 projDlit = uProjColor * projPlcol.rgb * projPlcol.a * projEdgeFade;") &&
+            LIT_FRAGMENT.contains("vec3 projDiffuse = projDlit * 3.25 * projDistAtten * uProjShadow") &&
+            LIT_FRAGMENT.contains("vec4 projAmbTex = texture2D(uProjMap, projTc, uProjLod);") &&
+            LIT_FRAGMENT.contains("vec3 projAmb = projAmbDa * uProjColor * projAmbRgb * 3.25") &&
+            LIT_FRAGMENT.contains("col += projDiffuse + projAmb;") &&
+            !LIT_FRAGMENT.contains("textureLod") &&
+            !LIT_FRAGMENT.contains("srgbToLinear")
 
     var lastStats: String = ""
         private set
@@ -372,12 +467,28 @@ class SceneRenderer(
      * downloading/failed is simply absent until a later sync finds it.
      * Read on the Swing thread, written on the render thread:
      * `@Volatile` is the whole synchronisation, the same shape as
-     * `lastStats`. This publishes RESIDENCY only — no projector is
-     * bound here (the bound resolve waits on prim scale + fetched
-     * width; see [syncFilamentLights]).
+     * `lastStats`. This publishes RESIDENCY only — the bound projector
+     * is published separately below.
      */
     @Volatile
     var lastProjectorTextures: Set<Uuid> = emptySet()
+        private set
+
+    /**
+     * The bound spot-light projector this sync (design §6, E-3 material
+     * pass, mirror cycle 31): the [selectBoundProjector] result — the
+     * single textured spot whose light is the material-side
+     * `postLighting` term, not a Filament entity — plus its projection
+     * texture id, for the per-frame `setProjector` bind. Both null when
+     * no textured spot is resident. Read on the render thread (the
+     * object pass) and the Swing thread (the status line): `@Volatile`
+     * is the whole synchronisation, the same shape as `lastStats`.
+     */
+    @Volatile
+    var lastBoundProjector: SpotProjector? = null
+        private set
+    @Volatile
+    var lastBoundProjectorTexture: Uuid? = null
         private set
 
     /**
@@ -489,11 +600,13 @@ class SceneRenderer(
             // the entity-sync count, spec-only in the bridge — 0 until
             // the base E-3 port lands the 0x20/0x40 payloads.
             ", filament lights ${filamentLightSync.lightCount} (spec-only)" +
-            // Projector textures (E-3 material pass, mirror cycle 29):
+            // Projector textures (E-3 material pass, mirror cycles 29/31):
             // the resident projection textures this sync — 0 until
             // the base E-3 port lands and a textured spot's texture
-            // is fetched; residency only, no projector is bound here.
+            // is fetched — plus the bound projector, whose light is the
+            // material-side `postLighting` term, not a Filament entity.
             ", projectors ${lastProjectorTextures.size} resident" +
+                (lastBoundProjector?.let { " (bound ${it.localId})" } ?: "") +
             ", terrain patches ${session.heightmap.patchCount}/256" +
             // Texture stats (design §6): the session window's status
             // line carries the eviction store's diagnostics, so an
@@ -636,6 +749,12 @@ class SceneRenderer(
         setMatrix(litU, "uView", view)
         setMatrix(litU, "uProj", proj)
         setLitLighting(sun, sunColor, ambient, fog, eye)
+        // The bound projector never lights the water surface (design §6,
+        // E-3 material pass, mirror cycle 31): water is not a prim face —
+        // the Android trunk's term lives in prim_lit only. The uniforms
+        // are program state, so a previous drawObjects frame would leave
+        // uUseProjector set — reset it here, explicitly.
+        GL20.glUniform1f(litU["uUseProjector"] ?: -1, 0f)
         setMatrix(litU, "uModel", Mat4.translation(Vec3(128f, 128f, z)))
         GL20.glUniformMatrix3fv(litU["uNormalMat"] ?: -1, false, Mat4.normalMatrix(Mat4.translation(Vec3(128f, 128f, z))))
         GL20.glUniform4f(litU["uColor"] ?: -1, fogColor[0].toFloat(), fogColor[1].toFloat(), fogColor[2].toFloat(), 0.78f)
@@ -672,6 +791,10 @@ class SceneRenderer(
         setMatrix(litU, "uView", view)
         setMatrix(litU, "uProj", proj)
         setLitLighting(sun, sunColor, ambient, fog, eye)
+        // The bound spot-light projector (design §6, E-3 material pass,
+        // mirror cycle 31): its uniforms + texture ride the lit program
+        // for this frame's object pass. Water resets the flag itself.
+        setProjector(litU)
         GL20.glUniform1i(litU["uTex"] ?: -1, 0)
         for (item in items) {
             // Distance cull (design §6, mirror cycle 14): objects beyond
@@ -744,6 +867,45 @@ class SceneRenderer(
         GL20.glUniform1fv(fallLoc, fall)
         GL20.glUniform1fv(spotLoc, spot)
         GL20.glUniform3fv(dirLoc, dir)
+    }
+
+    /**
+     * Upload the bound spot-light projector (design §6, E-3 material pass,
+     * mirror cycle 31) into the lit program for this frame's object pass:
+     * the frustum + texture for the `postLighting` term in LIT_FRAGMENT.
+     * The projection texture rides texture unit 1 (`uTex` is unit 0);
+     * the bind marks it used-this-frame, so it can never be evicted
+     * under itself. When no projector is bound (or its texture is not
+     * held) `uUseProjector` is 0 and the term adds nothing — a frame
+     * starts unbound, and the next call rebinds. `uProjShadow` is always
+     * 1.0: the bound projector is excluded from the spot shadow slots,
+     * so no shadow map exists for it yet. Called from [drawObjects]
+     * only — water resets the flag itself, and terrain uses its own
+     * program.
+     */
+    private fun setProjector(u: Map<String, Int>) {
+        val projector = lastBoundProjector
+        val texId = lastBoundProjectorTexture?.let { glTexture(it) }
+        GL20.glUniform1f(u["uUseProjector"] ?: -1, if (projector != null && texId != null) 1f else 0f)
+        if (projector == null || texId == null) return
+        bindTexture(1, texId)
+        GL20.glUniform1i(u["uProjMap"] ?: -1, 1)
+        GL20.glUniform3f(u["uProjOrigin"] ?: -1, projector.origin.x, projector.origin.y, projector.origin.z)
+        GL20.glUniform3f(u["uProjAxis"] ?: -1, projector.axis.x, projector.axis.y, projector.axis.z)
+        GL20.glUniform3f(u["uProjRight"] ?: -1, projector.right.x, projector.right.y, projector.right.z)
+        GL20.glUniform3f(u["uProjUp"] ?: -1, projector.up.x, projector.up.y, projector.up.z)
+        GL20.glUniform1f(u["uProjTanHalfFov"] ?: -1, projector.tanHalfFov)
+        GL20.glUniform1f(u["uProjAspect"] ?: -1, projector.aspect)
+        GL20.glUniform1f(u["uProjNear"] ?: -1, projector.near)
+        GL20.glUniform1f(u["uProjRange"] ?: -1, projector.range)
+        GL20.glUniform1f(u["uProjFocus"] ?: -1, projector.focus)
+        GL20.glUniform1f(u["uProjAmbiance"] ?: -1, projector.ambiance)
+        GL20.glUniform1f(u["uProjLod"] ?: -1, projector.projLod)
+        GL20.glUniform3f(u["uProjColor"] ?: -1, projector.colorR, projector.colorG, projector.colorB)
+        GL20.glUniform1f(u["uProjFalloff"] ?: -1, projector.falloff)
+        GL20.glUniform1f(u["uProjSize"] ?: -1, projector.size)
+        GL20.glUniform3f(u["uProjCenter"] ?: -1, projector.center.x, projector.center.y, projector.center.z)
+        GL20.glUniform1f(u["uProjShadow"] ?: -1, 1f)
     }
 
     private fun drawObjectFaces(session: ViewerSession, item: Item, transparent: Boolean, eye: Vec3) {
@@ -908,7 +1070,9 @@ class SceneRenderer(
         val bytes = TextureEviction.gpuBytes(data)
         texStore.evictFor(bytes)
         val tex = uploadTextureData(data)
-        texStore.record(id, tex, bytes)
+        // The width is remembered for the spot-projector PROJECTOR_LOD
+        // (design §6, E-3 material pass, mirror cycle 31).
+        texStore.record(id, tex, bytes, width = data.levelWidth(0))
         textureUploaded(id)
         return tex
     }
@@ -1023,6 +1187,11 @@ class SceneRenderer(
             // "[0]" element name; setPunctualLights uploads them as arrays.
             "uLightCount", "uLightPos[0]", "uLightColor[0]", "uLightSize[0]", "uLightFalloff[0]",
             "uLightSpot[0]", "uLightSpotDir[0]",
+            // Spot-light projector (design §6, E-3 material pass, mirror cycle 31).
+            "uUseProjector", "uProjOrigin", "uProjAxis", "uProjRight", "uProjUp",
+            "uProjTanHalfFov", "uProjAspect", "uProjNear", "uProjRange", "uProjFocus",
+            "uProjAmbiance", "uProjLod", "uProjColor", "uProjFalloff", "uProjSize",
+            "uProjCenter", "uProjShadow", "uProjMap",
         )
         val TERRAIN_UNIFORMS = listOf(
             "uView", "uProj", "uSunDir", "uSunColor", "uAmbient", "uFogColor", "uCamPos",
@@ -1080,6 +1249,34 @@ uniform float uLightSize[6];
 uniform float uLightFalloff[6];
 uniform float uLightSpot[6];
 uniform vec3 uLightSpotDir[6];
+// Spot-light projector (design §6, E-3 material pass, mirror cycle 31;
+// pinned spotLightF.glsl + deferredUtil.glsl at cf58687): the single bound
+// textured spot's frustum, resolved by SpotProjector.kt. The Filament spot
+// entity for this light is suppressed in syncFilamentLights — the light IS
+// this term — so the entity and the term never double-count. uUseProjector 0
+// (the default) adds nothing; a frame starts unbound until setProjector runs.
+uniform float uUseProjector;
+uniform vec3 uProjOrigin;
+uniform vec3 uProjAxis;
+uniform vec3 uProjRight;
+uniform vec3 uProjUp;
+uniform float uProjTanHalfFov;
+uniform float uProjAspect;
+uniform float uProjNear;
+uniform float uProjRange;
+uniform float uProjFocus;
+uniform float uProjAmbiance;
+uniform float uProjLod;
+uniform vec3 uProjColor;
+uniform float uProjFalloff;
+uniform float uProjSize;
+uniform vec3 uProjCenter;
+// Shadow factor for the diffuse term only (spotLightF:319 multiplies the
+// diffuse by shadow; :330 leaves the ambiance unshadowed). Always 1.0 in
+// this chunk: the bound projector is excluded from the spot shadow slots,
+// so no shadow map exists for it yet.
+uniform float uProjShadow;
+uniform sampler2D uProjMap;
 void main() {
     vec2 c = (vUv - 0.5) * uUvT.xy;
     vec2 uv = vec2(c.x * uUvRot.x - c.y * uUvRot.y, c.x * uUvRot.y + c.y * uUvRot.x) + 0.5 + uUvT.zw;
@@ -1095,7 +1292,9 @@ void main() {
     // the squaring). A light contributes nothing outside its volume,
     // and fullbright faces — whose light was already mixed to 1.0
     // above — are untouched by it. The projection texture is NOT
-    // sampled in M2: a spot lights as an untextured cone (spec §5.3).
+    // sampled here: a spot lights as an untextured cone (spec §5.3) —
+    // the bound projector's texture is sampled in the postLighting
+    // term below instead (design §6, E-3 material pass, cycle 31).
     for (int i = 0; i < 6; i++) {
         if (i >= uLightCount) break;
         float lsize = uLightSize[i];
@@ -1113,6 +1312,92 @@ void main() {
         light += uLightColor[i] * pdiff * latten * spotAtten;
     }
     vec3 col = base.rgb * light + uEmissive;
+    // Spot-light projector postLighting term (design §6, E-3 material
+    // pass, mirror cycle 31): the viewer runs one deferred pass per spot;
+    // this forward renderer adds the single bound projector's contribution
+    // here — after the lit BRDF, before fog — the forward analogue of the
+    // viewer's additive light-buffer pass. Diffuse + ambiance only: the
+    // viewer's pbrPunctual specular lobe has no forward analogue here yet
+    // (open gap). Two deliberate deviations from the Android Filament term
+    // (prim_lit.mat, session 246): (1) this shader is GLSL ES 1.00, so
+    // there is no absolute-lod fetch — the sample uses texture2D with a
+    // lod bias, which shifts the computed lod rather than setting it
+    // absolutely; the focus ramp still modulates the sample and the edge
+    // fade still uses projLod. (2) No sRGB-to-linear decode — the bridge
+    // samples every texture raw (no linear pipeline), so the term works
+    // in the same gamma space as the rest of this shader. There is no
+    // masked sibling here: this single lit program already discards on
+    // base.a < 0.02, so one term covers opaque + masked faces.
+    if (uUseProjector > 0.5) {
+        vec3 projPos = vWorld;
+        vec3 projToCenter = projPos - uProjCenter;
+        float projCenterDist = length(projToCenter);
+        vec3 projRel = projPos - uProjOrigin;
+        float projZ = dot(projRel, uProjAxis);
+        // clipProjectedLightVars (deferredUtil:254-285): discard beyond
+        // the influence size or before the projector near plane. There
+        // is deliberately no far clip — the viewer never tests z > 1.
+        if (projCenterDist < uProjSize && projZ >= uProjNear) {
+            float projX = dot(projRel, uProjRight);
+            float projY = dot(projRel, uProjUp);
+            vec2 projTc = vec2(0.5) + 0.5 * vec2(
+                projX / (projZ * uProjTanHalfFov * uProjAspect),
+                projY / (projZ * uProjTanHalfFov));
+            // Cone test (spotLightF:295-297): proj_tc.x/y in (0,1), strict.
+            if (all(greaterThan(projTc, vec2(0.0))) && all(lessThan(projTc, vec2(1.0)))) {
+                // Focus ramp (getProjectedLightDiffuseColor,
+                // deferredUtil:454-467): lod 0 while l_dist <= focus,
+                // ramping to projLod at focus + range.
+                float projLdist = dot(projPos - uProjCenter, uProjAxis);
+                float projDiff = clamp((projLdist - uProjFocus) / uProjRange, 0.0, 1.0);
+                float projLod = projDiff * uProjLod;
+                // Diffuse sample (getTexture2DLodDiffuse, :384-413): the
+                // projection texture is uploaded linear and decoded
+                // in-shader on Android; here it is sampled raw (see the
+                // deviations above).
+                vec4 projPlcol = texture2D(uProjMap, projTc, projLod);
+                // Diffuse edge fade (:384-413): det = min(lod/(projLod*0.5), 1),
+                // edge = 0.25*det, fade = clamp(d/edge, 0, 1). lod 0 is the
+                // sharpest — no fade — so an edge of 0 returns 1.0 (the
+                // viewer's d/0 limit); projLod <= 0 likewise.
+                float projDet = uProjLod > 0.0 ? min(projLod / (uProjLod * 0.5), 1.0) : 1.0;
+                float projEdge = 0.25 * projDet;
+                float projDmin = min(0.5 - abs(projTc.x - 0.5), 0.5 - abs(projTc.y - 0.5));
+                float projEdgeFade = projEdge > 0.0 ? clamp(projDmin / projEdge, 0.0, 1.0) : 1.0;
+                vec3 projDlit = uProjColor * projPlcol.rgb * projPlcol.a * projEdgeFade;
+                // Distance attenuation (calcLegacyDistanceAttenuation,
+                // deferredUtil:173-189): (1 - clamp((d+falloff)/(1+falloff)))^2 * 2.0.
+                float projDistN = projCenterDist / uProjSize;
+                float projAtten = 1.0 - clamp((projDistN + uProjFalloff) / (1.0 + uProjFalloff), 0.0, 1.0);
+                float projDistAtten = projAtten * projAtten * 2.0;
+                // Half-vector light direction uses the ORIGIN (spotLightF:245).
+                vec3 projL = normalize(uProjOrigin - projPos);
+                float projNl = max(dot(n, projL), 0.0);
+                // PBR diffuse (spotLightF:319): intensity = dist_atten *
+                // dlit * 3.25 * shadow; the forward BRDF is albedo/pi * NdotL.
+                vec3 projDiffuse = projDlit * 3.25 * projDistAtten * uProjShadow
+                    * (base.rgb / 3.14159265) * projNl;
+                // Ambiance (getProjectedLightAmbiance, :423-442): sampled at
+                // full projLod, NO focus ramp; radial falloff
+                // (getTexture2DLodAmbient, :355-380); amb_da = ambiance *
+                // (1 + nl^2*0.5+0.5), attenuated, capped at 1 - lit — the
+                // trunk's lit proxy is projNl, so ambiance adds nothing
+                // where the diffuse term already lights the fragment.
+                // Noise is 1.0 (no dither texture in the trunk).
+                vec4 projAmbTex = texture2D(uProjMap, projTc, uProjLod);
+                vec2 projAmbOff = projTc - vec2(0.5);
+                float projRadial = clamp((0.25 - dot(projAmbOff, projAmbOff)) / 0.25, 0.0, 1.0);
+                vec3 projAmbRgb = projAmbTex.rgb * projAmbTex.a * projRadial;
+                float projAmbDa = uProjAmbiance * (1.0 + (projNl * projNl * 0.5 + 0.5));
+                projAmbDa *= projDistAtten;
+                projAmbDa = min(projAmbDa, 1.0 - projNl);
+                // Ambiance (spotLightF:330): amb_rgb * 3.25, unshadowed.
+                vec3 projAmb = projAmbDa * uProjColor * projAmbRgb * 3.25
+                    * (base.rgb / 3.14159265);
+                col += projDiffuse + projAmb;
+            }
+        }
+    }
     float dist = length(vWorld - uCamPos);
     float f = 1.0 - exp(-dist * 0.0011);
     col = mix(col, uFogColor, clamp(f, 0.0, 1.0));

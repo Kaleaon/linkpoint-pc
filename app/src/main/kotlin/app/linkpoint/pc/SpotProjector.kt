@@ -59,23 +59,25 @@ import kotlin.math.tan
  * projector as follows (the Android trunk's `WorldRenderer` is the
  * worked reference):
  * - The bound projector's light IS the material-side `postLighting`
- *   term, not a Filament entity — its entity is suppressed (keeping
- *   it would double-count; the material pass is the next cycle's
- *   target, NOT this chunk — do NOT build the term here).
+ *   term, not a Filament entity — its entity is suppressed in the
+ *   bridge's sync (mirror cycle 31: the bound projector is excluded
+ *   from the spec list the entity sync receives, so the stale sweep
+ *   destroys any entity it held; keeping it would double-count). The
+ *   term itself lives in the bridge's lit program (`LIT_FRAGMENT` in
+ *   SceneRenderer.kt) — the forward-GL analogue of the Filament
+ *   `postLighting` term.
  * - The other textured spots keep their Filament spot entities
  *   (plain cone — a documented deviation, better than dark).
  * - `projLod` needs the fetched texture width: the bridge's
- *   [GpuTextureStore] does NOT remember widths (open flag, same as
- *   Android's — the fetcher releases decoded pixels after upload),
- *   so the width lookup is a parameter the shell supplies once its
- *   store remembers widths.
+ *   [GpuTextureStore] remembers widths at upload (mirror cycle 31),
+ *   so the sync supplies the resident widths to [selectBoundProjector]
+ *   directly; a width-less entry counts as not resident.
  * - The bound-projector resolve also needs the prim scale, which
- *   the bridge's light store does not carry yet (see
- *   [SceneRenderer.syncFilamentLights]): the sync prefetches
- *   residency this cycle; the resolve call itself waits on the
- *   scale-carrying store. Nothing here claims a projector is bound
- *   on Windows until the WinUI 3 shell supplies the backend and Joe
- *   runs it on his PC. UNVERIFIED-ON-WINDOWS.
+ *   the bridge's light store now carries (mirror cycle 31: the scale
+ *   rides the store from ingest; [SceneRenderer.syncFilamentLights]
+ *   resolves the bound projector every sync). Nothing here claims a
+ *   projector is bound on Windows until the WinUI 3 shell supplies
+ *   the backend and Joe runs it on his PC. UNVERIFIED-ON-WINDOWS.
  */
 data class SpotProjector(
     val localId: Long,
@@ -284,7 +286,7 @@ data class ProjectorCandidate(
 
 /**
  * The bound projector for the material-side `postLighting` term (design §6,
- * E-3 material pass; next cycle's target): the FIRST candidate in selection order
+ * E-3 material pass, mirror cycle 31): the FIRST candidate in selection order
  * whose projection texture is resident — `textureWidth` returns its fetched
  * width, or null while downloading / decoding / failed. A forward material
  * carries one projector, so only the nearest textured spot gets the

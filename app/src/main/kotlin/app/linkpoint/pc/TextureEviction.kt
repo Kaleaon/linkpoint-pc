@@ -153,6 +153,16 @@ class GpuTextureStore(
 ) {
     private val ids = HashMap<Uuid, Int>()
     private val bytes = HashMap<Uuid, Long>()
+    /**
+     * The fetched texture width remembered at upload (design §6, E-3
+     * material pass, mirror cycle 31): the fetcher releases decoded
+     * pixels after upload, so the width lives here — the spot-projector
+     * pass needs it for `PROJECTOR_LOD` = log2(width) (the Android
+     * `GpuTextures` remembers it the same way, session 246). A texture
+     * recorded without a width carries none — the bound resolve treats
+     * that as not resident, never as width 0.
+     */
+    private val widths = HashMap<Uuid, Int>()
     private val lastUsed = HashMap<Uuid, Long>()
     private val usedThisFrame = HashSet<Uuid>()
     /**
@@ -192,6 +202,21 @@ class GpuTextureStore(
     }
 
     /**
+     * The fetched texture width remembered at upload, or null when the
+     * texture is not held or was recorded without one. Marks it used
+     * this frame, like [get] — a projector lookup must never let the
+     * texture be evicted under itself.
+     */
+    fun width(id: Uuid): Int? {
+        widths[id]?.let {
+            lastUsed[id] = frame
+            usedThisFrame += id
+            return it
+        }
+        return null
+    }
+
+    /**
      * Evict least-recently-used textures not used this frame until
      * admitting [incomingBytes] fits the budget. Returns the evicted
      * ids (their handles are already deleted via [onDelete]). Call
@@ -205,17 +230,24 @@ class GpuTextureStore(
             bytesUsed -= bytes.remove(victim) ?: 0L
             lastUsed.remove(victim)
             seq.remove(victim)
+            widths.remove(victim)
         }
         return victims
     }
 
-    /** Record a freshly uploaded texture (after [evictFor]). */
-    fun record(id: Uuid, glId: Int, dataBytes: Long) {
+    /**
+     * Record a freshly uploaded texture (after [evictFor]). [width] is
+     * the decoded width (level 0); null when unknown — a width-less
+     * entry is never a projector candidate (the bound resolve needs
+     * the width for `PROJECTOR_LOD`).
+     */
+    fun record(id: Uuid, glId: Int, dataBytes: Long, width: Int? = null) {
         // Defensive: a re-admission over an existing entry replaces
         // the old bytes instead of double-counting them.
         bytes[id]?.let { bytesUsed -= it }
         ids[id] = glId
         bytes[id] = dataBytes
+        if (width != null) widths[id] = width else widths.remove(id)
         lastUsed[id] = frame
         usedThisFrame += id
         seq[id] = nextSeq++
@@ -224,7 +256,7 @@ class GpuTextureStore(
 
     /** Drop all accounting without deleting GL handles (context rebuild). */
     fun clear() {
-        ids.clear(); bytes.clear(); lastUsed.clear(); usedThisFrame.clear(); seq.clear(); bytesUsed = 0L
+        ids.clear(); bytes.clear(); lastUsed.clear(); usedThisFrame.clear(); seq.clear(); widths.clear(); bytesUsed = 0L
     }
 
     /** Delete every held GL handle, then drop all accounting. */

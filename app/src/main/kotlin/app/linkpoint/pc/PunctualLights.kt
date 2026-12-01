@@ -309,6 +309,12 @@ data class LightCandidate(
     val image: LightImageParams? = null,
     /** The object's rotation — the spot direction is (0,0,−1) rotated by this. */
     val rotation: Quat = Quat.IDENTITY,
+    /**
+     * The prim's scale — the projector uses the object's own scale (the
+     * viewer's `setupSpotLight` reading); the base E-3 port passes it at
+     * ingest, unit scale until then.
+     */
+    val scale: Vec3 = Vec3(1f, 1f, 1f),
 )
 
 data class NearbyLight(
@@ -319,6 +325,12 @@ data class NearbyLight(
     val distance: Float,
     val image: LightImageParams? = null,
     val rotation: Quat = Quat.IDENTITY,
+    /**
+     * The prim's scale — the projector uses the object's own scale (the
+     * viewer's `setupSpotLight` reading); the base E-3 port passes it at
+     * ingest, unit scale until then.
+     */
+    val scale: Vec3 = Vec3(1f, 1f, 1f),
 ) {
     /** True when the light has a projection texture (design §6, E-3). */
     val isSpotlight get() = image?.isSpotlight == true
@@ -399,7 +411,7 @@ fun selectNearbyLights(
     val maxDist = if (deferred) farClip else min(farClip, LIGHT_MAX_RADIUS * 4f)
     val scored = candidates.mapNotNull { c ->
         val d = lightDistance(c.params, c.position, cameraPos, c.isMoving, c.isSelected, maxDist)
-        if (d < maxDist) NearbyLight(c.localId, c.position, c.params, d, c.image, c.rotation) else null
+        if (d < maxDist) NearbyLight(c.localId, c.position, c.params, d, c.image, c.rotation, c.scale) else null
     }.sortedBy { it.distance }
     return if (deferred) scored else scored.take(MAX_LOCAL_LIGHTS)
 }
@@ -457,6 +469,12 @@ data class FadedNearbyLight(
     /** 0...1: the `setupHWLights` visibility multiplier for this frame. */
     val visibility: Float,
     val rotation: Quat = Quat.IDENTITY,
+    /**
+     * The prim's scale — the projector uses the object's own scale (the
+     * viewer's `setupSpotLight` reading); the base E-3 port passes it at
+     * ingest, unit scale until then.
+     */
+    val scale: Vec3 = Vec3(1f, 1f, 1f),
 ) {
     /** Colour already multiplied by visibility — what the renderer uploads. */
     val fadedColorR: Float get() = params.colorR * visibility
@@ -600,7 +618,7 @@ class NearbyLightFader {
         // FIND new in-range lights (`calcNearbyLights`).
         var fresh = candidates.filter { it.localId !in entries }.mapNotNull { c ->
             val d = lightDistance(c.params, c.position, cameraPos, c.isMoving, c.isSelected, maxDistance)
-            if (d < maxDistance) NearbyLight(c.localId, c.position, c.params, d, c.image, c.rotation) else null
+            if (d < maxDistance) NearbyLight(c.localId, c.position, c.params, d, c.image, c.rotation, c.scale) else null
         }.sortedBy { it.distance }
         if (!deferred && fresh.size > MAX_LOCAL_LIGHTS) fresh = fresh.take(MAX_LOCAL_LIGHTS)
 
@@ -647,7 +665,7 @@ class NearbyLightFader {
             shown.add(
                 FadedNearbyLight(
                     localId, candidate.position, candidate.params, candidate.image,
-                    entry.distance, clamped, candidate.rotation,
+                    entry.distance, clamped, candidate.rotation, candidate.scale,
                 ),
             )
         }
@@ -701,6 +719,12 @@ class PunctualLightStore {
         val isMoving: Boolean,
         val isSelected: Boolean,
         val rotation: Quat,
+        /**
+         * The prim's scale — the projector uses the object's own scale
+         * (the viewer's `setupSpotLight` reading); the base E-3 port
+         * passes it at ingest, unit scale until then.
+         */
+        val scale: Vec3 = Vec3(1f, 1f, 1f),
     )
 
     private val lights = HashMap<Long, Stored>()
@@ -712,6 +736,10 @@ class PunctualLightStore {
      * poisons the object update, mirroring the viewer's `isValid` drop.
      * Same for [imagePayload]: present-and-valid replaces the stored
      * projection, present-but-malformed clears it.
+     *
+     * [scale] is the prim's scale — the projector uses the object's own
+     * scale (the viewer's `setupSpotLight` reading); the base E-3 port
+     * passes it at ingest, unit scale until then.
      */
     fun ingest(
         localId: Long,
@@ -721,15 +749,16 @@ class PunctualLightStore {
         isMoving: Boolean = false,
         isSelected: Boolean = false,
         rotation: Quat = Quat.IDENTITY,
+        scale: Vec3 = Vec3(1f, 1f, 1f),
     ) {
         val existing = lights[localId]
         if (lightPayload != null) {
             val params = LightParams.parse(lightPayload) ?: run { lights.remove(localId); return }
             val image = if (imagePayload != null) LightImageParams.parse(imagePayload) else existing?.image
-            lights[localId] = Stored(localId, position, params, image, isMoving, isSelected, rotation)
+            lights[localId] = Stored(localId, position, params, image, isMoving, isSelected, rotation, scale)
         } else if (existing != null) {
             val image = if (imagePayload != null) LightImageParams.parse(imagePayload) else existing.image
-            lights[localId] = existing.copy(position = position, image = image, isMoving = isMoving, isSelected = isSelected, rotation = rotation)
+            lights[localId] = existing.copy(position = position, image = image, isMoving = isMoving, isSelected = isSelected, rotation = rotation, scale = scale)
         }
     }
 
@@ -762,7 +791,7 @@ class PunctualLightStore {
      * whole candidate set, not over the already-selected nearby list).
      */
     fun candidates(): List<LightCandidate> =
-        lights.values.map { LightCandidate(it.localId, it.position, it.params, it.isMoving, it.isSelected, it.image, it.rotation) }
+        lights.values.map { LightCandidate(it.localId, it.position, it.params, it.isMoving, it.isSelected, it.image, it.rotation, it.scale) }
 }
 
 /**

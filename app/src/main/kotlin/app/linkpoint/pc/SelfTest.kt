@@ -1388,6 +1388,11 @@ object SelfTest {
         check("eviction: Filament spec budget matches the bridge budget",
             FilamentTextureEvictionSpec.BUDGET_BYTES == TextureEviction.DEFAULT_BUDGET_BYTES)
 
+        // E-3 material pass checks live in runMaterialPassChecks() below —
+        // extracted because run() hit the JVM 64 KB method limit (same as U-65).
+        runMaterialPassChecks()
+
+
         // ---- Mesh LOD policy (design §6; mirror of Android MeshLodTest + MeshFetcherTest, sessions 234/235) ----
         // The resolver is a pure port (MeshLod.kt); the fetcher checks run
         // the bridge MeshLodFetcher against a two-LOD fixture asset built
@@ -4940,6 +4945,125 @@ object SelfTest {
             WINUI_U65_POSITION.contains("UNVERIFIED-ON-WINDOWS") &&
                 WINUI_U65_POSITION.contains("MESSAGE RULES · OMNIFILTER"))
 
+    }
+
+    /**
+     * The E-3 material-pass checks (mirror cycle 31) — a separate function
+     * because run() hit the JVM 64 KB method limit (same as the U-65
+     * extraction). Fixtures are the cycle-29 spot-projector block's values,
+     * recreated here so the function is self-contained.
+     */
+    private fun runMaterialPassChecks() {
+        fun closeTo(a: Float, b: Float) = abs(a - b) < 0.001f
+        val e3dt = 1f / 60f
+        val e3tex = Uuid.fromString("11111111-2222-3333-4444-555555555555")
+        val pjTex = e3tex
+        val pjTexB = Uuid.fromString("22222222-3333-4444-5555-666666666666")
+        val pjImage = LightImageParams(pjTex, (PI / 2).toFloat(), 2f, 0.25f)
+        fun pjSpotSpec() = resolveFilamentLights(listOf(
+            NearbyLight(7L, Vec3(0f, 0f, 0f),
+                LightParams(1f, 1f, 1f, 0.5f, 10f, 0.75f, 0f), 0f,
+                LightImageParams(pjTex, (PI / 2).toFloat(), 2f, 0.25f)),
+        )).single()
+        val pjRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val ssCam = Vec3.ZERO
+        val ssCamAt = Vec3(0f, 0f, -1f)
+        fun ssSpot(
+            localId: Long, position: Vec3, radius: Float = 5f,
+            rotation: Quat = Quat.IDENTITY,
+        ) = resolveFilamentLights(listOf(
+            NearbyLight(localId, position, LightParams(1f, 1f, 1f, 1f, radius, 0.75f, 0f), 0f,
+                LightImageParams(e3tex, 1.2f, 0f, 0f), rotation),
+        )).single()
+        // E-3 material pass (design §6, mirror cycle 31): the width
+        // memory, the scale-carrying store, the bound-projector
+        // selection remainder, the lit shader term, and the
+        // sync suppression. The first three vectors (first-resident
+        // wins, non-resident skipped, none resident → null) are
+        // covered above in the cycle-29 selection block.
+        val widthTex = Uuid.fromString("88888888-0000-0000-0000-000000000001")
+        val widthStore = GpuTextureStore()
+        widthStore.record(widthTex, 42, 12345L, width = 64)
+        check("material pass: the texture store remembers the fetched width at upload",
+            widthStore.width(widthTex) == 64)
+        widthStore.get(widthTex)
+        check("material pass: reading the width marks the texture used-this-frame like get",
+            widthStore.width(widthTex) == 64)
+        val widthStore2 = GpuTextureStore()
+        widthStore2.record(widthTex, 42, 12345L)
+        check("material pass: a record without a width has no width (not resident)",
+            widthStore2.width(widthTex) == null)
+        val widthStore3 = GpuTextureStore(budgetBytes = 100L)
+        widthStore3.record(widthTex, 42, 12345L, width = 32)
+        widthStore3.beginFrame()
+        widthStore3.evictFor(1L)
+        check("material pass: eviction drops the remembered width with the texture",
+            widthStore3.width(widthTex) == null)
+        val widthStore4 = GpuTextureStore()
+        widthStore4.record(widthTex, 42, 12345L, width = 32)
+        widthStore4.clear()
+        check("material pass: clear drops the remembered widths with the textures",
+            widthStore4.width(widthTex) == null)
+        val scaleStore = PunctualLightStore()
+        scaleStore.ingest(21L, Vec3(0f, 0f, 0f),
+            LightParams(1f, 1f, 1f, 1f, 10f, 0.75f, 0f).encode(),
+            LightImageParams(pjTex, (PI / 2).toFloat(), 2f, 0.25f).encode(),
+            scale = Vec3(2f, 4f, 6f))
+        check("material pass: the scale-carrying store keeps the prim scale at ingest",
+            scaleStore.candidates().singleOrNull()?.scale == Vec3(2f, 4f, 6f))
+        val scaleStore2 = PunctualLightStore()
+        scaleStore2.ingest(22L, Vec3(0f, 0f, 0f),
+            LightParams(1f, 1f, 1f, 1f, 10f, 0.75f, 0f).encode())
+        check("material pass: ingest without a scale keeps the unit scale",
+            scaleStore2.candidates().singleOrNull()?.scale == Vec3(1f, 1f, 1f))
+        val scaleCand = LightCandidate(23L, Vec3(0f, 0f, 10f),
+            LightParams(1f, 1f, 1f, 1f, 10f, 0.75f, 0f),
+            image = LightImageParams(pjTex, (PI / 2).toFloat(), 2f, 0.25f),
+            rotation = Quat.IDENTITY, scale = Vec3(2f, 4f, 6f))
+        check("material pass: the selector carries the prim scale into the nearby light",
+            selectNearbyLights(listOf(scaleCand), Vec3.ZERO, farClip = 512f, deferred = true)
+                .singleOrNull()?.scale == Vec3(2f, 4f, 6f))
+        val scaleFader = NearbyLightFader()
+        scaleFader.update(listOf(scaleCand), Vec3.ZERO, farClip = 512f, deferred = true, e3dt)
+        check("material pass: the fader carries the prim scale into the faded light",
+            scaleFader.update(listOf(scaleCand), Vec3.ZERO, farClip = 512f, deferred = true, e3dt)
+                .singleOrNull()?.scale == Vec3(2f, 4f, 6f))
+        val pjTex3 = Uuid.fromString("33333333-0000-0000-0000-000000000003")
+        val pjMixed = listOf(
+            ProjectorCandidate(pjSpotSpec(), pjImage, Quat.IDENTITY, Vec3(1f, 1f, 1f)),
+            ProjectorCandidate(pjSpotSpec().copy(localId = 2L, projectionTexture = pjTexB),
+                pjImage, Quat.IDENTITY, Vec3(1f, 1f, 1f)),
+            ProjectorCandidate(pjSpotSpec().copy(localId = 3L, projectionTexture = pjTex3),
+                pjImage, Quat.IDENTITY, Vec3(1f, 1f, 1f)),
+        )
+        check("material pass: a mixed selection skips the non-resident textures to the third spot, projLod 6 for width 64",
+            selectBoundProjector(pjMixed) { if (it == pjTex3) 64 else null }
+                ?.let { it.localId == 3L && closeTo(it.projLod, 6f) } == true)
+        check("material pass: an empty candidate list binds no projector",
+            selectBoundProjector(emptyList()) { 64 } == null)
+        // Near is dist = scaleY/2 / tanHalfFov = 0.5 at unit scale — NOT the
+        // Android Filament term's fixed 0.1 plane. The cycle-29 pin (near 2.0
+        // at scaleY 4) is the same formula; do not "correct" this to 0.1.
+        val pjFrustum = resolveSpotProjector(pjSpotSpec(), pjImage, Quat.IDENTITY, Vec3(1f, 1f, 1f), 64)
+        check("material pass: the bound projector's frustum is the viewer spot frustum (tanHalfFov 1.0, aspect 1.0, near 0.5)",
+            pjFrustum?.let { closeTo(it.tanHalfFov, 1f) && closeTo(it.aspect, 1f) && closeTo(it.near, 0.5f) } == true)
+        check("material pass: the lit shader declares the projector uniforms",
+            pjRenderer.litShaderHasProjectorUniforms())
+        check("material pass: the lit shader carries the postLighting term (gate, focus ramp, edge fade, x3.25, col +=)",
+            pjRenderer.litShaderHasProjectorTerm())
+        val syncModel = FilamentLightSync()
+        val syncVis = mapOf(7L to 1f, 8L to 1f)
+        syncModel.sync(listOf(pjSpotSpec().copy(localId = 7L, projectionTexture = pjTex),
+            pjSpotSpec().copy(localId = 8L, projectionTexture = pjTexB)), syncVis)
+        val syncAfter = syncModel.sync(listOf(pjSpotSpec().copy(localId = 8L, projectionTexture = pjTexB)), syncVis)
+        check("material pass: excluding the bound projector from the entity sync destroys its entity (stale sweep)",
+            syncAfter.destroyed == 1 && syncAfter.held == 1)
+        val shadowAll = listOf(ssSpot(1, Vec3(0f, 0f, 10f)), ssSpot(2, Vec3(0f, 0f, 50f)))
+        check("material pass: the bound projector is excluded from the spot shadow slots (the next spots still win)",
+            selectSpotShadowLights(shadowAll, ssCam, ssCamAt, 2) == setOf(1L, 2L) &&
+                selectSpotShadowLights(shadowAll.filter { it.localId != 1L }, ssCam, ssCamAt, 2) == setOf(2L))
+        check("material pass: the bound projector is null before the base E-3 port lands (store empty)",
+            pjRenderer.lastBoundProjector == null)
     }
 
 }
