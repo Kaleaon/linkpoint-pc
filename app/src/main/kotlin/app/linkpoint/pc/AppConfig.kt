@@ -31,6 +31,12 @@ data class AppConfig(
     val animeshMaxLegalOffset: Float = 3.0f,
     val animeshMaxLegalSize: Float = 64.0f,
     val animeshDebug: Boolean = false,
+    // Text-only client mode (U-60): run the session window as a text
+    // client (no 3D view). Default OFF; applies at the next login.
+    // The no-asset-fetch gate lives in the TextModeStore file, not
+    // here (text-mode-ui-spec.md §3/§17) — this flag is only the
+    // window shape.
+    val textMode: Boolean = false,
 ) {
     /** The core's [AnimeshSettings] for this account's stored values. */
     fun toAnimeshSettings(): AnimeshSettings = AnimeshSettings(
@@ -55,6 +61,7 @@ data class AppConfig(
         p.setProperty("animeshMaxLegalOffset", animeshMaxLegalOffset.toString())
         p.setProperty("animeshMaxLegalSize", animeshMaxLegalSize.toString())
         p.setProperty("animeshDebug", animeshDebug.toString())
+        p.setProperty("textMode", textMode.toString())
         return p
     }
 
@@ -75,6 +82,7 @@ data class AppConfig(
             animeshMaxLegalOffset = p.getProperty("animeshMaxLegalOffset", "3.0")?.toFloatOrNull()?.coerceIn(0.5f, 30.0f) ?: 3.0f,
             animeshMaxLegalSize = p.getProperty("animeshMaxLegalSize", "64.0")?.toFloatOrNull()?.coerceIn(1.0f, 512.0f) ?: 64.0f,
             animeshDebug = p.getProperty("animeshDebug", "false") == "true",
+            textMode = p.getProperty("textMode", "false") == "true",
         )
 
         fun load(file: File = FILE): AppConfig {

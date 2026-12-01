@@ -19,6 +19,9 @@ import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.model.NearbyAvatar
 import app.linkpoint.core.model.PendingOffer
+import app.linkpoint.core.mode.TextModeSettings
+import app.linkpoint.core.net.Messages
+import app.linkpoint.core.net.Msg
 import app.linkpoint.core.audio.Listener
 import app.linkpoint.core.audio.SoundEvent
 import app.linkpoint.core.audio.SoundFetcher
@@ -286,6 +289,108 @@ object SelfTest {
         )
         kotlinx.coroutines.runBlocking { engine.fire(fireEntry, fakeActions, MacroSettings.DEFAULT) }
         check("an inbound chat line fires the on-chat callback", said == listOf("yo", "echo"))
+
+        // ---- U-60 text-only client mode (design §14; text-mode-ui-spec.md §19) ----
+        // The shell's half: the text-mode toggle in AppConfig, the
+        // per-account TextModeStore file (the core's verbatim v1
+        // format), the pure panel helpers, and the wire shape of the
+        // four verb families' builders. The session-level verb tests
+        // live in the core's MessagesGrabTest / GesturePlayerTest /
+        // GestureTest / TextModeSessionTest (28 U-60 tests); the live
+        // leg is Joe-gated. No live sockets here.
+        val tmCfg = AppConfig(textMode = true)
+        check("config round-trips the text-mode toggle",
+            AppConfig.fromProperties(tmCfg.toProperties()).textMode)
+        check("text mode defaults to off",
+            AppConfig.fromProperties(Properties()).textMode == false)
+        val tmOn = TextModeSettings(noAssetFetch = true)
+        check("text-mode settings round-trip",
+            TextModeSettings.parse(tmOn.serialize()) == tmOn)
+        check("text-mode settings file header is the v1 marker",
+            tmOn.serialize().startsWith("# linkpoint-text-mode-settings v1"))
+        check("text-mode settings round-trip false",
+            TextModeSettings.parse(TextModeSettings.DEFAULT.serialize()) == TextModeSettings.DEFAULT)
+        check("text-mode default fetches assets",
+            TextModeSettings.DEFAULT.noAssetFetch == false)
+        val tmCorrupt = TextModeSettings.parse(
+            "# linkpoint-text-mode-settings v1\nno_asset_fetch=banana\nunknown_key=yes\n\n",
+        )
+        check("corrupt text-mode settings fail safe to assets fetching",
+            tmCorrupt.noAssetFetch == false)
+        val tmDir = java.nio.file.Files.createTempDirectory("linkpoint-textmode-selftest").toFile()
+        try {
+            TextModeStore.saveSettings(tmOn, tmDir)
+            check("text-mode store round-trips settings through a file",
+                TextModeStore.loadSettings(tmDir) == tmOn)
+            check("missing text-mode settings read as the default",
+                TextModeStore.loadSettings(java.io.File(tmDir, "absent")).noAssetFetch == false)
+        } finally {
+            tmDir.deleteRecursively()
+        }
+        // The four verb families' wire shape (T3–T6 vectors, builder
+        // level): the message numbers the templates pin, and the
+        // surface-count byte the touch/grab shape turns on.
+        val agentId = Uuid.fromString("11111111-1111-1111-1111-111111111111")
+        val sessionId = Uuid.fromString("22222222-2222-2222-2222-222222222222")
+        val grabZero = Messages.objectGrab(agentId, sessionId, 42L, surface = Messages.GrabSurfaceInfo.ZERO)
+        val grabNull = Messages.objectGrab(agentId, sessionId, 42L, surface = null)
+        check("touch/grab builder is ObjectGrab (Low 117)", grabZero.id == Msg.ObjectGrab)
+        check("touch with a zero surface carries one surface entry",
+            grabZero.body.size == 113 && grabZero.body[48] == 1.toByte())
+        check("grab with no surface carries zero surface entries",
+            grabNull.body.size == 49 && grabNull.body[48] == 0.toByte())
+        val grabMove = Messages.objectGrabUpdate(
+            agentId, sessionId, Uuid.fromString("33333333-3333-3333-3333-333333333333"),
+            floatArrayOf(0f, 0f, 0f), floatArrayOf(1f, 0f, 0f), 50L,
+        )
+        check("move-grab builder is ObjectGrabUpdate (Low 118)", grabMove.id == Msg.ObjectGrabUpdate)
+        val deGrab = Messages.objectDeGrab(agentId, sessionId, 42L, Messages.GrabSurfaceInfo.ZERO)
+        check("release builder is ObjectDeGrab (Low 119)", deGrab.id == Msg.ObjectDeGrab)
+        val landmarkMsg = Messages.createInventoryItem(
+            agentId, sessionId, Uuid.fromString("44444444-4444-4444-4444-444444444444"),
+            Uuid.ZERO, 0x7FFFFFFF, 3, 3, 0, "Home", "",
+        )
+        check("landmark create builder is CreateInventoryItem (Low 305)", landmarkMsg.id == Msg.CreateInventoryItem)
+        val teleportMsg = Messages.teleportLandmark(
+            agentId, sessionId, Uuid.fromString("55555555-5555-5555-5555-555555555555"),
+        )
+        check("landmark teleport builder is TeleportLandmarkRequest (Low 65)",
+            teleportMsg.id == Msg.TeleportLandmarkRequest)
+        val animMsg = Messages.agentAnimation(
+            agentId, sessionId,
+            listOf(Uuid.fromString("66666666-6666-6666-6666-666666666666") to true),
+        )
+        check("animation builder is AgentAnimation (High 5)", animMsg.id == Msg.AgentAnimation)
+        // The panel's pure helpers: landmark gating, row text, UUID
+        // fields, and the one-grab-at-a-time hold state.
+        check("landmark create needs the folder known",
+            !landmarkCreateEnabled(folderKnown = false, name = "Home") &&
+                landmarkCreateEnabled(folderKnown = true, name = "Home"))
+        check("landmark create needs a non-blank name",
+            !landmarkCreateEnabled(folderKnown = true, name = "   "))
+        val landmarkItem = InventoryItem(
+            Uuid.fromString("77777777-7777-7777-7777-777777777777"),
+            Uuid.ZERO, "Home", 3, 3, "My place", null,
+        )
+        check("landmark row shows name and description",
+            formatLandmarkRow(landmarkItem) == "Home — My place")
+        check("landmark row without a description is the bare name",
+            formatLandmarkRow(landmarkItem.copy(description = "")) == "Home")
+        check("UUID fields accept a canonical UUID",
+            parseUuidOrNull("11111111-1111-1111-1111-111111111111") != null)
+        check("UUID fields reject junk and blank input",
+            parseUuidOrNull("not-a-uuid") == null && parseUuidOrNull("   ") == null)
+        val grab = GrabState()
+        check("a fresh grab state holds nothing", !grab.isHolding)
+        check("grab starts a hold", grab.start(42L, Uuid.fromString("88888888-8888-8888-8888-888888888888")))
+        check("a second grab while holding is refused",
+            !grab.start(43L, Uuid.fromString("99999999-9999-9999-9999-999999999999")) &&
+                grab.heldLocalId == 42L)
+        check("drag time clamps to the sim's 100 ms cap",
+            grab.moveTick(grab.lastMoveAtMs + 250) == 100L)
+        check("release returns the held object and clears the hold",
+            grab.release() == 42L && !grab.isHolding)
+        check("release with nothing held returns null", grab.release() == null)
 
         // ---- E-3 punctual lights (design §6; mirror of Android LightParamsTest + NearbyLightsTest) ----
         // Wire order is colour, radius, CUTOFF, falloff — cutoff 45 before

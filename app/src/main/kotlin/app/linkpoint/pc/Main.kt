@@ -131,6 +131,12 @@ class LoginWindow {
     private val customUrlField = JTextField(24)
     private val statusLabel = JLabel(" ")
     private val loginButton = JButton("Log in")
+    // U-60: the login window's text-mode checkbox (the secondary
+    // entry point, spec §3) — checked from the same persisted value
+    // the Settings tab writes; it applies to the session about to
+    // start, so a user who wants text mode never has to log in to
+    // 3D first to turn 3D off.
+    private val textModeBox = JCheckBox("Text mode (no 3D view)")
 
     fun show() {
         usernameField.text = config.username
@@ -151,6 +157,11 @@ class LoginWindow {
         row(1, "Password", passwordField)
         row(2, "Grid", gridCombo)
         row(3, "Custom URI", customUrlField)
+        textModeBox.isSelected = config.textMode
+        form.add(textModeBox, GridBagConstraints().apply {
+            gridx = 1; gridy = 4; fill = GridBagConstraints.HORIZONTAL
+            insets = Insets(4, 8, 4, 8); anchor = GridBagConstraints.WEST
+        })
         loginButton.addActionListener { startLogin() }
         frame.rootPane.defaultButton = loginButton
 
@@ -259,6 +270,7 @@ class LoginWindow {
             customUrl = if (grid.key == "custom") grid.loginUrl else config.customUrl,
             username = username,
             mfaHash = result.mfaHash ?: config.mfaHash,
+            textMode = textModeBox.isSelected,
         )
         config.save()
         SwingUtilities.invokeLater {
@@ -427,6 +439,18 @@ class SessionWindow(
 
     // Automation tab (U-59): the /lua console — created in show().
     private var macroConsolePanel: MacroConsolePanel? = null
+
+    // Text-mode settings (U-60): the window-shape toggle (persisted
+    // in AppConfig, applies at the next login) and the no-asset-fetch
+    // gate (persisted in the TextModeStore file, live on the next
+    // fetch). Defaults: text mode off, assets fetch.
+    private val textModeBox = JCheckBox("Run the session window as a text client (no 3D view)")
+    private val noAssetFetchBox = JCheckBox("Skip asset downloads (no textures, meshes, sounds or gesture assets)")
+    private val textModeApplyButton = JButton("Apply text-mode settings")
+
+    // Text mode tab (U-60): the object/landmark/gesture verb UI —
+    // created in show().
+    private var textModePanel: TextModePanel? = null
 
     // Voice tab (Milestone 4 Phase B). The media engine itself is
     // installed after the window is up — see scheduleVoiceEngineInstall.
@@ -761,6 +785,27 @@ class SessionWindow(
         settingsForm.add(macroMaxStepsSpinner, sc)
         srow(15, macroApplyButton)
         srow(16, JLabel("Saved for this account; the LSL channel stays OFF unless you tick the box."))
+
+        // ---- Settings tab: text-only client mode (U-60) ------------------------------
+        // The third Settings tab section. The mode toggle is the window
+        // shape (spec §3): it applies at the NEXT login — the session
+        // window keeps its current shape until then, and the Settings
+        // tab says so instead of pretending a live switch. The
+        // no-asset-fetch gate is live: the fetchers re-read it per
+        // request, so it takes effect on the next fetch without a
+        // reconnect — while ObjectUpdate keeps flowing into the scene
+        // and the nearby list (D60.4). The WinUI 3 text-mode window
+        // (spec §1) translates this section, not a second settings
+        // store: same two values, same files.
+        val textPrefs = AppConfig.load()
+        textModeBox.isSelected = textPrefs.textMode
+        noAssetFetchBox.isSelected = TextModeStore.loadSettings().noAssetFetch
+        srow(17, JLabel("Text-only client mode"))
+        srow(18, JLabel("Chat, IM, friends, groups, inventory, search and the object verbs — without the 3D view."))
+        srow(19, textModeBox)
+        srow(20, noAssetFetchBox)
+        srow(21, textModeApplyButton)
+        srow(22, JLabel("Text mode applies at your next login. The asset gate takes effect on the next fetch; the nearby list keeps flowing."))
         val settingsTab = JPanel(BorderLayout())
         settingsTab.add(settingsForm, BorderLayout.NORTH)
         tabs.addTab("Settings", settingsTab)
@@ -773,6 +818,15 @@ class SessionWindow(
         val macroConsole = MacroConsolePanel(session, appScope) { msg -> statusLabel.text = msg }
         macroConsolePanel = macroConsole
         tabs.addTab("Automation", macroConsole)
+
+        // ---- Text mode tab: the U-60 verb UI ------------------------------------
+        // The bridge app's text-mode panel (touch/grab, landmarks,
+        // gestures/animations). The WinUI 3 text-mode window (spec
+        // §1) translates this tab into its six-tab + two-menu shape;
+        // this panel is the parity reference, not a second text shell.
+        val textMode = TextModePanel(session, appScope) { msg -> statusLabel.text = msg }
+        textModePanel = textMode
+        tabs.addTab("Text mode", textMode)
 
         // ---- 3D view tab ------------------------------------------------------------
         // Guarded (M5.1): constructing the panel creates its LWJGL canvas,
@@ -989,6 +1043,7 @@ class SessionWindow(
         // U-58: the Settings tab's animesh controls.
         animeshApplyButton.addActionListener { applyAnimeshSettingsFromUi() }
         macroApplyButton.addActionListener { applyMacroSettingsFromUi() }
+        textModeApplyButton.addActionListener { applyTextModeSettingsFromUi() }
         animeshDefaultsButton.addActionListener {
             animeshLeftClickBox.isSelected = false
             animeshOffsetSpinner.value = 3.0
@@ -1151,7 +1206,12 @@ class SessionWindow(
         // file runs once, after a successful connect, as LOCAL_FILE;
         // a missing or blank file is the normal first-run state and
         // runs nothing.
-        session.updateMacroSettings(MacroStore.loadSettings())
+        // U-60: the same pattern for the text-mode fetch gate — applied
+        // before connect, per-account, surviving disconnect. The mode
+        // toggle itself applies at the next login (the session window
+        // keeps its current shape until then); the gate is live on the
+        // next fetch.
+        session.updateTextModeSettings(TextModeStore.loadSettings())
         appScope.launch {
             try {
                 session.connect(loginResult)
@@ -1450,6 +1510,16 @@ class SessionWindow(
         MacroStore.saveSettings(settings)
         session.updateMacroSettings(settings)
         statusLabel.text = "Macro settings applied and saved for this account."
+    }
+
+    /** Read the Settings tab's text-mode controls, persist them for this account, and apply the gate to the live session. */
+    private fun applyTextModeSettingsFromUi() {
+        val saved = AppConfig.load().copy(textMode = textModeBox.isSelected)
+        saved.save()
+        val settings = app.linkpoint.core.mode.TextModeSettings(noAssetFetch = noAssetFetchBox.isSelected)
+        TextModeStore.saveSettings(settings)
+        session.updateTextModeSettings(settings)
+        statusLabel.text = "Text-mode settings applied and saved for this account. Text mode itself applies at your next login."
     }
 
     private fun rebuildOffers(offers: List<PendingOffer>) {
