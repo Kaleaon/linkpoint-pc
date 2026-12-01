@@ -3327,6 +3327,141 @@ object SelfTest {
                 first && !second && !third && disposeRuns == 1,
             )
 
+        // ---- U-64: in-viewer account creation (bridge-app piece; no network) ----
+        // Gate (spec §7/T13/T17): the LINKS row is visible iff the
+        // selected grid is a Linden system grid, via the base's own
+        // isSecondLifeLoginServer — the bridge can never drift from it.
+        check("u64 gate T13: Agni shows CREATE ACCOUNT",
+            isCreateAccountVisible(Grid.AGNI))
+        check("u64 gate T13: Aditi shows CREATE ACCOUNT",
+            isCreateAccountVisible(Grid.ADITI))
+        check("u64 gate T13: OSgrid hides CREATE ACCOUNT",
+            !isCreateAccountVisible(Grid.OSGRID))
+        check("u64 gate T13: Kitely hides CREATE ACCOUNT",
+            !isCreateAccountVisible(Grid.KITELY))
+        check("u64 gate T17: local OpenSim grid hides CREATE ACCOUNT",
+            !isCreateAccountVisible(LOCAL_GRID))
+        check("u64 gate T13: custom grid hides CREATE ACCOUNT",
+            !isCreateAccountVisible(Grid("custom", "Custom grid", "http://login.example.com:8002/")))
+        check("u64 gate T13: evil host lindenlab.com.evil.example is not a system grid",
+            !LoginClient.isSecondLifeLoginServer("https://lindenlab.com.evil.example/"))
+        check("u64 gate T13: notlindenlab.com is not a system grid",
+            !LoginClient.isSecondLifeLoginServer("https://notlindenlab.com/"))
+        check("u64 gate: secondlife.com host is a system grid",
+            LoginClient.isSecondLifeLoginServer("https://login.secondlife.com/cgi-bin/login.cgi"))
+        check("u64 gate: host match is case-insensitive",
+            LoginClient.isSecondLifeLoginServer("https://LOGIN.AGNI.LINDENLAB.COM/cgi-bin/login.cgi"))
+
+        // Scheme interceptor (spec §4.2/§12 T1–T16): split first, then
+        // percent-decode each segment; join needs exactly two segments
+        // and a non-empty username; unknown actions are ignored.
+        check("u64 T1: close parses to Close",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/close") == FloaterJoinAction.Close)
+        check("u64 T2: tos parses to Tos with the ToS URL",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/tos") == FloaterJoinAction.Tos &&
+                sheetUrlFor(FloaterJoinAction.Tos) == TERMS_OF_SERVICE_URL &&
+                TERMS_OF_SERVICE_URL == "https://lindenlab.com/tos")
+        check("u64 T3: tc parses to Tc with the T&C URL",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/tc") == FloaterJoinAction.Tc &&
+                sheetUrlFor(FloaterJoinAction.Tc) == TERMS_AND_CONDITIONS_URL &&
+                TERMS_AND_CONDITIONS_URL == "https://lindenlab.com/legal/second-life-terms-and-conditions")
+        check("u64 T4: privacy parses to Privacy with the Privacy URL",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/privacy") == FloaterJoinAction.Privacy &&
+                sheetUrlFor(FloaterJoinAction.Privacy) == PRIVACY_POLICY_URL &&
+                PRIVACY_POLICY_URL == "https://lindenlab.com/privacy")
+        check("u64 T5: join decodes %20 in the username",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/Ruth%20Resident/hunter2") ==
+                FloaterJoinAction.Join("Ruth Resident", "hunter2"))
+        check("u64 T6: join decodes %2F AFTER the split — it does not create a third segment",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/a/b%2Fc") ==
+                FloaterJoinAction.Join("a", "b/c"))
+        check("u64 T7: join with one segment is rejected",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/onlyuser") == FloaterJoinAction.Rejected)
+        check("u64 T8: join with zero segments is rejected",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/") == FloaterJoinAction.Rejected)
+        check("u64 T9: unknown action is ignored, modal stays open",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/unknown") == FloaterJoinAction.Ignored)
+        check("u64 T10: normal web navigation is never intercepted",
+            parseFloaterJoinUrl("https://join.secondlife.com/") == FloaterJoinAction.NotIntercepted)
+        check("u64 T11: other secondlife:///app paths are never intercepted",
+            parseFloaterJoinUrl("secondlife:///app/other") == FloaterJoinAction.NotIntercepted)
+        check("u64 T12: action match is case-sensitive",
+            parseFloaterJoinUrl("secondlife:///app/FloaterJoin/close") == FloaterJoinAction.NotIntercepted)
+        check("u64 T14: prefill keeps ruth.resident verbatim and decodes %40/%21 in the password",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/ruth.resident/p%40ss%21") ==
+                FloaterJoinAction.Join("ruth.resident", "p@ss!"))
+        check("u64 T15: join with three segments is rejected",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/a/b/c") == FloaterJoinAction.Rejected)
+        check("u64 T16: join with an empty username is rejected",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join//pass") == FloaterJoinAction.Rejected)
+        check("u64: a %2F inside the username stays inside it (G-U64-6 — login validation rejects it later)",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/user%2Fname/pass") ==
+                FloaterJoinAction.Join("user/name", "pass"))
+        check("u64: trailing slash after close is tolerated",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/close/") == FloaterJoinAction.Close)
+        check("u64: extra segments after close are ignored, not acted on",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/close/x") == FloaterJoinAction.Ignored)
+        check("u64: empty remainder after the prefix is ignored",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/") == FloaterJoinAction.Ignored)
+        check("u64: percent-decode keeps + literal and stray % literal",
+            percentDecodeSegment("a+b") == "a+b" && percentDecodeSegment("%zz") == "%zz" &&
+                percentDecodeSegment("100%") == "100%" && percentDecodeSegment("%41") == "A")
+
+        // Effects (spec §4.1/§5): each action maps to exactly one effect.
+        check("u64 effect: Close closes the modal",
+            effectOf(FloaterJoinAction.Close) == FloaterJoinEffect.CloseModal)
+        check("u64 effect: Tos opens the ToS sheet",
+            effectOf(FloaterJoinAction.Tos) == FloaterJoinEffect.OpenSheet(TERMS_OF_SERVICE_URL))
+        check("u64 effect: Tc opens the T&C sheet",
+            effectOf(FloaterJoinAction.Tc) == FloaterJoinEffect.OpenSheet(TERMS_AND_CONDITIONS_URL))
+        check("u64 effect: Privacy opens the Privacy sheet",
+            effectOf(FloaterJoinAction.Privacy) == FloaterJoinEffect.OpenSheet(PRIVACY_POLICY_URL))
+        check("u64 effect: Join prefills the login form",
+            effectOf(FloaterJoinAction.Join("Ruth Resident", "hunter2")) ==
+                FloaterJoinEffect.Prefill("Ruth Resident", "hunter2"))
+        check("u64 effect: Rejected shows the honest line",
+            effectOf(FloaterJoinAction.Rejected) == FloaterJoinEffect.Reject)
+        check("u64 effect: Ignored and NotIntercepted do nothing",
+            effectOf(FloaterJoinAction.Ignored) == FloaterJoinEffect.Ignore &&
+                effectOf(FloaterJoinAction.NotIntercepted) == FloaterJoinEffect.Ignore)
+        check("u64: JoinURL is the single account-creation endpoint",
+            JOIN_URL == "https://join.secondlife.com/")
+        check("u64: sheet actions have URLs, close/join do not",
+            sheetUrlFor(FloaterJoinAction.Close) == null &&
+                sheetUrlFor(FloaterJoinAction.Join("a", "b")) == null)
+
+        // Prefill discipline (spec §6/T18): the password lives only in
+        // the form field — the remember-name decision never touches
+        // it, and the config store has no password key at all.
+        val u64config = AppConfig(username = "Ruth Resident", gridKey = "agni")
+        check("u64 T18: same name+grid needs no remember-name write",
+            !shouldRememberName("Ruth Resident", "agni", u64config))
+        check("u64 T18: a new name triggers the remember-name write",
+            shouldRememberName("New Resident", "agni", u64config))
+        check("u64 T18: the same name on another grid triggers the remember-name write",
+            shouldRememberName("Ruth Resident", "osgrid", u64config))
+        check("u64 T18: the config store carries no password key, ever",
+            !u64config.toProperties().containsKey("password") &&
+                !u64config.toProperties().containsKey("passwd"))
+        val u64storeDir = java.nio.file.Files.createTempDirectory("linkpoint-u64-selftest").toFile()
+        try {
+            val u64saved = AppConfig(username = "Ruth Resident", gridKey = "agni")
+            u64saved.save(File(u64storeDir, "linkpoint-pc.properties"))
+            val u64reloaded = AppConfig.load(File(u64storeDir, "linkpoint-pc.properties"))
+            check("u64 T18: a saved profile round-trips the name and still stores no password",
+                u64reloaded.username == "Ruth Resident" &&
+                    !u64reloaded.toProperties().containsKey("password"))
+        } finally {
+            u64storeDir.deleteRecursively()
+        }
+
+        // Bridge fallback (T19): no browser, honest line; browser
+        // available, no line.
+        check("u64 T19: no browser available shows the honest line",
+            createAccountUnavailableLine(false) == CREATE_ACCOUNT_NO_BROWSER_LINE)
+        check("u64 T19: browser available shows no line",
+            createAccountUnavailableLine(true) == null)
+
             // hs_err_pid18096.log (Nov 30, 2026): freeing a JAWT surface
             // that was never created segfaults natively — the dispose
             // gate is the decision table that prevents it.

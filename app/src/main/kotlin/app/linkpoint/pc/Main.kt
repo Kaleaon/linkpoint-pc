@@ -131,6 +131,15 @@ class LoginWindow {
     private val customUrlField = JTextField(24)
     private val statusLabel = JLabel(" ")
     private val loginButton = JButton("Log in")
+    // U-64: the LINKS row's CREATE ACCOUNT button (u64-account-creation-
+    // spec.md §2). Visible ONLY on Linden system grids (hidden, never
+    // greyed); disabled while busy. The bridge has no WebView2, so the
+    // button opens the JoinURL in the system browser — the WinUI 3
+    // modal (WebView2 child Window, 1024×768, 0.8 dim) is spec-only for
+    // the native shell. FORGOT PASSWORD? is NOT built: its URL is
+    // deliberately unpinned (G-U64-1) and a button with a guessed URL
+    // is worse than a missing button.
+    private val createAccountButton = JButton("Create account")
     // U-60: the login window's text-mode checkbox (the secondary
     // entry point, spec §3) — checked from the same persisted value
     // the Settings tab writes; it applies to the session about to
@@ -144,7 +153,14 @@ class LoginWindow {
             ?: if (config.gridKey == "custom") CUSTOM_LABEL else Grid.AGNI.label
         customUrlField.text = config.customUrl
         customUrlField.isEnabled = gridCombo.selectedItem == CUSTOM_LABEL
-        gridCombo.addActionListener { customUrlField.isEnabled = gridCombo.selectedItem == CUSTOM_LABEL }
+        gridCombo.addActionListener {
+            customUrlField.isEnabled = gridCombo.selectedItem == CUSTOM_LABEL
+            // U-64 (T17): changing the selected grid recomputes the
+            // LINKS-row gate immediately — the row appears/disappears
+            // with no animation and no toast.
+            updateLinksRow()
+        }
+        createAccountButton.addActionListener { openCreateAccount() }
 
         val form = JPanel(GridBagLayout())
         fun row(y: Int, label: String, field: JComponent) {
@@ -155,11 +171,19 @@ class LoginWindow {
         }
         row(0, "Avatar name", usernameField)
         row(1, "Password", passwordField)
-        row(2, "Grid", gridCombo)
-        row(3, "Custom URI", customUrlField)
+        // U-64: the LINKS row sits below PASSWORD, above the grid picker
+        // (the official `links` panel's position: under the credentials,
+        // over the login button). The button itself carries the label;
+        // it has no panel title of its own (K-U64-5: no invented code).
+        form.add(createAccountButton, GridBagConstraints().apply {
+            gridx = 1; gridy = 2; fill = GridBagConstraints.HORIZONTAL
+            insets = Insets(4, 8, 4, 8); anchor = GridBagConstraints.WEST
+        })
+        row(3, "Grid", gridCombo)
+        row(4, "Custom URI", customUrlField)
         textModeBox.isSelected = config.textMode
         form.add(textModeBox, GridBagConstraints().apply {
-            gridx = 1; gridy = 4; fill = GridBagConstraints.HORIZONTAL
+            gridx = 1; gridy = 5; fill = GridBagConstraints.HORIZONTAL
             insets = Insets(4, 8, 4, 8); anchor = GridBagConstraints.WEST
         })
         loginButton.addActionListener { startLogin() }
@@ -179,7 +203,8 @@ class LoginWindow {
         frame.contentPane.layout = BorderLayout()
         frame.add(form, BorderLayout.CENTER)
         frame.add(south, BorderLayout.SOUTH)
-        frame.preferredSize = Dimension(460, 230)
+        updateLinksRow()
+        frame.preferredSize = Dimension(460, 260)
         frame.pack()
         frame.setLocationRelativeTo(null)
         frame.isVisible = true
@@ -188,10 +213,111 @@ class LoginWindow {
 
     private fun setBusy(busy: Boolean, status: String) {
         loginButton.isEnabled = !busy
+        // U-64: the LINKS row is disabled while a login is in flight,
+        // like the rest of the form — it is never greyed by the gate.
+        createAccountButton.isEnabled = !busy
         usernameField.isEnabled = !busy
         passwordField.isEnabled = !busy
         gridCombo.isEnabled = !busy
         statusLabel.text = status
+    }
+
+    /**
+     * U-64 (spec §2/§7): the LINKS row is visible if and only if the
+     * selected grid is a Linden system grid. Hidden, never greyed —
+     * a greyed create-account button on an OpenSim grid would imply
+     * the viewer could create the account and refuses to. The custom-
+     * grid form never shows the row while it is open, and a custom
+     * grid, once added, never shows it.
+     */
+    private fun updateLinksRow() {
+        val grid = gridForSelection(gridCombo.selectedItem as? String, customUrlField.text)
+        createAccountButton.isVisible = isCreateAccountVisible(grid)
+    }
+
+    /**
+     * U-64: CREATE ACCOUNT in the bridge opens the JoinURL in the
+     * system browser (the honest fallback — the bridge has no WebView2;
+     * the WinUI modal is spec-only). The join page owns its step
+     * order; the shell never assumes one. No URL is ever logged.
+     */
+    private fun openCreateAccount() {
+        val unavailable = createAccountUnavailableLine(
+            java.awt.Desktop.isDesktopSupported() &&
+                java.awt.Desktop.getDesktop().isSupported(java.awt.Desktop.Action.BROWSE),
+        )
+        if (unavailable != null) {
+            statusLabel.text = unavailable
+            return
+        }
+        if (openInBrowser(JOIN_URL)) {
+            statusLabel.text = "Account creation opened in your browser — create the account there, then log in with your new name and password."
+            AppLog.info("account creation: join page opened in system browser")
+        } else {
+            statusLabel.text = CREATE_ACCOUNT_NO_BROWSER_LINE
+        }
+    }
+
+    /**
+     * U-64 (spec §6): credential prefill from a valid `join/...`
+     * handoff. The username goes in verbatim (no `parseName`
+     * normalisation — the normal login path validates it when the
+     * user presses Log in); the password lives ONLY in the form
+     * field — it is never written to the config, never logged, never
+     * stored. Remember-name persists the name+grid IF no profile
+     * with that name+grid already exists; remember-password has no
+     * M2 effect (K-U64-4). Focus lands on Log in; the user logs in
+     * normally. The live caller is the WinUI WebView2 interceptor —
+     * in the bridge an external browser cannot call back, so this
+     * method is the wired seam, exercised by --selftest at the model
+     * level and by compile here.
+     */
+    private fun applyJoinPrefill(username: String, password: String) {
+        val grid = gridForSelection(gridCombo.selectedItem as? String, customUrlField.text)
+        usernameField.text = username
+        passwordField.text = password
+        if (shouldRememberName(username, grid.key, config)) {
+            config = config.copy(gridKey = grid.key, username = username)
+            config.save()
+        }
+        statusLabel.text = "New account details filled in — press Log in."
+        loginButton.requestFocusInWindow()
+    }
+
+    /**
+     * U-64 (spec §4): dispatch one floaterjoin bridge URL. The log
+     * carries the action kind ONLY — never the URL, never any segment
+     * of it (spec §4.3: the join password must never reach the log).
+     * Sheets open in the system browser (bridge fallback); `close`
+     * is a no-op here because the bridge has no modal; an unknown
+     * action is ignored; a malformed join shows the honest line and
+     * stays put. The live caller is the WinUI WebView2 navigation
+     * handler; the bridge exposes this as the same wired seam.
+     */
+    private fun handleFloaterJoinUrl(url: String) {
+        val action = parseFloaterJoinUrl(url)
+        AppLog.info(
+            "account creation: floaterjoin action " +
+                when (action) {
+                    FloaterJoinAction.Close -> "close"
+                    FloaterJoinAction.Tos -> "tos"
+                    FloaterJoinAction.Tc -> "tc"
+                    FloaterJoinAction.Privacy -> "privacy"
+                    is FloaterJoinAction.Join -> "join"
+                    FloaterJoinAction.Ignored -> "ignored"
+                    FloaterJoinAction.Rejected -> "rejected"
+                    FloaterJoinAction.NotIntercepted -> "not-intercepted"
+                },
+        )
+        when (val effect = effectOf(action)) {
+            is FloaterJoinEffect.OpenSheet -> {
+                if (!openInBrowser(effect.url)) statusLabel.text = CREATE_ACCOUNT_NO_BROWSER_LINE
+            }
+            is FloaterJoinEffect.Prefill -> applyJoinPrefill(effect.username, effect.password)
+            FloaterJoinEffect.CloseModal -> { /* No modal in the bridge. */ }
+            FloaterJoinEffect.Ignore -> { /* Unknown action: forward-safe, stay open. */ }
+            FloaterJoinEffect.Reject -> statusLabel.text = JOIN_REJECTED_LINE
+        }
     }
 
     private fun startLogin() {
