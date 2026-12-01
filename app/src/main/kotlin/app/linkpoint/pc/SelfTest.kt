@@ -30,6 +30,8 @@ import app.linkpoint.core.audio.Listener
 import app.linkpoint.core.audio.SoundEvent
 import app.linkpoint.core.audio.SoundFetcher
 import app.linkpoint.core.audio.SoundScene
+import app.linkpoint.core.env.Env
+import app.linkpoint.core.env.EnvSample
 import app.linkpoint.core.image.TextureData
 import app.linkpoint.core.scene.CameraMode
 import app.linkpoint.core.scene.CameraPreset
@@ -2089,6 +2091,78 @@ object SelfTest {
             check("area distance parse: blank and junk mean no bound, positive parses",
                 parseMaxDistance("") == null && parseMaxDistance("abc") == null &&
                     parseMaxDistance("-5") == null && parseMaxDistance(" 25.5 ") == 25.5f)
+        }
+
+        // ---- E-1: one scene light — sun / moon / straight down + black ----
+        // Mirrors Android SceneLightTest (design §6, all-effects audit E-1;
+        // official viewer getLightDirection/getLightDiffuse + setupHWLights).
+        // The shell derives it in sceneLight because the
+        // base's EnvSample does not carry the neither-up branch.
+        run {
+            val up = doubleArrayOf(0.3, 0.2, 0.9)
+            val down = doubleArrayOf(0.3, 0.2, -0.9)
+            fun near(expected: DoubleArray, actual: DoubleArray, eps: Double = 1e-9): Boolean {
+                if (expected.size != actual.size) return false
+                for (i in expected.indices) if (abs(expected[i] - actual[i]) > eps) return false
+                return true
+            }
+            fun norm(v: DoubleArray): DoubleArray {
+                val n = sqrt(v.sumOf { it * it })
+                return DoubleArray(3) { v[it] / n }
+            }
+            val black = doubleArrayOf(0.0, 0.0, 0.0)
+            val day = Env.skyState(Env.DEFAULT_SKY, up, down)
+            val (dayDir, dayDiffuse) = sceneLight(day)
+            check(
+                "E-1: sun up takes the sun direction and diffuse",
+                day.sunUp && !day.moonUp && near(norm(up), dayDir) &&
+                    near(day.sunDiffuse, dayDiffuse) && dayDiffuse.sum() > 1.0,
+            )
+            val night = Env.skyState(Env.DEFAULT_SKY, down, up)
+            val (nightDir, nightDiffuse) = sceneLight(night)
+            check(
+                "E-1: moon only takes the moon direction and diffuse, dimmer than sun",
+                !night.sunUp && night.moonUp && near(norm(up), nightDir) &&
+                    near(night.moonDiffuse, nightDiffuse) &&
+                    near(DoubleArray(3) { night.sunDiffuse[it] * 0.5 }, nightDiffuse) &&
+                    nightDiffuse.sum() < night.sunDiffuse.sum(),
+            )
+            val neither = Env.skyState(Env.DEFAULT_SKY, down, down)
+            val (neitherDir, neitherDiffuse) = sceneLight(neither)
+            check(
+                "E-1: neither up is straight down and black, glow zero",
+                !neither.sunUp && !neither.moonUp &&
+                    near(doubleArrayOf(0.0, 0.0, -1.0), neitherDir) &&
+                    near(black, neitherDiffuse) && neither.sunMoonGlowFactor == 0.0,
+            )
+            val both = Env.skyState(Env.DEFAULT_SKY, up, up)
+            val (bothDir, bothDiffuse) = sceneLight(both)
+            check(
+                "E-1: sun wins when both are up",
+                both.sunUp && both.moonUp && near(norm(up), bothDir) &&
+                    near(both.sunDiffuse, bothDiffuse),
+            )
+            val dflt = Env.skyState(Env.DEFAULT_SKY)
+            val (_, dfltDiffuse) = sceneLight(dflt)
+            check(
+                "E-1: default sky light is the sun",
+                dflt.sunUp && near(dflt.sunDiffuse, dfltDiffuse),
+            )
+            // The 6.0.3 fallback sky is a plain EnvSample, built here the
+            // same way SceneRenderer.FALLBACK_ENV is (that constant lives in
+            // a private companion and is not reachable from this test):
+            // sceneLight must derive the same sun light from it, never throw.
+            // Zenith is asserted at 1e-4, not 1e-9: the preset stores 0.7071,
+            // not 1/sqrt(2), so the derived sun direction is (1.9e-05, 0, ~1).
+            val fallbackEnv = EnvSample(Env.DEFAULT_SKY, Env.DEFAULT_WATER, Env.skyState(Env.DEFAULT_SKY), estimated = true)
+            val (fbDir, fbDiffuse) = sceneLight(fallbackEnv.state)
+            check(
+                "E-1: the 6.0.3 fallback sky still lights as sun",
+                fallbackEnv.estimated &&
+                    fallbackEnv.state.sunUp &&
+                    near(norm(doubleArrayOf(0.0, 0.0, 1.0)), fbDir, 1e-4) &&
+                    near(fallbackEnv.state.sunDiffuse, fbDiffuse),
+            )
         }
 
         // ---- Milestone 6.0.1: logout teardown is quiet (Joe's 6.0.0 log) ----

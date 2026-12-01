@@ -3,6 +3,7 @@ package app.linkpoint.pc
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.env.Env
 import app.linkpoint.core.env.EnvSample
+import app.linkpoint.core.env.SkyState
 import app.linkpoint.core.image.J2kImage
 import app.linkpoint.core.image.TextureData
 import app.linkpoint.core.scene.LlMesh
@@ -227,10 +228,17 @@ class SceneRenderer(
 
         val view = camera.viewMatrix()
         val proj = Mat4.perspective(fovRadians, width.toFloat() / height.toFloat(), 0.1f, FAR_CLIP)
-        val sunDir = env.lightDirection
+        // The one scene light (design §6, E-1): sun / moon / straight down
+        // and black — derived from the sampled state, never from
+        // EnvSample.lightColor/lightDirection, which fall back to the
+        // below-horizon moon when neither body is up. Composes with the
+        // 6.0.3 fallback: FALLBACK_ENV is a plain EnvSample, so this
+        // derivation runs identically on it and can never throw here.
+        val (lightDir, lightDiffuse) = sceneLight(env.state)
+        val sunDir = lightDir
         val sunLen = kotlin.math.sqrt(sunDir[0] * sunDir[0] + sunDir[1] * sunDir[1] + sunDir[2] * sunDir[2]).coerceAtLeast(1e-6)
         val sun = floatArrayOf((sunDir[0] / sunLen).toFloat(), (sunDir[1] / sunLen).toFloat(), (sunDir[2] / sunLen).toFloat())
-        val sunColor = env.lightColor
+        val sunColor = lightDiffuse
         val ambient = env.ambientColor
         val eye = camera.eye()
 
@@ -740,6 +748,7 @@ class SceneRenderer(
 
         /** Hard-coded sky/water/light used when environment sampling fails; see [sampleEnvironment]. */
         val FALLBACK_ENV: EnvSample = EnvSample(Env.DEFAULT_SKY, Env.DEFAULT_WATER, Env.skyState(Env.DEFAULT_SKY), estimated = true)
+
         const val TERRAIN_STRIDE = 2
         const val TERRAIN_REBUILD_MS = 500L
         const val HeightmapSize = 256
@@ -937,4 +946,36 @@ void main() {
 }
 """
     }
+}
+
+/**
+ * The one scene light (design §6, all-effects audit E-1; official
+ * viewer getLightDirection/getLightDiffuse + setupHWLights): the sun
+ * when it is up, the moon when only it is up, straight down
+ * (0,0,-1) and black when neither body is up. Returns
+ * (direction, diffuse). The base's EnvSample does NOT carry the
+ * neither-up branch — its lightColor falls back to a 0.001× moon
+ * diffuse and its lightDirection to the below-horizon moon — so the
+ * shell derives it here from the state (no base-seed touch this
+ * cycle; if the base ever lands E-1 itself, this stays correct —
+ * it re-derives the same branch from the same state). The water's
+ * light colour is the same diffuse: drawWater feeds uSunColor
+ * through setLitLighting, the PC equivalent of the Android water
+ * uLightColor. The fixed 3.0f sun intensity is NOT a gap
+ * (official viewer non-classic ×3.0, deferredUtil:615): this shell
+ * feeds the diffuse as-is into uSunColor and applies no intensity
+ * factor — nothing added, nothing "fixed". sceneLightStrength
+ * divides only the forward backlight; this shell has no backlight
+ * yet, so there is nothing to divide here. E-2 is CLOSED
+ * (deferred applies no haze to objects); E-6 is half-wired by
+ * design decision, untouched here.
+ */
+internal fun sceneLight(state: SkyState): Pair<DoubleArray, DoubleArray> {
+    val dir = if (state.sunUp) state.sunDirection
+        else if (state.moonUp) state.moonDirection
+        else doubleArrayOf(0.0, 0.0, -1.0)
+    val diffuse = if (state.sunUp) state.sunDiffuse
+        else if (state.moonUp) state.moonDiffuse
+        else doubleArrayOf(0.0, 0.0, 0.0)
+    return dir to diffuse
 }
