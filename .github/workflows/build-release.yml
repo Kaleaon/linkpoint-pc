@@ -64,22 +64,10 @@ jobs:
           Expand-Archive kotlin.zip -DestinationPath . -Force
           "KOTLINC=$PWD\kotlinc\bin\kotlinc.bat" >> $env:GITHUB_ENV
 
-      - name: Build the jar (selftest runs separately, Windows classpath)
-        shell: bash
-        env:
-          SKIP_SELFTEST: "1"
-        run: |
-          export BASE_SEED="$GITHUB_WORKSPACE/linkpoint-base"
-          export KOTLINC="$(cygpath -u "$KOTLINC")"
-          cd linkpoint-pc/app
-          bash build.sh
-
-      - name: Run the full selftest
+      - name: Build the jar and run the full selftest (native Windows build)
         shell: pwsh
         run: |
-          $cp = "linkpoint-pc\app\build\linkpoint-pc.jar;" + ((Get-ChildItem linkpoint-pc\app\.deps\*.jar | ForEach-Object FullName) -join ";")
-          java -cp $cp app.linkpoint.pc.MainKt --selftest
-          if ($LASTEXITCODE -ne 0) { throw "selftest failed ($LASTEXITCODE)" }
+          & linkpoint-pc\app\build-windows.ps1 -BaseSeed "$env:GITHUB_WORKSPACE\linkpoint-base" -KotlincHome "$env:GITHUB_WORKSPACE\kotlinc"
 
       - name: Package the .exe and the release zip
         shell: pwsh
