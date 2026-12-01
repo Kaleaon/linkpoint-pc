@@ -269,6 +269,38 @@ class SceneRenderer(
             currentPunctual.associate { it.localId to it.visibility }, shadowWinners)
     }
 
+    /**
+     * Sun shadow-map sync (design §6, E-7 sun shadows, mirror cycle 39):
+     * the Android trunk's `WorldRenderer.syncSunShadows`, on the bridge.
+     * Resolves the viewer's 4-split CSM for the current camera basis and
+     * light direction ([resolveSunShadowOptions], camera planes as the
+     * near/far inputs — [SUN_CAMERA_NEAR] / `LIGHT_FAR_CLIP` /
+     * [SUN_CAMERA_FAR]) and feeds it to [sunShadowSync], which applies
+     * the options only past the [SUN_SPLIT_APPLY_EPSILON] hysteresis
+     * gate and flips the caster toggle only on a detail change — the
+     * trunk's in-place `setShadowOptions` / `setShadowCaster` model
+     * (Filament 1.81), with no entity rebuild. The moon needs nothing
+     * extra: [sunTravels] is the direction the E-1 scene light travels,
+     * which already follows sun/moon/black, so the same CSM serves the
+     * moon at night. Called every frame from [frame] — the resolver is
+     * pure math, and the sync holder is what keeps the published values
+     * from churning as the camera orbits. Spec-only in the bridge (the
+     * sun is a shader uniform here, not a Filament entity); the applied
+     * options + caster land in [lastSunShadowOptions] /
+     * [lastSunShadowCaster] for the status line, and the WinUI 3 shell
+     * applies them to the light instance (see SunShadow.kt).
+     */
+    private fun syncSunShadows(camera: OrbitCamera, sunTravels: Vec3, width: Int, height: Int) {
+        val (up, left) = sunShadowCameraBasis(camera)
+        val options = resolveSunShadowOptions(
+            width, height, SUN_CAMERA_NEAR, LIGHT_FAR_CLIP, SUN_CAMERA_FAR,
+            SHADOW_SPLIT_EXPONENT_DEFAULT, sunTravels, up, left,
+        )
+        val result = sunShadowSync.sync(options, sunShadowsEnabled(shadowDetail))
+        lastSunShadowOptions = result.appliedOptions
+        lastSunShadowCaster = result.appliedCaster
+    }
+
     /** Textures currently held in the eviction store (0 until the first upload). */
     val textureCount: Int get() = texStore.textureCount
     /** Exact GPU bytes currently held (sum of the uploaded mip chains). */
@@ -536,14 +568,16 @@ class SceneRenderer(
 
     /**
      * `RenderShadowDetail` (design §6, E-3 spot shadows, mirror cycle
-     * 25): the viewer's shadow-detail level — 0 None, 1 Sun/Moon, 2
-     * Sun/Moon + Projectors. Default 2 (viewer default); spot shadows
-     * run iff ≥ 2. Level 1 is currently a no-op (the sun stays
-     * unshadowed — sun shadows are a later gap). Prefs wiring landed
-     * in this cycle — the Settings tab's shadow-detail section writes
-     * this field (clamped 0..2) through
+     * 25; E-7 sun shadows, mirror cycle 39): the viewer's shadow-detail
+     * level — 0 None, 1 Sun/Moon, 2 Sun/Moon + Projectors. Default 2
+     * (viewer default); spot shadows run iff ≥ 2, sun shadows iff ≥ 1
+     * ([sunShadowsEnabled], SunShadow.kt — level 1 was a no-op before
+     * mirror cycle 39, when the sun stayed unshadowed). Prefs wiring
+     * landed in the cycle-25 chunk — the Settings tab's shadow-detail
+     * section writes this field (clamped 0..2) through
      * `View3DPanel.applyShadowDetail`, and it takes effect on the next
-     * light sync. Drives [syncFilamentLights] for every sync.
+     * light sync. Drives [syncFilamentLights] and [syncSunShadows] for
+     * every sync.
      */
     @Volatile
     var shadowDetail: Int = SHADOW_DETAIL_DEFAULT
@@ -563,6 +597,29 @@ class SceneRenderer(
     @Volatile
     var lastSpotShadowWinners: Set<Long> = emptySet()
         private set
+
+    /**
+     * Sun shadow options + caster state (design §6, E-7 sun shadows,
+     * mirror cycle 39): the [SunShadowOptions] the last [syncSunShadows]
+     * applied (null before the first sync — the overlay shows "—", not
+     * zeros, until a sync has run) and whether the sun currently casts
+     * (`shadowDetail` ≥ 1). Published for the debug overlay / status
+     * line to poll (1 Hz). Read on the Swing thread, written on the
+     * render thread: `@Volatile` is the whole synchronisation, the same
+     * shape as `lastStats`. The bridge has no shadow-map pass — this
+     * publishes the RESOLVED OPTIONS + the caster toggle only, never a
+     * rendered shadow; the Filament shadow-map application is the
+     * WinUI 3 shell's M3 remainder (see SunShadow.kt).
+     */
+    @Volatile
+    var lastSunShadowOptions: SunShadowOptions? = null
+        private set
+    @Volatile
+    var lastSunShadowCaster: Boolean = false
+        private set
+
+    /** The sun-shadow apply state (see [SunShadowSync]). */
+    private val sunShadowSync = SunShadowSync()
 
     /**
      * Projector textures resident this sync (design §6, E-3 material
@@ -679,6 +736,15 @@ class SceneRenderer(
         // not. Spec-only in the bridge (no Filament backend); the
         // count lands in the status line so the gap stays visible.
         syncFilamentLights(camera)
+        // Sun shadow-map sync (design §6, E-7 sun shadows, mirror
+        // cycle 39): the trunk's syncSunShadows, on the bridge — the
+        // viewer 4-split CSM for this frame's camera + light direction.
+        // The bridge's `sun` is the direction TOWARDS the light (E-1);
+        // the split formula takes the direction the light TRAVELS, so
+        // it is negated here, exactly as the trunk negates
+        // `Lighting.lightDir`. Spec-only (no Filament backend); the
+        // resolved options + caster land in the status line.
+        syncSunShadows(camera, Vec3(-sun[0], -sun[1], -sun[2]), width, height)
         drawTerrain(session, view, proj, sun, sunColor, ambient, horizon, eye)
         // LOD histogram (mirror cycle 14): reset before the object
         // passes, publish after both of them — the counts cover the
@@ -720,6 +786,11 @@ class SceneRenderer(
             // material-side `postLighting` term, not a Filament entity.
             ", projectors ${lastProjectorTextures.size} resident" +
                 (lastBoundProjector?.let { " (bound ${it.localId})" } ?: "") +
+            // Sun shadows (design §6, E-7, mirror cycle 39): the
+            // resolved CSM options + caster toggle, spec-only in the
+            // bridge — "—" until the first sync, then on/off + the
+            // square map size. No shadow map is rendered here.
+            (lastSunShadowOptions?.let { ", sun shadows ${if (lastSunShadowCaster) "on" else "off"} (${it.mapSize}px, 4 splits)" } ?: ", sun shadows —") +
             ", terrain patches ${session.heightmap.patchCount}/256" +
             // Texture stats (design §6): the session window's status
             // line carries the eviction store's diagnostics, so an

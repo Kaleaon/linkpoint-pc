@@ -67,7 +67,10 @@ import app.linkpoint.core.scene.Vec3
  * - Sun: `castShadows(false)` — the 4-split sun shadows are a
  *   separate, later chunk (level 1 is the no-op half of this
  *   setting); the sun entity in the bridge is a shader uniform, not
- *   an entity, so there is nothing to flip here.
+ *   an entity, so there is nothing to flip here. [UPDATE, mirror
+ *   cycle 39: the sun shadows ARE built now — see SunShadow.kt; the
+ *   sun's CSM options + caster toggle live in [SceneRenderer] via
+ *   [SunShadowSync], and this bullet's "later chunk" is closed.]
  * Nothing here claims a Filament entity or a shadow map exists on
  * Windows until the WinUI 3 shell supplies the backend and Joe runs
  * it on his PC. UNVERIFIED-ON-WINDOWS.
@@ -89,12 +92,15 @@ fun clampShadowDetail(v: Int): Int = v.coerceIn(0, 2)
  * The Settings rows (Settings → Graphics), the viewer's
  * `RenderShadowDetail` labels — 0 None, 1 Sun/Moon, 2 Sun/Moon +
  * Projectors — the same triples the Android trunk's Settings screen
- * shows. Level 1 is currently a no-op in the trunk (the sun stays
- * `castShadows(false)` — sun shadows are a later gap).
+ * shows. Level 1 is live since mirror cycle 39 (E-7 sun shadows):
+ * the sun carries the viewer's 4-split CSM when detail ≥ 1
+ * ([sunShadowsEnabled], SunShadow.kt); it was a no-op before that
+ * cycle (the sun stayed unshadowed — the later gap the old comment
+ * recorded).
  */
 val SHADOW_DETAIL_LEVELS: List<Triple<Int, String, String>> = listOf(
     Triple(0, "None", "No shadows"),
-    Triple(1, "Sun/Moon", "Reserved — sun shadows not built yet"),
+    Triple(1, "Sun/Moon", "Sun shadows (4-split CSM)"),
     Triple(2, "Sun/Moon + Projectors", "Spot lights cast shadows"),
 )
 
@@ -128,12 +134,14 @@ fun spotShadowPriority(spec: FilamentLightSpec, camera: Vec3, cameraAt: Vec3): F
  * (Kotlin's sort is stable, matching the viewer's insertion sort in
  * `setupSpotLight`). Empty when the gate is off — level 0/1 behaves
  * like the viewer with spot maps unallocated (the sun maps the
- * level-1 half would buy are a later gap: the sun stays
- * `castShadows(false)`).
+ * level-1 half buys are the E-7 CSM — SunShadow.kt, mirror cycle 39 —
+ * selected separately in [SceneRenderer.syncSunShadows]).
  *
  * Point lights never win: the viewer's 2 maps are spot maps only
  * (`mShadowSpotLight[2]`), and a point light has no projection
- * frustum to shadow-map.
+ * frustum to shadow-map. Level 1 does not buy a spot map — the sun
+ * maps at that level are the E-7 CSM (SunShadow.kt, mirror cycle 39),
+ * selected separately in [SceneRenderer.syncSunShadows].
  */
 fun selectSpotShadowLights(
     specs: List<FilamentLightSpec>,

@@ -1157,6 +1157,8 @@ object SelfTest {
         check("spot shadows: the renderer shadow detail is settable (Settings writes it)",
             ssRenderer.shadowDetail == 0)
 
+        runSunShadowChecks()
+
         // ---- Spot projector (design §6, E-3 projection texture /
         // focus / ambiance; mirror of Android SpotProjectorTest,
         // sessions 244/245, mirror cycle 29) ----
@@ -5970,6 +5972,199 @@ object SelfTest {
      * No network: the fake Http answers from memory. Radius 1, lodFactor
      * 1: tan = 1/distance.
      */
+
+    /**
+     * Sun shadows (design §6, E-7; mirror of Android SunShadowTest,
+     * sessions 251/252/253, mirror cycle 39) — extracted from run()
+     * because run() hit the JVM 64 KiB method limit once this block
+     * landed (MethodTooLargeException on SelfTest.run, Dec 1 2026).
+     * Same 21 checks, same vectors; run() calls this in place.
+     */
+    private fun runSunShadowChecks() {
+        fun closeTo(a: Float, b: Float) = abs(a - b) < 0.001f
+        // ---- Sun shadows (design §6, E-7 sun shadows; mirror of
+        // Android SunShadowTest, sessions 251/252/253, mirror cycle 39) ----
+        // The viewer's power-law split formula (pipeline.cpp:10102–
+        // 10134, first plane ×1.25), the BlurHappySize map size
+        // (:969–979), the detail ≥ 1 gate (:9915), and the
+        // RenderShadowSplits cap (:10196–10197). All expected values
+        // below are hand-computed from the formula, not copied from a
+        // run — the same vectors as the Android test. Float arithmetic:
+        // 0.1f and the 255.9f range are not exact, so the hand-computed
+        // (double) value differs from the Float result by up to ~5e-4
+        // at plane 2; the local closeTo (1e-3) still pins the formula
+        // to ~1e-5 relative.
+        val sunUp = Vec3(0f, 0f, 1f)
+        val sunLeft = Vec3(0f, 1f, 0f)
+        /** Sun straight overhead: the light travels down −Z. */
+        val sunDown = Vec3(0f, 0f, -1f)
+        /** Sun on the horizon to the east: the light travels +X. */
+        val sunEast = Vec3(1f, 0f, 0f)
+        check("sun shadows: constants (4 cascades, gate at 1, splits default 3, scale 1.0, exponent 3/3/2, padding 1.25, epsilon 0.02)",
+            SUN_CASCADES == 4 && SUN_SHADOW_DETAIL_MIN == 1 && SHADOW_SPLITS_DEFAULT == 3 &&
+                closeTo(SHADOW_RESOLUTION_SCALE_DEFAULT, 1.0f) &&
+                SHADOW_SPLIT_EXPONENT_DEFAULT == Vec3(3f, 3f, 2f) &&
+                closeTo(SUN_FIRST_SPLIT_PADDING, 1.25f) && closeTo(SUN_SPLIT_APPLY_EPSILON, 0.02f))
+        check("sun shadows: noon splits use the default exponent (hand-computed planes 5.123/32.0875/108.058/256)",
+            run {
+                val s = resolveSunShadowSplits(
+                    0.1f, 256f, 1100f, SHADOW_SPLIT_EXPONENT_DEFAULT, sunDown, sunUp, sunLeft)
+                closeTo(s.near, 0.1f) && closeTo(s.far, 256f) &&
+                    closeTo(s.clipPlanes[0], 5.123046875f) && closeTo(s.clipPlanes[1], 32.0875f) &&
+                    closeTo(s.clipPlanes[2], 108.05828125f) && closeTo(s.clipPlanes[3], 256f) &&
+                    closeTo(s.fractions[1], 0.125f) && closeTo(s.fractions[2], 0.421875f) &&
+                    closeTo(s.fractions[0], 0.019629f)
+            })
+        check("sun shadows: the exponent follows the light direction (overhead sxp 2, horizon sxp 1)",
+            run {
+                val overhead = resolveSunShadowSplits(
+                    0.1f, 256f, 1100f, Vec3(1f, 2f, 1f), sunDown, sunUp, sunLeft)
+                val horizon = resolveSunShadowSplits(
+                    0.1f, 256f, 1100f, Vec3(1f, 2f, 1f), sunEast, sunUp, sunLeft)
+                closeTo(overhead.clipPlanes[0], 20.1171875f) &&
+                    closeTo(overhead.clipPlanes[1], 64.075f) &&
+                    closeTo(overhead.clipPlanes[2], 144.04375f) &&
+                    closeTo(overhead.clipPlanes[3], 256f) &&
+                    closeTo(horizon.clipPlanes[0], 80.09375f) &&
+                    closeTo(horizon.clipPlanes[1], 128.05f) &&
+                    closeTo(horizon.clipPlanes[2], 192.025f) &&
+                    closeTo(horizon.clipPlanes[3], 256f)
+            })
+        check("sun shadows: the default exponent is direction-inert (overhead == horizon planes)",
+            run {
+                val overhead = resolveSunShadowSplits(
+                    0.1f, 256f, 1100f, SHADOW_SPLIT_EXPONENT_DEFAULT, sunDown, sunUp, sunLeft)
+                val horizon = resolveSunShadowSplits(
+                    0.1f, 256f, 1100f, SHADOW_SPLIT_EXPONENT_DEFAULT, sunEast, sunUp, sunLeft)
+                overhead.clipPlanes.contentEquals(horizon.clipPlanes)
+            })
+        check("sun shadows: near/far clamps apply (0.001→0.01, 5→16; 10→4, 1000→512)",
+            run {
+                val s = resolveSunShadowSplits(
+                    0.001f, 5f, 100f, SHADOW_SPLIT_EXPONENT_DEFAULT, sunDown, sunUp, sunLeft)
+                val far = resolveSunShadowSplits(
+                    10f, 1000f, 1100f, SHADOW_SPLIT_EXPONENT_DEFAULT, sunDown, sunUp, sunLeft)
+                closeTo(s.near, 0.01f) && closeTo(s.far, 16f) && closeTo(s.clipPlanes[3], 16f) &&
+                    closeTo(far.near, 4f) && closeTo(far.far, 512f)
+            })
+        check("sun shadows: planes are strictly increasing, fractions in [0,1] and increasing",
+            run {
+                val s = resolveSunShadowSplits(
+                    0.1f, 256f, 1100f, SHADOW_SPLIT_EXPONENT_DEFAULT, sunDown, sunUp, sunLeft)
+                s.clipPlanes.size == SUN_CASCADES && s.fractions.size == SUN_CASCADES - 1 &&
+                    (0 until s.clipPlanes.size - 1).all { i ->
+                        s.clipPlanes[i] < s.clipPlanes[i + 1] && s.fractions[i] in 0f..1f
+                    } && s.fractions[0] < s.fractions[1] && s.fractions[1] < s.fractions[2]
+            })
+        check("sun shadows: BlurHappySize rounds down to 16 (1920→1936, 1080→1088, 1366→1376, 0→16, half scale)",
+            blurHappySize(1920, 1.0f) == 1936 && blurHappySize(1080, 1.0f) == 1088 &&
+                blurHappySize(1366, 1.0f) == 1376 && blurHappySize(100, 0.5f) == 64 &&
+                blurHappySize(1920, 0.5f) == 976 && blurHappySize(0, 1.0f) == 16 &&
+                blurHappySize(1920, SHADOW_RESOLUTION_SCALE_DEFAULT) == 1936)
+        check("sun shadows: resolveOptions takes the max dimension for the square map (1920×1080→1936, 800×600→816)",
+            run {
+                val o = resolveSunShadowOptions(
+                    1920, 1080, 0.1f, 256f, 1100f, SHADOW_SPLIT_EXPONENT_DEFAULT, sunDown, sunUp, sunLeft)
+                val small = resolveSunShadowOptions(
+                    800, 600, 0.1f, 256f, 1100f, SHADOW_SPLIT_EXPONENT_DEFAULT, sunDown, sunUp, sunLeft)
+                o.mapSize == 1936 && o.splitFractions.size == 3 &&
+                    closeTo(o.splitFractions[1], 0.125f) && small.mapSize == 816
+            })
+        check("sun shadows: the gate is off at 0, on at 1 and 2",
+            !sunShadowsEnabled(0) && sunShadowsEnabled(1) && sunShadowsEnabled(2))
+        check("sun shadows: the split cap follows j > splits (3→4, 2→3, 1→2, 0→1, clamped)",
+            sunSplitCount(3) == 4 && sunSplitCount(2) == 3 && sunSplitCount(1) == 2 &&
+                sunSplitCount(0) == 1 && sunSplitCount(10) == 4 && sunSplitCount(-1) == 1)
+        check("sun shadows: the pinned viewer defaults (detail 2, splits 3, exponent 3/3/2, scale 1.0, bias −0.002, offset 0.01, bias error −0.007, noise −0.0001, error cutoff 5.0, FOV cutoff 0.8, gaussian 3/2/0, blur 1.4/4, far clip 256.0)",
+            SUN_SHADOW_DEFAULTS.detail == 2 && SUN_SHADOW_DEFAULTS.splits == 3 &&
+                SUN_SHADOW_DEFAULTS.splitExponent == Vec3(3f, 3f, 2f) &&
+                closeTo(SUN_SHADOW_DEFAULTS.resolutionScale, 1.0f) &&
+                closeTo(SUN_SHADOW_DEFAULTS.bias, -0.002f) &&
+                closeTo(SUN_SHADOW_DEFAULTS.offset, 0.01f) &&
+                closeTo(SUN_SHADOW_DEFAULTS.biasError, -0.007f) &&
+                closeTo(SUN_SHADOW_DEFAULTS.offsetError, 0.0f) &&
+                closeTo(SUN_SHADOW_DEFAULTS.noise, -0.0001f) &&
+                closeTo(SUN_SHADOW_DEFAULTS.errorCutoff, 5.0f) &&
+                closeTo(SUN_SHADOW_DEFAULTS.fovCutoff, 0.8f) &&
+                SUN_SHADOW_DEFAULTS.gaussian == Vec3(3f, 2f, 0f) &&
+                closeTo(SUN_SHADOW_DEFAULTS.blurSize, 1.4f) &&
+                SUN_SHADOW_DEFAULTS.blurSamples == 4 &&
+                SUN_SHADOW_DEFAULTS.blurDistFactor == 0 &&
+                closeTo(SUN_SHADOW_DEFAULTS.projOffset, 0.0f) &&
+                closeTo(SUN_SHADOW_DEFAULTS.projExponent, 0.5f) &&
+                closeTo(SUN_SHADOW_DEFAULTS.farClip, 256.0f))
+        // The apply state: first sync applies both, the same options do
+        // not re-apply (hysteresis), a fraction move past epsilon does,
+        // a map-size change does, and a detail flip toggles the caster
+        // only — the trunk's in-place setShadowOptions / setShadowCaster
+        // model, with no entity rebuild.
+        val sunBase = SunShadowOptions(1936, floatArrayOf(0.019629f, 0.125f, 0.421875f))
+        val sunSync = SunShadowSync()
+        val sunR1 = sunSync.sync(sunBase, true)
+        check("sun shadows: the sync applies options + caster on the first sync",
+            sunR1.optionsApplied && sunR1.casterChanged &&
+                sunR1.appliedOptions == sunBase && sunR1.appliedCaster)
+        val sunR2 = sunSync.sync(sunBase, true)
+        check("sun shadows: the same options do not re-apply (hysteresis) and the caster does not flip",
+            !sunR2.optionsApplied && !sunR2.casterChanged)
+        val sunSmall = SunShadowOptions(1936, floatArrayOf(0.02f, 0.125f, 0.421875f))
+        val sunR3 = sunSync.sync(sunSmall, true)
+        check("sun shadows: a fraction move inside epsilon does not re-apply (0.019629→0.02)",
+            !sunR3.optionsApplied && !sunR3.casterChanged)
+        val sunMoved = SunShadowOptions(1936, floatArrayOf(0.05f, 0.125f, 0.421875f))
+        val sunR4 = sunSync.sync(sunMoved, true)
+        check("sun shadows: a fraction move past epsilon re-applies (0.02→0.05)",
+            sunR4.optionsApplied && !sunR4.casterChanged &&
+                sunR4.appliedOptions == sunMoved)
+        val sunResized = SunShadowOptions(1088, floatArrayOf(0.05f, 0.125f, 0.421875f))
+        val sunR5 = sunSync.sync(sunResized, true)
+        check("sun shadows: a map-size change re-applies (1936→1088)",
+            sunR5.optionsApplied && sunR5.appliedOptions.mapSize == 1088)
+        val sunR6 = sunSync.sync(sunResized, false)
+        check("sun shadows: a detail flip toggles the caster only (no options re-apply)",
+            !sunR6.optionsApplied && sunR6.casterChanged && !sunR6.appliedCaster)
+        // The caster/receiver audit (design §6, E-7; trunk session 251):
+        // prims + terrain + avatars + trees + grass cast and receive,
+        // water receives and never casts, sky / clouds / stars / discs /
+        // particles neither cast nor receive.
+        check("sun shadows: the caster/receiver matrix (prims+terrain+avatar+tree+grass cast+receive, water receives only, sky/clouds/stars/discs/particles neither)",
+            SunShadowSubject.entries.all { subject ->
+                val p = sunShadowParticipation(subject)
+                when (subject) {
+                    SunShadowSubject.PRIM, SunShadowSubject.TERRAIN, SunShadowSubject.AVATAR,
+                    SunShadowSubject.TREE, SunShadowSubject.GRASS -> p.casts && p.receives
+                    SunShadowSubject.WATER -> !p.casts && p.receives
+                    SunShadowSubject.SKY, SunShadowSubject.CLOUDS, SunShadowSubject.STARS,
+                    SunShadowSubject.SUN_MOON_DISC, SunShadowSubject.PARTICLES -> !p.casts && !p.receives
+                }
+            })
+        // The camera basis the formula needs is a real orthonormal basis
+        // — at the default orbit pose and at a near-vertical pose (where
+        // the up reference flips from world +Z to world +Y).
+        check("sun shadows: the camera basis is orthonormal (default orbit + near-vertical poses)",
+            run {
+                fun basisOk(camera: OrbitCamera): Boolean {
+                    val (up, left) = sunShadowCameraBasis(camera)
+                    val at = (camera.target - camera.eye()).normalized()
+                    return closeTo(up.length(), 1f) && closeTo(left.length(), 1f) &&
+                        closeTo(up.dot(left), 0f) && closeTo(up.dot(at), 0f) &&
+                        closeTo(left.dot(at), 0f)
+                }
+                val flat = OrbitCamera()
+                val steep = OrbitCamera().apply { pitch = 1.52f }
+                basisOk(flat) && basisOk(steep)
+            })
+        // Renderer wiring: construction is GL-free; no sun-shadow
+        // options and no caster before the first sync; the level
+        // defaults to 2 and is settable (Settings writes it).
+        val sunRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        check("sun shadows: the renderer starts with no sun-shadow options and no caster",
+            sunRenderer.lastSunShadowOptions == null && !sunRenderer.lastSunShadowCaster &&
+                sunRenderer.shadowDetail == SHADOW_DETAIL_DEFAULT)
+        sunRenderer.shadowDetail = 1
+        check("sun shadows: the renderer shadow detail is settable to the sun-only level",
+            sunRenderer.shadowDetail == 1)
+    }
     private fun runMeshLodChecks() {
     // ---- Mesh LOD policy (design §6; mirror of Android MeshLodTest + MeshFetcherTest, sessions 234/235) ----
     // The resolver is a pure port (MeshLod.kt); the fetcher checks run

@@ -1316,8 +1316,8 @@ class SessionWindow(
         // The viewer's RenderShadowDetail: 0 None, 1 Sun/Moon, 2
         // Sun/Moon + Projectors (the viewer labels,
         // SHADOW_DETAIL_LEVELS). Default 2 (viewer default); spot
-        // shadows run at 2. Level 1 is currently a no-op in the trunk
-        // (sun shadows are a later gap). Takes effect on the next
+        // shadows run at 2, sun shadows (E-7, the 4-split CSM) at 1
+        // since mirror cycle 39. Takes effect on the next
         // light sync, no restart. The WinUI 3 Settings shadow section
         // (SETTINGS · 4030) translates this section at M3.
         val shadowPrefs = AppConfig.load()
@@ -1332,10 +1332,10 @@ class SessionWindow(
             shadowRow.add(b)
         }
         srow(63, JLabel("Shadow detail"))
-        srow(64, JLabel("Spot lights cast shadows at level 2 (the viewer default). Level 1 is reserved — sun shadows are not built yet."))
+        srow(64, JLabel("Spot lights cast shadows at level 2 (the viewer default). Level 1 carries the sun shadows (4-split CSM, E-7)."))
         srow(65, shadowRow)
         srow(66, shadowDetailApplyButton)
-        srow(67, JLabel("Applies to the 3D view on the next light sync and is saved for this account. The bridge renders no shadow maps — this gates the winner selection only."))
+        srow(67, JLabel("Applies to the 3D view on the next light sync and is saved for this account. The bridge renders no shadow maps — this gates the sun-shadow options + spot winner selection only."))
 
         // ---- Settings tab: asset streaming (U-69, mirror cycle 28) ------------------------
         // The tenth Settings tab section — labels only, no controls.
