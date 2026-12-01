@@ -67,7 +67,16 @@ class SceneRenderer(
     private val primDetailCache = HashMap<PrimParams, Int>()
     private val meshCache = HashMap<Uuid, List<GpuFace>>()
     private val sculptCache = HashMap<String, List<GpuFace>>()
-    private val texCache = HashMap<Uuid, Int>()
+    /**
+     * Uploaded fetched textures (design §6, mirror cycle 8): the
+     * eviction store replaces the old unbounded `texCache` — every
+     * upload is accounted by its exact mip-chain bytes and, past the
+     * 256 MiB budget, the least-recently-used textures not used this
+     * frame are evicted (GL handle deleted) before the new upload is
+     * recorded. White / terrain-composition / layer-fallback textures
+     * are renderer-owned and never enter this store.
+     */
+    private val texStore = GpuTextureStore { glId -> GL11.glDeleteTextures(glId) }
     private var terrainGpu: GpuMesh? = null
     private var terrainCompTex = 0
     private var terrainBuiltVersion = -1
@@ -101,6 +110,11 @@ class SceneRenderer(
         localId: Long, position: Vec3, lightPayload: ByteArray?, imagePayload: ByteArray? = null,
         rotation: Quat = Quat.IDENTITY,
     ) = lightStore.ingest(localId, position, lightPayload, imagePayload, rotation = rotation)
+
+    /** Textures currently held in the eviction store (0 until the first upload). */
+    val textureCount: Int get() = texStore.textureCount
+    /** Exact GPU bytes currently held (sum of the uploaded mip chains). */
+    val textureBytesUsed: Long get() = texStore.textureBytesUsed
 
     /** Lights currently held in the store (0 until the base export lands). */
     val punctualLightCount: Int get() = lightStore.count()
@@ -142,7 +156,7 @@ class SceneRenderer(
     /** Called from initGL whenever a (new) context exists: (re)builds every GPU resource. */
     fun init() {
         primCache.clear(); primDetailCache.clear(); meshCache.clear(); sculptCache.clear()
-        texCache.clear(); layerFallbackTex.clear()
+        texStore.clear(); layerFallbackTex.clear()
         terrainGpu = null; terrainBuiltVersion = -1; waterGpu = null
         litProg = linkProgram(LIT_VERTEX, LIT_FRAGMENT)
         terrainProg = linkProgram(TERRAIN_VERTEX, TERRAIN_FRAGMENT)
@@ -199,6 +213,9 @@ class SceneRenderer(
 
     fun frame(session: ViewerSession, camera: OrbitCamera, width: Int, height: Int) {
         if (!glReady || width <= 0 || height <= 0) return
+        // Eviction clock (design §6): one frame per render, so a burst
+        // of arrivals does not stall one frame and last-used ages.
+        texStore.beginFrame()
         val env = sampleEnvironment(session)
         val horizon = env.sky.blueHorizon
         GL11.glViewport(0, 0, width, height)
@@ -235,7 +252,11 @@ class SceneRenderer(
         lastStats = "Region $regionName — ${items.size} objects in view set" +
             (if (skippedByCap > 0) " ($skippedByCap beyond the draw cap)" else "") +
             (if (lightObjects > 0) ", $lightObjects carry a light block" else "") +
-            ", terrain patches ${session.heightmap.patchCount}/256"
+            ", terrain patches ${session.heightmap.patchCount}/256" +
+            // Texture stats (design §6): the session window's status
+            // line carries the eviction store's diagnostics, so an
+            // unbounded texture map is visible instead of silent.
+            ", textures ${texStore.textureCount} (${texStore.textureBytesUsed / 1024 / 1024} MiB)"
     }
 
     private var sampleFailureReported = false
@@ -603,11 +624,22 @@ class SceneRenderer(
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, id)
     }
 
+    /**
+     * The uploaded GL handle for a fetched texture, uploading it on
+     * first use. Eviction (design §6) runs before the upload: if the
+     * new texture's exact mip-chain bytes would push the store past
+     * the 256 MiB budget, least-recently-used textures not used this
+     * frame are evicted (handles deleted) first. A cache hit marks
+     * the texture used this frame, so it can never be evicted under
+     * itself.
+     */
     private fun glTexture(id: Uuid): Int? {
-        texCache[id]?.let { return it }
+        texStore.get(id)?.let { return it }
         val data = texturePeek(id) ?: return null
+        val bytes = TextureEviction.gpuBytes(data)
+        texStore.evictFor(bytes)
         val tex = uploadTextureData(data)
-        texCache[id] = tex
+        texStore.record(id, tex, bytes)
         textureUploaded(id)
         return tex
     }

@@ -26,6 +26,7 @@ import app.linkpoint.core.audio.Listener
 import app.linkpoint.core.audio.SoundEvent
 import app.linkpoint.core.audio.SoundFetcher
 import app.linkpoint.core.audio.SoundScene
+import app.linkpoint.core.image.TextureData
 import app.linkpoint.core.scene.PrimParams
 import app.linkpoint.core.scene.PrimVolume
 import app.linkpoint.core.scene.Quat
@@ -582,6 +583,111 @@ object SelfTest {
             e3renderer.litShaderHasPunctualUniforms())
         check("E-3: cutoff reaches no shader uniform (it has no renderer caller)",
             e3renderer.litShaderHasNoCutoff())
+
+        // ---- GPU texture eviction (design §6; mirror of Android TextureEvictionTest, sessions 231/232/233) ----
+        // The policy is a pure port: same 256 MiB default, same
+        // oldest-first never-used-this-frame victims, same exact
+        // mip-chain byte sum. The store checks below run without GL
+        // (GpuTextureStore takes the delete callback, so the test
+        // collects deleted handles instead of calling glDeleteTextures).
+        fun evictId(n: Int) = Uuid(0L, n.toLong())
+        fun evictEntry(n: Int, bytes: Long, frame: Long) = TextureEviction.Entry(evictId(n), bytes, frame)
+        check("eviction: gpuBytes sums the mip levels",
+            TextureEviction.gpuBytes(TextureData(4, 4, false, listOf(ByteArray(64), ByteArray(16), ByteArray(4)))) == 84L)
+        check("eviction: default budget is 256 MiB",
+            TextureEviction.DEFAULT_BUDGET_BYTES == 256L * 1024 * 1024)
+        check("eviction: under budget evicts nothing",
+            TextureEviction.selectVictims(listOf(evictEntry(1, 100, 1), evictEntry(2, 100, 2)), 100, 1000, emptySet()).isEmpty())
+        check("eviction: exactly at budget evicts nothing",
+            TextureEviction.selectVictims(listOf(evictEntry(1, 400, 1), evictEntry(2, 400, 2)), 200, 1000, emptySet()).isEmpty())
+        check("eviction: evicts oldest first until under budget",
+            TextureEviction.selectVictims(
+                listOf(evictEntry(1, 400, 1), evictEntry(2, 400, 5), evictEntry(3, 400, 3)),
+                200, 1000, emptySet(),
+            ) == listOf(evictId(1)))
+        check("eviction: evicts several oldest in order",
+            TextureEviction.selectVictims(
+                listOf(evictEntry(1, 300, 1), evictEntry(2, 300, 2), evictEntry(3, 300, 3), evictEntry(4, 300, 4)),
+                300, 1000, emptySet(),
+            ) == listOf(evictId(1), evictId(2)))
+        check("eviction: never evicts a texture used this frame",
+            TextureEviction.selectVictims(
+                listOf(evictEntry(1, 400, 1), evictEntry(2, 400, 5), evictEntry(3, 400, 3)),
+                200, 1000, setOf(evictId(1)),
+            ) == listOf(evictId(3)))
+        check("eviction: all used this frame means nothing can be evicted",
+            TextureEviction.selectVictims(
+                listOf(evictEntry(1, 400, 1), evictEntry(2, 400, 2)),
+                500, 1000, setOf(evictId(1), evictId(2)),
+            ).isEmpty())
+        check("eviction: oversize incoming is still admitted after evicting all eligible",
+            TextureEviction.selectVictims(
+                listOf(evictEntry(1, 400, 1), evictEntry(2, 400, 2)),
+                2000, 1000, emptySet(),
+            ) == listOf(evictId(1), evictId(2)))
+        check("eviction: oversize incoming keeps textures used this frame",
+            TextureEviction.selectVictims(
+                listOf(evictEntry(1, 400, 1), evictEntry(2, 400, 2)),
+                2000, 1000, setOf(evictId(1)),
+            ) == listOf(evictId(2)))
+        check("eviction: empty entries evict nothing",
+            TextureEviction.selectVictims(emptyList(), 100, 1000, emptySet()).isEmpty())
+        check("eviction: equal lastUsedFrame keeps insertion order",
+            TextureEviction.selectVictims(
+                listOf(evictEntry(1, 300, 7), evictEntry(2, 300, 7), evictEntry(3, 300, 7)),
+                300, 600, emptySet(),
+            ) == listOf(evictId(1), evictId(2)))
+        // Viewer budget formula (llviewertexture.cpp:483): budget =
+        // max(1024, VRAM/2) when RenderMaxVRAMBudget is 0, else the
+        // setting; target = max(min(budget−512, budget×0.8), 768 MB).
+        check("eviction: viewer budget autodetects as max(1024, VRAM/2)",
+            TextureEviction.viewerBudgetMb(2048, 0) == 1024L &&
+                TextureEviction.viewerBudgetMb(4096, 0) == 2048L &&
+                TextureEviction.viewerBudgetMb(512, 0) == 1024L)
+        check("eviction: viewer budget honours a non-zero RenderMaxVRAMBudget",
+            TextureEviction.viewerBudgetMb(4096, 512) == 512L)
+        check("eviction: viewer target is max(min(budget−512, budget×0.8), 768)",
+            TextureEviction.viewerTargetMb(1024) == 768L &&
+                TextureEviction.viewerTargetMb(2048) == 1536L &&
+                TextureEviction.viewerTargetMb(4096) == 3276L)
+        // Store: frame counter, lastUsed/bytes accounting, evictFor
+        // on upload, textureCount/textureBytesUsed diagnostics.
+        val evictStore = GpuTextureStore(budgetBytes = 1000L)
+        evictStore.beginFrame()
+        evictStore.record(evictId(1), 11, 400)
+        evictStore.record(evictId(2), 22, 400)
+        check("eviction: store admits and reports count + bytes",
+            evictStore.textureCount == 2 && evictStore.textureBytesUsed == 800L)
+        val evictDeleted = ArrayList<Int>()
+        val evictStore2 = GpuTextureStore(budgetBytes = 1000L) { evictDeleted += it }
+        evictStore2.beginFrame()
+        evictStore2.evictFor(400); evictStore2.record(evictId(1), 11, 400)
+        // Each admission lands in its own frame: a texture recorded
+        // this frame is used this frame, so it is protected from
+        // eviction by a later upload in the SAME frame (the Android
+        // GpuTextures shape — evictFor runs before the upload is
+        // recorded, and usedThisFrame already holds this frame's
+        // admissions). Admitting all three in one frame would leave
+        // nothing evictable, which is the next check's case, not this one.
+        evictStore2.beginFrame()
+        evictStore2.evictFor(400); evictStore2.record(evictId(2), 22, 400)
+        evictStore2.beginFrame()
+        evictStore2.evictFor(400); evictStore2.record(evictId(3), 33, 400)
+        check("eviction: store evicts on upload past the budget and deletes the GL handle",
+            evictStore2.textureCount == 2 && evictStore2.textureBytesUsed == 800L &&
+                evictDeleted == listOf(11) && evictStore2.get(evictId(1)) == null)
+        val evictStore3 = GpuTextureStore(budgetBytes = 1000L)
+        evictStore3.beginFrame()
+        evictStore3.record(evictId(1), 11, 400)
+        evictStore3.record(evictId(2), 22, 400)
+        evictStore3.beginFrame()
+        evictStore3.get(evictId(1))
+        check("eviction: store never evicts a texture used this frame",
+            evictStore3.evictFor(900) == listOf(evictId(2)))
+        check("eviction: store frame counter advances once per beginFrame",
+            evictStore3.frameCount == 2L)
+        check("eviction: Filament spec budget matches the bridge budget",
+            FilamentTextureEvictionSpec.BUDGET_BYTES == TextureEviction.DEFAULT_BUDGET_BYTES)
 
         // ---- Milestone 2: chat / social helpers (pure, no network) ----
         val alice = Uuid.fromString("11111111-1111-1111-1111-111111111111")
