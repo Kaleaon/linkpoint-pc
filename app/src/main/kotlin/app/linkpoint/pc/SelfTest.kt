@@ -75,6 +75,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
@@ -1391,6 +1392,10 @@ object SelfTest {
         // E-3 material pass checks live in runMaterialPassChecks() below —
         // extracted because run() hit the JVM 64 KB method limit (same as U-65).
         runMaterialPassChecks()
+
+        // E-4 water-fog checks live in runWaterFogChecks() below — a
+        // separate function for the same 64 KB reason.
+        runWaterFogChecks()
 
 
         // ---- Mesh LOD policy (design §6; mirror of Android MeshLodTest + MeshFetcherTest, sessions 234/235) ----
@@ -5064,6 +5069,96 @@ object SelfTest {
                 selectSpotShadowLights(shadowAll.filter { it.localId != 1L }, ssCam, ssCamAt, 2) == setOf(2L))
         check("material pass: the bound projector is null before the base E-3 port lands (store empty)",
             pjRenderer.lastBoundProjector == null)
+    }
+
+    /**
+     * The E-4 water-fog checks (mirror cycle 32) — a separate function
+     * because run() hit the JVM 64 KB method limit (same as the U-65 /
+     * material-pass extractions). The pure-function vectors are the trunk's
+     * `WaterFogTest` pins (Linkpoint-Android d137723), hand-computed from
+     * the viewer formula, so a wrong constant or a swapped branch moves a
+     * pinned value, not just a property.
+     */
+    private fun runWaterFogChecks() {
+        fun closeToD(a: Double, b: Double, eps: Double = 0.002) = abs(a - b) < eps
+        val fogColor = doubleArrayOf(0.0156, 0.149, 0.2509)
+        val h = 20.0
+        check("water fog: camera-under-water is strictly below the plane",
+            WaterFog.cameraUnderWater(19.9, h) && !WaterFog.cameraUnderWater(20.0, h) &&
+                !WaterFog.cameraUnderWater(20.1, h) && WaterFog.DEFAULT_WATER_HEIGHT == 20.0)
+        check("water fog: sRGB→linear matches the trunk's srgbToLinear formula (DynamicSH.kt:104 — identical EOTF); the trunk doc's hand-computed triple (0.019419 / 0.051265) is off by ~4e-5, corrected here to the formula's true values",
+            closeToD(WaterFog.srgbToLinear(0.0156), 0.001207, 1e-6) &&
+                closeToD(WaterFog.srgbToLinear(0.149), 0.019378, 1e-6) &&
+                closeToD(WaterFog.srgbToLinear(0.2509), 0.051237, 1e-6))
+        check("water fog: modified density is unchanged above water or with fogMod ≤ 0",
+            WaterFog.modifiedWaterFogDensity(2.0, 0.25, false) == 2.0 &&
+                WaterFog.modifiedWaterFogDensity(2.0, 0.0, true) == 2.0 &&
+                WaterFog.modifiedWaterFogDensity(2.0, -1.0, true) == 2.0)
+        check("water fog: modified density is pow underwater (default fogMod 0.25)",
+            WaterFog.modifiedWaterFogDensity(2.0, 0.25, true) == 2.0.pow(0.25))
+        check("water fog: modified density clamps the modifier to 10",
+            WaterFog.modifiedWaterFogDensity(2.0, 25.0, true) == 2.0.pow(10.0))
+        check("water fog: negative density with a non-integer modifier becomes 1.0 (BUG-233797/233798)",
+            WaterFog.modifiedWaterFogDensity(-1.0, 0.5, true) == 1.0)
+        check("water fog: negative density with an integer modifier pows",
+            WaterFog.modifiedWaterFogDensity(-2.0, 2.0, true) == 4.0)
+        check("water fog: KS is 1 / max(lightDir.z, 0.3)",
+            WaterFog.waterFogKS(0.85) == 1.0 / 0.85 && WaterFog.waterFogKS(0.1) == 1.0 / 0.3 &&
+                WaterFog.waterFogKS(-0.5) == 1.0 / 0.3 && WaterFog.WATER_FOG_LIGHT_CLAMP == 0.3)
+        val fogAbove = WaterFog.waterFogViewNoClip(
+            doubleArrayOf(0.0, 0.0, 10.0), doubleArrayOf(0.0, 0.0, 30.0), h, 2.0, 1.0, fogColor,
+        )
+        check("water fog: eye above, fragment 10 m below — D 0.667608, linear fog rgb pinned",
+            closeToD(fogAbove.alpha, 0.667608) && closeToD(fogAbove.rgb[0], 0.000598) &&
+                closeToD(fogAbove.rgb[1], 0.009622) && closeToD(fogAbove.rgb[2], 0.025401))
+        val fogBelow = WaterFog.waterFogViewNoClip(
+            doubleArrayOf(0.0, 0.0, 10.0), doubleArrayOf(0.0, 0.0, 15.0), h, 2.0, 1.0, fogColor,
+        )
+        check("water fog: eye below, fragment 5 m below — D 0.817073, linear fog rgb pinned",
+            closeToD(fogBelow.alpha, 0.817073) && closeToD(fogBelow.rgb[0], 0.000407) &&
+                closeToD(fogBelow.rgb[1], 0.006550) && closeToD(fogBelow.rgb[2], 0.017292))
+        val fogNear = WaterFog.waterFogViewNoClip(
+            doubleArrayOf(0.0, 0.0, 19.95), doubleArrayOf(0.0, 0.0, 30.0), h, 2.0, 1.0, fogColor,
+        )
+        check("water fog: path length clamps at 0.1 (D 0.995967, L 0.038985)",
+            closeToD(fogNear.alpha, 0.995967) && closeToD(fogNear.rgb[2], 0.001999))
+        val fogThick = WaterFog.waterFogViewNoClip(
+            doubleArrayOf(0.0, 0.0, 10.0), doubleArrayOf(0.0, 0.0, 30.0), h, 4.0, 1.0, fogColor,
+        )
+        check("water fog: denser fog attenuates more (D 0.98^40)",
+            fogThick.alpha < fogAbove.alpha && fogThick.alpha == 0.98.pow(40.0))
+        val color = doubleArrayOf(0.5, 0.25, 0.75)
+        check("water fog: apply leaves above-water fragments alone",
+            WaterFog.applyWaterFog(
+                color, doubleArrayOf(0.0, 0.0, 25.0), doubleArrayOf(0.0, 0.0, 30.0), h, 2.0, 1.0, fogColor,
+            ).contentEquals(color))
+        val whiteBelow = WaterFog.applyWaterFog(
+            doubleArrayOf(1.0, 1.0, 1.0), doubleArrayOf(0.0, 0.0, 10.0),
+            doubleArrayOf(0.0, 0.0, 30.0), h, 2.0, 1.0, fogColor,
+        )
+        check("water fog: apply multiplies by D and adds the fog below water (white fragment)",
+            closeToD(whiteBelow[0], 0.668206) && closeToD(whiteBelow[1], 0.677230) &&
+                closeToD(whiteBelow[2], 0.693009))
+        val atPlane = WaterFog.applyWaterFog(
+            doubleArrayOf(1.0, 1.0, 1.0), doubleArrayOf(0.0, 0.0, 20.0),
+            doubleArrayOf(0.0, 0.0, 30.0), h, 2.0, 1.0, fogColor,
+        )
+        check("water fog: apply fogs exactly at the plane (z == waterHeight is not above)",
+            closeToD(atPlane[0], 0.996014))
+        val opaqueParams = resolveWaterFog(Env.DEFAULT_WATER, 20f, 0.85, 30.0, transparent = false)
+        check("water fog: the opaque pass never takes the term (gate 0, density raw above water)",
+            opaqueParams.useWaterFog == 0f && opaqueParams.density == 2.0f &&
+                opaqueParams.ks == (1.0 / 0.85).toFloat() && opaqueParams.waterHeight == 20f &&
+                opaqueParams.fogColor.contentEquals(doubleArrayOf(0.0156, 0.149, 0.2509)))
+        val underParams = resolveWaterFog(Env.DEFAULT_WATER, 20f, 0.85, 15.0, transparent = true)
+        check("water fog: the transparent pass underwater takes the term with the modified density",
+            underParams.useWaterFog == 1f && underParams.density == 2.0.pow(0.25).toFloat() &&
+                underParams.ks == (1.0 / 0.85).toFloat() && underParams.waterHeight == 20f)
+        val fogRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        check("water fog: the lit shader declares the fog uniforms",
+            fogRenderer.litShaderHasWaterFogUniforms())
+        check("water fog: the lit shader carries the fog term (gate, plane return, D/L math, 2.2 pair, one srgbToLinear on the fog colour)",
+            fogRenderer.litShaderHasWaterFogTerm())
     }
 
 }

@@ -4,6 +4,7 @@ import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.env.Env
 import app.linkpoint.core.env.EnvSample
 import app.linkpoint.core.env.SkyState
+import app.linkpoint.core.env.Water
 import app.linkpoint.core.image.J2kImage
 import app.linkpoint.core.image.TextureData
 import app.linkpoint.core.scene.LlMesh
@@ -321,8 +322,10 @@ class SceneRenderer(
      * after the lit BRDF. Plus the two deliberate bridge deviations from
      * the Android Filament term: the sample uses the GLSL ES 1.00
      * `texture2D` lod-bias form (no absolute-lod fetch in this shader
-     * version) and no sRGB-to-linear decode (the bridge samples every
-     * texture raw — no linear pipeline). The companion holding the shader
+     * version) and no sRGB-to-linear decode on the projector samples (the
+     * bridge samples every texture raw — no linear pipeline; the E-4 fog
+     * colour is the one decoded value, pinned in
+     * [litShaderHasWaterFogTerm]). The companion holding the shader
      * strings is private, so the pins live here instead of in SelfTest.
      */
     fun litShaderHasProjectorTerm(): Boolean =
@@ -340,7 +343,50 @@ class SceneRenderer(
             LIT_FRAGMENT.contains("vec3 projAmb = projAmbDa * uProjColor * projAmbRgb * 3.25") &&
             LIT_FRAGMENT.contains("col += projDiffuse + projAmb;") &&
             !LIT_FRAGMENT.contains("textureLod") &&
-            !LIT_FRAGMENT.contains("srgbToLinear")
+            !LIT_FRAGMENT.contains("srgbToLinear(projPlcol") &&
+            !LIT_FRAGMENT.contains("srgbToLinear(projAmbTex")
+
+    /**
+     * Selftest hooks: the lit fragment shader declares the E-4 water-fog
+     * uniforms, and the uniform map carries them (the per-frame refog
+     * parameters + the per-pass gate).
+     */
+    fun litShaderHasWaterFogUniforms(): Boolean =
+        LIT_FRAGMENT.contains("uniform float uUseWaterFog") &&
+            LIT_FRAGMENT.contains("uniform vec3 uWaterFogColor") &&
+            LIT_FRAGMENT.contains("uniform float uWaterFogDensity") &&
+            LIT_FRAGMENT.contains("uniform float uWaterFogKS") &&
+            LIT_FRAGMENT.contains("uniform float uWaterHeight") &&
+            LIT_UNIFORMS.contains("uUseWaterFog") &&
+            LIT_UNIFORMS.contains("uWaterFogColor") &&
+            LIT_UNIFORMS.contains("uWaterFogDensity") &&
+            LIT_UNIFORMS.contains("uWaterFogKS") &&
+            LIT_UNIFORMS.contains("uWaterHeight")
+
+    /**
+     * Selftest hook: the lit fragment shader carries the E-4 water-fog term
+     * (design §6, mirror cycle 32) — the gate, the early return above the
+     * plane, the ray–plane entry, the D/L fog math, the 2.2 gamma pair, and
+     * the `col = waterFog(col, vWorld)` call after the projector term. The
+     * sRGB decode discipline (the trunk's UnlitSrgbTest narrowing): exactly
+     * one srgbToLinear definition and exactly one call, on uWaterFogColor —
+     * the projector samples stay raw.
+     */
+    fun litShaderHasWaterFogTerm(): Boolean =
+        LIT_FRAGMENT.contains("if (uUseWaterFog > 0.5) {") &&
+            LIT_FRAGMENT.contains("col = waterFog(col, vWorld);") &&
+            LIT_FRAGMENT.contains("if (fragPos.z > uWaterHeight) return color;") &&
+            LIT_FRAGMENT.contains("float t = (uWaterHeight - eyePos.z) / min(view.z, -1e-6);") &&
+            LIT_FRAGMENT.contains("float L = pow(min(t1 / t2 * t3, 1.0), 1.0 / 1.7);") &&
+            LIT_FRAGMENT.contains("float D = pow(0.98, l * kd);") &&
+            LIT_FRAGMENT.contains("vec3 lin = pow(color, vec3(2.2));") &&
+            LIT_FRAGMENT.contains("lin = lin * D + srgbToLinear(uWaterFogColor) * L;") &&
+            LIT_FRAGMENT.contains("return pow(lin, vec3(1.0 / 2.2));") &&
+            countOccurrences(LIT_FRAGMENT, "vec3 srgbToLinear(vec3 c) {") == 1 &&
+            countOccurrences(LIT_FRAGMENT, "srgbToLinear(uWaterFogColor)") == 1
+
+    private fun countOccurrences(haystack: String, needle: String): Int =
+        if (needle.isEmpty()) 0 else haystack.split(needle).size - 1
 
     var lastStats: String = ""
         private set
@@ -579,13 +625,17 @@ class SceneRenderer(
         // whole frame, opaque + transparent, exactly once per object.
         frameLodCounts.fill(0)
         frameLodSeen.clear()
+        // Region water height (design §6, E-4 underwater, mirror cycle 32;
+        // the trunk's WorldRenderer reads the same RegionHandshake value,
+        // default 20): the water-fog plane for this frame's object passes.
+        val waterHeight = session.region.value?.waterHeight ?: 20f
         // Opaque objects first, then the transparent pass (water included).
-        drawObjects(session, view, proj, sun, sunColor, ambient, horizon, eye, transparent = false)
+        drawObjects(session, view, proj, sun, sunColor, ambient, horizon, eye, transparent = false, env.water, waterHeight)
         GL11.glEnable(GL11.GL_BLEND)
         GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA)
         GL11.glDepthMask(false)
         drawWater(session, view, proj, sun, sunColor, ambient, horizon, eye, env.water.fogColor)
-        drawObjects(session, view, proj, sun, sunColor, ambient, horizon, eye, transparent = true)
+        drawObjects(session, view, proj, sun, sunColor, ambient, horizon, eye, transparent = true, env.water, waterHeight)
         lastLodHistogram = LodUi.LodHistogram(
             frameLodCounts[0], frameLodCounts[1], frameLodCounts[2], frameLodCounts[3],
         )
@@ -755,6 +805,11 @@ class SceneRenderer(
         // are program state, so a previous drawObjects frame would leave
         // uUseProjector set — reset it here, explicitly.
         GL20.glUniform1f(litU["uUseProjector"] ?: -1, 0f)
+        // The water fog never fogs the water surface either (design §6,
+        // E-4 underwater, mirror cycle 32): the surface variant is still
+        // open (gUnderWaterProgram), and the fog term is the alpha-pass
+        // term for prim faces. Same program-state reset as the projector.
+        GL20.glUniform1f(litU["uUseWaterFog"] ?: -1, 0f)
         setMatrix(litU, "uModel", Mat4.translation(Vec3(128f, 128f, z)))
         GL20.glUniformMatrix3fv(litU["uNormalMat"] ?: -1, false, Mat4.normalMatrix(Mat4.translation(Vec3(128f, 128f, z))))
         GL20.glUniform4f(litU["uColor"] ?: -1, fogColor[0].toFloat(), fogColor[1].toFloat(), fogColor[2].toFloat(), 0.78f)
@@ -785,7 +840,7 @@ class SceneRenderer(
     private fun drawObjects(
         session: ViewerSession, view: Mat4, proj: Mat4,
         sun: FloatArray, sunColor: DoubleArray, ambient: DoubleArray, fog: DoubleArray, eye: Vec3,
-        transparent: Boolean,
+        transparent: Boolean, water: Water, waterHeight: Float,
     ) {
         GL20.glUseProgram(litProg)
         setMatrix(litU, "uView", view)
@@ -795,6 +850,11 @@ class SceneRenderer(
         // mirror cycle 31): its uniforms + texture ride the lit program
         // for this frame's object pass. Water resets the flag itself.
         setProjector(litU)
+        // The water fog (design §6, E-4 underwater, mirror cycle 32):
+        // the per-frame refog — the gate is the pass, the density is
+        // already modified for the underwater state. Water resets the
+        // gate itself.
+        setWaterFog(litU, resolveWaterFog(water, waterHeight, sun[2].toDouble(), eye.z.toDouble(), transparent))
         GL20.glUniform1i(litU["uTex"] ?: -1, 0)
         for (item in items) {
             // Distance cull (design §6, mirror cycle 14): objects beyond
@@ -906,6 +966,25 @@ class SceneRenderer(
         GL20.glUniform1f(u["uProjSize"] ?: -1, projector.size)
         GL20.glUniform3f(u["uProjCenter"] ?: -1, projector.center.x, projector.center.y, projector.center.z)
         GL20.glUniform1f(u["uProjShadow"] ?: -1, 1f)
+    }
+
+    /**
+     * Upload the frame's water-fog parameters (design §6, E-4 underwater,
+     * mirror cycle 32) into the lit program for this frame's object pass:
+     * the per-frame `refog` equivalent (the trunk's `Materials.refog`,
+     * called every frame from `WorldRenderer.syncLights`). [params] comes
+     * from [resolveWaterFog] — the gate is the pass (1 in the transparent
+     * pass, 0 in the opaque pass), the density already modified for the
+     * underwater state. Called from [drawObjects] only — water resets the
+     * gate itself, and terrain uses its own program (no term, viewer-
+     * faithfully).
+     */
+    private fun setWaterFog(u: Map<String, Int>, params: WaterFogParams) {
+        GL20.glUniform1f(u["uUseWaterFog"] ?: -1, params.useWaterFog)
+        GL20.glUniform3f(u["uWaterFogColor"] ?: -1, params.fogColor[0].toFloat(), params.fogColor[1].toFloat(), params.fogColor[2].toFloat())
+        GL20.glUniform1f(u["uWaterFogDensity"] ?: -1, params.density)
+        GL20.glUniform1f(u["uWaterFogKS"] ?: -1, params.ks)
+        GL20.glUniform1f(u["uWaterHeight"] ?: -1, params.waterHeight)
     }
 
     private fun drawObjectFaces(session: ViewerSession, item: Item, transparent: Boolean, eye: Vec3) {
@@ -1192,6 +1271,8 @@ class SceneRenderer(
             "uProjTanHalfFov", "uProjAspect", "uProjNear", "uProjRange", "uProjFocus",
             "uProjAmbiance", "uProjLod", "uProjColor", "uProjFalloff", "uProjSize",
             "uProjCenter", "uProjShadow", "uProjMap",
+            // Water fog (design §6, E-4 underwater, mirror cycle 32).
+            "uUseWaterFog", "uWaterFogColor", "uWaterFogDensity", "uWaterFogKS", "uWaterHeight",
         )
         val TERRAIN_UNIFORMS = listOf(
             "uView", "uProj", "uSunDir", "uSunColor", "uAmbient", "uFogColor", "uCamPos",
@@ -1277,6 +1358,66 @@ uniform vec3 uProjCenter;
 // so no shadow map exists for it yet.
 uniform float uProjShadow;
 uniform sampler2D uProjMap;
+// Water fog (design §6, E-4 underwater, mirror cycle 32; pinned
+// waterFogF.glsl at cf58687): the viewer fogs objects in the alpha passes
+// only, so the bridge gates this term per pass with uUseWaterFog (1 in the
+// transparent pass, 0 in the opaque pass, reset by the water surface). The
+// fog colour is the parsed sRGB fog colour (linearised in-shader, as the
+// viewer does); the density is already modified for the underwater state by
+// the per-frame resolve; KS is 1 / max(lightDir.z, 0.3).
+uniform float uUseWaterFog;
+uniform vec3 uWaterFogColor;
+uniform float uWaterFogDensity;
+uniform float uWaterFogKS;
+uniform float uWaterHeight;
+// sRGB→linear EOTF (design §6, sRGB bullet; pinned srgbF.glsl:26-42) — the
+// fog colour is linearised with it, exactly as the viewer does
+// (waterFogF.glsl:73, srgb_to_linear(kc.rgb)). The bridge's only sRGB
+// decode: the projector samples stay raw (see the cycle-31 note), and the
+// fog colour is the one decoded value — the selftest pins exactly one
+// definition and exactly one call, on uWaterFogColor.
+// Water fog (design §6, underwater bullet; mirror cycle 32, E-4):
+// getWaterFogViewNoClip + applyWaterFogViewLinear (waterFogF.glsl:40-73,
+// :103-110), ported to world space — the eye→fragment ray replaces the
+// eye-space pos, the plane is z = uWaterHeight. A fragment above the plane
+// is returned unchanged (the viewer would run atmosFragLighting there; the
+// trunk has no such term — E-2 CLOSED). Below the plane the colour is
+// multiplied by D and the linear fog colour × L is added. The colour here is
+// display-encoded (the bridge samples every texture raw — no linear
+// pipeline), so the fog runs on the 2.2-linearised colour and re-encodes —
+// the same gamma pair the trunk's prim_blend.mat uses, not the viewer's
+// exact sRGB EOTF (a bridge adaptation, same class as the cycle-31
+// projector deviations).
+vec3 srgbToLinear(vec3 c) {
+    vec3 low = c / vec3(12.92);
+    vec3 high = pow((c + vec3(0.055)) / vec3(1.055), vec3(2.4));
+    return mix(high, low, lessThanEqual(c, vec3(0.04045)));
+}
+vec3 waterFog(vec3 color, vec3 fragPos) {
+    if (fragPos.z > uWaterHeight) return color;
+    vec3 eyePos = uCamPos;
+    vec3 view = normalize(fragPos - eyePos);
+    float es = -view.z;
+    float e0 = max(uWaterHeight - eyePos.z, 0.0);
+    // Ray–plane entry: the intersection when the eye is above, the eye
+    // itself when below (waterFogF.glsl:91). The denominator is clamped so
+    // the below-eye branch — where t is discarded by the mix — can never
+    // divide by zero.
+    float t = (uWaterHeight - eyePos.z) / min(view.z, -1e-6);
+    vec3 int_v = mix(eyePos + view * t, eyePos, step(eyePos.z, uWaterHeight));
+    float depth = length(fragPos - int_v);
+    float l = max(depth, 0.1);
+    float kd = uWaterFogDensity;
+    float ks = uWaterFogKS;
+    float t1 = -kd * pow(0.98, ks * e0);
+    float t2 = kd + ks * es;
+    float t3 = pow(0.98, t2 * l) - 1.0;
+    float L = pow(min(t1 / t2 * t3, 1.0), 1.0 / 1.7);
+    float D = pow(0.98, l * kd);
+    vec3 lin = pow(color, vec3(2.2));
+    lin = lin * D + srgbToLinear(uWaterFogColor) * L;
+    return pow(lin, vec3(1.0 / 2.2));
+}
 void main() {
     vec2 c = (vUv - 0.5) * uUvT.xy;
     vec2 uv = vec2(c.x * uUvRot.x - c.y * uUvRot.y, c.x * uUvRot.y + c.y * uUvRot.x) + 0.5 + uUvT.zw;
@@ -1397,6 +1538,15 @@ void main() {
                 col += projDiffuse + projAmb;
             }
         }
+    }
+    // Water fog (design §6, E-4 underwater, mirror cycle 32): the viewer's
+    // alpha-passes-only rule, gated per pass by uUseWaterFog — the opaque
+    // pass leaves this at 0, the transparent pass sets it. Order is pinned
+    // for the bridge: projector term first, then water fog, then the
+    // distance fog — the trunk's postLighting-vs-postLightingColor order
+    // inside Filament 1.53.4 is unpinned, so the bridge pins its own.
+    if (uUseWaterFog > 0.5) {
+        col = waterFog(col, vWorld);
     }
     float dist = length(vWorld - uCamPos);
     float f = 1.0 - exp(-dist * 0.0011);
