@@ -75,9 +75,12 @@ import app.linkpoint.core.scene.CameraPresetSettings
 import app.linkpoint.core.scene.CameraState
 import app.linkpoint.core.scene.LeapCameraApi
 import app.linkpoint.core.scene.PrimParams
+import app.linkpoint.core.scene.AttachmentPoint
+import app.linkpoint.core.scene.PCode
 import app.linkpoint.core.scene.PrimVolume
 import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.SceneStore
+import app.linkpoint.core.scene.SimObject
 import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.i18n.LanguagePreference
 import app.linkpoint.core.i18n.LanguageResolver
@@ -1473,6 +1476,10 @@ object SelfTest {
         // U-66 Director checks live in runDirectorChecks() below — a
         // separate function for the same 64 KB reason.
         runDirectorChecks()
+
+        // HUD attachment checks live in runHudChecks() below — a
+        // separate function for the same 64 KB reason.
+        runHudChecks()
 
 
         // ---- Mesh LOD policy (design §6; mirror of Android MeshLodTest + MeshFetcherTest, sessions 234/235) ----
@@ -5780,6 +5787,146 @@ object SelfTest {
             })
         check("u66 director: the record destination is the proposed <Videos>/Linkpoint Viewer (O-U66-1, not decided)",
             directorRecordDestination().path.endsWith("Linkpoint Viewer"))
+    }
+
+    /**
+     * HUD attachment checks (HUD contract §§1–7; HUD-PC-SPEC §6).
+     * Everything here is pure: point decode, display state, bounds +
+     * fit math, touch conversion, the separation filter, and the
+     * settings toggle round-trip. The overlay pass itself needs a GL
+     * context and the picker is stubbed (HudPicker returns null), so
+     * neither is exercised — and no touch is ever sent from a test.
+     */
+    private fun runHudChecks() {
+        fun closeToF(a: Float, b: Float, eps: Float = 0.001f) = abs(a - b) < eps
+        fun vecClose(a: Vec3, b: Vec3, eps: Float = 0.001f) =
+            closeToF(a.x, b.x, eps) && closeToF(a.y, b.y, eps) && closeToF(a.z, b.z, eps)
+
+        // ---- §1: nibble-swap decode + classification ----
+        check("hud: state byte decode pairs 31<->0xF1, 35<->0x32, 38<->0x62, 55<->0x73, 0<->0",
+            Hud.decodeAttachPoint(0xF1) == 31 && Hud.decodeAttachPoint(0x32) == 35 &&
+                Hud.decodeAttachPoint(0x62) == 38 && Hud.decodeAttachPoint(0x73) == 55 &&
+                Hud.decodeAttachPoint(0) == 0)
+        check("hud: decoded points 31..38 are HUD points, 30/39 are not",
+            (31..38).all { Hud.pointFromState(Hud.decodeAttachPoint(it))?.isHud == true } &&
+                Hud.pointFromState(Hud.decodeAttachPoint(30))?.isHud == false &&
+                Hud.pointFromState(Hud.decodeAttachPoint(39))?.isHud == false &&
+                AttachmentPoint.HudCenter.isHud && !AttachmentPoint.Chest.isHud)
+        check("hud: point default positions — 32 Top Right (0,-0.5,+0.5), 35 Center origin",
+            vecClose(Hud.hudPointPosition(AttachmentPoint.HudTopRight), Vec3(0f, -0.5f, 0.5f)) &&
+                vecClose(Hud.hudPointPosition(AttachmentPoint.HudCenter), Vec3.ZERO) &&
+                vecClose(Hud.hudPointPosition(AttachmentPoint.HudBottomLeft), Vec3(0f, 0.5f, -0.5f)))
+
+        // ---- §3: display state ----
+        val display = HudDisplayState()
+        display.offsetX = 0.3f; display.offsetY = -0.2f; display.setScale(1.5f)
+        display.select(42L)
+        check("hud: select() resets pan offsets to 0 and scale to 1.0",
+            display.selectedRootLocalId == 42L && display.offsetX == 0f && display.offsetY == 0f && display.scale == 1f)
+        check("hud: zoom clamp pins scale to [0.4, 1.9]",
+            HudDisplayState.clampScale(0.1f) == 0.4f && HudDisplayState.clampScale(3f) == 1.9f &&
+                HudDisplayState.clampScale(1.2f) == 1.2f)
+        display.setScale(99f)
+        check("hud: setScale applies the clamp", display.scale == 1.9f)
+        display.clear()
+        check("hud: clear() drops the selection and resets pan/zoom",
+            display.selectedRootLocalId == null && display.offsetX == 0f && display.scale == 1f)
+        check("hud: '#'-prefixed names are hidden from the selectable list",
+            Hud.selectableHuds(
+                listOf(Hud.HudCandidate(1L, "#hidden"), Hud.HudCandidate(2L, "Shown"), Hud.HudCandidate(3L, "")),
+            ).map { it.rootLocalId } == listOf(2L, 3L))
+        check("hud: one selectable candidate auto-selects; several or only-hidden do not",
+            Hud.autoSelect(listOf(Hud.HudCandidate(7L, "Only"))) == 7L &&
+                Hud.autoSelect(listOf(Hud.HudCandidate(7L, "A"), Hud.HudCandidate(8L, "B"))) == null &&
+                Hud.autoSelect(listOf(Hud.HudCandidate(7L, "#only"))) == null)
+
+        // ---- §5: bounds + fit ----
+        // One prim at the origin, scale (0.5, 0.5, 1.0): bounds
+        // y in [-0.25, 0.25], z in [-0.5, 0.5] — the contract vector.
+        val rootPrim = SimObject(localId = 10L, parentId = 0L, scale = Vec3(0.5f, 0.5f, 1.0f))
+        val bounds = Hud.linksetBounds(listOf(rootPrim))!!
+        check("hud: linkset bounds of the contract prim are y [-0.25,0.25], z [-0.5,0.5]",
+            vecClose(bounds.min, Vec3(-0.25f, -0.25f, -0.5f)) && vecClose(bounds.max, Vec3(0.25f, 0.25f, 0.5f)))
+        check("hud: fit size = max(extentY, extentZ) = 1.0", closeToF(bounds.size, 1.0f))
+        val fitState = HudDisplayState().apply { select(10L) }
+        val fit = Hud.fit(bounds, fitState)
+        check("hud: at scale 1 and zero offsets the bounds centre lands at screen (0, 0)",
+            vecClose(fit.toScreen(Vec3(bounds.min.x, bounds.centreY, bounds.centreZ)), Vec3(0f, 0f, 0f)) &&
+                run {
+                    val c = fit.toScreen(Vec3(0f, bounds.centreY, bounds.centreZ))
+                    closeToF(c.x, 0f) && closeToF(c.y, 0f)
+                })
+        // At userScale 1 the largest dimension spans exactly 1.0 view
+        // units — half the visible height of the ±1 ortho view. (The
+        // HUD contract §5's test-vector sentence says the z-extent
+        // "spans the full NDC height [-1, +1]"; that sentence conflicts
+        // with the contract's own formula — s = userScale / size over
+        // FULL extents — and with the landed Android reference
+        // implementation, whose HudLayout KDoc + HudTest pin "half the
+        // visible height". The formula and the reference win.)
+        check("hud: z-extent spans 1.0 view units ([-0.5, +0.5] on screen) at scale 1",
+            closeToF(fit.toScreen(Vec3(0f, 0f, -0.5f)).y, -0.5f) && closeToF(fit.toScreen(Vec3(0f, 0f, 0.5f)).y, 0.5f))
+        // x (depth) is NOT scaled: at a higher userScale the screen
+        // depth of a point depends only on (x - min.x), never on s,
+        // while y/z scale by s (translate-then-scale, Lumiya's order).
+        val fit2State = HudDisplayState().apply { select(10L); setScale(1.5f) }
+        val fit2 = Hud.fit(bounds, fit2State)
+        check("hud: fit scales y/z only — x extent is unchanged at userScale 1.5",
+            closeToF(fit2.scaleYZ, 1.5f) &&
+                closeToF(fit2.toScreen(Vec3(0.25f, 0f, 0f)).z, fit.toScreen(Vec3(0.25f, 0f, 0f)).z) &&
+                closeToF(fit2.toScreen(Vec3(0f, 0.25f, 0f)).x, -0.375f))
+        check("hud: model matrix agrees with the fit's point mapping",
+            vecClose(
+                fit.modelMatrix().transform(Vec3(0f, 0f, 0.5f)),
+                fit.toScreen(Vec3(0f, 0f, 0.5f)),
+            ) && vecClose(
+                fit2.modelMatrix().transform(Vec3(0.1f, -0.2f, 0.3f)),
+                fit2.toScreen(Vec3(0.1f, -0.2f, 0.3f)),
+            ))
+        check("hud: pan offsets feed the translate — offsetX moves local Y, offsetY moves local Z",
+            run {
+                val st = HudDisplayState().apply { select(10L); offsetX = 0.1f; offsetY = -0.05f }
+                val f = Hud.fit(bounds, st)
+                closeToF(f.translate.y, -bounds.centreY + 0.1f) && closeToF(f.translate.z, -bounds.centreZ - 0.05f)
+            })
+        // Bounds walk: a child offset under the root extends the bounds
+        // (root transform included, child chain composed).
+        val childPrim = SimObject(localId = 11L, parentId = 10L, position = Vec3(0f, 1f, 0f), scale = Vec3(0.5f, 0.5f, 0.5f))
+        val bounds2 = Hud.linksetBounds(listOf(rootPrim, childPrim))!!
+        check("hud: bounds walk composes the child chain (child at y+1 extends max.y to 1.25)",
+            closeToF(bounds2.max.y, 1.25f) && closeToF(bounds2.min.y, -0.25f))
+
+        // ---- §6: touch conversion (contract worked examples) ----
+        val (hx1, hy1) = Hud.hudTouch(AttachmentPoint.HudCenter, 1080, 540, 960)
+        check("hud: touch — point 35, viewport 1080x1920, centre tap (540,960) -> hx=0, hy=-0.3889",
+            closeToF(hx1, 0f, 1e-4f) && closeToF(hy1, -0.3889f, 1e-4f))
+        val (hx2, hy2) = Hud.hudTouch(AttachmentPoint.HudTopRight, 1080, 0, 0)
+        check("hud: touch — point 32, tap (0,0) -> hx=0.0, hy=1.0 (WIDTH normalizes both axes)",
+            closeToF(hx2, 0f, 1e-4f) && closeToF(hy2, 1f, 1e-4f))
+        check("hud: picker is stubbed — pick() returns null, so no touch can be fabricated",
+            HudPicker.pick(listOf(rootPrim), bounds, fit, 1080, 1920, 540, 960) == null)
+
+        // ---- §7: toggle ----
+        check("hud: 'Show HUD Attachments' defaults ON in a fresh AppConfig",
+            AppConfig().showHudAttachments)
+        check("hud: toggle round-trips through properties (false stays false, absent stays ON)",
+            !AppConfig.fromProperties(AppConfig(showHudAttachments = false).toProperties()).showHudAttachments &&
+                AppConfig.fromProperties(AppConfig(showHudAttachments = true).toProperties()).showHudAttachments &&
+                AppConfig.fromProperties(Properties()).showHudAttachments)
+
+        // ---- §2: separation filter ----
+        val avatar = SimObject(localId = 1L, parentId = 0L, pcode = PCode.AVATAR)
+        val hudRoot = SimObject(localId = 2L, parentId = 1L)
+        val hudChild = SimObject(localId = 3L, parentId = 2L)
+        val worldRoot = SimObject(localId = 4L, parentId = 0L)
+        val worldChild = SimObject(localId = 5L, parentId = 4L)
+        val (world, hud) = Hud.separate(listOf(avatar, hudRoot, hudChild, worldRoot, worldChild), setOf(2L))
+        check("hud: separation — HUD root + child leave the world list, world linkset stays",
+            world.map { it.localId } == listOf(1L, 4L, 5L) && hud.map { it.localId } == listOf(2L, 3L))
+        check("hud: separation with no HUD roots is the identity split",
+            Hud.separate(listOf(worldRoot, worldChild), emptySet()).let { (w, h) -> w.size == 2 && h.isEmpty() })
+        check("hud: linkset members of root 2 are exactly {2, 3}",
+            Hud.linksetMembers(listOf(avatar, hudRoot, hudChild, worldRoot), 2L).map { it.localId } == listOf(2L, 3L))
     }
 
 }

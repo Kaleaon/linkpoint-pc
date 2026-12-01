@@ -271,6 +271,16 @@ class View3DPanel(
     }
 
     /**
+     * Apply the Settings tab's "Show HUD Attachments" switch (HUD
+     * contract §7) to the live renderer: OFF skips the overlay pass
+     * AND the HUD hit-test in [installInput], so taps fall through to
+     * orbit/world untouched. Takes effect on the next frame/press.
+     */
+    fun applyShowHudAttachments(show: Boolean) {
+        renderer.showHudAttachments = show
+    }
+
+    /**
      * Refresh the overlay label from the renderer's published histogram,
      * at most once a second (spec §4.3 — never per-frame UI churn).
      * Before the first frame the histogram is null and the strip shows
@@ -312,11 +322,28 @@ class View3DPanel(
         canvas.addMouseListener(object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
                 canvas.requestFocusInWindow()
+                // HUD hit-test BEFORE drag (contract §6): a press that
+                // hits the displayed HUD is consumed by the HUD — it
+                // must never also start an orbit/pan. The gate is the
+                // "Show HUD Attachments" switch (renderer-side). The
+                // picker is stubbed (HudPicker returns null today), so
+                // until a real ray-vs-face picker lands every press
+                // falls through to the drag bookkeeping below and no
+                // touch is ever sent.
+                if (e.button == MouseEvent.BUTTON1 &&
+                    renderer.handleHudPress(session, e.x, e.y, canvas.width, canvas.height)
+                ) {
+                    dragButton = 0
+                    return
+                }
                 lastX = e.x; lastY = e.y; dragButton = e.button
             }
         })
         canvas.addMouseMotionListener(object : MouseAdapter() {
             override fun mouseDragged(e: MouseEvent) {
+                // A press consumed by the HUD (dragButton == 0) starts
+                // no drag: keep the anchor fresh and do nothing.
+                if (dragButton == 0) { lastX = e.x; lastY = e.y; return }
                 val dx = e.x - lastX; val dy = e.y - lastY
                 lastX = e.x; lastY = e.y
                 val pan = dragButton == MouseEvent.BUTTON3 || e.isShiftDown

@@ -57,6 +57,14 @@ data class AppConfig(
     // (per-machine vs per-account) is UNDECIDED (O-LOD-UI-4); this
     // file follows the animesh pattern and does not decide it.
     val shadowDetail: Int = SHADOW_DETAIL_DEFAULT,
+    // HUD attachments (HUD contract §7): the viewer's
+    // "Show HUD Attachments" master switch. Default ON (viewer
+    // default). When OFF the 3D view runs no HUD overlay pass and no
+    // HUD hit-testing — taps pass to the world untouched. Persisted in
+    // the shell settings store; applied to the live renderer on toggle
+    // and at login. This file follows the animesh pattern and does not
+    // decide pref scope.
+    val showHudAttachments: Boolean = true,
 ) {
     /** The core's [AnimeshSettings] for this account's stored values. */
     fun toAnimeshSettings(): AnimeshSettings = AnimeshSettings(
@@ -93,6 +101,7 @@ data class AppConfig(
         p.setProperty("drawDistance", drawDistance.toString())
         p.setProperty("showLodDebug", showLodDebug.toString())
         p.setProperty("shadowDetail", shadowDetail.toString())
+        p.setProperty("showHudAttachments", showHudAttachments.toString())
         return p
     }
 
@@ -125,6 +134,7 @@ data class AppConfig(
                 p.getProperty("shadowDetail", SHADOW_DETAIL_DEFAULT.toString())?.toIntOrNull()
                     ?: SHADOW_DETAIL_DEFAULT,
             ),
+            showHudAttachments = p.getProperty("showHudAttachments", "true") != "false",
         )
 
         fun load(file: File = FILE): AppConfig {

@@ -601,6 +601,12 @@ class SessionWindow(
     private val animeshApplyButton = JButton("Apply animesh settings")
     private val animeshDefaultsButton = JButton("Reset to viewer defaults")
 
+    // HUD attachments (HUD contract §7): the viewer's "Show HUD
+    // Attachments" master switch, persisted per account in AppConfig
+    // (default ON) and applied to the live 3D view immediately — OFF
+    // runs no HUD overlay pass and no HUD hit-testing.
+    private val showHudBox = JCheckBox("Show HUD Attachments")
+
     // Animesh line on the Nearby tab (U-58): the bridge app's form of the
     // U-57 warning-bar animesh line — how many animated objects are in
     // this region and what they cost as control avatars. The bridge app
@@ -1375,6 +1381,18 @@ class SessionWindow(
         srow(78, JLabel("In M2 the WinUI shell shows these rows visible-but-disabled: \"$OMNIFILTER_M2_HONEST_LINE\" / \"$CMDLINE_M2_HONEST_LINE\""))
         srow(79, JLabel("Rules are edited in the MESSAGE RULES floater (FILTER beside the composer); the filter log is its tab. CmdLine words are the 20 v1 words — deferred words (rezplat, /media, /music, /zoffset, trkpos, take/package) fall through to chat."))
 
+        // ---- Settings tab: HUD attachments (HUD contract §7) -------------------
+        // The "Show HUD Attachments" master switch (viewer default ON).
+        // It applies live — the checkbox persists and pushes to the 3D
+        // view the moment it changes, no Apply button — and it is a
+        // render+pick gate, not per-HUD visibility: OFF means no
+        // overlay pass and no HUD hit-testing.
+        showHudBox.isSelected = AppConfig.load().showHudAttachments
+        showHudBox.addActionListener { applyShowHudFromUi() }
+        srow(80, JLabel("HUD attachments"))
+        srow(81, showHudBox)
+        srow(82, JLabel("Worn HUDs draw over the 3D view and take clicks before the camera does. Off: no HUD overlay, clicks pass to the world."))
+
         val settingsTab = JPanel(BorderLayout())
         settingsTab.add(settingsForm, BorderLayout.NORTH)
         tabs.addTab("Settings", settingsTab)
@@ -1417,6 +1435,9 @@ class SessionWindow(
             // renderer before the first frame, so a returning user's
             // level is live from login, not only after Apply.
             panel3d.applyShadowDetail(AppConfig.load().shadowDetail)
+            // HUD attachments (HUD contract §7): the stored switch
+            // applies to the fresh renderer before the first frame.
+            panel3d.applyShowHudAttachments(AppConfig.load().showHudAttachments)
             tabs.addTab("3D view", panel3d)
             panel3d.start()
         } else {
@@ -2184,6 +2205,14 @@ class SessionWindow(
         saved.save()
         session.setAnimeshSettings(saved.toAnimeshSettings())
         statusLabel.text = "Animesh settings applied and saved for this account."
+    }
+
+    /** Persist the "Show HUD Attachments" switch for this account and apply it to the live 3D view (HUD contract §7). */
+    private fun applyShowHudFromUi() {
+        val show = showHudBox.isSelected
+        AppConfig.load().copy(showHudAttachments = show).save()
+        view3d?.applyShowHudAttachments(show)
+        statusLabel.text = if (show) "HUD attachments shown." else "HUD attachments hidden — no overlay, clicks pass to the world."
     }
 
     /** Read the Settings tab's macro controls, persist them for this account, and apply them to the live session. */

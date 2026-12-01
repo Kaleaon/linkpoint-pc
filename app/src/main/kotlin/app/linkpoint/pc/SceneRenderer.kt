@@ -92,6 +92,23 @@ class SceneRenderer(
     private class Item(val obj: SimObject, val pos: Vec3, val rot: Quat)
     private var items: List<Item> = emptyList()
     private var itemsVersion = -1L
+
+    // ---- HUD attachments (HUD contract §§2–4) ----
+    /**
+     * The "Show HUD Attachments" master switch (contract §7), applied
+     * from AppConfig by the panel at login and on toggle. OFF ⇒
+     * [frame] runs no overlay pass and [handleHudPress] never
+     * hit-tests — taps pass to the world untouched.
+     */
+    var showHudAttachments: Boolean = true
+    /** The one displayed HUD's pan/zoom state (contract §3). */
+    val hudDisplay = HudDisplayState()
+    /** Own-agent HUD linkset members, split out of the world draw list by [refreshItems]. */
+    private var hudItems: List<Item> = emptyList()
+    /** Own-agent HUD linkset root local ids currently worn. */
+    private var hudRootIds: Set<Long> = emptySet()
+    /** Attach point per HUD root local id — feeds the §6 touch conversion only, never placement. */
+    private var hudPointByRoot: Map<Long, app.linkpoint.core.scene.AttachmentPoint> = emptyMap()
     private var skippedByCap = 0
     private var skippedParticles = 0
     private var skippedGrass = 0
@@ -641,6 +658,9 @@ class SceneRenderer(
         )
         GL11.glDepthMask(true)
         GL11.glDisable(GL11.GL_BLEND)
+        // HUD overlay pass (contract §4): after the whole world frame,
+        // depth cleared (never colour), orthographic screen space.
+        drawHudOverlay(session, width, height, sun, sunColor, ambient, horizon)
 
         val regionName = session.region.value?.name ?: "…"
         lastStats = "Region $regionName — ${items.size} objects in view set" +
@@ -661,7 +681,12 @@ class SceneRenderer(
             // Texture stats (design §6): the session window's status
             // line carries the eviction store's diagnostics, so an
             // unbounded texture map is visible instead of silent.
-            ", textures ${texStore.textureCount} (${texStore.textureBytesUsed / 1024 / 1024} MiB)"
+            ", textures ${texStore.textureCount} (${texStore.textureBytesUsed / 1024 / 1024} MiB)" +
+            // HUD attachments (contract §§2–3): worn HUD roots and
+            // whether one is displayed — 0 worn is the common case and
+            // stays silent.
+            (if (hudRootIds.isNotEmpty()) ", HUD ${hudRootIds.size} worn" +
+                (if (hudDisplay.selectedRootLocalId != null) ", 1 displayed" else ", none displayed") else "")
     }
 
     private var sampleFailureReported = false
@@ -691,9 +716,10 @@ class SceneRenderer(
         val store = session.scene
         if (store.version == itemsVersion) return
         itemsVersion = store.version
+        val snapshot = store.snapshot()
         val all = ArrayList<Item>()
         skippedParticles = 0; skippedGrass = 0
-        for (o in store.snapshot()) {
+        for (o in snapshot) {
             when (o.pcode) {
                 PCode.PARTICLE_SYSTEM -> { skippedParticles++; continue }
                 PCode.GRASS -> { skippedGrass++; continue }
@@ -701,18 +727,130 @@ class SceneRenderer(
             val wt = store.worldTransform(o) ?: continue
             all += Item(o, wt.first, wt.second)
         }
-        if (all.size > MAX_DRAW_OBJECTS) {
-            all.sortBy { distanceSq(it.pos, camera.target) }
-            skippedByCap = all.size - MAX_DRAW_OBJECTS
-            items = all.subList(0, MAX_DRAW_OBJECTS)
+        // HUD separation (contract §2): the own agent's HUD linksets
+        // leave the world draw list here, before the cap, and are held
+        // for the overlay pass only. Roots come from the base
+        // AttachmentStore (only the local agent's HUDs are ever built —
+        // contract §1); membership is the pure parent-chain filter in
+        // Hud.separate. Other avatars' attachments stay in the world
+        // list exactly as before.
+        val selfId = session.selfId
+        val hudAttachments = if (selfId != null) session.attachments.hudAttachments(selfId) else emptyList()
+        hudRootIds = hudAttachments.mapNotNull { it.objectLocalId.takeIf { id -> id != 0L } }.toSet()
+        hudPointByRoot = hudAttachments.mapNotNull { a ->
+            a.objectLocalId.takeIf { it != 0L }?.let { it to a.point }
+        }.toMap()
+        val (worldObjs, hudObjs) = Hud.separate(snapshot, hudRootIds)
+        val hudIds = hudObjs.mapTo(HashSet()) { it.localId }
+        hudItems = all.filter { it.obj.localId in hudIds }
+        val worldItems = ArrayList(all.filter { it.obj.localId !in hudIds })
+        // Display selection (contract §3): a detached displayed HUD
+        // clears the selection; with no selection, a single selectable
+        // HUD auto-selects (selecting resets pan/zoom). Several
+        // candidates leave the choice open — the chooser UI is a later
+        // chunk; unselected worn HUDs render nowhere (Lumiya rule).
+        val byLocalId = snapshot.associateBy { it.localId }
+        val candidates = hudRootIds.mapNotNull { rootId ->
+            val rootObj = byLocalId[rootId] ?: return@mapNotNull null
+            val name = rootObj.fullId?.let { session.propertiesStore[it]?.name } ?: ""
+            Hud.HudCandidate(rootId, name)
+        }
+        val selected = hudDisplay.selectedRootLocalId
+        if (selected != null && selected !in hudRootIds) hudDisplay.clear()
+        if (hudDisplay.selectedRootLocalId == null) {
+            Hud.autoSelect(candidates)?.let { hudDisplay.select(it) }
+        }
+        if (worldItems.size > MAX_DRAW_OBJECTS) {
+            worldItems.sortBy { distanceSq(it.pos, camera.target) }
+            skippedByCap = worldItems.size - MAX_DRAW_OBJECTS
+            items = worldItems.subList(0, MAX_DRAW_OBJECTS)
         } else {
             skippedByCap = 0
-            items = all
+            items = worldItems
         }
         // Light-carrying objects (E-3): the base reports only presence
         // (SimObject.hasLight) — the parameters are not decoded yet, so
         // this count is the honest live signal, not a light count.
         lightObjects = items.count { it.obj.hasLight }
+    }
+
+    /**
+     * The HUD overlay pass (contract §4): drawn after the world frame,
+     * composited over it. Clears DEPTH ONLY (never colour), swaps in
+     * the orthographic projection (x ∈ [−aspect, aspect], y ∈ [−1, 1]),
+     * and draws the ONE displayed HUD's linkset under the §5 fit —
+     * fitted and centred regardless of its attach point (the point
+     * never positions the drawn HUD). HUD prims get no LOD downgrade
+     * and no world occlusion: the LOD eye/pos are pinned at the HUD
+     * origin so mesh detail resolves at its highest level, and the
+     * cleared depth buffer means world geometry cannot occlude.
+     * Unselected worn HUDs render nowhere (contract §2).
+     */
+    private fun drawHudOverlay(
+        session: ViewerSession, width: Int, height: Int,
+        sun: FloatArray, sunColor: DoubleArray, ambient: DoubleArray, horizon: DoubleArray,
+    ) {
+        if (!showHudAttachments) return
+        val rootId = hudDisplay.selectedRootLocalId ?: return
+        val memberObjs = Hud.linksetMembers(hudItems.map { it.obj }, rootId)
+        if (memberObjs.isEmpty()) return
+        val bounds = Hud.linksetBounds(memberObjs) ?: return
+        val fit = Hud.fit(bounds, hudDisplay)
+        val transforms = Hud.linksetTransforms(memberObjs)
+        val itemById = hudItems.associateBy { it.obj.localId }
+        val hudModel = fit.modelMatrix()
+
+        GL11.glClear(GL11.GL_DEPTH_BUFFER_BIT)
+        GL20.glUseProgram(litProg)
+        setMatrix(litU, "uView", Mat4.identity())
+        setMatrix(litU, "uProj", Hud.orthoProjection(width.toFloat() / height.toFloat()))
+        setLitLighting(sun, sunColor, ambient, horizon, Vec3.ZERO)
+        setProjector(litU)
+        // No water fog in screen space.
+        GL20.glUniform1f(litU["uUseWaterFog"] ?: -1, 0f)
+        GL20.glUniform1i(litU["uTex"] ?: -1, 0)
+        for (transparentPass in listOf(false, true)) {
+            if (transparentPass) {
+                GL11.glEnable(GL11.GL_BLEND)
+                GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA)
+                GL11.glDepthMask(false)
+            }
+            for (o in memberObjs) {
+                val item = itemById[o.localId] ?: continue
+                val (pos, rot) = transforms[o.localId] ?: continue
+                val model = hudModel * Mat4.model(pos, rot, o.scale)
+                drawObjectFaces(session, item, transparentPass, Vec3.ZERO, modelOverride = model, lodPos = Vec3.ZERO)
+            }
+            if (transparentPass) {
+                GL11.glDepthMask(true)
+                GL11.glDisable(GL11.GL_BLEND)
+            }
+        }
+        GL20.glUseProgram(0)
+    }
+
+    /**
+     * HUD hit-test-before-drag entry point (contract §6), called by
+     * View3DPanel's mousePressed BEFORE any drag bookkeeping. Returns
+     * true when the press hit a HUD prim and a touch was sent — the
+     * caller must then consume the press (no orbit/pan). WIRED: the
+     * gate, the routing, the touch conversion and the grab/degrab send
+     * (via [Hud.sendHudTouch]). STUBBED: [HudPicker.pick] — the
+     * ray-vs-face intersection does not exist yet and returns null, so
+     * today this always returns false and no touch is ever sent; a
+     * touch is never fabricated without a real FaceIndex + ST.
+     */
+    fun handleHudPress(session: ViewerSession, touchX: Int, touchY: Int, viewportW: Int, viewportH: Int): Boolean {
+        if (!showHudAttachments) return false
+        val rootId = hudDisplay.selectedRootLocalId ?: return false
+        val memberObjs = Hud.linksetMembers(hudItems.map { it.obj }, rootId)
+        if (memberObjs.isEmpty()) return false
+        val bounds = Hud.linksetBounds(memberObjs) ?: return false
+        val fit = Hud.fit(bounds, hudDisplay)
+        val pick = HudPicker.pick(memberObjs, bounds, fit, viewportW, viewportH, touchX, touchY) ?: return false
+        val point = hudPointByRoot[rootId] ?: app.linkpoint.core.scene.AttachmentPoint.HudCenter
+        Hud.sendHudTouch(session, hudDisplay, pick, point, viewportW, touchX, touchY)
+        return true
     }
 
     // ------------------------------------------------------------------ terrain
@@ -987,10 +1125,13 @@ class SceneRenderer(
         GL20.glUniform1f(u["uWaterHeight"] ?: -1, params.waterHeight)
     }
 
-    private fun drawObjectFaces(session: ViewerSession, item: Item, transparent: Boolean, eye: Vec3) {
+    private fun drawObjectFaces(
+        session: ViewerSession, item: Item, transparent: Boolean, eye: Vec3,
+        modelOverride: Mat4? = null, lodPos: Vec3? = null,
+    ) {
         val o = item.obj
-        val faces = facesFor(o, eye, item.pos) ?: return
-        val model = Mat4.model(item.pos, item.rot, o.scale)
+        val faces = facesFor(o, eye, lodPos ?: item.pos) ?: return
+        val model = modelOverride ?: Mat4.model(item.pos, item.rot, o.scale)
         setMatrix(litU, "uModel", model)
         GL20.glUniformMatrix3fv(litU["uNormalMat"] ?: -1, false, Mat4.normalMatrix(model))
         for (gf in faces) {
