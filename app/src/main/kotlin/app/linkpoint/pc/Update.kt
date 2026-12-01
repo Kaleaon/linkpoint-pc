@@ -28,7 +28,7 @@ import kotlinx.serialization.json.jsonPrimitive
  * tag carries it, and update.json's "version" must exceed it before the
  * updater offers anything.
  */
-const val LINKPOINT_PC_VERSION = "6.0.3"
+const val LINKPOINT_PC_VERSION = "6.0.4"
 
 /** Where the update manifest lives (committed to linkpoint-pc main). */
 const val UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/Kaleaon/linkpoint-pc/main/update.json"
@@ -217,7 +217,10 @@ object Updater {
         appendLine("echo [%DATE% %TIME%] apply-update: copy complete on attempt %TRIES%; cleaning up and relaunching >> \"%LOG%\"")
         appendLine("rmdir /S /Q \"$stagingDirName\"")
         appendLine("del /F /Q \"$zipName\" 2>nul")
-        appendLine("start \"\" \"LinkpointPC.bat\"")
+        // 6.0.4: releases are built on GitHub Actions and ship a real
+        // LinkpointPC.exe (jpackage app-image) next to the .bat — prefer
+        // the exe, fall back to the bat for older zip-only installs.
+        appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\")")
         appendLine("echo [%DATE% %TIME%] apply-update: update applied and relaunched >> \"%LOG%\"")
         appendLine("del \"%~f0\"")
         appendLine(":end")

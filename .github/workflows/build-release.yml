@@ -1,0 +1,115 @@
+# Build Linkpoint for PC on GitHub (Windows) and publish a release.
+#
+# Joe's requirement (2026-12-01): the app ships as a real .exe,
+# compiled on GitHub, with the in-app updater fed from here. This
+# workflow is that pipeline: windows-latest builds the jar with the
+# same app/build.sh the sandbox uses, runs the full selftest with a
+# Windows classpath, packages a jpackage app-image (LinkpointPC.exe
+# with a bundled runtime), publishes a GitHub Release, and points
+# update.json on main at it so every installed copy's
+# "Check for Updates" button finds it.
+#
+# Trigger: push a tag like v6.0.4, or run it manually
+# (workflow_dispatch) with a version.
+name: build-release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build, e.g. 6.0.4"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = "${{ inputs.version }}"
+          if (-not $v) { $v = "${{ github.ref_name }}".TrimStart("v") }
+          if (-not $v) { throw "no version given" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          Write-Host "Building Linkpoint PC $v"
+
+      - name: Check out linkpoint-pc
+        uses: actions/checkout@v4
+        with:
+          path: linkpoint-pc
+
+      - name: Check out linkpoint-base (the shared core the app compiles against)
+        uses: actions/checkout@v4
+        with:
+          repository: Kaleaon/linkpoint-base
+          path: linkpoint-base
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Kotlin compiler 2.4.21
+        shell: pwsh
+        run: |
+          $url = "https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-compiler-2.4.21.zip"
+          Invoke-WebRequest $url -OutFile kotlin.zip
+          Expand-Archive kotlin.zip -DestinationPath . -Force
+          "KOTLINC=$PWD\kotlinc\bin\kotlinc.bat" >> $env:GITHUB_ENV
+
+      - name: Build the jar (selftest runs separately, Windows classpath)
+        shell: bash
+        env:
+          SKIP_SELFTEST: "1"
+        run: |
+          export BASE_SEED="$GITHUB_WORKSPACE/linkpoint-base"
+          export KOTLINC="$(cygpath -u "$KOTLINC")"
+          cd linkpoint-pc/app
+          bash build.sh
+
+      - name: Run the full selftest
+        shell: pwsh
+        run: |
+          $cp = "linkpoint-pc\app\build\linkpoint-pc.jar;" + ((Get-ChildItem linkpoint-pc\app\.deps\*.jar | ForEach-Object FullName) -join ";")
+          java -cp $cp app.linkpoint.pc.MainKt --selftest
+          if ($LASTEXITCODE -ne 0) { throw "selftest failed ($LASTEXITCODE)" }
+
+      - name: Package the .exe and the release zip
+        shell: pwsh
+        run: |
+          & linkpoint-pc\app\package-windows.ps1 -Version "${{ steps.ver.outputs.version }}"
+
+      - name: Publish the GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $zip = "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
+          gh release create "v$v" $zip --repo "${{ github.repository }}" --title "Linkpoint PC $v" --notes "Built on GitHub Actions (windows-latest). Download the zip, unzip, run LinkpointPC.exe. Installed copies can also use Check for Updates." --target main
+
+      - name: Point update.json at the new release
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $zip = "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
+          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          $manifest = [ordered]@{
+            version     = $v
+            downloadUrl = "https://github.com/${{ github.repository }}/releases/download/v$v/linkpoint-pc-app-$v.zip"
+            sha256      = $sha
+          } | ConvertTo-Json
+          Set-Content -Path linkpoint-pc\update.json -Value $manifest -Encoding Ascii
+          cd linkpoint-pc
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add update.json
+          git commit -m "update.json: serve $v"
+          git push origin HEAD:main

@@ -145,6 +145,58 @@ object SelfTest {
         return page
     }
 
+
+    /** A real Ogg Vorbis file (0.1 s 440 Hz mono sine, 22050 Hz, libvorbis q0) for the 6.0.4 decoder regression check. */
+    private val REAL_OGG_TONE_B64 =
+            "T2dnUwACAAAAAAAAAAAx3G0SAAAAAPICz8oBHgF2b3JiaXMAAAAAASJWAAAAAAAAwF0AAAAAAACqAU9nZ1MAAAAAAAAAAAAAMdxt" +
+            "EgEAAACYgZ4rDkD///////////////+aA3ZvcmJpcw0AAABMYXZmNjIuMTIuMTAyAQAAAB8AAABlbmNvZGVyPUxhdmM2Mi4yOC4x" +
+            "MDIgbGlidm9yYmlzAQV2b3JiaXMiQkNWAQAIAACAIAoZxoDQkFUAABAAAEKIRsZQp5QEl4KFEEfEUIeQ81Bq6SB4SmHJmPQUaxBC" +
+            "CN97z7333nsgNGQVAAAEAEAYBQ5i4DEJQgihGMUJUZwpCEIIYTkJlnIeOglC9yCEEC7n3nLuvfceCA1ZBQAAAgAwCCGEEEIIIYQQ" +
+            "QgoppRRSiimmmGLKMcccc8wxyCCDDDropJNOMqmkk44yyaij1FpKLcUUU2y5xVhrrTXn3GtQyhhjjDHGGGOMMcYYY4wxxghCQ1YB" +
+            "ACAAAIRBBhlkEEIIIYUUUoopphxzzDHHgNCQVQAAIACAAAAAAEeRFMmRHMmRJEmyJEvSJM/yLM/yLE8TNVFTRVV1Vdu1fduXfdt3" +
+            "ddm3fdl2dVmXZVl3bVuXdVfXdV3XdV3XdV3XdV3XdV3XdSA0ZBUAIAEAoCM5jiM5jiM5kiMpkgKEhqwCAGQAAAQA4CiO4jiSIzmW" +
+            "Y0mWpEma5Vme5WmeJmqiB4SGrAIAAAEABAAAAAAAoCiK4iiOI0mWpWma56meKIqmqqqiaaqqqpqmaZqmaZqmaZqmaZqmaZqmaZqm" +
+            "aZqmaZqmaZqmaZqmaZpAaMgqAEACAEDHcRzHURzHcRzJkSQJCA1ZBQDIAAAIAMBQFEeRHMuxJM3SLM/yNNEzPVeUTd3UVRsIDVkF" +
+            "AAACAAgAAAAAAMDxHM/xHE/yJM/yHM/xJE/SNE3TNE3TNE3TNE3TNE3TNE3TNE3TNE3TNE3TNE3TNE3TNE3TNE3TNE3TgNCQVQAA" +
+            "AgAAIIhChjEgNGQVAAAEAIAQopEx1CklwaVgIcQRMdQh5DyUWjoInlJYMiY9xRqEEML33nPvvfceCA1ZBQAAAQAQRoGDGHhMghBC" +
+            "KEZxQhRnCoIQQlhOgqWch06C0D0IIYTLubece++9B0JDVgEAgAAADEIIIYQQQgghhJBCSimFlGKKKaaYcswxxxxzDDLIIIMOOumk" +
+            "k0wq6aSjTDLqKLWWUksxxRRbbjHWWmvNOfcalDLGGGOMMcYYY4wxxhhjjDGC0JBVAAAIAABhkEEGGYQQQkghhZRiiinHHHPMMSA0" +
+            "ZBUAAAgAIAAAAMBRJEVyJEdyJEmSLMmSNMmzPMuzPMvTRE3UVFFVXdV2bd/2Zd/2XV32bV+2XV3WZVnWXdvWZd3VdV3XdV3XdV3X" +
+            "dV3XdV3XdR0IDVkFAEgAAOhIjuNIjuNIjuRIiqQAoSGrAAAZAAABADiKoziO5EiO5ViSJWmSZnmWZ3map4ma6AGhIasAAEAAAAEA" +
+            "AAAAACiKojiK40iSZWma5nmqJ4qiqaqqaJqqqqqmaZqmaZqmaZqmaZqmaZqmaZqmaZqmaZqmaZqmaZqmaZomEBqyCgCQAADQcRzH" +
+            "cRTHcRxHciRJAkJDVgEAMgAAAgAwFMVRJMdyLEmzNMuzPE30TM8VZVM3ddUGQkNWAQCAAAACAAAAAABwPMdzPMeTPMmzPMdzPMmT" +
+            "NE3TNE3TNE3TNE3TNE3TNE3TNE3TNE3TNE3TNE3TNE3TNE3TNE3TNE3TNCA0ZCUAAAQAgCDHtIMkCYSgguQZxBzEpBmFoILkOgYl" +
+            "xeQhp6Bi5DnJmEHkgtJFpiIIDVkRAEQBAADGIMYQc8g5J6WTFDnnpHRSGgihpY5SZ6m0WmLMKJXaUq0NhI5SSC2jVGItrXbUSq0l" +
+            "tgIAAAIcAAACLIRCQ1YEAFEAAIQxSCmkFGKMOcgcRIwx6BhkhjEGIXNOQccchVQqBx11UFLDGHOOQaigg1Q6R5WDUFJHnQAAgAAH" +
+            "AIAAC6HQkBUBQJwAgEGSNM3SNM+zNM/zPFFUVU8UVdUSPdP0TFNVPdNUVVM1ZVdUTVm2PNE0PdNUVc80VVU0Vdk1TdV1PVW1ZdNV" +
+            "dVl0Vd12bdm3XVkWbk9VZVtUXVs3VVfWVVm2fVe2bV8SRVUVVdV1PVV1XdV1ddt0XV33VFV2TdeVZdN1bdl1ZVtXZVn4NVWVZdN1" +
+            "bdl0Xdl2ZVe3VVnWbdF1fV2VZeE3Zdn3ZVvXfVm3lWF0XdtXZVn3TVkWftmWhd3VdV+YRFFVPVWVXVFVXdd0XVtXXde2NdWUXdN1" +
+            "bdlUXVlWZVn3XVfWdU1VZdmUZds2XVeWVVn2dVeWdVt0XV03ZVn4VVfWdVe3jWO2bV8YXVf3TVnWfVWWdV/WdWGYddvXNVXVfVN2" +
+            "feF0ZV3Yfd8YZl0Xjs91fV+VbeFYZdn4deEXllvXhd9zXV9XbdkYVtk2ht33jWH2feNYddsYZls3urpOGH5hOG7fOKq2LXR1W1he" +
+            "3Tbqxk+4jd+oqaqvm65r/KYs+7qs28Jw+75yfK7r+6osG78q28Jv67py7L5P+VzXF1ZZFobVloVh1nVh2YVhqdq6Mry6bxyvrSvD" +
+            "7QuN31eGqm0by6vbwjD7tvDbwm8cu7EzBgAADDgAAASYUAYKDVkRAMQJAFgkyfMsyxJFy7JEUTRFVRVFUVUtTTNNTfNMU9M80zRN" +
+            "U3VF01RdS9NMU/M009Q8zTRN1XRV0zRlUzRN1zVV03ZFVZVl1ZVlWXVdXRZN05VF1XRl01RdWXVdV1ZdV5YlTTNNzfNMU/M80zRV" +
+            "05VNU3Vdy/NUU/NE0/VEUVVVU1VdU1VlV/M8U/VETzU9UVRV0zVl1VRVWTZV05ZNU5Vl01Vt2VVlV5Zd2bZNVZVlUzVd2XRd13Zd" +
+            "13Zd2RV2SdNMU/M809Q8TzVNU3VdU1Vd2fI81fREUVU1TzRVVVVd1zRVV7Y8z1Q9UVRVTdRU03RdWVZVU1ZF1bRlVVV12TRVWXZl" +
+            "2bZd1XVlU1Vd2VRdWTZVU3ZdV7a5siqrnmnKsqmqtmyqquzKtm3rruvqtqiasmuaqmyrqqq7smvrvizLtiyqquuarirLpqrKtizL" +
+            "ui7LtrCrrmvbpurKuivLdFm1Xd/2bbrquravyq6vu7Js667t6rJu277vmaYsm6op26aqyrIsu7Zty7IvjKbp2qar2rKpurLtuq6u" +
+            "y7Js26JpyrKpuq5tqqYsy7Js+7Is27bqyrrs2rLtu64s27JtC7vsCrOvurKtu7JtC6ur2rbs2z5bV3VVAADAgAMAQIAJZaDQkJUA" +
+            "QBQAAGAMY4xBaJRyzjkIjVLOOQchcw5CCKlkzkEIoaTMOQilpJQ5B6GUlEIIpaTUWgihlJRaKwAAoMABACDABk2JxQEKDVkJAKQC" +
+            "ABgcR9NM03Vl2RgWyxJFVZVl2zaGxbJEUVVl2baFYxNFVZVl29Z1NFFUVVm2bd1XjlNVZdm2fV04MlVVlm1b130jVZZtW9eFoZIq" +
+            "y7Zt675RSbZtXTeG46gk27bu+75xLPGFobAslfCVXzgqgQAA8AQHAKACG1ZHOCkaCyw0ZCUAkAEAABiklFFKKaOUUkopxpRSjAkA" +
+            "ABhwAAAIMKEMFBqyIgCIAgAAnHPOOeecc84555xzzjnnnHPOOecYY4wxxhhjjDHGGGOMMcYYY4wxxhhjjDHGGGOMMcYEAOxEOADs" +
+            "RFgIhYasBADCAQAAhBSCklIppZQSOeeklFJKKaWUyEEIpZRSSimlRNJJKaWUUkoppXFQSimllFJKKaGUUkoppZRSSgmllFJKKaWU" +
+            "UkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWUUkoppZRSSimllFJKKaWU" +
+            "UkoBACYPDgBQCTbOsJJ0VjgaXGjISgAgNwAAUIo5xiSUkEpIJYQQSuUYhM5JCSm1VkIKrYQKOmido5BSS62VlEpJmYQQQiihhFJa" +
+            "KSW1UjIIoYRQSgghpVJKCaFlUEIKJZSUUkkttFRKySCEUFoJqZXUWgollZRBKamEklIqrbWUSkqtg9JSKa211kpKIZWWUgelpJZS" +
+            "KaW1FkprrbVOUiktpNZSa62VVkopnaWUSkmttZZaaymlVkIprbTSWikltdZSay2V1FpLraXWUmutpdZKKSWlllprrbWWWioptZRC" +
+            "KaWVkkJqqaXWSiothNBSSaWVVlprKaWUSigllZRaKqm1llJopYXSSkklpZZKKiml1FIqoZQSUiqhldRSa6mllkoqLbXUUiuplJZK" +
+            "SqkUAAB04AAAEGBEpYXYacaVR+CIQoYJKAAAEAQAGIiQmUCgAAoMZADAAUKCFABQWGAoXeiCECJIF0EWD1w4ceOJG07o0AYAGIiQ" +
+            "mQChGCIkZAPABEWFdACwuMAoXeiCECJIF0EWD1w4ceOJG07o0AIBAAAAAAACAB8AAAcGEBHRXIbGBkeHxwdIiAgAAAAAAAAAAAAA" +
+            "AIBPZ2dTAASdCAAAAAAAADHcbRICAAAAROesJQYaFxcXGyc6V+5oUgDKo3AEAW3/CQEAAIDI8zxStM9XA0pdyU5WAMnXoBoBAAAA" +
+            "gJIAgHRHHyIGSl3JTusAktegGgEAAACAURMA1JZZRwhKXclOqQCSb4BqBAAAAACkBABMYZ1xAEJf7t6MUE75OiJHAPruCwAAADTz" +
+            "T00z3+0mARZJw9mLFG/Q18wRgG79UlkoAABQ99m068R1JQu0Ji0+FTtp8RE7AQ=="
+
     fun run(): Int {
         println("linkpoint-pc bridge app selftest")
         println("================================")
@@ -2703,6 +2755,30 @@ object SelfTest {
                 fakeLines.isNotEmpty() && fakeLines[0].firstFrame() == (500 to 500),
                 if (fakeLines.isEmpty()) "no line" else "${fakeLines[0].firstFrame()}",
             )
+
+            // REGRESSION (6.0.4): the REAL JorbisDecoder on a REAL Ogg
+            // Vorbis file. Before 6.0.4 every check above used a fake
+            // decoder, so the feed() bug — oy.buffer() returns an int
+            // offset into oy.data, not a byte array, and the old code
+            // passed that Int to System.arraycopy — shipped and killed
+            // ALL in-world sound on Joe's PC (2026-12-01 log: every
+            // channel ArrayStoreException). Fixture: a 0.1 s 440 Hz
+            // mono sine at 22050 Hz, libvorbis quality 0, base64.
+            val realOgg = java.util.Base64.getDecoder().decode(REAL_OGG_TONE_B64)
+            val realPcm = try {
+                JorbisDecoder().decode(realOgg)
+            } catch (t: Throwable) {
+                null
+            }
+            check(
+                "real JorbisDecoder decodes a real Ogg Vorbis file (6.0.4 regression)",
+                realPcm != null && realPcm.sampleRate == 22050 && realPcm.frames > 1000,
+                if (realPcm == null) "decode threw" else "rate=${realPcm.sampleRate} frames=${realPcm.frames}",
+            )
+            check(
+                "real decode is not silent",
+                realPcm != null && realPcm.samples.maxOf { kotlin.math.abs(it.toInt()) } > 1000,
+            )
             backend.play(2, soundId, true, 1f, 1f)
             val loopAlive = waitUntil(3000) { backend.activeCount == 1 } && run { Thread.sleep(250); backend.activeCount == 1 }
             check("looped channel keeps playing", loopAlive)
@@ -2862,6 +2938,18 @@ object SelfTest {
             check(
                 "voice errors: ICE failure names the likely cause",
                 voiceFailureMessage("ICE connection failed").contains("firewall"),
+            )
+            check(
+                "voice errors: an AudioDeviceModule failure is NOT mislabelled as firewall/NAT (6.0.4 regression)",
+                !voiceFailureMessage("Voice engine start failed: Create AudioDeviceModule failed").contains("firewall") &&
+                    !voiceFailureMessage("Create AudioDeviceModule failed").contains("firewall"),
+            )
+            check(
+                "voice errors: the audio-device creation message passes through with its checks",
+                voiceFailureMessage(
+                    "The voice engine could not create an audio device on this PC (Create AudioDeviceModule failed). " +
+                        "Check that a microphone and speakers/headphones are plugged in",
+                ).contains("could not create an audio device"),
             )
             check(
                 "voice errors: an unknown failure still tells the user what to send",
@@ -3426,6 +3514,8 @@ object SelfTest {
                 script.contains("PID=4242") && script.contains("tasklist"))
             check("update: apply script swaps the staging tree in and relaunches",
                 script.contains("update-staging") && script.contains("LinkpointPC.bat"))
+            check("update: apply script prefers the .exe launcher when present (6.0.4)",
+                script.contains("if exist \"LinkpointPC.exe\""))
             // 6.0.2 hardening: Joe's 6.0.1 self-update never applied and
             // left no trace (log 2026-11-30 14:44:19, next start still
             // 6.0.0). The script must log itself, wait on the exact PID,
@@ -3441,7 +3531,7 @@ object SelfTest {
             check("update: apply script gives up on a stuck PID wait instead of looping forever",
                 script.contains("if %WAITS% GEQ 120 goto giveup") &&
                     script.contains("update NOT applied, staging kept"))
-            check("update: the running version is the shipped one", LINKPOINT_PC_VERSION == "6.0.3")
+            check("update: the running version is the shipped one", LINKPOINT_PC_VERSION == "6.0.4")
 
             // Group-session traffic is not a one-to-one conversation.
             val groupId = Uuid.fromString("44444444-4444-4444-4444-444444444444")

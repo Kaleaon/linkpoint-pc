@@ -195,10 +195,18 @@ fun voiceFailureMessage(raw: String?): String {
         "not webrtc" in lower || "vivox" in lower ->
             "This voice channel is not WebRTC, and Linkpoint speaks WebRTC only. Nothing is wrong with your " +
                 "microphone — this parcel/region's voice runs on a different system."
+        "could not create an audio device" in lower || "create audiodevicemodule failed" in lower ||
+            "audio device module" in lower ->
+            text // createAudioDeviceModule's message already says what to check, in plain words.
         "ice connection failed" in lower ->
             "You joined, but the voice connection itself could not be kept up (the network path for the audio " +
                 "failed). This is usually a firewall or NAT problem. Leave, check the connection, and join again."
-        "ice" in lower && "failed" in lower ->
+        // Word-boundary ICE only. Before 6.0.4 this was `"ice" in lower`,
+        // which also matches the "ice" inside "device" — so an
+        // AudioDeviceModule creation failure (no peer connection ever
+        // existed) was shown to Joe as a firewall/NAT problem
+        // (2026-12-01). ICE failures now have to actually say ICE.
+        ("ice connection" in lower || "iceconnectionstate" in lower || " ice " in lower) && "fail" in lower ->
             "The voice connection could not be set up (the network path for the audio failed). " +
                 "This is usually a firewall or NAT problem. Try Join again."
         "microphone not found" in lower || "output device not found" in lower ->

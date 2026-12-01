@@ -93,5 +93,12 @@ jar ufm "$OUT_DIR/linkpoint-pc.jar" "$OUT_DIR/manifest.mf"
 jar uf "$OUT_DIR/linkpoint-pc.jar" -C "$BASE_SEED/src/commonMain/resources" .
 
 echo "Built $OUT_DIR/linkpoint-pc.jar"
-echo "Running selftest (no network)…"
-java -cp "$OUT_DIR/linkpoint-pc.jar:$CP" app.linkpoint.pc.MainKt --selftest
+# CI (GitHub Actions, windows-latest) sets SKIP_SELFTEST=1: the Windows
+# JVM wants ';' classpath separators, so the workflow runs the selftest
+# itself with a Windows classpath right after this script.
+if [ "${SKIP_SELFTEST:-0}" = "1" ]; then
+  echo "Skipping selftest here (SKIP_SELFTEST=1) — the caller runs it."
+else
+  echo "Running selftest (no network)…"
+  java -cp "$OUT_DIR/linkpoint-pc.jar:$CP" app.linkpoint.pc.MainKt --selftest
+fi

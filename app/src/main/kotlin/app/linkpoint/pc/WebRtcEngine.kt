@@ -177,13 +177,54 @@ class WebRtcVoiceEngine(
         factory?.let { return it }
         synchronized(this) {
             factory?.let { return it }
-            val module = AudioDeviceModule(AudioLayer.kWindowsCoreAudio2)
+            val module = createAudioDeviceModule()
             applyDevices(module)
             val created = PeerConnectionFactory(module)
             deviceModule = module
             factory = created
             return created
         }
+    }
+
+    /**
+     * Create the native audio device module, walking the Windows audio
+     * layers from newest to most compatible. Before 6.0.4 this asked
+     * for kWindowsCoreAudio2 only, and on Joe's PC (2026-12-01 log)
+     * its native initialiser threw `java.lang.Error: Create
+     * AudioDeviceModule failed` — every voice join died before a peer
+     * connection existed, and the panel then mislabelled the failure
+     * as a firewall/NAT problem (see VoicePanel.voiceFailureMessage).
+     * Each layer is tried in turn and every failure is logged, so a
+     * returned log names the layer that finally worked — or, when all
+     * fail, the thrown VoiceException says plainly that the PC's audio
+     * device layer could not be created, with the checks to run.
+     */
+    private fun createAudioDeviceModule(): AudioDeviceModule {
+        val layers = listOf(
+            dev.onvoid.webrtc.media.audio.AudioLayer.kWindowsCoreAudio2,
+            dev.onvoid.webrtc.media.audio.AudioLayer.kWindowsCoreAudio,
+            dev.onvoid.webrtc.media.audio.AudioLayer.kPlatformDefaultAudio,
+        )
+        var lastFailure: Throwable? = null
+        for (layer in layers) {
+            try {
+                val module = AudioDeviceModule(layer)
+                if (layer != layers.first()) {
+                    AppLog.info("voice engine: audio device module created with fallback layer $layer")
+                }
+                return module
+            } catch (t: Throwable) {
+                lastFailure = t
+                AppLog.error("voice engine: AudioDeviceModule creation failed for layer $layer", t)
+            }
+        }
+        throw VoiceException(
+            "The voice engine could not create an audio device on this PC " +
+                "(${lastFailure?.message ?: lastFailure?.javaClass?.simpleName ?: "unknown error"}). " +
+                "Check that a microphone and speakers/headphones are plugged in and enabled, that " +
+                "Windows Settings > Privacy > Microphone allows desktop apps, and that no other app " +
+                "holds the microphone exclusively — then try Join again.",
+        )
     }
 
     /**

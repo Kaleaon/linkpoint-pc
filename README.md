@@ -2,6 +2,8 @@
 
 **Linkpoint Viewer for Windows** — the desktop Windows app.
 
+**Current release: [6.0.4](https://github.com/Kaleaon/linkpoint-pc/releases/tag/v6.0.4)** — sound fix (every in-world sound was crashing on decode) + voice-join fix, shipped as a real `LinkpointPC.exe` built on GitHub. [Download the latest release](https://github.com/Kaleaon/linkpoint-pc/releases/latest) · [All releases](https://github.com/Kaleaon/linkpoint-pc/releases)
+
 A native Windows shell over
 [linkpoint-base](https://github.com/Kaleaon/linkpoint-base), the shared
 Kotlin Multiplatform core. The base compiles to a native Windows DLL

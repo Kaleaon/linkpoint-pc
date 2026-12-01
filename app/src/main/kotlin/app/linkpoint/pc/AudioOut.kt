@@ -99,8 +99,18 @@ class JorbisDecoder : VorbisDecoder {
         fun feed(): Boolean {
             if (inputAt >= ogg.size) return false
             val n = min(8192, ogg.size - inputAt)
-            val buf = oy.buffer(8192)
-            System.arraycopy(ogg, inputAt, buf, 0, n)
+            // JOrbis SyncState.buffer() does NOT return a byte array: it
+            // reserves space in the state's own buffer and returns the
+            // int OFFSET into oy.data where the caller must copy. The
+            // pre-6.0.4 code passed that Int to System.arraycopy as the
+            // destination array, so EVERY decode died with
+            // ArrayStoreException ("destination type java.lang.Integer
+            // is not an array") and no in-world sound ever played on a
+            // real PC (Joe's 2026-12-01 log, channels 1..87+). The
+            // selftest never caught it because it only ever used a fake
+            // decoder — see the real-Ogg regression check in SelfTest.
+            val offset = oy.buffer(8192)
+            System.arraycopy(ogg, inputAt, oy.data, offset, n)
             oy.wrote(n)
             inputAt += n
             return true
