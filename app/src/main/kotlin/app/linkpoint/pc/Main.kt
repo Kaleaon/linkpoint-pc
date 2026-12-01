@@ -593,6 +593,19 @@ class SessionWindow(
     private val showLodDebugBox = JCheckBox("Show LOD debug overlay in the 3D view")
     private val lodApplyButton = JButton("Apply LOD settings")
 
+    // Shadow detail (design §6, E-3 spot shadows, mirror cycle 25):
+    // the viewer's RenderShadowDetail — 0 None, 1 Sun/Moon, 2
+    // Sun/Moon + Projectors (SHADOW_DETAIL_LEVELS). The three radio
+    // buttons are LIVE in the bridge: Apply writes the per-account
+    // store and applies the level to the live renderer on the next
+    // light sync. Level 1 is currently a no-op (sun shadows are a
+    // later gap); the bridge renders no shadow maps — the level gates
+    // the winner SELECTION only. The WinUI 3 Settings · 4030
+    // GRAPHICS section translates this section at M3.
+    private val shadowDetailGroup = ButtonGroup()
+    private val shadowDetailButtons = ArrayList<JRadioButton>()
+    private val shadowDetailApplyButton = JButton("Apply shadow-detail setting")
+
     // Voice-processing settings (U-62, mirror cycle 18): the core's
     // VoiceProcessingSettings — echo cancellation + AGC on/off (viewer
     // defaults on) and the noise-suppression level 0..4 (viewer default
@@ -1184,6 +1197,32 @@ class SessionWindow(
         srow(60, languagePublicBox)
         srow(61, languageApplyButton)
         srow(62, JLabel(LANGUAGE_SCOPE_LINE))
+
+        // ---- Settings tab: shadow detail (design §6, E-3 spot shadows, mirror cycle 25) ------------------------
+        // The ninth Settings tab section — Settings · 4030 GRAPHICS.
+        // The viewer's RenderShadowDetail: 0 None, 1 Sun/Moon, 2
+        // Sun/Moon + Projectors (the viewer labels,
+        // SHADOW_DETAIL_LEVELS). Default 2 (viewer default); spot
+        // shadows run at 2. Level 1 is currently a no-op in the trunk
+        // (sun shadows are a later gap). Takes effect on the next
+        // light sync, no restart. The WinUI 3 Settings shadow section
+        // (SETTINGS · 4030) translates this section at M3.
+        val shadowPrefs = AppConfig.load()
+        val shadowRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        for ((v, label, note) in SHADOW_DETAIL_LEVELS) {
+            val b = JRadioButton(label).apply {
+                toolTipText = note
+                isSelected = shadowPrefs.shadowDetail == v
+            }
+            shadowDetailGroup.add(b)
+            shadowDetailButtons.add(b)
+            shadowRow.add(b)
+        }
+        srow(63, JLabel("Shadow detail"))
+        srow(64, JLabel("Spot lights cast shadows at level 2 (the viewer default). Level 1 is reserved — sun shadows are not built yet."))
+        srow(65, shadowRow)
+        srow(66, shadowDetailApplyButton)
+        srow(67, JLabel("Applies to the 3D view on the next light sync and is saved for this account. The bridge renders no shadow maps — this gates the winner selection only."))
         val settingsTab = JPanel(BorderLayout())
         settingsTab.add(settingsForm, BorderLayout.NORTH)
         tabs.addTab("Settings", settingsTab)
@@ -1221,6 +1260,11 @@ class SessionWindow(
             // frame, so a returning user's factor/distance/overlay
             // state is live from login, not only after Apply.
             panel3d.applyLodSettings(AppConfig.load().toLodSettings())
+            // Shadow detail (design §6, E-3 spot shadows, mirror
+            // cycle 25): the stored level applies to the fresh
+            // renderer before the first frame, so a returning user's
+            // level is live from login, not only after Apply.
+            panel3d.applyShadowDetail(AppConfig.load().shadowDetail)
             tabs.addTab("3D view", panel3d)
             panel3d.start()
         } else {
@@ -1442,6 +1486,7 @@ class SessionWindow(
         macroApplyButton.addActionListener { applyMacroSettingsFromUi() }
         textModeApplyButton.addActionListener { applyTextModeSettingsFromUi() }
         lodApplyButton.addActionListener { applyLodSettingsFromUi() }
+        shadowDetailApplyButton.addActionListener { applyShadowDetailFromUi() }
         voiceProcessingApplyButton.addActionListener { applyVoiceProcessingSettingsFromUi() }
         languageApplyButton.addActionListener { applyLanguageSettingsFromUi() }
         recordingConsentBox.addActionListener { applyRecordingConsentFromUi() }
@@ -2010,6 +2055,28 @@ class SessionWindow(
         saved.save()
         view3d?.applyLodSettings(settings)
         statusLabel.text = "LOD settings applied and saved for this account. The avatar LOD factor stays off — no avatar LOD resolver exists yet."
+    }
+
+    /**
+     * Read the Settings tab's shadow-detail radios, persist the level
+     * for this account, and apply it to the live 3D view (mirror cycle
+     * 25). Takes effect on the next light sync through the renderer's
+     * field. No button selected cannot happen — the group always has
+     * one selected after construction — but a missing selection keeps
+     * the stored value instead of inventing one.
+     */
+    private fun applyShadowDetailFromUi() {
+        val selected = shadowDetailButtons.indexOfFirst { it.isSelected }
+        if (selected < 0) {
+            statusLabel.text = "No shadow-detail level selected — the saved level is unchanged."
+            return
+        }
+        val detail = clampShadowDetail(SHADOW_DETAIL_LEVELS[selected].first)
+        val saved = AppConfig.load().copy(shadowDetail = detail)
+        saved.save()
+        view3d?.applyShadowDetail(detail)
+        statusLabel.text = "Shadow detail applied and saved for this account (${SHADOW_DETAIL_LEVELS[selected].second})." +
+            if (detail == 1) " Level 1 is reserved — sun shadows are not built yet." else ""
     }
 
     private fun applyVoiceProcessingSettingsFromUi() {

@@ -49,8 +49,12 @@ import kotlin.math.PI
  * fader ([NearbyLightFader], mirror cycle 12) already supplies the
  * per-frame visibility this sync multiplies into candela, exactly as
  * the Android trunk does; a future fade chunk owns nothing new here.
- * Projection texture / focus / ambiance and spot shadows are NOT in
- * this chunk — recorded as open remainder below.
+ * Projection texture / focus / ambiance are NOT in this chunk —
+ * recorded as open remainder below. Spot shadows ARE in this chunk
+ * (mirror cycle 25, [SpotShadow.kt]): the ≤ 2 winners are selected
+ * per sync and the sync rebuilds an entity when it wins or loses a
+ * slot — Filament 1.53.4 has no `setCastShadows`, only
+ * `Builder.castShadows`.
  */
 
 /** Far clip for the deferred-mode nearby selection (`RenderFarClip`). */
@@ -94,6 +98,8 @@ data class FilamentLightSpec(
     val intensityCandela: Float,
     /** Falloff distance = the viewer's discard radius (`radius × 1.5`). */
     val falloff: Float,
+    /** Light radius (the `LightParams` radius; the spot-shadow priority uses it). */
+    val radius: Float,
     /** Spot cone half-angles in radians; equal (hard edge) for spots, 0 for points. */
     val spotInner: Float,
     val spotOuter: Float,
@@ -159,6 +165,7 @@ fun resolveFilamentLights(nearby: List<NearbyLight>): List<FilamentLightSpec> {
             colorB = p.colorB,
             intensityCandela = filamentIntensityCandela(p),
             falloff = lightSize(p.radius, deferred = true),
+            radius = p.radius,
             spotInner = inner,
             spotOuter = outer,
             projectionTexture = if (spot) n.image?.texture else null,
@@ -171,16 +178,19 @@ fun resolveFilamentLights(nearby: List<NearbyLight>): List<FilamentLightSpec> {
  * The Filament side of the sync, as the WinUI 3 shell implements it
  * (`LightManager.Builder`, Filament 1.53.4). The sync model calls
  * exactly these operations and nothing else — a backend that does
- * more (e.g. shadows) is out of contract.
+ * more (e.g. shadows beyond the passed flag) is out of contract.
  *
- * `castShadows` is a parameter, not a suggestion: the sync ALWAYS
- * passes `false` (the viewer has no local-light shadows in this path;
- * spot shadows are a later chunk, gated by `RenderShadowDetail > 1`).
- * A backend that ignores it and enables shadows breaks the contract
- * — the selftest's recording backend pins the `false` on every create.
+ * `castShadows` is a parameter, not a suggestion: the sync passes
+ * `true` only for the ≤ 2 winning spots of this sync (see
+ * [SpotShadow.kt] — gated on shadow detail ≥ 2, selected by
+ * projected pixel area) and `false` for everything else, including
+ * every point light and the sun (sun shadows are a later chunk).
+ * A backend that ignores it and enables shadows elsewhere breaks
+ * the contract — the selftest's recording backend pins the flag on
+ * every create.
  */
 interface FilamentLightBackend {
-    /** Create one entity from [spec] at [visibility]; returns an opaque entity handle. Must build with `castShadows(false)`. */
+    /** Create one entity from [spec] at [visibility]; returns an opaque entity handle. Must build with `castShadows(castShadows)` — true only for a winning spot (see the contract above). */
     fun create(spec: FilamentLightSpec, visibility: Float, castShadows: Boolean): Long
     /** Re-issue a moved/changed entity in place (same type — a point↔spot flip never reaches here). */
     fun update(entity: Long, spec: FilamentLightSpec, visibility: Float)
@@ -206,9 +216,14 @@ data class FilamentLightSyncResult(
  * A spec change re-issues position/colour/intensity/falloff (and the
  * spot direction + cone for spots); a visibility-only change
  * re-issues the candela alone (the fade tick); a point↔spot flip
- * destroys + recreates (there is no `LightManager.setType`); a light
- * that leaves the spec list is destroyed; [teardown] destroys every
- * held entity.
+ * destroys + recreates (there is no `LightManager.setType`); a
+ * shadow-slot flip destroys + recreates too (there is no
+ * `LightManager.setCastShadows` — only `Builder.castShadows`, so
+ * winning or losing one of the 2 spot shadow slots rebuilds the
+ * entity, tracked in [appliedLightShadow] beside the spec — the
+ * Android trunk's `appliedLightShadow` pattern, sessions 241/242);
+ * a light that leaves the spec list is destroyed; [teardown]
+ * destroys every held entity.
  *
  * [backend] null = spec-only mode (the bridge): the reconcile runs,
  * the counts are real, but no entity is created — the held "handle"
@@ -220,19 +235,27 @@ data class FilamentLightSyncResult(
  * The fade tick is per-frame in the bridge already ([NearbyLightFader]
  * runs every frame); the visibility map this sync receives is the
  * frame's, so a fade still moves the candela within one sync pass.
+ * [shadowWinners] is the caller-selected ≤ 2 winning spot localIds
+ * ([selectSpotShadowLights]); a point light listed there never wins
+ * — the flag is applied only to spots.
  */
 class FilamentLightSync(private val backend: FilamentLightBackend? = null) {
     private val entities = HashMap<Long, Long>()
     private val appliedSpecs = HashMap<Long, FilamentLightSpec>()
     private val appliedVisibility = HashMap<Long, Float>()
+    private val appliedLightShadow = HashMap<Long, Boolean>()
 
     /** Entities currently held (0 until the base export lands lights). */
     val lightCount: Int get() = entities.size
+
+    /** The localIds currently holding a spot shadow slot (empty until a winner syncs). */
+    fun shadowWinners(): Set<Long> = appliedLightShadow.filterValues { it }.keys.toSet()
 
     /** Reconcile the held entities against [specs] (closest first). */
     fun sync(
         specs: List<FilamentLightSpec>,
         visibilityById: Map<Long, Float>,
+        shadowWinners: Set<Long> = emptySet(),
     ): FilamentLightSyncResult {
         var created = 0
         var updated = 0
@@ -242,19 +265,26 @@ class FilamentLightSync(private val backend: FilamentLightBackend? = null) {
         for (spec in specs) {
             keep += spec.localId
             val visibility = visibilityById[spec.localId] ?: 1f
+            // Spots only: the viewer's 2 maps are spot maps only
+            // (mShadowSpotLight[2]) — a point id in the winners set
+            // never casts.
+            val castsShadow = spec.isSpot && spec.localId in shadowWinners
             val existing = entities[spec.localId]
             if (existing == null) {
-                val handle = backend?.create(spec, visibility, false) ?: spec.localId
+                val handle = backend?.create(spec, visibility, castsShadow) ?: spec.localId
                 entities[spec.localId] = handle
                 appliedSpecs[spec.localId] = spec
                 appliedVisibility[spec.localId] = visibility
+                appliedLightShadow[spec.localId] = castsShadow
                 created++
-            } else if (appliedSpecs[spec.localId] != spec) {
+            } else if (appliedSpecs[spec.localId] != spec || appliedLightShadow[spec.localId] != castsShadow) {
                 val applied = appliedSpecs[spec.localId]
-                if (applied == null || applied.isSpot != spec.isSpot) {
-                    // No LightManager.setType: a point↔spot flip rebuilds the entity.
+                if (applied == null || applied.isSpot != spec.isSpot || appliedLightShadow[spec.localId] != castsShadow) {
+                    // No LightManager.setType / setCastShadows: a
+                    // point↔spot flip or a shadow-slot flip rebuilds
+                    // the entity.
                     backend?.destroy(existing)
-                    val handle = backend?.create(spec, visibility, false) ?: spec.localId
+                    val handle = backend?.create(spec, visibility, castsShadow) ?: spec.localId
                     entities[spec.localId] = handle
                     destroyed++
                     created++
@@ -264,6 +294,7 @@ class FilamentLightSync(private val backend: FilamentLightBackend? = null) {
                 }
                 appliedSpecs[spec.localId] = spec
                 appliedVisibility[spec.localId] = visibility
+                appliedLightShadow[spec.localId] = castsShadow
             } else if (appliedVisibility[spec.localId] != visibility) {
                 // Fade tick only: the spec is unchanged, only the visibility moved.
                 backend?.setIntensity(existing, spec.intensityCandela * visibility)
@@ -279,6 +310,7 @@ class FilamentLightSync(private val backend: FilamentLightBackend? = null) {
             entities.remove(localId)
             appliedSpecs.remove(localId)
             appliedVisibility.remove(localId)
+            appliedLightShadow.remove(localId)
             destroyed++
         }
         return FilamentLightSyncResult(created, updated, intensityOnly, destroyed, entities.size)
@@ -290,6 +322,7 @@ class FilamentLightSync(private val backend: FilamentLightBackend? = null) {
         backend?.destroy(entity)
         appliedSpecs.remove(localId)
         appliedVisibility.remove(localId)
+        appliedLightShadow.remove(localId)
     }
 
     /** Destroy every held entity (logout / region change / renderer teardown). Returns the count destroyed. */
@@ -299,6 +332,7 @@ class FilamentLightSync(private val backend: FilamentLightBackend? = null) {
         entities.clear()
         appliedSpecs.clear()
         appliedVisibility.clear()
+        appliedLightShadow.clear()
         return count
     }
 }

@@ -157,19 +157,24 @@ class SceneRenderer(
 
     /**
      * Filament light-entity sync (E-3 renderer remainder, mirror cycle
-     * 19): the Android trunk's `syncLights` reconcile, on the
-     * scene-version / 500 ms cadence — the same cadence as
-     * `syncObjects`, not the per-frame fade tick. Runs only when the
-     * scene version moved since the last sync or 500 ms elapsed, so a
-     * static scene costs one reconcile per half second, not one per
-     * frame. Resolves the frame's faded lights ([currentPunctual],
-     * visibility already applied by the fader) to Filament specs and
-     * reconciles the held entities; spec-only in the bridge (the sync
-     * model tracks applied specs, no backend). The store is empty
-     * until the base E-3 port lands, so this is a no-op that still
-     * proves the cadence gate.
+     * 19; spot shadows, mirror cycle 25): the Android trunk's
+     * `syncLights` reconcile, on the scene-version / 500 ms cadence —
+     * the same cadence as `syncObjects`, not the per-frame fade tick.
+     * Runs only when the scene version moved since the last sync or
+     * 500 ms elapsed, so a static scene costs one reconcile per half
+     * second, not one per frame. Resolves the frame's faded lights
+     * ([currentPunctual], visibility already applied by the fader) to
+     * Filament specs, selects the ≤ 2 spot shadow winners by
+     * projected pixel area ([selectSpotShadowLights], gated on
+     * [shadowDetail] ≥ 2 — the camera forward axis is the lookAt
+     * direction, target − eye, the trunk's `camAt`), and reconciles
+     * the held entities; spec-only in the bridge (the sync model
+     * tracks applied specs, no backend). The winners are published
+     * in [lastSpotShadowWinners] for the status line. The store is
+     * empty until the base E-3 port lands, so this is a no-op that
+     * still proves the cadence gate.
      */
-    private fun syncFilamentLights() {
+    private fun syncFilamentLights(camera: OrbitCamera) {
         val nowNs = System.nanoTime()
         if (itemsVersion == lastFilamentSyncVersion && nowNs - lastFilamentSyncNs < 500_000_000L) return
         lastFilamentSyncVersion = itemsVersion
@@ -179,7 +184,15 @@ class SceneRenderer(
                 NearbyLight(it.localId, it.position, it.params, it.distance, it.image, it.rotation)
             },
         )
-        filamentLightSync.sync(specs, currentPunctual.associate { it.localId to it.visibility })
+        // Spot shadow slots (design §6, E-3 spot shadows): the ≤ 2
+        // winning spots by projected pixel area, gated on shadowDetail
+        // ≥ 2. The camera forward axis is the lookAt direction
+        // (target − eye), the trunk's camAt.
+        val eye = camera.eye()
+        val camAt = (camera.target - eye).normalized()
+        val shadowWinners = selectSpotShadowLights(specs, eye, camAt, shadowDetail)
+        lastSpotShadowWinners = shadowWinners
+        filamentLightSync.sync(specs, currentPunctual.associate { it.localId to it.visibility }, shadowWinners)
     }
 
     /** Textures currently held in the eviction store (0 until the first upload). */
@@ -303,6 +316,36 @@ class SceneRenderer(
     var drawDistance: Int = LodUi.DRAW_DISTANCE_DEFAULT
 
     /**
+     * `RenderShadowDetail` (design §6, E-3 spot shadows, mirror cycle
+     * 25): the viewer's shadow-detail level — 0 None, 1 Sun/Moon, 2
+     * Sun/Moon + Projectors. Default 2 (viewer default); spot shadows
+     * run iff ≥ 2. Level 1 is currently a no-op (the sun stays
+     * unshadowed — sun shadows are a later gap). Prefs wiring landed
+     * in this cycle — the Settings tab's shadow-detail section writes
+     * this field (clamped 0..2) through
+     * `View3DPanel.applyShadowDetail`, and it takes effect on the next
+     * light sync. Drives [syncFilamentLights] for every sync.
+     */
+    @Volatile
+    var shadowDetail: Int = SHADOW_DETAIL_DEFAULT
+
+    /**
+     * Spot shadow winners (design §6, E-3 spot shadows, mirror cycle
+     * 25): the ≤ 2 spot localIds holding a shadow slot after the last
+     * light sync, published for the debug overlay / status line to
+     * poll (1 Hz). Empty before the first sync — the overlay shows
+     * "—", not zeros, until a sync has run. Read on the Swing thread,
+     * written on the render thread: `@Volatile` is the whole
+     * synchronisation, the same shape as `lastStats`. The bridge has
+     * no shadow-map pass — this publishes the SELECTION only, never a
+     * rendered shadow; the Filament shadow-map application is the
+     * WinUI 3 shell's M3 remainder (see SpotShadow.kt).
+     */
+    @Volatile
+    var lastSpotShadowWinners: Set<Long> = emptySet()
+        private set
+
+    /**
      * MESH LOD detail histogram (design §6, mirror cycle 14 — the
      * O-LOD-UI-3 answer): counts of DRAWN mesh objects by the detail
      * the renderer itself resolved this frame, published at the end of
@@ -378,12 +421,12 @@ class SceneRenderer(
             lightStore.candidates(), eye, FAR_CLIP, deferred = false, frameInterval = frameInterval,
         )
         // Filament light-entity sync (E-3 renderer remainder, mirror
-        // cycle 19): the Android trunk's syncLights reconcile, on the
-        // scene-version / 500 ms cadence — the fade tick above is
-        // per-frame, the entity reconcile is not. Spec-only in the
-        // bridge (no Filament backend); the count lands in the status
-        // line so the gap stays visible.
-        syncFilamentLights()
+        // cycle 19; spot shadows, mirror cycle 25): the Android trunk's
+        // syncLights reconcile, on the scene-version / 500 ms cadence —
+        // the fade tick above is per-frame, the entity reconcile is
+        // not. Spec-only in the bridge (no Filament backend); the
+        // count lands in the status line so the gap stays visible.
+        syncFilamentLights(camera)
         drawTerrain(session, view, proj, sun, sunColor, ambient, horizon, eye)
         // LOD histogram (mirror cycle 14): reset before the object
         // passes, publish after both of them — the counts cover the

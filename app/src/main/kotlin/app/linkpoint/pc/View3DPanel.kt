@@ -255,6 +255,22 @@ class View3DPanel(
     }
 
     /**
+     * Apply the Settings tab's shadow-detail level to the live
+     * renderer (design §6, E-3 spot shadows, mirror cycle 25): the
+     * viewer's `RenderShadowDetail` — 0 None, 1 Sun/Moon, 2 Sun/Moon +
+     * Projectors — clamped 0..2. Takes effect on the next light sync
+     * (the scene-version / 500 ms cadence), no restart. Level 1 is
+     * currently a no-op (sun shadows are a later gap). Safe before the
+     * first frame: the field applies whenever the next sync runs. The
+     * bridge renders no shadow maps — the level gates the winner
+     * SELECTION only; the Filament shadow-map application is the
+     * WinUI 3 shell's M3 remainder (see SpotShadow.kt).
+     */
+    fun applyShadowDetail(detail: Int) {
+        renderer.shadowDetail = clampShadowDetail(detail)
+    }
+
+    /**
      * Refresh the overlay label from the renderer's published histogram,
      * at most once a second (spec §4.3 — never per-frame UI churn).
      * Before the first frame the histogram is null and the strip shows

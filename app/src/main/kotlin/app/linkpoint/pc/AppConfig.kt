@@ -48,6 +48,15 @@ data class AppConfig(
     val renderVolumeLodFactor: Float = 1.0f,
     val drawDistance: Int = 192,
     val showLodDebug: Boolean = false,
+    // Shadow detail (design §6, E-3 spot shadows, mirror cycle 25):
+    // the viewer's RenderShadowDetail — 0 None, 1 Sun/Moon, 2
+    // Sun/Moon + Projectors. Default 2 (viewer default); spot shadows
+    // run iff >= 2. Level 1 is currently a no-op (sun shadows are a
+    // later gap). Persisted in the shell settings store; applied to
+    // the live renderer on Apply and at login. Pref scope
+    // (per-machine vs per-account) is UNDECIDED (O-LOD-UI-4); this
+    // file follows the animesh pattern and does not decide it.
+    val shadowDetail: Int = SHADOW_DETAIL_DEFAULT,
 ) {
     /** The core's [AnimeshSettings] for this account's stored values. */
     fun toAnimeshSettings(): AnimeshSettings = AnimeshSettings(
@@ -83,6 +92,7 @@ data class AppConfig(
         p.setProperty("renderVolumeLodFactor", renderVolumeLodFactor.toString())
         p.setProperty("drawDistance", drawDistance.toString())
         p.setProperty("showLodDebug", showLodDebug.toString())
+        p.setProperty("shadowDetail", shadowDetail.toString())
         return p
     }
 
@@ -111,6 +121,10 @@ data class AppConfig(
                 p.getProperty("drawDistance", "192")?.toIntOrNull() ?: 192,
             ),
             showLodDebug = p.getProperty("showLodDebug", "false") == "true",
+            shadowDetail = clampShadowDetail(
+                p.getProperty("shadowDetail", SHADOW_DETAIL_DEFAULT.toString())?.toIntOrNull()
+                    ?: SHADOW_DETAIL_DEFAULT,
+            ),
         )
 
         fun load(file: File = FILE): AppConfig {

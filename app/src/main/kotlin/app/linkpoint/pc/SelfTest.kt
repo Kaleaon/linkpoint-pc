@@ -886,6 +886,183 @@ object SelfTest {
         check("E-3 remainder: the renderer starts with zero Filament lights and clearLights keeps it there",
             e3renderer2.filamentLightCount == 0 && e3renderer2.punctualLightCount == 0)
 
+        // ---- Spot shadows (design §6, E-3 spot shadows; mirror of
+        // Android SpotShadowTest, sessions 241/242, mirror cycle 25) ----
+        // The 2 maps, the ≥ 2 gate, spots only, and the projected-area
+        // priority (ported as the (radius/distance)² proxy at the
+        // doubly-offset point: position + direction × radius − cameraAt
+        // × radius, llvovolume.cpp:3342–3350). The vectors below are the
+        // Android test's, recomputed for the same double offset — the
+        // −Z case pins eval to the light position.
+        val ssCam = Vec3.ZERO
+        /** Camera looking down −Z (the at-axis used by every vector below). */
+        val ssCamAt = Vec3(0f, 0f, -1f)
+        fun ssSpot(
+            localId: Long, position: Vec3, radius: Float = 5f,
+            rotation: Quat = Quat.IDENTITY,
+        ) = resolveFilamentLights(listOf(
+            NearbyLight(localId, position, LightParams(1f, 1f, 1f, 1f, radius, 0.75f, 0f), 0f,
+                LightImageParams(e3tex, 1.2f, 0f, 0f), rotation),
+        )).single()
+        fun ssPoint(localId: Long, position: Vec3, radius: Float = 20f) =
+            resolveFilamentLights(listOf(
+                NearbyLight(localId, position, LightParams(1f, 1f, 1f, 1f, radius, 0.75f, 0f), 0f),
+            )).single()
+        check("spot shadows: constants (2 maps, gate at 2, default 2)",
+            MAX_SPOT_SHADOWS == 2 && SPOT_SHADOW_DETAIL_MIN == 2 && SHADOW_DETAIL_DEFAULT == 2)
+        check("spot shadows: the gate is off below 2",
+            selectSpotShadowLights(listOf(ssSpot(1, Vec3(0f, 0f, 10f))), ssCam, ssCamAt, 0).isEmpty() &&
+                selectSpotShadowLights(listOf(ssSpot(1, Vec3(0f, 0f, 10f))), ssCam, ssCamAt, 1).isEmpty())
+        check("spot shadows: the gate is on at 2 and above",
+            selectSpotShadowLights(listOf(ssSpot(1, Vec3(0f, 0f, 10f))), ssCam, ssCamAt, 2) == setOf(1L) &&
+                selectSpotShadowLights(listOf(ssSpot(1, Vec3(0f, 0f, 10f))), ssCam, ssCamAt, 3) == setOf(1L))
+        check("spot shadows: point lights never win (a huge close point loses to a small far spot)",
+            selectSpotShadowLights(
+                listOf(ssPoint(1, Vec3(1f, 0f, 0f)), ssSpot(2, Vec3(0f, 0f, 50f))),
+                ssCam, ssCamAt, 2,
+            ) == setOf(2L))
+        check("spot shadows: the cap is the two highest priorities",
+            selectSpotShadowLights(
+                listOf(
+                    ssSpot(1, Vec3(0f, 0f, 30f)),
+                    ssSpot(2, Vec3(0f, 0f, 10f)),
+                    ssSpot(3, Vec3(0f, 0f, 20f)),
+                ),
+                ssCam, ssCamAt, 2,
+            ) == setOf(2L, 3L))
+        check("spot shadows: empty and no-spots are empty",
+            selectSpotShadowLights(emptyList(), ssCam, ssCamAt, 2).isEmpty() &&
+                selectSpotShadowLights(listOf(ssPoint(1, Vec3.ZERO)), ssCam, ssCamAt, 2).isEmpty())
+        check("spot shadows: priority golden at the doubly-offset point (1.0 exactly)",
+            closeTo(spotShadowPriority(ssSpot(1, Vec3(0f, 0f, 5f)), ssCam, ssCamAt), 1f))
+        check("spot shadows: closer beats farther at equal radius",
+            spotShadowPriority(ssSpot(1, Vec3(0f, 0f, 10f)), ssCam, ssCamAt) >
+                spotShadowPriority(ssSpot(3, Vec3(0f, 0f, 30f)), ssCam, ssCamAt) &&
+                selectSpotShadowLights(
+                    listOf(
+                        ssSpot(3, Vec3(0f, 0f, 30f)),
+                        ssSpot(2, Vec3(0f, 0f, 20f)),
+                        ssSpot(1, Vec3(0f, 0f, 10f)),
+                    ),
+                    ssCam, ssCamAt, 2,
+                ) == setOf(1L, 2L))
+        check("spot shadows: bigger beats smaller at equal distance",
+            spotShadowPriority(ssSpot(1, Vec3(0f, 0f, 20f), radius = 10f), ssCam, ssCamAt) >
+                spotShadowPriority(ssSpot(2, Vec3(0f, 0f, 20f), radius = 2f), ssCam, ssCamAt))
+        check("spot shadows: the double offset decides (4/68, 0.04, 4/148)",
+            closeTo(
+                spotShadowPriority(
+                    ssSpot(1, Vec3(10f, 0f, 0f), radius = 2f,
+                        rotation = Quat.aroundAxis(Vec3(0f, 1f, 0f), PI.toFloat() / 2f)),
+                    ssCam, ssCamAt,
+                ), (4f / 68f),
+            ) &&
+                closeTo(
+                    spotShadowPriority(ssSpot(2, Vec3(10f, 0f, 0f), radius = 2f), ssCam, ssCamAt),
+                    0.04f,
+                ) &&
+                closeTo(
+                    spotShadowPriority(
+                        ssSpot(3, Vec3(10f, 0f, 0f), radius = 2f,
+                            rotation = Quat.aroundAxis(Vec3(0f, 1f, 0f), -PI.toFloat() / 2f)),
+                        ssCam, ssCamAt,
+                    ), (4f / 148f),
+                ) &&
+                selectSpotShadowLights(
+                    listOf(
+                        ssSpot(3, Vec3(10f, 0f, 0f), radius = 2f,
+                            rotation = Quat.aroundAxis(Vec3(0f, 1f, 0f), -PI.toFloat() / 2f)),
+                        ssSpot(2, Vec3(10f, 0f, 0f), radius = 2f),
+                        ssSpot(1, Vec3(10f, 0f, 0f), radius = 2f,
+                            rotation = Quat.aroundAxis(Vec3(0f, 1f, 0f), PI.toFloat() / 2f)),
+                    ),
+                    ssCam, ssCamAt, 2,
+                ) == setOf(1L, 2L))
+        check("spot shadows: ties keep input order (stable sort, the viewer's insertion sort)",
+            selectSpotShadowLights(
+                listOf(
+                    ssSpot(5, Vec3(0f, 0f, 10f)),
+                    ssSpot(6, Vec3(0f, 0f, 10f)),
+                    ssSpot(7, Vec3(0f, 0f, 10f)),
+                ),
+                ssCam, ssCamAt, 2,
+            ) == setOf(5L, 6L))
+        // Radius zero cannot come through the resolver — it drops
+        // radius ≤ 0 lights (the viewer's render-time skip, already
+        // pinned by the E-3 check above) — so the zero-radius spec is
+        // hand-built here to test the selector itself.
+        val ssZeroSpec = FilamentLightSpec(
+            1, true, Vec3(0f, 0f, 1f), Vec3(0f, 0f, -1f),
+            1f, 1f, 1f, 10f, 0f, 0f, 0.785f, 0.785f, e3tex,
+        )
+        check("spot shadows: radius zero scores zero and is out of the cap",
+            closeTo(spotShadowPriority(ssZeroSpec, ssCam, ssCamAt), 0f) &&
+                selectSpotShadowLights(
+                    listOf(
+                        ssZeroSpec,
+                        ssSpot(2, Vec3(0f, 0f, 50f)),
+                        ssSpot(3, Vec3(0f, 0f, 10f)),
+                    ),
+                    ssCam, ssCamAt, 2,
+                ) == setOf(2L, 3L))
+        check("spot shadows: a camera on the eval point scores finite, not infinite/NaN",
+            spotShadowPriority(ssSpot(1, Vec3(0f, 0f, 0f), radius = 5f), Vec3(0f, 0f, 0f), ssCamAt)
+                .let { it.isFinite() && abs(it.toDouble() - 25_000_000.0) < 10.0 })
+        check("spot shadows: the resolver carries the light radius (the priority input)",
+            closeTo(e3filSpot.radius, 10f) &&
+                closeTo(ssSpot(9, Vec3(0f, 0f, 5f), radius = 5f).radius, 5f))
+        check("spot shadows: the Settings rows carry the viewer labels (None / Sun/Moon / Sun/Moon + Projectors)",
+            SHADOW_DETAIL_LEVELS.map { it.first } == listOf(0, 1, 2) &&
+                SHADOW_DETAIL_LEVELS.map { it.second } ==
+                listOf("None", "Sun/Moon", "Sun/Moon + Projectors"))
+        // The sync rebuild-on-flip, against a fresh recording backend:
+        // a slot change rebuilds the entity (no setCastShadows).
+        val ssBackend = E3RecordingBackend()
+        val ssSync = FilamentLightSync(ssBackend)
+        val ssSpec = e3filSpec(1, 12f, spot = true)
+        val ssW1 = ssSync.sync(listOf(ssSpec), mapOf(1L to 1f), setOf(1L))
+        check("spot shadows: a winning spot is created with castShadows(true)",
+            ssW1 == FilamentLightSyncResult(1, 0, 0, 0, 1) &&
+                ssBackend.creates.single().third && ssSync.shadowWinners() == setOf(1L))
+        val ssW2 = ssSync.sync(listOf(ssSpec), mapOf(1L to 1f), emptySet())
+        check("spot shadows: losing a slot destroys and recreates with castShadows(false) — no setCastShadows",
+            ssW2 == FilamentLightSyncResult(1, 0, 0, 1, 1) &&
+                ssBackend.destroys.size == 1 && !ssBackend.creates.last().third &&
+                ssSync.shadowWinners().isEmpty())
+        val ssBackend2 = E3RecordingBackend()
+        val ssPointSync = FilamentLightSync(ssBackend2)
+        val ssW3 = ssPointSync.sync(listOf(e3filSpec(2, 20f)), mapOf(2L to 1f), setOf(2L))
+        check("spot shadows: a point light listed as a winner still never casts",
+            ssW3 == FilamentLightSyncResult(1, 0, 0, 0, 1) &&
+                !ssBackend2.creates.single().third && ssPointSync.shadowWinners().isEmpty())
+        // The setting persists per account, fails open, and clamps.
+        val shCfg = AppConfig(shadowDetail = 1)
+        val shBack = AppConfig.fromProperties(shCfg.toProperties())
+        check("spot shadows: config round-trips the shadow-detail level",
+            shBack.shadowDetail == 1)
+        check("spot shadows: the default level is 2 (viewer default)",
+            AppConfig().shadowDetail == SHADOW_DETAIL_DEFAULT)
+        val shCorrupt = Properties().apply { setProperty("shadowDetail", "maybe") }
+        check("spot shadows: a corrupt level fails open to the viewer default",
+            AppConfig.fromProperties(shCorrupt).shadowDetail == SHADOW_DETAIL_DEFAULT)
+        val shRange = Properties().apply {
+            setProperty("shadowDetail", "9")
+        }
+        check("spot shadows: an out-of-range level clamps to 2",
+            AppConfig.fromProperties(shRange).shadowDetail == 2)
+        val shNeg = Properties().apply { setProperty("shadowDetail", "-1") }
+        check("spot shadows: a negative level clamps to 0",
+            AppConfig.fromProperties(shNeg).shadowDetail == 0)
+        // Renderer wiring: construction is GL-free; the level defaults
+        // to 2 and is settable; no winners before the first sync.
+        val ssRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        check("spot shadows: the renderer defaults to shadow detail 2 with no winners before the first sync",
+            ssRenderer.shadowDetail == SHADOW_DETAIL_DEFAULT &&
+                ssRenderer.lastSpotShadowWinners.isEmpty())
+        ssRenderer.shadowDetail = 0
+        check("spot shadows: the renderer shadow detail is settable (Settings writes it)",
+            ssRenderer.shadowDetail == 0)
+
         // ---- GPU texture eviction (design §6; mirror of Android TextureEvictionTest, sessions 231/232/233) ----
         // The policy is a pure port: same 256 MiB default, same
         // oldest-first never-used-this-frame victims, same exact
