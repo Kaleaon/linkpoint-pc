@@ -1,5 +1,16 @@
 package app.linkpoint.pc
 
+import app.linkpoint.core.cmdline.CmdLine
+import app.linkpoint.core.cmdline.CmdLineSettings
+import app.linkpoint.core.filter.FieldMatchKind
+import app.linkpoint.core.filter.FilterLogEntry
+import app.linkpoint.core.filter.MessageHaystack
+import app.linkpoint.core.filter.MessageRule
+import app.linkpoint.core.filter.MessageRuleEngine
+import app.linkpoint.core.filter.MessageSourceType
+import app.linkpoint.core.filter.OmnifilterNotecard
+import app.linkpoint.core.filter.OmnifilterRuleSet
+import app.linkpoint.core.filter.OmnifilterSettings
 import app.linkpoint.core.ViewerIdentity
 import app.linkpoint.core.login.CredentialPrefill
 import app.linkpoint.core.login.Grid
@@ -4639,6 +4650,8 @@ object SelfTest {
             languageStatusGridLine(true) == "The grid is told now." &&
                 languageStatusGridLine(false) == "The grid is told when you connect.")
 
+        runU65Checks()
+
         println("================================")
         return if (failures == 0) {
             println("ALL CHECKS PASSED")
@@ -4648,4 +4661,285 @@ object SelfTest {
             1
         }
     }
+    /** The U-65 checks (mirror cycle 30) — a separate function because run() hit the JVM 64 KB method limit. */
+    private fun runU65Checks() {
+        // ---- U-65 Omnifilter + CmdLine (mirror cycle 30) ----
+        // The spec §10 vectors T1–T20, run against the landed core
+        // (remote 679aebeb) through the bridge's own surface, plus
+        // the settings / notecard / store round-trips and the M2
+        // honest lines. The core suite is the matcher oracle; these
+        // checks pin the bridge's wiring to it — no shell session
+        // asserts matcher behaviour the core suite has not pinned.
+        val u65owner = Uuid.fromString("11111111-2222-3333-4444-555555555555")
+        fun u65rule(
+            sender: String = "",
+            senderMatch: FieldMatchKind = FieldMatchKind.SUBSTRING,
+            senderCi: Boolean = true,
+            content: String = "",
+            contentMatch: FieldMatchKind = FieldMatchKind.SUBSTRING,
+            contentCi: Boolean = true,
+            region: String = "",
+            ownerId: Uuid? = null,
+            types: Set<MessageSourceType> = emptySet(),
+            chatReplace: String = "",
+            buttonReply: String = "",
+            textBoxReply: String = "",
+            enabled: Boolean = true,
+            order: Int = 0,
+        ) = MessageRule(
+            name = "t", enabled = enabled, order = order, sender = sender, senderMatch = senderMatch,
+            senderCaseInsensitive = senderCi, content = content, contentMatch = contentMatch,
+            contentCaseInsensitive = contentCi, region = region, ownerId = ownerId, types = types,
+            chatReplace = chatReplace, buttonReply = buttonReply, textBoxReply = textBoxReply,
+        )
+        fun u65haystack(
+            sender: String = "Bob",
+            content: String = "hello",
+            region: String? = null,
+            ownerId: Uuid? = null,
+            type: MessageSourceType = MessageSourceType.LOCAL_CHAT,
+        ) = MessageHaystack(sender, content, region, ownerId, type)
+
+        check("u65 T1: sender exact matches Bob, not Bobby, not bob",
+            MessageRuleEngine.matchStrings("Bob", "Bob", FieldMatchKind.EXACT, false) &&
+                !MessageRuleEngine.matchStrings("Bob", "Bobby", FieldMatchKind.EXACT, false) &&
+                !MessageRuleEngine.matchStrings("Bob", "bob", FieldMatchKind.EXACT, false))
+        check("u65 T2: sender substring case-insensitive matches Bobby, bobby, xxBobxx; sensitive matches Bobby only",
+            MessageRuleEngine.matchStrings("Bob", "Bobby", FieldMatchKind.SUBSTRING, true) &&
+                MessageRuleEngine.matchStrings("Bob", "bobby", FieldMatchKind.SUBSTRING, true) &&
+                MessageRuleEngine.matchStrings("Bob", "xxBobxx", FieldMatchKind.SUBSTRING, true) &&
+                MessageRuleEngine.matchStrings("Bob", "Bobby", FieldMatchKind.SUBSTRING, false) &&
+                !MessageRuleEngine.matchStrings("Bob", "bobby", FieldMatchKind.SUBSTRING, false))
+        check("u65 T3: sender regex is a FULL match — Bob does not match Bobby, Bo.* does",
+            !MessageRuleEngine.matchStrings("Bob", "Bobby", FieldMatchKind.REGEX, false) &&
+                MessageRuleEngine.matchStrings("Bob", "Bob", FieldMatchKind.REGEX, false) &&
+                MessageRuleEngine.matchStrings("Bo.*", "Bobby", FieldMatchKind.REGEX, false))
+        check("u65 T4: content regex is a SEARCH match — free matches 'free money here', ^free does not match 'a free lunch'",
+            MessageRuleEngine.searchStrings("free", "free money here", FieldMatchKind.REGEX, false) &&
+                !MessageRuleEngine.searchStrings("^free", "a free lunch", FieldMatchKind.REGEX, false))
+        check("u65 T5: empty content matches anything, including an empty message",
+            MessageRuleEngine.matches(u65rule(content = ""), u65haystack(content = "anything")) &&
+                MessageRuleEngine.matches(u65rule(content = ""), u65haystack(content = "")))
+        check("u65 T6: new rules default to case-insensitive substring — bob in bobby, BOB not in bobby when sensitive",
+            MessageRuleEngine.searchStrings("bob", "bobby", FieldMatchKind.SUBSTRING, true) &&
+                !MessageRuleEngine.searchStrings("BOB", "bobby", FieldMatchKind.SUBSTRING, false))
+        check("u65 T7: first enabled rule wins; disabling R1 lets R2 fire",
+            MessageRuleEngine.match(
+                listOf(u65rule(content = "hello", order = 0), u65rule(content = "hello", order = 1)),
+                u65haystack(),
+            )?.order == 0 &&
+                MessageRuleEngine.match(
+                    listOf(u65rule(content = "hello", order = 0, enabled = false), u65rule(content = "hello", order = 1)),
+                    u65haystack(),
+                )?.order == 1)
+        check("u65 T8: region exact — Haven matches, Havenwood and haven do not",
+            MessageRuleEngine.matches(u65rule(region = "Haven"), u65haystack(region = "Haven")) &&
+                !MessageRuleEngine.matches(u65rule(region = "Haven"), u65haystack(region = "Havenwood")) &&
+                !MessageRuleEngine.matches(u65rule(region = "Haven"), u65haystack(region = "haven")))
+        check("u65 T9: owner UUID exact — matches the dialog ownerId, not a different owner",
+            MessageRuleEngine.matches(u65rule(ownerId = u65owner), u65haystack(ownerId = u65owner)) &&
+                !MessageRuleEngine.matches(
+                    u65rule(ownerId = u65owner),
+                    u65haystack(ownerId = Uuid.fromString("99999999-8888-7777-6666-555555555555")),
+                ))
+        check("u65 T10: source types — a Local Chat rule never fires on IM; a Dialog rule never fires on chat",
+            MessageRuleEngine.matches(u65rule(types = setOf(MessageSourceType.LOCAL_CHAT)), u65haystack(type = MessageSourceType.LOCAL_CHAT)) &&
+                !MessageRuleEngine.matches(u65rule(types = setOf(MessageSourceType.LOCAL_CHAT)), u65haystack(type = MessageSourceType.INSTANT_MESSAGE)) &&
+                MessageRuleEngine.matches(
+                    u65rule(types = setOf(MessageSourceType.DIALOG)),
+                    MessageHaystack.forDialog("Obj", "Pay?", listOf("Pay", "Ignore"), null, null),
+                ) &&
+                !MessageRuleEngine.matches(u65rule(types = setOf(MessageSourceType.DIALOG)), u65haystack()))
+        check("u65 T11: chat replace format is verbatim — 'Omnifilter Replacement: hello'",
+            omnifilterReplacementLine("hello") == "Omnifilter Replacement: [hello]")
+        check("u65 T12: button reply by label — 'Ignore' is index 1, never button 0 by default",
+            MessageHaystack.forDialog("Obj", "Pay?", listOf("Pay", "Ignore"), null, null)
+                .content.contains("\nbutton_name=Ignore") &&
+                listOf("Pay", "Ignore").indexOf("Ignore") == 1 &&
+                MessageRuleEngine.matches(
+                    u65rule(content = "Ignore", types = setOf(MessageSourceType.DIALOG)),
+                    MessageHaystack.forDialog("Obj", "Pay?", listOf("Pay", "Ignore"), null, null),
+                ))
+        check("u65 T13: empty text-box reply submits boolean true — submitted-blank differs from ignored",
+            omnifilterTextboxSubmitValue(u65rule(textBoxReply = "")) == "true" &&
+                omnifilterTextboxSubmitValue(u65rule(textBoxReply = "yes")) == "yes")
+        check("u65 T14: reply delay is 31 values 0.0–3.0 in 0.1 s steps; 3.0 is 3000 ms",
+            omnifilterDelaySteps().size == 31 && omnifilterDelaySteps().first() == 0.0 &&
+                omnifilterDelaySteps().last() == 3.0 && omnifilterDelayMs(3.0) == 3000)
+        check("u65 T15: empty replace drops, non-empty replaces — the drop is never a surprise",
+            omnifilterChatPathAction(u65rule(chatReplace = "")) == ChatPathAction.DROP &&
+                omnifilterChatPathAction(u65rule(chatReplace = "hello")) == ChatPathAction.REPLACE)
+        check("u65 T16: dialog haystack carries one button_name line per button",
+            MessageHaystack.forDialog("Obj", "Pay L\$100 to enter", listOf("Pay", "Ignore"), null, null).content ==
+                "Pay L\$100 to enter\nbutton_name=Pay\nbutton_name=Ignore")
+        check("u65 T17: offer region parse — full SL description and OpenSim 'located at' both parse; a bare SLURL is UnknownRegion (core oracle, not the spec shorthand)",
+            MessageHaystack.parseOfferRegion("'Vendor Box'  ( http://slurl.com/secondlife/Region%20Name/128/128/30 )") == "Region Name" &&
+                MessageHaystack.parseOfferRegion("An item located at My Region <128, 128, 30>") == "My Region" &&
+                MessageHaystack.parseOfferRegion("secondlife://Haven/128/128/30") == "UnknownRegion" &&
+                MessageHaystack.parseOfferRegion("just a name") == null)
+        check("u65 T18: CmdLine gtp — 'gtp 128 128 30' parses to (128, 128, 30); 'gtp 128' has no position",
+            CmdLineSettings.DEFAULT.commandForWord("gtp") == CmdLine.Command.TELEPORT_POSITION &&
+                CmdLine.parsePosition("128 128 30") == Triple(128f, 128f, 30f) &&
+                CmdLine.parsePosition("128") == null)
+        check("u65 T19: an unknown word is not a command — 'frobnicate x' is sent as chat verbatim",
+            CmdLineSettings.DEFAULT.commandForWord("frobnicate") == null && CmdLine.firstWord("frobnicate x") == "frobnicate")
+        check("u65 T20: /lua precedence — a macro line never reaches CmdLine, never goes on the wire",
+            isMacroChatLine("/lua say(\"hi\")", "/lua") && CmdLineSettings.DEFAULT.commandForWord("/lua") == null)
+        check("u65: an invalid regex never matches, on either side",
+            !MessageRuleEngine.matchStrings("[", "x", FieldMatchKind.REGEX, false) &&
+                !MessageRuleEngine.searchStrings("[", "x", FieldMatchKind.REGEX, false))
+        check("u65: an empty type set means ANY type, and a disabled rule never matches",
+            MessageRuleEngine.matches(u65rule(types = emptySet()), u65haystack(type = MessageSourceType.INSTANT_MESSAGE)) &&
+                !MessageRuleEngine.matches(u65rule(enabled = false), u65haystack()))
+        check("u65: the editor renders 13 source types — the survey's 14th name 'error' is never a source string (D-U65-8)",
+            OMNIFILTER_SOURCE_TYPES.size == 13 &&
+                OMNIFILTER_SOURCE_TYPES.map { omnifilterSourceSnakeCase(it.first) }.none { it == "error" } &&
+                omnifilterSourceSnakeCase(MessageSourceType.LOCAL_CHAT) == "local_chat" &&
+                omnifilterSourceSnakeCase(MessageSourceType.TP_LURE) == "tp_lure")
+        check("u65: the 20 v1 words are the core's table, in dispatch order; the deferred words fall through to chat",
+            CMDLINE_V1_WORDS.size == 20 && CMDLINE_V1_WORDS.first() == "gtp" &&
+                CMDLINE_V1_WORDS.containsAll(listOf("bw", "cao", "clrchat", "tp2", "/touch", "/standup")) &&
+                CMDLINE_DEFERRED_WORDS.map { it.first }.containsAll(listOf("rezplat", "/media", "/music", "trkpos")))
+        check("u65: dd clamps 16..1024 m and bw clamps 50..3000 KBPS — the core enforces both, the bridge mirrors the bounds",
+            clampDrawDistanceMeters(8f) == 16f && clampDrawDistanceMeters(2000f) == 1024f &&
+                clampDrawDistanceMeters(128f) == 128f && clampBandwidthKbps(10) == 50 &&
+                clampBandwidthKbps(9000) == 3000 && clampBandwidthKbps(1500) == 1500)
+        check("u65: rolld defaults to 1d6; dice 1..100, faces 2..1000; out of range is no command",
+            CmdLine.parseDice("") == (1 to 6) && CmdLine.parseDice("2 20") == (2 to 20) &&
+                CmdLine.parseDice("0 6") == null && CmdLine.parseDice("1 1") == null &&
+                CmdLine.parseDice("1 2 3") == null)
+        check("u65: calc evaluates with precedence and parentheses; division by zero and empty are no result",
+            CmdLine.evaluateCalc("2+3*4") == 14.0 && CmdLine.evaluateCalc("(2+3)*4") == 20.0 &&
+                CmdLine.evaluateCalc("1/0") == null && CmdLine.evaluateCalc("") == null &&
+                CmdLine.formatNumber(14.0) == "14" && CmdLine.formatNumber(2.5) == "2.5")
+        check("u65: camera spec round-trips pos|focus|roll, and the first word / args split is the dispatch shape",
+            CmdLine.parseCameraSpec(
+                CmdLine.formatCameraSpec(Triple(1f, 2f, 3f), Triple(4f, 5f, 6f)),
+            )?.position == Triple(1f, 2f, 3f) &&
+                CmdLine.firstWord("  gtp 128 128 30") == "gtp" &&
+                CmdLine.argsAfter("gtp 128 128 30") == "128 128 30" &&
+                CmdLine.parseCameraSpec("1,2|3,4,5|0") == null)
+        check("u65: Omnifilter settings round-trip — enabled, selected set, and every needle field survive the file",
+            run {
+                val settings = OmnifilterSettings(
+                    enabled = true,
+                    selectedRuleSet = "Spam",
+                    ruleSets = listOf(
+                        OmnifilterRuleSet(
+                            "Spam",
+                            listOf(
+                                u65rule(
+                                    sender = "Bob", content = "free", region = "Haven", ownerId = u65owner,
+                                    types = setOf(MessageSourceType.LOCAL_CHAT, MessageSourceType.DIALOG),
+                                    chatReplace = "hello", buttonReply = "", textBoxReply = "",
+                                ).copy(name = "block-bob", replyDelayMs = 1500),
+                            ),
+                        ),
+                        OmnifilterRuleSet("Default", emptyList()),
+                    ),
+                )
+                val back = OmnifilterSettings.parse(settings.serialize())
+                back.enabled && back.selectedRuleSet == "Spam" && back.ruleSets.size == 2 &&
+                    back.selectedRules().single().let {
+                        it.name == "block-bob" && it.sender == "Bob" && it.content == "free" &&
+                            it.region == "Haven" && it.ownerId == u65owner &&
+                            it.types == setOf(MessageSourceType.LOCAL_CHAT, MessageSourceType.DIALOG) &&
+                            it.chatReplace == "hello" && it.replyDelayMs == 1500
+                    }
+            })
+        check("u65: a corrupt file fails safe to OFF with the Default set, and the file is left alone — never deleted, never repaired",
+            OmnifilterSettings.parse("not xml at all") == OmnifilterSettings.DEFAULT &&
+                OmnifilterSettings.parse("<?xml version=\"1.0\"?><llsd><map><key>header</key><string>other</string></map></llsd>") == OmnifilterSettings.DEFAULT &&
+                OmnifilterSettings.DEFAULT.enabled == false &&
+                OmnifilterSettings.DEFAULT.selectedRuleSet == "Default")
+        check("u65: 'Default' always exists and cannot be removed or renamed away; deleting the selected set falls back to it",
+            run {
+                val only = OmnifilterSettings(enabled = false, selectedRuleSet = "Spam", ruleSets = listOf(OmnifilterRuleSet("Spam", emptyList())))
+                val parsed = OmnifilterSettings.parse(only.serialize())
+                val kept = parsed.ruleSets.any { it.name == "Default" }
+                val noDelete = deleteOmnifilterRuleSet(parsed, "Default") == parsed
+                val noRename = renameOmnifilterRuleSet(parsed, "Default", "Other") == parsed
+                val fallback = deleteOmnifilterRuleSet(parsed.copy(selectedRuleSet = "Spam"), "Spam").selectedRuleSet == "Default"
+                kept && noDelete && noRename && fallback
+            })
+        check("u65: adding a rule set replaces one of the same name; import duplicates are rejected by name",
+            run {
+                val base = OmnifilterSettings.DEFAULT
+                val withSpam = addOmnifilterRuleSet(base, OmnifilterRuleSet("Spam", emptyList()))
+                val replaced = addOmnifilterRuleSet(withSpam, OmnifilterRuleSet("Spam", listOf(u65rule().copy(name = "r"))))
+                withSpam.ruleSets.size == 2 && replaced.ruleSets.size == 2 &&
+                    replaced.ruleSets.first { it.name == "Spam" }.rules.size == 1 &&
+                    omnifilterImportWouldDuplicate(replaced, "Spam") &&
+                    !omnifilterImportWouldDuplicate(replaced, "Other")
+            })
+        check("u65: notecard round-trip — header + version 4, name and rules survive; version 5 is rejected",
+            run {
+                val set = OmnifilterRuleSet("Spam", listOf(u65rule().copy(name = "r", order = 0)))
+                val body = OmnifilterNotecard.serialize(set)
+                val back = OmnifilterNotecard.parse(body)
+                val v5 = OmnifilterNotecard.parse(body.replace("<integer>4</integer>", "<integer>5</integer>"))
+                back?.name == "Spam" && back.rules.single().name == "r" &&
+                    OmnifilterNotecard.HEADER == "omnifilter_rule_set" &&
+                    OmnifilterNotecard.VERSION == 4 && v5 == null &&
+                    omnifilterNotecardName("Spam") == "[Omnifilter] Spam"
+            })
+        check("u65: CmdLine settings round-trip — ON by default, words fall back to the shipped defaults, an empty word disables that command",
+            run {
+                val back = CmdLineSettings.parse(CmdLineSettings.DEFAULT.serialize())
+                val renamed = CmdLineSettings.parse("# linkpoint-cmdline v1\nenabled=true\nword.TELEPORT_POSITION=jump\nword.CALC=\n")
+                back == CmdLineSettings.DEFAULT && back.enabled &&
+                    renamed.word(CmdLine.Command.TELEPORT_POSITION) == "jump" &&
+                    renamed.commandForWord("jump") == CmdLine.Command.TELEPORT_POSITION &&
+                    renamed.word(CmdLine.Command.CALC) == "" &&
+                    renamed.commandForWord("calc") == null &&
+                    renamed.word(CmdLine.Command.DICE) == "rolld"
+            })
+        check("u65: the editor refuses a bad owner UUID and an empty type set, and accepts a valid rule",
+            validateOmnifilterRule("not-a-uuid", setOf(MessageSourceType.LOCAL_CHAT)) == "Owner must be a UUID or empty." &&
+                validateOmnifilterRule("", emptySet()) == "Pick at least one message type." &&
+                validateOmnifilterRule("", setOf(MessageSourceType.LOCAL_CHAT)) == null &&
+                validateOmnifilterRule("11111111-2222-3333-4444-555555555555", setOf(MessageSourceType.LOCAL_CHAT)) == null)
+        check("u65: the editor warns on match-everything, on a drop, and on a rule that can teleport you",
+            omnifilterRuleWarnings(u65rule()).contains(OMNIFILTER_MATCHES_EVERYTHING_LINE) &&
+                omnifilterRuleWarnings(u65rule(chatReplace = "")).contains(OMNIFILTER_EMPTY_REPLACEMENT_LINE) &&
+                omnifilterRuleWarnings(u65rule(buttonReply = "Accept", types = setOf(MessageSourceType.TP_LURE)))
+                    .contains(OMNIFILTER_TELEPORT_WARNING))
+        check("u65: the filter log shows the core's sentence verbatim, at most 200 rows, newest last",
+            run {
+                val entries = (1..250).map { FilterLogEntry(it.toLong(), "r$it", "Dropped LOCAL_CHAT from Bob") }
+                val view = filterLogView(entries)
+                view.size == 200 && view.first().ruleName == "r51" && view.last().ruleName == "r250" &&
+                    formatFilterLogEntry(FilterLogEntry(0L, "block-bob", "Dropped LOCAL_CHAT from Bob"))
+                        .contains("block-bob  Dropped LOCAL_CHAT from Bob")
+            })
+        check("u65: the rule summary truncates the needle at 48 chars and never renders a blank row",
+            omnifilterRuleSummary(u65rule().copy(name = "")) .startsWith("Untitled rule") &&
+                omnifilterRuleSummary(u65rule(sender = "A".repeat(60), content = "B".repeat(60))).length <=
+                    "Untitled rule — ".length + 48 + " [TEXT REPLY]".length + 10)
+        check("u65: new rules are created enabled, case-insensitive substring on both fields",
+            newOmnifilterRule().let {
+                it.enabled && it.senderMatch == FieldMatchKind.SUBSTRING && it.senderCaseInsensitive &&
+                    it.contentMatch == FieldMatchKind.SUBSTRING && it.contentCaseInsensitive
+            })
+        check("u65: the M2 honest lines are verbatim, and the capabilities JSON is one key per toggle — false in M2, true live",
+            OMNIFILTER_M2_HONEST_LINE == "Message rules arrive with the U-65 core." &&
+                CMDLINE_M2_HONEST_LINE == "Chat commands arrive with the U-65 core." &&
+                u65CapabilitiesJson() == "{ \"omnifilter\": false, \"cmdline\": false }" &&
+                u65CapabilitiesJson(true, true) == "{ \"omnifilter\": true, \"cmdline\": true }")
+        check("u65: the C-ABI position is 5 getters + 3 actions, 0 events — freeze 152→160 standalone, 166→174 standing order",
+            U65_CABI_GETTERS.size == 5 && U65_CABI_ACTIONS.size == 3 &&
+                U65_CABI_GETTERS.contains("lp_omnifilter_json") &&
+                U65_CABI_ACTIONS.contains("lp_omnifilter_set_rules") &&
+                U65_CABI_FREEZE_STANDALONE_FROM == 152 && U65_CABI_FREEZE_STANDALONE_TO == 160 &&
+                U65_CABI_FREEZE_STANDING_FROM == 166 && U65_CABI_FREEZE_STANDING_TO == 174)
+        check("u65: the stores are per-account files next to the app — omnifilter.xml, cmdline.txt (O-U65-6 stays open)",
+            OmnifilterStore.settingsFile("agni", "Some One").name == "omnifilter-agni-some-one.xml" &&
+                CmdLineStore.settingsFile("agni", "Some One").name == "cmdline-agni-some-one.txt" &&
+                OmnifilterStore.settingsFile("agni", "Some One").name != CmdLineStore.settingsFile("agni", "Some One").name)
+        check("u65: the WinUI position is spec-only — the bridge dialog is the parity reference, the native shell is not compiled here",
+            WINUI_U65_POSITION.contains("UNVERIFIED-ON-WINDOWS") &&
+                WINUI_U65_POSITION.contains("MESSAGE RULES · OMNIFILTER"))
+
+    }
+
 }

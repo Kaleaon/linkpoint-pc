@@ -494,6 +494,16 @@ class SessionWindow(
     private val localChatPane = JTextPane()
     private val sayField = JTextField()
     private val sayButton = JButton("Say")
+    // U-65 (mirror cycle 30): the FILTER button (spec §1.1) beside
+    // the composer — opens the MESSAGE RULES · OMNIFILTER editor
+    // floater. The core has landed, so the button is live whenever
+    // the window is up; the editor itself is honest about whether
+    // a live session exists (rules are stored and apply at the next
+    // login when there is none). It carries no badge, no count:
+    // the filter log is the evidence, not a header number.
+    private val filterButton = JButton("FILTER").apply {
+        toolTipText = "Message rules (Omnifilter)"
+    }
     private var shownLocalIds = HashSet<Long>()
 
     // IM tab.
@@ -718,6 +728,22 @@ class SessionWindow(
     // the LOD half lives in MeshLod.kt / LodUi.kt (cycles 13/14).
     // The bridge has no Filament view, so no live tick is wired here.
 
+    // Omnifilter + CmdLine (U-65, mirror cycle 30): the two
+    // Settings · 4030 chat-behaviour rows (spec §7). The toggles are
+    // LIVE in the bridge — the core has landed (remote 679aebeb),
+    // so each toggle writes its per-account file immediately and
+    // pushes to the session (`updateOmnifilterSettings` /
+    // `updateCmdLineSettings` are plain setters, safe offline);
+    // there is no Apply button. The WinUI 3 shell shows the same
+    // two rows visible-but-disabled in M2 with the honest lines
+    // "Message rules arrive with the U-65 core." / "Chat commands
+    // arrive with the U-65 core." (D-U65-1/D-U65-4) — the section
+    // carries both lines so the M2 position and the bridge-live
+    // position are never confused. Omnifilter ships OFF (D-U65-2);
+    // CmdLine ships ON (survey).
+    private val omnifilterBox = JCheckBox("Message rules (Omnifilter)")
+    private val cmdLineBox = JCheckBox("Chat commands (CmdLine)")
+
     // Interface language (U-63, mirror cycle 24): the language picker
     // — Settings · 4030 LANGUAGE. The picker is LIVE in the bridge:
     // Apply writes the per-account store, then pushes the preference
@@ -752,7 +778,10 @@ class SessionWindow(
         localChatPane.isEditable = false
         val sayRow = JPanel(BorderLayout())
         sayRow.add(sayField, BorderLayout.CENTER)
-        sayRow.add(sayButton, BorderLayout.EAST)
+        val composerButtons = JPanel()
+        composerButtons.add(sayButton)
+        composerButtons.add(filterButton)
+        sayRow.add(composerButtons, BorderLayout.EAST)
         val localTab = JPanel(BorderLayout())
         localTab.add(JScrollPane(localChatPane), BorderLayout.CENTER)
         localTab.add(sayRow, BorderLayout.SOUTH)
@@ -1317,6 +1346,34 @@ class SessionWindow(
         srow(71, JLabel(STREAMING_NETWORK_POINTER_LINE))
         srow(72, JLabel("On-demand fetch (drag-drop / double-click) is contract-only in M2 — no drag handle, no fetch button. The M3 streaming pill reads \"STREAMING n pending\" and opens Diagnostics."))
         srow(73, JLabel("No file is written, no priority is computed here — the card displays the base's numbers; where the base has none yet, it says so."))
+
+        // ---- Settings tab: message rules + chat commands (U-65, mirror cycle 30) ------------------------
+        // The eleventh Settings tab section — Settings · 4030
+        // chat-behaviour rows (spec §7). The toggles are LIVE in the
+        // bridge: Omnifilter ships OFF (D-U65-2) and CmdLine ships
+        // ON (survey); each toggle writes its per-account file
+        // immediately (`omnifilter-<slug>.xml` / `cmdline-<slug>.txt`
+        // next to the app, the U-62/U-63 precedent) and pushes to
+        // the session — the core owns the format and the tolerant
+        // parse, so a corrupt file fails safe to the defaults (OFF /
+        // ON). The WinUI 3 shell shows the same two rows
+        // visible-but-disabled in M2 with the honest lines below
+        // (D-U65-1/D-U65-4) — the bridge section carries them so the
+        // M2 position and the bridge-live position are never
+        // confused. The editor floater (FILTER button beside the
+        // composer) is the parity reference the WinUI floater
+        // translates at M3; the filter log lives in the floater,
+        // not here, and never in the Grid Console (spec §1).
+        val u65Account = AppConfig.load()
+        omnifilterBox.isSelected = OmnifilterStore.loadSettings(u65Account.gridKey, u65Account.username).enabled
+        cmdLineBox.isSelected = CmdLineStore.loadSettings(u65Account.gridKey, u65Account.username).enabled
+        srow(74, JLabel("Message rules + chat commands (U-65)"))
+        srow(75, JLabel(OMNIFILTER_BRIDGE_LIVE_LINE))
+        srow(76, omnifilterBox)
+        srow(77, cmdLineBox)
+        srow(78, JLabel("In M2 the WinUI shell shows these rows visible-but-disabled: \"$OMNIFILTER_M2_HONEST_LINE\" / \"$CMDLINE_M2_HONEST_LINE\""))
+        srow(79, JLabel("Rules are edited in the MESSAGE RULES floater (FILTER beside the composer); the filter log is its tab. CmdLine words are the 20 v1 words — deferred words (rezplat, /media, /music, /zoffset, trkpos, take/package) fall through to chat."))
+
         val settingsTab = JPanel(BorderLayout())
         settingsTab.add(settingsForm, BorderLayout.NORTH)
         tabs.addTab("Settings", settingsTab)
@@ -1496,6 +1553,12 @@ class SessionWindow(
     private fun wireActions() {
         sayButton.addActionListener { say() }
         sayField.addActionListener { say() }
+        filterButton.addActionListener {
+            val account = AppConfig.load()
+            openOmnifilterEditor(frame, session, account.gridKey, account.username)
+        }
+        omnifilterBox.addActionListener { applyOmnifilterSettingsFromUi() }
+        cmdLineBox.addActionListener { applyCmdLineSettingsFromUi() }
         imSendButton.addActionListener { sendIm() }
         imField.addActionListener { sendIm() }
         newImButton.addActionListener {
@@ -1783,6 +1846,16 @@ class SessionWindow(
         if (session.languagePreference.value.purgeCacheOnNextStartup) {
             session.markLanguageCachePurged()
         }
+        // U-65: the same pattern for message rules + chat commands —
+        // loaded before connect, per-account, surviving disconnect.
+        // The shell owns the per-account files next to the app; the
+        // core owns the format (and the tolerant parse, so a corrupt
+        // file fails safe to the defaults: Omnifilter OFF, CmdLine
+        // ON). The corrupt file is left on disk, never deleted,
+        // never silently repaired (spec §8).
+        val u65Account = AppConfig.load()
+        session.loadOmnifilterSettings(OmnifilterStore.readText(u65Account.gridKey, u65Account.username))
+        session.loadCmdLineSettings(CmdLineStore.readText(u65Account.gridKey, u65Account.username))
         // U-67: the same pattern for recording consent — pushed once
         // at login from the stored value, always, even when it is the
         // default true (spec §2.2). The push target today is the
@@ -2188,6 +2261,41 @@ class SessionWindow(
     }
 
     /**
+     * Read the Settings tab's Omnifilter toggle, persist it for this
+     * account, and push it to the session (U-65, spec §7). The toggle
+     * is the same store as the editor floater's master toggle — one
+     * source of truth, the file (`omnifilter-<slug>.xml`). The core
+     * setter is a plain StateFlow write, safe offline; the matcher
+     * reads the live value on every message, so flipping it takes
+     * effect at once. OFF means the matcher never runs (D-U65-2).
+     */
+    private fun applyOmnifilterSettingsFromUi() {
+        val account = AppConfig.load()
+        val settings = OmnifilterStore.loadSettings(account.gridKey, account.username)
+            .copy(enabled = omnifilterBox.isSelected)
+        OmnifilterStore.saveSettings(settings, account.gridKey, account.username)
+        session.updateOmnifilterSettings(settings)
+        statusLabel.text = "Message rules (Omnifilter) ${if (settings.enabled) "on" else "off"} — saved for this account."
+    }
+
+    /**
+     * Read the Settings tab's CmdLine toggle, persist it for this
+     * account, and push it to the session (U-65, spec §7). The
+     * toggle is the `FSCmdLine` master toggle, shipped ON. OFF
+     * means the composer skips the CmdLine step entirely: every
+     * line goes to chat (the `/lua` check still runs — U-59 is
+     * independent of this toggle).
+     */
+    private fun applyCmdLineSettingsFromUi() {
+        val account = AppConfig.load()
+        val settings = CmdLineStore.loadSettings(account.gridKey, account.username)
+            .copy(enabled = cmdLineBox.isSelected)
+        CmdLineStore.saveSettings(settings, account.gridKey, account.username)
+        session.updateCmdLineSettings(settings)
+        statusLabel.text = "Chat commands (CmdLine) ${if (settings.enabled) "on" else "off"} — saved for this account."
+    }
+
+    /**
      * Read the Settings tab's language picker, persist it for this
      * account, and push it to the live session. The core sets the
      * purge flag when the resolved language changes and launches
@@ -2344,11 +2452,21 @@ class SessionWindow(
             }
             return
         }
-        try {
-            session.sendChat(text)
-            sayField.text = ""
-        } catch (e: Exception) {
-            statusLabel.text = "Could not send: ${e.message ?: "not connected"}"
+        // U-65: the line goes through the core's CmdLine interceptor
+        // (sendChatLine) — the composer pipeline's step 5 (spec
+        // §6.1): after the /lua check, the first word is looked up
+        // in the 20-word v1 table; a match is consumed and its report
+        // goes out as a local system line (D65.13), anything else is
+        // sent as chat on channel 0 (D65.15). A word that is not in
+        // the table falls through to chat (D-U65-4). sendChatLine is
+        // suspend, so it runs in appScope like the macro path above.
+        sayField.text = ""
+        appScope.launch {
+            runCatching { session.sendChatLine(text) }.onFailure { e ->
+                SwingUtilities.invokeLater {
+                    statusLabel.text = "Could not send: ${e.message ?: "not connected"}"
+                }
+            }
         }
     }
 
