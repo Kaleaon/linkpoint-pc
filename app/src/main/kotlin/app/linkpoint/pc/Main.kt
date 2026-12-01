@@ -4,7 +4,9 @@ import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.audio.Listener
 import app.linkpoint.core.audio.SoundFetcher
 import app.linkpoint.core.audio.SoundScene
+import app.linkpoint.core.login.CredentialPrefill
 import app.linkpoint.core.login.Grid
+import app.linkpoint.core.login.JoinFlow
 import app.linkpoint.core.login.LoginClient
 import app.linkpoint.core.login.LoginFailure
 import app.linkpoint.core.login.LoginRequest
@@ -139,10 +141,14 @@ class LoginWindow {
     // greyed); disabled while busy. The bridge has no WebView2, so the
     // button opens the JoinURL in the system browser — the WinUI 3
     // modal (WebView2 child Window, 1024×768, 0.8 dim) is spec-only for
-    // the native shell. FORGOT PASSWORD? is NOT built: its URL is
-    // deliberately unpinned (G-U64-1) and a button with a guessed URL
-    // is worse than a missing button.
+    // the native shell.
     private val createAccountButton = JButton("Create account")
+    // U-64 (mirror cycle 26): FORGOT PASSWORD? — same LINKS row, same
+    // system-grid gate. The URL is now pinned by core
+    // (JoinFlow.FORGOT_PASSWORD_URL, http as shipped in the official
+    // viewer's panel_login.xml — G-U64-1 CLOSED) and opens in the
+    // EXTERNAL browser, never in a floater.
+    private val forgotPasswordButton = JButton("Forgot password?")
     // U-60: the login window's text-mode checkbox (the secondary
     // entry point, spec §3) — checked from the same persisted value
     // the Settings tab writes; it applies to the session about to
@@ -164,6 +170,7 @@ class LoginWindow {
             updateLinksRow()
         }
         createAccountButton.addActionListener { openCreateAccount() }
+        forgotPasswordButton.addActionListener { openForgotPassword() }
 
         val form = JPanel(GridBagLayout())
         fun row(y: Int, label: String, field: JComponent) {
@@ -176,17 +183,22 @@ class LoginWindow {
         row(1, "Password", passwordField)
         // U-64: the LINKS row sits below PASSWORD, above the grid picker
         // (the official `links` panel's position: under the credentials,
-        // over the login button). The button itself carries the label;
-        // it has no panel title of its own (K-U64-5: no invented code).
+        // over the login button). The buttons themselves carry the
+        // labels; they have no panel title of their own (K-U64-5: no
+        // invented code). FORGOT PASSWORD? sits under CREATE ACCOUNT.
         form.add(createAccountButton, GridBagConstraints().apply {
             gridx = 1; gridy = 2; fill = GridBagConstraints.HORIZONTAL
             insets = Insets(4, 8, 4, 8); anchor = GridBagConstraints.WEST
         })
-        row(3, "Grid", gridCombo)
-        row(4, "Custom URI", customUrlField)
+        form.add(forgotPasswordButton, GridBagConstraints().apply {
+            gridx = 1; gridy = 3; fill = GridBagConstraints.HORIZONTAL
+            insets = Insets(4, 8, 4, 8); anchor = GridBagConstraints.WEST
+        })
+        row(4, "Grid", gridCombo)
+        row(5, "Custom URI", customUrlField)
         textModeBox.isSelected = config.textMode
         form.add(textModeBox, GridBagConstraints().apply {
-            gridx = 1; gridy = 5; fill = GridBagConstraints.HORIZONTAL
+            gridx = 1; gridy = 6; fill = GridBagConstraints.HORIZONTAL
             insets = Insets(4, 8, 4, 8); anchor = GridBagConstraints.WEST
         })
         loginButton.addActionListener { startLogin() }
@@ -219,6 +231,7 @@ class LoginWindow {
         // U-64: the LINKS row is disabled while a login is in flight,
         // like the rest of the form — it is never greyed by the gate.
         createAccountButton.isEnabled = !busy
+        forgotPasswordButton.isEnabled = !busy
         usernameField.isEnabled = !busy
         passwordField.isEnabled = !busy
         gridCombo.isEnabled = !busy
@@ -231,11 +244,13 @@ class LoginWindow {
      * a greyed create-account button on an OpenSim grid would imply
      * the viewer could create the account and refuses to. The custom-
      * grid form never shows the row while it is open, and a custom
-     * grid, once added, never shows it.
+     * grid, once added, never shows it. FORGOT PASSWORD? rides the
+     * same gate (core's isForgotPasswordAvailable).
      */
     private fun updateLinksRow() {
         val grid = gridForSelection(gridCombo.selectedItem as? String, customUrlField.text)
         createAccountButton.isVisible = isCreateAccountVisible(grid)
+        forgotPasswordButton.isVisible = isForgotPasswordVisible(grid)
     }
 
     /**
@@ -253,7 +268,7 @@ class LoginWindow {
             statusLabel.text = unavailable
             return
         }
-        if (openInBrowser(JOIN_URL)) {
+        if (openInBrowser(JoinFlow.JOIN_URL)) {
             statusLabel.text = "Account creation opened in your browser — create the account there, then log in with your new name and password."
             AppLog.info("account creation: join page opened in system browser")
         } else {
@@ -262,25 +277,52 @@ class LoginWindow {
     }
 
     /**
-     * U-64 (spec §6): credential prefill from a valid `join/...`
-     * handoff. The username goes in verbatim (no `parseName`
-     * normalisation — the normal login path validates it when the
-     * user presses Log in); the password lives ONLY in the form
-     * field — it is never written to the config, never logged, never
-     * stored. Remember-name persists the name+grid IF no profile
-     * with that name+grid already exists; remember-password has no
-     * M2 effect (K-U64-4). Focus lands on Log in; the user logs in
-     * normally. The live caller is the WinUI WebView2 interceptor —
-     * in the bridge an external browser cannot call back, so this
-     * method is the wired seam, exercised by --selftest at the model
-     * level and by compile here.
+     * U-64 (mirror cycle 26 — G-U64-1 CLOSED): FORGOT PASSWORD? opens
+     * the password-reset page in the EXTERNAL browser, never in a
+     * floater. The URL is core's [JoinFlow.FORGOT_PASSWORD_URL],
+     * carried verbatim — `http` as shipped in the official viewer's
+     * `panel_login.xml`. This shell does NOT upgrade it to https:
+     * core carries it verbatim and a shell that prefers https owns
+     * that decision. No URL is ever logged.
      */
-    private fun applyJoinPrefill(username: String, password: String) {
+    private fun openForgotPassword() {
+        val unavailable = forgotPasswordUnavailableLine(
+            java.awt.Desktop.isDesktopSupported() &&
+                java.awt.Desktop.getDesktop().isSupported(java.awt.Desktop.Action.BROWSE),
+        )
+        if (unavailable != null) {
+            statusLabel.text = unavailable
+            return
+        }
+        if (openInBrowser(JoinFlow.FORGOT_PASSWORD_URL)) {
+            statusLabel.text = "Password reset opened in your browser."
+            AppLog.info("account creation: forgot-password page opened in system browser")
+        } else {
+            statusLabel.text = FORGOT_PASSWORD_NO_BROWSER_LINE
+        }
+    }
+
+    /**
+     * U-64 (spec §6, mirror cycle 26): credential prefill from a valid
+     * `join/...` handoff, as core's [CredentialPrefill]. The username
+     * goes in verbatim (no `parseName` normalisation — the normal login
+     * path validates it when the user presses Log in); the password
+     * lives ONLY in the form field — it is never written to the config,
+     * never logged, never stored. Remember-name persists the name+grid
+     * IF no profile with that name+grid already exists (the bridge's
+     * store-side reading of the prefill's rememberName=true);
+     * remember-password has no M2 effect (K-U64-4). Focus lands on Log
+     * in; the user logs in normally. The live caller is the WinUI
+     * WebView2 interceptor — in the bridge an external browser cannot
+     * call back, so this method is the wired seam, exercised by
+     * --selftest at the model level and by compile here.
+     */
+    private fun applyJoinPrefill(prefill: CredentialPrefill) {
         val grid = gridForSelection(gridCombo.selectedItem as? String, customUrlField.text)
-        usernameField.text = username
-        passwordField.text = password
-        if (shouldRememberName(username, grid.key, config)) {
-            config = config.copy(gridKey = grid.key, username = username)
+        usernameField.text = prefill.username
+        passwordField.text = prefill.password
+        if (shouldRememberName(prefill.username, grid.key, config)) {
+            config = config.copy(gridKey = grid.key, username = prefill.username)
             config.save()
         }
         statusLabel.text = "New account details filled in — press Log in."
@@ -316,7 +358,7 @@ class LoginWindow {
             is FloaterJoinEffect.OpenSheet -> {
                 if (!openInBrowser(effect.url)) statusLabel.text = CREATE_ACCOUNT_NO_BROWSER_LINE
             }
-            is FloaterJoinEffect.Prefill -> applyJoinPrefill(effect.username, effect.password)
+            is FloaterJoinEffect.Prefill -> applyJoinPrefill(effect.prefill)
             FloaterJoinEffect.CloseModal -> { /* No modal in the bridge. */ }
             FloaterJoinEffect.Ignore -> { /* Unknown action: forward-safe, stay open. */ }
             FloaterJoinEffect.Reject -> statusLabel.text = JOIN_REJECTED_LINE

@@ -1,7 +1,9 @@
 package app.linkpoint.pc
 
 import app.linkpoint.core.ViewerIdentity
+import app.linkpoint.core.login.CredentialPrefill
 import app.linkpoint.core.login.Grid
+import app.linkpoint.core.login.JoinFlow
 import app.linkpoint.core.login.LoginClient
 import app.linkpoint.core.login.LoginRequest
 import app.linkpoint.core.macro.MacroActions
@@ -3536,23 +3538,59 @@ object SelfTest {
         check("u64 gate: host match is case-insensitive",
             LoginClient.isSecondLifeLoginServer("https://LOGIN.AGNI.LINDENLAB.COM/cgi-bin/login.cgi"))
 
-        // Scheme interceptor (spec §4.2/§12 T1–T16): split first, then
-        // percent-decode each segment; join needs exactly two segments
-        // and a non-empty username; unknown actions are ignored.
+        // Core surface (JoinFlowTest mirrors, remote main 0f915818):
+        // the URL constants are the official viewer values, the
+        // floater geometry is the floater_join.xml reference, and the
+        // forgot-password URL is carried verbatim — http as shipped
+        // (G-U64-1 CLOSED; this shell takes no https-upgrade decision).
+        check("u64 core: JoinFlow URL constants are the official viewer values",
+            JoinFlow.JOIN_URL == "https://join.secondlife.com/" &&
+                JoinFlow.TERMS_OF_SERVICE_URL == "https://lindenlab.com/tos" &&
+                JoinFlow.TERMS_AND_CONDITIONS_URL == "https://lindenlab.com/legal/second-life-terms-and-conditions" &&
+                JoinFlow.PRIVACY_POLICY_URL == "https://lindenlab.com/privacy" &&
+                JoinFlow.FORGOT_PASSWORD_URL == "http://secondlife.com/account/request.php")
+        check("u64 core: forgot-password URL is http as shipped, not upgraded by this shell",
+            JoinFlow.FORGOT_PASSWORD_URL.startsWith("http://") &&
+                !JoinFlow.FORGOT_PASSWORD_URL.startsWith("https://"))
+        check("u64 core: floater geometry is the official viewer reference",
+            JoinFlow.JOIN_FLOATER_WIDTH == 1024 && JoinFlow.JOIN_FLOATER_HEIGHT == 768 &&
+                JoinFlow.JOIN_FLOATER_OVERLAY_OPACITY == 0.8f)
+        check("u64 core: create-account gate is system grids only (JoinFlowTest)",
+            JoinFlow.isAccountCreationAvailable(Grid.AGNI) &&
+                JoinFlow.isAccountCreationAvailable(Grid.ADITI) &&
+                !JoinFlow.isAccountCreationAvailable(Grid.OSGRID) &&
+                !JoinFlow.isAccountCreationAvailable(Grid.KITELY) &&
+                !JoinFlow.isAccountCreationAvailable(Grid.MOCK) &&
+                JoinFlow.isAccountCreationAvailable(Grid("x", "X", "https://login.agni.lindenlab.com/cgi-bin/login.cgi")) &&
+                !JoinFlow.isAccountCreationAvailable(Grid("x", "X", "http://127.0.0.1:9000/")) &&
+                !JoinFlow.isAccountCreationAvailable(Grid("x", "X", "https://login.example.com/")))
+        check("u64 core: forgot-password shares the system-grid gate (JoinFlowTest)",
+            JoinFlow.isForgotPasswordAvailable(Grid.AGNI) &&
+                !JoinFlow.isForgotPasswordAvailable(Grid.OSGRID) &&
+                !JoinFlow.isForgotPasswordAvailable(Grid.MOCK))
+        check("u64: bridge gate calls core — create-account and forgot-password agree on every grid",
+            Grid.ALL.all { isCreateAccountVisible(it) == isForgotPasswordVisible(it) } &&
+                isCreateAccountVisible(Grid.AGNI) && !isCreateAccountVisible(Grid.OSGRID))
+
+        // Scheme interceptor (spec §4.2/§12 T1–T16, now core's parse):
+        // split first, then percent-decode each segment; join needs a
+        // non-blank username and a non-empty password; unknown actions
+        // are ignored. The bridge's cycle-20 divergences are corrected
+        // here — see AccountCreation.kt D1–D5.
         check("u64 T1: close parses to Close",
             parseFloaterJoinUrl("secondlife:///app/floaterjoin/close") == FloaterJoinAction.Close)
         check("u64 T2: tos parses to Tos with the ToS URL",
             parseFloaterJoinUrl("secondlife:///app/floaterjoin/tos") == FloaterJoinAction.Tos &&
-                sheetUrlFor(FloaterJoinAction.Tos) == TERMS_OF_SERVICE_URL &&
-                TERMS_OF_SERVICE_URL == "https://lindenlab.com/tos")
+                sheetUrlFor(FloaterJoinAction.Tos) == JoinFlow.TERMS_OF_SERVICE_URL &&
+                JoinFlow.TERMS_OF_SERVICE_URL == "https://lindenlab.com/tos")
         check("u64 T3: tc parses to Tc with the T&C URL",
             parseFloaterJoinUrl("secondlife:///app/floaterjoin/tc") == FloaterJoinAction.Tc &&
-                sheetUrlFor(FloaterJoinAction.Tc) == TERMS_AND_CONDITIONS_URL &&
-                TERMS_AND_CONDITIONS_URL == "https://lindenlab.com/legal/second-life-terms-and-conditions")
+                sheetUrlFor(FloaterJoinAction.Tc) == JoinFlow.TERMS_AND_CONDITIONS_URL &&
+                JoinFlow.TERMS_AND_CONDITIONS_URL == "https://lindenlab.com/legal/second-life-terms-and-conditions")
         check("u64 T4: privacy parses to Privacy with the Privacy URL",
             parseFloaterJoinUrl("secondlife:///app/floaterjoin/privacy") == FloaterJoinAction.Privacy &&
-                sheetUrlFor(FloaterJoinAction.Privacy) == PRIVACY_POLICY_URL &&
-                PRIVACY_POLICY_URL == "https://lindenlab.com/privacy")
+                sheetUrlFor(FloaterJoinAction.Privacy) == JoinFlow.PRIVACY_POLICY_URL &&
+                JoinFlow.PRIVACY_POLICY_URL == "https://lindenlab.com/privacy")
         check("u64 T5: join decodes %20 in the username",
             parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/Ruth%20Resident/hunter2") ==
                 FloaterJoinAction.Join("Ruth Resident", "hunter2"))
@@ -3574,8 +3612,9 @@ object SelfTest {
         check("u64 T14: prefill keeps ruth.resident verbatim and decodes %40/%21 in the password",
             parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/ruth.resident/p%40ss%21") ==
                 FloaterJoinAction.Join("ruth.resident", "p@ss!"))
-        check("u64 T15: join with three segments is rejected",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/a/b/c") == FloaterJoinAction.Rejected)
+        check("u64 T15: join with extra segments acts on the first two (core ignores the rest)",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/a/b/c") ==
+                FloaterJoinAction.Join("a", "b"))
         check("u64 T16: join with an empty username is rejected",
             parseFloaterJoinUrl("secondlife:///app/floaterjoin/join//pass") == FloaterJoinAction.Rejected)
         check("u64: a %2F inside the username stays inside it (G-U64-6 — login validation rejects it later)",
@@ -3583,33 +3622,68 @@ object SelfTest {
                 FloaterJoinAction.Join("user/name", "pass"))
         check("u64: trailing slash after close is tolerated",
             parseFloaterJoinUrl("secondlife:///app/floaterjoin/close/") == FloaterJoinAction.Close)
-        check("u64: extra segments after close are ignored, not acted on",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/close/x") == FloaterJoinAction.Ignored)
+        check("u64 D2: extra segments after close are ignored by the core parser — still Close",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/close/x") == FloaterJoinAction.Close)
         check("u64: empty remainder after the prefix is ignored",
             parseFloaterJoinUrl("secondlife:///app/floaterjoin/") == FloaterJoinAction.Ignored)
-        check("u64: percent-decode keeps + literal and stray % literal",
-            percentDecodeSegment("a+b") == "a+b" && percentDecodeSegment("%zz") == "%zz" &&
-                percentDecodeSegment("100%") == "100%" && percentDecodeSegment("%41") == "A")
+        check("u64: bare floaterjoin with no action word is ignored",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin") == FloaterJoinAction.Ignored)
+        // Cycle-26 divergence pins (core D64.3 + the core parse rules
+        // the cycle-20 transliteration got wrong — AccountCreation.kt
+        // D1–D5). Each of these FAILED against the old bridge parser.
+        check("u64 D1: the secondlife scheme matches case-insensitively",
+            parseFloaterJoinUrl("SECONDlife:///app/floaterjoin/close") == FloaterJoinAction.Close &&
+                parseFloaterJoinUrl("SecondLife:///app/floaterjoin/tos") == FloaterJoinAction.Tos)
+        check("u64 D3: query and fragment suffixes are stripped before matching",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/close?x=1") == FloaterJoinAction.Close &&
+                parseFloaterJoinUrl("secondlife:///app/floaterjoin/close#frag") == FloaterJoinAction.Close &&
+                parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/jane/pass?x=1") ==
+                    FloaterJoinAction.Join("jane", "pass"))
+        check("u64 D5: an empty password is refused (core D64.3)",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/jane/") == FloaterJoinAction.Rejected)
+        check("u64 D5: a blank (whitespace-only) username is refused (core D64.3)",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/%20/pass") == FloaterJoinAction.Rejected)
+        check("u64 D4: a malformed % escape fails the whole join (core, not a literal %)",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/jane/p%zz") == FloaterJoinAction.Rejected &&
+                parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/jane/p%2") == FloaterJoinAction.Rejected &&
+                parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/ja%ne/pass") == FloaterJoinAction.Rejected)
+        check("u64: + stays a literal plus in path segments (JoinFlowTest)",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/jane/a+b") ==
+                FloaterJoinAction.Join("jane", "a+b"))
+        check("u64: two slashes is not the empty-host SLapp form",
+            parseFloaterJoinUrl("secondlife://app/floaterjoin/close") == FloaterJoinAction.NotIntercepted)
+        check("u64: an uppercase action word is unknown, not acted on",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/CLOSE") == FloaterJoinAction.Ignored)
+        check("u64: core Join.toString and CredentialPrefill.toString redact the password (D64.4)",
+            !JoinFlow.JoinAction.Join("jane.resident", "s3cret-pass").toString().contains("s3cret-pass") &&
+                JoinFlow.JoinAction.Join("jane.resident", "s3cret-pass").toString().contains("jane.resident") &&
+                JoinFlow.JoinAction.Join("jane.resident", "s3cret-pass").actionName == "join" &&
+                !JoinFlow.JoinAction.Join("jane.resident", "s3cret-pass").prefill().toString().contains("s3cret-pass"))
+        check("u64: core prefill sets both remember flags true (setCredentialFields)",
+            JoinFlow.JoinAction.Join("jane", "hunter2").prefill().let {
+                it.username == "jane" && it.password == "hunter2" &&
+                    it.rememberName && it.rememberPassword
+            })
 
         // Effects (spec §4.1/§5): each action maps to exactly one effect.
         check("u64 effect: Close closes the modal",
             effectOf(FloaterJoinAction.Close) == FloaterJoinEffect.CloseModal)
         check("u64 effect: Tos opens the ToS sheet",
-            effectOf(FloaterJoinAction.Tos) == FloaterJoinEffect.OpenSheet(TERMS_OF_SERVICE_URL))
+            effectOf(FloaterJoinAction.Tos) == FloaterJoinEffect.OpenSheet(JoinFlow.TERMS_OF_SERVICE_URL))
         check("u64 effect: Tc opens the T&C sheet",
-            effectOf(FloaterJoinAction.Tc) == FloaterJoinEffect.OpenSheet(TERMS_AND_CONDITIONS_URL))
+            effectOf(FloaterJoinAction.Tc) == FloaterJoinEffect.OpenSheet(JoinFlow.TERMS_AND_CONDITIONS_URL))
         check("u64 effect: Privacy opens the Privacy sheet",
-            effectOf(FloaterJoinAction.Privacy) == FloaterJoinEffect.OpenSheet(PRIVACY_POLICY_URL))
-        check("u64 effect: Join prefills the login form",
+            effectOf(FloaterJoinAction.Privacy) == FloaterJoinEffect.OpenSheet(JoinFlow.PRIVACY_POLICY_URL))
+        check("u64 effect: Join prefills the login form via core's CredentialPrefill",
             effectOf(FloaterJoinAction.Join("Ruth Resident", "hunter2")) ==
-                FloaterJoinEffect.Prefill("Ruth Resident", "hunter2"))
+                FloaterJoinEffect.Prefill(CredentialPrefill("Ruth Resident", "hunter2")))
         check("u64 effect: Rejected shows the honest line",
             effectOf(FloaterJoinAction.Rejected) == FloaterJoinEffect.Reject)
         check("u64 effect: Ignored and NotIntercepted do nothing",
             effectOf(FloaterJoinAction.Ignored) == FloaterJoinEffect.Ignore &&
                 effectOf(FloaterJoinAction.NotIntercepted) == FloaterJoinEffect.Ignore)
-        check("u64: JoinURL is the single account-creation endpoint",
-            JOIN_URL == "https://join.secondlife.com/")
+        check("u64: JoinURL is the single account-creation endpoint (core's constant)",
+            JoinFlow.JOIN_URL == "https://join.secondlife.com/")
         check("u64: sheet actions have URLs, close/join do not",
             sheetUrlFor(FloaterJoinAction.Close) == null &&
                 sheetUrlFor(FloaterJoinAction.Join("a", "b")) == null)
@@ -3645,6 +3719,10 @@ object SelfTest {
             createAccountUnavailableLine(false) == CREATE_ACCOUNT_NO_BROWSER_LINE)
         check("u64 T19: browser available shows no line",
             createAccountUnavailableLine(true) == null)
+        check("u64 forgot-password: no browser shows its own honest line, browser shows none",
+            forgotPasswordUnavailableLine(false) == FORGOT_PASSWORD_NO_BROWSER_LINE &&
+                forgotPasswordUnavailableLine(true) == null &&
+                FORGOT_PASSWORD_NO_BROWSER_LINE != CREATE_ACCOUNT_NO_BROWSER_LINE)
 
         // ---- U-67: recording-consent privacy flag (bridge-app piece; no network) ----
         // Polarity (spec §2.1 D-U67-4/K-U67-3): the toggle is the

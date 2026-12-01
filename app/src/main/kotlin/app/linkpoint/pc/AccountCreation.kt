@@ -1,38 +1,81 @@
 package app.linkpoint.pc
 
+import app.linkpoint.core.login.CredentialPrefill
 import app.linkpoint.core.login.Grid
-import app.linkpoint.core.login.LoginClient
+import app.linkpoint.core.login.JoinFlow
 import java.awt.Desktop
-import java.io.ByteArrayOutputStream
 import java.net.URI
 
 /**
- * Bridge-app U-64 piece (mirror cycle 20): in-viewer account creation,
+ * Bridge-app U-64 piece (mirror cycles 20 + 26): in-viewer account creation,
  * per hidden_files/u64-account-creation-spec.md (Session 175).
  *
+ * Cycle 26 rewires this file to the CORE surface (linkpoint-base remote main
+ * 0f915818, tree 002f389d, 2026-12-01T11:19:43Z — JoinFlow.kt +237,
+ * JoinFlowTest.kt +169, suite 1291→1306, LIVE-LEG-OK vs local OpenSim).
+ * The bridge no longer owns its own copy of the URL constants, the
+ * system-grid gate, the SLapp parser, or the percent-decoder: every one of
+ * those calls core [JoinFlow] directly, so the bridge can never drift from
+ * it (G-U64-12, closed for the bridge the same way cycle 20 closed it for
+ * the gate alone). What stays bridge-side is only what is genuinely shell
+ * state: the [FloaterJoinAction]/[FloaterJoinEffect] mapping (the bridge's
+ * own three-way null distinction — see [parseFloaterJoinUrl]), the
+ * remember-name profile-store decision ([shouldRememberName]), the honest
+ * no-browser lines, and the system-browser open ([openInBrowser]).
+ *
+ * Divergences the cycle-20 transliteration carried vs core, all corrected
+ * here (each pinned by a --selftest check):
+ * - D1 scheme case: core matches the `secondlife` scheme
+ *   case-insensitively (URI schemes are); the bridge required exact
+ *   lowercase. `SECONDlife:///app/floaterjoin/close` now parses.
+ * - D2 extra segments: core ignores segments past the action word and
+ *   past the join password (the official handler reads only params[1]
+ *   and params[2]); the bridge rejected `join/a/b/c` and ignored
+ *   `close/x`. Both now act on the action.
+ * - D3 query/fragment: core strips `?...` / `#...` before matching;
+ *   the bridge treated `close?x=1` as an unknown action. It now parses.
+ * - D4 malformed escapes: core fails the whole parse (null) on a bad
+ *   `%` escape; the bridge kept a stray `%` literal and accepted the
+ *   join. A malformed join is now Rejected.
+ * - D5 blank/empty credentials (core D64.3): core refuses a blank
+ *   username or an empty password; the bridge checked only for an
+ *   empty username, so `join/jane/` (empty password) and
+ *   `join/%20/pass` (blank username) were accepted. Both are now
+ *   Rejected.
+ * - D6 the bridge's percent-decoder is deleted: core's `unescape`
+ *   (LLURI::unescape) is the only decoder, and it is private to core
+ *   — the bridge never decodes a segment itself any more.
+ *
+ * Forgot password (G-U64-1 CLOSED by the core landing): the URL is now
+ * pinned, `http://secondlife.com/account/request.php` — `http` as
+ * shipped in the official viewer's `panel_login.xml`. The bridge
+ * carries the core value verbatim and does NOT upgrade it to https:
+ * core carries it verbatim and a shell that prefers https owns that
+ * decision; this shell takes no such decision here. FORGOT PASSWORD?
+ * opens in the EXTERNAL browser (same as CREATE ACCOUNT), never in a
+ * floater, behind the same system-grid gate
+ * ([JoinFlow.isForgotPasswordAvailable]).
+ *
  * What this file is:
- * - The LINKS-row gate (§7): CREATE ACCOUNT is visible only on Linden
- *   system grids. The bridge calls the base's own
- *   [LoginClient.isSecondLifeLoginServer] directly — the same rule the
- *   spec's WinUI shell re-implements in C++ (D-U64-4) because the C-ABI
- *   has no export for it. Calling the base function here means the
- *   bridge can never drift from it (G-U64-12, closed for the bridge);
- *   the selftest pins the T13 vectors against the base function.
- * - The SLapp scheme interceptor (§4): the pure parse of
- *   `secondlife:///app/floaterjoin/{ACTION}` plus the dispatch to an
- *   effect. Split first, then percent-decode each segment (T5/T6), so
- *   a `%2F` can never smuggle an extra segment.
- * - The ToS / T&C / Privacy sheets (§5): the three pinned URLs and
- *   the sheet lookup. In the bridge a sheet opens in the system
- *   browser — the bridge has no WebView2, so the WinUI 3 modal sheet
- *   (WebView2 child Window, 1024×768, 0.8 dim) is spec-only for the
- *   native shell; the bridge records that in [LoginWindow]'s header
- *   note and here, and never fakes a modal.
- * - Credential prefill (§6): the values a valid `join/...` handoff
- *   carries into the login form, and the remember-name decision. The
- *   password lives only in the form field from that moment — it is
- *   never written to [AppConfig] (which has no password field at all),
- *   never written to a profile, never logged (§4.3).
+ * - The LINKS-row gate (§7): CREATE ACCOUNT and FORGOT PASSWORD? are
+ *   visible only on Linden system grids, via core's gate.
+ * - The SLapp scheme interceptor (§4): core parses
+ *   `secondlife:///app/floaterjoin/{ACTION}`; the bridge maps the
+ *   result onto its own action/effect types.
+ * - The ToS / T&C / Privacy sheets (§5): the three pinned URLs from
+ *   core. In the bridge a sheet opens in the system browser — the
+ *   bridge has no WebView2, so the WinUI 3 modal sheet (WebView2
+ *   child Window, 1024×768, 0.8 dim) is spec-only for the native
+ *   shell; the bridge records that in [LoginWindow]'s header note
+ *   and here, and never fakes a modal.
+ * - Credential prefill (§6): core's [CredentialPrefill] — the values
+ *   a valid `join/...` handoff carries into the login form, and the
+ *   remember-name/remember-password flags from
+ *   `LLPanelLogin::setCredentialFields`. The password lives only in
+ *   the form field from that moment — it is never written to
+ *   [AppConfig] (which has no password field at all), never written
+ *   to a profile, never logged (§4.3). Remember-password has no M2
+ *   effect (K-U64-4): the flag is acknowledged and dropped.
  *
  * What this file is NOT:
  * - Not a Registration API client. There is ONE endpoint, the JoinURL
@@ -49,9 +92,6 @@ import java.net.URI
  *   WinUI WebView2 navigation handler will call; [LoginWindow] wires
  *   them to the same fields the button path uses. No agent ever
  *   attempts a live join against join.secondlife.com (spec §11.6).
- * - Not a forgot-password button. The URL is deliberately UNPINNED
- *   (G-U64-1) — the button is spec-only until the official viewer's
- *   handler pins it, so it is not built here either.
  * - Zero new C-ABI names (spec §9). The login after prefill is the
  *   existing `lp_login_async` path, unchanged.
  *
@@ -59,23 +99,10 @@ import java.net.URI
  * the plaintext password in the URL. Nothing in this file logs a URL
  * or any segment of one — callers log the action kind only
  * ("close", "tos", "join", …), never the URL, never the username or
- * password from it.
+ * password from it. Core's `Join.toString` and
+ * `CredentialPrefill.toString` redact the password for the same
+ * reason (D64.4, structural no-log).
  */
-
-/** The JoinURL (settings.xml default): the one account-creation endpoint. */
-const val JOIN_URL = "https://join.secondlife.com/"
-
-/** Terms of Service URL (settings.xml default). */
-const val TERMS_OF_SERVICE_URL = "https://lindenlab.com/tos"
-
-/** Terms and Conditions URL (settings.xml default). */
-const val TERMS_AND_CONDITIONS_URL = "https://lindenlab.com/legal/second-life-terms-and-conditions"
-
-/** Privacy Policy URL (settings.xml default). */
-const val PRIVACY_POLICY_URL = "https://lindenlab.com/privacy"
-
-/** The intercepted SLapp prefix, exactly: three slashes, lowercase scheme and path. */
-const val FLOATER_JOIN_PREFIX = "secondlife:///app/floaterjoin/"
 
 /** The line the modal shows when the join page sends a malformed handoff (spec §4.2). */
 const val JOIN_REJECTED_LINE = "The account page sent a reply the viewer couldn't use."
@@ -83,6 +110,10 @@ const val JOIN_REJECTED_LINE = "The account page sent a reply the viewer couldn'
 /** The line CREATE ACCOUNT shows when this machine cannot open a browser (bridge T19). */
 const val CREATE_ACCOUNT_NO_BROWSER_LINE =
     "Account creation needs a web browser, which this PC could not open."
+
+/** The line FORGOT PASSWORD? shows when this machine cannot open a browser. */
+const val FORGOT_PASSWORD_NO_BROWSER_LINE =
+    "Password reset needs a web browser, which this PC could not open."
 
 /** The result of parsing one `secondlife:///app/floaterjoin/…` URL. Pure; covered by --selftest. */
 sealed interface FloaterJoinAction {
@@ -116,8 +147,11 @@ sealed interface FloaterJoinEffect {
     /** Open a sheet URL (ToS / T&C / Privacy) — a modal in WinUI, the system browser in the bridge. */
     data class OpenSheet(val url: String) : FloaterJoinEffect
 
-    /** Fill the login form's name + password fields (password in the field only), then close the modal. */
-    data class Prefill(val username: String, val password: String) : FloaterJoinEffect
+    /**
+     * Fill the login form from core's [CredentialPrefill] (password in
+     * the field only), then close the modal.
+     */
+    data class Prefill(val prefill: CredentialPrefill) : FloaterJoinEffect
 
     /** Close the modal (or, in the bridge, nothing — there is no modal). Persist nothing. */
     object CloseModal : FloaterJoinEffect
@@ -131,12 +165,13 @@ sealed interface FloaterJoinEffect {
 
 /**
  * The sheet URL for a sheet action, or null for anything that is not a
- * sheet action. Pure; covered by --selftest.
+ * sheet action. The URLs are core's ([JoinFlow]); the bridge holds no
+ * copy of them. Pure; covered by --selftest.
  */
 fun sheetUrlFor(action: FloaterJoinAction): String? = when (action) {
-    FloaterJoinAction.Tos -> TERMS_OF_SERVICE_URL
-    FloaterJoinAction.Tc -> TERMS_AND_CONDITIONS_URL
-    FloaterJoinAction.Privacy -> PRIVACY_POLICY_URL
+    FloaterJoinAction.Tos -> JoinFlow.TERMS_OF_SERVICE_URL
+    FloaterJoinAction.Tc -> JoinFlow.TERMS_AND_CONDITIONS_URL
+    FloaterJoinAction.Privacy -> JoinFlow.PRIVACY_POLICY_URL
     else -> null
 }
 
@@ -145,7 +180,7 @@ fun effectOf(action: FloaterJoinAction): FloaterJoinEffect = when (action) {
     FloaterJoinAction.Close -> FloaterJoinEffect.CloseModal
     FloaterJoinAction.Tos, FloaterJoinAction.Tc, FloaterJoinAction.Privacy ->
         FloaterJoinEffect.OpenSheet(sheetUrlFor(action) ?: "")
-    is FloaterJoinAction.Join -> FloaterJoinEffect.Prefill(action.username, action.password)
+    is FloaterJoinAction.Join -> FloaterJoinEffect.Prefill(CredentialPrefill(action.username, action.password))
     FloaterJoinAction.Ignored, FloaterJoinAction.NotIntercepted -> FloaterJoinEffect.Ignore
     FloaterJoinAction.Rejected -> FloaterJoinEffect.Reject
 }
@@ -153,80 +188,69 @@ fun effectOf(action: FloaterJoinAction): FloaterJoinEffect = when (action) {
 /**
  * Whether the LINKS row (CREATE ACCOUNT) is shown for a grid (spec §7):
  * visible if and only if the grid's login URL is a Linden system grid.
- * The bridge calls the base's own gate directly, so the two can never
+ * This is core's gate ([JoinFlow.isAccountCreationAvailable]) called
+ * directly — the bridge holds no copy of the rule, so the two can never
  * drift (G-U64-12). Pure; covered by --selftest (T13/T17).
  */
 fun isCreateAccountVisible(grid: Grid): Boolean =
-    LoginClient.isSecondLifeLoginServer(grid.loginUrl)
+    JoinFlow.isAccountCreationAvailable(grid)
 
 /**
- * Percent-decode one path segment (spec §4.2: decode AFTER the split).
- * `%XX` becomes the byte; a stray `%` (or a non-hex pair) stays literal,
- * so a malformed segment can never smuggle a byte it should not. `+`
- * stays a literal plus — this is a path segment, not a query string.
- * Pure; covered by --selftest (T5/T6/T14).
+ * Whether FORGOT PASSWORD? is shown for a grid: the same system-grid
+ * gate as CREATE ACCOUNT ([JoinFlow.isForgotPasswordAvailable] —
+ * `forgot_password_text` rides the same `isSystemGrid()` check in the
+ * official viewer). Pure; covered by --selftest.
  */
-fun percentDecodeSegment(segment: String): String {
-    if ('%' !in segment) return segment
-    val bytes = ByteArrayOutputStream(segment.length)
-    var i = 0
-    while (i < segment.length) {
-        val c = segment[i]
-        if (c == '%' && i + 2 < segment.length) {
-            val hi = segment[i + 1].digitToIntOrNull(16)
-            val lo = segment[i + 2].digitToIntOrNull(16)
-            if (hi != null && lo != null) {
-                bytes.write(hi * 16 + lo)
-                i += 3
-                continue
-            }
-        }
-        // Non-ASCII input bytes ride through as UTF-8; a stray '%' is literal.
-        val encoded = c.toString().toByteArray(Charsets.UTF_8)
-        bytes.write(encoded)
-        i++
-    }
-    return String(bytes.toByteArray(), Charsets.UTF_8)
-}
+fun isForgotPasswordVisible(grid: Grid): Boolean =
+    JoinFlow.isForgotPasswordAvailable(grid)
 
 /**
- * Parse one URL as a floaterjoin bridge message (spec §4.2). Split
- * first, then percent-decode each segment; `join` requires exactly two
- * segments and a non-empty username. Action names match
- * case-sensitively; the prefix must match exactly. Pure; covered by
- * --selftest (T1–T16).
+ * Parse one URL as a floaterjoin bridge message. Core ([JoinFlow.parse])
+ * does the parse; the bridge only maps the result onto its own three-way
+ * null distinction, which core deliberately does not make (core returns
+ * null for all three):
+ * - not a floaterjoin URL at all → [FloaterJoinAction.NotIntercepted]
+ *   (the URL is left alone — it may load as a page);
+ * - a floaterjoin URL whose action word is `join` but which core
+ *   refused → [FloaterJoinAction.Rejected] (missing/blank credentials
+ *   or a malformed `%` escape — the honest line, modal stays open);
+ * - anything else core refused (unknown action word, or no action
+ *   word) → [FloaterJoinAction.Ignored] (forward-safe, modal stays
+ *   open, no error line).
  *
- * One-place decision (unpinned in the official handler): a sheet/close
- * action with extra path segments after it (e.g. `close/x`) is IGNORED
- * rather than acted on — the extra segment makes the shape ambiguous,
- * and ignoring is forward-safe where acting is not.
+ * The shape check below is a classifier, not a second parser: it
+ * re-derives only the action word, from the query/fragment-stripped
+ * path, and only runs when core already said null. It never decodes a
+ * segment and never decides validity — validity is core's alone.
+ * Pure; covered by --selftest (T1–T16 + the cycle-26 divergence pins).
  */
 fun parseFloaterJoinUrl(url: String): FloaterJoinAction {
-    if (!url.startsWith(FLOATER_JOIN_PREFIX)) return FloaterJoinAction.NotIntercepted
-    val rest = url.removePrefix(FLOATER_JOIN_PREFIX)
-    val slash = rest.indexOf('/')
-    val action = if (slash < 0) rest else rest.substring(0, slash)
-    val tail = if (slash < 0) "" else rest.substring(slash + 1)
-    return when (action) {
-        "close", "tos", "tc", "privacy" -> {
-            if (tail.isNotEmpty()) return FloaterJoinAction.Ignored
-            when (action) {
-                "close" -> FloaterJoinAction.Close
-                "tos" -> FloaterJoinAction.Tos
-                "tc" -> FloaterJoinAction.Tc
-                else -> FloaterJoinAction.Privacy
-            }
+    when (val action = JoinFlow.parse(url)) {
+        JoinFlow.JoinAction.Close -> return FloaterJoinAction.Close
+        JoinFlow.JoinAction.TermsOfService -> return FloaterJoinAction.Tos
+        JoinFlow.JoinAction.TermsAndConditions -> return FloaterJoinAction.Tc
+        JoinFlow.JoinAction.Privacy -> return FloaterJoinAction.Privacy
+        is JoinFlow.JoinAction.Join -> {
+            // Core's prefill contract: the values pass through
+            // CredentialPrefill (remember-name + remember-password true,
+            // password redacted in toString) on their way to the form.
+            val prefill = action.prefill()
+            return FloaterJoinAction.Join(prefill.username, prefill.password)
         }
-        "join" -> {
-            if (tail.isEmpty()) return FloaterJoinAction.Rejected
-            val segments = tail.split('/')
-            if (segments.size != 2) return FloaterJoinAction.Rejected
-            val username = percentDecodeSegment(segments[0])
-            if (username.isEmpty()) return FloaterJoinAction.Rejected
-            FloaterJoinAction.Join(username, percentDecodeSegment(segments[1]))
-        }
-        else -> FloaterJoinAction.Ignored
+        null -> { /* Classify below. */ }
     }
+    val path = url.substringBefore('?').substringBefore('#')
+    if (path.length < 14) return FloaterJoinAction.NotIntercepted
+    if (!path.regionMatches(0, "secondlife://", 0, 13, ignoreCase = true)) {
+        return FloaterJoinAction.NotIntercepted
+    }
+    if (path[13] != '/') return FloaterJoinAction.NotIntercepted
+    val segments = path.substring(14).split('/').filter { it.isNotEmpty() }
+    if (segments.size < 2 || segments[0] != "app" || segments[1] != "floaterjoin") {
+        return FloaterJoinAction.NotIntercepted
+    }
+    if (segments.size < 3) return FloaterJoinAction.Ignored
+    return if (segments[2] == "join") FloaterJoinAction.Rejected else FloaterJoinAction.Ignored
 }
 
 /**
@@ -235,7 +259,10 @@ fun parseFloaterJoinUrl(url: String): FloaterJoinAction {
  * IF no profile with that name+grid already exists. The bridge's only
  * profile store is [AppConfig]'s single last-username slot, so "no
  * profile exists" means the stored name+grid differ from the prefill.
- * The password is never part of this decision and never persisted.
+ * Core's [CredentialPrefill.rememberName] is always true
+ * (`setCredentialFields` sets it); this function is the bridge's
+ * store-side reading of that flag, not a second copy of it. The
+ * password is never part of this decision and never persisted.
  * Pure; covered by --selftest (T18).
  */
 fun shouldRememberName(username: String, gridKey: String, config: AppConfig): Boolean =
@@ -251,10 +278,19 @@ fun createAccountUnavailableLine(desktopBrowseSupported: Boolean): String? =
     if (desktopBrowseSupported) null else CREATE_ACCOUNT_NO_BROWSER_LINE
 
 /**
+ * The status line FORGOT PASSWORD? shows when the system browser
+ * cannot be opened, or null when a browser open is available. Pure;
+ * covered by --selftest.
+ */
+fun forgotPasswordUnavailableLine(desktopBrowseSupported: Boolean): String? =
+    if (desktopBrowseSupported) null else FORGOT_PASSWORD_NO_BROWSER_LINE
+
+/**
  * Open a URL in the system browser — the bridge's honest fallback for
- * the join page and the sheets, which have no WebView2 here. Returns
- * false when the desktop cannot browse (headless, unsupported). Never
- * logs the URL (spec §3.2 no-log rule: no URL ever reaches the log).
+ * the join page, the sheets, and the password-reset page, which have
+ * no WebView2 here. Returns false when the desktop cannot browse
+ * (headless, unsupported). Never logs the URL (spec §3.2 no-log rule:
+ * no URL ever reaches the log).
  */
 fun openInBrowser(url: String): Boolean {
     if (!Desktop.isDesktopSupported()) return false
