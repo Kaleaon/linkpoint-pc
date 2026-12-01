@@ -937,7 +937,8 @@ object SelfTest {
                 }
             }
             val signalingPosts = java.util.concurrent.CopyOnWriteArrayList<String>()
-            fun voiceHttpFor(serverType: String, parcelType: String = "webrtc") = object : app.linkpoint.core.net.Http {
+            fun voiceHttpFor(serverType: String?, parcelType: String = "webrtc", seedAnswers: Boolean = true) =
+                object : app.linkpoint.core.net.Http {
                 override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
                     app.linkpoint.core.net.HttpResponse(404, ByteArray(0))
 
@@ -945,6 +946,11 @@ object SelfTest {
                     url: String, body: ByteArray, contentType: String,
                     headers: Map<String, String>, timeoutMs: Int,
                 ): app.linkpoint.core.net.HttpResponse {
+                    // A region that never answers its seed cap: the
+                    // features fetch fails and the gate stays Unknown.
+                    if (url.endsWith("/seed") && !seedAnswers) {
+                        return app.linkpoint.core.net.HttpResponse(404, ByteArray(0))
+                    }
                     val reply: Map<String, Any?> = when {
                         url.endsWith("/parcel") -> mapOf(
                             "parcel_local_id" to 42,
@@ -965,7 +971,11 @@ object SelfTest {
                             emptyMap()
                         }
                         url.endsWith("/seed") -> mapOf(
-                            "SimulatorFeatures" to mapOf("VoiceServerType" to serverType),
+                            // A null server type means the region's
+                            // features map carries NO VoiceServerType key
+                            // at all — the Pailistia shape.
+                            "SimulatorFeatures" to if (serverType == null) emptyMap<String, Any?>()
+                            else mapOf("VoiceServerType" to serverType),
                         )
                         else -> emptyMap()
                     }
@@ -1071,6 +1081,79 @@ object SelfTest {
             )
             kotlinx.coroutines.runBlocking { vivoxController.leave() }
             vivoxScope.cancel()
+
+            // The Pailistia case, exactly: the parcel offers a channel,
+            // but the region advertises NO voice server type at all (the
+            // VoiceServerType key is absent from SimulatorFeatures).
+            // Under the old strict gate this refused the join; under the
+            // viewer 26.5.1 rule any fetched features map selects
+            // WebRTC, so the gate opens and the join proceeds.
+            val pailistiaScope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+            )
+            val pailistiaController = app.linkpoint.core.voice.VoiceController(voiceHttpFor(null), pailistiaScope) { provCaps }
+            val pailistiaEngine = FakeVoiceEngine()
+            pailistiaController.engine = pailistiaEngine
+            kotlinx.coroutines.runBlocking { pailistiaController.onRegionEntered("https://sim.test/seed") }
+            check(
+                "voice plumbing: gate opens when the region advertises no voice type (Pailistia)",
+                pailistiaController.availability.value == app.linkpoint.core.voice.VoiceAvailability.WebRtc,
+            )
+            kotlinx.coroutines.runBlocking { pailistiaController.joinLocal() }
+            check(
+                "voice plumbing: join proceeds on a typeless region whose parcel offers WebRTC",
+                waitUntil(3000) {
+                    pailistiaController.state.value == app.linkpoint.core.voice.VoiceSessionState.CONNECTED &&
+                        pailistiaEngine.peers.size == 1
+                },
+                "state=${pailistiaController.state.value} peers=${pailistiaEngine.peers.size} failure=${pailistiaController.failure.value}",
+            )
+            kotlinx.coroutines.runBlocking { pailistiaController.leave() }
+            pailistiaScope.cancel()
+
+            // An empty VoiceServerType value defaults to WebRTC the
+            // same way (the viewer's getVoiceModule default) — the
+            // gate row the core test pins as fromFeatures("").
+            val emptyTypeScope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+            )
+            val emptyTypeController = app.linkpoint.core.voice.VoiceController(voiceHttpFor(""), emptyTypeScope) { provCaps }
+            emptyTypeController.engine = FakeVoiceEngine()
+            kotlinx.coroutines.runBlocking { emptyTypeController.onRegionEntered("https://sim.test/seed") }
+            check(
+                "voice plumbing: gate opens when the region advertises an empty voice type",
+                emptyTypeController.availability.value == app.linkpoint.core.voice.VoiceAvailability.WebRtc,
+            )
+            emptyTypeScope.cancel()
+
+            // A region whose seed cap never answers SimulatorFeatures
+            // leaves the gate Unknown (not Unavailable), and the join
+            // still proceeds: Unknown lets the parcel check and the
+            // provisioning answer decide.
+            val silentScope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+            )
+            val silentController = app.linkpoint.core.voice.VoiceController(
+                voiceHttpFor("webrtc", seedAnswers = false), silentScope,
+            ) { provCaps }
+            val silentEngine = FakeVoiceEngine()
+            silentController.engine = silentEngine
+            kotlinx.coroutines.runBlocking { silentController.onRegionEntered("https://sim.test/seed") }
+            check(
+                "voice plumbing: a region that never answers features stays Unknown, not Unavailable",
+                silentController.availability.value == app.linkpoint.core.voice.VoiceAvailability.Unknown,
+            )
+            kotlinx.coroutines.runBlocking { silentController.joinLocal() }
+            check(
+                "voice plumbing: join proceeds from Unknown when the parcel offers WebRTC",
+                waitUntil(3000) {
+                    silentController.state.value == app.linkpoint.core.voice.VoiceSessionState.CONNECTED &&
+                        silentEngine.peers.size == 1
+                },
+                "state=${silentController.state.value} peers=${silentEngine.peers.size} failure=${silentController.failure.value}",
+            )
+            kotlinx.coroutines.runBlocking { silentController.leave() }
+            silentScope.cancel()
 
             // The strict check that remains: a parcel whose OWN voice
             // report is not WebRTC refuses the join before any peer is
