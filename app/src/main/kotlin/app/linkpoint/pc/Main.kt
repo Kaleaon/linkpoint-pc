@@ -701,6 +701,23 @@ class SessionWindow(
     private val motionPhaseOutField = JTextField("1.0", 6).apply { isEnabled = false }
     private val motionRegionCrossingField = JTextField("1.0", 6).apply { isEnabled = false }
 
+    // Asset streaming (U-69, mirror cycle 28): the streaming +
+    // priority half only — Settings · 4030 NETWORK gains no new
+    // rows (spec §6/§9: the bandwidth row's honest line gains the
+    // streaming pointer sentence, nothing else), so this bridge
+    // section is LABELS ONLY: the verbatim on-demand honest-limit
+    // sentence, the M2 card state (counts live in the WinUI shell;
+    // budget + on-demand rows NOT CONNECTED until the U-69 base
+    // claims land), and the no-file / no-computation rules. NO
+    // controls, NO Apply button, NO file is written — the shell
+    // does not compute virtual sizes, sort a queue, or simulate a
+    // pump in M2 (D-U69-4), and there is no base surface to push to
+    // (the §8 C-ABI names are proposals only, freeze 152 stands).
+    // The Diagnostics · 5020 STREAMING card, the Cache rows, and
+    // the M3 streaming pill stay spec-only for the WinUI 3 shell;
+    // the LOD half lives in MeshLod.kt / LodUi.kt (cycles 13/14).
+    // The bridge has no Filament view, so no live tick is wired here.
+
     // Interface language (U-63, mirror cycle 24): the language picker
     // — Settings · 4030 LANGUAGE. The picker is LIVE in the bridge:
     // Apply writes the per-account store, then pushes the preference
@@ -1283,6 +1300,23 @@ class SessionWindow(
         srow(65, shadowRow)
         srow(66, shadowDetailApplyButton)
         srow(67, JLabel("Applies to the 3D view on the next light sync and is saved for this account. The bridge renders no shadow maps — this gates the winner selection only."))
+
+        // ---- Settings tab: asset streaming (U-69, mirror cycle 28) ------------------------
+        // The tenth Settings tab section — labels only, no controls.
+        // The WinUI spec adds NO Settings rows (§6/§9): the NETWORK
+        // bandwidth row keeps its honest line (gains the streaming
+        // pointer sentence) and the Cache rows keep theirs. The
+        // Diagnostics · 5020 STREAMING detail card is the M2-live
+        // surface in the WinUI shell; the bridge has no Diagnostics
+        // tab, so this section carries the spec's honest lines
+        // verbatim instead of a second card. No file is written, no
+        // priority is computed here, no rate or ETA is shown anywhere.
+        srow(68, JLabel("Asset streaming (U-69)"))
+        srow(69, JLabel(STREAMING_ON_DEMAND_HONEST_LIMIT))
+        srow(70, JLabel("Diagnostics · 5020 shows the queue: counts live in the WinUI shell, the frame-budget and on-demand rows stay NOT CONNECTED until the U-69 base claims land. No rate, no ETA, no percentage anywhere."))
+        srow(71, JLabel(STREAMING_NETWORK_POINTER_LINE))
+        srow(72, JLabel("On-demand fetch (drag-drop / double-click) is contract-only in M2 — no drag handle, no fetch button. The M3 streaming pill reads \"STREAMING n pending\" and opens Diagnostics."))
+        srow(73, JLabel("No file is written, no priority is computed here — the card displays the base's numbers; where the base has none yet, it says so."))
         val settingsTab = JPanel(BorderLayout())
         settingsTab.add(settingsForm, BorderLayout.NORTH)
         tabs.addTab("Settings", settingsTab)

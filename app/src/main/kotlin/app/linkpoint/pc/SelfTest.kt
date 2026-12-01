@@ -4077,6 +4077,161 @@ object SelfTest {
             clampZToFloor(20.0, 25.0) == 25.0 && clampZToFloor(30.0, 25.0) == 30.0 &&
                 clampZToCeiling(5000.0, 4096.0) == 4096.0 && clampZToCeiling(100.0, 4096.0) == 100.0)
 
+        // ---- U-69: smooth asset streaming, priority + LOD — STREAMING/PRIORITY half only (bridge-app piece; no network) ----
+        // Scripted vectors only (spec §10 T1–T20). No live streaming leg
+        // is claimed: the base has no priority surface yet (0
+        // updatePriority / virtualSize / BOOST_ hits in commonMain at
+        // base 3062b74; TextureFetcher + SculptFetcher unwired,
+        // K-U69-1), and the §8 C-ABI names are proposals only — the
+        // functions below are the pure model the base claim consumes.
+        // Goldens recomputed this cycle via system python3 and matched
+        // exactly. The LOD half is NOT re-checked here — T15 calls the
+        // landed MeshLod resolver (cycles 13/14) as a cross-check only.
+        val u69texId = "00000000-0000-4000-8000-000000000001"
+        val u69meshId = "00000000-0000-4000-8000-000000000002"
+        // T1 — virtual-size ordering: B completes first; queue order
+        // beats arrival order and beats asset size.
+        check("u69 T1: virtual size is on-screen pixel area — 1024 drawn at 256 is 65,536 px, 512 drawn at 512 is 262,144 px",
+            virtualSize(256, 256) == 65_536L && virtualSize(512, 512) == 262_144L)
+        check("u69 T1: queue order beats arrival order — the 262,144 px texture outranks the 65,536 px one whatever arrived first",
+            compareStreamingPriority(65_536L, StreamingBoost.WORLD, 262_144L, StreamingBoost.WORLD) == -1 &&
+                compareStreamingPriority(262_144L, StreamingBoost.WORLD, 65_536L, StreamingBoost.WORLD) == 1)
+        // T2 — distance scaling: twice the distance quarters the area.
+        check("u69 T2: distance doubles — projected area quarters (1/d²); no separate distance priority exists",
+            virtualSizeAtDistance(262_144L, 2.0) == 65_536L &&
+                virtualSizeAtDistance(262_144L, 1.0) == 262_144L)
+        // T3 — boost ordering: boost breaks ties, never overrides size.
+        check("u69 T3: equal virtual size — ON_DEMAND > AVATAR > UI > WORLD; a world texture at 262,144 px still outranks an avatar texture at 65,536 px",
+            compareStreamingPriority(65_536L, StreamingBoost.AVATAR, 65_536L, StreamingBoost.WORLD) == 1 &&
+                compareStreamingPriority(65_536L, StreamingBoost.ON_DEMAND, 65_536L, StreamingBoost.AVATAR) == 1 &&
+                compareStreamingPriority(65_536L, StreamingBoost.UI, 65_536L, StreamingBoost.WORLD) == 1 &&
+                compareStreamingPriority(65_536L, StreamingBoost.AVATAR, 262_144L, StreamingBoost.WORLD) == -1 &&
+                compareStreamingPriority(65_536L, StreamingBoost.AVATAR, 65_536L, StreamingBoost.AVATAR) == 0)
+        // T4 — discard levels are halving counts, never pixel counts.
+        check("u69 T4: discard levels — 1024→512 is 1, →256 is 2, →128 is 3; 2048→512 is 2; 512→512 is 0",
+            discardLevel(1024, 512) == 1 && discardLevel(1024, 256) == 2 && discardLevel(1024, 128) == 3 &&
+                discardLevel(2048, 512) == 2 && discardLevel(512, 512) == 0)
+        // T5 — frame budget: 8 ms at 2 ms/request serves 4 per frame; a 200-texture burst needs ≥ 50 frames.
+        check("u69 T5: frame budget — 8 ms at 2 ms/request serves 4 per pump; a 200-texture burst needs 50 frames to drain",
+            frameBudgetRequests(8.0, 2.0) == 4 && framesToDrain(200, 4) == 50 &&
+                frameBudgetRequests(0.0, 2.0) == 0 && framesToDrain(200, 0) == Int.MAX_VALUE)
+        // T6 — on-demand cap: 1 of the texture gate's 2 slots; the scene queue always keeps ≥ 1 slot.
+        check("u69 T6: on-demand cap is gate minus one — gate 2 gives cap 1, the scene queue always keeps a slot",
+            onDemandCap(TEXTURE_GATE_SLOTS) == ON_DEMAND_CAP && onDemandCap(2) == 1 && onDemandCap(1) == 0)
+        // T7 — mesh LOD bytes: header + lowest LOD only, 4,352 B of a 512 KiB asset = 0.83%.
+        check("u69 T7: mesh LOD fetch — header 256 B + lowest LOD 4 KiB is 4,352 B of a 512 KiB asset, 0.83%",
+            meshLodFetchBytes(256, 4096) == 4_352L && meshLodFetchPercent(4_352L, 512L * 1024L) == 0.83)
+        // T8 — reprioritization: B overtakes A as the camera turns; A is demoted, not lost.
+        check("u69 T8: reprioritization — A at 100,000 outranks B at 90,000; A fallen to 1,000 loses to B risen to 90,000",
+            compareStreamingPriority(100_000L, StreamingBoost.WORLD, 90_000L, StreamingBoost.WORLD) == 1 &&
+                compareStreamingPriority(1_000L, StreamingBoost.WORLD, 90_000L, StreamingBoost.WORLD) == -1)
+        // T9 — demotion is delay: no priority fall ever drops a request.
+        check("u69 T9: demotion is delay — a demoted request is never cancelled for falling in priority",
+            !isStreamingCancellationAllowed(StreamingCancelReason.DEMOTION))
+        // T10 — U-60 gate: fetching off shows the gate line, and on-demand returns the gate outcome.
+        check("u69 T10: U-60 gate — the card shows the gate line, not zeros pretending to be a quiet queue",
+            StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, true, true).gateLine() == STREAMING_GATE_LINE &&
+                StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).gateLine() == null)
+        check("u69 T10: U-60 gate — an on-demand call with noAssetFetch on returns the gate outcome",
+            onDemandOutcome(u69texId, StreamingAssetKind.TEXTURE, emptySet(), ON_DEMAND_CAP, true, false) ==
+                OnDemandOutcome.GATE_OFF)
+        // T11 — off-screen: virtual size 0 is lowest priority, never dropped while the object is in the region.
+        check("u69 T11: off-screen — virtual size 0 is lowest priority, and off-screen is never a cancellation",
+            virtualSize(0, 0) == 0L &&
+                compareStreamingPriority(0L, StreamingBoost.WORLD, 1_000L, StreamingBoost.WORLD) == -1 &&
+                !isStreamingCancellationAllowed(StreamingCancelReason.OFF_SCREEN))
+        // T12/T13 — cache-first + failure remembered: the pending count excludes cached and failed ids.
+        check("u69 T12/T13: cache-first and failure remembered — pending excludes cached and failed ids",
+            visiblePending(setOf("a", "b", "c"), setOf("b"), setOf("c")) == setOf("a") &&
+                visiblePending(setOf("a", "b"), emptySet(), emptySet()) == setOf("a", "b"))
+        // T14 — release after upload: release drops decoded pixels; a later request re-fetches.
+        check("u69 T14: release after upload — the released id leaves the cache and is fetched again only if requested again",
+            afterRelease(setOf("a", "b"), "a") == setOf("b") && afterRelease(setOf("a"), "a").isEmpty())
+        // T15 — mesh upgrade on approach, resolver cross-check: the
+        // d=29/d=28 flip pair matches lod-ui-spec §11 T5 exactly.
+        check("u69 T15: resolver cross-check — radius 1, factor 1: d=100 → 0, d=29 → 0, d=28 → 1, d=12 → 2, d=4 → 3",
+            MeshLod.selectDetail(100f, 1f) == 0 && MeshLod.selectDetail(29f, 1f) == 0 &&
+                MeshLod.selectDetail(28f, 1f) == 1 && MeshLod.selectDetail(12f, 1f) == 2 &&
+                MeshLod.selectDetail(4f, 1f) == 3)
+        // T16 — region-leave is the only cancellation the design allows.
+        check("u69 T16: region-leave is the only cancel — demotion, off-screen and user cancel are all refused",
+            isStreamingCancellationAllowed(StreamingCancelReason.REGION_LEAVE) &&
+                !isStreamingCancellationAllowed(StreamingCancelReason.DEMOTION) &&
+                !isStreamingCancellationAllowed(StreamingCancelReason.OFF_SCREEN) &&
+                !isStreamingCancellationAllowed(StreamingCancelReason.USER))
+        // T17 — staleness: a snapshot older than 10 s shows "—" on every row with the card-level line.
+        check("u69 T17: staleness — 10 s is fresh, past 10 s is stale, with the card-level stale line",
+            !isStreamingSnapshotStale(10.0) && isStreamingSnapshotStale(10.5) &&
+                streamingStaleLine(12) == "streaming data stale — last update 12s ago")
+        // T18 — burst size: 200 textures × avg 256 KiB = 50.0 MiB (illustrative — the arithmetic that makes the queue necessary).
+        check("u69 T18: burst size — 200 textures at 256 KiB average is 52,428,800 bytes, 50.0 MiB",
+            burstBytes(200, 256L * 1024L) == 52_428_800L &&
+                burstBytes(200, 256L * 1024L).toDouble() / (1024.0 * 1024.0) == 50.0)
+        // T19 — requested vs decoded discard, separately: decoded coarser than requested is mid-refinement, not broken.
+        check("u69 T19: requested vs decoded discard — decoded coarser than requested is mid-refinement, equal is arrived, missing is unknown",
+            refinementState(StreamingTopWaiting(u69texId, StreamingAssetKind.TEXTURE, 65_536L, 2, 3)) ==
+                RefinementState.MID_REFINEMENT &&
+                refinementState(StreamingTopWaiting(u69texId, StreamingAssetKind.TEXTURE, 65_536L, 2, 2)) ==
+                RefinementState.ARRIVED &&
+                refinementState(StreamingTopWaiting(u69texId, StreamingAssetKind.TEXTURE, 65_536L, null, null)) ==
+                RefinementState.UNKNOWN &&
+                refinementState(null) == RefinementState.UNKNOWN)
+        // T20 — pill count: 12 + 5 + 3 + 0 = 20.
+        check("u69 T20: pill count — 12 textures + 5 meshes + 3 materials + 0 sculpts reads \"STREAMING 20 pending\"",
+            StreamingSnapshot(12, 5, 3, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).pendingTotal() == 20 &&
+                StreamingSnapshot(12, 5, 3, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).pillText() ==
+                "STREAMING 20 pending" &&
+                StreamingSnapshot(12, 5, 3, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).isPillVisible(true) &&
+                !StreamingSnapshot(12, 5, 3, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).isPillVisible(false) &&
+                StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).pillText() == null)
+        // Snapshot honesty (§3.2): "—" before the first real arrival, never a zero that means "measured zero".
+        check("u69 honesty: before the first arrival every row is \"—\"; after arrival a zero is a real zero",
+            StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, false).displayCount(0) == "—" &&
+                StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, false).displayBytes() == "—" &&
+                StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).displayCount(0) == "0" &&
+                StreamingSnapshot(5, 0, 0, 0, 1234L, null, null, 0, 0, ON_DEMAND_CAP, false, true).displayCount(5) == "5" &&
+                StreamingSnapshot(5, 0, 0, 0, 1234L, null, null, 0, 0, ON_DEMAND_CAP, false, true).displayBytes() == "1234")
+        check("u69 honesty: budget is \"—\" until the pump lands; top-waiting is \"—\" when the queue is empty, else short id · kind · size",
+            StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).displayBudgetMs() == "—" &&
+                StreamingSnapshot(0, 0, 0, 0, 0L, null, 8, 0, 0, ON_DEMAND_CAP, false, true).displayBudgetMs() == "8" &&
+                StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).displayTopWaiting() == "—" &&
+                StreamingSnapshot(1, 0, 0, 0, 0L, StreamingTopWaiting(u69texId, StreamingAssetKind.TEXTURE, 65_536L, null, null), null, 0, 0, ON_DEMAND_CAP, false, true).displayTopWaiting() == "00000000… · texture · 65536 px")
+        // Verbatim lines (spec §3.1/§4/§9 — byte-identical, no paraphrase, no softening).
+        check("u69 verbatim: the on-demand honest-limit sentence is verbatim",
+            STREAMING_ON_DEMAND_HONEST_LIMIT == "On-demand fetch jumps the queue; it cannot make the grid serve faster.")
+        check("u69 verbatim: the budget row's honest line is verbatim",
+            STREAMING_BUDGET_NOT_CONNECTED_LINE == "Frame-budget pump arrives with the priority queue (U-69 base claim)")
+        check("u69 verbatim: the NETWORK pointer sentence is verbatim",
+            STREAMING_NETWORK_POINTER_LINE == "Maximum Bandwidth stays DISABLED — the streaming card on Diagnostics · 5020 shows the queue until the bandwidth-adaptation claim lands.")
+        check("u69 verbatim: the Cache pointer sentence is verbatim",
+            STREAMING_CACHE_POINTER_LINE == "Streaming priority for these rows is the U-69 surface; the rows themselves stay NOT CONNECTED until their fetchers are wired.")
+        // Capabilities (§8.1): all eight keys false in M2 — the milestone-true rule, never true when only specced.
+        check("u69 M2: all eight streaming capabilities are false — the settings key is \"streaming\"",
+            StreamingCapabilities.m2().allFalse() && STREAMING_CAPABILITIES_KEY == "streaming" &&
+                streamingCapabilitiesJson(StreamingCapabilities.m2()) ==
+                "{ \"priority_queue\": false, \"live_reprioritization\": false, \"on_demand\": false, " +
+                "\"discard_refinement\": false, \"frame_budget_pump\": false, \"persistent_cache\": false, " +
+                "\"bandwidth_adaptation\": false, \"mesh_lod_fetch\": false }")
+        // On-demand contract (§4/§8.3): one-shot, idempotent, textures only, M2 contract-only, cap-bound.
+        check("u69 on-demand: malformed id, gate, M2, non-texture, in-flight, cap-full and clean cases each return their own outcome",
+            onDemandOutcome("not-a-uuid", StreamingAssetKind.TEXTURE, emptySet(), ON_DEMAND_CAP, false, false) ==
+                OnDemandOutcome.INVALID_ID &&
+                onDemandOutcome(u69texId, StreamingAssetKind.TEXTURE, emptySet(), ON_DEMAND_CAP, false, true) ==
+                OnDemandOutcome.UNSUPPORTED_M2 &&
+                onDemandOutcome(u69meshId, StreamingAssetKind.MESH, emptySet(), ON_DEMAND_CAP, false, false) ==
+                OnDemandOutcome.UNSUPPORTED_NON_TEXTURE &&
+                onDemandOutcome(u69texId, StreamingAssetKind.TEXTURE, setOf(u69texId), ON_DEMAND_CAP, false, false) ==
+                OnDemandOutcome.ALREADY_IN_FLIGHT &&
+                onDemandOutcome(u69texId, StreamingAssetKind.TEXTURE, setOf(u69meshId), ON_DEMAND_CAP, false, false) ==
+                OnDemandOutcome.BUSY_CAP_FULL &&
+                onDemandOutcome(u69texId, StreamingAssetKind.TEXTURE, emptySet(), ON_DEMAND_CAP, false, false) ==
+                OnDemandOutcome.QUEUED)
+        // Frame contract (§5.1/§7): one lp_streaming_tick() per rendered frame, no now argument — the bridge has no live tick.
+        check("u69 M2: the frame contract is one lp_streaming_tick() per rendered frame with no now argument — and the bridge has no live tick",
+            StreamingFrameContract.TICK_NAME == "lp_streaming_tick" &&
+                !StreamingFrameContract.hasLiveTick() &&
+                StreamingFrameContract.contractLine().contains("no now argument"))
+
             // hs_err_pid18096.log (Nov 30, 2026): freeing a JAWT surface
             // that was never created segfaults natively — the dispose
             // gate is the decision table that prevents it.
