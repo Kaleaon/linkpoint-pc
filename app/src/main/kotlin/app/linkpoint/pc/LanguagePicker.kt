@@ -39,12 +39,18 @@ import java.io.File
  * - The preference-change path, as pure helpers the selftest pins:
  *   the cap POST body shape ([agentLanguagePostBody] — the exact
  *   two keys the core's `updateAgentLanguage()` POSTs, grid code
- *   first subtag) and the purge condition
+ *   first subtag), the purge condition
  *   ([languageChangeNeedsPurge] — the core sets the flag only when
- *   the resolved language actually changes). The live call itself
- *   is the core's: the bridge calls
+ *   the resolved language actually changes), and the public-only
+ *   re-POST decision ([languageApplyNeedsRepost] — the core posts
+ *   only on a resolved-language change, so after a public-only flip
+ *   the shell calls `updateAgentLanguage()` itself, D-U63-C4;
+ *   mirror cycle 27 closes the K-LANG-9 / O-U63-C6 bridge gap).
+ *   The live call itself is the core's: the bridge calls
  *   `session.updateLanguagePreference(pref)` on Apply and the core
- *   launches the POST; the bridge never POSTs to the cap itself.
+ *   launches the POST; the bridge never POSTs to the cap itself —
+ *   except the re-POST, which is a call to the core's
+ *   `updateAgentLanguage()`, not a POST of its own.
  * - The WinUI .resw catalogue position: the generated files under
  *   `winui/Strings/<lang>/Resources.resw` (en/fr/ja, one
  *   `Resources.resw` per catalogue code) and the generator
@@ -126,8 +132,13 @@ fun pickerIndexForPreference(options: List<LanguagePickerOption>, preference: La
  * pin the shape without a live session. The bridge never POSTs this
  * itself; the core does, after login / region change / preference
  * change. Returns false from the core when the region does not
- * offer the cap (OpenSim 0.9.3.0 does not) — the grid keeps the
- * last language either way; a failed POST is silent by design.
+ * offer the cap or the POST fails — the grid keeps the last language
+ * either way; a failed POST is silent by design. (The old KDoc line
+ * "OpenSim 0.9.3.0 does not" was stale — the U-63 live leg proved
+ * OpenSim 0.9.3.0 DOES offer `UpdateAgentLanguage` once requested;
+ * K-LANG-3. The same stale sentence still stands in the core's
+ * `ViewerSession.kt:2222–2223` KDoc — the base-seed fix, not this
+ * file's.)
  */
 fun agentLanguagePostBody(resolvedLanguage: String, languageIsPublic: Boolean): Map<String, Any?> =
     mapOf(
@@ -144,6 +155,41 @@ fun agentLanguagePostBody(resolvedLanguage: String, languageIsPublic: Boolean): 
  */
 fun languageChangeNeedsPurge(oldResolved: String, newResolved: String): Boolean =
     newResolved != oldResolved
+
+/**
+ * Whether the shell must force a re-POST of the agent language after
+ * an Apply (D-U63-C4, spec §5 step 4): the core's
+ * `updateLanguagePreference` launches the `UpdateAgentLanguage` POST
+ * only when the RESOLVED language changes, so a flip of
+ * `language_is_public` alone never reaches the grid unless the shell
+ * calls `updateAgentLanguage()` itself. True exactly when the
+ * resolved language is unchanged but the public flag changed.
+ * Pure — mirrors the core's condition; covered by --selftest (T10).
+ * Mirror cycle 27 closes the K-LANG-9 / O-U63-C6 bridge gap: before
+ * this cycle the bridge never re-POSTed on a public-only flip.
+ */
+fun languageApplyNeedsRepost(
+    oldPreference: LanguagePreference,
+    newPreference: LanguagePreference,
+    systemLang: String,
+): Boolean {
+    val oldResolved = LanguageResolver.resolve(oldPreference.language, systemLang)
+    val newResolved = LanguageResolver.resolve(newPreference.language, systemLang)
+    return newResolved == oldResolved && newPreference.languageIsPublic != oldPreference.languageIsPublic
+}
+
+/**
+ * The status line's grid half (spec §3, K-LANG-5): with a live
+ * session the core launches the POST on a resolved-language change
+ * (and the re-POST on a public-only flip), so the grid is told now;
+ * pre-login there is no session to tell, so the grid is told when
+ * you connect. Pure; covered by --selftest (T11/T12).
+ */
+fun languageStatusGridLine(inSession: Boolean): String =
+    if (inSession) "The grid is told now." else "The grid is told when you connect."
+
+/** The purge-pending line (spec §3, D-LANG-6): shown only while the purge flag reads 1, never claiming a purge happened. */
+const val LANGUAGE_PURGE_LINE = "Names will re-translate on next start."
 
 /** The Settings section's honest line (verbatim in the selftest): the bridge chrome stays English; the preference is what this sets. */
 const val LANGUAGE_HONEST_LINE =

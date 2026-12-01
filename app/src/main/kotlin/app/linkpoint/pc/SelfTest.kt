@@ -4249,6 +4249,33 @@ object SelfTest {
             LANGUAGE_HONEST_LINE ==
                 "Sets the interface language for the core and the future WinUI shell. " +
                 "This bridge window stays in English — its own labels are not retranslated yet.")
+        // Mirror cycle 27 (WinUI 3 LANGUAGE section spec): the re-POST
+        // decision, the purge line, and the status grid line (T10–T12).
+        check("u63: a public-only flip needs the shell re-POST (D-U63-C4) — the core alone would not POST",
+            languageApplyNeedsRepost(
+                LanguagePreference(language = "en", languageIsPublic = true),
+                LanguagePreference(language = "en", languageIsPublic = false), "en-US",
+            ) &&
+                languageApplyNeedsRepost(
+                    LanguagePreference(language = "default", languageIsPublic = true),
+                    LanguagePreference(language = "fr", languageIsPublic = false), "fr-FR",
+                ) &&
+                !languageApplyNeedsRepost(
+                    LanguagePreference(language = "en", languageIsPublic = true),
+                    LanguagePreference(language = "fr", languageIsPublic = true), "en-US",
+                ) &&
+                !languageApplyNeedsRepost(
+                    LanguagePreference(language = "en", languageIsPublic = true),
+                    LanguagePreference(language = "en", languageIsPublic = true), "en-US",
+                ))
+        check("u63: the re-POST body carries the resolved language with the flipped public flag (T10)",
+            agentLanguagePostBody("en", false) ==
+                mapOf("language" to "en", "language_is_public" to false))
+        check("u63: the purge line is verbatim and claims no purge — shown only while the flag reads 1 (D-LANG-6)",
+            LANGUAGE_PURGE_LINE == "Names will re-translate on next start.")
+        check("u63: the status grid line is 'told now' in-session, 'told when you connect' pre-login (K-LANG-5)",
+            languageStatusGridLine(true) == "The grid is told now." &&
+                languageStatusGridLine(false) == "The grid is told when you connect.")
 
         println("================================")
         return if (failures == 0) {

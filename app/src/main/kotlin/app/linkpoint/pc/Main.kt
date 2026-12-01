@@ -713,6 +713,13 @@ class SessionWindow(
     private val languagePickerBox = JComboBox<String>()
     private val languagePublicBox = JCheckBox("Share my language with scripts (llGetAgentLanguage)")
     private val languageApplyButton = JButton("Apply language settings")
+    // The purge-pending line (U-63, mirror cycle 27, D-LANG-6): shown
+    // only while the cache-purge flag reads 1 — "Names will
+    // re-translate on next start." — never claiming a purge happened.
+    // The bridge holds no inventory-name cache, so the flag is cleared
+    // at login with nothing to purge; the line still shows the pending
+    // state honestly while the flag is set.
+    private val languagePurgeLabel = JLabel(LANGUAGE_PURGE_LINE)
 
     // Text mode tab (U-60): the object/landmark/gesture verb UI —
     // created in show().
@@ -1238,7 +1245,18 @@ class SessionWindow(
         srow(59, languagePickerBox)
         srow(60, languagePublicBox)
         srow(61, languageApplyButton)
-        srow(62, JLabel(LANGUAGE_SCOPE_LINE))
+        // Row 62 carries the scope line and, underneath it, the
+        // purge-pending line — one row, so no later section is
+        // renumbered. The purge line is visible only while the flag
+        // reads 1 (D-LANG-6); the stored preference at build time
+        // decides its initial state.
+        val languageScopePanel = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            add(JLabel(LANGUAGE_SCOPE_LINE))
+            add(languagePurgeLabel)
+        }
+        languagePurgeLabel.isVisible = storedLanguage.purgeCacheOnNextStartup
+        srow(62, languageScopePanel)
 
         // ---- Settings tab: shadow detail (design §6, E-3 spot shadows, mirror cycle 25) ------------------------
         // The ninth Settings tab section — Settings · 4030 GRAPHICS.
@@ -2140,8 +2158,20 @@ class SessionWindow(
      * account, and push it to the live session. The core sets the
      * purge flag when the resolved language changes and launches
      * the UpdateAgentLanguage POST; the bridge never POSTs to the
-     * cap itself. The status line names the resolved catalogue,
-     * never the raw picker label — the stored value is the code.
+     * cap itself — except the re-POST: the core posts only on a
+     * resolved-language change, so after a public-only flip the
+     * bridge calls `session.updateAgentLanguage()` itself (D-U63-C4;
+     * mirror cycle 27 closes the K-LANG-9 / O-U63-C6 gap). The
+     * per-account file is re-saved after the setter so the flag the
+     * core set survives in the file until a shell clears it (the
+     * cycle-24 order saved only the pre-setter value, so the flag
+     * never survived a restart). The status line names the resolved
+     * catalogue, never the raw picker label — the stored value is
+     * the code — and its grid half is "told now" with a live session,
+     * "told when you connect" pre-login (K-LANG-5). The purge line
+     * shows only while the flag reads 1 (D-LANG-6). This is the
+     * section's own Apply (D-LANG-3): the bridge has no SAVE CHANGES
+     * the language write could piggyback on.
      */
     private fun applyLanguageSettingsFromUi() {
         val prefs = AppConfig.load()
@@ -2151,11 +2181,21 @@ class SessionWindow(
             language = code,
             languageIsPublic = languagePublicBox.isSelected,
         )
+        val oldPreference = session.languagePreference.value
         LanguagePreferenceStore.savePreference(preference, prefs.gridKey, prefs.username)
         session.updateLanguagePreference(preference)
+        // Persist the value the core now holds — including the purge
+        // flag it set on a resolved-language change — so the flag
+        // survives in the per-account file until a shell clears it.
+        LanguagePreferenceStore.savePreference(session.languagePreference.value, prefs.gridKey, prefs.username)
+        // Public-only flip (D-U63-C4): the core alone would not POST.
+        if (languageApplyNeedsRepost(oldPreference, preference, systemLanguage())) {
+            appScope.launch { session.updateAgentLanguage() }
+        }
+        languagePurgeLabel.isVisible = session.languagePreference.value.purgeCacheOnNextStartup
         val resolved = LanguageResolver.resolve(code, systemLanguage())
         statusLabel.text = "Interface language saved for this account — ${LanguageResolver.nativeName(resolved)} " +
-            "($resolved). The grid is told when you connect; this bridge window stays in English."
+            "($resolved). ${languageStatusGridLine(session.selfId != null)} this bridge window stays in English."
     }
 
     /**
