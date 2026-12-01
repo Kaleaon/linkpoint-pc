@@ -464,6 +464,21 @@ class SessionWindow(
     private val showLodDebugBox = JCheckBox("Show LOD debug overlay in the 3D view")
     private val lodApplyButton = JButton("Apply LOD settings")
 
+    // Voice-processing settings (U-62, mirror cycle 18): the core's
+    // VoiceProcessingSettings — echo cancellation + AGC on/off (viewer
+    // defaults on) and the noise-suppression level 0..4 (viewer default
+    // 4 = VeryHigh, llwebrtc.cpp:579-612). Persisted per account in
+    // VoiceProcessingStore and applied to the session at login; Apply
+    // re-applies mid-session (the engine gets them at join and on
+    // update). The DSP itself is the engine's (U-32's half) — these
+    // controls hand it values, they never fake processing. The
+    // slider is int-based: 0–4 maps to None–VeryHigh.
+    private val voiceEchoBox = JCheckBox("Echo cancellation (WebRTC audio processing)")
+    private val voiceAgcBox = JCheckBox("Automatic gain control")
+    private val voiceNsSlider = JSlider(0, 4, 4)
+    private val voiceNsValueLabel = JLabel("VeryHigh (4)")
+    private val voiceProcessingApplyButton = JButton("Apply voice-processing settings")
+
     // Text mode tab (U-60): the object/landmark/gesture verb UI —
     // created in show().
     private var textModePanel: TextModePanel? = null
@@ -877,6 +892,37 @@ class SessionWindow(
         srow(32, JLabel("The overlay is off by default and never turns on with telemetry verbosity — the two toggles are independent."))
         srow(33, lodApplyButton)
         srow(34, JLabel("Applies to the 3D view on the next frame and is saved for this account."))
+
+        // ---- Settings tab: voice processing (U-62, mirror cycle 18) ------------------------
+        // The fifth Settings tab section. The three values are the
+        // official viewer's (VoiceEchoCancellation / VoiceAutomaticGain-
+        // Control, both default on; VoiceNoiseSuppressionLevel 0..4,
+        // default 4 = VeryHigh). They are handed to the voice engine at
+        // join and on Apply — the engine owns the audio processing
+        // (U-32's half), so these controls never fake DSP, and a corrupt
+        // settings file fails safe to the viewer defaults instead of
+        // silently disabling processing. The WinUI 3 Settings voice-
+        // processing section (SETTINGS · 4030) translates this section.
+        val voicePrefs = VoiceProcessingStore.loadSettings()
+        voiceEchoBox.isSelected = voicePrefs.echoCancellation
+        voiceAgcBox.isSelected = voicePrefs.automaticGainControl
+        voiceNsSlider.value = voicePrefs.noiseSuppressionLevel.coerceIn(0, 4)
+        voiceNsValueLabel.text = noiseSuppressionLabel(voiceNsSlider.value)
+        voiceNsSlider.addChangeListener {
+            voiceNsValueLabel.text = noiseSuppressionLabel(voiceNsSlider.value)
+        }
+        srow(35, JLabel("Voice processing (noise suppression)"))
+        srow(36, JLabel("Echo cancellation, gain control and noise suppression for voice. Handed to the voice engine at join and on Apply."))
+        srow(37, voiceEchoBox)
+        srow(38, voiceAgcBox)
+        val voiceNsRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        voiceNsRow.add(JLabel("Noise suppression (0–4):"))
+        voiceNsRow.add(voiceNsSlider)
+        voiceNsRow.add(voiceNsValueLabel)
+        srow(39, voiceNsRow)
+        srow(40, JLabel("0 is off, 4 is VeryHigh (the viewer default). The engine applies these; this panel does no audio processing itself."))
+        srow(41, voiceProcessingApplyButton)
+        srow(42, JLabel("Applies to the voice engine on the next join (and mid-session where the engine allows) and is saved for this account."))
         val settingsTab = JPanel(BorderLayout())
         settingsTab.add(settingsForm, BorderLayout.NORTH)
         tabs.addTab("Settings", settingsTab)
@@ -1135,6 +1181,7 @@ class SessionWindow(
         macroApplyButton.addActionListener { applyMacroSettingsFromUi() }
         textModeApplyButton.addActionListener { applyTextModeSettingsFromUi() }
         lodApplyButton.addActionListener { applyLodSettingsFromUi() }
+        voiceProcessingApplyButton.addActionListener { applyVoiceProcessingSettingsFromUi() }
         animeshDefaultsButton.addActionListener {
             animeshLeftClickBox.isSelected = false
             animeshOffsetSpinner.value = 3.0
@@ -1307,6 +1354,12 @@ class SessionWindow(
         // connect, per-account, surviving disconnect. The shell owns the
         // per-account file next to the app; the core owns the format.
         session.updateCameraPresetSettings(CameraPresetStore.loadSettings())
+        // U-62: the same pattern for voice-processing settings — applied
+        // before connect, per-account, surviving disconnect. The shell
+        // owns the per-account file next to the app; the core owns the
+        // format (and the tolerant parse, so a corrupt file fails safe
+        // to the viewer defaults).
+        session.updateVoiceProcessingSettings(VoiceProcessingStore.loadSettings())
         appScope.launch {
             try {
                 session.connect(loginResult)
@@ -1640,6 +1693,20 @@ class SessionWindow(
         saved.save()
         view3d?.applyLodSettings(settings)
         statusLabel.text = "LOD settings applied and saved for this account. The avatar LOD factor stays off — no avatar LOD resolver exists yet."
+    }
+
+    private fun applyVoiceProcessingSettingsFromUi() {
+        val settings = voiceProcessingFromUi(
+            echoCancellation = voiceEchoBox.isSelected,
+            automaticGainControl = voiceAgcBox.isSelected,
+            noiseSuppressionLevel = voiceNsSlider.value,
+        )
+        VoiceProcessingStore.saveSettings(settings)
+        session.updateVoiceProcessingSettings(settings)
+        statusLabel.text = "Voice-processing settings applied and saved for this account. " +
+            "Echo cancellation ${if (settings.echoCancellation) "on" else "off"}, " +
+            "gain control ${if (settings.automaticGainControl) "on" else "off"}, " +
+            "noise suppression ${noiseSuppressionLabel(settings.noiseSuppressionLevel)}."
     }
 
     private fun rebuildOffers(offers: List<PendingOffer>) {

@@ -43,6 +43,9 @@ import app.linkpoint.core.scene.PrimVolume
 import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.SceneStore
 import app.linkpoint.core.scene.Vec3
+import app.linkpoint.core.voice.TrustRank
+import app.linkpoint.core.voice.VoiceModeration
+import app.linkpoint.core.voice.VoiceProcessingSettings
 import java.io.File
 import java.util.Properties
 import app.linkpoint.base.Uuid
@@ -1721,6 +1724,182 @@ object SelfTest {
         check("camera: Filament spec constants match the bridge port",
             FilamentCameraSpec.DEFAULT_FOV_RADIANS == BridgeCameraPresets.DEFAULT_FOV_RADIANS &&
                 FilamentCameraSpec.DEFAULT_ACTIVE_NAME == BridgeCameraPresets.DEFAULT_ACTIVE_NAME)
+
+        // ---- U-62: parcel/group voice moderation + AI noise suppression (bridge-app piece; no network) ----
+        // T1 enablement matrix (voice-moderation-menu-spec.md §10): the
+        // core predicate over fixture contexts. Godlike is false in all
+        // cases (O62.1 — the login carries no god level).
+        val u62self = Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+        val u62owner = Uuid.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+        val u62group = Uuid.fromString("cccccccc-cccc-cccc-cccc-cccccccccccc")
+        fun u62ctx(
+            webRtc: Boolean = true,
+            spatial: Boolean = true,
+            connected: Boolean = true,
+            parcel: VoiceModeration.ParcelView? = VoiceModeration.ParcelView(
+                localId = 1, ownerId = u62owner, groupId = null, isGroupOwned = false,
+                voiceRestricted = false, allowsVoice = true,
+            ),
+            estateManager: Boolean = true,
+            regionOwner: Uuid? = null,
+            groupPower: Boolean = false,
+        ) = VoiceModeration.Context(
+            regionWebRtcEnabled = webRtc,
+            isSpatialChannel = spatial,
+            voiceConnected = connected,
+            parcel = parcel,
+            isGodlike = false,
+            isEstateManager = estateManager,
+            regionOwnerId = regionOwner,
+            localAgentId = u62self,
+            hasGroupPower = { _, _ -> groupPower },
+        )
+        val u62restrictedSelf = VoiceModeration.ParcelView(
+            localId = 2, ownerId = u62self, groupId = null, isGroupOwned = false,
+            voiceRestricted = true, allowsVoice = true,
+        )
+        val u62restrictedGroup = VoiceModeration.ParcelView(
+            localId = 3, ownerId = u62group, groupId = u62group, isGroupOwned = true,
+            voiceRestricted = true, allowsVoice = true,
+        )
+        val u62noVoiceParcel = VoiceModeration.ParcelView(
+            localId = 4, ownerId = u62owner, groupId = null, isGroupOwned = false,
+            voiceRestricted = false, allowsVoice = false,
+        )
+        check("u62 T1a: estate manager sees the moderation menu",
+            VoiceModeration.isNearbyChatModerator(u62ctx()))
+        check("u62 T1b: region owner sees the moderation menu",
+            VoiceModeration.isNearbyChatModerator(u62ctx(estateManager = false, regionOwner = u62self)))
+        check("u62 T1c: parcel owner on a restricted parcel sees the moderation menu",
+            VoiceModeration.isNearbyChatModerator(u62ctx(estateManager = false, parcel = u62restrictedSelf)))
+        check("u62 T1d: group moderator of the parcel-owning group sees the moderation menu",
+            VoiceModeration.isNearbyChatModerator(u62ctx(estateManager = false, parcel = u62restrictedGroup, groupPower = true)))
+        check("u62 T1e: ordinary resident does not see the moderation menu",
+            !VoiceModeration.isNearbyChatModerator(u62ctx(estateManager = false)))
+        check("u62 T1f: voice not connected hides the moderation menu",
+            !VoiceModeration.isNearbyChatModerator(u62ctx(connected = false)))
+        check("u62 T1g: group call hides the moderation menu",
+            !VoiceModeration.isNearbyChatModerator(u62ctx(spatial = false)))
+        check("u62 T1h: parcel disallowing voice hides the moderation menu",
+            !VoiceModeration.isNearbyChatModerator(u62ctx(parcel = u62noVoiceParcel)))
+        check("u62 T1i: no parcel yet + estate manager shows the menu (viewer fall-through)",
+            VoiceModeration.isNearbyChatModerator(u62ctx(parcel = null)))
+        check("u62 T1j: no parcel yet + parcel owner hides the menu (ownership unknowable yet)",
+            !VoiceModeration.isNearbyChatModerator(u62ctx(parcel = null, estateManager = false)))
+        check("u62 T1: non-WebRTC region hides the moderation menu",
+            !VoiceModeration.isNearbyChatModerator(u62ctx(webRtc = false)))
+        check("u62 T1: group member without the moderator power sees no menu on a group parcel",
+            !VoiceModeration.isNearbyChatModerator(u62ctx(estateManager = false, parcel = u62restrictedGroup)))
+
+        // Voice-processing settings: viewer defaults (echo on, AGC on,
+        // noise suppression VeryHigh 4), v1 file round-trip, and the
+        // tolerant parse — a bad file fails safe to the defaults and
+        // can never silently disable processing.
+        check("u62 settings: defaults are echo on, AGC on, noise suppression VeryHigh (4)",
+            VoiceProcessingSettings.DEFAULT ==
+                VoiceProcessingSettings(true, true, VoiceProcessingSettings.NS_VERY_HIGH))
+        check("u62 settings: file header is the v1 marker",
+            VoiceProcessingSettings.DEFAULT.serialize().startsWith("# linkpoint-voice-processing-settings v1"))
+        check("u62 settings: defaults round-trip through the v1 file",
+            VoiceProcessingSettings.parse(VoiceProcessingSettings.DEFAULT.serialize()) ==
+                VoiceProcessingSettings.DEFAULT)
+        val u62custom = VoiceProcessingSettings(false, false, 2)
+        check("u62 settings: custom values round-trip through the v1 file",
+            VoiceProcessingSettings.parse(u62custom.serialize()) == u62custom)
+        check("u62 settings: corrupt file fails safe (bad bool keeps the default, level 9 clamps to 4)",
+            VoiceProcessingSettings.parse("echo_cancellation=maybe\nnoise_suppression_level=9\n") ==
+                VoiceProcessingSettings.DEFAULT)
+        check("u62 settings: explicit off values parse (echo off, AGC 0, level 2)",
+            VoiceProcessingSettings.parse(
+                "echo_cancellation=false\nautomatic_gain_control=0\nnoise_suppression_level=2\n",
+            ) == VoiceProcessingSettings(false, false, 2))
+        check("u62 settings: unknown keys and comments are ignored",
+            VoiceProcessingSettings.parse("# note\nunknown_key=1\nnoise_suppression_level=1\n") ==
+                VoiceProcessingSettings(true, true, 1))
+        check("u62 settings: UI builder clamps the noise level into 0..4",
+            voiceProcessingFromUi(true, true, 9).noiseSuppressionLevel == 4 &&
+                voiceProcessingFromUi(true, true, -1).noiseSuppressionLevel == 0)
+        check("u62 settings: noise labels are the viewer scale None..VeryHigh",
+            noiseSuppressionLabel(0) == "None (0)" && noiseSuppressionLabel(2) == "Moderate (2)" &&
+                noiseSuppressionLabel(4) == "VeryHigh (4)" && noiseSuppressionLabel(9) == "VeryHigh (4)")
+        val u62storeDir = java.nio.file.Files.createTempDirectory("linkpoint-voice-processing-selftest").toFile()
+        val u62emptyDir = java.nio.file.Files.createTempDirectory("linkpoint-voice-processing-empty").toFile()
+        try {
+            VoiceProcessingStore.saveSettings(u62custom, u62storeDir)
+            check("u62 settings: store round-trips settings through a file",
+                VoiceProcessingStore.loadSettings(u62storeDir) == u62custom)
+            check("u62 settings: missing file reads as the viewer defaults",
+                VoiceProcessingStore.loadSettings(u62emptyDir) == VoiceProcessingSettings.DEFAULT)
+        } finally {
+            u62storeDir.deleteRecursively()
+            u62emptyDir.deleteRecursively()
+        }
+
+        // T8 trust-rank header (spec §7): a display badge, never
+        // moderation power. Age null (no profile fetched) never
+        // promotes above Visitor on its own.
+        check("u62 T8a: friend, old account, shared group is Trusted User",
+            TrustRank.forAvatar(400, true, 1, false) == TrustRank.TRUSTED_USER)
+        check("u62 T8b: stranger, 3 days old is Visitor",
+            TrustRank.forAvatar(3, false, 0, false) == TrustRank.VISITOR)
+        check("u62 T8c: locally muted avatar is Nuisance",
+            TrustRank.forAvatar(400, true, 1, true) == TrustRank.NUISANCE)
+        check("u62 T8d: no profile fetched (age null) is Visitor, never guessed",
+            TrustRank.forAvatar(null, false, 0, false) == TrustRank.VISITOR)
+        check("u62 T8: a friend is at least a User whatever their age",
+            TrustRank.forAvatar(3, true, 0, false) == TrustRank.USER)
+        check("u62 T8: suggestLocalMute fires for Nuisance and for a brand-new stranger in a crowd only",
+            TrustRank.suggestLocalMute(TrustRank.NUISANCE, 1) &&
+                TrustRank.suggestLocalMute(TrustRank.VISITOR, 10) &&
+                !TrustRank.suggestLocalMute(TrustRank.VISITOR, 9) &&
+                !TrustRank.suggestLocalMute(TrustRank.USER, 50))
+
+        // T9 menu separation (spec §3.1/§3.2): exactly the header + the
+        // four moderator verbs for a moderator, nothing at all for a
+        // non-moderator — no personal-mute item, no gain item, no
+        // settings item.
+        val u62menu = buildModerationMenuItems("Nyx Vaher", TrustRank.TRUSTED_USER, true)
+        check("u62 T9: moderator menu is exactly header + four verbs",
+            u62menu.map { it.kind } == listOf(
+                ModerationMenuKind.HEADER, ModerationMenuKind.MUTE_ONE, ModerationMenuKind.UNMUTE_ONE,
+                ModerationMenuKind.MUTE_ALL, ModerationMenuKind.UNMUTE_ALL,
+            ))
+        check("u62 T9: menu header names the avatar and its trust rank",
+            u62menu.first().label == "Nyx Vaher — Trusted User")
+        check("u62 T9: menu item labels are the pinned strings",
+            u62menu.drop(1).map { it.label } == listOf(
+                "Mute voice", "Unmute voice", "Mute all voices", "Unmute all voices",
+            ))
+        check("u62 T9: menu carries no personal-mute item",
+            u62menu.none { it.label.contains("for me", ignoreCase = true) })
+        check("u62 T9: non-moderator gets no menu at all (hidden, never disabled)",
+            buildModerationMenuItems("Nyx Vaher", TrustRank.USER, false).isEmpty())
+
+        // §5.3 status lines: every action reports, never silently. A
+        // false verb with no granted cap is the honest OpenSim case;
+        // with the cap granted it is a failed POST.
+        check("u62 status: mute success line names the avatar",
+            moderationStatusLine(ModerationMenuKind.MUTE_ONE, "Nyx Vaher", true, true) == "Muted Nyx Vaher's voice.")
+        check("u62 status: unmute success line names the avatar",
+            moderationStatusLine(ModerationMenuKind.UNMUTE_ONE, "Nyx Vaher", true, true) == "Unmuted Nyx Vaher's voice.")
+        check("u62 status: mute-all success line is parcel-wide",
+            moderationStatusLine(ModerationMenuKind.MUTE_ALL, "Nyx Vaher", true, true) == "Muted all voices on this parcel.")
+        check("u62 status: unmute-all success line is parcel-wide",
+            moderationStatusLine(ModerationMenuKind.UNMUTE_ALL, "Nyx Vaher", true, true) == "Unmuted all voices on this parcel.")
+        check("u62 status: failed verb with no cap says moderation is not available here",
+            moderationStatusLine(ModerationMenuKind.MUTE_ONE, "Nyx Vaher", false, false) ==
+                "Voice moderation is not available in this region.")
+        check("u62 status: failed verb with the cap granted says the request failed",
+            moderationStatusLine(ModerationMenuKind.MUTE_ONE, "Nyx Vaher", false, true) ==
+                "Voice moderation request failed.")
+
+        // §6 self-mute: the mute line notes the mic cut; the unmute
+        // line promises the mic stays muted until the user unmutes it.
+        check("u62 self-mute: mute line notes the microphone cut and push-to-talk",
+            selfModeratorMutedLine(true).contains("microphone is muted") &&
+                selfModeratorMutedLine(true).contains("push-to-talk"))
+        check("u62 self-mute: unmute line never promises a mic re-enable",
+            selfModeratorMutedLine(false).contains("stays muted"))
 
         // ---- Milestone 2: chat / social helpers (pure, no network) ----
         val alice = Uuid.fromString("11111111-1111-1111-1111-111111111111")

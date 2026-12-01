@@ -2,6 +2,8 @@ package app.linkpoint.pc
 
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.voice.VoiceAvailability
+import app.linkpoint.core.voice.VoiceEvent
+import app.linkpoint.core.voice.VoiceModeration
 import app.linkpoint.core.voice.VoiceParticipant
 import app.linkpoint.core.voice.VoiceSessionState
 import java.awt.BorderLayout
@@ -9,6 +11,8 @@ import java.awt.Dimension
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
+import java.awt.Point
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import app.linkpoint.base.Uuid
@@ -438,6 +442,40 @@ class VoicePanel(
         participantsList.addListSelectionListener { e ->
             if (!e.valueIsAdjusting) syncPeerControls()
         }
+        // U-62: the moderation menu (voice-moderation-menu-spec.md) —
+        // right-click (or the keyboard context-menu key) on a participant
+        // row opens it. It is built fresh on every open (D-VMM-6):
+        // enablement is re-read from moderationContext() +
+        // isNearbyChatModerator, and a non-moderator gets no menu at all
+        // (D-VMM-3 — hidden, never disabled). The host list is this
+        // panel's participants list: the bridge has no CHAT · 2010
+        // LOCAL-mode participant list, and the spec's §12 names this
+        // list as the bridge parity piece.
+        peerMuteBox.toolTipText = "Mute for me only — personal mute; moderators cannot see this."
+        val popupListener = object : MouseAdapter() {
+            override fun mousePressed(e: MouseEvent) {
+                if (e.isPopupTrigger) showModerationMenu(e.point)
+            }
+
+            override fun mouseReleased(e: MouseEvent) {
+                if (e.isPopupTrigger) showModerationMenu(e.point)
+            }
+        }
+        participantsList.addMouseListener(popupListener)
+        participantsList.inputMap.put(
+            KeyStroke.getKeyStroke(KeyEvent.VK_CONTEXT_MENU, 0), "voice-moderation-menu",
+        )
+        participantsList.inputMap.put(
+            KeyStroke.getKeyStroke(KeyEvent.VK_F10, KeyEvent.SHIFT_DOWN_MASK), "voice-moderation-menu",
+        )
+        participantsList.actionMap.put("voice-moderation-menu", object : AbstractAction() {
+            override fun actionPerformed(e: java.awt.event.ActionEvent) {
+                val idx = participantsList.selectedIndex
+                if (idx < 0) return
+                val rect = participantsList.getCellBounds(idx, idx) ?: return
+                showModerationMenu(Point(rect.x + rect.width / 2, rect.y + rect.height / 2))
+            }
+        })
         peerMuteBox.addActionListener {
             selectedParticipant()?.let { session.voice.setPeerMuted(it, peerMuteBox.isSelected) }
         }
@@ -561,6 +599,85 @@ class VoicePanel(
             ?: session.nearby.value.firstOrNull { it.id == id }?.name
 
     private fun selectedParticipant(): Uuid? = participantsList.selectedValue
+
+    /**
+     * Build and show the moderation menu for the participant row under
+     * [point] (spec §2.2/§3). Enablement is evaluated fresh at every
+     * open (D-VMM-6): the context comes from `moderationContext()` and
+     * the predicate is the core's `isNearbyChatModerator` — never a verb
+     * probe, never cached. A non-moderator gets no menu at all
+     * (D-VMM-3); the four verbs are always offered together, never a
+     * toggle (D-VMM-4). The header shows the selected avatar's trust
+     * rank, display-only (§7 — ageDays is null here: the bridge fetches
+     * no profile for an arbitrary participant, so the rank starts from
+     * the VISITOR base and is never guessed). Right-click with no row
+     * under the pointer opens no menu: mute-all needs a participant
+     * context.
+     */
+    private fun showModerationMenu(point: Point) {
+        val idx = participantsList.locationToIndex(point)
+        if (idx < 0) return
+        participantsList.selectedIndex = idx
+        val id = participantsModel.getElementAt(idx)
+        val name = nameFor(id) ?: (id.toString().substring(0, 8) + "…")
+        val isModerator = session.moderationContext()
+            ?.let { VoiceModeration.isNearbyChatModerator(it) } ?: false
+        val items = buildModerationMenuItems(name, session.trustRankFor(id, null), isModerator)
+        if (items.isEmpty()) return
+        val menu = JPopupMenu()
+        for (item in items) {
+            when (item.kind) {
+                ModerationMenuKind.HEADER -> {
+                    menu.add(JMenuItem(item.label).apply { isEnabled = false })
+                }
+                ModerationMenuKind.MUTE_ALL, ModerationMenuKind.UNMUTE_ALL -> {
+                    // The separator sits between the per-avatar verbs
+                    // and the parcel-wide verbs (spec §3.1).
+                    if (item.kind == ModerationMenuKind.MUTE_ALL) menu.addSeparator()
+                    menu.add(JMenuItem(item.label).apply {
+                        addActionListener { invokeModerationVerb(item.kind, id, name) }
+                    })
+                }
+                else -> menu.add(JMenuItem(item.label).apply {
+                    addActionListener { invokeModerationVerb(item.kind, id, name) }
+                })
+            }
+        }
+        menu.show(participantsList, point.x, point.y)
+    }
+
+    /**
+     * Invoke one moderation verb and report the outcome as a status
+     * line, never silently (D-VMM-7, spec §5.3). The verbs are
+     * fire-and-forget: the effect arrives back over SLData as "m"
+     * frames and folds into the row's "muted" tag — the panel never
+     * invents a confirmation from the POST itself. A false return with
+     * no granted cap is the honest OpenSim case ("not available in
+     * this region"); with the cap granted it is a failed POST. The
+     * menu stays available either way — a failed verb never hides it.
+     */
+    private fun invokeModerationVerb(kind: ModerationMenuKind, id: Uuid, name: String) {
+        panelScope.launch {
+            val ok = try {
+                when (kind) {
+                    ModerationMenuKind.MUTE_ONE -> session.voice.moderateMute(id)
+                    ModerationMenuKind.UNMUTE_ONE -> session.voice.moderateUnmute(id)
+                    ModerationMenuKind.MUTE_ALL -> session.voice.moderateMuteAll()
+                    ModerationMenuKind.UNMUTE_ALL -> session.voice.moderateUnmuteAll()
+                    ModerationMenuKind.HEADER -> false
+                }
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                AppLog.error("voice moderation $kind failed", t)
+                false
+            }
+            val capGranted = session.capabilities.value.containsKey("SpatialVoiceModerationRequest")
+            SwingUtilities.invokeLater {
+                statusArea.text = moderationStatusLine(kind, name, ok, capGranted)
+            }
+            AppLog.info("voice moderation: $kind for $name -> ok=$ok capGranted=$capGranted")
+        }
+    }
 
     private fun syncPeerControls() {
         val id = selectedParticipant()
@@ -737,6 +854,28 @@ class VoicePanel(
                 SwingUtilities.invokeLater {
                     refreshParticipantRows()
                     syncPeerControls()
+                }
+            }
+        }
+        panelScope.launch {
+            session.voice.events.collect { event ->
+                // U-62: a moderator muted the LOCAL user (spec §6). The
+                // core already cut the microphone
+                // (VoiceChannelSession.applyModeratorMute); the panel
+                // shows the mic control as muted and notes the cut in
+                // the status area. The unmute half shows the
+                // notification but NEVER re-enables the microphone —
+                // the user presses push-to-talk (or unmutes) again,
+                // exactly as the viewer behaves. The event can arrive
+                // for a participant who has not joined yet (the
+                // pending-mute buffer applies it at join), so this
+                // path handles it at any time, not only mid-session.
+                if (event is VoiceEvent.SelfModeratorMuted) {
+                    AppLog.info("voice: moderator ${if (event.muted) "muted" else "unmuted"} our voice")
+                    SwingUtilities.invokeLater {
+                        statusArea.text = selfModeratorMutedLine(event.muted)
+                        if (event.muted) micMuteBox.isSelected = true
+                    }
                 }
             }
         }
