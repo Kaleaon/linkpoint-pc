@@ -33,6 +33,9 @@ import app.linkpoint.core.audio.SoundScene
 import app.linkpoint.core.env.Env
 import app.linkpoint.core.env.EnvSample
 import app.linkpoint.core.image.TextureData
+import app.linkpoint.core.render.JellyReason
+import app.linkpoint.core.render.RenderDecision
+import app.linkpoint.core.render.jellyColor
 import app.linkpoint.core.scene.CameraMode
 import app.linkpoint.core.scene.CameraPreset
 import app.linkpoint.core.scene.CameraPresetSettings
@@ -3461,6 +3464,164 @@ object SelfTest {
             createAccountUnavailableLine(false) == CREATE_ACCOUNT_NO_BROWSER_LINE)
         check("u64 T19: browser available shows no line",
             createAccountUnavailableLine(true) == null)
+
+        // ---- U-67: recording-consent privacy flag (bridge-app piece; no network) ----
+        // Polarity (spec §2.1 D-U67-4/K-U67-3): the toggle is the
+        // opt-out, the stored value is the consent. Default OFF in
+        // toggle terms = consent TRUE. The mapping lives in exactly
+        // these two functions — never an inline `!` at a call site.
+        check("u67 T1/T3: toggle OFF is consent TRUE (the default)",
+            consentFromToggle(false) == true && RECORDING_CONSENT_DEFAULT == true)
+        check("u67 T2: toggle ON (opted out) is consent FALSE",
+            consentFromToggle(true) == false)
+        check("u67: the polarity round-trips both ways",
+            toggleFromConsent(consentFromToggle(true)) == true &&
+                toggleFromConsent(consentFromToggle(false)) == false &&
+                toggleFromConsent(true) == false && toggleFromConsent(false) == true)
+        check("u67: the stored key is recording_consent",
+            RECORDING_CONSENT_KEY == "recording_consent")
+
+        // Store (spec §2.1 D-U67-5/D-U67-6, T1–T5): per-account file,
+        // missing/corrupt reads fail safe to the default TRUE, and a
+        // load never creates a file.
+        val u67storeDir = java.nio.file.Files.createTempDirectory("linkpoint-u67-selftest").toFile()
+        try {
+            check("u67 T1: fresh install — no key, consent TRUE, no file created by the load",
+                RecordingConsentStore.loadConsent("agni", "Test Resident", u67storeDir) == true &&
+                    !RecordingConsentStore.settingsFile("agni", "Test Resident", u67storeDir).exists())
+            RecordingConsentStore.saveConsent(false, "agni", "Test Resident", u67storeDir)
+            check("u67 T2: toggle ON persists consent FALSE",
+                RecordingConsentStore.loadConsent("agni", "Test Resident", u67storeDir) == false)
+            check("u67 T2: the stored file carries the v1 header and the key",
+                RecordingConsentStore.settingsFile("agni", "Test Resident", u67storeDir).readText().contains(
+                    "$RECORDING_CONSENT_KEY=false",
+                ))
+            RecordingConsentStore.saveConsent(true, "agni", "Test Resident", u67storeDir)
+            check("u67 T3: toggle OFF persists consent TRUE",
+                RecordingConsentStore.loadConsent("agni", "Test Resident", u67storeDir) == true)
+            check("u67: the account slug folds the name to lowercase with dashes",
+                recordingConsentSlug("agni", "Test Resident") == "agni-test-resident" &&
+                    recordingConsentSlug("OSGRID", "  Ruth   Resident ") == "osgrid-ruth-resident" &&
+                    recordingConsentSlug("agni", "") == "agni-unknown")
+            check("u67: two accounts get two different files",
+                RecordingConsentStore.settingsFile("agni", "Test Resident", u67storeDir).name !=
+                    RecordingConsentStore.settingsFile("agni", "Other Resident", u67storeDir).name &&
+                    RecordingConsentStore.settingsFile("agni", "Test Resident", u67storeDir).name !=
+                    RecordingConsentStore.settingsFile("osgrid", "Test Resident", u67storeDir).name)
+            File(u67storeDir, "linkpoint-recording-consent-agni-test-resident.txt")
+                .writeText("garbage, no key at all\n")
+            check("u67: a corrupt file fails safe to consent TRUE (never silently opts out)",
+                RecordingConsentStore.loadConsent("agni", "Test Resident", u67storeDir) == true)
+            File(u67storeDir, "linkpoint-recording-consent-agni-test-resident.txt")
+                .writeText("# linkpoint-recording-consent v1\nrecording_consent=maybe\n")
+            check("u67: an unreadable value fails safe to consent TRUE",
+                RecordingConsentStore.loadConsent("agni", "Test Resident", u67storeDir) == true)
+        } finally {
+            u67storeDir.deleteRecursively()
+        }
+
+        // Session flag (spec §2.2, T4/T5/T17): pushed once at login
+        // from the stored value, cleared on logout; the store key
+        // persists. The bridge-side holder IS the session flag until
+        // B8.17 lands the core one — no core push is faked.
+        val u67session = RecordingConsentSession()
+        check("u67 T1: a fresh session flag is consent TRUE",
+            u67session.consent == true)
+        u67session.apply(false)
+        check("u67 T5: the login push applies stored FALSE",
+            u67session.consent == false)
+        u67session.apply(true)
+        check("u67 T5: the login push applies stored TRUE, even when it is the default",
+            u67session.consent == true)
+        u67session.apply(false)
+        u67session.clear()
+        check("u67 T17: logout clears the session flag back to the default TRUE",
+            u67session.consent == true)
+        check("u67 T4: a pre-login flip writes the store only — the session flag is untouched until the push",
+            run {
+                val dir = java.nio.file.Files.createTempDirectory("linkpoint-u67-t4").toFile()
+                try {
+                    val holder = RecordingConsentSession()
+                    RecordingConsentStore.saveConsent(false, "agni", "Test Resident", dir)
+                    holder.consent == true &&
+                        RecordingConsentStore.loadConsent("agni", "Test Resident", dir) == false
+                } finally {
+                    dir.deleteRecursively()
+                }
+            })
+
+        // Nearby ride-home + count (spec §3/§4, T6/T7/T14/T15):
+        // self row only on SL, absent = unknown, never fabricated.
+        val u67self = Uuid.fromString("00000000-0000-0000-0000-000000000001")
+        val u67strangerA = Uuid.fromString("00000000-0000-0000-0000-000000000002")
+        val u67strangerB = Uuid.fromString("00000000-0000-0000-0000-000000000003")
+        val u67friend = Uuid.fromString("00000000-0000-0000-0000-000000000004")
+        val u67nearby = listOf(
+            NearbyAvatar(u67self, "Test Resident", 128, 128, 25, 0.0),
+            NearbyAvatar(u67strangerA, "Stranger A", 130, 128, 25, 2.0),
+            NearbyAvatar(u67strangerB, null, 140, 140, 25, 17.0),
+            NearbyAvatar(u67friend, "Friend", 129, 129, 25, 1.4),
+        )
+        val u67consents = nearbyRecordingConsents(u67nearby, u67self, false)
+        check("u67 T6: the count vector — self opted out, two unknown, one consented — counts exactly 1",
+            countOptedOut(u67consents) == 1)
+        check("u67 T6/T7: the self row carries the flag, every other row stays unknown (null) — no distribution channel exists",
+            u67consents[u67self] == false && u67consents[u67strangerA] == null &&
+                u67consents[u67strangerB] == null && u67consents[u67friend] == null)
+        check("u67 T7: an unknown row never counts as opted out or consented",
+            countOptedOut(mapOf(u67strangerA to null, u67strangerB to null)) == 0)
+        check("u67 T6: the self row consents, nobody opted out — the count is 0",
+            countOptedOut(nearbyRecordingConsents(u67nearby, u67self, true)) == 0)
+        check("u67: an empty nearby list maps to an empty consent map",
+            nearbyRecordingConsents(emptyList(), u67self, false).isEmpty())
+        check("u67 T15: the pill reads '3 opted out nearby' — a count, never names",
+            optedOutCountLabel(3) == "3 opted out nearby" &&
+                optedOutCountLabel(0) == "0 opted out nearby" &&
+                optedOutCountLabel(1) == "1 opted out nearby")
+        check("u67 T14: the count re-reads from the snapshot — a departure leaves it within one refresh",
+            countOptedOut(nearbyRecordingConsents(u67nearby.drop(1), u67self, false)) == 0)
+
+        // Grey-shape rule (spec §5 D-U67-12/13/15, T7/T8/T13): the
+        // capture-mode override, ordered mute-HIDDEN first, never
+        // self, unknown renders normally.
+        check("u67 T13: capture mode, avatar opted out, live FULL — SILHOUETTE (the override beats the per-avatar setting)",
+            captureRenderDecision(RenderDecision.FULL, isSelf = false, isMuted = false, consent = false) ==
+                RenderDecision.SILHOUETTE)
+        check("u67 T13: capture mode, avatar opted out AND on the mute list — HIDDEN (the mute list beats everything)",
+            captureRenderDecision(RenderDecision.FULL, isSelf = false, isMuted = true, consent = false) ==
+                RenderDecision.HIDDEN)
+        check("u67 T13: capture mode, SELF opted out — the live decision, never SILHOUETTE",
+            captureRenderDecision(RenderDecision.FULL, isSelf = true, isMuted = false, consent = false) ==
+                RenderDecision.FULL)
+        check("u67 T7: capture mode, avatar unknown — the live decision, never SILHOUETTE",
+            captureRenderDecision(RenderDecision.IMPOSTER, isSelf = false, isMuted = false, consent = null) ==
+                RenderDecision.IMPOSTER)
+        check("u67 T13: capture mode, avatar consents — the live decision",
+            captureRenderDecision(RenderDecision.FULL, isSelf = false, isMuted = false, consent = true) ==
+                RenderDecision.FULL)
+        check("u67 T13: a muted avatar stays HIDDEN even when it consents",
+            captureRenderDecision(RenderDecision.FULL, isSelf = false, isMuted = true, consent = true) ==
+                RenderDecision.HIDDEN)
+        check("u67 T8: the name tag is hidden in the capture frame for an opted-out avatar",
+            !captureNameTagVisible(isSelf = false, consent = false))
+        check("u67 T8: the name tag stays in the capture frame for a consenting avatar, an unknown avatar, and self",
+            captureNameTagVisible(isSelf = false, consent = true) &&
+                captureNameTagVisible(isSelf = false, consent = null) &&
+                captureNameTagVisible(isSelf = true, consent = false))
+        check("u67 T12: the grey is the base's 0.3f jelly grey for MUTE_LIST and DO_NOT_RENDER (the grey the RECORDING_OPT_OUT reason returns when the base half lands)",
+            jellyColor(u67self, JellyReason.MUTE_LIST).contentEquals(floatArrayOf(0.3f, 0.3f, 0.3f)) &&
+                jellyColor(u67self, JellyReason.DO_NOT_RENDER).contentEquals(floatArrayOf(0.3f, 0.3f, 0.3f)))
+
+        // Honest-limit sentence + scope line (spec §2/§4, T20):
+        // verbatim, byte-identical — no paraphrase, no softening.
+        check("u67 T20: the honest-limit sentence is verbatim",
+            RECORDING_HONEST_LIMIT_SENTENCE == "Other screen-recording programs can't be stopped.")
+        check("u67: the Settings scope line is verbatim",
+            RECORDING_CONSENT_SCOPE_LINE ==
+                "Other Linkpoint viewers that honour this show a grey shape instead of you in their recordings. " +
+                "Screen-recording programs outside the viewer can't be stopped.")
+        check("u67: the count pill shows only while a recorder is armed — the bridge has none yet, so it stays hidden",
+            !isCountPillVisible(false) && isCountPillVisible(true))
 
             // hs_err_pid18096.log (Nov 30, 2026): freeing a JAWT surface
             // that was never created segfaults natively — the dispose

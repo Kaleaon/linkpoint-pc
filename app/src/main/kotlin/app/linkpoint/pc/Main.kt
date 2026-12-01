@@ -605,6 +605,23 @@ class SessionWindow(
     private val voiceNsValueLabel = JLabel("VeryHigh (4)")
     private val voiceProcessingApplyButton = JButton("Apply voice-processing settings")
 
+    // Recording consent (U-67, mirror cycle 22): the "Don't include me
+    // in other people's recordings" toggle — Settings · 4030 PRIVACY
+    // (spec §2). The toggle is LIVE in the bridge (the parity
+    // reference): flip writes the per-account store, then pushes the
+    // bridge-side session flag. The core push is pending B8.17 — the
+    // base has no recording-consent flag yet, so there is no
+    // lp_set_recording_consent to call; the WinUI 3 M2 position stays
+    // visible-but-disabled per spec §8 and is NOT built here. The
+    // pill label lives in the Nearby tab's north panel and stays
+    // hidden until a recorder arms (spec §4 D-U67-10) — the bridge
+    // has no recorder yet (U-73), so recordingArmed is false and the
+    // pill shows nothing today.
+    private val recordingConsentBox = JCheckBox("Don't include me in other people's recordings")
+    private val recordingConsentPillLabel = JLabel(" ").apply { isVisible = false }
+    private val recordingConsentSession = RecordingConsentSession()
+    private var recordingArmed = false
+
     // Text mode tab (U-60): the object/landmark/gesture verb UI —
     // created in show().
     private var textModePanel: TextModePanel? = null
@@ -728,6 +745,7 @@ class SessionWindow(
         // not a resident — it is not also an attachment).
         val nearbyNorth = JPanel(FlowLayout(FlowLayout.LEFT))
         nearbyNorth.add(animeshLineLabel)
+        nearbyNorth.add(recordingConsentPillLabel)
         nearbyTab.add(nearbyNorth, BorderLayout.NORTH)
         nearbyTab.add(JScrollPane(nearbyList), BorderLayout.CENTER)
         nearbyTab.add(nearbyActions, BorderLayout.SOUTH)
@@ -1049,6 +1067,22 @@ class SessionWindow(
         srow(40, JLabel("0 is off, 4 is VeryHigh (the viewer default). The engine applies these; this panel does no audio processing itself."))
         srow(41, voiceProcessingApplyButton)
         srow(42, JLabel("Applies to the voice engine on the next join (and mid-session where the engine allows) and is saved for this account."))
+
+        // ---- Settings tab: recording consent (U-67, mirror cycle 22) ------------------------
+        // The sixth Settings tab section — the new PRIVACY category
+        // (spec §2 D-U67-2). The toggle defaults OFF (consent TRUE);
+        // the scope line is always visible under it. The WinUI 3
+        // Settings · 4030 PRIVACY section translates this section at
+        // the voice milestone; the U-43 privacy-notice link joins it
+        // when U-43 lands (G-U67-5).
+        val recordingPrefs = AppConfig.load()
+        recordingConsentBox.isSelected = toggleFromConsent(
+            RecordingConsentStore.loadConsent(recordingPrefs.gridKey, recordingPrefs.username),
+        )
+        srow(43, JLabel("Privacy (recording consent)"))
+        srow(44, JLabel(RECORDING_CONSENT_SCOPE_LINE))
+        srow(45, recordingConsentBox)
+        srow(46, JLabel("Saved for this account; pushed to the session at login. Other viewers can't see it yet — no distribution channel exists."))
         val settingsTab = JPanel(BorderLayout())
         settingsTab.add(settingsForm, BorderLayout.NORTH)
         tabs.addTab("Settings", settingsTab)
@@ -1308,6 +1342,7 @@ class SessionWindow(
         textModeApplyButton.addActionListener { applyTextModeSettingsFromUi() }
         lodApplyButton.addActionListener { applyLodSettingsFromUi() }
         voiceProcessingApplyButton.addActionListener { applyVoiceProcessingSettingsFromUi() }
+        recordingConsentBox.addActionListener { applyRecordingConsentFromUi() }
         animeshDefaultsButton.addActionListener {
             animeshLeftClickBox.isSelected = false
             animeshOffsetSpinner.value = 3.0
@@ -1424,6 +1459,9 @@ class SessionWindow(
             profilePanel?.stop()
             areaSearchPanel?.stop()
             stopAudio()
+            // U-67 (T17): the session flag is cleared with the session.
+            // The store key persists — the next login re-pushes it.
+            recordingConsentSession.clear()
             appScope.launch {
                 runCatching { session.logout() }
                 SwingUtilities.invokeLater {
@@ -1486,6 +1524,19 @@ class SessionWindow(
         // format (and the tolerant parse, so a corrupt file fails safe
         // to the viewer defaults).
         session.updateVoiceProcessingSettings(VoiceProcessingStore.loadSettings())
+        // U-67: the same pattern for recording consent — pushed once
+        // at login from the stored value, always, even when it is the
+        // default true (spec §2.2). The push target today is the
+        // bridge's own session flag: the core has no recording-consent
+        // flag yet (B8.17 unlanded), so there is no
+        // lp_set_recording_consent to call — the core push is pending,
+        // not faked. The Settings toggle was initialised from the same
+        // store in show(), so the two agree.
+        val recordingAccount = AppConfig.load()
+        recordingConsentSession.apply(
+            RecordingConsentStore.loadConsent(recordingAccount.gridKey, recordingAccount.username),
+        )
+        updateRecordingConsentPill()
         appScope.launch {
             try {
                 session.connect(loginResult)
@@ -1722,6 +1773,26 @@ class SessionWindow(
             val idx = (0 until nearbyModel.size()).firstOrNull { nearbyModel.getElementAt(it).id == selectedId }
             if (idx != null) nearbyList.selectedIndex = idx
         }
+        updateRecordingConsentPill()
+    }
+
+    /**
+     * The recorder count pill (spec §4): the opted-out count over the
+     * current nearby snapshot + the verbatim honest-limit sentence.
+     * Re-reads on every nearby snapshot (spec §3 refresh cadence).
+     * The pill is visible only while a recording is armed
+     * (D-U67-10) — the bridge has no recorder yet, so it stays
+     * hidden and this update only keeps its text fresh for the U-73
+     * capture piece. The count covers only the flags the base knows;
+     * on SL today that is the self row (D-U67-11) — the pill does not
+     * apologise for this, and it never names anyone (D-U67-1).
+     */
+    private fun updateRecordingConsentPill() {
+        val nearby = (0 until nearbyModel.size()).map { nearbyModel.getElementAt(it) }
+        val consents = nearbyRecordingConsents(nearby, session.selfId, recordingConsentSession.consent)
+        recordingConsentPillLabel.text =
+            "${optedOutCountLabel(countOptedOut(consents))} — $RECORDING_HONEST_LIMIT_SENTENCE"
+        recordingConsentPillLabel.isVisible = isCountPillVisible(recordingArmed)
     }
 
     // ---- animesh (U-58) -----------------------------------------------------------
@@ -1833,6 +1904,28 @@ class SessionWindow(
             "Echo cancellation ${if (settings.echoCancellation) "on" else "off"}, " +
             "gain control ${if (settings.automaticGainControl) "on" else "off"}, " +
             "noise suppression ${noiseSuppressionLabel(settings.noiseSuppressionLevel)}."
+    }
+
+    /**
+     * Read the Settings tab's recording-consent toggle, persist it
+     * for this account, and push it to the session flag (spec §2.2:
+     * write the store key first, then set the flag). A flip with a
+     * live session applies immediately; the value is re-pushed at
+     * the next login from the store. The status line claims nothing
+     * about other viewers — the flag cannot reach them until a
+     * distribution channel exists (D-U67-7).
+     */
+    private fun applyRecordingConsentFromUi() {
+        val prefs = AppConfig.load()
+        val consent = consentFromToggle(recordingConsentBox.isSelected)
+        RecordingConsentStore.saveConsent(consent, prefs.gridKey, prefs.username)
+        recordingConsentSession.apply(consent)
+        updateRecordingConsentPill()
+        statusLabel.text = if (consent) {
+            "Recording consent saved for this account — you may be included in other viewers' recordings."
+        } else {
+            "Recording consent saved for this account — you asked not to be included in other people's recordings."
+        }
     }
 
     private fun rebuildOffers(offers: List<PendingOffer>) {
