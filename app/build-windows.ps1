@@ -67,10 +67,16 @@ $sourcesFile = Join-Path $OutDir "sources.txt"
 $sources | ForEach-Object { $_.FullName } | Set-Content -Path $sourcesFile -Encoding Ascii
 $commonArg = ($common | ForEach-Object { $_.FullName }) -join ","
 
-$kotlinc = Join-Path $KotlincHome "bin\kotlinc.bat"
+# Invoke the compiler directly with java, NOT through kotlinc.bat:
+# PowerShell runs .bat files through cmd.exe, whose command line is
+# capped at 8191 characters, and -Xcommon-sources alone is ~20 KB of
+# file paths here (that cap is what killed the first CI builds —
+# kotlinc exited 1 in seconds). A direct java launch takes the full
+# CreateProcess limit instead.
 $plugin = Join-Path $KotlincHome "lib\kotlinx-serialization-compiler-plugin.jar"
 $jarPath = Join-Path $OutDir "linkpoint-pc.jar"
-& $kotlinc "@$sourcesFile" -cp $cp "-Xplugin=$plugin" -Xmulti-platform "-Xcommon-sources=$commonArg" -include-runtime -d $jarPath
+$compilerCp = (Get-ChildItem (Join-Path $KotlincHome "lib\*.jar") | ForEach-Object { $_.FullName }) -join ";"
+java -Xmx3g -cp $compilerCp org.jetbrains.kotlin.cli.jvm.K2JVMCompiler "@$sourcesFile" -cp $cp "-Xplugin=$plugin" -Xmulti-platform "-Xcommon-sources=$commonArg" -include-runtime -d $jarPath
 if ($LASTEXITCODE -ne 0) { throw "kotlinc failed ($LASTEXITCODE)" }
 
 $jarExe = Join-Path $env:JAVA_HOME "bin\jar.exe"
