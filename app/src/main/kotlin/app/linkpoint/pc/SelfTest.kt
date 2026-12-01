@@ -994,8 +994,9 @@ object SelfTest {
         // pinned by the E-3 check above) — so the zero-radius spec is
         // hand-built here to test the selector itself.
         val ssZeroSpec = FilamentLightSpec(
-            1, true, Vec3(0f, 0f, 1f), Vec3(0f, 0f, -1f),
-            1f, 1f, 1f, 10f, 0f, 0f, 0.785f, 0.785f, e3tex,
+            localId = 1, isSpot = true, position = Vec3(0f, 0f, 1f), direction = Vec3(0f, 0f, -1f),
+            colorR = 1f, colorG = 1f, colorB = 1f, intensityCandela = 10f, falloff = 0f, radius = 0f,
+            spotInner = 0.785f, spotOuter = 0.785f, projectionTexture = e3tex,
         )
         check("spot shadows: radius zero scores zero and is out of the cap",
             closeTo(spotShadowPriority(ssZeroSpec, ssCam, ssCamAt), 0f) &&
@@ -1064,6 +1065,212 @@ object SelfTest {
         ssRenderer.shadowDetail = 0
         check("spot shadows: the renderer shadow detail is settable (Settings writes it)",
             ssRenderer.shadowDetail == 0)
+
+        // ---- Spot projector (design §6, E-3 projection texture /
+        // focus / ambiance; mirror of Android SpotProjectorTest,
+        // sessions 244/245, mirror cycle 29) ----
+        // Hand-computed vectors, derived from the viewer's
+        // `setupSpotLight` frustum math and the deferredUtil helpers
+        // — not from the trunk's own code, so a wrong resolver fails.
+        // The 19 checks below are Android's 19/19, one per test.
+        val pjTex = e3tex
+        // 90° about Y: maps (0,0,−1) → (−1,0,0).
+        val pjRotY90 = Quat.aroundAxis(Vec3(0f, 1f, 0f), PI.toFloat() / 2f)
+        fun pjProjector(
+            origin: Vec3 = Vec3(0f, 0f, -1f),
+            axis: Vec3 = Vec3(0f, 0f, -1f),
+            right: Vec3 = Vec3(1f, 0f, 0f),
+            up: Vec3 = Vec3(0f, 1f, 0f),
+            tanHalfFov: Float = 1f,
+            aspect: Float = 1f,
+            near: Float = 2f,
+            far: Float = 11f,
+            range: Float = 9f,
+            size: Float = 15f,
+            center: Vec3 = Vec3(0f, 0f, 0f),
+        ) = SpotProjector(
+            localId = 1L, texture = pjTex, origin = origin, axis = axis,
+            right = right, up = up, tanHalfFov = tanHalfFov, aspect = aspect,
+            near = near, far = far, range = range, focus = 2f, ambiance = 0.25f,
+            projLod = 8f, colorR = 0.5f, colorG = 0.5f, colorB = 0.5f,
+            falloff = 0.375f, size = size, center = center,
+        )
+        fun pjVecEq(a: Vec3, b: Vec3) =
+            closeTo(a.x, b.x) && closeTo(a.y, b.y) && closeTo(a.z, b.z)
+        check("spot projector: origin identity case (at (0,0,−3), dist 2, origin (0,0,−1))",
+            pjVecEq(
+                projectorOrigin(Vec3(0f, 0f, 0f), Quat.IDENTITY, Vec3(2f, 4f, 6f), (PI / 2).toFloat()),
+                Vec3(0f, 0f, -1f),
+            ))
+        check("spot projector: origin narrow fov (fov π/3, origin z √3−1)",
+            closeTo(
+                projectorOrigin(Vec3(0f, 0f, 0f), Quat.IDENTITY, Vec3(2f, 2f, 2f), (PI / 3).toFloat()).z,
+                0.7320508f,
+            ))
+        check("spot projector: origin rotated 90 about Y (origin (−1,0,0))",
+            pjVecEq(
+                projectorOrigin(Vec3(0f, 0f, 0f), pjRotY90, Vec3(2f, 4f, 6f), (PI / 2).toFloat()),
+                Vec3(-1f, 0f, 0f),
+            ))
+        check("spot projector: range is radius ×1.5 minus scaleZ (10 → 9)",
+            closeTo(projectorRange(10f, 6f), 9f))
+        check("spot projector: range clamps degenerate far below near to 1e-3",
+            closeTo(projectorRange(10f, 20f), 1e-3f) &&
+                closeTo(projectorRange(0f, 6f), 1e-3f))
+        check("spot projector: on-axis point projects to centre",
+            projectToTc(pjProjector(), Vec3(0f, 0f, -5f)).let {
+                !it.clipped && closeTo(it.u, 0.5f) && closeTo(it.v, 0.5f) && insideCone(it)
+            })
+        check("spot projector: off-axis point projects to u 0.75",
+            projectToTc(pjProjector(), Vec3(2f, 0f, -5f)).let {
+                !it.clipped && closeTo(it.u, 0.75f) && closeTo(it.v, 0.5f) && insideCone(it)
+            })
+        check("spot projector: aspect widens u (0.5 aspect → u 1.0, outside the cone)",
+            projectToTc(pjProjector(aspect = 0.5f), Vec3(2f, 0f, -5f)).let {
+                !it.clipped && closeTo(it.u, 1f) && !insideCone(it)
+            })
+        check("spot projector: point behind near plane is clipped (the light center itself)",
+            projectToTc(pjProjector(), Vec3(0f, 0f, 0f)).let { it.clipped && !insideCone(it) })
+        check("spot projector: point beyond size is clipped, exactly at size too",
+            projectToTc(pjProjector(), Vec3(0f, 0f, -16f)).clipped &&
+                projectToTc(pjProjector(), Vec3(0f, 0f, -15f)).clipped)
+        check("spot projector: cone test is strict on 0 and 1",
+            !insideCone(ProjectedTc(0f, 0.5f, false)) &&
+                !insideCone(ProjectedTc(1f, 0.5f, false)) &&
+                !insideCone(ProjectedTc(0.5f, 0f, false)) &&
+                !insideCone(ProjectedTc(0.5f, 1f, false)) &&
+                insideCone(ProjectedTc(0.999f, 0.001f, false)) &&
+                !insideCone(ProjectedTc(0.5f, 0.5f, true)))
+        check("spot projector: focus lod is 0 at focus and projLod at focus plus range",
+            closeTo(focusLodFor(2f, 2f, 9f, 8f), 0f) &&
+                closeTo(focusLodFor(11f, 2f, 9f, 8f), 8f) &&
+                closeTo(focusLodFor(6.5f, 2f, 9f, 8f), 4f) &&
+                closeTo(focusLodFor(0f, 2f, 9f, 8f), 0f) &&
+                closeTo(focusLodFor(99f, 2f, 9f, 8f), 8f))
+        check("spot projector: focus lod degenerate range takes the limit",
+            closeTo(focusLodFor(5f, 2f, 0f, 8f), 8f) &&
+                closeTo(focusLodFor(1f, 2f, 0f, 8f), 0f))
+        check("spot projector: diffuse edge fade (centre 1, edge 0.2, lod 0 sharp, projLod 0 sharp)",
+            closeTo(diffuseEdgeFade(0.5f, 0.5f, 8f, 8f), 1f) &&
+                closeTo(diffuseEdgeFade(0.5f, 0.5f, 0f, 8f), 1f) &&
+                closeTo(diffuseEdgeFade(0.05f, 0.5f, 8f, 8f), 0.2f) &&
+                closeTo(diffuseEdgeFade(0f, 0.5f, 8f, 8f), 0f) &&
+                closeTo(diffuseEdgeFade(0.05f, 0.5f, 8f, 0f), 1f) &&
+                closeTo(diffuseEdgeFade(0.05f, 0.5f, 4f, 8f), 0.2f) &&
+                closeTo(diffuseEdgeFade(0.05f, 0.5f, 2f, 8f), 0.4f))
+        check("spot projector: ambient radial falloff (centre 1, edge 0, quarter 0.75)",
+            closeTo(ambientRadialFalloff(0.5f, 0.5f), 1f) &&
+                closeTo(ambientRadialFalloff(0.5f, 1f), 0f) &&
+                closeTo(ambientRadialFalloff(0f, 0f), 0f) &&
+                closeTo(ambientRadialFalloff(0.75f, 0.5f), 0.75f))
+        check("spot projector: projector lod is log2 of width (256 → 8, 1024 → 10, ≤1 → 0)",
+            closeTo(projectorLod(256), 8f) &&
+                closeTo(projectorLod(1024), 10f) &&
+                closeTo(projectorLod(1), 0f) &&
+                closeTo(projectorLod(0), 0f))
+        // The resolve vectors: intensity 0.5 / falloff 0.75 through the
+        // resolver, so colorA 0.5 and lightFalloff 0.375 — the same
+        // numbers Android's spotSpec pins by hand.
+        fun pjSpotSpec() = resolveFilamentLights(listOf(
+            NearbyLight(7L, Vec3(0f, 0f, 0f),
+                LightParams(1f, 1f, 1f, 0.5f, 10f, 0.75f, 0f), 0f,
+                LightImageParams(pjTex, (PI / 2).toFloat(), 2f, 0.25f)),
+        )).single()
+        check("spot projector: resolve identity spot (origin, basis, near/far/range, colour × alpha, falloff)",
+            resolveSpotProjector(pjSpotSpec(), LightImageParams(pjTex, (PI / 2).toFloat(), 2f, 0.25f),
+                Quat.IDENTITY, Vec3(2f, 4f, 6f), 256)?.let { p ->
+                p.localId == 7L && p.texture == pjTex &&
+                    pjVecEq(p.origin, Vec3(0f, 0f, -1f)) &&
+                    pjVecEq(p.axis, Vec3(0f, 0f, -1f)) &&
+                    pjVecEq(p.right, Vec3(1f, 0f, 0f)) &&
+                    pjVecEq(p.up, Vec3(0f, 1f, 0f)) &&
+                    closeTo(p.tanHalfFov, 1f) && closeTo(p.aspect, 0.5f) &&
+                    closeTo(p.near, 2f) && closeTo(p.far, 11f) && closeTo(p.range, 9f) &&
+                    closeTo(p.focus, 2f) && closeTo(p.ambiance, 0.25f) &&
+                    closeTo(p.projLod, 8f) &&
+                    closeTo(p.colorR, 0.5f) && closeTo(p.colorG, 0.5f) && closeTo(p.colorB, 0.5f) &&
+                    closeTo(p.falloff, 0.375f) && closeTo(p.size, 15f) &&
+                    pjVecEq(p.center, Vec3(0f, 0f, 0f))
+            } == true)
+        check("spot projector: resolve rotated spot (origin/axis/right rotate with the prim)",
+            resolveSpotProjector(pjSpotSpec(), LightImageParams(pjTex, (PI / 2).toFloat(), 2f, 0.25f),
+                pjRotY90, Vec3(2f, 4f, 6f), 256)?.let { p ->
+                pjVecEq(p.origin, Vec3(-1f, 0f, 0f)) &&
+                    pjVecEq(p.axis, Vec3(-1f, 0f, 0f)) &&
+                    pjVecEq(p.right, Vec3(0f, 0f, -1f)) &&
+                    pjVecEq(p.up, Vec3(0f, 1f, 0f))
+            } == true)
+        check("spot projector: resolve returns null without spot, texture, or width",
+            resolveSpotProjector(pjSpotSpec().copy(isSpot = false),
+                LightImageParams(pjTex, (PI / 2).toFloat(), 2f, 0.25f),
+                Quat.IDENTITY, Vec3(2f, 4f, 6f), 256) == null &&
+                resolveSpotProjector(pjSpotSpec().copy(projectionTexture = null),
+                    LightImageParams(pjTex, (PI / 2).toFloat(), 2f, 0.25f),
+                    Quat.IDENTITY, Vec3(2f, 4f, 6f), 256) == null &&
+                resolveSpotProjector(pjSpotSpec(), LightImageParams(pjTex, (PI / 2).toFloat(), 2f, 0.25f),
+                    Quat.IDENTITY, Vec3(2f, 4f, 6f), null) == null)
+        // Resolver fields: colorA is the intensity, lightFalloff is the
+        // stored falloff × 0.5 — the deferred shader uniform, distinct
+        // from Filament's falloff distance (radius × 1.5).
+        check("spot projector: the resolver carries colorA (= intensity) and lightFalloff (= falloff × 0.5)",
+            closeTo(pjSpotSpec().colorA, 0.5f) &&
+                closeTo(pjSpotSpec().lightFalloff, 0.375f) &&
+                closeTo(pjSpotSpec().falloff, 15f))
+        // Prefetch wiring: residency only — a resident texture is
+        // returned (and marked used-this-frame by the store), a
+        // missing one is absent and picked up by a later sync once
+        // recorded (retry, no back-off); a point light is never
+        // prefetched.
+        val pjStore = GpuTextureStore()
+        val pjTexB = Uuid.fromString("22222222-3333-4444-5555-666666666666")
+        val pjPointSpec = resolveFilamentLights(listOf(
+            NearbyLight(9L, Vec3(0f, 0f, 0f), LightParams.DEFAULT, 0f),
+        )).single()
+        pjStore.record(pjTex, 42, 1024L)
+        check("spot projector: prefetch returns the resident texture and skips the missing one",
+            prefetchProjectorTextures(listOf(pjSpotSpec(), pjSpotSpec().copy(localId = 8L, projectionTexture = pjTexB), pjPointSpec)) { pjStore.get(it) } == setOf(pjTex))
+        pjStore.record(pjTexB, 43, 1024L)
+        check("spot projector: prefetch picks a texture up on a later sync once it is recorded (retry, no back-off)",
+            prefetchProjectorTextures(listOf(pjSpotSpec().copy(localId = 8L, projectionTexture = pjTexB))) { pjStore.get(it) } == setOf(pjTexB))
+        check("spot projector: prefetch of an empty spec list is empty",
+            prefetchProjectorTextures(emptyList()) { pjStore.get(it) }.isEmpty())
+        // Bound-projector selection: first resident in selection
+        // order wins; a non-resident first candidate is skipped; null
+        // when nothing is resident or no spot carries a texture.
+        val pjImage = LightImageParams(pjTex, (PI / 2).toFloat(), 2f, 0.25f)
+        val pjWidths = mapOf(pjTex to 256)
+        check("spot projector: the bound projector is the first resident candidate in selection order",
+            selectBoundProjector(
+                listOf(
+                    ProjectorCandidate(pjSpotSpec(), pjImage, Quat.IDENTITY, Vec3(2f, 4f, 6f)),
+                    ProjectorCandidate(pjSpotSpec().copy(localId = 8L, projectionTexture = pjTexB), pjImage, Quat.IDENTITY, Vec3(2f, 4f, 6f)),
+                ),
+                { pjWidths[it] },
+            )?.localId == 7L)
+        check("spot projector: a non-resident first candidate is skipped for the next resident one",
+            selectBoundProjector(
+                listOf(
+                    ProjectorCandidate(pjSpotSpec().copy(localId = 8L, projectionTexture = pjTexB), pjImage, Quat.IDENTITY, Vec3(2f, 4f, 6f)),
+                    ProjectorCandidate(pjSpotSpec(), pjImage, Quat.IDENTITY, Vec3(2f, 4f, 6f)),
+                ),
+                { if (it == pjTex) 256 else null },
+            )?.localId == 7L)
+        check("spot projector: no bound projector when nothing is resident or no spot carries a texture",
+            selectBoundProjector(
+                listOf(ProjectorCandidate(pjSpotSpec(), pjImage, Quat.IDENTITY, Vec3(2f, 4f, 6f))),
+                { null },
+            ) == null &&
+                selectBoundProjector(
+                    listOf(ProjectorCandidate(pjPointSpec, pjImage, Quat.IDENTITY, Vec3(2f, 4f, 6f))),
+                    { 256 },
+                ) == null)
+        // Renderer wiring: construction is GL-free; no projector
+        // textures before the first sync, and clearLights leaves the
+        // set empty (no live feed yet).
+        val pjRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        check("spot projector: the renderer starts with no resident projector textures and clearLights keeps it there",
+            pjRenderer.lastProjectorTextures.isEmpty() &&
+                pjRenderer.filamentLightCount == 0)
 
         // ---- GPU texture eviction (design §6; mirror of Android TextureEvictionTest, sessions 231/232/233) ----
         // The policy is a pure port: same 256 MiB default, same

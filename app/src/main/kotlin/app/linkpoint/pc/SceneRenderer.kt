@@ -153,6 +153,7 @@ class SceneRenderer(
         lightStore.clear()
         lightFader.reset()
         filamentLightSync.teardown()
+        lastProjectorTextures = emptySet()
     }
 
     /**
@@ -170,7 +171,20 @@ class SceneRenderer(
      * direction, target − eye, the trunk's `camAt`), and reconciles
      * the held entities; spec-only in the bridge (the sync model
      * tracks applied specs, no backend). The winners are published
-     * in [lastSpotShadowWinners] for the status line. The store is
+     * in [lastSpotShadowWinners] for the status line. Projector
+     * prefetch (design §6, E-3 material pass, mirror cycle 29): each
+     * textured spot's projection texture is looked up in the eviction
+     * store ([prefetchProjectorTextures]) — residency only, null
+     * while downloading/failed, retried next sync — and the resident
+     * set is published in [lastProjectorTextures] for the status
+     * line. The bound-projector RESOLVE is NOT wired here yet: it
+     * needs the prim scale, which the light store does not carry
+     * ([ingestLight] takes no scale — the scale-carrying store is
+     * the follow-up), and the fetched texture width, which
+     * [GpuTextureStore] does not remember (same open flag as the
+     * Android trunk). The pure resolver ([resolveSpotProjector]) and
+     * selection ([selectBoundProjector]) are landed and selftested;
+     * the sync calls them once both inputs exist. The store is
      * empty until the base E-3 port lands, so this is a no-op that
      * still proves the cadence gate.
      */
@@ -184,6 +198,10 @@ class SceneRenderer(
                 NearbyLight(it.localId, it.position, it.params, it.distance, it.image, it.rotation)
             },
         )
+        // Projector prefetch (design §6, E-3 material pass, mirror
+        // cycle 29): residency only — a missing texture is absent
+        // from the set and retried next sync, never an error.
+        lastProjectorTextures = prefetchProjectorTextures(specs) { texStore.get(it) }
         // Spot shadow slots (design §6, E-3 spot shadows): the ≤ 2
         // winning spots by projected pixel area, gated on shadowDetail
         // ≥ 2. The camera forward axis is the lookAt direction
@@ -346,6 +364,23 @@ class SceneRenderer(
         private set
 
     /**
+     * Projector textures resident this sync (design §6, E-3 material
+     * pass, mirror cycle 29): the projection texture ids the last
+     * [syncFilamentLights] found held in the eviction store — the
+     * [prefetchProjectorTextures] result. Empty before the first sync
+     * and after [clearLights]; a textured spot whose texture is still
+     * downloading/failed is simply absent until a later sync finds it.
+     * Read on the Swing thread, written on the render thread:
+     * `@Volatile` is the whole synchronisation, the same shape as
+     * `lastStats`. This publishes RESIDENCY only — no projector is
+     * bound here (the bound resolve waits on prim scale + fetched
+     * width; see [syncFilamentLights]).
+     */
+    @Volatile
+    var lastProjectorTextures: Set<Uuid> = emptySet()
+        private set
+
+    /**
      * MESH LOD detail histogram (design §6, mirror cycle 14 — the
      * O-LOD-UI-3 answer): counts of DRAWN mesh objects by the detail
      * the renderer itself resolved this frame, published at the end of
@@ -454,6 +489,11 @@ class SceneRenderer(
             // the entity-sync count, spec-only in the bridge — 0 until
             // the base E-3 port lands the 0x20/0x40 payloads.
             ", filament lights ${filamentLightSync.lightCount} (spec-only)" +
+            // Projector textures (E-3 material pass, mirror cycle 29):
+            // the resident projection textures this sync — 0 until
+            // the base E-3 port lands and a textured spot's texture
+            // is fetched; residency only, no projector is bound here.
+            ", projectors ${lastProjectorTextures.size} resident" +
             ", terrain patches ${session.heightmap.patchCount}/256" +
             // Texture stats (design §6): the session window's status
             // line carries the eviction store's diagnostics, so an
