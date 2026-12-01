@@ -85,13 +85,15 @@ import kotlin.math.min
  * needed; the S4 composition check stays open until then.
  *
  * NOT in this chunk (later chunks): spot projection texture binding,
- * spot shadow maps, fullscreen multi-light batching, Filament light
- * entities. The deferred passes below are specified, not implemented —
- * the bridge renderer is forward-GL; the WinUI 3 Filament shell is where
- * they land. Fade hysteresis (`LIGHT_FADE_TIME`, mirror cycle 12) IS
- * in this file now — [NearbyLightFader], a line-for-line Kotlin mirror
- * of the iOS `LightFade.swift` (`NearbyLightFader`), wired into the
- * per-frame path by [SceneRenderer].
+ * spot shadow maps, fullscreen multi-light batching. Filament light
+ * entities ARE in this repo now — the resolver + sync model live in
+ * `FilamentLights.kt` (mirror cycle 19); the WinUI 3 Filament shell
+ * supplies the backend, and the deferred passes below stay
+ * specified, not implemented. Fade hysteresis (`LIGHT_FADE_TIME`,
+ * mirror cycle 12) IS in this file now — [NearbyLightFader], a
+ * line-for-line Kotlin mirror of the iOS `LightFade.swift`
+ * (`NearbyLightFader`), wired into the per-frame path by
+ * [SceneRenderer].
  */
 const val PARAMS_LIGHT = 0x20
 const val PARAMS_LIGHT_IMAGE = 0x40
@@ -797,7 +799,9 @@ class PunctualLightStore {
  *   [DEFERRED_LIGHT_SIZE_SCALE], intensity ×3.0/×3.25) apply on top of
  *   the faded colour, never instead of it.
  * - Open (later chunks): spot projection texture binding, spot shadow
- *   maps (2 maps, gated by `RenderShadowDetail > 1`), Filament light
- *   entities.
+ *   maps (2 maps, gated by `RenderShadowDetail > 1`). Filament light
+ *   entities are no longer open — the resolver + sync model live in
+ *   `FilamentLights.kt` (mirror cycle 19); only the WinUI 3 backend
+ *   (and the deferred passes themselves) remain to be built.
  */
 object DeferredLightPassSpec

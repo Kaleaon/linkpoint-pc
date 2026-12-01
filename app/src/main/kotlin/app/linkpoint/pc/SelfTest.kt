@@ -733,6 +733,152 @@ object SelfTest {
                 FadedNearbyLight(it.localId, it.position, it.params, it.image, it.distance, 0.5f, it.rotation)
             })).single().let { it.isSpot && closeTo(it.spotDir.z, -1f) })
 
+        // ---- E-3 renderer remainder (design §6; mirror of Android
+        // FilamentLights.kt + WorldRenderer.syncLights, sessions 238/239,
+        // mirror cycle 19) ----
+        // Candela goldens: 3.25 x legacyDistanceAttenuation(0.5,
+        // falloff x 0.5) x 0.64 x radius^2 x alpha, calibrated to the
+        // viewer at half the influence size (python-verified).
+        check("E-3 remainder: candela golden (r10 f0.75 a1 = 55.008)",
+            closeTo(filamentIntensityCandela(LightParams(1f, 1f, 1f, 1f, 10f, 0.75f, 0f)), 55.008f))
+        check("E-3 remainder: candela golden (r5 f1 a0.5 = 5.778)",
+            closeTo(filamentIntensityCandela(LightParams(1f, 1f, 1f, 0.5f, 5f, 1f, 0f)), 5.778f))
+        check("E-3 remainder: candela scales with radius squared (r20 = 4x r10)",
+            closeTo(filamentIntensityCandela(LightParams(1f, 1f, 1f, 1f, 20f, 0.75f, 0f)), 220.033f))
+        check("E-3 remainder: candela follows the legacy ramp with falloff (f0 = 104, f2 = 26)",
+            closeTo(filamentIntensityCandela(LightParams(1f, 1f, 1f, 1f, 10f, 0f, 0f)), 104f) &&
+                closeTo(filamentIntensityCandela(LightParams(1f, 1f, 1f, 1f, 10f, 2f, 0f)), 26f))
+        check("E-3 remainder: zero intensity is zero candela",
+            closeTo(filamentIntensityCandela(LightParams(1f, 1f, 1f, 0f, 10f, 0.75f, 0f)), 0f))
+        check("E-3 remainder: spot cone is fov/2 hard-edged (pi/2 fov -> pi/4, pi/4)",
+            spotConeAngles(LightImageParams(e3tex, PI.toFloat() / 2f, 0f, 0f)).let {
+                closeTo(it.first, PI.toFloat() / 4f) && closeTo(it.second, PI.toFloat() / 4f)
+            })
+        check("E-3 remainder: spot cone clamps to Filament's 0.00873..pi/2",
+            spotConeAngles(LightImageParams(e3tex, 0f, 0f, 0f)).let {
+                closeTo(it.first, SPOT_CONE_MIN_RAD) && closeTo(it.second, SPOT_CONE_MIN_RAD)
+            } &&
+                spotConeAngles(LightImageParams(e3tex, 4f * PI.toFloat(), 0f, 0f)).let {
+                    closeTo(it.first, SPOT_CONE_MAX_RAD) && closeTo(it.second, SPOT_CONE_MAX_RAD)
+                })
+        check("E-3 remainder: null image takes the ctor-default fov (pi/4 cone)",
+            spotConeAngles(null).let {
+                closeTo(it.first, PI.toFloat() / 4f) && closeTo(it.second, PI.toFloat() / 4f)
+            })
+        check("E-3 remainder: resolver constants (far clip 256, cap 256, calibration 0.64)",
+            closeTo(LIGHT_FAR_CLIP, 256f) && MAX_SYNCED_LIGHTS == 256 &&
+                closeTo(FILAMENT_INTENSITY_CALIBRATION, 0.64f))
+        // The two-stage shape: selection keeps a radius-0 light (the
+        // forward path), the resolver drops it (the viewer's render-time
+        // skip at renderDeferredLighting :8731).
+        val e3r0near = selectNearbyLights(listOf(e3light(1, 5f, radius = 0f)), e3cam, farClip = 128f, deferred = true)
+        check("E-3 remainder: radius zero survives selection but not the Filament resolver",
+            e3r0near.size == 1 && resolveFilamentLights(e3r0near).isEmpty())
+        check("E-3 remainder: effective colour x intensity below 0.001 is dropped, 0.001 kept",
+            resolveFilamentLights(listOf(
+                NearbyLight(1, Vec3.ZERO, LightParams(0.0005f, 0f, 0f, 1f, 10f, 0.75f, 0f), 0f),
+                NearbyLight(2, Vec3.ZERO, LightParams(1f, 1f, 1f, 0.0009f, 10f, 0.75f, 0f), 0f),
+                NearbyLight(3, Vec3.ZERO, LightParams(1f, 1f, 1f, 0.001f, 10f, 0.75f, 0f), 0f),
+            )).map { it.localId } == listOf(3L))
+        val e3many = (1L..300L).map { NearbyLight(it, Vec3(it.toFloat(), 0f, 0f), LightParams.DEFAULT, 0f) }
+        check("E-3 remainder: the 256 cap applies first (300 in, 256 out, closest first)",
+            resolveFilamentLights(e3many).let { it.size == 256 && it.first().localId == 1L && it.last().localId == 256L })
+        val e3filSpot = resolveFilamentLights(listOf(e3spotNear)).single()
+        check("E-3 remainder: a spot spec carries direction, cone, falloff radius x 1.5 and its texture",
+            e3filSpot.isSpot && closeTo(e3filSpot.direction?.z ?: 0f, -1f) &&
+                closeTo(e3filSpot.spotOuter, 0.6f) && closeTo(e3filSpot.spotInner, 0.6f) &&
+                closeTo(e3filSpot.falloff, 15f) && e3filSpot.projectionTexture == e3tex &&
+                closeTo(e3filSpot.intensityCandela, 55.008f))
+        val e3filPoint = resolveFilamentLights(listOf(
+            NearbyLight(13, Vec3.ZERO, LightParams.DEFAULT, 0f),
+        )).single()
+        check("E-3 remainder: a point spec has no direction, no cone, no texture",
+            !e3filPoint.isSpot && e3filPoint.direction == null &&
+                closeTo(e3filPoint.spotInner, 0f) && closeTo(e3filPoint.spotOuter, 0f) &&
+                e3filPoint.projectionTexture == null)
+        // The sync model, against a recording backend: applied-spec
+        // tracking by local id, only re-issues what moved.
+        class E3RecordingBackend : FilamentLightBackend {
+            var nextHandle = 1000L
+            val creates = ArrayList<Triple<FilamentLightSpec, Float, Boolean>>()
+            val updates = ArrayList<Triple<Long, FilamentLightSpec, Float>>()
+            val intensities = ArrayList<Pair<Long, Float>>()
+            val destroys = ArrayList<Long>()
+            override fun create(spec: FilamentLightSpec, visibility: Float, castShadows: Boolean): Long {
+                creates += Triple(spec, visibility, castShadows)
+                return nextHandle++
+            }
+            override fun update(entity: Long, spec: FilamentLightSpec, visibility: Float) {
+                updates += Triple(entity, spec, visibility)
+            }
+            override fun setIntensity(entity: Long, intensityCandela: Float) {
+                intensities += entity to intensityCandela
+            }
+            override fun destroy(entity: Long) {
+                destroys += entity
+            }
+        }
+        val e3backend = E3RecordingBackend()
+        val e3sync = FilamentLightSync(e3backend)
+        fun e3filSpec(localId: Long, x: Float, spot: Boolean = false) =
+            resolveFilamentLights(listOf(
+                if (spot) NearbyLight(localId, Vec3(x, 0f, 0f), LightParams.DEFAULT, 0f,
+                    LightImageParams(e3tex, 1.2f, 0f, 0f))
+                else NearbyLight(localId, Vec3(x, 0f, 0f), LightParams.DEFAULT, 0f),
+            )).single()
+        val e3s1 = e3sync.sync(listOf(e3filSpec(1, 10f)), mapOf(1L to 1f))
+        check("E-3 remainder: first sync creates one entity with castShadows(false)",
+            e3s1 == FilamentLightSyncResult(1, 0, 0, 0, 1) &&
+                e3backend.creates.single().let { it.second == 1f && !it.third } &&
+                e3sync.lightCount == 1)
+        val e3ops1 = e3backend.creates.size + e3backend.updates.size + e3backend.intensities.size + e3backend.destroys.size
+        val e3s2 = e3sync.sync(listOf(e3filSpec(1, 10f)), mapOf(1L to 1f))
+        check("E-3 remainder: an identical re-sync issues nothing",
+            e3s2 == FilamentLightSyncResult(0, 0, 0, 0, 1) &&
+                e3backend.creates.size + e3backend.updates.size + e3backend.intensities.size + e3backend.destroys.size == e3ops1)
+        val e3s3 = e3sync.sync(listOf(e3filSpec(1, 12f)), mapOf(1L to 1f))
+        check("E-3 remainder: a moved light re-issues in place (update only, same entity)",
+            e3s3 == FilamentLightSyncResult(0, 1, 0, 0, 1) &&
+                e3backend.updates.single().let { it.first == 1000L && closeTo(it.second.position.x, 12f) })
+        val e3s4 = e3sync.sync(listOf(e3filSpec(1, 12f)), mapOf(1L to 0.5f))
+        check("E-3 remainder: a visibility-only change re-issues candela alone (fade tick)",
+            e3s4 == FilamentLightSyncResult(0, 0, 1, 0, 1) &&
+                e3backend.intensities.single().let {
+                    it.first == 1000L && closeTo(it.second, 55.008f * 0.5f)
+                })
+        val e3s5 = e3sync.sync(listOf(e3filSpec(1, 12f, spot = true)), mapOf(1L to 0.5f))
+        check("E-3 remainder: a point-to-spot flip destroys and recreates (no setType)",
+            e3s5 == FilamentLightSyncResult(1, 0, 0, 1, 1) &&
+                e3backend.destroys == listOf(1000L) && e3backend.creates.size == 2 &&
+                e3backend.creates.last().first.isSpot)
+        val e3s6 = e3sync.sync(listOf(e3filSpec(1, 12f, spot = true), e3filSpec(2, 20f)), mapOf(1L to 0.5f, 2L to 1f))
+        check("E-3 remainder: a second light joins without touching the first",
+            e3s6 == FilamentLightSyncResult(1, 0, 0, 0, 2) && e3sync.lightCount == 2)
+        val e3s7 = e3sync.sync(listOf(e3filSpec(2, 20f)), mapOf(2L to 1f))
+        check("E-3 remainder: a light that leaves the list is destroyed",
+            e3s7 == FilamentLightSyncResult(0, 0, 0, 1, 1) &&
+                e3backend.destroys.last() == 1001L && e3sync.lightCount == 1)
+        e3sync.forget(2)
+        check("E-3 remainder: forget destroys immediately (object killed)",
+            e3sync.lightCount == 0 && e3backend.destroys.last() == 1002L)
+        e3sync.sync(listOf(e3filSpec(3, 30f)), mapOf(3L to 1f))
+        val e3torn = e3sync.teardown()
+        check("E-3 remainder: teardown destroys every held entity",
+            e3torn == 1 && e3sync.lightCount == 0 && e3backend.destroys.size == 4)
+        // Spec-only mode (the bridge: no backend): the reconcile runs,
+        // the counts are real, no backend call exists to make.
+        val e3specOnly = FilamentLightSync()
+        val e3so = e3specOnly.sync(listOf(e3filSpec(9, 40f)), mapOf(9L to 1f))
+        check("E-3 remainder: spec-only sync tracks the light with no backend",
+            e3so == FilamentLightSyncResult(1, 0, 0, 0, 1) && e3specOnly.lightCount == 1 &&
+                e3specOnly.teardown() == 1 && e3specOnly.lightCount == 0)
+        // Renderer wiring: construction is GL-free, the sync starts
+        // empty, and clearLights leaves it empty (no live feed yet).
+        val e3renderer2 = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        e3renderer2.clearLights()
+        check("E-3 remainder: the renderer starts with zero Filament lights and clearLights keeps it there",
+            e3renderer2.filamentLightCount == 0 && e3renderer2.punctualLightCount == 0)
+
         // ---- GPU texture eviction (design §6; mirror of Android TextureEvictionTest, sessions 231/232/233) ----
         // The policy is a pure port: same 256 MiB default, same
         // oldest-first never-used-this-frame victims, same exact

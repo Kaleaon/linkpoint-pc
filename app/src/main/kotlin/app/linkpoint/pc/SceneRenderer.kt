@@ -115,6 +115,21 @@ class SceneRenderer(
     private var lastFrameNs = -1L
     private var currentPunctual: List<FadedNearbyLight> = emptyList()
     private var lightObjects = 0
+    /**
+     * Filament light-entity sync (E-3 renderer remainder, mirror cycle
+     * 19): the [FilamentLightSync] reconcile model, run in spec-only
+     * mode here (no backend — the bridge has no Filament engine). The
+     * WinUI 3 Filament shell drives the same model with a real backend.
+     * Cadence is the scene-version / 500 ms cadence
+     * ([syncFilamentLights]); the fade tick stays per-frame in the
+     * fader above, and this sync receives the frame's visibility map.
+     */
+    private val filamentLightSync = FilamentLightSync()
+    private var lastFilamentSyncVersion = -1L
+    private var lastFilamentSyncNs = 0L
+
+    /** Filament light entities currently held by the sync model (0 in spec-only mode until the base export lands). */
+    val filamentLightCount: Int get() = filamentLightSync.lightCount
 
     /** Feed one object's decoded light blocks into the store (see PunctualLights.kt). */
     fun ingestLight(
@@ -130,12 +145,41 @@ class SceneRenderer(
     fun removeLight(localId: Long) {
         lightStore.remove(localId)
         lightFader.forget(localId)
+        filamentLightSync.forget(localId)
     }
 
     /** Drop every light and reset the fade clock (logout / region change). */
     fun clearLights() {
         lightStore.clear()
         lightFader.reset()
+        filamentLightSync.teardown()
+    }
+
+    /**
+     * Filament light-entity sync (E-3 renderer remainder, mirror cycle
+     * 19): the Android trunk's `syncLights` reconcile, on the
+     * scene-version / 500 ms cadence — the same cadence as
+     * `syncObjects`, not the per-frame fade tick. Runs only when the
+     * scene version moved since the last sync or 500 ms elapsed, so a
+     * static scene costs one reconcile per half second, not one per
+     * frame. Resolves the frame's faded lights ([currentPunctual],
+     * visibility already applied by the fader) to Filament specs and
+     * reconciles the held entities; spec-only in the bridge (the sync
+     * model tracks applied specs, no backend). The store is empty
+     * until the base E-3 port lands, so this is a no-op that still
+     * proves the cadence gate.
+     */
+    private fun syncFilamentLights() {
+        val nowNs = System.nanoTime()
+        if (itemsVersion == lastFilamentSyncVersion && nowNs - lastFilamentSyncNs < 500_000_000L) return
+        lastFilamentSyncVersion = itemsVersion
+        lastFilamentSyncNs = nowNs
+        val specs = resolveFilamentLights(
+            currentPunctual.map {
+                NearbyLight(it.localId, it.position, it.params, it.distance, it.image, it.rotation)
+            },
+        )
+        filamentLightSync.sync(specs, currentPunctual.associate { it.localId to it.visibility })
     }
 
     /** Textures currently held in the eviction store (0 until the first upload). */
@@ -333,6 +377,13 @@ class SceneRenderer(
         currentPunctual = lightFader.update(
             lightStore.candidates(), eye, FAR_CLIP, deferred = false, frameInterval = frameInterval,
         )
+        // Filament light-entity sync (E-3 renderer remainder, mirror
+        // cycle 19): the Android trunk's syncLights reconcile, on the
+        // scene-version / 500 ms cadence — the fade tick above is
+        // per-frame, the entity reconcile is not. Spec-only in the
+        // bridge (no Filament backend); the count lands in the status
+        // line so the gap stays visible.
+        syncFilamentLights()
         drawTerrain(session, view, proj, sun, sunColor, ambient, horizon, eye)
         // LOD histogram (mirror cycle 14): reset before the object
         // passes, publish after both of them — the counts cover the
@@ -356,6 +407,10 @@ class SceneRenderer(
         lastStats = "Region $regionName — ${items.size} objects in view set" +
             (if (skippedByCap > 0) " ($skippedByCap beyond the draw cap)" else "") +
             (if (lightObjects > 0) ", $lightObjects carry a light block" else "") +
+            // Filament lights (E-3 renderer remainder, mirror cycle 19):
+            // the entity-sync count, spec-only in the bridge — 0 until
+            // the base E-3 port lands the 0x20/0x40 payloads.
+            ", filament lights ${filamentLightSync.lightCount} (spec-only)" +
             ", terrain patches ${session.heightmap.patchCount}/256" +
             // Texture stats (design §6): the session window's status
             // line carries the eviction store's diagnostics, so an
