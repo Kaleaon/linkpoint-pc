@@ -3623,6 +3623,201 @@ object SelfTest {
         check("u67: the count pill shows only while a recorder is armed — the bridge has none yet, so it stays hidden",
             !isCountPillVisible(false) && isCountPillVisible(true))
 
+        // ---- U-68: movement prediction + remote interpolation (bridge-app piece; no network) ----
+        // Scripted vectors only (spec §10 T1–T20). No live interpolation
+        // leg is claimed: there is no MotionState, no tick, and no core
+        // surface yet — the predict functions below are the pure model
+        // the core claim consumes. Goldens recomputed this cycle via
+        // system python3 and matched to 1e-6.
+        fun u68approx(a: Double, b: Double, eps: Double = 1e-6) = kotlin.math.abs(a - b) < eps
+        fun u68vecApprox(a: MotionVec3, b: MotionVec3, eps: Double = 1e-6) =
+            u68approx(a.x, b.x, eps) && u68approx(a.y, b.y, eps) && u68approx(a.z, b.z, eps)
+        val u68defaults = MotionSettings.SHIPPED_DEFAULTS
+
+        // Shipped defaults (spec §2): VelocityInterpolate ON,
+        // PingInterpolate OFF, 3 / 1 / 1.
+        check("u68: shipped defaults are VelocityInterpolate ON, PingInterpolate OFF, 3 / 1 / 1",
+            u68defaults.velocityInterpolate && !u68defaults.pingInterpolate &&
+                u68defaults.interpolationTime == 3.0 && u68defaults.phaseOut == 1.0 &&
+                u68defaults.regionCrossingTime == 1.0)
+        // Validation (spec §2): any finite non-negative number; no max invented (G-U68-1).
+        check("u68: validation accepts 0, 3 and 30 but rejects negative, NaN and infinite",
+            isValidMotionSeconds(0.0) && isValidMotionSeconds(3.0) && isValidMotionSeconds(30.0) &&
+                !isValidMotionSeconds(-1.0) && !isValidMotionSeconds(Double.NaN) &&
+                !isValidMotionSeconds(Double.POSITIVE_INFINITY))
+        check("u68: an invalid value falls back to the shipped default, never to a guess",
+            sanitisedMotionSeconds(-1.0, 3.0) == 3.0 && sanitisedMotionSeconds(Double.NaN, 1.0) == 1.0 &&
+                sanitisedMotionSeconds(30.0, 3.0) == 30.0)
+
+        // T1 — straight-line walk, no acceleration: displacement (1,0,0), velocity unchanged.
+        check("u68 T1: straight-line walk, vel (2,0,0), dt 0.5 s — displacement (1.0, 0.0, 0.0), velocity (2.0, 0.0, 0.0)",
+            u68vecApprox(
+                predictPosition(MotionVec3.ZERO, MotionVec3(2.0, 0.0, 0.0), MotionVec3.ZERO, 0.5),
+                MotionVec3(1.0, 0.0, 0.0),
+            ) && u68vecApprox(
+                predictVelocity(MotionVec3(2.0, 0.0, 0.0), MotionVec3.ZERO, 0.5),
+                MotionVec3(2.0, 0.0, 0.0),
+            ))
+        // T2 — acceleration integration: the 0.5·(dt − 1/45) half-step
+        // term is the discriminator — naive vel·dt + 0.5·accel·dt² gives 2.5, not 2.488889.
+        check("u68 T2: vel (2,0,0), accel (1,0,0), dt 1.0 s — displacement 2.488889 m, velocity (3.0, 0.0, 0.0)",
+            u68approx(
+                predictPosition(MotionVec3.ZERO, MotionVec3(2.0, 0.0, 0.0), MotionVec3(1.0, 0.0, 0.0), 1.0).x,
+                2.488889,
+            ) && u68approx(
+                predictVelocity(MotionVec3(2.0, 0.0, 0.0), MotionVec3(1.0, 0.0, 0.0), 1.0).x,
+                3.0,
+            ))
+        // T3 — two-axis.
+        check("u68 T3: vel (1,2,0), accel (0.5,0,0), dt 2.0 s — displacement (2.988889, 4.0, 0.0), velocity (2.0, 2.0, 0.0)",
+            u68vecApprox(
+                predictPosition(MotionVec3.ZERO, MotionVec3(1.0, 2.0, 0.0), MotionVec3(0.5, 0.0, 0.0), 2.0),
+                MotionVec3(2.988889, 4.0, 0.0),
+            ) && u68vecApprox(
+                predictVelocity(MotionVec3(1.0, 2.0, 0.0), MotionVec3(0.5, 0.0, 0.0), 2.0),
+                MotionVec3(2.0, 2.0, 0.0),
+            ))
+        // T4 — at rest: rest stays rest at any dt.
+        check("u68 T4: at rest, dt 3.0 s — displacement (0.0, 0.0, 0.0)",
+            u68vecApprox(
+                predictPosition(MotionVec3.ZERO, MotionVec3.ZERO, MotionVec3.ZERO, 3.0),
+                MotionVec3.ZERO,
+            ))
+        // T5 — deceleration.
+        check("u68 T5: vel (3,0,0), accel (-1,0,0), dt 0.25 s — displacement 0.721528 m, velocity (2.75, 0.0, 0.0)",
+            u68approx(
+                predictPosition(MotionVec3.ZERO, MotionVec3(3.0, 0.0, 0.0), MotionVec3(-1.0, 0.0, 0.0), 0.25).x,
+                0.721528,
+            ) && u68approx(
+                predictVelocity(MotionVec3(3.0, 0.0, 0.0), MotionVec3(-1.0, 0.0, 0.0), 0.25).x,
+                2.75,
+            ))
+        // T6 — ping advance, defaults: delay 0.058333 s, advance 0.116667 m.
+        check("u68 T6: ping advance, vel 2 m/s, ping 100 ms, dilation 1.0 — delay 0.058333 s, advance 0.116667 m",
+            u68approx(pingAdvanceDelaySeconds(0.1, 1.0, 1.0 / 60.0), 0.058333) &&
+                u68approx(pingAdvanceDistance(2.0, 0.1, 1.0, 1.0 / 60.0), 0.116667))
+        // T7 — ping advance, slow sim: dilation shrinks the advance even though the ping is longer.
+        check("u68 T7: ping advance, vel 2 m/s, ping 200 ms, dilation 0.5 — delay 0.054167 s, advance 0.108333 m",
+            u68approx(pingAdvanceDelaySeconds(0.2, 0.5, 1.0 / 60.0), 0.054167) &&
+                u68approx(pingAdvanceDistance(2.0, 0.2, 0.5, 1.0 / 60.0), 0.108333))
+        // T8 — ping advance, stationary: ping interpolation never moves a stationary object.
+        check("u68 T8: ping advance, vel 0 — delay 0.058333 s, advance 0.0 m",
+            u68approx(pingAdvanceDelaySeconds(0.1, 1.0, 1.0 / 60.0), 0.058333) &&
+                pingAdvanceDistance(0.0, 0.1, 1.0, 1.0 / 60.0) == 0.0)
+        // T9 — omega wheel: rotation continues while translation stops.
+        check("u68 T9: omega 1.0 rad/s x 2.0 s is 2.0 rad; omega 0.5 rad/s x 3.0 s is 1.5 rad",
+            omegaRotationRadians(1.0, 2.0) == 2.0 && omegaRotationRadians(0.5, 3.0) == 1.5)
+        // T10 — dilation-scaled frame dt.
+        check("u68 T10: frame 1/60 s at dilation 0.5 is 0.008333 s; at dilation 1.0 is 0.016667 s",
+            u68approx(effectiveFrameDt(1.0 / 60.0, 0.5), 0.008333) &&
+                u68approx(effectiveFrameDt(1.0 / 60.0, 1.0), 0.016667))
+        // T11 — phase boundaries (spec §3, D-U68-1): strength 1.0 for
+        // t <= 1 s and 0.0 for t >= 3 s, strictly decreasing between.
+        // The curve shape is O-U68-4 — the vector asserts the
+        // boundaries only, never a curve: inside the taper zone the
+        // strength is null, not a guessed value.
+        check("u68 T11: phase is FULL at t <= 1 s and STOPPED at t >= 3 s, TAPERING between",
+            extrapolationPhase(0.0) == ExtrapolationPhase.FULL &&
+                extrapolationPhase(1.0) == ExtrapolationPhase.FULL &&
+                extrapolationPhase(2.0) == ExtrapolationPhase.TAPERING &&
+                extrapolationPhase(3.0) == ExtrapolationPhase.STOPPED &&
+                extrapolationPhase(5.0) == ExtrapolationPhase.STOPPED)
+        check("u68 T11: strength is 1.0 in FULL and 0.0 in STOPPED, and null inside the taper zone — no curve is invented",
+            extrapolationStrength(0.5) == 1.0 && extrapolationStrength(3.0) == 0.0 &&
+                extrapolationStrength(2.0) == null)
+        check("u68 T11: a phaseOut larger than interpolationTime does not resurrect the swap — taper start clamps to min(), so the taper zone collapses and full strength runs right up to the 3 s stop",
+            extrapolationPhase(2.0, MotionSettings(phaseOut = 5.0, interpolationTime = 3.0)) ==
+                ExtrapolationPhase.FULL &&
+                extrapolationStrength(2.0, MotionSettings(phaseOut = 5.0, interpolationTime = 3.0)) == 1.0 &&
+                extrapolationPhase(3.0, MotionSettings(phaseOut = 5.0, interpolationTime = 3.0)) ==
+                ExtrapolationPhase.STOPPED)
+        // T12 — late turn update: the rendered avatar snaps back,
+        // bounded inside the taper — the correction is visible but
+        // small, never a teleport across the region. Scripted: at
+        // t = 1.5 s the object is still TAPERING (correcting), not
+        // stopped and not at full strength.
+        check("u68 T12: at t = 1.5 s after a late turn update the object is still extrapolating (TAPERING), bounded by the phase table",
+            extrapolationPhase(1.5) == ExtrapolationPhase.TAPERING &&
+                mayExtrapolateObject(
+                    selected = false, isStatic = false, circuitAlive = true,
+                    secondsSinceUpdate = 1.5, regionCrossingSeconds = 0.0,
+                ))
+        // T13 — stop: a zero-velocity update halts extrapolation at once.
+        check("u68 T13: a zero-velocity update halts extrapolation — predict with vel 0 and accel 0 displaces nothing",
+            u68vecApprox(
+                predictPosition(MotionVec3(10.0, 0.0, 0.0), MotionVec3.ZERO, MotionVec3.ZERO, 1.0),
+                MotionVec3(10.0, 0.0, 0.0),
+            ))
+        // T14 — 3 s silence: hard stop, no runaway, no drift.
+        check("u68 T14: no update for 3 s — hard stop, no extrapolation at or past the cap",
+            !mayExtrapolateObject(
+                selected = false, isStatic = false, circuitAlive = true,
+                secondsSinceUpdate = 3.0, regionCrossingSeconds = 0.0,
+            ) && extrapolationPhase(3.0) == ExtrapolationPhase.STOPPED)
+        // T15 — region crossing: at most RegionCrossingInterpolationTime (1 s), even if InterpolationTime would allow 3 s.
+        check("u68 T15: a region crossing extrapolates for at most 1 s — allowed at 0.5 s, stopped at 1.5 s",
+            mayExtrapolateObject(
+                selected = false, isStatic = false, circuitAlive = true,
+                secondsSinceUpdate = 0.5, regionCrossingSeconds = 0.5,
+            ) && !mayExtrapolateObject(
+                selected = false, isStatic = false, circuitAlive = true,
+                secondsSinceUpdate = 0.5, regionCrossingSeconds = 1.5,
+            ))
+        // T16 — omega wheel, translation stopped: disabling
+        // VelocityInterpolate stops it (spec §2) — and the toggle help
+        // line says so verbatim.
+        check("u68 T16: the toggle help line is verbatim — \"Turning this off also stops llTargetOmega wheels and spinners.\"",
+            MOTION_TOGGLE_HELP_LINE == "Turning this off also stops llTargetOmega wheels and spinners.")
+        check("u68 T16: omega keeps rotating after translation phase-out — 0.5 rad/s x 3.0 s is still 1.5 rad",
+            omegaRotationRadians(0.5, 3.0) == 1.5)
+        // T17 — selected object: never extrapolated, at any t.
+        check("u68 T17: a selected object is never extrapolated, even at t = 0.1 s",
+            !mayExtrapolateObject(
+                selected = true, isStatic = false, circuitAlive = true,
+                secondsSinceUpdate = 0.1, regionCrossingSeconds = 0.0,
+            ))
+        // T18 — static object: never extrapolated.
+        check("u68 T18: a static object is never extrapolated, even at t = 0.1 s",
+            !mayExtrapolateObject(
+                selected = false, isStatic = true, circuitAlive = true,
+                secondsSinceUpdate = 0.1, regionCrossingSeconds = 0.0,
+            ))
+        // T19 — dead circuit: extrapolation stops dead at once.
+        check("u68 T19: a dead or blocked circuit stops extrapolation dead at once",
+            !mayExtrapolateObject(
+                selected = false, isStatic = false, circuitAlive = false,
+                secondsSinceUpdate = 0.1, regionCrossingSeconds = 0.0,
+            ))
+        // T20 — own avatar: the agent position moves only on the sim
+        // echo; no client prediction, ever (D-U68-8). Attachments get
+        // angular velocity only.
+        check("u68 T20: own-avatar agent position is never client-predicted — mayPredictOwnAgentPosition() is false, unconditionally",
+            !mayPredictOwnAgentPosition())
+        check("u68 T20: attachments get angular velocity only — translation is never allowed for an attachment",
+            !translationAllowedForAttachment(true) && translationAllowedForAttachment(false))
+        // M2 ship shape (spec §4, D-U68-4/D-U68-5): the honest line is
+        // verbatim, one capabilities key, false in M2; the settings
+        // JSON carries the shipped defaults; the frame contract takes
+        // no now argument and the bridge has no live tick.
+        check("u68 M2: the honest line is verbatim — \"Motion smoothing arrives with the 3D view (M3).\"",
+            MOTION_HONEST_LINE == "Motion smoothing arrives with the 3D view (M3).")
+        check("u68 M2: one capabilities key motion_interpolation, false in M2",
+            MOTION_CAPABILITIES_KEY == "motion_interpolation" &&
+                motionCapabilitiesJson(false) == "{ \"motion_interpolation\": false }" &&
+                motionCapabilitiesJson(true) == "{ \"motion_interpolation\": true }")
+        check("u68 M2: the settings JSON carries the shipped defaults under the spec §8 snake_case keys",
+            motionSettingsJson() ==
+                "{ \"velocity_interpolate\": true, \"ping_interpolate\": false, " +
+                "\"interpolation_time\": 3.0, \"phase_out\": 1.0, \"region_crossing_time\": 1.0 }")
+        check("u68 M2: the frame contract is one lp_motion_tick() per rendered frame with no now argument — and the bridge has no live tick",
+            MotionFrameContract.TICK_NAME == "lp_motion_tick" &&
+                !MotionFrameContract.hasLiveTick() &&
+                MotionFrameContract.contractLine().contains("no now argument"))
+        // Z-clamp primitives (spec §3; height source unpinned G-U68-10/O-U68-7 — heights are caller inputs).
+        check("u68: Z-clamp primitives hold a position at the supplied floor and ceiling",
+            clampZToFloor(20.0, 25.0) == 25.0 && clampZToFloor(30.0, 25.0) == 30.0 &&
+                clampZToCeiling(5000.0, 4096.0) == 4096.0 && clampZToCeiling(100.0, 4096.0) == 100.0)
+
             // hs_err_pid18096.log (Nov 30, 2026): freeing a JAWT surface
             // that was never created segfaults natively — the dispose
             // gate is the decision table that prevents it.

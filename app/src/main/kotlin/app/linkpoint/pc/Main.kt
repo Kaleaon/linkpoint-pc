@@ -622,6 +622,27 @@ class SessionWindow(
     private val recordingConsentSession = RecordingConsentSession()
     private var recordingArmed = false
 
+    // Motion smoothing (U-68, mirror cycle 23): the five interpolation
+    // settings — Settings · 4030 GRAPHICS, MOTION SMOOTHING sub-section
+    // (spec §2/§4, D-U68-3/D-U68-4). All five rows are VISIBLE and
+    // DISABLED in M2: the bridge has no MotionState, no per-frame tick,
+    // and no core surface to push to, so the controls show the shipped
+    // defaults as display values only — NO file is written and there is
+    // NO Apply button, so nothing here can claim them saved (a disabled
+    // control that writes a settings file is a fake control — the
+    // voice-processing precedent, D-VPS). The sim-side
+    // VelocityInterpolateOn/Off send is gated on packet-capture
+    // verification (G-U68-5) and does not exist here. The WinUI 3
+    // Settings · 4030 GRAPHICS sub-section translates this section at
+    // M3, below the six renderer rows, with the frame contract (one
+    // lp_motion_tick() per rendered frame — MotionFrameContract, §5).
+    // The bridge has no Filament view, so no live tick is wired here.
+    private val motionVelocityBox = JCheckBox("VelocityInterpolate (extrapolate object motion from the last update)").apply { isEnabled = false }
+    private val motionPingBox = JCheckBox("PingInterpolate (advance a fresh position by ping delay)").apply { isEnabled = false }
+    private val motionInterpolationTimeField = JTextField("3.0", 6).apply { isEnabled = false }
+    private val motionPhaseOutField = JTextField("1.0", 6).apply { isEnabled = false }
+    private val motionRegionCrossingField = JTextField("1.0", 6).apply { isEnabled = false }
+
     // Text mode tab (U-60): the object/landmark/gesture verb UI —
     // created in show().
     private var textModePanel: TextModePanel? = null
@@ -1083,6 +1104,45 @@ class SessionWindow(
         srow(44, JLabel(RECORDING_CONSENT_SCOPE_LINE))
         srow(45, recordingConsentBox)
         srow(46, JLabel("Saved for this account; pushed to the session at login. Other viewers can't see it yet — no distribution channel exists."))
+
+        // ---- Settings tab: motion smoothing (U-68, mirror cycle 23) ------------------------
+        // The seventh Settings tab section — Settings · 4030 GRAPHICS,
+        // MOTION SMOOTHING sub-section (spec §2/§4). The five rows show
+        // the shipped viewer defaults as display values only; every
+        // control is disabled, no file is written, and there is no Apply
+        // button — nothing here claims the values saved. The intended
+        // mapping (D-U68-1) is full strength 0–1 s, tapering 1–3 s, hard
+        // stop past 3 s; the taper curve shape is the core claim's pin
+        // (O-U68-4). The frame contract (spec §5) lives in
+        // MotionFrameContract: one lp_motion_tick() per rendered frame,
+        // no now argument — the core owns the clock. The bridge has no
+        // Filament view, so no live tick is wired here; the WinUI 3
+        // Filament renderer is the call site, at M3.
+        val motionDefaults = MotionSettings.SHIPPED_DEFAULTS
+        motionVelocityBox.isSelected = motionDefaults.velocityInterpolate
+        motionPingBox.isSelected = motionDefaults.pingInterpolate
+        motionInterpolationTimeField.text = motionDefaults.interpolationTime.toString()
+        motionPhaseOutField.text = motionDefaults.phaseOut.toString()
+        motionRegionCrossingField.text = motionDefaults.regionCrossingTime.toString()
+        srow(47, JLabel("Motion smoothing (interpolation)"))
+        srow(48, JLabel(MOTION_HONEST_LINE))
+        srow(49, motionVelocityBox)
+        srow(50, JLabel(MOTION_TOGGLE_HELP_LINE))
+        srow(51, motionPingBox)
+        sc.gridx = 0; sc.gridy = 52; sc.gridwidth = 1
+        settingsForm.add(JLabel("InterpolationTime (seconds):"), sc)
+        sc.gridx = 1; sc.gridy = 52
+        settingsForm.add(motionInterpolationTimeField, sc)
+        sc.gridx = 0; sc.gridy = 53
+        settingsForm.add(JLabel("InterpolationPhaseOut (seconds):"), sc)
+        sc.gridx = 1; sc.gridy = 53
+        settingsForm.add(motionPhaseOutField, sc)
+        sc.gridx = 0; sc.gridy = 54
+        settingsForm.add(JLabel("RegionCrossingInterpolationTime (seconds):"), sc)
+        sc.gridx = 1; sc.gridy = 54
+        settingsForm.add(motionRegionCrossingField, sc)
+        srow(55, JLabel("Shipped viewer defaults, shown only — nothing here is saved until the 3D view lands (M3). Full strength 0–1 s, tapering 1–3 s, hard stop past 3 s."))
+        srow(56, JLabel(MotionFrameContract.contractLine()))
         val settingsTab = JPanel(BorderLayout())
         settingsTab.add(settingsForm, BorderLayout.NORTH)
         tabs.addTab("Settings", settingsTab)
