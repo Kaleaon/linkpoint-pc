@@ -99,6 +99,19 @@ class View3DPanel(
     val camera = OrbitCamera()
 
     private val statusLabel = JLabel("3D view — waiting for the region…")
+    /**
+     * MESH LOD debug overlay (design §6, mirror cycle 14): the histogram
+     * strip + the "No selection" line, polled from the renderer's
+     * published histogram at 1 Hz (spec §4.3, D1 rule). Hidden until the
+     * Settings LOD section turns it on (default off); the per-object
+     * card is specified-not-shipped — no selection surface exists yet
+     * (G-LOD-4, O-LOD-UI-3) — so the second line always reads "No
+     * selection" this cycle. The label shows the renderer's resolved
+     * details and never recomputes them (K-LOD-3).
+     */
+    private val lodDebugLabel = JLabel().apply { isVisible = false }
+    @Volatile private var showLodDebug = false
+    private var lastLodPollMs = 0L
     private val followButton = JButton("Go to my avatar")
     private val resetButton = JButton("Reset view")
 
@@ -200,7 +213,10 @@ class View3DPanel(
         toolbar.add(JLabel("Drag: orbit · Right-drag: pan · Wheel: zoom · WASD: move (click view for keys)"))
         add(toolbar, BorderLayout.NORTH)
         add(canvas, BorderLayout.CENTER)
-        add(statusLabel, BorderLayout.SOUTH)
+        val southStrip = JPanel(BorderLayout())
+        southStrip.add(lodDebugLabel, BorderLayout.NORTH)
+        southStrip.add(statusLabel, BorderLayout.SOUTH)
+        add(southStrip, BorderLayout.SOUTH)
 
         followButton.addActionListener { centreOnAvatar() }
         resetButton.addActionListener {
@@ -216,6 +232,47 @@ class View3DPanel(
         val wt = session.scene.worldTransform(obj) ?: return
         camera.target = wt.first
         centredOnAvatar = true
+    }
+
+    /**
+     * Apply the Settings tab's LOD values to the live renderer (mirror
+     * cycle 14): `lodFactor` + draw distance take effect on the next
+     * frame through the renderer's fields; `showLodDebug` is shell-side
+     * state — it only shows/hides the overlay label, never a renderer
+     * mode (§6.3). The avatar LOD factor is NOT here: no avatar-LOD
+     * resolver exists, so there is nothing to apply (§3.2). Safe before
+     * the first frame: the fields apply whenever the next frame runs.
+     */
+    fun applyLodSettings(settings: LodUi.LodSettings) {
+        val s = settings.clamped()
+        renderer.lodFactor = s.lodFactor
+        renderer.drawDistance = s.drawDistance
+        showLodDebug = s.showLodDebug
+        SwingUtilities.invokeLater {
+            lodDebugLabel.isVisible = s.showLodDebug
+            if (s.showLodDebug) updateLodDebugLabel(force = true)
+        }
+    }
+
+    /**
+     * Refresh the overlay label from the renderer's published histogram,
+     * at most once a second (spec §4.3 — never per-frame UI churn).
+     * Before the first frame the histogram is null and the strip shows
+     * "—", not zeros. The second line is always "No selection" this
+     * cycle: the per-object card is specified-not-shipped (O-LOD-UI-3).
+     */
+    private fun updateLodDebugLabel(force: Boolean = false) {
+        if (!showLodDebug) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastLodPollMs < LodUi.HISTOGRAM_POLL_MS) return
+        lastLodPollMs = now
+        val histogram = renderer.lastLodHistogram
+        val factor = renderer.lodFactor
+        val distance = renderer.drawDistance
+        SwingUtilities.invokeLater {
+            lodDebugLabel.text = "<html>MESH LOD — ${LodUi.formatLodHistogram(histogram)}<br>" +
+                "No selection — object selection does not exist yet · LOD factor ${LodUi.formatLodFactor(factor)} · draw distance $distance m</html>"
+        }
     }
 
     /**
@@ -303,6 +360,7 @@ class View3DPanel(
                         frames = 0
                         fpsStamp = now
                         val stats = rendererError ?: renderer.lastStats
+                        updateLodDebugLabel()
                         SwingUtilities.invokeLater {
                             statusLabel.text = if (stats.isEmpty()) "3D view" else "$stats — $fps fps"
                         }

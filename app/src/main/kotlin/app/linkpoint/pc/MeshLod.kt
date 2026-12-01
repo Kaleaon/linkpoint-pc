@@ -1,6 +1,6 @@
 package app.linkpoint.pc
 
-import kotlin.math.round
+import kotlin.math.floor
 
 /**
  * Mesh level-of-detail selection, ported from the official viewer (design §6,
@@ -55,10 +55,17 @@ object MeshLod {
         if (distance <= 0f || distance.isNaN()) return 3
         if (radius <= 0f || radius.isNaN()) return 0
         val factor = maxOf(lodFactor, MIN_LOD_FACTOR)
-        // ll_round(tan_angle, 0.01f): round to the nearest hundredth first —
-        // the rounding moves the effective boundaries (e.g. tan 0.0345 rounds
-        // to 0.03, so detail 0 holds a little past the raw 0.03 threshold).
-        val tan = round(factor * radius / distance * 100f) / 100f
+        // ll_round(tan_angle, 0.01f) is floor(x/b + 0.5)*b — half AWAY
+        // from zero. kotlin.math.round is NOT that: on the JVM it is
+        // round-half-to-even (round(6.5f) == 6.0f, round(24.5f) ==
+        // 24.0f, verified live), so a tan of exactly 0.065 resolved to
+        // 0.06 (detail 1) instead of 0.07 (detail 2) and 0.245 to 0.24
+        // (detail 2) instead of 0.25 (detail 3). The floor form below
+        // IS ll_round (mirror cycle 14 — the T7 vectors caught it).
+        // tan cannot be negative here (factor >= 0.01, radius > 0,
+        // distance > 0 — the degenerate cases returned above), so
+        // floor(x + 0.5) is exactly half-away-from-zero on this domain.
+        val tan = floor(factor * radius / distance * 100f + 0.5f) / 100f
         return when {
             tan <= DETAIL_THRESHOLDS[0] -> 0
             tan <= DETAIL_THRESHOLDS[1] -> 1

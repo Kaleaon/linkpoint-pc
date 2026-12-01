@@ -37,6 +37,17 @@ data class AppConfig(
     // here (text-mode-ui-spec.md §3/§17) — this flag is only the
     // window shape.
     val textMode: Boolean = false,
+    // Mesh LOD (design §6, mirror cycle 14): RenderVolumeLODFactor +
+    // draw distance + the debug-overlay toggle, persisted in the shell
+    // settings store (lod-ui-spec.md §7). The avatar LOD factor is NOT
+    // persisted here (§3.2/§7) — persisting a value for a control that
+    // cannot take effect would be a stale pref waiting to surprise a
+    // user later. Pref scope (per-machine vs per-account) is UNDECIDED
+    // (O-LOD-UI-4); this file follows the animesh pattern and does not
+    // decide it.
+    val renderVolumeLodFactor: Float = 1.0f,
+    val drawDistance: Int = 192,
+    val showLodDebug: Boolean = false,
 ) {
     /** The core's [AnimeshSettings] for this account's stored values. */
     fun toAnimeshSettings(): AnimeshSettings = AnimeshSettings(
@@ -44,6 +55,13 @@ data class AppConfig(
         maxLegalOffset = animeshMaxLegalOffset,
         maxLegalSize = animeshMaxLegalSize,
         debug = animeshDebug,
+    )
+
+    /** The bridge app's [LodUi.LodSettings] for this account's stored LOD values (clamped). */
+    fun toLodSettings(): LodUi.LodSettings = LodUi.LodSettings(
+        lodFactor = LodUi.clampLodFactor(renderVolumeLodFactor),
+        drawDistance = LodUi.clampDrawDistance(drawDistance),
+        showLodDebug = showLodDebug,
     )
 
     fun toProperties(): Properties {
@@ -62,6 +80,9 @@ data class AppConfig(
         p.setProperty("animeshMaxLegalSize", animeshMaxLegalSize.toString())
         p.setProperty("animeshDebug", animeshDebug.toString())
         p.setProperty("textMode", textMode.toString())
+        p.setProperty("renderVolumeLodFactor", renderVolumeLodFactor.toString())
+        p.setProperty("drawDistance", drawDistance.toString())
+        p.setProperty("showLodDebug", showLodDebug.toString())
         return p
     }
 
@@ -83,6 +104,13 @@ data class AppConfig(
             animeshMaxLegalSize = p.getProperty("animeshMaxLegalSize", "64.0")?.toFloatOrNull()?.coerceIn(1.0f, 512.0f) ?: 64.0f,
             animeshDebug = p.getProperty("animeshDebug", "false") == "true",
             textMode = p.getProperty("textMode", "false") == "true",
+            renderVolumeLodFactor = LodUi.clampLodFactor(
+                p.getProperty("renderVolumeLodFactor", "1.0")?.toFloatOrNull() ?: 1.0f,
+            ),
+            drawDistance = LodUi.clampDrawDistance(
+                p.getProperty("drawDistance", "192")?.toIntOrNull() ?: 192,
+            ),
+            showLodDebug = p.getProperty("showLodDebug", "false") == "true",
         )
 
         fun load(file: File = FILE): AppConfig {

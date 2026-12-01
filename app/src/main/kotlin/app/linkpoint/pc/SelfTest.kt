@@ -968,6 +968,79 @@ object SelfTest {
             } finally { scope.cancel() }
         }
 
+        // ---- Mesh LOD UI (design §6; lod-ui-spec.md §11, mirror cycle 14) ----
+        // The §11 test vectors T2–T4/T7–T9 as resolver checks (T1/T5/T6/T10
+        // are already asserted in the cycle-13 block above), plus the
+        // LOD-UI state + formatting: settings clamps, RESET, the
+        // histogram strip, the T11 card, and the draw-distance cull.
+        // The vectors were computed in Decimal (half-up ll_round) and
+        // re-verified in float32 before landing. T7 CAUGHT A REAL BUG on
+        // the first run: the cycle-13 port used kotlin.math.round, which
+        // is round-half-to-even on the JVM, not the viewer's
+        // floor(x/b + 0.5)*b — tan 0.065 resolved to detail 1 and 0.245
+        // to detail 2. MeshLod.selectDetail now implements ll_round with
+        // the floor form; these vectors pin it.
+        check("lod ui: T2 0.03 boundary rounds into lowest",
+            MeshLod.selectDetail(33.33f, 1f) == 0 && MeshLod.selectDetail(33.34f, 1f) == 0)
+        check("lod ui: T3 0.06 boundary is detail 1 on both sides",
+            MeshLod.selectDetail(16.67f, 1f) == 1 && MeshLod.selectDetail(16.66f, 1f) == 1)
+        check("lod ui: T4 0.24 boundary is detail 2 on both sides",
+            MeshLod.selectDetail(4.17f, 1f) == 2 && MeshLod.selectDetail(4.16f, 1f) == 2)
+        check("lod ui: T7 tan rounding flips the detail",
+            MeshLod.selectDetail(10f, 0.25f) == 0 && MeshLod.selectDetail(10f, 0.35f) == 1 &&
+                MeshLod.selectDetail(10f, 0.65f) == 2 && MeshLod.selectDetail(10f, 2.45f) == 3 &&
+                MeshLod.selectDetail(10f, 0.3f) == 0 && MeshLod.selectDetail(10f, 0.6f) == 1 &&
+                MeshLod.selectDetail(10f, 2.4f) == 2)
+        check("lod ui: T8 lodFactor scales the apparent angle",
+            MeshLod.selectDetail(20f, 2f, 0.5f) == 1)
+        check("lod ui: T9 radius from scale",
+            meshLodFor(10f, Vec3(2f, 2f, 2f)) == "medium_lod" &&
+                meshLodDetailFor(10f, Vec3(2f, 2f, 2f)) == 2)
+        check("lod ui: settings clamp to the slider ranges",
+            LodUi.clampLodFactor(0.005f) == 0.01f && LodUi.clampLodFactor(9.9f) == 4.0f &&
+                LodUi.clampLodFactor(Float.NaN) == 1.0f &&
+                LodUi.clampDrawDistance(10) == 16 && LodUi.clampDrawDistance(600) == 512 &&
+                LodUi.LodSettings.defaults() == LodUi.LodSettings(1.0f, 192, false))
+        check("lod ui: RESET restores the 1.0 factor and keeps the rest",
+            LodUi.LodSettings(2.5f, 300, true).withResetFactor() ==
+                LodUi.LodSettings(1.0f, 300, true))
+        check("lod ui: avatar factor default is shown, never a mesh factor",
+            LodUi.AVATAR_LOD_FACTOR_DEFAULT == 0.5f && LodUi.LOD_FACTOR_MAX == 4.0f)
+        run {
+            val tmp = java.io.File.createTempFile("lod-ui-test", ".properties")
+            try {
+                val saved = AppConfig().copy(
+                    renderVolumeLodFactor = 2.5f, drawDistance = 300, showLodDebug = true,
+                )
+                saved.save(tmp)
+                val back = AppConfig.load(tmp)
+                check("lod ui: AppConfig round-trips the LOD prefs",
+                    back.renderVolumeLodFactor == 2.5f && back.drawDistance == 300 &&
+                        back.showLodDebug && back.toLodSettings() ==
+                        LodUi.LodSettings(2.5f, 300, true) &&
+                        AppConfig().toLodSettings() == LodUi.LodSettings.defaults())
+            } finally {
+                tmp.delete()
+            }
+        }
+        check("lod ui: histogram strip formats counts, dashes before the first frame",
+            LodUi.formatLodHistogram(null) == "—" &&
+                LodUi.formatLodHistogram(LodUi.LodHistogram(12, 40, 88, 5)) ==
+                "lowest 12 · low 40 · medium 88 · high_lod 5" &&
+                LodUi.formatLodHistogram(LodUi.LodHistogram(0, 0, 0, 0)) ==
+                "lowest 0 · low 0 · medium 0 · high_lod 0" &&
+                LodUi.LodHistogram(12, 40, 88, 5).total() == 145 &&
+                LodUi.LodHistogram(12, 40, 88, 5).detailCount(2) == 88)
+        check("lod ui: T11 card renders the canned snapshot, dashes for unreported inputs",
+            LodUi.formatLodCard(LodUi.LodSelected(2, 4.17f, 1.0f, 0.2398f, 1.0f)) ==
+                "LOD 2\nDistance: 4.2 m\nRadius: 1.00 m\ntan: 0.2398\nLOD factor: 1.00" &&
+                LodUi.formatLodCard(LodUi.LodSelected(3, null, null, null, null)) ==
+                "LOD 3\nDistance: —\nRadius: —\ntan: —\nLOD factor: —" &&
+                LodUi.formatLodCard(null) == "No selection")
+        check("lod ui: draw-distance cull is inclusive at the boundary",
+            LodUi.withinDrawDistance(192f, 192) && !LodUi.withinDrawDistance(192.01f, 192) &&
+                !LodUi.withinDrawDistance(Float.NaN, 192) && LodUi.withinDrawDistance(0f, 192))
+
         // ---- U-61: camera presets + LEAP-style camera API (pure + session verbs; no network) ----
         // Pinned against base remote main fe95aaba (local c32d129, tree
         // 9e63fb91): official viewer preset files at cf586871 + Penny

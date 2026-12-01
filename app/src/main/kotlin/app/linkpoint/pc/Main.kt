@@ -448,6 +448,22 @@ class SessionWindow(
     private val noAssetFetchBox = JCheckBox("Skip asset downloads (no textures, meshes, sounds or gesture assets)")
     private val textModeApplyButton = JButton("Apply text-mode settings")
 
+    // Mesh LOD settings (design §6, mirror cycle 14): the Settings tab's
+    // LOD section — lodFactor slider 0.01–4.00 (the 4.0 cap is a
+    // Linkpoint choice, O-LOD-UI-1), avatar LOD factor DISABLED (no
+    // resolver exists, §3.2), draw-distance slider 16–512 m (default
+    // 192), the debug-overlay toggle (default off). Persisted in
+    // AppConfig; applied to the live renderer on Apply and at login.
+    // The sliders are int-based: lodFactor 1–400 maps to 0.01–4.00.
+    private val lodFactorSlider = JSlider(1, 400, 100)
+    private val lodFactorValueLabel = JLabel("1.00")
+    private val lodResetButton = JButton("Reset LOD factor to 1.0")
+    private val avatarLodSlider = JSlider(1, 400, 50).apply { isEnabled = false }
+    private val drawDistanceSlider = JSlider(16, 512, 192)
+    private val drawDistanceValueLabel = JLabel("192 m")
+    private val showLodDebugBox = JCheckBox("Show LOD debug overlay in the 3D view")
+    private val lodApplyButton = JButton("Apply LOD settings")
+
     // Text mode tab (U-60): the object/landmark/gesture verb UI —
     // created in show().
     private var textModePanel: TextModePanel? = null
@@ -806,6 +822,61 @@ class SessionWindow(
         srow(20, noAssetFetchBox)
         srow(21, textModeApplyButton)
         srow(22, JLabel("Text mode applies at your next login. The asset gate takes effect on the next fetch; the nearby list keeps flowing."))
+
+        // ---- Settings tab: mesh LOD (design §6, mirror cycle 14) ------------------------
+        // The fourth Settings tab section. lodFactor is the viewer's
+        // RenderVolumeLODFactor (default 1.0): raising it holds higher
+        // LODs farther away, lowering it drops LODs sooner. It is NOT a
+        // quality preset and NOT draw distance (K-LOD-2). The avatar LOD
+        // factor stays DISABLED with the honest line — no avatar LOD
+        // resolver exists, and the control must NOT be wired to the mesh
+        // lodFactor (§3.2). Draw distance is the trunk's distance cull
+        // (default 192 m): objects beyond it are not drawn; frustum
+        // culling is a later chunk (G-LOD-6). The debug overlay toggle
+        // defaults OFF and is independent of telemetry verbosity (§4.1);
+        // the overlay shows the renderer's resolved details and never
+        // recomputes them (K-LOD-3), and its per-object card is
+        // specified-not-shipped until a selection surface exists
+        // (O-LOD-UI-3). The WinUI 3 Settings LOD section (SETTINGS ·
+        // 4030) + GFX-strip toggle translate this section.
+        val lodPrefs = AppConfig.load()
+        lodFactorSlider.value = (lodPrefs.renderVolumeLodFactor * 100).toInt().coerceIn(1, 400)
+        lodFactorValueLabel.text = LodUi.formatLodFactor(lodPrefs.renderVolumeLodFactor)
+        drawDistanceSlider.value = lodPrefs.drawDistance.coerceIn(16, 512)
+        drawDistanceValueLabel.text = "${lodPrefs.drawDistance} m"
+        showLodDebugBox.isSelected = lodPrefs.showLodDebug
+        lodFactorSlider.addChangeListener {
+            lodFactorValueLabel.text = LodUi.formatLodFactor(lodFactorSlider.value / 100f)
+        }
+        drawDistanceSlider.addChangeListener {
+            drawDistanceValueLabel.text = "${drawDistanceSlider.value} m"
+        }
+        lodResetButton.addActionListener { lodFactorSlider.value = 100 }
+        srow(23, JLabel("Level of detail (mesh LOD)"))
+        srow(24, JLabel("Mesh LOD: how far away objects keep their detail. LOD factor 1.00 is the viewer default."))
+        val lodFactorRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        lodFactorRow.add(JLabel("LOD factor (0.01–4.00):"))
+        lodFactorRow.add(lodFactorSlider)
+        lodFactorRow.add(lodFactorValueLabel)
+        lodFactorRow.add(lodResetButton)
+        srow(25, lodFactorRow)
+        srow(26, JLabel("Cap 4.00 is a Linkpoint choice, not viewer parity — the viewer's MAX_LOD_FACTOR is unpinned (O-LOD-UI-1)."))
+        val avatarLodRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        avatarLodRow.add(JLabel("Avatar LOD factor (0.50, viewer default):"))
+        avatarLodRow.add(avatarLodSlider)
+        avatarLodRow.add(JLabel("0.50"))
+        srow(27, avatarLodRow)
+        srow(28, JLabel("Avatar LOD is not modelled yet — no avatar LOD resolver exists, so this control stays off and is never wired to the mesh LOD factor."))
+        val drawDistanceRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        drawDistanceRow.add(JLabel("Draw distance:"))
+        drawDistanceRow.add(drawDistanceSlider)
+        drawDistanceRow.add(drawDistanceValueLabel)
+        srow(29, drawDistanceRow)
+        srow(30, JLabel("Distance cull only — frustum culling is a later chunk. Draw distance removes objects; LOD factor degrades them."))
+        srow(31, showLodDebugBox)
+        srow(32, JLabel("The overlay is off by default and never turns on with telemetry verbosity — the two toggles are independent."))
+        srow(33, lodApplyButton)
+        srow(34, JLabel("Applies to the 3D view on the next frame and is saved for this account."))
         val settingsTab = JPanel(BorderLayout())
         settingsTab.add(settingsForm, BorderLayout.NORTH)
         tabs.addTab("Settings", settingsTab)
@@ -838,6 +909,11 @@ class SessionWindow(
         val panel3d = guarded("3D view") { View3DPanel(session, http, appScope) }
         if (panel3d != null) {
             view3d = panel3d
+            // Mesh LOD (design §6, mirror cycle 14): the stored LOD
+            // values apply to the fresh renderer before the first
+            // frame, so a returning user's factor/distance/overlay
+            // state is live from login, not only after Apply.
+            panel3d.applyLodSettings(AppConfig.load().toLodSettings())
             tabs.addTab("3D view", panel3d)
             panel3d.start()
         } else {
@@ -1058,6 +1134,7 @@ class SessionWindow(
         animeshApplyButton.addActionListener { applyAnimeshSettingsFromUi() }
         macroApplyButton.addActionListener { applyMacroSettingsFromUi() }
         textModeApplyButton.addActionListener { applyTextModeSettingsFromUi() }
+        lodApplyButton.addActionListener { applyLodSettingsFromUi() }
         animeshDefaultsButton.addActionListener {
             animeshLeftClickBox.isSelected = false
             animeshOffsetSpinner.value = 3.0
@@ -1538,6 +1615,31 @@ class SessionWindow(
         TextModeStore.saveSettings(settings)
         session.updateTextModeSettings(settings)
         statusLabel.text = "Text-mode settings applied and saved for this account. Text mode itself applies at your next login."
+    }
+
+    /**
+     * Read the Settings tab's LOD controls, persist them for this
+     * account, and apply them to the live 3D view (mirror cycle 14).
+     * `lodFactor` + draw distance take effect on the next frame through
+     * the renderer's fields; the overlay toggle shows/hides the debug
+     * label. The avatar LOD factor is NOT read here: its slider is
+     * disabled, its value is never persisted, and it is never wired to
+     * the mesh `lodFactor` (§3.2).
+     */
+    private fun applyLodSettingsFromUi() {
+        val settings = LodUi.LodSettings(
+            lodFactor = lodFactorSlider.value / 100f,
+            drawDistance = drawDistanceSlider.value,
+            showLodDebug = showLodDebugBox.isSelected,
+        ).clamped()
+        val saved = AppConfig.load().copy(
+            renderVolumeLodFactor = settings.lodFactor,
+            drawDistance = settings.drawDistance,
+            showLodDebug = settings.showLodDebug,
+        )
+        saved.save()
+        view3d?.applyLodSettings(settings)
+        statusLabel.text = "LOD settings applied and saved for this account. The avatar LOD factor stays off — no avatar LOD resolver exists yet."
     }
 
     private fun rebuildOffers(offers: List<PendingOffer>) {

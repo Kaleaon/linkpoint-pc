@@ -241,10 +241,51 @@ class SceneRenderer(
 
     /**
      * `RenderVolumeLODFactor` (design §6, mirror cycle 13): the viewer
-     * default 1.0; Prefs wiring is a follow-up, not this chunk. Drives
-     * [meshLodFor] for every mesh object each frame.
+     * default 1.0. Prefs wiring landed in mirror cycle 14 — the Settings
+     * tab's LOD section writes this field (clamped 0.01–4.00) through
+     * `View3DPanel.applyLodSettings`, and it takes effect on the next
+     * frame. Drives [meshLodFor] for every mesh object each frame.
      */
     var lodFactor: Float = MeshLod.DEFAULT_LOD_FACTOR
+
+    /**
+     * Draw distance in metres (design §6, mirror cycle 14): the trunk's
+     * distance cull — [drawObjects] skips objects beyond this distance
+     * from the camera eye, every frame. Default 192, the trunk's
+     * `MAX_DISTANCE`. This is NOT `lodFactor` (K-LOD-2): `lodFactor`
+     * degrades objects, draw distance removes them. No frustum culling
+     * yet — the help line says so (G-LOD-6).
+     */
+    var drawDistance: Int = LodUi.DRAW_DISTANCE_DEFAULT
+
+    /**
+     * MESH LOD detail histogram (design §6, mirror cycle 14 — the
+     * O-LOD-UI-3 answer): counts of DRAWN mesh objects by the detail
+     * the renderer itself resolved this frame, published at the end of
+     * each frame for the debug overlay to poll (1 Hz). Null before the
+     * first frame — the overlay shows "—", not zeros, until a frame
+     * has been counted. Read on the Swing thread (the overlay poll),
+     * written on the render thread: `@Volatile` is the whole
+     * synchronisation, the same shape as `lastStats`.
+     */
+    @Volatile
+    var lastLodHistogram: LodUi.LodHistogram? = null
+        private set
+    private val frameLodCounts = IntArray(4)
+    private val frameLodSeen = HashSet<Long>()
+
+    /**
+     * Record one mesh object's resolved detail for this frame's
+     * histogram. Called from [facesFor] on the render thread; an object
+     * is counted once per frame (`facesFor` runs in both the opaque and
+     * the transparent pass) and only when it is actually drawn — the
+     * draw-distance cull in [drawObjects] runs first, so culled objects
+     * never reach here. Prim / sculpt / avatar / tree objects carry no
+     * LOD and are not counted: the histogram is mesh LOD only (§4.4).
+     */
+    private fun noteLodDetail(localId: Long, detail: Int) {
+        if (frameLodSeen.add(localId)) frameLodCounts[detail.coerceIn(0, 3)]++
+    }
 
     // ------------------------------------------------------------------ frame
 
@@ -293,6 +334,11 @@ class SceneRenderer(
             lightStore.candidates(), eye, FAR_CLIP, deferred = false, frameInterval = frameInterval,
         )
         drawTerrain(session, view, proj, sun, sunColor, ambient, horizon, eye)
+        // LOD histogram (mirror cycle 14): reset before the object
+        // passes, publish after both of them — the counts cover the
+        // whole frame, opaque + transparent, exactly once per object.
+        frameLodCounts.fill(0)
+        frameLodSeen.clear()
         // Opaque objects first, then the transparent pass (water included).
         drawObjects(session, view, proj, sun, sunColor, ambient, horizon, eye, transparent = false)
         GL11.glEnable(GL11.GL_BLEND)
@@ -300,6 +346,9 @@ class SceneRenderer(
         GL11.glDepthMask(false)
         drawWater(session, view, proj, sun, sunColor, ambient, horizon, eye, env.water.fogColor)
         drawObjects(session, view, proj, sun, sunColor, ambient, horizon, eye, transparent = true)
+        lastLodHistogram = LodUi.LodHistogram(
+            frameLodCounts[0], frameLodCounts[1], frameLodCounts[2], frameLodCounts[3],
+        )
         GL11.glDepthMask(true)
         GL11.glDisable(GL11.GL_BLEND)
 
@@ -487,6 +536,13 @@ class SceneRenderer(
         setLitLighting(sun, sunColor, ambient, fog, eye)
         GL20.glUniform1i(litU["uTex"] ?: -1, 0)
         for (item in items) {
+            // Distance cull (design §6, mirror cycle 14): objects beyond
+            // drawDistance from the camera eye are not drawn — the
+            // trunk's MAX_DISTANCE rule. Applies to avatars and trees
+            // too, and it runs before facesFor, so a culled mesh object
+            // never reaches the LOD histogram either (§4.3: drawn
+            // objects only).
+            if (!LodUi.withinDrawDistance(kotlin.math.sqrt(distanceSq(item.pos, eye)), drawDistance)) continue
             val o = item.obj
             when {
                 o.isAvatar -> if (!transparent) drawAvatarMarker(session, item)
@@ -609,7 +665,15 @@ class SceneRenderer(
             when (sculpt.kind) {
                 app.linkpoint.core.scene.SculptKind.MESH -> {
                     meshRequest(sculpt.assetId)
-                    val lod = meshLodFor(kotlin.math.sqrt(distanceSq(pos, eye)), o.scale, lodFactor)
+                    // The detail is resolved once here and carried both
+                    // ways: as the mesh-cache key (cycle 13) and as this
+                    // frame's histogram count (cycle 14, O-LOD-UI-3).
+                    // The per-object card (§4.2) is still
+                    // specified-not-shipped — the detail is not recorded
+                    // per object anywhere, only counted per frame.
+                    val detail = meshLodDetailFor(kotlin.math.sqrt(distanceSq(pos, eye)), o.scale, lodFactor)
+                    noteLodDetail(o.localId, detail)
+                    val lod = MeshLod.lodName(detail)
                     val key = sculpt.assetId to lod
                     meshCache[key]?.let { return it }
                     val decoded = meshPeek(sculpt.assetId, lod)
@@ -1037,6 +1101,20 @@ internal fun sceneLight(state: SkyState): Pair<DoubleArray, DoubleArray> {
 }
 
 /**
+ * The viewer detail (0 = lowest, 3 = highest) for a mesh object
+ * [distance] metres from the camera with the given [scale], at
+ * [lodFactor] — the [meshLodFor] resolve as a number, so the renderer
+ * can both key the mesh cache and count the frame's histogram without
+ * resolving twice (mirror cycle 14, O-LOD-UI-3). The bounding-sphere
+ * radius is half the length of the scale vector (trunk choice — the
+ * viewer's `mLODScaleBias` is unmodelled; 0.5·|scale| is the bounding
+ * sphere of the scaled unit prim). Avatars never reach here (they draw
+ * as prims).
+ */
+internal fun meshLodDetailFor(distance: Float, scale: Vec3, lodFactor: Float = MeshLod.DEFAULT_LOD_FACTOR): Int =
+    MeshLod.selectDetail(distance, 0.5f * scale.length(), lodFactor)
+
+/**
  * The `LlMesh` header key for a mesh object [distance] metres from the
  * camera with the given [scale], at [lodFactor] (design §6, mirror cycle
  * 13 — the Android trunk's `WorldRenderer.meshRadius` + `MeshLod`,
@@ -1048,4 +1126,4 @@ internal fun sceneLight(state: SkyState): Pair<DoubleArray, DoubleArray> {
  * mesh-cache key and approach/retreat rebuilds the object at the new LOD.
  */
 internal fun meshLodFor(distance: Float, scale: Vec3, lodFactor: Float = MeshLod.DEFAULT_LOD_FACTOR): String =
-    MeshLod.selectLodName(distance, 0.5f * scale.length(), lodFactor)
+    MeshLod.lodName(meshLodDetailFor(distance, scale, lodFactor))
