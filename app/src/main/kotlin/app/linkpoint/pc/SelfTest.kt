@@ -36,6 +36,7 @@ import app.linkpoint.core.image.TextureData
 import app.linkpoint.core.scene.CameraMode
 import app.linkpoint.core.scene.CameraPreset
 import app.linkpoint.core.scene.CameraPresetSettings
+import app.linkpoint.core.scene.CameraState
 import app.linkpoint.core.scene.LeapCameraApi
 import app.linkpoint.core.scene.PrimParams
 import app.linkpoint.core.scene.PrimVolume
@@ -904,6 +905,118 @@ object SelfTest {
                 parseCameraOffset("1, 2") == null)
         check("camera: FoV helper converts 60 degrees to the preset radians",
             u61close(fovDegrees(1.047197551f), 60f, 1e-3f))
+
+        // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
+        // The WinUI 3 floater position (child Window + CAMERA header
+        // button, D-U61-UI-1) is spec-only in FilamentCameraSpec — the
+        // panel behaviour below is its parity reference, proven here
+        // through the pure CameraPresetEditor the panel drives.
+        val floaterEditor = CameraPresetEditor(CameraPreset.REAR)
+        check("camera-floater: editor starts clean on the selected preset's saved values",
+            !floaterEditor.isDirty &&
+                floaterEditor.editedZoomFraction == CameraPreset.REAR.zoomFraction &&
+                floaterEditor.editedFovRadians == CameraPreset.REAR.fovRadians)
+        floaterEditor.setZoomFraction(0.5f)
+        floaterEditor.setFovRadians(1.2f)
+        check("camera-floater: slider edits mark the editor dirty and leave the saved preset untouched",
+            floaterEditor.isDirty &&
+                floaterEditor.editedPreset().zoomFraction == 0.5f &&
+                floaterEditor.editedPreset().fovRadians == 1.2f &&
+                floaterEditor.selected.zoomFraction == CameraPreset.DEFAULT_ZOOM_FRACTION &&
+                floaterEditor.selected.fovRadians == CameraPreset.DEFAULT_FOV_RADIANS)
+        check("camera-floater: slider positions round-trip through the range mapping",
+            u61close(CameraPresetEditor.zoomFromSlider(floaterEditor.zoomSliderPosition()), 0.5f, 0.002f) &&
+                u61close(CameraPresetEditor.fovRadiansFromSlider(floaterEditor.fovSliderPosition()), 1.2f, 0.002f))
+        floaterEditor.cancelEdits()
+        check("camera-floater: Esc-cancel restores the saved values and clears dirty, writing nothing",
+            !floaterEditor.isDirty &&
+                u61close(floaterEditor.editedZoomFraction, CameraPreset.DEFAULT_ZOOM_FRACTION, 1e-6f) &&
+                u61close(floaterEditor.editedFovRadians, CameraPreset.DEFAULT_FOV_RADIANS, 1e-6f))
+        check("camera-floater: the open slider range holds the pinned defaults",
+            CameraSliderRange.ZOOM_MIN < CameraPreset.DEFAULT_ZOOM_FRACTION &&
+                CameraPreset.DEFAULT_ZOOM_FRACTION < CameraSliderRange.ZOOM_MAX &&
+                CameraSliderRange.FOV_DEGREES_MIN < 60f && 60f < CameraSliderRange.FOV_DEGREES_MAX)
+        floaterEditor.setZoomFraction(0.45f)
+        floaterEditor.setFovRadians(0.9f)
+        val floaterEdited = floaterEditor.editedPreset().copy(name = "My Edited")
+        val floaterSettings = CameraPresetSettings.DEFAULT.withCustom(floaterEdited)
+        check("camera-floater: slider-edited values round-trip through the per-account file format",
+            CameraPresetSettings.parse(floaterSettings.serialize()) == floaterSettings &&
+                floaterSettings.serialize().contains("zoom_fraction=0.45") &&
+                floaterSettings.serialize().contains("fov=0.9"))
+        floaterEditor.select(CameraPreset.SIDE)
+        check("camera-floater: selecting another preset discards unsaved edits",
+            !floaterEditor.isDirty &&
+                floaterEditor.editedZoomFraction == CameraPreset.SIDE.zoomFraction &&
+                floaterEditor.editedFovRadians == CameraPreset.SIDE.fovRadians)
+        check("camera-floater: display names tag a replaced built-in MODIFIED and the active preset",
+            cameraPresetDisplayName("Rear View", true, true) == "Rear View — MODIFIED — active" &&
+                cameraPresetDisplayName("Side View", false, false) == "Side View" &&
+                cameraPresetNameFromDisplay("Rear View — MODIFIED — active") == "Rear View")
+        check("camera-floater: pose readout formats position, focus, FoV and mode exactly",
+            formatCameraReadout(
+                CameraState(
+                    position = Vec3(1f, 2f, 3f), rotation = Quat.IDENTITY,
+                    focus = Vec3(4f, 5f, 6f), fovRadians = 1.047197551f,
+                    mode = CameraMode.ThirdPerson,
+                ),
+            ) == "position (1.00, 2.00, 3.00) · focus (4.00, 5.00, 6.00) · FoV 60.0° (1.0472 rad) · ThirdPerson")
+        check("camera-floater: mode row names the mode, with the active preset in ThirdPerson",
+            formatModeRow(CameraMode.ThirdPerson, "Rear View") == "MODE: THIRD PERSON — Rear View" &&
+                formatModeRow(CameraMode.Mouselook, "Rear View") == "MODE: MOUSELOOK" &&
+                formatModeRow(CameraMode.Flycam, "Rear View") == "MODE: FLYCAM" &&
+                formatModeRow(CameraMode.Orbit, "Rear View") == "MODE: ORBIT")
+        check("camera-floater: corrupt zoom/fov lines in a custom fail safe to the preset defaults",
+            run {
+                val parsed = CameraPresetSettings.parse(
+                    "[preset \"Broken Zoom\"]\ncamera_offset=-2,0,0.5\nzoom_fraction=banana\nfov=not-a-number\n",
+                )
+                val broken = parsed.presetByName("Broken Zoom")
+                broken != null &&
+                    u61close(broken.zoomFraction, CameraPreset.DEFAULT_ZOOM_FRACTION, 1e-6f) &&
+                    u61close(broken.fovRadians, CameraPreset.DEFAULT_FOV_RADIANS, 1e-6f)
+            })
+        // Session verbs: delete of the ACTIVE custom falls back to Rear View; reset drops a slider-edited custom.
+        check("camera-floater: session save + apply + delete of an active custom falls back to Rear View",
+            cameraSession.saveCameraPreset(floaterEdited) &&
+                cameraSession.applyCameraPreset("My Edited") &&
+                cameraSession.cameraPresetSettings.value.activeName == "My Edited" &&
+                cameraSession.deleteCameraPreset("My Edited") &&
+                cameraSession.cameraPresetSettings.value.activeName == "Rear View" &&
+                cameraSession.cameraPresetSettings.value.presetByName("My Edited") == null)
+        cameraSession.saveCameraPreset(floaterEdited)
+        cameraSession.resetCameraPresets()
+        check("camera-floater: session reset drops the slider-edited custom and restores Rear View",
+            cameraSession.cameraPresetSettings.value == CameraPresetSettings.DEFAULT)
+        // LEAP read-out for the slider-edited preset's resolved state shows the edited FoV.
+        val floaterEditedState = floaterEdited.resolve(Vec3.ZERO, Quat.IDENTITY)
+        val floaterLeap = LeapCameraApi.getCameraReply(floaterEditedState)
+        check("camera-floater: LEAP reply display shows the edited FoV, read-only",
+            run {
+                val text = formatLeapCameraReply(floaterLeap)
+                text.contains("0.9000 rad") && text.contains("51.6°") &&
+                    text.contains("focus_position")
+            })
+        // Store round-trip for the slider-edited settings, then a corrupt file fails safe.
+        val floaterScratch = File(System.getProperty("java.io.tmpdir"), "u61-floater-selftest-${System.nanoTime()}")
+        floaterScratch.mkdirs()
+        try {
+            CameraPresetStore.saveSettings(floaterSettings, floaterScratch)
+            check("camera-floater: store round-trips slider-edited settings through the file",
+                CameraPresetStore.loadSettings(floaterScratch) == floaterSettings)
+            CameraPresetStore.settingsFile(floaterScratch).writeText(
+                "# linkpoint-camera-presets v1\nactive=Rear View\n[preset \"Junk\"]\nzoom_fraction=banana\nfov=nope\n",
+            )
+            val loadedCorrupt = CameraPresetStore.loadSettings(floaterScratch)
+            check("camera-floater: store loads a corrupt slider-edited file with default values, not a crash",
+                loadedCorrupt.activeName == "Rear View" &&
+                    loadedCorrupt.presetByName("Junk")?.let {
+                        u61close(it.zoomFraction, CameraPreset.DEFAULT_ZOOM_FRACTION, 1e-6f) &&
+                            u61close(it.fovRadians, CameraPreset.DEFAULT_FOV_RADIANS, 1e-6f)
+                    } == true)
+        } finally {
+            floaterScratch.deleteRecursively()
+        }
         cameraScope.cancel()
 
         // The 3D view drive: OrbitCamera.lookFrom inverts eye() (U-61 live-camera drive).

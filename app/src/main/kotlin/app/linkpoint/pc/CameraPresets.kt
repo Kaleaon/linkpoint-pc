@@ -23,7 +23,12 @@ import javax.swing.JTextArea
 import javax.swing.JTextField
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
+import javax.swing.JComponent
+import javax.swing.JSlider
+import javax.swing.KeyStroke
+import java.awt.event.KeyEvent
 import kotlin.math.PI
+import kotlin.math.roundToInt
 
 /**
  * U-61 camera presets + LEAP-style camera API — the bridge app's shell-side piece.
@@ -48,6 +53,16 @@ import kotlin.math.PI
  * parameters (mouse/keyboard, multi-window desktop UI, menu bar); until
  * then the WinUI side is the [FilamentCameraSpec] note below, not a build.
  * E-1 sun/moon light stays a separate chunk (not folded in).
+ *
+ * Mirror cycle 11 (U-61 CAMERA FLOATER + FoV SLIDER, the shell-side
+ * follow-up) extends this panel into the floater's parity reference:
+ * zoom + FoV sliders as preset editors, Esc edit-cancel snapping to the
+ * selected preset's saved values, a current-pose readout + mode row, and
+ * the LEAP `getCamera` read-only line — all against the session verbs
+ * cycle 9 wired. The WinUI 3 floater position is recorded spec-only in
+ * [FilamentCameraSpec] (child `Window` + a CAMERA button in the session
+ * window's header action row, D-U61-UI-1) — no second console/panel is
+ * built here; the WinUI floater itself is still pending Joe's PC run.
  *
  * Honest limits (from the core landing record — never faked here):
  * - Kokua's five extra presets (Left/Right/Top/FPS/Nearer) are UNPINNED
@@ -254,6 +269,152 @@ fun formatLeapCameraReply(reply: Map<String, Any?>): String {
     }.trimEnd()
 }
 
+// ---- The floater follow-up (mirror cycle 11): preset editor ---------------
+
+/**
+ * The slider bounds for the preset editors — the ONE named place the
+ * range lives, so the open pin is visible instead of scattered literals.
+ *
+ * OPEN (O-U61-UI-3): the official / Catznip slider ranges are unpinned
+ * in every source this spec could reach, so these bounds are provisional
+ * placeholders, never pinned values. They only have to hold the pinned
+ * defaults (zoom 0.90322577953338623, FoV 60°) with room to edit either
+ * way; the follow-up pins them from Catznip R13 or
+ * `llfloatercamerapresets.cpp` and changes exactly these constants.
+ * The sliders are 0..[STEPS] integer positions mapped linearly onto the
+ * range, so a bound change never touches the panel code.
+ */
+object CameraSliderRange {
+    const val ZOOM_MIN: Float = 0.1f
+    const val ZOOM_MAX: Float = 2.0f
+    const val FOV_DEGREES_MIN: Float = 1f
+    const val FOV_DEGREES_MAX: Float = 179f
+    const val STEPS: Int = 1000
+}
+
+/**
+ * The preset editor: the SELECTED preset's saved values plus the
+ * slider edits held in memory only — the pure half of the floater's
+ * slider behaviour (u61-camera-presets-ui-spec.md §5), shared by the
+ * panel and the selftest so the behaviour is proven without a window.
+ *
+ * Selecting a preset loads its saved values into the sliders; it does
+ * NOT make it active. Moving a slider edits the selected preset's
+ * unsaved values only — nothing is written until SAVE. Esc discards
+ * the unsaved edits and snaps both sliders back to the selected
+ * preset's saved values (the Catznip snap, kept as edit-cancel: in
+ * M2 there is no live camera to snap, so the snap target is the saved
+ * preset, K10). Selecting another preset also discards unsaved edits
+ * (no silent save, no dirty-check dialog).
+ */
+class CameraPresetEditor(initial: CameraPreset) {
+    var selected: CameraPreset = initial
+        private set
+    var editedZoomFraction: Float = initial.zoomFraction
+        private set
+    var editedFovRadians: Float = initial.fovRadians
+        private set
+
+    /** True once either slider has moved off the selected preset's saved values. */
+    val isDirty: Boolean
+        get() = editedZoomFraction != selected.zoomFraction ||
+            editedFovRadians != selected.fovRadians
+
+    /** Selects [preset], loading its saved values and discarding any unsaved edits. */
+    fun select(preset: CameraPreset) {
+        selected = preset
+        editedZoomFraction = preset.zoomFraction
+        editedFovRadians = preset.fovRadians
+    }
+
+    /** A zoom-slider move: edits the selected preset's zoom fraction in memory only. */
+    fun setZoomFraction(value: Float) {
+        editedZoomFraction = value
+    }
+
+    /** A FoV-slider move: edits the selected preset's FoV in memory only. */
+    fun setFovRadians(value: Float) {
+        editedFovRadians = value
+    }
+
+    /** Esc edit-cancel: snaps both sliders back to the selected preset's saved values. */
+    fun cancelEdits() {
+        editedZoomFraction = selected.zoomFraction
+        editedFovRadians = selected.fovRadians
+    }
+
+    /** The selected preset with the current slider values — what SAVE persists. */
+    fun editedPreset(): CameraPreset =
+        selected.copy(zoomFraction = editedZoomFraction, fovRadians = editedFovRadians)
+
+    /** The zoom slider position (0..[CameraSliderRange.STEPS]) for the current edited zoom. */
+    fun zoomSliderPosition(): Int = zoomToSlider(editedZoomFraction)
+
+    /** The FoV slider position (0..[CameraSliderRange.STEPS]) for the current edited FoV. */
+    fun fovSliderPosition(): Int = fovDegreesToSlider(fovDegrees(editedFovRadians))
+
+    companion object {
+        fun zoomToSlider(zoomFraction: Float): Int =
+            ((zoomFraction - CameraSliderRange.ZOOM_MIN) /
+                (CameraSliderRange.ZOOM_MAX - CameraSliderRange.ZOOM_MIN) *
+                CameraSliderRange.STEPS).roundToInt()
+                .coerceIn(0, CameraSliderRange.STEPS)
+
+        fun zoomFromSlider(position: Int): Float =
+            CameraSliderRange.ZOOM_MIN +
+                (position.coerceIn(0, CameraSliderRange.STEPS).toFloat() / CameraSliderRange.STEPS) *
+                (CameraSliderRange.ZOOM_MAX - CameraSliderRange.ZOOM_MIN)
+
+        fun fovDegreesToSlider(degrees: Float): Int =
+            ((degrees - CameraSliderRange.FOV_DEGREES_MIN) /
+                (CameraSliderRange.FOV_DEGREES_MAX - CameraSliderRange.FOV_DEGREES_MIN) *
+                CameraSliderRange.STEPS).roundToInt()
+                .coerceIn(0, CameraSliderRange.STEPS)
+
+        /** A FoV slider position back to radians (the slider shows degrees, the file stores radians). */
+        fun fovRadiansFromSlider(position: Int): Float {
+            val degrees = CameraSliderRange.FOV_DEGREES_MIN +
+                (position.coerceIn(0, CameraSliderRange.STEPS).toFloat() / CameraSliderRange.STEPS) *
+                (CameraSliderRange.FOV_DEGREES_MAX - CameraSliderRange.FOV_DEGREES_MIN)
+            return degrees * PI.toFloat() / 180f
+        }
+    }
+}
+
+/** The mode row's label for one [CameraMode] (the floater shows the mode, never a guessed one). */
+fun formatCameraModeLabel(mode: CameraMode): String = when (mode) {
+    CameraMode.ThirdPerson -> "THIRD PERSON"
+    CameraMode.Mouselook -> "MOUSELOOK"
+    CameraMode.Flycam -> "FLYCAM"
+    CameraMode.Orbit -> "ORBIT"
+}
+
+/**
+ * The mode row's one line: the current mode, plus the active preset name
+ * in the preset-resolvable mode (ThirdPerson). Before the pose JSON
+ * carries a mode (B8.11, claim's O3) the WinUI floater shows `—`; the
+ * bridge panel always has a live session state, so it never shows `—`.
+ */
+fun formatModeRow(mode: CameraMode, activeName: String): String =
+    if (mode == CameraMode.ThirdPerson) "MODE: THIRD PERSON — $activeName"
+    else "MODE: ${formatCameraModeLabel(mode)}"
+
+/** One offset as the "x, y, z" text the custom form parses back. */
+fun formatCameraOffset(offset: CameraOffset): String = "${offset.x}, ${offset.y}, ${offset.z}"
+
+/**
+ * One preset-list row: the name, a `MODIFIED` tag when a custom replaces
+ * a built-in of the same name (the official Save floater permits the
+ * replace; the tag keeps it honest), and an `ACTIVE` badge on the active
+ * preset. The panel strips both suffixes back to the bare name on read.
+ */
+fun cameraPresetDisplayName(name: String, isModified: Boolean, isActive: Boolean): String =
+    name + (if (isModified) " — MODIFIED" else "") + (if (isActive) " — active" else "")
+
+/** Strips the display suffixes [cameraPresetDisplayName] adds, back to the bare preset name. */
+fun cameraPresetNameFromDisplay(display: String): String =
+    display.removeSuffix(" — active").removeSuffix(" — MODIFIED")
+
 // ---- The bridge app's camera panel -----------------------------------------
 
 /**
@@ -268,16 +429,33 @@ fun formatLeapCameraReply(reply: Map<String, Any?>): String {
  * once; the orbit controls keep working afterwards — U-66 owns the
  * orbit controller, not this tab).
  *
- * Custom: name + camera offset + focus offset + FoV in degrees; Save
- * stores it (offset scale 1.0, zoom fraction the preset-file value —
- * the form does not expose them, the way the official Save floater
- * does not expose them either); Delete removes a custom only (built-ins
- * cannot be deleted — Reset restores a replaced default); Reset
- * restores Rear View active with no customs and re-resolves at the
- * avatar. Every failure the core reports arrives as a ViewerNotice in
- * the session window's status bar — this panel never invents its own
- * error text for a failed verb, and a bad form value disables Save
- * with the honest line instead of letting the click fail.
+ * Custom: name + camera offset + focus offset; Save stores it (offset
+ * scale 1.0, zoom fraction the preset-file value — the form does not
+ * expose them, the way the official Save floater does not expose them
+ * either); Delete removes a custom only (built-ins cannot be deleted —
+ * Reset restores a replaced default); Reset restores Rear View active
+ * with no customs and re-resolves at the avatar. Every failure the core
+ * reports arrives as a ViewerNotice in the session window's status bar —
+ * this panel never invents its own error text for a failed verb, and a
+ * bad form value disables Save with the honest line instead of letting
+ * the click fail.
+ *
+ * Floater follow-up (mirror cycle 11): zoom + FoV sliders edit the
+ * SELECTED preset's values in memory only ([CameraPresetEditor]) — the
+ * value labels show the edited numbers (zoom 3 decimals, FoV degrees
+ * 1 decimal) and SAVE persists them as the custom's `zoom_fraction=` /
+ * `fov=` (the stored value is the exact radian float — the slider
+ * writes radians, the label renders degrees, so there is no
+ * degree-round-trip loss). Esc discards the unsaved slider edits and
+ * snaps both sliders back to the selected preset's saved values;
+ * selecting another preset discards them too. The mode row shows the
+ * live [CameraMode] from the session state with the active preset name
+ * in ThirdPerson; Mouselook / Flycam / Orbit switching stays
+ * contract-only in M2 (disabled with the honest lines — the switcher
+ * needs the 3D view, and orbit itself is U-66). The slider ranges are
+ * the single named [CameraSliderRange] constants, flagged OPEN
+ * (O-U61-UI-3) until the follow-up pins them from Catznip R13 or the
+ * official floater source.
  *
  * LEAP read-out: the `getCamera` reply for the session's current camera
  * state, shown read-only with a Refresh button — the panel never sends
@@ -296,9 +474,18 @@ class CameraPanel(
     private val customNameField = JTextField(28)
     private val customCameraField = JTextField("0, 0, 0", 18)
     private val customFocusField = JTextField("0, 0, 0", 18)
-    private val customFovField = JTextField("60", 6)
     private val saveCustomButton = JButton("Save custom preset")
     private val customHintLabel = JLabel(" ")
+
+    // Floater follow-up (mirror cycle 11): the preset editor + sliders + mode row.
+    private val editor = CameraPresetEditor(CameraPreset.REAR)
+    private val zoomSlider = JSlider(0, CameraSliderRange.STEPS)
+    private val zoomValueLabel = JLabel(" ")
+    private val fovSlider = JSlider(0, CameraSliderRange.STEPS)
+    private val fovValueLabel = JLabel(" ")
+    private val sliderStatusLabel = JLabel(" ")
+    private val modeLabel = JLabel(" ")
+    private var updatingSliders = false
 
     init {
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
@@ -306,6 +493,9 @@ class CameraPanel(
         // ---- Preset picker: built-ins + customs, Apply / Refresh ----
         val pickerPane = JPanel(BorderLayout())
         presetList.selectionMode = ListSelectionModel.SINGLE_SELECTION
+        presetList.addListSelectionListener { event ->
+            if (!event.valueIsAdjusting) onPresetSelected()
+        }
         val pickerButtons = JPanel(FlowLayout(FlowLayout.LEFT))
         val applyButton = JButton("Apply preset")
         val deleteButton = JButton("Delete custom")
@@ -328,7 +518,7 @@ class CameraPanel(
         resetButton.addActionListener { resetPresets() }
         refreshButton.addActionListener { refreshPresets() }
 
-        // ---- Custom preset form: name + offsets + FoV ----
+        // ---- Custom preset form: name + offsets (FoV + zoom are the sliders below) ----
         val customPane = JPanel(FlowLayout(FlowLayout.LEFT))
         customPane.add(JLabel("Custom name:"))
         customPane.add(customNameField)
@@ -336,8 +526,6 @@ class CameraPanel(
         customPane.add(customCameraField)
         customPane.add(JLabel("Focus offset x, y, z:"))
         customPane.add(customFocusField)
-        customPane.add(JLabel("FoV°:"))
-        customPane.add(customFovField)
         customPane.add(saveCustomButton)
         add(customPane)
         add(customHintLabel)
@@ -351,7 +539,59 @@ class CameraPanel(
         customNameField.document.addDocumentListener(formDocListener)
         customCameraField.document.addDocumentListener(formDocListener)
         customFocusField.document.addDocumentListener(formDocListener)
-        customFovField.document.addDocumentListener(formDocListener)
+
+        // ---- Zoom + FoV sliders: editors for the SELECTED preset (mirror cycle 11) ----
+        // They edit the selected preset's saved values in memory only; SAVE
+        // persists them, Esc discards them. The ranges are the single named
+        // CameraSliderRange constants, flagged OPEN (O-U61-UI-3).
+        val sliderPane = JPanel(FlowLayout(FlowLayout.LEFT))
+        sliderPane.add(JLabel("Zoom:"))
+        sliderPane.add(zoomSlider)
+        sliderPane.add(zoomValueLabel)
+        sliderPane.add(JLabel("FoV:"))
+        sliderPane.add(fovSlider)
+        sliderPane.add(fovValueLabel)
+        add(sliderPane)
+        add(sliderStatusLabel)
+
+        zoomSlider.addChangeListener {
+            if (!updatingSliders) {
+                editor.setZoomFraction(CameraPresetEditor.zoomFromSlider(zoomSlider.value))
+                updateSliderLabels()
+            }
+        }
+        fovSlider.addChangeListener {
+            if (!updatingSliders) {
+                editor.setFovRadians(CameraPresetEditor.fovRadiansFromSlider(fovSlider.value))
+                updateSliderLabels()
+            }
+        }
+
+        // Esc anywhere in this tab = edit-cancel: snap both sliders back to
+        // the selected preset's saved values (Catznip snap, K10).
+        getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(
+            KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "camera-cancel-slider-edits",
+        )
+        actionMap.put("camera-cancel-slider-edits", object : javax.swing.AbstractAction() {
+            override fun actionPerformed(e: java.awt.event.ActionEvent) = cancelSliderEdits()
+        })
+
+        // ---- Mode row: the live mode, read-only (switching is M3) ----
+        val modePane = JPanel(FlowLayout(FlowLayout.LEFT))
+        modePane.add(modeLabel)
+        val mouselookButton = JButton("Mouselook")
+        mouselookButton.isEnabled = false
+        mouselookButton.toolTipText = "MOUSELOOK NEEDS THE 3D VIEW"
+        val flycamButton = JButton("Flycam")
+        flycamButton.isEnabled = false
+        flycamButton.toolTipText = "FLYCAM NEEDS THE 3D VIEW"
+        val orbitButton = JButton("Orbit")
+        orbitButton.isEnabled = false
+        orbitButton.toolTipText = "ORBIT IS U-66"
+        modePane.add(mouselookButton)
+        modePane.add(flycamButton)
+        modePane.add(orbitButton)
+        add(modePane)
 
         // ---- LEAP getCamera read-out (read-only) ----
         val leapPane = JPanel(BorderLayout())
@@ -369,11 +609,13 @@ class CameraPanel(
         refreshPresets()
         refreshReadout()
         updateSaveState()
+        syncSlidersFromEditor()
     }
 
     /** The selected preset name, or the active preset when nothing is selected. */
     private fun selectedName(): String? =
-        presetList.selectedValue?.removeSuffix(" — active") ?: session.cameraPresetSettings.value.activeName
+        presetList.selectedValue?.let { cameraPresetNameFromDisplay(it) }
+            ?: session.cameraPresetSettings.value.activeName
 
     private fun refreshPresets() {
         val settings = runCatching { session.cameraPresetSettings.value }.getOrNull()
@@ -383,10 +625,18 @@ class CameraPanel(
         SwingUtilities.invokeLater {
             presetModel.clear()
             names.forEach { name ->
-                presetModel.addElement(if (name == settings.activeName) "$name — active" else name)
+                val isModified = settings.customs.any { it.name == name } &&
+                    BridgeCameraPresets.builtInByName(name) != null
+                presetModel.addElement(
+                    cameraPresetDisplayName(name, isModified, name == settings.activeName),
+                )
             }
             presetList.setSelectedValue(
-                names.firstOrNull { it == settings.activeName }?.let { "$it — active" },
+                names.firstOrNull { it == settings.activeName }?.let {
+                    val isModified = settings.customs.any { c -> c.name == it } &&
+                        BridgeCameraPresets.builtInByName(it) != null
+                    cameraPresetDisplayName(it, isModified, true)
+                },
                 true,
             )
             activeLabel.text = "Active: ${settings.activeName} — " +
@@ -402,7 +652,68 @@ class CameraPanel(
             ?: LeapCameraApi.getCameraReply(state)
         SwingUtilities.invokeLater {
             readoutArea.text = formatCameraReadout(state) + "\n\n" + formatLeapCameraReply(reply)
+            updateModeRow(state)
         }
+    }
+
+    /** The mode row: the live mode from the session state + the active preset name. */
+    private fun updateModeRow(state: CameraState) {
+        val activeName = runCatching { session.cameraPresetSettings.value.activeName }.getOrNull()
+            ?: CameraPresetSettings.DEFAULT.activeName
+        modeLabel.text = formatModeRow(state.mode, activeName)
+    }
+
+    /**
+     * A preset was picked in the list: load its saved values into the
+     * sliders for editing (selecting does NOT make it active) and
+     * prefill the custom form from it. Any unsaved slider edits on the
+     * previous preset are discarded — no silent save, no dialog.
+     */
+    private fun onPresetSelected() {
+        val name = selectedName() ?: return
+        val settings = runCatching { session.cameraPresetSettings.value }.getOrNull()
+            ?: CameraPresetSettings.DEFAULT
+        val preset = settings.presetByName(name) ?: return
+        if (editor.isDirty) {
+            onStatus("Unsaved slider edits on \"${editor.selected.name}\" discarded.")
+        }
+        editor.select(preset)
+        syncSlidersFromEditor()
+        customCameraField.text = formatCameraOffset(preset.cameraOffset)
+        customFocusField.text = formatCameraOffset(preset.focusOffset)
+        customNameField.text = if (settings.customs.any { it.name == name }) name else ""
+        updateSaveState()
+    }
+
+    /** Pushes the editor's current values into both sliders + value labels (no dirty marking). */
+    private fun syncSlidersFromEditor() {
+        updatingSliders = true
+        try {
+            zoomSlider.value = editor.zoomSliderPosition()
+            fovSlider.value = editor.fovSliderPosition()
+        } finally {
+            updatingSliders = false
+        }
+        updateSliderLabels()
+    }
+
+    /** Refreshes the slider value labels + the dirty status line. */
+    private fun updateSliderLabels() {
+        zoomValueLabel.text = "%.3f".format(editor.editedZoomFraction)
+        fovValueLabel.text = "%.1f°".format(fovDegrees(editor.editedFovRadians))
+        sliderStatusLabel.text = if (editor.isDirty) {
+            "Editing \"${editor.selected.name}\" — unsaved changes; SAVE persists them, Esc discards them."
+        } else {
+            "SELECT TO EDIT · APPLY MAKES IT ACTIVE"
+        }
+    }
+
+    /** Esc edit-cancel: snaps both sliders back to the selected preset's saved values. */
+    private fun cancelSliderEdits() {
+        if (!editor.isDirty) return
+        editor.cancelEdits()
+        syncSlidersFromEditor()
+        onStatus("Slider edits discarded — back to \"${editor.selected.name}\"'s saved values.")
     }
 
     /** Persists the session's current settings to the per-account file. */
@@ -463,31 +774,34 @@ class CameraPanel(
         onStatus("Camera presets reset — Rear View active.")
     }
 
-    /** Whether the custom form parses: a non-blank name, two "x, y, z" offsets, a finite FoV in degrees. */
+    /** Whether the custom form parses: a non-blank name and two "x, y, z" offsets (FoV + zoom ride the sliders). */
     private fun customFormValid(): Boolean {
         if (customNameField.text.trim().isEmpty()) return false
         if (parseCameraOffset(customCameraField.text) == null) return false
         if (parseCameraOffset(customFocusField.text) == null) return false
-        val fov = customFovField.text.trim().toFloatOrNull() ?: return false
-        return fov.isFinite() && fov > 0f && fov < 180f
+        return true
     }
 
     private fun updateSaveState() {
         val nameOk = customNameField.text.trim().isNotEmpty()
         val camOk = parseCameraOffset(customCameraField.text) != null
         val focusOk = parseCameraOffset(customFocusField.text) != null
-        val fov = customFovField.text.trim().toFloatOrNull()
-        val fovOk = fov != null && fov.isFinite() && fov > 0f && fov < 180f
-        saveCustomButton.isEnabled = nameOk && camOk && focusOk && fovOk
+        saveCustomButton.isEnabled = nameOk && camOk && focusOk
         customHintLabel.text = when {
             !nameOk -> "Give the custom preset a name first."
             !camOk -> "Camera offset must be three numbers, like \"-3, 0, 0.75\"."
             !focusOk -> "Focus offset must be three numbers, like \"1, 0, 1\"."
-            !fovOk -> "FoV must be a number of degrees between 0 and 180."
             else -> "Saving a built-in name replaces that built-in — Reset restores it."
         }
     }
 
+    /**
+     * SAVE CURRENT: saves the CURRENT slider values (FoV + zoom, from the
+     * editor) with the form's name + offsets as a custom under the typed
+     * name. Blank name → the core's notice text, no write. The saved
+     * preset becomes the editor's selected preset, so the sliders are
+     * clean against what was just saved.
+     */
     private fun saveCustom() {
         if (!customFormValid()) {
             updateSaveState()
@@ -496,14 +810,13 @@ class CameraPanel(
         val name = customNameField.text.trim()
         val cameraOffset = parseCameraOffset(customCameraField.text)!!
         val focusOffset = parseCameraOffset(customFocusField.text)!!
-        val fovDegreesValue = customFovField.text.trim().toFloat()
         val preset = CameraPreset(
             name = name,
             cameraOffset = cameraOffset,
             focusOffset = focusOffset,
-            fovRadians = fovDegreesValue * PI.toFloat() / 180f,
+            fovRadians = editor.editedFovRadians,
             offsetScale = BridgeCameraPresets.DEFAULT_OFFSET_SCALE,
-            zoomFraction = BridgeCameraPresets.DEFAULT_ZOOM_FRACTION,
+            zoomFraction = editor.editedZoomFraction,
         )
         val saved = runCatching { session.saveCameraPreset(preset) }.getOrElse { e ->
             onStatus(e.message ?: e.javaClass.simpleName)
@@ -514,6 +827,8 @@ class CameraPanel(
             return
         }
         persist()
+        editor.select(preset)
+        syncSlidersFromEditor()
         refreshPresets()
         onStatus("Saved custom preset \"$name\".")
     }
@@ -536,15 +851,26 @@ class CameraPanel(
  *   Left / Centre / Right + the user's customs, with Apply / Save /
  *   Delete / Reset — the same verbs the session exposes, translated to
  *   WinUI 3 controls (see u61-camera-presets-ui-spec.md for the floater
- *   + FoV slider layout; the slider is the FoV follow-up, not this
- *   chunk).
+ *   + FoV slider layout). Mirror cycle 11 landed the slider behaviour
+ *   in this file's [CameraPanel] ([CameraPresetEditor], zoom + FoV
+ *   sliders as preset editors, Esc edit-cancel, mode row) as the
+ *   floater's parity reference.
  * - Same read-out: the floater's debug line shows the LEAP `getCamera`
  *   reply (position / rotation / fov / focus_position) read-only, the
  *   same shape [formatLeapCameraReply] prints here.
- * - The same honest limits hold: Kokua's five extra presets stay
+ * - Same honest limits hold: Kokua's five extra presets stay
  *   unpinned (never invented), the LEAP transport does not exist, the
  *   orbit controller is U-66's job, and the live camera's
  *   mThirdPersonHeadOffset is not modelled.
+ * - Floater position (D-U61-UI-1, spec-only): the floater is a WinUI 3
+ *   child `Window` (non-modal, owned by the session window, one
+ *   instance), titled `CAMERA · PRESETS`, opened from a `CAMERA`
+ *   button in the session window's header action row (live on the
+ *   session window only — disabled on the login window, no session, no
+ *   camera state of record). Closing the floater never touches the
+ *   camera state; closing the session window closes the floater with
+ *   it. No screen code — the floater is not one of the 22 numbered
+ *   screens (the LCARS canonical table has no camera code).
  */
 object FilamentCameraSpec {
     /** The WinUI 3 floater uses the same default FoV as the bridge port. */
