@@ -1,0 +1,52 @@
+# winui/ — the future WinUI 3 shell's home (M3)
+
+This directory holds the WinUI 3 shell's catalogue position only — no
+WinUI project lives here yet (no MSVC/WinUI compile exists in this
+sandbox; the shell is M3 spec-only). Nothing in this directory is
+loaded by the Kotlin/Swing bridge app in `app/`; it is the position
+the WinUI shell generates from when it lands.
+
+## Strings/ — the .resw catalogue (U-63)
+
+One `Resources.resw` per shipped catalogue code, under
+`Strings/<lang>/Resources.resw` (`en`, `fr`, `ja` in this chunk):
+
+- The folders use the **core catalogue codes** (en/fr/ja), not
+  en-US/fr-FR/ja-JP — the 1:1 mapping with
+  `LanguageResolver.SUPPORTED` is deliberate, so a shell-side lookup
+  needs no translation table. The WinUI project confirms or
+  corrects this when it lands; the generator is the only place
+  that knows the mapping.
+- The files are **generated** by `generate_resw.py` from the U-63
+  core inventory (`StringKeys.ALL` for en, the `StringsTable` FR/JA
+  maps for fr/ja). **Never hand-edit them** — edit the core
+  inventory and regenerate.
+- French and Japanese are consumed **verbatim** from the core
+  (D63.5 first-pass); this directory never re-translates or "fixes"
+  text. Native-speaker review is owed at the core, not here.
+- `{name}` placeholders pass through untouched; values are
+  XML-escaped by the generator.
+- A missing translation is a **hard failure** at generation time,
+  not a silent fallback to English — a gap must be visible.
+- A new catalogue (German first) joins by adding its folder and
+  regenerating — no code change in the resolver, same here.
+
+## Verification
+
+`python3 winui/generate_resw.py --check-only` re-parses the three
+`.resw` files and verifies every value against the core maps, the
+key sets are identical across languages, and each file holds exactly
+`StringKeys.COUNT` entries (346 in this chunk). XML validity alone
+is not the claim — value-equality with the core is.
+
+## Honest limits
+
+- These files are **UNVERIFIED-ON-WINDOWS**: no WinUI compile has
+  consumed them (no MSVC here). The check above proves the XML
+  parses and the values equal the core inventory — it does not
+  prove the WinUI resource loader accepts the files. That proof
+  waits on Joe's PC run of the WinUI shell.
+- The bridge app does not render from these files: its own Swing
+  labels stay English (see `LanguagePicker.kt`,
+  `LANGUAGE_HONEST_LINE`). The picker sets the preference the core
+  and the future WinUI shell use.

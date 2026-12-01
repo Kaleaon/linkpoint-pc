@@ -46,6 +46,10 @@ import app.linkpoint.core.scene.PrimVolume
 import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.SceneStore
 import app.linkpoint.core.scene.Vec3
+import app.linkpoint.core.i18n.LanguagePreference
+import app.linkpoint.core.i18n.LanguageResolver
+import app.linkpoint.core.i18n.StringKeys
+import app.linkpoint.core.i18n.StringsTable
 import app.linkpoint.core.voice.TrustRank
 import app.linkpoint.core.voice.VoiceModeration
 import app.linkpoint.core.voice.VoiceProcessingSettings
@@ -3838,6 +3842,158 @@ object SelfTest {
                     startupLogLine().contains(LINKPOINT_PC_VERSION),
             )
         }
+
+        // ---- U-63: i18n — English / French / Japanese UI (bridge-app piece; no network) ----
+        // Scripted vectors only, against the landed core surface
+        // (linkpoint-base b72d1104). No live leg is claimed: the
+        // UpdateAgentLanguage POST is pinned as a body shape only —
+        // OpenSim 0.9.3.0 does not offer the cap, and the WinUI .resw
+        // files are verified by winui/generate_resw.py --check-only,
+        // not by this selftest (they are repo files, not jar content).
+        // The resolve-ladder vectors mirror the core's
+        // LanguageResolverTest; the preference vectors mirror the
+        // core's LanguagePreferenceTest — the bridge asserts the same
+        // behaviour through the shell's own store + picker model.
+        check("u63: the core inventory holds 346 keys and all three catalogues are complete",
+            StringKeys.COUNT == 346 && StringsTable.coverage("en") == 346 &&
+                StringsTable.coverage("fr") == 346 && StringsTable.coverage("ja") == 346 &&
+                StringsTable.missing("fr").isEmpty() && StringsTable.missing("ja").isEmpty())
+        check("u63: en text is word-for-word the old literals for the sampled keys",
+            StringsTable.text(StringKeys.COMMON_ACCEPT, "en") == "Accept" &&
+                StringsTable.text(StringKeys.CHAT_SEND_MESSAGE, "en") == "Send message")
+        check("u63: a missing key falls back to the key itself, never to blank",
+            StringsTable.text("no.such.key", "fr") == "no.such.key" &&
+                StringsTable.text("no.such.key", "ja") == "no.such.key")
+        check("u63: variables substitute in every language (fr/ja keep the {name} placeholder)",
+            StringsTable.text(StringKeys.CAMERA_PRESET_NOT_FOUND, "en", mapOf("name" to "Rear View")) ==
+                "No camera preset named \"Rear View\"" &&
+                StringsTable.text(StringKeys.CAMERA_PRESET_NOT_FOUND, "fr", mapOf("name" to "Rear View"))
+                    .contains("Rear View") &&
+                StringsTable.text(StringKeys.CAMERA_PRESET_NOT_FOUND, "ja", mapOf("name" to "Rear View"))
+                    .contains("Rear View"))
+
+        // Resolve ladder (core LanguageResolverTest vectors, via the bridge's own call path).
+        check("u63: default follows the system language — fr-FR resolves fr, ja-JP resolves ja, en-US resolves en",
+            LanguageResolver.resolve("default", "fr-FR") == "fr" &&
+                LanguageResolver.resolve("default", "ja-JP") == "ja" &&
+                LanguageResolver.resolve("default", "en-US") == "en")
+        check("u63: an unshipped system language falls back to English",
+            LanguageResolver.resolve("default", "de-DE") == "en")
+        check("u63: the saved choice wins over the system language",
+            LanguageResolver.resolve("fr", "ja-JP") == "fr" &&
+                LanguageResolver.resolve("ja", "fr-FR") == "ja" &&
+                LanguageResolver.resolve("en", "fr-FR") == "en")
+        check("u63: regional mappings never swap scripts — zh-CN reads zh-Hans, zh-TW reads zh-Hant",
+            LanguageResolver.mapRegional("zh-CN") == "zh-Hans" &&
+                LanguageResolver.mapRegional("zh-TW") == "zh-Hant" &&
+                LanguageResolver.mapRegional("zh-HK") == "zh-Hant")
+        check("u63: pt-PT reads pt-BR when its own catalogue is missing; no/nn read nb",
+            LanguageResolver.resolve("pt-PT", "pt-PT", listOf("en", "fr", "ja", "pt-BR")) == "pt-BR" &&
+                LanguageResolver.mapRegional("no") == "nb" &&
+                LanguageResolver.mapRegional("nn") == "nb")
+        check("u63: en-AU tries en-GB before en; en-CA selects en",
+            LanguageResolver.resolve("default", "en-AU", listOf("en", "en-GB", "fr", "ja")) == "en-GB" &&
+                LanguageResolver.resolve("default", "en-CA", listOf("en", "en-GB", "fr", "ja")) == "en")
+        check("u63: the grid code is the first subtag — zh-Hans and zh-Hant both grid as zh, pt-BR as pt",
+            LanguageResolver.gridCode("zh-Hans") == "zh" &&
+                LanguageResolver.gridCode("zh-Hant") == "zh" &&
+                LanguageResolver.gridCode("pt-BR") == "pt" &&
+                LanguageResolver.gridCode("fr") == "fr")
+        check("u63: native names follow Aurora's convention — Français, 日本語, English (US)",
+            LanguageResolver.nativeName("fr") == "Français" &&
+                LanguageResolver.nativeName("ja") == "日本語" &&
+                LanguageResolver.nativeName("en") == "English (US)")
+
+        // Preference round-trip through the core format (serialize/parse).
+        val u63pref = LanguagePreference(language = "ja", languageIsPublic = false)
+        check("u63: the preference serializes in the v1 format and parses back identically",
+            u63pref.serialize().startsWith("# linkpoint-language-preference v1") &&
+                LanguagePreference.parse(u63pref.serialize()) == u63pref)
+        check("u63: a corrupt file fails safe to the defaults — system language, public, no purge",
+            LanguagePreference.parse("language=\nlanguage_is_public=maybe\npurge_cache_on_next_startup=maybe\n") ==
+                LanguagePreference.DEFAULT)
+        check("u63: an unknown language code is kept verbatim by the parse and resolves to English",
+            LanguagePreference.parse("language=de\n").language == "de" &&
+                LanguageResolver.resolve("de", "fr-FR") == "en")
+        check("u63: the purge flag is set only when the resolved language changes",
+            languageChangeNeedsPurge("fr", "ja") &&
+                !languageChangeNeedsPurge("fr", "fr") &&
+                languageChangeNeedsPurge("en", "fr"))
+
+        // Cap POST shape (the body the core's updateAgentLanguage() builds — pinned here, never POSTed here).
+        check("u63: the agent-language POST body is {language, language_is_public} with the grid code",
+            agentLanguagePostBody("fr", true) == mapOf("language" to "fr", "language_is_public" to true) &&
+                agentLanguagePostBody("zh-Hans", false) == mapOf("language" to "zh", "language_is_public" to false) &&
+                agentLanguagePostBody("ja", true)["language"] == "ja")
+        check("u63: the POST body keys are exactly the two the core sends — no extra keys",
+            agentLanguagePostBody("en", true).keys == setOf("language", "language_is_public"))
+
+        // Picker model: rows, labels, code mapping.
+        val u63options = languagePickerOptions("fr-FR")
+        check("u63: the picker has four rows — System default first, then en/fr/ja",
+            u63options.size == 4 && u63options[0].code == "default" &&
+                u63options.map { it.code } == listOf("default", "en", "fr", "ja"))
+        check("u63: the System default row names the resolved system language",
+            u63options[0].label == "System default (Français)")
+        check("u63: the catalogue rows carry Aurora's native names",
+            u63options[1].label == "English (US)" && u63options[2].label == "Français" &&
+                u63options[3].label == "日本語")
+        check("u63: a label maps back to its stored code, never the label itself",
+            languageCodeForPickerLabel(u63options, "日本語") == "ja" &&
+                languageCodeForPickerLabel(u63options, "Français") == "fr" &&
+                languageCodeForPickerLabel(u63options, "System default (Français)") == "default" &&
+                languageCodeForPickerLabel(u63options, "not a row") == "default")
+        check("u63: the picker index follows the stored code; an unknown code falls back to System default",
+            pickerIndexForPreference(u63options, LanguagePreference(language = "ja")) == 3 &&
+                pickerIndexForPreference(u63options, LanguagePreference(language = "default")) == 0 &&
+                pickerIndexForPreference(u63options, LanguagePreference(language = "de")) == 0)
+
+        // Per-account store round-trip through a scratch dir (removed afterwards).
+        val u63storeDir = java.nio.file.Files.createTempDirectory("linkpoint-u63-selftest").toFile()
+        try {
+            check("u63: fresh install — no file, defaults, and the load creates no file",
+                LanguagePreferenceStore.loadPreference("agni", "Test Resident", u63storeDir) ==
+                    LanguagePreference.DEFAULT &&
+                    !LanguagePreferenceStore.settingsFile("agni", "Test Resident", u63storeDir).exists())
+            LanguagePreferenceStore.savePreference(
+                LanguagePreference(language = "ja", languageIsPublic = false),
+                "agni", "Test Resident", u63storeDir,
+            )
+            check("u63: the saved preference round-trips through the per-account file",
+                LanguagePreferenceStore.loadPreference("agni", "Test Resident", u63storeDir) ==
+                    LanguagePreference(language = "ja", languageIsPublic = false))
+            check("u63: the stored file carries the v1 header and the core's keys",
+                LanguagePreferenceStore.settingsFile("agni", "Test Resident", u63storeDir).readText().contains(
+                    "# linkpoint-language-preference v1",
+                ) && LanguagePreferenceStore.settingsFile("agni", "Test Resident", u63storeDir).readText().contains(
+                    "language=ja",
+                ) && LanguagePreferenceStore.settingsFile("agni", "Test Resident", u63storeDir).readText().contains(
+                    "language_is_public=false",
+                ))
+            check("u63: the account slug folds the name to lowercase with dashes",
+                languagePreferenceSlug("agni", "Test Resident") == "agni-test-resident")
+            check("u63: two accounts get two different files",
+                LanguagePreferenceStore.settingsFile("agni", "Test Resident", u63storeDir).name !=
+                    LanguagePreferenceStore.settingsFile("agni", "Other Resident", u63storeDir).name)
+            LanguagePreferenceStore.savePreference(
+                LanguagePreference(language = "fr", languageIsPublic = true, purgeCacheOnNextStartup = true),
+                "agni", "Test Resident", u63storeDir,
+            )
+            check("u63: the purge flag survives the store round-trip (the shell clears it only after purging)",
+                LanguagePreferenceStore.loadPreference("agni", "Test Resident", u63storeDir)
+                    .purgeCacheOnNextStartup)
+        } finally {
+            u63storeDir.deleteRecursively()
+        }
+
+        // .resw catalogue position (constants only — the files are verified by generate_resw.py --check-only).
+        check("u63: the .resw catalogue position is winui/Strings/<lang>/Resources.resw, generated never hand-edited",
+            RESW_DIR == "winui/Strings" && RESW_FILE_NAME == "Resources.resw" &&
+                RESW_GENERATOR == "winui/generate_resw.py")
+        check("u63: the honest line is verbatim — the bridge window stays in English",
+            LANGUAGE_HONEST_LINE ==
+                "Sets the interface language for the core and the future WinUI shell. " +
+                "This bridge window stays in English — its own labels are not retranslated yet.")
 
         println("================================")
         return if (failures == 0) {

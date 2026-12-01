@@ -30,6 +30,9 @@ import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
 import app.linkpoint.base.Uuid
+import app.linkpoint.base.systemLanguage
+import app.linkpoint.core.i18n.LanguagePreference
+import app.linkpoint.core.i18n.LanguageResolver
 import javax.swing.*
 import javax.swing.text.SimpleAttributeSet
 import javax.swing.text.StyleConstants
@@ -643,6 +646,19 @@ class SessionWindow(
     private val motionPhaseOutField = JTextField("1.0", 6).apply { isEnabled = false }
     private val motionRegionCrossingField = JTextField("1.0", 6).apply { isEnabled = false }
 
+    // Interface language (U-63, mirror cycle 24): the language picker
+    // — Settings · 4030 LANGUAGE. The picker is LIVE in the bridge:
+    // Apply writes the per-account store, then pushes the preference
+    // to the live session (the core sets the purge flag when the
+    // resolved language changes and launches the UpdateAgentLanguage
+    // POST). The bridge's own Swing labels stay English — the picker
+    // sets the preference the core and the future WinUI shell use.
+    // The public checkbox is the llGetAgentLanguage visibility choice
+    // (F335.3): what scripts read, not just a UI choice.
+    private val languagePickerBox = JComboBox<String>()
+    private val languagePublicBox = JCheckBox("Share my language with scripts (llGetAgentLanguage)")
+    private val languageApplyButton = JButton("Apply language settings")
+
     // Text mode tab (U-60): the object/landmark/gesture verb UI —
     // created in show().
     private var textModePanel: TextModePanel? = null
@@ -1143,6 +1159,31 @@ class SessionWindow(
         settingsForm.add(motionRegionCrossingField, sc)
         srow(55, JLabel("Shipped viewer defaults, shown only — nothing here is saved until the 3D view lands (M3). Full strength 0–1 s, tapering 1–3 s, hard stop past 3 s."))
         srow(56, JLabel(MotionFrameContract.contractLine()))
+
+        // ---- Settings tab: interface language (U-63, mirror cycle 24) ------------------------
+        // The eighth Settings tab section — Settings · 4030 LANGUAGE.
+        // The picker rows are System default (showing the resolved
+        // system language) plus one row per shipped catalogue
+        // (English (US), Français, 日本語). Apply writes the
+        // per-account store, then pushes the preference to the live
+        // session — the core sets the purge flag when the resolved
+        // language changes and launches the UpdateAgentLanguage POST.
+        // The WinUI 3 Settings · 4030 LANGUAGE section translates
+        // this section at M3, rendering from the generated .resw
+        // catalogue (winui/Strings/<lang>/Resources.resw).
+        val languageAccount = AppConfig.load()
+        val languageOptions = languagePickerOptions()
+        val storedLanguage = LanguagePreferenceStore.loadPreference(languageAccount.gridKey, languageAccount.username)
+        languagePickerBox.removeAllItems()
+        languageOptions.forEach { languagePickerBox.addItem(it.label) }
+        languagePickerBox.selectedIndex = pickerIndexForPreference(languageOptions, storedLanguage)
+        languagePublicBox.isSelected = storedLanguage.languageIsPublic
+        srow(57, JLabel("Language (interface)"))
+        srow(58, JLabel(LANGUAGE_HONEST_LINE))
+        srow(59, languagePickerBox)
+        srow(60, languagePublicBox)
+        srow(61, languageApplyButton)
+        srow(62, JLabel(LANGUAGE_SCOPE_LINE))
         val settingsTab = JPanel(BorderLayout())
         settingsTab.add(settingsForm, BorderLayout.NORTH)
         tabs.addTab("Settings", settingsTab)
@@ -1402,6 +1443,7 @@ class SessionWindow(
         textModeApplyButton.addActionListener { applyTextModeSettingsFromUi() }
         lodApplyButton.addActionListener { applyLodSettingsFromUi() }
         voiceProcessingApplyButton.addActionListener { applyVoiceProcessingSettingsFromUi() }
+        languageApplyButton.addActionListener { applyLanguageSettingsFromUi() }
         recordingConsentBox.addActionListener { applyRecordingConsentFromUi() }
         animeshDefaultsButton.addActionListener {
             animeshLeftClickBox.isSelected = false
@@ -1584,6 +1626,24 @@ class SessionWindow(
         // format (and the tolerant parse, so a corrupt file fails safe
         // to the viewer defaults).
         session.updateVoiceProcessingSettings(VoiceProcessingStore.loadSettings())
+        // U-63: the same pattern for the language preference — loaded
+        // before connect, per-account, surviving disconnect. The shell
+        // owns the per-account file next to the app; the core owns the
+        // format (and the tolerant parse, so a corrupt file fails safe
+        // to the defaults). A set purge flag means the resolved
+        // language changed since the last start (EXT-8308): the bridge
+        // holds no persistent inventory-name cache to purge (inventory
+        // is fetched fresh each session — 0 inventory.*cache hits in
+        // pc-seed), so the flag is cleared with nothing to purge. The
+        // WinUI shell performs the real purge when it lands its own
+        // cache.
+        val languageAccount = AppConfig.load()
+        session.loadLanguagePreference(
+            LanguagePreferenceStore.readText(languageAccount.gridKey, languageAccount.username),
+        )
+        if (session.languagePreference.value.purgeCacheOnNextStartup) {
+            session.markLanguageCachePurged()
+        }
         // U-67: the same pattern for recording consent — pushed once
         // at login from the stored value, always, even when it is the
         // default true (spec §2.2). The push target today is the
@@ -1964,6 +2024,29 @@ class SessionWindow(
             "Echo cancellation ${if (settings.echoCancellation) "on" else "off"}, " +
             "gain control ${if (settings.automaticGainControl) "on" else "off"}, " +
             "noise suppression ${noiseSuppressionLabel(settings.noiseSuppressionLevel)}."
+    }
+
+    /**
+     * Read the Settings tab's language picker, persist it for this
+     * account, and push it to the live session. The core sets the
+     * purge flag when the resolved language changes and launches
+     * the UpdateAgentLanguage POST; the bridge never POSTs to the
+     * cap itself. The status line names the resolved catalogue,
+     * never the raw picker label — the stored value is the code.
+     */
+    private fun applyLanguageSettingsFromUi() {
+        val prefs = AppConfig.load()
+        val options = languagePickerOptions()
+        val code = languageCodeForPickerLabel(options, languagePickerBox.selectedItem as? String ?: "")
+        val preference = LanguagePreference(
+            language = code,
+            languageIsPublic = languagePublicBox.isSelected,
+        )
+        LanguagePreferenceStore.savePreference(preference, prefs.gridKey, prefs.username)
+        session.updateLanguagePreference(preference)
+        val resolved = LanguageResolver.resolve(code, systemLanguage())
+        statusLabel.text = "Interface language saved for this account — ${LanguageResolver.nativeName(resolved)} " +
+            "($resolved). The grid is told when you connect; this bridge window stays in English."
     }
 
     /**
