@@ -49,6 +49,26 @@ import app.linkpoint.core.image.TextureData
 import app.linkpoint.core.render.JellyReason
 import app.linkpoint.core.render.RenderDecision
 import app.linkpoint.core.render.jellyColor
+import app.linkpoint.core.llsd.Llsd
+import app.linkpoint.core.macro.AllowAllMacroEnforcement
+import app.linkpoint.core.macro.EnforcementDecision
+import app.linkpoint.core.macro.MacroEnforcement
+import app.linkpoint.core.scene.DirectorCurve
+import app.linkpoint.core.scene.DirectorFormat
+import app.linkpoint.core.scene.DirectorFrameClock
+import app.linkpoint.core.scene.DirectorJoint
+import app.linkpoint.core.scene.DirectorKeyframe
+import app.linkpoint.core.scene.DirectorLockResolver
+import app.linkpoint.core.scene.DirectorLockTarget
+import app.linkpoint.core.scene.DirectorPersistence
+import app.linkpoint.core.scene.DirectorPlaybackMachine
+import app.linkpoint.core.scene.DirectorPlaybackState
+import app.linkpoint.core.scene.DirectorSampler
+import app.linkpoint.core.scene.DirectorTrack
+import app.linkpoint.core.scene.FakeDirectorClock
+import app.linkpoint.core.scene.OrbitController
+import app.linkpoint.core.scene.OrbitState
+import app.linkpoint.core.scene.rollOf
 import app.linkpoint.core.scene.CameraMode
 import app.linkpoint.core.scene.CameraPreset
 import app.linkpoint.core.scene.CameraPresetSettings
@@ -75,6 +95,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.sqrt
 
@@ -1396,6 +1417,10 @@ object SelfTest {
         // E-4 water-fog checks live in runWaterFogChecks() below — a
         // separate function for the same 64 KB reason.
         runWaterFogChecks()
+
+        // U-66 Director checks live in runDirectorChecks() below — a
+        // separate function for the same 64 KB reason.
+        runDirectorChecks()
 
 
         // ---- Mesh LOD policy (design §6; mirror of Android MeshLodTest + MeshFetcherTest, sessions 234/235) ----
@@ -5159,6 +5184,512 @@ object SelfTest {
             fogRenderer.litShaderHasWaterFogUniforms())
         check("water fog: the lit shader carries the fog term (gate, plane return, D/L math, 2.2 pair, one srgbToLinear on the fog colour)",
             fogRenderer.litShaderHasWaterFogTerm())
+    }
+
+    /**
+     * The U-66 Director checks (mirror cycle 33) — a separate function
+     * because run() hit the JVM 64 KB method limit (same as the U-65 /
+     * material-pass / water-fog extractions). The core vectors are the
+     * trunk's `DirectorTest` / `DirectorPlaybackTest` pins (the core
+     * landing's own 85/85), re-pinned here so the bridge's drive of
+     * the same core fails loudly if the core or the bridge drift:
+     * sampler goldens incl. the canonical (5, 11.25, 0), the playback
+     * state machine on a fake clock, lock smoothing, the D66.23 pace
+     * invariant, the D66.24 addKeyframe rule, the
+     * `linkpoint-director` v1 round-trip + corrupt fail-safe, the
+     * per-account store isolation, and the RLVa gate points (allow-all
+     * today — the hook is wired, the restriction data is U-42's).
+     */
+    private fun runDirectorChecks() {
+        fun closeToD(a: Double, b: Double, eps: Double = 0.002) = abs(a - b) < eps
+        fun closeToF(a: Float, b: Float, eps: Float = 0.001f) = abs(a - b) < eps
+        fun vecClose(a: Vec3, b: Vec3, eps: Float = 0.001f) =
+            closeToF(a.x, b.x, eps) && closeToF(a.y, b.y, eps) && closeToF(a.z, b.z, eps)
+
+        // The core test track: (0,0,0) → (0,10,0) → (10,10,0) →
+        // (10,0,0), facing +X, 3 s apart (DirectorTest.track()).
+        fun kf(time: Double, x: Float, y: Float, duration: Double = 3.0, stop: Boolean = false, lock: DirectorLockTarget? = null): DirectorKeyframe {
+            val pos = Vec3(x, y, 0f)
+            return DirectorKeyframe(
+                timeSeconds = time,
+                position = pos,
+                rotation = CameraState.lookAt(pos, pos + Vec3(1f, 0f, 0f)),
+                fovRadians = CameraPreset.DEFAULT_FOV_RADIANS,
+                durationSeconds = duration,
+                stop = stop,
+                lock = lock,
+            )
+        }
+        fun track(
+            curve: DirectorCurve = DirectorCurve.CATMULL_ROM,
+            stopAt1: Boolean = false,
+            name: String = "Test",
+        ) = DirectorTrack(
+            name = name,
+            keyframes = listOf(kf(0.0, 0f, 0f), kf(3.0, 0f, 10f, stop = stopAt1), kf(6.0, 10f, 10f), kf(9.0, 10f, 0f, duration = 0.0)),
+            curve = curve,
+        )
+        val avatarId = Uuid.fromString("11111111-2222-3333-4444-555555555555")
+
+        // ---- Sampler goldens ----
+        check("u66 director: Catmull-Rom canonical vector (5, 11.25, 0)",
+            vecClose(
+                DirectorSampler.catmullRom(Vec3(0f, 0f, 0f), Vec3(0f, 10f, 0f), Vec3(10f, 10f, 0f), Vec3(10f, 0f, 0f), 0.5f),
+                Vec3(5f, 11.25f, 0f),
+            ))
+        check("u66 director: sampleAt 4.5 s publishes (5, 11.25, 0)",
+            vecClose(DirectorSampler.sampleAt(track(), 4.5)!!.position, Vec3(5f, 11.25f, 0f)))
+        check("u66 director: straight-line midpoint at 4.5 s is (5, 10, 0)",
+            vecClose(DirectorSampler.sampleAt(track(curve = DirectorCurve.STRAIGHT), 4.5)!!.position, Vec3(5f, 10f, 0f)))
+        check("u66 director: sampler clamps to the ends",
+            vecClose(DirectorSampler.sampleAt(track(), -1.0)!!.position, Vec3(0f, 0f, 0f)) &&
+                vecClose(DirectorSampler.sampleAt(track(), 99.0)!!.position, Vec3(10f, 0f, 0f)))
+        check("u66 director: T1 uniform knots 0/10/20/30 — midpoint 15.0, u=0.25 → 12.5, u=0.75 → 17.5",
+            closeToF(DirectorSampler.catmullRom(Vec3(0f, 0f, 0f), Vec3(10f, 0f, 0f), Vec3(20f, 0f, 0f), Vec3(30f, 0f, 0f), 0.5f).x, 15f) &&
+                closeToF(DirectorSampler.catmullRom(Vec3(0f, 0f, 0f), Vec3(10f, 0f, 0f), Vec3(20f, 0f, 0f), Vec3(30f, 0f, 0f), 0.25f).x, 12.5f) &&
+                closeToF(DirectorSampler.catmullRom(Vec3(0f, 0f, 0f), Vec3(10f, 0f, 0f), Vec3(20f, 0f, 0f), Vec3(30f, 0f, 0f), 0.75f).x, 17.5f))
+        check("u66 director: sampled frames ride mode Flycam (D66.21)",
+            DirectorSampler.sampleAt(track(), 4.5)!!.cameraState.mode == CameraMode.Flycam)
+
+        // ---- Pace model (D66.23) + T3/T4/T5/T18/T20 ----
+        val stretched = track().withTotalDuration(18.0)
+        check("u66 director: T3 total stretch 9 s → 18 s makes each 3 s segment 6 s",
+            stretched.keyframes.map { it.timeSeconds } == listOf(0.0, 6.0, 12.0, 18.0) && stretched.isValid())
+        val edited = track().withSegmentDuration(1, 5.0)
+        check("u66 director: T4 duration edit moves later keyframes ([0,3,6,9] → [0,3,8,11])",
+            edited.keyframes.map { it.timeSeconds } == listOf(0.0, 3.0, 8.0, 11.0) && edited.isValid())
+        val even = DirectorTrack(
+            name = "Uneven",
+            keyframes = listOf(kf(0.0, 0f, 0f), kf(3.0, 0f, 30f), kf(6.0, 10f, 10f), kf(9.0, 10f, 0f, duration = 0.0)),
+        ).withEvenSpeed(true)
+        check("u66 director: T5 even speed — genuinely different lengths (30 m, ~22.36 m, 10 m) end at one speed, total still 9 s",
+            run {
+                val speeds = (0 until 3).map { even.meanSpeed(it) }
+                closeToD(even.totalDuration(), 9.0, 1e-9) &&
+                    abs(speeds[0] - speeds[1]) < 1e-6 && abs(speeds[1] - speeds[2]) < 1e-6 &&
+                    even.keyframes[0].durationSeconds > even.keyframes[2].durationSeconds && even.isValid()
+            })
+        val moved = track().withKeyframeTime(2, 7.0)
+        check("u66 director: D66.20 time edit moves only that keyframe ([0,3,6,9] → [0,3,7,9], neighbours stay)",
+            moved.keyframes.map { it.timeSeconds } == listOf(0.0, 3.0, 7.0, 9.0) && moved.isValid())
+        val placed = track().addKeyframe(kf(4.5, 5f, 11.25f))
+        check("u66 director: D66.24 addKeyframe places at the keyframe's own time (capture at 4.5 s, not the end)",
+            placed.keyframes.map { it.timeSeconds } == listOf(0.0, 3.0, 4.5, 6.0, 9.0) && placed.isValid())
+        var rowAdd = DirectorTrack(name = "Row", keyframes = listOf(kf(0.0, 0f, 0f)))
+        for (i in 1..4) rowAdd = rowAdd.addKeyframe(kf(0.0, i.toFloat(), 0f))
+        check("u66 director: T18 row-add spacing — 5 keyframes at [0, 3, 6, 9, 12]",
+            rowAdd.keyframes.map { it.timeSeconds } == listOf(0.0, 3.0, 6.0, 9.0, 12.0) && rowAdd.isValid())
+        // One track instance: DirectorKeyframe ids are random per
+        // construction, so two track() calls never share an id — the
+        // delete must reference the same instance it deletes from.
+        val deleteSource = track()
+        val deletedFirst = deleteSource.withoutKeyframe(deleteSource.keyframes[0].id)
+        check("u66 director: deleting the first keyframe re-zeros times ([0,3,6,9] → [0,3,6])",
+            deletedFirst.keyframes.map { it.timeSeconds } == listOf(0.0, 3.0, 6.0) && deletedFirst.isValid())
+        check("u66 director: a stop keyframe's hold adds nothing to the total (T14)",
+            track(stopAt1 = true).totalDuration() == 9.0 && track(stopAt1 = true).isStopSegment(1))
+        check("u66 director: mean speed is the sampled segment length ÷ duration (the CR bow makes seg 0 longer than its 10 m chord)",
+            run {
+                val len = track().segmentLength(0)
+                len > 10.0 && closeToD(track().meanSpeed(0), len / 3.0, 1e-9)
+            })
+        check("u66 director: validation refuses a bad duration/time pair (D66.23)",
+            !track().copy(keyframes = listOf(kf(0.0, 0f, 0f), kf(3.0, 0f, 10f, duration = 5.0), kf(6.0, 10f, 10f), kf(9.0, 10f, 0f, duration = 0.0))).isValid())
+
+        // ---- Playback machine (spec §9, T7) ----
+        val prePlay = CameraState(Vec3(128f, 128f, 30f), Quat.IDENTITY, Vec3(129f, 128f, 30f), 1.0471975f, CameraMode.Flycam)
+        fun machine(
+            clock: FakeDirectorClock,
+            enforcement: MacroEnforcement = AllowAllMacroEnforcement,
+            resolver: DirectorLockResolver = object : DirectorLockResolver {
+                override fun resolveTarget(target: DirectorLockTarget): Vec3? = null
+            },
+        ) = DirectorPlaybackMachine(clock, { enforcement }, resolver)
+        check("u66 director: playback refuses an empty track and an unnamed track",
+            run {
+                val clock = FakeDirectorClock()
+                val m1 = machine(clock)
+                m1.setTrack(DirectorTrack(name = "Empty"))
+                val emptyRefused = !m1.play(prePlay)
+                val m2 = machine(clock)
+                m2.setTrack(track(name = ""))
+                val unnamedRefused = !m2.play(prePlay)
+                emptyRefused && unnamedRefused
+            })
+        check("u66 director: T7 wall clock — 2 s delay + 9 s track + 1 s hold = 12 s",
+            directorWallClockMs(9.0) == 12_000L)
+        check("u66 director: idle → delay (first view held) → playing → end hold → idle, returning the pre-play view",
+            run {
+                val clock = FakeDirectorClock()
+                val m = machine(clock)
+                m.setTrack(track())
+                if (!m.play(prePlay)) return@run false
+                if (m.state != DirectorPlaybackState.DELAY) return@run false
+                clock.advance(1999)
+                val held = m.tick(prePlay)
+                if (m.state != DirectorPlaybackState.DELAY || held == null || !vecClose(held.position, Vec3(0f, 0f, 0f))) return@run false
+                clock.advance(1)
+                m.tick(prePlay)
+                if (m.state != DirectorPlaybackState.PLAYING) return@run false
+                clock.advance(9000)
+                val last = m.tick(prePlay)
+                if (m.state != DirectorPlaybackState.END_HOLD || last == null || !vecClose(last.position, Vec3(10f, 0f, 0f))) return@run false
+                clock.advance(999)
+                m.tick(prePlay)
+                if (m.state != DirectorPlaybackState.END_HOLD) return@run false
+                clock.advance(1)
+                val ret = m.tick(prePlay)
+                m.state == DirectorPlaybackState.IDLE && ret != null && vecClose(ret.position, prePlay.position)
+            })
+        check("u66 director: Escape/stop ends playback and returns the pre-play view",
+            run {
+                val clock = FakeDirectorClock()
+                val m = machine(clock)
+                m.setTrack(track())
+                m.play(prePlay)
+                clock.advance(5000)
+                m.tick(prePlay)
+                val ret = m.stop()
+                m.state == DirectorPlaybackState.IDLE && ret != null && vecClose(ret.position, prePlay.position)
+            })
+        check("u66 director: Loop restarts with the delay on each loop",
+            run {
+                val clock = FakeDirectorClock()
+                val m = machine(clock)
+                m.setTrack(track())
+                m.play(prePlay, loop = true)
+                clock.advance(2000)
+                m.tick(prePlay)
+                clock.advance(9000)
+                m.tick(prePlay)
+                clock.advance(1000)
+                m.tick(prePlay)
+                m.state == DirectorPlaybackState.DELAY
+            })
+        check("u66 director: a stop keyframe holds until RESUME, then plays on",
+            run {
+                val clock = FakeDirectorClock()
+                val m = machine(clock)
+                m.setTrack(track(stopAt1 = true))
+                m.play(prePlay)
+                clock.advance(2000)
+                m.tick(prePlay)
+                clock.advance(3000)
+                m.tick(prePlay)
+                if (m.state != DirectorPlaybackState.STOP_HOLD) return@run false
+                if (!m.resume()) return@run false
+                if (m.state != DirectorPlaybackState.PLAYING) return@run false
+                clock.advance(6000)
+                m.tick(prePlay)
+                m.state == DirectorPlaybackState.END_HOLD
+            })
+        check("u66 director: scrub publishes the sampled view (4.5 s → (5, 11.25, 0)) and clamps to [0, total]",
+            run {
+                val clock = FakeDirectorClock()
+                val m = machine(clock)
+                m.setTrack(track())
+                val mid = m.scrubTo(4.5, prePlay)
+                val pastEnd = m.scrubTo(99.0, prePlay)
+                val beforeStart = m.scrubTo(-1.0, prePlay)
+                mid != null && vecClose(mid.position, Vec3(5f, 11.25f, 0f)) &&
+                    pastEnd != null && vecClose(pastEnd.position, Vec3(10f, 0f, 0f)) &&
+                    beforeStart != null && vecClose(beforeStart.position, Vec3(0f, 0f, 0f))
+            })
+        check("u66 director: teleport / region crossing ends playback and returns the pre-play view",
+            run {
+                val clock = FakeDirectorClock()
+                val m = machine(clock)
+                m.setTrack(track())
+                m.play(prePlay)
+                clock.advance(5000)
+                m.tick(prePlay)
+                val ret = m.endForTeleport()
+                m.state == DirectorPlaybackState.IDLE && ret != null && vecClose(ret.position, prePlay.position)
+            })
+        check("u66 director: the recorder seam — frame index -1 when idle, T17 12 s at 30 fps = 360 frames (720 at 60)",
+            run {
+                val clock = FakeDirectorClock()
+                val m = machine(clock)
+                val idleIndex = m.frameIndexAt(0L, 30)
+                m.setTrack(track())
+                m.play(prePlay)
+                val playing = m.frameIndexAt(6000L, 30)
+                idleIndex == -1L && playing == 180L &&
+                    DirectorFrameClock.frameIndexAt(12000L, 30) == 360L &&
+                    DirectorFrameClock.frameIndexAt(12000L, 60) == 720L &&
+                    DirectorFrameClock.presentationTimeMs(360L, 30) == 12000L
+            })
+
+        // ---- RLVa gate points (D66.8 — hook, allow-all until U-42) ----
+        val denying = object : MacroEnforcement {
+            override fun check(action: String): EnforcementDecision =
+                if (action.startsWith("director-")) EnforcementDecision.Deny("RLVa restricts the camera") else EnforcementDecision.Allow
+        }
+        check("u66 director: the gate is checked at play — a denial refuses playback and records the reason",
+            run {
+                val clock = FakeDirectorClock()
+                val m = machine(clock, enforcement = denying)
+                m.setTrack(track())
+                val refused = !m.play(prePlay)
+                refused && m.lastDenial == "RLVa restricts the camera" && m.state == DirectorPlaybackState.IDLE
+            })
+        check("u66 director: the gate is checked at scrub and lock — denials refuse both",
+            run {
+                val clock = FakeDirectorClock()
+                val m = machine(clock, enforcement = denying)
+                m.setTrack(track())
+                val scrubRefused = m.scrubTo(4.5, prePlay) == null
+                val lockRefused = !m.setLiveLock(DirectorLockTarget(DirectorLockTarget.Kind.AVATAR, avatarId, DirectorJoint.HEAD))
+                scrubRefused && lockRefused
+            })
+        check("u66 director: allow-all today — play/scrub/lock all pass through the hook",
+            run {
+                val clock = FakeDirectorClock()
+                val m = machine(clock)
+                m.setTrack(track())
+                m.play(prePlay) && m.scrubTo(4.5, prePlay) != null &&
+                    m.setLiveLock(DirectorLockTarget(DirectorLockTarget.Kind.AVATAR, avatarId, DirectorJoint.HEAD))
+            })
+
+        // ---- Lock (spec §6, T9, D66.4/D66.14) ----
+        check("u66 director: T9 lock smoothing — per-frame factor at 60 fps is 0.105160683",
+            closeToD(lockSmoothingFactor(1.0 / 60.0), 0.105160683, 1e-9))
+        check("u66 director: the lock steers rotation only — the camera never translates with its target (D66.5/D66.4)",
+            run {
+                val clock = FakeDirectorClock()
+                val target = Vec3(0f, 10f, 0f)
+                val resolver = object : DirectorLockResolver {
+                    override fun resolveTarget(t: DirectorLockTarget): Vec3? = target
+                }
+                val m = machine(clock, resolver = resolver)
+                val locked = track().copy(keyframes = track().keyframes.mapIndexed { i, kf ->
+                    if (i == 0) kf.copy(lock = DirectorLockTarget(DirectorLockTarget.Kind.AVATAR, avatarId, DirectorJoint.HEAD)) else kf
+                })
+                m.setTrack(locked)
+                m.play(prePlay)
+                clock.advance(2000)
+                m.tick(prePlay)
+                clock.advance(1000)
+                val frame = m.tick(prePlay)
+                // At 1 s into segment 0 the path is where the sampler
+                // puts it — the lock must not have moved it, only turned
+                // it (rotation-only, D66.4): compare against the sampler.
+                val sampled = DirectorSampler.sampleAt(locked, 1.0, { target })!!
+                frame != null && vecClose(frame.position, sampled.position) &&
+                    frame.rotation.rotate(Vec3(1f, 0f, 0f)).y > 0f
+            })
+        check("u66 director: a missing lock target plays free, never aborts (spec §6.3)",
+            run {
+                val clock = FakeDirectorClock()
+                val m = machine(clock) // the null resolver: every target is gone
+                val locked = track().copy(keyframes = track().keyframes.mapIndexed { i, kf ->
+                    if (i == 0) kf.copy(lock = DirectorLockTarget(DirectorLockTarget.Kind.AVATAR, avatarId, DirectorJoint.HEAD)) else kf
+                })
+                m.setTrack(locked)
+                m.play(prePlay)
+                clock.advance(2000)
+                m.tick(prePlay)
+                clock.advance(1000)
+                val frame = m.tick(prePlay)
+                // tick() returns a CameraState, which carries no lock —
+                // the observable "plays free" is the frame sitting on
+                // the free sampler position (no lock deflection) while
+                // the machine keeps PLAYING (spec §6.3).
+                val free = DirectorSampler.sampleAt(locked, 1.0)!!
+                frame != null && vecClose(frame.position, free.position) && m.state == DirectorPlaybackState.PLAYING
+            })
+        check("u66 director: lock well-formedness — an avatar needs a joint, an object carries none",
+            DirectorLockTarget(DirectorLockTarget.Kind.AVATAR, avatarId, DirectorJoint.HEAD).isWellFormed() &&
+                !DirectorLockTarget(DirectorLockTarget.Kind.AVATAR, avatarId, null).isWellFormed() &&
+                DirectorLockTarget(DirectorLockTarget.Kind.OBJECT, avatarId, null).isWellFormed() &&
+                !DirectorLockTarget(DirectorLockTarget.Kind.OBJECT, avatarId, DirectorJoint.HEAD).isWellFormed())
+
+        // ---- Roll (D66.15, T12) + capture spec (D66.16) ----
+        check("u66 director: T12 roll 15° about the view axis — quaternion (x, w) = (0.130526192, 0.991444861)",
+            run {
+                val q = rollQuaternion((15.0 * PI / 180.0).toFloat())
+                closeToD(q.x.toDouble(), 0.130526192, 1e-6) && closeToD(q.y.toDouble(), 0.0, 1e-6) &&
+                    closeToD(q.z.toDouble(), 0.0, 1e-6) && closeToD(q.w.toDouble(), 0.991444861, 1e-6)
+            })
+        check("u66 director: lookAt with roll keeps the forward direction and round-trips the roll",
+            run {
+                val eye = Vec3(0f, 0f, 0f)
+                val target = Vec3(10f, 0f, 0f)
+                val q = CameraState.lookAt(eye, target, (15.0 * PI / 180.0).toFloat())
+                val forward = q.rotate(Vec3(1f, 0f, 0f))
+                vecClose(forward, Vec3(1f, 0f, 0f)) && closeToD(rollOf(q).toDouble(), 15.0 * PI / 180.0, 1e-6)
+            })
+        check("u66 director: capture shares the U-65 CmdLine pos|focus|roll spec and parses back",
+            run {
+                val state = CameraState(Vec3(0f, 0f, 30f), CameraState.lookAt(Vec3(0f, 0f, 30f), Vec3(10f, 0f, 30f)), Vec3(10f, 0f, 30f), 1.0471975f, CameraMode.Flycam)
+                val spec = captureCameraSpec(state, 10f)
+                val parsed = CmdLine.parseCameraSpec(spec)
+                val rebuilt = parsed?.let { DirectorKeyframe.fromCameraSpec(it, 0.0) }
+                parsed != null && vecClose(Vec3(parsed.position.first, parsed.position.second, parsed.position.third), Vec3(0f, 0f, 30f)) &&
+                    rebuilt != null && vecClose(rebuilt.position, Vec3(0f, 0f, 30f)) &&
+                    vecClose(rebuilt.rotation.rotate(Vec3(1f, 0f, 0f)), Vec3(1f, 0f, 0f))
+            })
+
+        // ---- Orbit (pure core math) ----
+        check("u66 director: orbit/dolly/pan — azimuth moves, distance clamps at 0.1 m, pan moves the focus, mode Orbit",
+            run {
+                val c = OrbitController(OrbitState(Vec3(0f, 0f, 0f), 0f, 0f, 10f))
+                c.orbit((PI / 2).toFloat(), 0f)
+                c.dolly(-20f)
+                val dollyClamped = closeToF(c.state.distanceMeters, 0.1f)
+                val azimuthMoved = closeToF(c.state.azimuthRadians, (PI / 2).toFloat())
+                val before = c.state.focus
+                c.pan(1f, 0f)
+                val panned = !vecClose(c.state.focus, before)
+                val st = c.cameraState()
+                dollyClamped && azimuthMoved && panned && st.mode == CameraMode.Orbit && vecClose(st.focus, c.state.focus)
+            })
+        check("u66 director: orbit fromCameraState round-trips focus + distance",
+            run {
+                val st = CameraState(Vec3(10f, 0f, 0f), CameraState.lookAt(Vec3(10f, 0f, 0f), Vec3(0f, 0f, 0f)), Vec3(0f, 0f, 0f), 1.0471975f, CameraMode.Orbit)
+                val orbit = OrbitController.fromCameraState(st)
+                vecClose(orbit.focus, Vec3(0f, 0f, 0f)) && closeToF(orbit.distanceMeters, 10f) && closeToF(orbit.azimuthRadians, 0f)
+            })
+
+        // ---- Persistence (D66.5) + per-account store (spec §11) ----
+        val lockedTrack = track().copy(
+            name = "Test Track",
+            keyframes = track().keyframes.mapIndexed { i, kf ->
+                if (i == 1) kf.copy(lock = DirectorLockTarget(DirectorLockTarget.Kind.AVATAR, avatarId, DirectorJoint.HEAD)) else kf
+            },
+        )
+        check("u66 director: persistence round-trips through LLSD XML (name, keyframes, lock, format, lens, isolation)",
+            run {
+                val xml = Llsd.toXml(DirectorPersistence.saveTrack(lockedTrack))
+                val record = Llsd.parseXml(xml) as? Map<String, Any?>
+                val loaded = record?.let { DirectorPersistence.loadTrack(it) }
+                loaded != null && loaded.name == "Test Track" && loaded.keyframes.size == 4 &&
+                    loaded.keyframes[1].lock?.joint == DirectorJoint.HEAD &&
+                    loaded.format == DirectorFormat.SIXTEEN_NINE && loaded.isolation.keyColor == "#00FF00" &&
+                    vecClose(loaded.keyframes[2].position, Vec3(10f, 10f, 0f))
+            })
+        check("u66 director: corrupt records fail safe to null — wrong format, version 2, bad lock, unknown enum",
+            run {
+                val base = DirectorPersistence.saveTrack(lockedTrack).toMutableMap()
+                val wrongFormat = DirectorPersistence.loadTrack(base + ("format" to "linkpoint-pose")) == null
+                val version2 = DirectorPersistence.loadTrack(base + ("version" to 2)) == null
+                val badLock = run {
+                    val kf0 = (base["keyframes"] as List<Map<String, Any?>>)[0].toMutableMap()
+                    kf0["lock"] = mapOf("kind" to "avatar", "id" to avatarId.toString())
+                    val kfs = (base["keyframes"] as List<Map<String, Any?>>).toMutableList()
+                    kfs[0] = kf0
+                    DirectorPersistence.loadTrack(base + ("keyframes" to kfs)) == null
+                }
+                val badEnum = DirectorPersistence.loadTrack(base + ("curve" to "bezier")) == null
+                wrongFormat && version2 && badLock && badEnum
+            })
+        check("u66 director: per-account isolation — blank username folds to agni-unknown; two accounts get different files",
+            run {
+                val slugBlank = languagePreferenceSlug("agni", "")
+                val dir = File(System.getProperty("java.io.tmpdir"), "director-selftest-${System.nanoTime()}")
+                dir.mkdirs()
+                try {
+                    val ok1 = DirectorTrackStore.saveTrack(lockedTrack, "agni", "Test Resident", dir)
+                    val ok2 = DirectorTrackStore.saveTrack(lockedTrack.copy(name = "Other"), "agni", "Second Resident", dir)
+                    val listed = DirectorTrackStore.listTracks("agni", "Test Resident", dir)
+                    val loaded = DirectorTrackStore.loadTrack("Test Track", "agni", "Test Resident", dir)
+                    val otherListed = DirectorTrackStore.listTracks("agni", "Second Resident", dir)
+                    val deleted = DirectorTrackStore.deleteTrack("Test Track", "agni", "Test Resident", dir)
+                    val afterDelete = DirectorTrackStore.listTracks("agni", "Test Resident", dir)
+                    slugBlank == "agni-unknown" && ok1 && ok2 && listed == listOf("Test Track") &&
+                        loaded?.name == "Test Track" && otherListed == listOf("Other") &&
+                        deleted && afterDelete.isEmpty()
+                } finally {
+                    dir.deleteRecursively()
+                }
+            })
+        check("u66 director: a corrupt track file fails safe to null and is left alone (never deleted, never repaired)",
+            run {
+                val dir = File(System.getProperty("java.io.tmpdir"), "director-selftest-corrupt-${System.nanoTime()}")
+                dir.mkdirs()
+                try {
+                    val file = DirectorTrackStore.trackFile("Broken", "agni", "Test Resident", dir)
+                    file.parentFile.mkdirs()
+                    file.writeText("this is not LLSD at all {{{")
+                    val loaded = DirectorTrackStore.loadTrack("Broken", "agni", "Test Resident", dir)
+                    loaded == null && file.exists()
+                } finally {
+                    dir.deleteRecursively()
+                }
+            })
+        check("u66 director: saving refuses a blank name and an invalid track — nothing is written",
+            run {
+                val dir = File(System.getProperty("java.io.tmpdir"), "director-selftest-refuse-${System.nanoTime()}")
+                dir.mkdirs()
+                try {
+                    val blankRefused = !DirectorTrackStore.saveTrack(track(name = ""), "agni", "Test Resident", dir)
+                    // The bad duration must sit on a NON-last keyframe:
+                    // validate() never checks the last keyframe's duration
+                    // (no following segment), so a 2-keyframe track with
+                    // the bad duration last is valid and saves fine.
+                    val invalid = track().copy(keyframes = listOf(kf(0.0, 0f, 0f), kf(3.0, 0f, 10f, duration = 5.0), kf(6.0, 10f, 10f)))
+                    val invalidRefused = !DirectorTrackStore.saveTrack(invalid, "agni", "Test Resident", dir)
+                    blankRefused && invalidRefused && DirectorTrackStore.listTracks("agni", "Test Resident", dir).isEmpty()
+                } finally {
+                    dir.deleteRecursively()
+                }
+            })
+
+        // ---- Format bars (spec §7, T6) ----
+        check("u66 director: T6 format bars at 1920×1080 — 16:9 none; 1.85:1 21.1; 2:1 60.0; 2.39:1 138.3; 4:3 240; 1:1 420; 9:16 656.25",
+            run {
+                fun bars(f: DirectorFormat) = formatBars(f, 1920.0, 1080.0).barPx
+                closeToD(bars(DirectorFormat.SIXTEEN_NINE), 0.0, 0.05) &&
+                    closeToD(bars(DirectorFormat.ONE_EIGHT_FIVE), 21.1, 0.05) &&
+                    closeToD(bars(DirectorFormat.TWO_ONE), 60.0, 0.05) &&
+                    closeToD(bars(DirectorFormat.TWO_THREE_NINE), 138.3, 0.05) &&
+                    closeToD(bars(DirectorFormat.FOUR_THREE), 240.0, 0.05) &&
+                    closeToD(bars(DirectorFormat.ONE_ONE), 420.0, 0.05) &&
+                    closeToD(bars(DirectorFormat.NINE_SIXTEEN), 656.25, 0.05)
+            })
+        check("u66 director: the M2 format label is computed text, never a drawn overlay",
+            formatBarsLabel(DirectorFormat.TWO_THREE_NINE, 1920, 1080) == "2.39:1 — BARS 138 px TOP/BOTTOM AT 1920×1080")
+
+        // ---- Undo/redo (spec §11, T13) ----
+        check("u66 director: T13 undo cap 100 — after 101 edits the stack holds edits 2..101 (pre-edit states E1..E100)",
+            run {
+                val h = DirectorHistory()
+                var current = track(name = "E0")
+                for (i in 1..101) {
+                    h.push(current)
+                    current = track(name = "E$i")
+                }
+                val capped = h.undoSize == 100
+                val undone = h.undo(current)
+                capped && undone?.name == "E100" && h.undoSize == 99 && h.redoSize == 1
+            })
+        check("u66 director: redo restores the undone edit; a new edit clears the redo stack",
+            run {
+                val h = DirectorHistory()
+                val a = track(name = "A")
+                val b = track(name = "B")
+                h.push(a)
+                val undone = h.undo(b)
+                val redone = h.redo(a)
+                h.push(a)
+                undone?.name == "A" && redone?.name == "B" && h.redoSize == 0
+            })
+
+        // ---- Recorder seam (spec §10) ----
+        check("u66 director: ffmpeg resolution — a configured file that exists resolves; a missing one does not (never executed)",
+            run {
+                val dir = File(System.getProperty("java.io.tmpdir"), "director-selftest-ffmpeg-${System.nanoTime()}")
+                dir.mkdirs()
+                try {
+                    val fake = File(dir, ffmpegBinaryName())
+                    fake.writeText("not a real ffmpeg")
+                    resolveFfmpeg(fake.path) == fake && resolveFfmpeg(File(dir, "nope").path) == null
+                } finally {
+                    dir.deleteRecursively()
+                }
+            })
+        check("u66 director: the record destination is the proposed <Videos>/Linkpoint Viewer (O-U66-1, not decided)",
+            directorRecordDestination().path.endsWith("Linkpoint Viewer"))
     }
 
 }

@@ -474,6 +474,7 @@ class SessionWindow(
     private val statusLabel = JLabel(" ")
     private val refreshBalanceButton = JButton("Refresh L$")
     private val checkUpdatesButton = JButton("Check for Updates")
+    private val directorButton = JButton("DIRECTOR")
     private val logoutButton = JButton("Log out")
     private val tabs = JTabbedPane()
 
@@ -1479,6 +1480,13 @@ class SessionWindow(
         val headerButtons = JPanel(FlowLayout(FlowLayout.RIGHT))
         headerButtons.add(refreshBalanceButton)
         headerButtons.add(checkUpdatesButton)
+        // U-66 Director (mirror cycle 33): the DIRECTOR button in the
+        // session window's header action row (spec §1 — beside CAMERA
+        // and LIGHTS in WinUI; the bridge has no CAMERA/LIGHTS header
+        // buttons — Camera is a tab — so DIRECTOR sits here with the
+        // other header actions). Opens the DIRECTOR floater + timeline
+        // strip; live on the session window only.
+        headerButtons.add(directorButton)
         headerButtons.add(logoutButton)
         val header = JPanel(BorderLayout())
         header.add(headerLabel, BorderLayout.WEST)
@@ -1556,6 +1564,17 @@ class SessionWindow(
         filterButton.addActionListener {
             val account = AppConfig.load()
             openOmnifilterEditor(frame, session, account.gridKey, account.username)
+        }
+        // U-66 Director (mirror cycle 33): the DIRECTOR floater +
+        // timeline strip (DirectorEditor.kt). The 3D view drive is the
+        // state of record — playback publishes sampled camera states
+        // into it, and the dialog applies them to the view while
+        // playback or a live lock is active.
+        directorButton.addActionListener {
+            val account = AppConfig.load()
+            openDirectorEditor(frame, session, account.gridKey, account.username) { state ->
+                view3d?.applyCameraState(state)
+            }
         }
         omnifilterBox.addActionListener { applyOmnifilterSettingsFromUi() }
         cmdLineBox.addActionListener { applyCmdLineSettingsFromUi() }
