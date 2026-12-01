@@ -1201,6 +1201,192 @@ object SelfTest {
                 })
         }
 
+        // ---- Teleport progress panel (mirror cycle 17, on the cycle-15 guard) ----
+        // Pure panel logic (TeleportPanel.kt): phase/destination/attempt/
+        // elapsed display, Retry gated to FAILED through the epoch guard
+        // (RETRY HOME included — Android cycle-17 hardening gap), Cancel
+        // local-only, Dismiss of terminal states, lookup failures
+        // guarded by attempt id. No Swing here (headless selftest); the
+        // controls mount in Main.kt when a live session consumer exists.
+        run {
+            check("teleport-panel: phase labels cover all seven trunk phases, no invented phase",
+                PcTeleportPhase.values().all { TeleportPanel.phaseLabel(it).isNotBlank() } &&
+                    TeleportPanel.phaseLabel(PcTeleportPhase.INITIATING) == "Initiating…" &&
+                    TeleportPanel.phaseLabel(PcTeleportPhase.CONTACTING) == "Contacting region…" &&
+                    TeleportPanel.phaseLabel(PcTeleportPhase.PREPARING) == "Preparing transfer…" &&
+                    TeleportPanel.phaseLabel(PcTeleportPhase.ARRIVING) == "Arriving…" &&
+                    TeleportPanel.phaseLabel(PcTeleportPhase.COMPLETED) == "Arrived" &&
+                    TeleportPanel.phaseLabel(PcTeleportPhase.FAILED) == "Teleport failed" &&
+                    TeleportPanel.phaseLabel(PcTeleportPhase.CANCELLED) == "Cancelled")
+        }
+        run {
+            val t = TeleportSessionTracker { 1_700_000_000_000L }
+            check("teleport-panel: destination shows region name when resolved, else the destination",
+                run {
+                    t.startTeleportSession("Ahern")
+                    val unresolved = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 1_700_000_000_000L)
+                    t.updateTeleportProgress(PcTeleportPhase.ARRIVING, 90, "Arriving at destination...", regionName = "Ahern")
+                    val resolved = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 1_700_000_000_000L)
+                    unresolved?.destinationText == "Ahern" && resolved?.destinationText == "Ahern" &&
+                        unresolved?.phaseLabel == "Initiating…" && resolved?.phaseLabel == "Arriving…" &&
+                        resolved?.stepPercent == 90
+                })
+        }
+        run {
+            val t = TeleportSessionTracker { 0L }
+            check("teleport-panel: 'Home' destination displays as Home",
+                run {
+                    t.startTeleportSession("Home")
+                    TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 0L)
+                        ?.destinationText == "Home"
+                })
+        }
+        run {
+            val t = TeleportSessionTracker { 0L }
+            check("teleport-panel: blank destination falls back to Unknown destination and disables retry",
+                run {
+                    t.startTeleportSession("   ")
+                    t.failTeleportSession("lookup failed")
+                    val view = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 0L)
+                    view?.destinationText == "Unknown destination" && view?.retryEnabled == false &&
+                        view?.retryUnavailableReason == "Unknown destination" &&
+                        view?.dismissEnabled == true
+                })
+        }
+        run {
+            val t = TeleportSessionTracker { 1_700_000_000_000L }
+            check("teleport-panel: attempt id shows only when stamped, elapsed formats seconds and minutes",
+                run {
+                    t.startTeleportSession("Ahern")
+                    val start = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 1_700_000_000_000L)
+                    val later = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 1_700_000_000_000L + 65_000L)
+                    t.completeTeleportSession("Ahern")
+                    val done = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 1_700_000_000_000L + 65_000L)
+                    start?.attemptText == "Attempt #1" && start?.elapsedText == "0s" &&
+                        later?.elapsedText == "1m 05s" && done?.elapsedText == "0s" &&
+                        done?.phaseLabel == "Arrived" && done?.dismissEnabled == true &&
+                        done?.retryEnabled == false && done?.cancelEnabled == false
+                })
+        }
+        run {
+            val t = TeleportSessionTracker { 0L }
+            check("teleport-panel: no session hides the panel",
+                TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 0L) == null)
+        }
+        run {
+            val t = TeleportSessionTracker { 0L }
+            check("teleport-panel: retry is FAILED-only — never mid-flight, never disconnected, never unwired (RETRY HOME included)",
+                run {
+                    t.startTeleportSession("Home")
+                    val midFlight = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 0L)
+                    t.failTeleportSession("Connection lost")
+                    val failedConnected = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 0L)
+                    val failedDisconnected = TeleportPanel.viewFor(t.current, connected = false, restartAvailable = true, now = 0L)
+                    val failedUnwired = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = false, now = 0L)
+                    midFlight?.retryEnabled == false && midFlight?.cancelEnabled == true &&
+                        failedConnected?.retryEnabled == true && failedConnected?.retryUnavailableReason == null &&
+                        failedDisconnected?.retryEnabled == false &&
+                        failedDisconnected?.retryUnavailableReason == "Not connected" &&
+                        failedUnwired?.retryEnabled == false &&
+                        failedUnwired?.retryUnavailableReason == "Retry launch not wired yet" &&
+                        failedConnected?.cancelEnabled == false
+                })
+        }
+        run {
+            val t = TeleportSessionTracker { 0L }
+            val c = TeleportPanel.Controller(t, isConnected = { true }) { _ -> }
+            check("teleport-panel: retry routes through the epoch guard — restart gets the destination under a new attempt id",
+                run {
+                    val first = t.startTeleportSession("Retry Target")
+                    t.failTeleportSession("Connection lost")
+                    var restartedWith: String? = null
+                    val retrying = TeleportPanel.Controller(t, isConnected = { true }) { restartedWith = it }
+                    retrying.retry()
+                    val retried = t.current
+                    restartedWith == "Retry Target" && retried?.phase == PcTeleportPhase.INITIATING &&
+                        retried?.attemptId == first.attemptId + 1L && c.view(0L)?.retryEnabled == false
+                })
+        }
+        run {
+            val t = TeleportSessionTracker { 0L }
+            check("teleport-panel: retry after a newer session started retries the NEWER destination, never the stale one",
+                run {
+                    t.startTeleportSession("First Target")
+                    t.failTeleportSession("first failed")
+                    t.startTeleportSession("Second Target")
+                    t.failTeleportSession("second failed")
+                    var restartedWith: String? = null
+                    TeleportPanel.Controller(t, isConnected = { true }) { restartedWith = it }.retry()
+                    restartedWith == "Second Target" && t.current?.destination == "Second Target"
+                })
+        }
+        run {
+            val t = TeleportSessionTracker { 0L }
+            check("teleport-panel: disconnected retry never launches a restart and leaves the session FAILED",
+                run {
+                    t.startTeleportSession("Retry Target")
+                    t.failTeleportSession("Connection lost")
+                    var restarts = 0
+                    TeleportPanel.Controller(t, isConnected = { false }) { restarts++ }.retry()
+                    t.current?.phase == PcTeleportPhase.FAILED && restarts == 0
+                })
+        }
+        run {
+            val t = TeleportSessionTracker { 0L }
+            check("teleport-panel: cancel clears an in-flight session, dismiss clears a terminal state",
+                run {
+                    t.startTeleportSession("Cancel Target")
+                    val c = TeleportPanel.Controller(t, isConnected = { true }, onRestart = null)
+                    c.view(0L)?.cancelEnabled == true && c.view(0L)?.dismissEnabled == false &&
+                        run { c.cancel(); t.current == null } &&
+                        run {
+                            t.startTeleportSession("Dismiss Target")
+                            t.failTeleportSession("Target region is full")
+                            val failed = c.view(0L)
+                            failed?.dismissEnabled == true && failed?.cancelEnabled == false &&
+                                run { c.dismiss(); t.current == null }
+                        }
+                })
+        }
+        run {
+            val t = TeleportSessionTracker { 0L }
+            check("teleport-panel: lookup failure for the current attempt surfaces the error; a stale one is a silent no-op",
+                run {
+                    val attempt = t.beginLookup("Lookup Target")
+                    val c = TeleportPanel.Controller(t, isConnected = { true }, onRestart = null)
+                    t.startTeleportSession("Newer Target")
+                    c.lookupFailed("stale lookup failed", attempt)
+                    val kept = c.view(0L)
+                    val staleSilent = kept?.destinationText == "Newer Target" &&
+                        kept?.phase == PcTeleportPhase.INITIATING && kept?.errorText == null
+                    val currentAttempt = t.current?.attemptId ?: 0L
+                    c.lookupFailed("current lookup failed", currentAttempt)
+                    val failed = c.view(0L)
+                    staleSilent && failed?.phase == PcTeleportPhase.FAILED &&
+                        failed?.errorText == "current lookup failed" &&
+                        failed?.statusText?.contains("current lookup failed") == true
+                })
+        }
+        run {
+            check("teleport-panel: no auto-clear invented — FAILED auto-clear seam is null (OPEN) and COMPLETED's 500 ms is the trunk's, not this panel's",
+                TeleportPanel.FAILED_AUTO_CLEAR_MS == null)
+        }
+        run {
+            val t = TeleportSessionTracker { 0L }
+            check("teleport-panel: failed state shows the error text and the state's own status line, never an invented phase line",
+                run {
+                    t.startTeleportSession("Full Region")
+                    t.updateTeleportProgress(PcTeleportPhase.CONTACTING, 40, "Contacting destination region...")
+                    val inFlight = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 0L)
+                    t.failTeleportSession("Target region is full")
+                    val failed = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 0L)
+                    inFlight?.errorText == null &&
+                        inFlight?.statusText == "Contacting destination region..." &&
+                        failed?.errorText == "Target region is full" &&
+                        failed?.statusText?.contains("Target region is full") == true
+                })
+        }
+
         // ---- U-61: camera presets + LEAP-style camera API (pure + session verbs; no network) ----
         // Pinned against base remote main fe95aaba (local c32d129, tree
         // 9e63fb91): official viewer preset files at cf586871 + Penny
