@@ -85,6 +85,52 @@ class SceneRenderer(
     private var skippedParticles = 0
     private var skippedGrass = 0
 
+    /**
+     * Punctual lights (design §6, E-3): the shell-side registry — the
+     * session's `SimObject` equivalent for lights, since the base core
+     * decodes no 0x20/0x40 payloads (see PunctualLights.kt). Empty until
+     * the base export lands; [ingestLight] is the entry point that feed
+     * will call. The renderer selects from it every frame.
+     */
+    val lightStore = PunctualLightStore()
+    private var currentPunctual: List<NearbyLight> = emptyList()
+    private var lightObjects = 0
+
+    /** Feed one object's decoded light blocks into the store (see PunctualLights.kt). */
+    fun ingestLight(
+        localId: Long, position: Vec3, lightPayload: ByteArray?, imagePayload: ByteArray? = null,
+        rotation: Quat = Quat.IDENTITY,
+    ) = lightStore.ingest(localId, position, lightPayload, imagePayload, rotation = rotation)
+
+    /** Lights currently held in the store (0 until the base export lands). */
+    val punctualLightCount: Int get() = lightStore.count()
+
+    /**
+     * Selftest hooks: the lit fragment shader declares the E-3 punctual
+     * uniforms, and no cutoff uniform (cutoff has no renderer caller).
+     * The companion holding the shader strings is private, so the checks
+     * live here instead of in SelfTest. The no-cutoff check looks for the
+     * uniform NAME `uCutoff`, not the bare word — the shader's own comment
+     * names the cutoff to record why it is absent.
+     */
+    fun litShaderHasPunctualUniforms(): Boolean =
+        LIT_FRAGMENT.contains("uniform int uLightCount") &&
+            LIT_FRAGMENT.contains("uniform vec3 uLightPos[6]") &&
+            LIT_FRAGMENT.contains("uniform vec3 uLightColor[6]") &&
+            LIT_FRAGMENT.contains("uniform float uLightSize[6]") &&
+            LIT_FRAGMENT.contains("uniform float uLightFalloff[6]") &&
+            LIT_FRAGMENT.contains("uniform float uLightSpot[6]") &&
+            LIT_FRAGMENT.contains("uniform vec3 uLightSpotDir[6]") &&
+            LIT_UNIFORMS.contains("uLightCount") &&
+            LIT_UNIFORMS.contains("uLightPos[0]") &&
+            TERRAIN_FRAGMENT.contains("uniform int uLightCount") &&
+            TERRAIN_FRAGMENT.contains("uniform vec3 uLightSpotDir[6]") &&
+            TERRAIN_UNIFORMS.contains("uLightCount") &&
+            TERRAIN_UNIFORMS.contains("uLightSpotDir[0]")
+
+    fun litShaderHasNoCutoff(): Boolean =
+        !LIT_FRAGMENT.contains("uCutoff") && !TERRAIN_FRAGMENT.contains("uCutoff")
+
     var lastStats: String = ""
         private set
 
@@ -160,7 +206,7 @@ class SceneRenderer(
         GL11.glClear(GL11.GL_COLOR_BUFFER_BIT or GL11.GL_DEPTH_BUFFER_BIT)
 
         val view = camera.viewMatrix()
-        val proj = Mat4.perspective(1.05f, width.toFloat() / height.toFloat(), 0.1f, 1200f)
+        val proj = Mat4.perspective(1.05f, width.toFloat() / height.toFloat(), 0.1f, FAR_CLIP)
         val sunDir = env.lightDirection
         val sunLen = kotlin.math.sqrt(sunDir[0] * sunDir[0] + sunDir[1] * sunDir[1] + sunDir[2] * sunDir[2]).coerceAtLeast(1e-6)
         val sun = floatArrayOf((sunDir[0] / sunLen).toFloat(), (sunDir[1] / sunLen).toFloat(), (sunDir[2] / sunLen).toFloat())
@@ -169,6 +215,11 @@ class SceneRenderer(
         val eye = camera.eye()
 
         refreshItems(session, camera)
+        // Punctual lights (E-3, non-deferred): the bridge renderer is the
+        // forward path, so the non-deferred cap (closest 6) and the
+        // non-deferred max_dist (min of far clip and 80 m) apply. The store
+        // is empty until the base export lands, so this uploads zero lights.
+        currentPunctual = lightStore.nearby(eye, FAR_CLIP, deferred = false)
         drawTerrain(session, view, proj, sun, sunColor, ambient, horizon, eye)
         // Opaque objects first, then the transparent pass (water included).
         drawObjects(session, view, proj, sun, sunColor, ambient, horizon, eye, transparent = false)
@@ -183,6 +234,7 @@ class SceneRenderer(
         val regionName = session.region.value?.name ?: "…"
         lastStats = "Region $regionName — ${items.size} objects in view set" +
             (if (skippedByCap > 0) " ($skippedByCap beyond the draw cap)" else "") +
+            (if (lightObjects > 0) ", $lightObjects carry a light block" else "") +
             ", terrain patches ${session.heightmap.patchCount}/256"
     }
 
@@ -231,6 +283,10 @@ class SceneRenderer(
             skippedByCap = 0
             items = all
         }
+        // Light-carrying objects (E-3): the base reports only presence
+        // (SimObject.hasLight) — the parameters are not decoded yet, so
+        // this count is the honest live signal, not a light count.
+        lightObjects = items.count { it.obj.hasLight }
     }
 
     // ------------------------------------------------------------------ terrain
@@ -275,6 +331,10 @@ class SceneRenderer(
         GL20.glUniform3f(terU["uCamPos"] ?: -1, eye.x, eye.y, eye.z)
         GL20.glUniform1f(terU["uTile"] ?: -1, TerrainComposition.DETAIL_TILE_METRES)
         GL20.glUniform1f(terU["uHasComp"] ?: -1, if (terrainCompTex != 0) 1f else 0f)
+        // Punctual lights (E-3, spec §5.5): terrain takes the same array
+        // as objects — the viewer's forward lights apply to all lit
+        // geometry, and the terrain program is a lit program.
+        setPunctualLights(terU, forwardLights(currentPunctual))
         // Composition texture on unit 4; detail layers on units 0..3.
         bindTexture(4, terrainCompTex)
         GL20.glUniform1i(terU["uComp"] ?: -1, 4)
@@ -367,6 +427,53 @@ class SceneRenderer(
         GL20.glUniform3f(litU["uAmbient"] ?: -1, ambient[0].toFloat(), ambient[1].toFloat(), ambient[2].toFloat())
         GL20.glUniform3f(litU["uFogColor"] ?: -1, fog[0].toFloat(), fog[1].toFloat(), fog[2].toFloat())
         GL20.glUniform3f(litU["uCamPos"] ?: -1, eye.x, eye.y, eye.z)
+        setPunctualLights(litU, forwardLights(currentPunctual))
+    }
+
+    /**
+     * Upload the frame's nearby punctual lights (E-3, forward pass) to a
+     * lit program: count + position / colour×intensity / size / falloff /
+     * spot flag / spot direction arrays, zero-filled past the count so a
+     * stale light never lingers. No-op when the program has no punctual
+     * uniforms (old shader). [u] is the program's uniform map — the lit
+     * program and the terrain program each carry the same array (spec
+     * §5.5). The deferred factors (falloff ×0.5, size ×1.5, intensity
+     * ×3.0/×3.25) do NOT apply here — this is the forward path; they are
+     * specified in [DeferredLightPassSpec] for the WinUI 3 Filament shell.
+     */
+    private fun setPunctualLights(u: Map<String, Int>, lights: List<ForwardLight>) {
+        val countLoc = u["uLightCount"] ?: -1
+        if (countLoc < 0) return
+        GL20.glUniform1i(countLoc, lights.size)
+        val posLoc = u["uLightPos[0]"] ?: -1
+        val colLoc = u["uLightColor[0]"] ?: -1
+        val sizeLoc = u["uLightSize[0]"] ?: -1
+        val fallLoc = u["uLightFalloff[0]"] ?: -1
+        val spotLoc = u["uLightSpot[0]"] ?: -1
+        val dirLoc = u["uLightSpotDir[0]"] ?: -1
+        if (posLoc < 0 || colLoc < 0 || sizeLoc < 0 || fallLoc < 0 || spotLoc < 0 || dirLoc < 0) return
+        val pos = BufferUtils.createFloatBuffer(MAX_LOCAL_LIGHTS * 3)
+        val col = BufferUtils.createFloatBuffer(MAX_LOCAL_LIGHTS * 3)
+        val size = BufferUtils.createFloatBuffer(MAX_LOCAL_LIGHTS)
+        val fall = BufferUtils.createFloatBuffer(MAX_LOCAL_LIGHTS)
+        val spot = BufferUtils.createFloatBuffer(MAX_LOCAL_LIGHTS)
+        val dir = BufferUtils.createFloatBuffer(MAX_LOCAL_LIGHTS * 3)
+        for (i in 0 until MAX_LOCAL_LIGHTS) {
+            val l = lights.getOrNull(i)
+            pos.put(l?.position?.x ?: 0f).put(l?.position?.y ?: 0f).put(l?.position?.z ?: 0f)
+            col.put(l?.colorR ?: 0f).put(l?.colorG ?: 0f).put(l?.colorB ?: 0f)
+            size.put(l?.size ?: 0f)
+            fall.put(l?.falloff ?: 0f)
+            spot.put(if (l?.isSpot == true) 1f else 0f)
+            dir.put(l?.spotDir?.x ?: 0f).put(l?.spotDir?.y ?: 0f).put(l?.spotDir?.z ?: -1f)
+        }
+        pos.flip(); col.flip(); size.flip(); fall.flip(); spot.flip(); dir.flip()
+        GL20.glUniform3fv(posLoc, pos)
+        GL20.glUniform3fv(colLoc, col)
+        GL20.glUniform1fv(sizeLoc, size)
+        GL20.glUniform1fv(fallLoc, fall)
+        GL20.glUniform1fv(spotLoc, spot)
+        GL20.glUniform3fv(dirLoc, dir)
     }
 
     private fun drawObjectFaces(session: ViewerSession, item: Item, transparent: Boolean) {
@@ -593,6 +700,8 @@ class SceneRenderer(
     private companion object {
         /** Most objects drawn per frame; the rest (farthest from the camera target) are skipped and counted. */
         const val MAX_DRAW_OBJECTS = 2500
+        /** Far plane of the frame's projection — also the E-3 far clip for nearby-light selection. */
+        const val FAR_CLIP = 1200f
 
         /** Hard-coded sky/water/light used when environment sampling fails; see [sampleEnvironment]. */
         val FALLBACK_ENV: EnvSample = EnvSample(Env.DEFAULT_SKY, Env.DEFAULT_WATER, Env.skyState(Env.DEFAULT_SKY), estimated = true)
@@ -608,10 +717,17 @@ class SceneRenderer(
         val LIT_UNIFORMS = listOf(
             "uModel", "uView", "uProj", "uNormalMat", "uColor", "uTex", "uUseTex", "uUvT", "uUvRot",
             "uSunDir", "uSunColor", "uAmbient", "uFogColor", "uCamPos", "uFullbright", "uEmissive",
+            // Punctual lights (E-3): array uniforms are looked up by their
+            // "[0]" element name; setPunctualLights uploads them as arrays.
+            "uLightCount", "uLightPos[0]", "uLightColor[0]", "uLightSize[0]", "uLightFalloff[0]",
+            "uLightSpot[0]", "uLightSpotDir[0]",
         )
         val TERRAIN_UNIFORMS = listOf(
             "uView", "uProj", "uSunDir", "uSunColor", "uAmbient", "uFogColor", "uCamPos",
             "uTex0", "uTex1", "uTex2", "uTex3", "uComp", "uTile", "uHasComp",
+            // Punctual lights (E-3, spec §5.5): terrain takes the same array.
+            "uLightCount", "uLightPos[0]", "uLightColor[0]", "uLightSize[0]", "uLightFalloff[0]",
+            "uLightSpot[0]", "uLightSpotDir[0]",
         )
 
         const val LIT_VERTEX = """
@@ -650,6 +766,18 @@ uniform vec3 uFogColor;
 uniform vec3 uCamPos;
 uniform float uFullbright;
 uniform vec3 uEmissive;
+// Punctual lights (design §6, E-3 — forward pass, at most 6): position,
+// colour premultiplied by intensity, forward size (= radius), falloff,
+// spot flag (1 = spot, 0 = point), spot direction ((0,0,−1) rotated by
+// the prim quaternion). No cutoff uniform — it has no renderer caller
+// in the viewer either.
+uniform int uLightCount;
+uniform vec3 uLightPos[6];
+uniform vec3 uLightColor[6];
+uniform float uLightSize[6];
+uniform float uLightFalloff[6];
+uniform float uLightSpot[6];
+uniform vec3 uLightSpotDir[6];
 void main() {
     vec2 c = (vUv - 0.5) * uUvT.xy;
     vec2 uv = vec2(c.x * uUvRot.x - c.y * uUvRot.y, c.x * uUvRot.y + c.y * uUvRot.x) + 0.5 + uUvT.zw;
@@ -658,6 +786,30 @@ void main() {
     vec3 n = normalize(vN);
     float diff = max(dot(n, uSunDir), 0.0);
     vec3 light = mix(uAmbient + uSunColor * diff, vec3(1.0), uFullbright);
+    // Punctual lights: the legacy distance attenuation at the normalised
+    // distance (mirrors punctualLightFactor in PunctualLights.kt), times
+    // the spot-cone factor (mirrors spotAttenuation; SpotCutoff 90 is
+    // implicit — a fragment behind the spot gets 0; SpotExponent 2 is
+    // the squaring). A light contributes nothing outside its volume,
+    // and fullbright faces — whose light was already mixed to 1.0
+    // above — are untouched by it. The projection texture is NOT
+    // sampled in M2: a spot lights as an untextured cone (spec §5.3).
+    for (int i = 0; i < 6; i++) {
+        if (i >= uLightCount) break;
+        float lsize = uLightSize[i];
+        if (lsize <= 0.0) continue;
+        vec3 ld = uLightPos[i] - vWorld;
+        float ldist = length(ld);
+        if (ldist >= lsize) continue;
+        vec3 ldir = ld / max(ldist, 0.000001);
+        float nld = ldist / lsize;
+        float lt = 1.0 - clamp((nld + uLightFalloff[i]) / (1.0 + uLightFalloff[i]), 0.0, 1.0);
+        float latten = lt * lt * 2.0;
+        float pdiff = max(dot(n, ldir), 0.0);
+        float spot = max(dot(-ldir, uLightSpotDir[i]), 1.0 - uLightSpot[i]);
+        float spotAtten = spot * spot;
+        light += uLightColor[i] * pdiff * latten * spotAtten;
+    }
     vec3 col = base.rgb * light + uEmissive;
     float dist = length(vWorld - uCamPos);
     float f = 1.0 - exp(-dist * 0.0011);
@@ -699,6 +851,17 @@ uniform vec3 uSunColor;
 uniform vec3 uAmbient;
 uniform vec3 uFogColor;
 uniform vec3 uCamPos;
+// Punctual lights (design §6, E-3 — forward pass, at most 6; same array
+// as the lit program, spec §5.5): position, colour premultiplied by
+// intensity, forward size (= radius), falloff, spot flag, spot
+// direction. No cutoff uniform — it has no renderer caller.
+uniform int uLightCount;
+uniform vec3 uLightPos[6];
+uniform vec3 uLightColor[6];
+uniform float uLightSize[6];
+uniform float uLightFalloff[6];
+uniform float uLightSpot[6];
+uniform vec3 uLightSpotDir[6];
 void main() {
     vec2 tuv = vWorld.xy / uTile;
     vec3 c0 = texture2D(uTex0, tuv).rgb;
@@ -713,7 +876,25 @@ void main() {
     vec3 base = layer == 0 ? mix(c0, c1, fr) : (layer == 1 ? mix(c1, c2, fr) : mix(c2, c3, fr));
     vec3 n = normalize(vN);
     float diff = max(dot(n, uSunDir), 0.0);
-    vec3 col = base * (uAmbient + uSunColor * diff);
+    // Punctual lights (same per-light terms as the lit program).
+    vec3 plight = vec3(0.0);
+    for (int i = 0; i < 6; i++) {
+        if (i >= uLightCount) break;
+        float lsize = uLightSize[i];
+        if (lsize <= 0.0) continue;
+        vec3 ld = uLightPos[i] - vWorld;
+        float ldist = length(ld);
+        if (ldist >= lsize) continue;
+        vec3 ldir = ld / max(ldist, 0.000001);
+        float nld = ldist / lsize;
+        float lt = 1.0 - clamp((nld + uLightFalloff[i]) / (1.0 + uLightFalloff[i]), 0.0, 1.0);
+        float latten = lt * lt * 2.0;
+        float pdiff = max(dot(n, ldir), 0.0);
+        float spot = max(dot(-ldir, uLightSpotDir[i]), 1.0 - uLightSpot[i]);
+        float spotAtten = spot * spot;
+        plight += uLightColor[i] * pdiff * latten * spotAtten;
+    }
+    vec3 col = base * (uAmbient + uSunColor * diff + plight);
     float dist = length(vWorld - uCamPos);
     float f = 1.0 - exp(-dist * 0.0011);
     col = mix(col, uFogColor, clamp(f, 0.0, 1.0));

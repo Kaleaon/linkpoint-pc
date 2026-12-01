@@ -287,6 +287,197 @@ object SelfTest {
         kotlinx.coroutines.runBlocking { engine.fire(fireEntry, fakeActions, MacroSettings.DEFAULT) }
         check("an inbound chat line fires the on-chat callback", said == listOf("yo", "echo"))
 
+        // ---- E-3 punctual lights (design §6; mirror of Android LightParamsTest + NearbyLightsTest) ----
+        // Wire order is colour, radius, CUTOFF, falloff — cutoff 45 before
+        // falloff 0.75 pins the order; swapped, they read back swapped.
+        // No live feed exists yet (the base decodes no 0x20/0x40 payloads),
+        // so these checks cover the decode, the resolver, the store, and
+        // the forward-GL shader hook — not a live light.
+        fun lightPayload(r: Int, g: Int, b: Int, a: Int, radius: Float, cutoff: Float, falloff: Float): ByteArray {
+            val bb = java.nio.ByteBuffer.allocate(16).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            bb.put(r.toByte()); bb.put(g.toByte()); bb.put(b.toByte()); bb.put(a.toByte())
+            bb.putFloat(radius); bb.putFloat(cutoff); bb.putFloat(falloff)
+            return bb.array()
+        }
+        fun lightImagePayload(texture: Uuid, fov: Float, focus: Float, ambiance: Float): ByteArray {
+            val bb = java.nio.ByteBuffer.allocate(28)
+            bb.putLong(texture.mostSignificantBits); bb.putLong(texture.leastSignificantBits)
+            bb.order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            bb.putFloat(fov); bb.putFloat(focus); bb.putFloat(ambiance)
+            return bb.array()
+        }
+        fun closeTo(a: Float, b: Float) = abs(a - b) < 0.001f
+        check("E-3: param type is 0x20", PARAMS_LIGHT == 0x20)
+        check("E-3: image param type is 0x40", PARAMS_LIGHT_IMAGE == 0x40)
+        val e3parsed = LightParams.parse(lightPayload(255, 128, 64, 204, 10f, 45f, 0.75f))!!
+        check("E-3: parses colour, radius, cutoff, falloff in wire order",
+            closeTo(e3parsed.colorR, 1f) && closeTo(e3parsed.colorG, 128f / 255f) &&
+                closeTo(e3parsed.colorB, 64f / 255f) && closeTo(e3parsed.intensity, 204f / 255f) &&
+                closeTo(e3parsed.radius, 10f) && closeTo(e3parsed.cutoff, 45f) &&
+                closeTo(e3parsed.falloff, 0.75f))
+        check("E-3: short light payload returns null",
+            LightParams.parse(ByteArray(15)) == null && LightParams.parse(ByteArray(0)) == null)
+        check("E-3: defaults are the viewer ctor (white, 1, 10, 0.75, 0)",
+            LightParams.DEFAULT == LightParams(1f, 1f, 1f, 1f, 10f, 0.75f, 0f))
+        val e3high = LightParams.parse(lightPayload(255, 255, 255, 255, 25f, 200f, 3f))!!
+        val e3low = LightParams.parse(lightPayload(0, 0, 0, 0, -1f, -5f, -0.5f))!!
+        check("E-3: unpack clamps out-of-range scalars like the setters",
+            closeTo(e3high.radius, 20f) && closeTo(e3high.cutoff, 180f) && closeTo(e3high.falloff, 2f) &&
+                closeTo(e3low.radius, 0f) && closeTo(e3low.cutoff, 0f) && closeTo(e3low.falloff, 0f))
+        val e3round = LightParams(1f, 128f / 255f, 0f, 204f / 255f, radius = 10f, falloff = 0.75f, cutoff = 45f)
+        check("E-3: light encode round-trips (16 bytes)",
+            e3round.encode().size == 16 && LightParams.parse(e3round.encode()) == e3round)
+        val e3tex = Uuid.fromString("11111111-2222-3333-4444-555555555555")
+        val e3img = LightImageParams.parse(lightImagePayload(e3tex, 1.2f, -0.5f, 0.25f))!!
+        check("E-3: image parses texture, fov, focus, ambiance and is a spot",
+            e3img.texture == e3tex && closeTo(e3img.fov, 1.2f) && closeTo(e3img.focus, -0.5f) &&
+                closeTo(e3img.ambiance, 0.25f) && e3img.isSpotlight)
+        check("E-3: image with a null texture is not a spot",
+            LightImageParams.parse(lightImagePayload(Uuid.ZERO, 1f, 0f, 0f))?.isSpotlight == false)
+        check("E-3: short image payload returns null",
+            LightImageParams.parse(ByteArray(27)) == null)
+        check("E-3: image defaults are the viewer ctor (fov pi/2, focus 0, ambiance 0)",
+            closeTo(LightImageParams.DEFAULT.fov, PI.toFloat() / 2f) &&
+                closeTo(LightImageParams.DEFAULT.focus, 0f) && closeTo(LightImageParams.DEFAULT.ambiance, 0f))
+        val e3imgRound = LightImageParams(
+            Uuid.fromString("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"), 1.2f, -0.5f, 0.25f,
+        )
+        check("E-3: image encode round-trips (28 bytes)",
+            e3imgRound.encode().size == 28 && LightImageParams.parse(e3imgRound.encode()) == e3imgRound)
+        check("E-3: legacy attenuation matches the shader (2.0 / 0.5 / 0.0 at falloff 0)",
+            closeTo(legacyDistanceAttenuation(0f, 0f), 2f) &&
+                closeTo(legacyDistanceAttenuation(0.5f, 0f), 0.5f) &&
+                closeTo(legacyDistanceAttenuation(1f, 0f), 0f) &&
+                closeTo(legacyDistanceAttenuation(2f, 0f), 0f))
+        check("E-3: legacy attenuation with falloff (0.653 / 0.5)",
+            closeTo(legacyDistanceAttenuation(0f, 0.75f), 0.653f) &&
+                closeTo(legacyDistanceAttenuation(0.25f, 0.5f), 0.5f))
+        check("E-3: light size scales only when deferred (x1.5 / x1.0)",
+            closeTo(lightSize(10f, true), 15f) && closeTo(lightSize(10f, false), 10f))
+        check("E-3: forward factor is full at the light, zero outside its volume",
+            closeTo(punctualLightFactor(0f, 10f, 0f), 2f) &&
+                closeTo(punctualLightFactor(10f, 10f, 0f), 0f) &&
+                closeTo(punctualLightFactor(0f, 0f, 0f), 0f))
+        check("E-3: deferred constants (falloff 0.5, size 1.5, PBR 3.0 / 3.25, batch 16, cap 6, count 256)",
+            closeTo(DEFERRED_LIGHT_FALLOFF, 0.5f) && closeTo(DEFERRED_LIGHT_SIZE_SCALE, 1.5f) &&
+                closeTo(PBR_PUNCTUAL_INTENSITY, 3.0f) && closeTo(DEFERRED_POINT_LIGHT_INTENSITY, 3.25f) &&
+                DEFERRED_MULTI_LIGHT_COUNT == 16 && MAX_LOCAL_LIGHTS == 6 &&
+                LOCAL_LIGHT_COUNT_DEFAULT == 256)
+        val e3cam = Vec3.ZERO
+        fun e3light(
+            localId: Long, x: Float, radius: Float = 10f, intensity: Float = 1f,
+            isMoving: Boolean = false, isSelected: Boolean = false,
+        ) = LightCandidate(
+            localId, Vec3(x, 0f, 0f),
+            LightParams(1f, 1f, 1f, intensity, radius, 0.75f, 0f), isMoving, isSelected,
+        )
+        check("E-3: intensity below 0.001 is excluded, 0.001 is kept",
+            selectNearbyLights(
+                listOf(e3light(1, 12f, intensity = 0f), e3light(2, 12f, intensity = 0.0009f), e3light(3, 12f, intensity = 0.001f)),
+                e3cam, farClip = 128f, deferred = true,
+            ).map { it.localId } == listOf(3L))
+        val e3sel = selectNearbyLights(listOf(e3light(1, 11f), e3light(2, 200f, isSelected = true)), e3cam, farClip = 128f, deferred = true)
+        check("E-3: a selected light gets highest priority (distance 0, first)",
+            e3sel.map { it.localId } == listOf(2L, 1L) && closeTo(e3sel[0].distance, 0f))
+        check("E-3: camera inside the volume is distance zero",
+            selectNearbyLights(listOf(e3light(1, 5f)), e3cam, farClip = 128f, deferred = true)
+                .single().distance.let { closeTo(it, 0f) })
+        val e3r0 = selectNearbyLights(listOf(e3light(1, 5f, radius = 0f)), e3cam, farClip = 128f, deferred = true)
+        check("E-3: radius zero does not exclude (distance 5)",
+            e3r0.size == 1 && closeTo(e3r0.single().distance, 5f))
+        val e3static = selectNearbyLights(listOf(e3light(1, 12f)), e3cam, farClip = 128f, deferred = true).single()
+        val e3moving = selectNearbyLights(listOf(e3light(1, 12f, isMoving = true)), e3cam, farClip = 128f, deferred = true).single()
+        check("E-3: a moving light gets the surface-distance bonus (2.0 static, 0.0 moving)",
+            closeTo(e3static.distance, 2f) && closeTo(e3moving.distance, 0f))
+        val e3eight = (1L..8L).map { e3light(it, 10f + it) }
+        check("E-3: non-deferred keeps the 6 closest",
+            selectNearbyLights(e3eight, e3cam, farClip = 128f, deferred = false).map { it.localId } ==
+                listOf(1L, 2L, 3L, 4L, 5L, 6L))
+        check("E-3: deferred is uncapped",
+            selectNearbyLights(e3eight, e3cam, farClip = 128f, deferred = true).map { it.localId } ==
+                (1L..8L).toList())
+        val e3far = e3light(1, 100f) // surface distance 90
+        val e3beyond = e3light(2, 140f) // surface distance 130
+        check("E-3: maxDist is far clip deferred, capped at 80 otherwise",
+            selectNearbyLights(listOf(e3far), e3cam, farClip = 128f, deferred = true).isNotEmpty() &&
+                selectNearbyLights(listOf(e3far), e3cam, farClip = 128f, deferred = false).isEmpty() &&
+                selectNearbyLights(listOf(e3beyond), e3cam, farClip = 128f, deferred = true).isEmpty())
+        check("E-3: local light count below 1 returns empty",
+            selectNearbyLights(listOf(e3light(1, 11f)), e3cam, farClip = 128f, deferred = true, localLightCount = 0).isEmpty() &&
+                selectNearbyLights(listOf(e3light(1, 11f)), e3cam, farClip = 128f, deferred = true, localLightCount = -5).isEmpty())
+        check("E-3: results are closest first",
+            selectNearbyLights(listOf(e3light(1, 15f), e3light(2, 11f), e3light(3, 13f)), e3cam, farClip = 128f, deferred = true)
+                .map { it.localId } == listOf(2L, 3L, 1L))
+        val e3store = PunctualLightStore()
+        e3store.ingest(7, Vec3(12f, 0f, 0f), lightPayload(255, 255, 255, 255, 10f, 0f, 0.75f))
+        check("E-3: store ingests a light payload and reports it nearby",
+            e3store.count() == 1 && e3store.hasLight(7) &&
+                e3store.nearby(e3cam, farClip = 128f, deferred = true).single().let {
+                    it.localId == 7L && closeTo(it.distance, 2f)
+                })
+        e3store.ingest(7, Vec3(12f, 0f, 0f), lightPayload(255, 255, 255, 255, 10f, 0f, 0.75f),
+            lightImagePayload(e3tex, 1.2f, -0.5f, 0.25f))
+        check("E-3: store keeps the projection block and the light is a spot",
+            e3store.isSpotlight(7))
+        e3store.ingest(8, Vec3(12f, 0f, 0f), lightPayload(255, 255, 255, 255, 10f, 0f, 0.75f))
+        e3store.ingest(8, Vec3(20f, 0f, 0f), null)
+        check("E-3: a motion-only ingest moves the light without dropping its params",
+            e3store.hasLight(8) &&
+                e3store.nearby(e3cam, farClip = 128f, deferred = true).first { it.localId == 8L }
+                    .let { closeTo(it.distance, 10f) })
+        e3store.ingest(9, Vec3(12f, 0f, 0f), ByteArray(5))
+        check("E-3: a malformed light payload drops the entry, never the update",
+            !e3store.hasLight(9))
+        e3store.remove(8)
+        check("E-3: store remove clears the light",
+            !e3store.hasLight(8) && e3store.count() == 1)
+        val e3fwd = forwardLights(
+            selectNearbyLights(e3eight, e3cam, farClip = 128f, deferred = true),
+        )
+        check("E-3: forward pass takes at most 6 lights with colour premultiplied by intensity",
+            e3fwd.size == 6 && closeTo(e3fwd[0].colorR, 1f) && closeTo(e3fwd[0].size, 10f) &&
+                closeTo(e3fwd[0].falloff, 0.75f))
+        val e3dim = forwardLights(listOf(NearbyLight(1, Vec3.ZERO, LightParams(1f, 0.5f, 0.25f, 0.8f, 10f, 0.75f, 45f), 0f)))
+        check("E-3: forward colour is colour x intensity, never x3.0 (that factor is deferred-PBR only)",
+            e3dim.single().let { closeTo(it.colorR, 0.8f) && closeTo(it.colorG, 0.4f) && closeTo(it.colorB, 0.2f) })
+        check("E-3: spot attenuation is 1 dead ahead, 0 behind, squared at 45 degrees, 1 for points",
+            closeTo(spotAttenuation(Vec3(0f, 0f, -10f), Vec3(0f, 0f, -1f), true), 1f) &&
+                closeTo(spotAttenuation(Vec3(0f, 0f, 10f), Vec3(0f, 0f, -1f), true), 0f) &&
+                closeTo(spotAttenuation(Vec3(0f, -7.07f, -7.07f), Vec3(0f, 0f, -1f), true), 0.5f, ) &&
+                closeTo(spotAttenuation(Vec3(0f, 0f, 10f), Vec3(0f, 0f, -1f), false), 1f))
+        val e3spotNear = NearbyLight(
+            11, Vec3(0f, 0f, 0f), LightParams(1f, 1f, 1f, 1f, 10f, 0.75f, 0f), 0f,
+            LightImageParams(e3tex, 1.2f, -0.5f, 0.25f), Quat.IDENTITY,
+        )
+        val e3spotFwd = forwardLights(listOf(e3spotNear)).single()
+        check("E-3: a spot uploads its flag and its (0,0,-1) direction at identity rotation",
+            e3spotFwd.isSpot && closeTo(e3spotFwd.spotDir.x, 0f) && closeTo(e3spotFwd.spotDir.y, 0f) &&
+                closeTo(e3spotFwd.spotDir.z, -1f))
+        val e3rotSpot = NearbyLight(
+            12, Vec3(0f, 0f, 0f), LightParams(1f, 1f, 1f, 1f, 10f, 0.75f, 0f), 0f,
+            LightImageParams(e3tex, 1.2f, -0.5f, 0.25f), Quat.aroundAxis(Vec3(1f, 0f, 0f), PI.toFloat() / 2f),
+        )
+        check("E-3: the spot direction rotates with the prim quaternion (X +90deg: (0,0,-1) -> (0,1,0))",
+            forwardLights(listOf(e3rotSpot)).single().let {
+                closeTo(it.spotDir.x, 0f) && closeTo(it.spotDir.y, 1f) && closeTo(it.spotDir.z, 0f)
+            })
+        check("E-3: a point light uploads no spot flag (SpotExponent 0 / Cutoff 180 in viewer terms)",
+            !forwardLights(listOf(NearbyLight(13, Vec3.ZERO, LightParams.DEFAULT, 0f))).single().isSpot)
+        e3store.ingest(10, Vec3(0f, 0f, 0f), lightPayload(255, 255, 255, 255, 10f, 0f, 0.75f),
+            lightImagePayload(e3tex, 1.2f, -0.5f, 0.25f),
+            rotation = Quat.aroundAxis(Vec3(1f, 0f, 0f), PI.toFloat() / 2f))
+        check("E-3: the store carries a spot with its rotated direction through selection",
+            e3store.nearby(e3cam, farClip = 128f, deferred = true).first { it.localId == 10L }.let {
+                it.isSpotlight && closeTo(it.spotDirection.y, 1f)
+            })
+        // Constructing the renderer is GL-free (init() does the GL work),
+        // so the shader-string pins run here without a context.
+        val e3renderer = SceneRenderer({ }, { null }, { }, { }, { null }, { }, { null }, { })
+        check("E-3: lit shader declares the punctual uniforms",
+            e3renderer.litShaderHasPunctualUniforms())
+        check("E-3: cutoff reaches no shader uniform (it has no renderer caller)",
+            e3renderer.litShaderHasNoCutoff())
+
         // ---- Milestone 2: chat / social helpers (pure, no network) ----
         val alice = Uuid.fromString("11111111-1111-1111-1111-111111111111")
         val bob = Uuid.fromString("22222222-2222-2222-2222-222222222222")
