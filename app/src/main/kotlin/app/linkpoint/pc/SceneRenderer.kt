@@ -103,7 +103,17 @@ class SceneRenderer(
      * will call. The renderer selects from it every frame.
      */
     val lightStore = PunctualLightStore()
-    private var currentPunctual: List<NearbyLight> = emptyList()
+    /**
+     * Fade hysteresis (E-3, mirror cycle 12): the viewer's
+     * `calcNearbyLights` UPDATE/FIND/INSERT + `setupHWLights` fade tick,
+     * over the store's candidates. One fader per renderer (a fresh
+     * renderer is built per login, so the fade clock never survives a
+     * logout). [lastFrameNs] supplies the frame interval
+     * (`gFrameIntervalSeconds` analogue); the first frame uses 1/60 s.
+     */
+    private val lightFader = NearbyLightFader()
+    private var lastFrameNs = -1L
+    private var currentPunctual: List<FadedNearbyLight> = emptyList()
     private var lightObjects = 0
 
     /** Feed one object's decoded light blocks into the store (see PunctualLights.kt). */
@@ -111,6 +121,22 @@ class SceneRenderer(
         localId: Long, position: Vec3, lightPayload: ByteArray?, imagePayload: ByteArray? = null,
         rotation: Quat = Quat.IDENTITY,
     ) = lightStore.ingest(localId, position, lightPayload, imagePayload, rotation = rotation)
+
+    /**
+     * Drop one light entirely — its object was killed, or its update
+     * carried no PARAMS_LIGHT block. Forgets the fade entry too (the
+     * shell analogue of the viewer's LIGHT-state drop in UPDATE).
+     */
+    fun removeLight(localId: Long) {
+        lightStore.remove(localId)
+        lightFader.forget(localId)
+    }
+
+    /** Drop every light and reset the fade clock (logout / region change). */
+    fun clearLights() {
+        lightStore.clear()
+        lightFader.reset()
+    }
 
     /** Textures currently held in the eviction store (0 until the first upload). */
     val textureCount: Int get() = texStore.textureCount
@@ -245,9 +271,20 @@ class SceneRenderer(
         refreshItems(session, camera)
         // Punctual lights (E-3, non-deferred): the bridge renderer is the
         // forward path, so the non-deferred cap (closest 6) and the
-        // non-deferred max_dist (min of far clip and 80 m) apply. The store
-        // is empty until the base export lands, so this uploads zero lights.
-        currentPunctual = lightStore.nearby(eye, FAR_CLIP, deferred = false)
+        // non-deferred max_dist (min of far clip and 80 m) apply. The
+        // fader runs the viewer's UPDATE/FIND/INSERT + fade tick over the
+        // store's candidates and returns the frame's lights with their
+        // visibility already applied — a new light is invisible on its
+        // first frame and fully visible 0.2 s later (LIGHT_FADE_TIME).
+        // The store is empty until the base export lands, so this
+        // uploads zero lights.
+        val nowNs = System.nanoTime()
+        val frameInterval = if (lastFrameNs < 0L) 1f / 60f
+            else ((nowNs - lastFrameNs).toFloat() / 1_000_000_000f).coerceAtLeast(0f)
+        lastFrameNs = nowNs
+        currentPunctual = lightFader.update(
+            lightStore.candidates(), eye, FAR_CLIP, deferred = false, frameInterval = frameInterval,
+        )
         drawTerrain(session, view, proj, sun, sunColor, ambient, horizon, eye)
         // Opaque objects first, then the transparent pass (water included).
         drawObjects(session, view, proj, sun, sunColor, ambient, horizon, eye, transparent = false)
@@ -366,7 +403,7 @@ class SceneRenderer(
         // Punctual lights (E-3, spec §5.5): terrain takes the same array
         // as objects — the viewer's forward lights apply to all lit
         // geometry, and the terrain program is a lit program.
-        setPunctualLights(terU, forwardLights(currentPunctual))
+        setPunctualLights(terU, forwardFadedLights(currentPunctual))
         // Composition texture on unit 4; detail layers on units 0..3.
         bindTexture(4, terrainCompTex)
         GL20.glUniform1i(terU["uComp"] ?: -1, 4)
@@ -459,7 +496,7 @@ class SceneRenderer(
         GL20.glUniform3f(litU["uAmbient"] ?: -1, ambient[0].toFloat(), ambient[1].toFloat(), ambient[2].toFloat())
         GL20.glUniform3f(litU["uFogColor"] ?: -1, fog[0].toFloat(), fog[1].toFloat(), fog[2].toFloat())
         GL20.glUniform3f(litU["uCamPos"] ?: -1, eye.x, eye.y, eye.z)
-        setPunctualLights(litU, forwardLights(currentPunctual))
+        setPunctualLights(litU, forwardFadedLights(currentPunctual))
     }
 
     /**

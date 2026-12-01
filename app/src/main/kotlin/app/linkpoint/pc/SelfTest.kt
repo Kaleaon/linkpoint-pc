@@ -597,6 +597,137 @@ object SelfTest {
         check("E-3: cutoff reaches no shader uniform (it has no renderer caller)",
             e3renderer.litShaderHasNoCutoff())
 
+        // ---- E-3 fade hysteresis (design §6; mirror of iOS LightFade.swift
+        // + its E3-PUNCTUAL-LIGHTS-IOS.md vectors V1–V6, mirror cycle 12) ----
+        // The fader is the viewer's calcNearbyLights UPDATE/FIND/INSERT +
+        // setupHWLights fade tick: fade is a TIME in seconds (LIGHT_FADE_TIME
+        // = 0.2), new lights enter at fade 0, a swap takes ~0.4 s. Camera at
+        // origin, light radius 10 / intensity 1, dt = 1/60 — the iOS numbers.
+        // No live feed exists yet (the base decodes no 0x20/0x40 payloads),
+        // so these checks cover the state machine, not a live light.
+        val e3dt = 1f / 60f
+        fun e3fadeFrames(
+            fader: NearbyLightFader, cands: List<LightCandidate>, n: Int,
+            deferred: Boolean = true, farClip: Float = 512f,
+        ): List<FadedNearbyLight> {
+            var shown: List<FadedNearbyLight> = emptyList()
+            repeat(n) { shown = fader.update(cands, e3cam, farClip, deferred, e3dt) }
+            return shown
+        }
+        check("E-3 fade: LIGHT_FADE_TIME is the viewer pin, 0.2 seconds",
+            closeTo(LIGHT_FADE_TIME, 0.2f))
+        val e3fader1 = NearbyLightFader()
+        val e3fadeCand = listOf(e3light(1, 15f))
+        val e3v1f1 = e3fader1.update(e3fadeCand, e3cam, farClip = 512f, deferred = true, e3dt)
+        check("E-3 fade V1: a new light is invisible on its first frame (fade 0)",
+            e3v1f1.isEmpty() && e3fader1.fade(1) != null)
+        val e3v1f2 = e3fader1.update(e3fadeCand, e3cam, farClip = 512f, deferred = true, e3dt)
+        check("E-3 fade V1: frame 2 visibility is 0.0833 (one dt of 0.2 s)",
+            e3v1f2.single().let { closeTo(it.visibility, 0.0833f) })
+        e3fadeFrames(e3fader1, e3fadeCand, 9)
+        val e3v1f12 = e3fader1.update(e3fadeCand, e3cam, farClip = 512f, deferred = true, e3dt)
+        check("E-3 fade V1: frame 12 visibility is 0.9167",
+            e3v1f12.single().let { closeTo(it.visibility, 0.9167f) })
+        val e3v1f13 = e3fader1.update(e3fadeCand, e3cam, farClip = 512f, deferred = true, e3dt)
+        check("E-3 fade V1: frame 13 is fully visible (fade reached 0.2 s)",
+            e3v1f13.single().let { closeTo(it.visibility, 1f) })
+        // V2: fully visible, then out of range — fades out over 12 frames,
+        // dropped on the 13th.
+        val e3v2out = listOf(e3light(1, 600f))
+        val e3v2f1 = e3fader1.update(e3v2out, e3cam, farClip = 512f, deferred = true, e3dt)
+        check("E-3 fade V2: first frame out of range is still 0.9995 visible (fade -0.0001)",
+            e3v2f1.single().let { closeTo(it.visibility, 0.9995f) })
+        e3fadeFrames(e3fader1, e3v2out, 10)
+        val e3v2f12 = e3fader1.update(e3v2out, e3cam, farClip = 512f, deferred = true, e3dt)
+        check("E-3 fade V2: frame 12 out of range is 0.0828 visible",
+            e3v2f12.single().let { closeTo(it.visibility, 0.0828f) })
+        val e3v2f13 = e3fader1.update(e3v2out, e3cam, farClip = 512f, deferred = true, e3dt)
+        check("E-3 fade V2: frame 13 out of range drops the light (fade -0.2001 <= -0.2)",
+            e3v2f13.isEmpty() && e3fader1.fade(1) == null)
+        // V3: reversal preserves visibility — a light at fade 0.1667
+        // (visibility 0.8333) leaving range keeps 0.8333, now falling.
+        val e3fader3 = NearbyLightFader()
+        e3fadeFrames(e3fader3, e3fadeCand, 10)
+        val e3v3 = e3fader3.update(e3v2out, e3cam, farClip = 512f, deferred = true, e3dt)
+        check("E-3 fade V3: leaving range mid-fade keeps visibility 0.8333, now falling",
+            e3v3.single().let { closeTo(it.visibility, 0.8333f) } &&
+                e3fader3.fade(1)?.let { closeTo(it, -0.05f) } == true)
+        // V4: non-deferred replacement — 6 settled lights (distances
+        // 10...60), a 7th arrives at distance 15. Frame 1: the 7th waits,
+        // the farthest is marked to fade out. Frame 13: the farthest
+        // drops, the 7th joins at fade 0 (not shown). Frame 14: the 7th
+        // shown at 0.0833, closest first.
+        val e3fader4 = NearbyLightFader()
+        val e3six = (1L..6L).map { e3light(it, 10f + it * 10f) } // x 20..70, distances 10..60
+        e3fadeFrames(e3fader4, e3six, 13, deferred = false, farClip = 128f)
+        val e3seven = e3six + e3light(7, 25f) // distance 15
+        val e3v4f1 = e3fader4.update(e3seven, e3cam, farClip = 128f, deferred = false, e3dt)
+        check("E-3 fade V4: frame 1 the 7th waits and the farthest starts fading out",
+            e3v4f1.map { it.localId } == listOf(1L, 2L, 3L, 4L, 5L, 6L) &&
+                e3v4f1.single { it.localId == 6L }.let { closeTo(it.visibility, 0.9995f) } &&
+                e3fader4.fade(7) == null)
+        e3fadeFrames(e3fader4, e3seven, 11, deferred = false, farClip = 128f)
+        val e3v4f13 = e3fader4.update(e3seven, e3cam, farClip = 128f, deferred = false, e3dt)
+        check("E-3 fade V4: frame 13 the farthest drops and the 7th joins, still invisible",
+            e3v4f13.map { it.localId } == listOf(1L, 2L, 3L, 4L, 5L) &&
+                e3fader4.fade(6) == null && e3fader4.fade(7) != null)
+        val e3v4f14 = e3fader4.update(e3seven, e3cam, farClip = 128f, deferred = false, e3dt)
+        check("E-3 fade V4: frame 14 the 7th is shown at 0.0833, closest first",
+            e3v4f14.map { it.localId } == listOf(1L, 7L, 2L, 3L, 4L, 5L) &&
+                e3v4f14.single { it.localId == 7L }.let { closeTo(it.visibility, 0.0833f) })
+        // V5: a selected light at x=600 stays — distance 0, fades in,
+        // never fades out.
+        val e3fader5 = NearbyLightFader()
+        val e3selCand = listOf(e3light(1, 600f, isSelected = true))
+        e3fadeFrames(e3fader5, e3selCand, 12)
+        val e3v5f13 = e3fader5.update(e3selCand, e3cam, farClip = 512f, deferred = true, e3dt)
+        check("E-3 fade V5: a selected light far away fades in to full visibility",
+            e3v5f13.single().let { closeTo(it.visibility, 1f) && closeTo(it.distance, 0f) })
+        val e3v5f20 = e3fadeFrames(e3fader5, e3selCand, 7)
+        check("E-3 fade V5: the selected light never fades out",
+            e3v5f20.single().let { closeTo(it.visibility, 1f) })
+        // V6: a settled light dimmed below the 0.001 intensity gate fades
+        // out exactly like an out-of-range light.
+        val e3fader6 = NearbyLightFader()
+        e3fadeFrames(e3fader6, e3fadeCand, 13)
+        val e3dimCand = listOf(e3light(1, 15f, intensity = 0.0005f))
+        val e3v6f1 = e3fader6.update(e3dimCand, e3cam, farClip = 512f, deferred = true, e3dt)
+        check("E-3 fade V6: first dim frame is still 0.9995 visible",
+            e3v6f1.single().let { closeTo(it.visibility, 0.9995f) })
+        // The localLightCount<1 rule: the viewer leaves a STALE set; the
+        // shell clears instead (deliberate deviation, recorded in
+        // LightFade.swift and NearbyLightFader). Turning lights off must
+        // turn them off, not freeze them.
+        val e3v6clear = e3fader6.update(e3dimCand, e3cam, farClip = 512f, deferred = true, e3dt, localLightCount = 0)
+        check("E-3 fade: localLightCount below 1 clears the set instead of leaving it stale",
+            e3v6clear.isEmpty() && e3fader6.fade(1) == null)
+        val e3v6back = e3fader6.update(e3fadeCand, e3cam, farClip = 512f, deferred = true, e3dt)
+        check("E-3 fade: after the clear the light re-enters at fade 0, invisible again",
+            e3v6back.isEmpty() && e3fader6.fade(1) != null)
+        // forget() / reset(): the shell analogue of the viewer's
+        // LIGHT-state drop, and the logout / region-change clear.
+        val e3fader7 = NearbyLightFader()
+        e3fadeFrames(e3fader7, e3fadeCand, 13)
+        e3fader7.forget(1)
+        val e3forget = e3fader7.update(e3fadeCand, e3cam, farClip = 512f, deferred = true, e3dt)
+        check("E-3 fade: forget drops the entry, so the light re-enters at fade 0",
+            e3forget.isEmpty() && e3fader7.fade(1) != null)
+        e3fader7.reset()
+        check("E-3 fade: reset clears all fade state",
+            e3fader7.fade(1) == null)
+        // The forward pass applies visibility: colour x intensity x fade.
+        val e3faded = FadedNearbyLight(
+            1, Vec3.ZERO, LightParams(1f, 0.5f, 0.25f, 0.8f, 10f, 0.75f, 45f), null, 0f, 0.5f,
+        )
+        check("E-3 fade: the forward upload multiplies colour by intensity AND visibility (0.8 x 0.5)",
+            forwardFadedLights(listOf(e3faded)).single().let {
+                closeTo(it.colorR, 0.4f) && closeTo(it.colorG, 0.2f) && closeTo(it.colorB, 0.1f)
+            })
+        check("E-3 fade: a faded light keeps its spot flag and direction through the upload",
+            forwardFadedLights(listOf(e3spotNear.let {
+                FadedNearbyLight(it.localId, it.position, it.params, it.image, it.distance, 0.5f, it.rotation)
+            })).single().let { it.isSpot && closeTo(it.spotDir.z, -1f) })
+
         // ---- GPU texture eviction (design §6; mirror of Android TextureEvictionTest, sessions 231/232/233) ----
         // The policy is a pure port: same 256 MiB default, same
         // oldest-first never-used-this-frame victims, same exact

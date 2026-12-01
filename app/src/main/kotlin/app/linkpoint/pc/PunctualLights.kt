@@ -84,11 +84,14 @@ import kotlin.math.min
  * derivation is, so when the E-1 patch lands no punctual change is
  * needed; the S4 composition check stays open until then.
  *
- * NOT in this chunk (later chunks): fade hysteresis (`LIGHT_FADE_TIME`
- * needs frame state), spot projection texture binding, spot shadow maps,
- * fullscreen multi-light batching, Filament light entities. The deferred
- * passes below are specified, not implemented — the bridge renderer is
- * forward-GL; the WinUI 3 Filament shell is where they land.
+ * NOT in this chunk (later chunks): spot projection texture binding,
+ * spot shadow maps, fullscreen multi-light batching, Filament light
+ * entities. The deferred passes below are specified, not implemented —
+ * the bridge renderer is forward-GL; the WinUI 3 Filament shell is where
+ * they land. Fade hysteresis (`LIGHT_FADE_TIME`, mirror cycle 12) IS
+ * in this file now — [NearbyLightFader], a line-for-line Kotlin mirror
+ * of the iOS `LightFade.swift` (`NearbyLightFader`), wired into the
+ * per-frame path by [SceneRenderer].
  */
 const val PARAMS_LIGHT = 0x20
 const val PARAMS_LIGHT_IMAGE = 0x40
@@ -131,6 +134,17 @@ const val PBR_PUNCTUAL_INTENSITY = 3.0f
 const val DEFERRED_POINT_LIGHT_INTENSITY = 3.25f
 /** Fullscreen multi-light batch size (`LL_DEFERRED_MULTI_LIGHT_COUNT`). */
 const val DEFERRED_MULTI_LIGHT_COUNT = 16
+/**
+ * Fade time for punctual lights, seconds (`lllightconstants.h:32`):
+ * a light takes this long to fade fully in or out. Pinned from the
+ * official viewer via the iOS fade landing (`LightFade.swift`,
+ * `472f8baf`); the Windows parity spec §7 / O11 carries the same pin —
+ * do NOT re-derive it. `fade` is a TIME in seconds, not 0...1: >= 0
+ * fading IN (visibility 0 -> 1 as fade goes 0 -> 0.2), < 0 fading OUT
+ * (visibility 1 -> 0 as fade goes -0 -> -0.2). New lights enter at
+ * fade 0: invisible on their first frame, fully visible 0.2 s later.
+ */
+const val LIGHT_FADE_TIME = 0.2f
 
 private fun readF32Le(data: ByteArray, p: Int): Float {
     val bits = (data[p].toLong() and 0xFF) or
@@ -362,9 +376,9 @@ fun lightDistance(
  * applies ONLY in non-deferred mode — in deferred mode the viewer inserts
  * every in-range light into `mNearbyLights` and additionally batches the rest
  * of `mLightSet` through the fullscreen multi-light passes. NOT modelled
- * here (needs frame state, later chunk): the `LIGHT_FADE_TIME` fade
- * in/out, the already-nearby preference, attachment/HUD/complex-avatar
- * exclusions.
+ * here (needs frame state): the `LIGHT_FADE_TIME` fade in/out, the
+ * already-nearby preference, attachment/HUD/complex-avatar exclusions —
+ * that state lives in [NearbyLightFader], which wraps this resolver.
  *
  * Design-doc discrepancy, recorded not resolved: NEW-VERSION-DESIGN.md §6
  * line 464 says non-deferred max_dist = 64.0, while the raw-read rule in
@@ -418,6 +432,243 @@ fun forwardLights(nearby: List<NearbyLight>): List<ForwardLight> =
             n.params.colorR * n.params.intensity,
             n.params.colorG * n.params.intensity,
             n.params.colorB * n.params.intensity,
+            lightSize(n.params.radius, deferred = false),
+            n.params.falloff,
+            n.isSpotlight,
+            n.spotDirection,
+        )
+    }
+
+/**
+ * One light the renderer shows this frame, with the viewer's per-frame
+ * visibility applied (design §6, E-3; `setupHWLights` fade application,
+ * `pipeline.cpp:5876-5892`). Mirror of the iOS `FadedNearbyLight`
+ * (`LightFade.swift`).
+ */
+data class FadedNearbyLight(
+    val localId: Long,
+    val position: Vec3,
+    val params: LightParams,
+    val image: LightImageParams? = null,
+    /** Viewer distance: 0 when the camera is inside the volume or the light is selected. */
+    val distance: Float,
+    /** 0...1: the `setupHWLights` visibility multiplier for this frame. */
+    val visibility: Float,
+    val rotation: Quat = Quat.IDENTITY,
+) {
+    /** Colour already multiplied by visibility — what the renderer uploads. */
+    val fadedColorR: Float get() = params.colorR * visibility
+    val fadedColorG: Float get() = params.colorG * visibility
+    val fadedColorB: Float get() = params.colorB * visibility
+    /** Intensity already multiplied by visibility. */
+    val fadedIntensity: Float get() = params.intensity * visibility
+    /** True when the light has a projection texture (a spot). */
+    val isSpotlight get() = image?.isSpotlight == true
+    /** Spot direction (spec §5.3): (0,0,−1) rotated by the prim quaternion. */
+    val spotDirection: Vec3 get() = rotation.rotate(Vec3(0f, 0f, -1f))
+}
+
+/**
+ * Stateful fade hysteresis for the nearby-light set (design §6, E-3):
+ * the viewer's `calcNearbyLights` UPDATE/FIND/INSERT phases plus the
+ * `setupHWLights` per-frame fade tick, over the pure [selectNearbyLights]
+ * distance rule. A line-for-line Kotlin mirror of the iOS
+ * `NearbyLightFader` (`Linkpoint/LightFade.swift`, cycle 6) — same
+ * constants, same phases, same numbers; the iOS fade vectors V1–V6
+ * (its `E3-PUNCTUAL-LIGHTS-IOS.md` fade section) are ported as
+ * SelfTest checks. One [update] call per rendered frame; the returned
+ * lights are closest first, each with the frame's visibility. Lights
+ * with visibility 0 (new lights on their first frame) are kept in state
+ * but omitted from the return — the viewer uploads nothing for them
+ * that frame either.
+ *
+ * THE MODEL (verbatim from `pipeline.cpp` blob `686638a0` /
+ * `pipeline.h` blob `c0513063` / `lllightconstants.h:32` — do NOT
+ * "simplify" it):
+ * - UPDATE (per frame, before FIND/INSERT): drop a light whose fade is
+ *   <= -[LIGHT_FADE_TIME] (fully faded out); a light still in range
+ *   (dist < maxDistance) with fade < 0 reverses direction — fade +=
+ *   [LIGHT_FADE_TIME], so a 0.75-visible light stays 0.75 visible but
+ *   fades back in; a light out of range with fade >= [LIGHT_FADE_TIME]
+ *   (was fully visible) flips to -0.0001, else if fade >= 0 it flips by
+ *   fade -= [LIGHT_FADE_TIME].
+ * - FIND: new in-range lights enter at fade 0; non-deferred keeps the 6
+ *   closest new lights (tightening maxDistance to the 6th).
+ * - INSERT: deferred inserts every new light; non-deferred inserts
+ *   while the set has < 6, else a new light closer than the farthest
+ *   marks the farthest to fade out with the same reverse rule — and is
+ *   NOT inserted that frame. It joins once the farthest has fully faded
+ *   out and dropped, so a swap takes ~0.4 s end to end (0.2 out + 0.2
+ *   in). This deferred swap is the hysteresis; do not "fix" it into an
+ *   instant replacement.
+ * - TICK (per frame, `setupHWLights`, after selection): fade <
+ *   [LIGHT_FADE_TIME] advances by the frame interval — fade += dt when
+ *   fading in, fade -= dt when fading out — and visibility is
+ *   fade / [LIGHT_FADE_TIME] (in) or 1 + fade / [LIGHT_FADE_TIME] (out),
+ *   clamped 0...1; fade >= [LIGHT_FADE_TIME] is fully visible with no
+ *   tick. The rendered colour is multiplied by visibility (colour alpha
+ *   = intensity, so intensity fades too).
+ *
+ * WHAT IS NOT MODELLED HERE (the viewer drops these in UPDATE, the
+ * shell cannot — no such data reaches the registry yet):
+ * - Avatar too complex / muted / too slow (no avatar data in the shell
+ *   registry; the renderer remainder owns the avatar feed).
+ * - Attachments when `sRenderAttachedLights` is false, and HUD
+ *   attachments (no attachment flag on [LightCandidate] yet).
+ * - A drawable losing its LIGHT state: the shell analogue is
+ *   [forget] (object killed, or its update carried no PARAMS_LIGHT
+ *   block) — that forgets the fade entry outright, which is the same
+ *   observable outcome one frame earlier than the viewer's fade-out.
+ *   A light that merely leaves range still fades out here, as in the
+ *   viewer. Note the UPDATE phase also drops an entry outright when its
+ *   candidate is gone from the candidate list (same shape).
+ * - `localLightCount` below 1: the viewer returns early from
+ *   `calcNearbyLights` and leaves a STALE set behind (its `setupHWLights`
+ *   would still light them). The shell clears instead — turning lights
+ *   off must turn them off, not freeze them. Deliberate deviation,
+ *   recorded here and in `LightFade.swift`; [update] clears the entries
+ *   and returns empty.
+ *
+ * The stored fade may overshoot 0.2 by one frame interval in floating
+ * point — no visible effect, since visibility is 1 once fade >= 0.2;
+ * the viewer (F32) has the same artifact.
+ */
+class NearbyLightFader {
+    /** Per-light fade state: `fade` is a TIME in seconds (>= 0 fading in, < 0 fading out); `distance` is the last computed viewer distance, the set's sort key. */
+    private data class Entry(var fade: Float, var distance: Float)
+
+    private val entries = HashMap<Long, Entry>()
+
+    /** The stored fade time for a light (seconds; >= 0 fading in, < 0 fading out, null when the light is not in the set). Exposed for inspection and the SelfTest fade vectors. */
+    fun fade(localId: Long): Float? = entries[localId]?.fade
+
+    /** Forget one light's fade state (its object was killed, or its update carried no PARAMS_LIGHT block — the shell analogue of the viewer's LIGHT-state drop). */
+    fun forget(localId: Long) {
+        entries.remove(localId)
+    }
+
+    /** Clear all fade state (logout / region change). */
+    fun reset() {
+        entries.clear()
+    }
+
+    /**
+     * One frame of fade hysteresis. [frameInterval] is seconds since the
+     * last frame (the `gFrameIntervalSeconds` analogue); the caller
+     * supplies it — there is no default, because a guessed clock would
+     * silently mistime every fade. [cameraPos] / [farClip] / [deferred] /
+     * [localLightCount] are the [selectNearbyLights] inputs.
+     */
+    fun update(
+        candidates: List<LightCandidate>,
+        cameraPos: Vec3,
+        farClip: Float,
+        deferred: Boolean,
+        frameInterval: Float,
+        localLightCount: Int = LOCAL_LIGHT_COUNT_DEFAULT,
+    ): List<FadedNearbyLight> {
+        if (localLightCount < 1) {
+            entries.clear()
+            return emptyList()
+        }
+        val maxDistance = if (deferred) farClip else min(farClip, LIGHT_MAX_RADIUS * 4f)
+        val byId = candidates.associateBy { it.localId }
+
+        // UPDATE the existing nearby set (`calcNearbyLights`).
+        val kept = HashMap<Long, Entry>()
+        for ((localId, entry) in entries.entries.sortedBy { it.value.distance }) {
+            val candidate = byId[localId] ?: continue // object gone / light block gone: dropped.
+            var fade = entry.fade
+            if (fade <= -LIGHT_FADE_TIME) continue // fully faded out: dropped.
+            val dist = lightDistance(
+                candidate.params, candidate.position, cameraPos,
+                candidate.isMoving, candidate.isSelected, maxDistance,
+            )
+            if (dist < maxDistance) {
+                if (fade < 0f) fade += LIGHT_FADE_TIME // reverse: keep visibility, fade back in.
+            } else {
+                if (fade >= LIGHT_FADE_TIME) fade = -0.0001f // was fully visible: start fading out.
+                else if (fade >= 0f) fade -= LIGHT_FADE_TIME // reverse: keep visibility, fade out.
+            }
+            kept[localId] = Entry(fade, dist)
+        }
+        entries.clear()
+        entries.putAll(kept)
+
+        // FIND new in-range lights (`calcNearbyLights`).
+        var fresh = candidates.filter { it.localId !in entries }.mapNotNull { c ->
+            val d = lightDistance(c.params, c.position, cameraPos, c.isMoving, c.isSelected, maxDistance)
+            if (d < maxDistance) NearbyLight(c.localId, c.position, c.params, d, c.image, c.rotation) else null
+        }.sortedBy { it.distance }
+        if (!deferred && fresh.size > MAX_LOCAL_LIGHTS) fresh = fresh.take(MAX_LOCAL_LIGHTS)
+
+        // INSERT (`calcNearbyLights`): deferred takes every new light;
+        // non-deferred takes them while the set has room, else a closer
+        // newcomer marks the farthest to fade out — and waits for it to
+        // drop before joining (see the class header).
+        for (light in fresh) {
+            if (deferred || entries.size < MAX_LOCAL_LIGHTS) {
+                entries[light.localId] = Entry(0f, light.distance)
+                continue
+            }
+            val farthest = entries.maxByOrNull { it.value.distance } ?: continue
+            if (light.distance < farthest.value.distance) {
+                var fade = farthest.value.fade
+                if (fade >= LIGHT_FADE_TIME) fade = -0.0001f
+                else if (fade >= 0f) fade -= LIGHT_FADE_TIME
+                entries[farthest.key] = Entry(fade, farthest.value.distance)
+            } else {
+                break // sorted closest first: none of the rest can displace.
+            }
+        }
+
+        // TICK + visibility (`setupHWLights` `:5876-5892`).
+        val shown = ArrayList<FadedNearbyLight>()
+        for ((localId, entry) in entries.entries.sortedBy { it.value.distance }) {
+            val candidate = byId[localId] ?: continue
+            var fade = entry.fade
+            val visibility: Float
+            if (fade < LIGHT_FADE_TIME) {
+                if (fade >= 0f) {
+                    visibility = fade / LIGHT_FADE_TIME
+                    fade += frameInterval
+                } else {
+                    visibility = 1f + fade / LIGHT_FADE_TIME
+                    fade -= frameInterval
+                }
+            } else {
+                visibility = 1f
+            }
+            entries[localId] = Entry(fade, entry.distance)
+            val clamped = visibility.coerceIn(0f, 1f)
+            if (clamped <= 0f) continue // new light, first frame: nothing uploaded.
+            shown.add(
+                FadedNearbyLight(
+                    localId, candidate.position, candidate.params, candidate.image,
+                    entry.distance, clamped, candidate.rotation,
+                ),
+            )
+        }
+        return shown
+    }
+}
+
+/**
+ * The forward-GL uniform set for [FadedNearbyLight]s: the same upload as
+ * [forwardLights] for [NearbyLight]s, with the colour premultiplied by
+ * intensity AND by the frame's fade visibility (`setupHWLights` sends
+ * `light_color * fade` to the shader; colour alpha is the intensity, so
+ * intensity fades too). A light at visibility 0 is never passed here —
+ * the fader omits it from its return. (A separate name, not an overload
+ * of [forwardLights]: both erase to `forwardLights(List)` on the JVM.)
+ */
+fun forwardFadedLights(faded: List<FadedNearbyLight>): List<ForwardLight> =
+    faded.take(MAX_LOCAL_LIGHTS).map { n ->
+        ForwardLight(
+            n.position,
+            n.params.colorR * n.params.intensity * n.visibility,
+            n.params.colorG * n.params.intensity * n.visibility,
+            n.params.colorB * n.params.intensity * n.visibility,
             lightSize(n.params.radius, deferred = false),
             n.params.falloff,
             n.isSpotlight,
@@ -500,9 +751,16 @@ class PunctualLightStore {
         deferred: Boolean,
         localLightCount: Int = LOCAL_LIGHT_COUNT_DEFAULT,
     ): List<NearbyLight> = selectNearbyLights(
-        lights.values.map { LightCandidate(it.localId, it.position, it.params, it.isMoving, it.isSelected, it.image, it.rotation) },
-        cameraPos, farClip, deferred, localLightCount,
+        candidates(), cameraPos, farClip, deferred, localLightCount,
     )
+
+    /**
+     * Every stored light as a [LightCandidate] — the fader's input
+     * ([NearbyLightFader.update] runs its own UPDATE/FIND/INSERT over the
+     * whole candidate set, not over the already-selected nearby list).
+     */
+    fun candidates(): List<LightCandidate> =
+        lights.values.map { LightCandidate(it.localId, it.position, it.params, it.isMoving, it.isSelected, it.image, it.rotation) }
 }
 
 /**
@@ -526,8 +784,20 @@ class PunctualLightStore {
  * - Selection is uncapped in deferred mode: every in-range light joins
  *   `mNearbyLights`, and the fullscreen multi-light passes batch the rest
  *   of `mLightSet` [DEFERRED_MULTI_LIGHT_COUNT] (16) per draw.
+ * - FADE (mirror cycle 12 — specified, shares the forward fader): the
+ *   deferred passes apply the same per-frame visibility as the forward
+ *   pass — each light's colour (linear, alpha = intensity) is
+ *   multiplied by its [NearbyLightFader] visibility before the program
+ *   binds, exactly as `setupHWLights` sends `light_color * fade`; a
+ *   light at visibility 0 uploads nothing that frame. The fader is one
+ *   per renderer and shared between the forward and deferred paths —
+ *   only the `deferred` flag differs per call, so a light keeps one
+ *   fade clock across the two views. The deferred program's own
+ *   constants (falloff × [DEFERRED_LIGHT_FALLOFF], size ×
+ *   [DEFERRED_LIGHT_SIZE_SCALE], intensity ×3.0/×3.25) apply on top of
+ *   the faded colour, never instead of it.
  * - Open (later chunks): spot projection texture binding, spot shadow
- *   maps (2 maps, gated by `RenderShadowDetail > 1`), fade hysteresis
- *   (`LIGHT_FADE_TIME`, needs frame state), Filament light entities.
+ *   maps (2 maps, gated by `RenderShadowDetail > 1`), Filament light
+ *   entities.
  */
 object DeferredLightPassSpec
