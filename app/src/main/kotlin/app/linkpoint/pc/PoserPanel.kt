@@ -122,7 +122,7 @@ object PoseStore {
     fun save(session: ViewerSession, gridKey: String, username: String, presetName: String, dir: File = appDir()): Boolean {
         if (presetName.isBlank()) return false
         val xml = session.savePose()
-        val wrote = runCatching { poseFile(gridKey, username, presetName, dir).writeText(xml) }.isSuccess
+        val wrote = AtomicFiles.writeText(poseFile(gridKey, username, presetName, dir), xml)
         if (!wrote) return false
         session.savePoserPreset(presetName)
         return true

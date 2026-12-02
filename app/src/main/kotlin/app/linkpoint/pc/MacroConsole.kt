@@ -78,7 +78,7 @@ object MacroStore {
     }
 
     fun saveSettings(settings: MacroSettings, dir: File = appDir()) {
-        runCatching { settingsFile(dir).writeText(settings.serialize()) }
+        runCatching { AtomicFiles.writeText(settingsFile(dir), settings.serialize()) }
     }
 
     /** Null when no automation file exists yet — that is the normal first-run state, not an error. */
@@ -89,7 +89,7 @@ object MacroStore {
     }
 
     fun saveScript(settings: MacroSettings, text: String, dir: File = appDir()) {
-        runCatching { scriptFile(settings, dir).writeText(text) }
+        runCatching { AtomicFiles.writeText(scriptFile(settings, dir), text) }
     }
 }
 

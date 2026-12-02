@@ -74,7 +74,7 @@ object TextModeStore {
     }
 
     fun saveSettings(settings: TextModeSettings, dir: File = appDir()) {
-        runCatching { settingsFile(dir).writeText(settings.serialize()) }
+        runCatching { AtomicFiles.writeText(settingsFile(dir), settings.serialize()) }
     }
 }
 

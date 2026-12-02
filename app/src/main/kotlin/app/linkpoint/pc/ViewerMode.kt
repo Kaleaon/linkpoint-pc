@@ -109,7 +109,7 @@ object ViewerModeStore {
 
     /** Saves the session's current mode state to the per-account file (whenever it changes, and after login clears first-run). */
     fun save(session: ViewerSession, gridKey: String, username: String, dir: File = appDir()) {
-        runCatching { viewerModeFile(gridKey, username, dir).writeText(session.viewerModeText()) }
+        runCatching { AtomicFiles.writeText(viewerModeFile(gridKey, username, dir), session.viewerModeText()) }
     }
 }
 

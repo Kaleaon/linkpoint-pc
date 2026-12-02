@@ -195,7 +195,21 @@ be that shell.
   they worked as designed; a normal logout now produces no ERROR
   entries. AppLog's startup line also carries the version now
   (`startupLogLine()`), so a returned log names its build.
-- `--selftest`: 148 non-network checks (grid selection, name parsing,
+- Persistence hardening: every settings store now writes through
+  `AtomicFiles` instead of truncating the live file — content goes to a
+  temporary file in the same directory, is flushed and fsynced, and
+  replaces the target with one atomic rename. A crash, a full disk or a
+  failed write leaves the previous file intact instead of an empty one
+  that silently reloads as defaults (which used to cost the install its
+  device id and every per-account preference), and no temporary file
+  survives either outcome. `AppConfig.save` reports success instead of
+  swallowing it, and the three call sites that used an exception as
+  their success signal read that return value now. `AppLog` also
+  rotates at 1 MiB into a single `linkpoint-pc.log.1` backup, so a
+  long-running install no longer grows its log without bound. Thirty
+  call sites across nineteen files, plus the two `Properties` stores;
+  see `docs/PERSISTENCE-HARDENING.md`. UNVERIFIED-ON-WINDOWS.
+- `--selftest`: 1535 non-network checks (grid selection, name parsing,
   password hashing, login-request construction through the real core,
   MFA failure mapping, config round-trip, the M2 helpers, plus the M3
   maths: matrix/camera behaviour, terrain mesh construction from a
@@ -215,7 +229,10 @@ be that shell.
   apply-script shape, group-session separation, and the transaction /
   mute line helpers, plus the 6.0.1 checks: the render loop's quiet
   interrupted stop, the exactly-once guarded dispose, and the
-  versioned startup log line) printing PASS/FAIL and ending in `ALL CHECKS PASSED`.
+  versioned startup log line, plus the persistence checks: atomic
+  replace semantics, the old file surviving a failed write, no leftover
+  temporary files, the settings round-trip, and log rotation) printing
+  PASS/FAIL and ending in `ALL CHECKS PASSED`.
 
 ## Build
 
@@ -228,7 +245,21 @@ plus LWJGL 3.3.6 (core + OpenGL + jawt + lwjgl3-awt 0.2.1, with
 Windows natives) for the 3D view, JOrbis 0.0.17.4 for sound decoding,
 and webrtc-java 1.0.2 (API + Windows x86_64 natives) for the voice
 engine. Verified in the build sandbox: compile 0 errors, selftest
-148/148, including a run from the packaged layout.
+1535/1535, including a run from the packaged layout.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` builds the app and runs the full selftest on
+every push to `main` and every pull request (ubuntu-latest, the same
+`app/build.sh` this sandbox uses, against a fresh linkpoint-base
+checkout), so a change is compiled before a release tag is cut rather
+than by the release runner afterwards. Two checks ride along that
+nothing ran before: `winui/generate_resw.py --check-only` proves the
+generated `.resw` catalogue still equals the core inventory, and
+`tools/check-release-consistency.py` proves `update.json` names the
+same version the app reports (a manifest pointing at the wrong zip is
+silent on the user's side). Releases still come from
+`.github/workflows/build-release.yml` on a `v*` tag.
 
 The sandbox cannot hold a grid session (its network never delivers
 simulator-to-viewer UDP), but the 6.0.0 sign-in path was exercised

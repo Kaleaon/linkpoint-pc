@@ -480,7 +480,7 @@ object OmnifilterStore {
     }
 
     fun saveSettings(settings: OmnifilterSettings, gridKey: String, username: String, dir: File = appDir()) {
-        runCatching { settingsFile(gridKey, username, dir).writeText(settings.serialize()) }
+        runCatching { AtomicFiles.writeText(settingsFile(gridKey, username, dir), settings.serialize()) }
     }
 }
 
@@ -505,6 +505,6 @@ object CmdLineStore {
     }
 
     fun saveSettings(settings: app.linkpoint.core.cmdline.CmdLineSettings, gridKey: String, username: String, dir: File = appDir()) {
-        runCatching { settingsFile(gridKey, username, dir).writeText(settings.serialize()) }
+        runCatching { AtomicFiles.writeText(settingsFile(gridKey, username, dir), settings.serialize()) }
     }
 }

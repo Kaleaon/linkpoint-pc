@@ -253,7 +253,7 @@ object AccessibilityStore {
     }
 
     fun saveSettings(settings: AccessibilitySettings, gridKey: String, username: String, dir: File = appDir()) {
-        runCatching { settingsFile(gridKey, username, dir).writeText(settings.serialize()) }
+        runCatching { AtomicFiles.writeText(settingsFile(gridKey, username, dir), settings.serialize()) }
     }
 }
 

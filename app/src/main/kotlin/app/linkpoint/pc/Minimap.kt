@@ -468,7 +468,7 @@ object WaypointStore {
             runCatching { if (file.isFile) file.delete() }
             return
         }
-        runCatching { file.writeText(serialize(waypoint)) }
+        runCatching { AtomicFiles.writeText(file, serialize(waypoint)) }
     }
 }
 

@@ -21,3 +21,8 @@ Desktop.ini
 # Bridge app build outputs (app/build.sh)
 app/build/
 app/.deps/
+
+# Packaging output (app/package-windows.ps1) and Python caches.
+dist/
+__pycache__/
+*.pyc

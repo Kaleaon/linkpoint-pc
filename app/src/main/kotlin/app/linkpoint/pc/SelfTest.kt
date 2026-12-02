@@ -5356,6 +5356,7 @@ object SelfTest {
         runObjectMediaChecks()
         runMediaPlaybackChecks()
         runBugReportChecks()
+        runPersistenceChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -10383,4 +10384,75 @@ object SelfTest {
         }
     }
 
+    /** The persistence checks (hardening pass) — atomic settings writes,
+     * the app settings round-trip through them, and log rotation. Every
+     * check works in a temp dir and restores the globals it touches. */
+    private fun runPersistenceChecks() {
+        val dir = kotlin.io.path.createTempDirectory("lp-persist").toFile()
+        try {
+            // AtomicFiles.writeText: create, replace, and directory creation.
+            val fresh = File(dir, "sub/dir/fresh.txt")
+            check("persist: atomic write creates missing parent directories",
+                AtomicFiles.writeText(fresh, "hello") && fresh.readText() == "hello")
+            check("persist: atomic write replaces the whole file (no tail of the longer old content)",
+                AtomicFiles.writeText(fresh, "hi") && fresh.readText() == "hi")
+            check("persist: atomic write is UTF-8 and round-trips non-ASCII",
+                AtomicFiles.writeText(fresh, "café — 日本語") && fresh.readText() == "café — 日本語")
+
+            // A failure mid-write must leave the previous content untouched.
+            val kept = File(dir, "kept.txt")
+            AtomicFiles.writeText(kept, "previous settings")
+            val failed = AtomicFiles.write(kept) { out ->
+                out.write("half-writ".toByteArray())
+                throw java.io.IOException("disk full")
+            }
+            check("persist: a failing write returns false and keeps the old file intact",
+                !failed && kept.readText() == "previous settings")
+
+            val leftovers = dir.walkTopDown().filter { it.isFile && it.name.endsWith(".tmp") }.toList()
+            check("persist: no temporary files are left behind after success or failure",
+                leftovers.isEmpty())
+
+            // The app settings file goes through the same path, and an
+            // interrupted save must not cost the install its device id.
+            val settings = File(dir, "linkpoint-pc.properties")
+            val config = AppConfig(deviceId = "device-id-under-test", username = "Tester Resident", soundVolume = 35)
+            check("persist: AppConfig.save writes atomically and reports success", config.save(settings))
+            val reloaded = AppConfig.load(settings)
+            check("persist: AppConfig round-trip keeps the device id, user name and volume",
+                reloaded.deviceId == "device-id-under-test" &&
+                    reloaded.username == "Tester Resident" && reloaded.soundVolume == 35)
+            settings.writeText("")
+            check("persist: an emptied settings file loads as defaults instead of throwing",
+                AppConfig.load(settings).soundVolume == AppConfig().soundVolume)
+
+            // Log rotation: one bounded window plus a single backup.
+            val savedFile = AppLog.file
+            val savedMax = AppLog.maxBytes
+            try {
+                val log = File(dir, "linkpoint-pc.log")
+                AppLog.file = log
+                AppLog.maxBytes = 60
+                AppLog.info("first line")
+                AppLog.info("second line")
+                AppLog.info("third line that pushes the file past the bound for sure")
+                val backup = File(dir, "linkpoint-pc.log.1")
+                check("persist: the log rotates at maxBytes into a single .1 backup",
+                    backup.isFile && backup.readText().contains("first line"))
+                check("persist: the current log holds the newest line after rotation",
+                    log.readText().contains("third line"))
+                AppLog.maxBytes = 1024L * 1024L
+                val sizeBefore = log.length()
+                AppLog.info("still under the bound now")
+                check("persist: no rotation happens while the log is under maxBytes",
+                    log.length() > sizeBefore && log.readText().contains("still under the bound now"))
+            } finally {
+                AppLog.file = savedFile
+                AppLog.maxBytes = savedMax
+                LpLog.buffer.clear()
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

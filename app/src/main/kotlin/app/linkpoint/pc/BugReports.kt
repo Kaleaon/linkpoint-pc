@@ -191,7 +191,7 @@ object BugReports {
             for (text in r.pendingJson()) {
                 val id = runCatching { BugReportJson.decode(text).id }.getOrNull() ?: continue
                 val file = File(reportsDir, "$id.json")
-                if (!file.isFile) runCatching { file.writeText(text) }
+                if (!file.isFile) runCatching { AtomicFiles.writeText(file, text) }
             }
         }
     }

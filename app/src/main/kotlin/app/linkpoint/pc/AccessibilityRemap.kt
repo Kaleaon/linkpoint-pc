@@ -503,7 +503,7 @@ object ControllerMappingsStore {
 
     fun saveRemap(remap: KeyboardRemap, gridKey: String, username: String, dir: File = appDir()) {
         runCatching {
-            settingsFile(gridKey, username, dir).writeText(KeyboardRemap.serializeSections(remap))
+            AtomicFiles.writeText(settingsFile(gridKey, username, dir), KeyboardRemap.serializeSections(remap))
         }
     }
 }

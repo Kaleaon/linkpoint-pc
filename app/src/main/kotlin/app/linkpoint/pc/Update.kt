@@ -316,7 +316,7 @@ private fun downloadAndApply(owner: java.awt.Component?, installDir: File, info:
                 )
             } else {
                 val script = File(installDir, "apply-update.bat")
-                script.writeText(
+                AtomicFiles.writeText(script,
                     Updater.applyScriptText(ProcessHandle.current().pid(), stagingDir.name, zipFile.name),
                 )
                 AppLog.info("update ${info.version} staged; handing over to apply-update.bat")

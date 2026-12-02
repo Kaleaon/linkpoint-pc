@@ -157,7 +157,7 @@ object ChatHistoryArchiveStore {
         runCatching {
             val accountDir = archiveDir(gridKey, username, dir)
             accountDir.mkdirs()
-            archiveFile(residentId, gridKey, username, dir).writeText(archiveText(rows))
+            AtomicFiles.writeText(archiveFile(residentId, gridKey, username, dir), archiveText(rows))
         }
     }
 
@@ -192,7 +192,7 @@ object ChatHistoryArchiveStore {
             indexEntries += history.residentId to displayName
         }
         runCatching {
-            indexFile(gridKey, username, dir).writeText(
+            AtomicFiles.writeText(indexFile(gridKey, username, dir),
                 indexText(selfId, agentName, indexEntries.sortedBy { it.first.toString() }),
             )
         }
@@ -240,7 +240,7 @@ object ChatHistoryArchiveStore {
     fun writeStateCutoff(ticks: ULong, gridKey: String, username: String, dir: File = appDir()) {
         runCatching {
             archiveDir(gridKey, username, dir).mkdirs()
-            stateFile(gridKey, username, dir).writeText(stateXml(ticks))
+            AtomicFiles.writeText(stateFile(gridKey, username, dir), stateXml(ticks))
         }
     }
 
@@ -296,7 +296,7 @@ object ChatHistoryConsentStore {
 
     fun saveConsent(consent: Boolean, gridKey: String, username: String, dir: File = appDir()) {
         runCatching {
-            settingsFile(gridKey, username, dir).writeText(
+            AtomicFiles.writeText(settingsFile(gridKey, username, dir),
                 "$FORMAT_HEADER\n$CONSENT_KEY=$consent\n",
             )
         }

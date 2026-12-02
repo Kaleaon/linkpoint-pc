@@ -305,7 +305,7 @@ object DirectorTrackStore {
         val d = tracksDir(gridKey, username, dir)
         if (!d.isDirectory && !d.mkdirs()) return false
         val text = Llsd.toXml(DirectorPersistence.saveTrack(track))
-        return runCatching { trackFile(track.name, gridKey, username, dir).writeText(text) }.isSuccess
+        return AtomicFiles.writeText(trackFile(track.name, gridKey, username, dir), text)
     }
 
     /** Deletes the named track's file; false when there was no file. */

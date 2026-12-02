@@ -188,7 +188,7 @@ object RecordingConsentStore {
 
     fun saveConsent(consent: Boolean, gridKey: String, username: String, dir: File = appDir()) {
         runCatching {
-            settingsFile(gridKey, username, dir).writeText(
+            AtomicFiles.writeText(settingsFile(gridKey, username, dir),
                 "$FORMAT_HEADER\n$RECORDING_CONSENT_KEY=$consent\n",
             )
         }

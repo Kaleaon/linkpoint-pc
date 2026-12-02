@@ -252,6 +252,6 @@ object LanguagePreferenceStore {
     }
 
     fun savePreference(preference: LanguagePreference, gridKey: String, username: String, dir: File = appDir()) {
-        runCatching { settingsFile(gridKey, username, dir).writeText(preference.serialize()) }
+        runCatching { AtomicFiles.writeText(settingsFile(gridKey, username, dir), preference.serialize()) }
     }
 }

@@ -62,7 +62,7 @@ object AssetBlacklistStore {
 
     /** Save the session's current set to the per-account file (whenever the set changes). */
     fun save(session: ViewerSession, gridKey: String, username: String, dir: File = appDir()) {
-        runCatching { blacklistFile(gridKey, username, dir).writeText(session.assetBlacklistText()) }
+        runCatching { AtomicFiles.writeText(blacklistFile(gridKey, username, dir), session.assetBlacklistText()) }
     }
 }
 
