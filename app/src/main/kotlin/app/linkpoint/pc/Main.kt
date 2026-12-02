@@ -668,6 +668,12 @@ class SessionWindow(
     // the M3 renderer draws control avatars and culls by animesh bounds.
     private val animeshLineLabel = JLabel("No animated objects in this region yet.")
 
+    // U-79 (mirror cycle 44): the Map tab's live minimap + waypoint slot
+    // (MinimapPanel). Created in show(); the 1 s timer drives waypoint
+    // arrival + marker refresh and is stopped on logout / window close.
+    private var minimapPanel: MinimapPanel? = null
+    private var minimapTimer: javax.swing.Timer? = null
+
     // Macro settings (U-59): the core's MacroSettings, persisted per
     // account in MacroStore and applied to the session at login. The
     // LSL channel stays OFF unless the user ticks the box — another
@@ -956,6 +962,21 @@ class SessionWindow(
         nearbyTab.add(JScrollPane(nearbyList), BorderLayout.CENTER)
         nearbyTab.add(nearbyActions, BorderLayout.SOUTH)
         tabs.addTab("Nearby", nearbyTab)
+
+        // ---- Map tab (U-79, mirror cycle 44) ------------------------------------
+        // The live minimap strip (300×300, D-U79-1) + the one waypoint slot
+        // + the MARKERS list, in the bridge's own parameters. The WinUI 3
+        // shell translates this tab at M2; the bridge is the parity
+        // reference. M3 corner overlay, ROTATE, self arrow/wedge, beacon
+        // and teleport-to-waypoint are specified-not-built (Minimap.kt).
+        val mapAccount = AppConfig.load()
+        val minimap = MinimapPanel(
+            mapAccount.gridKey,
+            mapAccount.username,
+            WaypointStore.load(mapAccount.gridKey, mapAccount.username),
+        ) { msg -> statusLabel.text = msg }
+        minimapPanel = minimap
+        tabs.addTab("Map", minimap)
 
         // ---- Offers tab ---------------------------------------------------------
         offersList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -1638,6 +1659,7 @@ class SessionWindow(
         frame.defaultCloseOperation = JFrame.DO_NOTHING_ON_CLOSE
         frame.addWindowListener(object : java.awt.event.WindowAdapter() {
             override fun windowClosing(e: java.awt.event.WindowEvent) {
+                minimapTimer?.stop()
                 view3d?.stop()
                 inventoryPanel?.stop()
                 searchPanel?.stop()
@@ -1661,6 +1683,10 @@ class SessionWindow(
 
         wireActions()
         collectSession()
+        // U-79: the minimap's 1 s poll (spec §4.7) — waypoint arrival
+        // from the live distance + marker refresh. Stopped on logout /
+        // window close with the other session tabs.
+        minimapTimer = javax.swing.Timer(1000) { minimapPanel?.tick() }.apply { start() }
         scheduleVoiceEngineInstall()
     }
 
@@ -1948,6 +1974,7 @@ class SessionWindow(
             logoutButton.isEnabled = false
             sayButton.isEnabled = false
             statusLabel.text = "Logging out…"
+            minimapTimer?.stop()
             view3d?.stop()
             inventoryPanel?.stop()
             searchPanel?.stop()
@@ -2092,7 +2119,7 @@ class SessionWindow(
                 }
             }
         }
-        appScope.launch { session.region.collect { SwingUtilities.invokeLater { updateHeader() } } }
+        appScope.launch { session.region.collect { SwingUtilities.invokeLater { updateHeader(); minimapPanel?.updateRegion(it) } } }
         appScope.launch { session.balance.collect { SwingUtilities.invokeLater { updateHeader() } } }
         appScope.launch {
             session.chat.collect { entries ->
@@ -2122,6 +2149,7 @@ class SessionWindow(
             session.friends.collect { friends ->
                 SwingUtilities.invokeLater {
                     rebuildFriends(friends)
+                    minimapPanel?.updateFriends(friends)
                     rebuildConversations()
                 }
             }
@@ -2130,6 +2158,7 @@ class SessionWindow(
             session.nearby.collect { nearby ->
                 SwingUtilities.invokeLater {
                     rebuildNearby(nearby)
+                    minimapPanel?.updateNearby(nearby, session.selfId)
                     rebuildConversations()
                 }
             }

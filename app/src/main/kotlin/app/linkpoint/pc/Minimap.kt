@@ -1,0 +1,933 @@
+package app.linkpoint.pc
+
+import app.linkpoint.base.Uuid
+import app.linkpoint.core.model.Friend
+import app.linkpoint.core.model.FriendRights
+import app.linkpoint.core.model.NearbyAvatar
+import app.linkpoint.core.model.RegionInfo
+import java.awt.BasicStroke
+import java.awt.Color
+import java.awt.Dimension
+import java.awt.Font
+import java.awt.Graphics
+import java.awt.Graphics2D
+import java.awt.RenderingHints
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
+import java.io.File
+import java.net.URLDecoder
+import javax.swing.BorderFactory
+import javax.swing.BoxLayout
+import javax.swing.ButtonGroup
+import javax.swing.JButton
+import javax.swing.JLabel
+import javax.swing.JList
+import javax.swing.JPanel
+import javax.swing.JScrollPane
+import javax.swing.JTextField
+import javax.swing.JToggleButton
+import javax.swing.ListSelectionModel
+import javax.swing.DefaultListModel
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * U-79 live minimap + waypoints — bridge-app half (mirror cycle 44).
+ *
+ * The WinUI 3 shell spec is the Windows goal's hidden_files/u79-shell-spec.md
+ * (Session 222, 790 lines, §§0–17). This file is the bridge app's M2 form of
+ * it: the minimap strip at the top of a MAP tab (300×300 px, D-U79-1), the
+ * one waypoint slot shared by U-75/U-79, the marker kinds with shapes never
+ * colour-only (U-74 cue table), zoom CLOSE/MEDIUM/FAR as fixed spans
+ * 64/128/256 m, and the text-mode MARKERS section as the Map tab's list.
+ *
+ * What is NOT built here (spec §13): the M3 corner overlay (256×256 over
+ * the 3D view — specified-not-built); ROTATE (M3-gated, no verified heading
+ * source — the toggle is shown disabled with the honest line); the self
+ * arrow + FOV wedge (M3, with the heading); TELEPORT TO WAYPOINT +
+ * double-click teleport (claim-gated on the direct-handle verb — the
+ * button is shown disabled and double-click only sets the waypoint, it
+ * never synthesises teleport from teleport(regionName, …)); the beacon
+ * (M3); party markers (no party snapshot exists in the bridge — U-78
+ * not landed here); ping pins (no U-75 ping feed exists in the bridge);
+ * minimap object blocks (no feed); multi-region minimap. No base half
+ * is landed here and no C-ABI names are invented: the provisional +4
+ * shape (0 events + 1 capabilities getter + 3 actions → 177 / 243) stays
+ * PROPOSED-ONLY in the spec (§12), and the waypoint itself stays owned
+ * by lp_ping_json (audit C10) — the bridge keeps its own per-account
+ * waypoint file instead (spec §6.6, proposed shape, claim decides).
+ *
+ * K-M44-1 (bridge divergence from spec §5.3): the spec cites #D55E00
+ * (vermillion) for the stranger dot; the bridge's implemented U-74 cue
+ * table (AccessibilityCues) uses #0072B2 (blue) for other avatars. The
+ * bridge follows its own implemented table — the shape (hollow diamond)
+ * carries the distinction either way, never colour alone.
+ *
+ * K-M44-2: the spec's §3 consumption of avatarRootPosition
+ * (ViewerSession.kt:2654) is private in the core, so the bridge cannot
+ * call it. The bridge joins the same source directly — the _nearby
+ * snapshot the helper itself reads (ViewerSession.kt:2659) — and never
+ * re-derives a position from anything else.
+ */
+
+// ---- constants (spec §2/§4/§6/§9/§11) -------------------------------------------
+
+/** The minimap canvas size in the MAP tab (spec §2, D-U79-1). */
+const val MINIMAP_SIZE_PX: Int = 300
+
+/** Waypoint arrival radius in metres (spec §6.1 — proposed 4 m, O353.4). */
+const val WAYPOINT_ARRIVAL_METRES: Double = 4.0
+
+/** Altitude-mark threshold in metres (spec §4.5 — proposed 10 m, O353.3). */
+const val ALTITUDE_MARK_THRESHOLD_METRES: Int = 10
+
+/** Region handle for a waypoint whose region is known by name only — no
+ * MapBlockReply lookup has resolved it yet (no lp_map_lookup in the
+ * bridge), so no region-to-region distance or bearing exists for it. */
+const val WAYPOINT_UNKNOWN_HANDLE: Long = -1L
+
+/** The OpenSim vector background water colour (spec §3, MapTiles.WATER_COLOR). */
+val MINIMAP_WATER_COLOR: Color = Color(0x1B, 0x3A, 0x5C)
+
+/** Honest lines (spec §2/§4.3/§6.5/§9/§11). */
+const val MINIMAP_ROTATE_UNAVAILABLE_LINE: String =
+    "Rotate arrives with the 3D view — no heading source yet."
+const val MINIMAP_TELEPORT_UNAVAILABLE_LINE: String =
+    "Teleport to waypoint arrives with the direct-handle verb (U-79 claim)."
+const val MINIMAP_MUTED_DOT_LINE: String = "Muted-avatar dots arrive with the U-79 core."
+const val MINIMAP_PARTY_UNAVAILABLE_LINE: String =
+    "Party markers arrive with the party snapshot (U-78)."
+const val MINIMAP_PING_PINS_UNAVAILABLE_LINE: String =
+    "Ping pins arrive with the U-75 ping feed."
+const val MINIMAP_WAYPOINT_EMPTY_LINE: String =
+    "No waypoint — tap the minimap to set one, or paste a secondlife:// link below."
+const val MINIMAP_SLURL_BAD_LINE: String =
+    "That SLURL did not parse. Try secondlife://Region/128/128/30."
+const val MINIMAP_VECTOR_GRID_LINE: String = "vector grid — no map tiles on this grid"
+const val MINIMAP_NOT_CONNECTED_LINE: String = "Not connected"
+
+/** Zoom spans in metres (spec §4.2, D-U79-3 — shell stand-in, O353.2). */
+enum class MinimapZoom(val spanMetres: Float) {
+    CLOSE(64f),
+    MEDIUM(128f),
+    FAR(256f),
+}
+
+/** One waypoint slot, shared by U-75/U-79 (spec §6, D-U79-S5). */
+enum class WaypointSource {
+    MAP_TAP,
+    CHAT_LINK,
+    PROMOTED_PING,
+}
+
+data class Waypoint(
+    val regionName: String?,
+    val regionHandle: Long,
+    val x: Float,
+    val y: Float,
+    val z: Float,
+    val source: WaypointSource,
+    val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+/** Marker kinds (spec §5). Shapes, never colour-only (U-74 F347.5). */
+enum class MarkerKind {
+    SELF,
+    FRIEND,
+    OTHER,
+    PARTY,
+}
+
+/** The kind word for a [MarkerKind] in the MARKERS list (spec §10). */
+fun markerKindWord(kind: MarkerKind): String = when (kind) {
+    MarkerKind.SELF -> "SELF"
+    MarkerKind.FRIEND -> "FRIEND"
+    MarkerKind.OTHER -> "RESIDENT"
+    MarkerKind.PARTY -> "PARTY"
+}
+
+// ---- pure geometry (spec §4.1, survey T1–T4) -----------------------------------
+
+/** Bearing in degrees from north, clockwise (spec §4.1, survey T4). */
+fun bearingDegrees(dx: Double, dy: Double): Double {
+    val deg = Math.toDegrees(atan2(dx, dy))
+    return if (deg < 0) deg + 360.0 else deg
+}
+
+/** Straight-line distance in metres. */
+fun distanceMetres(dx: Double, dy: Double): Double = hypot(dx, dy)
+
+/** The eight-wind direction word for a bearing (spec §10). */
+fun directionWord(bearingDeg: Double): String {
+    val winds = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+    val idx = ((bearingDeg + 22.5) / 45.0).toInt() % 8
+    return winds[idx]
+}
+
+/** Altitude mark for a height difference in metres (spec §4.5). */
+fun altitudeMark(dzMetres: Int): String = when {
+    dzMetres >= ALTITUDE_MARK_THRESHOLD_METRES -> "^"
+    dzMetres <= -ALTITUDE_MARK_THRESHOLD_METRES -> "v"
+    else -> ""
+}
+
+/** True when the live distance is inside the arrival radius (spec §6.1, T7). */
+fun waypointArrived(distanceMetres: Double): Boolean = distanceMetres < WAYPOINT_ARRIVAL_METRES
+
+/** Region handle from grid block coords (spec §4.1, survey T6). */
+fun regionHandle(blockX: Long, blockY: Long): Long = ((blockX * 256L) shl 32) or (blockY * 256L)
+
+/** Grid block coords from a region handle (map spec §3). */
+fun regionGridCoords(handle: Long): Pair<Long, Long> =
+    ((handle ushr 32) / 256L) to ((handle and 0xFFFFFFFFL) / 256L)
+
+/** Region-to-region distance in metres between two region handles. */
+fun regionDistanceMetres(fromHandle: Long, toHandle: Long): Double {
+    val (fx, fy) = regionGridCoords(fromHandle)
+    val (tx, ty) = regionGridCoords(toHandle)
+    return distanceMetres(((tx - fx) * 256).toDouble(), ((ty - fy) * 256).toDouble())
+}
+
+/** Region-to-region bearing in degrees between two region handles. */
+fun regionBearingDegrees(fromHandle: Long, toHandle: Long): Double {
+    val (fx, fy) = regionGridCoords(fromHandle)
+    val (tx, ty) = regionGridCoords(toHandle)
+    return bearingDegrees(((tx - fx) * 256).toDouble(), ((ty - fy) * 256).toDouble())
+}
+
+/**
+ * Rotate a minimap offset by −heading so facing is up (survey T2 — the
+ * M3 ROTATE transform, recorded here so the heading claim does not
+ * re-derive it; M2 never calls it).
+ */
+fun rotateOffset(dx: Double, dy: Double, headingDegrees: Double): Pair<Double, Double> {
+    val rad = Math.toRadians(-headingDegrees)
+    val c = cos(rad)
+    val s = sin(rad)
+    return (dx * c - dy * s) to (dx * s + dy * c)
+}
+
+/** A marker's screen point on the minimap canvas, north-up (spec §4.1, T1/T3). */
+data class MinimapPoint(val px: Double, val py: Double, val clamped: Boolean)
+
+/**
+ * North-up mapping: px = centre + dx·scale, py = centre − dy·scale.
+ * Markers outside the current span clamp to the edge circle (radius
+ * sizePx/2) with [MinimapPoint.clamped] true (spec §5.5, T3).
+ */
+fun minimapPoint(
+    selfX: Double,
+    selfY: Double,
+    markerX: Double,
+    markerY: Double,
+    spanMetres: Float,
+    sizePx: Int,
+): MinimapPoint {
+    val centre = sizePx / 2.0
+    val scale = sizePx / spanMetres.toDouble()
+    val dx = (markerX - selfX) * scale
+    val dy = (markerY - selfY) * scale
+    val radius = centre
+    val dist = sqrt(dx * dx + dy * dy)
+    return if (dist <= radius) {
+        MinimapPoint(centre + dx, centre - dy, false)
+    } else {
+        val k = radius / dist
+        MinimapPoint(centre + dx * k, centre - dy * k, true)
+    }
+}
+
+/**
+ * Inverse of [minimapPoint]: a tap's canvas point back to region-local
+ * metres, or null when the tap falls outside the edge circle (the
+ * corners of the square canvas are dead space — a tap there sets
+ * nothing, it never guesses a position).
+ */
+fun minimapTapToRegion(
+    tapPx: Double,
+    tapPy: Double,
+    selfX: Double,
+    selfY: Double,
+    spanMetres: Float,
+    sizePx: Int,
+): Pair<Double, Double>? {
+    val centre = sizePx / 2.0
+    val scale = sizePx / spanMetres.toDouble()
+    val dx = tapPx - centre
+    val dy = centre - tapPy
+    if (sqrt(dx * dx + dy * dy) > centre) return null
+    return (selfX + dx / scale) to (selfY + dy / scale)
+}
+
+/** Format a distance for a row: two decimals (spec T4/T9: 101.82 m). */
+fun formatDistance(metres: Double): String = "%.2f m".format(metres)
+
+/** Format a distance for an edge-arrow label: whole metres (spec T3/T12: 100 m). */
+fun formatEdgeLabel(metres: Double): String = "%.0f m".format(metres)
+
+// ---- marker-kind resolution (spec §5/§8) ----------------------------------------
+
+/**
+ * Which marker an avatar gets. One marker per avatar; the party kind
+ * wins over the friend kind (spec §5.4). The bridge has no party
+ * snapshot (U-78 not landed here), so [partyIds] is empty today and
+ * PARTY never resolves — the footnote line says so.
+ */
+fun markerKindFor(
+    avatarId: Uuid,
+    selfId: Uuid?,
+    friendIds: Set<Uuid>,
+    partyIds: Set<Uuid>,
+): MarkerKind = when {
+    selfId != null && avatarId == selfId -> MarkerKind.SELF
+    partyIds.contains(avatarId) -> MarkerKind.PARTY
+    friendIds.contains(avatarId) -> MarkerKind.FRIEND
+    else -> MarkerKind.OTHER
+}
+
+/**
+ * Party-map gating (U-78 §9, applied in spec §8): a member is only
+ * located when we hold SEE_ON_MAP over them (bit 2) AND the online bit
+ * (bit 1) with it — rightsHas 3 → located, 1/2/0 → hidden.
+ */
+fun partyMemberLocated(rightsHas: Int): Boolean =
+    (rightsHas and (FriendRights.SEE_ONLINE or FriendRights.SEE_ON_MAP)) ==
+        (FriendRights.SEE_ONLINE or FriendRights.SEE_ON_MAP)
+
+// ---- waypoint rows (spec §2/§6/§10) ----------------------------------------------
+
+/**
+ * The WAYPOINT row text (spec §2/§6.3/§10). Same region: region + coords
+ * + live distance + bearing. Cross-region with known handles: region +
+ * region-to-region distance + bearing, never a dot. Cross-region known
+ * by name only: the row says the lookup is pending — no distance is
+ * invented (spec §6.3).
+ */
+fun formatWaypointRow(
+    waypoint: Waypoint,
+    selfX: Double?,
+    selfY: Double?,
+    currentRegionHandle: Long?,
+): String {
+    val region = waypoint.regionName?.takeIf { it.isNotBlank() } ?: "Unknown region"
+    val coords = "${waypoint.x.toInt()}, ${waypoint.y.toInt()}, ${waypoint.z.toInt()}"
+    if (waypoint.regionHandle == WAYPOINT_UNKNOWN_HANDLE) {
+        return "WAYPOINT · $region $coords · region lookup pending"
+    }
+    if (currentRegionHandle != null && waypoint.regionHandle == currentRegionHandle) {
+        if (selfX == null || selfY == null) return "WAYPOINT · $region $coords"
+        val dist = distanceMetres((waypoint.x - selfX), (waypoint.y - selfY))
+        val brg = bearingDegrees((waypoint.x - selfX), (waypoint.y - selfY))
+        return "WAYPOINT · $region $coords · ${formatDistance(dist)} · ${"%.0f".format(brg)}°"
+    }
+    if (currentRegionHandle != null) {
+        val dist = regionDistanceMetres(currentRegionHandle, waypoint.regionHandle)
+        val brg = regionBearingDegrees(currentRegionHandle, waypoint.regionHandle)
+        return "WAYPOINT · $region · ${formatDistance(dist)} · ${"%.0f".format(brg)}°"
+    }
+    return "WAYPOINT · $region $coords"
+}
+
+/** One MARKERS-list row (spec §10): name — distance · bearing direction · kind. */
+fun formatMarkerRow(
+    name: String,
+    kind: MarkerKind,
+    distanceMetres: Double,
+    bearingDeg: Double,
+    dzMetres: Int,
+): String {
+    val alt = altitudeMark(dzMetres)
+    return "$name$alt — ${formatDistance(distanceMetres)} away · " +
+        "${"%.0f".format(bearingDeg)}° ${directionWord(bearingDeg)} · ${markerKindWord(kind)}"
+}
+
+// ---- SLURL parsing (teleport spec §4.1, reused — never re-implemented) ----------
+
+/** A parsed SLURL: region + coords (defaults 128/128/30 per teleport §4.1). */
+data class SlurlTarget(val regionName: String, val x: Float, val y: Float, val z: Float)
+
+/**
+ * Parse a `secondlife://Region/x/y/z` link (or the maps/slurl/locations
+ * secondlife.com form) into its region + coords. The region segment is
+ * percent-decoded with `+` as space; coordinates must pass the digit
+ * test and default to 128/128/30. A pasted SLURL whose region is empty,
+ * whose coordinates fail the digit test, or which carries extra path
+ * segments is refused (null) — never a silent partial parse, never a
+ * teleport (or waypoint) to a guessed region.
+ */
+fun parseSlurlTarget(text: String): SlurlTarget? {
+    val trimmed = text.trim()
+    val afterScheme: String = when {
+        trimmed.regionMatches(0, "secondlife://", 0, 13, ignoreCase = true) ->
+            trimmed.substring(13)
+        else -> {
+            val lower = trimmed.lowercase()
+            val prefixes = listOf(
+                "https://maps.secondlife.com/secondlife/",
+                "http://maps.secondlife.com/secondlife/",
+                "https://slurl.com/secondlife/",
+                "http://slurl.com/secondlife/",
+                "https://locations.secondlife.com/secondlife/",
+                "http://locations.secondlife.com/secondlife/",
+                "https://secondlife.com/secondlife/",
+                "http://secondlife.com/secondlife/",
+            )
+            val hit = prefixes.firstOrNull { lower.startsWith(it) } ?: return null
+            trimmed.substring(hit.length)
+        }
+    }
+    if (afterScheme.isBlank()) return null
+    // Segments are NOT filtered for empties: the region is the first raw
+    // segment, so `secondlife:///128/128/30` refuses (empty region)
+    // instead of silently reading "128" as the region.
+    val parts = afterScheme.split("/")
+    if (parts.isEmpty() || parts.size > 4) return null
+    val region = runCatching { URLDecoder.decode(parts[0], "UTF-8") }.getOrNull()
+        ?.trim()?.takeIf { it.isNotBlank() } ?: return null
+    fun coord(index: Int, default: Float): Float? {
+        if (parts.size <= index) return default
+        val raw = parts[index]
+        if (raw.isEmpty() || !raw.all { it.isDigit() }) return null
+        return raw.toFloatOrNull() ?: return null
+    }
+    val x = coord(1, 128f) ?: return null
+    val y = coord(2, 128f) ?: return null
+    val z = coord(3, 30f) ?: return null
+    return SlurlTarget(region, x, y, z)
+}
+
+// ---- waypoint persistence (spec §6.6 — proposed per-account file) --------------
+
+/**
+ * Per-account waypoint file, in the `# linkpoint-camera-presets v1`
+ * shape (a small versioned text file under the shell's per-account
+ * store, one waypoint per account, written on set/clear). The claim
+ * decides whether persistence stands (O353.5, G-U79-4); until it does,
+ * this file is the bridge's record and the waypoint is session-local
+ * only in the WinUI sense — the file survives a relog, which is the
+ * proposed behaviour, labelled as such here.
+ */
+object WaypointStore {
+    const val FILE_HEADER: String = "# linkpoint-waypoint v1"
+    private const val FILE_PREFIX: String = "waypoint-"
+    private const val FILE_SUFFIX: String = ".txt"
+
+    private fun appDir(): File = File(System.getProperty("user.dir"))
+
+    fun waypointFile(gridKey: String, username: String, dir: File = appDir()): File =
+        File(dir, FILE_PREFIX + languagePreferenceSlug(gridKey, username) + FILE_SUFFIX)
+
+    fun serialize(waypoint: Waypoint): String = buildString {
+        appendLine(FILE_HEADER)
+        appendLine("region_name=${waypoint.regionName ?: ""}")
+        appendLine("region_handle=${waypoint.regionHandle}")
+        appendLine("x=${waypoint.x}")
+        appendLine("y=${waypoint.y}")
+        appendLine("z=${waypoint.z}")
+        appendLine("source=${waypoint.source.name}")
+        appendLine("created_at_ms=${waypoint.createdAtMs}")
+    }
+
+    /** Fail-safe parse: any missing or bad value → null (no waypoint). */
+    fun parse(text: String?): Waypoint? {
+        if (text == null) return null
+        val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+        val first = text.lines().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+        if (first != FILE_HEADER) return null
+        val kv = HashMap<String, String>()
+        for (line in lines) {
+            val eq = line.indexOf('=')
+            if (eq <= 0) return null
+            kv[line.substring(0, eq).trim()] = line.substring(eq + 1).trim()
+        }
+        val handle = kv["region_handle"]?.toLongOrNull() ?: return null
+        val x = kv["x"]?.toFloatOrNull() ?: return null
+        val y = kv["y"]?.toFloatOrNull() ?: return null
+        val z = kv["z"]?.toFloatOrNull() ?: return null
+        val source = kv["source"]?.let { runCatching { WaypointSource.valueOf(it) }.getOrNull() } ?: return null
+        val created = kv["created_at_ms"]?.toLongOrNull() ?: 0L
+        val name = kv["region_name"]?.takeIf { it.isNotBlank() }
+        return Waypoint(name, handle, x, y, z, source, created)
+    }
+
+    fun load(gridKey: String, username: String, dir: File = appDir()): Waypoint? {
+        val file = waypointFile(gridKey, username, dir)
+        if (!file.isFile) return null
+        return runCatching { parse(file.readText()) }.getOrNull()
+    }
+
+    /** Save on set; a null waypoint deletes the file (clear). A corrupt
+     * file is left on disk, never deleted, never silently repaired —
+     * a later set overwrites it deliberately. */
+    fun save(waypoint: Waypoint?, gridKey: String, username: String, dir: File = appDir()) {
+        val file = waypointFile(gridKey, username, dir)
+        if (waypoint == null) {
+            runCatching { if (file.isFile) file.delete() }
+            return
+        }
+        runCatching { file.writeText(serialize(waypoint)) }
+    }
+}
+
+// ---- the Map tab panel (spec §2, bridge form) -----------------------------------
+
+/**
+ * The MAP tab's M2 minimap: a 300×300 live canvas at the top, zoom
+ * segmented buttons, the disabled ROTATE toggle with its honest line,
+ * the WAYPOINT row (CLEAR live, TELEPORT TO WAYPOINT disabled until
+ * the direct-handle verb lands), a SLURL field for the chat-link set
+ * path, and the MARKERS list (the spec §10 text-mode section, as rows).
+ *
+ * The bridge has no full-map tile canvas, so the full-map-tap set path
+ * (spec §6.2) has no surface here — a tap on another region's tile
+ * cannot happen; the minimap tap is the same-region path. The chat-link
+ * set path runs through the SLURL field (the bridge's chat pane has no
+ * clickable links yet, so there is no link context menu to hang SET
+ * WAYPOINT on — that menu arrives with clickable chat links). The
+ * promoted-ping path waits on the U-75 ping feed, which does not exist
+ * in the bridge yet.
+ */
+class MinimapPanel(
+    private val gridKey: String,
+    private val username: String,
+    initialWaypoint: Waypoint? = null,
+    private val onStatus: (String) -> Unit = {},
+) : JPanel() {
+
+    private var region: RegionInfo? = null
+    private var nearby: List<NearbyAvatar> = emptyList()
+    private var friendIds: Set<Uuid> = emptySet()
+    private var selfId: Uuid? = null
+    private var zoom: MinimapZoom = MinimapZoom.MEDIUM
+    private var waypoint: Waypoint? = initialWaypoint
+
+    private val canvas = MinimapCanvas()
+    private val statusLabel = JLabel(MINIMAP_NOT_CONNECTED_LINE)
+    private val waypointRowLabel = JLabel(MINIMAP_WAYPOINT_EMPTY_LINE)
+    private val clearWaypointButton = JButton("Clear waypoint")
+    private val teleportWaypointButton = JButton("Teleport to waypoint").apply {
+        isEnabled = false
+        toolTipText = MINIMAP_TELEPORT_UNAVAILABLE_LINE
+    }
+    private val slurlField = JTextField("secondlife://Region/128/128/30", 28)
+    private val setFromLinkButton = JButton("Set waypoint from link")
+    private val markersModel = DefaultListModel<String>()
+    private val markersList = JList(markersModel).apply {
+        selectionMode = ListSelectionModel.SINGLE_SELECTION
+    }
+
+    init {
+        layout = BoxLayout(this, BoxLayout.Y_AXIS)
+        border = BorderFactory.createEmptyBorder(6, 6, 6, 6)
+
+        val titleLabel = JLabel("MINIMAP — MAP · 1030")
+        titleLabel.font = titleLabel.font.deriveFont(Font.BOLD, 13f)
+        add(titleLabel)
+
+        canvas.preferredSize = Dimension(MINIMAP_SIZE_PX, MINIMAP_SIZE_PX)
+        canvas.maximumSize = Dimension(MINIMAP_SIZE_PX, MINIMAP_SIZE_PX)
+        canvas.alignmentX = LEFT_ALIGNMENT
+        add(canvas)
+
+        val zoomRow = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT))
+        zoomRow.alignmentX = LEFT_ALIGNMENT
+        val zoomGroup = ButtonGroup()
+        for (level in MinimapZoom.entries) {
+            val button = JToggleButton(level.name).apply {
+                isSelected = level == zoom
+                toolTipText = "Span ${level.spanMetres.toInt()} m"
+                addActionListener {
+                    zoom = level
+                    refreshAll()
+                }
+            }
+            zoomGroup.add(button)
+            zoomRow.add(button)
+        }
+        val rotateButton = JToggleButton("ROTATE").apply {
+            isEnabled = false
+            toolTipText = MINIMAP_ROTATE_UNAVAILABLE_LINE
+        }
+        zoomRow.add(rotateButton)
+        zoomRow.add(JLabel(MINIMAP_ROTATE_UNAVAILABLE_LINE))
+        add(zoomRow)
+        add(statusLabel)
+
+        val waypointRow = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT))
+        waypointRow.alignmentX = LEFT_ALIGNMENT
+        waypointRow.add(waypointRowLabel)
+        waypointRow.add(clearWaypointButton)
+        waypointRow.add(teleportWaypointButton)
+        add(waypointRow)
+
+        clearWaypointButton.addActionListener {
+            clearWaypoint()
+            onStatus("Waypoint cleared.")
+        }
+        teleportWaypointButton.addActionListener {
+            // Claim-gated and disabled — this arm is unreachable from
+            // the UI; it exists so a future enable cannot silently
+            // fall through to a synthesised teleport.
+            onStatus(MINIMAP_TELEPORT_UNAVAILABLE_LINE)
+        }
+
+        val slurlRow = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT))
+        slurlRow.alignmentX = LEFT_ALIGNMENT
+        slurlRow.add(JLabel("SLURL:"))
+        slurlRow.add(slurlField)
+        slurlRow.add(setFromLinkButton)
+        add(slurlRow)
+        setFromLinkButton.addActionListener { setWaypointFromSlurl(slurlField.text) }
+        slurlField.addActionListener { setWaypointFromSlurl(slurlField.text) }
+
+        val markersTitle = JLabel("MARKERS")
+        markersTitle.font = markersTitle.font.deriveFont(Font.BOLD, 12f)
+        markersTitle.alignmentX = LEFT_ALIGNMENT
+        add(markersTitle)
+        val markersScroll = JScrollPane(markersList)
+        markersScroll.alignmentX = LEFT_ALIGNMENT
+        add(markersScroll)
+
+        val footnote = JLabel(
+            "<html>$MINIMAP_MUTED_DOT_LINE<br>$MINIMAP_PARTY_UNAVAILABLE_LINE<br>" +
+                "$MINIMAP_PING_PINS_UNAVAILABLE_LINE</html>",
+        )
+        footnote.alignmentX = LEFT_ALIGNMENT
+        add(footnote)
+
+        canvas.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(e: MouseEvent) {
+                onCanvasTap(e.x.toDouble(), e.y.toDouble())
+            }
+        })
+
+        refreshAll()
+    }
+
+    /** The live self position in region metres, or null while disconnected. */
+    private fun selfPosition(): Triple<Float, Float, Float>? {
+        val pos = region?.position ?: return null
+        if (pos.size < 3) return null
+        return Triple(pos[0], pos[1], pos[2])
+    }
+
+    /** Whether this grid serves map tiles (spec §4.6) — SL grids only. */
+    private fun hasMapTiles(): Boolean = gridKey == "agni" || gridKey == "aditi"
+
+    fun updateRegion(next: RegionInfo?) {
+        region = next
+        refreshAll()
+    }
+
+    fun updateNearby(next: List<NearbyAvatar>, nextSelfId: Uuid?) {
+        nearby = next
+        selfId = nextSelfId
+        refreshAll()
+    }
+
+    fun updateFriends(friends: List<Friend>) {
+        friendIds = friends.map { it.id }.toSet()
+        refreshAll()
+    }
+
+    /** Set the waypoint (persisted) and refresh. */
+    fun setWaypoint(next: Waypoint) {
+        waypoint = next
+        WaypointStore.save(next, gridKey, username)
+        refreshAll()
+    }
+
+    fun clearWaypoint() {
+        waypoint = null
+        WaypointStore.save(null, gridKey, username)
+        refreshAll()
+    }
+
+    /** The chat-link set path (spec §6.2) in bridge form: the SLURL field. */
+    fun setWaypointFromSlurl(text: String): Boolean {
+        val target = parseSlurlTarget(text)
+        if (target == null) {
+            onStatus(MINIMAP_SLURL_BAD_LINE)
+            return false
+        }
+        val current = region
+        val sameRegion = current?.name?.equals(target.regionName, ignoreCase = true) == true
+        val waypoint = if (sameRegion && current != null) {
+            Waypoint(target.regionName, current.handle, target.x, target.y, target.z, WaypointSource.CHAT_LINK)
+        } else {
+            // Cross-region, name only: no handle exists until a
+            // MapBlockReply lookup resolves the name (no lp_map_lookup
+            // in the bridge) — the row says the lookup is pending and
+            // no distance or bearing is invented (spec §6.3).
+            Waypoint(target.regionName, WAYPOINT_UNKNOWN_HANDLE, target.x, target.y, target.z, WaypointSource.CHAT_LINK)
+        }
+        setWaypoint(waypoint)
+        onStatus("Waypoint set: ${formatWaypointRow(waypoint, selfPosition()?.first?.toDouble(), selfPosition()?.second?.toDouble(), region?.handle)}")
+        return true
+    }
+
+    /** Map tap (spec §6.2): same-region only — the minimap shows only
+     * the current region, so a tap can never set a cross-region
+     * waypoint. Double-click sets the waypoint only (spec §6.4) — the
+     * teleport half waits on the direct-handle verb. */
+    fun onCanvasTap(tapPx: Double, tapPy: Double) {
+        val self = selfPosition()
+        if (self == null || region == null) {
+            onStatus("Connect first — the minimap needs your position.")
+            return
+        }
+        val point = minimapTapToRegion(tapPx, tapPy, self.first.toDouble(), self.second.toDouble(), zoom.spanMetres, MINIMAP_SIZE_PX)
+        if (point == null) {
+            onStatus("Tap inside the minimap circle to set a waypoint.")
+            return
+        }
+        val current = region!!
+        setWaypoint(
+            Waypoint(current.name, current.handle, point.first.toFloat(), point.second.toFloat(), self.third, WaypointSource.MAP_TAP),
+        )
+        onStatus("Waypoint set: ${formatWaypointRow(waypoint!!, self.first.toDouble(), self.second.toDouble(), current.handle)}")
+    }
+
+    /** The 1 s poll (spec §4.7): waypoint arrival + marker refresh. */
+    fun tick() {
+        val current = waypoint
+        val self = selfPosition()
+        if (current != null && self != null && region != null &&
+            current.regionHandle != WAYPOINT_UNKNOWN_HANDLE &&
+            current.regionHandle == region!!.handle
+        ) {
+            val dist = distanceMetres(
+                (current.x - self.first).toDouble(),
+                (current.y - self.second).toDouble(),
+            )
+            if (waypointArrived(dist)) {
+                clearWaypoint()
+                onStatus("Arrived at waypoint — cleared.")
+                return
+            }
+        }
+        refreshAll()
+    }
+
+    /** Rebuild the status line, waypoint row and MARKERS list from live state. */
+    fun refreshAll() {
+        val self = selfPosition()
+        val currentRegion = region
+        statusLabel.text = when {
+            currentRegion == null -> MINIMAP_NOT_CONNECTED_LINE
+            !hasMapTiles() -> "live minimap · span ${zoom.spanMetres.toInt()} m · north-up · $MINIMAP_VECTOR_GRID_LINE"
+            else -> "live minimap · span ${zoom.spanMetres.toInt()} m · north-up"
+        }
+        val current = waypoint
+        waypointRowLabel.text = if (current == null) {
+            MINIMAP_WAYPOINT_EMPTY_LINE
+        } else {
+            formatWaypointRow(current, self?.first?.toDouble(), self?.second?.toDouble(), currentRegion?.handle)
+        }
+        clearWaypointButton.isEnabled = current != null
+        teleportWaypointButton.isEnabled = false
+
+        markersModel.clear()
+        if (currentRegion == null || self == null) {
+            markersModel.addElement(MINIMAP_NOT_CONNECTED_LINE)
+        } else {
+            val selfRow = "YOU — here · SELF"
+            markersModel.addElement(selfRow)
+            val sorted = nearby.filter { it.id != selfId }.sortedBy { it.distance ?: Double.MAX_VALUE }
+            for (avatar in sorted) {
+                val kind = markerKindFor(avatar.id, selfId, friendIds, emptySet())
+                val dx = (avatar.x - self.first).toDouble()
+                val dy = (avatar.y - self.second).toDouble()
+                val dist = distanceMetres(dx, dy)
+                val brg = bearingDegrees(dx, dy)
+                val name = avatar.name?.takeIf { it.isNotBlank() } ?: avatar.id.toString()
+                markersModel.addElement(
+                    formatMarkerRow(name, kind, dist, brg, avatar.z - self.third.toInt()),
+                )
+            }
+            current?.let {
+                markersModel.addElement(
+                    formatWaypointRow(it, self.first.toDouble(), self.second.toDouble(), currentRegion.handle),
+                )
+            }
+        }
+        canvas.repaint()
+    }
+
+    /** The 300×300 live canvas: vector background, markers, waypoint + bearing line. */
+    private inner class MinimapCanvas : JPanel() {
+        override fun paintComponent(g: Graphics) {
+            super.paintComponent(g)
+            val g2 = g as Graphics2D
+            g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            val size = MINIMAP_SIZE_PX
+            // Vector background (spec §4.6): water colour + border + name label.
+            g2.color = MINIMAP_WATER_COLOR
+            g2.fillRect(0, 0, size, size)
+            g2.color = Color.WHITE
+            g2.drawRect(0, 0, size - 1, size - 1)
+            val currentRegion = region
+            val self = selfPosition()
+            if (currentRegion == null || self == null) {
+                g2.color = Color.WHITE
+                g2.drawString(MINIMAP_NOT_CONNECTED_LINE, 12, size / 2)
+                return
+            }
+            g2.color = Color.WHITE
+            g2.drawString(currentRegion.name ?: "Unknown region", 8, 16)
+            val centre = size / 2.0
+            // Edge circle (spec §5.5).
+            g2.drawOval(0, 0, size, size)
+            // Waypoint bearing line first (under the markers).
+            val current = waypoint
+            if (current != null) {
+                drawWaypoint(g2, current, self, currentRegion.handle, centre)
+            }
+            // Nearby markers.
+            for (avatar in nearby) {
+                if (avatar.id == selfId) continue
+                val kind = markerKindFor(avatar.id, selfId, friendIds, emptySet())
+                val point = minimapPoint(
+                    self.first.toDouble(), self.second.toDouble(),
+                    avatar.x.toDouble(), avatar.y.toDouble(), zoom.spanMetres, size,
+                )
+                drawMarker(g2, point, kind, avatar.z - self.third.toInt())
+            }
+            // Self marker: filled circle + white ring + YOU (spec §5.1, M2 plain dot).
+            val selfColor = AccessibilityCues.PRESET_SELF
+            g2.color = selfColor
+            g2.fillOval(centre.toInt() - 6, centre.toInt() - 6, 12, 12)
+            g2.color = Color.WHITE
+            g2.stroke = BasicStroke(1.5f)
+            g2.drawOval(centre.toInt() - 6, centre.toInt() - 6, 12, 12)
+            g2.drawString("YOU", centre.toInt() + 9, centre.toInt() + 4)
+        }
+
+        private fun drawWaypoint(
+            g2: Graphics2D,
+            waypoint: Waypoint,
+            self: Triple<Float, Float, Float>,
+            currentHandle: Long,
+            centre: Double,
+        ) {
+            val size = MINIMAP_SIZE_PX
+            if (waypoint.regionHandle == WAYPOINT_UNKNOWN_HANDLE) return // name only: no line, no dot (§6.3)
+            if (waypoint.regionHandle == currentHandle) {
+                val point = minimapPoint(
+                    self.first.toDouble(), self.second.toDouble(),
+                    waypoint.x.toDouble(), waypoint.y.toDouble(), zoom.spanMetres, size,
+                )
+                // Bearing line from the self marker to the waypoint.
+                g2.color = Color.YELLOW
+                g2.stroke = BasicStroke(1.5f)
+                g2.drawLine(centre.toInt(), centre.toInt(), point.px.toInt(), point.py.toInt())
+                drawFlag(g2, point.px.toInt(), point.py.toInt())
+                val dist = distanceMetres(
+                    (waypoint.x - self.first).toDouble(), (waypoint.y - self.second).toDouble(),
+                )
+                val brg = bearingDegrees(
+                    (waypoint.x - self.first).toDouble(), (waypoint.y - self.second).toDouble(),
+                )
+                g2.color = Color.WHITE
+                g2.drawString("${formatDistance(dist)} · ${"%.0f".format(brg)}°", point.px.toInt() + 8, point.py.toInt())
+            } else {
+                // Cross-region: region bearing line to the edge circle, never a dot (§6.3).
+                val brg = regionBearingDegrees(currentHandle, waypoint.regionHandle)
+                val rad = Math.toRadians(brg)
+                val ex = centre + sin(rad) * centre
+                val ey = centre - cos(rad) * centre
+                g2.color = Color.YELLOW
+                g2.stroke = BasicStroke(1.5f)
+                g2.drawLine(centre.toInt(), centre.toInt(), ex.toInt(), ey.toInt())
+                g2.color = Color.WHITE
+                g2.drawString(waypoint.regionName ?: "Unknown region", ex.toInt() - 30, ey.toInt() - 6)
+            }
+        }
+
+        /** Waypoint flag glyph: a pole with a triangular flag. */
+        private fun drawFlag(g2: Graphics2D, x: Int, y: Int) {
+            g2.color = Color.YELLOW
+            g2.stroke = BasicStroke(2f)
+            g2.drawLine(x, y, x, y - 14)
+            val flag = java.awt.Polygon(
+                intArrayOf(x, x + 12, x),
+                intArrayOf(y - 14, y - 10, y - 6),
+                3,
+            )
+            g2.fillPolygon(flag)
+        }
+
+        /** One marker: shape by kind, never colour-only (spec §5). */
+        private fun drawMarker(g2: Graphics2D, point: MinimapPoint, kind: MarkerKind, dzMetres: Int) {
+            val x = point.px.toInt()
+            val y = point.py.toInt()
+            val alt = altitudeMark(dzMetres)
+            if (point.clamped) {
+                // Edge arrow: triangle pointing outward + distance label (§5.5).
+                val cx = MINIMAP_SIZE_PX / 2.0
+                val dx = point.px - cx
+                val dy = point.py - cx
+                val len = sqrt(dx * dx + dy * dy).coerceAtLeast(1.0)
+                val ux = dx / len
+                val uy = dy / len
+                val px = (x - ux * 8).toInt()
+                val py = (y - uy * 8).toInt()
+                val tri = java.awt.Polygon(
+                    intArrayOf(x, (px + (-uy * 6).toInt()), (px + (uy * 6).toInt())),
+                    intArrayOf(y, (py + (ux * 6).toInt()), (py - (ux * 6).toInt())),
+                    3,
+                )
+                g2.color = markerColor(kind)
+                g2.fillPolygon(tri)
+                g2.color = Color.WHITE
+                g2.drawString(alt, x + 8, y)
+                return
+            }
+            when (kind) {
+                MarkerKind.FRIEND -> {
+                    g2.color = markerColor(kind)
+                    g2.fillOval(x - 5, y - 5, 10, 10)
+                }
+                MarkerKind.OTHER -> {
+                    g2.color = markerColor(kind)
+                    val diamond = java.awt.Polygon(
+                        intArrayOf(x, x + 6, x, x - 6),
+                        intArrayOf(y - 6, y, y + 6, y),
+                        4,
+                    )
+                    g2.drawPolygon(diamond)
+                }
+                MarkerKind.PARTY -> {
+                    // Double ring (spec §5.4). The LEADER word tag is NOT
+                    // drawn here: the panel holds no party snapshot, so
+                    // it cannot know the leader — the tag arrives with
+                    // the party snapshot (U-78).
+                    g2.color = markerColor(kind)
+                    g2.fillOval(x - 5, y - 5, 10, 10)
+                    g2.color = Color.WHITE
+                    g2.drawOval(x - 8, y - 8, 16, 16)
+                }
+                MarkerKind.SELF -> {
+                    g2.color = markerColor(kind)
+                    g2.fillOval(x - 5, y - 5, 10, 10)
+                }
+            }
+            if (alt.isNotEmpty()) {
+                g2.color = Color.WHITE
+                g2.drawString(alt, x + 8, y - 6)
+            }
+        }
+
+        /** The U-74 cue colour for a kind — the shape carries the
+         * distinction; the colour only reinforces it (K-M44-1). */
+        private fun markerColor(kind: MarkerKind): Color = when (kind) {
+            MarkerKind.SELF -> AccessibilityCues.PRESET_SELF
+            MarkerKind.FRIEND -> AccessibilityCues.PRESET_SELF
+            MarkerKind.OTHER -> AccessibilityCues.PRESET_OTHER_AVATAR
+            MarkerKind.PARTY -> AccessibilityCues.PRESET_SELF
+        }
+    }
+}

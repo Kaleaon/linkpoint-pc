@@ -4675,6 +4675,7 @@ object SelfTest {
             languageStatusGridLine(true) == "The grid is told now." &&
                 languageStatusGridLine(false) == "The grid is told when you connect.")
 
+        runMinimapChecks()
         runU65Checks()
 
         println("================================")
@@ -4686,6 +4687,175 @@ object SelfTest {
             1
         }
     }
+    /** The U-79 checks (mirror cycle 44) — the live minimap + waypoint
+     * slot in bridge form. Pure functions + the per-account waypoint
+     * store only; the panel itself is compile-verified and its live
+     * behaviour is Joe-gated (no display on this VM). Vectors T1–T16
+     * from u79-shell-spec.md §14 (T5 is the core's CoarseLocation
+     * decode, base-owned — not re-checked here). */
+    private fun runMinimapChecks() {
+        // T1 — north-up mapping (200 px canvas, span 256 m, self 128,128).
+        val t1a = minimapPoint(128.0, 128.0, 192.0, 64.0, 256f, 200)
+        check("minimap: T1 north-up maps (192,64) to (150,150)",
+            abs(t1a.px - 150.0) < 0.001 && abs(t1a.py - 150.0) < 0.001 && !t1a.clamped)
+        val t1b = minimapPoint(128.0, 128.0, 128.0, 192.0, 256f, 200)
+        check("minimap: T1 south marker (128,192) lands at (100,50) — the y-flip",
+            abs(t1b.px - 100.0) < 0.001 && abs(t1b.py - 50.0) < 0.001 && !t1b.clamped)
+        val t1c = minimapPoint(128.0, 128.0, 128.0, 128.0, 256f, 200)
+        check("minimap: T1 self is centred (100,100)",
+            abs(t1c.px - 100.0) < 0.001 && abs(t1c.py - 100.0) < 0.001)
+
+        // T2 — rotate-with-heading (M3 transform, recorded now).
+        val (r90x, r90y) = rotateOffset(0.0, 64.0, 90.0)
+        check("minimap: T2 heading 90° puts the north marker screen-right",
+            abs(r90x - 64.0) < 0.001 && abs(r90y) < 0.001)
+        val (r180x, r180y) = rotateOffset(0.0, 64.0, 180.0)
+        check("minimap: T2 heading 180° puts the north marker screen-bottom",
+            abs(r180x) < 0.001 && abs(r180y + 64.0) < 0.001)
+        val (r0x, r0y) = rotateOffset(0.0, 64.0, 0.0)
+        check("minimap: T2 heading 0° leaves the north marker unchanged",
+            abs(r0x) < 0.001 && abs(r0y - 64.0) < 0.001)
+
+        // T3 — zoom + edge clamp (span 64 m, canvas 200 px).
+        val t3far = minimapPoint(128.0, 128.0, 228.0, 128.0, 64f, 200)
+        check("minimap: T3 marker 100 m east clamps to the edge circle (200,100)",
+            t3far.clamped && abs(t3far.px - 200.0) < 0.001 && abs(t3far.py - 100.0) < 0.001)
+        val t3near = minimapPoint(128.0, 128.0, 148.0, 128.0, 64f, 200)
+        check("minimap: T3 marker 20 m east stays unclamped at (162.5,100)",
+            !t3near.clamped && abs(t3near.px - 162.5) < 0.001 && abs(t3near.py - 100.0) < 0.001)
+        check("minimap: T3 edge label is whole metres (100 m)",
+            formatEdgeLabel(100.0) == "100 m")
+
+        // T4 — waypoint bearing/distance.
+        check("minimap: T4 (128,128)->(200,200) is 101.82 m at 45° NE",
+            abs(distanceMetres(72.0, 72.0) - 101.82) < 0.01 &&
+                abs(bearingDegrees(72.0, 72.0) - 45.0) < 0.001 &&
+                directionWord(45.0) == "NE")
+        check("minimap: T4 due west is 270°",
+            abs(bearingDegrees(-10.0, 0.0) - 270.0) < 0.001 && directionWord(270.0) == "W")
+        check("minimap: T4 direction words cover all eight winds",
+            directionWord(0.0) == "N" && directionWord(90.0) == "E" &&
+                directionWord(135.0) == "SE" && directionWord(180.0) == "S" &&
+                directionWord(225.0) == "SW" && directionWord(315.0) == "NW")
+
+        // T6 — region handle math.
+        check("minimap: T6 block (1000,1000) handles to 1099511628032000",
+            regionHandle(1000, 1000) == 1099511628032000L)
+        check("minimap: T6 block (0,0) handles to 0 and round-trips",
+            regionHandle(0, 0) == 0L && regionGridCoords(1099511628032000L) == (1000L to 1000L))
+
+        // T7 — waypoint arrival + altitude marks.
+        check("minimap: T7 3.61 m is arrival, 5 m is not",
+            waypointArrived(3.61) && !waypointArrived(5.0))
+        check("minimap: T7 altitude marks are ^ above +10 m, v below −10 m, plain inside",
+            altitudeMark(12) == "^" && altitudeMark(-15) == "v" && altitudeMark(5) == "" &&
+                altitudeMark(10) == "^" && altitudeMark(-10) == "v")
+
+        // Zoom spans (spec §4.2) + default MEDIUM.
+        check("minimap: zoom spans are CLOSE 64 / MEDIUM 128 / FAR 256 m",
+            MinimapZoom.CLOSE.spanMetres == 64f && MinimapZoom.MEDIUM.spanMetres == 128f &&
+                MinimapZoom.FAR.spanMetres == 256f)
+
+        // T8 — waypoint row states.
+        val wp = Waypoint("Da Boom", regionHandle(1000, 1000), 200f, 200f, 25f, WaypointSource.MAP_TAP, 0L)
+        check("minimap: T8 empty waypoint line is the honest empty state",
+            MINIMAP_WAYPOINT_EMPTY_LINE.startsWith("No waypoint"))
+        val rowSame = formatWaypointRow(wp, 128.0, 128.0, regionHandle(1000, 1000))
+        check("minimap: T8 same-region row carries coords + distance + bearing",
+            rowSame == "WAYPOINT · Da Boom 200, 200, 25 · 101.82 m · 45°", rowSame)
+        check("minimap: T8 teleport-to-waypoint honest line names the claim gate",
+            MINIMAP_TELEPORT_UNAVAILABLE_LINE.contains("direct-handle verb"))
+
+        // T9 — map-tap set (inverse mapping) + out-of-circle refusal.
+        val tap = minimapTapToRegion(150.0, 150.0, 128.0, 128.0, 256f, 200)
+        check("minimap: T9 tap at (150,150) sets region-local (192,64)",
+            tap != null && abs(tap.first - 192.0) < 0.001 && abs(tap.second - 64.0) < 0.001)
+        check("minimap: T9 a tap outside the edge circle sets nothing",
+            minimapTapToRegion(199.0, 199.0, 128.0, 128.0, 256f, 200) == null)
+
+        // T10 — chat-link set (SLURL parse, teleport spec §4.1).
+        val slurl = parseSlurlTarget("secondlife://Da%20Boom/200/200/25")
+        check("minimap: T10 SLURL parses region + coords with %20 decoded",
+            slurl == SlurlTarget("Da Boom", 200f, 200f, 25f))
+        val slurlPlus = parseSlurlTarget("secondlife://Da+Boom/128/128/30")
+        check("minimap: T10 + decodes to a space in the region name",
+            slurlPlus?.regionName == "Da Boom")
+        val slurlBare = parseSlurlTarget("secondlife://Hollywood")
+        check("minimap: T10 a bare region SLURL defaults to 128/128/30",
+            slurlBare == SlurlTarget("Hollywood", 128f, 128f, 30f))
+        val slurlMaps = parseSlurlTarget("https://maps.secondlife.com/secondlife/Da%20Boom/200/200/25")
+        check("minimap: T10 the maps.secondlife.com form parses",
+            slurlMaps == SlurlTarget("Da Boom", 200f, 200f, 25f))
+        check("minimap: T10 an empty region, bad coords and extra segments are refused",
+            parseSlurlTarget("secondlife:///128/128/30") == null &&
+                parseSlurlTarget("secondlife://Region/abc/128/30") == null &&
+                parseSlurlTarget("secondlife://Region/128/128/30/extra") == null &&
+                parseSlurlTarget("not a slurl") == null)
+
+        // Cross-region waypoint rows (spec §6.3).
+        val crossHandle = regionHandle(1001, 1000)
+        val rowCross = formatWaypointRow(wp, 128.0, 128.0, crossHandle)
+        check("minimap: cross-region row shows region-to-region distance + bearing, never a dot",
+            rowCross == "WAYPOINT · Da Boom · 256.00 m · 270°", rowCross)
+        val nameOnly = Waypoint("Elsewhere", WAYPOINT_UNKNOWN_HANDLE, 200f, 200f, 25f, WaypointSource.CHAT_LINK, 0L)
+        check("minimap: name-only waypoint row says the lookup is pending, invents no distance",
+            formatWaypointRow(nameOnly, 128.0, 128.0, crossHandle).contains("region lookup pending"))
+
+        // T12/T13 — marker kinds + party gating (U-78 §9).
+        val selfId = Uuid.fromString("11111111-1111-1111-1111-111111111111")
+        val friendId = Uuid.fromString("22222222-2222-2222-2222-222222222222")
+        val strangerId = Uuid.fromString("33333333-3333-3333-3333-333333333333")
+        check("minimap: T12/T13 kind resolution is self, then party, then friend, then other",
+            markerKindFor(selfId, selfId, setOf(friendId), emptySet()) == MarkerKind.SELF &&
+                markerKindFor(friendId, selfId, setOf(friendId), setOf(friendId)) == MarkerKind.PARTY &&
+                markerKindFor(friendId, selfId, setOf(friendId), emptySet()) == MarkerKind.FRIEND &&
+                markerKindFor(strangerId, selfId, setOf(friendId), emptySet()) == MarkerKind.OTHER)
+        check("minimap: T13 party located only with rightsHas 3 (online + see-on-map)",
+            partyMemberLocated(3) && !partyMemberLocated(1) && !partyMemberLocated(2) &&
+                !partyMemberLocated(0) && !partyMemberLocated(7 - 3))
+
+        // T14 — muted dots (proposed default dim; claim decides — the
+        // bridge renders normally in M2 and says so).
+        check("minimap: T14 muted-avatar dots carry the honest U-79-core line",
+            MINIMAP_MUTED_DOT_LINE == "Muted-avatar dots arrive with the U-79 core.")
+
+        // T15 — text-mode MARKERS rows.
+        check("minimap: T15 marker row is name — distance · bearing direction · kind",
+            formatMarkerRow("Some Resident", MarkerKind.FRIEND, 42.0, 45.0, 0) ==
+                "Some Resident — 42.00 m away · 45° NE · FRIEND")
+        check("minimap: T15 altitude marks ride the marker row",
+            formatMarkerRow("High Resident", MarkerKind.OTHER, 10.0, 0.0, 12).startsWith("High Resident^"))
+
+        // T16 — rotate disabled in M2.
+        check("minimap: T16 rotate honest line names the missing heading source",
+            MINIMAP_ROTATE_UNAVAILABLE_LINE.contains("no heading source yet"))
+
+        // Waypoint store: round-trip + fail-safe parse (temp dir only).
+        val storeDir = java.nio.file.Files.createTempDirectory("linkpoint-waypoint-selftest").toFile()
+        try {
+            WaypointStore.save(wp, "agni", "Selftest Resident", storeDir)
+            val loaded = WaypointStore.load("agni", "Selftest Resident", storeDir)
+            check("minimap: waypoint store round-trips through the per-account file",
+                loaded == wp)
+            check("minimap: waypoint file carries the v1 header",
+                WaypointStore.waypointFile("agni", "Selftest Resident", storeDir).readText()
+                    .startsWith(WaypointStore.FILE_HEADER))
+            WaypointStore.save(null, "agni", "Selftest Resident", storeDir)
+            check("minimap: clearing a waypoint deletes its file",
+                !WaypointStore.waypointFile("agni", "Selftest Resident", storeDir).exists() &&
+                    WaypointStore.load("agni", "Selftest Resident", storeDir) == null)
+            check("minimap: corrupt waypoint text fails safe to no waypoint",
+                WaypointStore.parse("not a waypoint file") == null &&
+                    WaypointStore.parse("# linkpoint-waypoint v1\nregion_handle=nope\nx=1\ny=2\nz=3\nsource=MAP_TAP\n") == null &&
+                    WaypointStore.parse("# linkpoint-waypoint v1\nregion_handle=1\nx=1\ny=2\nz=3\nsource=NOPE\n") == null &&
+                    WaypointStore.parse(null) == null)
+            check("minimap: a missing waypoint file loads as no waypoint",
+                WaypointStore.load("agni", "Nobody Here", storeDir) == null)
+        } finally {
+            storeDir.deleteRecursively()
+        }
+    }
+
     /** The U-65 checks (mirror cycle 30) — a separate function because run() hit the JVM 64 KB method limit. */
     private fun runU65Checks() {
         // ---- U-65 Omnifilter + CmdLine (mirror cycle 30) ----
