@@ -12,6 +12,7 @@ import app.linkpoint.core.login.LoginClient
 import app.linkpoint.core.login.LoginFailure
 import app.linkpoint.core.login.LoginRequest
 import app.linkpoint.core.login.LoginResult
+import app.linkpoint.core.mode.ViewerMode
 import app.linkpoint.core.macro.MacroSettings
 import app.linkpoint.core.macro.MacroSource
 import app.linkpoint.core.model.ChatEntry
@@ -713,6 +714,21 @@ class SessionWindow(
     private val gamepadGateLabel = JLabel("Gamepad: region gate not checked yet — it is read at login.")
     private var gameControlBridge: GameControlBridge? = null
 
+    // Simplified / onboarding mode (design §14 U-56, mirror cycle 61):
+    // the Settings section's mode picker + readouts. The mode itself
+    // lives in the session (core ViewerModeState, loaded from the
+    // per-account file before the tabs are built in show()); the combo
+    // flips it live on Apply (the core re-sends AgentUpdate at once
+    // when connected — D56.6) while the menu layout applies at the
+    // next login (Scenegate: at startup). `modeFirstLoginLabel` shows
+    // the grid's first_login flag after connect — a DIFFERENT flag from
+    // install first-run, never conflated (D56.3).
+    private val modeBox = JComboBox(arrayOf("Simplified", "Extended"))
+    private val modeApplyButton = JButton("Apply viewer mode")
+    private val modeFirstRunLabel = JLabel(" ")
+    private val modeDefaultsLabel = JLabel(" ")
+    private val modeFirstLoginLabel = JLabel(" ")
+
     // Animesh line on the Nearby tab (U-58): the bridge app's form of the
     // U-57 warning-bar animesh line — how many animated objects are in
     // this region and what they cost as control avatars. The bridge app
@@ -905,6 +921,17 @@ class SessionWindow(
     private var voiceEngine: WebRtcVoiceEngine? = null
 
     fun show() {
+        // U-56: load the per-account viewer mode BEFORE the tabs are
+        // built — the Scenegate menu trim (Messages / Friends / Groups
+        // hidden in Simplified) is a layout decision made at launch,
+        // and the Settings section below reads the loaded state. A
+        // missing file loads the fresh default (Simplified, first run
+        // pending); a corrupt file fails open to Extended (D56.2).
+        // The first-run flag is cleared by connect() and persisted
+        // after login in collectSession(); the mode itself is never
+        // touched by that transition (D56.3).
+        session.loadViewerMode(ViewerModeStore.readText(gridKey, AppConfig.load().username))
+
         // ---- Local chat tab -------------------------------------------------
         localChatPane.isEditable = false
         val sayRow = JPanel(BorderLayout())
@@ -970,7 +997,10 @@ class SessionWindow(
         imLeft.add(newImRow, BorderLayout.SOUTH)
         imLeft.preferredSize = Dimension(280, 0)
         val imTab = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, imLeft, imRight)
-        tabs.addTab("Messages", imTab)
+        // U-56: the Scenegate Communicate trim — Messages is hidden in
+        // Simplified mode, shown in Extended. The panel is still built
+        // (same cost as today); only the tab is omitted.
+        if (session.viewerMode.value.mode == ViewerMode.Extended) tabs.addTab("Messages", imTab)
 
         // ---- Friends tab ------------------------------------------------------
         friendsList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -1003,7 +1033,8 @@ class SessionWindow(
         val friendsTab = JPanel(BorderLayout())
         friendsTab.add(JScrollPane(friendsList), BorderLayout.CENTER)
         friendsTab.add(friendsSouth, BorderLayout.SOUTH)
-        tabs.addTab("Friends", friendsTab)
+        // U-56: the Scenegate Communicate trim — Friends is hidden in Simplified mode, shown in Extended.
+        if (session.viewerMode.value.mode == ViewerMode.Extended) tabs.addTab("Friends", friendsTab)
 
         // ---- Nearby tab --------------------------------------------------------
         nearbyList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -1115,7 +1146,8 @@ class SessionWindow(
         val groupsSplit = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, groupsLeft, groupRight)
         val groupsTab = JPanel(BorderLayout())
         groupsTab.add(groupsSplit, BorderLayout.CENTER)
-        tabs.addTab("Groups", groupsTab)
+        // U-56: the Scenegate Communicate trim — Groups is hidden in Simplified mode, shown in Extended.
+        if (session.viewerMode.value.mode == ViewerMode.Extended) tabs.addTab("Groups", groupsTab)
 
         // ---- Transactions tab -------------------------------------------------------
         transactionsList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -1719,6 +1751,41 @@ class SessionWindow(
         srow(108, gamepadGateLabel)
         srow(109, gamepadApplyButton)
         srow(110, JLabel("XInput only: build app/src/main/native/xinput-bridge.c on Windows for the linkpoint-xinput.dll — until then no controller is found. Collision rumble has no trigger yet (no collision event in the session)."))
+
+        // ---- Settings tab: simplified / onboarding mode (U-56, mirror cycle 61) ----
+        // The thirteenth Settings tab section — the mode picker over the
+        // live session (ViewerMode.kt). Simplified is the fresh-install
+        // default (Scenegate's default); the draw distance flips live
+        // on Apply (the core re-sends AgentUpdate at once when
+        // connected — D56.6, far 64 m Simplified / 128 m Extended)
+        // while the menu layout (Messages / Friends / Groups hidden in
+        // Simplified) applies at the next login — Scenegate selects
+        // the XUI tree at startup, and this window builds its tabs
+        // once. There is NO Build equivalent to hide in this bridge
+        // (no build UI exists here at all); Advanced / Develop / Admin
+        // equivalents (Automation, Text mode, Settings) stay visible
+        // in both modes, as in Scenegate. The first-person DEFAULT
+        // camera mode is U-61's job — the readout below shows only the
+        // camera TUNING the mode carries (D56.4), never a mode switch.
+        // The WinUI 3 Settings · 4030 MODE section translates this
+        // section at M3; the bridge is the parity reference.
+        val modeState = session.viewerMode.value
+        modeBox.selectedIndex = if (modeState.mode == ViewerMode.Simplified) 0 else 1
+        modeFirstRunLabel.text = formatFirstRunLine(modeState.firstRun)
+        modeDefaultsLabel.text = formatViewerModeDefaults(modeState.mode)
+        modeFirstLoginLabel.text = formatFirstLoginLine(session.loginFirstLogin.value)
+        val modeRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        modeRow.add(JLabel("Viewer mode:"))
+        modeRow.add(modeBox)
+        modeRow.add(modeApplyButton)
+        srow(111, JLabel("Simplified / onboarding mode (U-56)"))
+        srow(112, modeRow)
+        srow(113, modeFirstRunLabel)
+        srow(114, modeDefaultsLabel)
+        srow(115, modeFirstLoginLabel)
+        srow(116, JLabel("Apply flips the draw distance at once (AgentUpdate re-sent); the menu layout applies at next login. No Build tab exists in this bridge to hide; Automation / Text mode stay visible in both modes."))
+        modeApplyButton.addActionListener { applyViewerModeFromUi() }
+
         gamepadApplyButton.addActionListener { applyGamepadSettingsFromUi() }
         textScaleBox.addActionListener { applyAccessibilitySettingsFromUi() }
         colourblindBox.addActionListener { applyAccessibilitySettingsFromUi() }
@@ -2329,6 +2396,20 @@ class SessionWindow(
         appScope.launch {
             try {
                 session.connect(loginResult)
+                // U-56: connect() clears the first-run flag (D56.3) —
+                // persist the transition so the next start is no longer
+                // a first run. The mode itself is untouched by the
+                // transition and is never re-written here beyond the
+                // save. The grid's first_login flag is read into
+                // session.loginFirstLogin by the same call — refresh
+                // the mode section's line so the two flags are visible
+                // side by side, never conflated.
+                val modeAccount = AppConfig.load()
+                ViewerModeStore.save(session, gridKey, modeAccount.username)
+                SwingUtilities.invokeLater {
+                    modeFirstRunLabel.text = formatFirstRunLine(session.viewerMode.value.firstRun)
+                    modeFirstLoginLabel.text = formatFirstLoginLine(session.loginFirstLogin.value)
+                }
                 // U-51: the permanent Asset Blacklist loads AFTER login,
                 // from the shell's per-account file (connect() clears the
                 // properties store + derender store, never the blacklist
@@ -2786,6 +2867,26 @@ class SessionWindow(
         updated.save()
         gameControlBridge?.applySettings(updated.toGameControlSettings())
         statusLabel.text = "Gamepad settings saved for this account."
+    }
+
+    /**
+     * Applies the Settings mode pick to the live session (U-56).
+     * The core re-sends AgentUpdate immediately when connected, so
+     * the simulator re-streams at the new mode's draw distance at
+     * once (D56.6); the per-account file is written so the mode
+     * survives relog. The menu layout does NOT rebuild live — it
+     * applies at the next login, when the session window is built
+     * (Scenegate: the XUI tree is selected at startup).
+     */
+    private fun applyViewerModeFromUi() {
+        val mode = viewerModeFromLabel(modeBox.selectedItem as? String)
+        session.setViewerMode(mode)
+        val account = AppConfig.load()
+        ViewerModeStore.save(session, account.gridKey, account.username)
+        modeDefaultsLabel.text = formatViewerModeDefaults(mode)
+        modeFirstRunLabel.text = formatFirstRunLine(session.viewerMode.value.firstRun)
+        statusLabel.text = "Viewer mode ${viewerModeLabel(mode)} — draw distance " +
+            "${mode.defaults.drawDistanceMeters.toInt()} m live now; the menu layout applies at next login."
     }
 
     /** The active preset's current FoV line for the comfort-FOV row (the stored value, never the select's wish). */

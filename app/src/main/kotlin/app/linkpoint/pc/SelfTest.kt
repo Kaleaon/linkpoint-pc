@@ -54,6 +54,8 @@ import app.linkpoint.core.model.ConnectionState
 import app.linkpoint.core.net.AgentControl
 import app.linkpoint.core.mode.CameraOffset
 import app.linkpoint.core.mode.TextModeSettings
+import app.linkpoint.core.mode.ViewerMode
+import app.linkpoint.core.mode.ViewerModeState
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpResponse
 import app.linkpoint.core.net.Incoming
@@ -4734,6 +4736,7 @@ object SelfTest {
         runGameControlChecks()
         runAmblitChecks()
         runMaterialEditorChecks()
+        runViewerModeChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -6181,6 +6184,148 @@ object SelfTest {
                 edited.dirty == setOf(EditorField.METALLIC_FACTOR, EditorField.EMISSIVE_COLOR) &&
                     arrEq(floatArrayOf(0.1f, 0.2f, 0.3f), edited.material.emissive))
         }
+    }
+
+    /** The U-56 checks (mirror cycle 61) — Simplified / onboarding
+     * mode: the core parse + defaults + first-run rules (D56.1–D56.6,
+     * ported from the base's ViewerModeTest 9 + ModeSessionTest 5 +
+     * the first_login LoginTest vector), the bridge's per-account
+     * store round-trip (temp dir, deleted after), the session verbs
+     * through a real ViewerSession (stub Http — no network), the
+     * draw-distance flips (the value sendAgentUpdate passes as the
+     * far — ViewerSession.kt:6017), the first_login vs first-run
+     * separation, and the Scenegate menu trim mapped onto the
+     * bridge's tabs. No grid leg in this sandbox; the live leg is
+     * Joe-gated. */
+    private fun runViewerModeChecks() {
+        // ---- Parse (D56.2 — fails OPEN to Extended) ----
+        check("viewer-mode: parse simplified (exact)",
+            ViewerMode.parse("simplified") == ViewerMode.Simplified)
+        check("viewer-mode: parse is case-insensitive and trims whitespace",
+            ViewerMode.parse("  SIMPLIFIED  ") == ViewerMode.Simplified &&
+                ViewerMode.parse("Extended") == ViewerMode.Extended)
+        check("viewer-mode: parse null / empty / unknown fails open to Extended",
+            ViewerMode.parse(null) == ViewerMode.Extended &&
+                ViewerMode.parse("") == ViewerMode.Extended &&
+                ViewerMode.parse("banana") == ViewerMode.Extended &&
+                ViewerMode.parse("simplifiedx") == ViewerMode.Extended)
+        // ---- Fresh-install default (parse ≠ default, D56.2) ----
+        check("viewer-mode: fresh-install default is Simplified (NOT the parse rule)",
+            ViewerMode.DEFAULT_MODE == ViewerMode.Simplified &&
+                ViewerModeState.fresh() == ViewerModeState(ViewerMode.Simplified, true))
+        check("viewer-mode: parse of a missing mode line is Extended — the fresh default comes from loadViewerMode(null), never from parse",
+            ViewerModeState.parse("# linkpoint-viewer-mode v1\nfirst_run=true\n").mode == ViewerMode.Extended)
+        // ---- Defaults bundles (D56.1 + D56.4) ----
+        val simp = ViewerMode.Simplified.defaults
+        val ext = ViewerMode.Extended.defaults
+        check("viewer-mode: Simplified draw distance is 64 m (chosen, not a Scenegate fact)",
+            simp.drawDistanceMeters == 64f)
+        check("viewer-mode: Extended draw distance is 128 m (today's agentUpdate far default, unchanged)",
+            ext.drawDistanceMeters == 128f)
+        check("viewer-mode: Simplified camera tuning is Scenegate-faithful (avatar visible, (-2, 0, -0.4), scale 1.3)",
+            simp.firstPersonAvatarVisible &&
+                simp.cameraOffsetRearView == CameraOffset(-2.0f, 0.0f, -0.4f) &&
+                simp.cameraOffsetScale == 1.3f)
+        check("viewer-mode: Extended camera tuning is the official values (avatar hidden, (-3, 0, 0.75), scale 1.0)",
+            !ext.firstPersonAvatarVisible &&
+                ext.cameraOffsetRearView == CameraOffset(-3.0f, 0.0f, 0.75f) &&
+                ext.cameraOffsetScale == 1.0f)
+        // ---- Serialize / parse round-trip + corrupt-file behaviour (D56.5) ----
+        val freshText = ViewerModeState.fresh().serialize()
+        check("viewer-mode: fresh state serializes to the v1 format",
+            freshText == "# linkpoint-viewer-mode v1\nmode=simplified\nfirst_run=true\n")
+        check("viewer-mode: serialize/parse round-trips both modes",
+            ViewerModeState.parse(freshText) == ViewerModeState.fresh() &&
+                ViewerModeState.parse(ViewerModeState(ViewerMode.Extended, false).serialize()) ==
+                ViewerModeState(ViewerMode.Extended, false))
+        check("viewer-mode: parse tolerates comments, blank lines and unknown keys",
+            ViewerModeState.parse(
+                "# linkpoint-viewer-mode v1\n\nmode=extended\n# a comment\nunknown_key=yes\nfirst_run=false\n",
+            ) == ViewerModeState(ViewerMode.Extended, false))
+        check("viewer-mode: corrupt mode fails open to Extended, corrupt first_run fails safe to true",
+            ViewerModeState.parse("mode=banana\nfirst_run=maybe\n") ==
+                ViewerModeState(ViewerMode.Extended, true))
+        // ---- The bridge's per-account store (temp dir, deleted after) ----
+        val dir = java.nio.file.Files.createTempDirectory("lp-u56-").toFile()
+        try {
+            check("viewer-mode: per-account name uses the shared slug",
+                viewerModeFileName("agni", "Lyra Sunspire") == "viewer-mode-agni-lyra-sunspire.txt" &&
+                    viewerModeFileName("agni", "") == "viewer-mode-agni-unknown.txt")
+            check("viewer-mode: a missing file reads null — the normal first-run state",
+                ViewerModeStore.readText("agni", "Nobody Here", dir) == null)
+            // ---- Session verbs through the real ViewerSession (stub Http — no network is touched) ----
+            val stubHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    throw UnsupportedOperationException("selftest stub — no network")
+                override suspend fun post(
+                    url: String, body: ByteArray, contentType: String,
+                    headers: Map<String, String>, timeoutMs: Int,
+                ): HttpResponse = throw UnsupportedOperationException("selftest stub — no network")
+            }
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val session = ViewerSession(stubHttp, scope)
+            ViewerModeStore.loadInto(session, "agni", "Lyra Sunspire", dir)
+            check("viewer-mode: loadInto with no file gives the fresh default (Simplified, first run, far 64 m)",
+                session.viewerMode.value == ViewerModeState.fresh() &&
+                    session.drawDistanceMeters() == 64f)
+            check("viewer-mode: first_login starts null — separate from install first-run (D56.3)",
+                session.loginFirstLogin.value == null && session.viewerMode.value.firstRun)
+            ViewerModeStore.save(session, "agni", "Lyra Sunspire", dir)
+            check("viewer-mode: store save + read round-trips the fresh state text",
+                ViewerModeStore.readText("agni", "Lyra Sunspire", dir) == freshText)
+            session.setViewerMode(ViewerMode.Extended)
+            check("viewer-mode: setViewerMode flips to Extended — far 128 m (the agentUpdate value)",
+                session.viewerMode.value.mode == ViewerMode.Extended &&
+                    session.drawDistanceMeters() == 128f)
+            check("viewer-mode: a mode flip never touches the first-run flag",
+                session.viewerMode.value.firstRun)
+            session.setViewerMode(ViewerMode.Simplified)
+            check("viewer-mode: flip back to Simplified — far 64 m again",
+                session.viewerMode.value.mode == ViewerMode.Simplified &&
+                    session.drawDistanceMeters() == 64f)
+            ViewerModeStore.save(session, "agni", "Lyra Sunspire", dir)
+            val second = ViewerSession(stubHttp, scope)
+            ViewerModeStore.loadInto(second, "agni", "Lyra Sunspire", dir)
+            check("viewer-mode: a saved Extended state loads back as Extended on a new session",
+                run {
+                    second.setViewerMode(ViewerMode.Extended)
+                    ViewerModeStore.save(second, "agni", "Lyra Sunspire", dir)
+                    val third = ViewerSession(stubHttp, scope)
+                    ViewerModeStore.loadInto(third, "agni", "Lyra Sunspire", dir)
+                    third.viewerMode.value == ViewerModeState(ViewerMode.Extended, true)
+                })
+            check("viewer-mode: loadViewerMode with corrupt text fails open to Extended in-session",
+                run {
+                    val corrupt = ViewerSession(stubHttp, scope)
+                    corrupt.loadViewerMode("mode=banana\nfirst_run=maybe\n")
+                    corrupt.viewerMode.value == ViewerModeState(ViewerMode.Extended, true)
+                })
+            check("viewer-mode: viewerModeText serializes the live state for the file",
+                run {
+                    val probe = ViewerSession(stubHttp, scope)
+                    probe.loadViewerMode("mode=extended\nfirst_run=false\n")
+                    probe.viewerModeText() == "# linkpoint-viewer-mode v1\nmode=extended\nfirst_run=false\n"
+                })
+        } finally {
+            dir.deleteRecursively()
+        }
+        // ---- The Scenegate menu trim, mapped onto the bridge's tabs (F297.2) ----
+        check("viewer-mode: Simplified hides the Communicate tabs (Messages, Friends, Groups)",
+            viewerModeHiddenTabs(ViewerMode.Simplified) == listOf("Messages", "Friends", "Groups"))
+        check("viewer-mode: Extended hides nothing",
+            viewerModeHiddenTabs(ViewerMode.Extended).isEmpty())
+        // ---- Label helpers ----
+        check("viewer-mode: defaults line carries the draw distance and the camera tuning",
+            formatViewerModeDefaults(ViewerMode.Simplified).contains("64 m") &&
+                formatViewerModeDefaults(ViewerMode.Simplified).contains("(-2.00, 0.00, -0.40)") &&
+                formatViewerModeDefaults(ViewerMode.Extended).contains("128 m"))
+        check("viewer-mode: first-run line welcomes on a first run and settles after",
+            formatFirstRunLine(true).startsWith("First run — welcome") &&
+                formatFirstRunLine(false).startsWith("First run done"))
+        check("viewer-mode: first-login line keeps the grid flag separate from install first-run (null = not sent)",
+            formatFirstLoginLine(true).contains("yes") &&
+                formatFirstLoginLine(false).contains("no") &&
+                formatFirstLoginLine(null).contains("not sent by this grid"))
     }
 
     private fun runMinimapChecks() {
