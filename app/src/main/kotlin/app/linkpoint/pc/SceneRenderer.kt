@@ -1338,6 +1338,13 @@ class SceneRenderer(
         GL20.glUniform1f(litU["uUseWaterGlint"] ?: -1, 0f)
         GL20.glUniform1f(litU["uWaterUnderwater"] ?: -1, 0f)
         GL20.glUniform1i(litU["uTex"] ?: -1, 0)
+        // U-57: the visibility rank the core's decideRender consumes —
+        // self = 1, visible avatars 2, 3, 4… in per-frame draw order
+        // (RenderMode.kt's decideRender doc; the camera model is U-61,
+        // so the shell owns the rank). Only avatars that pass the
+        // distance cull above are counted — the rank is over the
+        // visible set, and a culled avatar never reaches the draw.
+        var avatarRank = 1
         for (item in items) {
             // Distance cull (design §6, mirror cycle 14): objects beyond
             // drawDistance from the camera eye are not drawn — the
@@ -1348,7 +1355,10 @@ class SceneRenderer(
             if (!LodUi.withinDrawDistance(kotlin.math.sqrt(distanceSq(item.pos, eye)), drawDistance)) continue
             val o = item.obj
             when {
-                o.isAvatar -> if (!transparent) drawAvatarMarker(session, item)
+                o.isAvatar -> if (!transparent) {
+                    avatarRank += 1
+                    drawAvatarMarker(session, item, avatarRank)
+                }
                 o.pcode == PCode.TREE || o.pcode == PCode.NEW_TREE -> if (!transparent) drawTreeMarker(item)
                 else -> drawObjectFaces(session, item, transparent, eye)
             }
@@ -1592,12 +1602,35 @@ class SceneRenderer(
         return out
     }
 
-    private fun drawAvatarMarker(session: ViewerSession, item: Item) {
+    private fun drawAvatarMarker(session: ViewerSession, item: Item, visibilityRank: Int = 2) {
         val o = item.obj
         val isSelf = o.fullId != null && o.fullId == session.selfId
+        // U-57: the core's render decision for this avatar at this
+        // frame's visibility rank (see the rank counter in the draw
+        // loop above). HIDDEN avatars are not drawn at all;
+        // SILHOUETTE avatars draw the marker tinted with the jelly
+        // colour; IMPOSTER has no textured-billboard path in this
+        // renderer yet, so it draws the full marker — the decision is
+        // computed and reported on the Nearby-tab warning line, never
+        // faked as a billboard (RenderComplexity.kt's
+        // drawActionForDecision). Self is always FULL here unless
+        // allowSelfImpostor is on — the core decides that, not this
+        // function.
+        val color = if (o.fullId != null) {
+            when (drawActionForDecision(session.renderDecisionFor(o.fullId, visibilityRank))) {
+                AvatarMarkerDraw.HIDDEN -> return
+                AvatarMarkerDraw.JELLY -> {
+                    val jelly = avatarMarkerJellyColor(session, o.fullId)
+                    floatArrayOf(jelly[0], jelly[1], jelly[2], 1f)
+                }
+                AvatarMarkerDraw.FULL ->
+                    if (isSelf) floatArrayOf(0.95f, 0.75f, 0.2f, 1f) else floatArrayOf(0.25f, 0.55f, 0.95f, 1f)
+            }
+        } else {
+            floatArrayOf(0.25f, 0.55f, 0.95f, 1f)
+        }
         val body = primFaces(AVATAR_BODY_PARAMS)
         val head = primFaces(AVATAR_HEAD_PARAMS)
-        val color = if (isSelf) floatArrayOf(0.95f, 0.75f, 0.2f, 1f) else floatArrayOf(0.25f, 0.55f, 0.95f, 1f)
         // Avatar object positions sit near the avatar's centre; the marker is 1.8 m tall overall.
         val bodyModel = Mat4.model(item.pos + Vec3(0f, 0f, -0.15f), item.rot, Vec3(0.42f, 0.42f, 1.45f))
         drawMarkerFaces(body, bodyModel, color)

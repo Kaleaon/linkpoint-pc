@@ -71,8 +71,24 @@ import app.linkpoint.core.env.Env
 import app.linkpoint.core.env.EnvSample
 import app.linkpoint.core.image.TextureData
 import app.linkpoint.core.render.JellyReason
+import app.linkpoint.core.render.RenderComplexityMode
 import app.linkpoint.core.render.RenderDecision
+import app.linkpoint.core.render.RenderDecisionInputs
+import app.linkpoint.core.render.RenderExceptions
+import app.linkpoint.core.render.RenderInfoRegionReport
+import app.linkpoint.core.render.RenderOthersMode
+import app.linkpoint.core.render.RenderSettings
+import app.linkpoint.core.render.VisualMuteSettings
+import app.linkpoint.core.render.computeTooSlow
+import app.linkpoint.core.render.computeUpdatePeriod
+import app.linkpoint.core.render.decideRender
+import app.linkpoint.core.render.isTooComplex
+import app.linkpoint.core.render.isTooSlow
+import app.linkpoint.core.render.isVisuallyMuted
 import app.linkpoint.core.render.jellyColor
+import app.linkpoint.core.render.shouldImpostor
+import app.linkpoint.core.render.shouldNotifyRegion
+import app.linkpoint.core.render.updateImpostorRendering
 import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.macro.AllowAllMacroEnforcement
 import app.linkpoint.core.macro.EnforcementDecision
@@ -4737,6 +4753,7 @@ object SelfTest {
         runAmblitChecks()
         runMaterialEditorChecks()
         runViewerModeChecks()
+        runRenderComplexityChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -6326,6 +6343,232 @@ object SelfTest {
             formatFirstLoginLine(true).contains("yes") &&
                 formatFirstLoginLine(false).contains("no") &&
                 formatFirstLoginLine(null).contains("not sent by this grid"))
+    }
+
+    /** The U-57 checks (mirror cycle 62) — render-others-as /
+     * avatar-complexity management: the official defaults, the
+     * bridge's settings file format, the core's exceptions format,
+     * the decision machinery at the pure-function level, the jelly
+     * colours, the update-period / region-notification helpers, the
+     * session verbs through a stub session (no network), and the
+     * bridge's label / warning-line / draw-action helpers. */
+    private fun runRenderComplexityChecks() {
+        val d = RenderSettings.DEFAULT
+        // ---- Official defaults (official-settings-26.5.xml @ cf586871) ----
+        check("u57: RenderSettings.DEFAULT carries the official defaults (mode 0, max complexity 0 = disabled, max non-impostors 12, max ART 4.699 ms, friends-only off)",
+            d.complexityMode == RenderComplexityMode.LIMIT_BY_COMPLEXITY &&
+                d.maxComplexity == 0 && d.maxNonImpostors == 12 && d.maxArtMs == 4.699f &&
+                !d.friendsOnly)
+        check("u57: Catznip defaults are the core's choices (friends always full ON, nearby exceptions OFF, nearby range 20 m, others mode EVERYONE)",
+            d.friendsAlwaysFull && !d.nearbyExceptions && d.nearbyRangeMeters == 20.0f &&
+                d.othersMode == RenderOthersMode.EVERYONE)
+        check("u57: the remaining defaults (popup delay 300 s, own-complexity notice off, jelly not colourised, slider max 66 = unlimited)",
+            d.complexityChangesPopUpDelay == 300 && d.showMyComplexityChanges == 0 &&
+                !d.colorizeJellydolls && RenderSettings.NON_IMPOSTORS_MAX_SLIDER == 66)
+        // ---- The bridge's settings file format (fail-open per key) ----
+        val serialized = serializeRenderSettings(d)
+        check("u57: settings serialize to the v1 format (header + max_non_impostors=12)",
+            serialized.startsWith("# linkpoint-render-settings v1\n") &&
+                serialized.contains("max_non_impostors=12\n"))
+        check("u57: settings serialize/parse round-trips the defaults",
+            parseRenderSettings(serialized) == d)
+        check("u57: settings parse of a missing / blank text is the official defaults",
+            parseRenderSettings(null) == d && parseRenderSettings("") == d &&
+                parseRenderSettings("  \n# only a comment\n") == d)
+        check("u57: settings parse fails open per key (bad mode / complexity / friends-only fall back, out-of-range non-impostors clamps to 66, bad others mode falls back)",
+            parseRenderSettings(
+                "complexity_mode=banana\nmax_complexity=abc\nmax_non_impostors=999\n" +
+                    "friends_only=maybe\nothers_mode=NOPE\n",
+            ) == d.copy(maxNonImpostors = 66))
+        check("u57: settings parse keeps good keys and ignores unknown keys + comments",
+            parseRenderSettings(
+                "# linkpoint-render-settings v1\nmax_complexity=50000\nunknown_key=yes\n" +
+                    "friends_only=true\n",
+            ) == d.copy(maxComplexity = 50000, friendsOnly = true))
+        // ---- The core's exceptions format (linkpoint-render-exceptions v1) ----
+        val exId1 = Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1")
+        val exId2 = Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2")
+        val exId3 = Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3")
+        val exceptions = RenderExceptions(mapOf(exId1 to VisualMuteSettings.DO_NOT_RENDER, exId2 to VisualMuteSettings.ALWAYS_RENDER))
+        check("u57: exceptions serialize to the core's v1 format (header, sorted by UUID, setting values 1 and 2)",
+            exceptions.serialize() == "# linkpoint-render-exceptions v1\n" +
+                "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1 1\n" +
+                "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2 2\n")
+        check("u57: exceptions serialize/parse round-trips",
+            RenderExceptions.parse(exceptions.serialize()) == exceptions)
+        check("u57: exceptions parse drops garbage lines, bad UUIDs and bad setting values, never fatal",
+            RenderExceptions.parse(
+                "garbage\n$exId1 1\n$exId2 9\nnot-a-uuid 1\n",
+            ) == RenderExceptions(mapOf(exId1 to VisualMuteSettings.DO_NOT_RENDER)))
+        check("u57: exceptions with(NORMALLY) removes the entry, without() removes it too",
+            exceptions.with(exId1, VisualMuteSettings.NORMALLY) ==
+                RenderExceptions(mapOf(exId2 to VisualMuteSettings.ALWAYS_RENDER)) &&
+                exceptions.without(exId2) ==
+                RenderExceptions(mapOf(exId1 to VisualMuteSettings.DO_NOT_RENDER)))
+        // ---- The decision machinery (pure functions, RenderMode.kt) ----
+        val plain = RenderDecisionInputs(isSelf = false)
+        check("u57: decideRender — self is always FULL (even over the limit, even in ONLY_SELF)",
+            decideRender(plain.copy(isSelf = true, complexity = 999999), d.copy(maxComplexity = 1), 2) == RenderDecision.FULL &&
+                decideRender(plain.copy(isSelf = true), d.copy(othersMode = RenderOthersMode.ONLY_SELF), 2) == RenderDecision.FULL)
+        check("u57: decideRender — the mute list beats everything (HIDDEN, never resurrected as an imposter by a mode switch, D57.1)",
+            decideRender(plain.copy(isMuted = true), d.copy(othersMode = RenderOthersMode.IMPOSTERS), 2) == RenderDecision.HIDDEN)
+        check("u57: decideRender — ALWAYS_RENDER still yields full in SILHOUETTES mode, DO_NOT_RENDER still yields a silhouette in IMPOSTERS mode (D57.1)",
+            decideRender(plain.copy(setting = VisualMuteSettings.ALWAYS_RENDER), d.copy(othersMode = RenderOthersMode.SILHOUETTES), 2) == RenderDecision.FULL &&
+                decideRender(plain.copy(setting = VisualMuteSettings.DO_NOT_RENDER), d.copy(othersMode = RenderOthersMode.IMPOSTERS), 2) == RenderDecision.SILHOUETTE)
+        check("u57: decideRender — ONLY_SELF is absolute for non-self avatars but exempts control avatars (D57.2, the U-58 interaction)",
+            decideRender(plain, d.copy(othersMode = RenderOthersMode.ONLY_SELF), 2) == RenderDecision.HIDDEN &&
+                decideRender(plain.copy(isControlAvatar = true), d.copy(othersMode = RenderOthersMode.ONLY_SELF), 2) == RenderDecision.FULL)
+        check("u57: decideRender — SELF_AND_EXCEPTIONS hides non-exceptions and renders exceptions; IMPOSTERS impostors non-exceptions; SILHOUETTES silhouettes non-exceptions",
+            decideRender(plain, d.copy(othersMode = RenderOthersMode.SELF_AND_EXCEPTIONS), 2) == RenderDecision.HIDDEN &&
+                decideRender(plain.copy(isException = true), d.copy(othersMode = RenderOthersMode.SELF_AND_EXCEPTIONS), 2) == RenderDecision.FULL &&
+                decideRender(plain, d.copy(othersMode = RenderOthersMode.IMPOSTERS), 2) == RenderDecision.IMPOSTER &&
+                decideRender(plain.copy(isException = true), d.copy(othersMode = RenderOthersMode.IMPOSTERS), 2) == RenderDecision.FULL &&
+                decideRender(plain, d.copy(othersMode = RenderOthersMode.SILHOUETTES), 2) == RenderDecision.SILHOUETTE)
+        check("u57: decideRender — over the complexity limit renders as a jelly; inside the non-impostor budget renders fully, past it as an imposter",
+            decideRender(plain.copy(complexity = 200), d.copy(maxComplexity = 100), 2) == RenderDecision.SILHOUETTE &&
+                decideRender(plain, d, 12) == RenderDecision.FULL &&
+                decideRender(plain, d, 13) == RenderDecision.IMPOSTER)
+        check("u57: isTooComplex — mode 2 mutes every non-friend outright (control avatars excepted); self and always-render are never too complex",
+            isTooComplex(plain, d.copy(complexityMode = RenderComplexityMode.ONLY_SHOW_FRIENDS)) &&
+                !isTooComplex(plain.copy(isControlAvatar = true), d.copy(complexityMode = RenderComplexityMode.ONLY_SHOW_FRIENDS)) &&
+                !isTooComplex(plain.copy(isSelf = true, complexity = 999999), d.copy(maxComplexity = 1)) &&
+                !isTooComplex(plain.copy(setting = VisualMuteSettings.ALWAYS_RENDER, complexity = 999999), d.copy(maxComplexity = 1)))
+        check("u57: isTooComplex / isVisuallyMuted — a control avatar over the limit IS too complex (F57.13), but only the too-slow rule mutes it visually",
+            isTooComplex(plain.copy(isControlAvatar = true, complexity = 200), d.copy(maxComplexity = 100)) &&
+                !isVisuallyMuted(plain.copy(isControlAvatar = true, complexity = 200), d.copy(maxComplexity = 100)))
+        check("u57: isTooSlow — mode 2 and friends-only make every non-friend too slow; friends in mode 1 and always-render avatars never are",
+            isTooSlow(plain, d.copy(complexityMode = RenderComplexityMode.ONLY_SHOW_FRIENDS)) &&
+                isTooSlow(plain, d.copy(friendsOnly = true)) &&
+                !isTooSlow(plain.copy(isFriend = true), d.copy(complexityMode = RenderComplexityMode.ALWAYS_SHOW_FRIENDS)) &&
+                !isTooSlow(plain.copy(setting = VisualMuteSettings.ALWAYS_RENDER, tooSlow = true), d))
+        check("u57: computeTooSlow — at the ART limit both flags set; under it neither (the 2x shadow rule, D57.7)",
+            computeTooSlow(5.0f, d, plain) == (true to true) &&
+                computeTooSlow(1.0f, d, plain) == (false to false))
+        check("u57: shouldImpostor — self never, visually muted always, otherwise the rank against the non-impostor budget",
+            !shouldImpostor(plain.copy(isSelf = true), d, 99) &&
+                shouldImpostor(plain.copy(setting = VisualMuteSettings.DO_NOT_RENDER), d, 2) &&
+                shouldImpostor(plain, d, 13) && !shouldImpostor(plain, d, 12))
+        check("u57: updateImpostorRendering — the slider at max (66) means unlimited, otherwise the budget",
+            updateImpostorRendering(66) == (0 to false) &&
+                updateImpostorRendering(12) == (12 to true) &&
+                updateImpostorRendering(0) == (0 to true))
+        check("u57: computeUpdatePeriod — a muted avatar updates every 64 frames, a normal one every frame",
+            computeUpdatePeriod(plain.copy(setting = VisualMuteSettings.DO_NOT_RENDER), d, 2, 10.0f, 1.0f, 2) == 64 &&
+                computeUpdatePeriod(plain, d, 2, 10.0f, 1.0f, 2) == 1)
+        check("u57: shouldNotifyRegion — a drop to/from zero notifies, a >10% change notifies, a steady state does not (D57.10)",
+            shouldNotifyRegion(0, 0, 5, 2) && shouldNotifyRegion(5, 2, 0, 0) &&
+                shouldNotifyRegion(6, 2, 5, 2) && !shouldNotifyRegion(5, 2, 5, 2))
+        // ---- Jelly colours (calcMutedAVColor, verbatim) ----
+        check("u57: jellyColor — DO_NOT_RENDER, MUTE_LIST and non-colourised too-complex are the 0.3 grey; SIMPLE_IMPOSTER is white",
+            jellyColor(exId1, JellyReason.DO_NOT_RENDER).contentEquals(floatArrayOf(0.3f, 0.3f, 0.3f)) &&
+                jellyColor(exId1, JellyReason.MUTE_LIST).contentEquals(floatArrayOf(0.3f, 0.3f, 0.3f)) &&
+                jellyColor(exId1, JellyReason.TOO_COMPLEX).contentEquals(floatArrayOf(0.3f, 0.3f, 0.3f)) &&
+                jellyColor(exId1, JellyReason.SIMPLE_IMPOSTER).contentEquals(floatArrayOf(1f, 1f, 1f)))
+        check("u57: jellyColor — the colourised path is deterministic per UUID and scaled (every component at most 0.28)",
+            jellyColor(exId1, JellyReason.TOO_COMPLEX, true)
+                .contentEquals(jellyColor(exId1, JellyReason.TOO_COMPLEX, true)) &&
+                jellyColor(exId1, JellyReason.TOO_COMPLEX, true).all { it <= 0.28f } &&
+                !jellyColor(exId1, JellyReason.TOO_SLOW, true)
+                    .contentEquals(floatArrayOf(0.3f, 0.3f, 0.3f)))
+        // ---- Session verbs through a stub session (no network is touched) ----
+        val stubHttp = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                throw UnsupportedOperationException("selftest stub — no network")
+            override suspend fun post(
+                url: String, body: ByteArray, contentType: String,
+                headers: Map<String, String>, timeoutMs: Int,
+            ): HttpResponse = throw UnsupportedOperationException("selftest stub — no network")
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val dir = java.nio.file.Files.createTempDirectory("lp-u57-").toFile()
+        try {
+            val session = ViewerSession(stubHttp, scope)
+            RenderComplexityStore.loadInto(session, "agni", "Lyra Sunspire", dir)
+            check("u57: loadInto with no files gives the official defaults and empty exceptions",
+                session.renderSettings.value == RenderSettings.DEFAULT &&
+                    session.renderExceptions.value == RenderExceptions.EMPTY)
+            check("u57: complexityFor an unknown avatar is null (not a zero-cost avatar)",
+                session.complexityFor(exId1) == null)
+            session.setRenderSettings(d.copy(othersMode = RenderOthersMode.IMPOSTERS))
+            check("u57: setRenderSettings flips the mode in-session",
+                session.renderSettings.value.othersMode == RenderOthersMode.IMPOSTERS)
+            session.setAvatarRenderSetting(exId1, VisualMuteSettings.DO_NOT_RENDER)
+            check("u57: a DO_NOT_RENDER exception renders as a silhouette even in IMPOSTERS mode (D57.1, session-level)",
+                session.renderDecisionFor(exId1, 2) == RenderDecision.SILHOUETTE)
+            session.clearAvatarRenderSetting(exId1)
+            check("u57: clearing the exception renders fully again in IMPOSTERS mode (exceptions do not linger)",
+                session.renderDecisionFor(exId1, 2) == RenderDecision.IMPOSTER)
+            session.loadRenderExceptions(exceptions.serialize())
+            check("u57: loadRenderExceptions loads the v1 text and renderExceptionsText re-serializes it canonically",
+                session.renderExceptions.value == exceptions &&
+                    session.renderExceptionsText() == exceptions.serialize())
+            RenderComplexityStore.save(session, "agni", "Lyra Sunspire", dir)
+            check("u57: store save + read round-trips the settings text and the exceptions text",
+                RenderComplexityStore.readSettingsText("agni", "Lyra Sunspire", dir) ==
+                    serializeRenderSettings(session.renderSettings.value) &&
+                    RenderComplexityStore.readExceptionsText("agni", "Lyra Sunspire", dir) ==
+                    exceptions.serialize())
+            check("u57: per-account names use the shared slug",
+                renderSettingsFileName("agni", "Lyra Sunspire") == "render-settings-agni-lyra-sunspire.txt" &&
+                    renderExceptionsFileName("agni", "Lyra Sunspire") == "render-exceptions-agni-lyra-sunspire.txt")
+            check("u57: jellyReasonFor — a DO_NOT_RENDER exception reads DO_NOT_RENDER; a plain avatar with no cost and no exception reads TOO_SLOW by elimination",
+                jellyReasonFor(session, exId1) == JellyReason.DO_NOT_RENDER &&
+                    jellyReasonFor(session, exId3) == JellyReason.TOO_SLOW)
+            check("u57: avatarMarkerJellyColor — the plain avatar's jelly is the 0.3 grey (colourise off by default)",
+                avatarMarkerJellyColor(session, exId3).contentEquals(floatArrayOf(0.3f, 0.3f, 0.3f)))
+        } finally {
+            dir.deleteRecursively()
+        }
+        // ---- Label / format helpers (shared by the panel and the selftest) ----
+        check("u57: all five Catznip mode labels round-trip (pin all five from the file, do not guess the fifth)",
+            RenderOthersMode.entries.all { renderOthersModeFromLabel(renderOthersModeLabel(it)) == it } &&
+                RENDER_OTHERS_MODE_LABELS == listOf(
+                    "Everyone", "Everyone as imposters", "Everyone as silhouettes",
+                    "Only self + exceptions", "Only myself",
+                ))
+        check("u57: an unknown others-mode label fails open to EVERYONE",
+            renderOthersModeFromLabel("banana") == RenderOthersMode.EVERYONE &&
+                renderOthersModeFromLabel(null) == RenderOthersMode.EVERYONE)
+        check("u57: all three complexity-mode labels round-trip",
+            RenderComplexityMode.entries.all { renderComplexityModeFromLabel(renderComplexityModeLabel(it)) == it })
+        check("u57: the warning-bar line is settled when no avatars are nearby, all-full when everyone renders fully",
+            formatRenderWarningLine(emptyList(), null) == "No avatars nearby yet." &&
+                formatRenderWarningLine(
+                    listOf(AvatarRenderEntry("A", exId1, 10, RenderDecision.FULL, 2)),
+                    null,
+                ) == "Everyone nearby is rendered fully.")
+        check("u57: the warning-bar line names each non-full avatar (complexity + decision + rank) and appends the region counts",
+            formatRenderWarningLine(
+                listOf(
+                    AvatarRenderEntry("B", exId1, 200, RenderDecision.SILHOUETTE, 3),
+                    AvatarRenderEntry("C", exId2, 0, RenderDecision.IMPOSTER, 4),
+                    AvatarRenderEntry("D", exId1, 10, RenderDecision.FULL, 2),
+                ),
+                RenderInfoRegionReport(5, 2),
+            ) == "Not everyone is rendered fully — B — complexity 200, jelly (silhouette) (rank 3); " +
+                "C — complexity 0, imposter (rank 4). Region reports 5 avatars, 2 over the limit.")
+        check("u57: the per-avatar line reports an uncomputed complexity honestly, never as zero",
+            formatAvatarRenderLine(AvatarRenderEntry("E", exId1, null, RenderDecision.FULL, 2)) ==
+                "E — complexity not computed yet, rendered fully (rank 2)")
+        check("u57: the settings summary carries the mode, the limit, the non-impostor budget and the friends rule",
+            formatRenderSettingsSummary(d).contains("Everyone") &&
+                formatRenderSettingsSummary(d).contains("complexity unlimited") &&
+                formatRenderSettingsSummary(d).contains("non-impostors 12") &&
+                formatRenderSettingsSummary(d.copy(maxComplexity = 100, friendsOnly = true))
+                    .contains("max complexity 100") &&
+                formatRenderSettingsSummary(d.copy(maxComplexity = 100, friendsOnly = true))
+                    .contains("friends only"))
+        // ---- The renderer's draw actions + the download-suppression hook ----
+        check("u57: drawActionForDecision — FULL draws, SILHOUETTE jellies, HIDDEN skips, IMPOSTER draws the full marker (no billboard path yet, never faked)",
+            drawActionForDecision(RenderDecision.FULL) == AvatarMarkerDraw.FULL &&
+                drawActionForDecision(RenderDecision.IMPOSTER) == AvatarMarkerDraw.FULL &&
+                drawActionForDecision(RenderDecision.SILHOUETTE) == AvatarMarkerDraw.JELLY &&
+                drawActionForDecision(RenderDecision.HIDDEN) == AvatarMarkerDraw.HIDDEN)
+        check("u57: avatarTexturesSuppressed — silhouettes and hidden avatars suppress downloads, full and imposter avatars do not (the imposter's texture IS the billboard)",
+            avatarTexturesSuppressed(RenderDecision.SILHOUETTE) &&
+                avatarTexturesSuppressed(RenderDecision.HIDDEN) &&
+                !avatarTexturesSuppressed(RenderDecision.FULL) &&
+                !avatarTexturesSuppressed(RenderDecision.IMPOSTER))
     }
 
     private fun runMinimapChecks() {

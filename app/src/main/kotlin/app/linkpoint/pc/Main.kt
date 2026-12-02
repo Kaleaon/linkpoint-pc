@@ -13,6 +13,7 @@ import app.linkpoint.core.login.LoginFailure
 import app.linkpoint.core.login.LoginRequest
 import app.linkpoint.core.login.LoginResult
 import app.linkpoint.core.mode.ViewerMode
+import app.linkpoint.core.render.RenderSettings
 import app.linkpoint.core.macro.MacroSettings
 import app.linkpoint.core.macro.MacroSource
 import app.linkpoint.core.model.ChatEntry
@@ -736,6 +737,30 @@ class SessionWindow(
     // the M3 renderer draws control avatars and culls by animesh bounds.
     private val animeshLineLabel = JLabel("No animated objects in this region yet.")
 
+    // Avatar rendering (design §14 U-57, mirror cycle 62): the Settings
+    // section's render-mode controls + the Nearby tab's warning-bar
+    // line. The settings live in the session (core RenderSettings,
+    // loaded from the per-account files before the tabs are built in
+    // show()); the controls flip them live on Apply and persist them
+    // per account (RenderComplexity.kt). The warning-bar line is the
+    // bridge's form of the "Not Everyone Is Rendered Fully" bar — one
+    // line per avatar that is not rendered fully (complexity +
+    // decision + visibility rank), over the cycle-2 animesh line.
+    private val renderOthersBox = JComboBox(RENDER_OTHERS_MODE_LABELS.toTypedArray())
+    private val renderComplexityModeBox = JComboBox(RENDER_COMPLEXITY_MODE_LABELS.toTypedArray())
+    private val renderMaxComplexitySpinner = JSpinner(SpinnerNumberModel(0, 0, 1000000, 1000))
+    private val renderMaxNonImpostorsSpinner = JSpinner(SpinnerNumberModel(12, 0, 66, 1))
+    private val renderFriendsOnlyBox = JCheckBox("Friends only (hide all non-friends)")
+    private val renderFriendsAlwaysFullBox = JCheckBox("Friends always render fully")
+    private val renderNearbyExceptionsBox = JCheckBox("Nearby avatars are exceptions")
+    private val renderColorizeJellyBox = JCheckBox("Colourise jellydolls by avatar (unofficial)")
+    private val renderSettingsApplyButton = JButton("Apply render settings")
+    private val renderSettingsSummaryLabel = JLabel(" ")
+    private val renderExceptionsArea = JTextArea(6, 40)
+    private val renderExceptionsApplyButton = JButton("Apply render exceptions")
+    private val renderExceptionsNoteLabel = JLabel(" ")
+    private val renderWarningLineLabel = JLabel("No avatars nearby yet.")
+
     // U-79 (mirror cycle 44): the Map tab's live minimap + waypoint slot
     // (MinimapPanel). Created in show(); the 1 s timer drives waypoint
     // arrival + marker refresh and is stopped on logout / window close.
@@ -932,6 +957,13 @@ class SessionWindow(
         // touched by that transition (D56.3).
         session.loadViewerMode(ViewerModeStore.readText(gridKey, AppConfig.load().username))
 
+        // U-57: load the per-account render settings + exceptions
+        // before the tabs are built (RenderComplexity.kt). A missing
+        // file loads the official defaults / empty exceptions; a
+        // corrupt file fails open per key / per line. Never a login
+        // failure.
+        RenderComplexityStore.loadInto(session, gridKey, AppConfig.load().username)
+
         // ---- Local chat tab -------------------------------------------------
         localChatPane.isEditable = false
         val sayRow = JPanel(BorderLayout())
@@ -1060,7 +1092,15 @@ class SessionWindow(
         val nearbyNorth = JPanel(FlowLayout(FlowLayout.LEFT))
         nearbyNorth.add(animeshLineLabel)
         nearbyNorth.add(recordingConsentPillLabel)
-        nearbyTab.add(nearbyNorth, BorderLayout.NORTH)
+        // U-57: the warning-bar line sits under the animesh line so
+        // both stay visible without scrolling; the list itself stays
+        // avatars only (see updateRenderWarningLine).
+        val nearbyWarningRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        nearbyWarningRow.add(renderWarningLineLabel)
+        val nearbyNorthStack = JPanel(BorderLayout())
+        nearbyNorthStack.add(nearbyNorth, BorderLayout.NORTH)
+        nearbyNorthStack.add(nearbyWarningRow, BorderLayout.SOUTH)
+        nearbyTab.add(nearbyNorthStack, BorderLayout.NORTH)
         nearbyTab.add(JScrollPane(nearbyList), BorderLayout.CENTER)
         nearbyTab.add(nearbyActions, BorderLayout.SOUTH)
         tabs.addTab("Nearby", nearbyTab)
@@ -1785,6 +1825,65 @@ class SessionWindow(
         srow(115, modeFirstLoginLabel)
         srow(116, JLabel("Apply flips the draw distance at once (AgentUpdate re-sent); the menu layout applies at next login. No Build tab exists in this bridge to hide; Automation / Text mode stay visible in both modes."))
         modeApplyButton.addActionListener { applyViewerModeFromUi() }
+
+        // ---- Settings tab: avatar rendering (U-57, mirror cycle 62) ----
+        // The fourteenth Settings tab section — the Catznip
+        // Render-Others-As switch + the official complexity controls
+        // over the live session (RenderComplexity.kt). The mode
+        // selector, the complexity-mode combo, the max-complexity
+        // spinner (0 = unlimited), the non-impostors spinner
+        // (0–66, 66 = unlimited per NON_IMPOSTORS_MAX_SLIDER) and
+        // the friends-only / friends-always-full / nearby-exceptions
+        // / colourise-jelly toggles all write through to the session
+        // on Apply and persist per account; the exceptions editor
+        // holds the core's `linkpoint-render-exceptions v1` text
+        // (one line per avatar: UUID + 0 normal / 1 never render /
+        // 2 always render). The WinUI 3 Settings · 4030 RENDER
+        // section translates this section at M3; the bridge is the
+        // parity reference.
+        val renderState = session.renderSettings.value
+        renderOthersBox.selectedItem = renderOthersModeLabel(renderState.othersMode)
+        renderComplexityModeBox.selectedItem = renderComplexityModeLabel(renderState.complexityMode)
+        renderMaxComplexitySpinner.value = renderState.maxComplexity
+        renderMaxNonImpostorsSpinner.value = renderState.maxNonImpostors
+        renderFriendsOnlyBox.isSelected = renderState.friendsOnly
+        renderFriendsAlwaysFullBox.isSelected = renderState.friendsAlwaysFull
+        renderNearbyExceptionsBox.isSelected = renderState.nearbyExceptions
+        renderColorizeJellyBox.isSelected = renderState.colorizeJellydolls
+        renderSettingsSummaryLabel.text = formatRenderSettingsSummary(renderState)
+        renderExceptionsArea.text = session.renderExceptionsText()
+        renderExceptionsNoteLabel.text = "One per line: <avatar UUID> <0 normal | 1 never render | 2 always render>. Unknown lines are dropped, never fatal."
+        val renderOthersRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        renderOthersRow.add(JLabel("Render others as:"))
+        renderOthersRow.add(renderOthersBox)
+        val renderComplexityRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        renderComplexityRow.add(JLabel("Complexity mode:"))
+        renderComplexityRow.add(renderComplexityModeBox)
+        renderComplexityRow.add(JLabel("Max complexity (0 = unlimited):"))
+        renderComplexityRow.add(renderMaxComplexitySpinner)
+        val renderNonImpostorsRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        renderNonImpostorsRow.add(JLabel("Non-impostors (0–66, 66 = unlimited):"))
+        renderNonImpostorsRow.add(renderMaxNonImpostorsSpinner)
+        val renderFriendsRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        renderFriendsRow.add(renderFriendsOnlyBox)
+        renderFriendsRow.add(renderFriendsAlwaysFullBox)
+        val renderNearbyRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        renderNearbyRow.add(renderNearbyExceptionsBox)
+        renderNearbyRow.add(renderColorizeJellyBox)
+        srow(117, JLabel("Avatar rendering (U-57)"))
+        srow(118, renderOthersRow)
+        srow(119, renderComplexityRow)
+        srow(120, renderNonImpostorsRow)
+        srow(121, renderFriendsRow)
+        srow(122, renderNearbyRow)
+        srow(123, renderSettingsSummaryLabel)
+        srow(124, renderSettingsApplyButton)
+        srow(125, JLabel("Render exceptions (per avatar)"))
+        srow(126, JScrollPane(renderExceptionsArea))
+        srow(127, renderExceptionsNoteLabel)
+        srow(128, renderExceptionsApplyButton)
+        renderSettingsApplyButton.addActionListener { applyRenderSettingsFromUi() }
+        renderExceptionsApplyButton.addActionListener { applyRenderExceptionsFromUi() }
 
         gamepadApplyButton.addActionListener { applyGamepadSettingsFromUi() }
         textScaleBox.addActionListener { applyAccessibilitySettingsFromUi() }
@@ -2572,6 +2671,25 @@ class SessionWindow(
                 SwingUtilities.invokeLater { updateAnimeshLine() }
             }
         }
+        // U-57: the warning-bar line follows the complexity map, the
+        // render settings, and the region report. Either flow changing
+        // recomputes the line from all current values (the nearby list
+        // itself refreshes it via rebuildNearby).
+        appScope.launch {
+            session.avatarComplexity.collect {
+                SwingUtilities.invokeLater { updateRenderWarningLine() }
+            }
+        }
+        appScope.launch {
+            session.renderSettings.collect {
+                SwingUtilities.invokeLater { updateRenderWarningLine() }
+            }
+        }
+        appScope.launch {
+            session.renderInfoRegion.collect {
+                SwingUtilities.invokeLater { updateRenderWarningLine() }
+            }
+        }
     }
 
     // ---- local chat ------------------------------------------------------------
@@ -2743,6 +2861,7 @@ class SessionWindow(
             if (idx != null) nearbyList.selectedIndex = idx
         }
         updateRecordingConsentPill()
+        updateRenderWarningLine()
     }
 
     /**
@@ -2787,6 +2906,33 @@ class SessionWindow(
         animeshLineLabel.text = "Animated objects in this region: ${roots.size} — control-avatar cost $total" +
             (if (uncosted > 0) " ($uncosted not costed yet)" else "") +
             ". Attached roots also count toward their owner's avatar total."
+    }
+
+    /**
+     * The Nearby tab's U-57 warning-bar line: one line per nearby
+     * avatar that is NOT rendered fully (complexity + decision +
+     * visibility rank), over the cycle-2 animesh line. The rank
+     * follows the core's convention (RenderMode.kt's `decideRender`
+     * doc): self = 1, visible avatars 2, 3, 4… in list order — the
+     * nearby list holds others only, so the list starts at rank 2.
+     * The region's latest reporting / over-limit counts ride on the
+     * same line when the AvatarRenderInfo cap has answered (D57.10);
+     * the 300 s pop-up delay is shell-side timing — this line shows,
+     * it never pops up.
+     */
+    private fun updateRenderWarningLine() {
+        val nearby = (0 until nearbyModel.size()).map { nearbyModel.getElementAt(it) }
+        val entries = nearby.mapIndexed { index, avatar ->
+            val id = avatar.id
+            AvatarRenderEntry(
+                name = avatar.name?.takeIf { it.isNotBlank() } ?: id.toString(),
+                id = id,
+                complexity = session.complexityFor(id),
+                decision = session.renderDecisionFor(id, index + 2),
+                visibilityRank = index + 2,
+            )
+        }
+        renderWarningLineLabel.text = formatRenderWarningLine(entries, session.renderInfoRegion.value)
     }
 
     /** Read the Settings tab's animesh controls, persist them for this account, and apply them to the live session. */
@@ -2887,6 +3033,37 @@ class SessionWindow(
         modeFirstRunLabel.text = formatFirstRunLine(session.viewerMode.value.firstRun)
         statusLabel.text = "Viewer mode ${viewerModeLabel(mode)} — draw distance " +
             "${mode.defaults.drawDistanceMeters.toInt()} m live now; the menu layout applies at next login."
+    }
+
+    /** Read the Settings tab's render controls, persist them for this account, and apply them to the live session. */
+    private fun applyRenderSettingsFromUi() {
+        val account = AppConfig.load()
+        val settings = session.renderSettings.value.copy(
+            othersMode = renderOthersModeFromLabel(renderOthersBox.selectedItem as? String),
+            complexityMode = renderComplexityModeFromLabel(renderComplexityModeBox.selectedItem as? String),
+            maxComplexity = (renderMaxComplexitySpinner.value as Number).toInt().coerceAtLeast(0),
+            maxNonImpostors = (renderMaxNonImpostorsSpinner.value as Number).toInt()
+                .coerceIn(0, RenderSettings.NON_IMPOSTORS_MAX_SLIDER),
+            friendsOnly = renderFriendsOnlyBox.isSelected,
+            friendsAlwaysFull = renderFriendsAlwaysFullBox.isSelected,
+            nearbyExceptions = renderNearbyExceptionsBox.isSelected,
+            colorizeJellydolls = renderColorizeJellyBox.isSelected,
+        )
+        session.setRenderSettings(settings)
+        RenderComplexityStore.save(session, account.gridKey, account.username)
+        renderSettingsSummaryLabel.text = formatRenderSettingsSummary(settings)
+        updateRenderWarningLine()
+        statusLabel.text = "Render settings applied and saved for this account."
+    }
+
+    /** Read the Settings tab's exceptions editor, load it into the session, and persist it for this account. */
+    private fun applyRenderExceptionsFromUi() {
+        val account = AppConfig.load()
+        session.loadRenderExceptions(renderExceptionsArea.text)
+        RenderComplexityStore.save(session, account.gridKey, account.username)
+        renderExceptionsArea.text = session.renderExceptionsText()
+        updateRenderWarningLine()
+        statusLabel.text = "Render exceptions applied and saved for this account."
     }
 
     /** The active preset's current FoV line for the comfort-FOV row (the stored value, never the select's wish). */
