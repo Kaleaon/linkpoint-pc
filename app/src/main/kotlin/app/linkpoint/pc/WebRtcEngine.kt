@@ -65,6 +65,32 @@ import kotlin.coroutines.resumeWithException
  * The translations between core types and engine types live in
  * [VoiceEngineTranslation] and are covered by --selftest; the native
  * adapter itself can only run where the Windows natives load.
+ *
+ * U-32 engine boundary, verified (mirror cycle 70, Dec 2, 2026 —
+ * design §6, trunk `VoiceApmConfig.kt` @ aee881cb, webrtc-java
+ * 1.0.2 sources @ v1.0.2): the factory is built with the ADM + the
+ * `AudioProcessing` carrying the APM plan (`PeerConnectionFactory
+ * (module, ap)`), which the binding wires as the factory's APM and
+ * the capture proxy's APM, so record and playout reach the same
+ * module; without an APM the binding builds a default builtin APM
+ * (all components disabled at create-time), so the fallback path is
+ * unprocessed rather than broken. The mic source's `AudioOptions`
+ * are pinned from the staged plan ([VoiceEngineTranslation
+ * .audioOptions]) — in 1.0.2 they are inert for processing, but the
+ * bare default is all-false, the opposite of the viewer shape.
+ * Binding limits, recorded not worked around: the ADM exposes no
+ * stereo recording/playout setters, so the viewer's mono-capture /
+ * stereo-playout shape cannot be set through it — whether the native
+ * defaults match is pending a real-PC check; there is no
+ * hardware-processing disable on the Windows ADM path (the Java
+ * SDK's `setUseHardware*` flags are Android-only — Windows Core
+ * Audio exposes no such toggle to libwebrtc, so software APM via
+ * the factory is the whole story); the viewer port range 60000–
+ * 60100 is available via `PortAllocatorConfig.minPort/maxPort` but
+ * deliberately NOT set — no live ICE leg exists to prove the
+ * 100-port range from Joe's network, so it is a candidate for the
+ * live-leg session, not a blind mirror. No Windows Voice Clarity
+ * yet — pending, not this cycle.
  */
 object VoiceEngineTranslation {
     /** Core ICE server -> engine ICE server (credential maps to the engine's password field). */
@@ -86,6 +112,43 @@ object VoiceEngineTranslation {
         config.rtcpMuxPolicy = RTCRtcpMuxPolicy.REQUIRE
         return config
     }
+
+    /**
+     * The APM plan → mic-source [AudioOptions] (U-32, mirror cycle 70):
+     * the viewer values for the audio source — echo cancellation,
+     * AGC and noise suppression from the plan, high-pass always on —
+     * matching the viewer audio shape in design §6
+     * (`AudioOptions` auto_gain_control / echo_cancellation /
+     * noise_suppression true).
+     *
+     * Why this is pinned explicitly instead of relying on the
+     * `AudioOptions()` default: the default constructor leaves all
+     * four fields false (verified by javap on webrtc-java 1.0.2 —
+     * the constructor assigns nothing), which is the opposite of the
+     * viewer shape. In webrtc-java 1.0.2 the options are inert for
+     * processing — `DeviceAudioSource` stores them and only exposes
+     * them via `options()`; the capture path runs
+     * `ProcessAudioFrame` through the factory's shared
+     * `AudioProcessing`, whose config is what
+     * [WebRtcVoiceEngine.applyVoiceProcessing] sets (verified
+     * against the v1.0.2 sources:
+     * `DeviceAudioSource.cpp`, `JNI_PeerConnectionFactory.cpp`
+     * `:126-203` — the Java `AudioProcessing` becomes the factory's
+     * APM via `CustomAudioProcessing` and the capture proxy's APM
+     * via `SetAudioProcessing`, so record and playout reach the same
+     * module, which is what echo cancellation needs). Pinning the
+     * viewer values here means any consumer of the source options —
+     * present or in a later binding — sees the viewer shape instead
+     * of all-false; the APM config applied through the factory
+     * remains authoritative for the actual processing.
+     */
+    fun audioOptions(plan: VoiceApmConfig): AudioOptions =
+        AudioOptions().apply {
+            echoCancellation = plan.echoCancellerEnabled
+            autoGainControl = plan.gainController2Enabled
+            noiseSuppression = plan.noiseSuppressionEnabled
+            highpassFilter = plan.highPassFilterEnabled
+        }
 
     /** Engine candidate -> core candidate (wire shape for the trickle POSTs). */
     fun candidate(engine: RTCIceCandidate): VoiceCandidate =
@@ -383,8 +446,16 @@ class WebRtcVoiceEngine(
             // creation. Convert (and log) like every other engine entry
             // point so the core fails the join cleanly instead of the
             // raw native error escaping past its Exception catch.
+            //
+            // The source options carry the viewer values from the
+            // staged APM plan (U-32, mirror cycle 70 — see
+            // VoiceEngineTranslation.audioOptions): the bare
+            // AudioOptions() default is all-false, the opposite of
+            // the viewer shape.
             try {
-                val source = factory.createAudioSource(AudioOptions())
+                val plan = lastAppliedApmPlan
+                    ?: VoiceApmConfig.fromSettings(VoiceProcessingSettings.DEFAULT)
+                val source = factory.createAudioSource(VoiceEngineTranslation.audioOptions(plan))
                 val track = factory.createAudioTrack("linkpoint-mic", source)
                 pc.addTrack(track, listOf("linkpoint-voice"))
                 micSource = source

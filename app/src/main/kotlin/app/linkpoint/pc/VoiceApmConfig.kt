@@ -8,14 +8,23 @@ import dev.onvoid.webrtc.media.audio.AudioProcessingConfig
  * + its Windows engine translation.
  *
  * The plan mirrors the Android trunk's `core/voice/VoiceApmConfig.kt`
- * (session 272, landed on Linkpoint-Android remote main `af0f1b4a` with
- * the Phase 5 voice signaling in sessions 270/271): what an engine
+ * (session 272, landed on Linkpoint-Android remote main `aee881cb`,
+ * blob `4c4ee9b1bdf4f7319281b49e7d582a73340ee919`): what an engine
  * feeds its libwebrtc `webrtc::AudioProcessing::Config`, derived purely
  * from [VoiceProcessingSettings] (U-62) by the viewer mapping. It lives
  * here, in the bridge, because linkpoint-base carries no APM plan yet
  * (its `core/voice/` has the settings model and the engine boundary,
  * but no plan) and base-seed is read-only to this goal; when base lands
  * one, this bridge copy is deleted, not carried forward.
+ *
+ * Mirror cycle 70 drift check (Dec 2, 2026): the trunk file was
+ * re-read fresh at remote `aee881cb` and compared field-for-field
+ * against this copy — the data class and `fromSettings` are identical,
+ * zero drift. (The trunk also gained a `VoiceEngine.kt` KDoc note
+ * about the `BundlePolicy.MAXBUNDLE` default and a `SunShadow.kt`
+ * KDoc note about `FloatArray` equality; the first is already the
+ * bridge's `VoiceEngineTranslation.configuration`, the second is
+ * trunk-only and not a mirror item.)
  *
  * The mapping is the official viewer's `setAudioConfig`
  * (`indra/llwebrtc/llwebrtc.cpp`, pinned from `llwebrtc.cpp:579-612`

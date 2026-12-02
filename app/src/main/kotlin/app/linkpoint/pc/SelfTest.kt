@@ -3762,6 +3762,92 @@ object SelfTest {
         }
         runMirrorCycle69VoiceChecks()
 
+        // Mirror cycle 70 (U-32 engine boundary): the mic-source
+        // AudioOptions pinned from the APM plan + the deliberate
+        // port-range non-set. Pure POJO construction — no natives.
+        // A local function, like the cycle-69 block: SelfTest.run()
+        // is near the JVM 64 KiB method limit.
+        fun runMirrorCycle70VoiceChecks() {
+            // The trap: the bare AudioOptions() default is all four
+            // fields false (the constructor assigns nothing — javap
+            // on webrtc-java 1.0.2), the opposite of the viewer shape.
+            val bareOptions = dev.onvoid.webrtc.media.audio.AudioOptions()
+            check(
+                "voice apm: the bare AudioOptions default is all false",
+                !bareOptions.echoCancellation && !bareOptions.autoGainControl &&
+                    !bareOptions.noiseSuppression && !bareOptions.highpassFilter,
+            )
+
+            // The plan → source options: viewer values, not defaults.
+            val defaultOptions = VoiceEngineTranslation.audioOptions(
+                VoiceApmConfig.fromSettings(VoiceProcessingSettings.DEFAULT),
+            )
+            check(
+                "voice apm: source options carry the viewer defaults (all four on)",
+                defaultOptions.echoCancellation && defaultOptions.autoGainControl &&
+                    defaultOptions.noiseSuppression && defaultOptions.highpassFilter,
+            )
+            val allOffOptions = VoiceEngineTranslation.audioOptions(
+                VoiceApmConfig.fromSettings(
+                    VoiceProcessingSettings(
+                        echoCancellation = false,
+                        automaticGainControl = false,
+                        noiseSuppressionLevel = VoiceProcessingSettings.NS_NONE,
+                    ),
+                ),
+            )
+            check(
+                "voice apm: source options follow an all-off plan except high-pass (always on)",
+                !allOffOptions.echoCancellation && !allOffOptions.autoGainControl &&
+                    !allOffOptions.noiseSuppression && allOffOptions.highpassFilter,
+            )
+            val nsNoneOptions = VoiceEngineTranslation.audioOptions(
+                VoiceApmConfig.fromSettings(
+                    VoiceProcessingSettings(noiseSuppressionLevel = VoiceProcessingSettings.NS_NONE),
+                ),
+            )
+            check(
+                "voice apm: source options disable only noise suppression at NS None",
+                nsNoneOptions.echoCancellation && nsNoneOptions.autoGainControl &&
+                    !nsNoneOptions.noiseSuppression && nsNoneOptions.highpassFilter,
+            )
+            val echoOffOptions = VoiceEngineTranslation.audioOptions(
+                VoiceApmConfig.fromSettings(VoiceProcessingSettings(echoCancellation = false)),
+            )
+            check(
+                "voice apm: source options disable only echo cancellation when echo is off",
+                !echoOffOptions.echoCancellation && echoOffOptions.autoGainControl &&
+                    echoOffOptions.noiseSuppression && echoOffOptions.highpassFilter,
+            )
+
+            // The engine's staged plan is what the mic source would
+            // get: a settings change before the first join reaches
+            // addMicrophoneTrack through the same translation.
+            val stagedEngine = WebRtcVoiceEngine({ null }, { null })
+            val stagedSettings = VoiceProcessingSettings(false, true, VoiceProcessingSettings.NS_HIGH)
+            stagedEngine.applyVoiceProcessing(stagedSettings)
+            val stagedOptions = stagedEngine.lastAppliedApmPlan?.let(VoiceEngineTranslation::audioOptions)
+            check(
+                "voice apm: the staged plan translates to the source options the mic would use",
+                stagedOptions != null && !stagedOptions.echoCancellation &&
+                    stagedOptions.autoGainControl && stagedOptions.noiseSuppression &&
+                    stagedOptions.highpassFilter,
+            )
+
+            // The viewer port range 60000–60100 is deliberately NOT
+            // set: the binding defaults the allocator to 0/0
+            // (unrestricted), and no live ICE leg exists to prove
+            // the 100-port range from Joe's network.
+            val rtcConfig = VoiceEngineTranslation.configuration(emptyList())
+            check(
+                "voice apm: the RTC configuration leaves the port range unrestricted (viewer range deferred)",
+                rtcConfig.portAllocatorConfig != null &&
+                    rtcConfig.portAllocatorConfig.minPort == 0 &&
+                    rtcConfig.portAllocatorConfig.maxPort == 0,
+            )
+        }
+        runMirrorCycle70VoiceChecks()
+
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the
