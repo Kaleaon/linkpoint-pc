@@ -605,6 +605,8 @@ class SessionWindow(
     private var areaSearchPanel: AreaSearchPanel? = null
     private var assetBlacklistPanel: AssetBlacklistPanel? = null
     private var animationOverridePanel: AnimationOverridePanel? = null
+    private var poserPanel: PoserPanel? = null
+    private var photoToolsPanel: PhotoToolsPanel? = null
     private var profileTabIndex = -1
 
     // 3D view tab (Milestone 3): created in show(), stopped on logout/close.
@@ -1151,6 +1153,27 @@ class SessionWindow(
         ) { msg -> statusLabel.text = msg }
         animationOverridePanel = animationOverride
         tabs.addTab("Animation override", animationOverride)
+        // ---- Poser + Photo tools (U-53) ---------------------------------------------
+        // The bridge side of Firestorm's Poser (bone-by-bone overrides over
+        // the AV-2 skeleton, pose save/load in the linkpoint-pose v1 LLSD
+        // form, presets, legacy pose animation) + the photo-tools settings
+        // (DoF / lens flare / vignette / motion blur / B&W / shadow
+        // distance, per account). The WinUI 3 native shell has no poser or
+        // photo-tools home yet — these tabs are the parity reference for
+        // it, no second UI built. The poser tab poses SELF only; the photo
+        // settings are stored + session-applied, not rendered, in the
+        // bridge (no Filament engine here — the M3 remainder).
+        val poserAccount = AppConfig.load()
+        val poser = PoserPanel(
+            session, gridKey, poserAccount.username,
+        ) { msg -> statusLabel.text = msg }
+        poserPanel = poser
+        tabs.addTab("Poser", poser)
+        val photoTools = PhotoToolsPanel(
+            session, gridKey, poserAccount.username,
+        ) { msg -> statusLabel.text = msg }
+        photoToolsPanel = photoTools
+        tabs.addTab("Photo tools", photoTools)
 
         // ---- Settings tab: animesh (U-58) ---------------------------------------------
         // The bridge app's first Settings tab section. The login form has
@@ -2171,6 +2194,14 @@ class SessionWindow(
                 // state — no set selected, never a login failure).
                 AnimationOverrideStore.loadInto(session, gridKey, blacklistAccount.username)
                 SwingUtilities.invokeLater { animationOverridePanel?.refresh() }
+                // U-53: the per-account photo settings load AFTER login, from
+                // the shell's per-account file (same pattern as the AO set:
+                // a missing file reads DEFAULT, a bad value drops that
+                // effect to its default — never a login failure). The pose
+                // files stay on disk until the user loads one: no live pose
+                // is applied at login, and the in-session presets start empty.
+                PhotoSettingsStore.loadInto(session, gridKey, blacklistAccount.username)
+                SwingUtilities.invokeLater { photoToolsPanel?.refresh(); poserPanel?.refresh() }
                 macroConsolePanel?.runAutomationFile()
             } catch (e: Exception) {
                 SwingUtilities.invokeLater {

@@ -92,12 +92,23 @@ import app.linkpoint.core.scene.AoTrack
 import app.linkpoint.core.scene.BuiltInAnimations
 import app.linkpoint.core.scene.CycleMode
 import app.linkpoint.core.scene.AttachmentPoint
+import app.linkpoint.core.scene.AvatarSkeleton
+import app.linkpoint.core.scene.BlackAndWhiteSettings
+import app.linkpoint.core.scene.DepthOfFieldSettings
+import app.linkpoint.core.scene.JointPose
+import app.linkpoint.core.scene.LensFlareSettings
+import app.linkpoint.core.scene.MotionBlurSettings
 import app.linkpoint.core.scene.PCode
+import app.linkpoint.core.scene.PhotoSettings
+import app.linkpoint.core.scene.Poser
 import app.linkpoint.core.scene.PrimVolume
 import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.SceneStore
+import app.linkpoint.core.scene.ShadowDistanceSettings
 import app.linkpoint.core.scene.SimObject
 import app.linkpoint.core.scene.Vec3
+import app.linkpoint.core.scene.VignetteSettings
+import app.linkpoint.core.scene.mayaQuatXyz
 import app.linkpoint.core.i18n.LanguagePreference
 import app.linkpoint.core.i18n.LanguageResolver
 import app.linkpoint.core.i18n.StringKeys
@@ -4693,6 +4704,8 @@ object SelfTest {
         runU65Checks()
         runAssetBlacklistChecks()
         runAnimationOverrideChecks()
+        runPoserChecks()
+        runPhotoToolsChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -5030,6 +5043,353 @@ object SelfTest {
                 ) == "Walk Track:TR:CT3.00:CY" &&
                 AoInventoryLayout.groupFolderName(AoStep("G1", sortOrder = 2)) == "G1:OR2" &&
                 AoInventoryLayout.formatTwoDecimals(0.1f) == "0.10")
+    }
+
+    /**
+     * The U-53 checks (mirror cycle 53) — the photo-studio poser, driven
+     * through the core's [Poser] directly and through a real
+     * [ViewerSession] on the stub Http (no network is touched). Vectors
+     * P1–P46 from mirror53-u53-windows-parity-spec.md §5. The session
+     * verbs are always called with an explicit subject id: agentId is
+     * private and uninitialised on a never-logged-in session, so the
+     * default subject must never be relied on here.
+     */
+    @Suppress("UNCHECKED_CAST")
+    private fun runPoserChecks() {
+        val subject = Uuid.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb1")
+        val motion1 = Uuid.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb2")
+        val poseAnim = Uuid.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb3")
+        fun quatNear(a: Quat, b: Quat, eps: Float = 1e-4f): Boolean =
+            abs(a.x - b.x) < eps && abs(a.y - b.y) < eps && abs(a.z - b.z) < eps && abs(a.w - b.w) < eps
+        fun restPoseMap(): Map<String, JointPose> =
+            AvatarSkeleton.BONE_TABLE.associate { it.name to JointPose(Poser.restRotation(it.name), Poser.restPosition(it.name)) }
+        val restMap = restPoseMap()
+
+        // Degree -> delta (Maya XYZ order, via the core's own converter).
+        check("poser: mayaQuatXyz identity at (0,0,0)",
+            quatNear(mayaQuatXyz(Vec3(0f, 0f, 0f)), Quat.IDENTITY))
+        check("poser: mayaQuatXyz 90 deg about X is (sin45,0,0,cos45)",
+            quatNear(mayaQuatXyz(Vec3(90f, 0f, 0f)), Quat(0.70710678f, 0f, 0f, 0.70710678f)))
+        check("poser: mayaQuatXyz 90 deg about Y is (0,sin45,0,cos45)",
+            quatNear(mayaQuatXyz(Vec3(0f, 90f, 0f)), Quat(0f, 0.70710678f, 0f, 0.70710678f)))
+        check("poser: mayaQuatXyz 90 deg about Z is (0,0,sin45,cos45)",
+            quatNear(mayaQuatXyz(Vec3(0f, 0f, 90f)), Quat(0f, 0f, 0.70710678f, 0.70710678f)))
+        check("poser: mayaQuatXyz order is X-then-Y-then-Z, not commutative",
+            !quatNear(mayaQuatXyz(Vec3(90f, 90f, 0f)), mayaQuatXyz(Vec3(0f, 90f, 90f))))
+
+        // The skeleton the picker drives.
+        check("poser: the skeleton is the 133-bone Bento table with 30 hand bones",
+            AvatarSkeleton.BONE_TABLE.size == 133 &&
+                AvatarSkeleton.BONE_TABLE.count { it.group == "Hand" } == 30 &&
+                AvatarSkeleton.isKnown("mPelvis") && !AvatarSkeleton.isKnown("mNotABone"))
+
+        // The override map.
+        val mapPoser = Poser()
+        check("poser: an unknown joint is refused on all three channels",
+            !mapPoser.setJointRotation(subject, "mNotABone", Quat.IDENTITY) &&
+                !mapPoser.setJointPosition(subject, "mNotABone", Vec3.ZERO) &&
+                !mapPoser.setJointScale(subject, "mNotABone", Vec3(1f, 1f, 1f)))
+        check("poser: an identity rotation delta stores no override",
+            mapPoser.setJointRotation(subject, "mPelvis", Quat.IDENTITY) &&
+                mapPoser.sessionOrNull(subject)?.overrides?.containsKey("mPelvis") == false)
+        mapPoser.setJointPosition(subject, "mHandThumb1Left", Vec3(0.01f, 0f, 0f))
+        check("poser: a position delta is stored, and null clears it",
+            mapPoser.sessionOrNull(subject)?.overrides?.get("mHandThumb1Left")?.positionDelta == Vec3(0.01f, 0f, 0f) &&
+                run {
+                    mapPoser.setJointPosition(subject, "mHandThumb1Left", null)
+                    mapPoser.sessionOrNull(subject)?.overrides?.containsKey("mHandThumb1Left") == false
+                })
+        mapPoser.setJointScale(subject, "mPelvis", Vec3(1.1f, 1f, 1f))
+        check("poser: a scale delta is stored (saved, not rendered)",
+            mapPoser.sessionOrNull(subject)?.overrides?.get("mPelvis")?.scaleDelta == Vec3(1.1f, 1f, 1f))
+        val emptyPoser = Poser()
+        check("poser: clearJoint is false with no override",
+            !emptyPoser.clearJoint(subject, "mPelvis"))
+        check("poser: clearJoints on an empty map pushes no undo entry",
+            run {
+                // An identity set creates the session (and pushes one undo
+                // entry for the no-op change) — consume it first, so the
+                // only thing left to observe is what clearJoints pushes.
+                emptyPoser.setJointRotation(subject, "mPelvis", Quat.IDENTITY)
+                emptyPoser.sessionOrNull(subject)?.undo()
+                emptyPoser.clearJoints(subject)
+                emptyPoser.sessionOrNull(subject)?.undo() == false
+            })
+
+        // Mirror / clone / swap, against the rest map as the base.
+        val pairPoser = Poser()
+        pairPoser.setJointRotation(subject, "mShoulderLeft", mayaQuatXyz(Vec3(90f, 0f, 0f)))
+        val sourceTarget = mayaQuatXyz(Vec3(90f, 0f, 0f)) * Poser.restRotation("mShoulderLeft")
+        val mirrored = Quat(-sourceTarget.x, sourceTarget.y, -sourceTarget.z, sourceTarget.w)
+        check("poser: mirror reflects the source target (x/z negated) onto the other side",
+            pairPoser.mirrorJointTo(subject, "mShoulderLeft", "mShoulderRight", restMap) &&
+                quatNear(pairPoser.posedPose(subject, restMap, 0.0)["mShoulderRight"]!!.rotation, mirrored) &&
+                quatNear(pairPoser.posedPose(subject, restMap, 0.0)["mShoulderLeft"]!!.rotation, sourceTarget))
+        val clonePoser = Poser()
+        clonePoser.setJointRotation(subject, "mShoulderLeft", mayaQuatXyz(Vec3(90f, 0f, 0f)))
+        check("poser: clone copies the source target onto the other side",
+            clonePoser.cloneJointTo(subject, "mShoulderLeft", "mShoulderRight", restMap) &&
+                quatNear(clonePoser.posedPose(subject, restMap, 0.0)["mShoulderRight"]!!.rotation, sourceTarget))
+        val swapPoser = Poser()
+        swapPoser.setJointRotation(subject, "mShoulderLeft", mayaQuatXyz(Vec3(90f, 0f, 0f)))
+        swapPoser.setJointRotation(subject, "mShoulderRight", mayaQuatXyz(Vec3(0f, 90f, 0f)))
+        val leftTarget = mayaQuatXyz(Vec3(90f, 0f, 0f)) * Poser.restRotation("mShoulderLeft")
+        val rightTarget = mayaQuatXyz(Vec3(0f, 90f, 0f)) * Poser.restRotation("mShoulderRight")
+        swapPoser.posedPose(subject, restMap, 0.0)
+        check("poser: swap exchanges the two joints' posed rotations",
+            swapPoser.swapJoints(subject, "mShoulderLeft", "mShoulderRight", restMap) &&
+                quatNear(swapPoser.posedPose(subject, restMap, 10.0)["mShoulderLeft"]!!.rotation, rightTarget) &&
+                quatNear(swapPoser.posedPose(subject, restMap, 10.0)["mShoulderRight"]!!.rotation, leftTarget))
+
+        // Undo / redo / T-pose.
+        val undoPoser = Poser()
+        repeat(65) { i -> undoPoser.setJointRotation(subject, "mPelvis", mayaQuatXyz(Vec3(i.toFloat(), 0f, 0f))) }
+        var undos = 0
+        while (undoPoser.sessionOrNull(subject)?.undo() == true) undos++
+        check("poser: undo is bounded to 64 whole-map snapshots",
+            undos == 64 && undoPoser.sessionOrNull(subject)?.undo() == false)
+        check("poser: redo re-applies after the bounded undos",
+            undoPoser.sessionOrNull(subject)?.redo() == true)
+        val restPoser = Poser()
+        restPoser.setJointRotation(subject, "mShoulderLeft", mayaQuatXyz(Vec3(90f, 0f, 0f)))
+        restPoser.setJointRotation(subject, "mChest", mayaQuatXyz(Vec3(0f, 45f, 0f)))
+        restPoser.toRest(subject, restMap)
+        val tposed = restPoser.posedPose(subject, restMap, 0.0)
+        check("poser: T-pose returns the sampled bones to their rest rotations",
+            quatNear(tposed["mShoulderLeft"]!!.rotation, Poser.restRotation("mShoulderLeft")) &&
+                quatNear(tposed["mChest"]!!.rotation, Poser.restRotation("mChest")) &&
+                quatNear(tposed["mPelvis"]!!.rotation, Poser.restRotation("mPelvis")) &&
+                quatNear(tposed["mHandThumb1Left"]!!.rotation, Poser.restRotation("mHandThumb1Left")))
+        check("poser: T-pose clears the undo history",
+            restPoser.sessionOrNull(subject)?.undo() == false)
+
+        // Interpolation: exponential, tau 0.25 s, snap below 1e-6.
+        val interpPoser = Poser()
+        interpPoser.setJointRotation(subject, "mPelvis", mayaQuatXyz(Vec3(90f, 0f, 0f)))
+        check("poser: the first posedPose applies the target outright",
+            quatNear(interpPoser.posedPose(subject, restMap, 0.0)["mPelvis"]!!.rotation, mayaQuatXyz(Vec3(90f, 0f, 0f))))
+        interpPoser.setJointRotation(subject, "mPelvis", mayaQuatXyz(Vec3(0f, 90f, 0f)))
+        val partial = interpPoser.posedPose(subject, restMap, 0.05)["mPelvis"]!!.rotation
+        check("poser: 0.05 s later the joint is only part-way to the new target (tau 0.25 s)",
+            partial.x > 0.5f && partial.x < 0.7072f && partial.y > 0f && partial.y < 0.3f,
+            "partial=${formatQuat(partial)}")
+        check("poser: after a 4 s gap the joint has snapped to the target (residual < 1e-6)",
+            quatNear(interpPoser.posedPose(subject, restMap, 4.05)["mPelvis"]!!.rotation, mayaQuatXyz(Vec3(0f, 90f, 0f))))
+        interpPoser.clearJoints(subject)
+        val cleared = interpPoser.posedPose(subject, restMap, 100.0)
+        check("poser: clearing all overrides settles back to the base map",
+            cleared.keys == restMap.keys &&
+                cleared.entries.all { (name, joint) -> quatNear(joint.rotation, restMap[name]!!.rotation) })
+
+        // Save / load (linkpoint-pose v1, always a delta-save).
+        val savePoser = Poser()
+        savePoser.setJointRotation(subject, "mChest", mayaQuatXyz(Vec3(0f, 45f, 0f)))
+        savePoser.setJointPosition(subject, "mHandThumb1Left", Vec3(0.01f, 0f, 0f))
+        savePoser.setJointScale(subject, "mPelvis", Vec3(1.1f, 1f, 1f))
+        val record = savePoser.savePose(subject)
+        check("poser: the save record is linkpoint-pose v1, always a delta-save",
+            record["format"] == "linkpoint-pose" && record["version"] == 1 && record["delta_save"] == true)
+        val joints = record["joints"] as? List<*> ?: emptyList<Any?>()
+        check("poser: save lists only the overridden joints, sorted by name",
+            joints.map { (it as Map<*, *>)["name"] as? String } == listOf("mChest", "mHandThumb1Left", "mPelvis"))
+        val savedScale = ((joints[2] as Map<*, *>)["scale"] as? List<*>)?.map { (it as Number).toDouble() }
+        check("poser: save carries the scale delta even though it is not rendered",
+            savedScale != null && abs(savedScale[0] - 1.1) < 1e-6 && savedScale[1] == 1.0 && savedScale[2] == 1.0)
+        check("poser: save carries no motion states before any capture",
+            (record["motion_states"] as? List<*>)?.isEmpty() == true)
+        val xml = Llsd.toXml(record)
+        val parsed = Llsd.parseXml(xml) as? Map<String, Any?>
+        val loadPoser = Poser()
+        check("poser: save -> LLSD-XML -> load round-trips the override map",
+            parsed != null && loadPoser.loadPose(subject, parsed, restMap) &&
+                loadPoser.sessionOrNull(subject)?.overrides == savePoser.sessionOrNull(subject)?.overrides)
+        val refusePoser = Poser()
+        refusePoser.setJointRotation(subject, "mChest", mayaQuatXyz(Vec3(0f, 45f, 0f)))
+        val beforeRefuse = refusePoser.sessionOrNull(subject)?.overrides
+        check("poser: load refuses a wrong format and applies nothing",
+            !refusePoser.loadPose(subject, record + ("format" to "other-pose"), restMap) &&
+                refusePoser.sessionOrNull(subject)?.overrides == beforeRefuse)
+        check("poser: load refuses an unknown version and applies nothing",
+            !refusePoser.loadPose(subject, record + ("version" to 2), restMap) &&
+                refusePoser.sessionOrNull(subject)?.overrides == beforeRefuse)
+        val malformed = mapOf<String, Any?>(
+            "format" to "linkpoint-pose", "version" to 1, "delta_save" to true,
+            "joints" to listOf(mapOf<String, Any?>("name" to "mChest", "rotation" to listOf(0.0, 0.0, 0.0), "zero_base" to false)),
+            "motion_states" to emptyList<Any?>(),
+        )
+        check("poser: load refuses a malformed joint entry and applies nothing",
+            !refusePoser.loadPose(subject, malformed, restMap) &&
+                refusePoser.sessionOrNull(subject)?.overrides == beforeRefuse)
+        val withUnknown = mapOf<String, Any?>(
+            "format" to "linkpoint-pose", "version" to 1, "delta_save" to true,
+            "joints" to listOf(
+                mapOf<String, Any?>("name" to "mNotABone", "rotation" to listOf(0.0, 0.0, 0.0, 1.0), "zero_base" to false),
+                mapOf<String, Any?>("name" to "mChest", "rotation" to listOf(0.0, 0.3826834323650898, 0.0, 0.9238795325112867), "zero_base" to false),
+            ),
+            "motion_states" to emptyList<Any?>(),
+        )
+        val unknownPoser = Poser()
+        check("poser: load skips unknown joint names instead of failing",
+            unknownPoser.loadPose(subject, withUnknown, restMap) &&
+                unknownPoser.sessionOrNull(subject)?.overrides?.keys == setOf("mChest"))
+        val absolute = mapOf<String, Any?>(
+            "format" to "linkpoint-pose",
+            "joints" to listOf(
+                mapOf<String, Any?>("name" to "mChest", "rotation" to listOf(0.0, 0.3826834323650898, 0.0, 0.9238795325112867), "zero_base" to false),
+            ),
+            "motion_states" to emptyList<Any?>(),
+        )
+        val absolutePoser = Poser()
+        check("poser: a record without a version loads as absolutes, not deltas",
+            absolutePoser.loadPose(subject, absolute, restMap) &&
+                quatNear(
+                    absolutePoser.sessionOrNull(subject)?.overrides?.get("mChest")?.rotationDelta ?: Quat.IDENTITY,
+                    mayaQuatXyz(Vec3(0f, 45f, 0f)),
+                ))
+
+        // Motion-state capture.
+        val capturePoser = Poser()
+        capturePoser.captureMotionStates(subject, mapOf(motion1 to 100.0), 110.0)
+        val captured = capturePoser.sessionOrNull(subject)?.motionStates ?: emptyList()
+        check("poser: capture records one motion state per playing animation, in start order",
+            captured.size == 1 && captured[0].motionId == motion1 &&
+                abs(captured[0].lastUpdateTime - 10.0) < 1e-9 &&
+                captured[0].captureOrder == 0 && captured[0].inLayerOrder == 0)
+        val savedStates = capturePoser.savePose(subject)["motion_states"] as? List<*>
+        check("poser: save carries the captured motion states",
+            savedStates?.size == 1 && ((savedStates[0] as Map<*, *>)["motion"] as? String) == motion1.toString())
+        val restorePoser = Poser()
+        check("poser: load restores the captured motion states",
+            restorePoser.loadPose(subject, capturePoser.savePose(subject), restMap) &&
+                restorePoser.sessionOrNull(subject)?.motionStates?.map { it.motionId } == listOf(motion1))
+
+        // The per-account pose files (pure store shape — no session needed).
+        val u53Scratch = java.nio.file.Files.createTempDirectory("linkpoint-u53-selftest").toFile()
+        try {
+            check("poser: the pose file name uses the per-account slug",
+                poseFileName("agni", "Test Resident", "My Pose") == "pose-agni-test-resident-my-pose.xml")
+            check("poser: preset names fold lowercase and filesystem-safe, blank folds to pose",
+                sanitisePresetName("My Pose!") == "my-pose" && sanitisePresetName("   ") == "pose")
+            val filePoser = Poser()
+            filePoser.setJointRotation(subject, "mChest", mayaQuatXyz(Vec3(0f, 45f, 0f)))
+            val fileXml = Llsd.toXml(filePoser.savePose(subject))
+            PoseStore.poseFile("agni", "Test Resident", "My Pose", u53Scratch).writeText(fileXml)
+            check("poser: the pose file round-trips through the per-account file",
+                PoseStore.readText("agni", "Test Resident", "My Pose", u53Scratch) == fileXml &&
+                    PoseStore.listNames("agni", "Test Resident", u53Scratch) == listOf("my-pose"))
+            check("poser: a missing pose file reads null (first-run state)",
+                PoseStore.readText("agni", "Test Resident", "No Such Pose", u53Scratch) == null)
+        } finally {
+            u53Scratch.deleteRecursively()
+        }
+
+        // Session verbs through the real ViewerSession (stub Http — no network is touched).
+        val stubHttp = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                throw UnsupportedOperationException("selftest stub — no network")
+            override suspend fun post(
+                url: String, body: ByteArray, contentType: String,
+                headers: Map<String, String>, timeoutMs: Int,
+            ): HttpResponse = throw UnsupportedOperationException("selftest stub — no network")
+        }
+        val poserScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val poserSession = ViewerSession(stubHttp, poserScope)
+        check("poser: the session starts unposed, with no legacy pose animation and DEFAULT photo settings",
+            !poserSession.isPosing(subject) && poserSession.legacyPoseAnimation() == null &&
+                poserSession.photoSettings.value == PhotoSettings.DEFAULT)
+        // Explicit `now` values throughout: the session's poser
+        // interpolates exponentially (tau 0.25 s), so a T-pose asserted at
+        // the same clock instant would still read the old pose. A 1000 s
+        // gap snaps every joint to its target outright.
+        val restBox = poserSession.avatarSpatialExtents(subject, now = 1000.0)
+        poserSession.setPoserJointRotation(subjectId = subject, jointName = "mShoulderLeft", delta = mayaQuatXyz(Vec3(90f, 0f, 0f)))
+        val posedBox = poserSession.avatarSpatialExtents(subject, now = 1000.0)
+        check("poser: a 90-degree shoulder override moves the session's posed extents (live-leg-A shape)",
+            poserSession.isPosing(subject) && posedBox.max.z > restBox.max.z + 0.1f,
+            "rest max.z=${restBox.max.z} posed max.z=${posedBox.max.z}")
+        poserSession.poserToRest(subject)
+        val tposedBox = poserSession.avatarSpatialExtents(subject, now = 2000.0)
+        check("poser: T-pose returns the session's extents to the rest values",
+            abs(tposedBox.max.z - restBox.max.z) < 0.01f && abs(tposedBox.min.z - restBox.min.z) < 0.01f,
+            "rest max.z=${restBox.max.z} tposed max.z=${tposedBox.max.z}")
+        check("poser: the legacy pose animation sets, the same id is a no-op, and null clears it",
+            run {
+                poserSession.setLegacyPoseAnimation(poseAnim)
+                poserSession.legacyPoseAnimation() == poseAnim
+            } && run {
+                poserSession.setLegacyPoseAnimation(poseAnim)
+                poserSession.legacyPoseAnimation() == poseAnim
+            } && run {
+                poserSession.setLegacyPoseAnimation(null)
+                poserSession.legacyPoseAnimation() == null
+            })
+        check("poser: blank preset names are refused",
+            runCatching { poserSession.savePoserPreset("   ", subject) }.isFailure)
+        poserSession.savePoserPreset("Test Pose", subject)
+        check("poser: presets save, load and delete in-session",
+            poserSession.poserPresets() == setOf("Test Pose") &&
+                poserSession.loadPoserPreset("Test Pose", subject) &&
+                poserSession.deletePoserPreset("Test Pose") &&
+                poserSession.poserPresets().isEmpty() &&
+                !poserSession.loadPoserPreset("Test Pose", subject))
+        val sessionSettings = PhotoSettings(
+            depthOfField = DepthOfFieldSettings(enabled = true, focusDistance = 3.5f),
+            shadowDistance = ShadowDistanceSettings(shadowFar = 200f),
+        )
+        poserSession.setPhotoSettings(sessionSettings)
+        check("poser: the session holds the applied photo settings (DoF focus 3.5 m, shadowFar 200 m)",
+            poserSession.photoSettings.value == sessionSettings)
+        poserScope.cancel()
+    }
+
+    /**
+     * The U-53 photo-tools checks (mirror cycle 53) — the settings model
+     * guards + the per-account properties store. No rendering is asserted
+     * here: the bridge has no Filament engine, so the settings are
+     * stored + session-applied only (the WinUI 3 shell applies them).
+     */
+    private fun runPhotoToolsChecks() {
+        check("photo: DEFAULT is everything off and unset",
+            PhotoSettings.DEFAULT == PhotoSettings() &&
+                !PhotoSettings.DEFAULT.depthOfField.enabled &&
+                PhotoSettings.DEFAULT.depthOfField.focusDistance == null &&
+                PhotoSettings.DEFAULT.shadowDistance.shadowFar == null)
+        check("photo: the data-class guards refuse out-of-range values",
+            runCatching { DepthOfFieldSettings(focusDistance = -1f) }.isFailure &&
+                runCatching { DepthOfFieldSettings(maxApertureDiameter = 0f) }.isFailure &&
+                runCatching { DepthOfFieldSettings(ringCount = 0) }.isFailure &&
+                runCatching { LensFlareSettings(haloThreshold = 1.5f) }.isFailure &&
+                runCatching { VignetteSettings(midPoint = 1.5f) }.isFailure &&
+                runCatching { VignetteSettings(roundness = 2f) }.isFailure &&
+                runCatching { MotionBlurSettings(strength = 1.5f) }.isFailure &&
+                runCatching { ShadowDistanceSettings(shadowFar = 0f) }.isFailure &&
+                runCatching { ShadowDistanceSettings(cascadeSplitPositions = listOf(0.1f, 0.3f)) }.isFailure &&
+                runCatching { ShadowDistanceSettings(cascadeSplitPositions = listOf(0.3f, 0.1f, 0.6f)) }.isFailure &&
+                runCatching { ShadowDistanceSettings(cascadeSplitPositions = listOf(0f, 0.3f, 0.6f)) }.isFailure)
+        val u53PhotoScratch = java.nio.file.Files.createTempDirectory("linkpoint-u53-photo-selftest").toFile()
+        try {
+            val full = PhotoSettings(
+                depthOfField = DepthOfFieldSettings(enabled = true, focusDistance = 3.5f, cocScale = 1.5f, maxApertureDiameter = 8f, ringCount = 3, maxCoc = 2f),
+                lensFlare = LensFlareSettings(enabled = true, starburst = true, ghostCount = 2, ghostSpacing = 0.5f, haloThickness = 0.25f, haloRadius = 0.5f, haloThreshold = 0.75f, chromaticAberration = 0.1f),
+                vignette = VignetteSettings(enabled = true, midPoint = 0.5f, roundness = 0.25f, feather = 0.5f, color = Vec3(0.1f, 0.2f, 0.3f)),
+                blackAndWhite = BlackAndWhiteSettings(enabled = true),
+                motionBlur = MotionBlurSettings(enabled = true, strength = 0.5f),
+                shadowDistance = ShadowDistanceSettings(shadowFar = 200f, cascadeSplitPositions = listOf(0.1f, 0.3f, 0.6f)),
+            )
+            check("photo: the store round-trips every field through the per-account file",
+                PhotoSettingsStore.save(full, "agni", "Test Resident", u53PhotoScratch) &&
+                    PhotoSettingsStore.load("agni", "Test Resident", u53PhotoScratch) == full)
+            PhotoSettingsStore.settingsFile("agni", "Test Resident", u53PhotoScratch)
+                .writeText("dof.enabled=true\ndof.focusDistance=3.5\nflare.enabled=true\nflare.haloThreshold=2\n")
+            val partial = PhotoSettingsStore.load("agni", "Test Resident", u53PhotoScratch)
+            check("photo: the store drops a bad effect to its default and keeps the valid ones",
+                partial.depthOfField == DepthOfFieldSettings(enabled = true, focusDistance = 3.5f) &&
+                    partial.lensFlare == LensFlareSettings())
+            check("photo: the store loads a missing file as the defaults",
+                PhotoSettingsStore.load("agni", "Nobody Here", u53PhotoScratch) == PhotoSettings.DEFAULT)
+        } finally {
+            u53PhotoScratch.deleteRecursively()
+        }
     }
 
     /** The U-79 checks (mirror cycle 44) — the live minimap + waypoint
