@@ -141,6 +141,13 @@ fun main(args: Array<String>) {
     // plain log file in the app folder, so a failure after the login
     // window closes is written down instead of vanishing with javaw.
     AppLog.install()
+    // Bug reporting (mirror cycle 64, Joe's order Dec 1, 2026): the
+    // uncaught handler that captures + queues a report (chaining to
+    // AppLog's handler), reloads the on-disk queue, and flushes on a
+    // background thread. Until the Vercel endpoint deploys, flushes
+    // fail and reports stay queued in bug-reports/ — capture and
+    // queue work from day one.
+    BugReports.install(http, AppConfig.load())
     AppLog.info(startupLogLine())
     SwingUtilities.invokeLater {
         guarded("login window") { LoginWindow().show() }
@@ -442,6 +449,12 @@ class LoginWindow {
                     return@launch
                 } catch (e: Exception) {
                     AppLog.error("login attempt failed with an unexpected exception", e)
+                    // Bug reporting (mirror cycle 64): a login attempt
+                    // that fails outside the LoginFailure path must
+                    // leave evidence — the Nov 28 silent login crash
+                    // is exactly this shape. The report is redacted
+                    // (no password, no session key) and queued.
+                    BugReports.captureError("Login failed with an unexpected exception", e)
                     SwingUtilities.invokeLater {
                         setBusy(false, "Login failed: ${e.message ?: e.javaClass.simpleName}")
                     }
@@ -473,6 +486,12 @@ class LoginWindow {
             textMode = textModeBox.isSelected,
         )
         config.save()
+        // Bug reporting (mirror cycle 64): the session context for
+        // reports from here on (grid + avatar; the region joins it
+        // when the session window learns it), and a flush — a crashed
+        // run's queued reports go out first, right after login.
+        BugReports.setSessionContext(grid.key, username)
+        BugReports.flushAsync()
         SwingUtilities.invokeLater {
             // M5.1 hardening: build and show the session window FIRST and
             // dispose the login window only once the session window is
@@ -503,6 +522,12 @@ class SessionWindow(
     private val statusLabel = JLabel(" ")
     private val refreshBalanceButton = JButton("Refresh L$")
     private val checkUpdatesButton = JButton("Check for Updates")
+    // Bug reporting (mirror cycle 64): the MANUAL "Send bug report
+    // now" button in the header action row — the bridge has no
+    // Help/About menu, so this is its home. Prompts for an optional
+    // note, captures a MANUAL report, and sends it even when
+    // automatic sending is off (the user asked for this one).
+    private val sendBugReportButton = JButton("Send bug report")
     private val directorButton = JButton("DIRECTOR")
     private val logoutButton = JButton("Log out")
     private val tabs = JTabbedPane()
@@ -829,6 +854,20 @@ class SessionWindow(
     // translates this section at M3.
     private val glowOnBox = JCheckBox("Glow / bloom (RenderGlow)")
     private val glowApplyButton = JButton("Apply glow setting")
+
+    // Bug reporting (mirror cycle 64, Joe's order Dec 1, 2026): the
+    // "Send bug reports to Tinker automatically" toggle (default ON)
+    // + the endpoint override field, persisted per account in
+    // AppConfig. The checkbox is LIVE in the bridge: Apply writes
+    // the store and rebuilds the reporter at once. OFF still
+    // captures + queues reports on-device — it only stops the
+    // automatic send; the MANUAL "Send bug report now" button still
+    // sends. The WinUI 3 Settings · 4030 PRIVACY section translates
+    // this section at M3.
+    private val bugReportsBox = JCheckBox("Send bug reports to Tinker automatically")
+    private val bugReportEndpointField = JTextField(24)
+    private val bugReportsApplyButton = JButton("Apply bug-report settings")
+    private val bugReportManualButton = JButton("Send bug report now")
 
     // Voice-processing settings (U-62, mirror cycle 18): the core's
     // VoiceProcessingSettings — echo cancellation + AGC on/off (viewer
@@ -1885,6 +1924,34 @@ class SessionWindow(
         renderSettingsApplyButton.addActionListener { applyRenderSettingsFromUi() }
         renderExceptionsApplyButton.addActionListener { applyRenderExceptionsFromUi() }
 
+        // ---- Settings tab: bug reporting (mirror cycle 64) ---------------------
+        // The fifteenth Settings tab section — Joe's Dec 1, 2026 order:
+        // every shell captures crashes/errors/logs and sends them to
+        // Tinker immediately. The toggle + endpoint override are LIVE
+        // in the bridge: Apply writes the per-account store and
+        // rebuilds the reporter at once (BugReports.configure). The
+        // honest line says the endpoint is not deployed yet — until
+        // it is, reports queue on-device in bug-reports/ and flush
+        // retries at launch/login; nothing here claims a live
+        // delivery leg. The WinUI 3 Settings · 4030 PRIVACY section
+        // translates this section at M3.
+        val bugReportAccount = AppConfig.load()
+        bugReportsBox.isSelected = bugReportAccount.bugReportsOn
+        bugReportEndpointField.text = bugReportAccount.bugReportEndpoint
+        val bugReportEndpointRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        bugReportEndpointRow.add(JLabel("Reports endpoint (blank = default):"))
+        bugReportEndpointRow.add(bugReportEndpointField)
+        val bugReportButtons = JPanel(FlowLayout(FlowLayout.LEFT))
+        bugReportButtons.add(bugReportsApplyButton)
+        bugReportButtons.add(bugReportManualButton)
+        srow(129, JLabel("Bug reports (crash + error reporting)"))
+        srow(130, bugReportsBox)
+        srow(131, bugReportEndpointRow)
+        srow(132, JLabel("Reports go to Tinker. The reports endpoint is not deployed yet — until it is, reports queue on-device in bug-reports/ and send at launch or login."))
+        srow(133, bugReportButtons)
+        bugReportsApplyButton.addActionListener { applyBugReportsSettingsFromUi() }
+        bugReportManualButton.addActionListener { sendManualBugReport() }
+
         gamepadApplyButton.addActionListener { applyGamepadSettingsFromUi() }
         textScaleBox.addActionListener { applyAccessibilitySettingsFromUi() }
         colourblindBox.addActionListener { applyAccessibilitySettingsFromUi() }
@@ -2006,6 +2073,7 @@ class SessionWindow(
         val headerButtons = JPanel(FlowLayout(FlowLayout.RIGHT))
         headerButtons.add(refreshBalanceButton)
         headerButtons.add(checkUpdatesButton)
+        headerButtons.add(sendBugReportButton)
         // U-66 Director (mirror cycle 33): the DIRECTOR button in the
         // session window's header action row (spec §1 — beside CAMERA
         // and LIGHTS in WinUI; the bridge has no CAMERA/LIGHTS header
@@ -2265,6 +2333,7 @@ class SessionWindow(
             applyAnimeshSettingsFromUi()
         }
         checkUpdatesButton.addActionListener { checkForUpdatesInteractive(frame) }
+        sendBugReportButton.addActionListener { sendManualBugReport() }
         friendRemoveButton.addActionListener {
             val f = friendsList.selectedValue
             if (f == null) {
@@ -2575,7 +2644,10 @@ class SessionWindow(
                 }
             }
         }
-        appScope.launch { session.region.collect { SwingUtilities.invokeLater { updateHeader(); minimapPanel?.updateRegion(it) } } }
+        appScope.launch { session.region.collect { region ->
+            BugReports.setContext("region", region?.name ?: "")
+            SwingUtilities.invokeLater { updateHeader(); minimapPanel?.updateRegion(region) }
+        } }
         appScope.launch { session.balance.collect { SwingUtilities.invokeLater { updateHeader() } } }
         appScope.launch {
             session.chat.collect { entries ->
@@ -3192,6 +3264,46 @@ class SessionWindow(
         saved.save()
         view3d?.applyGlowOn(on)
         statusLabel.text = "Glow / bloom ${if (on) "on" else "off"} — applied and saved for this account (bloom 0.325, 512px, 4 levels, ADD, 1.0 threshold)."
+    }
+
+    /**
+     * Read the Settings tab's bug-report controls, persist them for
+     * this account, and rebuild the reporter at once (mirror cycle
+     * 64). The toggle takes effect immediately for the next capture;
+     * turning it off stops the automatic send but keeps capturing +
+     * queueing on-device — only the MANUAL button still sends.
+     */
+    private fun applyBugReportsSettingsFromUi() {
+        val saved = AppConfig.load().copy(
+            bugReportsOn = bugReportsBox.isSelected,
+            bugReportEndpoint = bugReportEndpointField.text.trim(),
+        )
+        saved.save()
+        BugReports.configure(http, saved)
+        statusLabel.text = "Bug-report settings saved — automatic reports " +
+            "${if (saved.bugReportsOn) "on" else "off (captures still queue on-device)"}."
+    }
+
+    /**
+     * The MANUAL leg (mirror cycle 64): prompt for an optional note,
+     * capture a MANUAL report, and send it even when automatic
+     * sending is off. Until the reports endpoint deploys the report
+     * queues in bug-reports/ instead — the status line says so
+     * honestly rather than claiming it was delivered.
+     */
+    private fun sendManualBugReport() {
+        val note = JOptionPane.showInputDialog(
+            frame,
+            "Optional note for Tinker (what went wrong?):",
+            "Send bug report",
+            JOptionPane.PLAIN_MESSAGE,
+        )?.trim().orEmpty()
+        val id = BugReports.manualReport(note.ifEmpty { null })
+        statusLabel.text = if (id != null) {
+            "Bug report saved ($id). It will be sent to Tinker when the reports endpoint is live — until then it queues in bug-reports/."
+        } else {
+            "Bug reporting is not ready yet — try again after restart."
+        }
     }
 
     private fun applyVoiceProcessingSettingsFromUi() {

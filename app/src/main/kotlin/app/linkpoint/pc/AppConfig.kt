@@ -95,6 +95,17 @@ data class AppConfig(
     val gameControlRumbleTeleport: Boolean = true,
     val gameControlRumbleIm: Boolean = true,
     val gameControlRumbleCollision: Boolean = true,
+    // Bug reporting (mirror cycle 64, Joe's order Dec 1, 2026):
+    // "Send bug reports to Tinker automatically" — default ON (Joe's
+    // order). OFF still captures + queues reports on-device; it only
+    // stops the automatic send (a MANUAL "Send bug report now" still
+    // sends). bugReportEndpoint overrides the core default
+    // (https://linkpoint-reports.vercel.app/report) when non-blank —
+    // the endpoint is a bare URL, never a secret. Pref scope
+    // (per-machine vs per-account) is UNDECIDED (O-LOD-UI-4); this
+    // file follows the animesh pattern and does not decide it.
+    val bugReportsOn: Boolean = true,
+    val bugReportEndpoint: String = "",
 ) {
     /** The core's [AnimeshSettings] for this account's stored values. */
     fun toAnimeshSettings(): AnimeshSettings = AnimeshSettings(
@@ -155,6 +166,8 @@ data class AppConfig(
         p.setProperty("gameControlRumbleTeleport", gameControlRumbleTeleport.toString())
         p.setProperty("gameControlRumbleIm", gameControlRumbleIm.toString())
         p.setProperty("gameControlRumbleCollision", gameControlRumbleCollision.toString())
+        p.setProperty("bugReportsOn", bugReportsOn.toString())
+        p.setProperty("bugReportEndpoint", bugReportEndpoint)
         return p
     }
 
@@ -199,6 +212,8 @@ data class AppConfig(
             gameControlRumbleTeleport = p.getProperty("gameControlRumbleTeleport", "true") != "false",
             gameControlRumbleIm = p.getProperty("gameControlRumbleIm", "true") != "false",
             gameControlRumbleCollision = p.getProperty("gameControlRumbleCollision", "true") != "false",
+            bugReportsOn = p.getProperty("bugReportsOn", "true") != "false",
+            bugReportEndpoint = p.getProperty("bugReportEndpoint", ""),
         )
 
         fun load(file: File = FILE): AppConfig {

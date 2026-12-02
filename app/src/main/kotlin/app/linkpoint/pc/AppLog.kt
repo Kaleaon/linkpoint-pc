@@ -1,5 +1,6 @@
 package app.linkpoint.pc
 
+import app.linkpoint.core.diagnostics.LpLog
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -22,6 +23,14 @@ import java.util.Date
  * (window opened, login submitted for a grid, response received,
  * session window opened), never the password or any credential.
  *
+ * Every line written here ALSO goes through the core [LpLog] buffer
+ * (mirror cycle 64 — bug reporting, Joe's order Dec 1, 2026), so a
+ * crash report carries the tail of what the viewer was doing when it
+ * died. The buffer is the report's source, not a replacement for
+ * this on-disk log: [BugReports.attachLogFileTail] folds this file's
+ * tail back into the buffer at capture time, covering lines older
+ * than the buffer's 300-line window.
+ *
  * Every function here is failure-proof: a logging problem must never
  * become an app problem.
  */
@@ -43,9 +52,15 @@ object AppLog {
         }
     }
 
-    fun info(message: String) = write("INFO", message, null)
+    fun info(message: String) {
+        runCatching { LpLog.i("pc", message) }
+        write("INFO", message, null)
+    }
 
-    fun error(what: String, error: Throwable) = write("ERROR", what, error)
+    fun error(what: String, error: Throwable) {
+        runCatching { LpLog.e("pc", what, error) }
+        write("ERROR", what, error)
+    }
 
     private fun write(level: String, message: String, error: Throwable?) {
         runCatching {

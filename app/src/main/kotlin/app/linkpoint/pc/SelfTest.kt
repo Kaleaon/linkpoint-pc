@@ -1,6 +1,12 @@
 package app.linkpoint.pc
 
 import app.linkpoint.core.cmdline.CmdLine
+import app.linkpoint.core.diagnostics.BugReportJson
+import app.linkpoint.core.diagnostics.BugReportKind
+import app.linkpoint.core.diagnostics.DiagnosticsReporter
+import app.linkpoint.core.diagnostics.LogBuffer
+import app.linkpoint.core.diagnostics.LpLog
+import app.linkpoint.core.diagnostics.ReportRedactor
 import app.linkpoint.core.cmdline.CmdLineSettings
 import app.linkpoint.core.filter.FieldMatchKind
 import app.linkpoint.core.filter.FilterLogEntry
@@ -4756,6 +4762,7 @@ object SelfTest {
         runViewerModeChecks()
         runRenderComplexityChecks()
         runObjectMediaChecks()
+        runBugReportChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -9035,6 +9042,191 @@ object SelfTest {
                     keyEventToVirtualKeyName(java.awt.event.KeyEvent.VK_SPACE, java.awt.event.KeyEvent.KEY_LOCATION_STANDARD) == "Space" &&
                     keyEventToVirtualKeyName(java.awt.event.KeyEvent.VK_F13, java.awt.event.KeyEvent.KEY_LOCATION_STANDARD) == null)
         } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    /** A recording stub Http for the bug-report checks: answers [status] to every POST and keeps the bodies. */
+    private class StubBugReportHttp(var status: Int = 200) : Http {
+        val posts = ArrayList<Pair<String, ByteArray>>()
+        var throwOnPost: Boolean = false
+
+        override suspend fun get(
+            url: String, headers: Map<String, String>, timeoutMs: Int,
+        ): HttpResponse = HttpResponse(404, ByteArray(0))
+
+        override suspend fun post(
+            url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int,
+        ): HttpResponse {
+            if (throwOnPost) throw RuntimeException("no route")
+            posts.add(url to body)
+            return HttpResponse(status, ByteArray(0))
+        }
+    }
+
+    /**
+     * The bug-report checks (mirror cycle 64 — Joe's order Dec 1,
+     * 2026). Two halves: the core reporter exercised directly
+     * (capture / flush / restore, porting the core DiagnosticsTest
+     * vectors), and the bridge [BugReports] object against a temp
+     * dir + stub Http (capture lands a file, flush prunes it, a 500
+     * keeps it queued, restore reloads it, the toggle gates the send
+     * but never the capture, MANUAL sends with the toggle off, the
+     * handler installs). No network, no live endpoint — the stub
+     * stands in for the not-yet-deployed Vercel ingest.
+     */
+    private fun runBugReportChecks() {
+        // ---- Config: the two new fields round-trip; fresh defaults are ON + blank endpoint ----
+        val cfg = AppConfig(bugReportsOn = false, bugReportEndpoint = "http://collector.test/report")
+        val back = AppConfig.fromProperties(cfg.toProperties())
+        check("br: bug-report settings round-trip (toggle off + endpoint override)", back == cfg)
+        val fresh = AppConfig.fromProperties(Properties())
+        check("br: fresh config defaults to automatic reports ON with a blank endpoint (the core default URL)",
+            fresh.bugReportsOn && fresh.bugReportEndpoint.isEmpty())
+        check("br: blank endpoint resolves to the core default; a non-blank override wins",
+            BugReports.endpointFor(AppConfig()) == DiagnosticsReporter.DEFAULT_ENDPOINT &&
+                BugReports.endpointFor(cfg) == "http://collector.test/report")
+
+        // ---- Redactor: the core vectors (DiagnosticsTest) ----
+        val dirty = "login failed password=hunter2 token: abc123 Authorization: Bearer xyz.session " +
+            "session-id=deadbeef secure-session-id = cafef00d api_key \"k-1\" normal=visible"
+        val clean = ReportRedactor.redact(dirty)
+        check("br: redactor strips password/token/auth/session-id/api_key but keeps ordinary text",
+            !clean.contains("hunter2") && !clean.contains("abc123") && !clean.contains("xyz.session") &&
+                !clean.contains("deadbeef") && !clean.contains("cafef00d") && !clean.contains("k-1") &&
+                clean.contains("normal=visible") && clean.contains("login failed"))
+        val ordinary = "E/render: missing windlight preset A-12AM (region Ahern, agent 3 fps)"
+        check("br: redactor leaves an ordinary render line untouched",
+            ReportRedactor.redact(ordinary) == ordinary)
+
+        // ---- Core reporter, direct: capture / flush / restore ----
+        val stub = StubBugReportHttp()
+        val buffer = LogBuffer()
+        buffer.add("W/net: circuit dropped")
+        val reporter = DiagnosticsReporter(stub, "http://collector.test/report", "windows", LINKPOINT_PC_VERSION, buffer)
+        reporter.setContext("grid", "Second Life")
+        reporter.setContext("region", "Ahern")
+        reporter.setContext("session_id", "should-never-ship")
+        val id = reporter.capture(BugReportKind.CRASH, "boom", throwable = IllegalStateException("bad state password=pw1"))
+        check("br: capture queues one report", reporter.pendingCount == 1)
+        val report = BugReportJson.decode(reporter.pendingJson().single())
+        check("br: report carries its id, platform windows, the bridge version, kind CRASH, and the session context",
+            report.id == id && report.platform == "windows" && report.appVersion == LINKPOINT_PC_VERSION &&
+                report.kind == BugReportKind.CRASH && report.context["region"] == "Ahern")
+        check("br: a secret-keyed context value is redacted, never shipped",
+            report.context["session_id"] == "REDACTED")
+        check("br: detail keeps the message but strips the password",
+            report.detail.contains("bad state") && !report.detail.contains("pw1"))
+        check("br: log tail carries the buffer line", report.logTail == listOf("W/net: circuit dropped"))
+        val second = reporter.capture(BugReportKind.ERROR, "second")
+        check("br: flush sends oldest first and drops on 2xx",
+            kotlinx.coroutines.runBlocking { reporter.flush() } == 2 && reporter.pendingCount == 0 &&
+                stub.posts.size == 2 && stub.posts[0].first == "http://collector.test/report" &&
+                BugReportJson.decode(stub.posts[0].second.decodeToString()).id == id &&
+                BugReportJson.decode(stub.posts[1].second.decodeToString()).id == second)
+        val failing = DiagnosticsReporter(StubBugReportHttp(500), "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        failing.capture(BugReportKind.CRASH, "boom")
+        check("br: flush keeps the report queued on a 500",
+            kotlinx.coroutines.runBlocking { failing.flush() } == 0 && failing.pendingCount == 1)
+        val throwingHttp = StubBugReportHttp().apply { throwOnPost = true }
+        val throwing = DiagnosticsReporter(throwingHttp, "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        throwing.capture(BugReportKind.CRASH, "boom")
+        check("br: flush keeps the report queued when the POST throws",
+            kotlinx.coroutines.runBlocking { throwing.flush() } == 0 && throwing.pendingCount == 1)
+        val source = DiagnosticsReporter(StubBugReportHttp(), "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        val savedId = source.capture(BugReportKind.MANUAL, "from a crashed run")
+        val saved = source.pendingJson()
+        val restoredStub = StubBugReportHttp()
+        val restored = DiagnosticsReporter(restoredStub, "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        restored.restorePending(saved)
+        restored.restorePending(saved)
+        check("br: restore round-trips and dedupes by id", restored.pendingCount == 1)
+        check("br: the restored report flushes with its original id",
+            kotlinx.coroutines.runBlocking { restored.flush() } == 1 &&
+                BugReportJson.decode(restoredStub.posts.single().second.decodeToString()).id == savedId)
+        val garbage = DiagnosticsReporter(StubBugReportHttp(), "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        garbage.restorePending(listOf("not json", "{}"))
+        check("br: restore skips garbage", garbage.pendingCount == 0)
+
+        // ---- Bridge object: files, toggle, manual, handler (temp dir, stub Http) ----
+        val tmpDir = java.nio.file.Files.createTempDirectory("bug-reports-selftest").toFile()
+        val savedDir = BugReports.reportsDir
+        val savedLogFile = AppLog.file
+        try {
+            BugReports.reportsDir = File(tmpDir, "bug-reports")
+            val stub2 = StubBugReportHttp(500) // 500 first, so the async post-capture flush cannot prune the file under the check
+            val onConfig = AppConfig(bugReportsOn = true, bugReportEndpoint = "http://collector.test/report")
+            BugReports.configure(stub2, onConfig)
+            check("br: configure builds a windows reporter on the override endpoint",
+                BugReports.reporterForTest()?.endpoint == "http://collector.test/report")
+            AppLog.file = File(tmpDir, "linkpoint-pc.log")
+            LpLog.buffer.clear()
+            AppLog.info("selftest log line")
+            check("br: AppLog.info writes the file AND the LpLog buffer",
+                AppLog.file.readText().contains("selftest log line") &&
+                    LpLog.buffer.tail().any { it == "I/pc: selftest log line" })
+            // A file line from an earlier run (older than the buffer window) still reaches a report via the tail fold.
+            LpLog.buffer.clear()
+            AppLog.file.appendText("2026-12-02 06:00:00 [ERROR] old render failure\n")
+            val crashId = BugReports.capture(BugReportKind.CRASH, "test crash", IllegalStateException("test crash password=hunter2"))
+            // The capture fired a background flush on the 500 stub — wait
+            // for that attempt to land BEFORE flipping the stub to 200,
+            // or the background flush (not flushNow) would send + prune
+            // the report and the check below would race it.
+            check("br: the background flush attempted once on the 500 stub before the file checks",
+                waitUntil(5000) { stub2.posts.size >= 1 })
+            check("br: capture returns an id and lands one file in bug-reports/",
+                crashId != null && BugReports.reportsDir.listFiles()?.size == 1)
+            val filed = BugReportJson.decode(File(BugReports.reportsDir, "$crashId.json").readText())
+            check("br: the filed report is redacted, carries the log-file tail line, platform windows, and the bridge version",
+                !filed.detail.contains("hunter2") && filed.logTail.any { it.contains("old render failure") } &&
+                    filed.platform == "windows" && filed.appVersion == LINKPOINT_PC_VERSION)
+            stub2.status = 200
+            check("br: flushNow posts to the stub and prunes the sent file",
+                kotlinx.coroutines.runBlocking { BugReports.flushNow() } == 1 &&
+                    BugReports.pendingCount() == 0 && BugReports.reportsDir.listFiles()?.isEmpty() == true &&
+                    BugReportJson.decode(stub2.posts.last().second.decodeToString()).id == crashId)
+            stub2.status = 500
+            BugReports.capture(BugReportKind.ERROR, "kept on 500")
+            check("br: a 500 keeps the report queued AND on disk",
+                kotlinx.coroutines.runBlocking { BugReports.flushNow() } == 0 && BugReports.pendingCount() == 1 &&
+                    BugReports.reportsDir.listFiles()?.size == 1)
+            stub2.status = 200
+            BugReports.configure(stub2, onConfig) // a fresh reporter: an empty memory queue
+            check("br: a fresh reporter starts empty", BugReports.pendingCount() == 0)
+            BugReports.restorePendingFromDisk()
+            check("br: restore reloads the on-disk queue", BugReports.pendingCount() == 1)
+            check("br: restore + flush sends the reloaded report and prunes it",
+                kotlinx.coroutines.runBlocking { BugReports.flushNow() } == 1 && BugReports.pendingCount() == 0 &&
+                    BugReports.reportsDir.listFiles()?.isEmpty() == true)
+            val offConfig = AppConfig(bugReportsOn = false, bugReportEndpoint = "http://collector.test/report")
+            BugReports.configure(stub2, offConfig)
+            val offId = BugReports.capture(BugReportKind.ERROR, "toggle off")
+            check("br: toggle OFF still captures + files the report",
+                offId != null && BugReports.pendingCount() == 1)
+            check("br: toggle OFF blocks the automatic flush",
+                kotlinx.coroutines.runBlocking { BugReports.flushNow() } == 0 && BugReports.pendingCount() == 1)
+            check("br: a forced flush still sends with the toggle OFF",
+                kotlinx.coroutines.runBlocking { BugReports.flushNow(force = true) } == 1 && BugReports.pendingCount() == 0)
+            val postsBeforeManual = stub2.posts.size
+            val manualId = BugReports.manualReport("the 3D view went black")
+            val manualSent = waitUntil(5000) { BugReports.pendingCount() == 0 }
+            val manualPosted = if (stub2.posts.size > postsBeforeManual) {
+                BugReportJson.decode(stub2.posts.last().second.decodeToString())
+            } else {
+                null
+            }
+            check("br: manual report is MANUAL kind with the user note, and sends even with the toggle OFF",
+                manualId != null && manualSent && manualPosted != null &&
+                    manualPosted.id == manualId && manualPosted.kind == BugReportKind.MANUAL &&
+                    manualPosted.detail.contains("the 3D view went black"))
+            BugReports.install(stub2, onConfig)
+            check("br: install() registers a default uncaught-exception handler and marks the bridge installed",
+                Thread.getDefaultUncaughtExceptionHandler() != null && BugReports.installed)
+        } finally {
+            BugReports.reportsDir = savedDir
+            AppLog.file = savedLogFile
+            LpLog.buffer.clear()
             tmpDir.deleteRecursively()
         }
     }
