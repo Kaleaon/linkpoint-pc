@@ -72,6 +72,25 @@ fun gridForSelection(label: String?, customUrl: String): Grid = when (label) {
     else -> PICKER_GRIDS.firstOrNull { it.label == label } ?: Grid.AGNI
 }
 
+// Mirror cycle 74 — the login form's start-location control (the cycle-1
+// defect, fixed: the bridge previously had no start-location control and
+// always sent the "last" default). Labels in combo order; the stored
+// config value ("last" / "home" / "uri:Region&x&y&z") maps back to a mode
+// via [startModeForStored], the combo selection via [startModeForSelection].
+val START_MODE_LABELS = arrayOf("Last location", "Home", "Custom region or SLurl")
+
+fun startModeForStored(stored: String): PcStartMode = when {
+    stored.equals("home", ignoreCase = true) -> PcStartMode.HOME
+    stored.startsWith("uri:", ignoreCase = true) -> PcStartMode.CUSTOM
+    else -> PcStartMode.LAST
+}
+
+fun startModeForSelection(label: String?): PcStartMode = when (label) {
+    START_MODE_LABELS[PcStartMode.HOME.ordinal] -> PcStartMode.HOME
+    START_MODE_LABELS[PcStartMode.CUSTOM.ordinal] -> PcStartMode.CUSTOM
+    else -> PcStartMode.LAST
+}
+
 fun platformVersion(): String = "${System.getProperty("os.name")} ${System.getProperty("os.version")}".trim()
 
 /**
@@ -140,8 +159,7 @@ fun main(args: Array<String>) {
     // Crash evidence first (M5.1): an uncaught-exception handler plus a
     // plain log file in the app folder, so a failure after the login
     // window closes is written down instead of vanishing with javaw.
-    AppLog.install()
-    // Bug reporting (mirror cycle 64, Joe's order Dec 1, 2026): the
+    AppLog.install()    // Bug reporting (mirror cycle 64, Joe's order Dec 1, 2026): the
     // uncaught handler that captures + queues a report (chaining to
     // AppLog's handler), reloads the on-disk queue, and flushes on a
     // background thread. Until the Vercel endpoint deploys, flushes
@@ -149,8 +167,14 @@ fun main(args: Array<String>) {
     // queue work from day one.
     BugReports.install(http, AppConfig.load())
     AppLog.info(startupLogLine())
+    // Mirror cycle 74: `--slurl <url>` prefills the login form's start
+    // location from an external SLurl — the bridge's half of Windows URI
+    // activation (the WinUI shell passes its protocol-activation
+    // argument here; see winui/mirror74-windows-followup.md). An invalid
+    // value is reported on the form, never acted on.
+    val slurlArg = args.indexOf("--slurl").takeIf { it >= 0 }?.let { args.getOrNull(it + 1) }
     SwingUtilities.invokeLater {
-        guarded("login window") { LoginWindow().show() }
+        guarded("login window") { LoginWindow(slurlArg).show() }
             ?: run {
                 JOptionPane.showMessageDialog(
                     null,
@@ -163,13 +187,22 @@ fun main(args: Array<String>) {
     }
 }
 
-class LoginWindow {
+class LoginWindow(private val pendingSlurl: String? = null) {
     private var config = AppConfig.load()
     private val frame = JFrame("Linkpoint — Log in")
     private val usernameField = JTextField(24)
     private val passwordField = JPasswordField(24)
     private val gridCombo = JComboBox((PICKER_GRIDS.map { it.label } + CUSTOM_LABEL).toTypedArray())
     private val customUrlField = JTextField(24)
+    // Mirror cycle 74 — the start-location control (the cycle-1 defect,
+    // fixed): Last / Home / Custom region or SLurl. The custom field
+    // takes a region name, `Region/x/y/z`, or a full SLurl and is
+    // validated through PcSlurlParser before any login is attempted.
+    private val startCombo = JComboBox(START_MODE_LABELS)
+    private val customStartField = JTextField(24)
+    // The start string the last login attempt sent ("last" / "home" /
+    // "uri:Region&x&y&z") — persisted to config on a successful login.
+    private var lastStart: String = "last"
     private val statusLabel = JLabel(" ")
     private val loginButton = JButton("Log in")
     // U-64: the LINKS row's CREATE ACCOUNT button (u64-account-creation-
@@ -232,6 +265,26 @@ class LoginWindow {
         })
         row(4, "Grid", gridCombo)
         row(5, "Custom URI", customUrlField)
+        // Mirror cycle 74 — start-location control (cycle-1 defect,
+        // fixed): the stored value selects the mode; a stored custom
+        // start shows as its coordinate path (Region/x/y/z), falling
+        // back to the raw uri: body with & → / when it no longer
+        // parses (a stale stored value never blocks the form).
+        val storedStartMode = startModeForStored(config.startLocation)
+        startCombo.selectedItem = START_MODE_LABELS[storedStartMode.ordinal]
+        customStartField.text = if (storedStartMode == PcStartMode.CUSTOM) {
+            PcSlurlParser.parse(config.startLocation)?.toCoordinatePath()
+                ?: config.startLocation.removePrefix("uri:").replace('&', '/')
+        } else {
+            ""
+        }
+        customStartField.isEnabled = storedStartMode == PcStartMode.CUSTOM
+        startCombo.addActionListener {
+            customStartField.isEnabled =
+                startCombo.selectedItem == START_MODE_LABELS[PcStartMode.CUSTOM.ordinal]
+        }
+        row(7, "Start location", startCombo)
+        row(8, "Custom start", customStartField)
         textModeBox.isSelected = config.textMode
         form.add(textModeBox, GridBagConstraints().apply {
             gridx = 1; gridy = 6; fill = GridBagConstraints.HORIZONTAL
@@ -255,7 +308,11 @@ class LoginWindow {
         frame.add(form, BorderLayout.CENTER)
         frame.add(south, BorderLayout.SOUTH)
         updateLinksRow()
-        frame.preferredSize = Dimension(460, 260)
+        // Mirror cycle 74: a --slurl launch argument prefills the start
+        // location (invalid values are reported on the form, never acted
+        // on — applyExternalSlurl owns that rule).
+        pendingSlurl?.let { applyExternalSlurl(it) }
+        frame.preferredSize = Dimension(460, 310)
         frame.pack()
         frame.setLocationRelativeTo(null)
         frame.isVisible = true
@@ -271,6 +328,9 @@ class LoginWindow {
         usernameField.isEnabled = !busy
         passwordField.isEnabled = !busy
         gridCombo.isEnabled = !busy
+        startCombo.isEnabled = !busy
+        customStartField.isEnabled = !busy &&
+            startCombo.selectedItem == START_MODE_LABELS[PcStartMode.CUSTOM.ordinal]
         statusLabel.text = status
     }
 
@@ -401,6 +461,40 @@ class LoginWindow {
         }
     }
 
+    /**
+     * Mirror cycle 74 — external SLurl deep link (`secondlife://`,
+     * `sl://`, `hop://`, `maps.secondlife.com/secondlife/`). The live
+     * callers are the WinUI URI-activation handler and the bridge's
+     * `--slurl` CLI arg (see main()); in-session the WinUI shell shows
+     * a confirm dialog first and never teleports on an external link
+     * unasked (winui/mirror74-windows-followup.md). While logged out
+     * this only PREFILLS the login form: the grid switches only to a
+     * picker key the bridge actually offers (agni / osgrid / local — a
+     * Kitely/Aditi SLurl keeps the picked grid, O-SLURL-2), the start
+     * mode becomes Custom with the SLurl's coordinates, and the user
+     * still presses Log in. Returns false (and says why on the form)
+     * when the input is not a genuine SLurl — parseUrl is strict on
+     * purpose, so a plain region name typed here is not a deep link.
+     */
+    fun applyExternalSlurl(rawUrl: String): Boolean {
+        val dest = PcSlurlParser.parseUrl(rawUrl)
+        if (dest == null) {
+            statusLabel.text = "That link is not a valid SLurl."
+            return false
+        }
+        BugReports.recordBreadcrumb("slurl", "External SLurl received: ${dest.toDisplayLabel()}")
+        pickerGridKeyForSlurl(dest, PICKER_GRIDS.map { it.key }.toSet())?.let { key ->
+            gridCombo.selectedItem = PICKER_GRIDS.firstOrNull { it.key == key }?.label
+        }
+        startCombo.selectedItem = START_MODE_LABELS[PcStartMode.CUSTOM.ordinal]
+        customStartField.isEnabled = true
+        customStartField.text = dest.toCoordinatePath()
+        updateLinksRow()
+        statusLabel.text = "Start location set to ${dest.toDisplayLabel()} — press Log in."
+        AppLog.info("slurl: external link prefilled login start (${dest.toDisplayLabel()})")
+        return true
+    }
+
     private fun startLogin() {
         val username = usernameField.text.trim()
         val password = String(passwordField.password)
@@ -410,6 +504,19 @@ class LoginWindow {
             return
         }
         val grid = gridForSelection(gridCombo.selectedItem as? String, customUrlField.text)
+        // Mirror cycle 74 — start location (the cycle-1 defect, fixed):
+        // Last / Home / Custom region or SLurl, validated through
+        // PcSlurlParser before any login is attempted. An invalid custom
+        // value shows the honest line and attempts nothing.
+        val start = resolvePcLoginStart(
+            startModeForSelection(startCombo.selectedItem as? String),
+            customStartField.text,
+        )
+        if (start == null) {
+            statusLabel.text = "Enter a valid region name, Region/x/y/z, or SLurl."
+            return
+        }
+        lastStart = start
         setBusy(true, "Contacting the login server…")
         // Step logging for crash evidence: grid and avatar name only —
         // the password is never logged, here or anywhere.
@@ -423,6 +530,7 @@ class LoginWindow {
                     grid = grid,
                     username = username,
                     password = password,
+                    start = start,
                     mfaToken = mfaToken,
                     mfaHash = if (mfaToken.isEmpty()) config.mfaHash else "",
                     deviceId = config.deviceId,
@@ -482,6 +590,9 @@ class LoginWindow {
             gridKey = grid.key,
             customUrl = if (grid.key == "custom") grid.loginUrl else config.customUrl,
             username = username,
+            // Mirror cycle 74: persist the start location this login sent,
+            // so the form reopens on the same choice next time.
+            startLocation = lastStart,
             mfaHash = result.mfaHash ?: config.mfaHash,
             textMode = textModeBox.isSelected,
         )

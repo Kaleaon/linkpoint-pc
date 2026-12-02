@@ -4526,6 +4526,108 @@ object SelfTest {
         }
         runMirrorCycle73Checks()
 
+        fun runMirrorCycle74SlurlChecks() {
+            // ---- SLurl parsing vs the Android landing (remote main 9fc18230) ----
+            // ToolsTest.slurlParserDecodesSchemesEncodedNamesAndHopGridHosts, ported 1:1.
+            val sl = PcSlurlParser.parse("secondlife://Welcome%20Hub/100/200/35")!!
+            check("slurl c74: secondlife:// decodes region + coords", sl.region == "Welcome Hub" && sl.x == 100 && sl.y == 200 && sl.z == 35)
+            check("slurl c74: secondlife:// carries no grid host", sl.gridHost == null)
+            check("slurl c74: destination round-trips to a login start URI", sl.toStartLocationUri() == "uri:Welcome Hub&100&200&35")
+            val legacySl = PcSlurlParser.parse("sl://St.%20Martin%27s/64/32/28")!!
+            check("slurl c74: sl:// decodes an apostrophe region", legacySl.region == "St. Martin's" && legacySl.x == 64 && legacySl.y == 32 && legacySl.z == 28)
+            val appTp = PcSlurlParser.parse("secondlife:///app/teleport/Sandbox%20Cordova/42/88/30")!!
+            check("slurl c74: secondlife:///app/teleport/ resolves", appTp.region == "Sandbox Cordova" && appTp.x == 42 && appTp.y == 88 && appTp.z == 30)
+            val webMap = PcSlurlParser.parse("https://maps.secondlife.com/secondlife/Bay%20City%20-%20Morton/128/64/25?title=Bay")!!
+            check("slurl c74: maps.secondlife.com link resolves, query stripped", webMap.region == "Bay City - Morton" && webMap.x == 128 && webMap.y == 64 && webMap.z == 25)
+            val hop = PcSlurlParser.parse("hop://grid.osgrid.org:8002/Wright%20Plaza/128/128/24")!!
+            check("slurl c74: hop:// carries the grid host", hop.region == "Wright Plaza" && hop.gridHost == "grid.osgrid.org:8002")
+            check("slurl c74: hop grid host maps to the osgrid key", PcSlurlParser.matchKnownGridKey(hop.gridHost) == "osgrid")
+            check("slurl c74: hop destination round-trips to a login start URI", hop.toStartLocationUri() == "uri:Wright Plaza&128&128&24")
+            // ToolsTest.slurlParserClampsCoordinatesAndFallsBackToPlainRegions, ported 1:1.
+            val high = PcSlurlParser.parse("secondlife://Ahern/300/999/5000")!!
+            check("slurl c74: coordinates clamp to 255/255/4095", high.x == 255 && high.y == 255 && high.z == 4095)
+            check("slurl c74: clamped destination round-trips", high.toStartLocationUri() == "uri:Ahern&255&255&4095")
+            val low = PcSlurlParser.parse("Ahern/-15/-1/-200")!!
+            check("slurl c74: negative coordinates clamp to 0", low.x == 0 && low.y == 0 && low.z == 0)
+            val coordString = PcSlurlParser.parse("Welcome%20Hub/90/180/45")!!
+            check("slurl c74: Region/x/y/z coordinate string parses", coordString.region == "Welcome Hub" && coordString.x == 90 && coordString.y == 180 && coordString.z == 45)
+            val plain = PcSlurlParser.parse("  Ahern  ")!!
+            check("slurl c74: plain region falls back to 128/128/30", plain.region == "Ahern" && plain.x == 128 && plain.y == 128 && plain.z == 30)
+            check("slurl c74: parseUrl rejects plain region names", PcSlurlParser.parseUrl("Ahern") == null && PcSlurlParser.parseUrl("Ahern/128/128/30") == null)
+            // ToolsTest.slurlParserRejectsNonLocationLinksAndMalformedInputs, ported 1:1.
+            check(
+                "slurl c74: non-location links and malformed inputs are all rejected",
+                PcSlurlParser.parse("") == null &&
+                    PcSlurlParser.parse("   ") == null &&
+                    PcSlurlParser.parse("secondlife:///app/agent/1234/about") == null &&
+                    PcSlurlParser.parse("sl:///app/chat/0/hello") == null &&
+                    PcSlurlParser.parse("hop://grid.osgrid.org:8002/") == null &&
+                    PcSlurlParser.parse("hop:///Region/128/128/30") == null &&
+                    PcSlurlParser.parse("https://example.com/secondlife/Ahern/128/128/30") == null &&
+                    PcSlurlParser.parse("https://evil.example/?next=maps.secondlife.com/secondlife/Ahern") == null &&
+                    PcSlurlParser.parse("javascript:alert(1)") == null &&
+                    PcSlurlParser.parse("Ahern/notacoord") == null &&
+                    PcSlurlParser.parse("Ahern/1/2/3/4") == null &&
+                    PcSlurlParser.parse("<script>") == null,
+            )
+            // ToolsTest.slurlStartUriRoundTripsThroughNormalizeStartWithoutChangingPresets, ported 1:1.
+            check("slurl c74: normalizeStart leaves home/last presets alone", LoginClient.normalizeStart("home") == "home" && LoginClient.normalizeStart("last") == "last")
+            val parsed = PcSlurlParser.parse("hop://login.kitely.com:8002/Kitely%20Welcome%20Center/127.6/64.2")!!
+            check("slurl c74: fractional hop coords round to integers", parsed.region == "Kitely Welcome Center" && parsed.x == 128 && parsed.y == 64 && parsed.z == 30)
+            check("slurl c74: kitely hop host maps to the kitely key", PcSlurlParser.matchKnownGridKey(parsed.gridHost) == "kitely")
+            val startUri = parsed.toStartLocationUri()
+            check("slurl c74: start URI is stable through normalizeStart", startUri == "uri:Kitely Welcome Center&128&64&30" && LoginClient.normalizeStart(startUri) == startUri)
+            check("slurl c74: start URI re-parses to the same destination", PcSlurlParser.parse(startUri) == parsed.copy(gridHost = null))
+            // ---- Bridge login start resolution (the cycle-1 defect, fixed) ----
+            check("slurl c74: LAST resolves to last", resolvePcLoginStart(PcStartMode.LAST, "") == "last")
+            check("slurl c74: HOME resolves to home", resolvePcLoginStart(PcStartMode.HOME, "") == "home")
+            check("slurl c74: CUSTOM region resolves to a uri: start", resolvePcLoginStart(PcStartMode.CUSTOM, "Ahern") == "uri:Ahern&128&128&30")
+            check("slurl c74: CUSTOM SLurl resolves to its uri: start", resolvePcLoginStart(PcStartMode.CUSTOM, "secondlife://Ahern/10/20/30") == "uri:Ahern&10&20&30")
+            check(
+                "slurl c74: CUSTOM invalid input resolves to null (no login attempted)",
+                resolvePcLoginStart(PcStartMode.CUSTOM, "Ahern/notacoord") == null &&
+                    resolvePcLoginStart(PcStartMode.CUSTOM, "") == null &&
+                    resolvePcLoginStart(PcStartMode.CUSTOM, "https://example.com/secondlife/Ahern") == null,
+            )
+            check(
+                "slurl c74: stored start values map back to modes",
+                startModeForStored("last") == PcStartMode.LAST && startModeForStored("home") == PcStartMode.HOME &&
+                    startModeForStored("uri:Ahern&1&2&3") == PcStartMode.CUSTOM && startModeForStored("bogus") == PcStartMode.LAST,
+            )
+            check(
+                "slurl c74: combo labels map back to modes",
+                startModeForSelection("Last location") == PcStartMode.LAST && startModeForSelection("Home") == PcStartMode.HOME &&
+                    startModeForSelection("Custom region or SLurl") == PcStartMode.CUSTOM && startModeForSelection(null) == PcStartMode.LAST,
+            )
+            // ---- External-SLurl grid switching (picker keys only) ----
+            val pickerKeys = PICKER_GRIDS.map { it.key }.toSet()
+            check("slurl c74: osgrid hop SLurl switches the picker to osgrid", pickerGridKeyForSlurl(hop, pickerKeys) == "osgrid")
+            check("slurl c74: kitely hop SLurl does NOT switch the picker (no kitely entry)", pickerGridKeyForSlurl(parsed, pickerKeys) == null)
+            val agniQualified = PcSlurlParser.parse("secondlife://login.agni.lindenlab.com/secondlife/Ahern/128/128/30")!!
+            check("slurl c74: agni-qualified SLurl switches the picker to agni", pickerGridKeyForSlurl(agniQualified, pickerKeys) == "agni")
+            check("slurl c74: aditi-qualified SLurl does NOT switch the picker (no aditi entry)", pickerGridKeyForSlurl(PcSlurlParser.parse("secondlife://util.aditi.lindenlab.com/secondlife/Ahern/128/128/30")!!, pickerKeys) == null)
+            check("slurl c74: unqualified SLurl does not switch the grid", pickerGridKeyForSlurl(sl, pickerKeys) == null)
+            // ---- AppConfig startLocation persistence ----
+            val cfgProps = AppConfig(startLocation = "uri:Ahern&10&20&30").toProperties()
+            check("slurl c74: startLocation persists through properties", AppConfig.fromProperties(cfgProps).startLocation == "uri:Ahern&10&20&30")
+            val badProps = java.util.Properties().apply { setProperty("startLocation", "uri:Bad Region!&1&2") }
+            check("slurl c74: invalid stored startLocation falls back to last", AppConfig.fromProperties(badProps).startLocation == "last")
+            check("slurl c74: missing startLocation defaults to last", AppConfig.fromProperties(java.util.Properties()).startLocation == "last")
+            // ---- Teleport target from a SLurl ----
+            val target = TeleportPanel.slurlTeleportTarget("secondlife://Ahern/10/20/30")!!
+            check("slurl c74: teleport target carries region + coords", target.region == "Ahern" && target.x == 10 && target.y == 20 && target.z == 30)
+            check("slurl c74: teleport target label is Region (x, y, z)", target.toDisplayLabel() == "Ahern (10, 20, 30)")
+            check(
+                "slurl c74: teleport restart string re-parses to the same target",
+                TeleportPanel.slurlTeleportTarget(target.toRestartString()) == target,
+            )
+            check(
+                "slurl c74: teleport target rejects invalid input",
+                TeleportPanel.slurlTeleportTarget("Ahern/notacoord") == null && TeleportPanel.slurlTeleportTarget("") == null,
+            )
+            check("slurl c74: SLurl destination label is Region (x, y, z)", TeleportPanel.slurlDestinationLabel(sl) == "Welcome Hub (100, 200, 35)")
+        }
+        runMirrorCycle74SlurlChecks()
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the

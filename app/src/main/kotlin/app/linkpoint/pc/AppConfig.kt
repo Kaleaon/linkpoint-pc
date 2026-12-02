@@ -3,6 +3,7 @@ package app.linkpoint.pc
 import java.io.File
 import java.util.Properties
 import app.linkpoint.base.Uuid
+import app.linkpoint.core.login.LoginClient
 import app.linkpoint.core.scene.AnimeshSettings
 
 /**
@@ -17,6 +18,13 @@ data class AppConfig(
     val gridKey: String = "agni",
     val customUrl: String = "",
     val username: String = "",
+    // Start location (mirror cycle 74 — the cycle-1 defect, fixed):
+    // the login form's start-location choice, as the `start` string a
+    // LoginRequest carries: "last" (default), "home", or
+    // "uri:Region&x&y&z". The bridge previously had no start-location
+    // control at all and always sent the "last" default. An invalid
+    // stored value falls back to "last" on load, never throws.
+    val startLocation: String = "last",
     val deviceId: String = Uuid.random().toString(),
     val mfaHash: String = "",
     val soundEnabled: Boolean = true,
@@ -150,6 +158,7 @@ data class AppConfig(
         p.setProperty("grid", gridKey)
         p.setProperty("customUrl", customUrl)
         p.setProperty("username", username)
+        p.setProperty("startLocation", startLocation)
         p.setProperty("deviceId", deviceId)
         p.setProperty("mfaHash", mfaHash)
         p.setProperty("soundEnabled", soundEnabled.toString())
@@ -190,6 +199,9 @@ data class AppConfig(
             gridKey = p.getProperty("grid", "agni"),
             customUrl = p.getProperty("customUrl", ""),
             username = p.getProperty("username", ""),
+            startLocation = runCatching {
+                LoginClient.normalizeStart(p.getProperty("startLocation", "last"))
+            }.getOrDefault("last"),
             deviceId = p.getProperty("deviceId")?.takeIf { it.isNotBlank() } ?: Uuid.random().toString(),
             mfaHash = p.getProperty("mfaHash", ""),
             soundEnabled = p.getProperty("soundEnabled", "true") != "false",

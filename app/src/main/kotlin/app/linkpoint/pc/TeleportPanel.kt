@@ -76,6 +76,26 @@ import java.util.Locale
  * it, retry launches; until then `retryEnabled` is false and the
  * panel says why. Nothing here calls a verb that does not exist.
  *
+ * SLURL TELEPORT TARGETS (mirror cycle 74): a SLurl (or a region
+ * name, or `Region/x/y/z`) resolves to a [SlurlTeleportTarget]
+ * through [slurlTeleportTarget] — region + clamped coordinates,
+ * never a guessed name. The live call is
+ * `session.teleport(region, x.toFloat(), y.toFloat(), z.toFloat())`
+ * (base `ViewerSession.kt:5058` — a real named-region verb, unlike
+ * the landmark case above); the bridge session window does not call
+ * it yet, so the target is the parity reference and the call site is
+ * the wiring point, recorded not faked. A retry restart for a SLurl
+ * target carries the target's coordinate path
+ * (`Region/x/y/z`, via [SlurlTeleportTarget.toRestartString]) and the
+ * shell re-parses it through [slurlTeleportTarget] before calling
+ * `session.teleport` — the restart string is never trusted blind.
+ * The Map/GridSplash equivalent of a SLurl destination is the
+ * destination line ([slurlDestinationLabel]): the bridge has no
+ * GridSplash web panel (no WebView — the WinUI 3 WebView2
+ * equivalent is spec-only in winui/mirror74-windows-followup.md),
+ * and the live minimap shows the region once arrived
+ * (`LP_EVENT_REGION`), not a pre-teleport SLurl pin.
+ *
  * LOOKUP FAILURES: routed through `lookupFailed(reason, attemptId)`
  * into the guarded `failTeleportSession` — a stale-attempt lookup
  * failure is a silent no-op, never a visible error for the current
@@ -165,6 +185,50 @@ object TeleportPanel {
         if (dest.equals("home", ignoreCase = true)) return "Home"
         return dest
     }
+
+    /**
+     * Mirror cycle 74 — a teleport target resolved from a SLurl (or a
+     * region name, or `Region/x/y/z`): region + clamped coordinates.
+     * The live call is `session.teleport(region, x.toFloat(),
+     * y.toFloat(), z.toFloat())` (base `ViewerSession.kt:5058`); the
+     * bridge session window does not call it yet, so this is the
+     * parity reference and the call site is the wiring point.
+     */
+    data class SlurlTeleportTarget(
+        val region: String,
+        val x: Int,
+        val y: Int,
+        val z: Int,
+    ) {
+        fun toDisplayLabel(): String = "$region ($x, $y, $z)"
+
+        /**
+         * The destination string a retry restart receives for this
+         * target — the coordinate path `Region/x/y/z`, re-parsed
+         * through [slurlTeleportTarget] by the shell before any
+         * `session.teleport` call. Never trusted blind.
+         */
+        fun toRestartString(): String = "$region/$x/$y/$z"
+    }
+
+    /**
+     * Mirror cycle 74 — teleport target from a SLurl (region + coords).
+     * Parses a SLurl, a `Region/x/y/z` string, or a plain region name
+     * through [PcSlurlParser.parse]; null when the input is not a
+     * valid destination (the caller shows the honest line and starts
+     * no teleport). Coordinates are the parser's clamped values
+     * (x/y 0–255, z 0–4095, defaults 128/128/30).
+     */
+    fun slurlTeleportTarget(input: String): SlurlTeleportTarget? =
+        PcSlurlParser.parse(input)?.let { SlurlTeleportTarget(it.region, it.x, it.y, it.z) }
+
+    /**
+     * Mirror cycle 74 — the Map/GridSplash-equivalent destination line
+     * for a parsed SLurl: "Region (x, y, z)". The bridge has no
+     * GridSplash web panel; this is the label the teleport panel, the
+     * minimap's destination line, and the WinUI 3 map surface show.
+     */
+    fun slurlDestinationLabel(dest: PcSlurlDestination): String = dest.toDisplayLabel()
 
     /**
      * Elapsed time from `startedAt` to `now` (in flight) or to
