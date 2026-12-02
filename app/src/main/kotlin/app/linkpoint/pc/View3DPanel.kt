@@ -271,6 +271,21 @@ class View3DPanel(
     }
 
     /**
+     * Apply the Settings tab's glow/bloom switch (design §6, E-5,
+     * mirror cycle 45) to the live renderer: the viewer's `RenderGlow`
+     * — on is the viewer default. Takes effect on the next glow sync
+     * (the applied-options gate in [GlowSync] — the options only move
+     * when the flag flips), no restart. Safe before the first frame:
+     * the field applies whenever the next frame runs. The bridge
+     * renders no bloom pass — the flag gates the RESOLVED OPTIONS +
+     * post-processing state only (K-M45-1); the Filament bloom
+     * application is the WinUI 3 shell's M3 remainder (see Glow.kt).
+     */
+    fun applyGlowOn(on: Boolean) {
+        renderer.glowOn = on
+    }
+
+    /**
      * Apply the Settings tab's "Show HUD Attachments" switch (HUD
      * contract §7) to the live renderer: OFF skips the overlay pass
      * AND the HUD hit-test in [installInput], so taps fall through to

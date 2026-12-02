@@ -65,6 +65,16 @@ data class AppConfig(
     // and at login. This file follows the animesh pattern and does not
     // decide pref scope.
     val showHudAttachments: Boolean = true,
+    // Glow / bloom (design §6, E-5 glow/bloom, mirror cycle 45): the
+    // viewer's RenderGlow — the Filament built-in bloom gate (the
+    // post-processing gate + LINEAR tone mapping ride with it, see
+    // Glow.kt). Default ON (viewer default). Persisted in the shell
+    // settings store; applied to the live renderer on toggle and at
+    // login. Pref scope (per-machine vs per-account) is UNDECIDED
+    // (O-LOD-UI-4); this file follows the animesh pattern and does not
+    // decide it. The other eleven RenderGlow* values are NOT persisted
+    // — they are the viewer defaults, carried in GlowSettings.
+    val glowOn: Boolean = GLOW_DEFAULT,
 ) {
     /** The core's [AnimeshSettings] for this account's stored values. */
     fun toAnimeshSettings(): AnimeshSettings = AnimeshSettings(
@@ -102,6 +112,7 @@ data class AppConfig(
         p.setProperty("showLodDebug", showLodDebug.toString())
         p.setProperty("shadowDetail", shadowDetail.toString())
         p.setProperty("showHudAttachments", showHudAttachments.toString())
+        p.setProperty("glowOn", glowOn.toString())
         return p
     }
 
@@ -135,6 +146,7 @@ data class AppConfig(
                     ?: SHADOW_DETAIL_DEFAULT,
             ),
             showHudAttachments = p.getProperty("showHudAttachments", "true") != "false",
+            glowOn = p.getProperty("glowOn", GLOW_DEFAULT.toString()) != "false",
         )
 
         fun load(file: File = FILE): AppConfig {

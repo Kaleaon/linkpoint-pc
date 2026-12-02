@@ -301,6 +301,33 @@ class SceneRenderer(
         lastSunShadowCaster = result.appliedCaster
     }
 
+    /**
+     * Glow / bloom sync (design §6, E-5 glow/bloom, mirror cycle 45):
+     * the Android trunk's `WorldRenderer.syncGlow`, on the bridge.
+     * Resolves the viewer `RenderGlow*` defaults to the Filament
+     * built-in bloom options ([resolveGlowBloom]: strength 0.325,
+     * resolution 512, 4 levels, ADD blend, 1.0 threshold) and feeds
+     * them to [glowSync], which applies them only when they moved —
+     * the trunk's applied-options gate, with no entity rebuild. The
+     * post-processing gate rides with the options: post-processing is
+     * on iff glow is on (bloom only runs inside the post chain — the
+     * viewer's `sRenderGlow` gate, `pipeline.cpp:7370`), and the tone
+     * mapping is LINEAR while it is on, so the display-ready in-shader
+     * colour is not tone-mapped twice. Called every frame from [frame]
+     * — the resolver is pure math, and the sync holder is what keeps
+     * the published values from churning. Spec-only in the bridge (no
+     * Filament backend, no `uGlow` additive — K-M45-1); the applied
+     * options + post-processing state land in [lastGlowBloomOptions] /
+     * [lastGlowPostProcessing] for the status line, and the WinUI 3
+     * shell applies them to the view (see Glow.kt).
+     */
+    private fun syncGlow() {
+        val options = resolveGlowBloom(glowOn)
+        val result = glowSync.sync(options)
+        lastGlowBloomOptions = result.appliedOptions
+        lastGlowPostProcessing = result.postProcessingOn
+    }
+
     /** Textures currently held in the eviction store (0 until the first upload). */
     val textureCount: Int get() = texStore.textureCount
     /** Exact GPU bytes currently held (sum of the uploaded mip chains). */
@@ -622,6 +649,47 @@ class SceneRenderer(
     private val sunShadowSync = SunShadowSync()
 
     /**
+     * `RenderGlow` (design §6, E-5 glow/bloom, mirror cycle 45): the
+     * viewer's glow/bloom master switch — on is the viewer default.
+     * Drives [syncGlow] for every frame (the applied-options gate in
+     * [GlowSync] keeps a static flag free — the options only move when
+     * the flag flips, exactly like the trunk's `syncGlow`). The
+     * Settings tab's Graphics section writes this field through
+     * `View3DPanel.applyGlowOn`, and it takes effect on the next sync.
+     * The bridge has no Filament engine — this gates the RESOLVED
+     * OPTIONS + post-processing state only (K-M45-1: the bridge's
+     * shaders carry no `uGlow` additive, so the 1.0 threshold would
+     * select nothing here); the Filament bloom application is the
+     * WinUI 3 shell's M3 remainder (see Glow.kt).
+     */
+    @Volatile
+    var glowOn: Boolean = GLOW_DEFAULT
+
+    /**
+     * Glow/bloom options + post-processing state (design §6, E-5,
+     * mirror cycle 45): the [GlowBloomOptions] the last [syncGlow]
+     * applied (null before the first sync — the overlay shows "—",
+     * not zeros, until a sync has run) and whether post-processing is
+     * currently on (on iff glow is on — bloom only runs inside the
+     * post chain). Published for the debug overlay / status line to
+     * poll (1 Hz). Read on the Swing thread, written on the render
+     * thread: `@Volatile` is the whole synchronisation, the same shape
+     * as `lastStats`. The bridge has no bloom pass — this publishes the
+     * RESOLVED OPTIONS + the post-processing gate only, never a
+     * rendered bloom; the Filament bloom application is the WinUI 3
+     * shell's M3 remainder (see Glow.kt).
+     */
+    @Volatile
+    var lastGlowBloomOptions: GlowBloomOptions? = null
+        private set
+    @Volatile
+    var lastGlowPostProcessing: Boolean = false
+        private set
+
+    /** The glow/bloom apply state (see [GlowSync]). */
+    private val glowSync = GlowSync()
+
+    /**
      * Projector textures resident this sync (design §6, E-3 material
      * pass, mirror cycle 29): the projection texture ids the last
      * [syncFilamentLights] found held in the eviction store — the
@@ -745,6 +813,14 @@ class SceneRenderer(
         // `Lighting.lightDir`. Spec-only (no Filament backend); the
         // resolved options + caster land in the status line.
         syncSunShadows(camera, Vec3(-sun[0], -sun[1], -sun[2]), width, height)
+        // Glow / bloom (design §6, E-5, mirror cycle 45): the trunk's
+        // syncGlow, on the bridge — the Filament built-in bloom options
+        // for the current glow flag, applied-options-gated by GlowSync
+        // (the options only move when the flag flips). Spec-only (no
+        // Filament backend, no uGlow additive in the bridge shaders —
+        // K-M45-1); the resolved options + post-processing state land
+        // in the status line.
+        syncGlow()
         drawTerrain(session, view, proj, sun, sunColor, ambient, horizon, eye)
         // LOD histogram (mirror cycle 14): reset before the object
         // passes, publish after both of them — the counts cover the
@@ -791,6 +867,12 @@ class SceneRenderer(
             // bridge — "—" until the first sync, then on/off + the
             // square map size. No shadow map is rendered here.
             (lastSunShadowOptions?.let { ", sun shadows ${if (lastSunShadowCaster) "on" else "off"} (${it.mapSize}px, 4 splits)" } ?: ", sun shadows —") +
+            // Glow / bloom (design §6, E-5, mirror cycle 45): the
+            // resolved Filament bloom options + post-processing gate,
+            // spec-only in the bridge — "—" until the first sync, then
+            // on/off + strength/resolution/levels. No bloom pass is
+            // rendered here (K-M45-1).
+            (lastGlowBloomOptions?.let { ", glow ${if (it.enabled) "on" else "off"} (bloom ${it.strength}, ${it.resolution}px, ${it.levels} levels)" } ?: ", glow —") +
             ", terrain patches ${session.heightmap.patchCount}/256" +
             // Texture stats (design §6): the session window's status
             // line carries the eviction store's diagnostics, so an

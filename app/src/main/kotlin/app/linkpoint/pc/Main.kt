@@ -725,6 +725,18 @@ class SessionWindow(
     private val shadowDetailButtons = ArrayList<JRadioButton>()
     private val shadowDetailApplyButton = JButton("Apply shadow-detail setting")
 
+    // Glow / bloom (design §6, E-5, mirror cycle 45): the viewer's
+    // RenderGlow — Filament's built-in bloom (strength 0.325,
+    // resolution 512, 4 levels, ADD blend, 1.0 threshold) behind the
+    // post-processing gate. The checkbox is LIVE in the bridge: Apply
+    // writes the per-account store and applies the flag to the live
+    // renderer on the next glow sync. The bridge renders no bloom pass
+    // — the flag gates the resolved options + post-processing state
+    // only (K-M45-1). The WinUI 3 Settings · 4030 GRAPHICS section
+    // translates this section at M3.
+    private val glowOnBox = JCheckBox("Glow / bloom (RenderGlow)")
+    private val glowApplyButton = JButton("Apply glow setting")
+
     // Voice-processing settings (U-62, mirror cycle 18): the core's
     // VoiceProcessingSettings — echo cancellation + AGC on/off (viewer
     // defaults on) and the noise-suppression level 0..4 (viewer default
@@ -1410,7 +1422,23 @@ class SessionWindow(
         srow(64, JLabel("Spot lights cast shadows at level 2 (the viewer default). Level 1 carries the sun shadows (4-split CSM, E-7)."))
         srow(65, shadowRow)
         srow(66, shadowDetailApplyButton)
-        srow(67, JLabel("Applies to the 3D view on the next light sync and is saved for this account. The bridge renders no shadow maps — this gates the sun-shadow options + spot winner selection only."))
+        // Row 67 carries the shadow honest line and, underneath it, the
+        // glow/bloom toggle + Apply — one row, so no later section is
+        // renumbered (the language-section precedent, row 62). Glow is
+        // the same GRAPHICS section (Settings · 4030): the viewer's
+        // RenderGlow, on by default; the other eleven RenderGlow*
+        // values stay at the viewer defaults in GlowSettings and are
+        // not surfaced (minLuminance is inert in the viewer and is
+        // never "fixed" — see Glow.kt).
+        val shadowHonestPanel = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            add(JLabel("Applies to the 3D view on the next light sync and is saved for this account. The bridge renders no shadow maps — this gates the sun-shadow options + spot winner selection only."))
+            glowOnBox.isSelected = shadowPrefs.glowOn
+            glowOnBox.toolTipText = "Filament built-in bloom (strength 0.325, resolution 512, 4 levels, ADD, 1.0 threshold). $GLOW_MISMATCH_LINE"
+            add(glowOnBox)
+            add(glowApplyButton)
+        }
+        srow(67, shadowHonestPanel)
 
         // ---- Settings tab: asset streaming (U-69, mirror cycle 28) ------------------------
         // The tenth Settings tab section — labels only, no controls.
@@ -1569,6 +1597,11 @@ class SessionWindow(
             // renderer before the first frame, so a returning user's
             // level is live from login, not only after Apply.
             panel3d.applyShadowDetail(AppConfig.load().shadowDetail)
+            // Glow / bloom (design §6, E-5, mirror cycle 45): the
+            // stored flag applies to the fresh renderer before the
+            // first frame, so a returning user's glow state is live
+            // from login, not only after Apply.
+            panel3d.applyGlowOn(AppConfig.load().glowOn)
             // HUD attachments (HUD contract §7): the stored switch
             // applies to the fresh renderer before the first frame.
             panel3d.applyShowHudAttachments(AppConfig.load().showHudAttachments)
@@ -1861,6 +1894,7 @@ class SessionWindow(
         textModeApplyButton.addActionListener { applyTextModeSettingsFromUi() }
         lodApplyButton.addActionListener { applyLodSettingsFromUi() }
         shadowDetailApplyButton.addActionListener { applyShadowDetailFromUi() }
+        glowApplyButton.addActionListener { applyGlowFromUi() }
         voiceProcessingApplyButton.addActionListener { applyVoiceProcessingSettingsFromUi() }
         languageApplyButton.addActionListener { applyLanguageSettingsFromUi() }
         recordingConsentBox.addActionListener { applyRecordingConsentFromUi() }
@@ -2560,6 +2594,23 @@ class SessionWindow(
         view3d?.applyShadowDetail(detail)
         statusLabel.text = "Shadow detail applied and saved for this account (${SHADOW_DETAIL_LEVELS[selected].second})." +
             if (detail == 1) " Level 1 is reserved — sun shadows are not built yet." else ""
+    }
+
+    /**
+     * Read the Settings tab's glow/bloom checkbox, persist the flag
+     * for this account, and apply it to the live 3D view (design §6,
+     * E-5, mirror cycle 45). Takes effect on the next glow sync
+     * through the renderer's field (the applied-options gate — the
+     * options only move when the flag flips). The bridge renders no
+     * bloom pass — the flag gates the resolved options +
+     * post-processing state only (K-M45-1).
+     */
+    private fun applyGlowFromUi() {
+        val on = glowOnBox.isSelected
+        val saved = AppConfig.load().copy(glowOn = on)
+        saved.save()
+        view3d?.applyGlowOn(on)
+        statusLabel.text = "Glow / bloom ${if (on) "on" else "off"} — applied and saved for this account (bloom 0.325, 512px, 4 levels, ADD, 1.0 threshold)."
     }
 
     private fun applyVoiceProcessingSettingsFromUi() {

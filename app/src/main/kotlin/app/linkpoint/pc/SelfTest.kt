@@ -4676,6 +4676,7 @@ object SelfTest {
                 languageStatusGridLine(false) == "The grid is told when you connect.")
 
         runMinimapChecks()
+        runGlowChecks()
         runU65Checks()
 
         println("================================")
@@ -4854,6 +4855,119 @@ object SelfTest {
         } finally {
             storeDir.deleteRecursively()
         }
+    }
+
+    /** The E-5 glow/bloom checks (mirror cycle 45) — the twelve viewer
+     * `RenderGlow*` defaults, the pure resolvers, the extract vectors,
+     * the Filament mapping pins, the applied-options gate, and the
+     * per-account setting round-trip + corrupt fail-safe. Every golden
+     * is computed here from the formulas in Glow.kt — no trunk test
+     * result is cited (the trunk's `GlowTest` verification is unknown;
+     * see Glow.kt). The WinUI 3 bloom application is spec-only
+     * (K-M45-1) and is not asserted — only the resolved model is. */
+    private fun runGlowChecks() {
+        fun gClose(a: Float, b: Float, eps: Float = 1e-6f) = abs(a - b) <= eps
+        val defaults = GlowSettings()
+        check("glow: defaults are the twelve viewer RenderGlow* values",
+            defaults.enabled == true &&
+                defaults.iterations == 2 &&
+                defaults.lumWeights == Vec3(1f, 0f, 0f) &&
+                gClose(defaults.maxExtractAlpha, 0.25f) &&
+                gClose(defaults.minLuminance, 9999f) &&
+                defaults.resolutionPow == 9 &&
+                defaults.hdr == false &&
+                gClose(defaults.strength, 0.325f) &&
+                gClose(defaults.warmthAmount, 0f) &&
+                defaults.warmthWeights == Vec3(1f, 0.5f, 0.7f) &&
+                gClose(defaults.width, 1.3f) &&
+                defaults.noise == true)
+        check("glow: default settings resolve to strength 0.325 / 512 / 4 levels / ADD / threshold",
+            resolveGlowBloom(true) == GlowBloomOptions(
+                enabled = true, strength = 0.325f, resolution = 512,
+                levels = 4, threshold = true, blendAdditive = true,
+            ))
+        check("glow: resolveGlowBloom(false) keeps the numbers, only the gate flips",
+            resolveGlowBloom(false) == GlowBloomOptions(
+                enabled = false, strength = 0.325f, resolution = 512,
+                levels = 4, threshold = true, blendAdditive = true,
+            ))
+        check("glow: buffer resolution clamps to 512 above pow 9 and to 1 at pow 0",
+            glowBufferResolution(9) == 512 && glowBufferResolution(10) == 512 &&
+                glowBufferResolution(30) == 512 && glowBufferResolution(0) == 1 &&
+                glowBufferResolution(-1) == 1)
+        check("glow: buffer resolution pow 8 is 256, pow 4 is 16",
+            glowBufferResolution(8) == 256 && glowBufferResolution(4) == 16)
+        check("glow: blur pass count is iterations x 2 (2 -> 4, 0 -> 0, 3 -> 6)",
+            glowBlurPassCount(2) == 4 && glowBlurPassCount(0) == 0 && glowBlurPassCount(3) == 6)
+        check("glow: blur delta at pow 9 is 1.3/512",
+            gClose(glowBlurDelta(1.3f, 9), 1.3f / 512f))
+        check("glow: blur delta halves below pow 9 — pow 8 equals pow 9",
+            gClose(glowBlurDelta(1.3f, 8), 1.3f / 512f) &&
+                gClose(glowBlurDelta(1.3f, 8), glowBlurDelta(1.3f, 9)))
+        check("glow: blur delta at pow 10 is 1.3/1024 (the 1024 clamp feeds the delta)",
+            gClose(glowBlurDelta(1.3f, 10), 1.3f / 1024f))
+        check("glow: extract luminance is 0 at the inert minLuminance 9999, for white",
+            gClose(glowExtractLuminance(Vec3(1f, 1f, 1f), GLOW_LUM_WEIGHTS_DEFAULT, GLOW_MIN_LUMINANCE_DEFAULT), 0f) &&
+                gClose(glowExtractWarmth(Vec3(1f, 1f, 1f), GLOW_WARMTH_WEIGHTS_DEFAULT, GLOW_MIN_LUMINANCE_DEFAULT), 0f))
+        check("glow: extract luminance smoothsteps to 0.5 at the midpoint (minLuminance 0.5, red 1.0)",
+            gClose(glowExtractLuminance(Vec3(1f, 0f, 0f), Vec3(1f, 0f, 0f), 0.5f), 0.5f))
+        check("glow: extract warmth reads the max weighted channel (green 1.0 x 0.5 is 0.5, at the edge)",
+            gClose(glowExtractWarmth(Vec3(0f, 1f, 0f), Vec3(1f, 0.5f, 0.7f), 0.5f), 0f) &&
+                gClose(glowExtractWarmth(Vec3(1f, 0f, 0f), Vec3(1f, 0.5f, 0.7f), 0.5f), 0.5f))
+        check("glow: extract alpha keeps the image alpha when the mix is smaller",
+            gClose(glowExtractAlpha(0.3f, 0.5f, 0.5f, 0.25f, 0f), 0.3f))
+        check("glow: extract alpha takes the mixed term when it exceeds the image alpha",
+            gClose(glowExtractAlpha(0.1f, 1f, 0f, 0.25f, 0f), 0.25f))
+        check("glow: warmthAmount 1 selects warmth, 0 selects luminance",
+            gClose(glowExtractAlpha(0.1f, 0f, 1f, 0.25f, 1f), 0.25f) &&
+                gClose(glowExtractAlpha(0.1f, 0f, 1f, 0.25f, 0f), 0.1f))
+        check("glow: levels clamp into Filament 3-12 (0 iterations -> 3, 10 iterations -> 12)",
+            resolveGlowBloom(true, GlowSettings(iterations = 0)).levels == 3 &&
+                resolveGlowBloom(true, GlowSettings(iterations = 10)).levels == 12)
+        check("glow: strength clamps into Filament 0-1 (2.0 -> 1.0, -0.5 -> 0.0)",
+            gClose(resolveGlowBloom(true, GlowSettings(strength = 2f)).strength, 1f) &&
+                gClose(resolveGlowBloom(true, GlowSettings(strength = -0.5f)).strength, 0f))
+        check("glow: resolution follows resolutionPow (pow 4 -> 16) through the resolver",
+            resolveGlowBloom(true, GlowSettings(resolutionPow = 4)).resolution == 16)
+        val sync = GlowSync()
+        val onOptions = resolveGlowBloom(true)
+        val first = sync.sync(onOptions)
+        check("glow: GlowSync applies on the first sync and reports post-processing on + LINEAR tone mapping",
+            first.applied && first.appliedOptions == onOptions &&
+                first.postProcessingOn && first.toneMappingLinear)
+        val second = sync.sync(onOptions)
+        check("glow: GlowSync no-ops on identical options (the applied-options gate)",
+            !second.applied && second.appliedOptions == onOptions && second.postProcessingOn)
+        val offOptions = resolveGlowBloom(false)
+        val flipped = sync.sync(offOptions)
+        check("glow: GlowSync re-applies on the enable flip and reports post-processing off",
+            flipped.applied && flipped.appliedOptions == offOptions &&
+                !flipped.postProcessingOn && !flipped.toneMappingLinear)
+        val stillOff = sync.sync(offOptions)
+        check("glow: GlowSync no-ops again on the unchanged off options",
+            !stillOff.applied && stillOff.appliedOptions == offOptions)
+        check("glow: AppConfig defaults glow on (the viewer default)",
+            AppConfig().glowOn == GLOW_DEFAULT && AppConfig().glowOn)
+        val glowRoundTrip = AppConfig(glowOn = false)
+        val glowBack = AppConfig.fromProperties(glowRoundTrip.toProperties())
+        check("glow: AppConfig glow round-trips off through the properties store",
+            !glowBack.glowOn)
+        val glowCorrupt = Properties().apply { setProperty("glowOn", "maybe") }
+        check("glow: corrupt glow value fails safe to on (the viewer default)",
+            AppConfig.fromProperties(glowCorrupt).glowOn)
+        val glowMissing = Properties()
+        check("glow: a missing glow key loads as on (the viewer default)",
+            AppConfig.fromProperties(glowMissing).glowOn)
+        check("glow: minLuminance is carried inert at 9999 — never 'fixed' into doing something",
+            GLOW_MIN_LUMINANCE_DEFAULT == 9999f &&
+                gClose(glowExtractLuminance(Vec3(2f, 2f, 2f), GLOW_LUM_WEIGHTS_DEFAULT, GLOW_MIN_LUMINANCE_DEFAULT), 0f))
+        check("glow: width has no Filament analogue — 1.3 recorded, the delta kept for the record only",
+            gClose(GLOW_WIDTH_DEFAULT, 1.3f) &&
+                gClose(glowBlurDelta(GLOW_WIDTH_DEFAULT, GLOW_RESOLUTION_POW_DEFAULT), 1.3f / 512f))
+        check("glow: noise has no Filament analogue — dropped, default true recorded",
+            GLOW_NOISE_DEFAULT)
+        check("glow: the Filament mismatch line is verbatim (blooms any pixel over 1.0)",
+            GLOW_MISMATCH_LINE == "Filament blooms any pixel over 1.0, not only glow faces — the viewer blooms only the glow alpha; on-device tuning is owed.")
     }
 
     /** The U-65 checks (mirror cycle 30) — a separate function because run() hit the JVM 64 KB method limit. */
