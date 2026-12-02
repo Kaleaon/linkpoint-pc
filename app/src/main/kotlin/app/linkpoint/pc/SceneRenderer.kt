@@ -505,6 +505,20 @@ class SceneRenderer(
             LIT_FRAGMENT.contains("gl_FragColor = vec4(col, fragAlpha);") &&
             LIT_FRAGMENT.contains("if (uWaterUnderwater < 0.5) {")
 
+    /**
+     * Selftest hook: the lit fragment shader carries the E-5 remainder
+     * glow additive (design §6, mirror cycle 51) — the `uEmissive`
+     * uniform, added AFTER the lit BRDF (`vec3 col = base.rgb * light +
+     * uEmissive;`), so a glowing opaque face stays lit and the glow only
+     * adds (the viewer's both-passes shape, `llvovolume.cpp:6940–6950`;
+     * the trunk's `emissive += c.rgb * uGlow` in `prim_lit.mat`). The
+     * additive sits outside the `* light` multiplication and outside the
+     * fullbright mix — it survives on fullbright faces and in the dark.
+     */
+    fun litShaderHasGlowAdditive(): Boolean =
+        LIT_FRAGMENT.contains("uniform vec3 uEmissive;") &&
+            LIT_FRAGMENT.contains("vec3 col = base.rgb * light + uEmissive;")
+
     private fun countOccurrences(haystack: String, needle: String): Int =
         if (needle.isEmpty()) 0 else haystack.split(needle).size - 1
 
@@ -1376,8 +1390,13 @@ class SceneRenderer(
             if (isTransparent != transparent) continue
             GL20.glUniform4f(litU["uColor"] ?: -1, color[0], color[1], color[2], color[3])
             GL20.glUniform1f(litU["uFullbright"] ?: -1, if (appearance?.fullbright == true) 1f else 0f)
+            // E-5 remainder (mirror cycle 51): the uGlow emissive additive,
+            // via the tested pure helper — per face, zero when the face does
+            // not glow, so a glowing opaque face stays lit and the glow only
+            // adds (the viewer's both-passes shape, llvovolume.cpp:6940–6950).
             val glow = appearance?.glow ?: 0f
-            GL20.glUniform3f(litU["uEmissive"] ?: -1, color[0] * glow, color[1] * glow, color[2] * glow)
+            val emissive = glowEmissiveAdditive(color, glow)
+            GL20.glUniform3f(litU["uEmissive"] ?: -1, emissive[0], emissive[1], emissive[2])
             if (texId != 0 && appearance != null) {
                 bindTexture(0, texId)
                 GL20.glUniform1f(litU["uUseTex"] ?: -1, 1f)

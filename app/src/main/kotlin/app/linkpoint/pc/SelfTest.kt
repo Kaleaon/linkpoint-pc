@@ -4677,6 +4677,7 @@ object SelfTest {
 
         runMinimapChecks()
         runGlowChecks()
+        runGlowFaceChecks()
         runU65Checks()
         runAssetBlacklistChecks()
 
@@ -5044,6 +5045,48 @@ object SelfTest {
             GLOW_NOISE_DEFAULT)
         check("glow: the Filament mismatch line is verbatim (blooms any pixel over 1.0)",
             GLOW_MISMATCH_LINE == "Filament blooms any pixel over 1.0, not only glow faces — the viewer blooms only the glow alpha; on-device tuning is owed.")
+    }
+
+    /** The E-5 remainder checks (mirror cycle 51) — the PASS_GLOW
+     * registration rule, the TYPE_EMISSIVE alpha byte, the canRenderAsMask
+     * glow leg, the bridge's per-face emissive additive, the pass routing,
+     * and the lit shader's both-passes shape. Every golden is computed
+     * here from the formulas in Glow.kt — no trunk test result is cited
+     * (the trunk's `GlowTest`/`LitMaterialTest` verification is unknown;
+     * see Glow.kt). The MASK leg is pinned only as far as the bridge can
+     * route it (see [glowFaceDrawPass]) — the viewer-to-alpha-list half
+     * for masks waits on a base alpha-mode surface and is not asserted. */
+    private fun runGlowFaceChecks() {
+        fun gClose(a: Float, b: Float, eps: Float = 1e-6f) = abs(a - b) <= eps
+        check("glow-face: PASS_GLOW registers a non-alpha face with glow on and positive glow",
+            isGlowFace(isAlpha = false, glowOn = true, glow = 0.5f) &&
+                isGlowFace(isAlpha = false, glowOn = true, glow = 1.0f))
+        check("glow-face: each leg of the registration rule independently gates it (alpha / off / zero / negative)",
+            !isGlowFace(isAlpha = true, glowOn = true, glow = 0.5f) &&
+                !isGlowFace(isAlpha = false, glowOn = false, glow = 0.5f) &&
+                !isGlowFace(isAlpha = false, glowOn = true, glow = 0f) &&
+                !isGlowFace(isAlpha = false, glowOn = true, glow = -0.5f))
+        check("glow-face: glow alpha byte encodes 0..255 (0 -> 0, 1.0 -> 255, over/under clamp)",
+            glowAlphaByte(0f) == 0 && glowAlphaByte(1.0f) == 255 &&
+                glowAlphaByte(1.5f) == 255 && glowAlphaByte(-0.1f) == 0)
+        check("glow-face: the (S32) cast truncates toward zero — 0.5 encodes as 127, not 128; 0.999 as 254",
+            glowAlphaByte(0.5f) == 127 && glowAlphaByte(0.999f) == 254)
+        check("glow-face: canRenderAsMask glow leg — zero glow masks, any positive glow does not",
+            canRenderAsMask(0f) && !canRenderAsMask(0.001f) && !canRenderAsMask(0.5f))
+        val additive = glowEmissiveAdditive(floatArrayOf(0.5f, 0.25f, 1.0f), 0.5f)
+        check("glow-face: the per-face emissive additive is colour times glow",
+            gClose(additive[0], 0.25f) && gClose(additive[1], 0.125f) && gClose(additive[2], 0.5f))
+        val additiveZero = glowEmissiveAdditive(floatArrayOf(0.5f, 0.25f, 1.0f), 0f)
+        val additiveFull = glowEmissiveAdditive(floatArrayOf(0.5f, 0.25f, 1.0f), 1.0f)
+        check("glow-face: zero glow adds nothing, full glow adds the whole colour",
+            additiveZero.all { it == 0f } &&
+                gClose(additiveFull[0], 0.5f) && gClose(additiveFull[1], 0.25f) && gClose(additiveFull[2], 1.0f))
+        check("glow-face: the draw pass is decided by alpha alone — glow never moves a face between passes",
+            glowFaceDrawPass(isTransparent = false) == GlowFaceDrawPass.OPAQUE &&
+                glowFaceDrawPass(isTransparent = true) == GlowFaceDrawPass.ALPHA)
+        val glowRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        check("glow-face: the lit shader carries the uGlow additive after the BRDF (both-passes shape)",
+            glowRenderer.litShaderHasGlowAdditive())
     }
 
     /** The U-65 checks (mirror cycle 30) — a separate function because run() hit the JVM 64 KB method limit. */

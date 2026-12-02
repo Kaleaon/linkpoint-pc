@@ -58,18 +58,32 @@ import kotlin.math.min
  *
  * Object side: a face registers into PASS_GLOW (or PASS_GLTF_GLOW) when
  * `!is_alpha && sRenderGlow && te->getGlow() > 0.f`
- * (`llvovolume.cpp:6941–6948`) — glow does NOT need fullbright. The TE
- * glow becomes the alpha of the per-vertex emissive attribute
- * (`LLColor4U(0, 0, 0, glow)`, `llface.cpp:2133–2151`, glow scaled 0–255),
- * and `rebuildGeom` (`llvovolume.cpp:5917–5920`) adds MAP_EMISSIVE to every
- * vertex mask when any TE glows, to preserve batching. The PBR opaque
- * path does NOT consume TE glow: `pbropaqueV.glsl` has no emissive vertex
- * input and `pbropaqueF.glsl:103–104/:119–120` emissive is material
+ * (`llvovolume.cpp:6940–6950`, in `LLVolumeGeometryManager::genDrawInfo`;
+ * `PASS_GLTF_GLOW` `:6944` when `gltf_mat`, `PASS_GLOW` `:6948`
+ * otherwise) — glow does NOT need fullbright. The normal pass is
+ * registered first in the same loop iteration, so a glowing opaque face
+ * renders in BOTH passes and lit shading is preserved; `is_alpha` faces
+ * get no glow pass. The TE glow becomes the alpha of the per-vertex
+ * emissive attribute (`LLColor4U(0, 0, 0, glow)`,
+ * `llface.cpp:2133–2171`, glow scaled 0–255), and `rebuildGeom`
+ * (`llvovolume.cpp:5917–5920`) only sets an `emissive` flag — the
+ * `MAP_EMISSIVE` OR-ing into all eight vertex masks happens at
+ * `:6127–6137`, to preserve batching. The PBR opaque path does NOT
+ * consume TE glow: `pbropaqueV.glsl` has no emissive vertex input and
+ * `pbropaqueF.glsl:103–104/:119–120` emissive is material
  * `emissiveColor * emissiveMap` only (alpha 0) — TE glow's rendering path
- * is the separate glow pass, not the PBR emissive output. (Which shader
- * consumes the TYPE_EMISSIVE vertex alpha into the final image alpha —
- * candidates `gDeferredEmissiveProgram` / `gPBRGlowProgram` — and the
- * exact formula were NOT line-verified at cf58687; recorded, not guessed.)
+ * is the separate glow pass, not the PBR emissive output. The
+ * `TYPE_EMISSIVE`-alpha → image-alpha formula is now pinned (mirror
+ * cycle 51; the trunk's session-258 spec-capture,
+ * browser-task:a4cc2a35): legacy `gDeferredEmissiveProgram` writes `a =
+ * diffuse texture alpha × vertex alpha` with an additive, alpha-only
+ * blend (`lldrawpoolsimple.cpp:45–71`); PBR `gPBRGlowProgram` writes
+ * `frag alpha = max-channel of emissiveColor × srgb(emissiveMap) ×
+ * vertex alpha` (`pbrglowF.glsl:57–61, :65–66`), drawn only for the
+ * non-alpha-masked PBR pool (`lldrawpoolpbropaque.cpp:76–92`); alpha
+ * faces are second-drawn into the alpha channel by the alpha pool
+ * (`lldrawpoolalpha.cpp:832–846`). Tonemap passes alpha through and the
+ * extract reads it (`glowExtractF.glsl:60–61`).
  *
  * Trunk mapping (Filament route DECIDED — the open design question is
  * closed): Filament 1.81's built-in bloom (`View.setBloomOptions`,
@@ -114,16 +128,25 @@ import kotlin.math.min
  *   is carried here only as the default, so a future settings UI cannot
  *   "fix" it into doing something the viewer does not do.
  *
- * BRIDGE DIVERGENCE (K-M45-1): the trunk's threshold mechanism depends on
- * the `uGlow` additive in its unlit materials (`prim.mat:54`) — a glowing
- * face exceeds 1.0 and the 1.0 threshold picks it up. The bridge's forward
- * -GL shaders carry NO `uGlow` term (no `uGlow` uniform exists in
- * `SceneRenderer`'s lit/terrain shaders), so on the bridge a glowing face
- * stays ≤ 1.0 and the threshold would fire on essentially nothing. The
- * bridge therefore publishes the RESOLVED MODEL ONLY
- * ([SceneRenderer.lastGlowBloomOptions] / `lastGlowPostProcessing`): the
- * WinUI 3 shell must add the `uGlow` analogue to its materials before the
- * threshold has anything to select — the same M3 remainder shape as the
+ * BRIDGE DIVERGENCE (K-M45-1, CORRECTED in mirror cycle 51): the
+ * trunk's threshold mechanism depends on the `uGlow` additive in its
+ * unlit materials (`prim.mat:54`) — a glowing face exceeds 1.0 and the
+ * 1.0 threshold picks it up. Cycle 45 recorded that the bridge's
+ * forward-GL shaders carry NO such term — that was WRONG. The bridge
+ * HAS carried the additive since the M3 first slice (commit 9229032):
+ * the `uEmissive` uniform (`SceneRenderer` LIT_FRAGMENT, `uniform vec3
+ * uEmissive;`), uploaded per face as `color * glow`
+ * (`SceneRenderer.drawObjectFaces`, `uEmissive = color * glow`), and
+ * added AFTER the lit BRDF (`vec3 col = base.rgb * light + uEmissive;`)
+ * — the `uGlow` shape under its bridge name, so a glowing face CAN
+ * exceed 1.0 here. What the bridge genuinely lacks is the bloom
+ * pass / threshold selection itself: there is no Filament engine and no
+ * post chain in the bridge renderer, so the additive brightens the face
+ * but nothing blooms it. The bridge therefore publishes the RESOLVED
+ * MODEL ONLY ([SceneRenderer.lastGlowBloomOptions] /
+ * `lastGlowPostProcessing`) plus the per-face additive above: the WinUI
+ * 3 shell takes the same additive shape into its Filament materials and
+ * applies the threshold there — the same M3 remainder shape as the
  * sun-shadow options (SunShadow.kt). Nothing here claims a bloom pass
  * runs in the bridge.
  *
@@ -151,7 +174,9 @@ import kotlin.math.min
  * - The shell's materials must carry the `uGlow` additive on glowing
  *   faces (the trunk's `prim.mat:54` shape, `c.rgb * light +
  *   c.rgb * uGlow`) — without it the 1.0 threshold has nothing to
- *   select (K-M45-1 above).
+ *   select. The bridge already carries that shape as `uEmissive`
+ *   (K-M45-1, corrected in cycle 51); the shell takes the same shape
+ *   into its Filament materials.
  * - `RenderGlowWidth` 1.3, `RenderGlowHDR`, `RenderGlowNoise` and the
  *   inert `RenderGlowMinLuminance` take NO shell action (see the mapping
  *   above); the viewer `delta` formula ([glowBlurDelta]) is kept for the
@@ -375,3 +400,86 @@ class GlowSync {
         )
     }
 }
+
+/**
+ * The PASS_GLOW / PASS_GLTF_GLOW registration rule (design §6, E-5
+ * emissive-alpha + PASS_GLOW; mirror cycle 51 — the Android trunk's
+ * session-258 remainder, remote main 8a01681ab; pinned official viewer
+ * cf58687, `llvovolume.cpp:6940–6950` in `genDrawInfo`): a face registers
+ * into the glow pass when it is not an alpha face, glow rendering is on,
+ * and its TE glow is positive. `isAlpha` is the viewer's `is_alpha` —
+ * the face's pool type is `POOL_ALPHA` (`:6626`), extended for
+ * Blinn-Phong transparency (`:6650–6652`) and set for glTF
+ * `ALPHA_MODE_BLEND` (`:6663–6664`). A glTF MASK face is NOT `is_alpha`,
+ * so it registers too — but whether that registration is ever drawn is
+ * UNVERIFIED (the PBR pool draws glow only for the non-alpha-masked
+ * implementation, `lldrawpoolpbropaque.cpp:83`; no other consumer was
+ * found), so the bridge does not route a glowing mask through any
+ * masked path on this rule alone (see [canRenderAsMask] and the bridge
+ * routing note on [glowFaceDrawPass]).
+ */
+fun isGlowFace(isAlpha: Boolean, glowOn: Boolean, glow: Float): Boolean =
+    !isAlpha && glowOn && glow > 0f
+
+/**
+ * The TE glow as the `TYPE_EMISSIVE` vertex-attribute alpha (design §6,
+ * E-5; mirror cycle 51; pinned `llface.cpp:2133–2171`,
+ * `rebuild_emissive`): `glow = (U8)llclamp((S32)(tep->getGlow() * 255),
+ * 0, 255)` — the `(S32)` cast truncates toward zero, so 0.5 encodes as
+ * 127, not 128. Kotlin's `Float.toInt()` truncates the same way. The
+ * attribute's RGB is `(0, 0, 0)`; only the alpha carries glow.
+ */
+fun glowAlphaByte(glow: Float): Int =
+    (glow * 255f).toInt().coerceIn(0, 255)
+
+/**
+ * The glow leg of `LLFace::canRenderAsMask` (design §6, E-5; mirror
+ * cycle 51; pinned `llface.cpp:1162`, glow test `:1192–1194`):
+ * "glowing masks are hard to implement - don't mask". The full rule has
+ * two more conjuncts — face alpha `== 1.0` and the texture being an
+ * alpha mask — which are caller-side; this pins the glow leg only. A
+ * face that fails it is routed to the alpha list instead
+ * (`llvovolume.cpp:5972–5994`).
+ */
+fun canRenderAsMask(glow: Float): Boolean = glow == 0f
+
+/**
+ * The bridge's per-face emissive additive (design §6, E-5; mirror
+ * cycle 51): the face colour times the TE glow — the trunk's
+ * `prim.mat:54` shape (`c.rgb * light + c.rgb * uGlow`) moved into the
+ * bridge's lit shader as `uEmissive` (`SceneRenderer` LIT_FRAGMENT:
+ * `vec3 col = base.rgb * light + uEmissive;`). Computed per face from
+ * that face's own glow and uploaded unconditionally for every face drawn
+ * (zero when the face does not glow) — the bridge has no shared material
+ * instance, so there is no cross-face leak for a key to guard; the
+ * MAP_EMISSIVE batching analogue (`llvovolume.cpp:6127–6137`) is
+ * satisfied by construction, and every other `litProg` upload site
+ * (water surface, markers) zeroes `uEmissive`. Factored pure so the
+ * selftest covers the exact arithmetic the draw path uploads.
+ */
+fun glowEmissiveAdditive(color: FloatArray, glow: Float): FloatArray =
+    floatArrayOf(color[0] * glow, color[1] * glow, color[2] * glow)
+
+/** The two draw passes a bridge face can take (see [glowFaceDrawPass]). */
+enum class GlowFaceDrawPass { OPAQUE, ALPHA }
+
+/**
+ * The bridge's face routing for the E-5 remainder (design §6, E-5;
+ * mirror cycle 51): the pass is decided by alpha-ness alone —
+ * `isTransparent` is the bridge's `color[3] < 0.999 || texture hasAlpha`
+ * split (`SceneRenderer.drawObjectFaces`), the alpha-list analogue of
+ * the viewer's `llvovolume.cpp:5972–5994` routing. Glow is deliberately
+ * NOT an input: a glowing face's pass never changes with its glow, so a
+ * glowing opaque face stays in the lit opaque pass with the emissive
+ * additive (the viewer's both-passes shape) and a glowing transparent
+ * face goes to the alpha pass. MASK LIMIT: the bridge cannot distinguish
+ * a MASK face from an OPAQUE one — the base `FaceAppearance` it consumes
+ * carries no alpha mode (no `AlphaMode` in `TextureEntry.kt`), and the
+ * single lit program has no cutoff variant (it discards only on
+ * `base.a < 0.02`) — so a glowing mask-textured face draws in the opaque
+ * pass here, where the viewer routes it to the alpha list. That
+ * divergence is gated on a base alpha-mode surface, not papered over:
+ * see the cycle-51 STATE entry.
+ */
+fun glowFaceDrawPass(isTransparent: Boolean): GlowFaceDrawPass =
+    if (isTransparent) GlowFaceDrawPass.ALPHA else GlowFaceDrawPass.OPAQUE
