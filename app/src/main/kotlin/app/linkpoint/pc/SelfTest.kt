@@ -79,6 +79,18 @@ import app.linkpoint.core.scene.CameraPresetSettings
 import app.linkpoint.core.scene.CameraState
 import app.linkpoint.core.scene.LeapCameraApi
 import app.linkpoint.core.scene.PrimParams
+import app.linkpoint.core.scene.AoAnimation
+import app.linkpoint.core.scene.AoEngine
+import app.linkpoint.core.scene.AoInventoryLayout
+import app.linkpoint.core.scene.AoSet
+import app.linkpoint.core.scene.AoSignaled
+import app.linkpoint.core.scene.AoState
+import app.linkpoint.core.scene.AoStateConfig
+import app.linkpoint.core.scene.AoStep
+import app.linkpoint.core.scene.AoToggle
+import app.linkpoint.core.scene.AoTrack
+import app.linkpoint.core.scene.BuiltInAnimations
+import app.linkpoint.core.scene.CycleMode
 import app.linkpoint.core.scene.AttachmentPoint
 import app.linkpoint.core.scene.PCode
 import app.linkpoint.core.scene.PrimVolume
@@ -4680,6 +4692,7 @@ object SelfTest {
         runGlowFaceChecks()
         runU65Checks()
         runAssetBlacklistChecks()
+        runAnimationOverrideChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -4763,6 +4776,260 @@ object SelfTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    /** The U-52 checks (mirror cycle 52) — the Animation Override
+     * shell wiring: the 26-state table + built-in UUID pins, the engine
+     * verbs the bridge panel drives (enable / cycle / reassert /
+     * update-state / disable), the core LLSD serial form, the
+     * per-account store, and the Firestorm folder-name encodings.
+     * Pure engine + serial-form checks only (a temp dir, deleted
+     * after); the panel itself is compile-verified and its live
+     * behaviour is Joe-gated (no grid leg in this sandbox). */
+    private fun runAnimationOverrideChecks() {
+        val stand1 = app.linkpoint.base.Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1")
+        val stand2 = app.linkpoint.base.Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2")
+        val stand3 = app.linkpoint.base.Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3")
+        val always1 = app.linkpoint.base.Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaab1")
+        val always2 = app.linkpoint.base.Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaab2")
+        val walk1 = app.linkpoint.base.Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaac1")
+        val walkTrack1 = app.linkpoint.base.Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaac2")
+        val walkTrack2 = app.linkpoint.base.Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaac3")
+        val type1 = app.linkpoint.base.Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaad1")
+        fun testSet(randomStand: Boolean = false): AoSet = AoSet(
+            name = "Test Set",
+            sitOverride = true,
+            smart = true,
+            states = mapOf(
+                AoState.STANDING to AoStateConfig(
+                    AoState.STANDING, cycle = true, random = randomStand, cycleTime = 5f,
+                    steps = listOf(
+                        AoStep("S1", members = listOf(AoAnimation("Stand One", stand1))),
+                        AoStep("S2", members = listOf(AoAnimation("Stand Two", stand2))),
+                    ),
+                ),
+                AoState.ALWAYS to AoStateConfig(
+                    AoState.ALWAYS, cycle = true, cycleTime = 10f,
+                    steps = listOf(
+                        AoStep("A1", members = listOf(AoAnimation("Always One", always1))),
+                        AoStep("A2", members = listOf(AoAnimation("Always Two", always2))),
+                    ),
+                ),
+                AoState.WALKING to AoStateConfig(
+                    AoState.WALKING,
+                    steps = listOf(
+                        AoStep("W1", members = listOf(AoAnimation("Walk One", walk1))),
+                    ),
+                    tracks = listOf(
+                        AoTrack(
+                            "Walk Track", cycle = true, cycleTime = 3f,
+                            animations = listOf(
+                                AoAnimation("Track One", walkTrack1),
+                                AoAnimation("Track Two", walkTrack2),
+                            ),
+                        ),
+                    ),
+                ),
+                AoState.TYPING to AoStateConfig(
+                    AoState.TYPING,
+                    steps = listOf(
+                        AoStep("T1", members = listOf(AoAnimation("Type One", type1))),
+                    ),
+                ),
+            ),
+        )
+        fun signal(vararg ids: Uuid): List<AoSignaled> =
+            ids.map { AoSignaled(it, 1, null) }
+        val stand = BuiltInAnimations.STAND
+        val type = BuiltInAnimations.TYPE
+
+        check("ao table: 26 states, Always last with a null remap id",
+            AoState.entries.size == 26 &&
+                AoState.entries.last() == AoState.ALWAYS &&
+                AoState.ALWAYS.remapId == null &&
+                AoState.STANDING.remapId == stand)
+        check("ao table: built-in UUIDs pinned to the official viewer values",
+            stand == Uuid.fromString("2408fe9e-df1d-1d7d-f4ff-1384fa7b350f") &&
+                BuiltInAnimations.WALK == Uuid.fromString("6ed24bd8-91aa-4b12-ccc7-c97c857ab4e0") &&
+                BuiltInAnimations.SIT == Uuid.fromString("1a5fe8ac-a804-8a5d-7cbd-56bd83184568") &&
+                type == Uuid.fromString("c541c47f-e0c0-058b-ad1a-d6ae3a4584d9"))
+        check("ao table: byRemapId maps SIT_GROUND to Sitting On Ground, zero and unknown ids to null",
+            AoState.byRemapId(BuiltInAnimations.SIT_GROUND) == AoState.SITTING_ON_GROUND &&
+                AoState.byRemapId(Uuid.ZERO) == null &&
+                AoState.byRemapId(Uuid.fromString("ffffffff-ffff-ffff-ffff-ffffffffffff")) == null)
+        check("ao table: byName resolves ZHAO-II alternates, unknown names to null",
+            AoState.byName("Stand.1") == AoState.STANDING &&
+                AoState.byName("Walk.N") == AoState.WALKING &&
+                AoState.byName("Swim.U") == AoState.SWIMMING_UP &&
+                AoState.byName("No Such State") == null)
+
+        // The built-in is stopped ONLY on enable, never on the normal
+        // override start path: enable with no motion signaled, then
+        // signal STAND — the start toggles carry the replacement and
+        // no STOP for STAND.
+        val engine = AoEngine(clock = { 0.0 })
+        engine.selectSet(testSet())
+        val enableToggles = engine.enable()
+        val startToggles = engine.onSignaled(signal(stand))
+        check("ao engine: the normal start path never stops the built-in — only enable does",
+            startToggles.none { it == AoToggle(stand, false) } &&
+                startToggles.any { it == AoToggle(stand2, true) })
+        check("ao engine: enable after a signal stops the overridden built-in exactly once",
+            run {
+                val e2 = AoEngine(clock = { 0.0 })
+                e2.selectSet(testSet())
+                e2.onSignaled(signal(stand))
+                e2.enable().count { it == AoToggle(stand, false) } == 1
+            })
+        check("ao engine: cycling first play is step 1, not step 0 (the Firestorm off-by-one)",
+            startToggles.any { it == AoToggle(stand2, true) } &&
+                startToggles.none { it == AoToggle(stand1, true) })
+        val nextToggles = engine.cycle(CycleMode.NEXT)
+        val prevToggles = engine.cycle(CycleMode.PREVIOUS)
+        check("ao engine: cycle next walks to step 0, cycle previous walks back to step 1",
+            nextToggles.any { it == AoToggle(stand1, true) } &&
+                nextToggles.any { it == AoToggle(stand2, false) } &&
+                prevToggles.any { it == AoToggle(stand2, true) } &&
+                prevToggles.any { it == AoToggle(stand1, false) })
+        check("ao engine: Always starts ONE step, not all steps together",
+            enableToggles.any { it == AoToggle(always2, true) } &&
+                enableToggles.none { it == AoToggle(always1, true) })
+        check("ao engine: the Always step cycles one step at a time on its timer",
+            run {
+                var now = 0.0
+                val e3 = AoEngine(clock = { now })
+                e3.selectSet(testSet())
+                e3.enable()
+                now = 10.0
+                val ticked = e3.tick(now)
+                ticked.any { it == AoToggle(always1, true) } &&
+                    ticked.any { it == AoToggle(always2, false) }
+            })
+        check("ao engine: random picks are uniform with repeats allowed (seeded run varies, both steps appear)",
+            run {
+                val e4 = AoEngine(clock = { 0.0 }, random = kotlin.random.Random(1234))
+                e4.selectSet(testSet(randomStand = true))
+                e4.enable()
+                val picks = mutableListOf<Uuid>()
+                repeat(30) {
+                    val t = e4.onSignaled(signal(stand))
+                    t.firstOrNull { it.start && (it.animationId == stand1 || it.animationId == stand2) }
+                        ?.let { picks += it.animationId }
+                    e4.onSignaled(emptyList())
+                }
+                picks.size == 30 &&
+                    picks.all { it == stand1 || it == stand2 } &&
+                    picks.toSet() == setOf(stand1, stand2) &&
+                    picks.zipWithNext().any { (a, b) -> a == b }
+            })
+        check("ao engine: disable stops the AO animations and restores the Linden one",
+            run {
+                val off = engine.disable()
+                off.any { it == AoToggle(stand2, false) } &&
+                    off.any { it == AoToggle(always2, false) } &&
+                    off.any { it == AoToggle(stand, true) }
+            })
+        check("ao engine: updateAoState re-syncs a playing state from its current step",
+            run {
+                val e5 = AoEngine(clock = { 0.0 })
+                e5.selectSet(testSet())
+                e5.enable()
+                e5.onSignaled(signal(stand))
+                val synced = e5.updateAoState(
+                    AoState.STANDING,
+                    AoStateConfig(
+                        AoState.STANDING,
+                        steps = listOf(
+                            AoStep("S3", members = listOf(AoAnimation("Stand Three", stand3))),
+                        ),
+                    ),
+                )
+                synced.any { it == AoToggle(stand2, false) } &&
+                    synced.any { it == AoToggle(stand3, true) }
+            })
+        check("ao engine: reassertAlways re-sends missing Always animations only (full re-send when asked)",
+            run {
+                val e6 = AoEngine(clock = { 0.0 })
+                e6.selectSet(testSet())
+                e6.enable()
+                e6.reassertAlways(emptySet(), onlyIfMissing = true) == listOf(AoToggle(always2, true)) &&
+                    e6.reassertAlways(setOf(always2), onlyIfMissing = true).isEmpty() &&
+                    e6.reassertAlways(setOf(always2), onlyIfMissing = false) == listOf(AoToggle(always2, true))
+            })
+        check("ao engine: TYPE is an overlay — it starts and stops without touching the posture step",
+            run {
+                val e7 = AoEngine(clock = { 0.0 })
+                e7.selectSet(testSet())
+                e7.enable()
+                e7.onSignaled(signal(stand))
+                val typed = e7.onSignaled(signal(stand, type))
+                val untyped = e7.onSignaled(signal(stand))
+                typed.any { it == AoToggle(type1, true) } &&
+                    stand2 in e7.playing &&
+                    untyped.any { it == AoToggle(type1, false) } &&
+                    stand2 in e7.playing
+            })
+
+        // The core LLSD serial form: round-trip + tolerant read.
+        val set = testSet()
+        val xml = set.toLlsdXml()
+        val back = AoSet.fromLlsdXml(xml)
+        check("ao serial: the set round-trips through the core LLSD form",
+            back.name == "Test Set" && back.sitOverride && back.smart &&
+                back.states[AoState.STANDING]?.steps?.size == 2 &&
+                back.states[AoState.STANDING]?.steps?.first()?.members?.first()?.name == "Stand One" &&
+                back.states[AoState.STANDING]?.steps?.first()?.members?.first()?.assetId == stand1 &&
+                back.states[AoState.WALKING]?.tracks?.first()?.cycle == true &&
+                back.states[AoState.WALKING]?.tracks?.first()?.cycleTime == 3f &&
+                back.states[AoState.WALKING]?.tracks?.first()?.animations?.size == 2 &&
+                back.states[AoState.ALWAYS]?.steps?.size == 2)
+        check("ao serial: unknown keys are ignored, missing keys default",
+            run {
+                val minimal = AoSet.fromLlsdXml(
+                    "<llsd><map><key>name</key><string>Minimal</string>" +
+                        "<key>future</key><string>ignored</string>" +
+                        "<key>states</key><map></map></map></llsd>",
+                )
+                minimal.name == "Minimal" && minimal.states.isEmpty() && !minimal.sitOverride
+            })
+        check("ao serial: the XML carries the set name and the state names",
+            xml.contains("<key>name</key>") && xml.contains("Test Set") &&
+                xml.contains("Standing") && xml.contains("Always"))
+
+        // The per-account file (temp dir, deleted after).
+        check("ao file: per-account name uses the shared slug",
+            animationOverrideFileName("agni", "Lyra Sunspire") == "animation-override-agni-lyra-sunspire.xml" &&
+                animationOverrideFileName("agni", "") == "animation-override-agni-unknown.xml")
+        val dir = java.nio.file.Files.createTempDirectory("lp-u52-").toFile()
+        try {
+            AnimationOverrideStore.aoFile("agni", "Lyra Sunspire", dir).writeText(xml)
+            val readBack = AnimationOverrideStore.readText("agni", "Lyra Sunspire", dir)
+            val restored = readBack?.let { AnimationOverrideStore.parseSet(it) }
+            check("ao file: save + load round-trips the set",
+                restored?.name == "Test Set" &&
+                    restored.states[AoState.STANDING]?.steps?.size == 2)
+            check("ao file: a missing file reads null — the normal first-run state",
+                AnimationOverrideStore.readText("agni", "Nobody Here", dir) == null)
+            check("ao file: a foreign file parses to null, never an error",
+                AnimationOverrideStore.parseSet("<llsd><map></map></llsd>") == null &&
+                    AnimationOverrideStore.parseSet("<garbage") == null &&
+                    AnimationOverrideStore.parseSet("") == null)
+        } finally {
+            dir.deleteRecursively()
+        }
+
+        // The Firestorm folder-name encodings the follow-up inventory
+        // reader must match.
+        check("ao layout: set / state / track / group folder names carry the :SO :SM :CT :CY :RN :TR :OR encodings",
+            AoInventoryLayout.setFolderName(set) == "Test Set:SO:SM" &&
+                AoInventoryLayout.stateFolderName(
+                    AoStateConfig(AoState.STANDING, cycle = true, cycleTime = 5f),
+                ) == "Standing:CT5.00:CY" &&
+                AoInventoryLayout.trackFolderName(
+                    AoTrack("Walk Track", cycle = true, cycleTime = 3f),
+                ) == "Walk Track:TR:CT3.00:CY" &&
+                AoInventoryLayout.groupFolderName(AoStep("G1", sortOrder = 2)) == "G1:OR2" &&
+                AoInventoryLayout.formatTwoDecimals(0.1f) == "0.10")
     }
 
     /** The U-79 checks (mirror cycle 44) — the live minimap + waypoint

@@ -604,6 +604,7 @@ class SessionWindow(
     private var profilePanel: ProfilePanel? = null
     private var areaSearchPanel: AreaSearchPanel? = null
     private var assetBlacklistPanel: AssetBlacklistPanel? = null
+    private var animationOverridePanel: AnimationOverridePanel? = null
     private var profileTabIndex = -1
 
     // 3D view tab (Milestone 3): created in show(), stopped on logout/close.
@@ -1136,6 +1137,20 @@ class SessionWindow(
         ) { msg -> statusLabel.text = msg }
         assetBlacklistPanel = assetBlacklist
         tabs.addTab("Blacklist", assetBlacklist)
+        // ---- Animation Override manager (U-52) --------------------------------------
+        // The bridge side of Firestorm's built-in multi-track AO: the
+        // session-surface wiring (enable/select/cycle/reassert) + the
+        // per-account set file, with a minimal set picker. The WinUI 3
+        // native shell has no AO home yet — this tab is the parity
+        // reference for it, no second UI built. The floater/editor +
+        // ZHAO-II import + reading Firestorm sets in place from
+        // inventory are follow-up, not this tab.
+        val aoAccount = AppConfig.load()
+        val animationOverride = AnimationOverridePanel(
+            session, gridKey, aoAccount.username,
+        ) { msg -> statusLabel.text = msg }
+        animationOverridePanel = animationOverride
+        tabs.addTab("Animation override", animationOverride)
 
         // ---- Settings tab: animesh (U-58) ---------------------------------------------
         // The bridge app's first Settings tab section. The login form has
@@ -2150,6 +2165,12 @@ class SessionWindow(
                 val blacklistAccount = AppConfig.load()
                 AssetBlacklistStore.loadInto(session, gridKey, blacklistAccount.username)
                 SwingUtilities.invokeLater { assetBlacklistPanel?.refresh() }
+                // U-52: the per-account AO set loads AFTER login, from the
+                // shell's per-account file (same pattern as the blacklist:
+                // a missing or unparsable file is the normal first-run
+                // state — no set selected, never a login failure).
+                AnimationOverrideStore.loadInto(session, gridKey, blacklistAccount.username)
+                SwingUtilities.invokeLater { animationOverridePanel?.refresh() }
                 macroConsolePanel?.runAutomationFile()
             } catch (e: Exception) {
                 SwingUtilities.invokeLater {
