@@ -137,6 +137,43 @@ fun formatImLine(entry: ChatEntry, selfName: String?): String {
     return "[${formatChatTime(entry.timestampMs)}] $who: ${entry.text}"
 }
 
+/**
+ * One history transcript line (U-54): the service row's text with the
+ * `[history]` marker, so a line that arrived from the chat service —
+ * not live this login — is visible as such in plain text as well as
+ * in the dimmed history style the window renders it with. Pure;
+ * covered by --selftest.
+ */
+fun formatHistoryLine(entry: ChatEntry, selfName: String?): String =
+    "[history] " + formatImLine(entry, selfName)
+
+/**
+ * The render list for an open 1:1 conversation (U-54): the core's
+ * stitched view ([ViewerSession.chatHistoryEntries] — service rows
+ * the live flow does not already cover, interleaved with this login's
+ * live messages) when it knows anything, else the live list. The
+ * fallback is a defensive join: a stitched view that knows nothing
+ * must never hide a live message (a session-id join miss would empty
+ * the transcript otherwise). Pure; covered by --selftest.
+ */
+fun stitchedEntriesForRender(stitched: List<ChatEntry>, live: List<ChatEntry>): List<ChatEntry> =
+    if (stitched.isNotEmpty()) stitched else live
+
+/**
+ * The honest empty-state line for an open 1:1 conversation with no
+ * lines to show (U-54) — the first true gate in consent → muted →
+ * caps order, so the transcript never claims "no messages yet" when
+ * the reason is a gate. Only consulted when the render list is empty
+ * (live messages always render, gates or not). Pure; covered by
+ * --selftest.
+ */
+fun historyEmptyState(capsAvailable: Boolean, muted: Boolean, consent: Boolean): String = when {
+    !consent -> "Chat history is off — transcript consent is disabled for this account."
+    muted -> "History is not synced for a muted resident."
+    !capsAvailable -> "This region does not offer chat history — nothing was fetched."
+    else -> "No messages yet — say hello."
+}
+
 fun presenceLabel(online: Boolean?): String = when (online) {
     true -> "Online"
     false -> "Offline"

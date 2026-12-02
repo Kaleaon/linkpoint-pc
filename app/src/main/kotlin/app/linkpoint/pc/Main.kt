@@ -4,6 +4,7 @@ import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.audio.Listener
 import app.linkpoint.core.audio.SoundFetcher
 import app.linkpoint.core.audio.SoundScene
+import app.linkpoint.core.im.ChatHistoryProtocol
 import app.linkpoint.core.login.CredentialPrefill
 import app.linkpoint.core.login.Grid
 import app.linkpoint.core.login.JoinFlow
@@ -21,6 +22,7 @@ import app.linkpoint.core.model.GroupInfo
 import app.linkpoint.core.model.NearbyAvatar
 import app.linkpoint.core.model.PendingOffer
 import app.linkpoint.core.model.ViewerNotice
+import app.linkpoint.core.mute.MuteFlags
 import app.linkpoint.core.net.UrlConnectionHttp
 import app.linkpoint.core.voice.VoiceController
 import app.linkpoint.core.voice.VoiceEngine
@@ -515,6 +517,31 @@ class SessionWindow(
     private val outgoingAttrs = SimpleAttributeSet().apply {
         StyleConstants.setForeground(this, Color(0x1E, 0x6B, 0x2E))
     }
+    // U-54: history lines — service rows, not live arrivals. Italic
+    // grey like a system line, but its own set (the [history] text
+    // marker carries the distinction in plain text too).
+    private val historyAttrs = SimpleAttributeSet().apply {
+        StyleConstants.setItalic(this, true)
+        StyleConstants.setForeground(this, Color.GRAY)
+    }
+
+    // U-54: the transcript-consent toggle (the core's
+    // KeepConversationLogTranscripts > 1 gate). Its state is set from
+    // the stored consent after login; a user toggle saves + applies
+    // immediately and re-renders the open transcript. setSelected
+    // fires no ActionEvent, so the post-login push cannot trip this.
+    private val transcriptConsentCheck = JCheckBox("Keep conversation transcripts").apply {
+        toolTipText = "Cross-device chat history (U-54): when off, service history is never shown or synced."
+        addActionListener {
+            val consent = isSelected
+            runCatching {
+                val account = AppConfig.load()
+                ChatHistoryConsentStore.saveConsent(consent, account.gridKey, account.username)
+                session.chatHistoryStore.transcriptConsent = consent
+            }
+            renderImTranscript()
+        }
+    }
 
     // Local chat tab.
     private val localChatPane = JTextPane()
@@ -894,6 +921,8 @@ class SessionWindow(
             // Opening a conversation names it active in the core, which
             // marks it read and stops its traffic counting as unread.
             runCatching { session.setActiveConversation(s.sessionKey) }
+            // U-54: same prioritized history sync as openConversation.
+            runCatching { session.requestChatHistory(s.partnerId) }
             renderImTranscript()
         }
         imTranscript.isEditable = false
@@ -911,6 +940,11 @@ class SessionWindow(
         newImRow.add(newImField, BorderLayout.CENTER)
         newImRow.add(newImButton, BorderLayout.EAST)
         val imLeft = JPanel(BorderLayout())
+        // U-54: the transcript-consent toggle rides above the
+        // conversation list — the gate the stitched view renders under.
+        val historyRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        historyRow.add(transcriptConsentCheck)
+        imLeft.add(historyRow, BorderLayout.NORTH)
         imLeft.add(JScrollPane(conversationList), BorderLayout.CENTER)
         imLeft.add(newImRow, BorderLayout.SOUTH)
         imLeft.preferredSize = Dimension(280, 0)
@@ -1755,6 +1789,12 @@ class SessionWindow(
                 profilePanel?.stop()
                 areaSearchPanel?.stop()
                 stopAudio()
+                // U-54: save the history archives before logout (see
+                // the logout button — same reason, same order).
+                runCatching {
+                    val account = AppConfig.load()
+                    ChatHistoryArchiveStore.saveAll(session, loginResult.fullName, account.gridKey, account.username)
+                }
                 appScope.launch {
                     runCatching { session.logout() }
                     SwingUtilities.invokeLater { kotlin.system.exitProcess(0) }
@@ -2074,6 +2114,17 @@ class SessionWindow(
             // U-67 (T17): the session flag is cleared with the session.
             // The store key persists — the next login re-pushes it.
             recordingConsentSession.clear()
+            // U-54: the history archives save BEFORE logout — the
+            // store is cleared by teardown, and the archives are the
+            // durable half. Synchronous: the window-close path exits
+            // the process after logout returns, so a collector save
+            // could race it. A dropped connection (no logout) loses
+            // the in-memory rows — the archive is a cache, the service
+            // re-serves them on the next pass.
+            runCatching {
+                val account = AppConfig.load()
+                ChatHistoryArchiveStore.saveAll(session, loginResult.fullName, account.gridKey, account.username)
+            }
             appScope.launch {
                 runCatching { session.logout() }
                 SwingUtilities.invokeLater {
@@ -2202,6 +2253,21 @@ class SessionWindow(
                 // is applied at login, and the in-session presets start empty.
                 PhotoSettingsStore.loadInto(session, gridKey, blacklistAccount.username)
                 SwingUtilities.invokeLater { photoToolsPanel?.refresh(); poserPanel?.refresh() }
+                // U-54: cross-device chat history — the shell-owned gates
+                // + archives load AFTER login, from the shell's
+                // per-account files (same pattern as the blacklist: a
+                // missing file is the normal first-run state — no consent
+                // file means consent on, no state file means no cutoff, no
+                // archives means no rows — never a login failure). The
+                // state loads before the archives so rows at or below
+                // the deletion cutoff are suppressed at load; the
+                // consent toggle follows the stored value.
+                ChatHistoryConsentStore.applyTo(session, gridKey, blacklistAccount.username)
+                ChatHistoryArchiveStore.loadStateInto(session, gridKey, blacklistAccount.username)
+                ChatHistoryArchiveStore.loadInto(session, gridKey, blacklistAccount.username)
+                SwingUtilities.invokeLater {
+                    transcriptConsentCheck.isSelected = session.chatHistoryStore.transcriptConsent
+                }
                 macroConsolePanel?.runAutomationFile()
             } catch (e: Exception) {
                 SwingUtilities.invokeLater {
@@ -2383,6 +2449,11 @@ class SessionWindow(
     private fun openConversation(partner: Uuid) {
         manualPartners += partner
         selectedPartner = partner
+        // U-54: opening a conversation asks for its history first —
+        // the prioritized sync, so the newest rows arrive without
+        // waiting for the hourly list refresh. No-op when the caps are
+        // absent or history is gated off; never a login failure.
+        runCatching { session.requestChatHistory(partner) }
         rebuildConversations()
         tabs.selectedIndex = tabs.indexOfTab("Messages")
         imField.requestFocusInWindow()
@@ -2426,7 +2497,17 @@ class SessionWindow(
             }
             val groupIds = session.groups.value.map { it.id }.toSet()
             val oneToOne = session.chat.value.filterNot { isGroupSessionEntry(it, groupIds) }
-            val entries = groupImConversations(oneToOne)[partner].orEmpty()
+            // U-54: the stitched view — the core's chatHistoryEntries
+            // merges this login's live 1:1 messages with the service
+            // rows the live flow does not already cover (deduped +
+            // interleaved by timestamp, service rows first on a tie),
+            // newest 200. When the store knows nothing it returns the
+            // live entries; when the join knows nothing at all the
+            // defensive fallback keeps the live list visible. History
+            // lines render dimmed with the [history] marker and never
+            // count as unread or notify (the core's ChatEntry.history).
+            val liveEntries = groupImConversations(oneToOne)[partner].orEmpty()
+            val entries = stitchedEntriesForRender(session.chatHistoryEntries(partner), liveEntries)
             // Typing indication (U-18) for the open conversation.
             val key = entries.firstOrNull { it.sessionId != null }?.sessionId
             val typing = key?.let {
@@ -2434,15 +2515,25 @@ class SessionWindow(
             }.orEmpty()
             imTypingLabel.text = if (partner in typing) "Typing…" else " "
             if (entries.isEmpty()) {
-                doc.insertString(0, "No messages yet — say hello.\n", systemAttrs)
+                // U-54: the honest empty state — consent, then muted,
+                // then caps-absent, then plain no-messages. The caps
+                // check reads the live capability map, so a region
+                // without the history caps (the local OpenSim grid
+                // among them) says so instead of claiming no history.
+                val caps = session.capabilities.value
+                val capsAvailable = caps.containsKey(ChatHistoryProtocol.LIST_CAP) &&
+                    caps.containsKey(ChatHistoryProtocol.HISTORY_CAP)
+                val muted = session.muteStore.isMuted(partner, null, MuteFlags.TEXT_CHAT)
+                val consent = session.chatHistoryStore.transcriptConsent
+                doc.insertString(0, historyEmptyState(capsAvailable, muted, consent) + "\n", systemAttrs)
                 return
             }
             for (entry in entries) {
-                doc.insertString(
-                    doc.length,
-                    formatImLine(entry, loginResult.fullName) + "\n",
-                    if (entry.outgoing) outgoingAttrs else normalAttrs,
-                )
+                val line = if (entry.history) formatHistoryLine(entry, loginResult.fullName)
+                    else formatImLine(entry, loginResult.fullName)
+                val attrs = if (entry.history) historyAttrs
+                    else if (entry.outgoing) outgoingAttrs else normalAttrs
+                doc.insertString(doc.length, line + "\n", attrs)
             }
             imTranscript.caretPosition = doc.length
         }

@@ -12,6 +12,18 @@ import app.linkpoint.core.filter.OmnifilterNotecard
 import app.linkpoint.core.filter.OmnifilterRuleSet
 import app.linkpoint.core.filter.OmnifilterSettings
 import app.linkpoint.core.ViewerIdentity
+import app.linkpoint.core.im.ChatHistoryCsv
+import app.linkpoint.core.im.ChatHistoryProtocol
+import app.linkpoint.core.im.ChatHistoryStore
+import app.linkpoint.core.im.LiveOccurrence
+import app.linkpoint.core.im.LiveTimeSource
+import app.linkpoint.core.im.ServiceChatRow
+import app.linkpoint.core.im.createdAtUnix
+import app.linkpoint.core.im.directConversationId
+import app.linkpoint.core.im.filterDuplicates
+import app.linkpoint.core.im.interleaveHistory
+import app.linkpoint.core.im.mergeHistoryRows
+import app.linkpoint.core.im.parseTimeUuid
 import app.linkpoint.core.login.CredentialPrefill
 import app.linkpoint.core.login.Grid
 import app.linkpoint.core.login.JoinFlow
@@ -4707,6 +4719,7 @@ object SelfTest {
         runPoserChecks()
         runPhotoToolsChecks()
         runShAmbientChecks()
+        runChatHistoryChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -5454,6 +5467,173 @@ object SelfTest {
         val waterCopy = ShAmbient.waterAmbient(golden); waterCopy[0] = 9.9
         check("sh ambient: the split returns copies — mutating a result never touches the sky",
             near(raw, ShAmbient.sceneAmbient(golden)) && near(raised, ShAmbient.waterAmbient(golden)))
+    }
+
+    /** The U-54 checks (mirror cycle 55) — cross-device chat history:
+     * the core's conversation ids / UUIDv1 keys / CSV archive format /
+     * dedup / merge / interleave / store as the shell consumes them,
+     * the shell-owned archive files + state + consent in a temp dir
+     * (deleted after), and the stitched-view UI helpers. Pure +
+     * file-round-trip checks only; the panel itself is
+     * compile-verified and its live behaviour is Joe-gated (the local
+     * OpenSim grid offers neither history cap, so no fetch is ever
+     * attempted here). UUIDv1 vectors are the core ChatHistoryTest's:
+     * newest 2026-11-30T11:00:00Z, middle 10:59:59Z, older 10:59:58Z. */
+    private fun runChatHistoryChecks() {
+        val agent = Uuid(11L, 22L)
+        val friend = Uuid(55L, 66L)
+        val newestId = "b3062000-ebbf-11f1-8000-000000000001"
+        val middleId = "b26d8980-ebbf-11f1-8000-000000000001"
+        val olderId = "b1d4f300-ebbf-11f1-8000-000000000001"
+        val newestAt = "2026-11-30T11:00:00Z"
+        val middleAt = "2026-11-30T10:59:59Z"
+        val olderAt = "2026-11-30T10:59:58Z"
+        fun row(
+            msgId: String = newestId,
+            fromId: Uuid = friend,
+            fromName: String = "Buddy Friend",
+            message: String = "hello",
+            dialog: Int = 0,
+            createdAt: String = newestAt,
+        ): ServiceChatRow {
+            val key = parseTimeUuid(msgId)!!
+            return ServiceChatRow(
+                directConversationId(agent, friend), msgId, key, fromId, fromName,
+                message, dialog, createdAt, createdAtUnix(createdAt)!!,
+            )
+        }
+        check("history caps: the shell's empty-state check names the exact Linden caps",
+            ChatHistoryProtocol.LIST_CAP == "PersistentChatConversationsRequest" &&
+                ChatHistoryProtocol.HISTORY_CAP == "PersistentChatHistoryRequest")
+        val (lo, hi) = listOf(agent.toString(), friend.toString()).sorted()
+        check("history id: the conversation id is min-UUID + _ + max-UUID, either argument order",
+            directConversationId(agent, friend) == "${lo}_$hi" &&
+                directConversationId(friend, agent) == "${lo}_$hi")
+        check("history keys: UUIDv1 ids parse, order by time, and round-trip through formatTimeUuid",
+            parseTimeUuid(olderId)!! < parseTimeUuid(middleId)!! &&
+                parseTimeUuid(middleId)!! < parseTimeUuid(newestId)!! &&
+                app.linkpoint.core.im.formatTimeUuid(parseTimeUuid(newestId)!!) == newestId)
+        check("history time: created_at parses to the pinned unix seconds (offset-less = UTC)",
+            createdAtUnix(newestAt) == 1796036400L &&
+                createdAtUnix(middleAt) == 1796036399L &&
+                createdAtUnix(olderAt) == 1796036398L)
+        val newest = row()
+        val csvLine = ChatHistoryCsv.rowToCsv(newest)
+        val csvRecords = ChatHistoryCsv.parseCsvRecords(csvLine + "\n")
+        val csvBack = csvRecords.records.firstOrNull()
+            ?.let { ChatHistoryCsv.rowFromFields(it, agent, friend) }
+        check("history csv: one row round-trips through the core format",
+            csvBack == newest && !csvRecords.tornTail)
+        val quoted = row(message = "a, \"quoted\" line\nand more")
+        val quotedBack = ChatHistoryCsv.parseCsvRecords(ChatHistoryCsv.rowToCsv(quoted) + "\n")
+            .records.firstOrNull()?.let { ChatHistoryCsv.rowFromFields(it, agent, friend) }
+        check("history csv: quoting survives commas, quotes and newlines in the message",
+            quotedBack == quoted)
+        val mixed = listOf(
+            ChatHistoryCsv.rowToCsv(row()),
+            ChatHistoryCsv.rowToCsv(row(middleId, message = "middle", createdAt = middleAt)),
+            // A bad dialog (99 is not a persisted direct dialog) —
+            // the record drops, the file continues.
+            "bad,${middleId},${friend},Buddy Friend,never,99,$middleAt",
+            ChatHistoryCsv.rowToCsv(row(olderId, message = "older", createdAt = olderAt)),
+        ).joinToString("\n", prefix = ChatHistoryCsv.HEADER + "\n", postfix = "\n")
+        val mixedRows = ChatHistoryCsv.parseCsvRecords(mixed).records
+            .drop(1).mapNotNull { ChatHistoryCsv.rowFromFields(it, agent, friend) }
+        check("history csv: a bad record is dropped and the file continues (3 of 4 rows survive)",
+            mixedRows.size == 3 && mixedRows.map { it.msgId }.toSet() == setOf(newestId, middleId, olderId))
+        val store = ChatHistoryStore()
+        check("history store: history is allowed by default (consent on, nothing suppressed)",
+            store.historyAllowed())
+        store.transcriptConsent = false
+        check("history store: consent off gates presentation",
+            !store.historyAllowed())
+        store.transcriptConsent = true
+        store.historySuppressed = true
+        check("history store: a suppression in flight gates presentation",
+            !store.historyAllowed())
+        store.historySuppressed = false
+        val rowsNewestFirst = listOf(row(), row(middleId, message = "middle", createdAt = middleAt), row(olderId, message = "older", createdAt = olderAt))
+        val added = store.applyPage(friend, rowsNewestFirst, terminal = true, advertisedAtPassStart = parseTimeUuid(newestId), nowMs = 1000L)
+        check("history store: applyPage merges newest-first and a terminal page records coverage",
+            added.size == 3 && store.rowsFor(friend) == rowsNewestFirst &&
+                store.historyFor(friend)?.coveredToken == parseTimeUuid(newestId) &&
+                !store.needsSync(friend))
+        val liveReceipt = LiveOccurrence(
+            text = "hello", originalText = "hello", fromId = friend, fromName = "Buddy Friend",
+            timestampSec = 1796036400L, timeSource = LiveTimeSource.RECEIPT,
+        )
+        check("history dedup: a service row matching a live receipt is consumed once",
+            filterDuplicates(listOf(newest), listOf(liveReceipt)).isEmpty())
+        val liveOther = liveReceipt.copy(originalText = "something else")
+        check("history dedup: a service row with no live match survives",
+            filterDuplicates(listOf(newest), listOf(liveOther)) == listOf(newest))
+        val loaded = row(message = "loaded text")
+        val freshSameId = row(message = "fresh text")
+        val freshOther = row(middleId, message = "middle", createdAt = middleAt)
+        val merged = mergeHistoryRows(listOf(loaded), listOf(freshSameId, freshOther))
+        check("history merge: union by service id, loaded rows win identity",
+            merged.size == 2 && merged.first { it.msgId == newestId }.message == "loaded text")
+        val liveEntry = ChatEntry(7L, ChatKind.IM, friend, "Buddy Friend", "live", 1, null, false, 1796036399000L)
+        val liveLater = ChatEntry(8L, ChatKind.IM, friend, "Buddy Friend", "later", 1, null, false, 1796036401000L)
+        val stitched = interleaveHistory(listOf(row(middleId, message = "middle", createdAt = middleAt)), listOf(liveEntry, liveLater)) { r ->
+            ChatEntry(9L, ChatKind.IM, r.fromId, r.fromName, r.message, 1, null, false, r.createdAtUnix * 1000, history = true)
+        }
+        check("history interleave: service rows land by timestamp among live entries, service first on a tie",
+            stitched.map { it.text } == listOf("middle", "live", "later") && stitched[0].history)
+        check("history ui: a history line carries the [history] marker",
+            formatHistoryLine(liveEntry.copy(history = true), "Me").startsWith("[history] "))
+        check("history ui: stitched wins when known, live survives when the stitched view is empty",
+            stitchedEntriesForRender(stitched, listOf(liveEntry)) == stitched &&
+                stitchedEntriesForRender(emptyList(), listOf(liveEntry)) == listOf(liveEntry))
+        check("history ui: empty states name the gate — consent, muted, caps-absent, plain",
+            historyEmptyState(capsAvailable = true, muted = false, consent = false).contains("consent") &&
+                historyEmptyState(capsAvailable = true, muted = true, consent = true).contains("muted") &&
+                historyEmptyState(capsAvailable = false, muted = false, consent = true).contains("does not offer") &&
+                historyEmptyState(capsAvailable = true, muted = false, consent = true) == "No messages yet — say hello.")
+        // The shell-owned files (temp dir, deleted after): archive
+        // round-trip + torn tail + cutoff + state + index + consent.
+        val dir = java.nio.file.Files.createTempDirectory("lp-u54-").toFile()
+        try {
+            check("history archive: a missing file reads empty — the normal first-run state",
+                ChatHistoryArchiveStore.readArchive(friend, agent, gridKey = "agni", username = "Lyra Sunspire", dir = dir).isEmpty())
+            ChatHistoryArchiveStore.writeArchive(friend, rowsNewestFirst, "agni", "Lyra Sunspire", dir)
+            val raw = ChatHistoryArchiveStore.archiveFile(friend, "agni", "Lyra Sunspire", dir).readText()
+            check("history archive: the file carries the header and rows oldest-first on disk",
+                raw.startsWith(ChatHistoryCsv.HEADER + "\n") &&
+                    raw.indexOf(olderId) < raw.indexOf(middleId) && raw.indexOf(middleId) < raw.indexOf(newestId))
+            val back = ChatHistoryArchiveStore.readArchive(friend, agent, gridKey = "agni", username = "Lyra Sunspire", dir = dir)
+            check("history archive: write + read round-trips newest-first",
+                back == rowsNewestFirst)
+            ChatHistoryArchiveStore.archiveFile(friend, "agni", "Lyra Sunspire", dir).appendText("\n\"unterminated")
+            val tornBack = ChatHistoryArchiveStore.readArchive(friend, agent, gridKey = "agni", username = "Lyra Sunspire", dir = dir)
+            check("history archive: a torn tail is dropped, never half-read",
+                tornBack == rowsNewestFirst)
+            val cutBack = ChatHistoryArchiveStore.readArchive(
+                friend, agent, cutoffTicks = parseTimeUuid(middleId)!!.ticks,
+                gridKey = "agni", username = "Lyra Sunspire", dir = dir,
+            )
+            check("history archive: rows at or below the deletion cutoff are suppressed on load",
+                cutBack.map { it.msgId } == listOf(newestId))
+            check("history state: the cutoff parses from the state file, garbage reads 0",
+                parseStateCutoff(stateXml(123UL)) == 123UL && parseStateCutoff("garbage") == 0UL)
+            ChatHistoryArchiveStore.writeStateCutoff(456UL, "agni", "Lyra Sunspire", dir)
+            check("history state: write + read round-trips the cutoff",
+                ChatHistoryArchiveStore.readStateCutoff("agni", "Lyra Sunspire", dir) == 456UL)
+            val index = indexText(agent, "Lyra Sunspire", listOf(friend to "Buddy, Friend"))
+            check("history index: the header leads and a display name with a comma is quoted",
+                index.startsWith(ChatHistoryCsv.INDEX_HEADER + "\n") &&
+                    index.contains("\"Buddy, Friend\"") && index.contains("chat_service_$friend.csv"))
+            check("history consent: a missing file reads true — the fail-safe default",
+                ChatHistoryConsentStore.loadConsent("agni", "Lyra Sunspire", dir))
+            ChatHistoryConsentStore.saveConsent(false, "agni", "Lyra Sunspire", dir)
+            check("history consent: save + load round-trips false",
+                !ChatHistoryConsentStore.loadConsent("agni", "Lyra Sunspire", dir))
+            check("history consent: a corrupt value reads true, never silently opting the user out",
+                ChatHistoryConsentStore.parseConsent("transcript_consent=maybe\n") &&
+                    ChatHistoryConsentStore.parseConsent("no key here\n"))
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     /** The U-79 checks (mirror cycle 44) — the live minimap + waypoint
