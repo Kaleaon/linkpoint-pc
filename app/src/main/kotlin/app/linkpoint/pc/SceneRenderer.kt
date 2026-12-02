@@ -792,7 +792,18 @@ class SceneRenderer(
         val sunLen = kotlin.math.sqrt(sunDir[0] * sunDir[0] + sunDir[1] * sunDir[1] + sunDir[2] * sunDir[2]).coerceAtLeast(1e-6)
         val sun = floatArrayOf((sunDir[0] / sunLen).toFloat(), (sunDir[1] / sunLen).toFloat(), (sunDir[2] / sunLen).toFloat())
         val sunColor = lightDiffuse
-        val ambient = env.ambientColor
+        // E-6 SH ambient (design §6, mirror cycle 54): the scene ambient is the
+        // RAW sky ambient by day (ShAmbient.sceneAmbient) — the viewer's AMBIENT
+        // uniform is getTotalAmbient() (raw); the cloud-shadow raise is re-applied
+        // in-shader for the analytic amblit term only and never reaches the probe
+        // scale, so the IBL-intensity path must not carry it. The water draw
+        // below takes the RAISED sunAmbient instead (ShAmbient.waterAmbient —
+        // the flat analogue of the viewer's raised amblit for water). The
+        // base-seed core is still pre-E-6 (its EnvSample.ambientColor is the
+        // raised value), so the bridge applies the split itself and never reads
+        // env.ambientColor here.
+        val ambient = ShAmbient.sceneAmbient(env)
+        val waterAmbient = ShAmbient.waterAmbient(env)
         val eye = camera.eye()
 
         refreshItems(session, camera)
@@ -851,7 +862,7 @@ class SceneRenderer(
         GL11.glEnable(GL11.GL_BLEND)
         GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA)
         GL11.glDepthMask(false)
-        drawWater(session, view, proj, sun, sunColor, ambient, horizon, eye, env.water)
+        drawWater(session, view, proj, sun, sunColor, waterAmbient, horizon, eye, env.water)
         drawObjects(session, view, proj, sun, sunColor, ambient, horizon, eye, transparent = true, env.water, waterHeight)
         lastLodHistogram = LodUi.LodHistogram(
             frameLodCounts[0], frameLodCounts[1], frameLodCounts[2], frameLodCounts[3],
@@ -1142,6 +1153,10 @@ class SceneRenderer(
         )
     }
 
+    // The water draw's `ambient` is the WATER ambient (E-6, mirror cycle 54):
+    // the caller passes ShAmbient.waterAmbient (the raised sunAmbient by day),
+    // NOT the scene ambient — the water surface rides the one lit program, so
+    // this value is its uAmbient (there is no separate uSurfaceAmbient uniform).
     private fun drawWater(
         session: ViewerSession, view: Mat4, proj: Mat4,
         sun: FloatArray, sunColor: DoubleArray, ambient: DoubleArray, fog: DoubleArray, eye: Vec3, water: Water,

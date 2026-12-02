@@ -4706,6 +4706,7 @@ object SelfTest {
         runAnimationOverrideChecks()
         runPoserChecks()
         runPhotoToolsChecks()
+        runShAmbientChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -5390,6 +5391,69 @@ object SelfTest {
         } finally {
             u53PhotoScratch.deleteRecursively()
         }
+    }
+
+    /** The E-6 SH ambient checks (design §6, mirror cycle 54 — mirrors trunk
+     * EnvTest.sceneAmbientIsRawAmbientUnderCloudShadow, session 259): the scene
+     * ambient is the RAW sky ambient by day (moonAmbient by night) while the
+     * water ambient keeps the raised sunAmbient. Pure ShAmbient helpers over
+     * base Env/EnvSample values; the frame wiring (SceneRenderer passes the
+     * scene value to terrain/objects/HUD and the water value to drawWater) is
+     * compile-verified and its on-screen proof is Joe-gated. */
+    private fun runShAmbientChecks() {
+        fun near(expected: DoubleArray, actual: DoubleArray, eps: Double = 1e-9): Boolean {
+            if (expected.size != actual.size) return false
+            for (i in expected.indices) if (abs(expected[i] - actual[i]) > eps) return false
+            return true
+        }
+        val up = doubleArrayOf(0.0, 0.0, 1.0); val down = doubleArrayOf(0.0, 0.0, -1.0)
+        // The trunk golden sky (session 259): raw ambient 0.25, cloudShadow 0.5.
+        val goldenSky = Env.normalizeSky(mapOf(
+            "sunlight_color" to listOf(1.0, 1.0, 1.0), "ambient" to listOf(0.25, 0.25, 0.25),
+            "blue_horizon" to listOf(0.5, 0.5, 0.5), "blue_density" to listOf(0.1, 0.1, 0.1),
+            "haze_horizon" to 0.0, "haze_density" to 0.0, "density_multiplier" to 1.0,
+            "distance_multiplier" to 1.0, "max_y" to 10.0, "glow" to listOf(5.0, 0.001, -0.4799),
+            "cloud_shadow" to 0.5, "moon_brightness" to 0.5,
+        ))
+        val goldenState = Env.skyState(goldenSky, up, down)
+        val golden = EnvSample(goldenSky, Env.DEFAULT_WATER, goldenState, false)
+        val raised = doubleArrayOf(0.4375, 0.4375, 0.4375)
+        val raw = doubleArrayOf(0.25, 0.25, 0.25)
+        val moon = doubleArrayOf(0.66 * 0.0125, 0.66 * 0.0125, 1.2 * 0.0125)
+        check("sh ambient: the C++ mSunAmbient raise survives in SkyState.sunAmbient (0.25 + 0.75*0.5*0.5 = 0.4375)",
+            goldenState.sunUp && near(raised, goldenState.sunAmbient))
+        check("sh ambient: the scene ambient is the raw sky ambient under cloud shadow (golden 0.25, not 0.4375)",
+            near(raw, ShAmbient.sceneAmbient(golden)) &&
+                ShAmbient.sceneAmbient(golden).contentEquals(goldenSky.ambient))
+        check("sh ambient: the water ambient keeps the raised sunAmbient (golden 0.4375 — the flat amblit analogue)",
+            near(raised, ShAmbient.waterAmbient(golden)))
+        check("sh ambient: the raise does not leak into the scene/IBL path (scene != sunAmbient under cloud shadow)",
+            !near(ShAmbient.sceneAmbient(golden), goldenState.sunAmbient, 1e-6))
+        check("sh ambient: the base EnvSample.ambientColor is STILL the raised value (pre-E-6 core — tripwire: when the base lands E-6 this check fails and the bridge should switch to env.ambientColor)",
+            near(raised, golden.ambientColor))
+        val nightState = Env.skyState(goldenSky, down, up)
+        val night = EnvSample(goldenSky, Env.DEFAULT_WATER, nightState, false)
+        check("sh ambient: at night the scene ambient is the fixed moon ambient",
+            !nightState.sunUp && nightState.moonUp && near(moon, ShAmbient.sceneAmbient(night)))
+        check("sh ambient: at night the water ambient is the moon ambient too (no sun raise to keep)",
+            near(moon, ShAmbient.waterAmbient(night)))
+        val clearSky = Env.normalizeSky(mapOf("ambient" to listOf(0.25, 0.25, 0.25), "cloud_shadow" to 0.0))
+        val clear = EnvSample(clearSky, Env.DEFAULT_WATER, Env.skyState(clearSky, up, down), false)
+        check("sh ambient: with no cloud shadow the scene and water ambients agree at the raw ambient",
+            near(raw, ShAmbient.sceneAmbient(clear)) && near(raw, ShAmbient.waterAmbient(clear)))
+        val overcastSky = Env.normalizeSky(mapOf("ambient" to listOf(0.25, 0.25, 0.25), "cloud_shadow" to 1.0))
+        val overcast = EnvSample(overcastSky, Env.DEFAULT_WATER, Env.skyState(overcastSky, up, down), false)
+        check("sh ambient: at full cloud shadow the water ambient rises to 0.625 while the scene ambient stays raw 0.25",
+            near(doubleArrayOf(0.625, 0.625, 0.625), ShAmbient.waterAmbient(overcast)) &&
+                near(raw, ShAmbient.sceneAmbient(overcast)))
+        val dflt = EnvSample(Env.DEFAULT_SKY, Env.DEFAULT_WATER, Env.skyState(Env.DEFAULT_SKY), true)
+        check("sh ambient: the fallback sky splits too (ambient 0.25 raw, sunAmbient 0.3512125 raised at cloudShadow 0.2699)",
+            near(raw, ShAmbient.sceneAmbient(dflt)) &&
+                near(doubleArrayOf(0.3512125, 0.3512125, 0.3512125), ShAmbient.waterAmbient(dflt)))
+        val sceneCopy = ShAmbient.sceneAmbient(golden); sceneCopy[0] = 9.9
+        val waterCopy = ShAmbient.waterAmbient(golden); waterCopy[0] = 9.9
+        check("sh ambient: the split returns copies — mutating a result never touches the sky",
+            near(raw, ShAmbient.sceneAmbient(golden)) && near(raised, ShAmbient.waterAmbient(golden)))
     }
 
     /** The U-79 checks (mirror cycle 44) — the live minimap + waypoint
