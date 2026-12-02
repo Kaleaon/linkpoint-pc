@@ -8,6 +8,8 @@ import app.linkpoint.core.scene.SculptFetcher
 import app.linkpoint.core.scene.Vec3
 import java.awt.BorderLayout
 import java.awt.FlowLayout
+import java.awt.event.FocusAdapter
+import java.awt.event.FocusEvent
 import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
@@ -123,6 +125,21 @@ class View3DPanel(
     private val resetButton = JButton("Reset view")
 
     @Volatile private var rendererError: String? = null
+
+    /**
+     * World input focus + single-pointer routing (mirror cycle 78 —
+     * Android PR #17): the viewport-scoped keyboard controller
+     * ([PcWorldInputController]) and the single-pointer mouse router
+     * ([PcPointerRouter]). The router replaces the old ad-hoc
+     * `dragButton` int with the named rule (HUD press captures the
+     * pointer, world press drags, release clears); the controller's
+     * `viewportFocused` gate is driven by the canvas focus listener
+     * below, so losing canvas focus clears held keys instead of
+     * leaving them stuck (a key released while unfocused never
+     * delivers its keyReleased to this listener).
+     */
+    private val worldInput = PcWorldInputController()
+    private val pointerRouter = PcPointerRouter()
     private val errorLogOnce = OnceOnly()
     private val renderer = SceneRenderer(
         textureRequest = { textureFetcher.request(it) },
@@ -339,38 +356,76 @@ class View3DPanel(
     }
 
     private fun installInput() {
+        // The 3D view is a focusable accessibility container with a
+        // stable spoken name (spec S1/V1 — Android's "3D World
+        // Viewport"): Swing's AccessibleContext is the bridge's
+        // UIA-ish surface; the WinUI shell exposes the same name
+        // through its AutomationPeer.
+        canvas.accessibleContext.accessibleName = "3D World Viewport"
+        canvas.accessibleContext.accessibleDescription =
+            "3D world viewport. HUD and world objects are exposed as accessible buttons."
         var lastX = 0
         var lastY = 0
-        var dragButton = 0
         canvas.addMouseListener(object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
                 canvas.requestFocusInWindow()
-                // HUD hit-test BEFORE drag (contract §6): a press that
-                // hits the displayed HUD is consumed by the HUD — it
-                // must never also start an orbit/pan. The gate is the
-                // "Show HUD Attachments" switch (renderer-side). The
-                // picker is stubbed (HudPicker returns null today), so
-                // until a real ray-vs-face picker lands every press
-                // falls through to the drag bookkeeping below and no
-                // touch is ever sent.
-                if (e.button == MouseEvent.BUTTON1 &&
+                // Single-pointer split (mirror cycle 78, PcPointerRouter):
+                // disambiguation is by STATE, not region (S9) — while
+                // a HUD is displayed a left press addresses the HUD
+                // (tap = HUD touch, drag = HUD pan) and the world is
+                // unreachable until the HUD is hidden (the "Show HUD
+                // Attachments" switch, Trap T4). The HUD hit-test
+                // runs BEFORE any drag bookkeeping: a press that hits
+                // the displayed HUD is captured by the HUD and must
+                // never also start an orbit/pan. The picker is
+                // stubbed (HudPicker returns null today), so until a
+                // real ray-vs-face picker lands every press falls
+                // through to the drag bookkeeping below and no touch
+                // is ever sent.
+                val hudShown = renderer.showHudAttachments &&
+                    renderer.hudDisplay.selectedRootLocalId != null
+                val hudHit = e.button == MouseEvent.BUTTON1 &&
                     renderer.handleHudPress(session, e.x, e.y, canvas.width, canvas.height)
-                ) {
-                    dragButton = 0
-                    return
+                when (pointerRouter.press(e.button, hudHit, hudShown, e.isShiftDown, e.x, e.y)) {
+                    PcPointerOwner.HUD -> return
+                    PcPointerOwner.NONE -> return
+                    else -> { lastX = e.x; lastY = e.y }
                 }
-                lastX = e.x; lastY = e.y; dragButton = e.button
+            }
+
+            override fun mouseReleased(e: MouseEvent) {
+                // Release the pointer capture (PcPointerRouter): the
+                // owner clears, so the next press re-decides from
+                // scratch. The S10 tap rule for this press is on
+                // `pointerRouter.lastReleaseWasTap` (a HUD-owned tap
+                // is a HUD touch attempt; a world tap is a pick — no
+                // picker exists yet to act on it, HudPicker stubbed).
+                pointerRouter.release()
+                lastX = e.x; lastY = e.y
             }
         })
         canvas.addMouseMotionListener(object : MouseAdapter() {
             override fun mouseDragged(e: MouseEvent) {
-                // A press consumed by the HUD (dragButton == 0) starts
-                // no drag: keep the anchor fresh and do nothing.
-                if (dragButton == 0) { lastX = e.x; lastY = e.y; return }
-                val dx = e.x - lastX; val dy = e.y - lastY
+                // A press with no owner starts no drag: keep the
+                // anchor fresh and do nothing.
+                val delta = pointerRouter.dragDelta(e.x, e.y)
+                if (delta == null) { lastX = e.x; lastY = e.y; return }
+                val (dx, dy) = delta
                 lastX = e.x; lastY = e.y
-                val pan = dragButton == MouseEvent.BUTTON3 || e.isShiftDown
-                if (pan) {
+                if (pointerRouter.owner == PcPointerOwner.HUD) {
+                    // HUD-shown drag pans the HUD, never the camera
+                    // (S9): offsets move by delta / (height/2),
+                    // clamped to ±1.5 view units (PcHudControls).
+                    // This invalidates the a11y node bounds (T11) —
+                    // nodes are recomputed live per call in the
+                    // bridge model, so no stale cache survives.
+                    renderer.hudDisplay.offsetX =
+                        PcHudControls.hudPanOffset(renderer.hudDisplay.offsetX, dx, canvas.height)
+                    renderer.hudDisplay.offsetY =
+                        PcHudControls.hudPanOffset(renderer.hudDisplay.offsetY, dy, canvas.height)
+                    return
+                }
+                if (pointerRouter.isPan) {
                     val scale = camera.distance * 0.0016f
                     camera.move(dy * scale, -dx * scale, 0f)
                 } else {
@@ -384,6 +439,22 @@ class View3DPanel(
         canvas.addKeyListener(object : KeyAdapter() {
             override fun keyPressed(e: KeyEvent) { pressedKeys += e.keyCode }
             override fun keyReleased(e: KeyEvent) { pressedKeys -= e.keyCode }
+        })
+        canvas.addFocusListener(object : FocusAdapter() {
+            override fun focusGained(e: FocusEvent) {
+                // The 3D viewport holds keyboard focus: world keys are
+                // live (PcWorldInputController.viewportFocused).
+                worldInput.viewportFocused = true
+            }
+
+            override fun focusLost(e: FocusEvent) {
+                // Losing viewport focus clears held keys at once — a
+                // key held across the focus loss never sticks, and the
+                // movement set is cleared with it (a key released
+                // while unfocused never delivers its keyReleased).
+                worldInput.viewportFocused = false
+                pressedKeys.clear()
+            }
         })
     }
 
@@ -404,6 +475,7 @@ class View3DPanel(
     fun start() {
         if (running) return
         running = true
+        worldInput.worldActive = true
         renderThread = Thread({
             var last = System.currentTimeMillis()
             while (running) {
@@ -441,6 +513,7 @@ class View3DPanel(
 
     fun stop() {
         running = false
+        worldInput.worldActive = false
         val thread = renderThread
         renderThread = null
         if (thread != null) {

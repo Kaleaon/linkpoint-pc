@@ -166,6 +166,7 @@ import app.linkpoint.core.i18n.StringsTable
 import app.linkpoint.core.voice.TrustRank
 import app.linkpoint.core.voice.VoiceModeration
 import app.linkpoint.core.voice.VoiceProcessingSettings
+import java.awt.event.KeyEvent
 import java.io.File
 import java.util.Properties
 import app.linkpoint.base.Uuid
@@ -4811,8 +4812,385 @@ object SelfTest {
             check("payment c77: sent-notice log keeps the newest 100, newest first",
                 snap.size == 100 && snap.first().amount == 104 && snap.last().amount == 5)
         }
+        fun runMirrorCycle78WorldInputChecks() {
+            // ---- World HUD accessibility + input focus vs the Android landing (remote main 8c719052, Merge PR #17) ----
+            // Key chords: serialize shape `vk:shift:ctrl:alt`, display labels Ctrl/Alt/Shift-prefixed.
+            check("input c78: KeyChord W serializes as 87:0:0:0 and parses back",
+                PcKeyChord(KeyEvent.VK_W).serialize() == "87:0:0:0" &&
+                    PcKeyChord.parse("87:0:0:0") == PcKeyChord(KeyEvent.VK_W))
+            check("input c78: KeyChord display labels are Ctrl+R and Shift+A",
+                PcKeyChord(KeyEvent.VK_R, ctrl = true).displayLabel() == "Ctrl+R" &&
+                    PcKeyChord(KeyEvent.VK_A, shift = true).displayLabel() == "Shift+A")
+            check("input c78: KeyChord.parse rejects malformed chords",
+                PcKeyChord.parse("87:0:0") == null && PcKeyChord.parse("xx:0:0:0") == null &&
+                    PcKeyChord.parse("") == null)
+            // SL defaults, by key meaning: W + Up forward, Shift+A strafe, Ctrl+R run, Enter chat, Esc reset camera.
+            val def = PcInputConfig.DEFAULT
+            check("input c78: defaults bind W + Up to Move Forward, Shift+A to Strafe Left",
+                def.keyBindings[PcWorldAction.MOVE_FORWARD] ==
+                    listOf(PcKeyChord(KeyEvent.VK_W), PcKeyChord(KeyEvent.VK_UP)) &&
+                    def.keyBindings[PcWorldAction.STRAFE_LEFT]?.firstOrNull() ==
+                    PcKeyChord(KeyEvent.VK_A, shift = true))
+            check("input c78: defaults bind Ctrl+R to Toggle Run, Enter to Focus Chat, Esc to Reset Camera",
+                def.keyBindings[PcWorldAction.TOGGLE_RUN] == listOf(PcKeyChord(KeyEvent.VK_R, ctrl = true)) &&
+                    def.keyBindings[PcWorldAction.FOCUS_CHAT] == listOf(PcKeyChord(KeyEvent.VK_ENTER)) &&
+                    def.keyBindings[PcWorldAction.RESET_CAMERA] == listOf(PcKeyChord(KeyEvent.VK_ESCAPE)))
+            check("input c78: defaults bind Alt+arrows to orbit, Ctrl+= / Ctrl+- to zoom, Space to interact",
+                def.keyBindings[PcWorldAction.ORBIT_LEFT] == listOf(PcKeyChord(KeyEvent.VK_LEFT, alt = true)) &&
+                    def.keyBindings[PcWorldAction.ZOOM_IN] == listOf(PcKeyChord(KeyEvent.VK_EQUALS, ctrl = true)) &&
+                    def.keyBindings[PcWorldAction.ZOOM_OUT] == listOf(PcKeyChord(KeyEvent.VK_MINUS, ctrl = true)) &&
+                    def.keyBindings[PcWorldAction.INTERACT_RETICLE] == listOf(PcKeyChord(KeyEvent.VK_SPACE)))
+            // Conflict detection + replacement: moving W to Turn Left takes it off Move Forward.
+            check("input c78: W conflicts with Move Forward, and rebinding it moves it off",
+                def.findKeyConflict(PcWorldAction.TURN_LEFT, PcKeyChord(KeyEvent.VK_W)) == PcWorldAction.MOVE_FORWARD &&
+                    run {
+                        val moved = def.withKeyBinding(PcWorldAction.TURN_LEFT, PcKeyChord(KeyEvent.VK_W))
+                        moved.keyBindings[PcWorldAction.TURN_LEFT]?.contains(PcKeyChord(KeyEvent.VK_W)) == true &&
+                            moved.keyBindings[PcWorldAction.MOVE_FORWARD]?.contains(PcKeyChord(KeyEvent.VK_W)) == false
+                    })
+            // Config serialize/parse round-trip + fail-safe clamps (Android's v=1 format, same keys).
+            check("input c78: default config survives a serialize/parse round-trip exactly",
+                PcInputConfig.parse(def.serialize()) == def)
+            check("input c78: parse clamps deadzone/sensitivity/turnSpeed and ignores unknown keys",
+                run {
+                    val parsed = PcInputConfig.parse("v=1\ndeadzone=9\nsensitivity=0.01\nturnSpeed=99\nbogus_key=1\n")
+                    parsed.stickDeadzone == 0.5f && parsed.lookSensitivity == 0.2f && parsed.turnSpeedRadPerSec == 5.0f
+                })
+            check("input c78: blank or garbage config parses to the defaults",
+                PcInputConfig.parse(null) == PcInputConfig.DEFAULT &&
+                    PcInputConfig.parse("nonsense without equals") == PcInputConfig.DEFAULT)
+            // Stick shaping: below the deadzone is zero, full deflection is one, mid deflection is quadratic.
+            check("input c78: shapeAxis zeroes below the deadzone and squares the mid deflection",
+                PcInputConfig.shapeAxis(0.1f, 0.15f) == 0f &&
+                    PcInputConfig.shapeAxis(1f, 0.15f) == 1f &&
+                    kotlin.math.abs(PcInputConfig.shapeAxis(0.575f, 0.15f) - 0.25f) < 0.001f)
+            // The four gates: world-active, text-focus, viewport-focus, overlay. Any gate off consumes nothing.
+            // Viewport focus defaults FALSE (Trap T7) — the viewport must affirmatively gain focus first.
+            val ctl = PcWorldInputController()
+            check("input c78: a fresh controller consumes nothing until the viewport gains focus (T7)",
+                !ctl.dispatchKeyDirect(KeyEvent.VK_W, true))
+            ctl.worldActive = true
+            ctl.viewportFocused = true
+            check("input c78: W down drives Move Forward only while the world is active",
+                !PcWorldInputController().dispatchKeyDirect(KeyEvent.VK_W, true) &&
+                    ctl.dispatchKeyDirect(KeyEvent.VK_W, true) && ctl.axes.moveForward == 1f && ctl.axes.hasMotion)
+            check("input c78: W up releases the held axis",
+                ctl.dispatchKeyDirect(KeyEvent.VK_W, false) && ctl.axes.moveForward == 0f && !ctl.axes.hasMotion)
+            ctl.viewportFocused = false
+            check("input c78: losing viewport focus consumes nothing",
+                !ctl.dispatchKeyDirect(KeyEvent.VK_W, true) && ctl.axes.moveForward == 0f)
+            ctl.viewportFocused = true
+            ctl.textInputFocused = true
+            check("input c78: a focused text field consumes nothing (no WASD while typing)",
+                !ctl.dispatchKeyDirect(KeyEvent.VK_W, true))
+            ctl.textInputFocused = false
+            ctl.overlayOpen = true
+            check("input c78: an open overlay consumes nothing",
+                !ctl.dispatchKeyDirect(KeyEvent.VK_W, true))
+            ctl.overlayOpen = false
+            check("input c78: losing viewport focus mid-hold clears the held axis",
+                ctl.dispatchKeyDirect(KeyEvent.VK_W, true) && ctl.axes.moveForward == 1f &&
+                    run { ctl.viewportFocused = false; ctl.axes.moveForward == 0f })
+            ctl.viewportFocused = true
+            // Exact-chord-first: Shift+A strafes before bare A turns.
+            check("input c78: Shift+A strafes, bare A turns",
+                ctl.dispatchKeyDirect(KeyEvent.VK_A, true, shift = true) && ctl.axes.moveStrafe == 1f &&
+                    ctl.axes.turnYaw == 0f &&
+                    run {
+                        ctl.dispatchKeyDirect(KeyEvent.VK_A, false, shift = true)
+                        ctl.dispatchKeyDirect(KeyEvent.VK_A, true) && ctl.axes.turnYaw == 1f &&
+                            ctl.axes.moveStrafe == 0f
+                    } && run { ctl.dispatchKeyDirect(KeyEvent.VK_A, false); ctl.axes.turnYaw == 0f })
+            // One-shot actions fire once, never on repeat or release.
+            val fired = ArrayList<PcWorldAction>()
+            ctl.onAction = { fired += it }
+            check("input c78: F fires Toggle Fly once — not on repeat, not on release",
+                ctl.dispatchKeyDirect(KeyEvent.VK_F, true) && fired == listOf(PcWorldAction.TOGGLE_FLY) &&
+                    ctl.dispatchKeyDirect(KeyEvent.VK_F, true, repeat = true) && fired.size == 1 &&
+                    ctl.dispatchKeyDirect(KeyEvent.VK_F, false) && fired.size == 1)
+            // Modifier-change release: holding W, then releasing Ctrl+W (a non-hold chord on the same key) frees it.
+            val ctl2 = PcWorldInputController(
+                PcInputConfig.DEFAULT.withKeyBinding(PcWorldAction.TOGGLE_FLY, PcKeyChord(KeyEvent.VK_W, ctrl = true)),
+            )
+            ctl2.worldActive = true
+            ctl2.viewportFocused = true
+            check("input c78: releasing Ctrl+W frees a W held by Move Forward (modifier-change rule)",
+                ctl2.dispatchKeyDirect(KeyEvent.VK_W, true) && ctl2.axes.moveForward == 1f &&
+                    ctl2.dispatchKeyDirect(KeyEvent.VK_W, true, ctrl = true) &&
+                    ctl2.dispatchKeyDirect(KeyEvent.VK_W, false, ctrl = true) && ctl2.axes.moveForward == 0f)
+            // Shift+Tab always escapes the viewport, even when bare Tab is bound.
+            // The binding below is built directly (withKeyBinding refuses Tab — Trap T13, tested next),
+            // as a hand-edited config file could still carry one.
+            val ctl3 = PcWorldInputController(
+                PcInputConfig.DEFAULT.copy(
+                    keyBindings = PcInputConfig.DEFAULT_SL_KEYS + mapOf(
+                        PcWorldAction.INTERACT_RETICLE to listOf(PcKeyChord(KeyEvent.VK_TAB)),
+                    ),
+                ),
+            )
+            ctl3.worldActive = true
+            ctl3.viewportFocused = true
+            val fired3 = ArrayList<PcWorldAction>()
+            ctl3.onAction = { fired3 += it }
+            check("input c78: Shift+Tab escapes even with Tab bound; bare Tab fires Interact",
+                !ctl3.dispatchKeyDirect(KeyEvent.VK_TAB, true, shift = true) &&
+                    ctl3.dispatchKeyDirect(KeyEvent.VK_TAB, true) && fired3 == listOf(PcWorldAction.INTERACT_RETICLE))
+            // Trap T13: the rebind path refuses traversal chords outright — Tab can never become a world action.
+            check("input c78: withKeyBinding refuses bare Tab and Shift+Tab (T13 — traversal is never bindable)",
+                PcInputConfig.DEFAULT.withKeyBinding(PcWorldAction.INTERACT_RETICLE, PcKeyChord(KeyEvent.VK_TAB)) ==
+                    PcInputConfig.DEFAULT &&
+                    PcInputConfig.DEFAULT.withKeyBinding(
+                        PcWorldAction.INTERACT_RETICLE, PcKeyChord(KeyEvent.VK_TAB, shift = true),
+                    ) == PcInputConfig.DEFAULT &&
+                    PcKeyChord(KeyEvent.VK_TAB).isTraversalKey &&
+                    PcKeyChord(KeyEvent.VK_TAB, shift = true).isTraversalKey &&
+                    !PcKeyChord(KeyEvent.VK_TAB, ctrl = true).isTraversalKey)
+            // Rebind capture: E is captured, modifiers and Tab are exempt, Esc cancels, dialog buttons keep Enter/Space.
+            val ctl4 = PcWorldInputController()
+            val captured = ArrayList<PcCapturedInput>()
+            var cancelled = false
+            ctl4.captureListener = { captured += it }
+            ctl4.captureCancelListener = { cancelled = true }
+            check("input c78: capture takes E, ignores a bare modifier and Tab, Esc cancels",
+                ctl4.dispatchKeyDirect(KeyEvent.VK_E, true) &&
+                    captured == listOf(PcCapturedInput.Keyboard(PcKeyChord(KeyEvent.VK_E))) &&
+                    !ctl4.dispatchKeyDirect(KeyEvent.VK_SHIFT, true) &&
+                    !ctl4.dispatchKeyDirect(KeyEvent.VK_TAB, true) &&
+                    ctl4.dispatchKeyDirect(KeyEvent.VK_ESCAPE, true) && cancelled && ctl4.captureListener == null)
+            ctl4.captureListener = { captured += it }
+            ctl4.captureDialogButtonFocused = true
+            check("input c78: with a dialog button focused, Enter/Space stay with the button",
+                !ctl4.dispatchKeyDirect(KeyEvent.VK_ENTER, true) &&
+                    !ctl4.dispatchKeyDirect(KeyEvent.VK_SPACE, true) && captured.size == 1)
+            // Tap rule (S10): travel ≤24 px Manhattan AND <500 ms, or any duration with touch exploration on.
+            check("input c78: the tap rule needs ≤24 px Manhattan and <500 ms (exploration waives duration only)",
+                PcTapRule.isTap(24, 499) && !PcTapRule.isTap(25, 100) && !PcTapRule.isTap(0, 500) &&
+                    PcTapRule.isTap(0, 5000, explorationActive = true) &&
+                    !PcTapRule.isTap(25, 5000, explorationActive = true))
+            // Single-pointer router: HUD owns its press (by state, S9), world drags orbit, right/Shift+left pan, release clears.
+            val router = PcPointerRouter()
+            check("input c78: a HUD press captures the pointer and no camera drag starts",
+                router.press(1, hudHit = true, hudShown = false, shiftDown = false, x = 100, y = 100, nowMs = 1000) == PcPointerOwner.HUD &&
+                    router.dragDelta(110, 110) == (10 to 10) && !router.ownsDrag() &&
+                    router.release(nowMs = 1100) == PcPointerOwner.HUD && router.owner == PcPointerOwner.NONE &&
+                    router.lastReleaseWasTap)
+            check("input c78: with a HUD shown, a left press owns the HUD even on a miss (S9, by state not region)",
+                router.press(1, hudHit = false, hudShown = true, shiftDown = false, x = 0, y = 0, nowMs = 2000) == PcPointerOwner.HUD &&
+                    run { router.release(nowMs = 2100); true })
+            check("input c78: a world left press drags and reports deltas; a drag past the slop is not a tap",
+                router.press(1, hudHit = false, hudShown = false, shiftDown = false, x = 0, y = 0, nowMs = 3000) == PcPointerOwner.WORLD_DRAG &&
+                    router.dragDelta(10, 5) == (10 to 5) && router.dragDelta(30, 5) == (20 to 0) &&
+                    router.release(nowMs = 3100) == PcPointerOwner.WORLD_DRAG && !router.lastReleaseWasTap)
+            check("input c78: a press released within the tap slop and time is a tap",
+                router.press(1, hudHit = false, hudShown = false, shiftDown = false, x = 50, y = 50, nowMs = 4000) == PcPointerOwner.WORLD_DRAG &&
+                    router.dragDelta(60, 55) == (10 to 5) &&
+                    router.release(nowMs = 4100) == PcPointerOwner.WORLD_DRAG && router.lastReleaseWasTap)
+            check("input c78: right press and Shift+left pan; middle orbits; other buttons own nothing",
+                router.press(3, hudHit = false, hudShown = false, shiftDown = false, nowMs = 5000) == PcPointerOwner.WORLD_PAN && router.isPan &&
+                    run { router.release(nowMs = 5100); true } &&
+                    router.press(1, hudHit = false, hudShown = false, shiftDown = true, nowMs = 5200) == PcPointerOwner.WORLD_PAN &&
+                    run { router.release(nowMs = 5300); true } &&
+                    router.press(2, hudHit = false, hudShown = false, shiftDown = false, nowMs = 5400) == PcPointerOwner.WORLD_DRAG &&
+                    run { router.release(nowMs = 5500); true } &&
+                    router.press(4, hudHit = false, hudShown = false, shiftDown = false, nowMs = 5600) == PcPointerOwner.NONE)
+            // Accessible world surface: status text, focus order, HUD-prim labels, virtual nodes.
+            check("a11y c78: status text carries objects, fps, avatars and the CSM flag",
+                PcWorldSurfaceA11y.worldStatusText(10, 50, 2, 60, 128, 3, 1, 5, true, 0, 0).let {
+                    it.contains("10/50 objs (2 culled)") && it.contains("60 fps") &&
+                        it.contains("3 avatars") && it.contains("CSM")
+                })
+            check("a11y c78: status text adds the loading line only while assets are pending",
+                !PcWorldSurfaceA11y.worldStatusText(10, 50, 0, 60, 128, 3, 0, 0, false, 0, 0).contains("loading:") &&
+                    PcWorldSurfaceA11y.worldStatusText(10, 50, 0, 60, 128, 3, 0, 0, false, 2, 1)
+                        .contains("loading: 2 meshes, 1 textures"))
+            val focusOrder = PcWorldSurfaceA11y.hudControlFocusOrder()
+            check("a11y c78: HUD focus order starts with the status strip and has unique ids incl. D-pad, zoom, scale, fly",
+                focusOrder.first().id == "world_status" && focusOrder.first().kind == PcHudControlKind.STATUS &&
+                    focusOrder.map { it.id }.toSet().size == focusOrder.size &&
+                    setOf("dpad_up", "dpad_down", "zoom_in", "zoom_out", "hud_scale_reset", "toggle_fly")
+                        .all { id -> focusOrder.any { it.id == id } })
+            check("a11y c78: HUD-prim labels follow Android's name + hover + link-number rules",
+                PcWorldSurfaceA11y.hudA11yLabel("Door", "Open the door", 2, 3, "HUD Top") ==
+                    "Door: Open the door (HUD Top, Link 2)" &&
+                    PcWorldSurfaceA11y.hudA11yLabel(null, "Press me", 1, 1, "HUD") == "Press me (HUD)" &&
+                    PcWorldSurfaceA11y.hudA11yLabel(null, null, 1, 1, "HUD Top") == "HUD Top Button (Link 1)" &&
+                    PcWorldSurfaceA11y.hudA11yLabel("Btn", null, 1, 2, "HUD") == "Btn (HUD, Link 1)" &&
+                    PcWorldSurfaceA11y.hudA11yLabel("Door", "door", 1, 1, "HUD") == "Door (HUD)" &&
+                    PcWorldSurfaceA11y.hudA11yLabel(null, "  \n  Hello world  ", 1, 1, "HUD") == "Hello world (HUD)")
+            // Root state 241 decodes to attach point 31 = HudCenter2
+            // (not HudTopRight, which is 32) — the root label follows.
+            val hudMembers = listOf(
+                SimObject(localId = 1, state = 241, scale = Vec3(0.5f, 0.5f, 0.5f)),
+                SimObject(localId = 2, parentId = 1, position = Vec3(0f, 0.2f, 0.1f), scale = Vec3(0.2f, 0.2f, 0.2f), text = "Press me"),
+            )
+            val hudState = HudDisplayState().apply { select(1) }
+            val hudBounds = Hud.linksetBounds(hudMembers)
+            check("a11y c78: virtual nodes project both linkset prims inside the view with a 48 px minimum target (T1)",
+                hudBounds != null && run {
+                    val nodes = PcWorldSurfaceA11y.virtualNodes(
+                        hudMembers, 1, hudBounds, Hud.fit(hudBounds, hudState), 800, 600,
+                    )
+                    nodes.size == 2 &&
+                        nodes.any { it.label == "HUD HudCenter2 Button (HUD HudCenter2, Link 1)" } &&
+                        nodes.any { it.label == "Press me (HUD HudCenter2, Link 2)" } &&
+                        nodes.all { it.width >= 48 && it.height >= 48 } &&
+                        nodes.all { it.left >= 0 && it.top >= 0 && it.right <= 800 && it.bottom <= 600 } &&
+                        nodes.all { it.roleDescription == "HUD button" } &&
+                        nodes.all { it.virtualId == PcVirtualNodeId.hudVirtualId(it.localId) }
+                })
+            check("a11y c78: virtual nodes are empty with no members or a zero-size view",
+                hudBounds != null &&
+                    PcWorldSurfaceA11y.virtualNodes(emptyList(), 1, hudBounds, Hud.fit(hudBounds, hudState), 800, 600).isEmpty() &&
+                    PcWorldSurfaceA11y.virtualNodes(hudMembers, 1, hudBounds, Hud.fit(hudBounds, hudState), 0, 600).isEmpty())
+            check("a11y c78: a virtual-prim activation yields a HUD touch position but sends nothing",
+                PcWorldSurfaceA11y.virtualPrimTouchPosition(AttachmentPoint.HudCenter, 400, 400, 800).let { (hx, hy) ->
+                    hx == 0f && hy == 0f
+                })
+            // Per-account store round-trip (the AccessibilityStore pattern) + capability honesty.
+            check("controls c78: the per-account store round-trips a custom config and fails safe to defaults",
+                run {
+                    val dir = java.nio.file.Files.createTempDirectory("controls-c78").toFile()
+                    try {
+                        val custom = PcInputConfig.DEFAULT.copy(keyboardEnabled = false, invertLookY = true, stickDeadzone = 0.3f)
+                        PcControlsStore.saveSettings(custom, "agni", "Test Resident", dir)
+                        val loaded = PcControlsStore.loadSettings("agni", "Test Resident", dir)
+                        val missing = PcControlsStore.loadSettings("agni", "Nobody Here", dir)
+                        loaded == custom && missing == PcInputConfig.DEFAULT
+                    } finally {
+                        dir.listFiles()?.forEach { it.delete() }
+                        dir.delete()
+                    }
+                })
+            check("controls c78: a garbage controls file fails safe to the defaults",
+                run {
+                    val dir = java.nio.file.Files.createTempDirectory("controls-c78-bad").toFile()
+                    try {
+                        PcControlsStore.settingsFile("agni", "Test Resident", dir).writeText("nonsense without equals\n")
+                        PcControlsStore.loadSettings("agni", "Test Resident", dir) == PcInputConfig.DEFAULT
+                    } finally {
+                        dir.listFiles()?.forEach { it.delete() }
+                        dir.delete()
+                    }
+                })
+            check("controls c78: capability map is honest — pointer split and focus gates live, rebind UI and a11y activation not yet",
+                CONTROLS_CAPABILITIES["controls_pointer_split"] == true &&
+                    CONTROLS_CAPABILITIES["controls_viewport_focus_gates"] == true &&
+                    CONTROLS_CAPABILITIES["controls_hud_a11y_nodes"] == true &&
+                    CONTROLS_CAPABILITIES["controls_keyboard_rebind_ui"] == false &&
+                    CONTROLS_CAPABILITIES["controls_hud_a11y_activate"] == false)
+            // Collision-free virtual IDs (V6/T2): HUD and scene IDs for the same object never collide.
+            check("a11y c78: virtual node IDs are distinct across objects and across HUD/scene namespaces (T2)",
+                PcVirtualNodeId.hudVirtualId(101) != PcVirtualNodeId.hudVirtualId(102) &&
+                    PcVirtualNodeId.hudVirtualId(101) != PcVirtualNodeId.sceneVirtualId(101) &&
+                    PcVirtualNodeId.hudVirtualId(101) > 0 && PcVirtualNodeId.sceneVirtualId(101) > 0 &&
+                    PcVirtualNodeId.hudVirtualId(0xFFFF_FFFFL) != PcVirtualNodeId.sceneVirtualId(0xFFFF_FFFFL))
+            // Scene nodes (V5/S4): named avatar label, fallback object label, cap 20, range 64 m, root-only, self excluded.
+            check("a11y c78: scene-node labels are '<name>, Resident, <d> meters' / '<name>, Interactive object, <d> meters'",
+                PcWorldSurfaceA11y.sceneNodeLabel(
+                    PcSceneTarget(7, isAvatar = true, isSelf = false, isRoot = true, name = "Ava Resident", hoverText = null, scripted = false, distanceM = 12.3f, screenRect = intArrayOf(0, 0, 10, 10)),
+                ) == "Ava Resident, Resident, 12.3 meters" &&
+                    PcWorldSurfaceA11y.sceneNodeLabel(
+                        PcSceneTarget(9, isAvatar = true, isSelf = false, isRoot = true, name = null, hoverText = null, scripted = false, distanceM = 5f, screenRect = intArrayOf(0, 0, 10, 10)),
+                    ) == "Resident #9, Resident, 5.0 meters" &&
+                    PcWorldSurfaceA11y.sceneNodeLabel(
+                        PcSceneTarget(11, isAvatar = false, isSelf = false, isRoot = true, name = "Tip Jar", hoverText = "Pay L$25", scripted = true, distanceM = 3.25f, screenRect = intArrayOf(0, 0, 10, 10)),
+                    ) == "Tip Jar: Pay L$25, Interactive object, 3.3 meters" &&
+                    PcWorldSurfaceA11y.sceneNodeLabel(
+                        PcSceneTarget(12, isAvatar = false, isSelf = false, isRoot = true, name = null, hoverText = null, scripted = false, distanceM = 8f, screenRect = intArrayOf(0, 0, 10, 10)),
+                    ) == "Object #12, Object, 8.0 meters")
+            check("a11y c78: scene selection caps at 20, range 64 m, root-only, self excluded, unnamed unscripted last",
+                run {
+                    val mk = { id: Long, d: Float, root: Boolean, self: Boolean, av: Boolean, scr: Boolean, nm: String? ->
+                        PcSceneTarget(id, isAvatar = av, isSelf = self, isRoot = root, name = nm, hoverText = null, scripted = scr, distanceM = d, screenRect = intArrayOf(100, 100, 110, 110))
+                    }
+                    val cands = listOf(
+                        mk(1, 100f, true, false, false, false, "Far"), // out of range
+                        mk(2, 5f, false, false, false, false, "Child"), // not a root
+                        mk(3, 5f, true, true, true, false, "Me"), // self
+                        mk(4, 5f, true, false, false, false, null), // unnamed unscripted fallback
+                        mk(5, 9f, true, false, true, false, "Near Ava"),
+                        mk(6, 3f, true, false, false, true, "Scripted Box"),
+                    ) + (10..20).map { mk(it.toLong(), it.toFloat(), true, false, false, true, "Box $it") }
+                    val nodes = PcWorldSurfaceA11y.selectSceneTargets(cands, 800, 600)
+                    nodes.size == 14 && nodes.none { it.localId in listOf(1L, 2L, 3L) } &&
+                        nodes.first().localId == 6L && // nearest prioritised first
+                        nodes.last().localId == 4L && // the unnamed fallback fills last
+                        nodes.all { it.virtualId == PcVirtualNodeId.sceneVirtualId(it.localId) } &&
+                        nodes.all { it.width >= 48 && it.height >= 48 } &&
+                        nodes.all { it.left >= 0 && it.top >= 0 && it.right <= 800 && it.bottom <= 600 }
+                })
+            check("a11y c78: scene selection never exceeds the 20-node cap",
+                run {
+                    val many = (1..30).map {
+                        PcSceneTarget(it.toLong(), isAvatar = false, isSelf = false, isRoot = true, name = "Box $it", hoverText = null, scripted = true, distanceM = it.toFloat(), screenRect = intArrayOf(100, 100, 110, 110))
+                    }
+                    PcWorldSurfaceA11y.selectSceneTargets(many, 800, 600).size == 20
+                })
+            check("a11y c78: scene targets re-select at most every 1 s (S4)",
+                PcWorldSurfaceA11y.shouldReselectSceneTargets(null, 1000) &&
+                    !PcWorldSurfaceA11y.shouldReselectSceneTargets(1000, 1500) &&
+                    PcWorldSurfaceA11y.shouldReselectSceneTargets(1000, 2000))
+            // Activation never silently no-ops (S6/V8): a real pick sends; without one the fallback is reported, not swallowed.
+            check("a11y c78: HUD activation sends from a real pick, else reports the face-0/centre-UV fallback",
+                run {
+                    val pick = HudPickResult(localId = 2, faceIndex = 3, u = 0.2f, v = 0.3f, s = 0.4f, t = 0.5f)
+                    PcWorldSurfaceA11y.resolveHudActivation(2, hudMembers, pick) == PcHudActivation.Touch(pick) &&
+                        PcWorldSurfaceA11y.resolveHudActivation(2, hudMembers, null) ==
+                        PcHudActivation.FallbackPending(localId = 2, faceIndex = 0, u = 0.5f, v = 0.5f) &&
+                        PcWorldSurfaceA11y.resolveHudActivation(99, hudMembers, null) == PcHudActivation.NoTarget
+                })
+            // Portable control numbers (S8/S11/V11/V12): D-pad step, zoom step, HUD scale step + clamp, HUD pan clamp.
+            check("controls c78: D-pad step is 350 ms / 0.28 rad, opposing buttons cancel, strafe is not a D-pad axis (T3)",
+                PcHudControls.STEP_NUDGE_MS == 350L && PcHudControls.STEP_TURN_RAD == 0.28f &&
+                    PcHudControls.dpadStep(true, false, false, false) == PcHudControls.DpadStep(1f, 0f) &&
+                    PcHudControls.dpadStep(true, true, false, false) == PcHudControls.DpadStep(0f, 0f) &&
+                    PcHudControls.dpadStep(false, false, true, false) == PcHudControls.DpadStep(0f, -0.28f) &&
+                    PcHudControls.dpadStep(false, false, true, true) == PcHudControls.DpadStep(0f, 0f))
+            check("controls c78: zoom step is 1.4 m; HUD scale steps 0.15 clamped [0.4, 1.9]; pan clamps ±1.5",
+                PcHudControls.CAMERA_ZOOM_STEP_METERS == 1.4f &&
+                    PcHudControls.hudScaleStep(1.0f, true) == 1.15f &&
+                    PcHudControls.hudScaleStep(1.9f, true) == 1.9f &&
+                    PcHudControls.hudScaleStep(0.4f, false) == 0.4f &&
+                    PcHudControls.hudPanOffset(0f, 300, 600) == -1.0f &&
+                    PcHudControls.hudPanOffset(1.4f, -300, 600) == 1.5f)
+            // Node cache (S7/T11): fresh within 750 ms, stale after; any HUD transform change invalidates, pan included.
+            check("a11y c78: node cache is fresh within 750 ms and invalidates on any HUD transform change",
+                run {
+                    val cache = PcNodeCache()
+                    cache.markBuilt(1000)
+                    cache.isFreshNow(1500) && !cache.isFreshNow(1750) &&
+                        run { cache.invalidate(); !cache.isFreshNow(1200) }
+                })
+            // Settings a11y (S16): binding rows expose "Action, Slot: binding" with Unbound for empty slots.
+            check("controls c78: binding-row labels read 'Move Forward, Primary Key: W' (S16)",
+                PcWorldSurfaceA11y.bindingRowLabel(PcWorldAction.MOVE_FORWARD, "Primary Key", PcKeyChord(KeyEvent.VK_W)) ==
+                    "Move Forward, Primary Key: W" &&
+                    PcWorldSurfaceA11y.bindingRowLabel(PcWorldAction.MOVE_FORWARD, "Alternate Key", null) ==
+                    "Move Forward, Alternate Key: Unbound" &&
+                    PcWorldSurfaceA11y.bindingRowLabel(PcWorldAction.TOGGLE_FLY, "Controller Button", null, 96) ==
+                    "Toggle Fly, Controller Button: Pad A" &&
+                    PcKeyChord.gamepadButtonLabel(20) == "Down" &&
+                    PcKeyChord.gamepadButtonLabel(999) == "Pad 999")
+            // Key scope vectors (V13/V14/V17): arrow keys drive while focused; overlay opening clears holds; keyboard-off consumes nothing.
+            val ctl5 = PcWorldInputController()
+            ctl5.worldActive = true
+            ctl5.viewportFocused = true
+            check("input c78: DPAD-Up drives Move Forward while focused (V13)",
+                ctl5.dispatchKeyDirect(KeyEvent.VK_UP, true) && ctl5.axes.moveForward > 0.5f &&
+                    run { ctl5.dispatchKeyDirect(KeyEvent.VK_UP, false); ctl5.axes.moveForward == 0f })
+            check("input c78: holding W+E then opening an overlay clears both axes (V14)",
+                ctl5.dispatchKeyDirect(KeyEvent.VK_W, true) && ctl5.dispatchKeyDirect(KeyEvent.VK_E, true) &&
+                    ctl5.axes.moveForward == 1f && ctl5.axes.moveUp == 1f &&
+                    run { ctl5.overlayOpen = true; ctl5.axes.moveForward == 0f && ctl5.axes.moveUp == 0f })
+            val ctl6 = PcWorldInputController(PcInputConfig.DEFAULT.copy(keyboardEnabled = false))
+            ctl6.worldActive = true
+            ctl6.viewportFocused = true
+            check("input c78: keyboard toggle off consumes nothing (V17)",
+                !ctl6.dispatchKeyDirect(KeyEvent.VK_W, true) && ctl6.axes.moveForward == 0f)
+        }
         runMirrorCycle74SlurlChecks()
         runMirrorCycle77PaymentChecks()
+        runMirrorCycle78WorldInputChecks()
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the
