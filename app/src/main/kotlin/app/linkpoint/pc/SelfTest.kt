@@ -5945,6 +5945,41 @@ object SelfTest {
         check("amblit: feeding the RAISED ambient (env.ambientColor, 0.4375) gives a different grey — the input rule is load-bearing, never feed the raised value",
             !closeToD(0.08944999032424292,
                 Amblit.resolveBind(golden.ambientColor, goldenSky.cloudShadow, 1.0).grey, 1e-9))
+        // ---- Wiring (mirror cycle 59): the uniforms + term in LIT_FRAGMENT,
+        // the iblIntensity consequence, the -0.0 trap, the projector term. ----
+        val amblitRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        check("amblit: the lit shader declares the three amblit uniforms (uAmblitGrey / uAmblitLightDir / uAmblitWeight — the precomputed 1−s, never uAmblitProbeScale)",
+            amblitRenderer.litShaderHasAmblitUniforms())
+        check("amblit: the term accumulates after the projector term and before the water fog (projector → amblit → water fog → haze), linearised-col additive, never emissive / ambientOcclusion",
+            amblitRenderer.litShaderHasAmblitTerm())
+        check("amblit: the projector term is preserved verbatim — the existing projector predicate (all uniforms, guards, samples, col += projDiffuse + projAmb;) still holds with the amblit block in place",
+            amblitRenderer.litShaderHasProjectorTerm())
+        check("amblit: iblIntensity is the Lumiya base × probe weight — s=1 reproduces the old pins (1.5147, black 0.05), s=0.5 quarters it, s=0 → 0.0 (the 0.05 floor is gone), s=2 doubles, s=3 clamps to 4.0, s<0 → 0.0",
+            run {
+                val ambient = doubleArrayOf(0.35, 0.38, 0.45)
+                closeToD(1.5147, ShAmbient.iblIntensity(ambient, 1.0), 0.001) &&
+                    closeToD(0.05, ShAmbient.iblIntensity(doubleArrayOf(0.0, 0.0, 0.0), 1.0), 1e-9) &&
+                    closeToD(0.05, ShAmbient.iblIntensity(doubleArrayOf(0.01, 0.01, 0.01), 1.0), 1e-9) &&
+                    closeToD(4.0, ShAmbient.iblIntensity(doubleArrayOf(1.0, 1.0, 1.0), 1.0), 1e-9) &&
+                    closeToD(0.0887, ShAmbient.iblIntensity(doubleArrayOf(0.02, 0.02, 0.05), 1.0), 0.001) &&
+                    closeToD(0.3787, ShAmbient.iblIntensity(ambient, 0.5), 0.001) &&
+                    closeToD(0.0, ShAmbient.iblIntensity(ambient, 0.0), 1e-9) &&
+                    closeToD(0.0, ShAmbient.iblIntensity(doubleArrayOf(0.0, 0.0, 0.0), 0.0), 1e-9) &&
+                    closeToD(3.0294, ShAmbient.iblIntensity(ambient, 2.0), 0.001) &&
+                    closeToD(4.0, ShAmbient.iblIntensity(ambient, 3.0), 1e-9) &&
+                    closeToD(0.0, ShAmbient.iblIntensity(ambient, -0.5), 1e-9) &&
+                    closeToD(0.0222, ShAmbient.iblIntensity(doubleArrayOf(0.02, 0.02, 0.05), 0.5), 0.001)
+            })
+        check("amblit: a tiny-negative probe scale yields probeWeight −0.0 — it compares equal under epsilon (never data-class == / Double.equals), and the intensity there is 0.0, not −0.0 leaking anywhere",
+            run {
+                // probeMixWeights(-1e-17): wMix clamps to 0.0, probeWeight is
+                // 0.0 * -1e-17 = -0.0 — equal in value to 0.0, distinct under
+                // Double.equals (the s262 trap). Field-wise epsilon compare
+                // only, as the mix-weights check above already does.
+                val bind = Amblit.resolveBind(grey25, 0.0, -1e-17)
+                closeToD(1.0, bind.amblitWeight, 1e-9) && closeToD(0.0, bind.probeWeight, 1e-9) &&
+                    closeToD(0.0, ShAmbient.iblIntensity(grey25, -1e-17), 1e-9)
+            })
     }
 
     /** The U-79 checks (mirror cycle 44) — the live minimap + waypoint

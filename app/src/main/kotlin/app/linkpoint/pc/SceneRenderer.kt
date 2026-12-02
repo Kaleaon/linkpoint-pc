@@ -133,6 +133,23 @@ class SceneRenderer(
     private val lightFader = NearbyLightFader()
     private var lastFrameNs = -1L
     private var currentPunctual: List<FadedNearbyLight> = emptyList()
+    /**
+     * Analytic amblit bind (design §6, E-6 remainder, mirror cycle 59):
+     * the per-frame `Amblit.resolveBind` result for the current environment
+     * sample, resolved in [frame] right after the ambient split and bound
+     * in [setLitLighting] — the bridge's `Materials.reamblit` equivalent.
+     * The trunk resolves on the ~1/s environment cadence
+     * (`WorldRenderer.syncEnvironment`, after `materials.relight`); the
+     * bridge's environment sync IS per-frame (it samples + binds `uAmbient`
+     * every frame), so the bind resolves per frame from the SAME sample
+     * that feeds `uAmbient` — one resolver, so the additive and the IBL
+     * intensity can never disagree about the mix. Default is the material
+     * default (grey 0, weight 0 — the additive vanishes) until the first
+     * resolve, exactly as a trunk instance created between syncs. The
+     * probe scale is [Amblit.PROBE_AMBIANCE_AUTO_ADJUST] (1.0) until the
+     * base lands `Sky.reflectionProbeAmbiance` — never a faked base value.
+     */
+    private var currentAmblitBind: Amblit.AmblitBind = Amblit.AmblitBind(0.0, 0.0, 1.0)
     private var lightObjects = 0
     /**
      * Filament light-entity sync (E-3 renderer remainder, mirror cycle
@@ -422,6 +439,60 @@ class SceneRenderer(
             !LIT_FRAGMENT.contains("textureLod") &&
             !LIT_FRAGMENT.contains("srgbToLinear(projPlcol") &&
             !LIT_FRAGMENT.contains("srgbToLinear(projAmbTex")
+
+    /**
+     * The analytic amblit uniforms (design §6, E-6 remainder, mirror
+     * cycle 59): the three per-frame uniforms the `resolveBind` bind
+     * carries — grey (LINEAR), light direction, and the PRECOMPUTED mix
+     * weight `1 − s` (0 at the default probe scale). No
+     * `uAmblitProbeScale` may exist: the CPU resolver owns the mix, so
+     * the shader stays dumb — the same rule the trunk's
+     * AmblitMaterialTest pins on `prim_lit.mat` / `prim_lit_mask.mat`.
+     */
+    fun litShaderHasAmblitUniforms(): Boolean =
+        LIT_FRAGMENT.contains("uniform float uAmblitGrey") &&
+            LIT_FRAGMENT.contains("uniform vec3 uAmblitLightDir") &&
+            LIT_FRAGMENT.contains("uniform float uAmblitWeight") &&
+            LIT_UNIFORMS.contains("uAmblitGrey") &&
+            LIT_UNIFORMS.contains("uAmblitLightDir") &&
+            LIT_UNIFORMS.contains("uAmblitWeight") &&
+            !LIT_FRAGMENT.contains("uAmblitProbeScale")
+
+    /**
+     * The analytic amblit term (design §6, E-6 remainder, mirror cycle
+     * 59): the Lambertian forward analogue (`baseColor/π`) with the
+     * viewer's `ambientLighting(norm, light_dir)` normal factor,
+     * ACCUMULATED into `col` AFTER the projector term
+     * (`col += projDiffuse + projAmb;`) and BEFORE the water fog — the
+     * pinned bridge order is projector → amblit → water fog → haze. The
+     * linear term is added to the linearised `col` and re-encoded (the
+     * §4 decision (b) — the waterFog gamma-pair pattern), gated on the
+     * weight so the default sky (weight 0) renders bit-identical to
+     * before. NOT emissive (the block never mentions `uEmissive`) and
+     * NOT `ambientOcclusion` (that already carries the ORM occlusion).
+     */
+    fun litShaderHasAmblitTerm(): Boolean {
+        val projector = LIT_FRAGMENT.indexOf("col += projDiffuse + projAmb;")
+        val amblit = LIT_FRAGMENT.indexOf("col = pow(colLin + amblitTerm, vec3(1.0 / 2.2));")
+        val fog = LIT_FRAGMENT.indexOf("col = waterFog(col, vWorld);")
+        if (projector < 0 || amblit < 0 || fog < 0) return false
+        if (!(amblit > projector && amblit < fog)) return false
+        val block = LIT_FRAGMENT.substring(projector, amblit)
+        // The NOT-emissive / NOT-ambientOcclusion checks run on the CODE
+        // only (from the weight gate to the accumulation): the comment
+        // above the gate names both slots in prose, so a whole-block
+        // contains() would trip on its own words.
+        val gate = LIT_FRAGMENT.indexOf("if (uAmblitWeight > 0.0) {")
+        if (gate < 0 || gate < projector) return false
+        val code = LIT_FRAGMENT.substring(gate, amblit)
+        return block.contains("if (uAmblitWeight > 0.0) {") &&
+            block.contains("float amblitDot = min(abs(dot(n, uAmblitLightDir)), 1.0) * 0.5;") &&
+            block.contains("float amblitFactor = 1.0 - amblitDot * amblitDot;") &&
+            block.contains("vec3 amblitBaseLin = pow(base.rgb, vec3(2.2));") &&
+            block.contains("vec3 amblitTerm = uAmblitGrey * amblitFactor * uAmblitWeight * (amblitBaseLin / 3.14159265);") &&
+            block.contains("vec3 colLin = pow(col, vec3(2.2));") &&
+            !code.contains("uEmissive") && !code.contains("ambientOcclusion")
+    }
 
     /**
      * Selftest hooks: the lit fragment shader declares the E-4 water-fog
@@ -804,6 +875,22 @@ class SceneRenderer(
         // env.ambientColor here.
         val ambient = ShAmbient.sceneAmbient(env)
         val waterAmbient = ShAmbient.waterAmbient(env)
+        // Analytic amblit term (design §6, E-6 remainder, mirror cycle 59):
+        // the per-frame bind for the lit materials, resolved from the same
+        // sample that feeds uAmbient above — the trunk's
+        // `WorldRenderer.syncEnvironment` order is relight-then-reamblit;
+        // the bridge has no relight, so the resolve sits here, after the
+        // ambient split and before the draws. The input is the RAW scene
+        // ambient (ShAmbient.sceneAmbient — never env.ambientColor, which
+        // the pre-E-6 base-seed raises; see the cycle-57 input rule) and
+        // the sky's cloud_shadow; the probe scale is 1.0 (auto-adjust)
+        // until the base lands Sky.reflectionProbeAmbiance. Unconditional
+        // on the dynamic-sky IBL flag: amblit is the analytic ambient the
+        // viewer always applies (softenLightF); at the default scale the
+        // weight is 0 and the additive vanishes.
+        currentAmblitBind = Amblit.resolveBind(
+            ambient, env.sky.cloudShadow, Amblit.PROBE_AMBIANCE_AUTO_ADJUST,
+        )
         val eye = camera.eye()
 
         refreshItems(session, camera)
@@ -1275,6 +1362,20 @@ class SceneRenderer(
         GL20.glUniform3f(litU["uAmbient"] ?: -1, ambient[0].toFloat(), ambient[1].toFloat(), ambient[2].toFloat())
         GL20.glUniform3f(litU["uFogColor"] ?: -1, fog[0].toFloat(), fog[1].toFloat(), fog[2].toFloat())
         GL20.glUniform3f(litU["uCamPos"] ?: -1, eye.x, eye.y, eye.z)
+        // Analytic amblit term (design §6, E-6 remainder, mirror cycle 59):
+        // the per-frame bind from [currentAmblitBind], resolved in [frame]
+        // — the bridge's `Materials.reamblit`. The light direction is
+        // `sun` (direction TOWARDS the light, already normalised), the
+        // trunk's `sample.state.lightDirection` in bridge form. Bound here
+        // — the one funnel for the lit program (drawObjects, drawWater,
+        // drawHudOverlay) — so every lit draw carries the same bind, and
+        // the water surface (which is not a prim face) gets the same values
+        // as program state, exactly as the projector flag does. GLSL
+        // uniforms default to 0, so before the first resolve the weight is
+        // 0 and the additive vanishes.
+        GL20.glUniform1f(litU["uAmblitGrey"] ?: -1, currentAmblitBind.grey.toFloat())
+        GL20.glUniform3f(litU["uAmblitLightDir"] ?: -1, sun[0], sun[1], sun[2])
+        GL20.glUniform1f(litU["uAmblitWeight"] ?: -1, currentAmblitBind.amblitWeight.toFloat())
         setPunctualLights(litU, forwardFadedLights(currentPunctual))
     }
 
@@ -1682,6 +1783,10 @@ class SceneRenderer(
             // as uniforms on the one lit program (drawWater sets them,
             // drawObjects resets them).
             "uUseWaterGlint", "uGlintRoughness", "uGlintSpecular", "uWaterUnderwater",
+            // Analytic amblit term (design §6, E-6 remainder, mirror
+            // cycle 59): the per-frame bind from Amblit.resolveBind —
+            // grey (LINEAR), light direction, precomputed mix weight 1-s.
+            "uAmblitGrey", "uAmblitLightDir", "uAmblitWeight",
         )
         val TERRAIN_UNIFORMS = listOf(
             "uView", "uProj", "uSunDir", "uSunColor", "uAmbient", "uFogColor", "uCamPos",
@@ -1795,6 +1900,25 @@ uniform float uUseWaterGlint;
 uniform float uGlintRoughness;
 uniform vec3 uGlintSpecular;
 uniform float uWaterUnderwater;
+// Analytic amblit term (design §6, E-6 remainder, mirror cycle 59):
+// the viewer's diffuse-ambient half of the (1-s)·amblit + s²·probe mix.
+// uAmblitGrey is the LINEAR per-frame grey (Amblit.resolveBind, the
+// non-classic greyscale luminance); uAmblitLightDir the direction
+// towards the light, for the per-fragment normal factor;
+// uAmblitWeight the PRECOMPUTED mix weight 1-s (0 at the default probe
+// scale — the additive vanishes), NOT the raw probe scale: the CPU
+// resolver owns the mix, so the shader stays dumb. The s² probe half is
+// the IndirectLight intensity (WinUI shell; ShAmbient.iblIntensity),
+// not a uniform here. Bound per frame from one resolveBind call, at the
+// same cadence as the environment sync (setLitLighting, from the frame's
+// currentAmblitBind). Unlit materials carry no amblit term — the terrain
+// program has no such uniforms. The trunk runs its block unconditionally
+// (weight 0 adds nothing); the bridge gates the term on the weight
+// instead, so the default sky skips the linearise round-trip — same
+// result, zero cost at defaults.
+uniform float uAmblitGrey;
+uniform vec3 uAmblitLightDir;
+uniform float uAmblitWeight;
 // PBR water glint — GGX pbrPunctual (class1/deferred/deferredUtil.glsl:
 // 457-517, called from class3/environment/waterF.glsl:321), the trunk
 // water.mat port. Metallic 1.0, so the term is purely specular; the caller
@@ -1993,6 +2117,41 @@ void main() {
                 col += projDiffuse + projAmb;
             }
         }
+    }
+    // Analytic amblit term (design §6, E-6 remainder, mirror cycle 59):
+    // the viewer's diffuse-ambient half of the (1-s)·amblit + s²·probe mix
+    // — the s² probe half is the IndirectLight intensity (WinUI shell;
+    // ShAmbient.iblIntensity), this is the amblit half. The grey is the
+    // LINEAR per-frame value (uAmblitGrey, from Amblit.resolveBind); the
+    // normal factor is the viewer's ambientLighting(norm, light_dir)
+    // (atmosphericsFuncs.glsl:137-144: min(|dot|, 1) * 0.5, squared,
+    // 1 - that) applied per fragment to the face normal; the term is the
+    // Lambertian forward analogue (baseColor/π). It ACCUMULATES into col
+    // (+=, via the linearise round-trip below) after the projector term
+    // above — it must never overwrite it. At the default probe scale the
+    // weight is 0 and this adds nothing. NOT emissive (amblit is dim
+    // irradiance, never trips bloom) and NOT ambientOcclusion (that
+    // already carries the ORM occlusion). COLOUR-SPACE DECISION (O-M57-1,
+    // decided this cycle — option (b)): col is display-encoded here, so
+    // the linear term is added to the linearised col and re-encoded — the
+    // waterFog gamma-pair pattern — NOT by carrying a display-encoded
+    // grey (option (a) over-brightens ~5.5x at the worked values: grey
+    // 0.0894, base 0.5, col linear 0.1 — (a) +0.053 display vs (b)
+    // +0.0097; see winui/mirror59-windows-followup.md §4). The base is
+    // linearised with the same 2.2 pair; the round-trip also linearises
+    // the emissive + projector terms already in col — the same
+    // approximation waterFog makes. Gated on the weight (the trunk runs
+    // its block unconditionally; weight 0 adds nothing either way), so
+    // the default sky renders bit-identical to before. There is no masked
+    // sibling here: this single lit program already discards on
+    // base.a < 0.02, so one term covers opaque + masked faces.
+    if (uAmblitWeight > 0.0) {
+        float amblitDot = min(abs(dot(n, uAmblitLightDir)), 1.0) * 0.5;
+        float amblitFactor = 1.0 - amblitDot * amblitDot;
+        vec3 amblitBaseLin = pow(base.rgb, vec3(2.2));
+        vec3 amblitTerm = uAmblitGrey * amblitFactor * uAmblitWeight * (amblitBaseLin / 3.14159265);
+        vec3 colLin = pow(col, vec3(2.2));
+        col = pow(colLin + amblitTerm, vec3(1.0 / 2.2));
     }
     // Water fog (design §6, E-4 underwater, mirror cycle 32): the viewer's
     // alpha-passes-only rule, gated per pass by uUseWaterFog — the opaque

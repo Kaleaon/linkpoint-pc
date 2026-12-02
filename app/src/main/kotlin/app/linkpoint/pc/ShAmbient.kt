@@ -64,4 +64,44 @@ object ShAmbient {
     /** The water ambient: the raised sunAmbient by day, moon ambient by night. */
     fun waterAmbient(env: EnvSample): DoubleArray =
         if (env.state.sunUp) env.state.sunAmbient.copyOf() else env.state.moonAmbient.copyOf()
+
+    /**
+     * IBL intensity from the ambient and the probe scale — the Lumiya rule as the BASE,
+     * with the session-262 probe-scale rule on top (design §6, E-6 remainder; mirrors
+     * `DynamicSH.iblIntensity` in the trunk, which the bridge has no copy of): the
+     * default noon SH has mean linear luminance ~0.13 while the legacy ambient
+     * (linearised) is ~1.1, so ×4 puts the noon IBL within ~2× of the legacy
+     * ambient's brightness. First-order calibration, tune on device; the structure —
+     * ambient-driven, so night gets a dim IBL — is the load-bearing part.
+     * [ambient] is the preset's display-space RGB (the same values the environment
+     * sync puts into `Lighting.ambient` — the RAW scene ambient, [sceneAmbient]).
+     * [probeScale] is the sky's resolved `reflectionProbeAmbiance` (1.0 by default):
+     * the intensity carries the viewer's probe weight (`Amblit.probeMixWeights` —
+     * `s²` in the normal [0, 1] range, the raw scale above 1, 0 below 0), so at
+     * s = 1 this is exactly the old Lumiya rule, at s = 0 the IndirectLight
+     * contributes nothing and the diffuse is pure amblit (the `uAmblitWeight`
+     * additive in the lit materials), and the two can never disagree about the
+     * mix — both resolve from one [Amblit.resolveBind]. The RESULT clamp is
+     * [0, 4.0]: the old 0.05 floor is GONE from the result, because a 0.05 floor
+     * would leak probe light at s = 0 (the BASE still clamps to [0.05, 4.0]
+     * before the probe-weight multiply, so a black ambient at s = 1 still
+     * returns 0.05, as the old rule did). The reflections fingerprint is
+     * computed from this probe-scale-aware intensity (trunk:
+     * `ReflectionsManager.update`), so a probe-scale move rebuilds the
+     * IndirectLight and the cubemap skybox on the same sync.
+     *
+     * Spec-only in the bridge (no Filament backend, no IndirectLight to feed):
+     * the WinUI 3 shell applies this to its IndirectLight intensity; the bridge
+     * binds nothing with it. The bridge's [DoubleArray] form matches the bridge's
+     * ambient type; the trunk's is `FloatArray` — the pins agree to 0.001.
+     */
+    const val IBL_INTENSITY_FACTOR = 4.0
+    const val IBL_INTENSITY_MIN = 0.05
+    const val IBL_INTENSITY_MAX = 4.0
+
+    fun iblIntensity(ambient: DoubleArray, probeScale: Double = Amblit.PROBE_AMBIANCE_AUTO_ADJUST): Double {
+        val lum = 0.2126 * ambient[0] + 0.7152 * ambient[1] + 0.0722 * ambient[2]
+        val base = (lum * IBL_INTENSITY_FACTOR).coerceIn(IBL_INTENSITY_MIN, IBL_INTENSITY_MAX)
+        return (base * Amblit.probeMixWeights(probeScale).probeWeight).coerceIn(0.0, IBL_INTENSITY_MAX)
+    }
 }

@@ -52,7 +52,8 @@ import kotlin.math.pow
  * - This file is the pure resolver only (per-frame part + the mix weights +
  *   the bind resolver [resolveBind]); the per-fragment normal factor lives
  *   in the material shader, and the material bind is the wiring chunk
- *   (mirror cycle 58 target, once Android session 262 lands it) — NOT here.
+ *   (mirror cycle 59, LANDED — `SceneRenderer` LIT_FRAGMENT + the
+ *   `setLitLighting` bind; see `winui/mirror59-windows-followup.md`).
  * - The [ambient] input MUST be the RAW sky ambient — `ShAmbient.sceneAmbient(env)`
  *   (cycle 54) — never `env.ambientColor`: the local base-seed is still PRE-E-6,
  *   so `EnvSample.ambientColor` is the RAISED sunAmbient by day (the cycle-54
@@ -60,18 +61,36 @@ import kotlin.math.pow
  *   here would double-apply the cloud-shadow raise.
  * - The [probeScale] input is the sky's resolved `reflectionProbeAmbiance`;
  *   the local base-seed has NO such field yet (grep-verified this cycle), so
- *   callers pass it explicitly — 1.0 (auto-adjust) until the wiring chunk
- *   lands the `Sky.reflectionProbeAmbiance` field and the parse.
+ *   callers pass it explicitly — 1.0 (auto-adjust) until the BASE lands the
+ *   `Sky.reflectionProbeAmbiance` field and the parse (base follow-up, open —
+ *   the wiring chunk passes 1.0 and does not fake a base value).
+ * - `RenderSkyAutoAdjustAmbientScale` 0.75 (O-M57-5, ANSWERED cycle 59): it
+ *   scales the viewer's `ambient_color` uniform itself
+ *   (`llsettingsvo.cpp:799`, trunk doc cite, line numbers unpinned) — but NO
+ *   0.75 factor exists in the trunk core, the base-seed, or the bridge
+ *   (grep-verified cycle 59), and `ShAmbient.sceneAmbient` returns
+ *   `sky.ambient` verbatim, exactly as the trunk's `sample.ambientColor`
+ *   (post-E-6) is the raw ambient. The wiring chunk does NOT apply it: the
+ *   trunk is the authority and the trunk's s262 wiring doesn't either.
+ *   Carried as open deviation O-M59-1 (if the viewer's auto-adjust ambient
+ *   scale applies to the ambient that feeds amblit, both trunk and bridge
+ *   greys are off by that factor in auto-adjust mode — the trunk owns the
+ *   viewer-behaviour call).
  * - `srgbToLinear` is `WaterFog.srgbToLinear` — formula-identical to the
  *   trunk's `DynamicSH.srgbToLinear` (the bridge has no DynamicSH; the EOTF
  *   is defined once, in WaterFog.kt).
- * - CONSEQUENCE (wiring chunk): `DynamicSH.iblIntensity(ambient)` — the
- *   Lumiya luminance×4 rule — is SUPERSEDED by the probe-scale rule; the noon
- *   SH coefficients themselves are untouched, but the `iblIntensity` pins +
- *   `IndirectLightManager` + `ReflectionsManager` fingerprint change, and the
- *   noon brightness calibration must be re-checked on device, not assumed.
+ * - CONSEQUENCE (wiring chunk, LANDED cycle 59): `DynamicSH.iblIntensity(ambient)` — the
+ *   Lumiya luminance×4 rule — is SUPERSEDED by the probe-scale rule, landed
+ *   in the bridge as `ShAmbient.iblIntensity` (spec-only pure function; the
+ *   WinUI shell applies it to its IndirectLight) and in the trunk's
+ *   `DynamicSH.iblIntensity` (s262); the noon SH coefficients themselves are
+ *   untouched, but the `iblIntensity` pins + `IndirectLightManager` +
+ *   `ReflectionsManager` fingerprint change, and the noon brightness
+ *   calibration must be re-checked on device, not assumed.
  *   `postLightingColor` is write-once in the current projector code — the
- *   amblit term must ACCUMULATE into the same slot, not overwrite it.
+ *   amblit term ACCUMULATES into the same slot, never overwrites it (in the
+ *   bridge: `col +=` via the linearise round-trip; in the trunk materials:
+ *   `+=` on `postLightingColor`).
  */
 object Amblit {
 
