@@ -45,7 +45,13 @@ import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.model.NearbyAvatar
 import app.linkpoint.core.model.PendingOffer
 import app.linkpoint.core.ViewerSession
+import app.linkpoint.core.input.GameControl
+import app.linkpoint.core.input.GameControlAxisOptions
+import app.linkpoint.core.input.GameControlButton
+import app.linkpoint.core.input.GameControlMiscAction
+import app.linkpoint.core.input.GameControlMode
 import app.linkpoint.core.model.ConnectionState
+import app.linkpoint.core.net.AgentControl
 import app.linkpoint.core.mode.CameraOffset
 import app.linkpoint.core.mode.TextModeSettings
 import app.linkpoint.core.net.Http
@@ -4720,6 +4726,7 @@ object SelfTest {
         runPhotoToolsChecks()
         runShAmbientChecks()
         runChatHistoryChecks()
+        runGameControlChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -5634,6 +5641,204 @@ object SelfTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    /** The U-55 checks (mirror cycle 56) — the XInput gamepad adapter
+     * over the core input surface. Pure mapping/settings functions +
+     * the engine + the session verbs through a real ViewerSession
+     * (stub Http — no network is touched). No live controller exists
+     * on this VM (XInputGamepadPoller.available is false without the
+     * JNI DLL), so the poller is a scripted fake here and the live
+     * controller leg is Joe-gated on his PC. */
+    private fun runGameControlChecks() {
+        fun closeTo(a: Float, b: Float) = kotlin.math.abs(a - b) < 0.001f
+
+        // ---- XInput frame → canonical input (the button table + Y negation + triggers) ----
+        val frame = XInputFrame(
+            thumbLX = 16384, thumbLY = 16384, thumbRX = -16384, thumbRY = -16384,
+            leftTrigger = 255, rightTrigger = 128,
+            buttons = XInputButtons.A or XInputButtons.B or XInputButtons.X or XInputButtons.Y or
+                XInputButtons.BACK or XInputButtons.GUIDE or XInputButtons.START or
+                XInputButtons.DPAD_UP or XInputButtons.LEFT_SHOULDER,
+        )
+        val canonical = xinputFrameToCanonical(frame)
+        check("gamepad: A/B/X/Y map to SOUTH/EAST/WEST/NORTH, BACK to SELECT, GUIDE to HOME",
+            canonical.buttons.containsAll(
+                setOf(
+                    GameControlButton.SOUTH, GameControlButton.EAST, GameControlButton.WEST,
+                    GameControlButton.NORTH, GameControlButton.SELECT, GameControlButton.HOME,
+                    GameControlButton.START, GameControlButton.DPAD_UP,
+                    GameControlButton.LEFT_SHOULDER,
+                ),
+            ) && canonical.buttons.size == 9)
+        check("gamepad: stick-up is negative (SDL convention) — LEFT_Y −0.5, RIGHT_Y +0.5 for the mirrored frame",
+            closeTo(canonical.axes[0], 0.5f) && closeTo(canonical.axes[1], -0.5f) &&
+                closeTo(canonical.axes[2], -0.5f) && closeTo(canonical.axes[3], 0.5f))
+        check("gamepad: triggers are one-sided [0, 1] — full left 1.0, half right ≈0.502",
+            closeTo(canonical.axes[4], 1.0f) && closeTo(canonical.axes[5], 128f / 255f))
+        check("gamepad: an empty button word maps to no buttons",
+            xinputButtonsToCanonical(0).isEmpty())
+
+        // ---- Sensitivity + dead zones + inversion (the settings shape) ----
+        check("gamepad: sensitivity 2.0 clamps at full deflection, 0.5 halves it",
+            applyGameControlSensitivity(listOf(0.5f, -0.5f, 0f, 0f, 0f, 1f), 2.0f) ==
+                listOf(1f, -1f, 0f, 0f, 0f, 1f) &&
+                applyGameControlSensitivity(listOf(0.5f, -0.5f, 0f, 0f, 0f, 1f), 0.5f) ==
+                listOf(0.25f, -0.25f, 0f, 0f, 0f, 0.5f))
+        check("gamepad: dead zones parse six values, clamp to 0..16384, pad short lists with the default",
+            parseGameControlDeadZones("2048,2048,2048,2048,2048,2048") == List(6) { 2048 } &&
+                parseGameControlDeadZones("100,abc,99999") ==
+                listOf(100, 2048, 16384, 2048, 2048, 2048))
+        check("gamepad: dead zones format + parse round-trips",
+            formatGameControlDeadZones(parseGameControlDeadZones("100,200,300,400,500,600")) ==
+                "100,200,300,400,500,600")
+        val inverted = GameControlSettings(invertMask = (1 shl 1) or (1 shl 3)).axisOptions()
+        check("gamepad: the invert mask flips the multiplier on axes 1 and 3 only",
+            inverted[1].multiplier == -1 && inverted[3].multiplier == -1 &&
+                inverted[0].multiplier == 1 && inverted[5].multiplier == 1)
+        check("gamepad: calibration zeroes inside the dead zone and passes above it",
+            GameControlAxisOptions(deadZone = 2048).calibrate(1000) == 0 &&
+                GameControlAxisOptions(deadZone = 2048).calibrate(3000) == 3000 &&
+                GameControlAxisOptions(multiplier = -1).calibrate(3000) == -3000)
+
+        // ---- Mode names + misc-bit mode switches + sit toggle (pure decisions) ----
+        check("gamepad: mode names resolve case-insensitively, unknown reads AVATAR",
+            gameControlModeFromName("flycam") == GameControlMode.FLYCAM &&
+                gameControlModeFromName("bogus") == GameControlMode.AVATAR)
+        check("gamepad: mode toggles flip to the mode and back, ESC always lands on AVATAR",
+            modeAfterMiscToggle(GameControlMode.AVATAR, GameControlMiscAction.TOGGLE_MOUSELOOK) == GameControlMode.MOUSELOOK &&
+                modeAfterMiscToggle(GameControlMode.MOUSELOOK, GameControlMiscAction.TOGGLE_MOUSELOOK) == GameControlMode.AVATAR &&
+                modeAfterMiscToggle(GameControlMode.AVATAR, GameControlMiscAction.TOGGLE_FLYCAM) == GameControlMode.FLYCAM &&
+                modeAfterMiscToggle(GameControlMode.AVATAR, GameControlMiscAction.TOGGLE_MOUSE_CURSOR) == GameControlMode.CURSOR &&
+                modeAfterMiscToggle(GameControlMode.MOUSELOOK, GameControlMiscAction.ESCAPE) == GameControlMode.AVATAR &&
+                modeAfterMiscToggle(GameControlMode.AVATAR, 0) == GameControlMode.AVATAR)
+        check("gamepad: the sit toggle sits when standing and stands when sitting",
+            sitActionForToggle(false) == SitToggleAction.SIT_ON_GROUND &&
+                sitActionForToggle(true) == SitToggleAction.STAND_UP)
+
+        // ---- AppConfig round-trip (the per-account store) ----
+        val stored = AppConfig().copy(
+            gameControlSensitivity = 1.5f,
+            gameControlDeadZones = "100,200,300,400,500,600",
+            gameControlInvertMask = 6,
+            gameControlMode = "FLYCAM",
+            gameControlRumbleIm = false,
+        )
+        val back = AppConfig.fromProperties(stored.toProperties())
+        check("gamepad: settings round-trip through AppConfig properties",
+            back.gameControlSensitivity == 1.5f && back.gameControlDeadZones == "100,200,300,400,500,600" &&
+                back.gameControlInvertMask == 6 && back.gameControlMode == "FLYCAM" &&
+                !back.gameControlRumbleIm && back.gameControlOn && back.gameControlSendToServer)
+        val backSettings = back.toGameControlSettings()
+        check("gamepad: stored settings resolve to the engine shape (mode, dead zones, invert mask)",
+            backSettings.mode == GameControlMode.FLYCAM &&
+                backSettings.deadZones == listOf(100, 200, 300, 400, 500, 600) &&
+                backSettings.axisOptions()[1].multiplier == -1 &&
+                backSettings.axisOptions()[2].multiplier == -1 &&
+                backSettings.axisOptions()[0].multiplier == 1)
+
+        // ---- Session verbs through the real ViewerSession (stub Http — no network is touched) ----
+        val stubHttp = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                throw UnsupportedOperationException("selftest stub — no network")
+            override suspend fun post(
+                url: String, body: ByteArray, contentType: String,
+                headers: Map<String, String>, timeoutMs: Int,
+            ): HttpResponse = throw UnsupportedOperationException("selftest stub — no network")
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val session = ViewerSession(stubHttp, scope)
+        check("gamepad: the session starts with the gate closed, AVATAR mode, and no actions",
+            !session.gameControlEnabled.value && session.gameControl.mode == GameControlMode.AVATAR &&
+                session.gameControlActions.value.controlFlags == 0L)
+        // Left stick full up (LEFT_Y −1) + SOUTH (Jump): forward + jump,
+        // run hysteresis engaged at full deflection.
+        session.feedGameControlInput(listOf(0f, -1f, 0f, 0f, 0f, 0f), setOf(GameControlButton.SOUTH))
+        val actions = session.gameControlActions.value
+        check("gamepad: stick-up + Jump feeds AT_POS + UP_POS with run engaged",
+            actions.controlFlags and AgentControl.AT_POS != 0L &&
+                actions.controlFlags and AgentControl.UP_POS != 0L && actions.isRunning)
+        val serverState = session.gameControl.serverState
+        check("gamepad: the wire state carries the raw axis and the inverted semantic slot",
+            serverState.axes[1] == -GameControl.MAX_AXIS_VALUE &&
+                serverState.semanticAxes[1] == GameControl.MAX_AXIS_VALUE)
+        // A 0.03 deflection (≈983) sits inside the 2048 dead zone: no flags.
+        session.feedGameControlInput(listOf(0f, 0.03f, 0f, 0f, 0f, 0f), emptySet())
+        check("gamepad: a sub-dead-zone deflection feeds no control flags",
+            session.gameControlActions.value.controlFlags == 0L)
+        // Cursor mode: the shell's pointer position lands in the PX/PY/NX semantic slots.
+        session.setGameControlMode(GameControlMode.CURSOR)
+        session.setGameControlCursorPosition(100, 50, 200, 100)
+        val cursorState = session.gameControl.serverState
+        check("gamepad: cursor position feeds PX/PY/NX semantic slots (100/50/16384)",
+            cursorState.semanticAxes[2] == 100 && cursorState.semanticAxes[3] == 50 &&
+                cursorState.semanticAxes[4] == 16384)
+
+        // ---- The bridge over a scripted fake poller (no XInput DLL on this VM) ----
+        class FakePoller(var frame: XInputFrame? = null) : GamepadPoller {
+            override val name = "Fake"
+            override val available = true
+            val rumbles = ArrayList<Pair<Int, Int>>()
+            override fun poll(): XInputFrame? = frame
+            override fun rumble(leftMotor: Int, rightMotor: Int) { rumbles += leftMotor to rightMotor }
+            override fun close() {}
+        }
+        val fake = FakePoller()
+        val bridge = GameControlBridge(session, scope, pollerFactory = { fake })
+        check("gamepad: the bridge starts with the gate closed and the poll loop stopped",
+            !bridge.isGateOpen && !bridge.isPolling)
+        check("gamepad: the XInput poller is unavailable here (no JNI DLL on this VM)",
+            !XInputGamepadPoller().available)
+        bridge.applySettings(GameControlSettings.DEFAULT)
+        check("gamepad: applySettings pushes the dead zones + send flag into the engine",
+            session.gameControl.axisOptions.all { it.deadZone == GameControl.DEFAULT_DEAD_ZONE } &&
+                session.gameControl.sendToServer)
+        // START (TOGGLE_MOUSELOOK) flips AVATAR→MOUSELOOK; the held
+        // button fires once (the core edge-detects); release + press
+        // flips back.
+        session.setGameControlMode(GameControlMode.AVATAR)
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 0, XInputButtons.START))
+        check("gamepad: START toggles AVATAR → MOUSELOOK through the bridge feed",
+            session.gameControl.mode == GameControlMode.MOUSELOOK)
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 0, XInputButtons.START))
+        check("gamepad: holding START does not re-toggle (the core edge-detects the misc bit)",
+            session.gameControl.mode == GameControlMode.MOUSELOOK)
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 0, 0))
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 0, XInputButtons.START))
+        check("gamepad: release + START toggles MOUSELOOK → AVATAR",
+            session.gameControl.mode == GameControlMode.AVATAR)
+        // WEST (TOGGLE_SIT) while disconnected: the one-pulse verb
+        // throws (requireConnected), the bridge swallows it, the sit
+        // state does not flip, and nothing escapes the feed.
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 0, XInputButtons.X))
+        check("gamepad: a sit toggle while disconnected is swallowed and leaves the sit state standing",
+            !bridge.isSitting)
+        // Rumble: the pulse records, the zero clears, a disabled
+        // toggle records nothing.
+        bridge.rumbleTeleport()
+        check("gamepad: a teleport rumble pulses both motors",
+            fake.rumbles.lastOrNull() == (32768 to 32768))
+        bridge.zeroRumble()
+        check("gamepad: zeroing the rumble records (0, 0)",
+            fake.rumbles.lastOrNull() == (0 to 0))
+        bridge.applySettings(GameControlSettings.DEFAULT.copy(rumbleTeleport = false))
+        val before = fake.rumbles.size
+        bridge.rumbleTeleport()
+        check("gamepad: a disabled teleport rumble records nothing",
+            fake.rumbles.size == before)
+        bridge.applySettings(GameControlSettings.DEFAULT)
+        // IM arrival: one fresh IM entry rumbles, a repeat and a
+        // local line do not.
+        val im = ChatEntry(1L, ChatKind.IM, null, "Friend", "hello", timestampMs = 1L)
+        bridge.noteChatEntries(listOf(im))
+        check("gamepad: a fresh IM entry pulses the right motor",
+            fake.rumbles.lastOrNull() == (0 to 16384))
+        bridge.zeroRumble()
+        bridge.noteChatEntries(listOf(im, ChatEntry(2L, ChatKind.LOCAL, null, "Me", "hi", timestampMs = 2L)))
+        check("gamepad: a repeated IM and a local line rumble nothing",
+            fake.rumbles.lastOrNull() == (0 to 0))
+        bridge.stop()
+        scope.cancel()
     }
 
     /** The U-79 checks (mirror cycle 44) — the live minimap + waypoint

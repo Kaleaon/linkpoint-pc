@@ -75,6 +75,26 @@ data class AppConfig(
     // decide it. The other eleven RenderGlow* values are NOT persisted
     // — they are the viewer defaults, carried in GlowSettings.
     val glowOn: Boolean = GLOW_DEFAULT,
+    // Game controller (design §14 U-55, mirror cycle 56): the XInput
+    // gamepad adapter's settings, persisted in the shell settings store
+    // (the animesh pattern). Sensitivity is the bridge's pre-feed scale
+    // (0.5..2.0, default 1.0); dead zones are the core's per-axis values
+    // as one comma list in canonical-axis order (default 2048 on all
+    // six); the invert mask carries one bit per canonical axis;
+    // sendToServer is the engine's "Send GameControlData to Server"
+    // preference (default true); mode is the shell-set start mode;
+    // the rumble toggles are per action. Pref scope (per-machine vs
+    // per-account) is UNDECIDED (O-LOD-UI-4); this file follows the
+    // animesh pattern and does not decide it.
+    val gameControlOn: Boolean = true,
+    val gameControlSensitivity: Float = 1.0f,
+    val gameControlDeadZones: String = "2048,2048,2048,2048,2048,2048",
+    val gameControlInvertMask: Int = 0,
+    val gameControlSendToServer: Boolean = true,
+    val gameControlMode: String = "AVATAR",
+    val gameControlRumbleTeleport: Boolean = true,
+    val gameControlRumbleIm: Boolean = true,
+    val gameControlRumbleCollision: Boolean = true,
 ) {
     /** The core's [AnimeshSettings] for this account's stored values. */
     fun toAnimeshSettings(): AnimeshSettings = AnimeshSettings(
@@ -89,6 +109,19 @@ data class AppConfig(
         lodFactor = LodUi.clampLodFactor(renderVolumeLodFactor),
         drawDistance = LodUi.clampDrawDistance(drawDistance),
         showLodDebug = showLodDebug,
+    )
+
+    /** The bridge app's [GameControlSettings] for this account's stored gamepad values (clamped). */
+    fun toGameControlSettings(): GameControlSettings = GameControlSettings(
+        enabled = gameControlOn,
+        sensitivity = gameControlSensitivity.coerceIn(0.5f, 2.0f),
+        deadZones = parseGameControlDeadZones(gameControlDeadZones),
+        invertMask = gameControlInvertMask,
+        sendToServer = gameControlSendToServer,
+        mode = gameControlModeFromName(gameControlMode),
+        rumbleTeleport = gameControlRumbleTeleport,
+        rumbleIm = gameControlRumbleIm,
+        rumbleCollision = gameControlRumbleCollision,
     )
 
     fun toProperties(): Properties {
@@ -113,6 +146,15 @@ data class AppConfig(
         p.setProperty("shadowDetail", shadowDetail.toString())
         p.setProperty("showHudAttachments", showHudAttachments.toString())
         p.setProperty("glowOn", glowOn.toString())
+        p.setProperty("gameControlOn", gameControlOn.toString())
+        p.setProperty("gameControlSensitivity", gameControlSensitivity.toString())
+        p.setProperty("gameControlDeadZones", gameControlDeadZones)
+        p.setProperty("gameControlInvertMask", gameControlInvertMask.toString())
+        p.setProperty("gameControlSendToServer", gameControlSendToServer.toString())
+        p.setProperty("gameControlMode", gameControlMode)
+        p.setProperty("gameControlRumbleTeleport", gameControlRumbleTeleport.toString())
+        p.setProperty("gameControlRumbleIm", gameControlRumbleIm.toString())
+        p.setProperty("gameControlRumbleCollision", gameControlRumbleCollision.toString())
         return p
     }
 
@@ -147,6 +189,16 @@ data class AppConfig(
             ),
             showHudAttachments = p.getProperty("showHudAttachments", "true") != "false",
             glowOn = p.getProperty("glowOn", GLOW_DEFAULT.toString()) != "false",
+            gameControlOn = p.getProperty("gameControlOn", "true") != "false",
+            gameControlSensitivity = p.getProperty("gameControlSensitivity", "1.0")?.toFloatOrNull()
+                ?.coerceIn(0.5f, 2.0f) ?: 1.0f,
+            gameControlDeadZones = p.getProperty("gameControlDeadZones", "2048,2048,2048,2048,2048,2048"),
+            gameControlInvertMask = p.getProperty("gameControlInvertMask", "0")?.toIntOrNull() ?: 0,
+            gameControlSendToServer = p.getProperty("gameControlSendToServer", "true") != "false",
+            gameControlMode = p.getProperty("gameControlMode", "AVATAR"),
+            gameControlRumbleTeleport = p.getProperty("gameControlRumbleTeleport", "true") != "false",
+            gameControlRumbleIm = p.getProperty("gameControlRumbleIm", "true") != "false",
+            gameControlRumbleCollision = p.getProperty("gameControlRumbleCollision", "true") != "false",
         )
 
         fun load(file: File = FILE): AppConfig {

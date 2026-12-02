@@ -692,6 +692,27 @@ class SessionWindow(
     private var chatBaseFontSize: Float? = null
     private var comfortFovTouched = false
 
+    // Game controller (design §14 U-55, mirror cycle 56): the XInput
+    // gamepad adapter's Settings section — enable, sensitivity,
+    // dead zone, stick-Y inversion, start mode, send-to-server, and
+    // the per-action rumble toggles, persisted per account in
+    // AppConfig and applied to the live bridge on Apply and at login.
+    // The gate line shows the region's GameControlEnabled state; the
+    // adapter idles while the gate is closed (see GameControl.kt).
+    private val gamepadEnableBox = JCheckBox("Gamepad enabled (XInput controller)")
+    private val gamepadSensitivitySlider = JSlider(5, 20, 10)
+    private val gamepadDeadZoneSlider = JSlider(0, 16384, 2048)
+    private val gamepadInvertLeftYBox = JCheckBox("Invert left stick Y")
+    private val gamepadInvertRightYBox = JCheckBox("Invert right stick Y")
+    private val gamepadModeBox = JComboBox(arrayOf("Avatar", "Mouselook", "Flycam", "Cursor"))
+    private val gamepadSendBox = JCheckBox("Send game-control data to server")
+    private val gamepadRumbleTeleportBox = JCheckBox("Rumble on teleport")
+    private val gamepadRumbleImBox = JCheckBox("Rumble on instant message")
+    private val gamepadRumbleCollisionBox = JCheckBox("Rumble on collision")
+    private val gamepadApplyButton = JButton("Apply gamepad settings")
+    private val gamepadGateLabel = JLabel("Gamepad: region gate not checked yet — it is read at login.")
+    private var gameControlBridge: GameControlBridge? = null
+
     // Animesh line on the Nearby tab (U-58): the bridge app's form of the
     // U-57 warning-bar animesh line — how many animated objects are in
     // this region and what they cost as control avatars. The bridge app
@@ -1638,6 +1659,59 @@ class SessionWindow(
         srow(94, JLabel(SCREEN_READER_INFO_LINE))
         srow(95, accessibilityApplyButton)
         srow(96, JLabel("Saved for this account; the file is the record until the U-74 base half lands — nothing is pushed to a session yet."))
+        // ---- Settings tab: gamepad (design §14 U-55, mirror cycle 56) ------------
+        // The XInput adapter's section (GameControl.kt): enable, sensitivity
+        // (0.5–2.0), one dead zone for all six axes (0–16384, viewer
+        // default 2048), stick-Y inversion, start mode, send-to-server,
+        // and the per-action rumble toggles. Saved for this account in
+        // AppConfig; Apply pushes them to the live bridge at once. The
+        // gate line shows the region's GameControlEnabled state — the
+        // adapter idles while the gate is closed. XInput needs the
+        // linkpoint-xinput.dll next to the app (see
+        // app/src/main/native/xinput-bridge.c); until it is built the
+        // section applies but no controller is found. The WinUI 3
+        // Settings · 4030 GAMEPAD section translates this section at M3.
+        val gamepadAccount = AppConfig.load()
+        val gamepadStored = gamepadAccount.toGameControlSettings()
+        gamepadEnableBox.isSelected = gamepadStored.enabled
+        gamepadSensitivitySlider.value = (gamepadStored.sensitivity * 10).toInt().coerceIn(5, 20)
+        gamepadDeadZoneSlider.value = gamepadStored.deadZones.firstOrNull() ?: 2048
+        gamepadInvertLeftYBox.isSelected = gamepadStored.invertMask and (1 shl 1) != 0
+        gamepadInvertRightYBox.isSelected = gamepadStored.invertMask and (1 shl 3) != 0
+        gamepadModeBox.selectedIndex = when (gamepadStored.mode) {
+            app.linkpoint.core.input.GameControlMode.MOUSELOOK -> 1
+            app.linkpoint.core.input.GameControlMode.FLYCAM -> 2
+            app.linkpoint.core.input.GameControlMode.CURSOR -> 3
+            else -> 0
+        }
+        gamepadSendBox.isSelected = gamepadStored.sendToServer
+        gamepadRumbleTeleportBox.isSelected = gamepadStored.rumbleTeleport
+        gamepadRumbleImBox.isSelected = gamepadStored.rumbleIm
+        gamepadRumbleCollisionBox.isSelected = gamepadStored.rumbleCollision
+        val gamepadSensitivityRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        gamepadSensitivityRow.add(JLabel("Sensitivity:"))
+        gamepadSensitivityRow.add(gamepadSensitivitySlider)
+        val gamepadDeadZoneRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        gamepadDeadZoneRow.add(JLabel("Dead zone (all axes):"))
+        gamepadDeadZoneRow.add(gamepadDeadZoneSlider)
+        val gamepadModeRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        gamepadModeRow.add(JLabel("Start mode:"))
+        gamepadModeRow.add(gamepadModeBox)
+        srow(97, JLabel("Gamepad (U-55)"))
+        srow(98, gamepadEnableBox)
+        srow(99, gamepadSensitivityRow)
+        srow(100, gamepadDeadZoneRow)
+        srow(101, gamepadInvertLeftYBox)
+        srow(102, gamepadInvertRightYBox)
+        srow(103, gamepadModeRow)
+        srow(104, gamepadSendBox)
+        srow(105, gamepadRumbleTeleportBox)
+        srow(106, gamepadRumbleImBox)
+        srow(107, gamepadRumbleCollisionBox)
+        srow(108, gamepadGateLabel)
+        srow(109, gamepadApplyButton)
+        srow(110, JLabel("XInput only: build app/src/main/native/xinput-bridge.c on Windows for the linkpoint-xinput.dll — until then no controller is found. Collision rumble has no trigger yet (no collision event in the session)."))
+        gamepadApplyButton.addActionListener { applyGamepadSettingsFromUi() }
         textScaleBox.addActionListener { applyAccessibilitySettingsFromUi() }
         colourblindBox.addActionListener { applyAccessibilitySettingsFromUi() }
         reduceMotionBox.addActionListener { applyAccessibilitySettingsFromUi() }
@@ -1783,6 +1857,7 @@ class SessionWindow(
         frame.addWindowListener(object : java.awt.event.WindowAdapter() {
             override fun windowClosing(e: java.awt.event.WindowEvent) {
                 minimapTimer?.stop()
+                gameControlBridge?.stop()
                 view3d?.stop()
                 inventoryPanel?.stop()
                 searchPanel?.stop()
@@ -1812,6 +1887,20 @@ class SessionWindow(
 
         wireActions()
         collectSession()
+        // U-55 (mirror cycle 56): the XInput gamepad adapter over the
+        // core input surface (GameControl.kt) — created after
+        // collectSession() so the gate flow is live; the stored settings
+        // apply at login and the bridge idles while the region gate is
+        // closed. Stopped on logout / window close with the other tabs.
+        gameControlBridge = GameControlBridge(
+            session,
+            appScope,
+            cursorComponent = { view3d },
+            onStatus = { msg -> SwingUtilities.invokeLater { statusLabel.text = msg } },
+            onGateStatus = { msg -> SwingUtilities.invokeLater { gamepadGateLabel.text = msg } },
+        )
+        gameControlBridge?.applySettings(AppConfig.load().toGameControlSettings())
+        gameControlBridge?.start()
         // U-79: the minimap's 1 s poll (spec §4.7) — waypoint arrival
         // from the live distance + marker refresh. Stopped on logout /
         // window close with the other session tabs.
@@ -2105,6 +2194,7 @@ class SessionWindow(
             sayButton.isEnabled = false
             statusLabel.text = "Logging out…"
             minimapTimer?.stop()
+            gameControlBridge?.stop()
             view3d?.stop()
             inventoryPanel?.stop()
             searchPanel?.stop()
@@ -2303,6 +2393,8 @@ class SessionWindow(
             session.chat.collect { entries ->
                 SwingUtilities.invokeLater {
                     appendFreshLocalEntries(entries)
+                    // U-55: a fresh IM entry pulses the gamepad rumble.
+                    gameControlBridge?.noteChatEntries(entries)
                     rebuildConversations()
                     renderGroupTranscript()
                 }
@@ -2365,6 +2457,8 @@ class SessionWindow(
         }
         appScope.launch {
             session.notices.collect { notice ->
+                // U-55: a completed teleport pulses the gamepad rumble.
+                if (notice is ViewerNotice.Teleport) gameControlBridge?.rumbleTeleport()
                 val text = when (notice) {
                     is ViewerNotice.Teleport -> notice.text
                     is ViewerNotice.Disconnected -> "Disconnected: ${notice.reason}"
@@ -2652,6 +2746,38 @@ class SessionWindow(
             comfortFovValueLabel.text = comfortFovLine()
         }
         statusLabel.text = "Accessibility settings saved for this account."
+    }
+
+    /** Read the Settings tab's gamepad controls, persist them for this account, and apply them to the live bridge. */
+    private fun applyGamepadSettingsFromUi() {
+        val account = AppConfig.load()
+        val mode = when (gamepadModeBox.selectedIndex) {
+            1 -> app.linkpoint.core.input.GameControlMode.MOUSELOOK
+            2 -> app.linkpoint.core.input.GameControlMode.FLYCAM
+            3 -> app.linkpoint.core.input.GameControlMode.CURSOR
+            else -> app.linkpoint.core.input.GameControlMode.AVATAR
+        }
+        // The dead-zone slider writes one value for all six axes; the
+        // per-axis list the store carries stays editable through the
+        // file (see parseGameControlDeadZones).
+        val deadZone = gamepadDeadZoneSlider.value.coerceIn(0, 16384)
+        var invertMask = 0
+        if (gamepadInvertLeftYBox.isSelected) invertMask = invertMask or (1 shl 1)
+        if (gamepadInvertRightYBox.isSelected) invertMask = invertMask or (1 shl 3)
+        val updated = account.copy(
+            gameControlOn = gamepadEnableBox.isSelected,
+            gameControlSensitivity = (gamepadSensitivitySlider.value / 10f).coerceIn(0.5f, 2.0f),
+            gameControlDeadZones = formatGameControlDeadZones(List(6) { deadZone }),
+            gameControlInvertMask = invertMask,
+            gameControlSendToServer = gamepadSendBox.isSelected,
+            gameControlMode = mode.name,
+            gameControlRumbleTeleport = gamepadRumbleTeleportBox.isSelected,
+            gameControlRumbleIm = gamepadRumbleImBox.isSelected,
+            gameControlRumbleCollision = gamepadRumbleCollisionBox.isSelected,
+        )
+        updated.save()
+        gameControlBridge?.applySettings(updated.toGameControlSettings())
+        statusLabel.text = "Gamepad settings saved for this account."
     }
 
     /** The active preset's current FoV line for the comfort-FOV row (the stored value, never the select's wish). */
