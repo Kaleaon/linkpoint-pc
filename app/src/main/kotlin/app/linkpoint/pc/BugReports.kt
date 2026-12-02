@@ -261,6 +261,22 @@ object BugReports {
     /** Delete on-disk files whose report has left the queue (i.e. was sent). Files for still-queued reports stay. */
     fun pruneSent() {
         val r = reporter ?: return
+        pruneSent(r)
+    }
+
+    /**
+     * The reporter-bound half of [pruneSent]. The reporter is a
+     * parameter, not re-read, on purpose (mirror cycle 73, found by
+     * the re-chained build): `flushAsync` launches its prune on a
+     * background thread, and `configure()` can replace the reporter
+     * before that prune runs — the old code re-read the CURRENT
+     * reporter (a fresh, empty one after a reconfigure) and deleted
+     * every on-disk file, including reports that were still queued
+     * and unsent, so a following restore found nothing. Pruning
+     * against the reporter the flush actually ran on deletes only
+     * files for reports that flush removed from THAT queue.
+     */
+    private fun pruneSent(r: DiagnosticsReporter) {
         runCatching {
             if (!reportsDir.isDirectory) return
             val pendingIds = r.pendingJson()
@@ -278,7 +294,7 @@ object BugReports {
         val r = reporter ?: return
         scope.launch {
             runCatching { r.flush() }
-            pruneSent()
+            pruneSent(r)
         }
     }
 
@@ -287,7 +303,7 @@ object BugReports {
         if (!sendEnabled && !force) return 0
         val r = reporter ?: return 0
         val sent = runCatching { r.flush() }.getOrDefault(0)
-        pruneSent()
+        pruneSent(r)
         return sent
     }
 }
