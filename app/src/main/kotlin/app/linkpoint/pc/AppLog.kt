@@ -41,6 +41,18 @@ object AppLog {
 
     private val lock = Any()
 
+    /**
+     * Rotate once the log passes this size, keeping the previous file as
+     * `<name>.1`. A long in-world session writes a line per login step
+     * and per failure, and nothing else ever shrank this file — on a
+     * daily-driver install it grew without bound. One 1 MiB window is
+     * still far more than the bug reporter's tail needs
+     * ([BugReports.attachLogFileTail]), so rotation costs no evidence.
+     * Tests set this to a small value.
+     */
+    @Volatile
+    var maxBytes: Long = 1024L * 1024L
+
     /** Register the uncaught-exception handler. Call once, early, from main(). */
     fun install() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
@@ -74,8 +86,18 @@ object AppLog {
                     if (!endsWith("\n")) append('\n')
                 }
             }
-            synchronized(lock) { file.appendText(text) }
+            synchronized(lock) {
+                if (maxBytes > 0 && file.length() > maxBytes) rotateLocked()
+                file.appendText(text)
+            }
         }
+    }
+
+    /** Rename the current log to `<name>.1`, replacing any previous backup. Caller holds [lock]. */
+    private fun rotateLocked() {
+        val backup = File(file.parentFile, file.name + ".1")
+        runCatching { if (backup.exists()) backup.delete() }
+        runCatching { if (!file.renameTo(backup)) file.writeText(""); }
     }
 }
 

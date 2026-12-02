@@ -198,9 +198,7 @@ object PhotoSettingsStore {
             props.setProperty("shadow.cascade1", it[1].toString())
             props.setProperty("shadow.cascade2", it[2].toString())
         }
-        return runCatching {
-            settingsFile(gridKey, username, dir).outputStream().use { props.store(it, "linkpoint-photo-settings v1") }
-        }.isSuccess
+        return AtomicFiles.write(settingsFile(gridKey, username, dir)) { props.store(it, "linkpoint-photo-settings v1") }
     }
 
     /** Load the per-account file into the session (after login). Returns the loaded settings. */

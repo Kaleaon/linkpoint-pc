@@ -1,0 +1,23 @@
+# Normalise line endings in the repository, and check out the files
+# Windows tooling expects with CRLF. Everything else stays LF so the
+# Linux CI build and the Kotlin sources are byte-stable.
+* text=auto eol=lf
+
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.sln text eol=crlf
+*.vcxproj text eol=crlf
+
+# Generated catalogue files: keep their bytes exactly as the generator
+# wrote them (LF), so `generate_resw.py --check-only` stays a pure
+# content check.
+winui/Strings/**/*.resw text eol=lf
+
+# Binaries.
+*.jar binary
+*.png binary
+*.ico binary
+*.dll binary
+*.exe binary
+*.zip binary

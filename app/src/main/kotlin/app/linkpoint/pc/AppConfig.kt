@@ -238,7 +238,14 @@ data class AppConfig(
         }
     }
 
-    fun save(file: File = FILE) {
-        runCatching { file.outputStream().use { toProperties().store(it, "Linkpoint PC (bridge app) settings — no password is ever stored") } }
-    }
+    /**
+     * Persist to [file]. Written through [AtomicFiles]: the settings file
+     * carries this install's device id and the MFA device hash, so a
+     * truncate-then-crash here would cost the user a fresh MFA challenge
+     * and every stored preference. Returns false instead of throwing.
+     */
+    fun save(file: File = FILE): Boolean =
+        AtomicFiles.write(file) {
+            toProperties().store(it, "Linkpoint PC (bridge app) settings — no password is ever stored")
+        }
 }

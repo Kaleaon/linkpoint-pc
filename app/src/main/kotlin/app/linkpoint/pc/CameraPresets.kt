@@ -212,7 +212,7 @@ object CameraPresetStore {
     }
 
     fun saveSettings(settings: CameraPresetSettings, dir: File = appDir()) {
-        runCatching { settingsFile(dir).writeText(settings.serialize()) }
+        runCatching { AtomicFiles.writeText(settingsFile(dir), settings.serialize()) }
     }
 }
 

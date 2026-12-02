@@ -1,0 +1,77 @@
+# Continuous integration: build the bridge app on Linux and run the
+# full selftest on every push to main and every pull request.
+#
+# The release workflow (build-release.yml) only runs on a v* tag, so
+# before this file the first machine to compile a change was the
+# release runner — a broken commit surfaced after a version had
+# already been decided. This workflow is the cheaper gate: the same
+# app/build.sh the sandbox uses (standalone kotlinc against a
+# linkpoint-base checkout, then the non-network selftest), plus the
+# two consistency checks that never ran anywhere: the generated .resw
+# catalogue must still equal the core inventory, and update.json must
+# still match the version constant the app reports.
+name: ci
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-selftest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out linkpoint-pc
+        uses: actions/checkout@v4
+        with:
+          path: linkpoint-pc
+
+      - name: Check out linkpoint-base (the core the app compiles against)
+        uses: actions/checkout@v4
+        with:
+          repository: Kaleaon/linkpoint-base
+          path: linkpoint-base
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Cache the Kotlin compiler
+        id: kotlinc-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/kotlinc
+          key: kotlin-compiler-2.4.21
+
+      - name: Install Kotlin compiler 2.4.21
+        if: steps.kotlinc-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/kotlin.zip" \
+            "https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-compiler-2.4.21.zip"
+          unzip -q "$RUNNER_TEMP/kotlin.zip" -d "$RUNNER_TEMP"
+
+      - name: Build and run the full selftest
+        shell: bash
+        env:
+          BASE_SEED: ${{ github.workspace }}/linkpoint-base
+          KOTLINC: ${{ runner.temp }}/kotlinc/bin/kotlinc
+        run: bash linkpoint-pc/app/build.sh
+
+      - name: Check the generated .resw catalogue against the core inventory
+        run: python3 linkpoint-pc/winui/generate_resw.py --check-only --base-seed linkpoint-base
+
+      - name: Check update.json against the version constant
+        run: python3 linkpoint-pc/tools/check-release-consistency.py

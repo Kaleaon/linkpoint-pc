@@ -128,6 +128,23 @@ removeNotify alone — stop() no longer disposes it (6.0.1's guarded
 explicit dispose crashed the JVM natively on logout). The native
 shell has no code yet.
 
+6.0.4 followed on Dec 1, 2026 (sound decode + voice join). Beyond the
+release notes: the bridge app's persistence layer was hardened — every
+settings store writes through `AtomicFiles` (temporary file, fsync,
+atomic replace) so a crash mid-save can no longer leave an empty
+settings file that silently reloads as defaults, and `AppLog` rotates
+at 1 MiB instead of growing without bound. Details and the honest
+limits: [docs/PERSISTENCE-HARDENING.md](docs/PERSISTENCE-HARDENING.md).
+
+## Continuous integration
+
+`.github/workflows/ci.yml` compiles the app and runs the full selftest
+on every push to `main` and every pull request — previously only a `v*`
+tag ran a build. The same job re-checks the generated `.resw` catalogue
+against the core inventory and `update.json` against the version the app
+reports. Releases remain the tag-triggered
+[`build-release.yml`](.github/workflows/build-release.yml) pipeline.
+
 ## Trademark notice
 
 Second Life is a trademark of Linden Lab; this project is not affiliated with or endorsed by Linden Lab.

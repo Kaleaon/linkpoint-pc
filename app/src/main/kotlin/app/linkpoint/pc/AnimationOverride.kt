@@ -83,7 +83,7 @@ object AnimationOverrideStore {
     /** Save the session's current set to the per-account file. False when no set is selected or the write fails. */
     fun save(session: ViewerSession, gridKey: String, username: String, dir: File = appDir()): Boolean {
         val set = session.animationOverride.currentSet ?: return false
-        return runCatching { aoFile(gridKey, username, dir).writeText(set.toLlsdXml()) }.isSuccess
+        return AtomicFiles.writeText(aoFile(gridKey, username, dir), set.toLlsdXml())
     }
 }
 

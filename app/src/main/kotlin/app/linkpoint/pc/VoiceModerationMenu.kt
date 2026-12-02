@@ -178,6 +178,6 @@ object VoiceProcessingStore {
     }
 
     fun saveSettings(settings: VoiceProcessingSettings, dir: File = appDir()) {
-        runCatching { settingsFile(dir).writeText(settings.serialize()) }
+        runCatching { AtomicFiles.writeText(settingsFile(dir), settings.serialize()) }
     }
 }

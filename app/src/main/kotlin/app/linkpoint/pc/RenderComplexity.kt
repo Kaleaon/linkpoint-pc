@@ -430,7 +430,7 @@ object RenderComplexityStore {
 
     /** Saves the session's current render settings + exceptions to the per-account files (whenever they change). */
     fun save(session: ViewerSession, gridKey: String, username: String, dir: File = appDir()) {
-        runCatching { renderSettingsFile(gridKey, username, dir).writeText(serializeRenderSettings(session.renderSettings.value)) }
-        runCatching { renderExceptionsFile(gridKey, username, dir).writeText(session.renderExceptionsText()) }
+        runCatching { AtomicFiles.writeText(renderSettingsFile(gridKey, username, dir), serializeRenderSettings(session.renderSettings.value)) }
+        runCatching { AtomicFiles.writeText(renderExceptionsFile(gridKey, username, dir), session.renderExceptionsText()) }
     }
 }
