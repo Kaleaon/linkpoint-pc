@@ -17,6 +17,14 @@ BASE_SEED="${BASE_SEED:-$REPOS_WORK/base-seed}"
 KOTLINC="${KOTLINC:-$HOME/workspace/tools/kotlin/v2.4.21/kotlinc/bin/kotlinc}"
 export JAVA_HOME="${JAVA_HOME:-$HOME/workspace/tools/jdk21/jdk-21.0.13.1+2}"
 export PATH="$JAVA_HOME/bin:$PATH"
+# The compiler heap. kotlinc's launcher default is far too small for the
+# base core + this app in one invocation: the compiler dies with
+# java.lang.OutOfMemoryError during body resolution (and the runner then
+# reports only exit code 137). build-windows.ps1 has always passed
+# -Xmx3g to the compiler directly; the shell build relied on whoever
+# called it to export JAVA_OPTS, which the sandbox did and CI did not.
+# Pin the same 3g here so both paths compile the same way.
+export JAVA_OPTS="${JAVA_OPTS:--Xmx3g}"
 DEPS_DIR="${DEPS_DIR:-$APP_DIR/.deps}"
 OUT_DIR="$APP_DIR/build"
 PLUGIN="$(dirname "$(dirname "$KOTLINC")")/lib/kotlinx-serialization-compiler-plugin.jar"
