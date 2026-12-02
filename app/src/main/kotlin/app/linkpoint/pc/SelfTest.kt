@@ -4395,6 +4395,137 @@ object SelfTest {
         }
         runMirrorCycle72XrChecks()
 
+        fun runMirrorCycle73Checks() {
+            // ---- U-32 adapter vs the Android landing (remote main cb2c91d2) ----
+            val offer = VoiceEngineTranslation.offerOptions()
+            check(
+                "voice c73: offer options are the pinned shape (no ICE restart, no restrict-to-stable, VAD on)",
+                !offer.iceRestart && !offer.restrictToStableOrHaveLocalOffer && offer.voiceActivityDetection,
+            )
+            val dcInit = VoiceEngineTranslation.dataChannelInit()
+            check(
+                "voice c73: data-channel init is ordered, unnegotiated, no retransmit caps (the Android SLData shape)",
+                dcInit.ordered && !dcInit.negotiated && dcInit.maxRetransmits == -1 &&
+                    dcInit.maxPacketLifeTime == -1 && dcInit.id == -1,
+            )
+            val defaultPlan = VoiceApmConfig.fromSettings(VoiceProcessingSettings.DEFAULT)
+            check(
+                "voice c73: DEFAULT settings give the same four APM booleans the Android adapter puts in its MediaConstraints (EC/AGC/NS on, high-pass on)",
+                defaultPlan.echoCancellerEnabled && defaultPlan.gainController2Enabled &&
+                    defaultPlan.noiseSuppressionEnabled && defaultPlan.highPassFilterEnabled,
+            )
+            val offPlan = VoiceApmConfig.fromSettings(
+                VoiceProcessingSettings(
+                    echoCancellation = false,
+                    automaticGainControl = false,
+                    noiseSuppressionLevel = VoiceProcessingSettings.NS_NONE,
+                ),
+            )
+            check(
+                "voice c73: processing fully off still keeps the high-pass on, matching the Android constraint set",
+                !offPlan.echoCancellerEnabled && !offPlan.gainController2Enabled &&
+                    !offPlan.noiseSuppressionEnabled && offPlan.highPassFilterEnabled,
+            )
+
+            // ---- Diagnostics mirror (Android AutoBugReporter / BugReportModels) ----
+            LpLog.buffer.clear()
+            try {
+                BugReports.recordBreadcrumb("session", "Connection state -> CONNECTED")
+                check(
+                    "diag c73: recordBreadcrumb lands a [category] line in the log buffer (the report's log tail)",
+                    LpLog.buffer.tail().any { it == "[session] Connection state -> CONNECTED" },
+                )
+                BugReports.recordBreadcrumb("login", "login failed password=hunter2")
+                check(
+                    "diag c73: breadcrumb text is redacted before it reaches the buffer",
+                    LpLog.buffer.tail().none { it.contains("hunter2") } &&
+                        LpLog.buffer.tail().any { it.contains("password=REDACTED") },
+                )
+                BugReports.recordBreadcrumb("long", "y".repeat(500))
+                check(
+                    "diag c73: a breadcrumb longer than 240 chars is capped at 240",
+                    LpLog.buffer.tail().any { it.startsWith("[long] ") && it.length == 240 },
+                )
+            } finally {
+                LpLog.buffer.clear()
+            }
+            val tmpDir = java.nio.file.Files.createTempDirectory("bug-reports-c73").toFile()
+            val savedDir = BugReports.reportsDir
+            val savedLogFile = AppLog.file
+            try {
+                BugReports.reportsDir = File(tmpDir, "bug-reports")
+                val stub = StubBugReportHttp()
+                val offConfig = AppConfig(bugReportsOn = false, bugReportEndpoint = "http://collector.test/report")
+                BugReports.configure(stub, offConfig)
+                AppLog.file = File(tmpDir, "linkpoint-pc.log")
+                BugReports.capture(BugReportKind.CRASH, "c73 crash")
+                BugReports.capture(BugReportKind.ERROR, "c73 error")
+                check(
+                    "diag c73: pendingCrashCount counts only CRASH-kind queued reports",
+                    BugReports.pendingCrashCount() == 1 && BugReports.pendingCount() == 2,
+                )
+                check(
+                    "diag c73: a forced flush clears the pending-crash count",
+                    kotlinx.coroutines.runBlocking { BugReports.flushNow(force = true) } == 2 &&
+                        BugReports.pendingCrashCount() == 0,
+                )
+            } finally {
+                BugReports.reportsDir = savedDir
+                AppLog.file = savedLogFile
+                LpLog.buffer.clear()
+                tmpDir.deleteRecursively()
+            }
+
+            // ---- XR step 2: head-tracker math (Android OpenXrSessionManager) ----
+            val s = kotlin.math.sin(Math.PI / 4)
+            val yaw90 = XrQuat(0.0, 0.0, s, s)
+            val (yaw, pitch) = XrHeadTracker.yawPitchDeg(yaw90)
+            check(
+                "xr c73: 90deg yaw about Z reads yaw 90, pitch 0 (the Android onSensorChanged derivation)",
+                kotlin.math.abs(yaw - 90.0) < 1e-9 && kotlin.math.abs(pitch) < 1e-9,
+            )
+            val pitch90 = XrQuat(0.0, s, 0.0, s)
+            val (yaw2, pitch2) = XrHeadTracker.yawPitchDeg(pitch90)
+            check(
+                "xr c73: 90deg pitch about Y reads pitch 90 (yaw is undefined at the pole — Android float gives 0, bridge double gives 180; either singular value is accepted)",
+                // Pitch tolerance is 1e-4, not 1e-9: asin() near ±1
+                // amplifies a 1-ulp input error (2·sin²(π/4) is
+                // 0.9999999999999998, not 1) into ~1.2e-6 degrees.
+                // The error is deterministic IEEE arithmetic, not
+                // flakiness — the same input gives the same output on
+                // any JVM.
+                kotlin.math.abs(pitch2 - 90.0) < 1e-4 &&
+                    (kotlin.math.abs(yaw2) < 1e-9 || kotlin.math.abs(kotlin.math.abs(yaw2) - 180.0) < 1e-9),
+            )
+            check(
+                "xr c73: identity delta reads yaw 0, pitch 0",
+                XrHeadTracker.yawPitchDeg(XrQuat(0.0, 0.0, 0.0, 1.0)) == (0.0 to 0.0),
+            )
+            val delta = XrHeadTracker.deltaQuat(XrHeadTracker.recenterQuat(yaw90), yaw90)
+            check(
+                "xr c73: recenter makes the live delta the identity",
+                kotlin.math.abs(delta.x) < 1e-9 && kotlin.math.abs(delta.y) < 1e-9 &&
+                    kotlin.math.abs(delta.z) < 1e-9 && kotlin.math.abs(delta.w - 1.0) < 1e-9,
+            )
+            val scaled = XrQuat(0.0, 0.0, 2 * s, 2 * s)
+            val deltaScaled = XrHeadTracker.deltaQuat(XrHeadTracker.recenterQuat(scaled), scaled)
+            check(
+                "xr c73: a scaled raw pose still recenters to the identity (the delta normalises)",
+                kotlin.math.abs(deltaScaled.x) < 1e-9 && kotlin.math.abs(deltaScaled.y) < 1e-9 &&
+                    kotlin.math.abs(deltaScaled.z) < 1e-9 && kotlin.math.abs(deltaScaled.w - 1.0) < 1e-9,
+            )
+            check(
+                "xr c73: yawPitchDeg rejects a non-finite quaternion",
+                try {
+                    XrHeadTracker.yawPitchDeg(XrQuat(Double.NaN, 0.0, 0.0, 1.0))
+                    false
+                } catch (_: IllegalArgumentException) {
+                    true
+                },
+            )
+        }
+        runMirrorCycle73Checks()
+
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the

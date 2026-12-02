@@ -4,6 +4,7 @@ import app.linkpoint.core.diagnostics.BugReportJson
 import app.linkpoint.core.diagnostics.BugReportKind
 import app.linkpoint.core.diagnostics.DiagnosticsReporter
 import app.linkpoint.core.diagnostics.LpLog
+import app.linkpoint.core.diagnostics.ReportRedactor
 import app.linkpoint.core.net.Http
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +53,20 @@ import java.io.File
  * (winui/mirror64-windows-followup.md) — this file is the JVM bridge
  * leg, and it is UNVERIFIED-ON-WINDOWS until Joe runs it.
  *
+ * Mirror cycle 73 (Dec 2, 2026) verified this surface against the
+ * Studio landing's `AutoBugReporter` / `BugReportModels`
+ * (remote main cb2c91d2, blobs b25450bf / 5223db02) and added the two
+ * bridge-safe pieces: [recordBreadcrumb] (Android's breadcrumb ring,
+ * in the bridge's log-tail form) and [pendingCrashCount] (the
+ * bridge's form of Android's pending-crash prompt). The Android
+ * tree's diagnostics model DIVERGES from the staged base package
+ * (see winui/mirror73-windows-followup.md): it carries its own
+ * richer `BugReport` schema (severity taxonomy, fingerprint dedup,
+ * breadcrumbs, material records, status lifecycle) in its own
+ * `core/diagnostics/` instead of the base schema v1 — the bridge
+ * does NOT re-implement that model here; reconciling the two
+ * schemas is a base follow-up, not a second bridge implementation.
+ *
  * Every function here is failure-proof: a reporting problem must
  * never become an app problem.
  */
@@ -99,6 +114,7 @@ object BugReports {
             runCatching { previous?.uncaughtException(thread, error) }
         }
         installed = true
+        recordBreadcrumb("lifecycle", "BugReports installed (Linkpoint PC $LINKPOINT_PC_VERSION)")
         flushAsync()
     }
 
@@ -113,6 +129,39 @@ object BugReports {
     }
 
     fun pendingCount(): Int = reporter?.pendingCount ?: 0
+
+    /**
+     * Record one structured breadcrumb (mirror cycle 73, Android
+     * `AutoBugReporter.recordBreadcrumb`): a sanitized, 240-char
+     * capped `[category] message` line in the [LpLog] buffer, so it
+     * ships in the next report's log tail — the bridge's form of
+     * Android's 60-entry breadcrumb ring (the buffer holds 300
+     * lines, a report carries its last 200). The line goes to the
+     * buffer only, not the log file, the way Android's breadcrumbs
+     * live in the report, not logcat. Never throws.
+     */
+    fun recordBreadcrumb(category: String, message: String) {
+        runCatching {
+            LpLog.buffer.add(ReportRedactor.redact("[$category] $message").take(240))
+        }
+    }
+
+    /**
+     * How many queued reports are CRASH kind (mirror cycle 73, the
+     * bridge's form of Android's `pendingCrashPrompt`): the count of
+     * un-sent fatal crashes, including ones restored from a previous
+     * run's on-disk queue at [install] time — the "a previous run
+     * crashed" signal the shell can surface at startup. The base
+     * schema has no reviewed flag, so "pending" here means queued,
+     * not unreviewed; a crash that was sent (or whose file was
+     * pruned after a 2xx) leaves the count.
+     */
+    fun pendingCrashCount(): Int {
+        val r = reporter ?: return 0
+        return r.pendingJson().count { text ->
+            runCatching { BugReportJson.decode(text).kind == BugReportKind.CRASH }.getOrDefault(false)
+        }
+    }
 
     /** The reporter in force, for tests only (endpoint / platform / version pins). */
     internal fun reporterForTest(): DiagnosticsReporter? = reporter

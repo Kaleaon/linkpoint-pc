@@ -16,6 +16,7 @@ import dev.onvoid.webrtc.PeerConnectionObserver
 import dev.onvoid.webrtc.RTCBundlePolicy
 import dev.onvoid.webrtc.RTCConfiguration
 import dev.onvoid.webrtc.RTCDataChannelBuffer
+import dev.onvoid.webrtc.RTCDataChannelInit
 import dev.onvoid.webrtc.RTCDataChannelObserver
 import dev.onvoid.webrtc.RTCDataChannelState
 import dev.onvoid.webrtc.RTCIceCandidate
@@ -91,6 +92,32 @@ import kotlin.coroutines.resumeWithException
  * 100-port range from Joe's network, so it is a candidate for the
  * live-leg session, not a blind mirror. No Windows Voice Clarity
  * yet — pending, not this cycle.
+ *
+ * Mirror cycle 73 (Dec 2, 2026) re-verified this adapter
+ * field-for-field against the Studio landing's
+ * `AndroidWebRtcVoiceEngine` (remote main cb2c91d2, blobs
+ * 55dd9ece / 93b54db8): the core contract file is byte-identical
+ * between base-seed and the Android tree (`VoiceEngine.kt`
+ * 93b54db8); the APM plan data class + `fromSettings` are
+ * identical to the trunk's `VoiceApmConfig.kt` (4c4ee9b1, re-checked
+ * this cycle); factory/ADM/APM application, the mic track, the
+ * ordered "SLData" channel before the offer, MAXBUNDLE + REQUIRE
+ * RTCP mux all match — see [VoiceEngineTranslation.offerOptions]
+ * and [VoiceEngineTranslation.dataChannelInit] for the two shapes
+ * this cycle pinned. Two divergences, recorded not changed:
+ * (1) the offer receive flags have no binding knob (see
+ * `offerOptions`); (2) listen-only: Android's `addMicrophoneTrack`
+ * returns silently without a track when mic permission is absent
+ * (still negotiates audio receive), while this engine throws
+ * `VoiceException` on any mic failure and the join fails — the
+ * trunk degrades, the bridge fails clean. Flipping that is a
+ * join-semantics + panel-state decision (the WinUI shell has no
+ * listen-only state yet), so it stays open as O-73-V1, not a
+ * silent change. Install point: Android installs its engine once
+ * at host init (`ViewerHost`, `session.voice.engine =
+ * voiceEngine`); the bridge installs lazily at join via
+ * `installVoiceEngine` so login never loads the natives — a
+ * deliberate difference, not drift.
  */
 object VoiceEngineTranslation {
     /** Core ICE server -> engine ICE server (credential maps to the engine's password field). */
@@ -112,6 +139,42 @@ object VoiceEngineTranslation {
         config.rtcpMuxPolicy = RTCRtcpMuxPolicy.REQUIRE
         return config
     }
+
+    /**
+     * The offer options the bridge passes to `createOffer` (mirror
+     * cycle 73, verified against the Android adapter
+     * `AndroidWebRtcVoiceEngine.createOffer`, remote main cb2c91d2):
+     * the bare `RTCOfferOptions()` — no ICE restart, no
+     * restrict-to-stable-or-have-local-offer, voice activity
+     * detection on (the three javap-verified 1.0.2 defaults).
+     *
+     * Binding limit, recorded not worked around: the Android adapter
+     * passes `OfferToReceiveAudio=true, OfferToReceiveVideo=false`
+     * in its offer MediaConstraints, but webrtc-java 1.0.2 exposes
+     * NO offer-to-receive fields on `RTCOfferOptions` at all
+     * (javap: only `iceRestart`,
+     * `restrictToStableOrHaveLocalOffer`, `voiceActivityDetection`),
+     * so the bridge cannot express the receive direction
+     * explicitly — the native default governs, with the mic track
+     * already added before the offer (contract point 3). Whether
+     * the native default offers audio receive here is a live-leg
+     * question, not a claim: no live voice leg exists yet.
+     */
+    fun offerOptions(): RTCOfferOptions = RTCOfferOptions()
+
+    /**
+     * The data-channel init the bridge passes to
+     * `createDataChannel` (mirror cycle 73, the Android
+     * `SLData` shape): ordered, unnegotiated, no retransmit caps.
+     * The 1.0.2 defaults already are this shape (javap:
+     * `ordered=true`, `negotiated=false`, `maxPacketLifeTime=-1`,
+     * `maxRetransmits=-1`, `id=-1`, `priority=LOW`) — the explicit
+     * `ordered = true` pins the contract point instead of relying
+     * on the default, the way the Android adapter sets it
+     * explicitly in its `DataChannel.Init`.
+     */
+    fun dataChannelInit(): RTCDataChannelInit =
+        RTCDataChannelInit().apply { ordered = true }
 
     /**
      * The APM plan → mic-source [AudioOptions] (U-32, mirror cycle 70):
@@ -431,8 +494,7 @@ class WebRtcVoiceEngine(
 
         override fun createDataChannel(label: String): VoiceDataChannel {
             try {
-                val init = dev.onvoid.webrtc.RTCDataChannelInit().apply { ordered = true }
-                val created = Channel(pc.createDataChannel(label, init))
+                val created = Channel(pc.createDataChannel(label, VoiceEngineTranslation.dataChannelInit()))
                 channel = created
                 return created
             } catch (t: Throwable) {
@@ -478,7 +540,7 @@ class WebRtcVoiceEngine(
                 }
             }
             try {
-                pc.createOffer(RTCOfferOptions(), observer)
+                pc.createOffer(VoiceEngineTranslation.offerOptions(), observer)
             } catch (t: Throwable) {
                 AppLog.error("voice engine: createOffer call failed", t)
                 if (cont.isActive) cont.resumeWithException(voiceEngineFailure("Voice offer creation", t))

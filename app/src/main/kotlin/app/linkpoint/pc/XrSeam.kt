@@ -1,5 +1,7 @@
 package app.linkpoint.pc
 
+import kotlin.math.asin
+import kotlin.math.atan2
 import kotlin.math.tan
 
 /**
@@ -252,6 +254,110 @@ object XrCameraRig {
             (m[4] * x + m[5] * y + m[6] * z + m[7]) / w,
             (m[8] * x + m[9] * y + m[10] * z + m[11]) / w,
         )
+    }
+}
+
+/**
+ * The head-tracking math of the Android step-2 surface (mirror cycle
+ * 73, Android `OpenXrSessionManager`, remote main cb2c91d2): the
+ * rotation-vector IMU path — recenter, delta-from-base, and the
+ * yaw/pitch derivation — as pure functions over [XrQuat], in the
+ * same ENU Z-up convention (Android's sensor returns [w, x, y, z];
+ * the bridge stores [x, y, z, w]).
+ *
+ * What the Android file IS: a runtime probe (intent-service query +
+ * known-package list: Meta, Android XR, Pico, Monado, Steam Link XR)
+ * plus the hardware rotation-vector sensor feeding head-pose
+ * rotations into the stereo rig, with recenter and a live
+ * yaw/pitch readout. What it is NOT: there is no `xrCreateSession`,
+ * no swapchain, no frame loop in it — the native session is still
+ * bridge step 2 on every platform, and this object mirrors only the
+ * math the Android file actually ships. The Windows translations
+ * (probe via the OpenXR loader's instance enumeration, IMU via
+ * `Windows.Devices.Sensors` OrientationSensor / SpatialLocator
+ * instead of Android's SensorManager) live in the spec note
+ * `winui/mirror73-windows-followup.md` — no native code here, no
+ * OpenXR SDK linked, no sensor read on this machine.
+ *
+ * The probe half maps onto the seam that already exists here:
+ * Android's `XrRuntimeStatus.openXrDetected` / `runtimeName` is
+ * [XrProbeResult.Present] / [XrProbeResult.Absent], and
+ * `trackingActive` is [XrSessionState.SESSION_RUNNING] behind
+ * [XrSessionController]. The `onHeadPose` delta this object
+ * computes is what the controller's caller feeds
+ * [XrCameraRig.eyeViews] as the head orientation.
+ */
+object XrHeadTracker {
+    /**
+     * The recenter step (Android `recenter()`): the inverse of the
+     * current raw pose, so the user's current direction becomes
+     * forward. The conjugate of a unit quaternion is its inverse;
+     * a scaled raw pose recenters to a scaled identity, which
+     * [deltaQuat] normalises away.
+     */
+    fun recenterQuat(raw: XrQuat): XrQuat = XrQuat(-raw.x, -raw.y, -raw.z, raw.w)
+
+    /** Hamilton product `a * b` (apply `b` first, then `a`). */
+    fun multiply(a: XrQuat, b: XrQuat): XrQuat = XrQuat(
+        a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    )
+
+    /**
+     * Normalise (Android `normalize`): a zero-norm quaternion is
+     * the identity, not a crash — the same edge [XrCameraRig.rotate]
+     * carries.
+     */
+    fun normalize(q: XrQuat): XrQuat {
+        require(
+            q.x.isFinite() && q.y.isFinite() && q.z.isFinite() && q.w.isFinite(),
+        ) { "non-finite quaternion" }
+        val n = kotlin.math.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+        if (n < 1e-9) return XrQuat(0.0, 0.0, 0.0, 1.0)
+        return XrQuat(q.x / n, q.y / n, q.z / n, q.w / n)
+    }
+
+    /**
+     * The live delta (Android `onSensorChanged`: `invBase * raw`,
+     * normalised): the head rotation since recenter, the value
+     * `onHeadPose` carries.
+     */
+    fun deltaQuat(baseInverse: XrQuat, raw: XrQuat): XrQuat =
+        normalize(multiply(baseInverse, raw))
+
+    /**
+     * Yaw/pitch in degrees from a delta quaternion — Android's exact
+     * formulas (`onSensorChanged`): yaw about Z (ENU up) from
+     * `atan2(2(wz + xy), 1 − 2(y² + z²))`, pitch from
+     * `asin(2(wy − zx))`, clamped to `[-1, 1]` before the arcsine.
+     * Returns `(yawDeg, pitchDeg)`.
+     *
+     * Singularity, pinned not hidden: at pitch ±90° (gimbal lock)
+     * yaw is mathematically undefined — the `atan2` denominator
+     * `1 − 2(y² + z²)` is zero there, and its sign is pure rounding.
+     * Android's Float arithmetic rounds it positive (yaw 0);
+     * the bridge's Double arithmetic rounds it negative (yaw ±180).
+     * Both are the same undefined yaw; callers must not steer on
+     * yaw at the poles. Selftest pins pitch 90 and accepts either
+     * singular yaw. The pitch check itself uses a 1e-4 tolerance,
+     * not 1e-9: `asin` near ±1 amplifies a 1-ulp input error
+     * (`2·sin²(π/4)` is 0.9999999999999998, not 1) into ~1.2e-6
+     * degrees — deterministic IEEE arithmetic, not flakiness.
+     */
+    fun yawPitchDeg(delta: XrQuat): Pair<Double, Double> {
+        require(
+            delta.x.isFinite() && delta.y.isFinite() &&
+                delta.z.isFinite() && delta.w.isFinite(),
+        ) { "non-finite delta quaternion" }
+        val yawRad = atan2(
+            2.0 * (delta.w * delta.z + delta.x * delta.y),
+            1.0 - 2.0 * (delta.y * delta.y + delta.z * delta.z),
+        )
+        val sinP = (2.0 * (delta.w * delta.y - delta.z * delta.x)).coerceIn(-1.0, 1.0)
+        val pitchRad = asin(sinP)
+        return Pair(Math.toDegrees(yawRad), Math.toDegrees(pitchRad))
     }
 }
 
