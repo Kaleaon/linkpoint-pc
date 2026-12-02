@@ -8,6 +8,8 @@ import app.linkpoint.core.voice.VoiceEngine
 import app.linkpoint.core.voice.VoiceException
 import app.linkpoint.core.voice.VoicePeerConnection
 import app.linkpoint.core.voice.VoicePeerListener
+import app.linkpoint.core.voice.VoiceProcessingSettings
+import dev.onvoid.webrtc.media.audio.AudioProcessing
 import dev.onvoid.webrtc.CreateSessionDescriptionObserver
 import dev.onvoid.webrtc.PeerConnectionFactory
 import dev.onvoid.webrtc.PeerConnectionObserver
@@ -137,6 +139,47 @@ class WebRtcVoiceEngine(
     private var deviceModule: AudioDeviceModule? = null
     private var factory: PeerConnectionFactory? = null
 
+    /**
+     * The libwebrtc audio-processing instance the factory was built
+     * with (U-62/U-32, mirror cycle 69): created lazily with the
+     * factory, null until then — and null forever when the natives
+     * cannot load, in which case processing is simply unavailable and
+     * joins proceed without it (the core treats processing as
+     * best-effort; a missing APM must never break a call).
+     */
+    private var audioProcessing: AudioProcessing? = null
+
+    /**
+     * The last APM plan applied (or staged for the factory): the
+     * viewer mapping of the current voice-processing settings.
+     * Exposed for --selftest — it proves the settings reached the
+     * engine without loading any native.
+     */
+    @Volatile
+    var lastAppliedApmPlan: VoiceApmConfig? = null
+        private set
+
+    /**
+     * Apply the voice-processing settings (U-62): the core calls this
+     * when the peer connection is created and again whenever the app
+     * changes the settings. The plan is recorded immediately (so a
+     * settings change before the first join is not lost) and pushed
+     * into the live `AudioProcessing` when one exists; otherwise it
+     * is applied at factory creation. Every native touch is guarded:
+     * on a machine where the WebRTC natives cannot load, this is a
+     * no-op that logs, never a join-breaking throw.
+     */
+    override fun applyVoiceProcessing(settings: VoiceProcessingSettings) {
+        val plan = VoiceApmConfig.fromSettings(settings)
+        lastAppliedApmPlan = plan
+        val ap = audioProcessing ?: return
+        try {
+            ap.applyConfig(VoiceApmTranslation.toEngineConfig(plan))
+        } catch (t: Throwable) {
+            AppLog.error("voice engine: applying voice-processing settings failed", t)
+        }
+    }
+
     @Volatile
     private var localTrack: AudioTrack? = null
 
@@ -179,11 +222,51 @@ class WebRtcVoiceEngine(
             factory?.let { return it }
             val module = createAudioDeviceModule()
             applyDevices(module)
-            val created = PeerConnectionFactory(module)
+            // U-62/U-32 (mirror cycle 69): the factory gets the
+            // viewer's APM plan via an AudioProcessing instance, so
+            // the echo canceller / AGC / noise suppression the user
+            // configured actually run in libwebrtc. Creating the
+            // instance touches the natives, so it is guarded like
+            // every other native touch here: when it fails, the
+            // factory is built without APM and the call proceeds
+            // unprocessed rather than not at all. The plan applied is
+            // the latest the core handed over, or the viewer defaults
+            // when the core has not handed any over yet.
+            val ap = audioProcessing ?: createAudioProcessing()
+            val created = if (ap != null) {
+                try {
+                    PeerConnectionFactory(module, ap)
+                } catch (t: Throwable) {
+                    AppLog.error("voice engine: factory with audio processing failed; continuing without APM", t)
+                    runCatching { ap.dispose() }
+                    audioProcessing = null
+                    PeerConnectionFactory(module)
+                }
+            } else {
+                PeerConnectionFactory(module)
+            }
             deviceModule = module
             factory = created
             return created
         }
+    }
+
+    /**
+     * Create the libwebrtc audio-processing instance and apply the
+     * current plan to it. Returns null (logged) when the natives
+     * cannot load — the caller builds the factory without APM.
+     */
+    private fun createAudioProcessing(): AudioProcessing? {
+        val created = guarded("voice audio processing creation") { AudioProcessing() } ?: return null
+        val plan = lastAppliedApmPlan ?: VoiceApmConfig.fromSettings(VoiceProcessingSettings.DEFAULT)
+        lastAppliedApmPlan = plan
+        try {
+            created.applyConfig(VoiceApmTranslation.toEngineConfig(plan))
+        } catch (t: Throwable) {
+            AppLog.error("voice engine: applying the initial voice-processing settings failed", t)
+        }
+        audioProcessing = created
+        return created
     }
 
     /**

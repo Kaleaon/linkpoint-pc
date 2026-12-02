@@ -66,8 +66,17 @@ enum class VoiceStage {
     /** The region granted neither voice provisioning cap. */
     NO_VOICE_CAPS,
 
-    /** Provisioning caps granted, but the core has no WebRTC signaling consumer — no channel can be joined. */
-    SIGNALING_NOT_IN_CORE,
+    /**
+     * Provisioning caps granted and the core's WebRTC signaling is
+     * present (VoiceSignaling / VoiceChannelSession, landed in the
+     * core Nov 28, 2026): whether a channel can actually be joined is
+     * decided by the region gate + the engine, in [evaluateJoin] —
+     * this stage only says the caps are here. (Before mirror cycle
+     * 69 this stage was SIGNALING_NOT_IN_CORE: the core then had no
+     * signaling consumer, so the Join button stopped here. That is no
+     * longer true, and the panel must not say it is.)
+     */
+    SIGNALING_READY,
 }
 
 data class VoiceReadiness(
@@ -91,15 +100,15 @@ fun evaluateVoice(capabilities: Map<String, String>): VoiceReadiness {
         )
     } else {
         VoiceReadiness(
-            VoiceStage.SIGNALING_NOT_IN_CORE, provisioning, parcel,
-            "Voice provisioning exists here, but the core cannot open a voice channel yet.",
+            VoiceStage.SIGNALING_READY, provisioning, parcel,
+            "Voice provisioning exists here.",
             "Granted: " + listOfNotNull(
                 if (provisioning) "ProvisionVoiceAccountRequest" else null,
                 if (parcel) "ParcelVoiceInfoRequest" else null,
-            ).joinToString(", ") + ". Those caps only provision a voice account. Joining a channel needs the " +
-                "WebRTC signaling flow (VoiceSignalingRequest, SDP offer/answer, ICE), which the base core does " +
-                "not implement yet — so the Join button stops here rather than fake a connection. The microphone " +
-                "check below is real but local: nothing is transmitted.",
+            ).joinToString(", ") + ". Joining a channel provisions the voice account, negotiates with the " +
+                "region's voice service (SDP offer/answer over ProvisionVoiceAccountRequest, ICE trickle over " +
+                "VoiceSignalingRequest where granted) and opens the SLData control channel. Whether Join is " +
+                "available right now is decided by the region's voice gate and the voice engine — see the panel status.",
         )
     }
 }

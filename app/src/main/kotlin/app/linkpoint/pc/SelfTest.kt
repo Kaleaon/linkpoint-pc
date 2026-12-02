@@ -96,6 +96,7 @@ import app.linkpoint.core.render.shouldImpostor
 import app.linkpoint.core.render.shouldNotifyRegion
 import app.linkpoint.core.render.updateImpostorRendering
 import app.linkpoint.core.llsd.Llsd
+import app.linkpoint.core.llsd.asLlsdList
 import app.linkpoint.core.llsd.asLlsdMap
 import app.linkpoint.core.macro.AllowAllMacroEnforcement
 import app.linkpoint.core.macro.EnforcementDecision
@@ -2779,17 +2780,21 @@ object SelfTest {
                 if (rec.plays.isEmpty()) "no plays" else "${rec.plays[0].second}/${rec.plays[0].third}",
             )
 
-            // Voice readiness: the core's caps, honestly read.
+            // Voice readiness: the core's caps, honestly read. (Mirror
+            // cycle 69: the core HAS signaling now — a granted
+            // provisioning cap means SIGNALING_READY, not the old
+            // SIGNALING_NOT_IN_CORE that said the core could not open a
+            // channel. Joinability is decided by the gate + engine.)
             check("voice: no caps means no voice service", evaluateVoice(emptyMap()).stage == VoiceStage.NO_VOICE_CAPS)
             val provOnly = evaluateVoice(mapOf("ProvisionVoiceAccountRequest" to "http://cap.example/voice"))
             check(
-                "voice: provisioning cap alone stops at signaling",
-                provOnly.stage == VoiceStage.SIGNALING_NOT_IN_CORE && provOnly.provisioningCap && !provOnly.parcelCap,
+                "voice: provisioning cap alone means signaling is ready",
+                provOnly.stage == VoiceStage.SIGNALING_READY && provOnly.provisioningCap && !provOnly.parcelCap,
             )
             val parcelOnly = evaluateVoice(mapOf("ParcelVoiceInfoRequest" to "http://cap.example/parcel"))
             check(
-                "voice: parcel cap alone stops at signaling",
-                parcelOnly.stage == VoiceStage.SIGNALING_NOT_IN_CORE && parcelOnly.parcelCap && !parcelOnly.provisioningCap,
+                "voice: parcel cap alone means signaling is ready",
+                parcelOnly.stage == VoiceStage.SIGNALING_READY && parcelOnly.parcelCap && !parcelOnly.provisioningCap,
             )
 
             // Config: the sound + device settings round-trip.
@@ -3255,6 +3260,507 @@ object SelfTest {
             )
             strictScope.cancel()
         }
+
+        // ---- Mirror cycle 69: Phase 5 voice signaling (U-10) + moderation/processing (U-62) ----
+        // The core surface (VoiceSignaling / VoiceChannelSession /
+        // VoiceController / SdpMunger / SlData / VoiceProcessingSettings /
+        // VoiceModeration) arrives through linkpoint-base, which this
+        // bridge compiles directly — so these checks pin the wire shapes,
+        // the gate, the APM plan and the Windows engine translation
+        // against the Android trunk landing (remote main af0f1b4a,
+        // sessions 270/271), mirroring the trunk's VoiceSignalingTest /
+        // VoiceApmConfigTest. No network, no natives: the HTTP layer is
+        // a recording fake, the engine translation builds plain POJOs.
+        // A local function, not an inline run {} block: SelfTest.run()
+        // is already near the JVM 64 KiB method limit, and this block
+        // pushed it over (MethodTooLargeException) — the body compiles
+        // to its own method this way.
+        fun runMirrorCycle69VoiceChecks() {
+            // The gate (viewer 26.5.1: Vivox fully removed): any fetched
+            // features map selects WebRTC; only a region that never
+            // answers stays Unknown.
+            val gate = app.linkpoint.core.voice.VoiceAvailability
+            val webRtc = app.linkpoint.core.voice.VoiceAvailability.WebRtc
+            val unknown = app.linkpoint.core.voice.VoiceAvailability.Unknown
+            check(
+                "voice signaling: gate selects WebRTC for webrtc/vivox/empty/absent, Unknown for null",
+                gate.fromFeatures(mapOf("VoiceServerType" to "webrtc")) == webRtc &&
+                    gate.fromFeatures(mapOf("VoiceServerType" to "vivox")) == webRtc &&
+                    gate.fromFeatures(mapOf("VoiceServerType" to "")) == webRtc &&
+                    gate.fromFeatures(emptyMap()) == webRtc &&
+                    gate.fromFeatures(null) == unknown,
+            )
+
+            // Grid STUN defaults: Agni three hosts, every other SL grid two, unknown grids none.
+            val stun = app.linkpoint.core.voice.IceServerConfig
+            check(
+                "voice signaling: Agni gets three STUN hosts, aditi two, unknown grids none",
+                stun.defaultStunServers("agni").size == 3 &&
+                    stun.defaultStunServers("agni")[0].urls == listOf("stun:stun1.agni.secondlife.io:3478") &&
+                    stun.defaultStunServers("aditi").size == 2 &&
+                    stun.defaultStunServers(null).isEmpty() &&
+                    stun.defaultStunServers("  ").isEmpty(),
+            )
+
+            // SDP munging: stock offers advertise mono Opus; the
+            // munged offer must carry stereo 48 kHz + the SL fmtp.
+            val offer = listOf(
+                "v=0", "o=- 1 1 IN IP4 127.0.0.1", "s=-", "t=0 0",
+                "m=audio 9 UDP/TLS/RTP/SAVPF 111 126",
+                "a=rtpmap:111 opus/48000/1",
+                "a=fmtp:111 minptime=10;useinbandfec=1",
+                "a=rtpmap:126 telephone-event/8000",
+                "m=application 9 DTLS/SCTP 5000",
+                "a=sctp-port:5000",
+            ).joinToString("\r\n")
+            val munged = app.linkpoint.core.voice.SdpMunger.mungeSecondLifeOpusSdp(offer)
+            check(
+                "voice signaling: SDP munge forces Opus stereo 48 kHz with the SL fmtp",
+                munged.contains("a=rtpmap:111 opus/48000/2") &&
+                    munged.contains("a=fmtp:111 ${app.linkpoint.core.voice.SdpMunger.SL_OPUS_FMTP}") &&
+                    !munged.contains("opus/48000/1") &&
+                    munged.contains("m=application 9 DTLS/SCTP 5000"),
+            )
+            val bareOffer = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000\r\n"
+            val bareMunged = app.linkpoint.core.voice.SdpMunger.mungeSecondLifeOpusSdp(bareOffer)
+            check(
+                "voice signaling: SDP munge adds the fmtp when the offer omits it",
+                bareMunged.contains("a=rtpmap:111 opus/48000/2") &&
+                    bareMunged.contains("a=fmtp:111 ${app.linkpoint.core.voice.SdpMunger.SL_OPUS_FMTP}"),
+            )
+
+            // SLData frames: fixed wire shapes, the viewer's gain quirk
+            // (x200 on join, x220 from the slider), global-centimetre
+            // positions, and lenient inbound parsing.
+            val slPeer = Uuid(3, 4)
+            val slData = app.linkpoint.core.voice.SlData
+            check(
+                "voice signaling: SLData join/leave frames have the wire shapes",
+                slData.joinFrame(true) == "{\"j\":{\"p\":true}}" &&
+                    slData.joinFrame(false) == "{\"j\":{\"p\":false}}" &&
+                    slData.leaveFrame() == "{\"l\":true}",
+            )
+            check(
+                "voice signaling: SLData mute/gain frames (x200 join, x220 slider)",
+                slData.muteFrame(slPeer, true) == "{\"m\":{\"$slPeer\":true}}" &&
+                    slData.gainFrame(slPeer, 0.5f, initialJoin = true) == "{\"ug\":{\"$slPeer\":100}}" &&
+                    slData.gainFrame(slPeer, 0.5f, initialJoin = false) == "{\"ug\":{\"$slPeer\":110}}",
+            )
+            val slPos = app.linkpoint.core.voice.SlData.GlobalPos.fromLocal(256000.0, 256256.0, floatArrayOf(10.5f, 20.25f, 30f))
+            check(
+                "voice signaling: SLData global positions are region metres to centimetres",
+                slPos == app.linkpoint.core.voice.SlData.GlobalPos(25601050, 25627625, 3000),
+            )
+            val slFrame = slData.spatialFrame(
+                slPos, app.linkpoint.core.voice.SlData.Heading(0, 0, 0, 100),
+                slPos, app.linkpoint.core.voice.SlData.Heading(0, 0, 0, 100),
+            )
+            check(
+                "voice signaling: SLData spatial frame carries speaker + listener",
+                slFrame == "{\"sp\":{\"x\":25601050,\"y\":25627625,\"z\":3000},\"sh\":{\"x\":0,\"y\":0,\"z\":0,\"w\":100}," +
+                    "\"lp\":{\"x\":25601050,\"y\":25627625,\"z\":3000},\"lh\":{\"x\":0,\"y\":0,\"z\":0,\"w\":100}}",
+            )
+            val slInbound = slData.parseInbound("{\"$slPeer\":{\"j\":{\"p\":true}}}")
+            check(
+                "voice signaling: SLData inbound parses a peer join",
+                slInbound == listOf(app.linkpoint.core.voice.SlData.Inbound.PeerJoined(slPeer, true)),
+            )
+            val slLevel = slData.parseInbound("{\"$slPeer\":{\"p\":40.0,\"V\":true}}").singleOrNull()
+            check(
+                "voice signaling: SLData mixer power maps onto the viewer level curve",
+                slLevel is app.linkpoint.core.voice.SlData.Inbound.PeerLevel &&
+                    slLevel.level.let { it > 0.37f && it < 0.39f } &&
+                    slLevel.speaking,
+            )
+            val slMod = slData.parseInbound("{\"m\":{\"$slPeer\":true},\"ug\":{\"$slPeer\":150}}")
+            check(
+                "voice signaling: SLData inbound parses moderator mute + gain frames",
+                slMod.contains(app.linkpoint.core.voice.SlData.Inbound.ModeratorMute(slPeer, true)) &&
+                    slMod.contains(app.linkpoint.core.voice.SlData.Inbound.ModeratorGain(slPeer, 150)),
+            )
+            check(
+                "voice signaling: SLData inbound never throws on garbage",
+                slData.parseInbound("not json").isEmpty() &&
+                    slData.parseInbound("{\"unknown\":{}}").isEmpty() &&
+                    slData.parseInbound("{\"$slPeer\":{\"l\":true}}") ==
+                        listOf(app.linkpoint.core.voice.SlData.Inbound.PeerLeft(slPeer)),
+            )
+            check(
+                "voice signaling: mixer level is 0 silent, speaking at the viewer threshold",
+                slData.computeLevel(0f, false) == 0f &&
+                    slData.isSpeaking(slData.computeLevel(40f, true), true) &&
+                    !slData.isSpeaking(slData.computeLevel(0f, false), false),
+            )
+
+            // VoiceSignaling POST shapes over a recording fake HTTP
+            // layer (the trunk's VoiceSignalingTest, same vectors).
+            val signalingPosts = java.util.concurrent.CopyOnWriteArrayList<Pair<String, ByteArray>>()
+            fun signalingHttp(reply: (String) -> app.linkpoint.core.net.HttpResponse) =
+                object : app.linkpoint.core.net.Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
+                        app.linkpoint.core.net.HttpResponse(404, ByteArray(0))
+
+                    override suspend fun post(
+                        url: String, body: ByteArray, contentType: String,
+                        headers: Map<String, String>, timeoutMs: Int,
+                    ): app.linkpoint.core.net.HttpResponse {
+                        signalingPosts += url to body
+                        return reply(url)
+                    }
+                }
+            fun okLlsd(map: Map<String, Any?>) =
+                app.linkpoint.core.net.HttpResponse(200, Llsd.toXml(map).toByteArray())
+            fun lastSentBody(): Map<String, Any?> =
+                Llsd.parseXml(signalingPosts.last().second).asLlsdMap()!!
+            val signaling = app.linkpoint.core.voice.VoiceSignaling(
+                signalingHttp { url ->
+                    when {
+                        url.endsWith("/parcel") -> okLlsd(
+                            mapOf(
+                                "parcel_local_id" to 42,
+                                "region_name" to "Test Region",
+                                "voice_credentials" to mapOf(
+                                    "channel_uri" to "sip:channel",
+                                    "channel_credentials" to "secret",
+                                    "voice_server_type" to "webrtc",
+                                ),
+                            ),
+                        )
+                        url.endsWith("/provision") -> okLlsd(
+                            mapOf(
+                                "viewer_session" to "vs-1",
+                                "jsep" to mapOf("type" to "answer", "sdp" to "ANSWER-SDP"),
+                                "ice_servers" to listOf(
+                                    mapOf(
+                                        "urls" to listOf("stun:a.example:3478", "turn:b.example:3478"),
+                                        "username" to "u", "credential" to "p",
+                                    ),
+                                    mapOf("urls" to "stun:c.example:3478"),
+                                    mapOf("username" to "no-urls-here"),
+                                ),
+                            ),
+                        )
+                        url.endsWith("/seed") -> okLlsd(
+                            mapOf("SimulatorFeatures" to mapOf("VoiceServerType" to "webrtc")),
+                        )
+                        else -> okLlsd(emptyMap())
+                    }
+                },
+            )
+            val parcelInfo = kotlinx.coroutines.runBlocking { signaling.parcelVoiceInfo("https://sim/parcel") }
+            check(
+                "voice signaling: ParcelVoiceInfo parses credentials and POSTs an empty map",
+                parcelInfo != null && parcelInfo.parcelLocalId == 42 &&
+                    parcelInfo.regionName == "Test Region" &&
+                    parcelInfo.channelUri == "sip:channel" &&
+                    parcelInfo.channelCredentials == "secret" &&
+                    parcelInfo.voiceServerType == "webrtc" &&
+                    lastSentBody().isEmpty(),
+            )
+            val errorSignaling = app.linkpoint.core.voice.VoiceSignaling(
+                signalingHttp { app.linkpoint.core.net.HttpResponse(404, ByteArray(0)) },
+            )
+            check(
+                "voice signaling: ParcelVoiceInfo is null on HTTP error",
+                kotlinx.coroutines.runBlocking { errorSignaling.parcelVoiceInfo("https://sim/parcel") } == null,
+            )
+            val provision = kotlinx.coroutines.runBlocking {
+                signaling.provision("https://sim/provision", mapOf("channel_type" to "local"), "OFFER-SDP")
+            }
+            check(
+                "voice signaling: provision parses the answer + ICE servers and POSTs voice_server_type + jsep offer",
+                provision != null && provision.viewerSession == "vs-1" &&
+                    provision.answerSdp == "ANSWER-SDP" &&
+                    provision.iceServers.size == 2 &&
+                    provision.iceServers[0].urls == listOf("stun:a.example:3478", "turn:b.example:3478") &&
+                    provision.iceServers[0].username == "u" &&
+                    provision.iceServers[0].credential == "p" &&
+                    provision.iceServers[1].urls == listOf("stun:c.example:3478") &&
+                    lastSentBody().let {
+                        it["voice_server_type"] == "webrtc" && it["channel_type"] == "local" &&
+                            it["jsep"].asLlsdMap()?.let { jsep ->
+                                jsep["type"] == "offer" && jsep["sdp"] == "OFFER-SDP"
+                            } == true
+                    },
+            )
+            val noJsepSignaling = app.linkpoint.core.voice.VoiceSignaling(
+                signalingHttp { okLlsd(mapOf("viewer_session" to "vs-1")) },
+            )
+            check(
+                "voice signaling: provision is null without a jsep answer",
+                kotlinx.coroutines.runBlocking {
+                    noJsepSignaling.provision("https://sim/provision", emptyMap(), "OFFER")
+                } == null,
+            )
+            val trickleBefore = signalingPosts.size
+            val trickled = kotlinx.coroutines.runBlocking {
+                signaling.trickle(
+                    "https://sim/sig", "vs-1",
+                    listOf(app.linkpoint.core.voice.VoiceCandidate("candidate:1", "0", 0)), completed = false,
+                )
+            }
+            check(
+                "voice signaling: trickle sends candidates (never the completion key)",
+                trickled && lastSentBody().let {
+                    it["viewer_session"] == "vs-1" && it["voice_server_type"] == "webrtc" &&
+                        it.containsKey("candidates") && !it.containsKey("candidate") &&
+                        it["candidates"].asLlsdList()?.let { list ->
+                            list[0].asLlsdMap()?.let { first ->
+                                first["candidate"] == "candidate:1" && first["sdpMid"] == "0" &&
+                                    first["sdpMLineIndex"] == 0
+                            }
+                        } == true
+                },
+            )
+            val completed = kotlinx.coroutines.runBlocking {
+                signaling.trickle("https://sim/sig", "vs-1", candidates = null, completed = true)
+            }
+            check(
+                "voice signaling: trickle completion sends only the sentinel",
+                completed && lastSentBody().let {
+                    !it.containsKey("candidates") &&
+                        it["candidate"].asLlsdMap()?.get("completed") == true
+                },
+            )
+            val neitherCount = signalingPosts.size
+            val neither = kotlinx.coroutines.runBlocking {
+                signaling.trickle("https://sim/sig", "vs-1", candidates = null, completed = false)
+            }
+            check(
+                "voice signaling: trickle with neither form sends nothing",
+                !neither && signalingPosts.size == neitherCount,
+            )
+            val logoutGone = app.linkpoint.core.voice.VoiceSignaling(
+                signalingHttp { app.linkpoint.core.net.HttpResponse(404, ByteArray(0)) },
+            )
+            check(
+                "voice signaling: logout treats 404 as benign (server already reaped the session)",
+                kotlinx.coroutines.runBlocking { logoutGone.logout("https://sim/provision", "vs-1") },
+            )
+            val logoutBroken = app.linkpoint.core.voice.VoiceSignaling(
+                signalingHttp { app.linkpoint.core.net.HttpResponse(500, ByteArray(0)) },
+            )
+            check(
+                "voice signaling: logout reports a 500 as failure",
+                !kotlinx.coroutines.runBlocking { logoutBroken.logout("https://sim/provision", "vs-1") },
+            )
+            val features = kotlinx.coroutines.runBlocking { signaling.simulatorFeatures("https://sim/seed") }
+            check(
+                "voice signaling: SimulatorFeatures parses the nested map",
+                features?.get("VoiceServerType") == "webrtc",
+            )
+            val flatSignaling = app.linkpoint.core.voice.VoiceSignaling(
+                signalingHttp { okLlsd(mapOf("VoiceServerType" to "vivox")) },
+            )
+            check(
+                "voice signaling: SimulatorFeatures also parses a flat features map",
+                kotlinx.coroutines.runBlocking { flatSignaling.simulatorFeatures("https://sim/seed") }
+                    ?.get("VoiceServerType") == "vivox",
+            )
+            check(
+                "voice signaling: SimulatorFeatures is null when the region never answers",
+                kotlinx.coroutines.runBlocking { errorSignaling.simulatorFeatures("https://sim/seed") } == null,
+            )
+            val modTarget = Uuid(9, 10)
+            val modReply = kotlinx.coroutines.runBlocking {
+                signaling.moderate("https://sim/moderate", app.linkpoint.core.voice.VoiceModeration.Operand.MUTE, modTarget)
+            }
+            check(
+                "voice signaling: moderate posts operand + agent_id for an individual mute",
+                modReply.successful && lastSentBody().let {
+                    it["operand"] == "mute" && it["agent_id"] == modTarget
+                },
+            )
+            val modAllReply = kotlinx.coroutines.runBlocking {
+                signaling.moderate(
+                    "https://sim/moderate",
+                    app.linkpoint.core.voice.VoiceModeration.Operand.MUTE_ALL, null,
+                )
+            }
+            check(
+                "voice signaling: moderate _all omits agent_id",
+                modAllReply.successful && lastSentBody().let {
+                    it["operand"] == "mute_all" && !it.containsKey("agent_id")
+                },
+            )
+            val modUnmuteAll = kotlinx.coroutines.runBlocking {
+                signaling.moderate(
+                    "https://sim/moderate",
+                    app.linkpoint.core.voice.VoiceModeration.Operand.UNMUTE_ALL, null,
+                )
+            }
+            check(
+                "voice signaling: moderate unmute_all posts its operand",
+                modUnmuteAll.successful && lastSentBody()["operand"] == "unmute_all",
+            )
+            val modFailed = kotlinx.coroutines.runBlocking {
+                app.linkpoint.core.voice.VoiceSignaling(
+                    signalingHttp { app.linkpoint.core.net.HttpResponse(500, ByteArray(0)) },
+                ).moderate(
+                    "https://sim/moderate",
+                    app.linkpoint.core.voice.VoiceModeration.Operand.MUTE, Uuid(1, 2),
+                )
+            }
+            check(
+                "voice signaling: moderate reports HTTP failure with its status",
+                !modFailed.successful && modFailed.httpCode == 500,
+            )
+
+            // The APM plan (U-32, trunk VoiceApmConfigTest vectors):
+            // the viewer mapping from settings to libwebrtc config.
+            val apmDefault = VoiceApmConfig.fromSettings(VoiceProcessingSettings.DEFAULT)
+            check(
+                "voice apm: viewer defaults map to echo on, AGC2 on, NS VeryHigh, invariants held",
+                apmDefault.echoCancellerEnabled &&
+                    apmDefault.gainController2Enabled &&
+                    apmDefault.noiseSuppressionEnabled &&
+                    apmDefault.noiseSuppressionLevel == VoiceApmConfig.NoiseSuppressionLevel.VERY_HIGH &&
+                    !apmDefault.echoCancellerMobileMode &&
+                    !apmDefault.gainController1Enabled &&
+                    apmDefault.gainController2AdaptiveDigital &&
+                    apmDefault.highPassFilterEnabled &&
+                    apmDefault.transientSuppressionEnabled &&
+                    apmDefault.pipelineMultiChannelRender &&
+                    apmDefault.pipelineMultiChannelCapture &&
+                    apmDefault.sampleRateHz == 48000 && apmDefault.channels == 2,
+            )
+            val apmEchoOff = VoiceApmConfig.fromSettings(VoiceProcessingSettings(echoCancellation = false))
+            check(
+                "voice apm: echo off disables only the echo canceller",
+                !apmEchoOff.echoCancellerEnabled &&
+                    apmEchoOff.gainController2Enabled &&
+                    apmEchoOff.noiseSuppressionEnabled &&
+                    apmEchoOff.noiseSuppressionLevel == VoiceApmConfig.NoiseSuppressionLevel.VERY_HIGH,
+            )
+            val apmAgcOff = VoiceApmConfig.fromSettings(VoiceProcessingSettings(automaticGainControl = false))
+            check(
+                "voice apm: AGC off disables only gain controller 2 (AGC1 stays off)",
+                !apmAgcOff.gainController2Enabled &&
+                    apmAgcOff.echoCancellerEnabled &&
+                    apmAgcOff.noiseSuppressionEnabled &&
+                    !apmAgcOff.gainController1Enabled,
+            )
+            val apmNsNone = VoiceApmConfig.fromSettings(
+                VoiceProcessingSettings(noiseSuppressionLevel = VoiceProcessingSettings.NS_NONE),
+            )
+            check(
+                "voice apm: NS None disables suppression with no level",
+                !apmNsNone.noiseSuppressionEnabled &&
+                    apmNsNone.noiseSuppressionLevel == null &&
+                    apmNsNone.echoCancellerEnabled && apmNsNone.gainController2Enabled,
+            )
+            val apmLevels = mapOf(
+                VoiceProcessingSettings.NS_LOW to VoiceApmConfig.NoiseSuppressionLevel.LOW,
+                VoiceProcessingSettings.NS_MODERATE to VoiceApmConfig.NoiseSuppressionLevel.MODERATE,
+                VoiceProcessingSettings.NS_HIGH to VoiceApmConfig.NoiseSuppressionLevel.HIGH,
+                VoiceProcessingSettings.NS_VERY_HIGH to VoiceApmConfig.NoiseSuppressionLevel.VERY_HIGH,
+            )
+            check(
+                "voice apm: NS levels 1..4 map to the native levels",
+                apmLevels.all { (level, native) ->
+                    val plan = VoiceApmConfig.fromSettings(VoiceProcessingSettings(noiseSuppressionLevel = level))
+                    plan.noiseSuppressionEnabled && plan.noiseSuppressionLevel == native
+                },
+            )
+            val apmAllOff = VoiceApmConfig.fromSettings(
+                VoiceProcessingSettings(
+                    echoCancellation = false,
+                    automaticGainControl = false,
+                    noiseSuppressionLevel = VoiceProcessingSettings.NS_NONE,
+                ),
+            )
+            check(
+                "voice apm: all off still keeps the viewer invariants",
+                !apmAllOff.echoCancellerEnabled &&
+                    !apmAllOff.gainController2Enabled &&
+                    !apmAllOff.noiseSuppressionEnabled &&
+                    apmAllOff.noiseSuppressionLevel == null &&
+                    !apmAllOff.echoCancellerMobileMode &&
+                    !apmAllOff.gainController1Enabled &&
+                    apmAllOff.gainController2AdaptiveDigital &&
+                    apmAllOff.highPassFilterEnabled &&
+                    apmAllOff.transientSuppressionEnabled &&
+                    apmAllOff.pipelineMultiChannelRender &&
+                    apmAllOff.pipelineMultiChannelCapture &&
+                    apmAllOff.sampleRateHz == VoiceApmConfig.SAMPLE_RATE_HZ &&
+                    apmAllOff.channels == VoiceApmConfig.CHANNELS,
+            )
+            check(
+                "voice apm: out-of-range NS level coerces instead of crashing",
+                VoiceApmConfig.fromSettings(VoiceProcessingSettings(noiseSuppressionLevel = 99))
+                    .noiseSuppressionLevel == VoiceApmConfig.NoiseSuppressionLevel.VERY_HIGH &&
+                    VoiceApmConfig.fromSettings(VoiceProcessingSettings(noiseSuppressionLevel = -3))
+                        .let { !it.noiseSuppressionEnabled && it.noiseSuppressionLevel == null },
+            )
+            val apmFilePlan = VoiceApmConfig.fromSettings(
+                VoiceProcessingSettings.parse(
+                    VoiceProcessingSettings(
+                        echoCancellation = false,
+                        automaticGainControl = true,
+                        noiseSuppressionLevel = VoiceProcessingSettings.NS_HIGH,
+                    ).serialize(),
+                ),
+            )
+            check(
+                "voice apm: the per-account file round-trips into the plan",
+                !apmFilePlan.echoCancellerEnabled &&
+                    apmFilePlan.gainController2Enabled &&
+                    apmFilePlan.noiseSuppressionEnabled &&
+                    apmFilePlan.noiseSuppressionLevel == VoiceApmConfig.NoiseSuppressionLevel.HIGH,
+            )
+
+            // The Windows engine translation: plan → webrtc-java
+            // AudioProcessingConfig. Pure POJO construction — no natives.
+            val engineConfig = VoiceApmTranslation.toEngineConfig(apmDefault)
+            check(
+                "voice apm: engine config carries the viewer defaults",
+                engineConfig.echoCanceller.enabled &&
+                    !engineConfig.gainController.enabled &&
+                    engineConfig.gainControllerDigital.enabled &&
+                    engineConfig.gainControllerDigital.adaptiveDigital.enabled &&
+                    engineConfig.highPassFilter.enabled &&
+                    engineConfig.noiseSuppression.enabled &&
+                    engineConfig.noiseSuppression.level ==
+                        dev.onvoid.webrtc.media.audio.AudioProcessingConfig.NoiseSuppression.Level.VERY_HIGH,
+            )
+            val engineConfigNone = VoiceApmTranslation.toEngineConfig(apmNsNone)
+            check(
+                "voice apm: engine config disables suppression at NS None",
+                !engineConfigNone.noiseSuppression.enabled,
+            )
+            val engineConfigEchoOff = VoiceApmTranslation.toEngineConfig(apmEchoOff)
+            check(
+                "voice apm: engine config disables only the echo canceller when echo is off",
+                !engineConfigEchoOff.echoCanceller.enabled &&
+                    engineConfigEchoOff.gainControllerDigital.enabled &&
+                    engineConfigEchoOff.noiseSuppression.enabled,
+            )
+            val engineConfigAgcOff = VoiceApmTranslation.toEngineConfig(apmAgcOff)
+            check(
+                "voice apm: engine config disables only gain controller 2 when AGC is off",
+                !engineConfigAgcOff.gainControllerDigital.enabled &&
+                    engineConfigAgcOff.echoCanceller.enabled &&
+                    !engineConfigAgcOff.gainController.enabled,
+            )
+
+            // The engine records the plan without touching natives:
+            // creating the engine loads nothing (the factory is lazy),
+            // and applyVoiceProcessing with no live AudioProcessing
+            // only stages the plan for the first factory creation.
+            val stagedEngine = WebRtcVoiceEngine({ null }, { null })
+            val stagedSettings = VoiceProcessingSettings(false, false, 2)
+            stagedEngine.applyVoiceProcessing(stagedSettings)
+            check(
+                "voice apm: the engine stages the plan with no natives loaded",
+                stagedEngine.lastAppliedApmPlan == VoiceApmConfig.fromSettings(stagedSettings),
+            )
+            stagedEngine.applyVoiceProcessing(VoiceProcessingSettings.DEFAULT)
+            check(
+                "voice apm: a later settings change replaces the staged plan",
+                stagedEngine.lastAppliedApmPlan == VoiceApmConfig.fromSettings(VoiceProcessingSettings.DEFAULT),
+            )
+        }
+        runMirrorCycle69VoiceChecks()
 
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
