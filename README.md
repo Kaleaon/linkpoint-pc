@@ -2,7 +2,7 @@
 
 **Linkpoint Viewer for Windows** — the desktop Windows app.
 
-**Current release: [6.0.4](https://github.com/Kaleaon/linkpoint-pc/releases/tag/v6.0.4)** — sound fix (every in-world sound was crashing on decode) + voice-join fix, shipped as a real `LinkpointPC.exe` built on GitHub. [Download the latest release](https://github.com/Kaleaon/linkpoint-pc/releases/latest) · [All releases](https://github.com/Kaleaon/linkpoint-pc/releases)
+**Current release: [6.0.5](https://github.com/Kaleaon/linkpoint-pc/releases/tag/v6.0.5)** — crash-safe settings writes, a bounded log, and continuous integration, on top of the voice engine boundary (U-32) and the XR seam — shipped as a real `LinkpointPC.exe` built on GitHub. [Download the latest release](https://github.com/Kaleaon/linkpoint-pc/releases/latest) · [All releases](https://github.com/Kaleaon/linkpoint-pc/releases)
 
 A native Windows shell over
 [linkpoint-base](https://github.com/Kaleaon/linkpoint-base), the shared
@@ -135,6 +135,24 @@ atomic replace) so a crash mid-save can no longer leave an empty
 settings file that silently reloads as defaults, and `AppLog` rotates
 at 1 MiB instead of growing without bound. Details and the honest
 limits: [docs/PERSISTENCE-HARDENING.md](docs/PERSISTENCE-HARDENING.md).
+
+6.0.5 followed on Dec 2, 2026. It is the first release cut through the
+CI gate rather than by the release runner alone, and it carries:
+
+- the persistence hardening described above (atomic settings writes,
+  1 MiB log rotation) — the only change here that touches every store
+  in the app;
+- mirror cycle 70 (U-32 voice engine boundary): the mic-source
+  `AudioOptions` pinned from the APM plan and the factory/ADM/APM
+  behaviour verified against webrtc-java 1.0.2;
+- mirror cycles 71 and 72 (the XR seam, design §9): `XrCameraRig`,
+  `fovToProjection`/`symmetricProjection`, `XrSessionController` and an
+  honest `NoRuntimeXrProbe` that reports Absent. The seam is pure Kotlin
+  — there is no OpenXR SDK, no native bridge, and no XR path in the
+  running app; the WinUI shell has a spec note only. UNVERIFIED-ON-WINDOWS;
+- `ci.yml`: every push to `main` and every pull request builds the app
+  and runs the full selftest (1616 checks at this tag), plus the resw
+  catalogue and `update.json` consistency checks.
 
 ## Continuous integration
 
