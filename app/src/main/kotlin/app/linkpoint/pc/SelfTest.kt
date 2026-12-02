@@ -75,7 +75,12 @@ import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.macro.AllowAllMacroEnforcement
 import app.linkpoint.core.macro.EnforcementDecision
 import app.linkpoint.core.macro.MacroEnforcement
+import app.linkpoint.core.scene.AlphaMode
 import app.linkpoint.core.scene.DirectorCurve
+import app.linkpoint.core.scene.GltfMaterial
+import app.linkpoint.core.scene.MaterialOverride
+import app.linkpoint.core.scene.TextureSlot
+import app.linkpoint.core.scene.TextureTransform
 import app.linkpoint.core.scene.DirectorFormat
 import app.linkpoint.core.scene.DirectorFrameClock
 import app.linkpoint.core.scene.DirectorJoint
@@ -4728,6 +4733,7 @@ object SelfTest {
         runChatHistoryChecks()
         runGameControlChecks()
         runAmblitChecks()
+        runMaterialEditorChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -5988,6 +5994,195 @@ object SelfTest {
      * behaviour is Joe-gated (no display on this VM). Vectors T1–T16
      * from u79-shell-spec.md §14 (T5 is the core's CoarseLocation
      * decode, base-owned — not re-checked here). */
+    /**
+     * The live material editor state model (mirror cycle 60, Phase 4 shell):
+     * a 1:1 port of the trunk's `MaterialEditorTest` 18/18 (Linkpoint-Android
+     * remote main 80e6d7ed, sessions 263/264), re-expressed against the base
+     * types (`Uuid` for `java.util.UUID`; the base's `ResolvedPbr.textures`
+     * carries a null per empty slot, dropped by `toGltfMaterial`). The
+     * editor shows the face's merged render material (override ?: base),
+     * disables every control for a face with no material or the blank
+     * sentinel, tracks one dirty bit per edited field, and builds the full
+     * merged override document only when something changed; transparency is
+     * baseColorFactor[3] (alpha = 1 − transparency/100); transforms are
+     * never edited and survive the merge.
+     */
+    private fun runMaterialEditorChecks() {
+        fun arrEq(a: FloatArray, b: FloatArray, eps: Float = 0.001f): Boolean {
+            if (a.size != b.size) return false
+            for (i in a.indices) if (kotlin.math.abs(a[i] - b[i]) > eps) return false
+            return true
+        }
+        fun closeTo(a: Float, b: Float, eps: Float = 0.001f) = kotlin.math.abs(a - b) < eps
+        val materialId = Uuid.fromString("11111111-2222-3333-4444-555555555555")
+        val baseTex = Uuid.fromString("22222222-3333-4444-5555-666666666666")
+        val emissiveTex = Uuid.fromString("33333333-4444-5555-6666-777777777777")
+        fun baseMaterial() = GltfMaterial(
+            baseColor = floatArrayOf(0.2f, 0.4f, 0.6f, 0.8f),
+            metallicFactor = 0.3f,
+            roughnessFactor = 0.7f,
+            textures = mapOf(TextureSlot.BASE_COLOR to baseTex),
+        )
+
+        run {
+            val state = resolveEditorState(null, null, null)
+            check("material-editor: no material shows defaults and is not editable",
+                state.faceState == MaterialFaceState.NO_MATERIAL && !state.editable &&
+                    !state.hasOverride && !state.hasUnsavedChanges &&
+                    arrEq(floatArrayOf(1f, 1f, 1f, 1f), state.material.baseColor) &&
+                    buildOverrideDocument(state) == null)
+        }
+        run {
+            val state = resolveEditorState(null, null, Llsd.NIL_UUID)
+            check("material-editor: the nil UUID is no material",
+                state.faceState == MaterialFaceState.NO_MATERIAL && !state.editable)
+        }
+        run {
+            val state = resolveEditorState(null, null, BLANK_MATERIAL_ASSET_ID)
+            check("material-editor: blank material shows defaults and is not editable",
+                state.faceState == MaterialFaceState.BLANK && !state.editable &&
+                    state.baseMaterialId == BLANK_MATERIAL_ASSET_ID &&
+                    arrEq(floatArrayOf(1f, 1f, 1f, 1f), state.material.baseColor))
+        }
+        run {
+            val state = resolveEditorState(baseMaterial(), null, materialId)
+            check("material-editor: base-only shows base values and is editable",
+                state.faceState == MaterialFaceState.BASE_ONLY && state.editable &&
+                    !state.hasOverride && closeTo(0.3f, state.material.metallicFactor) &&
+                    closeTo(0.7f, state.material.roughnessFactor) &&
+                    arrEq(floatArrayOf(0.2f, 0.4f, 0.6f, 0.8f), state.material.baseColor) &&
+                    closeTo(20f, state.transparency) &&
+                    state.material.textures[TextureSlot.BASE_COLOR] == baseTex)
+        }
+        run {
+            val override = MaterialOverride(
+                baseColor = floatArrayOf(1f, 0f, 0f, 1f),
+                metallicFactor = 0.9f,
+            )
+            val state = resolveEditorState(baseMaterial(), override, materialId)
+            check("material-editor: override merges over base",
+                state.faceState == MaterialFaceState.OVERRIDE && state.editable &&
+                    state.hasOverride &&
+                    arrEq(floatArrayOf(1f, 0f, 0f, 1f), state.material.baseColor) &&
+                    closeTo(0.9f, state.material.metallicFactor) &&
+                    closeTo(0.7f, state.material.roughnessFactor) &&
+                    state.material.textures[TextureSlot.BASE_COLOR] == baseTex)
+        }
+        run {
+            val override = MaterialOverride(metallicFactor = 0.4f)
+            val state = resolveEditorState(null, override, materialId)
+            check("material-editor: override with no base shows override values",
+                state.faceState == MaterialFaceState.OVERRIDE && state.editable &&
+                    closeTo(0.4f, state.material.metallicFactor) &&
+                    closeTo(1f, state.material.roughnessFactor))
+        }
+        run {
+            val state = resolveEditorState(baseMaterial(), null, materialId)
+            val edited = applyEdit(state, MaterialEdit.MetallicFactor(0.5f))
+            check("material-editor: edit sets the dirty bit and the value",
+                edited.dirty == setOf(EditorField.METALLIC_FACTOR) &&
+                    edited.hasUnsavedChanges &&
+                    closeTo(0.5f, edited.material.metallicFactor) &&
+                    closeTo(0.7f, edited.material.roughnessFactor) &&
+                    closeTo(0.3f, state.material.metallicFactor))
+        }
+        run {
+            val state = resolveEditorState(null, null, BLANK_MATERIAL_ASSET_ID)
+            val edited = applyEdit(state, MaterialEdit.MetallicFactor(0.5f))
+            check("material-editor: edit on a non-editable face is a no-op",
+                edited == state && edited.dirty.isEmpty() && buildOverrideDocument(edited) == null)
+        }
+        run {
+            val state = resolveEditorState(baseMaterial(), null, materialId)
+            val edited = applyEdit(state, MaterialEdit.Transparency(25f))
+            check("material-editor: transparency round-trips through alpha",
+                closeTo(0.25f, alphaFromTransparency(75f)) &&
+                    closeTo(75f, transparencyFromAlpha(0.25f)) &&
+                    closeTo(1f, alphaFromTransparency(0f)) &&
+                    closeTo(0f, alphaFromTransparency(100f)) &&
+                    closeTo(0.75f, edited.material.baseColor[3]) &&
+                    closeTo(25f, edited.transparency) &&
+                    edited.dirty == setOf(EditorField.BASE_COLOR))
+        }
+        run {
+            val state = resolveEditorState(baseMaterial(), null, materialId)
+            val edited = applyEdit(state, MaterialEdit.BaseColor(floatArrayOf(1f, 0f, 0f)))
+            check("material-editor: base-colour edit keeps alpha",
+                arrEq(floatArrayOf(1f, 0f, 0f, 0.8f), edited.material.baseColor))
+        }
+        run {
+            val state = resolveEditorState(baseMaterial(), null, materialId)
+            check("material-editor: buildOverrideDocument returns null when clean",
+                buildOverrideDocument(state) == null)
+        }
+        run {
+            val override = MaterialOverride(metallicFactor = 0.9f)
+            val state = resolveEditorState(baseMaterial(), override, materialId)
+            val edited = applyEdit(state, MaterialEdit.RoughnessFactor(0.1f))
+            val doc = buildOverrideDocument(edited)
+            check("material-editor: buildOverrideDocument returns the merged doc when dirty",
+                doc != null && closeTo(0.1f, doc.roughnessFactor) &&
+                    closeTo(0.9f, doc.metallicFactor) &&
+                    doc.textures[TextureSlot.BASE_COLOR] == baseTex)
+        }
+        run {
+            val state = resolveEditorState(baseMaterial(), null, materialId)
+            val edited = applyEdit(state, MaterialEdit.BaseColorTexture(null))
+            check("material-editor: clearing a texture removes the slot",
+                edited.material.textures[TextureSlot.BASE_COLOR] == null &&
+                    edited.dirty == setOf(EditorField.BASE_COLOR_TEXTURE))
+        }
+        run {
+            val state = resolveEditorState(baseMaterial(), null, materialId)
+            val edited = applyEdit(state, MaterialEdit.EmissiveTexture(emissiveTex))
+            check("material-editor: setting a texture adds the slot",
+                edited.material.textures[TextureSlot.EMISSIVE] == emissiveTex &&
+                    edited.dirty == setOf(EditorField.EMISSIVE_TEXTURE))
+        }
+        run {
+            val state = resolveEditorState(baseMaterial(), null, materialId)
+            var edited = applyEdit(state, MaterialEdit.DoubleSided(true))
+            edited = applyEdit(edited, MaterialEdit.AlphaMode(AlphaMode.MASK))
+            edited = applyEdit(edited, MaterialEdit.AlphaCutoff(0.3f))
+            check("material-editor: double-sided + alpha-mode + alpha-cutoff edits",
+                edited.material.doubleSided &&
+                    edited.material.alphaMode == AlphaMode.MASK &&
+                    closeTo(0.3f, edited.material.alphaCutoff) &&
+                    edited.dirty == setOf(EditorField.DOUBLE_SIDED, EditorField.ALPHA_MODE, EditorField.ALPHA_CUTOFF))
+        }
+        run {
+            val override = MaterialOverride(
+                transforms = mapOf(TextureSlot.NORMAL to TextureTransform(scaleU = 2f, scaleV = 3f)),
+            )
+            val state = resolveEditorState(baseMaterial(), override, materialId)
+            val edited = applyEdit(state, MaterialEdit.MetallicFactor(0.2f))
+            val doc = buildOverrideDocument(edited)
+            check("material-editor: transforms survive the merge",
+                closeTo(2f, state.material.transforms[TextureSlot.NORMAL]?.scaleU ?: 0f) &&
+                    doc != null &&
+                    closeTo(2f, doc.transforms[TextureSlot.NORMAL]?.scaleU ?: 0f) &&
+                    closeTo(3f, doc.transforms[TextureSlot.NORMAL]?.scaleV ?: 0f))
+        }
+        run {
+            val state = resolveEditorState(baseMaterial(), null, materialId)
+            var edited = applyEdit(state, MaterialEdit.MetallicFactor(2f))
+            val metallicClamped = closeTo(1f, edited.material.metallicFactor)
+            edited = applyEdit(edited, MaterialEdit.RoughnessFactor(-1f))
+            val roughnessClamped = closeTo(0f, edited.material.roughnessFactor)
+            edited = applyEdit(edited, MaterialEdit.AlphaCutoff(5f))
+            check("material-editor: factors are clamped",
+                metallicClamped && roughnessClamped && closeTo(1f, edited.material.alphaCutoff))
+        }
+        run {
+            val state = resolveEditorState(baseMaterial(), null, materialId)
+            var edited = applyEdit(state, MaterialEdit.MetallicFactor(0.5f))
+            edited = applyEdit(edited, MaterialEdit.EmissiveColor(floatArrayOf(0.1f, 0.2f, 0.3f)))
+            check("material-editor: multiple edits accumulate dirty bits",
+                edited.dirty == setOf(EditorField.METALLIC_FACTOR, EditorField.EMISSIVE_COLOR) &&
+                    arrEq(floatArrayOf(0.1f, 0.2f, 0.3f), edited.material.emissive))
+        }
+    }
+
     private fun runMinimapChecks() {
         // T1 — north-up mapping (200 px canvas, span 256 m, self 128,128).
         val t1a = minimapPoint(128.0, 128.0, 192.0, 64.0, 256f, 200)

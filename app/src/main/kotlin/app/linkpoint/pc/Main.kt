@@ -1230,6 +1230,14 @@ class SessionWindow(
         photoToolsPanel = photoTools
         tabs.addTab("Photo tools", photoTools)
 
+        // ---- Material editor tab (mirror cycle 60, Phase 4 shell) -----------
+        // The bridge side of the trunk's live material editor (LLMaterialEditor):
+        // the panel takes object UUID + face by hand — no selection model
+        // exists yet — and live-commits every control change (no Apply
+        // button). The WinUI 3 shell half is a follow-up spec note only
+        // (winui/mirror60-windows-followup.md).
+        tabs.addTab("Material editor", MaterialEditorPanel(session, appScope) { msg -> statusLabel.text = msg })
+
         // ---- Settings tab: animesh (U-58) ---------------------------------------------
         // The bridge app's first Settings tab section. The login form has
         // no start-location control (cycle-1 finding) — that omission is
