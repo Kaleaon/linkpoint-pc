@@ -3848,6 +3848,369 @@ object SelfTest {
         }
         runMirrorCycle70VoiceChecks()
 
+        // ---- Mirror cycle 71: Phase 6 XR seam, step 1 (design §9) ----
+        fun runMirrorCycle71XrChecks() {
+            // A tolerance for double math: goldens below were computed
+            // independently in Python (float64) from the same formulas.
+            fun near(a: Double, b: Double, eps: Double = 1e-9) = kotlin.math.abs(a - b) <= eps
+            fun vecNear(a: XrVec3, b: XrVec3) = near(a.x, b.x) && near(a.y, b.y) && near(a.z, b.z)
+            fun matNear(a: DoubleArray, b: DoubleArray) =
+                a.size == b.size && a.indices.all { near(a[it], b[it]) }
+
+            val identity = XrQuat(0.0, 0.0, 0.0, 1.0)
+            // Identity orientation looks along +X with up +Z: the trunk
+            // orbit camera's convention (WorldRenderer yaw 0 = +X).
+            check(
+                "xr rig: identity quaternion rotates the basis to itself",
+                vecNear(XrCameraRig.rotate(identity, XrVec3(1.0, 0.0, 0.0)), XrVec3(1.0, 0.0, 0.0)) &&
+                    vecNear(XrCameraRig.rotate(identity, XrVec3(0.0, 0.0, 1.0)), XrVec3(0.0, 0.0, 1.0)) &&
+                    vecNear(XrCameraRig.rotate(identity, XrVec3(0.0, 1.0, 0.0)), XrVec3(0.0, 1.0, 0.0)),
+            )
+            // +90 deg about Z (yaw): forward +X -> +Y, up stays +Z,
+            // right +Y -> -X.
+            val yaw90 = XrQuat(0.0, 0.0, kotlin.math.sin(Math.PI / 4), kotlin.math.cos(Math.PI / 4))
+            check(
+                "xr rig: +90deg yaw about Z sends forward +X to +Y and right +Y to -X",
+                vecNear(XrCameraRig.rotate(yaw90, XrVec3(1.0, 0.0, 0.0)), XrVec3(0.0, 1.0, 0.0)) &&
+                    vecNear(XrCameraRig.rotate(yaw90, XrVec3(0.0, 0.0, 1.0)), XrVec3(0.0, 0.0, 1.0)) &&
+                    vecNear(XrCameraRig.rotate(yaw90, XrVec3(0.0, 1.0, 0.0)), XrVec3(-1.0, 0.0, 0.0)),
+            )
+            // +90 deg about Y: forward +X -> -Z, up +Z -> +X, right stays +Y.
+            val pitch90 = XrQuat(0.0, kotlin.math.sin(Math.PI / 4), 0.0, kotlin.math.cos(Math.PI / 4))
+            check(
+                "xr rig: +90deg about Y sends forward +X to -Z and up +Z to +X",
+                vecNear(XrCameraRig.rotate(pitch90, XrVec3(1.0, 0.0, 0.0)), XrVec3(0.0, 0.0, -1.0)) &&
+                    vecNear(XrCameraRig.rotate(pitch90, XrVec3(0.0, 0.0, 1.0)), XrVec3(1.0, 0.0, 0.0)) &&
+                    vecNear(XrCameraRig.rotate(pitch90, XrVec3(0.0, 1.0, 0.0)), XrVec3(0.0, 1.0, 0.0)),
+            )
+            // +90 deg about X (roll): forward stays +X, up +Z -> -Y,
+            // right +Y -> +Z.
+            val roll90 = XrQuat(kotlin.math.sin(Math.PI / 4), 0.0, 0.0, kotlin.math.cos(Math.PI / 4))
+            check(
+                "xr rig: +90deg about X sends up +Z to -Y and right +Y to +Z",
+                vecNear(XrCameraRig.rotate(roll90, XrVec3(1.0, 0.0, 0.0)), XrVec3(1.0, 0.0, 0.0)) &&
+                    vecNear(XrCameraRig.rotate(roll90, XrVec3(0.0, 0.0, 1.0)), XrVec3(0.0, -1.0, 0.0)) &&
+                    vecNear(XrCameraRig.rotate(roll90, XrVec3(0.0, 1.0, 0.0)), XrVec3(0.0, 0.0, 1.0)),
+            )
+
+            // Identity head at the origin, default IPD 0.064: left eye
+            // (0,-0.032,0), right eye (0,+0.032,0); targets one metre
+            // forward of each eye; up is +Z for both.
+            val (leftId, rightId) = XrCameraRig.eyeViews(XrVec3(0.0, 0.0, 0.0), identity)
+            check(
+                "xr rig: identity head splits the default IPD along +-Y with +X targets and +Z up",
+                vecNear(leftId.eye, XrVec3(0.0, -0.032, 0.0)) &&
+                    vecNear(leftId.target, XrVec3(1.0, -0.032, 0.0)) &&
+                    vecNear(leftId.up, XrVec3(0.0, 0.0, 1.0)) &&
+                    vecNear(rightId.eye, XrVec3(0.0, 0.032, 0.0)) &&
+                    vecNear(rightId.target, XrVec3(1.0, 0.032, 0.0)) &&
+                    vecNear(rightId.up, XrVec3(0.0, 0.0, 1.0)),
+            )
+            // Yawed head at (1,2,3): right is -X, so the left eye sits
+            // at +0.032 in X and the right eye at -0.032; both targets
+            // step one metre along the yawed forward (+Y).
+            val (leftYaw, rightYaw) = XrCameraRig.eyeViews(XrVec3(1.0, 2.0, 3.0), yaw90)
+            check(
+                "xr rig: yawed head splits the IPD along the rotated right axis with rotated targets",
+                vecNear(leftYaw.eye, XrVec3(1.032, 2.0, 3.0)) &&
+                    vecNear(leftYaw.target, XrVec3(1.032, 3.0, 3.0)) &&
+                    vecNear(leftYaw.up, XrVec3(0.0, 0.0, 1.0)) &&
+                    vecNear(rightYaw.eye, XrVec3(0.968, 2.0, 3.0)) &&
+                    vecNear(rightYaw.target, XrVec3(0.968, 3.0, 3.0)) &&
+                    vecNear(rightYaw.up, XrVec3(0.0, 0.0, 1.0)),
+            )
+            // Zero IPD collapses both eyes onto the head; a custom IPD
+            // splits by exactly that width.
+            val (leftZero, rightZero) = XrCameraRig.eyeViews(XrVec3(5.0, 6.0, 7.0), identity, 0.0)
+            val (leftWide, rightWide) = XrCameraRig.eyeViews(XrVec3(5.0, 6.0, 7.0), identity, 0.1)
+            check(
+                "xr rig: zero IPD collapses both eyes onto the head and a 0.1 IPD splits by 0.1",
+                leftZero.eye == XrVec3(5.0, 6.0, 7.0) && rightZero.eye == XrVec3(5.0, 6.0, 7.0) &&
+                    vecNear(leftWide.eye, XrVec3(5.0, 5.95, 7.0)) &&
+                    vecNear(rightWide.eye, XrVec3(5.0, 6.05, 7.0)),
+            )
+            check(
+                "xr rig: a negative IPD is rejected, not silently mirrored",
+                try {
+                    XrCameraRig.eyeViews(XrVec3(0.0, 0.0, 0.0), identity, -0.064)
+                    false
+                } catch (_: IllegalArgumentException) {
+                    true
+                },
+            )
+
+            // Flat mode: both eyes ARE the orbit camera's triple —
+            // XR as a second presentation of the one world.
+            val orbitEye = XrVec3(10.0, -20.0, 5.0)
+            val orbitTarget = XrVec3(0.0, 0.0, 1.5)
+            val orbitUp = XrVec3(0.0, 0.0, 1.0)
+            val (flatLeft, flatRight) = XrCameraRig.flatEyeViews(orbitEye, orbitTarget, orbitUp)
+            check(
+                "xr rig: flat mode gives both eyes the orbit camera eye/target/up unchanged",
+                flatLeft == XrEyeView(orbitEye, orbitTarget, orbitUp) &&
+                    flatRight == XrEyeView(orbitEye, orbitTarget, orbitUp),
+            )
+
+            // Projection goldens (row-major, OpenGL clip): symmetric
+            // 60 deg vertical, 16:9, near 0.1, far 100.
+            val sym = XrCameraRig.symmetricProjection(60.0, 16.0 / 9.0, 0.1, 100.0)
+            check(
+                "xr rig: symmetric 60deg 16:9 projection matches the frustum golden",
+                matNear(
+                    sym,
+                    doubleArrayOf(
+                        0.974278579257, 0.0, 0.0, 0.0,
+                        0.0, 1.73205080757, 0.0, 0.0,
+                        0.0, 0.0, -1.002002002, -0.2002002002,
+                        0.0, 0.0, -1.0, 0.0,
+                    ),
+                ),
+            )
+            // The same frustum through fovToProjection directly: the
+            // symmetric helper must agree with the asymmetric path.
+            val symViaFov = XrCameraRig.fovToProjection(
+                angleLeft = -kotlin.math.atan(kotlin.math.tan(Math.toRadians(30.0)) * 16.0 / 9.0),
+                angleRight = kotlin.math.atan(kotlin.math.tan(Math.toRadians(30.0)) * 16.0 / 9.0),
+                angleUp = Math.toRadians(30.0),
+                angleDown = Math.toRadians(-30.0),
+                near = 0.1,
+                far = 100.0,
+            )
+            check(
+                "xr rig: fovToProjection reproduces the symmetric 60deg frustum",
+                matNear(sym, symViaFov),
+            )
+            // Asymmetric, centred: L-40 R40 U35 D-35, near 0.1, far 100.
+            val asym = XrCameraRig.fovToProjection(
+                Math.toRadians(-40.0), Math.toRadians(40.0),
+                Math.toRadians(35.0), Math.toRadians(-35.0), 0.1, 100.0,
+            )
+            check(
+                "xr rig: centred asymmetric frustum matches the golden (zero off-centre terms)",
+                matNear(
+                    asym,
+                    doubleArrayOf(
+                        1.19175359259, 0.0, 0.0, 0.0,
+                        0.0, 1.42814800674, 0.0, 0.0,
+                        0.0, 0.0, -1.002002002, -0.2002002002,
+                        0.0, 0.0, -1.0, 0.0,
+                    ),
+                ),
+            )
+            // Asymmetric, off-centre: L-30 R50 U40 D-20 — the
+            // off-centre terms [2] and [6] must be non-zero.
+            val asymOff = XrCameraRig.fovToProjection(
+                Math.toRadians(-30.0), Math.toRadians(50.0),
+                Math.toRadians(40.0), Math.toRadians(-20.0), 0.1, 100.0,
+            )
+            check(
+                "xr rig: off-centre asymmetric frustum matches the golden incl. off-centre terms",
+                matNear(
+                    asymOff,
+                    doubleArrayOf(
+                        1.13051587485, 0.0, 0.347296355334, 0.0,
+                        0.0, 1.66241384432, 0.394930843635, 0.0,
+                        0.0, 0.0, -1.002002002, -0.2002002002,
+                        0.0, 0.0, -1.0, 0.0,
+                    ),
+                ),
+            )
+            // Clip-convention spot check on the symmetric matrix:
+            // eye-space z = -near maps to NDC z -1, z = -far to +1.
+            fun ndcZ(m: DoubleArray, z: Double): Double {
+                val clipZ = m[10] * z + m[11]
+                val clipW = m[14] * z
+                return clipZ / clipW
+            }
+            check(
+                "xr rig: projection maps near to NDC -1 and far to NDC +1 (OpenGL clip)",
+                near(ndcZ(sym, -0.1), -1.0) && near(ndcZ(sym, -100.0), 1.0),
+            )
+            // Degenerate frustums are rejected, not rendered.
+            check(
+                "xr rig: non-positive near, far <= near, and inverted angles are rejected",
+                listOf(
+                    { XrCameraRig.fovToProjection(-0.5, 0.5, 0.5, -0.5, 0.0, 100.0) },
+                    { XrCameraRig.fovToProjection(-0.5, 0.5, 0.5, -0.5, 0.1, 0.1) },
+                    { XrCameraRig.fovToProjection(0.5, -0.5, 0.5, -0.5, 0.1, 100.0) },
+                    { XrCameraRig.fovToProjection(-0.5, 0.5, -0.5, 0.5, 0.1, 100.0) },
+                    { XrCameraRig.symmetricProjection(0.0, 16.0 / 9.0, 0.1, 100.0) },
+                    { XrCameraRig.symmetricProjection(60.0, 0.0, 0.1, 100.0) },
+                ).all {
+                    try {
+                        it()
+                        false
+                    } catch (_: IllegalArgumentException) {
+                        true
+                    }
+                },
+            )
+
+            // ---- Session state machine: the full legal/illegal edge table ----
+            // Drive a fresh controller into each state, then try every
+            // transition and require exactly the legal ones to succeed.
+            fun driveTo(state: XrSessionState): XrSessionController {
+                val c = XrSessionController()
+                when (state) {
+                    XrSessionState.IDLE -> Unit
+                    XrSessionState.PROBING -> c.beginProbe()
+                    XrSessionState.READY -> {
+                        c.beginProbe()
+                        c.probeSucceeded()
+                    }
+                    XrSessionState.SESSION_RUNNING -> {
+                        c.beginProbe()
+                        c.probeSucceeded()
+                        c.startSession()
+                    }
+                    XrSessionState.SESSION_STOPPED -> {
+                        c.beginProbe()
+                        c.probeSucceeded()
+                        c.startSession()
+                        c.stopSession()
+                    }
+                    XrSessionState.NO_RUNTIME -> {
+                        c.beginProbe()
+                        c.probeFailed()
+                    }
+                    XrSessionState.ERROR -> c.fail()
+                }
+                check("xr session: driveTo lands in $state", c.state == state)
+                return c
+            }
+            fun tryEdge(c: XrSessionController, name: String): Boolean = try {
+                when (name) {
+                    "beginProbe" -> c.beginProbe()
+                    "probeSucceeded" -> c.probeSucceeded()
+                    "probeFailed" -> c.probeFailed()
+                    "startSession" -> c.startSession()
+                    "stopSession" -> c.stopSession()
+                    "reset" -> c.reset()
+                    else -> error("unknown edge $name")
+                }
+                true
+            } catch (_: IllegalStateException) {
+                false
+            }
+            val legalEdges: Map<XrSessionState, Set<String>> = mapOf(
+                XrSessionState.IDLE to setOf("beginProbe"),
+                XrSessionState.PROBING to setOf("probeSucceeded", "probeFailed"),
+                XrSessionState.READY to setOf("startSession"),
+                XrSessionState.SESSION_RUNNING to setOf("stopSession"),
+                XrSessionState.SESSION_STOPPED to setOf("reset"),
+                XrSessionState.NO_RUNTIME to setOf("reset"),
+                XrSessionState.ERROR to setOf(),
+            )
+            val allEdges = listOf(
+                "beginProbe", "probeSucceeded", "probeFailed",
+                "startSession", "stopSession", "reset",
+            )
+            var edgesOk = true
+            for ((state, legal) in legalEdges) {
+                for (edge in allEdges) {
+                    val c = driveTo(state)
+                    val ok = tryEdge(c, edge)
+                    val expected = edge in legal
+                    if (ok != expected) edgesOk = false
+                    // A legal edge must land in the state §9 names.
+                    if (expected) {
+                        val landed = when (edge) {
+                            "beginProbe" -> XrSessionState.PROBING
+                            "probeSucceeded" -> XrSessionState.READY
+                            "probeFailed" -> XrSessionState.NO_RUNTIME
+                            "startSession" -> XrSessionState.SESSION_RUNNING
+                            "stopSession" -> XrSessionState.SESSION_STOPPED
+                            "reset" -> XrSessionState.IDLE
+                            else -> error("unknown edge $edge")
+                        }
+                        if (c.state != landed) edgesOk = false
+                    } else if (c.state != state) {
+                        // An illegal edge must not move the machine.
+                        edgesOk = false
+                    }
+                }
+            }
+            check(
+                "xr session: every legal edge succeeds to the named state and every illegal edge throws without moving",
+                edgesOk,
+            )
+            // The happy path end to end, then reset back to IDLE.
+            val happy = XrSessionController()
+            happy.beginProbe()
+            happy.probeSucceeded()
+            happy.startSession()
+            happy.stopSession()
+            happy.reset()
+            check(
+                "xr session: IDLE->PROBING->READY->RUNNING->STOPPED->IDLE completes and resets",
+                happy.state == XrSessionState.IDLE,
+            )
+            // The probe-failure path: PROBING -> NO_RUNTIME -> IDLE.
+            val noRuntime = XrSessionController()
+            noRuntime.beginProbe()
+            noRuntime.probeFailed()
+            val noRuntimeTerminal = noRuntime.state == XrSessionState.NO_RUNTIME
+            noRuntime.reset()
+            check(
+                "xr session: PROBING->NO_RUNTIME is the probe-failure terminal and reset returns to IDLE",
+                noRuntimeTerminal && noRuntime.state == XrSessionState.IDLE,
+            )
+            // ERROR is reachable from any state, including mid-session
+            // and from IDLE; fail() from ERROR stays in ERROR.
+            val errorFromIdle = XrSessionController().also { it.fail() }
+            val errorFromRunning = XrSessionController().also {
+                it.beginProbe()
+                it.probeSucceeded()
+                it.startSession()
+                it.fail()
+            }
+            errorFromIdle.fail()
+            check(
+                "xr session: fail() reaches ERROR from IDLE and from RUNNING, and stays in ERROR",
+                errorFromIdle.state == XrSessionState.ERROR &&
+                    errorFromRunning.state == XrSessionState.ERROR,
+            )
+            // ERROR is terminal in §9: reset from ERROR throws (O-XR-1
+            // — if the trunk lands a recovery edge, cycle 72 adopts it).
+            check(
+                "xr session: reset from ERROR throws (no recovery edge in design §9)",
+                try {
+                    errorFromIdle.reset()
+                    false
+                } catch (_: IllegalStateException) {
+                    true
+                },
+            )
+
+            // ---- Runtime probe: the shipped stub is the honest degrade ----
+            val probeResult = NoRuntimeXrProbe.probe()
+            check(
+                "xr probe: shipped probe returns Absent with the oracle's line and a null XrResult (no native probe ran)",
+                probeResult is XrProbeResult.Absent &&
+                    probeResult.reason == "No XR runtime found on this device" &&
+                    probeResult.xrResult == null,
+            )
+            // The three result shapes are distinct values, not aliases.
+            val present = XrProbeResult.Present("Test Runtime 1.0")
+            val absentWithCode = XrProbeResult.Absent("No runtime", -1000)
+            val loaderMissing = XrProbeResult.LoaderMissing("openxr_loader missing")
+            check(
+                "xr probe: Present / Absent / LoaderMissing are distinct shapes with their payloads intact",
+                present.runtimeName == "Test Runtime 1.0" &&
+                    absentWithCode.xrResult == -1000 &&
+                    loaderMissing.reason == "openxr_loader missing" &&
+                    present != absentWithCode && absentWithCode != loaderMissing,
+            )
+            // The seam owns no native handle: constructing the rig and
+            // the controller loads nothing and touches no device.
+            check(
+                "xr seam: rig + controller construct with no native handle and no device touch",
+                XrSessionController().state == XrSessionState.IDLE &&
+                    XrCameraRig.DEFAULT_IPD_METRES == 0.064,
+            )
+        }
+        runMirrorCycle71XrChecks()
+
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the
