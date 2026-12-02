@@ -4678,6 +4678,7 @@ object SelfTest {
         runMinimapChecks()
         runGlowChecks()
         runU65Checks()
+        runAssetBlacklistChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -4688,6 +4689,81 @@ object SelfTest {
             1
         }
     }
+    /** The U-51 checks (mirror cycle 50) — the Asset Blacklist manager
+     * + the Area Search blacklist/teleport actions + the Pass-1
+     * isHidden enforcement hookup. Pure helpers + the per-account
+     * store only (a temp dir, deleted after); the panels themselves
+     * are compile-verified and their live behaviour is Joe-gated. */
+    private fun runAssetBlacklistChecks() {
+        val meshId = Uuid.fromString("dddddddd-dddd-dddd-dddd-dddddddddd01")
+        val texId = Uuid.fromString("dddddddd-dddd-dddd-dddd-dddddddddd02")
+        val matId = Uuid.fromString("dddddddd-dddd-dddd-dddd-dddddddddd03")
+        val sndId = Uuid.fromString("dddddddd-dddd-dddd-dddd-dddddddddd04")
+        val objId = Uuid.fromString("dddddddd-dddd-dddd-dddd-dddddddddd05")
+
+        check("blacklist file: per-account name uses the shared slug",
+            blacklistFileName("agni", "Lyra Sunspire") == "asset-blacklist-agni-lyra-sunspire.txt" &&
+                blacklistFileName("agni", "") == "asset-blacklist-agni-unknown.txt")
+        val meshObj = app.linkpoint.core.scene.SimObject(
+            42, objId,
+            sculpt = app.linkpoint.core.scene.SculptInfo(meshId, 5),
+            textures = app.linkpoint.core.scene.TextureEntry(
+                app.linkpoint.core.scene.FaceAppearance(texId, floatArrayOf(1f, 1f, 1f, 1f), 1f, 1f, 0f),
+                emptyMap(),
+            ),
+            materialIds = mapOf(0 to matId),
+            sound = app.linkpoint.core.scene.ObjectSound(sndId, 1f, 0, 0f),
+        )
+        check("blacklist pick: sculpt/mesh first, ahead of texture, material and sound",
+            firstBlacklistCandidate(meshObj) == meshId)
+        val texOnlyObj = app.linkpoint.core.scene.SimObject(
+            43, objId,
+            textures = app.linkpoint.core.scene.TextureEntry(
+                app.linkpoint.core.scene.FaceAppearance(texId, floatArrayOf(1f, 1f, 1f, 1f), 1f, 1f, 0f),
+                emptyMap(),
+            ),
+            sound = app.linkpoint.core.scene.ObjectSound(sndId, 1f, 0, 0f),
+        )
+        check("blacklist pick: texture next when there is no sculpt/mesh",
+            firstBlacklistCandidate(texOnlyObj) == texId)
+        val soundOnlyObj = app.linkpoint.core.scene.SimObject(
+            44, objId, sound = app.linkpoint.core.scene.ObjectSound(sndId, 1f, 0, 0f),
+        )
+        check("blacklist pick: a sound asset is never a candidate — blacklisting hides, it does not mute",
+            firstBlacklistCandidate(soundOnlyObj) == null)
+        check("blacklist pick: an object with no assets has no candidate",
+            firstBlacklistCandidate(app.linkpoint.core.scene.SimObject(45, objId)) == null)
+        val hit = app.linkpoint.core.scene.AreaHit(meshObj, null, 12.34f, null)
+        check("area line: blacklisted marker appended, derendered marker kept separate",
+            areaHitLine(hit, derendered = false, blacklisted = true).endsWith("(blacklisted)") &&
+                areaHitLine(hit, derendered = true, blacklisted = false).endsWith("(derendered)") &&
+                areaHitLine(hit, derendered = false, blacklisted = false) == "Object 42 — 12.3 m")
+        // The per-account file round-trip (temp dir, deleted after):
+        // the core's line format survives a shell save + load, a
+        // missing file reads null (first run), and a foreign
+        // (Firestorm-XML-shaped) file yields an empty set, not an error.
+        val dir = java.nio.file.Files.createTempDirectory("lp-u51-").toFile()
+        try {
+            val list = app.linkpoint.core.scene.AssetBlacklist()
+            list.add(texId); list.add(meshId)
+            val text = list.serialize()
+            check("blacklist file: the core's serialised form carries the v1 header and sorted ids",
+                text.startsWith("# linkpoint-asset-blacklist v1\n") &&
+                    text.indexOf(meshId.toString()) < text.indexOf(texId.toString()))
+            AssetBlacklistStore.blacklistFile("agni", "Lyra Sunspire", dir).writeText(text)
+            val back = AssetBlacklistStore.readText("agni", "Lyra Sunspire", dir)
+            val restored = app.linkpoint.core.scene.AssetBlacklist.deserialize(back ?: "")
+            check("blacklist file: save + load round-trips the set",
+                restored.snapshot().toSet() == setOf(meshId, texId))
+            check("blacklist file: a missing file reads null — the normal first-run state",
+                AssetBlacklistStore.readText("agni", "Nobody Here", dir) == null)
+            check("blacklist file: a foreign file yields an empty set, never an error",
+                app.linkpoint.core.scene.AssetBlacklist.deserialize("<llsd><map></map></llsd>").snapshot().isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     /** The U-79 checks (mirror cycle 44) — the live minimap + waypoint
      * slot in bridge form. Pure functions + the per-account waypoint
      * store only; the panel itself is compile-verified and its live

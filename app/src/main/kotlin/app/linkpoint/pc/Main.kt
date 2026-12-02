@@ -603,6 +603,7 @@ class SessionWindow(
     private var searchPanel: SearchPanel? = null
     private var profilePanel: ProfilePanel? = null
     private var areaSearchPanel: AreaSearchPanel? = null
+    private var assetBlacklistPanel: AssetBlacklistPanel? = null
     private var profileTabIndex = -1
 
     // 3D view tab (Milestone 3): created in show(), stopped on logout/close.
@@ -1115,9 +1116,26 @@ class SessionWindow(
         tabs.addTab("Search", search)
         tabs.addTab("Profile", profile)
         profileTabIndex = tabs.indexOfTab("Profile")
-        val areaSearch = AreaSearchPanel(session) { msg -> statusLabel.text = msg }
+        val areaSearch = AreaSearchPanel(
+            session,
+            { msg -> statusLabel.text = msg },
+            onBlacklistChanged = { assetBlacklistPanel?.refresh() },
+            gridKey = gridKey,
+            username = AppConfig.load().username,
+        )
         areaSearchPanel = areaSearch
         tabs.addTab("Area search", areaSearch)
+        // ---- Asset Blacklist manager (U-51) -----------------------------------------
+        // The permanent half of the hiding pair, per account (the core owns
+        // the set + line format; this tab owns the file). The WinUI 3
+        // native shell has no search home yet — this tab is the parity
+        // reference for it, no second UI built.
+        val blacklistAccount = AppConfig.load()
+        val assetBlacklist = AssetBlacklistPanel(
+            session, gridKey, blacklistAccount.username,
+        ) { msg -> statusLabel.text = msg }
+        assetBlacklistPanel = assetBlacklist
+        tabs.addTab("Blacklist", assetBlacklist)
 
         // ---- Settings tab: animesh (U-58) ---------------------------------------------
         // The bridge app's first Settings tab section. The login form has
@@ -2124,6 +2142,14 @@ class SessionWindow(
         appScope.launch {
             try {
                 session.connect(loginResult)
+                // U-51: the permanent Asset Blacklist loads AFTER login,
+                // from the shell's per-account file (connect() clears the
+                // properties store + derender store, never the blacklist
+                // — the core's rule; the shell owns the file). A missing
+                // file is the normal first-run state: an empty set.
+                val blacklistAccount = AppConfig.load()
+                AssetBlacklistStore.loadInto(session, gridKey, blacklistAccount.username)
+                SwingUtilities.invokeLater { assetBlacklistPanel?.refresh() }
                 macroConsolePanel?.runAutomationFile()
             } catch (e: Exception) {
                 SwingUtilities.invokeLater {

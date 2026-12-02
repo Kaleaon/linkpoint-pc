@@ -160,9 +160,10 @@ fun pickDetailText(detail: ProfilePickDetail): String {
 /**
  * One area-search row: the object's name once its properties arrived
  * (else its local id), the owner when known, the distance when known,
- * and a derendered marker driven by the session's derender set.
+ * and a derendered / blacklisted marker driven by the session's
+ * derender set and Asset Blacklist.
  */
-fun areaHitLine(hit: AreaHit, derendered: Boolean): String {
+fun areaHitLine(hit: AreaHit, derendered: Boolean, blacklisted: Boolean = false): String {
     val name = hit.properties?.name?.takeIf { it.isNotBlank() }
         ?: "Object ${hit.obj.localId}"
     val owner = hit.ownerName ?: hit.properties?.ownerId?.toString()
@@ -170,6 +171,7 @@ fun areaHitLine(hit: AreaHit, derendered: Boolean): String {
     if (owner != null) out.append(" — owner ").append(owner)
     if (hit.distance != null) out.append(" — ").append("%.1f".format(hit.distance)).append(" m")
     if (derendered) out.append(" (derendered)")
+    if (blacklisted) out.append(" (blacklisted)")
     return out.toString()
 }
 
@@ -498,10 +500,18 @@ class ProfilePanel(
  * properties for the whole region (the core's rule), so its rows may
  * show local ids until "Load names" fetches the visible rows'
  * properties on demand — the same on-demand fetch Firestorm does.
+ * Blacklist blacklists the hit's first candidate asset (sculpt/mesh
+ * first, per the core's order) permanently and saves the per-account
+ * file at once; Teleport to moves the avatar to the hit's world
+ * position in the current region. [onBlacklistChanged] fires after a
+ * blacklist action so the Asset Blacklist manager tab can re-read.
  */
 class AreaSearchPanel(
     private val session: ViewerSession,
     private val onStatus: (String) -> Unit = {},
+    private val onBlacklistChanged: () -> Unit = {},
+    private val gridKey: String = "",
+    private val username: String = "",
 ) : JPanel(BorderLayout()) {
 
     private val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -514,6 +524,8 @@ class AreaSearchPanel(
     private val loadNamesButton = JButton("Load names")
     private val derenderButton = JButton("Derender")
     private val restoreButton = JButton("Restore")
+    private val blacklistButton = JButton("Blacklist asset")
+    private val teleportButton = JButton("Teleport to")
     private val resultModel = DefaultListModel<String>()
     private val resultList = JList(resultModel)
     private val statusLabel = JLabel("Search the objects in this region.")
@@ -539,6 +551,8 @@ class AreaSearchPanel(
         buttons.add(loadNamesButton)
         buttons.add(derenderButton)
         buttons.add(restoreButton)
+        buttons.add(blacklistButton)
+        buttons.add(teleportButton)
         val north = JPanel(BorderLayout())
         north.add(form, BorderLayout.CENTER)
         north.add(buttons, BorderLayout.SOUTH)
@@ -550,6 +564,8 @@ class AreaSearchPanel(
         loadNamesButton.isEnabled = false
         derenderButton.isEnabled = false
         restoreButton.isEnabled = false
+        blacklistButton.isEnabled = false
+        teleportButton.isEnabled = false
         resultList.addListSelectionListener { e ->
             if (!e.valueIsAdjusting) updateActionButtons()
         }
@@ -569,6 +585,48 @@ class AreaSearchPanel(
             renderHits()
             onStatus("Object restored")
         }
+        blacklistButton.addActionListener {
+            val hit = selectedHit() ?: return@addActionListener
+            val assetId = firstBlacklistCandidate(hit.obj)
+            if (assetId == null) {
+                statusLabel.text = "This object has no black-listable assets."
+                return@addActionListener
+            }
+            session.blacklistAsset(assetId)
+            AssetBlacklistStore.save(session, gridKey, username)
+            renderHits()
+            onBlacklistChanged()
+            statusLabel.text = "Blacklisted asset $assetId — objects made of it stay hidden."
+            onStatus("Blacklisted asset $assetId")
+        }
+        teleportButton.addActionListener {
+            val hit = selectedHit() ?: return@addActionListener
+            val region = session.region.value?.name
+            val pos = session.scene.worldTransform(hit.obj)?.first
+            if (region == null) {
+                statusLabel.text = "No region yet — teleport is unavailable."
+                return@addActionListener
+            }
+            if (pos == null) {
+                statusLabel.text = "This object's position is unknown — cannot teleport to it."
+                return@addActionListener
+            }
+            teleportButton.isEnabled = false
+            statusLabel.text = "Teleporting to ${region} (${pos.x.toInt()}, ${pos.y.toInt()}, ${pos.z.toInt()})…"
+            panelScope.launch {
+                try {
+                    session.teleport(region, pos.x, pos.y, pos.z)
+                    SwingUtilities.invokeLater {
+                        statusLabel.text = "Teleporting to ${region} (${pos.x.toInt()}, ${pos.y.toInt()}, ${pos.z.toInt()})."
+                    }
+                } catch (e: Exception) {
+                    SwingUtilities.invokeLater {
+                        statusLabel.text = "Teleport failed: ${e.message ?: e.javaClass.simpleName}"
+                        teleportButton.isEnabled = true
+                    }
+                }
+            }
+        }
     }
 
     private fun selectedHit(): AreaHit? = hits.getOrNull(resultList.selectedIndex)
@@ -578,6 +636,8 @@ class AreaSearchPanel(
         val fullId = hit?.obj?.fullId
         derenderButton.isEnabled = fullId != null && !session.isDerendered(fullId)
         restoreButton.isEnabled = fullId != null && session.isDerendered(fullId)
+        blacklistButton.isEnabled = hit != null && firstBlacklistCandidate(hit.obj) != null
+        teleportButton.isEnabled = hit != null
     }
 
     private fun currentQuery(): AreaQuery = AreaQuery(
@@ -649,7 +709,8 @@ class AreaSearchPanel(
         resultModel.clear()
         hits.forEach { hit ->
             val derendered = hit.obj.fullId?.let { session.isDerendered(it) } ?: false
-            resultModel.addElement(areaHitLine(hit, derendered))
+            val blacklisted = session.isHidden(hit.obj) && !derendered
+            resultModel.addElement(areaHitLine(hit, derendered, blacklisted))
         }
         if (selectedId != null) {
             val idx = hits.indexOfFirst { it.obj.fullId == selectedId }

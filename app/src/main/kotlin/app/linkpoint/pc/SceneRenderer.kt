@@ -112,6 +112,7 @@ class SceneRenderer(
     private var skippedByCap = 0
     private var skippedParticles = 0
     private var skippedGrass = 0
+    private var skippedHidden = 0
 
     /**
      * Punctual lights (design §6, E-3): the shell-side registry — the
@@ -850,6 +851,7 @@ class SceneRenderer(
         val regionName = session.region.value?.name ?: "…"
         lastStats = "Region $regionName — ${items.size} objects in view set" +
             (if (skippedByCap > 0) " ($skippedByCap beyond the draw cap)" else "") +
+            (if (skippedHidden > 0) " ($skippedHidden hidden: derendered/blacklisted)" else "") +
             (if (lightObjects > 0) ", $lightObjects carry a light block" else "") +
             // Filament lights (E-3 renderer remainder, mirror cycle 19):
             // the entity-sync count, spec-only in the bridge — 0 until
@@ -914,12 +916,16 @@ class SceneRenderer(
         itemsVersion = store.version
         val snapshot = store.snapshot()
         val all = ArrayList<Item>()
-        skippedParticles = 0; skippedGrass = 0
+        skippedParticles = 0; skippedGrass = 0; skippedHidden = 0
         for (o in snapshot) {
             when (o.pcode) {
                 PCode.PARTICLE_SYSTEM -> { skippedParticles++; continue }
                 PCode.GRASS -> { skippedGrass++; continue }
             }
+            // U-51 Pass-1 enforcement: the core's isHidden predicate
+            // (session derender OR any candidate asset blacklisted) —
+            // the draw list skips the object entirely, HUDs included.
+            if (session.isHidden(o)) { skippedHidden++; continue }
             val wt = store.worldTransform(o) ?: continue
             all += Item(o, wt.first, wt.second)
         }
