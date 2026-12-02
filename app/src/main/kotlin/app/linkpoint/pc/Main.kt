@@ -70,6 +70,31 @@ fun gridForSelection(label: String?, customUrl: String): Grid = when (label) {
 
 fun platformVersion(): String = "${System.getProperty("os.name")} ${System.getProperty("os.version")}".trim()
 
+/**
+ * The bridge's coroutine scope — process-lifetime, built directly in Kotlin.
+ *
+ * Mirror cycle 42 — linkpointMainScope() adoption: the Windows bridge does
+ * NOT need the base helper (linkpoint-base f251ca87, ShellScope.kt). That
+ * helper exists only for shells that cannot construct a CoroutineScope
+ * themselves (the Apple shell, from Swift); its own KDoc says
+ * "Android/Windows shells running Kotlin call MainScope() directly and do
+ * not need this."
+ *
+ * Two bridge specifics, pinned here so a future edit does not "fix" them:
+ * (1) This is NOT literally MainScope(): MainScope() is
+ * CoroutineScope(SupervisorJob() + Dispatchers.Main), and the Swing/JVM
+ * bridge has no Main dispatcher (no kotlinx-coroutines-swing) —
+ * Dispatchers.Default is the honest equivalent, and every launch in the
+ * bridge is already written against it. (2) This scope is NEVER cancelled:
+ * it is process-lifetime and shared across logins — each login builds a
+ * fresh ViewerSession on this same scope (Main.kt:472), and session teardown
+ * is ViewerSession.logout() -> teardown() cancelling its own tracked jobs
+ * (jobs / circuitJobs / capsJob / directorTicker) and closing the circuit,
+ * never a scope cancellation. Cancelling appScope on logout would break
+ * the next login's session. Per-panel scopes (Inventory / Search /
+ * VoicePanel) are separate and ARE cancelled on panel stop.
+ * Selftest: runSessionScopeChecks() in SelfTest.kt pins the rule.
+ */
 private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 private val http = UrlConnectionHttp()
 

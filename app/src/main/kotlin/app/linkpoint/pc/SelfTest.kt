@@ -33,6 +33,7 @@ import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.model.NearbyAvatar
 import app.linkpoint.core.model.PendingOffer
 import app.linkpoint.core.ViewerSession
+import app.linkpoint.core.model.ConnectionState
 import app.linkpoint.core.mode.CameraOffset
 import app.linkpoint.core.mode.TextModeSettings
 import app.linkpoint.core.net.Http
@@ -99,6 +100,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
@@ -2119,6 +2122,10 @@ object SelfTest {
                 parseCameraOffset("1, 2") == null)
         check("camera: FoV helper converts 60 degrees to the preset radians",
             u61close(fovDegrees(1.047197551f), 60f, 1e-3f))
+
+        // Mirror cycle 42 — session-scope rule checks live in
+        // runSessionScopeChecks() below (same 64 KB reason as the rest).
+        runSessionScopeChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
@@ -5980,6 +5987,61 @@ object SelfTest {
      * landed (MethodTooLargeException on SelfTest.run, Dec 1 2026).
      * Same 21 checks, same vectors; run() calls this in place.
      */
+    /**
+     * Mirror cycle 42 — linkpointMainScope() adoption: the Windows bridge
+     * does NOT need the base helper (linkpoint-base f251ca87, ShellScope.kt
+     * — for shells that cannot construct a CoroutineScope themselves; the
+     * Apple shell from Swift). The bridge builds its scope directly in
+     * Kotlin (Main.kt:73 — CoroutineScope(SupervisorJob() +
+     * Dispatchers.Default); NOT literally MainScope(), which needs a Main
+     * dispatcher the Swing/JVM bridge does not have). These checks pin the
+     * rule on scopes built the same way, since appScope itself is
+     * file-private to Main.kt:
+     * (1) two ViewerSessions share one scope — the bridge's re-login shape
+     * (a fresh SessionWindow per login on the same appScope);
+     * (2) logout() leaves the shared scope active — teardown cancels the
+     * session's own tracked jobs, never the scope;
+     * (3) a failing child does not kill a SupervisorJob scope;
+     * (4) cancelling a panel-style scope leaves the session scope alone.
+     * Honest limit: logout() on a never-connected session returns early
+     * (ViewerSession.kt:5087), so check (2) pins the API contract only —
+     * the full teardown (tracked-job cancellation) runs only on a live
+     * session and is Joe-gated live proof. No network is touched here.
+     */
+    private fun runSessionScopeChecks() {
+        val stubHttp = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                throw UnsupportedOperationException("selftest stub — no network")
+            override suspend fun post(
+                url: String, body: ByteArray, contentType: String,
+                headers: Map<String, String>, timeoutMs: Int,
+            ): HttpResponse = throw UnsupportedOperationException("selftest stub — no network")
+        }
+        // (1) One scope, two sessions — the bridge's re-login shape.
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val first = ViewerSession(stubHttp, scope)
+        val second = ViewerSession(stubHttp, scope)
+        check("session scope: two sessions share one scope",
+            first.state.value == ConnectionState.DISCONNECTED &&
+                second.state.value == ConnectionState.DISCONNECTED && scope.isActive)
+        // (2) logout() leaves the shared scope active for the next login.
+        kotlinx.coroutines.runBlocking { first.logout() }
+        check("session scope: logout leaves the shared scope active",
+            scope.isActive && second.state.value == ConnectionState.DISCONNECTED)
+        // (3) A failing child must not kill a SupervisorJob scope.
+        val probe = scope.launch { throw RuntimeException("selftest probe") }
+        kotlinx.coroutines.runBlocking { probe.join() }
+        check("session scope: supervisor survives a failing child", scope.isActive)
+        // (4) A panel-style scope is independent: cancelling it leaves the
+        // session scope alone (mirrors Inventory/Search/VoicePanel stop()).
+        val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        panelScope.cancel()
+        check("session scope: cancelling a panel scope leaves the session scope active",
+            scope.isActive && !panelScope.isActive)
+        scope.cancel()
+        check("session scope: scope cancels cleanly at shutdown", !scope.isActive)
+    }
+
     private fun runSunShadowChecks() {
         fun closeTo(a: Float, b: Float) = abs(a - b) < 0.001f
         // ---- Sun shadows (design §6, E-7 sun shadows; mirror of
