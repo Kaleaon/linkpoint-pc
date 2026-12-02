@@ -28,7 +28,7 @@ import kotlinx.serialization.json.jsonPrimitive
  * tag carries it, and update.json's "version" must exceed it before the
  * updater offers anything.
  */
-const val LINKPOINT_PC_VERSION = "6.0.4"
+const val LINKPOINT_PC_VERSION = "6.0.5"
 
 /** Where the update manifest lives (committed to linkpoint-pc main). */
 const val UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/Kaleaon/linkpoint-pc/main/update.json"
