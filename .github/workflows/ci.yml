@@ -31,18 +31,18 @@ jobs:
     timeout-minutes: 45
     steps:
       - name: Check out linkpoint-pc
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           path: linkpoint-pc
 
       - name: Check out linkpoint-base (the core the app compiles against)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: Kaleaon/linkpoint-base
           path: linkpoint-base
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"

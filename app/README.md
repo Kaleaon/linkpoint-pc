@@ -245,7 +245,11 @@ plus LWJGL 3.3.6 (core + OpenGL + jawt + lwjgl3-awt 0.2.1, with
 Windows natives) for the 3D view, JOrbis 0.0.17.4 for sound decoding,
 and webrtc-java 1.0.2 (API + Windows x86_64 natives) for the voice
 engine. Verified in the build sandbox: compile 0 errors, selftest
-1535/1535, including a run from the packaged layout.
+1535/1535, including a run from the packaged layout. The script pins the
+compiler heap (`JAVA_OPTS=-Xmx3g` when unset) — the same value
+`build-windows.ps1` passes to the compiler directly. Without it the
+default launcher heap is too small for the base plus the app in one
+invocation and the compiler dies with `OutOfMemoryError` mid-resolve.
 
 ## Continuous integration
 
