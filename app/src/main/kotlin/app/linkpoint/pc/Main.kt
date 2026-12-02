@@ -518,6 +518,26 @@ class SessionWindow(
 ) {
     private val frame = JFrame("Linkpoint — ${loginResult.fullName}")
     private val session = ViewerSession(http, appScope)
+    // Object-media playback (design §6, Phase 5, mirror cycle 67): the
+    // bridge's impl registry + frame queue over the cycle-63 tracker.
+    // The auto-play prefs are the viewer's ParcelMediaAutoPlayEnable /
+    // MediaTentativeAutoPlay (both default 1 in settings.xml), loaded
+    // from AppConfig before connect and re-read on Apply. The navigate
+    // cap comes from the live capability map — base Caps.WANTED does
+    // not fetch ObjectMediaNavigate yet (base follow-up O-M67-1), so
+    // the cap is absent today and the navigate POST is skipped by the
+    // trunk's own guard, never faked.
+    private val mediaTracker = ObjectMediaTracker()
+    private var mediaAutoPlayEnable = true
+    private var mediaTentativeAutoPlay = true
+    private val mediaPlayback = MediaPlaybackSession(
+        tracker = mediaTracker,
+        parcelMediaAutoPlayEnabled = { mediaAutoPlayEnable },
+        tentativeAutoPlay = { mediaTentativeAutoPlay },
+        http = http,
+        scope = appScope,
+        navigateCap = { session.capabilities.value["ObjectMediaNavigate"] },
+    )
     private val headerLabel = JLabel("Connecting…")
     private val statusLabel = JLabel(" ")
     private val refreshBalanceButton = JButton("Refresh L$")
@@ -868,6 +888,17 @@ class SessionWindow(
     private val bugReportEndpointField = JTextField(24)
     private val bugReportsApplyButton = JButton("Apply bug-report settings")
     private val bugReportManualButton = JButton("Send bug report now")
+
+    // Object-media auto-play (design §6, Phase 5 playback, mirror cycle
+    // 67): the viewer's ParcelMediaAutoPlayEnable / MediaTentativeAutoPlay
+    // toggles, persisted per account in AppConfig. Both default ON
+    // (settings.xml defaults: both 1). The checkboxes are LIVE in the
+    // bridge: Apply writes the store and the session reads the new
+    // values on the next entry arrival. The WinUI 3 Settings · 4030
+    // PRIVACY section translates this section at M3.
+    private val mediaAutoPlayBox = JCheckBox("Auto-play object media (parcel setting)")
+    private val mediaTentativeBox = JCheckBox("Tentative auto-play (media on first view)")
+    private val mediaApplyButton = JButton("Apply media settings")
 
     // Voice-processing settings (U-62, mirror cycle 18): the core's
     // VoiceProcessingSettings — echo cancellation + AGC on/off (viewer
@@ -1952,6 +1983,26 @@ class SessionWindow(
         bugReportsApplyButton.addActionListener { applyBugReportsSettingsFromUi() }
         bugReportManualButton.addActionListener { sendManualBugReport() }
 
+        // ---- Settings tab: object media (mirror cycle 67) --------------------------
+        // The sixteenth Settings tab section — design §6, Phase 5
+        // playback: the viewer's ParcelMediaAutoPlayEnable /
+        // MediaTentativeAutoPlay toggles. The checkboxes are LIVE in the
+        // bridge: Apply writes the per-account store and the session
+        // reads the new values on the next entry arrival. The honest
+        // line says no video decoder exists yet — frames arrive through
+        // the playback queue, and a media face keeps its diffuse texture
+        // until its first frame lands. The WinUI 3 Settings · 4030
+        // PRIVACY section translates this section at M3.
+        val mediaAccount = AppConfig.load()
+        mediaAutoPlayBox.isSelected = mediaAccount.mediaAutoPlayEnable
+        mediaTentativeBox.isSelected = mediaAccount.mediaTentativeAutoPlay
+        srow(134, JLabel("Object media (MoaP) playback"))
+        srow(135, mediaAutoPlayBox)
+        srow(136, mediaTentativeBox)
+        srow(137, JLabel("No video decoder yet — frames arrive through the playback queue; a media face keeps its diffuse texture until its first frame lands."))
+        srow(138, mediaApplyButton)
+        mediaApplyButton.addActionListener { applyMediaSettingsFromUi() }
+
         gamepadApplyButton.addActionListener { applyGamepadSettingsFromUi() }
         textScaleBox.addActionListener { applyAccessibilitySettingsFromUi() }
         colourblindBox.addActionListener { applyAccessibilitySettingsFromUi() }
@@ -1989,7 +2040,7 @@ class SessionWindow(
         // If that load ever fails on a given machine, the tab degrades to a
         // note and the rest of the session window still opens, instead of
         // the failure escaping show() and taking the whole login with it.
-        val panel3d = guarded("3D view") { View3DPanel(session, http, appScope) }
+        val panel3d = guarded("3D view") { View3DPanel(session, http, appScope, mediaPlayback = mediaPlayback) }
         if (panel3d != null) {
             view3d = panel3d
             // Mesh LOD (design §6, mirror cycle 14): the stored LOD
@@ -2494,6 +2545,13 @@ class SessionWindow(
     }
 
     private fun collectSession() {
+        // Object-media auto-play (design §6, Phase 5 playback, mirror cycle 67):
+        // loaded before connect, per-account, surviving disconnect — the
+        // same pattern as the animesh settings below. The session reads
+        // these values on the next entry arrival.
+        val mediaAccount = AppConfig.load()
+        mediaAutoPlayEnable = mediaAccount.mediaAutoPlayEnable
+        mediaTentativeAutoPlay = mediaAccount.mediaTentativeAutoPlay
         // U-58: apply this account's stored animesh settings before the
         // session connects. The settings are per-account and are not
         // cleared on connect/disconnect; the core owns the shape and the
@@ -2645,6 +2703,14 @@ class SessionWindow(
             }
         }
         appScope.launch { session.region.collect { region ->
+            // Object-media playback (design §6, Phase 5, mirror cycle 67):
+            // region change clears the tracked media state, the impls and
+            // the queued frames — the trunk's `ViewerSession` rule (clear
+            // on connect / region-switch). The first connect emits a region
+            // into fresh state, so the clear is a no-op there; disconnect
+            // emits null and clears too.
+            mediaTracker.clearOnRegionChange()
+            mediaPlayback.clear()
             BugReports.setContext("region", region?.name ?: "")
             SwingUtilities.invokeLater { updateHeader(); minimapPanel?.updateRegion(region) }
         } }
@@ -3282,6 +3348,27 @@ class SessionWindow(
         BugReports.configure(http, saved)
         statusLabel.text = "Bug-report settings saved — automatic reports " +
             "${if (saved.bugReportsOn) "on" else "off (captures still queue on-device)"}."
+    }
+
+    /**
+     * Read the Settings tab's object-media controls, persist them for
+     * this account, and apply them to the live playback session at once
+     * (mirror cycle 67). The session reads the new values on the next
+     * entry arrival — an impl already loading is not re-driven by the
+     * flip, which matches the viewer's `updateMediaImpl` sync (it runs
+     * on entry arrival, not on the setting change).
+     */
+    private fun applyMediaSettingsFromUi() {
+        val saved = AppConfig.load().copy(
+            mediaAutoPlayEnable = mediaAutoPlayBox.isSelected,
+            mediaTentativeAutoPlay = mediaTentativeBox.isSelected,
+        )
+        saved.save()
+        mediaAutoPlayEnable = saved.mediaAutoPlayEnable
+        mediaTentativeAutoPlay = saved.mediaTentativeAutoPlay
+        statusLabel.text = "Object-media settings saved — auto-play " +
+            "${if (saved.mediaAutoPlayEnable) "on" else "off"}, tentative auto-play " +
+            "${if (saved.mediaTentativeAutoPlay) "on" else "off"}."
     }
 
     /**

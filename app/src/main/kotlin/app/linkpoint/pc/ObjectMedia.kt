@@ -35,8 +35,9 @@ import kotlinx.coroutines.CancellationException
  * tracker (including the pending cache), the fetch planner and the cap
  * fetch itself are all real and selftest-pinned; the live trigger wires
  * up when base lands `SimObject.mediaVersion` + the session fetch loop.
- * Playback (video frame updates into the texture) is session 267's
- * in-flight Android chunk and is NOT mirrored here.
+ * Playback (video frame updates into the texture) is mirrored in
+ * `MediaPlayback.kt` (cycle 67) — the resolver + session controls +
+ * media-texture registry live there; the decoder itself is still owed.
  *
  * Divergences from the trunk (all safe, all pinned in SelfTest):
  * D-M63-1: `Uuid.parse` is strict-canonical (base `UUID-DECISION.md`),
@@ -68,8 +69,14 @@ data class MediaEntry(
     val firstClickInteract: Boolean = false,
     val whitelistEnable: Boolean = false,
     val whitelist: List<String> = emptyList(),
-    val permsInteract: Int = 0,
-    val permsControl: Int = 0,
+    /**
+     * Interact/control permissions as a PERM_* bitmask (`llmediaentry.h:326–336`).
+     * Default PERM_ALL (0x07): the viewer's `LLMediaEntry` ctor sets
+     * mPermsInteract/mPermsControl to PERM_ALL — a fresh entry allows
+     * everyone until the sim says otherwise (trunk session 267).
+     */
+    val permsInteract: Int = MediaPlayback.PERM_ALL,
+    val permsControl: Int = MediaPlayback.PERM_ALL,
 )
 
 /** A parsed media-version string: the `x-mv:` version plus the update id. */
@@ -111,6 +118,14 @@ object ObjectMedia {
         else -> 0
     }
 
+    /** An int field, defaulting to [default] when the key is absent (the viewer's ctor default, not 0). */
+    private fun intOr(v: Any?, default: Int): Int = when (v) {
+        null -> default
+        is Number -> v.toInt()
+        is String -> v.toIntOrNull() ?: default
+        else -> default
+    }
+
     private fun str(v: Any?): String = v as? String ?: ""
 
     /** Parse one LLMediaEntry map from the cap response (keys per llmediaentry.cpp). */
@@ -128,8 +143,8 @@ object ObjectMedia {
         firstClickInteract = bool(map["first_click_interact"]),
         whitelistEnable = bool(map["whitelist_enable"]),
         whitelist = map["whitelist"].asLlsdList().orEmpty().mapNotNull { it as? String },
-        permsInteract = int(map["perms_interact"]),
-        permsControl = int(map["perms_control"]),
+        permsInteract = intOr(map["perms_interact"], MediaPlayback.PERM_ALL),
+        permsControl = intOr(map["perms_control"], MediaPlayback.PERM_ALL),
     )
 
     /**
@@ -259,6 +274,8 @@ class ObjectMediaTracker {
 
     fun tracked(fullId: Uuid): TrackedMedia? = tracked[fullId]
     fun trackedCount(): Int = tracked.size
+    /** The full ids of every tracked object — the playback session prunes its impls against this set. */
+    fun trackedIds(): Set<Uuid> = tracked.keys.toSet()
     fun hasPending(fullId: Uuid): Boolean = pending.containsKey(fullId)
     fun entries(fullId: Uuid): List<MediaEntry?> = tracked[fullId]?.entries.orEmpty()
     fun mediaTextureIds(fullId: Uuid): List<Uuid> = tracked[fullId]?.mediaTextureIds.orEmpty()
@@ -294,6 +311,23 @@ class ObjectMediaTracker {
             out += FetchRequest(obj.fullId, versionRaw)
         }
         return out
+    }
+
+    /**
+     * Apply one ObjectMediaNavigate cap response (the trunk's
+     * `ViewerSession.postMediaNavigate`): the response version must be
+     * strictly newer than the last fetched, like a fetch — an equal or
+     * older version applies nothing and returns false. A transport
+     * failure never reaches this function (the caller catches it), so
+     * no cooldown is set here either way.
+     */
+    fun applyVersionedResponse(fullId: Uuid, entries: List<MediaEntry?>, versionString: String, fetched: MediaVersion): Boolean {
+        if (!ObjectMedia.isNewerVersion(fetched, lastFetched[fullId])) return false
+        lastFetched[fullId] = fetched
+        val known = tracked[fullId]
+        if (known != null) tracked[fullId] = known.copy(lastFetched = fetched)
+        applyResponse(fullId, entries, versionString)
+        return true
     }
 
     /** Record a failed fetch: this object cools down for [FETCH_COOLDOWN_MS]. */

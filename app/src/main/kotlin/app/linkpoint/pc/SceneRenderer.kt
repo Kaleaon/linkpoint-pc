@@ -52,6 +52,14 @@ class SceneRenderer(
     private val sculptRequest: (Uuid) -> Unit,
     private val sculptPeek: (Uuid) -> J2kImage?,
     private val onError: (String) -> Unit,
+    /**
+     * Object-media playback (design §6, Phase 5, mirror cycle 67): the
+     * session's impl registry + frame queue, drained once per frame in
+     * [frame]. Null in the SelfTest constructions (no GL context there)
+     * and in any panel that does not wire media — the renderer then
+     * draws every face diffuse-only, exactly as before.
+     */
+    private val mediaPlayback: MediaPlaybackSession? = null,
 ) {
     // ---- GL resources (render thread only) ----
     private var litProg = 0
@@ -79,6 +87,17 @@ class SceneRenderer(
      * are renderer-owned and never enter this store.
      */
     private val texStore = GpuTextureStore { glId -> GL11.glDeleteTextures(glId) }
+    /**
+     * Object-media textures (design §6, Phase 5 playback, mirror cycle
+     * 67): the pure pixel registry ([MediaTextureRegistry]) plus the GL
+     * handles it uploads into. The registry is the trunk `GpuTextures`
+     * media half, split across the GL boundary (D-M67-4) — the pixels
+     * live here, the handles live here too, and the face seam
+     * ([mediaGlTextureForFace]) is what switches a face to its media
+     * texture once a frame has landed.
+     */
+    private val mediaRegistry = MediaTextureRegistry()
+    private val mediaGlTex = HashMap<Uuid, Int>()
     private var terrainGpu: GpuMesh? = null
     private var terrainCompTex = 0
     private var terrainBuiltVersion = -1
@@ -348,6 +367,8 @@ class SceneRenderer(
 
     /** Textures currently held in the eviction store (0 until the first upload). */
     val textureCount: Int get() = texStore.textureCount
+    /** Media textures currently held (GL handles), for diagnostics. */
+    val mediaTextureCount: Int get() = mediaGlTex.size
     /** Exact GPU bytes currently held (sum of the uploaded mip chains). */
     val textureBytesUsed: Long get() = texStore.textureBytesUsed
 
@@ -605,6 +626,10 @@ class SceneRenderer(
     fun init() {
         primCache.clear(); primDetailCache.clear(); meshCache.clear(); sculptCache.clear()
         texStore.clear(); layerFallbackTex.clear()
+        // Object-media textures die with the context too (their handles
+        // are dead on a rebuild, same as the asset textures above).
+        for (t in mediaGlTex.values) GL11.glDeleteTextures(t)
+        mediaGlTex.clear(); mediaRegistry.clear()
         terrainGpu = null; terrainBuiltVersion = -1; waterGpu = null
         litProg = linkProgram(LIT_VERTEX, LIT_FRAGMENT)
         terrainProg = linkProgram(TERRAIN_VERTEX, TERRAIN_FRAGMENT)
@@ -844,6 +869,10 @@ class SceneRenderer(
         // Eviction clock (design §6): one frame per render, so a burst
         // of arrivals does not stall one frame and last-used ages.
         texStore.beginFrame()
+        // Object-media frames (design §6, Phase 5 playback, mirror cycle 67):
+        // drain the session's decoded frames and upload each dirty rect
+        // into its media texture — the trunk's `WorldRenderer` drain.
+        drainMediaFrames()
         val env = sampleEnvironment(session)
         val horizon = env.sky.blueHorizon
         GL11.glViewport(0, 0, width, height)
@@ -1507,12 +1536,21 @@ class SceneRenderer(
             val color = appearance?.color ?: floatArrayOf(0.78f, 0.78f, 0.78f, 1f)
             var texData: TextureData? = null
             var texId = 0
-            if (appearance != null && appearance.hasTexture) {
+            // Object-media face (design §6, Phase 5 playback, mirror cycle 67):
+            // a registered media texture wins over the diffuse texture — the
+            // viewer's setPlaying gate: the face keeps its diffuse texture
+            // until the first frame lands and registers the media texture.
+            // The media texture carries alpha (trunk GpuTexture hasAlpha=true),
+            // so a media face renders in the transparent pass.
+            val mediaTexId = mediaGlTextureForFace(o, gf.faceIndex)
+            if (mediaTexId != null) {
+                texId = mediaTexId
+            } else if (appearance != null && appearance.hasTexture) {
                 textureRequest(appearance.textureId)
                 texData = texturePeek(appearance.textureId)
                 if (texData != null) texId = glTexture(appearance.textureId) ?: 0
             }
-            val isTransparent = color[3] < 0.999f || (texData?.hasAlpha == true)
+            val isTransparent = color[3] < 0.999f || (texData?.hasAlpha == true) || mediaTexId != null
             if (isTransparent != transparent) continue
             GL20.glUniform4f(litU["uColor"] ?: -1, color[0], color[1], color[2], color[3])
             GL20.glUniform1f(litU["uFullbright"] ?: -1, if (appearance?.fullbright == true) 1f else 0f)
@@ -1523,15 +1561,21 @@ class SceneRenderer(
             val glow = appearance?.glow ?: 0f
             val emissive = glowEmissiveAdditive(color, glow)
             GL20.glUniform3f(litU["uEmissive"] ?: -1, emissive[0], emissive[1], emissive[2])
-            if (texId != 0 && appearance != null) {
+            if (texId != 0) {
                 bindTexture(0, texId)
                 GL20.glUniform1f(litU["uUseTex"] ?: -1, 1f)
-                GL20.glUniform4f(
-                    litU["uUvT"] ?: -1,
-                    appearance.repeatU, appearance.repeatV, appearance.offsetU, appearance.offsetV,
-                )
-                val rot = appearance.rotation
-                GL20.glUniform2f(litU["uUvRot"] ?: -1, kotlin.math.cos(rot), kotlin.math.sin(rot))
+                if (appearance != null) {
+                    GL20.glUniform4f(
+                        litU["uUvT"] ?: -1,
+                        appearance.repeatU, appearance.repeatV, appearance.offsetU, appearance.offsetV,
+                    )
+                    val rot = appearance.rotation
+                    GL20.glUniform2f(litU["uUvRot"] ?: -1, kotlin.math.cos(rot), kotlin.math.sin(rot))
+                } else {
+                    // A media face with no texture entry: identity UVs.
+                    GL20.glUniform4f(litU["uUvT"] ?: -1, 1f, 1f, 0f, 0f)
+                    GL20.glUniform2f(litU["uUvRot"] ?: -1, 1f, 0f)
+                }
             } else {
                 bindTexture(0, whiteTex)
                 GL20.glUniform1f(litU["uUseTex"] ?: -1, 0f)
@@ -1680,6 +1724,61 @@ class SceneRenderer(
      * the texture used this frame, so it can never be evicted under
      * itself.
      */
+    /**
+     * The GL handle of the registered media texture for this face, or null
+     * while no frame has landed (the viewer's setPlaying gate: the face
+     * keeps its diffuse texture until the first frame). The impl must exist
+     * and the registry must hold the texture — a face whose impl is still
+     * loading with no frame keeps its diffuse texture. Marks the texture
+     * used, so the 30 s prune never drops a texture mid-draw.
+     */
+    private fun mediaGlTextureForFace(o: SimObject, faceIndex: Int): Int? {
+        val playback = mediaPlayback ?: return null
+        val fullId = o.fullId ?: return null
+        val impl = playback.mediaImplFor(fullId, faceIndex) ?: return null
+        if (mediaRegistry.get(impl.mediaTextureId) == null) return null
+        return mediaGlTex[impl.mediaTextureId]
+    }
+
+    /**
+     * Object-media frames (design §6, Phase 5 playback, mirror cycle 67):
+     * drain the session's decoded frames and upload each dirty rect into
+     * its media texture; prune textures idle past the viewer's 30 s rule.
+     * Runs on the render thread with the GL context current, once per
+     * frame — the trunk's `WorldRenderer` drain. A (re)created texture is
+     * a full upload through [uploadRawTexture] (CLAMP_TO_EDGE, LINEAR, no
+     * mips — the trunk's levels = 1); a steady frame is a dirty-rect
+     * `glTexSubImage2D`. The trunk does NOT recreate the GL texture on
+     * every update (the viewer does so only to dodge a Windows/Nvidia GL
+     * blocking quirk) — neither does this bridge.
+     */
+    private fun drainMediaFrames() {
+        val playback = mediaPlayback ?: return
+        val nowMs = System.currentTimeMillis()
+        for (id in mediaRegistry.prune(nowMs)) {
+            mediaGlTex.remove(id)?.let { GL11.glDeleteTextures(it) }
+        }
+        for (event in playback.drainMediaFrames()) {
+            val impl = playback.mediaImplFor(event.objectId, event.faceIndex) ?: continue
+            when (val update = mediaRegistry.applyFrame(impl.mediaTextureId, event.frame, impl.backgroundColorArgb, impl.needsNewTexture, nowMs)) {
+                is MediaTextureUpdate.Created -> {
+                    mediaGlTex.remove(impl.mediaTextureId)?.let { GL11.glDeleteTextures(it) }
+                    mediaGlTex[impl.mediaTextureId] = uploadRawTexture(update.width, update.height, update.pixels, withMips = false)
+                }
+                is MediaTextureUpdate.DirtyRect -> {
+                    val tex = mediaGlTex[impl.mediaTextureId] ?: continue
+                    GL11.glBindTexture(GL11.GL_TEXTURE_2D, tex)
+                    val buf = BufferUtils.createByteBuffer(update.pixels.size)
+                    buf.put(update.pixels); buf.flip()
+                    GL11.glTexSubImage2D(GL11.GL_TEXTURE_2D, 0, update.x, update.y, update.width, update.height, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, buf)
+                    GL11.glBindTexture(GL11.GL_TEXTURE_2D, 0)
+                }
+                MediaTextureUpdate.Invalid -> continue
+            }
+            playback.markMediaTextureCreated(event.objectId, event.faceIndex)
+        }
+    }
+
     private fun glTexture(id: Uuid): Int? {
         texStore.get(id)?.let { return it }
         val data = texturePeek(id) ?: return null

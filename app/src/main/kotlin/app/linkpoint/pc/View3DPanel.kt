@@ -85,6 +85,13 @@ class View3DPanel(
     private val session: ViewerSession,
     http: Http,
     scope: CoroutineScope,
+    /**
+     * Object-media playback (design §6, Phase 5, mirror cycle 67): the
+     * session's impl registry + frame queue, drained once per frame by
+     * the renderer. Null when the window was built without media — the
+     * 3D view then draws every face diffuse-only, exactly as before.
+     */
+    mediaPlayback: MediaPlaybackSession? = null,
 ) : JPanel(BorderLayout()) {
 
     private val textureFetcher = TextureFetcher(http, scope, { session.capabilities.value["GetTexture"] })
@@ -126,6 +133,7 @@ class View3DPanel(
         sculptRequest = { sculptFetcher.request(it) },
         sculptPeek = { sculptFetcher.peek(it) },
         onError = { noteRenderError(it) },
+        mediaPlayback = mediaPlayback,
     )
 
     /**

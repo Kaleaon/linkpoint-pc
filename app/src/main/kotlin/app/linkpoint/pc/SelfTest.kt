@@ -4762,6 +4762,7 @@ object SelfTest {
         runViewerModeChecks()
         runRenderComplexityChecks()
         runObjectMediaChecks()
+        runMediaPlaybackChecks()
         runBugReportChecks()
 
         println("================================")
@@ -6849,6 +6850,520 @@ object SelfTest {
                     t.homeUrl(objId, 0) == "https://example.com/a" &&
                     t.planFetches("https://sim.test/ObjectMedia", 0L).size == 1
             })
+    }
+
+    private fun runMediaPlaybackChecks() {
+        val objectId = Uuid.fromString("11111111-2222-3333-4444-555555555555")
+        val textureId = Uuid.fromString("22222222-3333-4444-5555-666666666666")
+        val entry = MediaEntry(
+            homeUrl = "https://example.com/",
+            currentUrl = "https://example.com/page",
+            autoPlay = true,
+            autoLoop = true,
+            widthPx = 512,
+            heightPx = 256,
+        )
+        val noAutoEntry = entry.copy(autoPlay = false)
+        fun impl() = MediaPlayback.newImpl(objectId, 0, textureId, entry)
+        fun frame(w: Int = 512, h: Int = 256, x: Int = 0, y: Int = 0, dw: Int = w, dh: Int = h, fill: Byte = 0x2A): MediaPlayback.MediaFrame =
+            MediaPlayback.MediaFrame(w, h, x, y, dw, dh, ByteArray(dw * dh * 4) { fill })
+
+        // ---- Trunk MediaPlaybackTest 1: autoPlayable needs all three ----
+        check("mp: isAutoPlayable needs the entry's auto_play AND both parcel settings",
+            MediaPlayback.isAutoPlayable(entry, true, true) &&
+                !MediaPlayback.isAutoPlayable(noAutoEntry, true, true) &&
+                !MediaPlayback.isAutoPlayable(entry, false, true) &&
+                !MediaPlayback.isAutoPlayable(entry, true, false))
+        // ---- Trunk test 2: a new impl navigates only when auto-playable ----
+        check("mp: shouldNavigateOnEntry — a new impl navigates when auto-playable, never when updateFromSelf",
+            MediaPlayback.shouldNavigateOnEntry(entry, "", wasLoaded = false, updateFromSelf = false, true, true) &&
+                !MediaPlayback.shouldNavigateOnEntry(noAutoEntry, "", wasLoaded = false, updateFromSelf = false, true, true) &&
+                !MediaPlayback.shouldNavigateOnEntry(entry, "", wasLoaded = false, updateFromSelf = true, true, true))
+        // ---- Trunk test 3: a loaded impl navigates on URL change only ----
+        check("mp: shouldNavigateOnEntry — a loaded impl navigates on URL change only, never on self-update or an empty URL",
+            MediaPlayback.shouldNavigateOnEntry(entry, "https://example.com/other", wasLoaded = true, updateFromSelf = false, true, true) &&
+                !MediaPlayback.shouldNavigateOnEntry(entry, "https://example.com/page", wasLoaded = true, updateFromSelf = false, true, true) &&
+                !MediaPlayback.shouldNavigateOnEntry(entry, "https://example.com/other", wasLoaded = true, updateFromSelf = true, true, true) &&
+                !MediaPlayback.shouldNavigateOnEntry(entry.copy(currentUrl = "", homeUrl = ""), "", wasLoaded = true, updateFromSelf = false, true, true))
+        // ---- Trunk test 4: effectiveUrl falls back to home ----
+        check("mp: effectiveUrl is the current URL, else the home URL",
+            MediaPlayback.effectiveUrl(entry) == "https://example.com/page" &&
+                MediaPlayback.effectiveUrl(entry.copy(currentUrl = "")) == "https://example.com/")
+        // ---- Trunk test 5: texture size uses entry, then natural, then default ----
+        check("mp: resolveTextureSize — entry size wins, then the decoder's natural size, then 1024",
+            MediaPlayback.resolveTextureSize(512, 256, 0, 0, lowPriority = false) == (512 to 256) &&
+                MediaPlayback.resolveTextureSize(0, 0, 512, 256, lowPriority = false) == (512 to 256) &&
+                MediaPlayback.resolveTextureSize(0, 0, 0, 0, lowPriority = false) == (1024 to 1024))
+        // ---- Trunk test 6: texture size is always power-of-two and clamped ----
+        check("mp: resolveTextureSize is always power-of-two and clamped to 2048",
+            MediaPlayback.resolveTextureSize(300, 300, 0, 0, lowPriority = false) == (512 to 512) &&
+                MediaPlayback.resolveTextureSize(3000, 3000, 0, 0, lowPriority = false) == (2048 to 2048) &&
+                MediaPlayback.resolveTextureSize(2048, 1000, 0, 0, lowPriority = false) == (2048 to 1024))
+        // ---- Trunk test 7: low priority halves until 256 ----
+        check("mp: resolveTextureSize halves LOW/SLIDESHOW priority until the larger side fits 256",
+            MediaPlayback.resolveTextureSize(1024, 512, 0, 0, lowPriority = true) == (256 to 128) &&
+                MediaPlayback.resolveTextureSize(256, 256, 0, 0, lowPriority = true) == (256 to 256))
+        // ---- Trunk test 8: entry size over 2048 is invalid (rejection, not a clamp) ----
+        check("mp: isValidEntrySize rejects anything over 2048 and accepts 0 (unset) and 2048",
+            !MediaPlayback.isValidEntrySize(2049, 256) &&
+                !MediaPlayback.isValidEntrySize(256, 2049) &&
+                MediaPlayback.isValidEntrySize(2048, 2048) &&
+                MediaPlayback.isValidEntrySize(0, 0))
+        // ---- Trunk test 9: plugin from content type ----
+        check("mp: resolvePlugin — text/html is WEB, video/audio is VIDEO, image is UNKNOWN",
+            MediaPlayback.resolvePlugin("https://example.com/", "text/html") == MediaPlayback.MediaPlugin.WEB &&
+                MediaPlayback.resolvePlugin("https://example.com/", "text/html; charset=utf-8") == MediaPlayback.MediaPlugin.WEB &&
+                MediaPlayback.resolvePlugin("https://example.com/v.mp4", "video/mp4") == MediaPlayback.MediaPlugin.VIDEO &&
+                MediaPlayback.resolvePlugin("https://example.com/a.mp3", "audio/mpeg") == MediaPlayback.MediaPlugin.VIDEO &&
+                MediaPlayback.resolvePlugin("https://example.com/i.png", "image/png") == MediaPlayback.MediaPlugin.UNKNOWN)
+        // ---- Trunk test 10: plugin from scheme without a type ----
+        check("mp: resolvePlugin without a type — http(s) is UNKNOWN (HEAD-probe first), data/file/about are WEB, libvlc is VIDEO",
+            MediaPlayback.resolvePlugin("https://example.com/", null) == MediaPlayback.MediaPlugin.UNKNOWN &&
+                MediaPlayback.resolvePlugin("data:text/html,hi", null) == MediaPlayback.MediaPlugin.WEB &&
+                MediaPlayback.resolvePlugin("file:///x.html", null) == MediaPlayback.MediaPlugin.WEB &&
+                MediaPlayback.resolvePlugin("libvlc://x", null) == MediaPlayback.MediaPlugin.VIDEO &&
+                MediaPlayback.resolvePlugin("rtsp://example.com/x", null) == MediaPlayback.MediaPlugin.UNKNOWN)
+        // ---- Trunk test 11: the navigate payload has no verb ----
+        check("mp: navigatePayload is exactly {object_id, current_url, texture_index} — NO verb field",
+            run {
+                val payload = MediaPlayback.navigatePayload(objectId, 2, "https://example.com/page")
+                payload["object_id"] == objectId && payload["current_url"] == "https://example.com/page" &&
+                    payload["texture_index"] == 2 && !payload.containsKey("verb")
+            })
+        check("mp: navigatePayload round-trips through the base LLSD XML (uuid survives as a Uuid, int survives as an int)",
+            run {
+                val xml = Llsd.toXml(MediaPlayback.navigatePayload(objectId, 2, "https://example.com/page"))
+                val back = Llsd.parseXml(xml).asLlsdMap()
+                back?.get("object_id") == objectId && back?.get("current_url") == "https://example.com/page" &&
+                    back?.get("texture_index") == 2
+            })
+        // ---- Trunk test 12: permitsInteract follows the bits ----
+        check("mp: permitsInteract — ALL allows anyone, OWNER/GROUP need the relation, 0 allows nobody",
+            MediaPlayback.permitsInteract(MediaPlayback.PERM_ALL, isOwner = false, isGroupMember = false) &&
+                MediaPlayback.permitsInteract(MediaPlayback.PERM_OWNER, isOwner = true, isGroupMember = false) &&
+                !MediaPlayback.permitsInteract(MediaPlayback.PERM_OWNER, isOwner = false, isGroupMember = true) &&
+                MediaPlayback.permitsInteract(MediaPlayback.PERM_GROUP, isOwner = false, isGroupMember = true) &&
+                !MediaPlayback.permitsInteract(0, isOwner = true, isGroupMember = true))
+        // ---- Trunk test 13: navigation needs whitelist AND perms ----
+        check("mp: isNavigationAllowed needs the whitelist AND the perms; an absent whitelist entry blocks, PERM_ALL passes",
+            run {
+                val whitelisted = entry.copy(whitelistEnable = true, whitelist = listOf("https://example.com/"))
+                MediaPlayback.isNavigationAllowed(whitelisted, "https://example.com/page", isOwner = false, isGroupMember = false) &&
+                    !MediaPlayback.isNavigationAllowed(whitelisted, "https://evil.example/", isOwner = false, isGroupMember = false) &&
+                    MediaPlayback.isNavigationAllowed(entry, "https://example.com/page", isOwner = false, isGroupMember = false) &&
+                    !MediaPlayback.isNavigationAllowed(entry.copy(permsInteract = 0), "https://example.com/page", isOwner = true, isGroupMember = true) &&
+                    MediaPlayback.isNavigationAllowed(entry.copy(permsInteract = MediaPlayback.PERM_OWNER), "https://example.com/page", isOwner = true, isGroupMember = false) &&
+                    !MediaPlayback.isNavigationAllowed(entry.copy(permsInteract = MediaPlayback.PERM_OWNER), "https://example.com/page", isOwner = false, isGroupMember = false)
+            })
+        // ---- Trunk test 14: first click needs focus, or the flag plus the setting ----
+        check("mp: firstClickShouldInteract — a focused face always interacts; an unfocused one needs first-click AND the setting",
+            MediaPlayback.firstClickShouldInteract(focused = true, firstClickInteract = false, settingAllows = false) &&
+                MediaPlayback.firstClickShouldInteract(focused = false, firstClickInteract = true, settingAllows = true) &&
+                !MediaPlayback.firstClickShouldInteract(focused = false, firstClickInteract = true, settingAllows = false) &&
+                !MediaPlayback.firstClickShouldInteract(focused = false, firstClickInteract = false, settingAllows = true))
+        // ---- Trunk test 15: a new impl's defaults ----
+        check("mp: newImpl — IDLE, empty current URL, home URL kept, resolved PoT size, needs a new texture, no source, white background",
+            run {
+                val s = impl()
+                s.state == MediaPlayback.MediaPlaybackState.IDLE && s.currentUrl == "" &&
+                    s.homeUrl == "https://example.com/" && s.textureWidth == 512 && s.textureHeight == 256 &&
+                    s.needsNewTexture && !s.hasSource && s.backgroundColorArgb == 0xFFFFFFFF.toInt()
+            })
+        // ---- Trunk test 16: entry arrival starts an auto-playable impl ----
+        check("mp: onEntryArrived — an auto-playable new entry loads and navigates to the effective URL",
+            run {
+                val next = MediaPlayback.onEntryArrived(impl(), entry, wasLoaded = false, updateFromSelf = false, true, true)
+                next != null && next.state == MediaPlayback.MediaPlaybackState.LOADING && next.currentUrl == "https://example.com/page"
+            })
+        // ---- Trunk test 17: entry arrival without a URL unloads ----
+        check("mp: onEntryArrived returns null when the entry has no URL at all (the impl unloads)",
+            MediaPlayback.onEntryArrived(impl(), entry.copy(currentUrl = "", homeUrl = ""), wasLoaded = true, updateFromSelf = false, true, true) == null)
+        // ---- Trunk test 18: entry arrival resolves a new size ----
+        check("mp: onEntryArrived re-resolves the texture size and flags a new texture on a size change",
+            run {
+                val next = MediaPlayback.onEntryArrived(impl(), entry.copy(widthPx = 1024, heightPx = 1024), wasLoaded = true, updateFromSelf = false, true, true)
+                next != null && next.textureWidth == 1024 && next.needsNewTexture
+            })
+        // ---- Trunk test 19: play / pause / stop ----
+        check("mp: play starts with a source; pause pauses with one; stop stops (the source is kept)",
+            run {
+                val playing = MediaPlayback.play(impl())
+                playing.state == MediaPlayback.MediaPlaybackState.PLAYING && playing.hasSource && playing.previousState == null &&
+                    MediaPlayback.pause(playing).state == MediaPlayback.MediaPlaybackState.PAUSED &&
+                    MediaPlayback.stop(playing).state == MediaPlayback.MediaPlaybackState.STOPPED
+            })
+        // ---- Trunk test 20: pause/start without a source only remember ----
+        check("mp: pause/start without a source only remember the state (IDLE stays, previousState set)",
+            run {
+                val paused = MediaPlayback.pause(impl())
+                paused.state == MediaPlayback.MediaPlaybackState.IDLE && paused.previousState == MediaPlayback.MediaPlaybackState.PAUSED &&
+                    MediaPlayback.start(impl()).let { it.state == MediaPlayback.MediaPlaybackState.IDLE && it.previousState == MediaPlayback.MediaPlaybackState.PLAYING }
+            })
+        // ---- Trunk test 21: seek remembers the time without a source ----
+        check("mp: seek remembers the time whether or not a source exists yet",
+            MediaPlayback.seek(impl(), 42.5f).previousTime == 42.5f)
+        // ---- Trunk test 22: navigateTo loads and flags a plugin change ----
+        check("mp: navigateTo loads the URL, records the plugin, flags a new texture on a plugin change, resets the time",
+            run {
+                val loading = MediaPlayback.navigateTo(impl(), "https://example.com/v.mp4", MediaPlayback.MediaPlugin.VIDEO)
+                loading.state == MediaPlayback.MediaPlaybackState.LOADING && loading.currentUrl == "https://example.com/v.mp4" &&
+                    loading.plugin == MediaPlayback.MediaPlugin.VIDEO && loading.needsNewTexture && loading.previousTime == 0f
+            })
+        // ---- Trunk test 23: navigateTo with the same plugin keeps the texture ----
+        check("mp: navigateTo with an UNKNOWN plugin (no change) keeps the texture after it was created",
+            run {
+                val cleared = MediaPlayback.onTextureCreated(impl())
+                !cleared.needsNewTexture &&
+                    !MediaPlayback.navigateTo(cleared, "https://example.com/other", MediaPlayback.MediaPlugin.UNKNOWN).needsNewTexture
+            })
+        // ---- Trunk test 24: the first frame starts a loading impl ----
+        check("mp: onFrameArrived moves a LOADING impl to PLAYING and leaves a PAUSED one paused",
+            run {
+                val loading = MediaPlayback.navigateTo(impl(), "https://example.com/page", MediaPlayback.MediaPlugin.WEB)
+                MediaPlayback.onFrameArrived(loading).state == MediaPlayback.MediaPlaybackState.PLAYING &&
+                    MediaPlayback.onFrameArrived(MediaPlayback.pause(MediaPlayback.play(impl()))).state == MediaPlayback.MediaPlaybackState.PAUSED
+            })
+        // ---- Trunk test 25: unload and plugin exit ----
+        check("mp: unload clears the URLs and the source; onPluginExited drops the source and flags a new texture",
+            run {
+                val unloaded = MediaPlayback.unload(MediaPlayback.play(impl()))
+                unloaded.state == MediaPlayback.MediaPlaybackState.IDLE && unloaded.currentUrl == "" && !unloaded.hasSource &&
+                    MediaPlayback.onPluginExited(MediaPlayback.play(impl())).let { !it.hasSource && it.needsNewTexture && it.state == MediaPlayback.MediaPlaybackState.IDLE }
+            })
+        // ---- Trunk test 26: bounce-back prefers current, then home, then fails ----
+        check("mp: bounceBack prefers the current URL, then the home URL, then fails (IDLE + failed) with nothing to bounce to",
+            run {
+                val (toCurrent, url1) = MediaPlayback.bounceBack(impl().copy(currentUrl = "https://example.com/page"))
+                val (toHome, url2) = MediaPlayback.bounceBack(impl())
+                val (failed, url3) = MediaPlayback.bounceBack(impl().copy(homeUrl = ""))
+                url1 == "https://example.com/page" && toCurrent.state == MediaPlayback.MediaPlaybackState.LOADING &&
+                    url2 == "https://example.com/" && toHome.state == MediaPlayback.MediaPlaybackState.LOADING &&
+                    url3 == null && failed.failed && failed.state == MediaPlayback.MediaPlaybackState.IDLE
+            })
+        // ---- Trunk test 27: frame validation ----
+        check("mp: MediaFrame.isValid — a full frame and a dirty rect pass; an overflowing rect, a short buffer, or a zero size fail",
+            run {
+                val good = MediaPlayback.MediaFrame(512, 256, 0, 0, 512, 256, ByteArray(512 * 256 * 4))
+                val rect = MediaPlayback.MediaFrame(512, 256, 10, 20, 64, 32, ByteArray(64 * 32 * 4))
+                good.isValid && rect.isValid &&
+                    !MediaPlayback.MediaFrame(512, 256, 500, 0, 64, 32, ByteArray(64 * 32 * 4)).isValid &&
+                    !MediaPlayback.MediaFrame(512, 256, 0, 0, 64, 32, ByteArray(64 * 32 * 3)).isValid &&
+                    !MediaPlayback.MediaFrame(0, 256, 0, 0, 64, 32, ByteArray(64 * 32 * 4)).isValid
+            })
+        // ---- Bridge: the session starts impls on entry arrival ----
+        check("mp: session startObjectMedia creates a LOADING impl for an auto-playable face and none for a null face",
+            run {
+                val tracker = ObjectMediaTracker()
+                val objId = Uuid(5L, 77L)
+                tracker.noteObject(objId, "x-mv:0000000001/11111111-2222-3333-4444-555555555555")
+                tracker.applyResponse(objId, listOf(entry, null), "x-mv:0000000001/11111111-2222-3333-4444-555555555555")
+                val stub = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                }
+                val playback = MediaPlaybackSession(tracker, http = stub, scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
+                playback.startObjectMedia(objId, tracker.entries(objId))
+                val impl0 = playback.mediaImplFor(objId, 0)
+                impl0 != null && impl0.state == MediaPlayback.MediaPlaybackState.LOADING &&
+                    impl0.currentUrl == "https://example.com/page" && playback.mediaImplFor(objId, 1) == null
+            })
+        check("mp: session startObjectMedia drops the impl when the entry goes null and keeps it when the URL only changes (loaded impl re-navigates)",
+            run {
+                val tracker = ObjectMediaTracker()
+                val objId = Uuid(5L, 78L)
+                tracker.noteObject(objId, "x-mv:0000000001/11111111-2222-3333-4444-555555555555")
+                tracker.applyResponse(objId, listOf(entry), "x-mv:0000000001/11111111-2222-3333-4444-555555555555")
+                val stub = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                }
+                val playback = MediaPlaybackSession(tracker, http = stub, scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
+                playback.startObjectMedia(objId, tracker.entries(objId))
+                playback.startObjectMedia(objId, listOf(entry.copy(currentUrl = "https://example.com/other")))
+                val moved = playback.mediaImplFor(objId, 0)
+                val movedOk = moved != null && moved.currentUrl == "https://example.com/other" && moved.state == MediaPlayback.MediaPlaybackState.LOADING
+                playback.startObjectMedia(objId, listOf(null))
+                movedOk && playback.mediaImplFor(objId, 0) == null
+            })
+        // ---- Bridge: frame submit / drain / texture-created ----
+        check("mp: session submitMediaFrame accepts a valid frame for a LOADING impl, moves it to PLAYING, and drains it once",
+            run {
+                val tracker = ObjectMediaTracker()
+                val objId = Uuid(5L, 79L)
+                tracker.noteObject(objId, "x-mv:0000000001/11111111-2222-3333-4444-555555555555")
+                tracker.applyResponse(objId, listOf(entry), "x-mv:0000000001/11111111-2222-3333-4444-555555555555")
+                val stub = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                }
+                val playback = MediaPlaybackSession(tracker, http = stub, scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
+                playback.startObjectMedia(objId, tracker.entries(objId))
+                val accepted = playback.submitMediaFrame(objId, 0, frame())
+                val playing = playback.mediaImplFor(objId, 0)?.state == MediaPlayback.MediaPlaybackState.PLAYING
+                val drained = playback.drainMediaFrames()
+                val emptyAfter = playback.drainMediaFrames().isEmpty()
+                accepted && playing && drained.size == 1 && drained[0].objectId == objId && drained[0].faceIndex == 0 && emptyAfter
+            })
+        check("mp: session submitMediaFrame drops frames with no impl, an invalid frame, or a STOPPED impl; markMediaTextureCreated clears needsNewTexture",
+            run {
+                val tracker = ObjectMediaTracker()
+                val objId = Uuid(5L, 80L)
+                tracker.noteObject(objId, "x-mv:0000000001/11111111-2222-3333-4444-555555555555")
+                tracker.applyResponse(objId, listOf(entry), "x-mv:0000000001/11111111-2222-3333-4444-555555555555")
+                val stub = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                }
+                val playback = MediaPlaybackSession(tracker, http = stub, scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
+                playback.startObjectMedia(objId, tracker.entries(objId))
+                val noImpl = !playback.submitMediaFrame(Uuid(9L, 9L), 0, frame())
+                val invalid = !playback.submitMediaFrame(objId, 0, MediaPlayback.MediaFrame(512, 256, 500, 0, 64, 32, ByteArray(64 * 32 * 4)))
+                playback.stopObjectMedia(objId, 0)
+                val stopped = !playback.submitMediaFrame(objId, 0, frame())
+                playback.playObjectMedia(objId, 0)
+                val acceptedAfterPlay = playback.submitMediaFrame(objId, 0, frame())
+                playback.markMediaTextureCreated(objId, 0)
+                val cleared = playback.mediaImplFor(objId, 0)?.needsNewTexture == false
+                noImpl && invalid && stopped && acceptedAfterPlay && cleared && playback.drainMediaFrames().size == 1
+            })
+        check("mp: session frame queue is bounded at 256, drop-oldest (the trunk's MAX_MEDIA_FRAMES_QUEUED)",
+            run {
+                val tracker = ObjectMediaTracker()
+                val objId = Uuid(5L, 81L)
+                tracker.noteObject(objId, "x-mv:0000000001/11111111-2222-3333-4444-555555555555")
+                tracker.applyResponse(objId, listOf(entry), "x-mv:0000000001/11111111-2222-3333-4444-555555555555")
+                val stub = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                }
+                val playback = MediaPlaybackSession(tracker, http = stub, scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
+                playback.startObjectMedia(objId, tracker.entries(objId))
+                val small = MediaPlayback.MediaFrame(4, 4, 0, 0, 4, 4, ByteArray(4 * 4 * 4))
+                repeat(257) { playback.submitMediaFrame(objId, 0, small) }
+                playback.drainMediaFrames().size == 256
+            })
+        // ---- Bridge: play / pause / stop / seek / navigate verbs ----
+        check("mp: session play/pause/stop/seek/navigate verbs drive the impl state (play needs no source to remember)",
+            run {
+                val tracker = ObjectMediaTracker()
+                val objId = Uuid(5L, 82L)
+                tracker.noteObject(objId, "x-mv:0000000001/11111111-2222-3333-4444-555555555555")
+                tracker.applyResponse(objId, listOf(entry), "x-mv:0000000001/11111111-2222-3333-4444-555555555555")
+                val stub = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                }
+                val playback = MediaPlaybackSession(tracker, http = stub, scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
+                playback.startObjectMedia(objId, tracker.entries(objId))
+                playback.playObjectMedia(objId, 0)
+                val playing = playback.mediaImplFor(objId, 0)?.state == MediaPlayback.MediaPlaybackState.PLAYING
+                playback.pauseObjectMedia(objId, 0)
+                val paused = playback.mediaImplFor(objId, 0)?.state == MediaPlayback.MediaPlaybackState.PAUSED
+                playback.seekObjectMedia(objId, 0, 12.5f)
+                val sought = playback.mediaImplFor(objId, 0)?.previousTime == 12.5f
+                playback.navigateObjectMedia(objId, 0, "https://example.com/v.mp4", "video/mp4")
+                val navigated = playback.mediaImplFor(objId, 0)?.let {
+                    it.currentUrl == "https://example.com/v.mp4" && it.state == MediaPlayback.MediaPlaybackState.LOADING &&
+                        it.plugin == MediaPlayback.MediaPlugin.VIDEO
+                } == true
+                playback.stopObjectMedia(objId, 0)
+                val stopped = playback.mediaImplFor(objId, 0)?.state == MediaPlayback.MediaPlaybackState.STOPPED
+                playing && paused && sought && navigated && stopped
+            })
+        // ---- Bridge: location change — Allowed without a cap posts nothing ----
+        check("mp: session onMediaLocationChanged allows an unblocked navigation and posts NOTHING while the ObjectMediaNavigate cap is absent (D-M67-3)",
+            run {
+                val tracker = ObjectMediaTracker()
+                val objId = Uuid(5L, 83L)
+                tracker.noteObject(objId, "x-mv:0000000001/11111111-2222-3333-4444-555555555555")
+                tracker.applyResponse(objId, listOf(entry), "x-mv:0000000001/11111111-2222-3333-4444-555555555555")
+                var posts = 0
+                val stub = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+                        posts++
+                        return HttpResponse(200, ByteArray(0))
+                    }
+                }
+                val playback = MediaPlaybackSession(tracker, http = stub, scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
+                playback.startObjectMedia(objId, tracker.entries(objId))
+                val result = playback.onMediaLocationChanged(objId, 0, "https://example.com/other", isOwner = false, isGroupMember = false)
+                result == MediaNavigateResult.Allowed && posts == 0 &&
+                    playback.mediaImplFor(objId, 0)?.currentUrl == "https://example.com/other"
+            })
+        check("mp: session onMediaLocationChanged bounces back to the current URL on a blocked navigation, and fails with nothing to bounce to",
+            run {
+                val tracker = ObjectMediaTracker()
+                val objId = Uuid(5L, 84L)
+                tracker.noteObject(objId, "x-mv:0000000001/11111111-2222-3333-4444-555555555555")
+                tracker.applyResponse(objId, listOf(entry.copy(whitelistEnable = true, whitelist = listOf("https://example.com/"))), "x-mv:0000000001/11111111-2222-3333-4444-555555555555")
+                val stub = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                }
+                val playback = MediaPlaybackSession(tracker, http = stub, scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
+                playback.startObjectMedia(objId, tracker.entries(objId))
+                val bounced = playback.onMediaLocationChanged(objId, 0, "https://evil.example/x", isOwner = false, isGroupMember = false)
+                val bouncedOk = bounced is MediaNavigateResult.BounceBack && (bounced as MediaNavigateResult.BounceBack).url == "https://example.com/page"
+                val noImpl = playback.onMediaLocationChanged(Uuid(9L, 9L), 0, "https://example.com/x", isOwner = false, isGroupMember = false) == MediaNavigateResult.Failed
+                bouncedOk && noImpl
+            })
+        // ---- Bridge: location change — Allowed WITH a cap posts the exact payload and applies the returned entry ----
+        check("mp: session postMediaNavigate POSTs {object_id, current_url, texture_index} to the cap and applies the returned entry (stub Http, no network)",
+            run {
+                val tracker = ObjectMediaTracker()
+                val objId = Uuid(5L, 85L)
+                val version1 = "x-mv:0000000001/11111111-2222-3333-4444-555555555555"
+                val version2 = "x-mv:0000000002/11111111-2222-3333-4444-555555555555"
+                tracker.noteObject(objId, version1)
+                tracker.applyResponse(objId, listOf(entry), version1)
+                var postedUrl = ""
+                var postedBody = ""
+                val stub = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+                        postedUrl = url
+                        postedBody = body.decodeToString()
+                        return HttpResponse(200, Llsd.toXml(mapOf("object_media_data" to listOf(mapOf("home_url" to "https://example.com/", "current_url" to "https://example.com/new", "auto_play" to true)), "media_version" to version2)).toByteArray())
+                    }
+                }
+                kotlinx.coroutines.runBlocking {
+                    val playback = MediaPlaybackSession(
+                        tracker, http = stub, scope = this,
+                        navigateCap = { "https://sim.test/ObjectMediaNavigate" },
+                    )
+                    playback.startObjectMedia(objId, tracker.entries(objId))
+                    playback.onMediaLocationChanged(objId, 0, "https://example.com/new", isOwner = false, isGroupMember = false)
+                }
+                val payload = Llsd.parseXml(postedBody).asLlsdMap()
+                postedUrl == "https://sim.test/ObjectMediaNavigate" &&
+                    payload?.get("object_id") == objId && payload?.get("current_url") == "https://example.com/new" &&
+                    payload?.get("texture_index") == 0 && !payload.containsKey("verb") &&
+                    tracker.mediaUrl(objId, 0) == "https://example.com/new"
+            })
+        // ---- Bridge: fetchObjectMedia wrapper starts the impls ----
+        check("mp: session fetchObjectMedia applies the cap response AND starts the impls (stub Http, no network)",
+            run {
+                val tracker = ObjectMediaTracker()
+                val objId = Uuid(5L, 86L)
+                val version1 = "x-mv:0000000001/11111111-2222-3333-4444-555555555555"
+                tracker.noteObject(objId, version1)
+                val stub = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        HttpResponse(200, Llsd.toXml(mapOf("object_media_data" to listOf(mapOf("home_url" to "https://example.com/", "current_url" to "https://example.com/page", "auto_play" to true)), "media_version" to version1)).toByteArray())
+                }
+                kotlinx.coroutines.runBlocking {
+                    val playback = MediaPlaybackSession(tracker, http = stub, scope = this)
+                    val ok = playback.fetchObjectMedia("https://sim.test/ObjectMedia", objId, version1)
+                    ok && playback.mediaImplFor(objId, 0)?.state == MediaPlayback.MediaPlaybackState.LOADING
+                }
+            })
+        // ---- Bridge: prune and clear ----
+        check("mp: session pruneMediaImpls drops impls for objects that left the region; clear() empties impls and the frame queue",
+            run {
+                val tracker = ObjectMediaTracker()
+                val objId = Uuid(5L, 87L)
+                tracker.noteObject(objId, "x-mv:0000000001/11111111-2222-3333-4444-555555555555")
+                tracker.applyResponse(objId, listOf(entry), "x-mv:0000000001/11111111-2222-3333-4444-555555555555")
+                val stub = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                }
+                val playback = MediaPlaybackSession(tracker, http = stub, scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
+                playback.startObjectMedia(objId, tracker.entries(objId))
+                playback.submitMediaFrame(objId, 0, frame())
+                tracker.clearOnRegionChange()
+                playback.pruneMediaImpls()
+                val pruned = playback.mediaImplFor(objId, 0) == null
+                val queuedBeforeClear = playback.drainMediaFrames().size == 1
+                playback.submitMediaFrame(objId, 0, frame()) // no impl — dropped, queue stays empty
+                playback.startObjectMedia(objId, tracker.entries(objId)) // nothing tracked — no impl
+                playback.clear()
+                pruned && queuedBeforeClear && playback.mediaImplsSnapshot().isEmpty() && playback.drainMediaFrames().isEmpty()
+            })
+        // ---- Bridge: the media-texture registry ----
+        check("mp: registry first frame creates the texture filled with the background colour, then writes only the dirty rect",
+            run {
+                val registry = MediaTextureRegistry()
+                val id = Uuid(7L, 1L)
+                val bg = 0xFF112233.toInt()
+                val created = registry.applyFrame(id, MediaPlayback.MediaFrame(8, 8, 2, 2, 4, 4, ByteArray(4 * 4 * 4) { 0xAA.toByte() }), bg, clearFirst = false, nowMs = 0L)
+                val createdOk = created is MediaTextureUpdate.Created && created.width == 8 && created.height == 8 &&
+                    created.pixels.size == 8 * 8 * 4 &&
+                    created.pixels[0] == 0x11.toByte() && created.pixels[1] == 0x22.toByte() && created.pixels[2] == 0x33.toByte() && created.pixels[3] == 0xFF.toByte() &&
+                    created.pixels[(2 * 8 + 2) * 4] == 0xAA.toByte()
+                val dirty = registry.applyFrame(id, MediaPlayback.MediaFrame(8, 8, 0, 0, 2, 2, ByteArray(2 * 2 * 4) { 0xBB.toByte() }), bg, clearFirst = false, nowMs = 1_000L)
+                val dirtyOk = dirty is MediaTextureUpdate.DirtyRect && dirty.x == 0 && dirty.y == 0 && dirty.width == 2 && dirty.height == 2 &&
+                    dirty.pixels.all { it == 0xBB.toByte() }
+                createdOk && dirtyOk && registry.count == 1 && registry.bytesUsed == 256L
+            })
+        check("mp: registry recreates on a size change or clearFirst, rejects an invalid frame, and accounts bytes",
+            run {
+                val registry = MediaTextureRegistry()
+                val id = Uuid(7L, 2L)
+                val bg = 0xFFFFFFFF.toInt()
+                registry.applyFrame(id, MediaPlayback.MediaFrame(8, 8, 0, 0, 8, 8, ByteArray(8 * 8 * 4)), bg, clearFirst = false, nowMs = 0L)
+                val resized = registry.applyFrame(id, MediaPlayback.MediaFrame(16, 16, 0, 0, 16, 16, ByteArray(16 * 16 * 4)), bg, clearFirst = false, nowMs = 1_000L)
+                val resizedOk = resized is MediaTextureUpdate.Created && resized.width == 16 && registry.bytesUsed == 1024L
+                val cleared = registry.applyFrame(id, MediaPlayback.MediaFrame(16, 16, 0, 0, 4, 4, ByteArray(4 * 4 * 4)), bg, clearFirst = true, nowMs = 2_000L)
+                val clearedOk = cleared is MediaTextureUpdate.Created
+                val invalid = registry.applyFrame(id, MediaPlayback.MediaFrame(16, 16, 15, 0, 4, 4, ByteArray(4 * 4 * 4)), bg, clearFirst = false, nowMs = 3_000L)
+                resizedOk && clearedOk && invalid == MediaTextureUpdate.Invalid && registry.count == 1 && registry.bytesUsed == 1024L
+            })
+        check("mp: registry prunes textures idle past 30 s and keeps one used inside the window (get() marks used)",
+            run {
+                val registry = MediaTextureRegistry()
+                val staleId = Uuid(7L, 3L)
+                val freshId = Uuid(7L, 4L)
+                val bg = 0xFFFFFFFF.toInt()
+                registry.applyFrame(staleId, MediaPlayback.MediaFrame(4, 4, 0, 0, 4, 4, ByteArray(4 * 4 * 4)), bg, clearFirst = false, nowMs = 0L)
+                registry.applyFrame(freshId, MediaPlayback.MediaFrame(4, 4, 0, 0, 4, 4, ByteArray(4 * 4 * 4)), bg, clearFirst = false, nowMs = 0L)
+                registry.get(freshId, nowMs = 29_000L)
+                val pruned = registry.prune(30_001L)
+                pruned == listOf(staleId) && registry.count == 1 && registry.get(freshId, nowMs = 30_001L) != null &&
+                    registry.get(staleId, nowMs = 30_001L) == null
+            })
+        // ---- Bridge: the auto-play prefs round-trip, defaulting true ----
+        check("mp: AppConfig mediaAutoPlayEnable/mediaTentativeAutoPlay default true, persist false, and fail safe to true on a missing file",
+            run {
+                val tmp = java.io.File.createTempFile("linkpoint-media-prefs", ".properties")
+                try {
+                    val saved = AppConfig(mediaAutoPlayEnable = false, mediaTentativeAutoPlay = false)
+                    saved.save(tmp)
+                    val loaded = AppConfig.load(tmp)
+                    val missing = AppConfig.load(java.io.File(tmp.path + ".missing"))
+                    !loaded.mediaAutoPlayEnable && !loaded.mediaTentativeAutoPlay &&
+                        missing.mediaAutoPlayEnable && missing.mediaTentativeAutoPlay &&
+                        AppConfig().mediaAutoPlayEnable && AppConfig().mediaTentativeAutoPlay
+                } finally {
+                    tmp.delete()
+                }
+            })
+        // ---- Bridge: PERM_ALL defaults (trunk session 267) ----
+        check("mp: parseEntry defaults permsInteract/permsControl to PERM_ALL (0x07) when absent, and keeps an explicit 0",
+            ObjectMedia.parseEntry(emptyMap()).let { it.permsInteract == MediaPlayback.PERM_ALL && it.permsControl == MediaPlayback.PERM_ALL } &&
+                ObjectMedia.parseEntry(mapOf("perms_interact" to 0, "perms_control" to 0)).let { it.permsInteract == 0 && it.permsControl == 0 } &&
+                MediaEntry().permsInteract == MediaPlayback.PERM_ALL)
     }
 
     private fun runMinimapChecks() {

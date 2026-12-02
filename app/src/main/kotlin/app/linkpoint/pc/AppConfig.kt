@@ -106,6 +106,16 @@ data class AppConfig(
     // file follows the animesh pattern and does not decide it.
     val bugReportsOn: Boolean = true,
     val bugReportEndpoint: String = "",
+    // Object-media auto-play (design §6, Phase 5 playback, mirror
+    // cycle 67): the viewer's ParcelMediaAutoPlayEnable (S32, default
+    // 1 — 0 no autoplay, 1 autoplay, 2 ask; the bridge reads it as a
+    // boolean, on for 1 and 2) and MediaTentativeAutoPlay (Boolean,
+    // default 1). Playback starts only when the entry's auto_play AND
+    // both of these are on (MediaPlayback.isAutoPlayable). Pref scope
+    // (per-machine vs per-account) is UNDECIDED (O-LOD-UI-4); this
+    // file follows the animesh pattern and does not decide it.
+    val mediaAutoPlayEnable: Boolean = true,
+    val mediaTentativeAutoPlay: Boolean = true,
 ) {
     /** The core's [AnimeshSettings] for this account's stored values. */
     fun toAnimeshSettings(): AnimeshSettings = AnimeshSettings(
@@ -168,6 +178,8 @@ data class AppConfig(
         p.setProperty("gameControlRumbleCollision", gameControlRumbleCollision.toString())
         p.setProperty("bugReportsOn", bugReportsOn.toString())
         p.setProperty("bugReportEndpoint", bugReportEndpoint)
+        p.setProperty("mediaAutoPlayEnable", mediaAutoPlayEnable.toString())
+        p.setProperty("mediaTentativeAutoPlay", mediaTentativeAutoPlay.toString())
         return p
     }
 
@@ -214,6 +226,8 @@ data class AppConfig(
             gameControlRumbleCollision = p.getProperty("gameControlRumbleCollision", "true") != "false",
             bugReportsOn = p.getProperty("bugReportsOn", "true") != "false",
             bugReportEndpoint = p.getProperty("bugReportEndpoint", ""),
+            mediaAutoPlayEnable = p.getProperty("mediaAutoPlayEnable", "true") != "false",
+            mediaTentativeAutoPlay = p.getProperty("mediaTentativeAutoPlay", "true") != "false",
         )
 
         fun load(file: File = FILE): AppConfig {
