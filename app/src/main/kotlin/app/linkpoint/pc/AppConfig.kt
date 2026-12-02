@@ -124,6 +124,13 @@ data class AppConfig(
     // file follows the animesh pattern and does not decide it.
     val mediaAutoPlayEnable: Boolean = true,
     val mediaTentativeAutoPlay: Boolean = true,
+    // Appearance (design §7, Android parity): the Ktheme colour pack +
+    // layout pack keys, persisted under the same property names
+    // Android's Prefs uses ("palette" / "layout"). Defaults match
+    // Android's: palette "ink", layout "polished". Geometry ⊥ colour —
+    // either changes independently of the other (Theme.kt).
+    val paletteKey: String = "ink",
+    val layoutKey: String = "polished",
 ) {
     /** The core's [AnimeshSettings] for this account's stored values. */
     fun toAnimeshSettings(): AnimeshSettings = AnimeshSettings(
@@ -189,6 +196,8 @@ data class AppConfig(
         p.setProperty("bugReportEndpoint", bugReportEndpoint)
         p.setProperty("mediaAutoPlayEnable", mediaAutoPlayEnable.toString())
         p.setProperty("mediaTentativeAutoPlay", mediaTentativeAutoPlay.toString())
+        p.setProperty("palette", paletteKey)
+        p.setProperty("layout", layoutKey)
         return p
     }
 
@@ -240,6 +249,8 @@ data class AppConfig(
             bugReportEndpoint = p.getProperty("bugReportEndpoint", ""),
             mediaAutoPlayEnable = p.getProperty("mediaAutoPlayEnable", "true") != "false",
             mediaTentativeAutoPlay = p.getProperty("mediaTentativeAutoPlay", "true") != "false",
+            paletteKey = PcPalettes.byKey(p.getProperty("palette", "ink")).key,
+            layoutKey = PcLayoutPacks.byKey(p.getProperty("layout", "polished")).key,
         )
 
         fun load(file: File = FILE): AppConfig {

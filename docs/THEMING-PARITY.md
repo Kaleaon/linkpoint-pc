@@ -1,0 +1,77 @@
+# Theming & design parity — Windows vs Android vs other viewers
+
+Status: landed in the bridge app (Theme.kt, AppearancePanel.kt,
+AppConfig palette/layout, Main.kt wiring, SelfTest runThemeChecks).
+Verification: standalone kotlinc build + full selftest in the build
+sandbox (Linux). Windows run: PENDING Joe's PC — never presented as a
+Windows build/run proof.
+
+## The gap this closes
+
+Before this work the Windows bridge had **no theme system**:
+
+- default Swing look-and-feel everywhere,
+- two hard-coded chat colours in Main.kt,
+- a "High contrast theme" checkbox visible but **disabled**, with the
+  note that no Ktheme variant was minted (Main.kt, U-74 section).
+
+Android has had the full design system since the layout-pack landing:
+
+- 24 Ktheme colour packs (`Palettes.kt`) × 6 layout packs
+  (`LayoutPacks.kt`), orthogonal — geometry ⊥ colour (design §7),
+- live switching from the login screen **and** the viewer header
+  (`AppearancePicker.kt`, a bottom sheet), plus the Settings screen,
+- persisted in Prefs under the keys `palette` / `layout`,
+- WCAG 2.1 contrast enforcement in the scheme builder
+  (`Theme.kt` + `ColorContrast.kt`): text 4.5, chrome 3.0, and the
+  LCARS void rule (pure-black background, light-palette ink swap).
+
+## What the Windows bridge now carries (1:1)
+
+| Piece | Android | Windows bridge now |
+|---|---|---|
+| Colour packs | 24 in `Palettes.ALL` | 24 in `PcPalettes.ALL` — same keys, names, light flags, notes, and all token values verbatim |
+| Layout packs | 6 in `LayoutPacks.ALL` | 6 in `PcLayoutPacks.ALL` — same keys, names, subtitles, nav-chrome kinds, corner radii, border widths, void flag, header case, font families, spacing, letter spacing |
+| Palette families | 5 (`PaletteFamily`) | 5 (`PcPaletteFamily`) — same grouping rule |
+| Contrast | `ColorContrast` (Compose) | `PcColorContrast` — same WCAG math ported to `java.awt.Color` |
+| Scheme resolution | `buildLinkpointColorScheme` + extra tokens, void rule | `PcTheme.resolve` — same void rule and contrast floors |
+| Picker | Bottom sheet from login + header + Settings | `AppearancePanel` dialog from the login window's APPEARANCE button + Settings · APPEARANCE rows in the session window; live on selection, no Apply step |
+| Persistence | Prefs `palette` / `layout`, defaults `ink` / `polished` | AppConfig properties `palette` / `layout`, same defaults, unknown keys fall back the same way |
+| Tests | Android theme unit tests | `SelfTest.runThemeChecks` — key/token spot-pins against Android values, 24×6 contrast sweep, void rule, persistence round-trip |
+
+## Parity with other viewers
+
+- **Firestorm / official SL viewer / Alchemy / Singularity** all ship
+  a skin/theme choice in Preferences (Firestorm: Preferences → Skins;
+  the official viewer: a small set of built-in skins). Linkpoint PC
+  now meets that bar — a theme picker reachable before login and
+  in-session — and exceeds it in range: 24 colour packs × 6 layout
+  packs = 144 combinations, against a handful of fixed skins, with
+  contrast enforced rather than assumed.
+- **LCARS / Zune labelling rule (Joe, Nov 28, 2026)** holds: the
+  layout pack keeps its design name "Sweep Console" with the LCARS
+  subtitle, the Metro pack is the Zune-lineage Metro (top pivot),
+  and no flavour text replaces real names — picker rows show the
+  pack's real name, key, and note.
+
+## Honest limits
+
+- Swing paints some controls through the platform look-and-feel.
+  `PcTheme.apply` sets UIManager defaults (windows opened afterwards
+  inherit in full) and `PcTheme.applyTo` recolours an open window
+  tree live — containers, labels, buttons, tabs, lists, text fields.
+  Native-drawn title bars and scroll bars follow the OS, as in any
+  Swing app.
+- The layout pack drives fonts, header case, spacing data and the
+  void rule in the bridge; it does **not** restructure the session
+  window's navigation (still a tabbed pane for every pack — no LCARS
+  elbow spine or Metro pivot strip in Swing). The nav-chrome kind is
+  carried as data so the WinUI 3 shell, which remains spec-only,
+  translates the same contract later — the same parity-reference
+  pattern the other bridge panels already follow.
+- The 3D view (OpenGL canvas, Windlight-driven) and chat name colours
+  (accessibility-owned, U-74 colourblind cues) are not recoloured by
+  the theme — on Android the 3D world likewise keeps its environment
+  colours; only UI chrome is themed.
+- No Windows run yet: proof is kotlinc compile + selftest on Linux,
+  labelled UNVERIFIED-ON-WINDOWS until Joe runs the next release.

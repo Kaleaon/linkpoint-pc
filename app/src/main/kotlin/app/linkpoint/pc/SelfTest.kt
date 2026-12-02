@@ -2205,6 +2205,10 @@ object SelfTest {
         // runAccessibilityChecks() below (same 64 KB reason).
         runAccessibilityChecks()
 
+        // Appearance (design §7, Android parity) — theme checks live in
+        // runThemeChecks() below (same 64 KB reason).
+        runThemeChecks()
+
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
         // button, D-U61-UI-1) is spec-only in FilamentCameraSpec — the
@@ -10991,6 +10995,97 @@ object SelfTest {
      * the full teardown (tracked-job cancellation) runs only on a live
      * session and is Joe-gated live proof. No network is touched here.
      */
+    /**
+     * Appearance checks (design §7, Android parity): the PC theme system
+     * must carry the same 24 colour packs × 6 layout packs as Android,
+     * with the same keys/tokens, the LCARS void rule, WCAG contrast
+     * floors after resolution, family grouping, and AppConfig
+     * persistence under Android's key names. Token values below are
+     * spot-pinned from Android Palettes.kt (ink + lcars + paper), not
+     * copied from a run of this code.
+     */
+    private fun runThemeChecks() {
+        check("theme: 24 colour packs at Android parity", PcPalettes.ALL.size == 24)
+        check("theme: palette keys match Android exactly",
+            PcPalettes.ALL.map { it.key } == listOf(
+                "ink", "lcars", "metro", "aero", "navy", "paper", "deco", "noir",
+                "emerald", "amber", "crimson", "nouveau", "aurora", "burgundy",
+                "calm", "charcoal", "deep", "forest", "rose", "royalb", "royals",
+                "slatec", "slateg", "solarpunk",
+            ))
+        check("theme: every palette carries all 25 Android tokens",
+            PcPalettes.ALL.all { pal ->
+                setOf("bg", "surf", "surf2", "ink", "ink2", "pri", "onpri", "priC", "onpriC",
+                    "sec", "onsec", "sec2", "bdg", "onbdg", "info", "outv", "ok", "err",
+                    "warn", "sky1", "sky2", "gnd", "gnd2").all { it in pal.c }
+            })
+        check("theme: ink palette tokens match Android values",
+            PcPalettes.byKey("ink").raw("bg") == 0xFF0A1112 && PcPalettes.byKey("ink").raw("pri") == 0xFF6CFF9A &&
+                PcPalettes.byKey("ink").raw("err") == 0xFFCF6679)
+        check("theme: lcars + paper palette tokens match Android values",
+            PcPalettes.byKey("lcars").raw("pri") == 0xFFF2A65A && PcPalettes.byKey("lcars").raw("bg") == 0xFF120C1C &&
+                PcPalettes.byKey("paper").light && PcPalettes.byKey("paper").raw("bg") == 0xFFF0F0EB)
+        check("theme: unknown palette falls back to ink (Android byKey rule)",
+            PcPalettes.byKey("no-such-pack").key == "ink" && PcPalettes.byKey(null).key == "ink")
+        check("theme: 6 layout packs at Android parity",
+            PcLayoutPacks.ALL.map { it.key } == listOf("polished", "terminal", "lcars", "metro", "rule_rail", "press"))
+        check("theme: layout geometry matches Android (corners / void / case)",
+            PcLayoutPacks.LCARS.cornerLarge == 28 && PcLayoutPacks.LCARS.useVoidBackground &&
+                PcLayoutPacks.LCARS.uppercaseHeaders && PcLayoutPacks.METRO.cornerMedium == 0 &&
+                PcLayoutPacks.TERMINAL.displayFontFamily == java.awt.Font.MONOSPACED &&
+                PcLayoutPacks.PRESS.displayFontFamily == java.awt.Font.SERIF &&
+                PcLayoutPacks.DEFAULT.key == "polished")
+        check("theme: nav chrome kinds match Android",
+            PcLayoutPacks.POLISHED.navChrome == PcNavChrome.BOTTOM_DOCK &&
+                PcLayoutPacks.LCARS.navChrome == PcNavChrome.LCARS_SPLIT_FRAME &&
+                PcLayoutPacks.METRO.navChrome == PcNavChrome.TOP_PIVOT &&
+                PcLayoutPacks.RULE_RAIL.navChrome == PcNavChrome.LEFT_RAIL &&
+                PcLayoutPacks.PRESS.navChrome == PcNavChrome.BOTTOM_EDITORIAL &&
+                PcLayoutPacks.TERMINAL.navChrome == PcNavChrome.BOTTOM_TERMINAL)
+        check("theme: palette families match Android grouping",
+            PcPalettes.byKey("ink").family() == PcPaletteFamily.TERMINAL_NEON &&
+                PcPalettes.byKey("lcars").family() == PcPaletteFamily.CONSOLE_AMBER &&
+                PcPalettes.byKey("paper").family() == PcPaletteFamily.DAYLIGHT &&
+                PcPalettes.byKey("navy").family() == PcPaletteFamily.METAL_JEWEL)
+        check("theme: contrast math — black/white ratio is 21, same colour is 1",
+            kotlin.math.abs(PcColorContrast.contrastRatio(java.awt.Color.BLACK, java.awt.Color.WHITE) - 21.0) < 0.01 &&
+                kotlin.math.abs(PcColorContrast.contrastRatio(java.awt.Color.WHITE, java.awt.Color.WHITE) - 1.0) < 0.001)
+        check("theme: every resolved palette × layout meets WCAG text floor for ink",
+            PcPalettes.ALL.all { pal ->
+                PcLayoutPacks.ALL.all { lay ->
+                    val resolved = PcTheme.resolve(pal, lay)
+                    PcColorContrast.contrastRatio(resolved.ink, resolved.bg) >= PcColorContrast.WCAG_AA_TEXT &&
+                        PcColorContrast.contrastRatio(resolved.ink, resolved.surf) >= PcColorContrast.WCAG_AA_TEXT
+                }
+            })
+        check("theme: LCARS void rule — pure-black bg for every palette, light ink swap",
+            PcPalettes.ALL.all { pal ->
+                val resolved = PcTheme.resolve(pal, PcLayoutPacks.LCARS)
+                resolved.bg == java.awt.Color.BLACK && !resolved.isLight
+            } && PcTheme.resolve(PcPalettes.byKey("paper"), PcLayoutPacks.LCARS).ink ==
+                PcColorContrast.ensureMinContrastAgainstBoth(
+                    java.awt.Color(0xF4, 0xF6, 0xFA), java.awt.Color.BLACK, java.awt.Color(0x0E, 0x0E, 0x14),
+                    PcColorContrast.WCAG_AA_TEXT,
+                ))
+        check("theme: non-void light palettes stay light, dark stay dark",
+            PcTheme.resolve(PcPalettes.byKey("paper"), PcLayoutPacks.POLISHED).isLight &&
+                !PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED).isLight)
+        check("theme: header case follows the layout pack",
+            PcLayoutPacks.LCARS.uppercaseHeaders && !PcLayoutPacks.POLISHED.uppercaseHeaders)
+        val roundTrip = AppConfig(paletteKey = "lcars", layoutKey = "metro")
+        val restored = AppConfig.fromProperties(roundTrip.toProperties())
+        check("theme: AppConfig persists palette/layout under Android key names",
+            restored.paletteKey == "lcars" && restored.layoutKey == "metro" &&
+                roundTrip.toProperties().getProperty("palette") == "lcars" &&
+                roundTrip.toProperties().getProperty("layout") == "metro")
+        check("theme: AppConfig defaults match Android (ink / polished)",
+            AppConfig().paletteKey == "ink" && AppConfig().layoutKey == "polished")
+        check("theme: AppConfig rejects unknown packs to Android defaults",
+            AppConfig.fromProperties(java.util.Properties().apply {
+                setProperty("palette", "bogus"); setProperty("layout", "bogus")
+            }).let { it.paletteKey == "ink" && it.layoutKey == "polished" })
+    }
+
     private fun runSessionScopeChecks() {
         val stubHttp = object : Http {
             override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =

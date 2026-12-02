@@ -154,6 +154,17 @@ CI gate rather than by the release runner alone, and it carries:
   and runs the full selftest (1616 checks at this tag), plus the resw
   catalogue and `update.json` consistency checks.
 
+**Theming (design §7, Android parity)** followed on Dec 2, 2026: the
+bridge app's first theme system — the same 24 Ktheme colour packs ×
+6 layout packs as Linkpoint-Android, token for token, with WCAG
+contrast enforcement and the LCARS void rule, switchable live from
+the login window's APPEARANCE button and from Settings · APPEARANCE,
+persisted under the same `palette` / `layout` keys Android uses.
+Before this the bridge ran on the default Swing look-and-feel with
+no packs at all. Details and honest limits:
+[docs/THEMING-PARITY.md](docs/THEMING-PARITY.md).
+UNVERIFIED-ON-WINDOWS until Joe's next PC run.
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` compiles the app and runs the full selftest

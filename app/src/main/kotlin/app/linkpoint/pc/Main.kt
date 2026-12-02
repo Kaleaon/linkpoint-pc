@@ -166,6 +166,12 @@ fun main(args: Array<String>) {
     // fail and reports stay queued in bug-reports/ — capture and
     // queue work from day one.
     BugReports.install(http, AppConfig.load())
+    // Appearance (design §7, Android parity): apply the persisted
+    // colour pack × layout pack before any window opens, so the login
+    // window itself is themed — Android does the same (its theme wraps
+    // the login screen). Defaults: palette "ink", layout "polished".
+    val startupConfig = AppConfig.load()
+    PcTheme.apply(startupConfig.paletteKey, startupConfig.layoutKey)
     AppLog.info(startupLogLine())
     // Mirror cycle 74: `--slurl <url>` prefills the login form's start
     // location from an external SLurl — the bridge's half of Windows URI
@@ -295,8 +301,21 @@ class LoginWindow(private val pendingSlurl: String? = null) {
 
         val updateButton = JButton("Check for Updates")
         updateButton.addActionListener { checkForUpdatesInteractive(frame) }
+        // Appearance (design §7, Android parity): Android opens its
+        // Appearance sheet from the login screen; this button is the
+        // bridge's equivalent entry point. Selection is live and
+        // persisted (AppearancePanel).
+        val appearanceButton = JButton(PcTheme.headerText("Appearance"))
+        appearanceButton.addActionListener {
+            showAppearanceDialog(frame, config) { updated ->
+                config = updated
+                PcTheme.applyTo(frame)
+                frame.repaint()
+            }
+        }
         val west = JPanel(FlowLayout(FlowLayout.LEFT))
         west.add(updateButton)
+        west.add(appearanceButton)
         west.add(JLabel("v$LINKPOINT_PC_VERSION"))
         val south = JPanel(BorderLayout())
         south.add(west, BorderLayout.WEST)
@@ -2144,6 +2163,38 @@ class SessionWindow(
         srow(137, JLabel("No video decoder yet — frames arrive through the playback queue; a media face keeps its diffuse texture until its first frame lands."))
         srow(138, mediaApplyButton)
         mediaApplyButton.addActionListener { applyMediaSettingsFromUi() }
+
+        // ---- Settings tab: appearance (design §7, Android parity) ----------------
+        // The seventeenth Settings tab section — Settings · 4030
+        // APPEARANCE. Android reaches the same picker from its login
+        // screen and viewer header (AppearanceBottomSheet); the bridge
+        // reaches it here and from the login window's APPEARANCE button.
+        // Colour pack ⊥ layout pack, live on selection (no Apply step,
+        // as on Android), persisted in AppConfig under the same key
+        // names Android's Prefs uses. The full swatch picker is
+        // AppearancePanel; these two rows are its in-tab form.
+        val appearanceAccount = AppConfig.load()
+        val paletteCombo = JComboBox(PcPalettes.ALL.map { "${it.name} (${it.key})" }.toTypedArray())
+        paletteCombo.selectedIndex = PcPalettes.ALL.indexOfFirst { it.key == appearanceAccount.paletteKey }.coerceAtLeast(0)
+        val layoutCombo = JComboBox(PcLayoutPacks.ALL.map { "${it.name} (${it.key})" }.toTypedArray())
+        layoutCombo.selectedIndex = PcLayoutPacks.ALL.indexOfFirst { it.key == appearanceAccount.layoutKey }.coerceAtLeast(0)
+        val appearanceNote = JLabel("Theme applies live. The 3D view and chat name colours keep their own colours.")
+        fun applyAppearanceFromUi() {
+            val pal = PcPalettes.ALL.getOrNull(paletteCombo.selectedIndex) ?: PcPalettes.ALL.first()
+            val lay = PcLayoutPacks.ALL.getOrNull(layoutCombo.selectedIndex) ?: PcLayoutPacks.DEFAULT
+            AppConfig.load().copy(paletteKey = pal.key, layoutKey = lay.key).save()
+            PcTheme.apply(pal.key, lay.key)
+            PcTheme.applyTo(frame)
+            statusLabel.text = "Appearance: ${lay.name} · ${pal.name}"
+        }
+        paletteCombo.addActionListener { applyAppearanceFromUi() }
+        layoutCombo.addActionListener { applyAppearanceFromUi() }
+        srow(139, JLabel(PcTheme.headerText("Appearance — theme & layout")))
+        srow(140, JLabel("Colour pack"))
+        srow(141, paletteCombo)
+        srow(142, JLabel("Layout pack"))
+        srow(143, layoutCombo)
+        srow(144, appearanceNote)
 
         gamepadApplyButton.addActionListener { applyGamepadSettingsFromUi() }
         textScaleBox.addActionListener { applyAccessibilitySettingsFromUi() }
