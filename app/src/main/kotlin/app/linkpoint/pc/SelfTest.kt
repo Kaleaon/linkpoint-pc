@@ -2127,6 +2127,10 @@ object SelfTest {
         // runSessionScopeChecks() below (same 64 KB reason as the rest).
         runSessionScopeChecks()
 
+        // Mirror cycle 43 — U-74 accessibility pack checks live in
+        // runAccessibilityChecks() below (same 64 KB reason).
+        runAccessibilityChecks()
+
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
         // button, D-U61-UI-1) is spec-only in FilamentCameraSpec — the
@@ -5992,7 +5996,7 @@ object SelfTest {
      * does NOT need the base helper (linkpoint-base f251ca87, ShellScope.kt
      * — for shells that cannot construct a CoroutineScope themselves; the
      * Apple shell from Swift). The bridge builds its scope directly in
-     * Kotlin (Main.kt:73 — CoroutineScope(SupervisorJob() +
+     * Kotlin (Main.kt:98 — CoroutineScope(SupervisorJob() +
      * Dispatchers.Default); NOT literally MainScope(), which needs a Main
      * dispatcher the Swing/JVM bridge does not have). These checks pin the
      * rule on scopes built the same way, since appScope itself is
@@ -6363,6 +6367,200 @@ object SelfTest {
                 failed && f.peek(lodId) == null && f.failure(lodId) != null)
         } finally { scope.cancel() }
     }
+    }
+
+    private fun runAccessibilityChecks() {
+        // ---- U-74 Accessibility pack (design §14; mirror cycle 43) ----
+        // The WinUI 3 shell spec (u74-accessibility-spec.md, §§0–15) is
+        // the reference; the vectors below are its §10 T1–T20 in bridge
+        // form, plus the §2 row states, the §3 cue table, the §4 remap
+        // rules and the §8 capability keys. No live leg: the base half
+        // has not landed, so nothing here contacts a session.
+        fun closeTo(a: Float, b: Float) = kotlin.math.abs(a - b) < 0.001f
+
+        // T1 — fresh-install defaults: no file exists, nothing is created by a load.
+        val tmpDir = java.io.File(System.getProperty("java.io.tmpdir"), "lp-a11y-selftest-${System.currentTimeMillis()}")
+        tmpDir.mkdirs()
+        try {
+            val missing = AccessibilityStore.loadSettings("agni", "Selftest Resident", tmpDir)
+            check("accessibility: fresh install defaults are system/off/false/false/unavailable",
+                missing == AccessibilitySettings.DEFAULT &&
+                    missing.textScale == TextScale.SYSTEM &&
+                    missing.colourblind == ColourblindPreset.OFF &&
+                    !missing.highContrast && !missing.reduceMotion &&
+                    missing.captionsMode == AccessibilitySettings.CAPTIONS_UNAVAILABLE)
+            check("accessibility: a load creates no file (T1)",
+                !AccessibilityStore.settingsFile("agni", "Selftest Resident", tmpDir).exists())
+
+            // T2/T3 — text-scale math, computed from the spec's §10 fixtures.
+            check("accessibility: text scale Large is 1.25x (16pt -> 20.0, 14pt -> 17.5, 12pt -> 15.0)",
+                closeTo(TextScale.LARGE.scaled(16f), 20.0f) &&
+                    closeTo(TextScale.LARGE.scaled(14f), 17.5f) &&
+                    closeTo(TextScale.LARGE.scaled(12f), 15.0f))
+            check("accessibility: text scale Extra Large is 1.50x (16pt -> 24.0, 14pt -> 21.0, 12pt -> 18.0)",
+                closeTo(TextScale.EXTRA_LARGE.scaled(16f), 24.0f) &&
+                    closeTo(TextScale.EXTRA_LARGE.scaled(14f), 21.0f) &&
+                    closeTo(TextScale.EXTRA_LARGE.scaled(12f), 18.0f))
+            check("accessibility: text scale System is 1.0x (identity)",
+                closeTo(TextScale.SYSTEM.scaled(16f), 16f))
+
+            // T13 — migration: the bridge never had the `largeType`
+            // checkbox (zero hits in pc-seed), so there is nothing to
+            // migrate here; an unknown `largeType` key in a foreign file
+            // is ignored by the fail-safe parse and never re-asserts.
+            val foreign = AccessibilitySettings.parse(
+                "# linkpoint-accessibility-settings v1\nlargeType=true\ntext_scale=large\n",
+            )
+            check("accessibility: a foreign largeType key is ignored, the scale still parses (T13)",
+                foreign.textScale == TextScale.LARGE && foreign == AccessibilitySettings.DEFAULT.copy(textScale = TextScale.LARGE))
+
+            // T14 — file round-trip + fail-safe parse.
+            val stored = AccessibilitySettings(
+                colourblind = ColourblindPreset.DEUTAN,
+                textScale = TextScale.EXTRA_LARGE,
+                reduceMotion = true,
+            )
+            check("accessibility: serialise -> parse round-trips (T14)",
+                AccessibilitySettings.parse(stored.serialize()) == stored)
+            AccessibilityStore.saveSettings(stored, "agni", "Selftest Resident", tmpDir)
+            check("accessibility: store round-trips through the per-account file (T14)",
+                AccessibilityStore.loadSettings("agni", "Selftest Resident", tmpDir) == stored)
+            val corrupt = AccessibilitySettings.parse(
+                "# linkpoint-accessibility-settings v1\ncolourblind=banana\ntext_scale=nope\nreduce_motion=maybe\nunknown_key=zzz\n",
+            )
+            check("accessibility: corrupt values fail safe to the defaults, unknown keys ignored (T14)",
+                corrupt == AccessibilitySettings.DEFAULT)
+            val captionsForced = AccessibilitySettings.parse(
+                "# linkpoint-accessibility-settings v1\ncaptions_mode=on\n",
+            )
+            check("accessibility: captions_mode never stores another value in v1 (T12/D-U74-S5)",
+                captionsForced.captionsMode == AccessibilitySettings.CAPTIONS_UNAVAILABLE)
+            val hcForced = AccessibilitySettings.parse(
+                "# linkpoint-accessibility-settings v1\nhigh_contrast=true\n",
+            )
+            check("accessibility: a stored high_contrast=true parses (the file holds the field) but the toggle never writes it",
+                hcForced.highContrast)
+
+            // §2 row states — the M2 shape, pinned so a later edit does
+            // not silently flip a row live.
+            check("accessibility: the seven capability keys match spec §8 (4 live, high contrast + captions false)",
+                ACCESSIBILITY_CAPABILITIES.size == 7 &&
+                    ACCESSIBILITY_CAPABILITIES["accessibility_text_scale"] == true &&
+                    ACCESSIBILITY_CAPABILITIES["accessibility_colourblind"] == true &&
+                    ACCESSIBILITY_CAPABILITIES["accessibility_high_contrast"] == false &&
+                    ACCESSIBILITY_CAPABILITIES["accessibility_reduce_motion"] == true &&
+                    ACCESSIBILITY_CAPABILITIES["accessibility_remap"] == true &&
+                    ACCESSIBILITY_CAPABILITIES["accessibility_comfort_fov"] == true &&
+                    ACCESSIBILITY_CAPABILITIES["accessibility_captions"] == false &&
+                    !ACCESSIBILITY_CAPABILITIES.containsKey("large_type"))
+            check("accessibility: comfort FOV Standard is the official CameraAngle, 60 degrees",
+                closeTo(COMFORT_FOV_STANDARD_RADIANS, 1.047197551f) &&
+                    closeTo(fovDegrees(COMFORT_FOV_STANDARD_RADIANS), 60f))
+
+            // T10 — Director smoothing gate: 0.15 s at 60 fps is 0.1052; reduce motion ON snaps it to 0.
+            check("accessibility: Director smoothing factor is 0.1052 at 60 fps with reduce motion OFF (T10)",
+                closeTo(directorLockSmoothingFactor(false), 0.1052f))
+            check("accessibility: Director smoothing factor is 0 with reduce motion ON (T10)",
+                directorLockSmoothingFactor(true) == 0f)
+
+            // §3 — the M2 chat cue table (one Okabe-Ito mapping, D-U74-3).
+            check("accessibility: cue table — preset recolours other/self/object to #0072B2/#009E73/#E69F00",
+                AccessibilityCues.chatNameColor(ChatCueKind.OTHER_AVATAR, ColourblindPreset.PROTAN) == AccessibilityCues.PRESET_OTHER_AVATAR &&
+                    AccessibilityCues.chatNameColor(ChatCueKind.SELF, ColourblindPreset.DEUTAN) == AccessibilityCues.PRESET_SELF &&
+                    AccessibilityCues.chatNameColor(ChatCueKind.OBJECT, ColourblindPreset.TRITAN) == AccessibilityCues.PRESET_OBJECT)
+            check("accessibility: cue table — all three presets share the one mapping (D-U74-3)",
+                AccessibilityCues.chatNameColor(ChatCueKind.OTHER_AVATAR, ColourblindPreset.PROTAN) ==
+                    AccessibilityCues.chatNameColor(ChatCueKind.OTHER_AVATAR, ColourblindPreset.TRITAN))
+            check("accessibility: cue table — defaults are the bridge's outgoing green / object blue, system never recoloured",
+                AccessibilityCues.chatNameColor(ChatCueKind.SELF, ColourblindPreset.OFF) == AccessibilityCues.DEFAULT_SELF &&
+                    AccessibilityCues.chatNameColor(ChatCueKind.OBJECT, ColourblindPreset.OFF) == AccessibilityCues.DEFAULT_OBJECT &&
+                    AccessibilityCues.chatNameColor(ChatCueKind.SYSTEM, ColourblindPreset.PROTAN) == null &&
+                    AccessibilityCues.chatNameColor(ChatCueKind.OTHER_AVATAR, ColourblindPreset.OFF) == null)
+            val split = AccessibilityCues.splitChatLine("[12:34:56] Some Resident: hello there")
+            check("accessibility: chat line splits into timestamp + name + body spans",
+                split != null && split.timestamp == "[12:34:56] " && split.name == "Some Resident" && split.body == ": hello there")
+            val splitObject = AccessibilityCues.splitChatLine("[12:34:56] Box (object): beep")
+            check("accessibility: object lines keep the (object) suffix in the name span",
+                splitObject != null && splitObject.name == "Box (object)")
+            check("accessibility: system lines have no name span to recolour",
+                AccessibilityCues.splitChatLine("[12:34:56] * grid restarts in 5 minutes") == null)
+
+            // §4 — keyboard remap: defaults, hold/toggle, conflicts, persistence.
+            val remap = KeyboardRemap.DEFAULT
+            check("accessibility: remap defaults are WASD + QE and nothing else (T7 fixture)",
+                remap.keyFor("Walk forward") == "KeyW" &&
+                    remap.keyFor("Walk back") == "KeyS" &&
+                    remap.keyFor("Strafe left") == "KeyA" &&
+                    remap.keyFor("Strafe right") == "KeyD" &&
+                    remap.keyFor("Turn left") == "KeyQ" &&
+                    remap.keyFor("Turn right") == "KeyE" &&
+                    remap.keyFor("Jump") == null &&
+                    remap.keyFor("Push to talk") == null)
+            check("accessibility: remap defaults are all HOLD",
+                REMAP_AVATAR_ACTIONS.all { remap.modeFor(it.label) == RemapHoldMode.HOLD })
+            check("accessibility: exactly the toggleable actions take a toggle (Walk, fly, run, mouselook, orbit, PTT)",
+                REMAP_AVATAR_ACTIONS.filter { it.toggleable }.map { it.label }.toSet() == setOf(
+                    "Walk forward", "Walk back", "Fly up", "Fly down", "Run",
+                    "Mouselook", "Camera orbit", "Push to talk",
+                ) && REMAP_AVATAR_ACTIONS.first { it.label == "Jump" }.toggleable == false)
+            check("accessibility: no CmdLine keybinding exists anywhere in the remap table (T18/K-U74-7)",
+                REMAP_AVATAR_ACTIONS.none { it.label.startsWith("/") || it.label.startsWith("CmdLine") })
+            val conflicted = remap.conflictingAction("KeyS", "Walk forward")
+            check("accessibility: rebind to a taken key names the other action (T7)",
+                conflicted == "Walk back")
+            val swapped = remap.applyRebind("Walk forward", "KeyS", RemapConflictResolution.SWAP)
+            check("accessibility: Swap exchanges the two bindings (T7)",
+                swapped.keyFor("Walk forward") == "KeyS" && swapped.keyFor("Walk back") == "KeyW")
+            val replaced = remap.applyRebind("Walk forward", "KeyS", RemapConflictResolution.REPLACE)
+            check("accessibility: Replace steals the key and unbinds the other action (T7)",
+                replaced.keyFor("Walk forward") == "KeyS" && replaced.keyFor("Walk back") == null)
+            val cancelled = remap.applyRebind("Walk forward", "KeyS", RemapConflictResolution.CANCEL)
+            check("accessibility: Cancel keeps the old binding (T7)",
+                cancelled == remap)
+            val unbound = remap.applyRebind("Walk forward", null, RemapConflictResolution.REPLACE)
+            check("accessibility: unbinding shows Unbound, and a diff-only file drops back to the default",
+                unbound.keyFor("Walk forward") == null && unbound.withBinding("Walk forward", "KeyW") == remap)
+            val toggled = remap.withMode("Walk forward", RemapHoldMode.TOGGLE)
+            check("accessibility: a toggle choice persists; HOLD is the default and is not stored",
+                toggled.modeFor("Walk forward") == RemapHoldMode.TOGGLE &&
+                    toggled.withMode("Walk forward", RemapHoldMode.HOLD) == remap)
+            val pttShared = remap.withBinding("Push to talk", "KeyW")
+            check("accessibility: push-to-talk sharing a key with a movement action warns (spec §4.4c)",
+                pttShared.pushToTalkWarning() ==
+                    "Push-to-talk shares a key with Walk forward — both will fire.")
+            check("accessibility: no PTT warning when its key is free",
+                remap.pushToTalkWarning() == null)
+            val serialized = KeyboardRemap.serializeSections(toggled)
+            val (roundTripped, dropped) = KeyboardRemap.parseSections(serialized)
+            check("accessibility: remap sections round-trip through LLSD-XML (T14 shape)",
+                roundTripped == toggled && dropped.isEmpty())
+            ControllerMappingsStore.saveRemap(toggled, "agni", "Selftest Resident", tmpDir)
+            check("accessibility: remap store round-trips through the per-account file",
+                ControllerMappingsStore.loadRemap("agni", "Selftest Resident", tmpDir) == toggled)
+            val unboundStored = remap.withBinding("Walk forward", null)
+            ControllerMappingsStore.saveRemap(unboundStored, "agni", "Selftest Resident", tmpDir)
+            check("accessibility: an explicitly unbound defaulted row round-trips through the file (sentinel on disk)",
+                ControllerMappingsStore.loadRemap("agni", "Selftest Resident", tmpDir) == unboundStored)
+            val (staleParsed, staleDropped) = KeyboardRemap.parseSections(
+                "<key>keyboard</key><map><key>AVATAR</key><map>" +
+                    "<key>Walk forward</key><string>KeyI</string>" +
+                    "<key>Deleted action</key><string>KeyZ</string>" +
+                    "<key>Jump</key><string>NotAKey</string>" +
+                    "</map></map>",
+            )
+            check("accessibility: unknown labels and unknown key names are dropped, the good row survives",
+                staleParsed.keyFor("Walk forward") == "KeyI" && staleDropped.size == 2)
+            check("accessibility: VirtualKey names follow the spec's convention (KeyW, Space, ShiftLeft)",
+                isValidVirtualKeyName("KeyW") && isValidVirtualKeyName("Space") &&
+                    isValidVirtualKeyName("ShiftLeft") && !isValidVirtualKeyName("NotAKey") &&
+                    !isValidVirtualKeyName("W"))
+            check("accessibility: KeyEvent codes map to VirtualKey names (W -> KeyW, Space -> Space)",
+                keyEventToVirtualKeyName(java.awt.event.KeyEvent.VK_W, java.awt.event.KeyEvent.KEY_LOCATION_STANDARD) == "KeyW" &&
+                    keyEventToVirtualKeyName(java.awt.event.KeyEvent.VK_SPACE, java.awt.event.KeyEvent.KEY_LOCATION_STANDARD) == "Space" &&
+                    keyEventToVirtualKeyName(java.awt.event.KeyEvent.VK_F13, java.awt.event.KeyEvent.KEY_LOCATION_STANDARD) == null)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
     }
 
 }

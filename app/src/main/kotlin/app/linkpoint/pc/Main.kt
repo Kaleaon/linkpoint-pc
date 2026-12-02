@@ -87,7 +87,7 @@ fun platformVersion(): String = "${System.getProperty("os.name")} ${System.getPr
  * Dispatchers.Default is the honest equivalent, and every launch in the
  * bridge is already written against it. (2) This scope is NEVER cancelled:
  * it is process-lifetime and shared across logins — each login builds a
- * fresh ViewerSession on this same scope (Main.kt:472), and session teardown
+ * fresh ViewerSession on this same scope (Main.kt:497), and session teardown
  * is ViewerSession.logout() -> teardown() cancelling its own tracked jobs
  * (jobs / circuitJobs / capsJob / directorTicker) and closing the circuit,
  * never a scope cancellation. Cancelling appScope on logout would break
@@ -631,6 +631,35 @@ class SessionWindow(
     // (default ON) and applied to the live 3D view immediately — OFF
     // runs no HUD overlay pass and no HUD hit-testing.
     private val showHudBox = JCheckBox("Show HUD Attachments")
+
+    // Accessibility (U-74, mirror cycle 43): the Settings · 4030
+    // ACCESSIBILITY pill (spec §2). Text size + colourblind preset +
+    // reduce motion apply immediately on change (the file is written,
+    // the chat panes re-scale / re-colour at once, no restart, no
+    // session needed). High contrast is DISABLED (no Ktheme variant
+    // minted — the toggle never writes `true`). Live captions is an
+    // honest-unavailable line, never a toggle (no audio tap). The
+    // screen-reader row is informational (Narrator/UIA + the U-60
+    // text client). The remap button opens the keyboard-remap editor
+    // dialog (CONTROLLER · MAPPING · 02 in bridge form). Comfort FOV
+    // offers Standard only until the narrow value is pinned (G-U74-6)
+    // and writes 60° into the ACTIVE preset on Apply (u61 §4
+    // precedent) — only when the row was touched, so an unrelated
+    // Apply never clobbers a custom FoV set in the camera editor.
+    // `accessibilitySettings` is the session window's live copy (the
+    // chat cue-split reads it); `chatBaseFontSize` is the chat panes'
+    // font size before any scaling, captured once.
+    private val textScaleBox = JComboBox<String>()
+    private val colourblindBox = JComboBox<String>()
+    private val highContrastBox = JCheckBox("High contrast theme").apply { isEnabled = false }
+    private val reduceMotionBox = JCheckBox("Reduce motion (crossfades instead of UI transitions)")
+    private val remapButton = JButton("Edit keyboard remapping…")
+    private val comfortFovBox = JComboBox<String>()
+    private val comfortFovValueLabel = JLabel(" ")
+    private val accessibilityApplyButton = JButton("Apply accessibility settings")
+    private var accessibilitySettings = AccessibilitySettings.DEFAULT
+    private var chatBaseFontSize: Float? = null
+    private var comfortFovTouched = false
 
     // Animesh line on the Nearby tab (U-58): the bridge app's form of the
     // U-57 warning-bar animesh line — how many animated objects are in
@@ -1418,6 +1447,65 @@ class SessionWindow(
         srow(81, showHudBox)
         srow(82, JLabel("Worn HUDs draw over the 3D view and take clicks before the camera does. Off: no HUD overlay, clicks pass to the world."))
 
+        // ---- Settings tab: accessibility (U-74, mirror cycle 43) ------------------------
+        // The twelfth Settings tab section — Settings · 4030 ACCESSIBILITY
+        // (spec §2, the ninth category pill, D-U74-1). Text size, colourblind
+        // preset and reduce motion are LIVE in M2; high contrast is
+        // visible-but-disabled (no Ktheme variant minted); the remap row
+        // opens the keyboard-remap editor; comfort FOV offers Standard
+        // only until the narrow value is pinned; captions and screen-reader
+        // rows are honest/informational text, never toggles. The WinUI 3
+        // Settings · 4030 ACCESSIBILITY section translates this section at
+        // M3; the bridge is the parity reference, not a second settings
+        // shell. No session push exists yet — the U-74 base half / C-ABI
+        // claim has not landed, so the per-account file is the record
+        // until then (spec §6.2's login push is a follow-up).
+        val a11yAccount = AppConfig.load()
+        accessibilitySettings = AccessibilityStore.loadSettings(a11yAccount.gridKey, a11yAccount.username)
+        textScaleBox.removeAllItems()
+        TextScale.entries.forEach { textScaleBox.addItem(it.label) }
+        textScaleBox.selectedIndex = accessibilitySettings.textScale.ordinal
+        colourblindBox.removeAllItems()
+        ColourblindPreset.entries.forEach { colourblindBox.addItem(it.label) }
+        colourblindBox.selectedIndex = accessibilitySettings.colourblind.ordinal
+        highContrastBox.isSelected = false
+        highContrastBox.isEnabled = false
+        reduceMotionBox.isSelected = accessibilitySettings.reduceMotion
+        comfortFovBox.removeAllItems()
+        comfortFovBox.addItem("Standard (60°)")
+        comfortFovBox.selectedIndex = 0
+        comfortFovValueLabel.text = comfortFovLine()
+        applyTextScaleToChatPanes()
+        val textScaleRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        textScaleRow.add(JLabel("Text size:"))
+        textScaleRow.add(textScaleBox)
+        val colourblindRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        colourblindRow.add(JLabel("Colourblind preset:"))
+        colourblindRow.add(colourblindBox)
+        val comfortFovRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        comfortFovRow.add(JLabel("Comfort field of view:"))
+        comfortFovRow.add(comfortFovBox)
+        srow(83, JLabel("Accessibility (U-74)"))
+        srow(84, textScaleRow)
+        srow(85, colourblindRow)
+        srow(86, highContrastBox)
+        srow(87, JLabel(HIGH_CONTRAST_DISABLED_LINE))
+        srow(88, reduceMotionBox)
+        srow(89, remapButton)
+        srow(90, comfortFovRow)
+        srow(91, comfortFovValueLabel)
+        srow(92, JLabel(COMFORT_FOV_NARROW_LINE))
+        srow(93, JLabel(LIVE_CAPTIONS_UNAVAILABLE_LINE))
+        srow(94, JLabel(SCREEN_READER_INFO_LINE))
+        srow(95, accessibilityApplyButton)
+        srow(96, JLabel("Saved for this account; the file is the record until the U-74 base half lands — nothing is pushed to a session yet."))
+        textScaleBox.addActionListener { applyAccessibilitySettingsFromUi() }
+        colourblindBox.addActionListener { applyAccessibilitySettingsFromUi() }
+        reduceMotionBox.addActionListener { applyAccessibilitySettingsFromUi() }
+        comfortFovBox.addActionListener { comfortFovTouched = true }
+        remapButton.addActionListener { openRemapEditor() }
+        accessibilityApplyButton.addActionListener { applyAccessibilitySettingsFromUi() }
+
         val settingsTab = JPanel(BorderLayout())
         settingsTab.add(settingsForm, BorderLayout.NORTH)
         tabs.addTab("Settings", settingsTab)
@@ -2104,17 +2192,48 @@ class SessionWindow(
         localChatPane.caretPosition = doc.length
     }
 
+    private fun appendLocalSpan(text: String, attrs: SimpleAttributeSet) {
+        val doc = localChatPane.styledDocument
+        runCatching { doc.insertString(doc.length, text, attrs) }
+        localChatPane.caretPosition = doc.length
+    }
+
     private fun appendFreshLocalEntries(entries: List<ChatEntry>) {
         val fresh = entries.filter { it.kind != ChatKind.IM && it.id !in shownLocalIds }
         if (fresh.isEmpty()) return
         shownLocalIds.addAll(fresh.map { it.id })
         for (entry in fresh) {
+            val line = formatLocalChatLine(entry)
             val attrs = when (entry.kind) {
                 ChatKind.SYSTEM -> systemAttrs
                 ChatKind.OBJECT_IM -> objectAttrs
                 else -> normalAttrs
             }
-            appendLocalLine(formatLocalChatLine(entry), attrs)
+            // U-74 (mirror cycle 43, spec §3): the colourblind preset
+            // recolours the chat NAME span only — the timestamp and the
+            // body keep the line's own attributes. System lines carry
+            // no name span (italic gray, unchanged by any preset).
+            val parts = if (entry.kind == ChatKind.SYSTEM) null else AccessibilityCues.splitChatLine(line)
+            if (parts == null) {
+                appendLocalLine(line, attrs)
+            } else {
+                val kind = when {
+                    entry.kind == ChatKind.OBJECT_IM -> ChatCueKind.OBJECT
+                    entry.outgoing -> ChatCueKind.SELF
+                    else -> ChatCueKind.OTHER_AVATAR
+                }
+                appendLocalSpan(parts.timestamp, attrs)
+                val nameColor = AccessibilityCues.chatNameColor(kind, accessibilitySettings.colourblind)
+                if (nameColor != null) {
+                    val nameAttrs = SimpleAttributeSet().apply {
+                        StyleConstants.setForeground(this, nameColor)
+                    }
+                    appendLocalSpan(parts.name, nameAttrs)
+                } else {
+                    appendLocalSpan(parts.name, attrs)
+                }
+                appendLocalLine(parts.body, attrs)
+            }
         }
     }
 
@@ -2276,6 +2395,63 @@ class SessionWindow(
         AppConfig.load().copy(showHudAttachments = show).save()
         view3d?.applyShowHudAttachments(show)
         statusLabel.text = if (show) "HUD attachments shown." else "HUD attachments hidden — no overlay, clicks pass to the world."
+    }
+
+    /** Read the Settings tab's accessibility controls, persist them for this account, and apply them. */
+    private fun applyAccessibilitySettingsFromUi() {
+        val account = AppConfig.load()
+        val settings = AccessibilitySettings(
+            colourblind = ColourblindPreset.entries[colourblindBox.selectedIndex.coerceIn(0, ColourblindPreset.entries.size - 1)],
+            // High contrast is DISABLED in M2 (spec §2.3) — the toggle never writes `true`.
+            highContrast = false,
+            textScale = TextScale.entries[textScaleBox.selectedIndex.coerceIn(0, TextScale.entries.size - 1)],
+            reduceMotion = reduceMotionBox.isSelected,
+        )
+        accessibilitySettings = settings
+        AccessibilityStore.saveSettings(settings, account.gridKey, account.username)
+        applyTextScaleToChatPanes()
+        if (comfortFovTouched) {
+            comfortFovTouched = false
+            val presets = CameraPresetStore.loadSettings()
+            val active = presets.activePreset()
+            if (kotlin.math.abs(active.fovRadians - COMFORT_FOV_STANDARD_RADIANS) > 0.001f) {
+                CameraPresetStore.saveSettings(presets.withCustom(active.copy(fovRadians = COMFORT_FOV_STANDARD_RADIANS)))
+            }
+            comfortFovValueLabel.text = comfortFovLine()
+        }
+        statusLabel.text = "Accessibility settings saved for this account."
+    }
+
+    /** The active preset's current FoV line for the comfort-FOV row (the stored value, never the select's wish). */
+    private fun comfortFovLine(): String {
+        val active = CameraPresetStore.loadSettings().activePreset()
+        return "Active preset ${active.name}: FoV ${"%.1f".format(fovDegrees(active.fovRadians))}°. Standard writes 60° on Apply."
+    }
+
+    /** Applies the stored text scale to the chat panes (spec §2.1 — the bridge's live surface for the multiplier). */
+    private fun applyTextScaleToChatPanes() {
+        val base = chatBaseFontSize ?: run {
+            val size = localChatPane.font.size2D
+            chatBaseFontSize = size
+            size
+        }
+        val scaled = accessibilitySettings.textScale.scaled(base)
+        for (pane in listOf(localChatPane, imTranscript, groupTranscript)) {
+            pane.font = pane.font.deriveFont(scaled)
+        }
+    }
+
+    /** Opens the keyboard-remap editor dialog; Save writes the controller mappings file for this account. */
+    private fun openRemapEditor() {
+        val account = AppConfig.load()
+        val dialog = RemapEditorDialog(
+            frame,
+            ControllerMappingsStore.loadRemap(account.gridKey, account.username),
+        ) { remap ->
+            ControllerMappingsStore.saveRemap(remap, account.gridKey, account.username)
+            statusLabel.text = "Keyboard remapping saved for this account."
+        }
+        dialog.isVisible = true
     }
 
     /** Read the Settings tab's macro controls, persist them for this account, and apply them to the live session. */
