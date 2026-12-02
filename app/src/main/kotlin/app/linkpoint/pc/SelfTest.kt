@@ -4099,7 +4099,9 @@ object SelfTest {
                 XrSessionState.SESSION_RUNNING to setOf("stopSession"),
                 XrSessionState.SESSION_STOPPED to setOf("reset"),
                 XrSessionState.NO_RUNTIME to setOf("reset"),
-                XrSessionState.ERROR to setOf(),
+                // Cycle 72: the trunk landed the recovery edge — reset
+                // from ERROR returns to IDLE (O-XR-1 closed).
+                XrSessionState.ERROR to setOf("reset"),
             )
             val allEdges = listOf(
                 "beginProbe", "probeSucceeded", "probeFailed",
@@ -4170,15 +4172,15 @@ object SelfTest {
                 errorFromIdle.state == XrSessionState.ERROR &&
                     errorFromRunning.state == XrSessionState.ERROR,
             )
-            // ERROR is terminal in §9: reset from ERROR throws (O-XR-1
-            // — if the trunk lands a recovery edge, cycle 72 adopts it).
+            // ERROR is recoverable in the landed trunk: reset from
+            // ERROR returns to IDLE (O-XR-1 closed cycle 72 — the
+            // trunk's reset() allows ERROR; §9's text alone gave it no
+            // outgoing edge, and the trunk's implementation governs).
             check(
-                "xr session: reset from ERROR throws (no recovery edge in design §9)",
-                try {
+                "xr session: reset from ERROR returns to IDLE (trunk recovery edge, cycle 72)",
+                run {
                     errorFromIdle.reset()
-                    false
-                } catch (_: IllegalStateException) {
-                    true
+                    errorFromIdle.state == XrSessionState.IDLE
                 },
             )
 
@@ -4210,6 +4212,188 @@ object SelfTest {
             )
         }
         runMirrorCycle71XrChecks()
+
+        // ---- Mirror cycle 72: XR seam re-verification vs landed trunk 94a86e5 ----
+        fun runMirrorCycle72XrChecks() {
+            fun near(a: Double, b: Double, eps: Double = 1e-9) = kotlin.math.abs(a - b) <= eps
+            fun vecNear(a: XrVec3, b: XrVec3) = near(a.x, b.x) && near(a.y, b.y) && near(a.z, b.z)
+            val s = kotlin.math.sin(Math.PI / 4)
+            val head = XrVec3(10.0, 20.0, 1.7)
+            // 90° pitch (about Y, q=(0,s,0,s)) — the trunk suite has NO
+            // pitch test; these are the cycle-71 parity-spec goldens,
+            // head (10,20,1.7), IPD 0.064: forward +X→(0,0,−1) (straight
+            // down), up +Z→(1,0,0), right +Y unchanged.
+            val pitch90 = XrQuat(0.0, s, 0.0, s)
+            val (leftPitch, rightPitch) = XrCameraRig.eyeViews(head, pitch90)
+            check(
+                "xr rig c72: 90deg pitch per-eye triples match the parity goldens (down-look, up +X)",
+                vecNear(leftPitch.eye, XrVec3(10.0, 19.968, 1.7)) &&
+                    vecNear(leftPitch.target, XrVec3(10.0, 19.968, 0.7)) &&
+                    vecNear(leftPitch.up, XrVec3(1.0, 0.0, 0.0)) &&
+                    vecNear(rightPitch.eye, XrVec3(10.0, 20.032, 1.7)) &&
+                    vecNear(rightPitch.target, XrVec3(10.0, 20.032, 0.7)) &&
+                    vecNear(rightPitch.up, XrVec3(1.0, 0.0, 0.0)),
+            )
+            // 90° roll (about X, q=(s,0,0,s)) — forward +X unchanged,
+            // up +Z→(0,−1,0), right +Y→(0,0,1): the IPD split runs
+            // along +Z, so the eyes differ in z, not y.
+            val roll90 = XrQuat(s, 0.0, 0.0, s)
+            val (leftRoll, rightRoll) = XrCameraRig.eyeViews(head, roll90)
+            check(
+                "xr rig c72: 90deg roll per-eye triples match the parity goldens (IPD split along +Z)",
+                vecNear(leftRoll.eye, XrVec3(10.0, 20.0, 1.668)) &&
+                    vecNear(leftRoll.target, XrVec3(11.0, 20.0, 1.668)) &&
+                    vecNear(leftRoll.up, XrVec3(0.0, -1.0, 0.0)) &&
+                    vecNear(rightRoll.eye, XrVec3(10.0, 20.0, 1.732)) &&
+                    vecNear(rightRoll.target, XrVec3(11.0, 20.0, 1.732)) &&
+                    vecNear(rightRoll.up, XrVec3(0.0, -1.0, 0.0)),
+            )
+            // Quaternion normalisation (trunk behaviour, cycle 72):
+            // a scaled quaternion rotates like the unit one, and a
+            // zero-norm quaternion is the identity, not a crash.
+            // Without normalisation a scaled yaw gives (-3, 4, 0) for
+            // +X — not a rotation at all.
+            val identity = XrQuat(0.0, 0.0, 0.0, 1.0)
+            val yaw90 = XrQuat(0.0, 0.0, s, s)
+            check(
+                "xr rig c72: non-unit quaternion rotates like the unit one; zero-norm is the identity",
+                vecNear(
+                    XrCameraRig.rotate(XrQuat(0.0, 0.0, 0.0, 2.0), XrVec3(1.0, 0.0, 0.0)),
+                    XrVec3(1.0, 0.0, 0.0),
+                ) &&
+                    vecNear(
+                        XrCameraRig.rotate(XrQuat(0.0, 0.0, 2.0 * s, 2.0 * s), XrVec3(1.0, 0.0, 0.0)),
+                        XrVec3(0.0, 1.0, 0.0),
+                    ) &&
+                    vecNear(
+                        XrCameraRig.rotate(XrQuat(0.0, 0.0, 0.0, 0.0), XrVec3(1.0, 2.0, 3.0)),
+                        XrVec3(1.0, 2.0, 3.0),
+                    ) &&
+                    XrCameraRig.eyeViews(
+                        XrVec3(0.0, 0.0, 0.0), XrQuat(0.0, 0.0, 0.0, 2.0),
+                    ) == XrCameraRig.eyeViews(XrVec3(0.0, 0.0, 0.0), identity) &&
+                    XrCameraRig.eyeViews(
+                        XrVec3(0.0, 0.0, 0.0), XrQuat(0.0, 0.0, 0.0, 0.0),
+                    ) == XrCameraRig.eyeViews(XrVec3(0.0, 0.0, 0.0), identity),
+            )
+            // flatEyeViews shares ONE instance between the pair — the
+            // trunk's shape (view to view), kept matching, not fixed.
+            val (flatLeft, flatRight) = XrCameraRig.flatEyeViews(
+                XrVec3(5.0, 6.0, 7.0), XrVec3(5.0, 6.0, 6.0), XrVec3(0.0, 0.0, 1.0),
+            )
+            check(
+                "xr rig c72: flatEyeViews returns the trunk's shared-instance pair (left === right)",
+                flatLeft === flatRight &&
+                    flatLeft == XrEyeView(XrVec3(5.0, 6.0, 7.0), XrVec3(5.0, 6.0, 6.0), XrVec3(0.0, 0.0, 1.0)),
+            )
+            // project(): the trunk's helper, added cycle 72. Symmetric
+            // 90°, aspect 1, near 0.1, far 100 — near → NDC −1, far →
+            // +1, and the centre ray's depth is nonlinear (0.8018…).
+            val sym90 = XrCameraRig.symmetricProjection(90.0, 1.0, 0.1, 100.0)
+            check(
+                "xr rig c72: project maps near to NDC -1, far to +1, centre depth is the nonlinear 0.8018 golden",
+                near(XrCameraRig.project(sym90, 0.0, 0.0, -0.1)[2], -1.0) &&
+                    near(XrCameraRig.project(sym90, 0.0, 0.0, -100.0)[2], 1.0) &&
+                    near(XrCameraRig.project(sym90, 0.0, 0.0, -1.0)[2], 0.8018018018018018) &&
+                    near(XrCameraRig.project(sym90, 0.0, 0.0, -1.0)[0], 0.0) &&
+                    near(XrCameraRig.project(sym90, 0.0, 0.0, -1.0)[1], 0.0),
+            )
+            // project() through the asymmetric golden: L −30°, R +20°,
+            // U/D ±45°, near 0.1, far 100 — the off-centre term is real
+            // and the four near-plane edges land on NDC ±1.
+            val asym = XrCameraRig.fovToProjection(
+                Math.toRadians(-30.0), Math.toRadians(20.0),
+                Math.toRadians(45.0), Math.toRadians(-45.0),
+                0.1, 100.0,
+            )
+            val nearPlane = 0.1
+            check(
+                "xr rig c72: project maps the asymmetric frustum's near edges to NDC edges (m[2] golden)",
+                near(asym[2], -0.2266815969056775) &&
+                    near(
+                        XrCameraRig.project(
+                            asym, nearPlane * kotlin.math.tan(Math.toRadians(-30.0)), 0.0, -nearPlane,
+                        )[0],
+                        -1.0,
+                    ) &&
+                    near(
+                        XrCameraRig.project(
+                            asym, nearPlane * kotlin.math.tan(Math.toRadians(20.0)), 0.0, -nearPlane,
+                        )[0],
+                        1.0,
+                    ) &&
+                    near(
+                        XrCameraRig.project(
+                            asym, 0.0, nearPlane * kotlin.math.tan(Math.toRadians(45.0)), -nearPlane,
+                        )[1],
+                        1.0,
+                    ) &&
+                    near(
+                        XrCameraRig.project(
+                            asym, 0.0, nearPlane * kotlin.math.tan(Math.toRadians(-45.0)), -nearPlane,
+                        )[1],
+                        -1.0,
+                    ),
+            )
+            // The trunk's recovery edge, exercised from mid-session:
+            // fail() from RUNNING → ERROR, reset → IDLE, probe again.
+            val recovered = XrSessionController().also {
+                it.beginProbe()
+                it.probeSucceeded()
+                it.startSession()
+                it.fail()
+            }
+            val wasError = recovered.state == XrSessionState.ERROR
+            recovered.reset()
+            val canProbeAgain = run {
+                recovered.beginProbe()
+                recovered.state == XrSessionState.PROBING
+            }
+            check(
+                "xr session c72: fail from RUNNING latches ERROR and reset returns to IDLE, ready to probe again",
+                wasError && canProbeAgain,
+            )
+            // Non-finite inputs are rejected, not silently rendered.
+            check(
+                "xr rig c72: non-finite head pose, flat camera, FOV, and quaternion are rejected",
+                listOf(
+                    { XrCameraRig.eyeViews(XrVec3(0.0, Double.NaN, 0.0), identity) },
+                    { XrCameraRig.eyeViews(XrVec3(0.0, 0.0, 0.0), XrQuat(0.0, 0.0, 0.0, Double.NaN)) },
+                    {
+                        XrCameraRig.flatEyeViews(
+                            XrVec3(0.0, 0.0, Double.NaN), XrVec3(0.0, 0.0, 0.0), XrVec3(0.0, 0.0, 1.0),
+                        )
+                    },
+                    { XrCameraRig.fovToProjection(Double.NaN, 0.5, 0.5, -0.5, 0.1, 100.0) },
+                    { XrCameraRig.fovToProjection(-0.5, 0.5, 0.5, -0.5, Double.NaN, 100.0) },
+                    { XrCameraRig.rotate(XrQuat(0.0, 0.0, 0.0, 1.0), XrVec3(Double.NaN, 0.0, 0.0)) },
+                ).all {
+                    try {
+                        it()
+                        false
+                    } catch (_: IllegalArgumentException) {
+                        true
+                    }
+                },
+            )
+            // project() rejects a zero w (a point on the eye plane)
+            // and a matrix that is not 16 long.
+            check(
+                "xr rig c72: project rejects w == 0 and a non-16 matrix",
+                listOf(
+                    { XrCameraRig.project(sym90, 0.0, 0.0, 0.0) },
+                    { XrCameraRig.project(DoubleArray(15), 0.0, 0.0, -1.0) },
+                ).all {
+                    try {
+                        it()
+                        false
+                    } catch (_: IllegalArgumentException) {
+                        true
+                    }
+                },
+            )
+        }
+        runMirrorCycle72XrChecks()
 
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {

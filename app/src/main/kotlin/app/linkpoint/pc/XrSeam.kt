@@ -8,9 +8,15 @@ import kotlin.math.tan
  *
  * This mirrors the DESIGN spec (§9), not the Android trunk code: the
  * trunk seam was still in flight / uncommitted when this leg landed,
- * so cycle 72 re-verifies this file field-for-field against the landed
- * trunk `core/.../xr/` seam. Where §9 pins a value, this file pins the
- * same value; where §9 is silent, this file adds nothing.
+ * so cycle 72 re-verified this file field-for-field against the landed
+ * trunk `core/.../xr/` seam (commit 94a86e5, Dec 2, 2026) and
+ * delta-mirrored it: quaternion normalisation in `rotate` (the trunk
+ * normalises; a scaled quaternion is not a rotation without it), the
+ * `project` helper the trunk ships, the trunk's finite-input guards,
+ * and the trunk's `reset()`-from-`ERROR` edge (O-XR-1 closed — see
+ * `XrSessionController`). Where §9 pins a value, this file pins the
+ * same value; where §9 is silent, this file adds nothing beyond what
+ * the trunk seam itself adds.
  *
  * What this step IS: pure per-eye camera math (head pose → per-eye
  * view triples + per-eye projection), the session state machine, and
@@ -85,16 +91,29 @@ object XrCameraRig {
      */
     const val DEFAULT_IPD_METRES: Double = 0.064
 
-    /** Rotate [v] by the unit quaternion [q] (double precision). */
+    /**
+     * Rotate [v] by the unit quaternion [q] (double precision). [q] is
+     * normalised first, exactly like the trunk's `rotateVector`: a
+     * non-unit quaternion still rotates correctly, and a zero-norm
+     * quaternion is the identity, not a crash (trunk
+     * `XrCameraRigTest.nonUnitQuaternionRotatesLikeUnit`).
+     */
     fun rotate(q: XrQuat, v: XrVec3): XrVec3 {
+        require(
+            q.x.isFinite() && q.y.isFinite() && q.z.isFinite() && q.w.isFinite() &&
+                v.x.isFinite() && v.y.isFinite() && v.z.isFinite(),
+        ) { "non-finite quaternion/vector" }
+        val n = kotlin.math.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+        if (n < 1e-9) return v
+        val x = q.x / n; val y = q.y / n; val z = q.z / n; val w = q.w / n
         // t = 2 * (q.xyz × v); v' = v + q.w * t + (q.xyz × t).
-        val tx = 2.0 * (q.y * v.z - q.z * v.y)
-        val ty = 2.0 * (q.z * v.x - q.x * v.z)
-        val tz = 2.0 * (q.x * v.y - q.y * v.x)
+        val tx = 2.0 * (y * v.z - z * v.y)
+        val ty = 2.0 * (z * v.x - x * v.z)
+        val tz = 2.0 * (x * v.y - y * v.x)
         return XrVec3(
-            v.x + q.w * tx + (q.y * tz - q.z * ty),
-            v.y + q.w * ty + (q.z * tx - q.x * tz),
-            v.z + q.w * tz + (q.x * ty - q.y * tx),
+            v.x + w * tx + (y * tz - z * ty),
+            v.y + w * ty + (z * tx - x * tz),
+            v.z + w * tz + (x * ty - y * tx),
         )
     }
 
@@ -108,7 +127,12 @@ object XrCameraRig {
         orientation: XrQuat,
         ipdMetres: Double = DEFAULT_IPD_METRES,
     ): Pair<XrEyeView, XrEyeView> {
-        require(ipdMetres >= 0.0) { "ipdMetres must be >= 0, was $ipdMetres" }
+        require(ipdMetres.isFinite() && ipdMetres >= 0.0) { "ipdMetres must be finite and >= 0, was $ipdMetres" }
+        require(
+            headPosition.x.isFinite() && headPosition.y.isFinite() && headPosition.z.isFinite() &&
+                orientation.x.isFinite() && orientation.y.isFinite() &&
+                orientation.z.isFinite() && orientation.w.isFinite(),
+        ) { "non-finite head pose" }
         val forward = rotate(orientation, XrVec3(1.0, 0.0, 0.0))
         val up = rotate(orientation, XrVec3(0.0, 0.0, 1.0))
         val right = rotate(orientation, XrVec3(0.0, 1.0, 0.0))
@@ -125,8 +149,24 @@ object XrCameraRig {
      * Flat mode (no session): both eyes take the orbit camera's
      * eye/target/up, so XR is a second presentation of the one world,
      * never a second world pipeline.
+     *
+     * Shape note (cycle 72, matching the trunk exactly): the returned
+     * pair shares ONE `XrEyeView` instance (`Pair(view, view)` — the
+     * trunk's `flatEyeViews` returns `view to view`, XrCameraRig.kt
+     * :139-140). The three vectors are values, so the triples are
+     * right, but the pair's two sides are the same object — a caller
+     * mutating one side's fields (if they were ever made mutable)
+     * would mutate the other. Two distinct copies would remove the
+     * hazard; the trunk has not fixed it, so this file stays matching
+     * and the observation stays open as a trunk follow-up, not a
+     * silent divergence.
      */
     fun flatEyeViews(eye: XrVec3, target: XrVec3, up: XrVec3): Pair<XrEyeView, XrEyeView> {
+        require(
+            eye.x.isFinite() && eye.y.isFinite() && eye.z.isFinite() &&
+                target.x.isFinite() && target.y.isFinite() && target.z.isFinite() &&
+                up.x.isFinite() && up.y.isFinite() && up.z.isFinite(),
+        ) { "non-finite flat camera" }
         val view = XrEyeView(eye, target, up)
         return Pair(view, view)
     }
@@ -145,8 +185,13 @@ object XrCameraRig {
         near: Double,
         far: Double,
     ): DoubleArray {
-        require(near > 0.0) { "near must be > 0, was $near" }
-        require(far > near) { "far ($far) must be > near ($near)" }
+        require(
+            angleLeft.isFinite() && angleRight.isFinite() &&
+                angleUp.isFinite() && angleDown.isFinite(),
+        ) { "non-finite FOV" }
+        require(near > 0.0 && near.isFinite() && far > near && far.isFinite()) {
+            "need 0 < near < far (finite)"
+        }
         require(angleLeft < angleRight) { "angleLeft ($angleLeft) must be < angleRight ($angleRight)" }
         require(angleDown < angleUp) { "angleDown ($angleDown) must be < angleUp ($angleUp)" }
         val left = near * tan(angleLeft)
@@ -191,6 +236,23 @@ object XrCameraRig {
             far = far,
         )
     }
+
+    /**
+     * Projects a view-space point through row-major [m] to NDC
+     * (divides by w) — the trunk's `project`, added cycle 72 so the
+     * bridge can check a frustum the same way the trunk's suite does
+     * (near → −1, far → +1, frustum edges → NDC ±1).
+     */
+    fun project(m: DoubleArray, x: Double, y: Double, z: Double): DoubleArray {
+        require(m.size == 16) { "projection matrix must have 16 components" }
+        val w = m[12] * x + m[13] * y + m[14] * z + m[15]
+        require(w != 0.0 && w.isFinite()) { "projection w is 0" }
+        return doubleArrayOf(
+            (m[0] * x + m[1] * y + m[2] * z + m[3]) / w,
+            (m[4] * x + m[5] * y + m[6] * z + m[7]) / w,
+            (m[8] * x + m[9] * y + m[10] * z + m[11]) / w,
+        )
+    }
 }
 
 /** The XR session lifecycle (design §9). */
@@ -213,9 +275,26 @@ enum class XrSessionState {
  * throws [IllegalStateException]. The controller owns no native handle
  * — the native session (bridge step 2) attaches behind it on a device.
  *
- * Note (O-XR-1): `ERROR` has no outgoing edge in §9 — a controller in
- * `ERROR` is terminal and the caller builds a fresh one. If the trunk
- * seam lands a recovery edge, cycle 72 adopts it.
+ * ERROR-latch reading, PINNED to the trunk (cycle 72, trunk
+ * `XrSession.kt:59-60`): a probe that throws latches `ERROR` with
+ * `lastError` instead of propagating; anything else throws
+ * `IllegalStateException`. A *failed transition* is a legal
+ * transition attempted that fails internally; an illegal call throws
+ * per the second sentence. The bridge controller is probe-decoupled
+ * (no probe in the constructor, no `runtimeName`/`lastError` latch):
+ * `beginProbe` / `probeSucceeded` / `probeFailed` are the manual
+ * transitions and `fail()` is the manual latch the native probe path
+ * calls when a native probe step throws. The observable edge table is
+ * the trunk's.
+ *
+ * Note (O-XR-1, CLOSED cycle 72): §9's text gives `ERROR` no
+ * outgoing edge, but the landed trunk DOES have one — `reset()` from
+ * `ERROR` returns to `IDLE` (trunk `XrSession.kt` `reset()` +
+ * `XrSessionTest.throwingProbeLatchesErrorInsteadOfPropagating`,
+ * which resets from `ERROR` and asserts `IDLE` with `lastError`
+ * cleared; the cycle-71 parity table lists the same edge). This
+ * controller adopts it: `reset()` is legal from `NO_RUNTIME`,
+ * `SESSION_STOPPED` and `ERROR`.
  */
 class XrSessionController {
     var state: XrSessionState = XrSessionState.IDLE
@@ -239,12 +318,16 @@ class XrSessionController {
     )
 
     /**
-     * SESSION_STOPPED → IDLE, NO_RUNTIME → IDLE. No other state may
-     * reset (§9 lists exactly these two edges).
+     * `SESSION_STOPPED → IDLE`, `NO_RUNTIME → IDLE`, `ERROR → IDLE`.
+     * The `ERROR` edge is the trunk's recovery edge (adopted cycle 72,
+     * O-XR-1 closed): a controller that latched `ERROR` resets to
+     * `IDLE` and may probe again. No other state may reset.
      */
     fun reset() {
         when (state) {
-            XrSessionState.SESSION_STOPPED, XrSessionState.NO_RUNTIME -> state = XrSessionState.IDLE
+            XrSessionState.SESSION_STOPPED, XrSessionState.NO_RUNTIME,
+            XrSessionState.ERROR,
+            -> state = XrSessionState.IDLE
             else -> throw IllegalStateException("reset is illegal from $state")
         }
     }
