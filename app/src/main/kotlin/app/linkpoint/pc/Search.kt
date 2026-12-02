@@ -366,12 +366,14 @@ class SearchPanel(
 class ProfilePanel(
     private val session: ViewerSession,
     private val onStatus: (String) -> Unit = {},
+    private val onPayResident: (Uuid) -> Unit = {},
 ) : JPanel(BorderLayout()) {
 
     private val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val uuidField = JTextField()
     private val loadButton = JButton("Load profile")
+    private val payButton = JButton("Pay L$…")
     private val profileArea = JTextArea()
     private val pickModel = DefaultListModel<String>()
     private val pickList = JList(pickModel)
@@ -386,7 +388,10 @@ class ProfilePanel(
         val form = JPanel(BorderLayout(6, 0))
         form.add(JLabel("Avatar UUID:"), BorderLayout.WEST)
         form.add(uuidField, BorderLayout.CENTER)
-        form.add(loadButton, BorderLayout.EAST)
+        val formEast = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0))
+        formEast.add(loadButton)
+        formEast.add(payButton)
+        form.add(formEast, BorderLayout.EAST)
         add(form, BorderLayout.NORTH)
 
         profileArea.isEditable = false
@@ -412,6 +417,14 @@ class ProfilePanel(
             } else {
                 showProfile(id)
             }
+        }
+        // L$ payments (mirror cycle 77): opens the confirmed payment
+        // modal for the profile on screen. Disabled until a profile is
+        // loaded — there is no resident to pay before then.
+        payButton.isEnabled = false
+        payButton.addActionListener {
+            val id = currentAvatar ?: return@addActionListener
+            onPayResident(id)
         }
         pickList.addListSelectionListener { e ->
             if (e.valueIsAdjusting) return@addListSelectionListener
@@ -463,6 +476,7 @@ class ProfilePanel(
                 SwingUtilities.invokeLater {
                     loading = false
                     loadButton.isEnabled = true
+                    payButton.isEnabled = currentAvatar != null
                 }
             }
         }
@@ -512,6 +526,7 @@ class AreaSearchPanel(
     private val onBlacklistChanged: () -> Unit = {},
     private val gridKey: String = "",
     private val username: String = "",
+    private val onPayObject: (AreaHit) -> Unit = {},
 ) : JPanel(BorderLayout()) {
 
     private val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -526,6 +541,7 @@ class AreaSearchPanel(
     private val restoreButton = JButton("Restore")
     private val blacklistButton = JButton("Blacklist asset")
     private val teleportButton = JButton("Teleport to")
+    private val payButton = JButton("Pay L$…")
     private val resultModel = DefaultListModel<String>()
     private val resultList = JList(resultModel)
     private val statusLabel = JLabel("Search the objects in this region.")
@@ -553,6 +569,7 @@ class AreaSearchPanel(
         buttons.add(restoreButton)
         buttons.add(blacklistButton)
         buttons.add(teleportButton)
+        buttons.add(payButton)
         val north = JPanel(BorderLayout())
         north.add(form, BorderLayout.CENTER)
         north.add(buttons, BorderLayout.SOUTH)
@@ -566,6 +583,7 @@ class AreaSearchPanel(
         restoreButton.isEnabled = false
         blacklistButton.isEnabled = false
         teleportButton.isEnabled = false
+        payButton.isEnabled = false
         resultList.addListSelectionListener { e ->
             if (!e.valueIsAdjusting) updateActionButtons()
         }
@@ -627,6 +645,15 @@ class AreaSearchPanel(
                 }
             }
         }
+        // L$ payments (mirror cycle 77): opens the confirmed payment
+        // modal for the selected object. The modal fetches the object's
+        // name + owner through the base's requestObjectProperties and
+        // shows the pay-price loading / unavailable states until the
+        // base lands PayPriceReply delivery (see LindenPayment.kt).
+        payButton.addActionListener {
+            val hit = selectedHit() ?: return@addActionListener
+            onPayObject(hit)
+        }
     }
 
     private fun selectedHit(): AreaHit? = hits.getOrNull(resultList.selectedIndex)
@@ -638,6 +665,7 @@ class AreaSearchPanel(
         restoreButton.isEnabled = fullId != null && session.isDerendered(fullId)
         blacklistButton.isEnabled = hit != null && firstBlacklistCandidate(hit.obj) != null
         teleportButton.isEnabled = hit != null
+        payButton.isEnabled = fullId != null
     }
 
     private fun currentQuery(): AreaQuery = AreaQuery(

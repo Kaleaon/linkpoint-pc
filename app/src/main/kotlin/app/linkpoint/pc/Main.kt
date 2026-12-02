@@ -652,6 +652,12 @@ class SessionWindow(
     private val headerLabel = JLabel("Connecting…")
     private val statusLabel = JLabel(" ")
     private val refreshBalanceButton = JButton("Refresh L$")
+    // L$ payments (mirror cycle 77): the tappable balance pill — opens
+    // the L$ Balance & Payments dialog (live balance, sent payments,
+    // transaction history). The per-tab Pay buttons open the confirmed
+    // payment modal for the selected resident / nearby avatar.
+    private val paymentsButton = JButton("L$ Payments")
+    private val paymentNoticeLog = PcPaymentNoticeLog()
     private val checkUpdatesButton = JButton("Check for Updates")
     // Bug reporting (mirror cycle 64): the MANUAL "Send bug report
     // now" button in the header action row — the bridge has no
@@ -736,6 +742,7 @@ class SessionWindow(
     private val friendsList = JList(friendsModel)
     private val friendImButton = JButton("IM")
     private val friendTeleportButton = JButton("Offer teleport")
+    private val friendPayButton = JButton("Pay L$…")
     private val friendRemoveButton = JButton("Remove friend")
     private val friendUuidField = JTextField()
     private val friendMessageField = JTextField("Would you like to be my friend?")
@@ -747,6 +754,7 @@ class SessionWindow(
     private val nearbyImButton = JButton("IM")
     private val nearbyFriendButton = JButton("Friend request")
     private val nearbyTeleportButton = JButton("Offer teleport")
+    private val nearbyPayButton = JButton("Pay L$…")
 
     // Offers tab.
     private val offersModel = DefaultListModel<PendingOffer>()
@@ -1229,6 +1237,7 @@ class SessionWindow(
         val friendActions = JPanel(FlowLayout(FlowLayout.LEFT))
         friendActions.add(friendImButton)
         friendActions.add(friendTeleportButton)
+        friendActions.add(friendPayButton)
         friendActions.add(friendRemoveButton)
         val friendRequestForm = JPanel(GridBagLayout())
         fun frow(y: Int, label: String, field: JComponent, button: JButton?) {
@@ -1264,6 +1273,7 @@ class SessionWindow(
         nearbyActions.add(nearbyImButton)
         nearbyActions.add(nearbyFriendButton)
         nearbyActions.add(nearbyTeleportButton)
+        nearbyActions.add(nearbyPayButton)
         val nearbyTab = JPanel(BorderLayout())
         // U-58: the animesh line — animated objects in this region and
         // their control-avatar cost (see updateAnimeshLine). It sits
@@ -1417,7 +1427,13 @@ class SessionWindow(
         // ---- Search / Profile / Area search tabs (U-25 / U-26 / U-51) ------------------
         // Profile is built first: the Search tab's "View profile" hands the
         // resident's UUID to it and brings its tab forward.
-        val profile = ProfilePanel(session) { msg -> statusLabel.text = msg }
+        val profile = ProfilePanel(
+            session,
+            { msg -> statusLabel.text = msg },
+            onPayResident = { id ->
+                openPaymentDialog(PcPaymentTarget.Resident(id, session.nameOf(id) ?: id.toString()))
+            },
+        )
         profilePanel = profile
         val search = SearchPanel(session, { msg -> statusLabel.text = msg }) { id ->
             profile.showProfile(id)
@@ -1433,6 +1449,21 @@ class SessionWindow(
             onBlacklistChanged = { assetBlacklistPanel?.refresh() },
             gridKey = gridKey,
             username = AppConfig.load().username,
+            onPayObject = { hit ->
+                val fullId = hit.obj.fullId
+                if (fullId == null) {
+                    statusLabel.text = "That object has no UUID yet — pay is unavailable."
+                } else {
+                    openPaymentDialog(
+                        PcPaymentTarget.InWorldObject(
+                            fullId,
+                            hit.properties?.name?.ifBlank { null } ?: "Object",
+                            localId = hit.obj.localId,
+                            ownerId = hit.properties?.ownerId,
+                        ),
+                    )
+                }
+            },
         )
         areaSearchPanel = areaSearch
         tabs.addTab("Area search", areaSearch)
@@ -2234,6 +2265,7 @@ class SessionWindow(
         // ---- Frame -----------------------------------------------------------------
         val headerButtons = JPanel(FlowLayout(FlowLayout.RIGHT))
         headerButtons.add(refreshBalanceButton)
+        headerButtons.add(paymentsButton)
         headerButtons.add(checkUpdatesButton)
         headerButtons.add(sendBugReportButton)
         // U-66 Director (mirror cycle 33): the DIRECTOR button in the
@@ -2378,6 +2410,14 @@ class SessionWindow(
             val f = friendsList.selectedValue
             if (f == null) statusLabel.text = "Pick a friend first." else offerTeleportTo(f.id)
         }
+        friendPayButton.addActionListener {
+            val f = friendsList.selectedValue
+            if (f == null) {
+                statusLabel.text = "Pick a friend first."
+            } else {
+                openPaymentDialog(PcPaymentTarget.Resident(f.id, session.nameOf(f.id) ?: f.name ?: f.id.toString()))
+            }
+        }
         friendRequestButton.addActionListener {
             val id = parseUuid(friendUuidField.text)
             if (id == null) {
@@ -2397,6 +2437,14 @@ class SessionWindow(
         nearbyTeleportButton.addActionListener {
             val a = nearbyList.selectedValue
             if (a == null) statusLabel.text = "Pick someone nearby first." else offerTeleportTo(a.id)
+        }
+        nearbyPayButton.addActionListener {
+            val a = nearbyList.selectedValue
+            if (a == null) {
+                statusLabel.text = "Pick someone nearby first."
+            } else {
+                openPaymentDialog(PcPaymentTarget.Resident(a.id, session.nameOf(a.id) ?: a.name ?: a.id.toString()))
+            }
         }
         acceptOfferButton.addActionListener {
             val offer = offersList.selectedValue
@@ -2477,6 +2525,7 @@ class SessionWindow(
         refreshBalanceButton.addActionListener {
             runSessionAction("Balance refresh requested") { session.refreshBalance() }
         }
+        paymentsButton.addActionListener { openBalanceDialog() }
         // U-58: the Settings tab's animesh controls.
         animeshApplyButton.addActionListener { applyAnimeshSettingsFromUi() }
         macroApplyButton.addActionListener { applyMacroSettingsFromUi() }
@@ -3677,6 +3726,23 @@ class SessionWindow(
 
     private fun offerTeleportTo(id: Uuid) {
         runSessionAction("Teleport offer sent") { session.offerTeleport(id) }
+    }
+
+    // L$ payments (mirror cycle 77): the confirmed payment modal and
+    // the balance & payments dialog. Both are modal JDialogs owned by
+    // the session frame; the payment dialog never sends on a single
+    // tap — ENTRY can only advance to CONFIRM, and only CONFIRM's
+    // button transmits (see LindenPayment.kt).
+    private fun openPaymentDialog(target: PcPaymentTarget) {
+        LindenPaymentDialog(frame, session, target, noticeLog = paymentNoticeLog) { msg ->
+            statusLabel.text = msg
+        }.isVisible = true
+    }
+
+    private fun openBalanceDialog() {
+        BalanceAndPaymentsDialog(frame, session, paymentNoticeLog) { target ->
+            openPaymentDialog(target)
+        }.isVisible = true
     }
 
     private fun updateHeader() {

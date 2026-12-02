@@ -57,6 +57,7 @@ import app.linkpoint.core.input.GameControlButton
 import app.linkpoint.core.input.GameControlMiscAction
 import app.linkpoint.core.input.GameControlMode
 import app.linkpoint.core.model.ConnectionState
+import app.linkpoint.core.money.MoneyTransactionType
 import app.linkpoint.core.net.AgentControl
 import app.linkpoint.core.mode.CameraOffset
 import app.linkpoint.core.mode.TextModeSettings
@@ -4627,7 +4628,191 @@ object SelfTest {
             )
             check("slurl c74: SLurl destination label is Region (x, y, z)", TeleportPanel.slurlDestinationLabel(sl) == "Welcome Hub (100, 200, 35)")
         }
+        fun runMirrorCycle77PaymentChecks() {
+            // ---- Confirmed L$ payment modal vs the Android landing (remote main a5a82c21, Merge PR #3) ----
+            // Wire numbers (message_template.msg): RequestPayPrice Low 161,
+            // PayPriceReply Low 162, MoneyTransferRequest Low 311,
+            // MoneyBalanceRequest Low 313.
+            check("payment c77: RequestPayPrice is Low 161, PayPriceReply is Low 162",
+                Msg.RequestPayPrice == (0xFFFF0000L or 161L).toInt() &&
+                    Msg.PayPriceReply == (0xFFFF0000L or 162L).toInt())
+            check("payment c77: MoneyTransferRequest is Low 311, MoneyBalanceRequest is Low 313",
+                Msg.MoneyTransferRequest == (0xFFFF0000L or 311L).toInt() &&
+                    Msg.MoneyBalanceRequest == (0xFFFF0000L or 313L).toInt())
+            // ObjectPropertiesFamily is Medium 10 per the generated
+            // message_template stubs — NOT the trunk PR #3's Medium 9
+            // (Medium 9 is ObjectProperties). The bridge uses the base's
+            // Medium 10 decode; the trunk's Medium-9 decode would never
+            // fire on a real reply (same class as the 430/431 bug).
+            check("payment c77: ObjectPropertiesFamily is Medium 10, not the trunk PR #3's Medium 9",
+                Msg.ObjectPropertiesFamily == (0xFF00 or 10) &&
+                    Messages.parse((0xFF00 or 9), ByteArray(0)) !is Incoming.ObjectPropertiesFamily)
+            // RequestPayPrice body shape (trunk LindenPaymentTest): a
+            // single ObjectData block containing ONLY ObjectID (16 bytes).
+            // The base has no requestPayPrice builder yet — this pins the
+            // shape the base follow-up must produce.
+            val payObj = Uuid(1111L, 1L)
+            check("payment c77: a PayPrice request body is one UUID, 16 bytes",
+                WireWriter().uuid(payObj).toByteArray().size == 16 &&
+                    WireReader(WireWriter().uuid(payObj).toByteArray()).uuid() == payObj)
+            // BASE GAP, pinned honestly: the base has no PayPriceReply
+            // decode, so a real reply body parses as Unhandled today.
+            // The mapping below is implemented + verified; the wire
+            // delivery is the U-20 base follow-up (see LindenPayment.kt).
+            val replyBody = WireWriter().uuid(payObj).s32(PcObjectPayPrice.PAY_HIDE)
+                .u8(4).s32(50).s32(100).s32(PcObjectPayPrice.PAY_HIDE).s32(PcObjectPayPrice.PAY_DEFAULT)
+                .toByteArray()
+            check("payment c77: a PayPriceReply body has NO base decode yet — it parses as Unhandled (base follow-up)",
+                Messages.parse(Msg.PayPriceReply, replyBody) is Incoming.Unhandled)
+            // Trunk LindenPaymentTest: vendor llSetPayPrice(PAY_HIDE,
+            // [50, 100, PAY_HIDE, PAY_DEFAULT]) -> [50, 100, 20].
+            val vendor = PcObjectPayPrice(payObj, PcObjectPayPrice.PAY_HIDE, listOf(50, 100, PcObjectPayPrice.PAY_HIDE, PcObjectPayPrice.PAY_DEFAULT))
+            check("payment c77: vendor [50,100,HIDE,DEFAULT] resolves to [50,100,20], custom hidden",
+                vendor.visiblePresetButtons == listOf(50, 100, 20) && !vendor.allowCustomAmount &&
+                    vendor.suggestedCustomAmount == null && vendor.isPayable)
+            // Trunk modal test: vendor llSetPayPrice(PAY_HIDE,
+            // [75, PAY_HIDE, 150, PAY_DEFAULT]) -> [75, 150, 20].
+            val vendor2 = PcObjectPayPrice(payObj, PcObjectPayPrice.PAY_HIDE, listOf(75, PcObjectPayPrice.PAY_HIDE, 150, PcObjectPayPrice.PAY_DEFAULT))
+            check("payment c77: vendor [75,HIDE,150,DEFAULT] resolves to [75,150,20], custom hidden",
+                PcLindenPayment.visiblePresetAmounts(false, vendor2) == listOf(75, 150, 20) &&
+                    !PcLindenPayment.isCustomInputVisible(false, vendor2) &&
+                    PcLindenPayment.initialCustomInput(false, vendor2) == "")
+            // Trunk modal test: tip jar llSetPayPrice(25,
+            // [25, 50, 100, 250]) -> presets + custom prefilled "25".
+            val tipJar = PcObjectPayPrice(payObj, 25, listOf(25, 50, 100, 250))
+            check("payment c77: tip jar [25,50,100,250] keeps presets, custom visible, prefilled 25",
+                PcLindenPayment.visiblePresetAmounts(false, tipJar) == listOf(25, 50, 100, 250) &&
+                    PcLindenPayment.isCustomInputVisible(false, tipJar) &&
+                    PcLindenPayment.initialCustomInput(false, tipJar) == "25" && tipJar.isPayable)
+            // Trunk core test: default prim, PAY_DEFAULT everywhere ->
+            // [1, 5, 10, 20] + custom allowed, no suggested amount.
+            val defaults = PcObjectPayPrice(payObj, PcObjectPayPrice.PAY_DEFAULT, List(4) { PcObjectPayPrice.PAY_DEFAULT })
+            check("payment c77: default prim resolves to [1,5,10,20] with custom allowed",
+                defaults.visiblePresetButtons == listOf(1, 5, 10, 20) && defaults.allowCustomAmount &&
+                    defaults.suggestedCustomAmount == null && defaults.isPayable)
+            // Trunk core test: locked object, PAY_HIDE everywhere ->
+            // not payable at all.
+            val locked = PcObjectPayPrice(payObj, PcObjectPayPrice.PAY_HIDE, List(4) { PcObjectPayPrice.PAY_HIDE })
+            check("payment c77: locked object (all PAY_HIDE) has no presets, no custom, not payable",
+                locked.visiblePresetButtons.isEmpty() && !locked.allowCustomAmount && !locked.isPayable &&
+                    PcLindenPayment.evaluateDraft(null, "", 500, false, payObj, null, locked).validation ==
+                    PcPaymentValidationResult.ObjectNotPayable)
+            // Resident: standard [1, 5, 10, 20] + custom, initial "".
+            check("payment c77: resident gets [1,5,10,20] + custom, initial empty",
+                PcLindenPayment.visiblePresetAmounts(true, null) == listOf(1, 5, 10, 20) &&
+                    PcLindenPayment.isCustomInputVisible(true, null) &&
+                    PcLindenPayment.initialCustomInput(true, null) == "")
+            // Before PayPriceReply arrives, object presets + custom stay
+            // hidden (the trunk's loading state).
+            check("payment c77: before PayPriceReply, object presets and custom input stay hidden",
+                PcLindenPayment.visiblePresetAmounts(false, null).isEmpty() &&
+                    !PcLindenPayment.isCustomInputVisible(false, null))
+            // Validator parsing (trunk core test): non-positive,
+            // decimals and overflow are null; whitespace trims.
+            check("payment c77: parsePositiveAmount rejects empty/zero/negative/decimal/overflow",
+                PcPaymentValidator.parsePositiveAmount("") == null &&
+                    PcPaymentValidator.parsePositiveAmount("0") == null &&
+                    PcPaymentValidator.parsePositiveAmount("-5") == null &&
+                    PcPaymentValidator.parsePositiveAmount("12.5") == null &&
+                    PcPaymentValidator.parsePositiveAmount("999999999999999") == null)
+            check("payment c77: parsePositiveAmount accepts 1 and trims 250",
+                PcPaymentValidator.parsePositiveAmount("1") == 1 &&
+                    PcPaymentValidator.parsePositiveAmount(" 250 ") == 250)
+            // Digits-only custom input, max 9 digits (trunk modal test).
+            check("payment c77: sanitizeDigitsInput strips non-digits and caps at 9",
+                PcLindenPayment.sanitizeDigitsInput("-12.5 L$") == "125" &&
+                    PcLindenPayment.sanitizeDigitsInput("1234567890123") == "123456789")
+            // Confirm gate (trunk modal test): empty draft cannot
+            // advance or transmit; a valid preset in ENTRY can advance
+            // but CANNOT transmit; only CONFIRM + valid transmits.
+            val self = Uuid(2222L, 1L)
+            val recipient = Uuid(2222L, 2L)
+            val emptyEval = PcLindenPayment.evaluateDraft(null, "", 500, true, recipient, self, null)
+            check("payment c77: empty draft is EmptyAmount and can neither advance nor transmit",
+                emptyEval.validation == PcPaymentValidationResult.EmptyAmount &&
+                    !PcLindenPayment.canAdvanceToConfirmation(PcPaymentStep.ENTRY, emptyEval.validation) &&
+                    !PcLindenPayment.canTransmitMoneyTransfer(PcPaymentStep.CONFIRM, emptyEval.validation))
+            val validEval = PcLindenPayment.evaluateDraft(50, "", 500, true, recipient, self, null)
+            check("payment c77: valid preset advances ENTRY->CONFIRM but never transmits from ENTRY",
+                validEval.validation == PcPaymentValidationResult.Valid(50) && !validEval.usingCustomInput &&
+                    PcLindenPayment.canAdvanceToConfirmation(PcPaymentStep.ENTRY, validEval.validation) &&
+                    !PcLindenPayment.canTransmitMoneyTransfer(PcPaymentStep.ENTRY, validEval.validation) &&
+                    PcLindenPayment.canTransmitMoneyTransfer(PcPaymentStep.CONFIRM, validEval.validation))
+            // Balance rejection (trunk modal test): zero is invalid,
+            // 501 over a 500 balance is InsufficientBalance(500, 501)
+            // with the L$ 500 figure in the message.
+            val zeroEval = PcLindenPayment.evaluateDraft(null, "0", 500, true, recipient, self, null)
+            check("payment c77: zero amount is InvalidAmount with a message, and cannot advance",
+                zeroEval.validation == PcPaymentValidationResult.InvalidAmount &&
+                    PcLindenPayment.validationMessage(zeroEval.validation) != null &&
+                    !PcLindenPayment.canAdvanceToConfirmation(PcPaymentStep.ENTRY, zeroEval.validation))
+            val overEval = PcLindenPayment.evaluateDraft(null, "501", 500, true, recipient, self, null)
+            check("payment c77: 501 over a 500 balance is InsufficientBalance(500, 501) naming L$ 500",
+                overEval.validation == PcPaymentValidationResult.InsufficientBalance(500, 501) &&
+                    (PcLindenPayment.validationMessage(overEval.validation)?.contains("L$ 500") == true) &&
+                    !PcLindenPayment.canTransmitMoneyTransfer(PcPaymentStep.CONFIRM, overEval.validation))
+            // Rule order (load-bearing): self-transfer beats balance;
+            // a fixed vendor's custom input is hidden but its preset
+            // is valid; unknown balance blocks before the amount check.
+            check("payment c77: self-transfer is rejected before any balance check",
+                PcPaymentValidator.validate(10, rawInputEmpty = false, currentBalance = 500, isResident = true, targetId = self, selfId = self) ==
+                    PcPaymentValidationResult.SelfTransferNotAllowed)
+            val fixedVendor = PcObjectPayPrice(recipient, PcObjectPayPrice.PAY_HIDE, listOf(75, -1, -1, -1))
+            check("payment c77: fixed vendor hides custom input but accepts its preset 75",
+                PcPaymentValidator.validate(75, rawInputEmpty = false, currentBalance = 500, isResident = false, targetId = recipient, selfId = self, payPrice = fixedVendor, usingCustomInput = true) ==
+                    PcPaymentValidationResult.CustomAmountHidden &&
+                    PcPaymentValidator.validate(75, rawInputEmpty = false, currentBalance = 500, isResident = false, targetId = recipient, selfId = self, payPrice = fixedVendor, usingCustomInput = false) ==
+                    PcPaymentValidationResult.Valid(75))
+            check("payment c77: unknown balance blocks a valid amount as BalanceUnavailable",
+                PcPaymentValidator.validate(10, rawInputEmpty = false, currentBalance = null, isResident = true, targetId = recipient, selfId = self) ==
+                    PcPaymentValidationResult.BalanceUnavailable)
+            // Description budget (trunk core test): 100 × U+1F48E
+            // (400 UTF-8 bytes) truncates to 252 bytes on a code-point
+            // boundary with no replacement character.
+            val longEmoji = "💎".repeat(100)
+            val sanitized = PcPaymentValidator.sanitizeDescription(longEmoji)
+            check("payment c77: description truncates to 252 bytes on a code-point boundary, no U+FFFD",
+                sanitized.toByteArray(Charsets.UTF_8).size == 252 && !sanitized.contains('\uFFFD'))
+            check("payment c77: description keeps short text and drops to 254 bytes max",
+                PcPaymentValidator.sanitizeDescription("hello") == "hello" &&
+                    PcPaymentValidator.sanitizeDescription("x".repeat(300)).length == 254)
+            // The validator's transaction codes are the base's
+            // MoneyTransactionType codes — one source of truth, no drift.
+            check("payment c77: TRANS_GIFT/TRANS_PAY_OBJECT equal the base MoneyTransactionType codes",
+                PcPaymentValidator.TRANS_GIFT == MoneyTransactionType.GIFT.code &&
+                    PcPaymentValidator.TRANS_PAY_OBJECT == MoneyTransactionType.PAY_OBJECT.code)
+            // The send primitives the dialog calls: MoneyTransferRequest
+            // packs SourceID/dest/flags/amount/type/description in
+            // template order, reliable; MoneyBalanceRequest is agent +
+            // session + null UUID, reliable; the object-properties
+            // request is Medium 5, reliable.
+            val agent = Uuid(3333L, 1L)
+            val sessionId = Uuid(3333L, 2L)
+            val req = Messages.moneyTransferRequest(agent, sessionId, recipient, 50, PcPaymentValidator.TRANS_GIFT, 0, "thanks")
+            check("payment c77: moneyTransferRequest is Low 311, reliable, template field order",
+                req.id == Msg.MoneyTransferRequest && req.reliable && run {
+                    val r = WireReader(req.body)
+                    r.uuid() == agent && r.uuid() == sessionId && r.uuid() == agent && r.uuid() == recipient &&
+                        r.u8() == 0 && r.s32() == 50 && r.u8() == 0 && r.u8() == 0 &&
+                        r.s32() == PcPaymentValidator.TRANS_GIFT && r.str1() == "thanks" && r.remaining == 0
+                })
+            val balReq = Messages.moneyBalanceRequest(agent, sessionId)
+            check("payment c77: moneyBalanceRequest is Low 313, reliable",
+                balReq.id == Msg.MoneyBalanceRequest && balReq.reliable)
+            val propsReq = Messages.requestObjectPropertiesFamily(agent, sessionId, 0L, payObj)
+            check("payment c77: requestObjectPropertiesFamily is Medium 5, reliable",
+                propsReq.id == Msg.RequestObjectPropertiesFamily && propsReq.reliable)
+            // The bridge-side sent log: newest first, capped at 100.
+            val log = PcPaymentNoticeLog()
+            repeat(105) { i ->
+                log.record(PcPaymentNotice(i.toLong(), PcPaymentDirection.OUTGOING, PcPaymentStatus.SENT, recipient, "R", true, amount = i, timestampMs = i.toLong()))
+            }
+            val snap = log.snapshot()
+            check("payment c77: sent-notice log keeps the newest 100, newest first",
+                snap.size == 100 && snap.first().amount == 104 && snap.last().amount == 5)
+        }
         runMirrorCycle74SlurlChecks()
+        runMirrorCycle77PaymentChecks()
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the

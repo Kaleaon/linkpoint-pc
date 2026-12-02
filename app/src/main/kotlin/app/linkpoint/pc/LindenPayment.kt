@@ -1,0 +1,916 @@
+package app.linkpoint.pc
+
+import app.linkpoint.base.Uuid
+import app.linkpoint.core.ViewerSession
+import app.linkpoint.core.model.ConnectionState
+import app.linkpoint.core.money.MoneyTransactionType
+import java.awt.BorderLayout
+import java.awt.CardLayout
+import java.awt.Dimension
+import java.awt.FlowLayout
+import java.awt.GridLayout
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
+import java.util.concurrent.atomic.AtomicLong
+import javax.swing.BorderFactory
+import javax.swing.BoxLayout
+import javax.swing.ButtonGroup
+import javax.swing.JButton
+import javax.swing.JDialog
+import javax.swing.JFrame
+import javax.swing.JLabel
+import javax.swing.JList
+import javax.swing.JPanel
+import javax.swing.JScrollPane
+import javax.swing.JTextField
+import javax.swing.JToggleButton
+import javax.swing.ListSelectionModel
+import javax.swing.SwingUtilities
+import javax.swing.DefaultListModel
+import javax.swing.text.AttributeSet
+import javax.swing.text.DocumentFilter
+import javax.swing.text.PlainDocument
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+/**
+ * Confirmed L$ payment modal — the Windows bridge mirror (mirror cycle 77)
+ * of the Android trunk landing `a5a82c21` (Merge PR #3, 2026-12-02):
+ * "feat(payments): add confirmed L$ payment modal, PayPriceReply support,
+ * and tappable balance notices". Expressed in this shell's parameters:
+ * a Swing JDialog in the bridge app (the WinUI 3 native-shell
+ * translation is `winui/mirror77-windows-followup.md`, spec-only —
+ * no MSVC/WinUI compile exists in this sandbox).
+ *
+ * Behaviour mirrored 1:1 from the trunk (`LindenPaymentModal.kt` +
+ * `core/model/Models.kt` payment types + `Messages.kt` + `ViewerSession.kt`
+ * pay-price half, all read at `a5a82c21`, never at the broken remote
+ * head): explicit two-step ENTRY → CONFIRM so MoneyTransferRequest is
+ * NEVER sent on a single tap; Resident vs InWorldObject targets;
+ * resident presets [1, 5, 10, 20] + custom amount always; object
+ * presets from the PayPriceReply price (PAY_HIDE = -1 hides a button,
+ * PAY_DEFAULT = -2 resolves to the resident default at the same index,
+ * defaultPayPrice = suggested custom amount); BEFORE PayPriceReply
+ * arrives, object presets + custom input stay HIDDEN (loading state);
+ * custom input digits-only, max 9 digits; balance validation on
+ * confirm; tappable balance notices opening the modal. Reference:
+ * official viewer `llfloaterpay.cpp` / `llpayinfo.h`.
+ *
+ * BASE SURFACE (local base-seed 9ab9dd4, read-only here — U-67 in flight):
+ * the base ALREADY has the send half — `ViewerSession.payResident` /
+ * `payGroup` / `payObject` / `transferMoney` (MoneyTransferRequest,
+ * Low 311), `refreshBalance` (MoneyBalanceRequest, Low 313),
+ * `balance: StateFlow<Int?>`, the MoneyBalanceReply TransactionInfo
+ * decode feeding `moneyTransactions` + the U-21 `transactionHistory`
+ * ledger, and `requestObjectProperties` (RequestObjectPropertiesFamily,
+ * Medium 5 → ObjectPropertiesFamily, Medium 10, with `propertiesStore`).
+ * What the base does NOT have yet — carried LOCAL here, recorded as a
+ * base follow-up (U-20 remainder), NOT invented as base exports:
+ * PayPriceReply decode (Low 162), `requestPayPrice` builder (Low 161),
+ * `ObjectPayPrice` / `PaymentValidator` / `PaymentNotice` /
+ * `paymentNotices` / `submitConfirmedPayment` / `requestObjectPayPrice` /
+ * `knownObjectOwnerName`. Until that lands, the object path shows the
+ * trunk's loading state and then the honest pay-price-unavailable
+ * panel (presets + custom stay hidden, exactly the trunk rule for
+ * "no reply yet") — the mapping itself is implemented and pinned by
+ * `--selftest`, and the dialog takes an optional injected
+ * [PcObjectPayPrice] so the same dialog lights up the moment the base
+ * flow exists. The resident path is fully live today.
+ *
+ * TRUNK NUMBERS BUG (do NOT mirror): PR #3 decodes ObjectPropertiesFamily
+ * on Medium **9** — the generated stubs from `message_template.msg`
+ * (secondlife_protocol skill) say Medium **10**, and the base already
+ * decodes Medium 10 with the full field order. Medium 9 is
+ * ObjectProperties. The bridge uses the base's Medium 10 decode via
+ * `requestObjectProperties`; the trunk's Medium-9 decode would never
+ * fire on a real reply. Flagged to the mirror parent as a trunk-side
+ * fix, same class as the 430/431 script-dialog bug.
+ *
+ * NO live transfer leg: sending real L$ is Joe-gated. Verification is
+ * vectors + harness only (`--selftest`); the dialog's send path is
+ * guarded by the same validator the selftest pins.
+ */
+
+/** Target of a confirmed L$ transfer opened via [LindenPaymentDialog]. */
+sealed class PcPaymentTarget {
+    abstract val targetId: Uuid
+    abstract val initialName: String
+    abstract val isResident: Boolean
+
+    data class Resident(
+        val id: Uuid,
+        val name: String,
+    ) : PcPaymentTarget() {
+        override val targetId: Uuid get() = id
+        override val initialName: String get() = name
+        override val isResident: Boolean get() = true
+    }
+
+    data class InWorldObject(
+        val id: Uuid,
+        val name: String,
+        val localId: Long? = null,
+        val ownerId: Uuid? = null,
+    ) : PcPaymentTarget() {
+        override val targetId: Uuid get() = id
+        override val initialName: String get() = name
+        override val isResident: Boolean get() = false
+    }
+}
+
+/** Explicit two-step flow so `MoneyTransferRequest` is never sent on a single tap. */
+enum class PcPaymentStep {
+    ENTRY,
+    CONFIRM,
+}
+
+/**
+ * Scripted object pay-price configuration from `PayPriceReply` (Low 162,
+ * `llSetPayPrice`), matching the official viewer's `llfloaterpay.cpp` /
+ * `llpayinfo.h`. Wire body order (for the base decode follow-up):
+ * ObjectID (UUID), DefaultPayPrice (S32), button count (U8), then one
+ * S32 per button, in wire order.
+ */
+data class PcObjectPayPrice(
+    val objectId: Uuid,
+    val defaultPayPrice: Int,
+    val rawButtons: List<Int>,
+) {
+    /** True unless `DefaultPayPrice == PAY_HIDE` (-1). */
+    val allowCustomAmount: Boolean get() = defaultPayPrice != PAY_HIDE
+
+    /** Pre-filled positive custom amount when `DefaultPayPrice > 0`, else null. */
+    val suggestedCustomAmount: Int? get() = defaultPayPrice.takeIf { it > 0 }
+
+    /**
+     * Resolved quick-pay preset amounts in wire order (`llfloaterpay.cpp`
+     * `processPayPriceReply`): slots marked [PAY_HIDE] (-1) or
+     * non-positive are omitted; slots marked [PAY_DEFAULT] (-2) resolve
+     * to [DEFAULT_BUTTONS] at the same index.
+     */
+    val visiblePresetButtons: List<Int>
+        get() = rawButtons.take(MAX_PAY_BUTTONS).mapIndexedNotNull { index, raw ->
+            when {
+                raw == PAY_HIDE -> null
+                raw == PAY_DEFAULT -> DEFAULT_BUTTONS.getOrNull(index)
+                raw > 0 -> raw
+                else -> null
+            }
+        }
+
+    /** True when at least one preset button or custom amount entry is available. */
+    val isPayable: Boolean get() = allowCustomAmount || visiblePresetButtons.isNotEmpty()
+
+    companion object {
+        const val PAY_HIDE = -1
+        const val PAY_DEFAULT = -2
+        const val MAX_PAY_BUTTONS = 4
+        val DEFAULT_BUTTONS: List<Int> = listOf(1, 5, 10, 20)
+    }
+}
+
+/** Local pre-flight validation result for an L$ transfer before enabling confirmation or sending packets. */
+sealed class PcPaymentValidationResult {
+    data class Valid(val amount: Int) : PcPaymentValidationResult()
+    data object EmptyAmount : PcPaymentValidationResult()
+    data object InvalidAmount : PcPaymentValidationResult()
+    data object BalanceUnavailable : PcPaymentValidationResult()
+    data class InsufficientBalance(val available: Int, val requested: Int) : PcPaymentValidationResult()
+    data object SelfTransferNotAllowed : PcPaymentValidationResult()
+    data object CustomAmountHidden : PcPaymentValidationResult()
+    data object ObjectNotPayable : PcPaymentValidationResult()
+}
+
+object PcPaymentValidator {
+    /** Official viewer `MoneyTransferRequest` transaction types (`lltransactiontypes.h`). */
+    const val TRANS_GIFT = 5001
+    const val TRANS_PAY_OBJECT = 5008
+
+    /** Variable 1 UTF-8 budget excluding the trailing NUL byte written by the wire writer. */
+    const val MAX_DESCRIPTION_BYTES = 254
+
+    /** Parse a strictly positive integer L$ amount (`>= 1`), rejecting zero, negatives, decimals, and overflow. */
+    fun parsePositiveAmount(raw: String): Int? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || !trimmed.all(Char::isDigit)) return null
+        val value = trimmed.toIntOrNull() ?: return null
+        return value.takeIf { it >= 1 }
+    }
+
+    /** Validate a proposed L$ payment against the current session balance and optional `PayPriceReply` rules. */
+    fun validate(
+        amount: Int?,
+        rawInputEmpty: Boolean = amount == null,
+        currentBalance: Int?,
+        isResident: Boolean,
+        targetId: Uuid,
+        selfId: Uuid?,
+        payPrice: PcObjectPayPrice? = null,
+        usingCustomInput: Boolean = false,
+    ): PcPaymentValidationResult {
+        if (isResident && selfId != null && targetId == selfId) {
+            return PcPaymentValidationResult.SelfTransferNotAllowed
+        }
+        if (!isResident && payPrice != null) {
+            if (!payPrice.isPayable) return PcPaymentValidationResult.ObjectNotPayable
+            if (usingCustomInput && !payPrice.allowCustomAmount) return PcPaymentValidationResult.CustomAmountHidden
+        }
+        if (amount == null) {
+            return if (rawInputEmpty) PcPaymentValidationResult.EmptyAmount else PcPaymentValidationResult.InvalidAmount
+        }
+        if (amount < 1) return PcPaymentValidationResult.InvalidAmount
+        if (currentBalance == null) return PcPaymentValidationResult.BalanceUnavailable
+        if (amount > currentBalance) return PcPaymentValidationResult.InsufficientBalance(currentBalance, amount)
+        return PcPaymentValidationResult.Valid(amount)
+    }
+
+    /** Truncate a UTF-8 description cleanly on code-point boundaries within [maxBytes]. */
+    fun sanitizeDescription(description: String, maxBytes: Int = MAX_DESCRIPTION_BYTES): String {
+        val trimmed = description.trim()
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.toByteArray(Charsets.UTF_8).size <= maxBytes) return trimmed
+        val sb = StringBuilder()
+        var used = 0
+        var i = 0
+        while (i < trimmed.length) {
+            val cp = Character.codePointAt(trimmed, i)
+            val charCount = Character.charCount(cp)
+            val chunk = trimmed.substring(i, i + charCount)
+            val chunkBytes = chunk.toByteArray(Charsets.UTF_8).size
+            if (used + chunkBytes > maxBytes) break
+            sb.append(chunk)
+            used += chunkBytes
+            i += charCount
+        }
+        return sb.toString()
+    }
+}
+
+enum class PcPaymentDirection { OUTGOING, INCOMING, SYSTEM }
+
+enum class PcPaymentStatus { SENT, CONFIRMED, RECEIVED, FAILED }
+
+/** Session-scoped record of an L$ transfer sent from this bridge session. */
+data class PcPaymentNotice(
+    val id: Long,
+    val direction: PcPaymentDirection,
+    val status: PcPaymentStatus,
+    val targetId: Uuid?,
+    val targetName: String,
+    val isResident: Boolean,
+    val ownerName: String? = null,
+    val amount: Int,
+    val description: String = "",
+    val simulatorMessage: String = "",
+    val balanceAfter: Int? = null,
+    val timestampMs: Long,
+)
+
+/** Outcome of [submitPcPayment]. */
+sealed class PcPaymentSubmissionResult {
+    data class Sent(val notice: PcPaymentNotice) : PcPaymentSubmissionResult()
+    data class Rejected(val reason: PcPaymentValidationResult) : PcPaymentSubmissionResult()
+    data object Disconnected : PcPaymentSubmissionResult()
+}
+
+data class PcPaymentDraftEvaluation(
+    val effectiveAmount: Int?,
+    val usingCustomInput: Boolean,
+    val validation: PcPaymentValidationResult,
+)
+
+/**
+ * Pure presentation & guardrail rules for [LindenPaymentDialog], mirroring
+ * the trunk's `LindenPaymentModalDefaults` 1:1 (official viewer
+ * `llfloaterpay.cpp` / `llpayinfo.h`: PAY_HIDE = -1, PAY_DEFAULT = -2,
+ * resident presets [1, 5, 10, 20]).
+ */
+object PcLindenPayment {
+    fun visiblePresetAmounts(isResident: Boolean, payPrice: PcObjectPayPrice?): List<Int> =
+        if (isResident) {
+            PcObjectPayPrice.DEFAULT_BUTTONS
+        } else {
+            payPrice?.visiblePresetButtons ?: emptyList()
+        }
+
+    fun isCustomInputVisible(isResident: Boolean, payPrice: PcObjectPayPrice?): Boolean =
+        if (isResident) {
+            true
+        } else {
+            payPrice?.allowCustomAmount == true
+        }
+
+    fun initialCustomInput(isResident: Boolean, payPrice: PcObjectPayPrice?): String =
+        if (isResident) {
+            ""
+        } else {
+            payPrice?.suggestedCustomAmount?.toString().orEmpty()
+        }
+
+    fun sanitizeDigitsInput(raw: String, maxDigits: Int = 9): String =
+        raw.filter(Char::isDigit).take(maxDigits)
+
+    fun evaluateDraft(
+        selectedPreset: Int?,
+        customInput: String,
+        currentBalance: Int?,
+        isResident: Boolean,
+        targetId: Uuid,
+        selfId: Uuid?,
+        payPrice: PcObjectPayPrice?,
+    ): PcPaymentDraftEvaluation {
+        val trimmedCustom = customInput.trim()
+        val usingCustom = selectedPreset == null || trimmedCustom.isNotEmpty()
+        val parsedAmount = if (!usingCustom) {
+            selectedPreset
+        } else {
+            PcPaymentValidator.parsePositiveAmount(trimmedCustom)
+        }
+        val rawEmpty = usingCustom && trimmedCustom.isEmpty()
+        val validation = PcPaymentValidator.validate(
+            amount = parsedAmount,
+            rawInputEmpty = rawEmpty,
+            currentBalance = currentBalance,
+            isResident = isResident,
+            targetId = targetId,
+            selfId = selfId,
+            payPrice = payPrice,
+            usingCustomInput = usingCustom,
+        )
+        return PcPaymentDraftEvaluation(
+            effectiveAmount = parsedAmount,
+            usingCustomInput = usingCustom,
+            validation = validation,
+        )
+    }
+
+    fun validationMessage(validation: PcPaymentValidationResult): String? = when (validation) {
+        is PcPaymentValidationResult.Valid -> null
+        PcPaymentValidationResult.EmptyAmount -> null
+        PcPaymentValidationResult.InvalidAmount -> "Enter a whole-number amount of at least L$ 1."
+        PcPaymentValidationResult.BalanceUnavailable -> "Waiting for your L$ balance from the grid. Tap Refresh to retry."
+        is PcPaymentValidationResult.InsufficientBalance ->
+            "Insufficient balance: L$ ${validation.requested} exceeds your available L$ ${validation.available}."
+        PcPaymentValidationResult.SelfTransferNotAllowed -> "You cannot send L$ to yourself."
+        PcPaymentValidationResult.CustomAmountHidden -> "This vendor only accepts its preset L$ buttons."
+        PcPaymentValidationResult.ObjectNotPayable -> "This object has disabled all L$ payment options."
+    }
+
+    fun canAdvanceToConfirmation(step: PcPaymentStep, validation: PcPaymentValidationResult): Boolean =
+        step == PcPaymentStep.ENTRY && validation is PcPaymentValidationResult.Valid
+
+    fun canTransmitMoneyTransfer(step: PcPaymentStep, validation: PcPaymentValidationResult): Boolean =
+        step == PcPaymentStep.CONFIRM && validation is PcPaymentValidationResult.Valid
+}
+
+/**
+ * In-memory log of L$ payments sent from this bridge session (newest
+ * first, max 100 — the trunk's `MAX_PAYMENT_NOTICES`). The base has no
+ * `paymentNotices` flow yet, so the bridge keeps its own sent list;
+ * confirmations arrive as MoneyBalanceReply transactions in the
+ * session's U-21 `transactionHistory` ledger, which the balance dialog
+ * shows alongside this log.
+ */
+class PcPaymentNoticeLog {
+    private val idCounter = AtomicLong(1L)
+    private val lock = Any()
+    private var notices: List<PcPaymentNotice> = emptyList()
+
+    fun nextId(): Long = idCounter.getAndIncrement()
+
+    fun record(notice: PcPaymentNotice) {
+        synchronized(lock) {
+            notices = (listOf(notice) + notices).take(MAX_NOTICES)
+        }
+    }
+
+    fun snapshot(): List<PcPaymentNotice> = synchronized(lock) { notices }
+
+    companion object {
+        const val MAX_NOTICES = 100
+    }
+}
+
+/**
+ * Validate and transmit a confirmed L$ transfer (`MoneyTransferRequest`,
+ * Low 311) via the base session, and record it in [noticeLog].
+ * Rejects invalid or over-balance amounts locally without transmitting
+ * any packet. The base's `payResident` / `payObject` are the send
+ * primitives (GIFT 5001 / PAY_OBJECT 5008); the base never retries a
+ * payment, and neither does this — the grid answers with a
+ * MoneyBalanceReply whose TransactionInfo lands in the session's
+ * transaction history. No transfer is ever sent from ENTRY: callers
+ * must have passed [PcLindenPayment.canTransmitMoneyTransfer] first —
+ * this function re-validates as the last gate, so a stale caller
+ * cannot slip a single-tap send through.
+ */
+fun submitPcPayment(
+    session: ViewerSession,
+    target: PcPaymentTarget,
+    amount: Int,
+    description: String = "",
+    usingCustomInput: Boolean = false,
+    payPrice: PcObjectPayPrice? = null,
+    noticeLog: PcPaymentNoticeLog? = null,
+    nowMs: Long = System.currentTimeMillis(),
+): PcPaymentSubmissionResult {
+    if (session.state.value != ConnectionState.CONNECTED) {
+        return PcPaymentSubmissionResult.Disconnected
+    }
+    val validation = PcPaymentValidator.validate(
+        amount = amount,
+        rawInputEmpty = false,
+        currentBalance = session.balance.value,
+        isResident = target.isResident,
+        targetId = target.targetId,
+        selfId = session.selfId,
+        payPrice = payPrice,
+        usingCustomInput = usingCustomInput,
+    )
+    if (validation !is PcPaymentValidationResult.Valid) {
+        return PcPaymentSubmissionResult.Rejected(validation)
+    }
+    val cleanDescription = if (target.isResident) PcPaymentValidator.sanitizeDescription(description) else ""
+    val resolvedName = (session.nameOf(target.targetId) ?: target.initialName).ifBlank { "—" }
+    val ownerName = if (target is PcPaymentTarget.InWorldObject) {
+        target.ownerId?.let { session.nameOf(it) }
+    } else {
+        null
+    }
+    val notice = PcPaymentNotice(
+        id = noticeLog?.nextId() ?: nowMs,
+        direction = PcPaymentDirection.OUTGOING,
+        status = PcPaymentStatus.SENT,
+        targetId = target.targetId,
+        targetName = resolvedName,
+        isResident = target.isResident,
+        ownerName = ownerName,
+        amount = validation.amount,
+        description = cleanDescription,
+        timestampMs = nowMs,
+    )
+    try {
+        if (target.isResident) {
+            session.payResident(target.targetId, validation.amount, cleanDescription)
+        } else {
+            session.payObject(target.targetId, validation.amount, resolvedName)
+        }
+    } catch (e: IllegalStateException) {
+        return PcPaymentSubmissionResult.Disconnected
+    }
+    noticeLog?.record(notice)
+    runCatching { session.refreshBalance() }
+    return PcPaymentSubmissionResult.Sent(notice)
+}
+
+/** A [DocumentFilter] that keeps only digits, at most [maxDigits] of them. */
+private class DigitsOnlyFilter(private val maxDigits: Int = 9) : DocumentFilter() {
+    override fun insertString(fb: FilterBypass, offset: Int, string: String?, attr: AttributeSet?) {
+        if (string == null) return
+        val kept = PcLindenPayment.sanitizeDigitsInput(string, maxDigits)
+        val room = maxDigits - fb.document.length
+        if (kept.isNotEmpty() && room > 0) super.insertString(fb, offset, kept.take(room), attr)
+    }
+
+    override fun replace(fb: FilterBypass, offset: Int, length: Int, text: String?, attrs: AttributeSet?) {
+        if (text == null) {
+            super.replace(fb, offset, length, text, attrs)
+            return
+        }
+        val kept = PcLindenPayment.sanitizeDigitsInput(text, maxDigits)
+        val room = maxDigits - (fb.document.length - length)
+        if (room > 0) super.replace(fb, offset, length, kept.take(room), attrs)
+    }
+}
+
+/**
+ * Confirmed L$ payment dialog (Swing). ENTRY shows recipient / owner /
+ * live balance, preset buttons, digits-only custom amount, and an
+ * optional note (residents only); Review advances to CONFIRM only on a
+ * valid draft; CONFIRM shows recipient, owner, exact amount and
+ * balance-after, and only its Confirm button transmits. For objects the
+ * dialog first fetches name + owner through the base's
+ * `requestObjectProperties` (Medium 10 — live today); the pay price
+ * itself stays in the trunk's loading state and then the unavailable
+ * panel until the base lands PayPriceReply (Low 162) delivery — the
+ * [initialPayPrice] parameter is the wiring point for that flow.
+ */
+class LindenPaymentDialog(
+    parent: JFrame,
+    private val session: ViewerSession,
+    private val target: PcPaymentTarget,
+    private val initialPayPrice: PcObjectPayPrice? = null,
+    private val noticeLog: PcPaymentNoticeLog? = null,
+    private val onStatus: (String) -> Unit = {},
+) : JDialog(parent, if (target.isResident) "Pay L$ — Resident" else "Pay L$ — Object", true) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private var step = PcPaymentStep.ENTRY
+    private var payPrice: PcObjectPayPrice? = initialPayPrice
+    private var loadingPayPrice = !target.isResident && initialPayPrice == null
+    private var propertiesLoaded = target.isResident
+    private var selectedPreset: Int? = null
+    private var submitError: String? = null
+
+    private val cards = JPanel(CardLayout())
+    private val recipientLabel = JLabel()
+    private val ownerLabel = JLabel()
+    private val balanceLabel = JLabel()
+    private val statusLine = JLabel(" ")
+    private val customField = JTextField(12)
+    private val noteField = JTextField(20)
+
+    init {
+        defaultCloseOperation = DISPOSE_ON_CLOSE
+        isResizable = true
+        preferredSize = Dimension(480, 420)
+        (customField.document as PlainDocument).documentFilter = DigitsOnlyFilter()
+        contentPane.layout = BorderLayout()
+        contentPane.add(cards, BorderLayout.CENTER)
+        rebuildCards()
+        pack()
+        setLocationRelativeTo(parent)
+        addWindowListener(object : WindowAdapter() {
+            override fun windowClosed(e: WindowEvent) {
+                scope.cancel()
+            }
+        })
+        scope.launch {
+            session.balance.collect {
+                SwingUtilities.invokeLater { refreshBalanceLabel(); rebuildCards() }
+            }
+        }
+        if (target is PcPaymentTarget.InWorldObject) {
+            scope.launch {
+                try {
+                    val props = session.requestObjectProperties(listOf(target.id))
+                    val p = props[target.id]
+                    SwingUtilities.invokeLater {
+                        if (p != null) {
+                            recipientLabel.text = p.name.ifBlank { target.initialName }
+                            ownerLabel.text = session.nameOf(p.ownerId) ?: p.ownerId.toString()
+                        }
+                        propertiesLoaded = true
+                        // The pay price itself has no delivery yet: the
+                        // base has no PayPriceReply decode, so the
+                        // loading state resolves to the unavailable
+                        // panel (see the KDoc at the top of this file).
+                        loadingPayPrice = false
+                        rebuildCards()
+                    }
+                } catch (e: Exception) {
+                    SwingUtilities.invokeLater {
+                        propertiesLoaded = true
+                        loadingPayPrice = false
+                        submitError = "Could not load this object's details: ${e.message ?: e.javaClass.simpleName}"
+                        rebuildCards()
+                    }
+                }
+            }
+        }
+        runCatching { session.refreshBalance() }
+        refreshBalanceLabel()
+    }
+
+    private fun refreshBalanceLabel() {
+        val b = session.balance.value
+        balanceLabel.text = if (b == null) "Your balance: L$ —" else "Your balance: L$ $b"
+    }
+
+    private fun currentDraft(): PcPaymentDraftEvaluation {
+        val custom = customField.text ?: ""
+        return PcLindenPayment.evaluateDraft(
+            selectedPreset = selectedPreset,
+            customInput = custom,
+            currentBalance = session.balance.value,
+            isResident = target.isResident,
+            targetId = target.targetId,
+            selfId = session.selfId,
+            payPrice = payPrice,
+        )
+    }
+
+    private fun recipientName(): String {
+        val known = session.nameOf(target.targetId)
+        return (known?.takeIf { it.isNotBlank() } ?: target.initialName).ifBlank { "—" }
+    }
+
+    private fun ownerName(): String? {
+        if (target !is PcPaymentTarget.InWorldObject) return null
+        val ownerId = target.ownerId
+        if (ownerId != null) session.nameOf(ownerId)?.let { return it }
+        return null
+    }
+
+    private fun rebuildCards() {
+        val entry = buildEntryCard()
+        val confirm = buildConfirmCard()
+        cards.removeAll()
+        cards.add(entry, PcPaymentStep.ENTRY.name)
+        cards.add(confirm, PcPaymentStep.CONFIRM.name)
+        (cards.layout as CardLayout).show(cards, step.name)
+        cards.revalidate()
+        cards.repaint()
+    }
+
+    private fun headerPanel(): JPanel {
+        val p = JPanel()
+        p.layout = BoxLayout(p, BoxLayout.Y_AXIS)
+        p.border = BorderFactory.createEmptyBorder(8, 10, 8, 10)
+        recipientLabel.text = recipientName()
+        val who = JLabel(if (target.isResident) "Recipient: ${recipientLabel.text}" else "Object: ${recipientLabel.text}")
+        p.add(who)
+        if (!target.isResident) {
+            val owner = ownerName() ?: "—"
+            p.add(JLabel("Owner: $owner"))
+        }
+        refreshBalanceLabel()
+        p.add(balanceLabel)
+        val refresh = JButton("Refresh balance")
+        refresh.addActionListener {
+            runCatching { session.refreshBalance() }
+            refreshBalanceLabel()
+            rebuildCards()
+        }
+        val row = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0))
+        row.add(refresh)
+        p.add(row)
+        return p
+    }
+
+    private fun buildEntryCard(): JPanel {
+        val panel = JPanel(BorderLayout())
+        panel.add(headerPanel(), BorderLayout.NORTH)
+        val body = JPanel()
+        body.layout = BoxLayout(body, BoxLayout.Y_AXIS)
+        body.border = BorderFactory.createEmptyBorder(4, 10, 4, 10)
+        when {
+            !target.isResident && loadingPayPrice -> {
+                body.add(JLabel("Loading this object's pay price…"))
+            }
+            !target.isResident && payPrice == null -> {
+                body.add(JLabel("This object's pay price is unavailable."))
+                body.add(JLabel("The grid's PayPriceReply (Low 162) has no base decoder yet —"))
+                body.add(JLabel("a base follow-up (U-20 remainder) — so no preset buttons or"))
+                body.add(JLabel("custom amount can be shown. Close and try again once it lands."))
+            }
+            !target.isResident && payPrice?.isPayable == false -> {
+                body.add(JLabel("This object has hidden all L$ payment buttons and custom input."))
+            }
+            else -> {
+                val presets = PcLindenPayment.visiblePresetAmounts(target.isResident, payPrice)
+                if (presets.isNotEmpty()) {
+                    body.add(JLabel(if (target.isResident) "Quick amounts:" else "Vendor amounts:"))
+                    val row = JPanel(FlowLayout(FlowLayout.LEFT))
+                    val group = ButtonGroup()
+                    for (amt in presets) {
+                        val b = JToggleButton("L$ $amt")
+                        b.isSelected = selectedPreset == amt && customField.text.isEmpty()
+                        b.addActionListener {
+                            selectedPreset = amt
+                            customField.text = ""
+                            submitError = null
+                            rebuildCards()
+                        }
+                        group.add(b)
+                        row.add(b)
+                    }
+                    body.add(row)
+                }
+                if (PcLindenPayment.isCustomInputVisible(target.isResident, payPrice)) {
+                    val customRow = JPanel(FlowLayout(FlowLayout.LEFT))
+                    customRow.add(JLabel("Custom L$ amount:"))
+                    if (customField.text.isEmpty() && !target.isResident) {
+                        customField.text = PcLindenPayment.initialCustomInput(target.isResident, payPrice)
+                    }
+                    customRow.add(customField)
+                    body.add(customRow)
+                }
+                if (target.isResident) {
+                    val noteRow = JPanel(FlowLayout(FlowLayout.LEFT))
+                    noteRow.add(JLabel("Note (optional):"))
+                    noteRow.add(noteField)
+                    body.add(noteRow)
+                }
+            }
+        }
+        val draft = currentDraft()
+        val issue = submitError ?: PcLindenPayment.validationMessage(draft.validation)
+        if (issue != null) {
+            statusLine.text = issue
+            body.add(statusLine)
+        }
+        panel.add(body, BorderLayout.CENTER)
+        val buttons = JPanel(FlowLayout(FlowLayout.RIGHT))
+        val cancel = JButton("Cancel")
+        cancel.addActionListener { dispose() }
+        buttons.add(cancel)
+        val validAmt = (draft.validation as? PcPaymentValidationResult.Valid)?.amount
+        // Fresh button per rebuild: a shared instance would accumulate
+        // one ActionListener per rebuildCards() call, and Confirm would
+        // then transmit once per listener.
+        val reviewButton = JButton(if (validAmt != null) "Review L$ $validAmt" else "Review Payment")
+        reviewButton.isEnabled = PcLindenPayment.canAdvanceToConfirmation(step, draft.validation)
+        reviewButton.addActionListener {
+            submitError = null
+            step = PcPaymentStep.CONFIRM
+            rebuildCards()
+        }
+        buttons.add(reviewButton)
+        panel.add(buttons, BorderLayout.SOUTH)
+        return panel
+    }
+
+    private fun buildConfirmCard(): JPanel {
+        val panel = JPanel(BorderLayout())
+        panel.add(headerPanel(), BorderLayout.NORTH)
+        val body = JPanel()
+        body.layout = BoxLayout(body, BoxLayout.Y_AXIS)
+        body.border = BorderFactory.createEmptyBorder(4, 10, 4, 10)
+        val draft = currentDraft()
+        val amount = draft.effectiveAmount ?: 0
+        body.add(JLabel("Please confirm the exact payment details."))
+        body.add(JLabel("Recipient: ${recipientName()}"))
+        ownerName()?.let { body.add(JLabel("Owner: $it")) }
+        body.add(JLabel("Exact amount: L$ $amount"))
+        val bal = session.balance.value
+        body.add(JLabel(if (bal == null) "Balance after: L$ —" else "Balance after: L$ ${bal - amount}"))
+        if (target.isResident) {
+            val clean = PcPaymentValidator.sanitizeDescription(noteField.text ?: "")
+            if (clean.isNotEmpty()) body.add(JLabel("Note: $clean"))
+        }
+        val issue = submitError ?: PcLindenPayment.validationMessage(draft.validation)
+        if (issue != null) {
+            statusLine.text = issue
+            body.add(statusLine)
+        }
+        panel.add(body, BorderLayout.CENTER)
+        val buttons = JPanel(FlowLayout(FlowLayout.RIGHT))
+        val back = JButton("Back")
+        back.addActionListener {
+            submitError = null
+            step = PcPaymentStep.ENTRY
+            rebuildCards()
+        }
+        buttons.add(back)
+        // Fresh button per rebuild: a shared instance would accumulate
+        // one ActionListener per rebuildCards() call, and Confirm would
+        // then transmit once per listener.
+        val confirmButton = JButton("Confirm Pay L$ $amount")
+        confirmButton.isEnabled = PcLindenPayment.canTransmitMoneyTransfer(step, draft.validation)
+        confirmButton.addActionListener {
+            val result = submitPcPayment(
+                session = session,
+                target = target,
+                amount = amount,
+                description = noteField.text ?: "",
+                usingCustomInput = draft.usingCustomInput,
+                payPrice = payPrice,
+                noticeLog = noticeLog,
+            )
+            when (result) {
+                is PcPaymentSubmissionResult.Sent -> {
+                    onStatus("Paid L$ ${result.notice.amount} to ${result.notice.targetName}")
+                    dispose()
+                }
+                is PcPaymentSubmissionResult.Rejected -> {
+                    submitError = PcLindenPayment.validationMessage(result.reason) ?: "Payment rejected locally."
+                    rebuildCards()
+                }
+                PcPaymentSubmissionResult.Disconnected -> {
+                    submitError = "Disconnected from simulator. Payment was not sent."
+                    rebuildCards()
+                }
+            }
+        }
+        buttons.add(confirmButton)
+        panel.add(buttons, BorderLayout.SOUTH)
+        return panel
+    }
+}
+
+/**
+ * L$ balance & payments dialog — the bridge's tappable balance pill.
+ * Shows the live balance (with Refresh), the payments sent from this
+ * session (tappable: double-click re-opens the payment modal for that
+ * target), and the session's U-21 transaction-history ledger (settled
+ * and refused MoneyBalanceReply transactions, as the grid reported
+ * them). Opened from the session header's "L$ Payments" button.
+ */
+class BalanceAndPaymentsDialog(
+    parent: JFrame,
+    private val session: ViewerSession,
+    private val noticeLog: PcPaymentNoticeLog,
+    private val onPayTarget: (PcPaymentTarget) -> Unit,
+) : JDialog(parent, "L$ Balance & Payments", true) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val balanceLabel = JLabel()
+    private val sentModel = DefaultListModel<String>()
+    private val historyModel = DefaultListModel<String>()
+    private var sentNotices: List<PcPaymentNotice> = emptyList()
+
+    init {
+        defaultCloseOperation = DISPOSE_ON_CLOSE
+        preferredSize = Dimension(520, 460)
+        val root = JPanel(BorderLayout())
+        val top = JPanel(FlowLayout(FlowLayout.LEFT))
+        refreshBalanceLabel()
+        top.add(balanceLabel)
+        val refresh = JButton("Refresh")
+        refresh.addActionListener {
+            runCatching { session.refreshBalance() }
+            refreshBalanceLabel()
+        }
+        top.add(refresh)
+        root.add(top, BorderLayout.NORTH)
+        val lists = JPanel(GridLayout(2, 1))
+        val sentList = JList(sentModel)
+        sentList.selectionMode = ListSelectionModel.SINGLE_SELECTION
+        sentList.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(e: MouseEvent) {
+                if (e.clickCount != 2) return
+                val notice = sentNotices.getOrNull(sentList.selectedIndex) ?: return
+                val id = notice.targetId ?: return
+                dispose()
+                onPayTarget(
+                    if (notice.isResident) PcPaymentTarget.Resident(id, notice.targetName)
+                    else PcPaymentTarget.InWorldObject(id, notice.targetName, ownerId = null),
+                )
+            }
+        })
+        val sentPane = JPanel(BorderLayout())
+        sentPane.add(JLabel("Payments sent this session (double-click to pay again):"), BorderLayout.NORTH)
+        sentPane.add(JScrollPane(sentList), BorderLayout.CENTER)
+        lists.add(sentPane)
+        val historyPane = JPanel(BorderLayout())
+        historyPane.add(JLabel("Transaction history (as the grid reported it):"), BorderLayout.NORTH)
+        historyPane.add(JScrollPane(JList(historyModel)), BorderLayout.CENTER)
+        lists.add(historyPane)
+        root.add(lists, BorderLayout.CENTER)
+        val close = JButton("Close")
+        close.addActionListener { dispose() }
+        val bottom = JPanel(FlowLayout(FlowLayout.RIGHT))
+        bottom.add(close)
+        root.add(bottom, BorderLayout.SOUTH)
+        contentPane.add(root)
+        pack()
+        setLocationRelativeTo(parent)
+        addWindowListener(object : WindowAdapter() {
+            override fun windowClosed(e: WindowEvent) {
+                scope.cancel()
+            }
+        })
+        refreshLists()
+        scope.launch {
+            session.balance.collect {
+                SwingUtilities.invokeLater { refreshBalanceLabel() }
+            }
+        }
+        scope.launch {
+            session.transactionHistory.entries.collect {
+                SwingUtilities.invokeLater { refreshLists() }
+            }
+        }
+    }
+
+    private fun refreshBalanceLabel() {
+        val b = session.balance.value
+        balanceLabel.text = if (b == null) "Current balance: L$ —" else "Current balance: L$ $b"
+    }
+
+    private fun refreshLists() {
+        sentNotices = noticeLog.snapshot()
+        sentModel.clear()
+        if (sentNotices.isEmpty()) {
+            sentModel.addElement("(No payments sent yet this session.)")
+        } else {
+            for (n in sentNotices) {
+                val sign = if (n.direction == PcPaymentDirection.OUTGOING) "-" else "+"
+                val status = when (n.status) {
+                    PcPaymentStatus.SENT -> "Sent"
+                    PcPaymentStatus.CONFIRMED -> "Confirmed"
+                    PcPaymentStatus.RECEIVED -> "Received"
+                    PcPaymentStatus.FAILED -> "Failed"
+                }
+                sentModel.addElement("$status $sign L$ ${n.amount} — ${n.targetName}")
+            }
+        }
+        historyModel.clear()
+        val entries = session.transactionHistory.entries.value
+        if (entries.isEmpty()) {
+            historyModel.addElement("(No settled transactions yet this session.)")
+        } else {
+            for (e in entries) {
+                val name = session.nameOf(e.counterpartId) ?: e.counterpartId.toString()
+                val sign = if (e.signedAmount >= 0) "+" else "−"
+                val ok = if (e.success) "" else " (refused)"
+                historyModel.addElement("$sign L$ ${kotlin.math.abs(e.signedAmount)} — $name$ok")
+            }
+        }
+    }
+}
