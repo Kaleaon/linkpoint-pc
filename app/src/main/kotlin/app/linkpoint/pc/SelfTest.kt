@@ -90,6 +90,7 @@ import app.linkpoint.core.render.shouldImpostor
 import app.linkpoint.core.render.shouldNotifyRegion
 import app.linkpoint.core.render.updateImpostorRendering
 import app.linkpoint.core.llsd.Llsd
+import app.linkpoint.core.llsd.asLlsdMap
 import app.linkpoint.core.macro.AllowAllMacroEnforcement
 import app.linkpoint.core.macro.EnforcementDecision
 import app.linkpoint.core.macro.MacroEnforcement
@@ -4754,6 +4755,7 @@ object SelfTest {
         runMaterialEditorChecks()
         runViewerModeChecks()
         runRenderComplexityChecks()
+        runObjectMediaChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -6569,6 +6571,277 @@ object SelfTest {
                 avatarTexturesSuppressed(RenderDecision.HIDDEN) &&
                 !avatarTexturesSuppressed(RenderDecision.FULL) &&
                 !avatarTexturesSuppressed(RenderDecision.IMPOSTER))
+    }
+
+    /** The ObjectMedia checks (mirror cycle 63) — a port of the trunk's
+     * `ObjectMediaTest` 13/13 (Android `c36b5ac6`, sessions 265/266), with
+     * the trunk's `SceneStore` vectors re-expressed through the bridge's
+     * [ObjectMediaTracker] and the trunk's session-fetch vectors covered
+     * by the tracker's planner + stub-Http cap fetch. The trunk's
+     * ObjectDecoder vector (full/compressed updates carry the version) has
+     * no bridge equivalent — base owns the decoder and base `SimObject`
+     * has no `mediaVersion` yet (O-M63-1) — so it is pinned here as the
+     * tracker carrying the version string a Full update supplies. */
+    private fun runObjectMediaChecks() {
+        val updateId = Uuid.fromString("11111111-2222-3333-4444-555555555555")
+        val version1 = "x-mv:0000000001/$updateId"
+        val version2 = "x-mv:0000000002/$updateId"
+        val version0 = "x-mv:0000000000/00000000-0000-0000-0000-000000000000"
+        val objId = Uuid(5L, 77L)
+
+        // ---- Trunk vector 1: parseMediaVersion reads version + update id ----
+        check("om: parseMediaVersion reads the version and update id (v1, v0 + zero id)",
+            ObjectMedia.parseMediaVersion(version1) == MediaVersion(1, updateId) &&
+                ObjectMedia.parseMediaVersion(version0) == MediaVersion(0, Uuid.ZERO))
+        // ---- Trunk vector 2: parseMediaVersion rejects garbage ----
+        check("om: parseMediaVersion rejects null / empty / plain URL / missing slash / bad version / bad uuid / empty version",
+            ObjectMedia.parseMediaVersion(null) == null &&
+                ObjectMedia.parseMediaVersion("") == null &&
+                ObjectMedia.parseMediaVersion("https://example.com/video.mp4") == null &&
+                ObjectMedia.parseMediaVersion("x-mv:0000000001") == null &&
+                ObjectMedia.parseMediaVersion("x-mv:abc/$updateId") == null &&
+                ObjectMedia.parseMediaVersion("x-mv:0000000001/not-a-uuid") == null &&
+                ObjectMedia.parseMediaVersion("x-mv:/$updateId") == null)
+        // ---- Trunk vector 3: isNewerVersion is strictly greater ----
+        check("om: isNewerVersion — any version beats none, greater beats lesser, equal is a re-delivery, lesser and null never apply",
+            ObjectMedia.isNewerVersion(MediaVersion(1, updateId), null) &&
+                ObjectMedia.isNewerVersion(MediaVersion(2, updateId), MediaVersion(1, updateId)) &&
+                !ObjectMedia.isNewerVersion(MediaVersion(1, updateId), MediaVersion(1, updateId)) &&
+                !ObjectMedia.isNewerVersion(MediaVersion(1, updateId), MediaVersion(2, updateId)) &&
+                !ObjectMedia.isNewerVersion(null, null) &&
+                !ObjectMedia.isNewerVersion(null, MediaVersion(1, updateId)))
+        // ---- Trunk vector 4: parseEntry reads all fields, with defaults ----
+        val fullEntry = ObjectMedia.parseEntry(
+            mapOf(
+                "home_url" to "https://example.com/home",
+                "current_url" to "https://example.com/now",
+                "auto_loop" to true, "auto_play" to true, "auto_scale" to false, "auto_zoom" to true,
+                "controls" to 1, "width_pixels" to 1024, "height_pixels" to 512,
+                "alt_image_enable" to true, "first_click_interact" to true,
+                "whitelist_enable" to true, "whitelist" to listOf("https://example.com/"),
+                "perms_interact" to 2, "perms_control" to 1,
+            ),
+        )
+        check("om: parseEntry reads all fifteen LLMediaEntry fields",
+            fullEntry == MediaEntry(
+                homeUrl = "https://example.com/home", currentUrl = "https://example.com/now",
+                autoLoop = true, autoPlay = true, autoScale = false, autoZoom = true,
+                controls = 1, widthPx = 1024, heightPx = 512,
+                altImageEnable = true, firstClickInteract = true,
+                whitelistEnable = true, whitelist = listOf("https://example.com/"),
+                permsInteract = 2, permsControl = 1,
+            ))
+        check("om: parseEntry defaults an empty map and ignores the non-existent media_type key (no MediaType field on LLMediaEntry)",
+            ObjectMedia.parseEntry(emptyMap()) == MediaEntry() &&
+                ObjectMedia.parseEntry(mapOf("media_type" to "text/html")) == MediaEntry())
+        check("om: parseEntry coerces numbers and strings for bools/ints (cap values are not always typed)",
+            ObjectMedia.parseEntry(mapOf("auto_loop" to 1, "auto_play" to "true", "width_pixels" to "256"))
+                .let { it.autoLoop && it.autoPlay && it.widthPx == 256 } &&
+                ObjectMedia.parseEntry(mapOf("auto_loop" to "0", "controls" to "x"))
+                    .let { !it.autoLoop && it.controls == 0 })
+        // ---- Trunk vector 5: parseResponse keeps face order with nulls ----
+        val (respEntries, respVersion) = ObjectMedia.parseResponse(
+            mapOf(
+                "object_media_data" to listOf(
+                    mapOf("home_url" to "https://example.com/a", "auto_loop" to true),
+                    null,
+                    mapOf("home_url" to "https://example.com/c", "width_pixels" to 256),
+                    "not-a-map",
+                ),
+                "media_version" to version2,
+            ),
+        )
+        check("om: parseResponse keeps face order — entry, null, entry, non-map-as-null — and reads the version",
+            respEntries.size == 4 &&
+                respEntries[0]?.homeUrl == "https://example.com/a" &&
+                respEntries[0]?.autoLoop == true &&
+                respEntries[1] == null &&
+                respEntries[2]?.homeUrl == "https://example.com/c" &&
+                respEntries[2]?.widthPx == 256 &&
+                respEntries[3] == null &&
+                respVersion == MediaVersion(2, updateId))
+        // ---- Trunk vector 6: parseResponse with no data is empty ----
+        check("om: parseResponse with no object_media_data is empty but still reads the version; an empty map reads neither",
+            ObjectMedia.parseResponse(mapOf("media_version" to version1)).let { it.first.isEmpty() && it.second == MediaVersion(1, updateId) } &&
+                ObjectMedia.parseResponse(emptyMap()).let { it.first.isEmpty() && it.second == null })
+        // ---- Trunk vector 7: media texture ids are stable across re-fetch ----
+        val faceEntries = listOf(MediaEntry(homeUrl = "https://example.com/a"), null, MediaEntry(homeUrl = "https://example.com/c"))
+        val firstIds = ObjectMedia.mediaTextureIdsFor(faceEntries, emptyList())
+        check("om: mediaTextureIdsFor mints viewer-local ids for media faces, the null id for the rest, distinct per face",
+            firstIds.size == 3 && firstIds[0] != ObjectMedia.NULL_ID &&
+                firstIds[1] == ObjectMedia.NULL_ID && firstIds[2] != ObjectMedia.NULL_ID &&
+                firstIds[0] != firstIds[2])
+        check("om: mediaTextureIdsFor keeps ids stable on re-fetch, drops a face that lost media, mints for a face that gained it",
+            ObjectMedia.mediaTextureIdsFor(faceEntries, firstIds) == firstIds &&
+                ObjectMedia.mediaTextureIdsFor(
+                    listOf(null, MediaEntry(homeUrl = "https://example.com/b"), MediaEntry(homeUrl = "https://example.com/c")),
+                    firstIds,
+                ).let { it[0] == ObjectMedia.NULL_ID && it[1] != ObjectMedia.NULL_ID && it[2] == firstIds[2] })
+        // ---- Trunk vector 8: requestPayload round-trips through LLSD XML ----
+        val payloadXml = Llsd.toXml(ObjectMedia.requestPayload(Uuid(1L, 2L), version1))
+        val payloadBack = Llsd.parseXml(payloadXml).asLlsdMap()
+        check("om: requestPayload {object_id, media_version} round-trips through the base LLSD XML (uuid survives as a Uuid)",
+            payloadBack?.get("object_id") == Uuid(1L, 2L) && payloadBack?.get("media_version") == version1)
+        // ---- Trunk vector 9 (bridge form): the tracker carries the version a Full update supplies ----
+        val tracker = ObjectMediaTracker()
+        tracker.noteObject(objId, version1)
+        check("om: noteObject records the version string the Full update carried; no version is null, not an empty string",
+            tracker.tracked(objId)?.mediaVersion == version1 &&
+                tracker.tracked(objId)?.mediaTextureIds?.isEmpty() == true &&
+                run {
+                    val t2 = ObjectMediaTracker()
+                    t2.noteObject(objId, null)
+                    t2.tracked(objId)?.mediaVersion == null
+                })
+        // ---- Trunk vector 10 (bridge form): applyResponse populates the face list ----
+        tracker.applyResponse(objId, listOf(MediaEntry(homeUrl = "https://example.com/a"), null), version1)
+        val applied = tracker.tracked(objId)!!
+        check("om: applyResponse on a known object builds the per-face media texture ids and sets the version",
+            applied.mediaTextureIds.size == 2 &&
+                applied.mediaTextureIds[0] != ObjectMedia.NULL_ID &&
+                applied.mediaTextureIds[1] == ObjectMedia.NULL_ID &&
+                applied.mediaVersion == version1)
+        check("om: a re-apply of the same entries keeps the ids stable (no texture churn)",
+            run {
+                tracker.applyResponse(objId, listOf(MediaEntry(homeUrl = "https://example.com/a"), null), version1)
+                tracker.tracked(objId)?.mediaTextureIds == applied.mediaTextureIds
+            })
+        check("om: per-face accessors — hasMedia, mediaUrl, homeUrl — read the applied entries (null where the face has none)",
+            tracker.hasMedia(objId, 0) && !tracker.hasMedia(objId, 1) &&
+                tracker.mediaUrl(objId, 0) == null && // current_url was never set
+                tracker.homeUrl(objId, 0) == "https://example.com/a" &&
+                tracker.homeUrl(objId, 1) == null && tracker.mediaUrl(objId, 9) == null)
+        // ---- Trunk vector 11: pending media applies when the object arrives ----
+        val pendingTracker = ObjectMediaTracker()
+        pendingTracker.applyResponse(objId, listOf(MediaEntry(homeUrl = "https://example.com/a")), version1)
+        check("om: a cap response for an unknown object is cached pending, not applied",
+            pendingTracker.tracked(objId) == null && pendingTracker.hasPending(objId))
+        pendingTracker.noteObject(objId, version1)
+        check("om: the pending entry lands when the Full update arrives carrying the SAME version",
+            pendingTracker.tracked(objId)?.mediaTextureIds?.size == 1 &&
+                pendingTracker.tracked(objId)?.mediaTextureIds?.get(0) != ObjectMedia.NULL_ID &&
+                !pendingTracker.hasPending(objId))
+        // ---- Trunk vector 12: pending media is dropped on version mismatch ----
+        val staleTracker = ObjectMediaTracker()
+        staleTracker.applyResponse(objId, listOf(MediaEntry(homeUrl = "https://example.com/a")), version1)
+        staleTracker.noteObject(objId, version2)
+        check("om: the pending entry is dropped when the object arrives with a NEWER version (a newer fetch will come)",
+            staleTracker.tracked(objId)?.mediaTextureIds?.isEmpty() == true &&
+                staleTracker.tracked(objId)?.mediaVersion == version2 && !staleTracker.hasPending(objId))
+        // ---- Trunk vector 13: pending media is dropped when the object has no version ----
+        val noVersionTracker = ObjectMediaTracker()
+        noVersionTracker.applyResponse(objId, listOf(MediaEntry(homeUrl = "https://example.com/a")), version1)
+        noVersionTracker.noteObject(objId, null)
+        check("om: the pending entry is dropped when the object arrives with NO media version",
+            noVersionTracker.tracked(objId)?.mediaTextureIds?.isEmpty() == true && !noVersionTracker.hasPending(objId))
+        // ---- Bridge planner: the trunk's checkObjectMedia, as a pure function ----
+        val planTracker = ObjectMediaTracker()
+        check("om: planFetches plans nothing without a cap URL",
+            planTracker.planFetches(null, 0L).isEmpty())
+        planTracker.noteObject(objId, version1)
+        check("om: planFetches offers the object once its version is newer than nothing fetched",
+            planTracker.planFetches("https://sim.test/ObjectMedia", 0L) == listOf(FetchRequest(objId, version1)))
+        check("om: planFetches skips an in-flight object and one inside its failure cooldown, then offers it again after the 30 s cooldown",
+            run {
+                val cool = ObjectMediaTracker()
+                cool.noteObject(objId, version1)
+                cool.markFetchFailed(objId, 1_000L)
+                cool.planFetches("https://sim.test/ObjectMedia", 2_000L).isEmpty() &&
+                    cool.planFetches("https://sim.test/ObjectMedia", 1_000L + ObjectMediaTracker.FETCH_COOLDOWN_MS).size == 1 &&
+                    cool.planFetches("https://sim.test/ObjectMedia", 2_000L, setOf(objId)).isEmpty()
+            })
+        check("om: planFetches caps at 8 per sync (the trunk's MAX_MEDIA_FETCHES_PER_SYNC) and the next sync picks up the rest",
+            run {
+                val many = ObjectMediaTracker()
+                for (n in 0 until 10) many.noteObject(Uuid(9L, n.toLong()), version1)
+                val first = many.planFetches("https://sim.test/ObjectMedia", 0L)
+                first.size == 8 && many.planFetches("https://sim.test/ObjectMedia", 0L, first.map { it.fullId }.toSet()).size == 2
+            })
+        check("om: planFetches never offers an object whose version is not newer than the last fetched, and region change clears everything",
+            run {
+                val done = ObjectMediaTracker()
+                done.noteObject(objId, version1)
+                // A fetch recorded as applied at v1: nothing newer to offer.
+                kotlinx.coroutines.runBlocking {
+                    val stubOk = object : Http {
+                        override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                            throw UnsupportedOperationException("selftest stub — no network")
+                        override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                            HttpResponse(200, Llsd.toXml(mapOf("object_media_data" to listOf(mapOf("home_url" to "https://example.com/a")), "media_version" to version1)).toByteArray())
+                    }
+                    done.fetchObjectMedia(stubOk, "https://sim.test/ObjectMedia", objId, version1)
+                }
+                val nonePlanned = done.planFetches("https://sim.test/ObjectMedia", 0L).isEmpty()
+                done.clearOnRegionChange()
+                nonePlanned && done.trackedCount() == 0 && done.planFetches("https://sim.test/ObjectMedia", 0L).isEmpty()
+            })
+        // ---- Bridge fetch: the trunk's fetchObjectMedia against a stub Http ----
+        check("om: fetchObjectMedia POSTs {object_id, media_version} to the cap and applies the per-face entries (stub Http, no network)",
+            run {
+                val t = ObjectMediaTracker()
+                t.noteObject(objId, version1)
+                var postedUrl = ""
+                var postedBody = ""
+                val stub = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+                        postedUrl = url
+                        postedBody = body.decodeToString()
+                        return HttpResponse(200, Llsd.toXml(mapOf("object_media_data" to listOf(mapOf("home_url" to "https://example.com/a", "current_url" to "https://example.com/now"), null), "media_version" to version2)).toByteArray())
+                    }
+                }
+                val ok = kotlinx.coroutines.runBlocking { t.fetchObjectMedia(stub, "https://sim.test/ObjectMedia", objId, version1) }
+                val payload = Llsd.parseXml(postedBody).asLlsdMap()
+                ok && postedUrl == "https://sim.test/ObjectMedia" &&
+                    payload?.get("object_id") == objId && payload?.get("media_version") == version1 &&
+                    t.tracked(objId)?.mediaTextureIds?.size == 2 &&
+                    t.tracked(objId)?.mediaTextureIds?.get(0) != ObjectMedia.NULL_ID &&
+                    t.mediaUrl(objId, 0) == "https://example.com/now" &&
+                    t.planFetches("https://sim.test/ObjectMedia", 0L).isEmpty() // v2 already fetched
+            })
+        check("om: fetchObjectMedia on an HTTP 500 cools the object down for 30 s and applies nothing (soft failures do not cool down — see the next check)",
+            run {
+                val t = ObjectMediaTracker()
+                t.noteObject(objId, version1)
+                val stub500 = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        HttpResponse(500, ByteArray(0))
+                }
+                val ok = kotlinx.coroutines.runBlocking { t.fetchObjectMedia(stub500, "https://sim.test/ObjectMedia", objId, version1, nowMs = { 5_000L }) }
+                !ok && t.tracked(objId)?.mediaTextureIds?.isEmpty() == true &&
+                    t.planFetches("https://sim.test/ObjectMedia", 6_000L).isEmpty() &&
+                    t.planFetches("https://sim.test/ObjectMedia", 5_000L + ObjectMediaTracker.FETCH_COOLDOWN_MS).size == 1
+            })
+        check("om: fetchObjectMedia with a stale response version applies nothing and sets no cooldown (the trunk's soft-failure rule)",
+            run {
+                val t = ObjectMediaTracker()
+                val version3 = "x-mv:0000000003/$updateId"
+                t.noteObject(objId, version2)
+                val stubOkV2 = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        HttpResponse(200, Llsd.toXml(mapOf("object_media_data" to listOf(mapOf("home_url" to "https://example.com/a")), "media_version" to version2)).toByteArray())
+                }
+                val firstOk = kotlinx.coroutines.runBlocking { t.fetchObjectMedia(stubOkV2, "https://sim.test/ObjectMedia", objId, version2) }
+                val idsAfterFirst = t.tracked(objId)?.mediaTextureIds
+                val stubStale = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        HttpResponse(200, Llsd.toXml(mapOf("object_media_data" to listOf(mapOf("home_url" to "https://example.com/other")), "media_version" to version1)).toByteArray())
+                }
+                val staleOk = kotlinx.coroutines.runBlocking { t.fetchObjectMedia(stubStale, "https://sim.test/ObjectMedia", objId, version2) }
+                // The v1 re-delivery changed nothing — and a genuinely newer
+                // version is still offered immediately, proving no cooldown.
+                t.noteObject(objId, version3)
+                firstOk && !staleOk && t.tracked(objId)?.mediaTextureIds == idsAfterFirst &&
+                    t.homeUrl(objId, 0) == "https://example.com/a" &&
+                    t.planFetches("https://sim.test/ObjectMedia", 0L).size == 1
+            })
     }
 
     private fun runMinimapChecks() {
