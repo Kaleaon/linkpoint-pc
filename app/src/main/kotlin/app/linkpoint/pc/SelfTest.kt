@@ -6729,6 +6729,16 @@ object SelfTest {
             pendingTracker.tracked(objId)?.mediaTextureIds?.size == 1 &&
                 pendingTracker.tracked(objId)?.mediaTextureIds?.get(0) != ObjectMedia.NULL_ID &&
                 !pendingTracker.hasPending(objId))
+        // ---- Mirror cycle 68 coherence: perms defaults hold on the pending path too ----
+        check("om: a pending entry parsed with no perms keys still defaults permsInteract/permsControl to PERM_ALL when it lands",
+            run {
+                val p = ObjectMediaTracker()
+                val parsed = ObjectMedia.parseEntry(mapOf("home_url" to "https://example.com/a", "current_url" to "https://example.com/now"))
+                p.applyResponse(objId, listOf(parsed), version1)
+                p.noteObject(objId, version1)
+                val landed = p.entries(objId).getOrNull(0)
+                landed?.permsInteract == MediaPlayback.PERM_ALL && landed.permsControl == MediaPlayback.PERM_ALL
+            })
         // ---- Trunk vector 12: pending media is dropped on version mismatch ----
         val staleTracker = ObjectMediaTracker()
         staleTracker.applyResponse(objId, listOf(MediaEntry(homeUrl = "https://example.com/a")), version1)
@@ -7364,6 +7374,41 @@ object SelfTest {
             ObjectMedia.parseEntry(emptyMap()).let { it.permsInteract == MediaPlayback.PERM_ALL && it.permsControl == MediaPlayback.PERM_ALL } &&
                 ObjectMedia.parseEntry(mapOf("perms_interact" to 0, "perms_control" to 0)).let { it.permsInteract == 0 && it.permsControl == 0 } &&
                 MediaEntry().permsInteract == MediaPlayback.PERM_ALL)
+        // ---- Mirror cycle 68 coherence: the three-way autoplay AND through the session ----
+        check("mp: session startObjectMedia does NOT navigate a new auto-playable impl when either parcel pref is false (the AND, end to end)",
+            run {
+                val stub = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        throw UnsupportedOperationException("selftest stub — no network")
+                }
+                fun sessionWith(parcel: Boolean, tentative: Boolean): MediaPlaybackSession {
+                    val tracker = ObjectMediaTracker()
+                    val id = Uuid(5L, 88L)
+                    tracker.noteObject(id, "x-mv:0000000001/11111111-2222-3333-4444-555555555555")
+                    tracker.applyResponse(id, listOf(entry), "x-mv:0000000001/11111111-2222-3333-4444-555555555555")
+                    val s = MediaPlaybackSession(
+                        tracker, parcelMediaAutoPlayEnabled = { parcel }, tentativeAutoPlay = { tentative },
+                        http = stub, scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined),
+                    )
+                    s.startObjectMedia(id, tracker.entries(id))
+                    return s
+                }
+                val parcelOff = sessionWith(parcel = false, tentative = true)
+                val tentativeOff = sessionWith(parcel = true, tentative = false)
+                val bothOn = sessionWith(parcel = true, tentative = true)
+                parcelOff.mediaImplFor(Uuid(5L, 88L), 0)?.let { it.state == MediaPlayback.MediaPlaybackState.IDLE && it.currentUrl == "" } == true &&
+                    tentativeOff.mediaImplFor(Uuid(5L, 88L), 0)?.let { it.state == MediaPlayback.MediaPlaybackState.IDLE && it.currentUrl == "" } == true &&
+                    bothOn.mediaImplFor(Uuid(5L, 88L), 0)?.let { it.state == MediaPlayback.MediaPlaybackState.LOADING && it.currentUrl == "https://example.com/page" } == true
+            })
+        // ---- Mirror cycle 68 coherence: 2048 is a rejection bound on the entry, not a clamp ----
+        check("mp: onEntryArrived keeps an oversize entry's widthPx unclamped (the entry is never clamped) while the GL texture size clamps to 2048",
+            run {
+                val next = MediaPlayback.onEntryArrived(impl(), entry.copy(widthPx = 3000, heightPx = 3000), wasLoaded = false, updateFromSelf = false, true, true)
+                next != null && next.widthPx == 3000 && next.heightPx == 3000 && next.textureWidth == 2048 && next.textureHeight == 2048 &&
+                    !MediaPlayback.isValidEntrySize(3000, 3000)
+            })
     }
 
     private fun runMinimapChecks() {
