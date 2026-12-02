@@ -4727,6 +4727,7 @@ object SelfTest {
         runShAmbientChecks()
         runChatHistoryChecks()
         runGameControlChecks()
+        runAmblitChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -5839,6 +5840,111 @@ object SelfTest {
             fake.rumbles.lastOrNull() == (0 to 0))
         bridge.stop()
         scope.cancel()
+    }
+
+    /** The E-6 amblit checks (mirror cycle 57) — the analytic `amblit` term
+     * for lit materials. Pure resolver vectors ported 1:1 from the trunk's
+     * `AmblitTest` (session 260, 13 tests, hand-computed, pinned cf58687),
+     * plus the two bridge-input-rule checks at the end. The per-fragment
+     * normal factor and the material bind are the wiring chunk (cycle 58
+     * target) — NOT checked here. */
+    private fun runAmblitChecks() {
+        fun near(expected: DoubleArray, actual: DoubleArray, eps: Double = 1e-12): Boolean {
+            if (expected.size != actual.size) return false
+            for (i in expected.indices) if (abs(expected[i] - actual[i]) > eps) return false
+            return true
+        }
+        fun closeToD(a: Double, b: Double, eps: Double = 1e-12) = abs(a - b) < eps
+        val grey25 = doubleArrayOf(0.25, 0.25, 0.25)
+        check("amblit: tmpAmbient at half cloud shadow raises 0.25 to 0.4375",
+            near(doubleArrayOf(0.4375, 0.4375, 0.4375), Amblit.tmpAmbient(grey25, 0.5), 1e-9))
+        check("amblit: tmpAmbient with no cloud shadow is the ambient itself",
+            near(doubleArrayOf(0.1, 0.5, 0.9), Amblit.tmpAmbient(doubleArrayOf(0.1, 0.5, 0.9), 0.0), 1e-9))
+        check("amblit: tmpAmbient at full cloud shadow raises 0.25 to 0.625",
+            near(doubleArrayOf(0.625, 0.625, 0.625), Amblit.tmpAmbient(grey25, 1.0), 1e-9))
+        check("amblit: tmpAmbient is per channel (0.1/0.5/0.9 at half shadow → 0.325/0.625/0.925)",
+            near(doubleArrayOf(0.325, 0.625, 0.925), Amblit.tmpAmbient(doubleArrayOf(0.1, 0.5, 0.9), 0.5), 1e-9))
+        check("amblit: amblitRaw pins pow(tmp, 0.9)*0.57 (0.4375 → 0.2708663822776884; 0.25 → 0.16368951558707745)",
+            near(doubleArrayOf(0.2708663822776884, 0.2708663822776884, 0.2708663822776884),
+                Amblit.amblitRaw(doubleArrayOf(0.4375, 0.4375, 0.4375))) &&
+                near(doubleArrayOf(0.16368951558707745, 0.16368951558707745, 0.16368951558707745),
+                    Amblit.amblitRaw(grey25)))
+        check("amblit: ambientLightingFactor is 1.0 perpendicular, 0.75 parallel/anti-parallel, 0.9375 at |dot| 0.5",
+            closeToD(1.0, Amblit.ambientLightingFactor(doubleArrayOf(1.0, 0.0, 0.0), doubleArrayOf(0.0, 0.0, 1.0)), 1e-9) &&
+                closeToD(0.75, Amblit.ambientLightingFactor(doubleArrayOf(0.0, 0.0, 1.0), doubleArrayOf(0.0, 0.0, 1.0)), 1e-9) &&
+                closeToD(0.75, Amblit.ambientLightingFactor(doubleArrayOf(0.0, 0.0, -1.0), doubleArrayOf(0.0, 0.0, 1.0)), 1e-9) &&
+                closeToD(0.9375, Amblit.ambientLightingFactor(doubleArrayOf(0.0, 0.0, 1.0), doubleArrayOf(0.0, 0.8660254037844386, 0.5)), 1e-9))
+        check("amblit: per-frame grey, no cloud (0.25 ambient → 0.034345707433052874)",
+            closeToD(0.034345707433052874, Amblit.amblitGreyPerFrame(grey25, 0.0)))
+        check("amblit: per-frame grey, half cloud (0.25 ambient → 0.08944999032424292)",
+            closeToD(0.08944999032424292, Amblit.amblitGreyPerFrame(grey25, 0.5)))
+        check("amblit: per-frame grey, full cloud (0.25 ambient → 0.1724679879013701)",
+            closeToD(0.1724679879013701, Amblit.amblitGreyPerFrame(grey25, 1.0)))
+        check("amblit: classic per-frame keeps RGB — raw × 1.5, no decode, no greyscale (0.25 at half cloud → 0.4062995734165326)",
+            near(doubleArrayOf(0.4062995734165326, 0.4062995734165326, 0.4062995734165326),
+                Amblit.amblitClassicPerFrame(grey25, 0.5)))
+        check("amblit: mix weights — s=1 pure probe, s=0 pure amblit, s=0.5 half amblit + quarter probe, s=1.5 probe 1.5, s<0 clamps to pure amblit",
+            run {
+                // Field-wise epsilon compare, as the trunk's AmblitTest does
+                // (assertEquals per field): data-class == would fail on the
+                // s<0 leg, whose probe weight is 0.0 * -0.5 = -0.0 — equal in
+                // value, distinct under Double.equals.
+                fun w(s: Double, a: Double, p: Double): Boolean {
+                    val got = Amblit.probeMixWeights(s)
+                    return closeToD(a, got.amblitWeight, 1e-9) && closeToD(p, got.probeWeight, 1e-9)
+                }
+                w(1.0, 0.0, 1.0) && w(0.0, 1.0, 0.0) && w(0.5, 0.5, 0.25) &&
+                    w(1.5, 0.0, 1.5) && w(-0.5, 1.0, 0.0)
+            })
+        check("amblit: the mix itself — (0.1,0.2,0.3)+(0.4,0.5,0.6) at s=0.5 is (0.15,0.225,0.30); s=1 pure probe, s=0 pure amblit",
+            near(doubleArrayOf(0.15, 0.225, 0.30),
+                Amblit.mixAmblitProbe(doubleArrayOf(0.1, 0.2, 0.3), doubleArrayOf(0.4, 0.5, 0.6), 0.5), 1e-9) &&
+                near(doubleArrayOf(0.4, 0.5, 0.6),
+                    Amblit.mixAmblitProbe(doubleArrayOf(0.1, 0.2, 0.3), doubleArrayOf(0.4, 0.5, 0.6), 1.0), 1e-9) &&
+                near(doubleArrayOf(0.1, 0.2, 0.3),
+                    Amblit.mixAmblitProbe(doubleArrayOf(0.1, 0.2, 0.3), doubleArrayOf(0.4, 0.5, 0.6), 0.0), 1e-9))
+        check("amblit: probe scale for an asset — absent key (legacy/auto-adjust) → 1.0, present key → the value",
+            closeToD(1.0, Amblit.probeScaleForAsset(null), 1e-9) &&
+                closeToD(0.75, Amblit.probeScaleForAsset(0.75), 1e-9))
+        check("amblit: the default sky bind is pure probe (grey 0.06071076308473411, weights 0/1 — the additive vanishes)",
+            run {
+                val bind = Amblit.resolveBind(grey25, 0.2699, 1.0)
+                closeToD(0.06071076308473411, bind.grey) &&
+                    closeToD(0.0, bind.amblitWeight, 1e-9) && closeToD(1.0, bind.probeWeight, 1e-9)
+            })
+        check("amblit: bind weights follow the mix — s=0 (1,0), s=0.5 (0.5,0.25), s=2 (0,2), s<0 (1,0)",
+            run {
+                val zero = Amblit.resolveBind(grey25, 0.0, 0.0)
+                val half = Amblit.resolveBind(grey25, 0.0, 0.5)
+                val two = Amblit.resolveBind(grey25, 0.0, 2.0)
+                val neg = Amblit.resolveBind(grey25, 0.0, -0.5)
+                closeToD(1.0, zero.amblitWeight, 1e-9) && closeToD(0.0, zero.probeWeight, 1e-9) &&
+                    closeToD(0.5, half.amblitWeight, 1e-9) && closeToD(0.25, half.probeWeight, 1e-9) &&
+                    closeToD(0.0, two.amblitWeight, 1e-9) && closeToD(2.0, two.probeWeight, 1e-9) &&
+                    closeToD(1.0, neg.amblitWeight, 1e-9) && closeToD(0.0, neg.probeWeight, 1e-9)
+            })
+        check("amblit: the bind grey is the composition, not a second formula — it equals amblitGreyPerFrame for the same ambient + cloud shadow",
+            run {
+                val ambient = doubleArrayOf(0.1, 0.5, 0.9)
+                val bind = Amblit.resolveBind(ambient, 0.5, 0.5)
+                closeToD(Amblit.amblitGreyPerFrame(ambient, 0.5), bind.grey)
+            })
+        // ---- Bridge input rule: the resolver takes the RAW ambient. ----
+        val up = doubleArrayOf(0.0, 0.0, 1.0); val down = doubleArrayOf(0.0, 0.0, -1.0)
+        val goldenSky = Env.normalizeSky(mapOf(
+            "sunlight_color" to listOf(1.0, 1.0, 1.0), "ambient" to listOf(0.25, 0.25, 0.25),
+            "blue_horizon" to listOf(0.5, 0.5, 0.5), "blue_density" to listOf(0.1, 0.1, 0.1),
+            "haze_horizon" to 0.0, "haze_density" to 0.0, "density_multiplier" to 1.0,
+            "distance_multiplier" to 1.0, "max_y" to 10.0, "glow" to listOf(5.0, 0.001, -0.4799),
+            "cloud_shadow" to 0.5, "moon_brightness" to 0.5,
+        ))
+        val golden = EnvSample(goldenSky, Env.DEFAULT_WATER, Env.skyState(goldenSky, up, down), false)
+        check("amblit: the bind from the bridge's raw scene ambient matches the pinned half-cloud grey (0.08944999032424292)",
+            closeToD(0.08944999032424292,
+                Amblit.resolveBind(ShAmbient.sceneAmbient(golden), goldenSky.cloudShadow, 1.0).grey))
+        check("amblit: feeding the RAISED ambient (env.ambientColor, 0.4375) gives a different grey — the input rule is load-bearing, never feed the raised value",
+            !closeToD(0.08944999032424292,
+                Amblit.resolveBind(golden.ambientColor, goldenSky.cloudShadow, 1.0).grey, 1e-9))
     }
 
     /** The U-79 checks (mirror cycle 44) — the live minimap + waypoint

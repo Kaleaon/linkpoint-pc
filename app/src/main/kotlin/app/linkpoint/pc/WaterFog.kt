@@ -57,7 +57,10 @@ object WaterFog {
      * `srgbF.glsl:26-42` shape) — the fog colour is linearised with it,
      * exactly as the viewer does (`srgb_to_linear(kc.rgb)` at
      * `waterFogF.glsl:73`). The bridge has no other sRGB helper; this one
-     * lives here because the fog is its only linearising consumer.
+     * lives here because the fog was its only linearising consumer —
+     * mirror cycle 57 adds the second: `Amblit.amblitGreyPerFrame` decodes
+     * the amblit term with it (`calcAtmosphericVarsLinear` `:154-159`).
+     * One definition, two consumers — do not duplicate the EOTF.
      */
     fun srgbToLinear(c: Double): Double =
         if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
