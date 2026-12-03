@@ -1,5 +1,6 @@
 package app.linkpoint.pc
 
+import app.linkpoint.core.diagnostics.BugReport
 import app.linkpoint.core.diagnostics.BugReportJson
 import app.linkpoint.core.diagnostics.BugReportKind
 import app.linkpoint.core.diagnostics.DiagnosticsReporter
@@ -67,6 +68,15 @@ import java.io.File
  * does NOT re-implement that model here; reconciling the two
  * schemas is a base follow-up, not a second bridge implementation.
  *
+ * Mirror cycle 84 (Dec 2, 2026) adds the PR #20 post-crash popup
+ * half: the durable unacknowledged-crash marker file, the
+ * pending-crash selection, dismiss/sent side-state in [AppConfig]
+ * (the base schema v1 has no reviewed/status fields), and the
+ * GitHub Send flow through [PcGitHubBugReportBuilder] — see
+ * docs/BUG-REPORTING-WINDOWS.md ("Post-crash popup (PR #20, cycle
+ * 84)"). The collector path is unchanged: dismissal is popup state
+ * only, never a delete, never a flush stop (trap T84-3).
+ *
  * Every function here is failure-proof: a reporting problem must
  * never become an app problem.
  */
@@ -74,6 +84,56 @@ object BugReports {
     /** The on-disk queue. Tests point this at a temp dir; the app uses the default. */
     @Volatile
     var reportsDir: File = File(System.getProperty("user.dir") ?: ".", "bug-reports")
+
+    /**
+     * Where the popup's acknowledged/sent id sets live (mirror cycle
+     * 84). The default reads/writes the real properties file; tests
+     * replace it with an in-memory store so no SelfTest ever touches
+     * the user's settings. The store is always loaded FRESH before a
+     * mutation (never a cached copy) so a concurrent save — e.g. the
+     * self-update throttle stamp at login-window show — is not
+     * clobbered by a dismiss.
+     */
+    interface PromptConfigStore {
+        fun load(): AppConfig
+        fun save(config: AppConfig): Boolean
+    }
+
+    private object FilePromptConfigStore : PromptConfigStore {
+        override fun load(): AppConfig = AppConfig.load()
+        override fun save(config: AppConfig): Boolean = config.save()
+    }
+
+    @Volatile
+    var promptConfigStore: PromptConfigStore = FilePromptConfigStore
+
+    /**
+     * Opens a URL in the system browser (mirror cycle 84, GitHub
+     * Send flow). Returns true when the browser launched. Tests
+     * replace it with a stub that records the URL and returns true —
+     * no real browser ever opens from a SelfTest.
+     */
+    @Volatile
+    var urlOpener: (String) -> Boolean = { url ->
+        runCatching {
+            val desktop = java.awt.Desktop.getDesktop()
+            if (desktop.isSupported(java.awt.Desktop.Action.BROWSE)) {
+                desktop.browse(java.net.URI(url))
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+    }
+
+    /** Writes text to the system clipboard (tests replace it with a capture). */
+    @Volatile
+    var clipboardWriter: (String) -> Unit = { text -> copyTextToClipboard(text) }
+
+    /** Copy [text] to the clipboard through [clipboardWriter]. Never throws. */
+    fun copyToClipboard(text: String) {
+        runCatching { clipboardWriter(text) }
+    }
 
     @Volatile
     var installed: Boolean = false
@@ -108,7 +168,16 @@ object BugReports {
         restorePendingFromDisk()
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-            runCatching { capture(BugReportKind.CRASH, "Uncaught exception on thread '${thread.name}'", error) }
+            val id = runCatching {
+                capture(BugReportKind.CRASH, "Uncaught exception on thread '${thread.name}'", error)
+            }.getOrNull()
+            // The crash-path marker (mirror cycle 84, M1): written
+            // synchronously and fsync'd BEFORE chaining to the
+            // previous handler, so the next launch's popup can find
+            // this crash even if the process dies right after. The
+            // write must not throw — a failed marker write must never
+            // break the chain (trap T84-5).
+            if (id != null) runCatching { writeUnacknowledgedCrashMarker(id) }
             // Keep whatever behaviour was there before (AppLog's
             // handler writes the crash to linkpoint-pc.log).
             runCatching { previous?.uncaughtException(thread, error) }
@@ -120,7 +189,7 @@ object BugReports {
 
     /** Shell/session-supplied context (grid, region, avatar name). Redacted at capture; never credentials. */
     fun setContext(key: String, value: String) {
-        runCatching { reporter?.setContext(key, value) }
+        runCatching { reporter?.setContext(key, PcCapUrlScrub(value)) }
     }
 
     fun setSessionContext(gridKey: String, avatarName: String) {
@@ -166,6 +235,164 @@ object BugReports {
     /** The reporter in force, for tests only (endpoint / platform / version pins). */
     internal fun reporterForTest(): DiagnosticsReporter? = reporter
 
+    // ---- Post-crash popup state (mirror cycle 84, PR #20) ----
+
+    /** The M1 marker file: one line, the unacknowledged crash id. Written atomically + fsync'd by [AtomicFiles]. */
+    fun unacknowledgedCrashMarkerFile(): File = File(reportsDir, "unacknowledged-crash-id.txt")
+
+    /** Write the M1 marker synchronously (crash path). True when the file holds [id]. */
+    fun writeUnacknowledgedCrashMarker(id: String): Boolean =
+        runCatching { AtomicFiles.writeText(unacknowledgedCrashMarkerFile(), id) }.getOrDefault(false)
+
+    /** The id the M1 marker names, or null when there is no marker. */
+    fun readUnacknowledgedCrashId(): String? = runCatching {
+        unacknowledgedCrashMarkerFile().takeIf { it.isFile }?.readText()?.trim()?.takeIf { it.isNotEmpty() }
+    }.getOrNull()
+
+    /** Delete the M1 marker (dismiss / send / reopen-supersede). Never throws. */
+    fun clearUnacknowledgedCrashMarker() {
+        runCatching { unacknowledgedCrashMarkerFile().takeIf { it.isFile }?.delete() }
+    }
+
+    /** The ids the user has acknowledged ("Not now" / any close path), from the prompt store. */
+    fun promptAcknowledgedIds(): Set<String> =
+        runCatching { promptConfigStore.load().bugPromptAcknowledgedIds }.getOrDefault(emptySet())
+
+    /** The ids already sent to GitHub, from the prompt store. */
+    fun promptGitHubSentIds(): Set<String> =
+        runCatching { promptConfigStore.load().bugGitHubSentIds }.getOrDefault(emptySet())
+
+    /** The queued CRASH-kind report ids (acknowledged or not). */
+    private fun pendingCrashIds(): Set<String> {
+        val r = reporter ?: return emptySet()
+        return r.pendingJson()
+            .mapNotNull { runCatching { BugReportJson.decode(it) }.getOrNull() }
+            .filter { it.kind == BugReportKind.CRASH }
+            .map { it.id }.toSet()
+    }
+
+    /**
+     * The crash the login window should offer to report (mirror cycle
+     * 84, M2): the report the M1 marker names when it names a queued,
+     * unacknowledged CRASH-kind report, else the newest queued
+     * CRASH-kind report that is not acknowledged and not GitHub-sent.
+     * Null when there is none. The base schema has no reviewed flag,
+     * so "unacknowledged" is read from the [AppConfig] side-state.
+     */
+    fun pendingCrashReport(): BugReport? {
+        val r = reporter ?: return null
+        val acknowledged = promptAcknowledgedIds()
+        val sent = promptGitHubSentIds()
+        val crashes = r.pendingJson()
+            .mapNotNull { runCatching { BugReportJson.decode(it) }.getOrNull() }
+            .filter { it.kind == BugReportKind.CRASH && it.id !in acknowledged && it.id !in sent }
+        if (crashes.isEmpty()) return null
+        val markerId = readUnacknowledgedCrashId()
+        val preferred = markerId?.let { id -> crashes.firstOrNull { it.id == id } }
+        return preferred ?: crashes.maxByOrNull { it.epochMs }
+    }
+
+    /**
+     * Acknowledge a crash prompt (mirror cycle 84, M3): [reportId]
+     * joins the acknowledged set, or — with no id, the trunk
+     * behaviour — every pending crash id does. The M1 marker is
+     * cleared when it names the dismissed crash (or when dismissing
+     * all). Dismissal is popup state ONLY: it must NOT delete the
+     * `bug-reports/<id>.json` file and must NOT stop the collector
+     * flush for that report (trap T84-3) — the user said "don't
+     * bother me", not "don't tell Tinker".
+     */
+    fun dismissCrashPrompt(reportId: String? = null) {
+        val ids = if (reportId != null) setOf(reportId) else pendingCrashIds()
+        if (ids.isEmpty()) return
+        updatePromptState { config ->
+            config.copy(
+                bugPromptAcknowledgedIds = (config.bugPromptAcknowledgedIds + ids).toList().takeLast(50).toSet(),
+            )
+        }
+        val markerId = readUnacknowledgedCrashId()
+        if (reportId == null || markerId == reportId) clearUnacknowledgedCrashMarker()
+    }
+
+    /**
+     * Re-open a dismissed crash prompt (mirror cycle 84, M3 — wired
+     * for the C5 diagnostics panel future; uncalled until C5): the id
+     * leaves the acknowledged set and the M1 marker is re-written, so
+     * the next launch offers it again.
+     */
+    fun reopenCrashPrompt(reportId: String) {
+        updatePromptState { config ->
+            config.copy(bugPromptAcknowledgedIds = config.bugPromptAcknowledgedIds - reportId)
+        }
+        runCatching { writeUnacknowledgedCrashMarker(reportId) }
+    }
+
+    /**
+     * The GitHub Send flow (mirror cycle 84, M6): build the payload,
+     * copy the FULL Markdown to the clipboard (truncated or not),
+     * open the pre-filled issue URL in the system browser. On a
+     * successful launch the report is marked SENT (both sets) and
+     * every OTHER currently-pending crash id is acknowledged only
+     * (trunk rule, trap T84-9 — they were not sent, so they must not
+     * read as sent, and they must not prompt again either). The M1
+     * marker is cleared. On a failed launch nothing is marked — the
+     * dialog shows the URL with a Copy button instead. Returns the
+     * payload + whether the browser launched, or null when the
+     * payload could not be built.
+     */
+    fun sendCrashReportToGitHub(
+        report: BugReport,
+        notes: String = "",
+        themeLabel: String = "",
+    ): PcGitHubSendResult? {
+        val payload = runCatching {
+            PcGitHubBugReportBuilder.build(report, notes, themeLabel = themeLabel)
+        }.getOrNull() ?: return null
+        copyToClipboard(payload.fullMarkdown)
+        val launched = runCatching { urlOpener(payload.issueUrl) }.getOrDefault(false)
+        if (launched) {
+            val others = pendingCrashIds() - report.id
+            updatePromptState { config ->
+                config.copy(
+                    bugGitHubSentIds = (config.bugGitHubSentIds + report.id).toList().takeLast(50).toSet(),
+                    bugPromptAcknowledgedIds =
+                        (config.bugPromptAcknowledgedIds + report.id + others).toList().takeLast(50).toSet(),
+                )
+            }
+            clearUnacknowledgedCrashMarker()
+        }
+        return PcGitHubSendResult(payload, launched)
+    }
+
+    /**
+     * The manual GitHub report (mirror cycle 84, M7): capture a
+     * MANUAL-kind report, then send it through the GitHub flow. A
+     * blank summary becomes "Bug report from Linkpoint PC v<version>".
+     * Returns the send result, or null when the capture failed.
+     */
+    fun createAndSendManualBugReportToGitHub(
+        summary: String,
+        notes: String,
+        themeLabel: String = "",
+    ): PcGitHubSendResult? {
+        val title = summary.trim().takeIf { it.isNotEmpty() }
+            ?: "Bug report from Linkpoint PC v$LINKPOINT_PC_VERSION"
+        val id = capture(BugReportKind.MANUAL, title, detail = notes.trim().takeIf { it.isNotEmpty() })
+            ?: return null
+        val report = reporter?.pendingJson()
+            ?.mapNotNull { runCatching { BugReportJson.decode(it) }.getOrNull() }
+            ?.firstOrNull { it.id == id } ?: return null
+        return sendCrashReportToGitHub(report, notes, themeLabel)
+    }
+
+    /** Load the prompt store fresh, apply [mutate], save. Never throws; a failed save keeps the old sets. */
+    private fun updatePromptState(mutate: (AppConfig) -> AppConfig) {
+        runCatching {
+            val current = promptConfigStore.load()
+            promptConfigStore.save(mutate(current))
+        }
+    }
+
     /**
      * Capture a report NOW and queue it. Synchronous and non-suspending
      * (safe on a crash path): folds the log-file tail into the buffer,
@@ -182,7 +409,13 @@ object BugReports {
         val r = reporter ?: return null
         return runCatching {
             attachLogFileTail()
-            val id = r.capture(kind, title, detail, throwable)
+            // Bridge-local stopgap (mirror cycle 84, M8): the strings
+            // the bridge itself passes are scrubbed through the full
+            // GitHub sanitizer before they reach the core, so a bare
+            // capability URL the bridge writes never reaches the
+            // on-disk queue. The throwable's stack trace is built by
+            // the core and stays base-owned (B84-2).
+            val id = r.capture(kind, PcCapUrlScrub(title), detail?.let { PcCapUrlScrub(it) }, throwable)
             persistPending()
             if (sendEnabled) flushAsync()
             id
@@ -202,7 +435,7 @@ object BugReports {
         val r = reporter ?: return null
         return runCatching {
             attachLogFileTail()
-            val detail = note?.trim()?.takeIf { it.isNotEmpty() }?.let { "User note: $it" }
+            val detail = note?.trim()?.takeIf { it.isNotEmpty() }?.let { "User note: ${PcCapUrlScrub(it)}" }
             val id = r.capture(BugReportKind.MANUAL, "Manual bug report", detail)
             persistPending()
             flushAsync(force = true)
@@ -307,3 +540,6 @@ object BugReports {
         return sent
     }
 }
+
+/** The result of a GitHub Send: the built payload + whether the browser actually launched (spec §4 M6). */
+data class PcGitHubSendResult(val payload: PcGitHubIssuePayload, val launched: Boolean)

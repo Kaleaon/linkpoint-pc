@@ -344,9 +344,29 @@ class LoginWindow(private val pendingSlurl: String? = null) {
                 frame.repaint()
             }
         }
+        // Post-crash popup (PR #20, mirror cycle 84, M5): "Send bug
+        // report (N saved)" when queued crash reports exist, else
+        // "Send bug report". Click opens the crash dialog for the
+        // pending crash, or the minimal manual dialog when there is
+        // none. 44 px minimum height (the PR #7 floor).
+        val crashCount = BugReports.pendingCrashCount()
+        val crashReportButton = JButton(
+            if (crashCount > 0) "Send bug report ($crashCount saved)" else "Send bug report",
+        )
+        crashReportButton.minimumSize = Dimension(140, 44)
+        crashReportButton.preferredSize = Dimension(180, 44)
+        crashReportButton.addActionListener {
+            val pending = BugReports.pendingCrashReport()
+            if (pending != null) {
+                PcCrashPromptDialog.showCrashDialog(frame, pending, config)
+            } else {
+                PcCrashPromptDialog.showManualDialog(frame, config)
+            }
+        }
         val west = JPanel(FlowLayout(FlowLayout.LEFT))
         west.add(updateButton)
         west.add(appearanceButton)
+        west.add(crashReportButton)
         west.add(JLabel("v$LINKPOINT_PC_VERSION"))
         val south = JPanel(BorderLayout())
         south.add(west, BorderLayout.WEST)
@@ -372,6 +392,21 @@ class LoginWindow(private val pendingSlurl: String? = null) {
         // on failure — never blocks login, never runs before the
         // window exists.
         updateController.checkAuto(frame)
+        // Post-crash popup (PR #20, mirror cycle 84, M4): evaluated
+        // ONCE per launch, after the frame is visible — never while a
+        // login is in flight (isLoginWorking is false here by
+        // construction), never re-shown after a failed login. Every
+        // close path acknowledges the crash, so it never re-prompts.
+        val pendingCrash = BugReports.pendingCrashReport()
+        if (PcCrashPromptLogic.shouldShowPostCrashPopup(
+                pendingCrash,
+                BugReports.promptAcknowledgedIds(),
+                BugReports.promptGitHubSentIds(),
+                isLoginWorking = false,
+            ) && pendingCrash != null
+        ) {
+            PcCrashPromptDialog.showCrashDialog(frame, pendingCrash, config)
+        }
     }
 
     private fun setBusy(busy: Boolean, status: String) {

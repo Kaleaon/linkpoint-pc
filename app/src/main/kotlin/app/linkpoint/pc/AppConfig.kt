@@ -114,6 +114,16 @@ data class AppConfig(
     // file follows the animesh pattern and does not decide it.
     val bugReportsOn: Boolean = true,
     val bugReportEndpoint: String = "",
+    // Post-crash popup state (PR #20, mirror cycle 84): the crash
+    // ids the user has acknowledged ("Not now" / any close path) and
+    // the ids already sent to GitHub. Side-state only — the base
+    // schema v1 has no reviewed/status fields (cycle-73 precedent),
+    // so the popup reads these sets instead of the report JSON.
+    // Persisted comma-separated, newest 50 kept on save; dismissal is
+    // popup state only — it never deletes the report file and never
+    // stops the collector flush for that report (trap T84-3).
+    val bugPromptAcknowledgedIds: Set<String> = emptySet(),
+    val bugGitHubSentIds: Set<String> = emptySet(),
     // Object-media auto-play (design §6, Phase 5 playback, mirror
     // cycle 67): the viewer's ParcelMediaAutoPlayEnable (S32, default
     // 1 — 0 no autoplay, 1 autoplay, 2 ask; the bridge reads it as a
@@ -215,6 +225,8 @@ data class AppConfig(
         p.setProperty("gameControlRumbleCollision", gameControlRumbleCollision.toString())
         p.setProperty("bugReportsOn", bugReportsOn.toString())
         p.setProperty("bugReportEndpoint", bugReportEndpoint)
+        p.setProperty("bugPromptAcknowledgedIds", bugPromptAcknowledgedIds.toList().takeLast(50).joinToString(","))
+        p.setProperty("bugGitHubSentIds", bugGitHubSentIds.toList().takeLast(50).joinToString(","))
         p.setProperty("mediaAutoPlayEnable", mediaAutoPlayEnable.toString())
         p.setProperty("mediaTentativeAutoPlay", mediaTentativeAutoPlay.toString())
         p.setProperty("palette", paletteKey)
@@ -278,6 +290,10 @@ data class AppConfig(
             gameControlRumbleCollision = p.getProperty("gameControlRumbleCollision", "true") != "false",
             bugReportsOn = p.getProperty("bugReportsOn", "true") != "false",
             bugReportEndpoint = p.getProperty("bugReportEndpoint", ""),
+            bugPromptAcknowledgedIds = p.getProperty("bugPromptAcknowledgedIds", "")
+                .split(",").map { it.trim() }.filter { it.isNotEmpty() }.takeLast(50).toSet(),
+            bugGitHubSentIds = p.getProperty("bugGitHubSentIds", "")
+                .split(",").map { it.trim() }.filter { it.isNotEmpty() }.takeLast(50).toSet(),
             mediaAutoPlayEnable = p.getProperty("mediaAutoPlayEnable", "true") != "false",
             mediaTentativeAutoPlay = p.getProperty("mediaTentativeAutoPlay", "true") != "false",
             paletteKey = PcPalettes.byKey(p.getProperty("palette", "ink")).key,

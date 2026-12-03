@@ -1,6 +1,7 @@
 package app.linkpoint.pc
 
 import app.linkpoint.core.cmdline.CmdLine
+import app.linkpoint.core.diagnostics.BugReport
 import app.linkpoint.core.diagnostics.BugReportJson
 import app.linkpoint.core.diagnostics.BugReportKind
 import app.linkpoint.core.diagnostics.DiagnosticsReporter
@@ -2240,6 +2241,11 @@ object SelfTest {
         // description, radar bearings + summary, logo lockup vectors
         // live in runMirrorCycle81A11yChecks() below (same 64 KB reason).
         runMirrorCycle81A11yChecks()
+
+        // Post-crash popup (mirror cycle 84, PR #20) — prompt gate,
+        // crash-path marker, dismiss/reopen/send, builder + sanitizer
+        // vectors. Same 64 KB reason for a separate function.
+        runMirrorCycle84CrashPopupChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
@@ -12535,6 +12541,400 @@ object SelfTest {
             LpLog.buffer.clear()
             tmpDir.deleteRecursively()
         }
+    }
+
+    /**
+     * The post-crash popup checks (mirror cycle 84, PR #20 — spec
+     * §7 vectors V2–V20, 59 checks). V1 is landing-time API
+     * verification (compare endpoint: ahead 7 / behind 0, merge_base
+     * == first parent d24b2cb3, all 9 blob SHAs match spec §1) —
+     * recorded in STATE.md session 290 + docs/BUG-REPORTING-WINDOWS.md,
+     * not faked as a runnable check: no GitHub API call runs from a
+     * SelfTest. Everything below runs headless: the prompt gate, the
+     * crash-path marker, dismiss/reopen/send through a stubbed
+     * browser + clipboard, and the builder + sanitizer vectors ported
+     * from the trunk's BugReportAndMatParserTest (V20 maps the six
+     * trunk @Test names to the c84 checks). No network, no real
+     * browser, no live endpoint — the stub Http answers 500, the
+     * stub opener records the URL and returns true.
+     */
+    private fun runMirrorCycle84CrashPopupChecks() {
+        // Local counter: every c84 check goes through this wrapper so
+        // the V20 mapping check can prove the whole vector set ran.
+        var c84Run = 0
+        fun c84(name: String, ok: Boolean, detail: String = "") {
+            c84Run++
+            check("crash-popup c84-$c84Run: $name", ok, detail)
+        }
+
+        // ---- V2: the prompt gate (pure function) ----
+        val crash = BugReport(
+            id = "crash-1", epochMs = 1_700_000_000_000, platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION, kind = BugReportKind.CRASH, title = "boom",
+        )
+        val error = crash.copy(id = "err-1", kind = BugReportKind.ERROR)
+        val manual = crash.copy(id = "man-1", kind = BugReportKind.MANUAL)
+        c84("gate (V2): null pending crash never shows",
+            !PcCrashPromptLogic.shouldShowPostCrashPopup(null, emptySet(), emptySet()))
+        c84("gate (V2): ERROR-kind report never shows",
+            !PcCrashPromptLogic.shouldShowPostCrashPopup(error, emptySet(), emptySet()))
+        c84("gate (V2): MANUAL-kind report never shows",
+            !PcCrashPromptLogic.shouldShowPostCrashPopup(manual, emptySet(), emptySet()))
+        c84("gate (V2): unacknowledged CRASH shows",
+            PcCrashPromptLogic.shouldShowPostCrashPopup(crash, emptySet(), emptySet()))
+        c84("gate (V2): acknowledged id never shows",
+            !PcCrashPromptLogic.shouldShowPostCrashPopup(crash, setOf("crash-1"), emptySet()))
+        c84("gate (V2): GitHub-sent id never shows",
+            !PcCrashPromptLogic.shouldShowPostCrashPopup(crash, emptySet(), setOf("crash-1")))
+        c84("gate (V2): login in flight never shows",
+            !PcCrashPromptLogic.shouldShowPostCrashPopup(crash, emptySet(), emptySet(), isLoginWorking = true))
+
+        // ---- V3/V4/V5/V6/V7/V8: the crash path + popup state, in a temp dir ----
+        val tmpDir = kotlin.io.path.createTempDirectory("lp-crash-popup").toFile()
+        val savedDir = BugReports.reportsDir
+        val savedLogFile = AppLog.file
+        val savedStore = BugReports.promptConfigStore
+        val savedOpener = BugReports.urlOpener
+        val savedClipboard = BugReports.clipboardWriter
+        val savedHandler = Thread.getDefaultUncaughtExceptionHandler()
+        try {
+            BugReports.reportsDir = File(tmpDir, "bug-reports")
+            var promptConfig = AppConfig()
+            BugReports.promptConfigStore = object : BugReports.PromptConfigStore {
+                override fun load(): AppConfig = promptConfig
+                override fun save(config: AppConfig): Boolean {
+                    promptConfig = config
+                    return true
+                }
+            }
+            val stub = StubBugReportHttp(500)
+            val onConfig = AppConfig(bugReportsOn = true, bugReportEndpoint = "http://collector.test/report")
+            AppLog.file = File(tmpDir, "linkpoint-pc.log")
+            LpLog.buffer.clear()
+
+            // V3: the uncaught handler writes the marker + JSON before chaining.
+            var previousSaw: Throwable? = null
+            val recordingHandler = Thread.UncaughtExceptionHandler { _, t -> previousSaw = t }
+            Thread.setDefaultUncaughtExceptionHandler(recordingHandler)
+            BugReports.install(stub, onConfig)
+            val boom = IllegalStateException(
+                "boom password=MyTopSecretPassword! Authorization: Bearer abc123.token",
+            )
+            val t = Thread { throw boom }
+            t.name = "selftest-crash-thread"
+            t.start()
+            t.join(5_000)
+            val marker = BugReports.readUnacknowledgedCrashId()
+            // A missing marker must fail checks, never abort the run.
+            val markerId = marker ?: "missing-marker-id"
+            val filed = marker?.let { File(BugReports.reportsDir, "$it.json") }
+            c84("crash path (V3): the uncaught handler writes the M1 marker before chaining",
+                marker != null)
+            c84("crash path (V3): the crash report JSON exists on disk and is non-empty",
+                filed != null && filed.isFile && filed.length() > 0)
+            c84("crash path (V3): the previous handler is invoked with the same throwable",
+                previousSaw === boom)
+            val rawDisk = filed?.readText().orEmpty()
+            c84("crash path (V3): the on-disk JSON carries no password or bearer token from the thrown message",
+                !rawDisk.contains("MyTopSecretPassword!") && !rawDisk.contains("abc123.token"))
+            // NOTE (B84-2, recorded not hidden): a bare capability URL
+            // inside a thrown exception's message still reaches the
+            // on-disk JSON — the core builds the trace from the
+            // throwable and no bridge hook exists there. The bridge
+            // scrub covers only strings it passes itself.
+            val pending = BugReports.pendingCrashReport()
+            c84("crash path (V3): the fresh reporter returns the crashed report and the gate is true",
+                pending?.id == marker && pending != null &&
+                    PcCrashPromptLogic.shouldShowPostCrashPopup(
+                        pending, BugReports.promptAcknowledgedIds(), BugReports.promptGitHubSentIds(),
+                    ))
+
+            // V4: marker durability — AtomicFiles fsyncs before rename,
+            // so no .tmp leftovers may remain after the handler's write.
+            c84("marker durability (V4): the marker file holds exactly the crash id and no .tmp files remain",
+                BugReports.readUnacknowledgedCrashId() == marker &&
+                    (BugReports.reportsDir.listFiles()?.none { it.name.endsWith(".tmp") } == true))
+
+            // V5: dismiss — popup state only, never a delete (T84-3).
+            BugReports.dismissCrashPrompt(marker)
+            c84("dismiss (V5): the prompt is gone after dismiss",
+                BugReports.pendingCrashReport() == null)
+            c84("dismiss (V5): the M1 marker file is gone",
+                BugReports.readUnacknowledgedCrashId() == null)
+            c84("dismiss (V5): the id is in the acknowledged set",
+                marker != null && marker in BugReports.promptAcknowledgedIds())
+            c84("dismiss (V5): the report JSON file STILL exists on disk",
+                filed?.isFile == true)
+            c84("dismiss (V5): the collector queue still holds the report",
+                BugReports.pendingCount() == 1)
+
+            // V6: dismiss-all (trunk behaviour) — a second crash, then no id.
+            val secondId = BugReports.capture(BugReportKind.CRASH, "second crash")
+            c84("dismiss-all (V6): no prompt remains after dismissing with no id",
+                secondId != null && run {
+                    BugReports.dismissCrashPrompt()
+                    BugReports.pendingCrashReport() == null
+                })
+            c84("dismiss-all (V6): both crash ids are acknowledged",
+                marker != null && secondId != null &&
+                    marker in BugReports.promptAcknowledgedIds() &&
+                    secondId in BugReports.promptAcknowledgedIds())
+
+            // V7: reopen — the id leaves the set, the marker returns.
+            BugReports.reopenCrashPrompt(markerId)
+            c84("reopen (V7): the prompt returns for the reopened id",
+                BugReports.pendingCrashReport()?.id == marker)
+            c84("reopen (V7): the M1 marker is re-written with the id",
+                BugReports.readUnacknowledgedCrashId() == marker)
+            c84("reopen (V7): the id leaves the acknowledged set",
+                marker !in BugReports.promptAcknowledgedIds())
+
+            // V8: send — stubbed browser + clipboard; others acknowledged-only (T84-9).
+            val thirdId = BugReports.capture(BugReportKind.CRASH, "third crash")
+            var openedUrl: String? = null
+            var clipboardText: String? = null
+            BugReports.urlOpener = { url -> openedUrl = url; true }
+            BugReports.clipboardWriter = { text -> clipboardText = text }
+            val toSend = BugReports.pendingCrashReport()
+            val result = toSend?.let { BugReports.sendCrashReportToGitHub(it, "repro: login then crash") }
+            c84("send (V8): the browser opener receives the linkpoint-pc issues/new URL",
+                result != null && result.launched &&
+                    openedUrl?.startsWith("https://github.com/Kaleaon/linkpoint-pc/issues/new?title=") == true)
+            c84("send (V8): the full Markdown is copied to the clipboard",
+                clipboardText != null && clipboardText!!.contains("Linkpoint Bug Report (Windows)"))
+            c84("send (V8): the sent id is in BOTH the sent and acknowledged sets",
+                marker != null && marker in BugReports.promptGitHubSentIds() &&
+                    marker in BugReports.promptAcknowledgedIds())
+            c84("send (V8): the M1 marker is cleared",
+                BugReports.readUnacknowledgedCrashId() == null)
+            c84("send (V8): the OTHER pending crashes are acknowledged only, never GitHub-sent",
+                secondId != null && thirdId != null &&
+                    secondId in BugReports.promptAcknowledgedIds() &&
+                    thirdId in BugReports.promptAcknowledgedIds() &&
+                    secondId !in BugReports.promptGitHubSentIds() &&
+                    thirdId !in BugReports.promptGitHubSentIds())
+            c84("send (V8): no prompt remains after the send",
+                BugReports.pendingCrashReport() == null)
+
+            // ---- V9: popup copy honesty (source-asserted via the dialog's public constants) ----
+            c84("popup copy (V9): the redaction line claims full sanitization for the GitHub payload only",
+                PcCrashPromptDialog.REDACTION_LINE.contains("GitHub report is fully sanitized") &&
+                    PcCrashPromptDialog.REDACTION_LINE.contains("capability URLs"))
+            c84("popup copy (V9): the redaction line does NOT claim the collector copy is fully sanitized",
+                PcCrashPromptDialog.REDACTION_LINE.contains("collector") &&
+                    PcCrashPromptDialog.REDACTION_LINE.contains("not stripped"))
+
+            // ---- V10/V11/V12/V13/V14/V15: builder + sanitizer (trunk vectors ported) ----
+            val shortReport = BugReport(
+                id = "20261202-windows-1-abcdef",
+                epochMs = 1_700_000_000_000,
+                platform = "windows",
+                appVersion = LINKPOINT_PC_VERSION,
+                kind = BugReportKind.CRASH,
+                title = "Fatal crash on main: NullPointerException & <special> #chars?",
+                detail = "Attempt to read field on https://sim.agni.lindenlab.com:12043/cap/secret-cap-token with session_id=mySecretSession\n" +
+                    "java.lang.NullPointerException: password=superSecretPassword\n" +
+                    "    at app.linkpoint.viewer.ui.LoginScreenKt.LoginScreen(LoginScreen.kt:120)\n" +
+                    "    at app.linkpoint.viewer.MainActivity.onCreate(MainActivity.kt:42)",
+                logTail = listOf("I/auth: Tried cap https://sim.example.com/cap/hidden-cap-999"),
+                context = mapOf("grid" to "agni", "region" to "Ahern", "avatar" to "Test Resident"),
+            )
+            val payload = PcGitHubBugReportBuilder.build(
+                shortReport,
+                additionalNotes = "Tapped Log in with password=userNoteSecret & special=100%!",
+                themeLabel = "polished/ink",
+            )
+            c84("builder (V10): short report URL targets Kaleaon/linkpoint-pc/issues/new",
+                payload.issueUrl.startsWith("https://github.com/Kaleaon/linkpoint-pc/issues/new?title="))
+            c84("builder (V10): short report is not truncated",
+                !payload.isTruncated)
+            val parsed = java.net.URI(payload.issueUrl)
+            c84("builder (V10): the URL parses as a valid URI on the linkpoint-pc repo",
+                parsed.host == "github.com" && parsed.path == "/Kaleaon/linkpoint-pc/issues/new" &&
+                    !parsed.rawQuery.contains(" "))
+            val params = parsed.rawQuery.split("&").associate { part ->
+                val idx = part.indexOf('=')
+                part.substring(0, idx) to java.net.URLDecoder.decode(
+                    part.substring(idx + 1).replace("+", "%2B"), Charsets.UTF_8.name(),
+                )
+            }
+            val decodedTitle = params["title"].orEmpty()
+            val decodedBody = params["body"].orEmpty()
+            c84("builder (V10): decoded title starts with [Fatal Crash] and round-trips the special chars",
+                decodedTitle.startsWith("[Fatal Crash]") && decodedTitle.contains("& <special> #chars?"))
+            c84("builder (V10): decoded body carries version, device, session, theme, and the stack frame — and no secret",
+                decodedBody.contains(LINKPOINT_PC_VERSION) && decodedBody.contains(System.getProperty("os.name")) &&
+                    decodedBody.contains("Ahern") && decodedBody.contains("polished/ink") &&
+                    decodedBody.contains("LoginScreen.kt:120") &&
+                    !decodedBody.contains("secret-cap-token") && !decodedBody.contains("mySecretSession") &&
+                    !decodedBody.contains("superSecretPassword") && !decodedBody.contains("hidden-cap-999") &&
+                    !decodedBody.contains("userNoteSecret"))
+
+            val hugeFrames = buildString {
+                appendLine("java.lang.RuntimeException: Deep recursion crash 🔥")
+                repeat(350) { idx ->
+                    appendLine("    at app.linkpoint.viewer.world.WorldRenderer.renderFrame_${idx}_🌍(WorldRenderer.kt:${100 + idx})")
+                }
+            }
+            val truncatedPayload = PcGitHubBugReportBuilder.build(
+                shortReport.copy(detail = hugeFrames),
+                additionalNotes = "Reproduced on region crossing",
+                maxEncodedUrlLength = 3_500,
+            )
+            c84("builder (V11): a 350-frame stack sets isTruncated and the URL stays within the 3,500 budget",
+                truncatedPayload.isTruncated && truncatedPayload.issueUrl.length <= 3_500)
+            val truncParams = java.net.URI(truncatedPayload.issueUrl).rawQuery.split("&").associate { part ->
+                val idx = part.indexOf('=')
+                part.substring(0, idx) to java.net.URLDecoder.decode(
+                    part.substring(idx + 1).replace("+", "%2B"), Charsets.UTF_8.name(),
+                )
+            }
+            val truncBody = truncParams["body"].orEmpty()
+            c84("builder (V11): the truncated body names the stack truncation and keeps its fences balanced",
+                truncBody.contains("Stack trace truncated") && Regex("```").findAll(truncBody).count() % 2 == 0)
+            c84("builder (V11): the full Markdown keeps the last frame even when the URL body is truncated",
+                truncatedPayload.fullMarkdown.contains("renderFrame_349"))
+
+            val tailHeavy = shortReport.copy(
+                logTail = List(10) {
+                    "I/net: filler log line number $it with enough text to push the body over a tight budget 0123456789abcdef"
+                },
+                detail = "short stack\n    at app.linkpoint.viewer.MainActivity.onCreate(MainActivity.kt:42)",
+            )
+            val tailPayload = PcGitHubBugReportBuilder.build(tailHeavy, maxEncodedUrlLength = 1_500)
+            c84("builder ladder (V12): over budget with the tail, fitting without it → truncated ONLY by the dropped tail, full stack kept",
+                tailPayload.isTruncated && tailPayload.issueUrl.length <= 1_500 &&
+                    tailPayload.body.contains("MainActivity.kt:42") &&
+                    !tailPayload.body.contains("Recent Log Tail"))
+            c84("builder ladder (V12): a report fitting with the tail is not truncated",
+                !PcGitHubBugReportBuilder.build(shortReport).isTruncated)
+
+            val longTitlePayload = PcGitHubBugReportBuilder.build(shortReport.copy(title = "x".repeat(200)))
+            c84("builder title (V13): a 200-char title is sliced to ≤ 110 chars",
+                longTitlePayload.title.length <= 110 && longTitlePayload.title.startsWith("[Fatal Crash]"))
+            val surrogatePayload = PcGitHubBugReportBuilder.build(
+                shortReport.copy(title = "💥".repeat(60) + " tail"),
+            )
+            c84("builder title (V13): the slice never splits a surrogate pair",
+                !hasUnpairedSurrogate(surrogatePayload.title))
+
+            // V14: the trunk's two sanitizer tests, inputs verbatim.
+            val capUrl1 = "https://simhost-01.agni.lindenlab.com:12043/cap/9a8b7c6d-1111-2222-3333-444455556666/EventQueueGet"
+            val capUrl2 = "http://grid.opensim.example.org:9000/CAPS/secret-seed-token-998877/"
+            val rawSecrets = "POST $capUrl1 failed; fallback seed=$capUrl2\n" +
+                "query=https://login.agni.lindenlab.com/cgi-bin/login.cgi?session_id=sec_sess_999&auth_token=tok_xyz_777\n" +
+                "json={\"password\": \"JsonSecretPassword!\", \"secure_session_id\": \"deadbeef-cafe-1234\", \"agent_access_token\": \"agt_secret_42\"}\n" +
+                "xml=<member><name>passwd</name><value><string>\$1\$md5secretvalue</string></value></member>\n" +
+                "llsd=<key>session_id</key><string>llsd-secret-session-uuid</string>"
+            val cleanSecrets = PcGitHubSanitizer.sanitize(rawSecrets)
+            c84("sanitizer (V14): cap URLs (agni + OpenSim CAPS) are redacted",
+                !cleanSecrets.contains("9a8b7c6d-1111-2222-3333-444455556666") &&
+                    !cleanSecrets.contains("secret-seed-token-998877") &&
+                    cleanSecrets.contains("[REDACTED_CAP_URL]"))
+            c84("sanitizer (V14): query secrets, JSON secrets, XML-RPC and LLSD secrets are redacted",
+                !cleanSecrets.contains("sec_sess_999") && !cleanSecrets.contains("tok_xyz_777") &&
+                    !cleanSecrets.contains("JsonSecretPassword!") && !cleanSecrets.contains("deadbeef-cafe-1234") &&
+                    !cleanSecrets.contains("agt_secret_42") && !cleanSecrets.contains("md5secretvalue") &&
+                    !cleanSecrets.contains("llsd-secret-session-uuid"))
+            val cleanLogin = PcGitHubSanitizer.sanitize(
+                "Login failed for alice@example.com at https://user:supersecret@grid.example.com " +
+                    "with password=myPass123 token=abcdef123456 Bearer eyJhbGciOiJIUzI1NiJ9.payload " +
+                    "from 203.0.113.42 (local 127.0.0.1)",
+            )
+            c84("sanitizer (V14): Bearer token, password, token, email, userinfo and public IP are redacted; loopback survives",
+                !cleanLogin.contains("alice@example.com") && !cleanLogin.contains("supersecret") &&
+                    !cleanLogin.contains("myPass123") && !cleanLogin.contains("abcdef123456") &&
+                    !cleanLogin.contains("eyJhbGciOiJIUzI1NiJ9") && !cleanLogin.contains("203.0.113.42") &&
+                    cleanLogin.contains("[REDACTED]") && cleanLogin.contains("[REDACTED_EMAIL]") &&
+                    cleanLogin.contains("[REDACTED_IP]") && cleanLogin.contains("127.0.0.1"))
+
+            // V15: the bridge fingerprint rule (kind|title|detail, first 12 hex of SHA-256).
+            val fp1 = PcGitHubBugReportBuilder.fingerprint(BugReportKind.CRASH, shortReport.title, shortReport.detail)
+            val fp2 = PcGitHubBugReportBuilder.fingerprint(BugReportKind.CRASH, shortReport.title, "different detail")
+            val fp3 = PcGitHubBugReportBuilder.fingerprint(BugReportKind.CRASH, "different title", shortReport.detail)
+            c84("fingerprint (V15): 12 lowercase hex chars",
+                fp1.length == 12 && fp1.all { it in '0'..'9' || it in 'a'..'f' })
+            c84("fingerprint (V15): same kind+title+detail → same fingerprint",
+                fp1 == PcGitHubBugReportBuilder.fingerprint(BugReportKind.CRASH, shortReport.title, shortReport.detail))
+            c84("fingerprint (V15): different detail or title → different fingerprint",
+                fp1 != fp2 && fp1 != fp3)
+
+            // ---- V16: the manual report ----
+            val sentBefore = BugReports.promptGitHubSentIds().size
+            val manualResult = BugReports.createAndSendManualBugReportToGitHub(
+                "Login window flickers", "It flickers when I resize", themeLabel = "polished/ink",
+            )
+            c84("manual report (V16): the manual GitHub send launches with a title derived from the summary",
+                manualResult != null && manualResult.launched &&
+                    manualResult.payload.title.contains("Login window flickers"))
+            c84("manual report (V16): the manual report is marked GitHub-sent",
+                BugReports.promptGitHubSentIds().size == sentBefore + 1)
+            val blankResult = BugReports.createAndSendManualBugReportToGitHub("   ", "notes only")
+            c84("manual report (V16): a blank summary falls back to 'Bug report from Linkpoint PC v<version>'",
+                blankResult != null && blankResult.payload.title.contains("Bug report from Linkpoint PC v$LINKPOINT_PC_VERSION"))
+
+            // ---- V17: Upload honesty — the collector is not deployed (T84-10) ----
+            val flushed = kotlinx.coroutines.runBlocking { BugReports.flushNow() }
+            c84("upload honesty (V17): flushNow() against the not-yet-deployed collector returns 0 sent",
+                flushed == 0)
+            c84("upload honesty (V17): the queue still holds every report (nothing silently dropped)",
+                BugReports.pendingCount() == 5)
+
+            // ---- V18: no wrong repo ----
+            c84("no wrong repo (V18): the builder defaults to Kaleaon/linkpoint-pc and the issue URL is on that repo",
+                PcGitHubBugReportBuilder.DEFAULT_OWNER_REPO == "Kaleaon/linkpoint-pc" &&
+                    payload.issueUrl.startsWith("https://github.com/Kaleaon/linkpoint-pc/issues/new"))
+            c84("no wrong repo (V18): no payload field names Linkpoint-Android",
+                !payload.issueUrl.contains("Linkpoint-Android") && !payload.body.contains("Linkpoint-Android") &&
+                    !payload.fullMarkdown.contains("Linkpoint-Android") && !payload.title.contains("Linkpoint-Android"))
+
+            // ---- V19: no schema-v1 break ----
+            val decodedCrash = runCatching { filed?.readText()?.let { BugReportJson.decode(it) } }.getOrNull()
+            c84("schema v1 (V19): the queued crash JSON decodes as bug-report schema v1 with its id/title/kind intact",
+                decodedCrash != null && decodedCrash.schema == 1 && decodedCrash.id == marker &&
+                    decodedCrash.kind == BugReportKind.CRASH &&
+                    decodedCrash.title.startsWith("Uncaught exception"))
+            c84("schema v1 (V19): the M1 marker lives as unacknowledged-crash-id.txt, never as JSON in the queue (T84-2)",
+                BugReports.unacknowledgedCrashMarkerFile().name == "unacknowledged-crash-id.txt" &&
+                    (BugReports.reportsDir.listFiles()?.none { it.name == "unacknowledged-crash-id.json" } == true))
+
+            // ---- V20: the six trunk @Test names, mirrored or excluded-with-reason ----
+            // sanitizerRedactsSecretsTokensEmailsAndPublicIps → c84-46;
+            // sanitizerRedactsCapabilityUrlsSessionIdsJsonSecretsAndXmlRpcCredentials → c84-44/45;
+            // githubBugReportBuilderGeneratesValidUrlEncodedIssueAndTruncatesHugeStackTracesSafely → c84-32..43;
+            // crashPromptShowsOnlyForUnacknowledgedCrash → c84-1..7 + c84-12;
+            // crashPromptDismissesAndReopens → c84-14..23;
+            // manualReportSendsToGitHub → c84-50..52.
+            // This check proves the whole vector set ran: it is the 59th
+            // c84 call, so 58 must already have run when it evaluates.
+            c84("trunk mapping (V20): all six trunk @Test names are mirrored above (58 checks before this one)",
+                c84Run == 58)
+        } finally {
+            BugReports.reportsDir = savedDir
+            AppLog.file = savedLogFile
+            BugReports.promptConfigStore = savedStore
+            BugReports.urlOpener = savedOpener
+            BugReports.clipboardWriter = savedClipboard
+            Thread.setDefaultUncaughtExceptionHandler(savedHandler)
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    /** True when [s] holds an unpaired surrogate (a slice split a pair). Used by the c84 title checks. */
+    private fun hasUnpairedSurrogate(s: String): Boolean {
+        var i = 0
+        while (i < s.length) {
+            val c = s[i]
+            if (c.isHighSurrogate()) {
+                if (i + 1 >= s.length || !s[i + 1].isLowSurrogate()) return true
+                i += 2
+            } else if (c.isLowSurrogate()) {
+                return true
+            } else {
+                i++
+            }
+        }
+        return false
     }
 
     /** The persistence checks (hardening pass) — atomic settings writes,
