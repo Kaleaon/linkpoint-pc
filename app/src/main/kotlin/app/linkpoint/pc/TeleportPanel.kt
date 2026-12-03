@@ -269,6 +269,14 @@ object TeleportPanel {
         val destinationText: String,
         val errorText: String?,
         val stepPercent: Int,
+        /**
+         * Per-milestone screen-reader states ("Completed" / "In progress" /
+         * "Pending" / "Failed") for Initiating / Contacting / Preparing /
+         * Arriving — mirror cycle 90 (PR #12 TeleportModalSheet).
+         * Resolved from [stepPercent] + the FAILED phase via
+         * [PcAccessibleControlsDefaults.resolveTeleportMilestoneState].
+         */
+        val milestoneStates: List<String>,
         val elapsedText: String,
         val attemptText: String?,
         val retryEnabled: Boolean,
@@ -300,6 +308,14 @@ object TeleportPanel {
             destinationText = destinationText(state),
             errorText = if (failed) state.error else null,
             stepPercent = state.stepPercent.coerceIn(0, 100),
+            milestoneStates = PcAccessibleControlsDefaults.TELEPORT_MILESTONE_LABELS.indices.map { idx ->
+                PcAccessibleControlsDefaults.resolveTeleportMilestoneState(
+                    idx,
+                    PcAccessibleControlsDefaults.TELEPORT_MILESTONE_THRESHOLDS,
+                    state.stepPercent,
+                    failed,
+                )
+            },
             elapsedText = elapsedText(state, now),
             attemptText = attemptText(state),
             retryEnabled = failed && retryReason == null,

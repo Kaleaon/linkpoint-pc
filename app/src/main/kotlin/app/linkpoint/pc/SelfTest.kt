@@ -2258,6 +2258,13 @@ object SelfTest {
         // separate function.
         runMirrorCycle86PaymentGroupOwnedChecks()
 
+        // Accessible form controls + live regions (mirror cycle 90,
+        // PR #12) — slider formatting, 44px floor, live-region flags,
+        // teleport progress + milestones, 144-combo contrast, chat
+        // formatting + coalescing. Same 64 KB reason for a separate
+        // function.
+        runMirrorCycle90A11yChecks()
+
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
         // button, D-U61-UI-1) is spec-only in FilamentCameraSpec — the
@@ -13489,6 +13496,233 @@ object SelfTest {
                 Msg.ObjectPropertiesFamily == (0xFF00 or 10))
         // V15: the whole vector set ran (c84 V20 pattern).
         c86("all 14 group-owned vectors ran", c86Run == 14)
+    }
+
+    private fun runMirrorCycle90A11yChecks() {
+        // Local counter: every A90 check goes through this wrapper so the
+        // final check can prove the whole vector set ran (c84 V20 pattern).
+        var a90Run = 0
+        fun a90(name: String, ok: Boolean, detail: String = "") {
+            a90Run++
+            check("a11y c90-$a90Run: $name", ok, detail)
+        }
+
+        // ---- Accessible form controls + live regions vs Android PR #12 (merge 6f17fea9) ----
+        val d = PcAccessibleControlsDefaults
+
+        // A90-1: slider value formatting — trunk-identical vectors.
+        a90("slider formatting exposes domain units (%, °, MB, mm, m, x, integer)",
+            d.formatSliderValue(0.75f, PcSliderValueUnit.PERCENT) == "75%" &&
+                d.formatSliderValue(0f, PcSliderValueUnit.PERCENT) == "0%" &&
+                d.formatSliderValue(1f, PcSliderValueUnit.PERCENT) == "100%" &&
+                d.formatSliderValue(15.2f, PcSliderValueUnit.DEGREES) == "15°" &&
+                d.formatSliderValue(-28.1f, PcSliderValueUnit.DEGREES) == "-28°" &&
+                d.formatSliderValue(256f, PcSliderValueUnit.MEGABYTES) == "256 MB" &&
+                d.formatSliderValue(64f, PcSliderValueUnit.MILLIMETERS) == "64.0 mm" &&
+                d.formatSliderValue(4.5f, PcSliderValueUnit.METERS) == "4.5 m" &&
+                d.formatSliderValue(1.25f, PcSliderValueUnit.MULTIPLIER) == "1.25x" &&
+                d.formatSliderValue(120_000f, PcSliderValueUnit.INTEGER) == "120000")
+
+        // A90-2: slider semantics pair — name is the label, description is the formatted value.
+        val sliderSemantics = d.buildSliderSemantics(
+            "Master volume",
+            d.formatSliderValue(0.75f, PcSliderValueUnit.PERCENT),
+        )
+        a90("slider semantics pair is label + formatted state",
+            sliderSemantics.accessibleName == "Master volume" &&
+                sliderSemantics.accessibleDescription == "75%")
+
+        // A90-3: the Windows floor is 44px, NOT Android's 48dp (translation, recorded in the spec).
+        a90("control-row floor is 44px (Windows) with the trunk 48dp kept for audit",
+            PcAccessibleControlsDefaults.MIN_CONTROL_ROW_HEIGHT_PX == 44 &&
+                PcAccessibleControlsDefaults.TRUNK_MIN_CONTROL_ROW_HEIGHT_DP == 48)
+
+        // A90-4: live region polite vs assertive — a property-change
+        // listener observes the announcement; assertive makes the target
+        // focusable (the only interrupt Swing has). Focus itself cannot
+        // be observed headless, so only the focusable flag is asserted.
+        // (JLabel.isFocusable defaults to TRUE on this JDK, so the flag
+        // is forced false first — otherwise the polite half is vacuous.)
+        val heard = ArrayList<String>()
+        val statusLabel = javax.swing.JLabel(" ")
+        statusLabel.isFocusable = false
+        statusLabel.accessibleContext.addPropertyChangeListener { e ->
+            if (e.propertyName == javax.accessibility.AccessibleContext.ACCESSIBLE_TEXT_PROPERTY) {
+                heard += (e.newValue as? String ?: "")
+            }
+        }
+        val liveRegion = PcLiveRegion(statusLabel)
+        liveRegion.announce("3 results found", assertive = false)
+        a90("polite live region announces via ACCESSIBLE_TEXT_PROPERTY without taking focus",
+            heard == listOf("3 results found") &&
+                statusLabel.accessibleContext.accessibleName == "3 results found" &&
+                !statusLabel.isFocusable)
+        liveRegion.announce("Login failed", assertive = true)
+        a90("assertive live region announces the same way AND makes the target focusable",
+            heard == listOf("3 results found", "Login failed") &&
+                statusLabel.isFocusable)
+        val currentLabel = javax.swing.JLabel("Sending the multi-factor code…")
+        val currentRegion = PcLiveRegion(currentLabel)
+        currentRegion.announceCurrent(assertive = false)
+        a90("announceCurrent re-fires the label's current text",
+            currentLabel.accessibleContext.accessibleName == "Sending the multi-factor code…")
+
+        // A90-5: determinate progress — percent maps to a 0..1 fraction, clamped.
+        a90("determinate progress fraction is percent/100, clamped to 0..1",
+            d.buildDeterminateProgressFraction(50) == 0.5f &&
+                d.buildDeterminateProgressFraction(-5) == 0f &&
+                d.buildDeterminateProgressFraction(140) == 1f &&
+                d.buildDeterminateProgressDescription(50) == "Teleport progress: 50%")
+
+        // A90-6..8: teleport milestone state table — trunk vectors.
+        val thresholds = listOf(10, 45, 75, 100)
+        a90("milestone states at 0% (initiating): first In progress, rest Pending",
+            d.resolveTeleportMilestoneState(0, thresholds, 0, isFailed = false) == "In progress" &&
+                d.resolveTeleportMilestoneState(1, thresholds, 0, isFailed = false) == "Pending")
+        a90("milestone states at 50%: Connecting done, Transferring in progress, later Pending",
+            d.resolveTeleportMilestoneState(0, thresholds, 50, isFailed = false) == "Completed" &&
+                d.resolveTeleportMilestoneState(1, thresholds, 50, isFailed = false) == "In progress" &&
+                d.resolveTeleportMilestoneState(2, thresholds, 50, isFailed = false) == "Pending" &&
+                d.resolveTeleportMilestoneState(3, thresholds, 50, isFailed = false) == "Pending")
+        a90("milestone states at 50% failed: active Failed, earlier Completed, later Pending; 100% all Completed",
+            d.resolveTeleportMilestoneState(0, thresholds, 50, isFailed = true) == "Completed" &&
+                d.resolveTeleportMilestoneState(1, thresholds, 50, isFailed = true) == "Failed" &&
+                d.resolveTeleportMilestoneState(2, thresholds, 50, isFailed = true) == "Pending" &&
+                thresholds.indices.all { d.resolveTeleportMilestoneState(it, thresholds, 100, isFailed = false) == "Completed" } &&
+                d.resolveTeleportMilestoneState(9, thresholds, 50, isFailed = false) == "Pending" &&
+                d.resolveTeleportMilestoneState(9, emptyList(), 50, isFailed = true) == "Failed")
+
+        // A90-9: milestone colors RE-MEASURED on the bridge matrix —
+        // 24 palettes x 6 layout packs = 144 combos (NOT the trunk's
+        // 240). Same tolerances as the trunk test (text >= 4.45,
+        // icon/border >= 2.95 vs both surfaces).
+        a90("milestone colors meet WCAG across all 24x6=144 bridge palette x layout combos",
+            PcPalettes.ALL.size == 24 && PcLayoutPacks.ALL.size == 6 &&
+                PcPalettes.ALL.all { pal ->
+                    PcLayoutPacks.ALL.all { lay ->
+                        val c = PcTheme.resolve(pal, lay)
+                        listOf(false to false, true to false, true to true).all { (reached, failed) ->
+                            val colors = d.resolveTeleportMilestoneColors(
+                                reached = reached,
+                                isFailed = failed,
+                                surface = c.surf,
+                                surfaceVariant = c.surf2,
+                                onSurface = c.ink,
+                                onSurfaceVariant = c.ink2,
+                                primary = c.pri,
+                                error = c.err,
+                                outlineVariant = c.outv,
+                            )
+                            PcColorContrast.contrastRatio(colors.textTint, colors.effectiveBackground) >= 4.45 &&
+                                PcColorContrast.contrastRatio(colors.iconTint, colors.effectiveBackground) >= 2.95 &&
+                                PcColorContrast.contrastRatio(colors.borderColor, c.surf) >= 2.95 &&
+                                PcColorContrast.contrastRatio(colors.borderColor, colors.effectiveBackground) >= 2.95
+                        }
+                    }
+                })
+
+        // A90-10: chat authorship + transcript merging — never colour alone (trunk vectors).
+        val aliceId = Uuid.fromString("11111111-1111-1111-1111-111111111111")
+        val bobId = Uuid.fromString("22222222-2222-2222-2222-222222222222")
+        val outgoing = ChatEntry(
+            id = 1L, kind = ChatKind.LOCAL, fromName = "Alex Resident", fromId = aliceId,
+            text = "Hello world", outgoing = true, timestampMs = 1_700_000_000_000L,
+        )
+        val incoming = ChatEntry(
+            id = 2L, kind = ChatKind.LOCAL, fromName = "Sam Builder", fromId = bobId,
+            text = "Welcome!", chatType = 2, outgoing = false, timestampMs = 1_700_000_001_000L,
+        )
+        a90("chat header/body/row formatting carries You/Incoming prefixes + shout marker",
+            d.formatChatSenderHeader(outgoing) == "You · Alex Resident" &&
+                d.formatChatSenderHeader(incoming) == "Incoming · Sam Builder" &&
+                d.formatChatBodyText(incoming) == "(shouts) Welcome!" &&
+                d.formatChatRowAnnouncement(incoming, "12:30 PM") ==
+                "Incoming · Sam Builder, 12:30 PM: (shouts) Welcome!")
+
+        // A90-11: coalescer — scrollback suppressed, outgoing + muted
+        // ignored, first flush immediate, burst coalesced (trunk scenario).
+        val mutedSender = Uuid.fromString("33333333-3333-3333-3333-333333333333")
+        val initialScrollback = listOf(
+            ChatEntry(id = 10L, kind = ChatKind.LOCAL, fromName = "History", fromId = aliceId, text = "Old chat", timestampMs = 1_000L),
+        )
+        val coalescer = PcChatAnnouncementCoalescer(throttleMs = 1_500L)
+        val scrollbackSuppressed = !coalescer.ingest(initialScrollback) &&
+            coalescer.flush(nowMs = 1_000L) == null
+        val withIgnored = initialScrollback + listOf(
+            ChatEntry(id = 11L, kind = ChatKind.LOCAL, fromName = "Me", fromId = Uuid.fromString("44444444-4444-4444-4444-444444444444"), text = "My own message", outgoing = true, timestampMs = 1_100L),
+            ChatEntry(id = 12L, kind = ChatKind.LOCAL, fromName = "Spammer", fromId = mutedSender, text = "Blocked spam", outgoing = false, timestampMs = 1_150L),
+        )
+        val ignoredFiltered = !coalescer.ingest(withIgnored, mutedIds = setOf(mutedSender)) &&
+            coalescer.flush(nowMs = 1_200L) == null
+        val firstIncoming = withIgnored + ChatEntry(
+            id = 13L, kind = ChatKind.IM, fromName = "Alice", fromId = aliceId,
+            text = "Want to TP?", outgoing = false, timestampMs = 2_000L,
+        )
+        val firstFlush = coalescer.ingest(firstIncoming, mutedIds = setOf(mutedSender)) &&
+            coalescer.flush(nowMs = 2_000L) == "Incoming message from Alice: Want to TP?"
+        val burst = firstIncoming + listOf(
+            ChatEntry(id = 14L, kind = ChatKind.LOCAL, fromName = "Bob", fromId = bobId, text = "First line", outgoing = false, timestampMs = 2_400L),
+            ChatEntry(id = 15L, kind = ChatKind.LOCAL, fromName = "Bob", fromId = bobId, text = "Second line", outgoing = false, timestampMs = 2_550L),
+        )
+        val burstCoalesced = coalescer.ingest(burst, mutedIds = setOf(mutedSender)) &&
+            coalescer.flush(nowMs = 2_600L) == null &&
+            coalescer.remainingDelayMs(nowMs = 2_600L) == 900L &&
+            coalescer.flush(nowMs = 3_500L) == "2 new messages. Latest from Bob: Second line"
+        a90("coalescer suppresses scrollback, filters outgoing + muted, coalesces bursts",
+            scrollbackSuppressed && ignoredFiltered && firstFlush && burstCoalesced)
+
+        // A90-12: checkbox helper — one stop, full name, 44px floor.
+        val checkBox = PcAccessibleControls.accessibleCheckBox(
+            "Text mode (no 3D view)", checked = false, summary = "Runs without the 3D view",
+        )
+        a90("checkbox helper carries title + summary in the name and a 44px row",
+            checkBox.accessibleContext.accessibleName == "Text mode (no 3D view). Runs without the 3D view" &&
+                checkBox.accessibleContext.accessibleDescription == "Runs without the 3D view" &&
+                checkBox.preferredSize.height >= 44 && checkBox.minimumSize.height == 44)
+
+        // A90-13: slider helper — name + formatted value, refreshed on change.
+        val slider = PcAccessibleControls.accessibleSlider("Master volume", 0.75f, 0, 100, PcSliderValueUnit.PERCENT)
+        PcAccessibleControls.updateSliderAnnouncement(slider, "Master volume", 0.8f, PcSliderValueUnit.PERCENT)
+        a90("slider helper announces label + domain value, refreshed on change",
+            slider.accessibleContext.accessibleName == "Master volume" &&
+                slider.accessibleContext.accessibleDescription == "80%")
+
+        // A90-14: labelFor helper — the label names the field (one focus stop).
+        val nameField = javax.swing.JTextField()
+        val nameLabel = javax.swing.JLabel("Avatar name")
+        PcAccessibleControls.applyLabelFor(nameLabel, nameField)
+        a90("labelFor binds the label to its field",
+            nameLabel.labelFor === nameField)
+
+        // A90-15: composer focus helper — synthetic focus events flip the flag both ways.
+        var composerFocused = false
+        val composerField = javax.swing.JTextField()
+        val focusListener = PcWorldTextInputFocus.attach(composerField) { composerFocused = it }
+        focusListener.focusGained(java.awt.event.FocusEvent(composerField, java.awt.event.FocusEvent.FOCUS_GAINED))
+        val gained = composerFocused
+        focusListener.focusLost(java.awt.event.FocusEvent(composerField, java.awt.event.FocusEvent.FOCUS_LOST))
+        a90("composer focus helper sets the flag on gain and clears it on loss",
+            gained && !composerFocused)
+
+        // A90-16: teleport view carries milestone states (50% / 100% / FAILED).
+        val tracker = TeleportSessionTracker()
+        tracker.startTeleportSession("Home")
+        tracker.updateTeleportProgress(PcTeleportPhase.PREPARING, 50, "Transferring…")
+        val midFlight = TeleportPanel.viewFor(tracker.current, connected = true, restartAvailable = true, now = 0L)
+        tracker.failTeleportSession("timeout")
+        val failedView = TeleportPanel.viewFor(tracker.current, connected = true, restartAvailable = true, now = 0L)
+        tracker.startTeleportSession("Home")
+        tracker.completeTeleportSession("Home")
+        val doneView = TeleportPanel.viewFor(tracker.current, connected = true, restartAvailable = true, now = 0L)
+        a90("teleport view milestone states: shipped thresholds/labels pinned (D6), 50% Completed/In progress/Pending/Pending, 100% all Completed, failed marks the active stage",
+            d.TELEPORT_MILESTONE_THRESHOLDS == listOf(15, 40, 65, 90) &&
+                d.TELEPORT_MILESTONE_LABELS == listOf("Resolve", "Contact", "Prepare", "Arrive") &&
+                midFlight?.milestoneStates == listOf("Completed", "In progress", "Pending", "Pending") &&
+                doneView?.milestoneStates == listOf("Completed", "Completed", "Completed", "Completed") &&
+                failedView?.milestoneStates?.get(1) == "Failed")
+
+        // A90-19: the whole vector set ran (c84 V20 pattern).
+        a90("all 18 a11y vectors ran", a90Run == 18)
     }
 
     /** The persistence checks (hardening pass) — atomic settings writes,

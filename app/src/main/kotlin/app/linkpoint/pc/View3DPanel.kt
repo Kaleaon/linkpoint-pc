@@ -140,6 +140,17 @@ class View3DPanel(
      * delivers its keyReleased to this listener).
      */
     private val worldInput = PcWorldInputController()
+
+    /**
+     * Mirror cycle 90 (PR #12 `worldTextInputFocus`): the session
+     * window's composer focus listeners call this so typing never
+     * triggers WASD movement keys. The controller itself stays private
+     * to this panel; this one setter is the seam.
+     */
+    fun setTextInputFocused(focused: Boolean) {
+        worldInput.textInputFocused = focused
+    }
+
     private val pointerRouter = PcPointerRouter()
     private val errorLogOnce = OnceOnly()
     private val renderer = SceneRenderer(

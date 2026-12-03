@@ -241,6 +241,10 @@ class LoginWindow(private val pendingSlurl: String? = null) {
     // "uri:Region&x&y&z") — persisted to config on a successful login.
     private var lastStart: String = "last"
     private val statusLabel = JLabel(" ")
+    // Mirror cycle 90 (PR #12 live regions): the login status line is
+    // the login live region — polite for progress/validation, assertive
+    // for failures that block progress (see startLogin).
+    private val loginLiveRegion = PcLiveRegion(statusLabel)
     private val loginButton = JButton("Log in")
     // U-64: the LINKS row's CREATE ACCOUNT button (u64-account-creation-
     // spec.md §2). Visible ONLY on Linden system grids (hidden, never
@@ -279,11 +283,16 @@ class LoginWindow(private val pendingSlurl: String? = null) {
         forgotPasswordButton.addActionListener { openForgotPassword() }
 
         val form = JPanel(GridBagLayout())
-        fun row(y: Int, label: String, field: JComponent) {
+        fun row(y: Int, label: String, field: JComponent): JLabel {
             val c = GridBagConstraints()
             c.insets = Insets(4, 8, 4, 8); c.anchor = GridBagConstraints.WEST
-            c.gridx = 0; c.gridy = y; form.add(JLabel(label), c)
+            val jLabel = JLabel(label)
+            c.gridx = 0; c.gridy = y; form.add(jLabel, c)
             c.gridx = 1; c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1.0; form.add(field, c)
+            // Mirror cycle 90 (PR #12 SC 3.3.2): the label names the
+            // field — one focus stop per control, label + field merged.
+            PcAccessibleControls.applyLabelFor(jLabel, field)
+            return jLabel
         }
         row(0, "Avatar name", usernameField)
         row(1, "Password", passwordField)
@@ -323,6 +332,15 @@ class LoginWindow(private val pendingSlurl: String? = null) {
         row(7, "Start location", startCombo)
         row(8, "Custom start", customStartField)
         textModeBox.isSelected = config.textMode
+        // Mirror cycle 90 (PR #12): the login form's one checkbox row —
+        // single focus stop with the full accessible name, 44px row
+        // floor. (The trunk's remember/save checkboxes have no bridge
+        // counterpart: persistence is config-driven, Main.kt:497-510.)
+        PcAccessibleControls.styleControlRow(
+            textModeBox,
+            "Text mode (no 3D view). Runs without the 3D view",
+            "Runs without the 3D view",
+        )
         form.add(textModeBox, GridBagConstraints().apply {
             gridx = 1; gridy = 6; fill = GridBagConstraints.HORIZONTAL
             insets = Insets(4, 8, 4, 8); anchor = GridBagConstraints.WEST
@@ -591,6 +609,9 @@ class LoginWindow(private val pendingSlurl: String? = null) {
         passwordField.text = ""
         if (username.isEmpty() || password.isEmpty()) {
             statusLabel.text = "Enter your avatar name and password."
+            // Mirror cycle 90 (PR #12): validation feedback is a polite
+            // live-region announcement (SC 4.1.3 / 3.3.1).
+            loginLiveRegion.announceCurrent(assertive = false)
             return
         }
         val grid = gridForSelection(gridCombo.selectedItem as? String, customUrlField.text)
@@ -604,6 +625,7 @@ class LoginWindow(private val pendingSlurl: String? = null) {
         )
         if (start == null) {
             statusLabel.text = "Enter a valid region name, Region/x/y/z, or SLurl."
+            loginLiveRegion.announceCurrent(assertive = false)
             return
         }
         lastStart = start
@@ -636,14 +658,28 @@ class LoginWindow(private val pendingSlurl: String? = null) {
                     if (e.mfaRequired && attempts <= 3) {
                         val token = promptForMfa(e.message)
                         if (token == null) {
-                            SwingUtilities.invokeLater { setBusy(false, "Login cancelled.") }
+                            SwingUtilities.invokeLater {
+                                setBusy(false, "Login cancelled.")
+                                loginLiveRegion.announceCurrent(assertive = false)
+                            }
                             return@launch
                         }
                         mfaToken = token
-                        SwingUtilities.invokeLater { statusLabel.text = "Sending the multi-factor code…" }
+                        SwingUtilities.invokeLater {
+                            statusLabel.text = "Sending the multi-factor code…"
+                            // Mirror cycle 90 (PR #12): MFA progress is a
+                            // polite announcement; the modal MFA dialog
+                            // itself takes focus by construction.
+                            loginLiveRegion.announceCurrent(assertive = false)
+                        }
                         continue
                     }
-                    SwingUtilities.invokeLater { setBusy(false, e.message) }
+                    SwingUtilities.invokeLater {
+                        setBusy(false, e.message)
+                        // Mirror cycle 90 (PR #12): a failed login is an
+                        // assertive alert — it blocks progress (SC 4.1.3).
+                        loginLiveRegion.announceCurrent(assertive = true)
+                    }
                     return@launch
                 } catch (e: Exception) {
                     AppLog.error("login attempt failed with an unexpected exception", e)
@@ -655,6 +691,7 @@ class LoginWindow(private val pendingSlurl: String? = null) {
                     BugReports.captureError("Login failed with an unexpected exception", e)
                     SwingUtilities.invokeLater {
                         setBusy(false, "Login failed: ${e.message ?: e.javaClass.simpleName}")
+                        loginLiveRegion.announceCurrent(assertive = true)
                     }
                     return@launch
                 }
@@ -826,6 +863,20 @@ class SessionWindow(
         toolTipText = "Message rules (Omnifilter)"
     }
     private var shownLocalIds = HashSet<Long>()
+
+    // Mirror cycle 90 (PR #12): chat announcements — the coalescer
+    // suppresses scrollback on mount, ignores outgoing + muted, and
+    // coalesces bursts over 1500 ms into one polite announcement on
+    // the local transcript pane (its stable name is preserved).
+    private val chatLiveRegion = PcLiveRegion(localChatPane, preserveName = true)
+    private val chatAnnouncer = PcChatAnnouncer(
+        chatLiveRegion,
+        mutedIds = {
+            session.muteStore.entries.value
+                .filter { it.flags and MuteFlags.TEXT_CHAT != 0 }
+                .map { it.id }.toSet()
+        },
+    )
 
     // IM tab.
     private val conversationModel = DefaultListModel<ConversationSummary>()
@@ -1295,6 +1346,9 @@ class SessionWindow(
 
         // ---- Local chat tab -------------------------------------------------
         localChatPane.isEditable = false
+        // Mirror cycle 90 (PR #12): the transcript pane keeps its stable
+        // accessible name; announcements ride on its description.
+        localChatPane.accessibleContext.accessibleName = "Local chat transcript"
         val sayRow = JPanel(BorderLayout())
         sayRow.add(sayField, BorderLayout.CENTER)
         val composerButtons = JPanel()
@@ -2566,6 +2620,12 @@ class SessionWindow(
         soundStrip.add(JLabel("Volume"))
         soundVolumeSlider.preferredSize = Dimension(140, 24)
         soundStrip.add(soundVolumeSlider)
+        // Mirror cycle 90 (PR #12 ThemedLabeledSlider): the volume
+        // slider announces its label + domain-formatted value.
+        PcAccessibleControls.updateSliderAnnouncement(
+            soundVolumeSlider, "Master volume", soundVolumeSlider.value / 100f,
+            PcSliderValueUnit.PERCENT,
+        )
         soundStrip.add(soundStatusLabel)
         val north = JPanel(BorderLayout())
         north.add(header, BorderLayout.NORTH)
@@ -2657,6 +2717,9 @@ class SessionWindow(
     private fun wireActions() {
         sayButton.addActionListener { say() }
         sayField.addActionListener { say() }
+        // Mirror cycle 90 (PR #12 worldTextInputFocus): typing in the
+        // composer must never trigger WASD movement keys.
+        PcWorldTextInputFocus.attach(sayField) { view3d?.setTextInputFocused(it) }
         filterButton.addActionListener {
             val account = AppConfig.load()
             openOmnifilterEditor(frame, session, account.gridKey, account.username)
@@ -2676,6 +2739,8 @@ class SessionWindow(
         cmdLineBox.addActionListener { applyCmdLineSettingsFromUi() }
         imSendButton.addActionListener { sendIm() }
         imField.addActionListener { sendIm() }
+        // Mirror cycle 90 (PR #12 worldTextInputFocus) — see sayField.
+        PcWorldTextInputFocus.attach(imField) { view3d?.setTextInputFocused(it) }
         newImButton.addActionListener {
             val id = parseUuid(newImField.text)
             if (id == null) {
@@ -2986,6 +3051,8 @@ class SessionWindow(
         }
         groupChatSendButton.addActionListener { sendGroupChat() }
         groupChatField.addActionListener { sendGroupChat() }
+        // Mirror cycle 90 (PR #12 worldTextInputFocus) — see sayField.
+        PcWorldTextInputFocus.attach(groupChatField) { view3d?.setTextInputFocused(it) }
         muteAddButton.addActionListener {
             val id = parseUuid(muteUuidField.text)
             val name = muteNameField.text.trim()
@@ -3039,6 +3106,12 @@ class SessionWindow(
         }
         soundVolumeSlider.addChangeListener {
             soundScene?.masterVolume = soundVolumeSlider.value / 100f
+            // Mirror cycle 90 (PR #12): the announced value tracks the
+            // slider while dragging, not only on release.
+            PcAccessibleControls.updateSliderAnnouncement(
+                soundVolumeSlider, "Master volume", soundVolumeSlider.value / 100f,
+                PcSliderValueUnit.PERCENT,
+            )
             if (!soundVolumeSlider.valueIsAdjusting) {
                 AppConfig.load().copy(soundVolume = soundVolumeSlider.value).save()
             }
@@ -3279,6 +3352,9 @@ class SessionWindow(
             session.chat.collect { entries ->
                 SwingUtilities.invokeLater {
                     appendFreshLocalEntries(entries)
+                    // Mirror cycle 90 (PR #12): polite coalesced chat
+                    // announcements (scrollback suppressed on mount).
+                    chatAnnouncer.onChatSnapshot(entries)
                     // U-55: a fresh IM entry pulses the gamepad rumble.
                     gameControlBridge?.noteChatEntries(entries)
                     rebuildConversations()
