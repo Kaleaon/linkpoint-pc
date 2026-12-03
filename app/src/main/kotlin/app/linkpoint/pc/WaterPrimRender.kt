@@ -90,6 +90,16 @@ import kotlin.math.sqrt
  *   evaluated per frame in `SceneRenderer.drawWaterPrims` from the
  *   plan-time mesh (D92-3) — bridge plans are cached indefinitely, so
  *   a plan-time flag would go stale as the camera moves.
+ * - S/W/O renderer keys (mirror cycle 94, Android 1e424b26 — spec in
+ *   mirror94-windows-spec.md): NEW `PcWaterPrimWind` (bridge-local
+ *   port of :core `WaterPrimWind` — S scales uTime, O rotates the wave
+ *   directions in world frame after the prim yaw, W scales their scroll
+ *   rate). The footprint loop in `SceneRenderer.drawWaterPrims`
+ *   resolves it per sync with the live item rotation and sets uTime
+ *   from `scaledTime`; the resolved directions are stored per prim in
+ *   `waterPrimWind` — the bridge lit program has no `uWaveDir`
+ *   consumer yet (C94-1), so W/O change nothing on screen until the
+ *   lit-program chunk lands.
  *
  * WinUI 3 position: the native shell has no water rendering home yet — this
  * bridge piece is the parity reference. No second implementation built.
@@ -390,9 +400,12 @@ object WaterPrimRender {
      * Effective water parameters for one prim: the description tokens win
      * where present, everything else falls back to the region/parcel EEP
      * water. Colour and clarity always come from face 0 (spec §2). The
-     * renderer-specific keys (R/D/P/W/O/T/S/C/V/Y/U) pass through as-is;
-     * the bridge water material does not consume them yet — they are recorded
-     * here so the renderer can grow into them without a second parse.
+     * renderer-specific keys S/W/O are consumed by the bridge per sync
+     * via [PcWaterPrimWind] (time scale on uTime, wind speed/rotation on
+     * the wave directions, stored per prim for the lit-program consumer);
+     * R/D/P/T/C/V/Y pass through as-is — the lit program has no consumer
+     * for them yet, and they are recorded here so the renderer can grow
+     * into them without a second parse.
      */
     data class ResolvedWaterParams(
         val colour: WaterRgb,

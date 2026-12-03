@@ -2290,6 +2290,13 @@ object SelfTest {
         // (C91-4). Same 64 KB reason for a separate function.
         runMirrorCycle93ReflectionsChecks()
 
+        // S/W/O renderer keys for prim water (mirror cycle 94, Android
+        // 1e424b26) — the :core WaterPrimWind resolver, ported as
+        // PcWaterPrimWind (10 trunk WaterPrimWindTest vectors, 1:1) +
+        // the description → params → resolver integration. Same 64 KB
+        // reason for a separate function.
+        runMirrorCycle94WindChecks()
+
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
         // button, D-U61-UI-1) is spec-only in FilamentCameraSpec — the
@@ -14377,6 +14384,141 @@ object SelfTest {
 
         // C93-30: the whole vector set ran (c84 V20 pattern).
         c93("all 29 reflections vectors ran", c93Run == 29)
+    }
+
+    private fun runMirrorCycle94WindChecks() {
+        // Local counter: every C94 check goes through this wrapper so the
+        // final check can prove the whole vector set ran (c84 V20 pattern).
+        var c94Run = 0
+        fun c94(name: String, ok: Boolean, detail: String = "") {
+            c94Run++
+            check("water prim c94-$c94Run: $name", ok, detail)
+        }
+
+        // ---- S/W/O renderer keys for prim water vs Android 1e424b26 ----
+        // The trunk's 10 WaterPrimWindTest functions, transliterated 1:1,
+        // plus the description → params → resolver integration and the
+        // run counter. Same 64 KB reason for a separate function.
+        val identity = Quat.IDENTITY
+        val yaw90 = Quat.aroundZ((kotlin.math.PI / 2).toFloat())
+        fun dirsEqual(a: FloatArray, b: FloatArray, eps: Float = 1e-6f): Boolean {
+            if (a.size != b.size) return false
+            for (i in a.indices) if (kotlin.math.abs(a[i] - b[i]) > eps) return false
+            return true
+        }
+        fun approx(a: Float, b: Float, eps: Float = 1e-6f) = kotlin.math.abs(a - b) <= eps
+
+        // C94-1: defaults — no keys, no change (trunk defaultsPassThrough).
+        run {
+            val r = PcWaterPrimWind.resolve(floatArrayOf(1f, 0.3f), floatArrayOf(0.4f, 0.75f), identity, null, null, null)
+            c94("defaults pass through unchanged, scaledTime is identity",
+                dirsEqual(r.largeDirection, floatArrayOf(1f, 0.3f)) &&
+                    dirsEqual(r.smallDirection, floatArrayOf(0.4f, 0.75f)) &&
+                    approx(r.timeScale, 1f) &&
+                    approx(PcWaterPrimWind.scaledTime(10f, null), 10f))
+        }
+
+        // C94-2: S scales time (trunk timeScaleScalesTime).
+        c94("time scale S scales uTime: 2x, 0 freezes, 4x, 0.5x",
+            approx(PcWaterPrimWind.scaledTime(10f, 2f), 20f) &&
+                approx(PcWaterPrimWind.scaledTime(10f, 0f), 0f) &&
+                approx(PcWaterPrimWind.scaledTime(10f, 4f), 40f) &&
+                approx(PcWaterPrimWind.scaledTime(10f, 0.5f), 5f))
+
+        // C94-3: S clamps to the spec range (trunk timeScaleClampedToSpecRange).
+        run {
+            val r = PcWaterPrimWind.resolve(floatArrayOf(1f, 0f), floatArrayOf(0f, 1f), identity, null, null, 9f)
+            c94("time scale clamps to 0..4 in scaledTime and in resolve",
+                approx(PcWaterPrimWind.scaledTime(10f, 9f), 40f) &&
+                    approx(PcWaterPrimWind.scaledTime(10f, -1f), 0f) &&
+                    approx(r.timeScale, 4f))
+        }
+
+        // C94-4: O turns directions CCW in XY (trunk windRotationTurnsDirections).
+        run {
+            val r = PcWaterPrimWind.resolve(floatArrayOf(1f, 0f), floatArrayOf(0f, 1f), identity, null, 90f, null)
+            c94("wind rotation 90 turns (1,0) into (0,1) and (0,1) into (-1,0)",
+                dirsEqual(r.largeDirection, floatArrayOf(0f, 1f)) &&
+                    dirsEqual(r.smallDirection, floatArrayOf(-1f, 0f)))
+        }
+
+        // C94-5: O 360 is identity (trunk windRotationFullTurnIsIdentity).
+        run {
+            val r = PcWaterPrimWind.resolve(floatArrayOf(1f, 0.3f), floatArrayOf(0.4f, 0.75f), identity, null, 360f, null)
+            c94("wind rotation 360 is identity",
+                dirsEqual(r.largeDirection, floatArrayOf(1f, 0.3f)) &&
+                    dirsEqual(r.smallDirection, floatArrayOf(0.4f, 0.75f)))
+        }
+
+        // C94-6: O 180 flips (trunk windRotationHalfTurnFlips).
+        run {
+            val r = PcWaterPrimWind.resolve(floatArrayOf(1f, 0f), floatArrayOf(0f, 1f), identity, null, 180f, null)
+            c94("wind rotation 180 flips both directions",
+                dirsEqual(r.largeDirection, floatArrayOf(-1f, 0f)) &&
+                    dirsEqual(r.smallDirection, floatArrayOf(0f, -1f)))
+        }
+
+        // C94-7: W scales magnitude (trunk windSpeedScalesMagnitude).
+        run {
+            val r = PcWaterPrimWind.resolve(floatArrayOf(1f, 0f), floatArrayOf(0f, 1f), identity, 2f, null, null)
+            val half = PcWaterPrimWind.resolve(floatArrayOf(1f, 0f), floatArrayOf(0f, 1f), identity, 0.5f, null, null)
+            c94("wind speed scales the scroll rate: 2x doubles, 0.5x halves",
+                dirsEqual(r.largeDirection, floatArrayOf(2f, 0f)) &&
+                    dirsEqual(r.smallDirection, floatArrayOf(0f, 2f)) &&
+                    dirsEqual(half.largeDirection, floatArrayOf(0.5f, 0f)))
+        }
+
+        // C94-8: W clamps to the spec range (trunk windSpeedClampedToSpecRange).
+        run {
+            val fast = PcWaterPrimWind.resolve(floatArrayOf(1f, 0f), floatArrayOf(0f, 1f), identity, 100f, null, null)
+            val slow = PcWaterPrimWind.resolve(floatArrayOf(1f, 0f), floatArrayOf(0f, 1f), identity, 0f, null, null)
+            c94("wind speed clamps to 0.1..50",
+                dirsEqual(fast.largeDirection, floatArrayOf(50f, 0f)) &&
+                    dirsEqual(slow.largeDirection, floatArrayOf(0.1f, 0f)))
+        }
+
+        // C94-9: yaw first, then wind, then speed (trunk yawThenWindComposes).
+        run {
+            // Local (1, 0), yaw 90 -> world (0, 1); wind 90 -> (-1, 0); W 2 -> (-2, 0).
+            val r = PcWaterPrimWind.resolve(floatArrayOf(1f, 0f), floatArrayOf(1f, 0f), yaw90, 2f, 90f, null)
+            c94("yaw-then-wind composes: (1,0) yaw90 wind90 W2 is (-2,0)",
+                dirsEqual(r.largeDirection, floatArrayOf(-2f, 0f)) &&
+                    dirsEqual(r.smallDirection, floatArrayOf(-2f, 0f)))
+        }
+
+        // C94-10: yaw alone still rotates (trunk yawAloneStillRotates).
+        run {
+            val r = PcWaterPrimWind.resolve(floatArrayOf(1f, 0f), floatArrayOf(0f, 1f), yaw90, null, null, null)
+            c94("yaw alone rotates the directions into world frame",
+                dirsEqual(r.largeDirection, floatArrayOf(0f, 1f)) &&
+                    dirsEqual(r.smallDirection, floatArrayOf(-1f, 0f)))
+        }
+
+        // C94-11: the description keys flow into the resolver — planFor
+        // with "S2 W2 O90 w1,0 v0,1" under a 90° yaw resolves exactly like
+        // C94-9, and the time scale rides in the params.
+        run {
+            val id = Uuid.fromString("11111111-2222-3333-4444-555555555555")
+            val obj = SimObject(
+                localId = 1, fullId = id, scale = Vec3(2f, 4f, 1f),
+                position = Vec3(10f, 20f, 30f), rotation = yaw90, params = PrimParams(),
+            )
+            val mesh = PrimVolume.build(obj.params)
+            val plan = WaterPrimRender.planFor(obj, WaterPrim.parseDescription("S2 W2 O90 w1,0 v0,1"), mesh, Env.DEFAULT_WATER)
+                as WaterPrimRender.Plan.Water
+            val p = plan.params
+            val r = PcWaterPrimWind.resolve(p.largeWaveDirection, p.smallWaveDirection, obj.rotation, p.windSpeed, p.windRotation, p.timeScale)
+            c94("description S2 W2 O90 w1,0 v0,1 under yaw90 resolves to (-2,0)/(0,-2) with timeScale 2",
+                approx(p.timeScale ?: -1f, 2f) &&
+                    approx(p.windSpeed ?: -1f, 2f) &&
+                    approx(p.windRotation ?: -1f, 90f) &&
+                    dirsEqual(r.largeDirection, floatArrayOf(-2f, 0f)) &&
+                    dirsEqual(r.smallDirection, floatArrayOf(0f, -2f)) &&
+                    approx(PcWaterPrimWind.scaledTime(10f, p.timeScale), 20f))
+        }
+
+        // C94-12: the whole vector set ran (c84 V20 pattern).
+        c94("all 11 wind vectors ran", c94Run == 11)
     }
 
     /** The persistence checks (hardening pass) — atomic settings writes,

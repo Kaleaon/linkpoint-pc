@@ -209,6 +209,20 @@ class SceneRenderer(
      */
     private val waterPrimUnderwater = HashMap<Long, Boolean>()
     /**
+     * Killer Frost water prims, S/W/O renderer keys (mirror cycle 94):
+     * the per-prim resolved wind + time scale, updated every frame in
+     * the footprint loop of [drawWaterPrims] — the bridge analogue of
+     * the trunk `WaterPrimRenderer`'s per-sync `WaterPrimWind.resolve`
+     * + `scaledTime` call. The time scale S is applied live (uTime is
+     * set from [PcWaterPrimWind.scaledTime] in the same loop); the
+     * resolved wave directions have no shader consumer yet — the bridge
+     * lit program declares no `uWaveDir` and scrolls no normal map on
+     * prim water (C94-1) — so this map records the resolution for the
+     * lit-program chunk that adds the consumer. Absent = not evaluated
+     * this frame (no footprint).
+     */
+    private val waterPrimWind = HashMap<Long, PcWaterPrimWind.Resolved>()
+    /**
      * Killer Frost water prims, side walls (mirror cycle 88): the wall
      * geometry per marked finite-box prim, built in [refreshWaterPrimPlans]
      * from the same mesh the plan used, keyed by local id and pruned with
@@ -1426,6 +1440,7 @@ class SceneRenderer(
         waterPrimPlans.prune(presentLocal)
         waterPrimMeshes.keys.retainAll(presentLocal)
         waterPrimUnderwater.keys.retainAll(presentLocal)
+        waterPrimWind.keys.retainAll(presentLocal)
         waterPrimFootprints.keys.retainAll(presentLocal)
         waterPrimWalls.keys.retainAll(presentLocal)
         waterPrimDisplacerCuts.keys.retainAll(presentLocal)
@@ -1740,6 +1755,9 @@ class SceneRenderer(
             // its cached mesh and its underwater state here too.
             waterPrimMeshes.remove(id)
             waterPrimUnderwater.remove(id)
+            // S/W/O renderer keys (mirror cycle 94): a dropped plan frees
+            // its resolved wind state here too.
+            waterPrimWind.remove(id)
         }
         if (waterPrimFootprints.isEmpty()) {
             waterPrimDrawnCount = 0
@@ -1798,6 +1816,21 @@ class SceneRenderer(
                 WaterPrimRender.isEyeInsideVolume(mesh, eye, plan.waterLevel, item.pos, item.rot, item.obj.scale)
             val underwater = WaterPrimRender.isUnderwaterEffect(plan, eyeInside)
             waterPrimUnderwater[localId] = underwater
+            // S/W/O renderer keys (mirror cycle 94, D94-2/D94-3): resolve
+            // the wind per sync with the LIVE item rotation (the D92-3
+            // pattern — the plan cache never re-plans on movement), and
+            // store it per prim for the lit-program consumer (C94-1). A
+            // prim missing from the draw list (D92-5) resolves against
+            // the identity rotation — yaw 0, so the directions are just
+            // wind-rotated local directions. The time scale S is applied
+            // live below, through uTime; with no S key it is exactly
+            // today's value.
+            val wind = PcWaterPrimWind.resolve(
+                p.largeWaveDirection, p.smallWaveDirection,
+                item?.rot ?: Quat.IDENTITY,
+                p.windSpeed, p.windRotation, p.timeScale,
+            )
+            waterPrimWind[localId] = wind
             val rough = WaterGlint.glintRoughness(p.blurMultiplier.toDouble())
             val spec = WaterGlint.waterSpecular(sunColor, sun.map { it.toDouble() }.toDoubleArray())
             GL20.glUniform1f(litU["uUseWaterGlint"] ?: -1, 1f)
@@ -1815,7 +1848,7 @@ class SceneRenderer(
             // cuts prims — set unconditionally every sync like the other
             // water uniforms, so a displacer that moves or leaves takes
             // effect on the next sync.
-            GL20.glUniform1f(litU["uTime"] ?: -1, frameTimeSec)
+            GL20.glUniform1f(litU["uTime"] ?: -1, PcWaterPrimWind.scaledTime(frameTimeSec, p.timeScale))
             applyDisplacerUniforms(
                 WaterPrimRender.cutsForLevel(waterPrimDisplacerCuts.values.toList(), plan.waterLevel, DisplacerCut.PRIMS),
             )
