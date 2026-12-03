@@ -2271,6 +2271,13 @@ object SelfTest {
         // for a separate function.
         runMirrorCycle91EnvMapBindChecks()
 
+        // Underwater variant for prim water (mirror cycle 92, Android
+        // 84017d51) — the "camera inside" parity test (6 trunk vectors)
+        // + the U0 opt-out, the modified wall fog density, and the
+        // below-the-volume edge case. Same 64 KB reason for a separate
+        // function.
+        runMirrorCycle92UnderwaterChecks()
+
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
         // button, D-U61-UI-1) is spec-only in FilamentCameraSpec — the
@@ -13795,6 +13802,95 @@ object SelfTest {
 
         // C91-16: the whole vector set ran (c84 V20 pattern).
         c91("all 15 env-map-bind vectors ran", c91Run == 15)
+    }
+
+    private fun runMirrorCycle92UnderwaterChecks() {
+        // Local counter: every C92 check goes through this wrapper so the
+        // final check can prove the whole vector set ran (c84 V20 pattern).
+        var c92Run = 0
+        fun c92(name: String, ok: Boolean, detail: String = "") {
+            c92Run++
+            check("water prim c92-$c92Run: $name", ok, detail)
+        }
+
+        // ---- Underwater variant for prim water vs Android 84017d51 ----
+        // Fixture (Android parity, same as runWaterPrimRenderChecks):
+        // scale (2, 4, 1), position (10, 20, 30), identity rotation,
+        // PrimParams() defaults, mesh = PrimVolume.build(params) detail
+        // 24; EEP = Env.DEFAULT_WATER; water level 30.5.
+        val idA = Uuid.fromString("11111111-2222-3333-4444-555555555555")
+        val eep = Env.DEFAULT_WATER
+        fun boxObj(
+            scale: Vec3 = Vec3(2f, 4f, 1f),
+            rotation: Quat = Quat.IDENTITY,
+            params: PrimParams = PrimParams(),
+        ) = SimObject(
+            localId = 1, fullId = idA, scale = scale,
+            position = Vec3(10f, 20f, 30f), rotation = rotation, params = params,
+        )
+        fun eyeInside(obj: SimObject, eye: Vec3): Boolean {
+            val mesh = PrimVolume.build(obj.params)
+            val plan = WaterPrimRender.planFor(obj, WaterPrim.parseDescription(""), mesh, eep)
+                as WaterPrimRender.Plan.Water
+            return WaterPrimRender.isEyeInsideVolume(mesh, eye, plan.waterLevel, obj.position, obj.rotation, obj.scale)
+        }
+
+        // C92-1..6: the 6 trunk WaterPrimRenderTest vectors, ported 1:1.
+        c92("eye inside the box below the level",
+            eyeInside(boxObj(), Vec3(10f, 20f, 30f)))
+        c92("eye above the level is not inside",
+            !eyeInside(boxObj(), Vec3(10f, 20f, 31f)))
+        c92("eye outside the footprint below the level is not inside",
+            !eyeInside(boxObj(), Vec3(13f, 20f, 30f)))
+        run {
+            val obj = boxObj(rotation = Quat.aroundZ((kotlin.math.PI / 4).toFloat()))
+            c92("eye inside a 45° yawed box, but not its AABB corner (parity, not AABB)",
+                eyeInside(obj, Vec3(10f, 20f, 30f)) &&
+                    !eyeInside(obj, Vec3(11.5f, 21.5f, 30f)))
+        }
+        c92("eye in a hollow core is not inside (even parity)",
+            !eyeInside(boxObj(params = PrimParams(profileHollow = 0.5f)), Vec3(10f, 20f, 30f)))
+        c92("eye inside a box pitched 30° about X",
+            eyeInside(boxObj(rotation = Quat(0.25881905f, 0f, 0f, 0.9659258f)), Vec3(10f, 20f, 30f)))
+
+        // C92-7: the eye exactly at the level is never inside.
+        c92("eye exactly at the water level is not inside",
+            !eyeInside(boxObj(), Vec3(10f, 20f, 30.5f)))
+
+        // C92-8: the `U0` opt-out — the effect gate, not the parity test.
+        run {
+            val mesh = PrimVolume.build(PrimParams())
+            val obj = boxObj()
+            val planU0 = WaterPrimRender.planFor(obj, WaterPrim.parseDescription("U0"), mesh, eep)
+                as WaterPrimRender.Plan.Water
+            val planBare = WaterPrimRender.planFor(obj, WaterPrim.parseDescription(""), mesh, eep)
+                as WaterPrimRender.Plan.Water
+            val planU1 = WaterPrimRender.planFor(obj, WaterPrim.parseDescription("U1"), mesh, eep)
+                as WaterPrimRender.Plan.Water
+            c92("U0 disables the effect with the eye inside; absent U and U1 leave it on",
+                planU0.params.underwaterEffect == false &&
+                    !WaterPrimRender.isUnderwaterEffect(planU0, true) &&
+                    planBare.params.underwaterEffect == null &&
+                    WaterPrimRender.isUnderwaterEffect(planBare, true) &&
+                    planU1.params.underwaterEffect == true &&
+                    WaterPrimRender.isUnderwaterEffect(planU1, true) &&
+                    !WaterPrimRender.isUnderwaterEffect(planBare, false))
+        }
+
+        // C92-9: the wall fog density — the `u` modifier applies while
+        // underwater only (the trunk's updateWallUniforms change).
+        c92("modified fog density applies the u modifier underwater and returns raw above water",
+            WaterFog.modifiedWaterFogDensity(0.5, 2.0, true) == 0.25 &&
+                WaterFog.modifiedWaterFogDensity(0.5, 2.0, false) == 0.5 &&
+                WaterFog.modifiedWaterFogDensity(0.5, 0.0, true) == 0.5)
+
+        // C92-10: the eye below the volume is not inside — the tilted ray
+        // never meets the mesh, so the parity is even (0 crossings).
+        c92("eye below the box is not inside",
+            !eyeInside(boxObj(), Vec3(10f, 20f, 0f)))
+
+        // C92-11: the whole vector set ran (c84 V20 pattern).
+        c92("all 10 underwater vectors ran", c92Run == 10)
     }
 
     /** The persistence checks (hardening pass) — atomic settings writes,

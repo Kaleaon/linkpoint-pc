@@ -10,6 +10,7 @@ import app.linkpoint.core.image.TextureData
 import app.linkpoint.core.scene.LlMesh
 import app.linkpoint.core.scene.MeshFace
 import app.linkpoint.core.scene.PCode
+import app.linkpoint.core.scene.PrimMesh
 import app.linkpoint.core.scene.PrimParams
 import app.linkpoint.core.scene.PrimVolume
 import app.linkpoint.core.scene.Quat
@@ -162,6 +163,28 @@ class SceneRenderer(
      */
     private val primWaterEnvBind = PcPrimWaterEnvBind()
     private val waterPrimEnvMap = HashMap<Long, Int?>()
+    /**
+     * Killer Frost water prims, underwater variant (mirror cycle 92): the
+     * plan-time mesh per water prim, built in [refreshWaterPrimPlans] from
+     * the same mesh the plan used, keyed by local id and pruned with the
+     * plans. The draw ([drawWaterPrims]) evaluates
+     * [WaterPrimRender.isEyeInsideVolume] against it every frame — the
+     * bridge caches plans indefinitely, so a plan-time flag would go stale
+     * as the camera moves (D92-3); the mesh is the plan-time mesh at feed
+     * detail 16, so the parity test agrees with the plan by construction.
+     * A moving prim still draws a stale mesh (C92-3) — the pre-existing
+     * plan-cache limitation — but the flag uses the live item transform.
+     */
+    private val waterPrimMeshes = HashMap<Long, PrimMesh>()
+    /**
+     * Killer Frost water prims, underwater variant (mirror cycle 92): the
+     * per-prim effective underwater state, updated every frame in the
+     * footprint loop of [drawWaterPrims] — the bridge analogue of the
+     * trunk `WaterPrimRenderer.Entry.underwater` + `pw.underwater`. The
+     * wall loop reads it for the modified fog density, and the status
+     * line counts it. Absent = not evaluated this frame (no footprint).
+     */
+    private val waterPrimUnderwater = HashMap<Long, Boolean>()
     /**
      * Killer Frost water prims, side walls (mirror cycle 88): the wall
      * geometry per marked finite-box prim, built in [refreshWaterPrimPlans]
@@ -1162,6 +1185,10 @@ class SceneRenderer(
             // prim-water instances start bound to the cubemap — 0 until
             // one lands (F91-1), so this stays silent until then.
             (waterPrimEnvMap.values.count { it != null }.let { if (it > 0) ", prim water env $it bound" else "" }) +
+            // Underwater variant (mirror cycle 92): how many live
+            // prim-water instances the eye is inside right now — 0 is the
+            // common case and stays silent.
+            (waterPrimUnderwater.values.count { it }.let { if (it > 0) ", prim water underwater $it" else "" }) +
             (if (waterPrimWallsDrawnCount > 0) ", water prim walls $waterPrimWallsDrawnCount drawn" else "") +
             (if (waterPrimDisplacerCuts.isNotEmpty()) ", displacers ${waterPrimDisplacerCuts.size}" else "") +
             ", terrain patches ${session.heightmap.patchCount}/256" +
@@ -1316,6 +1343,11 @@ class SceneRenderer(
                 // draw never rebuilds geometry. Non-water plans drop any
                 // stale footprint (a prim that stops being water).
                 if (plan is WaterPrimRender.Plan.Water) {
+                    // Underwater variant (mirror cycle 92): the plan-time
+                    // mesh rides with the plan, so the draw can evaluate
+                    // the parity test every frame without rebuilding
+                    // geometry (D92-3).
+                    waterPrimMeshes[o.localId] = mesh
                     waterPrimFootprints[o.localId] =
                         WaterPrimRender.surfaceFootprint(plan, mesh, item.pos, item.rot, o.scale)
                     // Side walls (mirror cycle 88): a Water plan carries its
@@ -1327,6 +1359,7 @@ class SceneRenderer(
                         WaterPrimRender.wallGeometry(plan, mesh, item.pos, item.rot, o.scale)
                     waterPrimDisplacerCuts.remove(o.localId)
                 } else if (plan is WaterPrimRender.Plan.Displacer) {
+                    waterPrimMeshes.remove(o.localId)
                     waterPrimFootprints.remove(o.localId)
                     waterPrimWalls.remove(o.localId)
                     // Displacer cuts (mirror cycle 89): the world-space
@@ -1345,6 +1378,7 @@ class SceneRenderer(
                         waterPrimDisplacerCuts.remove(o.localId)
                     }
                 } else {
+                    waterPrimMeshes.remove(o.localId)
                     waterPrimFootprints.remove(o.localId)
                     waterPrimWalls.remove(o.localId)
                     waterPrimDisplacerCuts.remove(o.localId)
@@ -1353,6 +1387,8 @@ class SceneRenderer(
         }
         waterPrimTracker.prune(presentFull)
         waterPrimPlans.prune(presentLocal)
+        waterPrimMeshes.keys.retainAll(presentLocal)
+        waterPrimUnderwater.keys.retainAll(presentLocal)
         waterPrimFootprints.keys.retainAll(presentLocal)
         waterPrimWalls.keys.retainAll(presentLocal)
         waterPrimDisplacerCuts.keys.retainAll(presentLocal)
@@ -1621,7 +1657,8 @@ class SceneRenderer(
      * Per-prim uniforms are the region-water set: face-0 colour as fog colour,
      * clarity fog density (+ the description's fog modifier), the glint
      * roughness/specular from the plan's blur multiplier, and the underwater
-     * variant per prim (eye below this prim's level). Wave directions,
+     * variant per prim (ray parity against the mesh plus below the level,
+     * evaluated every frame — mirror cycle 92). Wave directions,
      * fresnel, normal scale and the normal map have no uniforms in the lit
      * program yet — specified-not-built (F87-2 shader chunk). Displacers are
      * tracked, not drawn; the region-water cut is the next chunk.
@@ -1645,6 +1682,10 @@ class SceneRenderer(
             // frees its bind state here, on the render thread — never in
             // the feed, which owns no GL handles.
             waterPrimEnvMap.remove(id)
+            // Underwater variant (mirror cycle 92): a dropped plan frees
+            // its cached mesh and its underwater state here too.
+            waterPrimMeshes.remove(id)
+            waterPrimUnderwater.remove(id)
         }
         if (waterPrimFootprints.isEmpty()) {
             waterPrimDrawnCount = 0
@@ -1661,6 +1702,11 @@ class SceneRenderer(
         GL20.glUniform1f(litU["uUseProjector"] ?: -1, 0f)
         GL20.glUniform1f(litU["uUseWaterFog"] ?: -1, 0f)
         var drawn = 0
+        // Underwater variant (mirror cycle 92): the live draw-list
+        // transform per prim, built once per frame — the parity test
+        // needs the current world position/rotation/scale, and the plan
+        // cache never re-plans on movement (D92-3).
+        val itemsByLocalId = items.associateBy { it.obj.localId }
         for ((localId, geometry) in waterPrimFootprints) {
             val plan = waterPrimPlans.planFor(localId) as? WaterPrimRender.Plan.Water ?: continue
             if (geometry.indexCount == 0) continue
@@ -1683,7 +1729,21 @@ class SceneRenderer(
                 if (initialEnvBind.changed) waterPrimEnvMap[localId] = initialEnvBind.texture
             }
             val p = plan.params
-            val underwater = WaterFog.cameraUnderWater(eye.z.toDouble(), plan.waterLevel.toDouble())
+            // Underwater variant (mirror cycle 92, D92-1/D92-3): the eye
+            // is inside this prim's water when the ray-parity test says
+            // so — below the level alone is NOT enough any more (the
+            // pre-92 `cameraUnderWater` test it replaces read the eye
+            // below a neighbouring prim's level as underwater). The
+            // `U0` opt-out rides in [WaterPrimRender.isUnderwaterEffect].
+            // A prim missing from the draw list (D92-5) draws the
+            // above-water look. The state is recorded per prim for the
+            // wall loop and the status line.
+            val item = itemsByLocalId[localId]
+            val mesh = waterPrimMeshes[localId]
+            val eyeInside = mesh != null && item != null &&
+                WaterPrimRender.isEyeInsideVolume(mesh, eye, plan.waterLevel, item.pos, item.rot, item.obj.scale)
+            val underwater = WaterPrimRender.isUnderwaterEffect(plan, eyeInside)
+            waterPrimUnderwater[localId] = underwater
             val rough = WaterGlint.glintRoughness(p.blurMultiplier.toDouble())
             val spec = WaterGlint.waterSpecular(sunColor, sun.map { it.toDouble() }.toDoubleArray())
             GL20.glUniform1f(litU["uUseWaterGlint"] ?: -1, 1f)
@@ -1766,12 +1826,21 @@ class SceneRenderer(
             val p = plan.params
             // Bridge equivalent of Android Materials.applyPrimWaterFog
             // (D-W12): the prim's OWN water fogs its walls — face-0
-            // colour, clarity density (RAW, not the underwater-modified
-            // density — Android's updateWallUniforms passes p.fogDensity
-            // verbatim, D-W13), fogKS from the live light direction,
-            // water level. uEyePos rides in setLitLighting's eye.
+            // colour, clarity density, fogKS from the live light
+            // direction, water level. uEyePos rides in setLitLighting's
+            // eye. Underwater variant (mirror cycle 92, D-W13
+            // superseded): the density is the `u`-modified density while
+            // the eye is inside this prim's water — the trunk's
+            // updateWallUniforms changed the same way (pre-92 Android
+            // passed the raw density verbatim).
             GL20.glUniform3f(litU["uWaterFogColor"] ?: -1, p.colour.r, p.colour.g, p.colour.b)
-            GL20.glUniform1f(litU["uWaterFogDensity"] ?: -1, p.fogDensity)
+            GL20.glUniform1f(
+                litU["uWaterFogDensity"] ?: -1,
+                WaterFog.modifiedWaterFogDensity(
+                    p.fogDensity.toDouble(), p.fogModifier.toDouble(),
+                    waterPrimUnderwater[localId] == true,
+                ).toFloat(),
+            )
             GL20.glUniform1f(litU["uWaterFogKS"] ?: -1, WaterFog.waterFogKS(sun[2].toDouble()).toFloat())
             GL20.glUniform1f(litU["uWaterHeight"] ?: -1, plan.waterLevel)
             // T88-5: NO lift — the wall positions already carry absolute

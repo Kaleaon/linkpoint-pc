@@ -83,12 +83,23 @@ import kotlin.math.sqrt
  *   + `DisplacerCutGeometry`; REGION takes REGION/BOTH, PRIMS takes
  *   PRIMS/BOTH; the wake band (1 m) and slope (0.15 at k = 10) are a
  *   trunk choice with no spec source.
+ * - Underwater variant (mirror cycle 92, Android 84017d51 — spec in
+ *   mirror92-windows-spec.md): NEW `isEyeInsideVolume` (ray parity +
+ *   below the level, verbatim port of :core) + `isUnderwaterEffect`
+ *   (the `U0` opt-out; absent `U` leaves the effect on). The flag is
+ *   evaluated per frame in `SceneRenderer.drawWaterPrims` from the
+ *   plan-time mesh (D92-3) — bridge plans are cached indefinitely, so
+ *   a plan-time flag would go stale as the camera moves.
  *
  * WinUI 3 position: the native shell has no water rendering home yet — this
  * bridge piece is the parity reference. No second implementation built.
  * UNVERIFIED-ON-WINDOWS until Joe runs it on his PC; no Filament entity
  * exists for a water prim yet, so nothing on screen changes from this file
- * alone. Camera-inside parity stays with the underwater renderer work.
+ * alone. The underwater variant (mirror cycle 92, Android 84017d51) IS
+ * decided here — [isEyeInsideVolume] (ray parity + below the level) +
+ * [isUnderwaterEffect] (the `U0` opt-out) — and consumed per frame by
+ * [SceneRenderer.drawWaterPrims]; the material-instance swap itself is the
+ * bridge's per-prim `uWaterUnderwater` flip (D92-1).
  */
 
 /** Face-0 water colour (bridge-local name; base has no Rgb type). */
@@ -631,6 +642,79 @@ object WaterPrimRender {
         val pos = positions.toFloatArray()
         return WallGeometry(pos, normals.toFloatArray(), uvs.toFloatArray(), pos.size / 3)
     }
+
+    /**
+     * Best-effort "camera inside" test (spec §4, mirror cycle 92, Android
+     * 84017d51 — verbatim port of :core `WaterPrimRender.isEyeInsideVolume`):
+     * is the eye inside this prim's water volume — inside the closed mesh
+     * (ray parity) and below the water level? The ray is cast from the eye
+     * along one fixed tilted direction and the triangle crossings counted
+     * (Möller–Trumbore); an odd count means inside. The tilt keeps the ray
+     * off the axis-aligned face planes and away from shared edges, where a
+     * ray through an edge would count twice and flip the parity — the spec
+     * marks the whole test best-effort, and a hollow prim's core correctly
+     * reads as outside (the ray crosses the inner wall and the outer wall).
+     * The eye at or above the level is never inside, whatever the mesh
+     * says — the water only fills up to the level.
+     */
+    fun isEyeInsideVolume(
+        mesh: PrimMesh,
+        eye: Vec3,
+        waterLevel: Float,
+        worldPosition: Vec3,
+        worldRotation: Quat,
+        scale: Vec3,
+    ): Boolean {
+        if (eye.z >= waterLevel) return false
+        val dir = Vec3(1f, 0.317f, 0.113f).normalized()
+        var crossings = 0
+        for (face in mesh.faces) {
+            val idx = if (face.indices.isNotEmpty()) face.indices else IntArray(face.vertexCount) { it }
+            var i = 0
+            while (i + 2 < idx.size) {
+                val a = worldVertex(face, idx[i], scale, worldPosition, worldRotation)
+                val b = worldVertex(face, idx[i + 1], scale, worldPosition, worldRotation)
+                val c = worldVertex(face, idx[i + 2], scale, worldPosition, worldRotation)
+                if (rayHitsTriangle(eye, dir, a, b, c)) crossings++
+                i += 3
+            }
+        }
+        return crossings % 2 == 1
+    }
+
+    /** Möller–Trumbore: does the ray from [origin] along [dir] hit the triangle [a]/[b]/[c] ahead of the origin? */
+    private fun rayHitsTriangle(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3): Boolean {
+        val e1 = b - a
+        val e2 = c - a
+        val p = dir.cross(e2)
+        val det = e1.dot(p)
+        if (abs(det) < 1e-8f) return false
+        val invDet = 1f / det
+        val t = origin - a
+        val u = t.dot(p) * invDet
+        if (u < 0f || u > 1f) return false
+        val q = t.cross(e1)
+        val v = dir.dot(q) * invDet
+        if (v < 0f || u + v > 1f) return false
+        return e2.dot(q) * invDet > 1e-4f
+    }
+
+    /** One mesh vertex in world space (local → scaled → rotated → translated). */
+    private fun worldVertex(face: MeshFace, vi: Int, scale: Vec3, worldPosition: Vec3, worldRotation: Quat): Vec3 {
+        val local = Vec3(face.positions[vi * 3], face.positions[vi * 3 + 1], face.positions[vi * 3 + 2])
+        return worldPosition + worldRotation.rotate(scaled(local, scale))
+    }
+
+    /**
+     * The effective underwater state for one plan (mirror cycle 92 — the
+     * trunk's `WaterPrimRenderer.isUnderwaterEffect`, adapted: the bridge
+     * plan carries its params): the eye is inside the prim's water volume,
+     * unless the description sets `U0` (spec §3, underwater effect off for
+     * this prim). An absent `U` leaves the effect on — the region/parcel
+     * EEP water has no such toggle to fall back to.
+     */
+    fun isUnderwaterEffect(plan: Plan.Water, eyeInside: Boolean): Boolean =
+        eyeInside && plan.params.underwaterEffect != false
 
     /** World-space AABB of the mesh: the 8 corners of the local bounds, scaled, rotated, translated. */
     fun worldBounds(mesh: PrimMesh, scale: Vec3, worldPosition: Vec3, worldRotation: Quat): FloatArray? {
