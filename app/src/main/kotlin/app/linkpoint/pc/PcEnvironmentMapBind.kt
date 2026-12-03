@@ -25,17 +25,17 @@ package app.linkpoint.pc
  *   override), while `===` over boxed `Int`s would be wrong above 127.
  *   The resolver stays generic so the decision is testable with
  *   stand-in strings, exactly as the trunk test does.
- * - The bridge has NO reflections cubemap source yet (no
- *   DynamicCubemap / ReflectionsManager port — F91-1) and its lit
- *   program has NO cubemap sampler (`uEnvironmentMap` /
- *   `uUseEnvironmentMap` do not exist; the only texture units are 2D)
- *   — so there is no GL texture to bind and no region-water bind to
- *   sit beside either (the bridge region water is analytic too).
- *   What lands here is the decision + the per-prim starting state
- *   (`SceneRenderer.waterPrimEnvMap`), which the sampler bind
- *   (F91-2, gated on F91-1) will read. Until then
- *   `SceneRenderer.syncWaterPrimEnvironmentMap(null)` is the standing
- *   call site and the analytic path stands, exactly as before.
+ * - The reflections cubemap source LANDED in mirror cycle 93
+ *   (`PcDynamicCubemap` + `PcReflectionsManager`; F91-1 CLOSED) and
+ *   `SceneRenderer.frame()` now feeds its live GL texture id into this
+ *   resolver every sync, beside the region-water bind (C91-4) — the
+ *   `syncWaterPrimEnvironmentMap(null)` standing call site is gone. What
+ *   still stands open is F91-2: the lit program has NO cubemap sampler
+ *   (`uEnvironmentMap` / `uUseEnvironmentMap` do not exist; the only
+ *   texture units are 2D), so the sampler bind that reads
+ *   `SceneRenderer.waterPrimEnvMap` is the next chunk, and until it lands
+ *   the analytic path still renders — the decision + the per-prim starting
+ *   state are live, the pixels are not yet.
  * - The underwater variant is NOT in the trunk commit ("the remaining
  *   follow-up") and is not mirrored here either (C91-3).
  *

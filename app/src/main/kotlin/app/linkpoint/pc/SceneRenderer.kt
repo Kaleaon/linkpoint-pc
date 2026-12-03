@@ -164,6 +164,29 @@ class SceneRenderer(
     private val primWaterEnvBind = PcPrimWaterEnvBind()
     private val waterPrimEnvMap = HashMap<Long, Int?>()
     /**
+     * Reflections cubemap source (mirror cycle 93): the bridge analogue of
+     * the trunk `ReflectionsManager` — owns the reflections cubemap GL
+     * texture id, regenerated from the resolved sky when the fingerprint
+     * moves (see [PcReflectionsManager]). Created once per renderer, like
+     * the other sync state; its ids die with the GL context, so [init]
+     * resets it on a context rebuild (D93-6).
+     */
+    private val reflectionsManager = PcReflectionsManager()
+    /**
+     * Reflections cubemap bind for region water (mirror cycle 93, C91-4):
+     * the region-water bind state — the bridge analogue of the trunk
+     * `EnvironmentRenderer.bindEnvironmentMap` (`uEnvironmentMap` +
+     * `uUseEnvironmentMap` on water.mat). The same holder class as prim
+     * water, one instance for the single region surface (not per prim);
+     * [regionWaterEnvTextureId] is the recorded bind the status line
+     * reads. The GL sampler bind that consumes it is F91-2, gated on the
+     * lit program growing a cubemap sampler — until then this records the
+     * decision without touching any program state, exactly as cycle 91 did
+     * for prim water.
+     */
+    private val regionWaterEnvBind = PcPrimWaterEnvBind()
+    private var regionWaterEnvTextureId: Int? = null
+    /**
      * Killer Frost water prims, underwater variant (mirror cycle 92): the
      * plan-time mesh per water prim, built in [refreshWaterPrimPlans] from
      * the same mesh the plan used, keyed by local id and pruned with the
@@ -774,6 +797,10 @@ class SceneRenderer(
         // are dead on a rebuild, same as the asset textures above).
         for (t in mediaGlTex.values) GL11.glDeleteTextures(t)
         mediaGlTex.clear(); mediaRegistry.clear()
+        // Reflections cubemap (mirror cycle 93, D93-6): the cubemap texture
+        // id belongs to the dead context — forget it (no GL calls) so the
+        // next frame rebuilds from scratch.
+        reflectionsManager.onContextRebuilt()
         terrainGpu = null; terrainBuiltVersion = -1; waterGpu = null
         litProg = linkProgram(LIT_VERTEX, LIT_FRAGMENT)
         terrainProg = linkProgram(TERRAIN_VERTEX, TERRAIN_FRAGMENT)
@@ -1072,16 +1099,21 @@ class SceneRenderer(
         // bump the scene version, so the version-gated refreshItems above
         // would never see it.
         refreshWaterPrimPlans(session, env.water)
-        // Reflections cubemap bind for prim water (mirror cycle 91): the
-        // trunk's `WorldRenderer.syncEnvironment` prim-water line, beside
-        // the region-water draw below. TODAY this passes null: the bridge
-        // has no reflections cubemap source (no DynamicCubemap /
-        // ReflectionsManager port — F91-1) and no region-water bind
-        // either, so the analytic path stands, exactly as before — the
-        // resolver makes the call a no-op. When the cubemap lands, this
-        // call passes its GL texture id and every live prim rebinds in
-        // the same sync, beside the region water.
-        syncWaterPrimEnvironmentMap(null)
+        // Reflections cubemap source (mirror cycle 93): the trunk's
+        // `WorldRenderer.syncEnvironment` order — rebuild first (throttled
+        // to 1 Hz inside the manager, D93-7), then the prim-water sync,
+        // then the region-water sync (C91-4), all from this frame's sample.
+        // The manager returns false when the sky is unchanged, so this is
+        // a no-op most frames; when it rebuilds, the fresh GL id flows into
+        // both binds in the same sync (the water uses the previous sync's
+        // cubemap for one sync after a rebuild, exactly as on the trunk —
+        // the same sky either way, no pop). `destroyRetired` runs after
+        // the binds: the retired id is only deleted once the new id is
+        // recorded in every consumer's state, and the draws read that state.
+        reflectionsManager.update(env, System.nanoTime(), LwjglCubemapGl)
+        syncWaterPrimEnvironmentMap(reflectionsManager.reflections)
+        syncRegionWaterEnvironmentMap(reflectionsManager.reflections)
+        reflectionsManager.destroyRetired(LwjglCubemapGl)
         // Punctual lights (E-3, non-deferred): the bridge renderer is the
         // forward path, so the non-deferred cap (closest 6) and the
         // non-deferred max_dist (min of far clip and 80 m) apply. The
@@ -1185,6 +1217,11 @@ class SceneRenderer(
             // prim-water instances start bound to the cubemap — 0 until
             // one lands (F91-1), so this stays silent until then.
             (waterPrimEnvMap.values.count { it != null }.let { if (it > 0) ", prim water env $it bound" else "" }) +
+            // Reflections cubemap bind for region water (mirror cycle 93,
+            // C91-4): the region-water bind state — silent until the first
+            // cubemap lands, then the bound id's presence, beside the
+            // prim-water count above.
+            (regionWaterEnvTextureId?.let { ", region water env bound" } ?: "") +
             // Underwater variant (mirror cycle 92): how many live
             // prim-water instances the eye is inside right now — 0 is the
             // common case and stays silent.
@@ -1568,6 +1605,23 @@ class SceneRenderer(
         if (bind.changed) {
             for (localId in waterPrimFootprints.keys) waterPrimEnvMap[localId] = bind.texture
         }
+    }
+
+    /**
+     * Reflections cubemap bind for region water (mirror cycle 93, C91-4):
+     * the bridge `EnvironmentRenderer.bindEnvironmentMap` — called from
+     * [frame] once per frame, beside the prim-water sync, in both the
+     * teardown-null and the rebuild branch on the trunk. Same shape as
+     * [syncWaterPrimEnvironmentMap]: resolve against the applied state and,
+     * only when the bind changed, record the new texture. Region water is
+     * one surface, so there is no per-prim map and nothing to prune — the
+     * single recorded id IS the state. The GL sampler bind that consumes
+     * [regionWaterEnvTextureId] is F91-2; until it lands this records the
+     * decision without touching any program state.
+     */
+    private fun syncRegionWaterEnvironmentMap(textureId: Int?) {
+        val bind = regionWaterEnvBind.bind(textureId)
+        if (bind.changed) regionWaterEnvTextureId = bind.texture
     }
 
     private fun drawWater(

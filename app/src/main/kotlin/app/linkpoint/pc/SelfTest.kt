@@ -84,6 +84,7 @@ import app.linkpoint.core.audio.SoundFetcher
 import app.linkpoint.core.audio.SoundScene
 import app.linkpoint.core.env.Env
 import app.linkpoint.core.env.EnvSample
+import app.linkpoint.core.env.Sky
 import app.linkpoint.core.image.TextureData
 import app.linkpoint.core.render.JellyReason
 import app.linkpoint.core.render.RenderComplexityMode
@@ -188,9 +189,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.sqrt
+import java.nio.ByteOrder
 
 /**
  * Non-network self-checks for the bridge app: grid selection, name parsing,
@@ -2277,6 +2280,15 @@ object SelfTest {
         // below-the-volume edge case. Same 64 KB reason for a separate
         // function.
         runMirrorCycle92UnderwaterChecks()
+
+        // Reflections cubemap source (mirror cycle 93, Android tree
+        // 993924d9) — the DynamicCubemap pure port (12 trunk
+        // DynamicCubemapTest vectors, adapted to the bridge's sky function)
+        // + the ReflectionsManager lifecycle (fingerprint gate, 1 s
+        // throttle, fresh-id rebuilds, retired-texture destroy, teardown,
+        // format gate, build failure) + the region-water bind state
+        // (C91-4). Same 64 KB reason for a separate function.
+        runMirrorCycle93ReflectionsChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
@@ -13891,6 +13903,480 @@ object SelfTest {
 
         // C92-11: the whole vector set ran (c84 V20 pattern).
         c92("all 10 underwater vectors ran", c92Run == 10)
+    }
+
+    private fun runMirrorCycle93ReflectionsChecks() {
+        // Local counter: every C93 check goes through this wrapper so the
+        // final check can prove the whole vector set ran (c84 V20 pattern).
+        var c93Run = 0
+        fun c93(name: String, ok: Boolean, detail: String = "") {
+            c93Run++
+            check("reflections c93-$c93Run: $name", ok, detail)
+        }
+
+        // ---- Reflections cubemap source vs Android tree 993924d9 ----
+        // Fixtures: noon = the default sky at its rotation-derived sun;
+        // night = a genuinely dark sky (dimmed colours, sun below the
+        // horizon, moon up) — the trunk DynamicCubemapTest nightSky(),
+        // adapted to the base Sky's 19 fields.
+        fun noonSample() = EnvSample(Env.DEFAULT_SKY, Env.DEFAULT_WATER, Env.skyState(Env.DEFAULT_SKY), false)
+        fun nightSample(): EnvSample {
+            val d = Env.DEFAULT_SKY
+            val sky = Sky(
+                doubleArrayOf(0.1, 0.1, 0.15), doubleArrayOf(0.02, 0.02, 0.05),
+                doubleArrayOf(0.05, 0.06, 0.12), doubleArrayOf(0.02, 0.03, 0.08),
+                d.hazeHorizon, d.hazeDensity, d.densityMultiplier, d.distanceMultiplier, d.maxY,
+                d.glow, d.cloudShadow, d.gamma,
+                doubleArrayOf(0.0, 0.7071, 0.0, 0.7071), doubleArrayOf(0.0, -0.7071, 0.0, 0.7071),
+                d.moonBrightness, d.starBrightness, d.sunScale, d.moonScale, d.cloudColor,
+            )
+            return EnvSample(sky, Env.DEFAULT_WATER, Env.skyState(sky, doubleArrayOf(0.0, 0.0, -1.0), doubleArrayOf(0.0, 0.0, 1.0)), false)
+        }
+        fun assertDirEquals(expected: DoubleArray, actual: DoubleArray, eps: Double = 1e-9): Boolean {
+            for (i in 0 until 3) if (abs(expected[i] - actual[i]) > eps) return false
+            return true
+        }
+
+        // C93-1..6: the trunk faceCenterDirections vectors — size 1: the
+        // single texel of each face is exactly its axis. A constant
+        // radiance function is enough: the directions are pure geometry.
+        run {
+            val cube = PcDynamicCubemap.generate(noonSample().sky, noonSample().state, 1) { doubleArrayOf(0.5, 0.5, 0.5) }
+            c93("face +X center is its axis",
+                assertDirEquals(doubleArrayOf(1.0, 0.0, 0.0), cube.texelDirection(PcDynamicCubemap.FACE_POS_X, 0, 0)))
+            c93("face -X center is its axis",
+                assertDirEquals(doubleArrayOf(-1.0, 0.0, 0.0), cube.texelDirection(PcDynamicCubemap.FACE_NEG_X, 0, 0)))
+            c93("face +Y center is its axis",
+                assertDirEquals(doubleArrayOf(0.0, 1.0, 0.0), cube.texelDirection(PcDynamicCubemap.FACE_POS_Y, 0, 0)))
+            c93("face -Y center is its axis",
+                assertDirEquals(doubleArrayOf(0.0, -1.0, 0.0), cube.texelDirection(PcDynamicCubemap.FACE_NEG_Y, 0, 0)))
+            c93("face +Z center is its axis",
+                assertDirEquals(doubleArrayOf(0.0, 0.0, 1.0), cube.texelDirection(PcDynamicCubemap.FACE_POS_Z, 0, 0)))
+            c93("face -Z center is its axis",
+                assertDirEquals(doubleArrayOf(0.0, 0.0, -1.0), cube.texelDirection(PcDynamicCubemap.FACE_NEG_Z, 0, 0)))
+        }
+
+        // C93-7: cornerDirectionDocumentsMapping — +Z face, texel (0, 0) of
+        // a 2x2 face: u = v = 0.25, so sc = tc = -0.5 and the direction is
+        // (-0.5, 0.5, 1) normalised. The mapping a device check confirms
+        // or flips (see PcDynamicCubemap header); pin it as written.
+        run {
+            val cube = PcDynamicCubemap.generate(noonSample().sky, noonSample().state, 2) { doubleArrayOf(0.5, 0.5, 0.5) }
+            val d = cube.texelDirection(PcDynamicCubemap.FACE_POS_Z, 0, 0)
+            val len = sqrt(0.25 + 0.25 + 1.0)
+            c93("corner direction documents the mapping",
+                assertDirEquals(doubleArrayOf(-0.5 / len, 0.5 / len, 1.0 / len), d))
+        }
+
+        // C93-8: packingRoundTrip — 6-bit mantissa quantizes to ~0.8%,
+        // 5-bit to ~1.6%: 2% relative covers both.
+        run {
+            var ok = true
+            for (v in floatArrayOf(0.25f, 0.5f, 1.0f, 2.0f, 10.0f, 100.0f)) {
+                val r = PcDynamicCubemap.unpackChannel(PcDynamicCubemap.packChannel(v, 6), 6)
+                if (abs(v - r) > v * 0.02f) ok = false
+                val b = PcDynamicCubemap.unpackChannel(PcDynamicCubemap.packChannel(v, 5), 5)
+                if (abs(v - b) > v * 0.02f) ok = false
+            }
+            ok = ok && PcDynamicCubemap.packChannel(0f, 6) == 0 &&
+                PcDynamicCubemap.packChannel(-1f, 6) == 0 &&
+                PcDynamicCubemap.packChannel(Float.NaN, 6) == 0 &&
+                PcDynamicCubemap.packPixel(0f, 0f, 0f) == 0
+            // Powers of two are exact.
+            ok = ok && abs(PcDynamicCubemap.unpackChannel(PcDynamicCubemap.packChannel(1f, 6), 6) - 1.0f) < 1e-9f &&
+                abs(PcDynamicCubemap.unpackChannel(PcDynamicCubemap.packChannel(0.5f, 5), 5) - 0.5f) < 1e-9f
+            // The largest finite field unpacks to the format maximum (~65024 for R11).
+            val max = PcDynamicCubemap.unpackChannel(PcDynamicCubemap.maxField(6), 6)
+            ok = ok && max > 60000f && max < 66000f &&
+                PcDynamicCubemap.packChannel(Float.POSITIVE_INFINITY, 6) == PcDynamicCubemap.maxField(6)
+            c93("packing round-trips within tolerance, with the edge cases", ok)
+        }
+
+        // C93-9: sizesAndAccounting.
+        run {
+            val cube = PcDynamicCubemap.generate(noonSample().sky, noonSample().state)
+            var ok = cube.size == 64 && cube.levels == 7 &&
+                cube.levelSize(0) == 64 && cube.levelSize(1) == 32 && cube.levelSize(6) == 1 &&
+                cube.faceBytes(0) == 64 * 64 * 4 && cube.faceBytes(6) == 4 &&
+                // 6 faces x (16384 + 4096 + 1024 + 256 + 64 + 16 + 4).
+                cube.totalBytes() == 6 * 21844
+            for (level in 0 until cube.levels) {
+                for (face in 0 until PcDynamicCubemap.FACE_COUNT) {
+                    val buf = cube.faceBuffer(level, face)
+                    ok = ok && buf.remaining() == cube.faceBytes(level) && buf.order() == ByteOrder.nativeOrder()
+                }
+            }
+            ok = ok && PcDynamicCubemap.generate(noonSample().sky, noonSample().state, 1).levels == 1 &&
+                PcDynamicCubemap.generate(noonSample().sky, noonSample().state, 2).levels == 2
+            c93("sizes and accounting (64/7 levels, byte counts, buffer order)", ok)
+        }
+
+        // C93-10: determinism.
+        run {
+            val a = PcDynamicCubemap.generate(noonSample().sky, noonSample().state, 8)
+            val b = PcDynamicCubemap.generate(noonSample().sky, noonSample().state, 8)
+            var ok = true
+            for (level in 0 until a.levels) {
+                for (face in 0 until PcDynamicCubemap.FACE_COUNT) {
+                    if (a.faceBuffer(level, face) != b.faceBuffer(level, face)) ok = false
+                }
+            }
+            c93("two generates of the same sky are identical", ok)
+        }
+
+        // C93-11: dayNightDifference.
+        run {
+            val noon = PcDynamicCubemap.generate(noonSample().sky, noonSample().state, 8)
+            val night = PcDynamicCubemap.generate(nightSample().sky, nightSample().state, 8)
+            var differs = false
+            var noonSum = 0.0
+            var nightSum = 0.0
+            for (face in 0 until PcDynamicCubemap.FACE_COUNT) {
+                val nb = noon.faceBuffer(0, face)
+                val gb = night.faceBuffer(0, face)
+                if (nb != gb) differs = true
+                for (i in 0 until 8 * 8) {
+                    val n = PcDynamicCubemap.unpackPixel(nb.getInt(i * 4))
+                    val g = PcDynamicCubemap.unpackPixel(gb.getInt(i * 4))
+                    noonSum += n[0] + n[1] + n[2]
+                    nightSum += g[0] + g[1] + g[2]
+                }
+            }
+            c93("noon and midnight cubemaps differ, and night is dimmer",
+                differs && nightSum < noonSum)
+        }
+
+        // C93-12: texelAgreesWithSkyFunction (D93-2's pin) — the cubemap
+        // is the same sky function the lit program tone-maps: a texel's
+        // unpacked value must equal the bridge sky radiance
+        // (Env.atmosphereColor, no srgbToLinear step) in that texel's own
+        // direction, within packing tolerance (2% relative).
+        run {
+            val sample = noonSample()
+            val cube = PcDynamicCubemap.generate(sample.sky, sample.state, 64)
+            var ok = true
+            val checks = listOf(
+                Triple(PcDynamicCubemap.FACE_POS_Z, 32, 32),
+                Triple(PcDynamicCubemap.FACE_POS_X, 32, 32),
+                Triple(PcDynamicCubemap.FACE_NEG_Z, 32, 32),
+                Triple(PcDynamicCubemap.FACE_NEG_Y, 10, 20),
+                Triple(PcDynamicCubemap.FACE_POS_Y, 40, 5),
+            )
+            for ((face, x, y) in checks) {
+                val dir = cube.texelDirection(face, x, y)
+                val expected = Env.atmosphereColor(sample.sky, sample.state, dir)
+                val actual = cube.unpackTexel(0, face, x, y)
+                for (ch in 0 until 3) {
+                    val tol = maxOf(expected[ch] * 0.02, 0.004)
+                    if (abs(expected[ch] - actual[ch].toDouble()) > tol) ok = false
+                }
+            }
+            c93("a texel equals the bridge sky radiance in its own direction", ok)
+        }
+
+        // C93-13: mipChainAveragesParent — level 1 is the 2x2 box average
+        // of level 0, in linear space (3% tolerance).
+        run {
+            val sample = noonSample()
+            val cube = PcDynamicCubemap.generate(sample.sky, sample.state, 4)
+            var ok = true
+            for (face in 0 until PcDynamicCubemap.FACE_COUNT) {
+                for (y in 0 until 2) {
+                    for (x in 0 until 2) {
+                        val expected = DoubleArray(3)
+                        for (dy in 0 until 2) {
+                            for (dx in 0 until 2) {
+                                val t = cube.unpackTexel(0, face, 2 * x + dx, 2 * y + dy)
+                                for (ch in 0 until 3) expected[ch] += t[ch] / 4.0
+                            }
+                        }
+                        val actual = cube.unpackTexel(1, face, x, y)
+                        for (ch in 0 until 3) {
+                            val tol = maxOf(expected[ch] * 0.03, 0.004)
+                            if (abs(expected[ch] - actual[ch].toDouble()) > tol) ok = false
+                        }
+                    }
+                }
+            }
+            c93("level 1 is the 2x2 box average of level 0", ok)
+        }
+
+        // C93-14: brightestTexelNearSun — a controlled near-overhead sun:
+        // the brightest texel must look at the sun.
+        run {
+            val sky = Env.DEFAULT_SKY
+            val sun = doubleArrayOf(0.2, 0.1, 0.97)
+            val state = Env.skyState(sky, sun, doubleArrayOf(-sun[0], -sun[1], -sun[2]))
+            var ok = state.sunUp
+            val cube = PcDynamicCubemap.generate(sky, state, 16)
+            var best = -1.0
+            var bestDir = doubleArrayOf(0.0, 0.0, 0.0)
+            for (face in 0 until PcDynamicCubemap.FACE_COUNT) {
+                for (y in 0 until 16) {
+                    for (x in 0 until 16) {
+                        val t = cube.unpackTexel(0, face, x, y)
+                        val lum = 0.2126 * t[0] + 0.7152 * t[1] + 0.0722 * t[2]
+                        if (lum > best) {
+                            best = lum.toDouble()
+                            bestDir = cube.texelDirection(face, x, y)
+                        }
+                    }
+                }
+            }
+            val sunLen = sqrt(sun.sumOf { it * it })
+            val sunNorm = DoubleArray(3) { sun[it] / sunLen }
+            val cosAng = bestDir.zip(sunNorm).sumOf { (a, b) -> a * b }
+            val angleDeg = Math.toDegrees(acos(cosAng.coerceIn(-1.0, 1.0)))
+            ok = ok && angleDeg < 15.0
+            c93("brightest texel is within 15 deg of the sun (was %.1f deg)".format(angleDeg), ok)
+        }
+
+        // C93-15: rejectsBadSize.
+        run {
+            val sample = noonSample()
+            var ok = false
+            try {
+                PcDynamicCubemap.generate(sample.sky, sample.state, 3)
+            } catch (e: IllegalArgumentException) {
+                ok = true
+            }
+            try {
+                PcDynamicCubemap.generate(sample.sky, sample.state, 0)
+                ok = false
+            } catch (e: IllegalArgumentException) {
+                // Expected.
+            }
+            try {
+                PcDynamicCubemap.levelsFor(3)
+                ok = false
+            } catch (e: IllegalArgumentException) {
+                // Expected.
+            }
+            c93("sizes 3 and 0 are rejected", ok)
+        }
+
+        // C93-16: packedBuffersAreLittleEndianWords — pure 1.0 red packs R
+        // field 15<<6 = 960 in the low 11 bits; the stored word round-trips.
+        run {
+            val packed = PcDynamicCubemap.packPixel(1f, 0f, 0f)
+            val cube = PcDynamicCubemap.generate(noonSample().sky, noonSample().state, 1)
+            val buf = cube.faceBuffer(0, PcDynamicCubemap.FACE_POS_Z)
+            val word = buf.int
+            val back = PcDynamicCubemap.unpackPixel(word)
+            val direct = cube.unpackTexel(0, PcDynamicCubemap.FACE_POS_Z, 0, 0)
+            c93("packed buffers are little-endian words (1.0 red = 960)",
+                packed == 960 && buf.remaining() == 0 &&
+                    back.contentEquals(direct))
+        }
+
+        // C93-17: levelBufferMatchesFacesAndOffsets.
+        run {
+            val cube = PcDynamicCubemap.generate(noonSample().sky, noonSample().state)
+            var ok = cube.size == 64 && cube.levels == 7
+            for (level in 0 until cube.levels) {
+                val faceSize = cube.faceBytes(level)
+                val offsets = cube.faceOffsets(level)
+                ok = ok && offsets.size == PcDynamicCubemap.FACE_COUNT
+                val levelBuf = cube.levelBuffer(level)
+                ok = ok && levelBuf.isDirect &&
+                    levelBuf.remaining() == PcDynamicCubemap.FACE_COUNT * faceSize
+                for (face in 0 until PcDynamicCubemap.FACE_COUNT) {
+                    ok = ok && offsets[face] == face * faceSize
+                    val expected = cube.faceBuffer(level, face)
+                    val actual = ByteArray(faceSize)
+                    val expectedBytes = ByteArray(faceSize)
+                    levelBuf.position(offsets[face])
+                    levelBuf.get(actual)
+                    expected.get(expectedBytes)
+                    ok = ok && actual.contentEquals(expectedBytes)
+                }
+            }
+            c93("level buffer matches faces and offsets", ok)
+        }
+
+        // C93-18: the injected radiance function is honoured — the seam
+        // the tests use to pin generation against a controlled sky.
+        run {
+            val cube = PcDynamicCubemap.generate(noonSample().sky, noonSample().state, 4) { doubleArrayOf(1.0, 0.5, 0.25) }
+            var ok = true
+            for (face in 0 until PcDynamicCubemap.FACE_COUNT) {
+                val t = cube.unpackTexel(0, face, 1, 2)
+                if (abs(t[0] - 1.0f) > 0.02f || abs(t[1] - 0.5f) > 0.02f || abs(t[2] - 0.25f) > 0.02f) ok = false
+            }
+            c93("a constant radiance function fills every texel with it", ok)
+        }
+
+        // ---- ReflectionsManager lifecycle (fake GL backend) ----
+        // Ids minted from 100 upward so a fresh id is unmistakable; the
+        // live set is the fake's record of which ids still exist.
+        class FakeCubemapGl(
+            var supported: Boolean = true,
+            var failCreate: Boolean = false,
+        ) : PcCubemapGl {
+            private var nextId = 100
+            val liveIds = HashSet<Int>()
+            var creates = 0
+            val uploadedTo = ArrayList<Int>()
+            val deleted = ArrayList<Int>()
+            override fun supportsR11F_G11F_B10F(): Boolean = supported
+            override fun createCubemap(cubemap: PcDynamicCubemap.Cubemap): Int? {
+                if (failCreate) return null
+                val id = nextId++
+                creates++
+                liveIds.add(id)
+                // The upload touches only the fresh id, never an old one
+                // (T91-2 — pinned by C93-23 below via this log).
+                uploadedTo.add(id)
+                return id
+            }
+            override fun deleteTexture(id: Int) {
+                liveIds.remove(id)
+                deleted.add(id)
+            }
+        }
+
+        // C93-19: fingerprint — same sample → same; noon vs night → different.
+        c93("fingerprint is stable for one sky and moves when the sky moves",
+            PcReflectionsManager.fingerprint(noonSample()) == PcReflectionsManager.fingerprint(noonSample()) &&
+                PcReflectionsManager.fingerprint(noonSample()) != PcReflectionsManager.fingerprint(nightSample()))
+
+        // C93-20: first update builds.
+        run {
+            val gl = FakeCubemapGl()
+            val mgr = PcReflectionsManager()
+            val built = mgr.update(noonSample(), 0L, gl)
+            c93("first update builds the cubemap",
+                built && mgr.reflections != null && mgr.installed && mgr.rebuilds == 1 &&
+                    gl.creates == 1 && gl.liveIds.contains(mgr.reflections))
+        }
+
+        // C93-21: same-sky update is a no-change (after the throttle window).
+        run {
+            val gl = FakeCubemapGl()
+            val mgr = PcReflectionsManager()
+            mgr.update(noonSample(), 0L, gl)
+            val again = mgr.update(noonSample(), 2_000_000_000L, gl)
+            c93("same-sky update rebuilds nothing",
+                !again && mgr.rebuilds == 1 && gl.creates == 1)
+        }
+
+        // C93-22: throttle — a changed sky within 1 s waits; after 1 s it rebuilds.
+        run {
+            val gl = FakeCubemapGl()
+            val mgr = PcReflectionsManager()
+            mgr.update(noonSample(), 0L, gl)
+            val early = mgr.update(nightSample(), 500_000_000L, gl)
+            val late = mgr.update(nightSample(), 1_000_000_000L, gl)
+            c93("a changed sky waits out the 1 s sync throttle, then rebuilds",
+                !early && late && mgr.rebuilds == 2 && gl.creates == 2)
+        }
+
+        // C93-23: rebuild mints a FRESH id (T91-2 / D93-1) — the old id is
+        // retired, never re-uploaded; the identity gate depends on it.
+        run {
+            val gl = FakeCubemapGl()
+            val mgr = PcReflectionsManager()
+            mgr.update(noonSample(), 0L, gl)
+            val firstId = mgr.reflections
+            mgr.update(nightSample(), 1_000_000_000L, gl)
+            val secondId = mgr.reflections
+            c93("a fingerprint change rebuilds as a fresh texture id",
+                firstId != null && secondId != null && firstId != secondId &&
+                    gl.uploadedTo == listOf(firstId, secondId) &&
+                    gl.liveIds.contains(firstId) && gl.liveIds.contains(secondId))
+        }
+
+        // C93-24: destroyRetired deletes the retired id and only then.
+        run {
+            val gl = FakeCubemapGl()
+            val mgr = PcReflectionsManager()
+            mgr.update(noonSample(), 0L, gl)
+            val firstId = mgr.reflections!!
+            mgr.update(nightSample(), 1_000_000_000L, gl)
+            val retiredAliveBefore = gl.liveIds.contains(firstId)
+            mgr.destroyRetired(gl)
+            val retiredGoneAfter = !gl.liveIds.contains(firstId) && gl.deleted.contains(firstId)
+            mgr.destroyRetired(gl) // second call is a no-op
+            c93("destroyRetired frees the retired id once, and only then",
+                retiredAliveBefore && retiredGoneAfter && gl.liveIds.contains(mgr.reflections))
+        }
+
+        // C93-25: destroy() tears down and resets the fingerprint.
+        run {
+            val gl = FakeCubemapGl()
+            val mgr = PcReflectionsManager()
+            mgr.update(noonSample(), 0L, gl)
+            val firstId = mgr.reflections!!
+            mgr.update(nightSample(), 1_000_000_000L, gl)
+            val secondId = mgr.reflections!!
+            mgr.destroy(gl)
+            val rebuilt = mgr.update(noonSample(), 2_000_000_000L, gl)
+            c93("destroy tears the cubemap down and the next update rebuilds from scratch",
+                mgr.reflections != null && rebuilt && mgr.rebuilds == 3 &&
+                    !gl.liveIds.contains(firstId) && !gl.liveIds.contains(secondId))
+        }
+
+        // C93-26: uninstall() tears down and resets the fingerprint (flag-off path).
+        run {
+            val gl = FakeCubemapGl()
+            val mgr = PcReflectionsManager()
+            mgr.update(noonSample(), 0L, gl)
+            val firstId = mgr.reflections!!
+            mgr.uninstall(gl)
+            val rebuilt = mgr.update(noonSample(), 1_000_000_000L, gl)
+            c93("uninstall tears down and the next update rebuilds",
+                !gl.liveIds.contains(firstId) && rebuilt && mgr.rebuilds == 2 &&
+                    mgr.reflections != null && mgr.reflections != firstId)
+        }
+
+        // C93-27: format unsupported → false, null, 0 rebuilds, cached (D93-4).
+        run {
+            val gl = FakeCubemapGl(supported = false)
+            val mgr = PcReflectionsManager()
+            val first = mgr.update(noonSample(), 0L, gl)
+            val second = mgr.update(nightSample(), 1_000_000_000L, gl)
+            c93("unsupported format never builds, and the verdict is cached",
+                !first && !second && mgr.reflections == null && !mgr.installed &&
+                    mgr.rebuilds == 0 && gl.creates == 0)
+        }
+
+        // C93-28: build failure → false, previous cubemap stays, never throws.
+        run {
+            val gl = FakeCubemapGl()
+            val mgr = PcReflectionsManager()
+            mgr.update(noonSample(), 0L, gl)
+            val firstId = mgr.reflections
+            gl.failCreate = true
+            val failed = mgr.update(nightSample(), 1_000_000_000L, gl)
+            val stayedPut = mgr.reflections == firstId && mgr.rebuilds == 1
+            gl.failCreate = false
+            val recovered = mgr.update(nightSample(), 2_000_000_000L, gl)
+            c93("a failed build keeps the previous cubemap and retries on the next sync",
+                !failed && stayedPut && recovered && mgr.rebuilds == 2)
+        }
+
+        // C93-29: region-water holder (C91-4) — a second PcPrimWaterEnvBind
+        // carries the region-water decision: bind 7 (changed), same-id
+        // rebind is a no-change, null unbinds to the placeholder, and a
+        // surface created after the cubemap landed starts bound.
+        run {
+            val region = PcPrimWaterEnvBind()
+            val bind7 = region.bind(7)
+            val bind7Ok = bind7.changed && bind7.texture == 7 && bind7.useEnvironmentMap
+            val same = region.bind(7)
+            // Capture the applied id NOW: the unbind below moves it to null.
+            val stillSevenAfterSame = !same.changed && region.appliedTextureId == 7
+            val fresh = region.bindForNewPrim()
+            val freshOk = fresh.changed && fresh.texture == 7 && fresh.useEnvironmentMap
+            val unbind = region.bind(null)
+            val unbindOk = unbind.changed && unbind.texture == null && !unbind.useEnvironmentMap
+            c93("region-water bind follows the same resolver rules as prim water",
+                bind7Ok && stillSevenAfterSame && freshOk && unbindOk &&
+                    region.appliedTextureId == null && !region.isBound)
+        }
+
+        // C93-30: the whole vector set ran (c84 V20 pattern).
+        c93("all 29 reflections vectors ran", c93Run == 29)
     }
 
     /** The persistence checks (hardening pass) — atomic settings writes,
