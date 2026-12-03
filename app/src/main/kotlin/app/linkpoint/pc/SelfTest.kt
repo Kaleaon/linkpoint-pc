@@ -343,6 +343,37 @@ object SelfTest {
         val bad = LoginClient.describeFailure(mapOf("reason" to "key", "message" to "no"))
         check("bad credentials map without MFA", !bad.mfaRequired && bad.code == "bad_credentials")
 
+        // TPV compliance (mirror cycle 110 — Android 41e8d244).
+        check("tpv t110-1: Agni terms URL is the Linden ToS page",
+            TpvCompliance.termsUrlForGrid(Grid.AGNI) == TpvCompliance.LINDEN_TOS_URL)
+        check("tpv t110-2: OSGrid has no known terms URL",
+            TpvCompliance.termsUrlForGrid(Grid.OSGRID).isEmpty())
+        check("tpv t110-3: local OpenSim has no known terms URL",
+            TpvCompliance.termsUrlForGrid(LOCAL_GRID).isEmpty())
+        check("tpv t110-4: custom grid has no known terms URL",
+            TpvCompliance.termsUrlForGrid(Grid("custom", "Custom grid", "http://example.org:9000/")).isEmpty())
+        check("tpv t110-5: login version is the real build version, not a hardcoded 2.0.0",
+            TpvCompliance.loginViewerVersion() == LINKPOINT_PC_VERSION && LINKPOINT_PC_VERSION != "2.0.0")
+        check("tpv t110-6: disclosure names Linden Lab and denies affiliation",
+            TpvCompliance.NOT_AFFILIATED_DISCLOSURE.contains("Linden Lab") &&
+                TpvCompliance.NOT_AFFILIATED_DISCLOSURE.contains("not made by, affiliated with, or endorsed by"))
+        // The wire half is base-blocked today (base buildParams hardcodes
+        // version "2.0.0" + agree_to_tos / read_critical = true); pin the
+        // current behaviour so the gap stays visible until base lands it.
+        check("tpv t110-7: base still sends the fallback version today (base-blocked, see TpvCompliance)",
+            params["version"] == ViewerIdentity.VERSION && params["version"] == "2.0.0")
+        check("tpv t110-8: base still hardcodes agree_to_tos / read_critical today (base-blocked)",
+            params["agree_to_tos"] == true && params["read_critical"] == true)
+        // REASONS null-check audit (Android 7d63ca88): base describeFailure
+        // never dereferences the nullable REASONS lookup — unknown and
+        // critical reasons map without throwing.
+        val critical = LoginClient.describeFailure(mapOf("reason" to "critical", "message" to "grid says read this"))
+        check("tpv t110-9: critical refusal maps to critical_message without throwing",
+            critical.code == "critical_message" && !critical.mfaRequired)
+        val unknown = LoginClient.describeFailure(mapOf("reason" to "not_a_real_reason", "message" to ""))
+        check("tpv t110-10: unknown reason maps to login_failed without throwing",
+            unknown.code == "login_failed" && unknown.message == "Login failed")
+
         // Config round-trip (pure functions; nothing is written to disk here).
         val cfg = AppConfig(gridKey = "custom", customUrl = "http://example.org:9000/", username = "Some One",
             deviceId = "device-123", mfaHash = "hash-abc")
@@ -356,6 +387,19 @@ object SelfTest {
         // A fresh config always has a device id (the core hashes it, never sends it raw).
         val fresh = AppConfig.fromProperties(Properties())
         check("fresh config generates a device id", fresh.deviceId.isNotBlank())
+
+        // TPV per-grid ToS acceptance (mirror cycle 110): persisted,
+        // per grid, blank keys never accepted.
+        val tosCfg = AppConfig().withTosAccepted("agni", true)
+        check("tpv t110-11: ToS acceptance is per grid",
+            tosCfg.tosAccepted("agni") && !tosCfg.tosAccepted("osgrid") && !tosCfg.tosAccepted(""))
+        check("tpv t110-12: ToS acceptance round-trips through properties",
+            AppConfig.fromProperties(tosCfg.toProperties()).tosAccepted("agni"))
+        val tosCleared = tosCfg.withTosAccepted("agni", false)
+        check("tpv t110-13: ToS acceptance can be cleared",
+            !tosCleared.tosAccepted("agni") && tosCleared.tosAcceptedGrids.isEmpty())
+        check("tpv t110-14: blank grid key is never accepted",
+            AppConfig().withTosAccepted("", true).tosAcceptedGrids.isEmpty())
 
         // U-58 animesh settings: the shell persists the official viewer's
         // AnimatedObjects* values per account; the core owns the shape

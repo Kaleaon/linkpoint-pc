@@ -265,6 +265,24 @@ class LoginWindow(private val pendingSlurl: String? = null) {
     // start, so a user who wants text mode never has to log in to
     // 3D first to turn 3D off.
     private val textModeBox = JCheckBox("Text mode (no 3D view)")
+    // TPV compliance (mirror cycle 110 — Android 41e8d244): the login
+    // form's Terms of Service row — a link to this grid's ToS plus the
+    // explicit-acceptance checkbox. Login stays blocked until the user
+    // accepts THIS grid's terms; acceptance is persisted per grid in
+    // AppConfig and is the only thing that lets startLogin proceed.
+    // The WinUI 3 shell owns the checkbox's native presentation; this
+    // is the bridge's working gate until then.
+    private val tosCheckBox = JCheckBox("I agree to the Terms of Service of the grid I'm logging into")
+    private val tosLinkButton = JButton("Read the Terms of Service")
+    private val tosFallbackLabel = JLabel(" ")
+    // Grid key whose critical login message has actually been shown to
+    // the user this session (a `critical_message` refusal surfaces it
+    // on the status line). Becomes LoginRequest.criticalRead once base
+    // exposes the field — base still hardcodes read_critical = true.
+    @Volatile private var criticalMessageSeenGridKey: String? = null
+    // Whether a login attempt is in flight (setBusy's state, kept so
+    // the ToS gate and the busy state share one login-button rule).
+    private var loginWorking = false
 
     fun show() {
         usernameField.text = config.username
@@ -278,6 +296,10 @@ class LoginWindow(private val pendingSlurl: String? = null) {
             // LINKS-row gate immediately — the row appears/disappears
             // with no animation and no toast.
             updateLinksRow()
+            // Mirror cycle 110 (TPV): the ToS row + login-button gate
+            // follow the newly selected grid's persisted acceptance.
+            refreshTosRow()
+            refreshLoginButton()
         }
         createAccountButton.addActionListener { openCreateAccount() }
         forgotPasswordButton.addActionListener { openForgotPassword() }
@@ -345,6 +367,36 @@ class LoginWindow(private val pendingSlurl: String? = null) {
             gridx = 1; gridy = 6; fill = GridBagConstraints.HORIZONTAL
             insets = Insets(4, 8, 4, 8); anchor = GridBagConstraints.WEST
         })
+        // Mirror cycle 110 (TPV): the Terms of Service block — link +
+        // explicit-acceptance checkbox — and the not-Linden-Lab
+        // disclosure, both spanning the form width under the start
+        // controls. The checkbox persists per grid immediately (the
+        // same semantics as Android's Prefs); the WinUI 3 shell owns
+        // the checkbox's native presentation.
+        val tosPanel = JPanel()
+        tosPanel.layout = BoxLayout(tosPanel, BoxLayout.Y_AXIS)
+        tosPanel.add(tosLinkButton)
+        tosPanel.add(tosFallbackLabel)
+        tosPanel.add(tosCheckBox)
+        tosLinkButton.addActionListener { openTosLink() }
+        tosCheckBox.addActionListener {
+            config = config.withTosAccepted(currentGrid().key, tosCheckBox.isSelected)
+            config.save()
+            refreshLoginButton()
+        }
+        PcAccessibleControls.styleControlRow(
+            tosCheckBox,
+            "I agree to the Terms of Service of the grid I'm logging into",
+            "Agree to the Terms of Service",
+        )
+        form.add(tosPanel, GridBagConstraints().apply {
+            gridx = 0; gridy = 9; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
+            insets = Insets(4, 8, 4, 8); anchor = GridBagConstraints.WEST
+        })
+        form.add(JLabel("<html>${TpvCompliance.NOT_AFFILIATED_DISCLOSURE}</html>"), GridBagConstraints().apply {
+            gridx = 0; gridy = 10; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
+            insets = Insets(4, 8, 4, 8); anchor = GridBagConstraints.WEST
+        })
         loginButton.addActionListener { startLogin() }
         frame.rootPane.defaultButton = loginButton
 
@@ -396,11 +448,15 @@ class LoginWindow(private val pendingSlurl: String? = null) {
         frame.add(form, BorderLayout.CENTER)
         frame.add(south, BorderLayout.SOUTH)
         updateLinksRow()
+        // Mirror cycle 110 (TPV): the ToS row shows this grid's
+        // persisted acceptance and the login button starts gated.
+        refreshTosRow()
+        refreshLoginButton()
         // Mirror cycle 74: a --slurl launch argument prefills the start
         // location (invalid values are reported on the form, never acted
         // on — applyExternalSlurl owns that rule).
         pendingSlurl?.let { applyExternalSlurl(it) }
-        frame.preferredSize = Dimension(460, 310)
+        frame.preferredSize = Dimension(460, 430)
         frame.pack()
         frame.setLocationRelativeTo(null)
         frame.isVisible = true
@@ -428,7 +484,8 @@ class LoginWindow(private val pendingSlurl: String? = null) {
     }
 
     private fun setBusy(busy: Boolean, status: String) {
-        loginButton.isEnabled = !busy
+        loginWorking = busy
+        refreshLoginButton()
         // U-64: the LINKS row is disabled while a login is in flight,
         // like the rest of the form — it is never greyed by the gate.
         createAccountButton.isEnabled = !busy
@@ -440,6 +497,45 @@ class LoginWindow(private val pendingSlurl: String? = null) {
         customStartField.isEnabled = !busy &&
             startCombo.selectedItem == START_MODE_LABELS[PcStartMode.CUSTOM.ordinal]
         statusLabel.text = status
+    }
+
+    /**
+     * The login button's one rule (mirror cycle 110, TPV): enabled only
+     * when no login is in flight AND this grid's Terms of Service have
+     * been explicitly accepted. The gate in startLogin enforces the same
+     * rule for any other caller.
+     */
+    private fun refreshLoginButton() {
+        loginButton.isEnabled = !loginWorking && config.tosAccepted(currentGrid().key)
+    }
+
+    /** The grid the form currently has selected. */
+    private fun currentGrid(): Grid = gridForSelection(gridCombo.selectedItem as? String, customUrlField.text)
+
+    /**
+     * Mirror cycle 110 (TPV): the ToS row follows the selected grid —
+     * the checkbox reflects THIS grid's persisted acceptance, the link
+     * button shows this grid's ToS (Linden grids) or the fallback line
+     * (any other grid: read the ToS on the grid's own website).
+     */
+    private fun refreshTosRow() {
+        val grid = currentGrid()
+        tosCheckBox.isSelected = config.tosAccepted(grid.key)
+        val url = TpvCompliance.termsUrlForGrid(grid)
+        tosLinkButton.text = "Read the ${grid.label} Terms of Service"
+        tosLinkButton.isVisible = url.isNotBlank()
+        tosFallbackLabel.isVisible = url.isBlank()
+        if (url.isBlank()) {
+            tosFallbackLabel.text =
+                "<html>Before logging in, read the Terms of Service published by ${grid.label} on its website.</html>"
+        }
+    }
+
+    /** Mirror cycle 110 (TPV): open this grid's Terms of Service in the system browser (the bridge has no WebView2). */
+    private fun openTosLink() {
+        val url = TpvCompliance.termsUrlForGrid(currentGrid())
+        if (url.isBlank()) return
+        if (!openInBrowser(url)) statusLabel.text = CREATE_ACCOUNT_NO_BROWSER_LINE
     }
 
     /**
@@ -615,6 +711,16 @@ class LoginWindow(private val pendingSlurl: String? = null) {
             return
         }
         val grid = gridForSelection(gridCombo.selectedItem as? String, customUrlField.text)
+        // Mirror cycle 110 (TPV): never assert agree_to_tos on the
+        // user's behalf. The login form presents the grid's Terms of
+        // Service and collects explicit acceptance first (Android's
+        // ViewerHost enforces the same rule); without it the login
+        // does not start.
+        if (!config.tosAccepted(grid.key)) {
+            statusLabel.text = "Please read and accept ${grid.label}'s Terms of Service on the login screen before logging in."
+            loginLiveRegion.announceCurrent(assertive = true)
+            return
+        }
         // Mirror cycle 74 — start location (the cycle-1 defect, fixed):
         // Last / Home / Custom region or SLurl, validated through
         // PcSlurlParser before any login is attempted. An invalid custom
@@ -647,6 +753,13 @@ class LoginWindow(private val pendingSlurl: String? = null) {
                     mfaHash = if (mfaToken.isEmpty()) config.mfaHash else "",
                     deviceId = config.deviceId,
                     platformVersion = platformVersion(),
+                    // Mirror cycle 110 (TPV): the wire half is base-blocked —
+                    // base buildParams still sends version "2.0.0" and
+                    // agree_to_tos / read_critical = true. Once base exposes
+                    // the fields this request gains:
+                    //   viewerVersion = TpvCompliance.loginViewerVersion(),
+                    //   tosAccepted = true, // gated above — genuine acceptance
+                    //   criticalRead = criticalMessageSeenGridKey == grid.key,
                 )
                 try {
                     val result = LoginClient.login(http, req)
@@ -655,6 +768,12 @@ class LoginWindow(private val pendingSlurl: String? = null) {
                     return@launch
                 } catch (e: LoginFailure) {
                     AppLog.info("login response: failure (${e.message})")
+                    // Mirror cycle 110 (TPV): a critical-message refusal has
+                    // now actually displayed the grid's message to the user
+                    // (the status line shows it), so the next attempt for
+                    // this grid may honestly assert read_critical once base
+                    // exposes the field.
+                    if (e.code == "critical_message") criticalMessageSeenGridKey = grid.key
                     if (e.mfaRequired && attempts <= 3) {
                         val token = promptForMfa(e.message)
                         if (token == null) {
@@ -2629,6 +2748,10 @@ class SessionWindow(
         soundStrip.add(soundStatusLabel)
         val north = JPanel(BorderLayout())
         north.add(header, BorderLayout.NORTH)
+        // Mirror cycle 110 (TPV): the not-Linden-Lab disclosure under
+        // the session window header — the bridge's About surface (same
+        // wording as the login form and Android's Settings header).
+        north.add(JLabel("<html>${TpvCompliance.NOT_AFFILIATED_DISCLOSURE}</html>"), BorderLayout.CENTER)
         north.add(soundStrip, BorderLayout.SOUTH)
 
         frame.defaultCloseOperation = JFrame.DO_NOTHING_ON_CLOSE

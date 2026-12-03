@@ -162,7 +162,36 @@ data class AppConfig(
     // and does not decide it.
     val updateLastCheckMs: Long = 0,
     val updateSkippedTag: String = "",
+    // TPV compliance (mirror cycle 110 — Android 41e8d244): the grid
+    // keys whose Terms of Service the user has actually been shown on
+    // the login screen and explicitly accepted. Login may proceed for a
+    // grid only while its key is in this set (the gate lives in
+    // LoginWindow.startLogin); the set is the bridge's per-grid
+    // persisted acceptance, the same semantics as Android's
+    // `tos_accepted_<gridKey>` Prefs keys. A blank key is never stored.
+    // The wire assertion itself still comes from base (buildParams
+    // hardcodes agree_to_tos = true) — the gate guarantees it is only
+    // ever sent after genuine acceptance. Pref scope (per-machine vs
+    // per-account) is UNDECIDED (O-LOD-UI-4); this file follows the
+    // animesh pattern and does not decide it.
+    val tosAcceptedGrids: Set<String> = emptySet(),
 ) {
+    /**
+     * True only after the user has been shown this grid's Terms of
+     * Service on the login screen and explicitly accepted it. Blank keys
+     * are never accepted.
+     */
+    fun tosAccepted(gridKey: String): Boolean =
+        gridKey.isNotBlank() && gridKey in tosAcceptedGrids
+
+    /** This config with [gridKey]'s acceptance set (or cleared). Blank keys are ignored. */
+    fun withTosAccepted(gridKey: String, accepted: Boolean): AppConfig {
+        if (gridKey.isBlank()) return this
+        return copy(
+            tosAcceptedGrids = if (accepted) tosAcceptedGrids + gridKey else tosAcceptedGrids - gridKey,
+        )
+    }
+
     /** The core's [AnimeshSettings] for this account's stored values. */
     fun toAnimeshSettings(): AnimeshSettings = AnimeshSettings(
         allowLeftClick = animeshAllowLeftClick,
@@ -235,6 +264,7 @@ data class AppConfig(
         p.setProperty("cacheLocationExternal", cacheLocationExternal.toString())
         p.setProperty("updateLastCheckMs", updateLastCheckMs.toString())
         p.setProperty("updateSkippedTag", updateSkippedTag)
+        p.setProperty("tosAcceptedGrids", tosAcceptedGrids.filter { it.isNotBlank() }.joinToString(","))
         for (bucket in PcCacheBucket.entries) {
             p.setProperty(
                 "cache_bucket_${bucket.dirName}",
@@ -305,6 +335,8 @@ data class AppConfig(
             cacheLocationExternal = p.getProperty("cacheLocationExternal", "false") == "true",
             updateLastCheckMs = (p.getProperty("updateLastCheckMs", "0")?.toLongOrNull() ?: 0).coerceAtLeast(0),
             updateSkippedTag = p.getProperty("updateSkippedTag", ""),
+            tosAcceptedGrids = p.getProperty("tosAcceptedGrids", "")
+                .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
             cacheBucketEnabled = PcCacheBucket.entries.associate { bucket ->
                 bucket.dirName to (p.getProperty("cache_bucket_${bucket.dirName}", "true") != "false")
             },
