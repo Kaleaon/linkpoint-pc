@@ -1021,6 +1021,18 @@ class SceneRenderer(
             LIT_FRAGMENT.indexOf("lin = lin * D + srgbToLinear(uWaterFogColor) * L * (1.0 + uVolumetric * volumetric);") < LIT_FRAGMENT.indexOf("return pow(lin, vec3(1.0 / 2.2));")
 
     /**
+     * Selftest hook: the lit fragment shader carries NO refraction
+     * consumer yet (mirror cycle 112, D112-3 — the negative pin for
+     * R/D/P/a/b): no `uRefraction` uniform anywhere in the shader, so
+     * the screen-sample pass is the only future consumer and nothing
+     * on screen changes from the resolver landing. This check FAILS
+     * loudly the day a consumer lands, forcing the R112 vectors to be
+     * updated with the real uniform contract.
+     */
+    fun litShaderHasNoWaterRefractionConsumer(): Boolean =
+        !LIT_FRAGMENT.contains("uRefraction")
+
+    /**
      * Selftest hook: the lit fragment shader carries exactly one normal
      * map (mirror cycle 95, D95-2 — the trunk's blend-0 collapse): one
      * sampler declaration, no second map, no blend uniform, sampled

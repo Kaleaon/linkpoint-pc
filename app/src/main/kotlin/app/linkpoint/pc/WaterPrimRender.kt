@@ -431,10 +431,12 @@ object WaterPrimRender {
      * colour, from the wave-field normal, D109-1); V is consumed by the
      * lit program since mirror cycle 111, as `uVolumetric` (the
      * sun-direction brightening of the underwater fog in `waterFog()`,
-     * D111-1 — the surface itself does not consume V). R/D/P pass
-     * through as-is — the lit program has no consumer for them yet, and
-     * they are recorded here so the renderer can grow into them without
-     * a second parse.
+     * D111-1 — the surface itself does not consume V). R/D/P/a/b are
+     * resolved by [PcWaterRefraction] into the refraction plan the
+     * screen-sample pass will consume — the lit program has no
+     * consumer for them yet (the bridge has no screen sample), and
+     * they are recorded here so the renderer can grow into them
+     * without a second parse.
      */
     data class ResolvedWaterParams(
         val colour: WaterRgb,

@@ -1,0 +1,124 @@
+package app.linkpoint.pc
+
+/**
+ * Killer Frost water prims, renderer-specific keys R/D/P plus the
+ * refraction scales a/b (mirror cycle 112, Android d7fb4747 — spec §3;
+ * Phase 5 track, step (c)+(d)): the bridge refraction resolution for
+ * prim water. Pure — no GL, no Filament — so the future screen-sample
+ * pass just applies what this returns, and the behaviour is pinned by
+ * the R112 vectors in SelfTest (runMirrorCycle112RefractionChecks).
+ *
+ * This is the trunk `:core` resolver `WaterPrimRefraction` verbatim
+ * (D112-1): same constants, same coercions, same channel scales, same
+ * eta — no bridge adaptation was needed, the function is pure.
+ *
+ * Scope: the trunk has NO screen sample and no render-target pass
+ * (no RenderTarget / readPixels anywhere in app/ or core/ — the only
+ * SwapChain is the surface one), so true refraction — sampling the
+ * scene behind the water, offset by the wave normal — cannot be drawn
+ * yet. The bridge is in the same place (D112-3): no RenderTarget /
+ * readPixels / screen-sample path anywhere in the bridge (grep-verified
+ * — `uRefraction` appears nowhere in SceneRenderer.kt), so the lit
+ * program has no consumer for R/D/P/a/b today and this chunk does not
+ * pretend otherwise. This resolver is the contract the render-target
+ * pass will implement, not a shader change. The spec itself allows
+ * ignoring renderer-specific keys a renderer cannot support; the keys
+ * are parsed and resolved here so the pass can grow into them without
+ * a second parse.
+ *
+ * Trunk choices (the spec gives the keys and ranges but no formulas):
+ * - **R (refraction mode, `i` / `s`, default SIMPLE)** — IOR mode
+ *   bends the ray by Snell's law with water's index of refraction
+ *   ([IOR] = 1.33, eta = 1/1.33 air-to-water); SIMPLE mode offsets
+ *   the sample by the wave normal scaled by the refraction scale,
+ *   with no Snell computation (eta is null). Absent R is SIMPLE:
+ *   the simple offset is what a first render-target pass can draw.
+ * - **a / b (refraction scale above / below water, 0–3)** — the
+ *   offset scale for the sample. Which one is active depends on
+ *   which side of the surface the eye is on: `a` above, `b` below
+ *   ([eyeBelowWater]). The values arrive already resolved
+ *   (description over EEP scaleAbove/scaleBelow, see
+ *   WaterPrimRender.resolveParams); the EEP defaults are 0.0299
+ *   above / 0.2 below.
+ * - **D (refraction depth, 0.1–50 m, default 1.0)** — the assumed
+ *   depth of the water column the refracted ray travels, for the
+ *   fog/attenuation the sample is put through. The spec gives no
+ *   default and EEP has none; 1.0 m is the shallow-water default.
+ * - **P (dispersion, 0–1, default 0)** — the per-channel spread of
+ *   the sample offset: [RefractionPlan.channelScales] is (1 + P, 1,
+ *   1 − P), so P = 0 samples all channels at the same offset (no
+ *   split) and P = 1 spreads red and blue to twice / zero offset
+ *   around green.
+ *
+ * Values are coerced to the spec ranges here as well as in the
+ * parser, so the resolver is safe on raw floats.
+ *
+ * Feed chain (D112-2): the parse side already landed in earlier
+ * cycles — WaterPrim.parseDescription parses a/b/R/D/P with the same
+ * coercions, ResolvedWaterParams carries refractionAbove/Below/Mode/
+ * Depth/dispersion, and resolveParams resolves description-over-EEP
+ * (EEP scaleAbove 0.0299 / scaleBelow 0.2 from Env.DEFAULT_WATER).
+ * The render-target pass will call [resolve] per prim per sync with
+ * the live eye side: [eyeBelowWater] is a per-frame camera question,
+ * not a plan-time flag — the bridge's per-frame source will be the
+ * underwater-variant state (mirror cycle 92), resolved at draw time,
+ * never cached in the plan (D112-4, same staleness rule as D92-3).
+ *
+ * WinUI 3 position: the native shell has no water rendering home yet —
+ * this bridge piece is the parity reference. No second implementation
+ * built. UNVERIFIED-ON-WINDOWS until Joe runs it on his PC; no
+ * Filament entity exists for a water prim yet, so nothing on screen
+ * changes from this file alone.
+ */
+object PcWaterRefraction {
+
+    /** Water's index of refraction (Snell's law, air to water). */
+    const val IOR: Float = 1.33f
+
+    /** Default refraction depth (m) when D is absent — shallow water. */
+    const val DEFAULT_DEPTH_METERS: Float = 1.0f
+
+    /** One prim's refraction parameters, ready for the screen-sample pass. */
+    data class RefractionPlan(
+        /** Resolved mode (R, default SIMPLE). */
+        val mode: RefractionMode,
+        /** Active offset scale: `a` above the surface, `b` below it (0–3). */
+        val offsetScale: Float,
+        /** Assumed water depth for the refracted ray (D, 0.1–50 m). */
+        val depthMeters: Float,
+        /** Dispersion (P, 0–1). */
+        val dispersion: Float,
+        /** Air-to-water eta for IOR mode (1/1.33); null for SIMPLE. */
+        val eta: Float?,
+        /** Per-channel offset multipliers (r, g, b) from P: (1 + P, 1, 1 − P). */
+        val channelScales: FloatArray,
+    )
+
+    /**
+     * Resolve the refraction plan. [refractionAbove]/[refractionBelow]
+     * are the already-resolved a/b scales (description over EEP);
+     * [mode] (R), [depth] (D) and [dispersion] (P) are the resolved
+     * description values (null = key absent). [eyeBelowWater] picks
+     * which scale is active: the eye looks through the surface from
+     * above with `a`, from below with `b`.
+     */
+    fun resolve(
+        refractionAbove: Float,
+        refractionBelow: Float,
+        mode: RefractionMode?,
+        depth: Float?,
+        dispersion: Float?,
+        eyeBelowWater: Boolean,
+    ): RefractionPlan {
+        val resolvedMode = mode ?: RefractionMode.SIMPLE
+        val p = (dispersion ?: 0f).coerceIn(0f, 1f)
+        return RefractionPlan(
+            mode = resolvedMode,
+            offsetScale = (if (eyeBelowWater) refractionBelow else refractionAbove).coerceIn(0f, 3f),
+            depthMeters = (depth ?: DEFAULT_DEPTH_METERS).coerceIn(0.1f, 50f),
+            dispersion = p,
+            eta = if (resolvedMode == RefractionMode.IOR) 1f / IOR else null,
+            channelScales = floatArrayOf(1f + p, 1f, 1f - p),
+        )
+    }
+}

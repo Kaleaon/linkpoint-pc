@@ -2348,6 +2348,7 @@ object SelfTest {
         runMirrorCycle106MeshSculptChecks()
         runMirrorCycle109CausticsChecks()
         runMirrorCycle111VolumetricChecks()
+        runMirrorCycle112RefractionChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
@@ -13048,6 +13049,16 @@ object SelfTest {
             check("br: a 500 keeps the report queued AND on disk",
                 kotlinx.coroutines.runBlocking { BugReports.flushNow() } == 0 && BugReports.pendingCount() == 1 &&
                     BugReports.reportsDir.listFiles()?.size == 1)
+            // The capture fired a second background flush — wait for
+            // that attempt to land at 500 BEFORE flipping the stub to
+            // 200, or it would send + prune the report and the restore
+            // check below would race it (same race as the first capture
+            // above; mirror cycle 112 found it by the re-chained build:
+            // the second background flush landed after the flip twice
+            // in a row). Posts at this point: 2 earlier + the
+            // background attempt + the flushNow() in the check above.
+            check("br: the second background flush attempted once on the 500 stub before the restore",
+                waitUntil(5000) { stub2.posts.size >= 4 })
             stub2.status = 200
             BugReports.configure(stub2, onConfig) // a fresh reporter: an empty memory queue
             check("br: a fresh reporter starts empty", BugReports.pendingCount() == 0)
@@ -15613,6 +15624,173 @@ object SelfTest {
 
         // V111-9: the whole vector set ran (c84 V20 pattern).
         c111("all 8 volumetric vectors ran", c111Run == 8)
+    }
+
+    private fun runMirrorCycle112RefractionChecks() {
+        var c112Run = 0
+        fun c112(name: String, ok: Boolean, detail: String = "") {
+            c112Run++
+            check("water prim c112-$c112Run: $name", ok, detail)
+        }
+        // ---- R/D/P refraction resolution (refraction scales a/b, mode,
+        // depth, dispersion, IOR eta) vs Android d7fb4747 ----
+        // The trunk's 10 WaterPrimRefractionTest methods land 1:1 as
+        // R112-1..R112-10; R112-11 is the feed chain (description ->
+        // params -> resolver, D112-2) and R112-12 is the negative
+        // shader pin (no consumer yet, D112-3). Same 64 KB reason for
+        // a separate function.
+        fun approx(a: Float, b: Float, eps: Float = 1e-6f) = kotlin.math.abs(a - b) <= eps
+        fun vecEqual(a: FloatArray, b: FloatArray, eps: Float = 1e-6f): Boolean {
+            if (a.size != b.size) return false
+            for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
+            return true
+        }
+        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+
+        // EEP defaults (eep.ts / Env.DEFAULT_WATER): scaleAbove 0.0299,
+        // scaleBelow 0.2.
+        val eepAbove = 0.0299f
+        val eepBelow = 0.2f
+        fun plan(
+            above: Float = eepAbove,
+            below: Float = eepBelow,
+            mode: RefractionMode? = null,
+            depth: Float? = null,
+            dispersion: Float? = null,
+            eyeBelow: Boolean = false,
+        ) = PcWaterRefraction.resolve(above, below, mode, depth, dispersion, eyeBelow)
+
+        // R112-1: defaults are SIMPLE with the EEP scales (trunk:
+        // defaultsAreSimpleWithEepScales) — no keys, no change.
+        run {
+            val above = plan(eyeBelow = false)
+            val below = plan(eyeBelow = true)
+            c112("defaults are SIMPLE with EEP scales: above 0.0299 / below 0.2, depth 1.0, dispersion 0, no eta, channels (1, 1, 1)",
+                above.mode == RefractionMode.SIMPLE &&
+                    approx(above.offsetScale, eepAbove) &&
+                    approx(above.depthMeters, 1.0f) &&
+                    approx(above.dispersion, 0f) &&
+                    above.eta == null &&
+                    vecEqual(above.channelScales, floatArrayOf(1f, 1f, 1f)) &&
+                    approx(below.offsetScale, eepBelow))
+        }
+
+        // R112-2: eye side picks the active scale (trunk:
+        // eyeSideSwitchesScale).
+        c112("eye side switches scale: above eye reads a 0.5, below eye reads b 1.5",
+            approx(plan(above = 0.5f, below = 1.5f, eyeBelow = false).offsetScale, 0.5f) &&
+                approx(plan(above = 0.5f, below = 1.5f, eyeBelow = true).offsetScale, 1.5f))
+
+        // R112-3: description scales win over EEP (trunk:
+        // descriptionScalesWinOverEep — spec example values a0.04 b0.2).
+        c112("description scales win over EEP: a0.04 / b0.2 resolve to 0.04 above, 0.2 below",
+            approx(plan(above = 0.04f, below = 0.2f, eyeBelow = false).offsetScale, 0.04f) &&
+                approx(plan(above = 0.04f, below = 0.2f, eyeBelow = true).offsetScale, 0.2f))
+
+        // R112-4: scale clamped to the spec range 0–3 (trunk:
+        // scaleClampedToSpecRange).
+        c112("scale clamped to 0-3: a9 -> 3, a-1 -> 0, b9 -> 3",
+            approx(plan(above = 9f, eyeBelow = false).offsetScale, 3f) &&
+                approx(plan(above = -1f, eyeBelow = false).offsetScale, 0f) &&
+                approx(plan(below = 9f, eyeBelow = true).offsetScale, 3f))
+
+        // R112-5: IOR mode carries eta 1/1.33 (trunk: iorModeCarriesEta).
+        run {
+            val r = plan(mode = RefractionMode.IOR)
+            c112("IOR mode carries eta: mode IOR, eta 1/1.33",
+                r.mode == RefractionMode.IOR && r.eta != null && approx(r.eta, 1f / 1.33f))
+        }
+
+        // R112-6: explicit SIMPLE has no eta (trunk:
+        // simpleModeExplicitHasNoEta).
+        run {
+            val r = plan(mode = RefractionMode.SIMPLE)
+            c112("explicit SIMPLE has no eta",
+                r.mode == RefractionMode.SIMPLE && r.eta == null)
+        }
+
+        // R112-7: depth passes through at the range edges (trunk:
+        // depthPassthrough).
+        c112("depth passthrough: 5, 0.1 and 50 m resolve unchanged",
+            approx(plan(depth = 5f).depthMeters, 5f) &&
+                approx(plan(depth = 0.1f).depthMeters, 0.1f) &&
+                approx(plan(depth = 50f).depthMeters, 50f))
+
+        // R112-8: depth clamped to the spec range 0.1–50 m (trunk:
+        // depthClampedToSpecRange).
+        c112("depth clamped to 0.1-50 m: D100 -> 50, D0.01 -> 0.1",
+            approx(plan(depth = 100f).depthMeters, 50f) &&
+                approx(plan(depth = 0.01f).depthMeters, 0.1f))
+
+        // R112-9: dispersion spreads the channels (trunk:
+        // dispersionSpreadsChannels) — P 0.5 gives (1.5, 1, 0.5).
+        run {
+            val r = plan(dispersion = 0.5f)
+            c112("dispersion spreads channels: P 0.5 -> dispersion 0.5, scales (1.5, 1, 0.5)",
+                approx(r.dispersion, 0.5f) &&
+                    vecEqual(r.channelScales, floatArrayOf(1.5f, 1f, 0.5f)))
+        }
+
+        // R112-10: dispersion clamped to the spec range 0–1 (trunk:
+        // dispersionClampedToSpecRange).
+        run {
+            val hi = plan(dispersion = 2f)
+            val lo = plan(dispersion = -0.5f)
+            c112("dispersion clamped to 0-1: P2 -> 1 with scales (2, 1, 0), P-0.5 -> 0 with scales (1, 1, 1)",
+                approx(hi.dispersion, 1f) &&
+                    vecEqual(hi.channelScales, floatArrayOf(2f, 1f, 0f)) &&
+                    approx(lo.dispersion, 0f) &&
+                    vecEqual(lo.channelScales, floatArrayOf(1f, 1f, 1f)))
+        }
+
+        // R112-11: end-to-end feed — description a0.04 b0.2 Ri D2.5 P0.5
+        // parses, resolves through resolveParams (description over
+        // EEP), and the resolver returns the IOR plan with the live
+        // eye side (D112-2); an empty description resolves to the EEP
+        // scales with the no-change defaults.
+        run {
+            val settings = WaterPrim.parseDescription("a0.04 b0.2 Ri D2.5 P0.5")
+            val params = WaterPrimRender.resolveParams(settings, Env.DEFAULT_WATER, null)
+            val above = PcWaterRefraction.resolve(
+                params.refractionAbove, params.refractionBelow,
+                params.refractionMode, params.refractionDepth, params.dispersion, false)
+            val below = PcWaterRefraction.resolve(
+                params.refractionAbove, params.refractionBelow,
+                params.refractionMode, params.refractionDepth, params.dispersion, true)
+            val plain = WaterPrimRender.resolveParams(WaterPrim.parseDescription(""), Env.DEFAULT_WATER, null)
+            val plainPlan = PcWaterRefraction.resolve(
+                plain.refractionAbove, plain.refractionBelow,
+                plain.refractionMode, plain.refractionDepth, plain.dispersion, false)
+            c112("feed chain a0.04 b0.2 Ri D2.5 P0.5 parses, resolves, plans IOR 0.04/0.2 at 2.5 m P0.5 with eta; empty description is EEP scales with SIMPLE/1.0/0/no eta",
+                approx(params.refractionAbove, 0.04f) &&
+                    approx(params.refractionBelow, 0.2f) &&
+                    params.refractionMode == RefractionMode.IOR &&
+                    approx(params.refractionDepth ?: -1f, 2.5f) &&
+                    approx(params.dispersion ?: -1f, 0.5f) &&
+                    above.mode == RefractionMode.IOR &&
+                    approx(above.offsetScale, 0.04f) &&
+                    approx(above.depthMeters, 2.5f) &&
+                    approx(above.dispersion, 0.5f) &&
+                    above.eta != null && approx(above.eta, 1f / 1.33f) &&
+                    vecEqual(above.channelScales, floatArrayOf(1.5f, 1f, 0.5f)) &&
+                    approx(below.offsetScale, 0.2f) &&
+                    approx(plain.refractionAbove, eepAbove) &&
+                    approx(plain.refractionBelow, eepBelow) &&
+                    plainPlan.mode == RefractionMode.SIMPLE &&
+                    approx(plainPlan.offsetScale, eepAbove) &&
+                    approx(plainPlan.depthMeters, 1.0f) &&
+                    approx(plainPlan.dispersion, 0f) &&
+                    plainPlan.eta == null)
+        }
+
+        // R112-12: no shader consumer yet — the lit program carries no
+        // uRefraction uniform (D112-3); the screen-sample pass is the
+        // only future consumer.
+        c112("no shader consumer yet: lit fragment shader carries no uRefraction uniform",
+            renderer().litShaderHasNoWaterRefractionConsumer())
+
+        // R112-13: the whole vector set ran (c84 V20 pattern).
+        c112("all 12 refraction vectors ran", c112Run == 12)
     }
 
     /** The persistence checks (hardening pass) — atomic settings writes,
