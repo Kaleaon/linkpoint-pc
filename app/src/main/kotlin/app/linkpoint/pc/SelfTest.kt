@@ -1576,6 +1576,9 @@ object SelfTest {
         runScriptDialogChecks()
         runWaterGlintChecks()
 
+        // Killer Frost water prims — render decision (mirror cycle 85).
+        runWaterPrimRenderChecks()
+
         // Mesh LOD policy checks live in runMeshLodChecks() below — a
         // separate function because run() hit the JVM 64 KB method limit
         // (mirror cycle 37: the HUD + script-dialog / water-glint
@@ -10991,6 +10994,257 @@ object SelfTest {
             glintRenderer.litShaderHasWaterGlintTerm())
         check("water glint: the lit shader carries the underwater surface variant (refracted fog colour + water fog + fog-density opacity + fragAlpha)",
             glintRenderer.litShaderHasWaterUnderwaterVariant())
+    }
+
+    /**
+     * Killer Frost water prims — render decision (mirror cycle 85, Android
+     * WaterPrimRenderTest + WaterPrimTest). Fixture (Android parity): scale
+     * (2, 4, 1), position (10, 20, 30), identity rotation, PrimParams()
+     * defaults, mesh = PrimVolume.build(params) detail 24; idA as below;
+     * EEP = Env.DEFAULT_WATER. Tolerance 1e-4 unless stated. Feed detail
+     * is 16 (SceneRenderer's own prim-mesh detail); the V5 goldens are
+     * verified at 24, 8 and 16 (D-W5).
+     */
+    private fun runWaterPrimRenderChecks() {
+        fun closeF(a: Float, b: Float, eps: Float = 1e-4f) = abs(a - b) < eps
+        fun closeArrF(a: FloatArray, b: FloatArray, eps: Float = 1e-4f) =
+            a.size == b.size && a.indices.all { closeF(a[it], b[it], eps) }
+        val idA = Uuid.fromString("11111111-2222-3333-4444-555555555555")
+        val idB = Uuid.fromString("22222222-3333-4444-5555-666666666666")
+        val eep = Env.DEFAULT_WATER
+        fun boxObj(
+            scale: Vec3 = Vec3(2f, 4f, 1f),
+            rotation: Quat = Quat.IDENTITY,
+            params: PrimParams = PrimParams(),
+        ) = SimObject(
+            localId = 1, fullId = idA, scale = scale,
+            position = Vec3(10f, 20f, 30f), rotation = rotation, params = params,
+        )
+        val mesh24 = PrimVolume.build(PrimParams())
+        val obj = boxObj()
+
+        // ---- render decision (V1–V13) ----
+        check("water prim V1: default PrimParams() is an untortured box",
+            WaterPrimRender.isUntorturedBox(PrimParams()))
+        check("water prim V2: twist / taper / hollow / round profile / circle path are all tortured",
+            !WaterPrimRender.isUntorturedBox(PrimParams(twist = 0.5f)) &&
+                !WaterPrimRender.isUntorturedBox(PrimParams(taperX = 0.5f)) &&
+                !WaterPrimRender.isUntorturedBox(PrimParams(profileHollow = 0.5f)) &&
+                !WaterPrimRender.isUntorturedBox(PrimParams(profileCurve = 0)) &&
+                !WaterPrimRender.isUntorturedBox(PrimParams(pathCurve = 0x20)))
+        check("water prim V3: identity and 45° yaw are yaw-only; x/y-tilted quats are not",
+            WaterPrimRender.isYawOnly(Quat.IDENTITY) &&
+                WaterPrimRender.isYawOnly(Quat.aroundZ((kotlin.math.PI / 4).toFloat())) &&
+                !WaterPrimRender.isYawOnly(Quat(0.1f, 0f, 0f, 0.995f)) &&
+                !WaterPrimRender.isYawOnly(Quat(0f, 0.1f, 0f, 0.995f)))
+        check("water prim V4: the box surface is the top face only",
+            WaterPrimRender.surfaceFaceIndices(mesh24, obj.scale) == listOf(0))
+        val plan5 = WaterPrimRender.planFor(obj, WaterPrim.parseDescription(""), mesh24, eep)
+        check("water prim V5: empty description → Water, surface [0], level 30.5, finite box [9, 18, 29.5, 11, 22, 30.5], not flexible",
+            plan5 is WaterPrimRender.Plan.Water && plan5.surfaceFaceIndices == listOf(0) &&
+                closeF(plan5.waterLevel, 30.5f) && plan5.isFiniteBox &&
+                plan5.boxBounds?.let { closeArrF(it, floatArrayOf(9f, 18f, 29.5f, 11f, 22f, 30.5f)) } == true &&
+                !plan5.isFlexible)
+        val yawObj = boxObj(rotation = Quat.aroundZ((kotlin.math.PI / 4).toFloat()))
+        val plan6 = WaterPrimRender.planFor(yawObj, WaterPrim.parseDescription(""), mesh24, eep)
+        val diag = (3.0 / kotlin.math.sqrt(2.0)).toFloat()
+        check("water prim V6: 45° yaw stays finite with the same level; bounds widen to 10 ± 3/√2",
+            plan6 is WaterPrimRender.Plan.Water && closeF(plan6.waterLevel, 30.5f) && plan6.isFiniteBox &&
+                plan6.boxBounds?.let {
+                    closeF(it[0], 10f - diag) && closeF(it[3], 10f + diag) &&
+                        closeF(it[1], 20f - diag) && closeF(it[4], 20f + diag) &&
+                        closeF(it[2], 29.5f) && closeF(it[5], 30.5f)
+                } == true)
+        val pitchObj = boxObj(rotation = Quat(0.25881905f, 0f, 0f, 0.9659258f))
+        val plan7 = WaterPrimRender.planFor(pitchObj, WaterPrim.parseDescription(""), mesh24, eep)
+        check("water prim V7: 30° pitch about X is still water with surface [0], but not finite (no box bounds)",
+            plan7 is WaterPrimRender.Plan.Water && plan7.surfaceFaceIndices == listOf(0) &&
+                !plan7.isFiniteBox && plan7.boxBounds == null)
+        val cylObj = boxObj(params = PrimParams(profileCurve = 0))
+        val cylMesh = PrimVolume.build(PrimParams(profileCurve = 0))
+        val plan8 = WaterPrimRender.planFor(cylObj, WaterPrim.parseDescription(""), cylMesh, eep)
+        check("water prim V8: cylinder surface is the top face only, level 30.5, not a finite box",
+            WaterPrimRender.surfaceFaceIndices(cylMesh, cylObj.scale) == listOf(0) &&
+                plan8 is WaterPrimRender.Plan.Water && closeF(plan8.waterLevel, 30.5f) && !plan8.isFiniteBox)
+        val flatObj = boxObj(scale = Vec3(20f, 20f, 0.1f))
+        val plan9 = WaterPrimRender.planFor(flatObj, WaterPrim.parseDescription(""), mesh24, eep)
+        check("water prim V9: flat wide box keeps the top face (inverse-transpose), level 30.05",
+            WaterPrimRender.surfaceFaceIndices(mesh24, flatObj.scale) == listOf(0) &&
+                plan9 is WaterPrimRender.Plan.Water && closeF(plan9.waterLevel, 30.05f))
+        check("water prim V10: \"d xp k2.5\" → Displacer(PRIMS, 2.5)",
+            WaterPrimRender.planFor(obj, WaterPrim.parseDescription("d xp k2.5"), mesh24, eep) ==
+                WaterPrimRender.Plan.Displacer(DisplacerCut.PRIMS, 2.5f))
+        check("water prim V11: bare \"d\" → Displacer(BOTH, null)",
+            WaterPrimRender.planFor(obj, WaterPrim.parseDescription("d"), mesh24, eep) ==
+                WaterPrimRender.Plan.Displacer(DisplacerCut.BOTH, null))
+        val plan12 = WaterPrimRender.planFor(obj, WaterPrim.parseDescription(""), mesh24, eep)
+        check("water prim V12: empty description falls back to EEP (white, clarity 0.05, default normal map)",
+            plan12 is WaterPrimRender.Plan.Water &&
+                plan12.params.colour == WaterRgb(1f, 1f, 1f) &&
+                plan12.params.clarity == 0.05f &&
+                closeF(plan12.params.fogModifier, eep.fogMod.toFloat()) &&
+                closeF(plan12.params.fresnelScale, eep.fresnelScale.toFloat()) &&
+                closeF(plan12.params.fresnelOffset, eep.fresnelOffset.toFloat()) &&
+                closeF(plan12.params.refractionAbove, eep.scaleAbove.toFloat()) &&
+                closeF(plan12.params.refractionBelow, eep.scaleBelow.toFloat()) &&
+                closeF(plan12.params.blurMultiplier, eep.blurMultiplier.toFloat()) &&
+                plan12.params.normalMapId == WaterPrim.DEFAULT_NORMAL_MAP &&
+                closeF(plan12.params.waveletNormalScale[0], eep.normalScale[0].toFloat()) &&
+                closeF(plan12.params.largeWaveDirection[0], eep.wave1Direction[0].toFloat()) &&
+                closeF(plan12.params.smallWaveDirection[0], eep.wave2Direction[0].toFloat()) &&
+                plan12.params.refractionMode == null && plan12.params.windSpeed == null)
+        val plan13 = WaterPrimRender.planFor(
+            obj, WaterPrim.parseDescription("w0.5,-0.3 v1.2,0.8 a0.04 b0.2 C1.5 Ri D2.5"), mesh24, eep,
+        )
+        check("water prim V13: description overrides EEP (waves, refraction, caustics, IOR, depth)",
+            plan13 is WaterPrimRender.Plan.Water &&
+                closeArrF(plan13.params.largeWaveDirection, floatArrayOf(0.5f, -0.3f)) &&
+                closeArrF(plan13.params.smallWaveDirection, floatArrayOf(1.2f, 0.8f)) &&
+                closeF(plan13.params.refractionAbove, 0.04f) &&
+                closeF(plan13.params.refractionBelow, 0.2f) &&
+                plan13.params.caustics == 1.5f &&
+                plan13.params.refractionMode == RefractionMode.IOR &&
+                plan13.params.refractionDepth == 2.5f)
+        // D-W5: the V5 goldens hold at the feed detail (16) and the detail-8 precedent too.
+        val mesh8 = PrimVolume.build(PrimParams(), 8)
+        val mesh16 = PrimVolume.build(PrimParams(), 16)
+        check("water prim D-W5: V5 goldens hold at detail 8 and at the feed detail 16",
+            WaterPrimRender.planFor(obj, WaterPrim.parseDescription(""), mesh8, eep).let {
+                it is WaterPrimRender.Plan.Water && it.surfaceFaceIndices == listOf(0) &&
+                    closeF(it.waterLevel, 30.5f) && it.isFiniteBox
+            } && WaterPrimRender.planFor(obj, WaterPrim.parseDescription(""), mesh16, eep).let {
+                it is WaterPrimRender.Plan.Water && it.surfaceFaceIndices == listOf(0) &&
+                    closeF(it.waterLevel, 30.5f) && it.isFiniteBox
+            })
+
+        // ---- parser (P1–P12) ----
+        check("water prim P1: exactly one U+2800 (trimmed) is the marker; null / empty / two / marker+text / other text are not",
+            WaterPrim.isWaterMarker("\u2800") && WaterPrim.isWaterMarker("  \u2800  ") &&
+                !WaterPrim.isWaterMarker(null) && !WaterPrim.isWaterMarker("") &&
+                !WaterPrim.isWaterMarker("\u2800\u2800") && !WaterPrim.isWaterMarker("\u2800 water") &&
+                !WaterPrim.isWaterMarker("water"))
+        check("water prim P2: the spec example parses (waves, refraction, caustics)",
+            WaterPrim.parseDescription("w0.5,-0.3 v1.2,0.8 a0.04 b0.2 C1.5") ==
+                WaterPrimSettings(
+                    largeWaveDirection = floatArrayOf(0.5f, -0.3f),
+                    smallWaveDirection = floatArrayOf(1.2f, 0.8f),
+                    refractionAbove = 0.04f, refractionBelow = 0.2f, caustics = 1.5f,
+                ))
+        check("water prim P3: empty description is plain water (defaults, all nulls)",
+            WaterPrim.parseDescription("") == WaterPrimSettings() &&
+                WaterPrim.parseDescription("   ") == WaterPrimSettings())
+        check("water prim P4: all keys parse (wind rotation 370 wraps to 10)",
+            WaterPrim.parseDescription(
+                "d xr k2.5 u3.5 n1,2,3 w-4,5 v6,-7 r0.25,0.75 a1.5 b2.5 l-0.25 " +
+                    "m11111111-2222-3333-4444-555555555555 Ri D12.5 P0.5 W25 O370 T0.75 S2 C8 V1 Y0 U1",
+            ) == WaterPrimSettings(
+                isDisplacer = true, displacerCut = DisplacerCut.REGION, wakeStrength = 2.5f,
+                underwaterFogModifier = 3.5f, waveletNormalScale = floatArrayOf(1f, 2f, 3f),
+                largeWaveDirection = floatArrayOf(-4f, 5f), smallWaveDirection = floatArrayOf(6f, -7f),
+                fresnel = floatArrayOf(0.25f, 0.75f), refractionAbove = 1.5f, refractionBelow = 2.5f,
+                blurMultiplier = -0.25f, normalMapId = idA, refractionMode = RefractionMode.IOR,
+                refractionDepth = 12.5f, dispersion = 0.5f, windSpeed = 25f, windRotation = 10f,
+                turbulence = 0.75f, timeScale = 2f, caustics = 8f, volumetricLighting = true,
+                dynamicWaves = false, underwaterEffect = true,
+            ))
+        check("water prim P5: displacer cut variants (xr / xp / xrp / x0; bad x ignored)",
+            WaterPrim.parseDescription("xr").displacerCut == DisplacerCut.REGION &&
+                WaterPrim.parseDescription("xp").displacerCut == DisplacerCut.PRIMS &&
+                WaterPrim.parseDescription("xrp").displacerCut == DisplacerCut.BOTH &&
+                WaterPrim.parseDescription("x0").displacerCut == DisplacerCut.NONE &&
+                WaterPrim.parseDescription("xq").displacerCut == DisplacerCut.BOTH)
+        check("water prim P6: unknown keys, bad floats, bad vectors, bad UUID, bad booleans and empty values leave settings unchanged",
+            WaterPrim.parseDescription("z9 kabc w1 v1,2,3 mnope V2 Yx u a b k") == WaterPrimSettings())
+        check("water prim P7: the removed old keys c / f / t / q change nothing",
+            WaterPrim.parseDescription("c1 f2 t3 q4") == WaterPrimSettings())
+        check("water prim P8: out-of-range values clamp to the spec boundaries",
+            WaterPrim.parseDescription("k99").wakeStrength == 10f &&
+                WaterPrim.parseDescription("k-5").wakeStrength == 0f &&
+                WaterPrim.parseDescription("u99").underwaterFogModifier == 20f &&
+                WaterPrim.parseDescription("u-1").underwaterFogModifier == 0f &&
+                WaterPrim.parseDescription("n99,99,99").waveletNormalScale?.contentEquals(floatArrayOf(10f, 10f, 10f)) == true &&
+                WaterPrim.parseDescription("n-1,-2,-3").waveletNormalScale?.contentEquals(floatArrayOf(0f, 0f, 0f)) == true &&
+                WaterPrim.parseDescription("w99,-99").largeWaveDirection?.contentEquals(floatArrayOf(20f, -20f)) == true &&
+                WaterPrim.parseDescription("v-99,99").smallWaveDirection?.contentEquals(floatArrayOf(-20f, 20f)) == true &&
+                WaterPrim.parseDescription("r2,3").fresnel?.contentEquals(floatArrayOf(1f, 1f)) == true &&
+                WaterPrim.parseDescription("r-1,-2").fresnel?.contentEquals(floatArrayOf(0f, 0f)) == true &&
+                WaterPrim.parseDescription("a99").refractionAbove == 3f &&
+                WaterPrim.parseDescription("b-1").refractionBelow == 0f &&
+                WaterPrim.parseDescription("l99").blurMultiplier == 0.5f &&
+                WaterPrim.parseDescription("l-99").blurMultiplier == -0.5f &&
+                WaterPrim.parseDescription("D0").refractionDepth == 0.1f &&
+                WaterPrim.parseDescription("D99").refractionDepth == 50f &&
+                WaterPrim.parseDescription("P9").dispersion == 1f &&
+                WaterPrim.parseDescription("T-1").turbulence == 0f &&
+                WaterPrim.parseDescription("W0").windSpeed == 0.1f &&
+                WaterPrim.parseDescription("W99").windSpeed == 50f &&
+                WaterPrim.parseDescription("S99").timeScale == 4f &&
+                WaterPrim.parseDescription("C99").caustics == 10f)
+        check("water prim P9: wind rotation wraps to 0–360",
+            WaterPrim.parseDescription("O-10").windRotation == 350f &&
+                WaterPrim.parseDescription("O720").windRotation == 0f &&
+                WaterPrim.parseDescription("O360").windRotation == 0f)
+        check("water prim P10: the last token wins for a key; token order does not matter",
+            WaterPrim.parseDescription("k1 k5").wakeStrength == 5f &&
+                WaterPrim.parseDescription("k5 w1,2") == WaterPrim.parseDescription("w1,2 k5"))
+        check("water prim P11: R modes (Ri / Rs); a displacer needs the bare d token",
+            WaterPrim.parseDescription("Ri").refractionMode == RefractionMode.IOR &&
+                WaterPrim.parseDescription("Rs").refractionMode == RefractionMode.SIMPLE &&
+                !WaterPrim.parseDescription("dx").isDisplacer)
+        check("water prim P12: clarity/fog formulas and the 0.5 surface-face boundary",
+            WaterPrim.clarityFromFaceAlpha(1f) == 0.05f &&
+                WaterPrim.clarityFromFaceAlpha(0f) == 12.5f &&
+                closeF(
+                    WaterPrim.fogDensityFromClarity(12.5f),
+                    (-1.0 / (12.5 * kotlin.math.ln(0.98))).toFloat(),
+                ) &&
+                !WaterPrim.isSurfaceFace(0.5f) && WaterPrim.isSurfaceFace(0.5001f))
+
+        // ---- tracker (T1–T6) ----
+        check("water prim T1: fetch once per appearance (markFetched, then None)",
+            run {
+                val t = WaterPrimTracker()
+                val first = t.note(idA, true, true) == WaterPrimTracker.Event.Fetch(idA)
+                t.markFetched(idA)
+                val second = t.note(idA, true, true) == WaterPrimTracker.Event.None
+                val third = t.note(idA, true, true) == WaterPrimTracker.Event.None
+                first && second && third
+            })
+        check("water prim T2: refetch after the marker clears",
+            run {
+                val t = WaterPrimTracker()
+                val first = t.note(idA, true, true) == WaterPrimTracker.Event.Fetch(idA)
+                t.markFetched(idA)
+                val cleared = t.note(idA, false, true) == WaterPrimTracker.Event.Clear(idA)
+                val again = t.note(idA, true, true) == WaterPrimTracker.Event.Fetch(idA)
+                first && cleared && again
+            })
+        check("water prim T3: attachments / avatars / null ids never fetch",
+            run {
+                val t = WaterPrimTracker()
+                t.note(idA, true, false) == WaterPrimTracker.Event.None &&
+                    t.note(idA, false, false) == WaterPrimTracker.Event.None &&
+                    t.note(null, true, true) == WaterPrimTracker.Event.None
+            })
+        check("water prim T4: Clear only fires for a marked id",
+            WaterPrimTracker().note(idA, false, true) == WaterPrimTracker.Event.None)
+        check("water prim T5: an unlaunched fetch stays pending (re-offered)",
+            run {
+                val t = WaterPrimTracker()
+                t.note(idA, true, true) == WaterPrimTracker.Event.Fetch(idA) &&
+                    t.note(idA, true, true) == WaterPrimTracker.Event.Fetch(idA)
+            })
+        check("water prim T6: prune drops departed objects; markedCount follows",
+            run {
+                val t = WaterPrimTracker()
+                t.note(idA, true, true)
+                t.markFetched(idA)
+                t.note(idB, true, true)
+                t.markFetched(idB)
+                val before = t.markedCount == 2
+                t.prune(setOf(idA))
+                before && t.markedCount == 1 && t.isMarked(idA) && !t.isMarked(idB)
+            })
     }
 
 

@@ -20,6 +20,7 @@ import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import org.lwjgl.opengl.GL
 import org.lwjgl.opengl.awt.AWTGLCanvas
 import org.lwjgl.opengl.awt.GLData
@@ -151,6 +152,14 @@ class View3DPanel(
         sculptPeek = { sculptFetcher.peek(it) },
         onError = { noteRenderError(it) },
         mediaPlayback = mediaPlayback,
+        // Killer Frost water prims (mirror cycle 85): the tracker offers
+        // one description fetch per marker appearance; the session's
+        // requestObjectProperties sends it (dedup + in-flight cap in
+        // the base) and the answer lands in propertiesStore, where the
+        // renderer feed picks the description up on the next frame.
+        // Failures (not connected, timeout) are swallowed — the prim
+        // simply stays plan-less and renders normally.
+        waterPrimFetch = { id -> scope.launch { runCatching { session.requestObjectProperties(listOf(id)) } } },
     )
 
     /**

@@ -60,6 +60,14 @@ class SceneRenderer(
      * draws every face diffuse-only, exactly as before.
      */
     private val mediaPlayback: MediaPlaybackSession? = null,
+    /**
+     * Killer Frost water prims (mirror cycle 85): the description fetch
+     * the tracker offers — the panel wires it to
+     * `session.requestObjectProperties`. Null in the SelfTest
+     * constructions (no session there); the tracker then re-offers the
+     * fetch every frame instead of dropping it.
+     */
+    private val waterPrimFetch: ((Uuid) -> Unit)? = null,
 ) {
     // ---- GL resources (render thread only) ----
     private var litProg = 0
@@ -111,6 +119,21 @@ class SceneRenderer(
     private class Item(val obj: SimObject, val pos: Vec3, val rot: Quat)
     private var items: List<Item> = emptyList()
     private var itemsVersion = -1L
+
+    // ---- Killer Frost water prims (mirror cycle 85) ----
+    /**
+     * The marker tracker + plan cache. The §4.3 draw step (hide marked
+     * faces + draw water on the surface faces) reads the cache — it is
+     * SPECIFIED, NOT BUILT. The feed runs every frame in
+     * [refreshWaterPrimPlans], not inside the version-gated
+     * [refreshItems]: a description arriving in `propertiesStore` does
+     * not bump the scene version. Plan meshes are built at
+     * [WATER_PRIM_PLAN_MESH_DETAIL] (16) — the detail the renderer
+     * itself builds prim meshes at — so the plan matches what the
+     * renderer draws (D-W5).
+     */
+    private val waterPrimTracker = WaterPrimTracker()
+    private val waterPrimPlans = WaterPrimPlanCache()
 
     // ---- HUD attachments (HUD contract §§2–4) ----
     /**
@@ -923,6 +946,11 @@ class SceneRenderer(
         val eye = camera.eye()
 
         refreshItems(session, camera)
+        // Killer Frost water prims (mirror cycle 85): the plan feed runs
+        // every frame — a description landing in propertiesStore does not
+        // bump the scene version, so the version-gated refreshItems above
+        // would never see it.
+        refreshWaterPrimPlans(session, env.water)
         // Punctual lights (E-3, non-deferred): the bridge renderer is the
         // forward path, so the non-deferred cap (closest 6) and the
         // non-deferred max_dist (min of far clip and 80 m) apply. The
@@ -1115,6 +1143,60 @@ class SceneRenderer(
         // (SimObject.hasLight) — the parameters are not decoded yet, so
         // this count is the honest live signal, not a light count.
         lightObjects = items.count { it.obj.hasLight }
+    }
+
+    /**
+     * Killer Frost water prims — the plan feed (mirror cycle 85, spec §5
+     * step 6): per drawn object, note the U+2800 marker in `obj.text`
+     * (T85: `SimObject.text` IS the hover-text channel), offer the
+     * description fetch once per marker appearance through
+     * [waterPrimFetch] (the panel's `requestObjectProperties` call), and
+     * once the description has landed in `propertiesStore`, parse it and
+     * cache the [WaterPrimRender.planFor] result at the item's world
+     * transform (the linkset chain is already resolved in [Item.pos] /
+     * [Item.rot]). Marked prims with no description yet stay plan-less
+     * and render normally; a dropped marker clears the cached plan.
+     * Avatars and attachments never enter the feed. A later description
+     * change does not invalidate the cached plan — the marker must
+     * toggle (tracker re-fetch) for a re-plan.
+     */
+    private fun refreshWaterPrimPlans(session: ViewerSession, eepWater: Water) {
+        val presentFull = HashSet<Uuid>()
+        val presentLocal = HashSet<Long>()
+        for (item in items) {
+            val o = item.obj
+            val fullId = o.fullId ?: continue
+            presentFull += fullId
+            presentLocal += o.localId
+            val isInWorld = !o.isAvatar && !session.scene.isAttachment(o)
+            when (val event = waterPrimTracker.note(fullId, WaterPrim.isWaterMarker(o.text), isInWorld)) {
+                is WaterPrimTracker.Event.Fetch -> {
+                    // The fetch "goes out" when the callback is invoked:
+                    // the panel launches requestObjectProperties at once
+                    // (no batch bound on this bridge), so mark it fetched
+                    // here. With no callback wired (SelfTest), leave it
+                    // pending — the tracker re-offers it next frame.
+                    val fetch = waterPrimFetch
+                    if (fetch != null) {
+                        fetch(event.objectId)
+                        waterPrimTracker.markFetched(event.objectId)
+                    }
+                }
+                is WaterPrimTracker.Event.Clear -> waterPrimPlans.remove(o.localId)
+                is WaterPrimTracker.Event.None -> {}
+            }
+            if (waterPrimTracker.isMarked(fullId) && waterPrimPlans.planFor(o.localId) == null) {
+                val description = session.propertiesStore[fullId]?.description ?: continue
+                val settings = WaterPrim.parseDescription(description)
+                val mesh = PrimVolume.build(o.params, WATER_PRIM_PLAN_MESH_DETAIL)
+                waterPrimPlans.put(
+                    o.localId,
+                    WaterPrimRender.planFor(o, settings, mesh, eepWater, item.pos, item.rot),
+                )
+            }
+        }
+        waterPrimTracker.prune(presentFull)
+        waterPrimPlans.prune(presentLocal)
     }
 
     /**
@@ -1882,6 +1964,13 @@ class SceneRenderer(
         const val MAX_DRAW_OBJECTS = 2500
         /** Far plane of the frame's projection — also the E-3 far clip for nearby-light selection. */
         const val FAR_CLIP = 1200f
+        /**
+         * Killer Frost water prims (mirror cycle 85, D-W5): the detail
+         * the plan feed builds prim meshes at — the detail the renderer
+         * itself builds prim meshes at, so the plan matches what the
+         * renderer draws. Vectors verify the V5 goldens at 24, 8 and 16.
+         */
+        const val WATER_PRIM_PLAN_MESH_DETAIL = 16
 
         /** Hard-coded sky/water/light used when environment sampling fails; see [sampleEnvironment]. */
         val FALLBACK_ENV: EnvSample = EnvSample(Env.DEFAULT_SKY, Env.DEFAULT_WATER, Env.skyState(Env.DEFAULT_SKY), estimated = true)
