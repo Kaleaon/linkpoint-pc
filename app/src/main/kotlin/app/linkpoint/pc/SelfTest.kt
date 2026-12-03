@@ -2296,6 +2296,7 @@ object SelfTest {
         // the description → params → resolver integration. Same 64 KB
         // reason for a separate function.
         runMirrorCycle94WindChecks()
+        runMirrorCycle95ScrollChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
@@ -14519,6 +14520,154 @@ object SelfTest {
 
         // C94-12: the whole vector set ran (c84 V20 pattern).
         c94("all 11 wind vectors ran", c94Run == 11)
+    }
+
+    private fun runMirrorCycle95ScrollChecks() {
+        // Local counter: every C95 check goes through this wrapper so the
+        // final check can prove the whole vector set ran (c84 V20 pattern).
+        var c95Run = 0
+        fun c95(name: String, ok: Boolean, detail: String = "") {
+            c95Run++
+            check("water prim c95-$c95Run: $name", ok, detail)
+        }
+
+        // ---- uWaveDir uniforms + normal-map scroll vs Android 1e424b26 ----
+        // The trunk consumer vectors (the cycle-94 resolver is already
+        // transliterated as C94-1..C94-10 — this cycle pins the CONSUMER:
+        // the scroll offsets from PcWaterPrimScroll, the S/W/O keys
+        // carried into them, and the lit-program shader text). Same 64 KB
+        // reason for a separate function.
+        val identity = Quat.IDENTITY
+        val yaw90 = Quat.aroundZ((kotlin.math.PI / 2).toFloat())
+        fun dirsEqual(a: FloatArray, b: FloatArray, eps: Float = 1e-6f): Boolean {
+            if (a.size != b.size) return false
+            for (i in a.indices) if (kotlin.math.abs(a[i] - b[i]) > eps) return false
+            return true
+        }
+        fun approx(a: Float, b: Float, eps: Float = 1e-6f) = kotlin.math.abs(a - b) <= eps
+
+        // C95-1: scroll rate doubles at W=2 (trunk consumer vector).
+        run {
+            val w1 = PcWaterPrimWind.resolve(floatArrayOf(1f, 0f), floatArrayOf(0f, 1f), identity, 1f, null, null)
+            val w2 = PcWaterPrimWind.resolve(floatArrayOf(1f, 0f), floatArrayOf(0f, 1f), identity, 2f, null, null)
+            val s1 = PcWaterPrimScroll.scrollOffsets(0f, 0f, 10f, w1.largeDirection, w1.smallDirection)
+            val s2 = PcWaterPrimScroll.scrollOffsets(0f, 0f, 10f, w2.largeDirection, w2.smallDirection)
+            c95("wind speed doubles the scroll rate: W=2 offsets are 2x W=1 (bigWave 0.55 vs 0.275, littleA 1.3 vs 0.65, littleB 1.0 vs 0.5)",
+                approx(s2.bigWave[0], 2f * s1.bigWave[0]) && approx(s2.bigWave[0], 0.55f) &&
+                    approx(s2.littleA[1], 2f * s1.littleA[1]) && approx(s2.littleA[1], 1.3f) &&
+                    approx(s2.littleB[0], 2f * s1.littleB[0]) && approx(s2.littleB[0], 1f))
+        }
+
+        // C95-2: O rotates the scroll direction (trunk consumer vector).
+        run {
+            val flat = PcWaterPrimWind.resolve(floatArrayOf(1f, 0f), floatArrayOf(0f, 1f), identity, null, null, null)
+            val turned = PcWaterPrimWind.resolve(floatArrayOf(1f, 0f), floatArrayOf(0f, 1f), identity, null, 90f, null)
+            val s0 = PcWaterPrimScroll.scrollOffsets(0f, 0f, 10f, flat.largeDirection, flat.smallDirection)
+            val s90 = PcWaterPrimScroll.scrollOffsets(0f, 0f, 10f, turned.largeDirection, turned.smallDirection)
+            c95("wind rotation 90 turns the scroll direction 90 CCW: bigWave (0.275,0) -> (0,0.275), littleA (0,0.65) -> (-0.65,0)",
+                dirsEqual(s0.bigWave, floatArrayOf(0.275f, 0f)) &&
+                    dirsEqual(s90.bigWave, floatArrayOf(0f, 0.275f)) &&
+                    dirsEqual(s0.littleA, floatArrayOf(0f, 0.65f)) &&
+                    dirsEqual(s90.littleA, floatArrayOf(-0.65f, 0f)))
+        }
+
+        // C95-3: S=0 freezes the scroll (trunk consumer vector).
+        run {
+            val frozen = PcWaterPrimScroll.scrollOffsets(10f, 20f, PcWaterPrimWind.scaledTime(10f, 0f), floatArrayOf(1f, 0f), floatArrayOf(0f, 1f))
+            c95("time scale 0 freezes the scroll: offsets equal the unscrolled base coords",
+                approx(PcWaterPrimWind.scaledTime(10f, 0f), 0f) &&
+                    dirsEqual(frozen.bigWave, floatArrayOf(0.4f, 0.8f)) &&
+                    dirsEqual(frozen.littleA, floatArrayOf(4.5f, 18f)) &&
+                    dirsEqual(frozen.littleB, floatArrayOf(1f, 4f)))
+        }
+
+        // C95-4: missing keys reproduce today's values (trunk consumer vector).
+        run {
+            val missing = PcWaterPrimWind.resolve(floatArrayOf(1f, 0.3f), floatArrayOf(0.4f, 0.75f), identity, null, null, null)
+            val explicit = PcWaterPrimWind.resolve(floatArrayOf(1f, 0.3f), floatArrayOf(0.4f, 0.75f), identity, 1f, 0f, 1f)
+            val tMissing = PcWaterPrimWind.scaledTime(10f, null)
+            val sMissing = PcWaterPrimScroll.scrollOffsets(100f, 50f, tMissing, missing.largeDirection, missing.smallDirection)
+            val sExplicit = PcWaterPrimScroll.scrollOffsets(100f, 50f, 10f, explicit.largeDirection, explicit.smallDirection)
+            c95("missing keys reproduce today's values: no-key scroll equals explicit-defaults scroll, uTime is the raw frame time",
+                approx(tMissing, 10f) &&
+                    dirsEqual(sMissing.bigWave, sExplicit.bigWave) &&
+                    dirsEqual(sMissing.littleA, sExplicit.littleA) &&
+                    dirsEqual(sMissing.littleB, sExplicit.littleB) &&
+                    dirsEqual(sMissing.bigWave, floatArrayOf(4.275f, 2.0825f)) &&
+                    dirsEqual(sMissing.littleA, floatArrayOf(45.26f, 45.4875f)) &&
+                    dirsEqual(sMissing.littleB, floatArrayOf(10.5f, 10.15f)))
+        }
+
+        // C95-5: analytic fallback untouched (trunk consumer vector).
+        run {
+            c95("analytic fallback untouched: gate off keeps the flat normal + wake slope, displacer hook still pins the shape",
+                SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+                    .litShaderHasDisplacerCutTerm())
+        }
+
+        // C95-6: uTime still S-scaled in the scroll (trunk consumer vector).
+        run {
+            val dirs = PcWaterPrimWind.resolve(floatArrayOf(1f, 0f), floatArrayOf(0f, 1f), identity, null, null, null)
+            val s1 = PcWaterPrimScroll.scrollOffsets(0f, 0f, PcWaterPrimWind.scaledTime(10f, 1f), dirs.largeDirection, dirs.smallDirection)
+            val s2 = PcWaterPrimScroll.scrollOffsets(0f, 0f, PcWaterPrimWind.scaledTime(10f, 2f), dirs.largeDirection, dirs.smallDirection)
+            val sh = PcWaterPrimScroll.scrollOffsets(0f, 0f, PcWaterPrimWind.scaledTime(10f, 0.5f), dirs.largeDirection, dirs.smallDirection)
+            c95("uTime stays S-scaled in the scroll: S=2 doubles the scroll delta, S=0.5 halves it",
+                approx(s2.bigWave[0], 2f * s1.bigWave[0]) && approx(s2.bigWave[0], 0.55f) &&
+                    approx(sh.bigWave[0], 0.5f * s1.bigWave[0]) && approx(sh.bigWave[0], 0.1375f))
+        }
+
+        // C95-7: scroll coefficients pinned against the trunk .mat (D95-1).
+        run {
+            val s = PcWaterPrimScroll.scrollOffsets(10f, 20f, 4f, floatArrayOf(1f, 0f), floatArrayOf(0f, 1f))
+            c95("scroll coefficients are the trunk .mat's: t=uTime*0.5, bigWave (0.51,0.8), littleA (4.5,18.26), littleB (1.2,4.0)",
+                dirsEqual(s.bigWave, floatArrayOf(0.51f, 0.8f)) &&
+                    dirsEqual(s.littleA, floatArrayOf(4.5f, 18.26f)) &&
+                    dirsEqual(s.littleB, floatArrayOf(1.2f, 4f)))
+        }
+
+        // C95-8: composition order end-to-end (D95-4, the C94-9 chain into the scroll).
+        run {
+            // Local (1, 0), yaw 90 -> world (0, 1); wind 90 -> (-1, 0); W 2 -> (-2, 0).
+            val r = PcWaterPrimWind.resolve(floatArrayOf(1f, 0f), floatArrayOf(1f, 0f), yaw90, 2f, 90f, null)
+            val s = PcWaterPrimScroll.scrollOffsets(0f, 0f, 10f, r.largeDirection, r.smallDirection)
+            c95("yaw-then-wind composes into the scroll: (-2,0) scrolls bigWave (-0.55,0), littleA (-1.3,0), littleB (-1,0)",
+                dirsEqual(s.bigWave, floatArrayOf(-0.55f, 0f)) &&
+                    dirsEqual(s.littleA, floatArrayOf(-1.3f, 0f)) &&
+                    dirsEqual(s.littleB, floatArrayOf(-1f, 0f)))
+        }
+
+        // C95-9: per-sync resolve with the live item rotation (D95-4, the C94-11 integration into the scroll).
+        run {
+            val id = Uuid.fromString("11111111-2222-3333-4444-555555555555")
+            val obj = SimObject(
+                localId = 1, fullId = id, scale = Vec3(2f, 4f, 1f),
+                position = Vec3(10f, 20f, 30f), rotation = yaw90, params = PrimParams(),
+            )
+            val mesh = PrimVolume.build(obj.params)
+            val plan = WaterPrimRender.planFor(obj, WaterPrim.parseDescription("S2 W2 O90 w1,0 v0,1"), mesh, Env.DEFAULT_WATER)
+                as WaterPrimRender.Plan.Water
+            val p = plan.params
+            val r = PcWaterPrimWind.resolve(p.largeWaveDirection, p.smallWaveDirection, obj.rotation, p.windSpeed, p.windRotation, p.timeScale)
+            val s = PcWaterPrimScroll.scrollOffsets(0f, 0f, PcWaterPrimWind.scaledTime(10f, p.timeScale), r.largeDirection, r.smallDirection)
+            c95("description S2 W2 O90 w1,0 v0,1 under yaw90 scrolls bigWave (-1.1,0), littleA (0,-2.6), littleB (-2,0) at S-scaled time",
+                approx(p.timeScale ?: -1f, 2f) &&
+                    dirsEqual(s.bigWave, floatArrayOf(-1.1f, 0f)) &&
+                    dirsEqual(s.littleA, floatArrayOf(0f, -2.6f)) &&
+                    dirsEqual(s.littleB, floatArrayOf(-2f, 0f)))
+        }
+
+        // C95-10: shader declarations (the lit program hook pins the whole scroll).
+        c95("lit shader declares the scroll uniforms and carries the three trunk scroll lines, gated, in order",
+            SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+                .litShaderHasWaterPrimNormalMapScroll())
+
+        // C95-11: single-map deviation (D95-2 — the trunk's blend-0 collapse).
+        c95("single map only: one normal-map sampler, no second map, no blend uniform, sampled exactly 3 times",
+            SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+                .litShaderHasSingleNormalMap())
+
+        // C95-12: the whole vector set ran (c84 V20 pattern).
+        c95("all 11 scroll vectors ran", c95Run == 11)
     }
 
     /** The persistence checks (hardening pass) — atomic settings writes,

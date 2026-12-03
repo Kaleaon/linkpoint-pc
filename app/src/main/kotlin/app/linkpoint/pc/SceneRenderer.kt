@@ -214,12 +214,12 @@ class SceneRenderer(
      * the footprint loop of [drawWaterPrims] — the bridge analogue of
      * the trunk `WaterPrimRenderer`'s per-sync `WaterPrimWind.resolve`
      * + `scaledTime` call. The time scale S is applied live (uTime is
-     * set from [PcWaterPrimWind.scaledTime] in the same loop); the
-     * resolved wave directions have no shader consumer yet — the bridge
-     * lit program declares no `uWaveDir` and scrolls no normal map on
-     * prim water (C94-1) — so this map records the resolution for the
-     * lit-program chunk that adds the consumer. Absent = not evaluated
-     * this frame (no footprint).
+     * set from [PcWaterPrimWind.scaledTime] in the same loop); since
+     * mirror cycle 95 the resolved wave directions ARE consumed live
+     * too — the footprint loop uploads them as the lit program's
+     * `uWaveDir1`/`uWaveDir2` uniforms and binds the prim's normal map,
+     * so the shader's normal-map scroll moves with W/O (C94-1 CLOSED).
+     * Absent = not evaluated this frame (no footprint).
      */
     private val waterPrimWind = HashMap<Long, PcWaterPrimWind.Resolved>()
     /**
@@ -772,11 +772,62 @@ class SceneRenderer(
             LIT_FRAGMENT.contains("wakeSlope += dir * (wake / 10.0) * 0.15 * falloff * sin(sd * 6.0 - time * 3.0);") &&
             LIT_FRAGMENT.contains("if (uDisplacerCount > 0.5 && displacerCut(vWorld.xy, uDisplacerRect0, uDisplacerWake0, uTime, wakeSlope)) discard;") &&
             LIT_FRAGMENT.contains("if (uDisplacerCount > 3.5 && displacerCut(vWorld.xy, uDisplacerRect3, uDisplacerWake3, uTime, wakeSlope)) discard;") &&
-            LIT_FRAGMENT.contains("vec3 n = normalize(vN + vec3(wakeSlope, 0.0));") &&
-            LIT_FRAGMENT.indexOf("uDisplacerCount > 0.5") < LIT_FRAGMENT.indexOf("vec3 n = normalize(vN") &&
+            LIT_FRAGMENT.contains("vec3 waveNormal = normalize(vN);") &&
+            LIT_FRAGMENT.contains("vec3 n = normalize(waveNormal + vec3(wakeSlope, 0.0));") &&
+            LIT_FRAGMENT.indexOf("uDisplacerCount > 0.5") < LIT_FRAGMENT.indexOf("vec3 n = normalize(waveNormal") &&
             countOccurrences(LIT_FRAGMENT, "displacerCut(") == 5 &&
             !LIT_FRAGMENT.contains("uDisplacerZ") &&
             !LIT_FRAGMENT.contains("zMin") && !LIT_FRAGMENT.contains("zMax")
+
+    /**
+     * Selftest hook: the lit fragment shader carries the prim-water
+     * normal-map scroll (mirror cycle 95, C94-1) — the trunk water.mat
+     * normal-map path: the direction + map + gate uniforms in the shader
+     * and in the lookup list, the three scrolling coordinate sets with
+     * the trunk coefficients, one map sampled three times and combined
+     * (wave1 + wave2*0.4 + wave3*0.6)*0.5, gated on the map gate with the
+     * flat fallback outside it — and no second map, no blend uniform
+     * (the trunk's blend-0 collapse, D95-2). The direction uniforms
+     * appear nowhere outside the gated branch (D95-3).
+     */
+    fun litShaderHasWaterPrimNormalMapScroll(): Boolean =
+        LIT_FRAGMENT.contains("uniform sampler2D uNormalMap") &&
+            LIT_FRAGMENT.contains("uniform float uUseNormalMap") &&
+            LIT_FRAGMENT.contains("uniform vec2 uWaveDir1") &&
+            LIT_FRAGMENT.contains("uniform vec2 uWaveDir2") &&
+            LIT_UNIFORMS.contains("uWaveDir1") &&
+            LIT_UNIFORMS.contains("uWaveDir2") &&
+            LIT_UNIFORMS.contains("uNormalMap") &&
+            LIT_UNIFORMS.contains("uUseNormalMap") &&
+            LIT_FRAGMENT.contains("if (uUseNormalMap > 0.5) {") &&
+            LIT_FRAGMENT.contains("float t = uTime * 0.5;") &&
+            LIT_FRAGMENT.contains("vec2 bigWave = vWorld.xy * vec2(0.04, 0.04) + uWaveDir1 * t * 0.055;") &&
+            LIT_FRAGMENT.contains("vec2 littleA = vWorld.xy * vec2(0.45, 0.9) + uWaveDir2 * t * 0.13;") &&
+            LIT_FRAGMENT.contains("vec2 littleB = vWorld.xy * vec2(0.1, 0.2) + uWaveDir1 * t * 0.1;") &&
+            LIT_FRAGMENT.contains("vec3 wave1 = texture2D(uNormalMap, bigWave).rgb * 2.0 - 1.0;") &&
+            LIT_FRAGMENT.contains("vec3 wave2 = texture2D(uNormalMap, littleA).rgb * 2.0 - 1.0;") &&
+            LIT_FRAGMENT.contains("vec3 wave3 = texture2D(uNormalMap, littleB).rgb * 2.0 - 1.0;") &&
+            LIT_FRAGMENT.contains("waveNormal = normalize((wave1 + wave2 * 0.4 + wave3 * 0.6) * 0.5);") &&
+            LIT_FRAGMENT.contains("vec3 waveNormal = normalize(vN);") &&
+            LIT_FRAGMENT.contains("vec3 n = normalize(waveNormal + vec3(wakeSlope, 0.0));") &&
+            !LIT_FRAGMENT.contains("uNormalMap2") &&
+            !LIT_FRAGMENT.contains("uWaterBlend") &&
+            LIT_FRAGMENT.indexOf("if (uUseNormalMap > 0.5) {") < LIT_FRAGMENT.indexOf("vec2 bigWave = ") &&
+            LIT_FRAGMENT.indexOf("vec2 littleB = ") < LIT_FRAGMENT.indexOf("vec3 n = normalize(waveNormal") &&
+            countOccurrences(LIT_FRAGMENT, "uWaveDir") == 5 &&
+            countOccurrences(LIT_FRAGMENT, "texture2D(uNormalMap") == 3
+
+    /**
+     * Selftest hook: the lit fragment shader carries exactly one normal
+     * map (mirror cycle 95, D95-2 — the trunk's blend-0 collapse): one
+     * sampler declaration, no second map, no blend uniform, sampled
+     * exactly three times (the three scrolling coordinate sets).
+     */
+    fun litShaderHasSingleNormalMap(): Boolean =
+        LIT_FRAGMENT.contains("uniform sampler2D uNormalMap") &&
+            !LIT_FRAGMENT.contains("uNormalMap2") &&
+            !LIT_FRAGMENT.contains("uWaterBlend") &&
+            countOccurrences(LIT_FRAGMENT, "texture2D(uNormalMap") == 3
 
     /**
      * Selftest hook: the lit fragment shader carries the E-5 remainder
@@ -1661,6 +1712,9 @@ class SceneRenderer(
         // open (gUnderWaterProgram), and the fog term is the alpha-pass
         // term for prim faces. Same program-state reset as the projector.
         GL20.glUniform1f(litU["uUseWaterFog"] ?: -1, 0f)
+        // Normal-map scroll (mirror cycle 95, D95-9): region water keeps
+        // the flat path — the scroll is prim-water only this cycle.
+        GL20.glUniform1f(litU["uUseNormalMap"] ?: -1, 0f)
         // PBR glint + underwater surface variant (design §6, water bullet;
         // mirror cycle 37, E-4 remainder): the trunk's EnvironmentRenderer
         // binds uRoughness / uReflectionLod / uSpecular and swaps the water
@@ -1727,10 +1781,12 @@ class SceneRenderer(
      * clarity fog density (+ the description's fog modifier), the glint
      * roughness/specular from the plan's blur multiplier, and the underwater
      * variant per prim (ray parity against the mesh plus below the level,
-     * evaluated every frame — mirror cycle 92). Wave directions,
-     * fresnel, normal scale and the normal map have no uniforms in the lit
-     * program yet — specified-not-built (F87-2 shader chunk). Displacers are
-     * tracked, not drawn; the region-water cut is the next chunk.
+     * evaluated every frame — mirror cycle 92). The wave directions ride
+     * the lit program's `uWaveDir1`/`uWaveDir2` uniforms from the per-sync
+     * resolved wind (mirror cycle 95, C94-1), and the prim's normal map
+     * scrolls on them while resident — fresnel and normal scale still
+     * have no uniforms in the lit program. Displacers are tracked, not
+     * drawn; the region-water cut is the next chunk.
      */
     private fun drawWaterPrims(
         view: Mat4, proj: Mat4,
@@ -1849,6 +1905,26 @@ class SceneRenderer(
             // water uniforms, so a displacer that moves or leaves takes
             // effect on the next sync.
             GL20.glUniform1f(litU["uTime"] ?: -1, PcWaterPrimWind.scaledTime(frameTimeSec, p.timeScale))
+            // Normal-map scroll (mirror cycle 95, C94-1 — D95-4/D95-5/
+            // D95-6): the per-sync resolved directions drive the lit
+            // program's wave-direction uniforms, and the prim's normal
+            // map (params.normalMapId — the description's `m`, else the
+            // default 822ded49-…) is requested + bound on texture unit 2
+            // (unit 0 is the diffuse sampler, unit 1 the projector
+            // sampler). Resident ⇒ the shader's scrolling normal-map
+            // branch; absent (still fetching) ⇒ the gate stays 0 and the
+            // prim draws exactly as before, flat normal + wake ripple.
+            GL20.glUniform2f(litU["uWaveDir1"] ?: -1, wind.largeDirection[0], wind.largeDirection[1])
+            GL20.glUniform2f(litU["uWaveDir2"] ?: -1, wind.smallDirection[0], wind.smallDirection[1])
+            textureRequest(p.normalMapId)
+            val normalTex = glTexture(p.normalMapId)
+            if (normalTex != null) {
+                bindTexture(2, normalTex)
+                GL20.glUniform1i(litU["uNormalMap"] ?: -1, 2)
+                GL20.glUniform1f(litU["uUseNormalMap"] ?: -1, 1f)
+            } else {
+                GL20.glUniform1f(litU["uUseNormalMap"] ?: -1, 0f)
+            }
             applyDisplacerUniforms(
                 WaterPrimRender.cutsForLevel(waterPrimDisplacerCuts.values.toList(), plan.waterLevel, DisplacerCut.PRIMS),
             )
@@ -1898,6 +1974,10 @@ class SceneRenderer(
         GL20.glUniform1f(litU["uWaterUnderwater"] ?: -1, 0f)
         GL20.glUniform1f(litU["uUseWaterFog"] ?: -1, 1f)
         GL20.glUniform1f(litU["uDisplacerCount"] ?: -1, 0f)
+        // Normal-map scroll (mirror cycle 95, D95-10): the walls are the
+        // prim's own side faces, not its water surface — the gate resets
+        // here too, so a wall never takes the footprint's scroll.
+        GL20.glUniform1f(litU["uUseNormalMap"] ?: -1, 0f)
         var wallsDrawn = 0
         for ((localId, walls) in waterPrimWalls) {
             val plan = waterPrimPlans.planFor(localId) as? WaterPrimRender.Plan.Water ?: continue
@@ -2038,10 +2118,13 @@ class SceneRenderer(
         // The water glint + underwater variant (design §6, E-4 remainder,
         // mirror cycle 37): program state persists across the water draw
         // between this pass and the next, so the object passes reset both
-        // gates — prim faces never take either branch.
+        // gates — prim faces never take either branch. The normal-map
+        // scroll gate (mirror cycle 95, D95-10) resets here too, for the
+        // same reason — the transparent pass runs after the prim water.
         GL20.glUniform1f(litU["uUseWaterGlint"] ?: -1, 0f)
         GL20.glUniform1f(litU["uWaterUnderwater"] ?: -1, 0f)
         GL20.glUniform1f(litU["uDisplacerCount"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uUseNormalMap"] ?: -1, 0f)
         GL20.glUniform1i(litU["uTex"] ?: -1, 0)
         // U-57: the visibility rank the core's decideRender consumes —
         // self = 1, visible avatars 2, 3, 4… in per-frame draw order
@@ -2617,6 +2700,11 @@ class SceneRenderer(
             "uTime", "uDisplacerCount",
             "uDisplacerRect0", "uDisplacerRect1", "uDisplacerRect2", "uDisplacerRect3",
             "uDisplacerWake0", "uDisplacerWake1", "uDisplacerWake2", "uDisplacerWake3",
+            // Normal-map scroll on prim water (Killer Frost water prims,
+            // mirror cycle 95, C94-1): the per-sync resolved wave
+            // directions + the prim's normal map, on the one lit program
+            // (drawWaterPrims sets them, everything else resets the gate).
+            "uWaveDir1", "uWaveDir2", "uNormalMap", "uUseNormalMap",
             // Analytic amblit term (design §6, E-6 remainder, mirror
             // cycle 59): the per-frame bind from Amblit.resolveBind —
             // grey (LINEAR), light direction, precomputed mix weight 1-s.
@@ -2752,6 +2840,18 @@ uniform float uDisplacerWake0;
 uniform float uDisplacerWake1;
 uniform float uDisplacerWake2;
 uniform float uDisplacerWake3;
+// Normal-map scroll on prim water (Killer Frost water prims, spec §3
+// S/W/O; mirror cycle 95, C94-1): the trunk water.mat port. The two
+// direction uniforms are the per-sync resolved wave directions
+// (prim-local → yaw → wind rotation → ×W); the map sampler is the prim's
+// normal map on texture unit 2 (unit 0 is the diffuse sampler, unit 1
+// the projector sampler); the gate is 1 while the map is resident, 0
+// while it is still fetching — the flat fallback. Only drawWaterPrims
+// sets these; drawWater, the wall loop and drawObjects reset the gate.
+uniform sampler2D uNormalMap;
+uniform float uUseNormalMap;
+uniform vec2 uWaveDir1;
+uniform vec2 uWaveDir2;
 // Analytic amblit term (design §6, E-6 remainder, mirror cycle 59):
 // the viewer's diffuse-ambient half of the (1-s)·amblit + s²·probe mix.
 // uAmblitGrey is the LINEAR per-frame grey (Amblit.resolveBind, the
@@ -2883,7 +2983,31 @@ void main() {
     if (uDisplacerCount > 1.5 && displacerCut(vWorld.xy, uDisplacerRect1, uDisplacerWake1, uTime, wakeSlope)) discard;
     if (uDisplacerCount > 2.5 && displacerCut(vWorld.xy, uDisplacerRect2, uDisplacerWake2, uTime, wakeSlope)) discard;
     if (uDisplacerCount > 3.5 && displacerCut(vWorld.xy, uDisplacerRect3, uDisplacerWake3, uTime, wakeSlope)) discard;
-    vec3 n = normalize(vN + vec3(wakeSlope, 0.0));
+    // Normal-map scroll on prim water (mirror cycle 95, C94-1 — the trunk
+    // water.mat normal-map path, D95-1/D95-2): three scrolling coordinate
+    // sets from world XY plus the resolved wave directions, one map
+    // sampled three times (the trunk binds the same map in both slots
+    // with a zero blend — the two-map form collapses to this), combined
+    // (wave1 + wave2*0.4 + wave3*0.6)*0.5. The tangent basis is the
+    // identity (tangent +X, bitangent +Y, normal +Z), so the sampled
+    // field is already world-space. Gate off, waveNormal stays the flat
+    // face normal — the analytic fallback (D95-3): the wind keys move
+    // nothing there, S still moves it through uTime in the wake ripple
+    // above. The wake slope still perturbs the one bridge normal
+    // afterwards (D-W18 — the trunk perturbs both its surface and IBL
+    // normals).
+    vec3 waveNormal = normalize(vN);
+    if (uUseNormalMap > 0.5) {
+        float t = uTime * 0.5;
+        vec2 bigWave = vWorld.xy * vec2(0.04, 0.04) + uWaveDir1 * t * 0.055;
+        vec2 littleA = vWorld.xy * vec2(0.45, 0.9) + uWaveDir2 * t * 0.13;
+        vec2 littleB = vWorld.xy * vec2(0.1, 0.2) + uWaveDir1 * t * 0.1;
+        vec3 wave1 = texture2D(uNormalMap, bigWave).rgb * 2.0 - 1.0;
+        vec3 wave2 = texture2D(uNormalMap, littleA).rgb * 2.0 - 1.0;
+        vec3 wave3 = texture2D(uNormalMap, littleB).rgb * 2.0 - 1.0;
+        waveNormal = normalize((wave1 + wave2 * 0.4 + wave3 * 0.6) * 0.5);
+    }
+    vec3 n = normalize(waveNormal + vec3(wakeSlope, 0.0));
     float diff = max(dot(n, uSunDir), 0.0);
     vec3 light = mix(uAmbient + uSunColor * diff, vec3(1.0), uFullbright);
     // Punctual lights: the legacy distance attenuation at the normalised

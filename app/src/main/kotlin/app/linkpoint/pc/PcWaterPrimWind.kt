@@ -41,11 +41,11 @@ import kotlin.math.sin
  * resolver is safe on raw floats. The bridge parser already normalises
  * O to [0, 360); cos/sin make that identical to the raw angle.
  *
- * The bridge lit program has no `uWaveDir` consumer yet (C94-1): the
- * resolved directions are stored per sync in
- * `SceneRenderer.waterPrimWind` for the lit-program chunk that adds
- * the uniforms + normal-map scroll. S is live now — the footprint
- * loop sets uTime from [scaledTime] per prim.
+ * The bridge lit program consumes the resolved directions since mirror
+ * cycle 95 (C94-1): the footprint loop uploads them as the `uWaveDir1` /
+ * `uWaveDir2` uniforms and binds the prim's normal map, so the shader's
+ * normal-map scroll moves with W/O. S is live through `uTime` (see
+ * [scaledTime]) in the same loop.
  *
  * WinUI 3 position: the native shell has no water rendering home yet —
  * this bridge piece is the parity reference. No second implementation

@@ -402,10 +402,11 @@ object WaterPrimRender {
      * water. Colour and clarity always come from face 0 (spec §2). The
      * renderer-specific keys S/W/O are consumed by the bridge per sync
      * via [PcWaterPrimWind] (time scale on uTime, wind speed/rotation on
-     * the wave directions, stored per prim for the lit-program consumer);
-     * R/D/P/T/C/V/Y pass through as-is — the lit program has no consumer
-     * for them yet, and they are recorded here so the renderer can grow
-     * into them without a second parse.
+     * the wave directions) and, since mirror cycle 95, by the lit
+     * program's `uWaveDir` uniforms + normal-map scroll; R/D/P/T/C/V/Y
+     * pass through as-is — the lit program has no consumer for them yet,
+     * and they are recorded here so the renderer can grow into them
+     * without a second parse.
      */
     data class ResolvedWaterParams(
         val colour: WaterRgb,
