@@ -11058,6 +11058,54 @@ object SelfTest {
                         PcColorContrast.contrastRatio(resolved.ink, resolved.surf) >= PcColorContrast.WCAG_AA_TEXT
                 }
             })
+        // C1 (Android 1440e2c4 parity — decFeatureChromePairingsMeetContrastAcrossMatrix):
+        // the pairings the main matrix test does not cover: accent slots as
+        // text, status tokens on elevated panel containers (surf2), the
+        // matched on-colour rule at 90% alpha, chat body text, text over
+        // translucent surfaces, and LCARS void accents. Floors mirror
+        // Android's (2.95 chrome / 4.45 text, a hair under 3.0 / 4.5 to
+        // absorb rounding). The buy-drawer (secondaryContainer 60%) and
+        // incident-strip (errorContainer 35%) pairings have no PC token
+        // analogue — the bridge has no secondary/error container tokens —
+        // and a probe of the nearest blends does NOT hold the text floor
+        // (ink vs blend(surf, sec2, 0.60) worst 2.58, vs blend(surf, err,
+        // 0.35) worst 4.42 across the matrix), so they are not asserted.
+        check("theme: Dec-feature chrome pairings meet contrast across the 24×6 matrix",
+            PcPalettes.ALL.all { pal ->
+                PcLayoutPacks.ALL.all { lay ->
+                    val c = PcTheme.resolve(pal, lay)
+                    fun ratio(a: java.awt.Color, b: java.awt.Color) = PcColorContrast.contrastRatio(a, b)
+                    // Secondary / secondary-2 serve as accent text in tool panels and sheets
+                    ratio(c.sec, c.bg) >= 2.95 && ratio(c.sec, c.surf) >= 2.95 &&
+                        ratio(c.sec2, c.bg) >= 2.95 && ratio(c.sec2, c.surf) >= 2.95 &&
+                        // Status tokens are drawn on elevated panel containers, not only bg/surf (G-T1 proof)
+                        ratio(c.ok, c.surf2) >= 2.95 && ratio(c.warn, c.surf2) >= 2.95 &&
+                        ratio(c.info, c.surf2) >= 2.95 && ratio(c.bdg, c.surf2) >= 2.95 &&
+                        // Matched on-colour (G-T2): active chip labels / panel titles at 90% alpha over surf2
+                        ratio(c.onSec, PcColorContrast.blend(c.surf2, c.sec, 0.90f)) >= 2.95 &&
+                        ratio(c.onSec2, PcColorContrast.blend(c.surf2, c.sec2, 0.90f)) >= 2.95 &&
+                        ratio(c.onErr, PcColorContrast.blend(c.surf2, c.err, 0.90f)) >= 2.95 &&
+                        ratio(c.onOk, PcColorContrast.blend(c.surf2, c.ok, 0.90f)) >= 2.95 &&
+                        ratio(c.onWarn, PcColorContrast.blend(c.surf2, c.warn, 0.90f)) >= 2.95 &&
+                        ratio(c.onInfo, PcColorContrast.blend(c.surf2, c.info, 0.90f)) >= 2.95 &&
+                        ratio(c.onBdg, PcColorContrast.blend(c.surf2, c.bdg, 0.90f)) >= 2.95 &&
+                        // Chat styles (G-T2): message-body text meets the text floor on both pane surfaces
+                        ratio(PcTheme.chatTextColor(c.info, c), c.bg) >= PcColorContrast.WCAG_AA_TEXT &&
+                        ratio(PcTheme.chatTextColor(c.info, c), c.surf) >= PcColorContrast.WCAG_AA_TEXT &&
+                        ratio(PcTheme.chatTextColor(c.ok, c), c.bg) >= PcColorContrast.WCAG_AA_TEXT &&
+                        ratio(PcTheme.chatTextColor(c.ok, c), c.surf) >= PcColorContrast.WCAG_AA_TEXT &&
+                        // Text over translucent surfaces (worst-case opaque backdrop):
+                        // session status strip (surf at 78% over bg) and picker selected tile (priC at 35% over surf)
+                        ratio(c.ink, PcColorContrast.blend(c.bg, c.surf, 0.78f)) >= 4.45 &&
+                        ratio(c.ink, PcColorContrast.blend(c.surf, c.priC, 0.35f)) >= 4.45 &&
+                        // LCARS: accent labels sit directly on the pure-black void
+                        (!lay.useVoidBackground ||
+                            (ratio(c.pri, java.awt.Color.BLACK) >= 2.95 &&
+                                ratio(c.sec, java.awt.Color.BLACK) >= 2.95 &&
+                                ratio(c.sec2, java.awt.Color.BLACK) >= 2.95 &&
+                                ratio(c.err, java.awt.Color.BLACK) >= 2.95))
+                }
+            })
         check("theme: LCARS void rule — pure-black bg for every palette, light ink swap",
             PcPalettes.ALL.all { pal ->
                 val resolved = PcTheme.resolve(pal, PcLayoutPacks.LCARS)

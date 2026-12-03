@@ -688,24 +688,33 @@ class SessionWindow(
     private val logoutButton = JButton("Log out")
     private val tabs = JTabbedPane()
 
-    // Text styles for the chat panes.
+    // Text styles for the chat panes. C1 (Android 1440e2c4 parity, G-T2):
+    // these are functions of the CURRENT theme, not fixed values — the old
+    // Color.GRAY / fixed-hex styles failed contrast on dark palettes, and a
+    // live theme switch must recolour new lines. Lines already rendered
+    // keep the colours they were rendered with. Name colours stay
+    // accessibility-owned (AccessibilityCues.chatNameColor, U-74) and are
+    // untouched here. System/history lines use ink2 (de-emphasised text);
+    // object/outgoing lines use the info/ok status tokens lifted to the
+    // 4.5 text floor by PcTheme.chatTextColor (the tokens themselves are
+    // chrome-enforced at 3.0, which is not enough for body text).
     private val normalAttrs = SimpleAttributeSet()
-    private val systemAttrs = SimpleAttributeSet().apply {
+    private fun systemAttrs() = SimpleAttributeSet().apply {
         StyleConstants.setItalic(this, true)
-        StyleConstants.setForeground(this, Color.GRAY)
+        StyleConstants.setForeground(this, PcTheme.colors.ink2)
     }
-    private val objectAttrs = SimpleAttributeSet().apply {
-        StyleConstants.setForeground(this, Color(0x1F, 0x4E, 0x79))
+    private fun objectAttrs() = SimpleAttributeSet().apply {
+        StyleConstants.setForeground(this, PcTheme.chatTextColor(PcTheme.colors.info))
     }
-    private val outgoingAttrs = SimpleAttributeSet().apply {
-        StyleConstants.setForeground(this, Color(0x1E, 0x6B, 0x2E))
+    private fun outgoingAttrs() = SimpleAttributeSet().apply {
+        StyleConstants.setForeground(this, PcTheme.chatTextColor(PcTheme.colors.ok))
     }
     // U-54: history lines — service rows, not live arrivals. Italic
-    // grey like a system line, but its own set (the [history] text
+    // ink2 like a system line, but its own set (the [history] text
     // marker carries the distinction in plain text too).
-    private val historyAttrs = SimpleAttributeSet().apply {
+    private fun historyAttrs() = SimpleAttributeSet().apply {
         StyleConstants.setItalic(this, true)
-        StyleConstants.setForeground(this, Color.GRAY)
+        StyleConstants.setForeground(this, PcTheme.colors.ink2)
     }
 
     // U-54: the transcript-consent toggle (the core's
@@ -3003,7 +3012,7 @@ class SessionWindow(
                 }
                 SwingUtilities.invokeLater {
                     statusLabel.text = text
-                    appendLocalLine(text, systemAttrs)
+                    appendLocalLine(text, systemAttrs())
                 }
             }
         }
@@ -3062,8 +3071,8 @@ class SessionWindow(
         for (entry in fresh) {
             val line = formatLocalChatLine(entry)
             val attrs = when (entry.kind) {
-                ChatKind.SYSTEM -> systemAttrs
-                ChatKind.OBJECT_IM -> objectAttrs
+                ChatKind.SYSTEM -> systemAttrs()
+                ChatKind.OBJECT_IM -> objectAttrs()
                 else -> normalAttrs
             }
             // U-74 (mirror cycle 43, spec §3): the colourblind preset
@@ -3142,7 +3151,7 @@ class SessionWindow(
             val partner = selectedPartner
             if (partner == null) {
                 imTypingLabel.text = " "
-                doc.insertString(0, "Pick a conversation, or open one by avatar UUID.\n", systemAttrs)
+                doc.insertString(0, "Pick a conversation, or open one by avatar UUID.\n", systemAttrs())
                 return
             }
             val groupIds = session.groups.value.map { it.id }.toSet()
@@ -3175,14 +3184,14 @@ class SessionWindow(
                     caps.containsKey(ChatHistoryProtocol.HISTORY_CAP)
                 val muted = session.muteStore.isMuted(partner, null, MuteFlags.TEXT_CHAT)
                 val consent = session.chatHistoryStore.transcriptConsent
-                doc.insertString(0, historyEmptyState(capsAvailable, muted, consent) + "\n", systemAttrs)
+                doc.insertString(0, historyEmptyState(capsAvailable, muted, consent) + "\n", systemAttrs())
                 return
             }
             for (entry in entries) {
                 val line = if (entry.history) formatHistoryLine(entry, loginResult.fullName)
                     else formatImLine(entry, loginResult.fullName)
-                val attrs = if (entry.history) historyAttrs
-                    else if (entry.outgoing) outgoingAttrs else normalAttrs
+                val attrs = if (entry.history) historyAttrs()
+                    else if (entry.outgoing) outgoingAttrs() else normalAttrs
                 doc.insertString(doc.length, line + "\n", attrs)
             }
             imTranscript.caretPosition = doc.length
@@ -3823,7 +3832,7 @@ class SessionWindow(
                         statusLabel.text = "Could not run macro: not connected"
                         return@invokeLater
                     }
-                    appendLocalLine(formatMacroResult(result), systemAttrs)
+                    appendLocalLine(formatMacroResult(result), systemAttrs())
                     macroConsolePanel?.appendResult(result)
                     statusLabel.text = "Macro ${result.outcome.name.lowercase()} — ${result.stepsUsed} step(s)."
                 }
@@ -3894,23 +3903,23 @@ class SessionWindow(
             doc.remove(0, doc.length)
             val group = selectedGroup
             if (group == null) {
-                doc.insertString(0, "Pick a group to see its chat.\n", systemAttrs)
+                doc.insertString(0, "Pick a group to see its chat.\n", systemAttrs())
                 return
             }
             if (group !in openGroups) {
-                doc.insertString(0, "This group's chat is not open — use Open chat to join it.\n", systemAttrs)
+                doc.insertString(0, "This group's chat is not open — use Open chat to join it.\n", systemAttrs())
                 return
             }
             val entries = groupChatEntries(session.chat.value, group)
             if (entries.isEmpty()) {
-                doc.insertString(0, "No group messages yet.\n", systemAttrs)
+                doc.insertString(0, "No group messages yet.\n", systemAttrs())
                 return
             }
             for (entry in entries) {
                 doc.insertString(
                     doc.length,
                     formatImLine(entry, loginResult.fullName) + "\n",
-                    if (entry.outgoing) outgoingAttrs else normalAttrs,
+                    if (entry.outgoing) outgoingAttrs() else normalAttrs,
                 )
             }
             groupTranscript.caretPosition = doc.length

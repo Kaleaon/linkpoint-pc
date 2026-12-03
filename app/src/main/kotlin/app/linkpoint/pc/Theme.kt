@@ -237,7 +237,8 @@ data class PcThemeColors(
     val ink: Color, val ink2: Color,
     val pri: Color, val onPri: Color, val priC: Color, val onPriC: Color,
     val sec: Color, val onSec: Color, val sec2: Color, val onSec2: Color,
-    val ok: Color, val warn: Color, val info: Color, val err: Color, val onErr: Color,
+    val ok: Color, val onOk: Color, val warn: Color, val onWarn: Color,
+    val info: Color, val onInfo: Color, val err: Color, val onErr: Color,
     val outv: Color, val bdg: Color, val onBdg: Color,
     val sky1: Color, val sky2: Color, val gnd: Color, val gnd2: Color,
     val isLight: Boolean,
@@ -271,23 +272,69 @@ object PcTheme {
         val onSec2 = PcColorContrast.bestOnColor(sec2, bg, ink)
         val err = PcColorContrast.ensureMinContrastAgainstBoth(palette.color("err"), bg, surf, PcColorContrast.WCAG_AA_TEXT)
         val onErr = PcColorContrast.bestOnColor(err, if (effectiveLight) Color.WHITE else bg, ink)
-        val ok = PcColorContrast.ensureMinContrastAgainstBoth(palette.color("ok"), bg, surf, PcColorContrast.WCAG_AA_CHROME)
-        val warn = PcColorContrast.ensureMinContrastAgainstBoth(palette.color("warn"), bg, surf, PcColorContrast.WCAG_AA_CHROME)
-        val info = PcColorContrast.ensureMinContrastAgainstBoth(palette.color("info"), bg, surf, PcColorContrast.WCAG_AA_CHROME)
-        val bdg = PcColorContrast.ensureMinContrastAgainstBoth(palette.color("bdg"), bg, surf, PcColorContrast.WCAG_AA_CHROME)
+        // C1 (Android 1440e2c4 parity): status tokens are drawn as text and
+        // accents on elevated panel containers (surf2), not only on bg/surf,
+        // so they must hold chrome contrast against this third surface too.
+        // Worst case before the fix was 1.97:1 (ok, forest × polished).
+        fun statusToken(raw: Color): Color = PcColorContrast.ensureMinContrast(
+            PcColorContrast.ensureMinContrastAgainstBoth(raw, bg, surf, PcColorContrast.WCAG_AA_CHROME),
+            surf2,
+            PcColorContrast.WCAG_AA_CHROME,
+        )
+        val ok = statusToken(palette.color("ok"))
+        val warn = statusToken(palette.color("warn"))
+        val info = statusToken(palette.color("info"))
+        val bdg = statusToken(palette.color("bdg"))
         val onBdg = PcColorContrast.bestOnColor(bdg, palette.color("onbdg"), ink)
+        val onOk = PcColorContrast.bestOnColor(ok, bg, ink)
+        val onWarn = PcColorContrast.bestOnColor(warn, bg, ink)
+        val onInfo = PcColorContrast.bestOnColor(info, bg, ink)
         val outv = if (forceVoid) PcColorContrast.blend(pri, surf2, 0.55f) else palette.color("outv")
         return PcThemeColors(
             bg = bg, surf = surf, surf2 = surf2, ink = ink, ink2 = ink2,
             pri = pri, onPri = onPri, priC = priC, onPriC = onPriC,
             sec = sec, onSec = onSec, sec2 = sec2, onSec2 = onSec2,
-            ok = ok, warn = warn, info = info, err = err, onErr = onErr,
+            ok = ok, onOk = onOk, warn = warn, onWarn = onWarn,
+            info = info, onInfo = onInfo, err = err, onErr = onErr,
             outv = outv, bdg = bdg, onBdg = onBdg,
             sky1 = palette.color("sky1"), sky2 = palette.color("sky2"),
             gnd = palette.color("gnd"), gnd2 = palette.color("gnd2"),
             isLight = effectiveLight,
         )
     }
+
+    /**
+     * The foreground token the theme pairs with [accent] when it is one of
+     * the scheme's accent slots (secondary / secondary-2 / error / ok /
+     * warn / info / badge). Falls back to onPrimary for the primary slot
+     * and any custom accent colour. Android 1440e2c4 parity
+     * (ColorScheme.onColorFor): using the matched on-colour keeps panel
+     * titles and active HUD-chip labels legible for every palette ×
+     * layout combination (onPrimary alone drops below 2.4:1 on some
+     * accents). Matched by token value, as in Android — two slots sharing
+     * a value share the result, and the primary slot is the else branch.
+     */
+    fun onColorFor(accent: Color, colors: PcThemeColors = this.colors): Color = when (accent) {
+        colors.sec -> colors.onSec
+        colors.sec2 -> colors.onSec2
+        colors.err -> colors.onErr
+        colors.ok -> colors.onOk
+        colors.warn -> colors.onWarn
+        colors.info -> colors.onInfo
+        colors.bdg -> colors.onBdg
+        else -> colors.onPri
+    }
+
+    /**
+     * Text-floor version of a chrome token for message-body text (the
+     * bridge's chat styles). The token itself is chrome-enforced at 3.0
+     * in [resolve]; body text needs the 4.5 text floor, so the style
+     * colour is adjusted against both surfaces the chat pane can sit on.
+     * Used by Main.kt's chat AttributeSets (G-T2); the rule is pinned by
+     * the Dec-feature pairings check in SelfTest.runThemeChecks.
+     */
+    fun chatTextColor(token: Color, colors: PcThemeColors = this.colors): Color =
+        PcColorContrast.ensureMinContrastAgainstBoth(token, colors.bg, colors.surf, PcColorContrast.WCAG_AA_TEXT)
 
     fun displayFont(size: Int = 13, bold: Boolean = false): Font =
         Font(layout.displayFontFamily, if (bold) Font.BOLD else Font.PLAIN, size)

@@ -54,6 +54,43 @@ Android has had the full design system since the layout-pack landing:
   and no flavour text replaces real names — picker rows show the
   pack's real name, key, and note.
 
+## Contrast follow-up — Android 1440e2c4 parity (Session 282)
+
+Android's `1440e2c4` ("Theme compliance for Dec features") fixed two
+defects the Session 280 landing inherited, and this bridge now carries
+both fixes:
+
+- **Status tokens enforced on the elevated panel container.** `PcTheme.resolve`
+  gained a `statusToken()` helper: ok/warn/info/badge are enforced at the
+  3.0 chrome floor against `surf2` in addition to bg/surf (worst case
+  before the fix was 1.97:1 — ok, forest × polished). The resolved
+  tokens also gained their matched on-colours (`onOk`/`onWarn`/`onInfo`,
+  `bestOnColor(token, bg, ink)` as in Android's extra colours).
+- **Matched on-colour helper.** `PcTheme.onColorFor(accent)` maps an
+  accent slot to its matched on-colour (sec→onSec, sec2→onSec2,
+  err→onErr, ok→onOk, warn→onWarn, info→onInfo, bdg→onBdg, else
+  onPri) — the bridge's panel-title / active-chip equivalent of
+  Android's `ColorScheme.onColorFor`. The bridge's one live use is the
+  chat styles: the old hard-coded `Color.GRAY` / fixed-hex message
+  styles are gone, replaced by theme-derived styles computed fresh
+  from the current theme (system/history → ink2; object → info,
+  outgoing → ok, both lifted to the 4.5 text floor by
+  `PcTheme.chatTextColor`, since the tokens themselves are
+  chrome-enforced at 3.0 and body text needs 4.5).
+- **Pairings check.** `SelfTest.runThemeChecks` gained the
+  Dec-feature chrome pairings check (Android's
+  `decFeatureChromePairingsMeetContrastAcrossMatrix`): accent slots as
+  text, status tokens vs surf2, matched on-colours at 90% alpha over
+  surf2, chat body text at the text floor, text over the two
+  translucent-surface blends the bridge can express (status strip
+  78%, picker tile 35%), and LCARS void accents — all across the
+  24×6 matrix at Android's 2.95 / 4.45 floors. The buy-drawer and
+  incident-strip pairings have no PC token analogue (no
+  secondary/error container tokens) and a probe showed the nearest
+  blends do not hold the text floor, so they are not asserted.
+
+No palette values changed — `1440e2c4` touched enforcement only.
+
 ## Honest limits
 
 - Swing paints some controls through the platform look-and-feel.
