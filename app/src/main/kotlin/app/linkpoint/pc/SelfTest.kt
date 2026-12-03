@@ -162,6 +162,7 @@ import app.linkpoint.core.scene.Poser
 import app.linkpoint.core.scene.PrimVolume
 import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.SceneStore
+import app.linkpoint.core.scene.SculptInfo
 import app.linkpoint.core.scene.ShadowDistanceSettings
 import app.linkpoint.core.scene.SimObject
 import app.linkpoint.core.scene.Vec3
@@ -11251,6 +11252,45 @@ object SelfTest {
                 t.prune(setOf(idA))
                 before && t.markedCount == 1 && t.isMarked(idA) && !t.isMarked(idB)
             })
+        // ---- surface footprint + any-sculpt gate (F1–F5 — draw half, 7e523fd1) ----
+        val planF = WaterPrimRender.planFor(obj, WaterPrim.parseDescription(""), mesh24, eep)
+            as WaterPrimRender.Plan.Water
+        val geoF = WaterPrimRender.surfaceFootprint(planF, mesh24, obj.position, obj.rotation, obj.scale)
+        check("water prim F1: box footprint is the top face at z = 0, x 9..11, y 18..22",
+            geoF.indexCount > 0 && geoF.indexCount % 3 == 0 && geoF.indexCount * 3 == geoF.positions.size &&
+                (0 until geoF.indexCount).all { closeF(geoF.positions[it * 3 + 2], 0f) } &&
+                closeF((0 until geoF.indexCount).minOf { geoF.positions[it * 3] }, 9f) &&
+                closeF((0 until geoF.indexCount).maxOf { geoF.positions[it * 3] }, 11f) &&
+                closeF((0 until geoF.indexCount).minOf { geoF.positions[it * 3 + 1] }, 18f) &&
+                closeF((0 until geoF.indexCount).maxOf { geoF.positions[it * 3 + 1] }, 22f))
+        val yawObjF = boxObj(rotation = Quat.aroundZ((kotlin.math.PI / 2).toFloat()))
+        val planF2 = WaterPrimRender.planFor(yawObjF, WaterPrim.parseDescription(""), mesh24, eep)
+            as WaterPrimRender.Plan.Water
+        val geoF2 = WaterPrimRender.surfaceFootprint(planF2, mesh24, yawObjF.position, yawObjF.rotation, yawObjF.scale)
+        check("water prim F2: 90° yaw swaps the 2×4 footprint (x 8..12, y 19..21)",
+            closeF((0 until geoF2.indexCount).minOf { geoF2.positions[it * 3] }, 8f) &&
+                closeF((0 until geoF2.indexCount).maxOf { geoF2.positions[it * 3] }, 12f) &&
+                closeF((0 until geoF2.indexCount).minOf { geoF2.positions[it * 3 + 1] }, 19f) &&
+                closeF((0 until geoF2.indexCount).maxOf { geoF2.positions[it * 3 + 1] }, 21f))
+        val mesh16F = PrimVolume.build(PrimParams(), 16)
+        val planF3 = WaterPrimRender.planFor(obj, WaterPrim.parseDescription(""), mesh16F, eep)
+            as WaterPrimRender.Plan.Water
+        val geoF3 = WaterPrimRender.surfaceFootprint(planF3, mesh16F, obj.position, obj.rotation, obj.scale)
+        check("water prim F3: footprint bounds hold at the feed detail 16 (x 9..11, y 18..22, z = 0)",
+            geoF3.indexCount > 0 && geoF3.indexCount % 3 == 0 &&
+                (0 until geoF3.indexCount).all { closeF(geoF3.positions[it * 3 + 2], 0f) } &&
+                closeF((0 until geoF3.indexCount).minOf { geoF3.positions[it * 3] }, 9f) &&
+                closeF((0 until geoF3.indexCount).maxOf { geoF3.positions[it * 3] }, 11f) &&
+                closeF((0 until geoF3.indexCount).minOf { geoF3.positions[it * 3 + 1] }, 18f) &&
+                closeF((0 until geoF3.indexCount).maxOf { geoF3.positions[it * 3 + 1] }, 22f))
+        check("water prim F4: any sculpt is NotWater — type-1 sculpt map (was Water under the MESH-only gate)",
+            WaterPrimRender.planFor(
+                boxObj().copy(sculpt = SculptInfo(idB, 1)), WaterPrim.parseDescription(""), mesh24, eep,
+            ) == WaterPrimRender.Plan.NotWater)
+        check("water prim F5: any sculpt is NotWater — type-5 mesh (was already NotWater)",
+            WaterPrimRender.planFor(
+                boxObj().copy(sculpt = SculptInfo(idB, 5)), WaterPrim.parseDescription(""), mesh24, eep,
+            ) == WaterPrimRender.Plan.NotWater)
     }
 
 

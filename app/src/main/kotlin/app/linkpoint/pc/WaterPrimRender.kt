@@ -6,7 +6,6 @@ import app.linkpoint.core.scene.MeshFace
 import app.linkpoint.core.scene.PrimMesh
 import app.linkpoint.core.scene.PrimParams
 import app.linkpoint.core.scene.Quat
-import app.linkpoint.core.scene.SculptKind
 import app.linkpoint.core.scene.SimObject
 import app.linkpoint.core.scene.TextureEntry
 import app.linkpoint.core.scene.Vec3
@@ -19,7 +18,8 @@ import kotlin.math.max
  *
  * Port of Linkpoint-Android `core/scene/WaterPrim.kt` (d24b2cb3: marker
  * detection + description parser, 23 tests) and
- * `core/scene/WaterPrimRender.kt` (0fb524a8: render decision, 13 tests),
+ * `core/scene/WaterPrimRender.kt` (0fb524a8: render decision, 13 tests;
+ * 7e523fd1: draw half — surfaceFootprint + any-sculpt gate, 4 tests),
  * studio-plan/water-prims-format.md §4; design NEW-VERSION-DESIGN.md §6
  * water bullets. Pure resolver + store + tracker: no rendering here.
  *
@@ -27,8 +27,11 @@ import kotlin.math.max
  * over the region/parcel EEP water; colour/clarity always come from face 0.
  * The renderer consumes [WaterPrimRender.Plan.Water]: hide the marked prim's
  * own faces, draw water on the surface faces at [Plan.Water.waterLevel], and
- * for an untortured yaw-only box draw the finite water box with side walls
- * down to the prim's bottom. The prim stays in the scene graph for picking.
+ * for an untortured yaw-only box the plan records the finite-box bounds for
+ * a later side-wall pass (the draw half draws the flat footprint only —
+ * side walls are NOT built: water.mat flattens z on Android, and the
+ * bridge lit program has no wall pass either). The prim stays in the scene
+ * graph for picking.
  *
  * Bridge divergences from Android (see mirror85-windows-spec.md §3):
  * D-W1 base Water has no normalMap — fallback is the design §6 default
@@ -56,6 +59,13 @@ import kotlin.math.max
  *   (Android parity), detail 8 (SelfTest precedent) and detail 16 (feed).
  * - The unused `Env` / `PrimVolume` imports from the spec's §4.1 draft are
  *   dropped (vectors live in SelfTest.kt, which imports them itself).
+ * - Draw half (mirror cycle 87, Android 7e523fd1 — spec in
+ *   mirror87-windows-spec.md): the sculpt gate widens from MESH-only to
+ *   ANY sculpt (`obj.sculpt != null`); NEW `surfaceFootprint` (the surface
+ *   faces' triangles in world XY at z = 0); the stale "finite water box
+ *   with side walls" header line is corrected — the draw half draws the
+ *   flat footprint only, side walls are NOT built (commit message: not
+ *   done by design).
  *
  * WinUI 3 position: the native shell has no water rendering home yet — this
  * bridge piece is the parity reference. No second implementation built.
@@ -401,9 +411,11 @@ object WaterPrimRender {
         worldRotation: Quat = obj.rotation,
     ): Plan {
         if (settings.isDisplacer) return Plan.Displacer(settings.displacerCut, settings.wakeStrength)
-        // Mesh/sculpt prims: the surface math is shape-agnostic, but this
-        // module only receives parametric-prim meshes today.
-        if (obj.sculpt?.kind == SculptKind.MESH) return Plan.NotWater
+        // Any sculpt (map or mesh): the drawn shape is the sculpt, not the
+        // parametric volume, so the parametric surface math does not apply.
+        // Supplying a sculpt as a PrimMesh (LlMesh→PrimMesh) is the
+        // follow-up that lifts this; until then sculpt prims are NotWater.
+        if (obj.sculpt != null) return Plan.NotWater
         val surface = surfaceFaceIndices(mesh, obj.scale)
         if (surface.isEmpty()) return Plan.NotWater
         val level = waterLevel(mesh, surface, obj.scale, worldPosition, worldRotation)
@@ -465,6 +477,46 @@ object WaterPrimRender {
             }
         }
         return top
+    }
+
+    /** World-space XY footprint of the water surface, as a de-indexed triangle soup at z = 0. */
+    data class SurfaceGeometry(val positions: FloatArray, val indexCount: Int)
+
+    /**
+     * The surface faces' triangles in world space, projected to the XY plane
+     * at z = 0: water.mat's vertex stage lifts every vertex to
+     * [Plan.Water.waterLevel], so the mesh carries world XY only and the
+     * entity transform stays identity (the region water quad works the same
+     * way). A tilted top face projects to its footprint — the water surface
+     * is flat at the plan's level by the spec's rule, whatever the prim's
+     * tilt; overlapping projected triangles blend like the region water's
+     * single quad. Empty indices fall back to the face's vertex order.
+     *
+     * Bridge note (D-W8): the bridge lit vertex shader does NOT lift z —
+     * the lift is the caller's model translation (SceneRenderer draws the
+     * footprint with uModel = translation(0, 0, waterLevel)). The z = 0
+     * contract of the positions is kept verbatim.
+     */
+    fun surfaceFootprint(
+        plan: Plan.Water,
+        mesh: PrimMesh,
+        worldPosition: Vec3,
+        worldRotation: Quat,
+        scale: Vec3,
+    ): SurfaceGeometry {
+        val wanted = plan.surfaceFaceIndices.toSet()
+        val positions = ArrayList<Float>()
+        for (face in mesh.faces) {
+            if (face.faceIndex !in wanted) continue
+            val idx = if (face.indices.isNotEmpty()) face.indices else IntArray(face.vertexCount) { it }
+            for (vi in idx) {
+                val local = Vec3(face.positions[vi * 3], face.positions[vi * 3 + 1], face.positions[vi * 3 + 2])
+                val world = worldPosition + worldRotation.rotate(scaled(local, scale))
+                positions += world.x; positions += world.y; positions += 0f
+            }
+        }
+        val out = positions.toFloatArray()
+        return SurfaceGeometry(out, out.size / 3)
     }
 
     /** World-space AABB of the mesh: the 8 corners of the local bounds, scaled, rotated, translated. */

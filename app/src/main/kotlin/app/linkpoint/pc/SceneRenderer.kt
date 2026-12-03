@@ -123,8 +123,8 @@ class SceneRenderer(
     // ---- Killer Frost water prims (mirror cycle 85) ----
     /**
      * The marker tracker + plan cache. The §4.3 draw step (hide marked
-     * faces + draw water on the surface faces) reads the cache — it is
-     * SPECIFIED, NOT BUILT. The feed runs every frame in
+     * faces + draw water on the surface faces) reads the cache — built in
+     * mirror cycle 87 ([drawWaterPrims] + the hide in [drawObjectFaces]). The feed runs every frame in
      * [refreshWaterPrimPlans], not inside the version-gated
      * [refreshItems]: a description arriving in `propertiesStore` does
      * not bump the scene version. Plan meshes are built at
@@ -134,6 +134,20 @@ class SceneRenderer(
      */
     private val waterPrimTracker = WaterPrimTracker()
     private val waterPrimPlans = WaterPrimPlanCache()
+    /**
+     * Killer Frost water prims, draw half (mirror cycle 87): the footprint
+     * geometry per marked prim, built in [refreshWaterPrimPlans] from the
+     * same mesh the plan used, keyed by local id and pruned with the plans.
+     * The draw ([drawWaterPrims]) uploads each footprint once and re-uploads
+     * only when its positions change.
+     */
+    private val waterPrimFootprints = HashMap<Long, WaterPrimRender.SurfaceGeometry>()
+    /** Uploaded footprint meshes, keyed by local id (render thread only). */
+    private val waterPrimGpu = HashMap<Long, GpuMesh>()
+    /** Last uploaded footprint positions per local id (change detection). */
+    private val waterPrimGpuPositions = HashMap<Long, FloatArray>()
+    /** Water prims drawn this frame (status line). */
+    private var waterPrimDrawnCount = 0
 
     // ---- HUD attachments (HUD contract §§2–4) ----
     /**
@@ -1007,6 +1021,7 @@ class SceneRenderer(
         GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA)
         GL11.glDepthMask(false)
         drawWater(session, view, proj, sun, sunColor, waterAmbient, horizon, eye, env.water)
+        drawWaterPrims(view, proj, sun, sunColor, waterAmbient, horizon, eye)
         drawObjects(session, view, proj, sun, sunColor, ambient, horizon, eye, transparent = true, env.water, waterHeight)
         lastLodHistogram = LodUi.LodHistogram(
             frameLodCounts[0], frameLodCounts[1], frameLodCounts[2], frameLodCounts[3],
@@ -1044,6 +1059,7 @@ class SceneRenderer(
             // on/off + strength/resolution/levels. No bloom pass is
             // rendered here (K-M45-1).
             (lastGlowBloomOptions?.let { ", glow ${if (it.enabled) "on" else "off"} (bloom ${it.strength}, ${it.resolution}px, ${it.levels} levels)" } ?: ", glow —") +
+            (if (waterPrimDrawnCount > 0) ", water prims $waterPrimDrawnCount drawn" else "") +
             ", terrain patches ${session.heightmap.patchCount}/256" +
             // Texture stats (design §6): the session window's status
             // line carries the eviction store's diagnostics, so an
@@ -1189,14 +1205,23 @@ class SceneRenderer(
                 val description = session.propertiesStore[fullId]?.description ?: continue
                 val settings = WaterPrim.parseDescription(description)
                 val mesh = PrimVolume.build(o.params, WATER_PRIM_PLAN_MESH_DETAIL)
-                waterPrimPlans.put(
-                    o.localId,
-                    WaterPrimRender.planFor(o, settings, mesh, eepWater, item.pos, item.rot),
-                )
+                val plan = WaterPrimRender.planFor(o, settings, mesh, eepWater, item.pos, item.rot)
+                waterPrimPlans.put(o.localId, plan)
+                // Draw half (mirror cycle 87): a Water plan carries its
+                // footprint with it — built here from the same mesh, so the
+                // draw never rebuilds geometry. Non-water plans drop any
+                // stale footprint (a prim that stops being water).
+                if (plan is WaterPrimRender.Plan.Water) {
+                    waterPrimFootprints[o.localId] =
+                        WaterPrimRender.surfaceFootprint(plan, mesh, item.pos, item.rot, o.scale)
+                } else {
+                    waterPrimFootprints.remove(o.localId)
+                }
             }
         }
         waterPrimTracker.prune(presentFull)
         waterPrimPlans.prune(presentLocal)
+        waterPrimFootprints.keys.retainAll(presentLocal)
     }
 
     /**
@@ -1422,6 +1447,119 @@ class SceneRenderer(
         return uploadMesh(positions, normals, uvs, null, indices)
     }
 
+    /**
+     * Killer Frost water prims, draw half (mirror cycle 87): draw one water
+     * surface per marked prim, in the transparent band right after the region
+     * water. Each prim's footprint (world XY at z = 0, from
+     * [refreshWaterPrimPlans]) is uploaded once and re-uploaded only when its
+     * positions change; the lift to the plan's level is the model translation
+     * (D-W8 — the lit vertex shader does not lift z, unlike water.mat).
+     * Per-prim uniforms are the region-water set: face-0 colour as fog colour,
+     * clarity fog density (+ the description's fog modifier), the glint
+     * roughness/specular from the plan's blur multiplier, and the underwater
+     * variant per prim (eye below this prim's level). Wave directions,
+     * fresnel, normal scale and the normal map have no uniforms in the lit
+     * program yet — specified-not-built (F87-2 shader chunk). Displacers are
+     * tracked, not drawn; the region-water cut is the next chunk.
+     */
+    private fun drawWaterPrims(
+        view: Mat4, proj: Mat4,
+        sun: FloatArray, sunColor: DoubleArray, ambient: DoubleArray, fog: DoubleArray, eye: Vec3,
+    ) {
+        // Reconcile the uploaded meshes with the current Water plans first:
+        // a plan that dropped (marker cleared, prim left, description
+        // re-planned to NotWater/Displacer) frees its GL buffers here, on
+        // the render thread — never in the feed, which owns no GL handles.
+        val stale = waterPrimGpu.keys.filter { localId ->
+            waterPrimPlans.planFor(localId) !is WaterPrimRender.Plan.Water ||
+                waterPrimFootprints[localId] == null
+        }
+        for (id in stale) {
+            waterPrimGpu.remove(id)?.let { deleteMesh(it) }
+            waterPrimGpuPositions.remove(id)
+        }
+        if (waterPrimFootprints.isEmpty()) {
+            waterPrimDrawnCount = 0
+            return
+        }
+        GL20.glUseProgram(litProg)
+        setMatrix(litU, "uView", view)
+        setMatrix(litU, "uProj", proj)
+        setLitLighting(sun, sunColor, ambient, fog, eye)
+        // The bound projector never lights the water surface, and the water
+        // fog never fogs it either — the same program-state resets
+        // [drawWater] makes (prim faces are the fogged surface, not this).
+        GL20.glUniform1f(litU["uUseProjector"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uUseWaterFog"] ?: -1, 0f)
+        var drawn = 0
+        for ((localId, geometry) in waterPrimFootprints) {
+            val plan = waterPrimPlans.planFor(localId) as? WaterPrimRender.Plan.Water ?: continue
+            if (geometry.indexCount == 0) continue
+            var gpu = waterPrimGpu[localId]
+            val prev = waterPrimGpuPositions[localId]
+            if (gpu == null || prev == null || !geometry.positions.contentEquals(prev)) {
+                gpu?.let { deleteMesh(it) }
+                gpu = uploadWaterPrim(geometry)
+                waterPrimGpu[localId] = gpu
+                waterPrimGpuPositions[localId] = geometry.positions.copyOf()
+            }
+            val p = plan.params
+            val underwater = WaterFog.cameraUnderWater(eye.z.toDouble(), plan.waterLevel.toDouble())
+            val rough = WaterGlint.glintRoughness(p.blurMultiplier.toDouble())
+            val spec = WaterGlint.waterSpecular(sunColor, sun.map { it.toDouble() }.toDoubleArray())
+            GL20.glUniform1f(litU["uUseWaterGlint"] ?: -1, 1f)
+            GL20.glUniform1f(litU["uGlintRoughness"] ?: -1, rough.toFloat())
+            GL20.glUniform3f(litU["uGlintSpecular"] ?: -1, spec[0].toFloat(), spec[1].toFloat(), spec[2].toFloat())
+            GL20.glUniform1f(litU["uWaterUnderwater"] ?: -1, if (underwater) 1f else 0f)
+            GL20.glUniform3f(litU["uWaterFogColor"] ?: -1, p.colour.r, p.colour.g, p.colour.b)
+            GL20.glUniform1f(
+                litU["uWaterFogDensity"] ?: -1,
+                WaterFog.modifiedWaterFogDensity(p.fogDensity.toDouble(), p.fogModifier.toDouble(), underwater).toFloat(),
+            )
+            GL20.glUniform1f(litU["uWaterHeight"] ?: -1, plan.waterLevel)
+            // D-W8: the lift — the footprint is world XY at z = 0, and the
+            // lit vertex shader does not lift z (unlike water.mat), so the
+            // model translation carries the level (T87-3). Never apply the
+            // object model here (T87-4) — the positions are already world.
+            val lift = Mat4.translation(Vec3(0f, 0f, plan.waterLevel))
+            setMatrix(litU, "uModel", lift)
+            GL20.glUniformMatrix3fv(litU["uNormalMat"] ?: -1, false, Mat4.normalMatrix(lift))
+            GL20.glUniform4f(litU["uColor"] ?: -1, p.colour.r, p.colour.g, p.colour.b, 0.78f)
+            GL20.glUniform1f(litU["uUseTex"] ?: -1, 0f)
+            GL20.glUniform1f(litU["uFullbright"] ?: -1, 0f)
+            GL20.glUniform3f(litU["uEmissive"] ?: -1, 0f, 0f, 0f)
+            GL20.glUniform4f(litU["uUvT"] ?: -1, 1f, 1f, 0f, 0f)
+            GL20.glUniform2f(litU["uUvRot"] ?: -1, 1f, 0f)
+            bindTexture(0, whiteTex)
+            GL20.glUniform1i(litU["uTex"] ?: -1, 0)
+            GL11.glDisable(GL11.GL_CULL_FACE)
+            drawMesh(gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1, terrain = false)
+            GL11.glEnable(GL11.GL_CULL_FACE)
+            drawn++
+        }
+        GL20.glUseProgram(0)
+        waterPrimDrawnCount = drawn
+    }
+
+    /**
+     * Upload a footprint as a lit-program mesh: world-XY positions (z = 0 —
+     * the lift is the model translation), up normals, UVs from world XY
+     * (inert today: uUseTex is 0 for prim water, exactly as for the region
+     * water; the /16 scale gives a future normal-map scroll a sane base —
+     * D-W7), sequential indices. The bridge index buffer is INT, so
+     * Android's 65535 USHORT guard does not apply (D-W10).
+     */
+    private fun uploadWaterPrim(geometry: WaterPrimRender.SurfaceGeometry): GpuMesh {
+        val n = geometry.indexCount
+        val normals = FloatArray(n * 3) { i -> if (i % 3 == 2) 1f else 0f }
+        val uvs = FloatArray(n * 2)
+        for (j in 0 until n) {
+            uvs[j * 2] = geometry.positions[j * 3] / 16f
+            uvs[j * 2 + 1] = geometry.positions[j * 3 + 1] / 16f
+        }
+        return uploadMesh(geometry.positions, normals, uvs, null, IntArray(n) { it })
+    }
+
     // ------------------------------------------------------------------ objects
 
     private fun drawObjects(
@@ -1609,6 +1747,18 @@ class SceneRenderer(
         modelOverride: Mat4? = null, lodPos: Vec3? = null,
     ) {
         val o = item.obj
+        // Killer Frost water prims, draw half (mirror cycle 87): a prim with
+        // a Water plan hides its own faces in BOTH passes — the water
+        // surface is drawn by [drawWaterPrims] instead. The object stays in
+        // `items` (and in the scene graph), so picking still hits it: the
+        // bridge picker reads scene data, not GL entities (and no live
+        // picker exists yet — clickability is preserved by construction,
+        // not proven by a pick test — T87-7). Displacers and NotWater plans
+        // keep their faces (T87-8). HUD items never reach the plan cache
+        // (the feed iterates world `items` only), so the overlay call below
+        // is unaffected. A hidden prim leaves the LOD histogram (it is not
+        // drawn as a prim anymore); the water draw is not a prim face.
+        if (waterPrimPlans.planFor(o.localId) is WaterPrimRender.Plan.Water) return
         val faces = facesFor(o, eye, lodPos ?: item.pos) ?: return
         val model = modelOverride ?: Mat4.model(item.pos, item.rot, o.scale)
         setMatrix(litU, "uModel", model)
