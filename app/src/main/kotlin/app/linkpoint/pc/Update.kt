@@ -33,6 +33,22 @@ const val LINKPOINT_PC_VERSION = "6.0.5"
 /** Where the update manifest lives (committed to linkpoint-pc main). */
 const val UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/Kaleaon/linkpoint-pc/main/update.json"
 
+/**
+ * GitHub releases API for this repo — the self-update check's primary
+ * source (mirror cycle 76, C4). NEVER Android's URL
+ * (api.github.com/repos/Kaleaon/Linkpoint-Android/releases/latest).
+ * Public repo, no auth.
+ */
+const val PC_LATEST_RELEASE_URL = "https://api.github.com/repos/Kaleaon/linkpoint-pc/releases/latest"
+
+/**
+ * Auto-check throttle (mirror cycle 76, C4): at most one automatic
+ * check every six hours, the same number as Android
+ * (`AUTO_CHECK_INTERVAL_MS` = 21,600,000 ms). The manual button
+ * ignores it.
+ */
+const val AUTO_CHECK_INTERVAL_MS = 21_600_000L
+
 /** One release as the manifest describes it. */
 data class UpdateInfo(val version: String, val downloadUrl: String, val sha256: String)
 
@@ -99,12 +115,79 @@ object Updater {
         null
     }
 
+    /** GET the releases API's latest release; null on any network or parse failure. */
+    fun fetchLatestRelease(releasesUrl: String = PC_LATEST_RELEASE_URL): PcReleaseInfo? = try {
+        val conn = openGet(releasesUrl, accept = "application/vnd.github+json")
+        if (conn.responseCode != 200) {
+            null
+        } else {
+            parsePcReleaseJson(conn.inputStream.bufferedReader().use { it.readText() })
+        }
+    } catch (e: Exception) {
+        AppLog.error("update check: releases API fetch failed", e)
+        null
+    }
+
+    /**
+     * The combined check (mirror cycle 76, C4 — spec §5.5, O-C76-2):
+     * releases API PRIMARY, committed manifest FALLBACK.
+     *
+     *  - API usable (a zip asset with a SHA-256 digest) → the API
+     *    release wins, even when the manifest names a different
+     *    version; the disagreement is logged so a stale manifest is
+     *    visible instead of silent.
+     *  - API unreachable, unparsable, or without a verifiable zip →
+     *    the manifest, when it names a newer release. (The manifest
+     *    is the only path that works when the API is rate-limited, and
+     *    deleting it outright would remove Joe's existing working
+     *    path.)
+     *  - Neither → null. A newer API release with no digest is NOT
+     *    offered as the manifest's older version when the manifest is
+     *    also absent — it is returned as-is, and the controller
+     *    reports it as unverifiable instead of silently offering
+     *    nothing. Retiring update.json outright is a new decision,
+     *    not this landing.
+     */
+    fun fetchBestRelease(): PcReleaseInfo? {
+        val api = fetchLatestRelease()
+        val manifest = fetchLatest()
+        if (api != null && manifest != null && api.tag.removePrefix("v") != manifest.version) {
+            AppLog.info(
+                "self-update: releases API names ${api.tag} but update.json names ${manifest.version} — the API wins",
+            )
+        }
+        if (api != null && api.zip != null && api.zip.sha256 != null) return api
+        if (manifest != null) {
+            if (api != null) {
+                AppLog.info(
+                    "self-update: releases API release ${api.tag} has no verifiable zip; falling back to update.json ${manifest.version}",
+                )
+            }
+            return PcReleaseInfo(
+                tag = "v" + manifest.version,
+                name = null,
+                zip = PcReleaseAsset(
+                    name = "linkpoint-pc-app-${manifest.version}.zip",
+                    downloadUrl = manifest.downloadUrl,
+                    sizeBytes = -1,
+                    sha256 = manifest.sha256,
+                ),
+            )
+        }
+        return api
+    }
+
     /**
      * Download [url] to [dest], reporting progress as a 0.0–1.0 fraction
      * (null fraction when the server gives no length). False on failure;
      * a partial file is left for the caller to delete.
      */
-    fun download(url: String, dest: File, onProgress: (Double?) -> Unit): Boolean = try {
+    fun download(
+        url: String,
+        dest: File,
+        onProgress: (Double?) -> Unit,
+        onBytes: ((Long, Long) -> Unit)? = null,
+    ): Boolean = try {
         val conn = openGet(url)
         if (conn.responseCode != 200) {
             false
@@ -120,6 +203,7 @@ object Updater {
                         output.write(buf, 0, n)
                         done += n
                         onProgress(if (total > 0) done.toDouble() / total else null)
+                        onBytes?.invoke(done, total)
                     }
                 }
             }
@@ -226,54 +310,254 @@ object Updater {
         appendLine(":end")
     }
 
-    private fun openGet(url: String): HttpURLConnection {
+    private fun openGet(url: String, accept: String? = null): HttpURLConnection {
         val conn = URI(url).toURL().openConnection() as HttpURLConnection
         conn.connectTimeout = CONNECT_TIMEOUT_MS
         conn.readTimeout = READ_TIMEOUT_MS
         conn.instanceFollowRedirects = true
         conn.setRequestProperty("User-Agent", "LinkpointPC/$LINKPOINT_PC_VERSION")
+        if (accept != null) conn.setRequestProperty("Accept", accept)
         return conn
     }
 }
 
 /**
- * The "Check for Updates" button's whole flow, dialogs included. Safe to
- * call from any window: the check runs off the EDT, dialogs come back on
- * it. On a confirmed, verified update the app exits and the apply script
- * finishes the swap and relaunches.
+ * Self-update controller states (mirror cycle 76, C4 — the Android
+ * UpdateController states, Swing-shaped). The Android
+ * `NeedsInstallPermission` state has NO Windows analogue and is NOT
+ * ported: Windows has no per-app install grant. The bridge's
+ * equivalent is the apply-script launch-failure path in
+ * [downloadAndApply], which already keeps the app running with an
+ * error dialog — so a later reader must not "find" a missing state
+ * here and invent one.
  */
-fun checkForUpdatesInteractive(owner: java.awt.Component?) {
-    val installDir = File(System.getProperty("user.dir"))
-    Thread {
-        val latest = Updater.fetchLatest()
-        SwingUtilities.invokeLater {
-            when {
-                latest == null -> JOptionPane.showMessageDialog(
-                    owner,
-                    "Could not check for updates — the update server did not answer.\n" +
-                        "Check your connection and try again.",
-                    "Check for Updates", JOptionPane.WARNING_MESSAGE,
-                )
-                !isNewerVersion(latest.version, LINKPOINT_PC_VERSION) -> JOptionPane.showMessageDialog(
-                    owner,
-                    "You're up to date — this is Linkpoint $LINKPOINT_PC_VERSION, the newest release.",
-                    "Check for Updates", JOptionPane.INFORMATION_MESSAGE,
-                )
-                else -> {
-                    val go = JOptionPane.showConfirmDialog(
-                        owner,
-                        "Linkpoint ${latest.version} is available (you have $LINKPOINT_PC_VERSION).\n" +
-                            "Download it now? Linkpoint will close, install the update, and restart.",
-                        "Update available", JOptionPane.OK_CANCEL_OPTION, JOptionPane.INFORMATION_MESSAGE,
-                    )
-                    if (go == JOptionPane.OK_OPTION) downloadAndApply(owner, installDir, latest)
-                }
-            }
-        }
-    }.apply { isDaemon = true; name = "linkpoint-update-check" }.start()
+sealed class PcUpdateState {
+    object Idle : PcUpdateState()
+    object Checking : PcUpdateState()
+    data class UpToDate(val version: String) : PcUpdateState()
+    data class Available(val release: PcReleaseInfo, val currentVersion: String) : PcUpdateState()
+    data class Downloading(val release: PcReleaseInfo, val downloaded: Long, val total: Long) : PcUpdateState()
+    data class Failed(val message: String, val release: PcReleaseInfo? = null) : PcUpdateState()
 }
 
-private fun downloadAndApply(owner: java.awt.Component?, installDir: File, info: UpdateInfo) {
+/** The session-window header's inline status line for a [PcUpdateState] (spec §5.4, the trunk's UpdateSettingsRow line). */
+fun pcUpdateStatusText(state: PcUpdateState): String = when (state) {
+    is PcUpdateState.Idle -> " "
+    is PcUpdateState.Checking -> "Checking for updates…"
+    is PcUpdateState.UpToDate -> "You're on the latest version — v${state.version}"
+    is PcUpdateState.Available -> "Linkpoint ${state.release.tag} available"
+    is PcUpdateState.Downloading -> "Downloading ${state.release.tag} — ${pcDownloadPercent(state.downloaded, state.total)}%"
+    is PcUpdateState.Failed -> "Update check failed — click to retry"
+}
+
+/**
+ * Self-update controller (mirror cycle 76, C4 — the Android
+ * UpdateController port, Swing-shaped). One instance per login window;
+ * the session window shares its login window's instance (passed at
+ * construction). Network runs on daemon threads, dialogs and state
+ * notifications come back on the EDT.
+ *
+ *  - [checkAuto]: once per launch, 6 h throttle keyed on
+ *    `AppConfig.updateLastCheckMs`, fully silent on failure (offline /
+ *    rate-limited / skipped releases change nothing on screen). The
+ *    check time is stamped when the check STARTS, so a failed check
+ *    still counts as checked for the next six hours — the manual
+ *    button always works.
+ *  - [checkManual]: ignores the throttle and the skip list, reports
+ *    UpToDate or plain-language Failed with Retry.
+ *  - [skip] records the tag; a newer tag is never hidden by a skip.
+ *  - [dismiss] closes the gate (never during a download).
+ *  - [retry] re-downloads when the failure had a release, else
+ *    re-checks.
+ *  - [busy] blocks overlapping check/download, mirroring Android.
+ */
+class PcUpdateController(
+    private val getConfig: () -> AppConfig,
+    private val saveConfig: (AppConfig) -> Unit,
+) {
+    @Volatile
+    var state: PcUpdateState = PcUpdateState.Idle
+        private set
+
+    /** The session window's inline status line, notified on the EDT after every state change; null on the login window. */
+    var statusListener: ((PcUpdateState) -> Unit)? = null
+
+    fun busy(): Boolean = state is PcUpdateState.Checking || state is PcUpdateState.Downloading
+
+    /** Is an automatic check due at [nowMs]? True when the last automatic check was at least six hours ago (or never). */
+    fun shouldAutoCheck(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val last = getConfig().updateLastCheckMs
+        return nowMs - last >= AUTO_CHECK_INTERVAL_MS
+    }
+
+    /** Automatic check (O-C76-4): call once, at login-window show, on a daemon thread — never blocks login. */
+    fun checkAuto(owner: java.awt.Component?) {
+        if (busy()) return
+        val now = System.currentTimeMillis()
+        if (!shouldAutoCheck(now)) return
+        saveConfig(getConfig().copy(updateLastCheckMs = now))
+        runCheck(owner, manual = false)
+    }
+
+    /** Manual check: ignores the throttle and the skip list. Wired to both "Check for Updates" buttons. */
+    fun checkManual(owner: java.awt.Component?) {
+        if (busy()) return
+        runCheck(owner, manual = true)
+    }
+
+    fun skip(tag: String) {
+        saveConfig(getConfig().copy(updateSkippedTag = tag))
+        setState(PcUpdateState.Idle)
+    }
+
+    fun dismiss() {
+        if (state is PcUpdateState.Downloading) return
+        setState(PcUpdateState.Idle)
+    }
+
+    fun retry(owner: java.awt.Component?) {
+        val failed = state as? PcUpdateState.Failed
+        if (failed?.release != null) {
+            downloadRelease(owner, failed.release)
+        } else {
+            checkManual(owner)
+        }
+    }
+
+    private fun setState(next: PcUpdateState) {
+        state = next
+        val listener = statusListener
+        if (listener != null) SwingUtilities.invokeLater { listener(next) }
+    }
+
+    private fun runCheck(owner: java.awt.Component?, manual: Boolean) {
+        setState(PcUpdateState.Checking)
+        Thread {
+            val release = Updater.fetchBestRelease()
+            SwingUtilities.invokeLater {
+                val skippedTag = getConfig().updateSkippedTag
+                val skipped = skippedTag.isNotEmpty() && release?.tag == skippedTag
+                when {
+                    release == null -> {
+                        setState(
+                            PcUpdateState.Failed(
+                                "Could not check for updates — the update server did not answer.",
+                                null,
+                            ),
+                        )
+                        if (manual) {
+                            showUpdateFailedDialog(
+                                owner,
+                                "Could not check for updates — the update server did not answer.\n" +
+                                    "Check your connection and try again.",
+                                null,
+                            )
+                        }
+                    }
+                    release.zip == null || !isNewerVersion(release.tag, LINKPOINT_PC_VERSION) -> {
+                        setState(PcUpdateState.UpToDate(LINKPOINT_PC_VERSION))
+                        if (manual) {
+                            JOptionPane.showMessageDialog(
+                                owner,
+                                "You're up to date — this is Linkpoint $LINKPOINT_PC_VERSION, the newest release.",
+                                "Check for Updates", JOptionPane.INFORMATION_MESSAGE,
+                            )
+                        }
+                    }
+                    skipped && !manual -> setState(PcUpdateState.Idle)
+                    else -> {
+                        setState(PcUpdateState.Available(release, LINKPOINT_PC_VERSION))
+                        showUpdateGateDialog(owner, release)
+                    }
+                }
+            }
+        }.apply { isDaemon = true; name = "linkpoint-update-check" }.start()
+    }
+
+    /** The trunk's three choices — Update now / Skip this version / Later — with the trunk's copy shape. */
+    private fun showUpdateGateDialog(owner: java.awt.Component?, release: PcReleaseInfo) {
+        val options = arrayOf("Update now", "Skip this version", "Later")
+        val choice = JOptionPane.showOptionDialog(
+            owner,
+            "Linkpoint ${release.tag} is ready to install. You're on $LINKPOINT_PC_VERSION.\n" +
+                "The new build downloads from the project's GitHub releases and installs over this one — your settings are kept.",
+            "Update available", JOptionPane.DEFAULT_OPTION, JOptionPane.INFORMATION_MESSAGE,
+            null, options, options[0],
+        )
+        when (choice) {
+            0 -> downloadRelease(owner, release)
+            1 -> skip(release.tag)
+            else -> dismiss()
+        }
+    }
+
+    /** Plain-language failure with Retry / Dismiss (the trunk's Failed state). */
+    private fun showUpdateFailedDialog(owner: java.awt.Component?, message: String, release: PcReleaseInfo?) {
+        val options = arrayOf("Retry", "Dismiss")
+        val choice = JOptionPane.showOptionDialog(
+            owner, message, "Update failed", JOptionPane.DEFAULT_OPTION, JOptionPane.ERROR_MESSAGE,
+            null, options, options[0],
+        )
+        if (choice == 0) retry(owner)
+    }
+
+    /**
+     * Download [release] with size + SHA-256 verification, then hand
+     * the swap to the apply script (the existing [downloadAndApply]
+     * path). A release with no digest is refused here, before any
+     * download — nothing is applied from an unverified download.
+     */
+    fun downloadRelease(owner: java.awt.Component?, release: PcReleaseInfo) {
+        if (busy()) return
+        val info = release.toUpdateInfo()
+        if (info == null) {
+            val message =
+                "Linkpoint ${release.tag} could not be verified — the release has no SHA-256 digest to check the download against.\n" +
+                    "Nothing was changed."
+            setState(PcUpdateState.Failed(message, release))
+            showUpdateFailedDialog(owner, message, release)
+            return
+        }
+        val installDir = File(System.getProperty("user.dir"))
+        setState(PcUpdateState.Downloading(release, 0, release.zip?.sizeBytes ?: -1))
+        downloadAndApply(
+            owner, installDir, info,
+            expectedSizeBytes = release.zip?.sizeBytes ?: -1,
+            onProgressBytes = { done, total -> setState(PcUpdateState.Downloading(release, done, total)) },
+            onFailed = {
+                setState(
+                    PcUpdateState.Failed(
+                        "The update could not be downloaded or did not verify — nothing was changed.",
+                        release,
+                    ),
+                )
+            },
+            onRetry = { downloadRelease(owner, release) },
+        )
+    }
+}
+
+/**
+ * Download [info], verify it, and hand the swap to the apply script.
+ * Safe to call from any window: the download runs off the EDT, dialogs
+ * come back on it. On a confirmed, verified update the app exits and
+ * the apply script finishes the swap and relaunches.
+ *
+ * [expectedSizeBytes] (≥ 0) is the Android size check the bridge
+ * lacked: the downloaded byte count must equal the API-reported size,
+ * or the partial file is deleted and the update fails. [onFailed] runs
+ * on the EDT when the download/verify/extract fails; [onRetry] runs
+ * when the user picks Retry on the failure dialog.
+ */
+private fun downloadAndApply(
+    owner: java.awt.Component?,
+    installDir: File,
+    info: UpdateInfo,
+    expectedSizeBytes: Long = -1,
+    onProgressBytes: ((Long, Long) -> Unit)? = null,
+    onFailed: (() -> Unit)? = null,
+    onRetry: (() -> Unit)? = null,
+) {
     val zipFile = File(installDir, "linkpoint-update-${info.version}.zip")
     val stagingDir = File(installDir, "update-staging")
     val bar = JProgressBar(0, 100).apply { isIndeterminate = true }
@@ -286,7 +570,7 @@ private fun downloadAndApply(owner: java.awt.Component?, installDir: File, info:
     dialog.setSize(360, 90)
     dialog.setLocationRelativeTo(owner)
     Thread {
-        var ok = Updater.download(info.downloadUrl, zipFile) { fraction ->
+        var ok = Updater.download(info.downloadUrl, zipFile, { fraction ->
             SwingUtilities.invokeLater {
                 if (fraction == null) {
                     bar.isIndeterminate = true
@@ -295,6 +579,15 @@ private fun downloadAndApply(owner: java.awt.Component?, installDir: File, info:
                     bar.value = (fraction * 100).toInt()
                 }
             }
+        }, { done, total ->
+            onProgressBytes?.invoke(done, total)
+        })
+        if (ok && expectedSizeBytes >= 0 && zipFile.length() != expectedSizeBytes) {
+            AppLog.info(
+                "update download size mismatch — got ${zipFile.length()} bytes, expected $expectedSizeBytes — refusing to apply it",
+            )
+            zipFile.delete()
+            ok = false
         }
         if (ok && sha256Hex(zipFile) != info.sha256) {
             AppLog.info("update download failed its SHA-256 check — refusing to apply it")
@@ -308,12 +601,16 @@ private fun downloadAndApply(owner: java.awt.Component?, installDir: File, info:
             dialog.dispose()
             if (!applied) {
                 zipFile.delete()
-                JOptionPane.showMessageDialog(
+                onFailed?.invoke()
+                val options = arrayOf("Retry", "Dismiss")
+                val choice = JOptionPane.showOptionDialog(
                     owner,
                     "The update could not be downloaded or did not verify — nothing was changed.\n" +
                         "Your current Linkpoint $LINKPOINT_PC_VERSION is untouched.",
-                    "Update failed", JOptionPane.ERROR_MESSAGE,
+                    "Update failed", JOptionPane.DEFAULT_OPTION, JOptionPane.ERROR_MESSAGE,
+                    null, options, options[0],
                 )
+                if (choice == 0) onRetry?.invoke()
             } else {
                 val script = File(installDir, "apply-update.bat")
                 AtomicFiles.writeText(script,

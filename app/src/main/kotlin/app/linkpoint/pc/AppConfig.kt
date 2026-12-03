@@ -143,6 +143,15 @@ data class AppConfig(
     val cacheLocationExternal: Boolean = false,
     val cacheBucketEnabled: Map<String, Boolean> =
         PcCacheBucket.entries.associate { it.dirName to true },
+    // Self-update (mirror cycle 76, C4): the automatic check's throttle
+    // + skip-tag. `updateLastCheckMs` is the epoch ms of the last
+    // automatic check (0 = never); `updateSkippedTag` is the release
+    // tag the user asked to skip ("" = none). A newer tag is never
+    // hidden by a skip. Pref scope (per-machine vs per-account) is
+    // UNDECIDED (O-LOD-UI-4); this file follows the animesh pattern
+    // and does not decide it.
+    val updateLastCheckMs: Long = 0,
+    val updateSkippedTag: String = "",
 ) {
     /** The core's [AnimeshSettings] for this account's stored values. */
     fun toAnimeshSettings(): AnimeshSettings = AnimeshSettings(
@@ -212,6 +221,8 @@ data class AppConfig(
         p.setProperty("layout", layoutKey)
         p.setProperty("cacheTotalLimitMb", cacheTotalLimitMb.toString())
         p.setProperty("cacheLocationExternal", cacheLocationExternal.toString())
+        p.setProperty("updateLastCheckMs", updateLastCheckMs.toString())
+        p.setProperty("updateSkippedTag", updateSkippedTag)
         for (bucket in PcCacheBucket.entries) {
             p.setProperty(
                 "cache_bucket_${bucket.dirName}",
@@ -276,6 +287,8 @@ data class AppConfig(
                 PcAssetCacheManager.MAX_TOTAL_LIMIT_MB,
             ) ?: PcAssetCacheManager.DEFAULT_TOTAL_LIMIT_MB,
             cacheLocationExternal = p.getProperty("cacheLocationExternal", "false") == "true",
+            updateLastCheckMs = (p.getProperty("updateLastCheckMs", "0")?.toLongOrNull() ?: 0).coerceAtLeast(0),
+            updateSkippedTag = p.getProperty("updateSkippedTag", ""),
             cacheBucketEnabled = PcCacheBucket.entries.associate { bucket ->
                 bucket.dirName to (p.getProperty("cache_bucket_${bucket.dirName}", "true") != "false")
             },

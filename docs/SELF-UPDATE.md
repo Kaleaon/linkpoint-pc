@@ -1,0 +1,101 @@
+# Self-update — GitHub-release auto-check (C4)
+
+Landed 2026-12-02 (Session 285, JOE DIRECTIVE item 2 gap closure C4).
+Mirrors Android 93fcd098 ("Self-update: GitHub-release update popup
+with download + installer hand-off") per
+`~/workspace/goals/linkpoint-viewer-for-windows-continual-development/hidden_files/mirror76-windows-spec.md`
+§5–§6. The cache piece (C3) landed first, in Session 284.
+
+## What the bridge has now
+
+- **Releases-API check, manifest fallback** (`Update.kt`,
+  `PcReleaseInfo.kt`): the primary source is
+  `GET https://api.github.com/repos/Kaleaon/linkpoint-pc/releases/latest`
+  (public repo, no auth); when the API is unreachable, unparsable, or
+  the release carries no verifiable zip, the committed `update.json`
+  manifest is tried before reporting failure. When both name different
+  versions the API wins and the disagreement is logged via AppLog, so
+  a stale manifest is visible instead of silent (O-C76-2).
+- **Auto-check** (`PcUpdateController.checkAuto`): once per launch, at
+  login-window show, on a daemon thread — never blocks login. At most
+  once every six hours (`AUTO_CHECK_INTERVAL_MS` = 21,600,000 ms,
+  keyed on `AppConfig.updateLastCheckMs`); fully silent on failure.
+  The check time is stamped when the check starts, so a failed check
+  still counts as checked for the next six hours. The manual button
+  always works.
+- **Gate dialog** (Update now / Skip this version / Later) with the
+  trunk's copy shape; a skipped tag never hides a newer release.
+- **Download + install**: the release zip is downloaded with progress,
+  refused when the byte count differs from the API-reported size, SHA-256
+  verified, extracted (zip-slip refused), and handed to the hardened
+  `apply-update.bat` (6.0.2: exact-PID wait, xcopy retries, launch
+  failure keeps the app running). Failed states show a plain-language
+  dialog with Retry / Dismiss.
+- **Inline status line** in the session-window header beside the
+  Check for Updates button (Checking… / "You're on the latest version
+  — v…" / Failed + click-to-retry), mirroring the trunk's
+  `UpdateSettingsRow` placement by the version line. The login window
+  keeps its `v…` label as its version line; no second label is added.
+- **No `NeedsInstallPermission` state**: Windows has no per-app install
+  grant. The bridge's equivalent is the apply-script launch-failure
+  path, which already keeps the app running with an error dialog.
+
+## What is NOT ported (decisions, not oversights)
+
+- `runFromVersion` / `installedRun` (Android's `2.0.0.<run>` /
+  versionCode−1000 rule): the bridge has no versionCode; availability
+  compares the release tag against `LINKPOINT_PC_VERSION` with the
+  existing dotted-numeric `isNewerVersion` (O-C76-1).
+- Android's org.json test dependency: the bridge parses with
+  kotlinx.serialization.json, the same parser the manifest uses.
+- The digest rule is strict, like the trunk: `sha256:<64 hex>` with a
+  lowercase prefix; an uppercase prefix, another algorithm, a short
+  hex, or a missing digest yields no sha — and a release with no sha
+  is never applied.
+
+## Honest limits
+
+- No live update leg: downloading + installing a real release is
+  Joe-gated (it closes the app, swaps files, relaunches — never run
+  unattended here). The c76 vectors are pure parse/compare/state
+  checks; the download/verify/apply path is verified only to the
+  point the scratch build + selftest can reach.
+- No MSVC/WinUI compile — UNVERIFIED-ON-WINDOWS until Joe runs it.
+  The WinUI 3 shell re-expresses the same surface (same states, same
+  6 h throttle, same skip-tag rule, same per-platform releases URL);
+  the bridge's `apply-update.bat` constants (PID wait, copy retries,
+  update-apply.log receipt) are the behavioural pin the WinUI path
+  must match. The MSIX-vs-portable-zip packaging question is Joe's
+  call (D0.1) — this landing does not decide it, and the release
+  artifact remains the portable zip.
+- If the apply script fails on Joe's machine, the only record is the
+  local `update-apply.log` — nothing comes back to Tinker (the
+  bug-reporting core could carry it; follow-up, not this landing).
+
+## Verification
+
+Scratch kotlinc build against base snapshot 9ab9dd4 (fixed
+`hidden_files/build.sh`, zero downloads): SELFTEST 1852 PASS, 0 FAIL
+(1809 → 1852, all 43 new c76 checks green). See
+`hidden_files/session285-build.log`.
+
+## Files
+
+- NEW `PcReleaseInfo.kt` — pure release-JSON parsing + zip select +
+  availability + progress math (delete if base commonMain ever lands
+  a release-info parser, O-C76-3).
+- `Update.kt` — `PC_LATEST_RELEASE_URL`, `AUTO_CHECK_INTERVAL_MS`,
+  `Updater.fetchLatestRelease` / `fetchBestRelease`, `PcUpdateState`,
+  `pcUpdateStatusText`, `PcUpdateController`, gate + Failed dialogs;
+  `downloadAndApply` gains the size check + Retry. The old
+  manifest-only `checkForUpdatesInteractive` is removed; both buttons
+  now call the controller's manual check.
+- `AppConfig.kt` — `updateLastCheckMs` (clamped ≥ 0 on load) +
+  `updateSkippedTag`, round-tripped in `toProperties` /
+  `fromProperties`.
+- `Main.kt` — controller owned by `LoginWindow` (shared with its
+  `SessionWindow`); auto-check at login-window show; both buttons
+  rewired; session-header status label + click-to-retry.
+- `SelfTest.kt` — `runMirrorCycle76UpdateChecks`, c76-1..c76-10.
+- `README.md` — the M6 paragraph now describes the releases-API
+  check + auto-check (Android README parity).

@@ -2220,6 +2220,11 @@ object SelfTest {
         // in runStreamingCacheChecks() below (same 64 KB reason).
         runStreamingCacheChecks()
 
+        // Self-update (mirror cycle 76, C4) — release-parse/compare/
+        // state checks live in runMirrorCycle76UpdateChecks() below
+        // (same 64 KB reason).
+        runMirrorCycle76UpdateChecks()
+
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
         // button, D-U61-UI-1) is spec-only in FilamentCameraSpec — the
@@ -11350,6 +11355,155 @@ object SelfTest {
         check("cache c75-6: plain texture GET is cacheable, non-http(s) is not",
             PcCachingHttp.isCacheableGet("https://asset.test/texture") &&
                 !PcCachingHttp.isCacheableGet("ftp://asset.test/texture"))
+    }
+
+    private fun runMirrorCycle76UpdateChecks() {
+        // c76-1 Dotted-compare pins (bridge isNewerVersion, Android run-comparison analogue).
+        // Android's runFromVersion vectors (v2.0.0.15→15, 007→7, null/empty/v/garbage→null)
+        // are NOT ported: the bridge has no run scheme (O-C76-1) — the omission is a decision.
+        check("update c76-1: 6.0.6 is newer than 6.0.5", isNewerVersion("6.0.6", "6.0.5"))
+        check("update c76-1: equal versions are not newer", !isNewerVersion("6.0.5", "6.0.5"))
+        check("update c76-1: older versions are not newer", !isNewerVersion("6.0.4", "6.0.5"))
+        check("update c76-1: v-prefix is tolerated", isNewerVersion("v6.0.6", "6.0.5"))
+        check("update c76-1: comparison is numeric, not lexicographic (10 > 9)", isNewerVersion("6.0.10", "6.0.9"))
+        check("update c76-1: a longer version with an extra component is newer", isNewerVersion("6.0.5.1", "6.0.5"))
+
+        // c76-2 parseReleaseJson, PC payload (Android realistic-payload test, re-shaped).
+        val digestHex = "8dde7177" + "0123456789abcdef".repeat(3) + "01234567"
+        val payload = """{"tag_name":"v6.0.5","name":"Linkpoint PC v6.0.5","assets":[
+            {"name":"checksums.txt","browser_download_url":"https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.5/checksums.txt","size":1234},
+            {"name":"linkpoint-pc-app-6.0.5.zip","browser_download_url":"https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.5/linkpoint-pc-app-6.0.5.zip","size":45927654,"digest":"sha256:$digestHex"},
+            {"name":"linkpoint-pc-app-6.0.5.apk","browser_download_url":"https://example.invalid/x.apk","size":999}
+        ]}"""
+        val parsed = parsePcReleaseJson(payload)
+        check("update c76-2: PC payload parses with tag + name",
+            parsed?.tag == "v6.0.5" && parsed?.name == "Linkpoint PC v6.0.5")
+        check("update c76-2: the zip asset is selected with size + lowercased sha",
+            parsed?.zip?.name == "linkpoint-pc-app-6.0.5.zip" &&
+                parsed?.zip?.sizeBytes == 45927654L && parsed?.zip?.sha256 == digestHex)
+        check("update c76-2: no .apk asset is ever selected",
+            parsed?.zip?.name?.endsWith(".apk") != true)
+        check("update c76-2: the release converts to a verifiable manifest shape",
+            parsed?.toUpdateInfo() == UpdateInfo(
+                "6.0.5",
+                "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.5/linkpoint-pc-app-6.0.5.zip",
+                digestHex,
+            ))
+
+        // c76-3 selectZipAsset (Android selectApkAsset analogue).
+        val assets = listOf(
+            PcReleaseAsset("checksums.txt", "https://example.invalid/c.txt", 1, null),
+            PcReleaseAsset("linkpoint-pc-app-6.0.5.zip", "https://example.invalid/a.zip", 2, null),
+            PcReleaseAsset("mapping.zip", "https://example.invalid/m.zip", 3, null),
+        )
+        check("update c76-3: first .zip wins among checksums/app/mapping",
+            selectZipAsset(assets)?.name == "linkpoint-pc-app-6.0.5.zip")
+        check("update c76-3: .ZIP matches case-insensitively and first wins",
+            selectZipAsset(
+                listOf(
+                    PcReleaseAsset("A.ZIP", "https://example.invalid/a", 1, null),
+                    PcReleaseAsset("b.zip", "https://example.invalid/b", 2, null),
+                ),
+            )?.name == "A.ZIP")
+        check("update c76-3: no zip → null",
+            selectZipAsset(listOf(PcReleaseAsset("x.apk", "https://example.invalid/x", 1, null))) == null)
+        check("update c76-3: empty list → null", selectZipAsset(emptyList()) == null)
+
+        // c76-4 Availability rule (Android isUpdateAvailable analogue, dotted scheme).
+        val rel605 = PcReleaseInfo("v6.0.5", null, PcReleaseAsset("a.zip", "https://example.invalid/a.zip", 1, digestHex))
+        val rel606 = PcReleaseInfo("v6.0.6", null, PcReleaseAsset("a.zip", "https://example.invalid/a.zip", 1, digestHex))
+        val rel604 = PcReleaseInfo("v6.0.4", null, PcReleaseAsset("a.zip", "https://example.invalid/a.zip", 1, digestHex))
+        val rel606NoZip = PcReleaseInfo("v6.0.6", null, null)
+        check("update c76-4: newer tag + zip + not skipped → available",
+            isPcUpdateAvailable(rel606, "6.0.5", ""))
+        check("update c76-4: equal tag → not available",
+            !isPcUpdateAvailable(rel605, "6.0.5", ""))
+        check("update c76-4: older tag → not available",
+            !isPcUpdateAvailable(rel604, "6.0.5", ""))
+        check("update c76-4: skipped tag → not available, but a newer tag → available",
+            !isPcUpdateAvailable(rel606, "6.0.5", "v6.0.6") &&
+                isPcUpdateAvailable(
+                    PcReleaseInfo("v6.0.7", null, PcReleaseAsset("a.zip", "https://example.invalid/a.zip", 1, digestHex)),
+                    "6.0.5", "v6.0.6",
+                ))
+        check("update c76-4: newer tag with no zip → not available",
+            !isPcUpdateAvailable(rel606NoZip, "6.0.5", ""))
+        check("update c76-4: null release → not available",
+            !isPcUpdateAvailable(null, "6.0.5", ""))
+
+        // c76-5 Malformed payloads → null (never a crash).
+        check("update c76-5: \"not json\" → null", parsePcReleaseJson("not json") == null)
+        check("update c76-5: empty string → null", parsePcReleaseJson("") == null)
+        check("update c76-5: \"{}\" → null", parsePcReleaseJson("{}") == null)
+        check("update c76-5: no tag_name → null",
+            parsePcReleaseJson("""{"name":"no tag here","assets":[]}""") == null)
+        check("update c76-5: non-object JSON → null", parsePcReleaseJson("[]") == null)
+
+        // c76-6 Digest + size rules. The strictness note: the trunk only
+        // accepts a lowercase `sha256:` prefix, and this bridge adopts
+        // the same rule (an uppercase prefix yields a null sha, not a
+        // lowercased one) — the hex itself is lowercased.
+        check("update c76-6: sha256: prefix is stripped and the hex lowercased",
+            pcDigestToSha256("sha256:" + digestHex.uppercase()) == digestHex)
+        check("update c76-6: an uppercase SHA256: prefix is NOT accepted",
+            pcDigestToSha256("SHA256:$digestHex") == null)
+        check("update c76-6: a non-sha256 digest → null sha",
+            pcDigestToSha256("md5:abc123") == null)
+        check("update c76-6: a missing digest → null sha", pcDigestToSha256(null) == null)
+        check("update c76-6: a short sha256 hex → null sha", pcDigestToSha256("sha256:abcd") == null)
+        check("update c76-6: a missing size → −1, a zero size stays 0",
+            parsePcReleaseJson(
+                """{"tag_name":"v6.0.6","assets":[{"name":"a.zip","browser_download_url":"https://example.invalid/a.zip"}]}""",
+            )?.zip?.sizeBytes == -1L &&
+                parsePcReleaseJson(
+                    """{"tag_name":"v6.0.6","assets":[{"name":"a.zip","browser_download_url":"https://example.invalid/a.zip","size":0}]}""",
+                )?.zip?.sizeBytes == 0L)
+
+        // c76-7 Throttle + skip persistence (bridge-pinned, no Android test).
+        var cfg = AppConfig()
+        val ctl = PcUpdateController({ cfg }, { cfg = it })
+        val now = 1_700_000_000_000L
+        check("update c76-7: AUTO_CHECK_INTERVAL_MS is six hours",
+            AUTO_CHECK_INTERVAL_MS == 21_600_000L)
+        check("update c76-7: never checked → an auto-check is due", ctl.shouldAutoCheck(now))
+        cfg = cfg.copy(updateLastCheckMs = now - 1_000)
+        check("update c76-7: a check one second ago suppresses the auto-check",
+            !ctl.shouldAutoCheck(now))
+        cfg = cfg.copy(updateLastCheckMs = now - AUTO_CHECK_INTERVAL_MS)
+        check("update c76-7: a check exactly six hours ago allows the auto-check",
+            ctl.shouldAutoCheck(now))
+        cfg = cfg.copy(updateSkippedTag = "v6.0.6")
+        val roundTripped = AppConfig.fromProperties(cfg.toProperties())
+        check("update c76-7: throttle + skip-tag survive an AppConfig round-trip",
+            roundTripped.updateLastCheckMs == now - AUTO_CHECK_INTERVAL_MS &&
+                roundTripped.updateSkippedTag == "v6.0.6")
+        check("update c76-7: a negative stored updateLastCheckMs loads as 0",
+            AppConfig.fromProperties(
+                java.util.Properties().apply { setProperty("updateLastCheckMs", "-5") },
+            ).updateLastCheckMs == 0L)
+
+        // c76-8 Download-state fraction/percent (Android Downloading-state test, ported to the bridge's progress math).
+        check("update c76-8: 25/200 → 0.125 / 12%",
+            pcDownloadFraction(25, 200) == 0.125 && pcDownloadPercent(25, 200) == 12)
+        check("update c76-8: unknown total (−1) → fraction 0 / 0%",
+            pcDownloadFraction(25, -1) == 0.0 && pcDownloadPercent(25, -1) == 0)
+        check("update c76-8: 0/0 → 0 / 0% (no divide-by-zero)",
+            pcDownloadFraction(0, 0) == 0.0 && pcDownloadPercent(0, 0) == 0)
+
+        // c76-9 Per-platform URL pins (bridge-pinned).
+        check("update c76-9: the releases URL is linkpoint-pc, never Android",
+            PC_LATEST_RELEASE_URL.contains("Kaleaon/linkpoint-pc") &&
+                !PC_LATEST_RELEASE_URL.contains("Linkpoint-Android"))
+        check("update c76-9: the manifest fallback URL is unchanged",
+            UPDATE_MANIFEST_URL == "https://raw.githubusercontent.com/Kaleaon/linkpoint-pc/main/update.json")
+
+        // c76-10 Status-line text (spec §5.4 — the trunk's UpdateSettingsRow line, bridge-shaped).
+        check("update c76-10: status text pins",
+            pcUpdateStatusText(PcUpdateState.Checking) == "Checking for updates…" &&
+                pcUpdateStatusText(PcUpdateState.UpToDate("6.0.5")) == "You're on the latest version — v6.0.5" &&
+                pcUpdateStatusText(PcUpdateState.Available(rel606, "6.0.5")) == "Linkpoint v6.0.6 available" &&
+                pcUpdateStatusText(PcUpdateState.Downloading(rel606, 25, 200)) == "Downloading v6.0.6 — 12%" &&
+                pcUpdateStatusText(PcUpdateState.Failed("boom", rel606)) == "Update check failed — click to retry")
     }
 
     private fun runSessionScopeChecks() {

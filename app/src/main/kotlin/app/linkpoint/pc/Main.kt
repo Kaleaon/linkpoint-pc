@@ -216,6 +216,15 @@ fun main(args: Array<String>) {
 
 class LoginWindow(private val pendingSlurl: String? = null) {
     private var config = AppConfig.load()
+    // Self-update (mirror cycle 76, C4): one controller per login
+    // window; the session window shares this instance (passed at
+    // construction). Persists through the config lambdas — the
+    // throttle + skip-tag live in AppConfig, so a re-login inside
+    // six hours does not re-check.
+    private val updateController = PcUpdateController(
+        { config },
+        { updated -> config = updated; updated.save() },
+    )
     private val frame = JFrame("Linkpoint — Log in")
     private val usernameField = JTextField(24)
     private val passwordField = JPasswordField(24)
@@ -321,7 +330,7 @@ class LoginWindow(private val pendingSlurl: String? = null) {
         frame.rootPane.defaultButton = loginButton
 
         val updateButton = JButton("Check for Updates")
-        updateButton.addActionListener { checkForUpdatesInteractive(frame) }
+        updateButton.addActionListener { updateController.checkManual(frame) }
         // Appearance (design §7, Android parity): Android opens its
         // Appearance sheet from the login screen; this button is the
         // bridge's equivalent entry point. Selection is live and
@@ -357,6 +366,11 @@ class LoginWindow(private val pendingSlurl: String? = null) {
         frame.setLocationRelativeTo(null)
         frame.isVisible = true
         AppLog.info("login window open")
+        // Self-update (mirror cycle 76, C4 — O-C76-4): one automatic
+        // check at login-window show, on a daemon thread, fully silent
+        // on failure — never blocks login, never runs before the
+        // window exists.
+        updateController.checkAuto(frame)
     }
 
     private fun setBusy(busy: Boolean, status: String) {
@@ -652,7 +666,7 @@ class LoginWindow(private val pendingSlurl: String? = null) {
             // construct) left no window at all and no trace — the app
             // simply vanished at login. Now the failure is logged, the
             // login window stays, and the status line says where to look.
-            val window = guarded("session window") { SessionWindow(result, grid.key).apply { show() } }
+            val window = guarded("session window") { SessionWindow(result, grid.key, updateController).apply { show() } }
             if (window != null) {
                 AppLog.info("session window open")
                 frame.dispose()
@@ -666,6 +680,7 @@ class LoginWindow(private val pendingSlurl: String? = null) {
 class SessionWindow(
     private val loginResult: LoginResult,
     private val gridKey: String = Grid.AGNI.key,
+    private val updateController: PcUpdateController,
 ) {
     private val frame = JFrame("Linkpoint — ${loginResult.fullName}")
     private val session = ViewerSession(http, appScope)
@@ -699,6 +714,10 @@ class SessionWindow(
     private val paymentsButton = JButton("L$ Payments")
     private val paymentNoticeLog = PcPaymentNoticeLog()
     private val checkUpdatesButton = JButton("Check for Updates")
+    // Self-update (mirror cycle 76, C4 — spec §5.4): the inline status
+    // line beside the Check for Updates button, mirroring the trunk's
+    // UpdateSettingsRow placement by the version line.
+    private val updateStatusLabel = JLabel(" ")
     // Bug reporting (mirror cycle 64): the MANUAL "Send bug report
     // now" button in the header action row — the bridge has no
     // Help/About menu, so this is its home. Prompts for an optional
@@ -2413,6 +2432,7 @@ class SessionWindow(
         headerButtons.add(refreshBalanceButton)
         headerButtons.add(paymentsButton)
         headerButtons.add(checkUpdatesButton)
+        headerButtons.add(updateStatusLabel)
         headerButtons.add(sendBugReportButton)
         // U-66 Director (mirror cycle 33): the DIRECTOR button in the
         // session window's header action row (spec §1 — beside CAMERA
@@ -2425,6 +2445,20 @@ class SessionWindow(
         val header = JPanel(BorderLayout())
         header.add(headerLabel, BorderLayout.WEST)
         header.add(headerButtons, BorderLayout.EAST)
+        // Self-update (mirror cycle 76, C4 — spec §5.4): wire the
+        // inline status line to the controller. Clicking it retries
+        // when the last check failed; the Check for Updates button
+        // beside it is the manual check.
+        updateStatusLabel.text = pcUpdateStatusText(updateController.state)
+        updateStatusLabel.toolTipText = "Update status — click to retry when a check fails"
+        updateStatusLabel.addMouseListener(object : java.awt.event.MouseAdapter() {
+            override fun mouseClicked(e: java.awt.event.MouseEvent) {
+                if (updateController.state is PcUpdateState.Failed) updateController.retry(frame)
+            }
+        })
+        updateController.statusListener = { state ->
+            updateStatusLabel.text = pcUpdateStatusText(state)
+        }
         val soundStrip = JPanel(FlowLayout(FlowLayout.LEFT))
         soundStrip.add(soundEnabledBox)
         soundStrip.add(JLabel("Volume"))
@@ -2689,7 +2723,7 @@ class SessionWindow(
             animeshDebugBox.isSelected = false
             applyAnimeshSettingsFromUi()
         }
-        checkUpdatesButton.addActionListener { checkForUpdatesInteractive(frame) }
+        checkUpdatesButton.addActionListener { updateController.checkManual(frame) }
         sendBugReportButton.addActionListener { sendManualBugReport() }
         friendRemoveButton.addActionListener {
             val f = friendsList.selectedValue

@@ -87,10 +87,14 @@ design lands there first.
    seven offer kinds, conversation unread counts and typing, group
    chat, remove-friend, a session Transactions tab, and a Mute tab.
    A "Check for Updates" button (login window + session header)
-   fetches `update.json` from this repo's main, downloads the newest
-   GitHub Release with progress, verifies its SHA-256, and applies
-   it via a generated `apply-update.bat` that swaps the files once
-   the app exits and relaunches it. 6.0.0 is the first release.
+   checks the GitHub releases API first (falling back to
+   `update.json` on this repo's main), downloads the newest
+   GitHub Release with progress, verifies its size and SHA-256, and
+   applies it via a generated `apply-update.bat` that swaps the
+   files once the app exits and relaunches it. The app also checks
+   automatically at launch, at most once every six hours, and offers
+   Update now / Skip this version / Later — a skipped version never
+   hides a newer one. 6.0.0 is the first release.
 
 ## Status
 
