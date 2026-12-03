@@ -147,6 +147,69 @@ fun PcPaletteDef.family(): PcPaletteFamily = when {
     else -> PcPaletteFamily.METAL_JEWEL
 }
 
+/**
+ * Collapsible preset-group styling — the bridge translation of Android's
+ * [SettingsThemeStyle] preset-group half as extended by trunk c3c5a6e0
+ * (mirror cycle 115): the four [PcPaletteFamily] preset groups render as
+ * expandable sections in the appearance picker, in the trunk's fixed
+ * [GROUP_ORDER], each with a descriptive tagline, a per-group accent and
+ * colour-preview swatches while minimized.
+ *
+ * Taglines are the trunk's [SettingsThemeStyle.presetGroupTagline] verbatim.
+ * Accents follow the trunk's [SettingsThemeStyle.presetGroupAccent] rule
+ * (ALL -> primary, TERMINAL_NEON -> info, CONSOLE_AMBER -> primary,
+ * METAL_JEWEL -> tertiary, DAYLIGHT -> secondary) with ONE documented
+ * substitution: the bridge has no tertiary token, so METAL_JEWEL takes
+ * [PcThemeColors.sec2], the nearest distinct accent token. The four
+ * non-ALL groups map to four different token slots (info / pri / sec2 /
+ * sec); whether they resolve to distinct colours is palette-dependent —
+ * e.g. ink's info, sec2 and bdg tokens are all 0xFF8AD0B0, so
+ * TERMINAL_NEON and METAL_JEWEL share an accent colour there, exactly as
+ * the trunk's tertiary and info can coincide. No distinctness is claimed.
+ */
+object PcPresetGroupStyle {
+    /** The trunk's PRESET_GROUP_ORDER, verbatim — never alphabetical. */
+    val GROUP_ORDER: List<PcPaletteFamily> = listOf(
+        PcPaletteFamily.TERMINAL_NEON,
+        PcPaletteFamily.CONSOLE_AMBER,
+        PcPaletteFamily.METAL_JEWEL,
+        PcPaletteFamily.DAYLIGHT,
+    )
+
+    fun tagline(family: PcPaletteFamily): String = when (family) {
+        PcPaletteFamily.ALL -> "All curated colour packs across every preset group"
+        PcPaletteFamily.TERMINAL_NEON -> "High-contrast telemetry, phosphor & neon dark themes"
+        PcPaletteFamily.CONSOLE_AMBER -> "LCARS, warm amber, crimson & tactical command palettes"
+        PcPaletteFamily.METAL_JEWEL -> "Deep jewel tones paired with gold, silver, bronze & platinum"
+        PcPaletteFamily.DAYLIGHT -> "High-legibility paper, aero, civic & glacial light themes"
+    }
+
+    fun accent(family: PcPaletteFamily, colors: PcThemeColors): Color = when (family) {
+        PcPaletteFamily.ALL -> colors.pri
+        PcPaletteFamily.TERMINAL_NEON -> colors.info
+        PcPaletteFamily.CONSOLE_AMBER -> colors.pri
+        PcPaletteFamily.METAL_JEWEL -> colors.sec2
+        PcPaletteFamily.DAYLIGHT -> colors.sec
+    }
+
+    /** Palettes in a group, in [PcPalettes.ALL] order — the trunk renders them in list order too. */
+    fun palettesIn(family: PcPaletteFamily): List<PcPaletteDef> =
+        PcPalettes.ALL.filter { it.family() == family }
+
+    /**
+     * Preview swatches for a group's header while it is minimized — the trunk rule
+     * (AppearanceColourPackSection previewSwatches): when the group contains the
+     * active palette, the active palette's five tokens (bg, surf, pri, sec, sec2);
+     * otherwise the first six palettes' primary colours.
+     */
+    fun previewSwatches(family: PcPaletteFamily, activePalette: PcPaletteDef): List<Color> =
+        if (activePalette.family() == family) {
+            listOf("bg", "surf", "pri", "sec", "sec2").map { activePalette.color(it) }
+        } else {
+            palettesIn(family).take(6).map { it.color("pri") }
+        }
+}
+
 /** WCAG 2.1 contrast helpers — Android ColorContrast ported to java.awt.Color. */
 object PcColorContrast {
     const val WCAG_AA_TEXT = 4.5

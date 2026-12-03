@@ -2349,6 +2349,7 @@ object SelfTest {
         runMirrorCycle109CausticsChecks()
         runMirrorCycle111VolumetricChecks()
         runMirrorCycle112RefractionChecks()
+        runMirrorCycle115PresetGroupChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
@@ -15791,6 +15792,166 @@ object SelfTest {
 
         // R112-13: the whole vector set ran (c84 V20 pattern).
         c112("all 12 refraction vectors ran", c112Run == 12)
+    }
+
+    private fun runMirrorCycle115PresetGroupChecks() {
+        var c115Run = 0
+        fun c115(name: String, ok: Boolean, detail: String = "") {
+            c115Run++
+            check("appearance c115-$c115Run: $name", ok, detail)
+        }
+        // ---- Collapsible preset groups in the appearance picker (trunk
+        // c3c5a6e0) — Android's AppearanceColourPackSection, translated
+        // to the Swing bridge panel. The trunk's own test pins the
+        // behaviour in source (all-minimized start, AnimatedVisibility,
+        // the three testTags, ExpandLess/ExpandMore); the bridge pins
+        // the same behaviour in the running panel below. ----
+        val tn = PcPaletteFamily.TERMINAL_NEON
+        val ca = PcPaletteFamily.CONSOLE_AMBER
+        val mj = PcPaletteFamily.METAL_JEWEL
+        val dl = PcPaletteFamily.DAYLIGHT
+
+        // c115-1: group order is the trunk's PRESET_GROUP_ORDER, verbatim.
+        c115("group order is the trunk's PRESET_GROUP_ORDER (terminal, console, metal, daylight)",
+            PcPresetGroupStyle.GROUP_ORDER == listOf(tn, ca, mj, dl))
+
+        // c115-2: group sizes partition all 24 palettes, none in two groups.
+        val grouped = PcPresetGroupStyle.GROUP_ORDER.flatMap { PcPresetGroupStyle.palettesIn(it) }
+        c115("group sizes 5/4/10/5 partition all 24 palettes exactly once",
+            PcPresetGroupStyle.palettesIn(tn).size == 5 &&
+                PcPresetGroupStyle.palettesIn(ca).size == 4 &&
+                PcPresetGroupStyle.palettesIn(mj).size == 10 &&
+                PcPresetGroupStyle.palettesIn(dl).size == 5 &&
+                grouped.size == 24 && grouped.map { it.key }.toSet().size == 24 &&
+                grouped.map { it.key }.toSet() == PcPalettes.ALL.map { it.key }.toSet())
+
+        // c115-3: taglines are the trunk's presetGroupTagline verbatim.
+        c115("taglines match the trunk verbatim for all four groups",
+            PcPresetGroupStyle.tagline(tn) == "High-contrast telemetry, phosphor & neon dark themes" &&
+                PcPresetGroupStyle.tagline(ca) == "LCARS, warm amber, crimson & tactical command palettes" &&
+                PcPresetGroupStyle.tagline(mj) == "Deep jewel tones paired with gold, silver, bronze & platinum" &&
+                PcPresetGroupStyle.tagline(dl) == "High-legibility paper, aero, civic & glacial light themes" &&
+                PcPresetGroupStyle.tagline(PcPaletteFamily.ALL) == "All curated colour packs across every preset group")
+
+        // c115-4: accents follow the trunk's presetGroupAccent rule
+        // (METAL_JEWEL tertiary -> bridge sec2, the documented
+        // substitution — no tertiary token exists on the bridge).
+        val resolved = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
+        c115("accents follow the trunk rule (ALL/CONSOLE_AMBER primary, TERMINAL_NEON info, METAL_JEWEL sec2, DAYLIGHT secondary)",
+            PcPresetGroupStyle.accent(PcPaletteFamily.ALL, resolved) == resolved.pri &&
+                PcPresetGroupStyle.accent(tn, resolved) == resolved.info &&
+                PcPresetGroupStyle.accent(ca, resolved) == resolved.pri &&
+                PcPresetGroupStyle.accent(mj, resolved) == resolved.sec2 &&
+                PcPresetGroupStyle.accent(dl, resolved) == resolved.sec)
+        // c115-5: the accent token slots hold across the whole 24x6
+        // matrix. No distinctness is claimed: it is palette-dependent
+        // (ink's info, sec2 and bdg tokens are all 0xFF8AD0B0, so
+        // TERMINAL_NEON and METAL_JEWEL share an accent colour there —
+        // the trunk's tertiary and info can coincide the same way).
+        c115("accent token slots hold across the whole 24x6 matrix (terminal info, console primary, metal sec2, daylight secondary)",
+            PcPalettes.ALL.all { pal ->
+                PcLayoutPacks.ALL.all { lay ->
+                    val c = PcTheme.resolve(pal, lay)
+                    PcPresetGroupStyle.accent(tn, c) == c.info &&
+                        PcPresetGroupStyle.accent(ca, c) == c.pri &&
+                        PcPresetGroupStyle.accent(mj, c) == c.sec2 &&
+                        PcPresetGroupStyle.accent(dl, c) == c.sec
+                }
+            })
+
+        // Panel behaviour — a headless JPanel (lightweight Swing needs no
+        // display); no top-level window is created anywhere in this run.
+        val selected = mutableListOf<Pair<String, String>>()
+        val panel = AppearancePanel("ink", "polished") { palette, layout ->
+            selected.add(palette to layout)
+        }
+
+        // c115-6: all groups start minimized (trunk: emptyList start).
+        c115("all preset groups start minimized",
+            PcPresetGroupStyle.GROUP_ORDER.none { panel.isGroupExpanded(it) } &&
+                !panel.allVisibleExpanded())
+
+        // c115-7: family filter ALL renders all four groups in trunk order.
+        c115("family ALL renders all four groups in trunk order",
+            panel.visibleGroups() == PcPresetGroupStyle.GROUP_ORDER)
+
+        // c115-8: family filter narrows to exactly that one group.
+        panel.setFamily(ca)
+        val narrowed = panel.visibleGroups() == listOf(ca) &&
+            panel.groupPaletteKeys(ca) == listOf("lcars", "amber", "crimson", "slateg")
+        panel.setFamily(PcPaletteFamily.ALL)
+        c115("family filter narrows to the one group (console & amber: lcars, amber, crimson, slateg)",
+            narrowed && panel.visibleGroups() == PcPresetGroupStyle.GROUP_ORDER)
+
+        // c115-9: count badges are "$count presets" (trunk badge text).
+        c115("count badges read 'N presets' (5/4/10/5)",
+            panel.groupCountText(tn) == "5 presets" && panel.groupCountText(ca) == "4 presets" &&
+                panel.groupCountText(mj) == "10 presets" && panel.groupCountText(dl) == "5 presets")
+
+        // c115-10: minimized header shows the chevron, label, count and
+        // the active preset (ink is terminal & neon).
+        val tnText = panel.groupToggleText(tn)
+        c115("minimized terminal header shows chevron, label, count and the active preset",
+            tnText.startsWith("▸ ") && "Terminal & Neon" in tnText && "5 presets" in tnText &&
+                "Active: Ink Terminal" in tnText)
+
+        // c115-11: minimized preview swatches follow the trunk rule —
+        // active group shows the active palette's five tokens, other
+        // groups the first six palettes' primaries.
+        val ink = PcPalettes.byKey("ink")
+        val activeSwatches = listOf("bg", "surf", "pri", "sec", "sec2").map { ink.color(it) }
+        c115("minimized previews: active group shows the active palette's five tokens",
+            panel.previewSwatchColors(tn) == activeSwatches)
+        c115("minimized previews: other groups show the first six palettes' primaries",
+            panel.previewSwatchColors(ca) ==
+                PcPresetGroupStyle.palettesIn(ca).take(6).map { it.color("pri") } &&
+                panel.previewSwatchColors(mj).size == 6 &&
+                panel.previewSwatchColors(dl).size == 5)
+
+        // c115-13: the active summary strip is always visible and names
+        // the active palette and its group.
+        c115("active summary names the palette and its group even with all groups minimized",
+            "Ink Terminal" in panel.activeSummaryTitle() &&
+                "Terminal & Neon" in panel.activeSummarySubtitle() &&
+                "Tap any preset group below to expand" in panel.activeSummarySubtitle())
+
+        // c115-14: toggle expands and collapses one group; the chevron flips.
+        panel.toggleGroup(mj)
+        val expanded = panel.isGroupExpanded(mj) && panel.groupToggleText(mj).startsWith("▾ ")
+        panel.toggleGroup(mj)
+        c115("header toggle expands then collapses one group, chevron flips ▸/▾",
+            expanded && !panel.isGroupExpanded(mj) && panel.groupToggleText(mj).startsWith("▸ "))
+
+        // c115-15: expand-all / minimize-all cover the visible groups.
+        panel.expandAllGroups()
+        val allOut = panel.allVisibleExpanded() &&
+            PcPresetGroupStyle.GROUP_ORDER.all { panel.isGroupExpanded(it) }
+        panel.minimizeAllGroups()
+        c115("expand-all expands every visible group, minimize-all collapses them all",
+            allOut && PcPresetGroupStyle.GROUP_ORDER.none { panel.isGroupExpanded(it) })
+
+        // c115-16: selecting a palette in an expanded group fires onSelect
+        // live with the new key, keeps the layout, and moves the active
+        // mark + summary to the new group.
+        panel.expandAllGroups()
+        panel.selectPalette("lcars")
+        c115("selecting a palette fires onSelect live and moves the active mark to its group",
+            selected.lastOrNull() == ("lcars" to "polished") &&
+                panel.selectedPaletteKey() == "lcars" &&
+                "Active: LCARS Amber" in panel.groupToggleText(ca) &&
+                "LCARS Amber" in panel.activeSummaryTitle() &&
+                "Console & Amber" in panel.activeSummarySubtitle())
+        // c115-17: selecting through the panel keeps single-selection
+        // semantics — the old group no longer carries the active mark.
+        c115("single-selection holds across groups: the old group loses its active mark",
+            "Active:" !in panel.groupToggleText(tn) &&
+                panel.previewSwatchColors(ca) ==
+                    listOf("bg", "surf", "pri", "sec", "sec2").map { PcPalettes.byKey("lcars").color(it) })
+
+        // c115-18: the whole vector set ran (count check: c115Run is 17
+        // here — the argument evaluates before this call increments it,
+        // the c112 R112-13 pattern).
+        c115("all 17 preset-group vectors ran", c115Run == 17)
     }
 
     /** The persistence checks (hardening pass) — atomic settings writes,
