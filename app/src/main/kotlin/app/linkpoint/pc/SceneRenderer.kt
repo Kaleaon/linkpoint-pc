@@ -87,6 +87,17 @@ class SceneRenderer(
     private val meshCache = HashMap<Pair<Uuid, String>, List<GpuFace>>()
     private val sculptCache = HashMap<String, List<GpuFace>>()
     /**
+     * CPU-side sculpt faces for the water-prim feed (mirror cycle 106):
+     * the trunk's 64-entry access-ordered `sculptFaceCache`, keyed
+     * `"assetId:type"` — one [MeshFace] per sculpt-map asset+type (the
+     * whole grid in one face, [Sculpt.build]). The GL-side [sculptCache]
+     * above holds uploaded faces; this one holds the CPU faces the
+     * water plan triangulates, so the plan never waits on a GL upload.
+     */
+    private val waterPrimSculptCache = object : LinkedHashMap<String, List<MeshFace>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MeshFace>>): Boolean = size > 64
+    }
+    /**
      * Uploaded fetched textures (design §6, mirror cycle 8): the
      * eviction store replaces the old unbounded `texCache` — every
      * upload is accounted by its exact mip-chain bytes and, past the
@@ -1280,7 +1291,7 @@ class SceneRenderer(
         // every frame — a description landing in propertiesStore does not
         // bump the scene version, so the version-gated refreshItems above
         // would never see it.
-        refreshWaterPrimPlans(session, env.water)
+        refreshWaterPrimPlans(session, env.water, eye)
         // Reflections cubemap source (mirror cycle 93): the trunk's
         // `WorldRenderer.syncEnvironment` order — rebuild first (throttled
         // to 1 Hz inside the manager, D93-7), then the prim-water sync,
@@ -1520,13 +1531,16 @@ class SceneRenderer(
      * once the description has landed in `propertiesStore`, parse it and
      * cache the [WaterPrimRender.planFor] result at the item's world
      * transform (the linkset chain is already resolved in [Item.pos] /
-     * [Item.rot]). Marked prims with no description yet stay plan-less
+     * [Item.rot]). Mesh/sculpt prims plan from the fetched asset supply
+     * ([cpuFacesForPick] + [PcWaterPrimMesh.triangulated], mirror cycle
+     * 106) — while the asset downloads the prim stays plan-less and is
+     * retried on a later frame. Marked prims with no description yet stay plan-less
      * and render normally; a dropped marker clears the cached plan.
      * Avatars and attachments never enter the feed. A later description
      * change does not invalidate the cached plan — the marker must
      * toggle (tracker re-fetch) for a re-plan.
      */
-    private fun refreshWaterPrimPlans(session: ViewerSession, eepWater: Water) {
+    private fun refreshWaterPrimPlans(session: ViewerSession, eepWater: Water, eye: Vec3) {
         val presentFull = HashSet<Uuid>()
         val presentLocal = HashSet<Long>()
         for (item in items) {
@@ -1554,7 +1568,20 @@ class SceneRenderer(
             if (waterPrimTracker.isMarked(fullId) && waterPrimPlans.planFor(o.localId) == null) {
                 val description = session.propertiesStore[fullId]?.description ?: continue
                 val settings = WaterPrim.parseDescription(description)
-                val mesh = PrimVolume.build(o.params, WATER_PRIM_PLAN_MESH_DETAIL)
+                // Mesh/sculpt supply (mirror cycle 106): the fetched
+                // asset's faces, triangulated so the plan's per-face
+                // surface test works per triangle. While the asset is
+                // still downloading cpuFacesForPick returns null and the
+                // prim is planned on a later sync (the fetchers request
+                // each asset once) — the `continue` leaves the plan
+                // absent, so the next frame retries; never fall back to
+                // the parametric volume for a sculpt/mesh prim.
+                val mesh = if (o.sculpt != null) {
+                    val faces = cpuFacesForPick(o, kotlin.math.sqrt(distanceSq(item.pos, eye))) ?: continue
+                    PcWaterPrimMesh.triangulated(PrimMesh(faces))
+                } else {
+                    PrimVolume.build(o.params, WATER_PRIM_PLAN_MESH_DETAIL)
+                }
                 val plan = WaterPrimRender.planFor(o, settings, mesh, eepWater, item.pos, item.rot)
                 waterPrimPlans.put(o.localId, plan)
                 // Draw half (mirror cycle 87): a Water plan carries its
@@ -1581,21 +1608,17 @@ class SceneRenderer(
                     waterPrimMeshes.remove(o.localId)
                     waterPrimFootprints.remove(o.localId)
                     waterPrimWalls.remove(o.localId)
-                    // Displacer cuts (mirror cycle 89): the world-space
-                    // footprint + Z range for this displacer, built here
-                    // from the same mesh the plan used — the draw filters
-                    // it per water level (cutsForLevel). A sculpt
-                    // displacer has no cut: its footprint needs the same
-                    // LlMesh→PrimMesh supply as sculpt water (the trunk's
-                    // syncWaterPrims skips o.sculpt != null before
-                    // planFor — T89-5).
-                    if (o.sculpt == null) {
-                        WaterPrimRender.displacerCut(o, settings, mesh, item.pos, item.rot, o.scale)
-                            ?.let { waterPrimDisplacerCuts[o.localId] = it }
-                            ?: waterPrimDisplacerCuts.remove(o.localId)
-                    } else {
-                        waterPrimDisplacerCuts.remove(o.localId)
-                    }
+                    // Displacer cuts (mirror cycle 89, supply lifted in
+                    // cycle 106): the world-space footprint + Z range for
+                    // this displacer, built here from the same mesh the
+                    // plan used — the draw filters it per water level
+                    // (cutsForLevel). Sculpt/mesh displacers resolve
+                    // through the same supply as sculpt water
+                    // (bounds-based), so the sculpt gate that used to
+                    // live here (T89-5) is gone.
+                    WaterPrimRender.displacerCut(o, settings, mesh, item.pos, item.rot, o.scale)
+                        ?.let { waterPrimDisplacerCuts[o.localId] = it }
+                        ?: waterPrimDisplacerCuts.remove(o.localId)
                 } else {
                     waterPrimMeshes.remove(o.localId)
                     waterPrimFootprints.remove(o.localId)
@@ -2567,6 +2590,59 @@ class SceneRenderer(
             }
             drawMesh(gf.gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1, terrain = false)
         }
+    }
+
+    /**
+     * CPU faces for the water-prim feed (mirror cycle 106 — the trunk's
+     * `WorldRenderer.cpuFacesForPick`, 3b0b7c70 :592-610, in bridge
+     * spelling): the asset's faces for a mesh/sculpt prim, the
+     * parametric faces otherwise. Returns null while the asset is still
+     * downloading — the caller plans the prim on a later sync, NEVER on
+     * the parametric fallback (the parametric volume is the wrong shape
+     * and would false-positive the finite-box rule).
+     *
+     * LOD pinning (D106-LOD, the cycle-104 open question — answered
+     * from the trunk source this cycle): the mesh branch resolves its
+     * LOD exactly as [facesFor] does — distance = |world position −
+     * eye|, radius = 0.5·|scale| (the trunk's `meshRadius`), factor =
+     * this renderer's [lodFactor] (default 1.0, `RenderVolumeLODFactor`),
+     * through [meshLodFor] → [MeshLod.selectLodName] (tan/threshold
+     * core, thresholds {0.03, 0.06, 0.24, 3.0}; distance ≤ 0 → highest
+     * detail). The bridge resolver is the cycle-14 ll_round form
+     * (floor(x + 0.5), half away from zero); the trunk still uses
+     * kotlin.math.round (half-to-even), so the two can differ by one
+     * detail at an exact .xx5 tan boundary — a pre-existing bridge
+     * divergence, not this cycle's. The water plan therefore uses the
+     * picked LOD's faces, and a far LOD has fewer triangles, so the
+     * surface/level results are LOD-dependent (trap T104-7). The
+     * sculpt-map branch is LOD-free: one grid face spans the whole
+     * shape, cached by `"assetId:type"` (the same asset under a
+     * different sculpt type is a different shape).
+     *
+     * Request-once is a fetcher invariant, not a caller one: the
+     * fetchers remember results (including failures) and download once
+     * per id, so calling [meshRequest]/[sculptRequest] every frame is
+     * cheap once started; [meshPeek]/[sculptPeek] return null while
+     * pending. Avatars and non-PRIM pcodes return null (no supply).
+     */
+    internal fun cpuFacesForPick(o: SimObject, distance: Float): List<MeshFace>? {
+        if (o.isAvatar || o.pcode != PCode.PRIM) return null
+        val s = o.sculpt
+        if (s != null) {
+            if (s.kind != app.linkpoint.core.scene.SculptKind.MESH) {
+                val key = "${s.assetId}:${s.type}"
+                waterPrimSculptCache[key]?.let { return it }
+                sculptRequest(s.assetId)
+                val image = sculptPeek(s.assetId) ?: return null
+                val built = listOf(Sculpt.build(image, s.type))
+                waterPrimSculptCache[key] = built
+                return built
+            }
+            val lod = meshLodFor(distance, o.scale, lodFactor)
+            meshRequest(s.assetId)
+            return meshPeek(s.assetId, lod)?.faces
+        }
+        return PrimVolume.build(o.params, WATER_PRIM_PLAN_MESH_DETAIL).faces
     }
 
     /**

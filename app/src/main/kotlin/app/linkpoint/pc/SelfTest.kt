@@ -157,6 +157,7 @@ import app.linkpoint.core.scene.DepthOfFieldSettings
 import app.linkpoint.core.scene.JointPose
 import app.linkpoint.core.scene.LensFlareSettings
 import app.linkpoint.core.scene.MotionBlurSettings
+import app.linkpoint.core.scene.MeshFace
 import app.linkpoint.core.scene.PCode
 import app.linkpoint.core.scene.PhotoSettings
 import app.linkpoint.core.scene.Poser
@@ -2300,6 +2301,7 @@ object SelfTest {
         runMirrorCycle96TurbulenceChecks()
         runMirrorCycle97AnalyticChecks()
         runMirrorCycle105DynamicWavesChecks()
+        runMirrorCycle106MeshSculptChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
@@ -11327,14 +11329,26 @@ object SelfTest {
                 closeF((0 until geoF3.indexCount).maxOf { geoF3.positions[it * 3] }, 11f) &&
                 closeF((0 until geoF3.indexCount).minOf { geoF3.positions[it * 3 + 1] }, 18f) &&
                 closeF((0 until geoF3.indexCount).maxOf { geoF3.positions[it * 3 + 1] }, 22f))
-        check("water prim F4: any sculpt is NotWater — type-1 sculpt map (was Water under the MESH-only gate)",
+        // Mirror cycle 106 (Android 3b0b7c70): the sculpt guard is gone —
+        // F4/F5 asserted the removed behaviour (the trunk's
+        // sculptPrimIsNotWater / meshPrimIsNotWater, removed in the same
+        // landing). A sculpt/mesh prim fed the parametric mesh plans Water
+        // (the supply replaces the mesh in the feed); it is never a finite
+        // box. The full supply vectors are C106-3/C106-5/C106-7.
+        check("water prim F4: sculpt guard gone — type-1 sculpt map plans Water on the parametric mesh (surface [0], level 30.5), never finite",
             WaterPrimRender.planFor(
                 boxObj().copy(sculpt = SculptInfo(idB, 1)), WaterPrim.parseDescription(""), mesh24, eep,
-            ) == WaterPrimRender.Plan.NotWater)
-        check("water prim F5: any sculpt is NotWater — type-5 mesh (was already NotWater)",
+            ).let {
+                it is WaterPrimRender.Plan.Water && it.surfaceFaceIndices == listOf(0) &&
+                    closeF(it.waterLevel, 30.5f) && !it.isFiniteBox && it.boxBounds == null
+            })
+        check("water prim F5: sculpt guard gone — type-5 mesh plans Water on the parametric mesh (surface [0], level 30.5), never finite",
             WaterPrimRender.planFor(
                 boxObj().copy(sculpt = SculptInfo(idB, 5)), WaterPrim.parseDescription(""), mesh24, eep,
-            ) == WaterPrimRender.Plan.NotWater)
+            ).let {
+                it is WaterPrimRender.Plan.Water && it.surfaceFaceIndices == listOf(0) &&
+                    closeF(it.waterLevel, 30.5f) && !it.isFiniteBox && it.boxBounds == null
+            })
         // ---- finite-box side walls (G1–G7 — side walls, b8e4fb27) ----
         val planG = WaterPrimRender.planFor(obj, WaterPrim.parseDescription(""), mesh24, eep)
             as WaterPrimRender.Plan.Water
@@ -15109,6 +15123,206 @@ object SelfTest {
 
         // C105-12: the whole vector set ran (c84 V20 pattern).
         c105("all 11 dynamic-waves vectors ran", c105Run == 11)
+    }
+
+    /**
+     * Killer Frost water prims — mesh/sculpt prim supply (mirror cycle 106,
+     * Android 3b0b7c70). Transliteration of the trunk's six new
+     * WaterPrimRenderTest vectors (N1–N6, MIRROR-C104-ANDROID-SPEC.md §3)
+     * plus the bridge supply checks (C106-8/9: cpuFacesForPick guards +
+     * the LOD pin) and the guard-removal / degenerate-triangle rules
+     * (C106-10/11). Fixtures mirror the trunk's: boxObj scale (2, 4, 1),
+     * position (10, 20, 30), identity rotation, PrimParams() defaults;
+     * sculpt UUID 22222222-3333-4444-5555-666666666666, type 1 → SCULPT,
+     * type 5 → MESH. Tolerance 1e-4 unless stated.
+     */
+    private fun runMirrorCycle106MeshSculptChecks() {
+        var c106Run = 0
+        fun c106(name: String, ok: Boolean, detail: String = "") {
+            c106Run++
+            check("water prim c106-$c106Run: $name", ok, detail)
+        }
+        fun closeF(a: Float, b: Float, eps: Float = 1e-4f) = abs(a - b) < eps
+        fun closeArrF(a: FloatArray, b: FloatArray, eps: Float = 1e-6f) =
+            a.size == b.size && a.indices.all { closeF(a[it], b[it], eps) }
+        val idA = Uuid.fromString("11111111-2222-3333-4444-555555555555")
+        val sculptId = Uuid.fromString("22222222-3333-4444-5555-666666666666")
+        val eep = Env.DEFAULT_WATER
+        fun boxObj(
+            sculpt: SculptInfo? = null,
+            scale: Vec3 = Vec3(2f, 4f, 1f),
+            pcode: Int = PCode.PRIM,
+        ) = SimObject(
+            localId = 1, fullId = idA, scale = scale,
+            position = Vec3(10f, 20f, 30f), rotation = Quat.IDENTITY,
+            params = PrimParams(), sculpt = sculpt, pcode = pcode,
+        )
+        val mesh24 = PrimVolume.build(PrimParams())
+        // singleFaceBoxMesh (trunk N1 fixture): all triangles of the
+        // parametric box merged into ONE MeshFace(0, …) — the shape
+        // Sculpt.build's single grid face has: one face spans the whole
+        // shape, so its mean normal is meaningless.
+        fun singleFaceBoxMesh(): PrimMesh {
+            val pos = ArrayList<Float>(); val nrm = ArrayList<Float>(); val uv = ArrayList<Float>()
+            var count = 0
+            for (face in mesh24.faces) {
+                val idx = if (face.indices.isNotEmpty()) face.indices else IntArray(face.vertexCount) { it }
+                for (vi in idx) {
+                    pos += face.positions[vi * 3]; pos += face.positions[vi * 3 + 1]; pos += face.positions[vi * 3 + 2]
+                    nrm += face.normals[vi * 3]; nrm += face.normals[vi * 3 + 1]; nrm += face.normals[vi * 3 + 2]
+                    uv += face.uvs[vi * 2]; uv += face.uvs[vi * 2 + 1]
+                    count++
+                }
+            }
+            return PrimMesh(listOf(MeshFace(0, pos.toFloatArray(), nrm.toFloatArray(), uv.toFloatArray(), IntArray(count) { it })))
+        }
+        val single = singleFaceBoxMesh()
+        val totalTris = mesh24.faces.sumOf { face ->
+            val idx = if (face.indices.isNotEmpty()) face.indices else IntArray(face.vertexCount) { it }
+            idx.size / 3
+        }
+        val tri = PcWaterPrimMesh.triangulated(single)
+        val triMesh24 = PcWaterPrimMesh.triangulated(mesh24)
+
+        // C106-1 (trunk N1): one face per triangle, fresh sequential
+        // ids, 3 vertices + (0,1,2) each, bounds preserved.
+        c106("triangulated splits one face into triangles: $totalTris faces, ids 0..<n> in order, 3 verts + (0,1,2) each, bounds equal",
+            tri.faces.size == totalTris &&
+                tri.faces.indices.all { tri.faces[it].faceIndex == it } &&
+                tri.faces.all { it.vertexCount == 3 && it.indices.contentEquals(intArrayOf(0, 1, 2)) } &&
+                single.bounds()?.let { closeArrF(it, tri.bounds() ?: FloatArray(0)) } == true)
+
+        // C106-2 (trunk N2): one quad face (3 verts) with indices
+        // (0,1,7, 0,1,2) — the `7` triangle is dropped, the valid one kept.
+        run {
+            val quad = MeshFace(
+                0,
+                floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 1f, 1f, 0f),
+                floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 0f, 0f, 1f),
+                floatArrayOf(0f, 0f, 1f, 0f, 1f, 1f),
+                intArrayOf(0, 1, 7, 0, 1, 2),
+            )
+            c106("triangulated drops out-of-range triangles: quad with a `7` index yields exactly 1 face",
+                PcWaterPrimMesh.triangulated(PrimMesh(listOf(quad))).faces.size == 1)
+        }
+
+        // C106-3 (trunk N3): sculpt type 1 on boxObj, triangulated
+        // single-face mesh, empty description → Water, surface = the
+        // top-face triangle count, level 30.5, NOT a finite box.
+        val sculptObj = boxObj(SculptInfo(sculptId, 1))
+        val topTris = mesh24.faces[0].indices.size / 3
+        val plan3 = WaterPrimRender.planFor(sculptObj, WaterPrim.parseDescription(""), tri, eep)
+        c106("sculpt prim is Water from the triangulated mesh: surface = $topTris top triangles, level 30.5, not a finite box, no box bounds",
+            plan3 is WaterPrimRender.Plan.Water && plan3.surfaceFaceIndices.size == topTris &&
+                closeF(plan3.waterLevel, 30.5f) && !plan3.isFiniteBox && plan3.boxBounds == null)
+
+        // C106-4 (trunk N3, footprint half): the surface footprint
+        // carries topTris × 3 vertices.
+        c106("sculpt water footprint: indexCount = top triangles × 3",
+            (plan3 as? WaterPrimRender.Plan.Water)?.let {
+                WaterPrimRender.surfaceFootprint(it, tri, sculptObj.position, sculptObj.rotation, sculptObj.scale).indexCount == topTris * 3
+            } == true)
+
+        // C106-5 (trunk N4): mesh prim (type 5) is Water from the
+        // triangulated parametric-box faces — level 30.5, NOT a finite
+        // box even though the default params look like an untortured box.
+        val meshObj = boxObj(SculptInfo(sculptId, 5))
+        val plan5 = WaterPrimRender.planFor(meshObj, WaterPrim.parseDescription(""), triMesh24, eep)
+        c106("mesh prim is Water, not a finite box: level 30.5, isFiniteBox false, boxBounds null",
+            plan5 is WaterPrimRender.Plan.Water && closeF(plan5.waterLevel, 30.5f) &&
+                !plan5.isFiniteBox && plan5.boxBounds == null)
+
+        // C106-6 (trunk N5): a single vertical quad (normals (0,-1,0))
+        // has no surface — sculpt prim is exactly NotWater.
+        run {
+            val vertical = MeshFace(
+                0,
+                floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 1f, 0f, 1f, 0f, 0f, 1f),
+                floatArrayOf(0f, -1f, 0f, 0f, -1f, 0f, 0f, -1f, 0f, 0f, -1f, 0f),
+                floatArrayOf(0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f),
+                intArrayOf(0, 1, 2, 0, 2, 3),
+            )
+            val triVertical = PcWaterPrimMesh.triangulated(PrimMesh(listOf(vertical)))
+            c106("sculpt prim with no surface is NotWater: vertical quad, no triangle points up",
+                WaterPrimRender.planFor(sculptObj, WaterPrim.parseDescription(""), triVertical, eep) ==
+                    WaterPrimRender.Plan.NotWater)
+        }
+
+        // C106-7 (trunk N6): sculpt displacer cut from the triangulated
+        // mesh — description "d xp k2": cut PRIMS, rect (9, 18, 11, 22),
+        // zMin 29.5, zMax 30.5, wake 2.
+        run {
+            val settings = WaterPrim.parseDescription("d xp k2")
+            val plan = WaterPrimRender.planFor(meshObj, settings, triMesh24, eep)
+            val cut = WaterPrimRender.displacerCut(meshObj, settings, triMesh24, meshObj.position, meshObj.rotation, meshObj.scale)
+            c106("sculpt displacer cut from the triangulated mesh: Displacer(PRIMS, 2), rect (9, 18, 11, 22), z 29.5..30.5, wake 2",
+                plan == WaterPrimRender.Plan.Displacer(DisplacerCut.PRIMS, 2f) &&
+                    cut != null && closeArrF(cut.rect, floatArrayOf(9f, 18f, 11f, 22f), 1e-4f) &&
+                    closeF(cut.zMin, 29.5f) && closeF(cut.zMax, 30.5f) &&
+                    cut.cut == DisplacerCut.PRIMS && closeF(cut.wakeStrength, 2f))
+        }
+
+        // C106-8: cpuFacesForPick guards — avatar and non-PRIM pcode
+        // return null (no supply); a parametric prim returns the
+        // PrimVolume faces; a sculpt prim whose asset has not arrived
+        // returns null (plan on a later sync, never the parametric
+        // fallback).
+        run {
+            val renderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+            val avatarObj = boxObj(pcode = PCode.AVATAR)
+            val treeObj = boxObj(pcode = PCode.TREE)
+            val parametric = renderer.cpuFacesForPick(boxObj(), 10f)
+            c106("cpuFacesForPick: avatar null, tree null, parametric = PrimVolume faces, pending sculpt null",
+                renderer.cpuFacesForPick(avatarObj, 10f) == null &&
+                    renderer.cpuFacesForPick(treeObj, 10f) == null &&
+                    parametric != null && parametric.size == PrimVolume.build(PrimParams(), 16).faces.size &&
+                    renderer.cpuFacesForPick(sculptObj, 10f) == null &&
+                    renderer.cpuFacesForPick(meshObj, 10f) == null)
+        }
+
+        // C106-9: the LOD pin (D106-LOD) — the mesh branch asks the
+        // fetcher for the distance-selected LOD name: 10 m →
+        // medium_lod, 100 m → lowest_lod, 1 m → high_lod (scale (2,4,1),
+        // radius 0.5·√21, factor 1.0).
+        run {
+            var capturedLod: String? = null
+            val renderer = SceneRenderer({ }, { null }, { }, { }, { _, lod -> capturedLod = lod; null }, { }, { null }, { })
+            renderer.cpuFacesForPick(meshObj, 10f)
+            val lod10 = capturedLod
+            renderer.cpuFacesForPick(meshObj, 100f)
+            val lod100 = capturedLod
+            renderer.cpuFacesForPick(meshObj, 1f)
+            val lod1 = capturedLod
+            c106("LOD pin: 10 m → medium_lod, 100 m → lowest_lod, 1 m → high_lod",
+                lod10 == "medium_lod" && lod100 == "lowest_lod" && lod1 == "high_lod")
+        }
+
+        // C106-10: the sculpt guard is gone — planFor on a sculpt prim
+        // fed the PARAMETRIC mesh is Water too (surface [0], level
+        // 30.5), just never a finite box. The old
+        // sculptPrimIsNotWater / meshPrimIsNotWater behaviour is gone.
+        c106("sculpt guard gone: sculpt prim on the parametric mesh plans Water (surface [0], level 30.5), never finite",
+            WaterPrimRender.planFor(sculptObj, WaterPrim.parseDescription(""), mesh24, eep).let {
+                it is WaterPrimRender.Plan.Water && it.surfaceFaceIndices == listOf(0) &&
+                    closeF(it.waterLevel, 30.5f) && !it.isFiniteBox
+            })
+
+        // C106-11: degenerate (zero-area) triangles are kept — all three
+        // vertices the same point still yields one face.
+        run {
+            val degenerate = MeshFace(
+                0,
+                floatArrayOf(1f, 2f, 3f),
+                floatArrayOf(0f, 0f, 1f),
+                floatArrayOf(0f, 0f),
+                intArrayOf(0, 0, 0),
+            )
+            c106("degenerate triangles are kept: a zero-area triangle still yields one face",
+                PcWaterPrimMesh.triangulated(PrimMesh(listOf(degenerate))).faces.size == 1)
+        }
+
+        // C106-12: the whole vector set ran (c84 V20 pattern).
+        c106("all 11 mesh/sculpt vectors ran", c106Run == 11)
     }
 
     /** The persistence checks (hardening pass) — atomic settings writes,

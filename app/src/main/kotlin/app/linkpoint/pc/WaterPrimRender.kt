@@ -101,6 +101,18 @@ import kotlin.math.sqrt
  *   consumer yet (C94-1), so W/O change nothing on screen until the
  *   lit-program chunk lands.
  *
+ * - Mesh/sculpt prim supply (mirror cycle 106, Android 3b0b7c70 — spec in
+ *   mirror106-windows-spec.md): the sculpt guard in [planFor] is gone —
+ *   a sculpt-map or mesh prim now plans from the triangulated asset
+ *   supply ([PcWaterPrimMesh.triangulated] of the fetched faces, fed by
+ *   the renderer's [cpuFacesForPick] equivalent), so its per-face surface
+ *   test works per triangle; while the asset is still downloading the
+ *   prim is planned on a later sync, never on the parametric fallback.
+ *   Only the finite-box rule stays parametric (`obj.sculpt == null`):
+ *   a mesh/sculpt prim's default params would false-positive as an
+ *   untortured box. Sculpt/mesh displacers resolve through the same
+ *   supply (bounds-based).
+ *
  * WinUI 3 position: the native shell has no water rendering home yet — this
  * bridge piece is the parity reference. No second implementation built.
  * UNVERIFIED-ON-WINDOWS until Joe runs it on his PC; no Filament entity
@@ -374,7 +386,7 @@ class WaterPrimTracker {
 object WaterPrimRender {
 
     sealed interface Plan {
-        /** Not a water prim (unmarked, mesh/sculpt, or no surface faces). */
+        /** Not a water prim (unmarked, or no surface faces). */
         data object NotWater : Plan
 
         /** A displacer, not water: it cuts region water / water prims. */
@@ -382,7 +394,11 @@ object WaterPrimRender {
 
         data class Water(
             val objectId: Uuid?,
-            /** Face indices whose scaled normal z > 0.5 (local frame). */
+            /** Face indices whose scaled normal z > 0.5 (local frame) — SL face
+             * numbers for parametric prims, per-triangle ids for the
+             * triangulated mesh/sculpt supply (the caller resolves the
+             * asset first; a mesh whose asset has not arrived yet is
+             * planned on a later sync, not here). */
             val surfaceFaceIndices: List<Int>,
             /** World Z of the top of the surface faces. */
             val waterLevel: Float,
@@ -450,7 +466,13 @@ object WaterPrimRender {
      * are the prim's region-space transform — for a root prim they are the
      * object's own position/rotation; for a child prim the caller must
      * resolve the linkset chain first, because the object fields are
-     * parent-relative.
+     * parent-relative. Mesh/sculpt prims reach here with the triangulated
+     * supply (the caller hands in [PcWaterPrimMesh.triangulated] of the
+     * fetched faces), so the surface math below applies to them exactly
+     * as to parametric prims. Only the finite-box rule stays parametric:
+     * a mesh/sculpt prim's params are defaults, which would false-positive
+     * as an untortured box, and its shape is the asset, not the parametric
+     * volume.
      */
     fun planFor(
         obj: SimObject,
@@ -461,15 +483,10 @@ object WaterPrimRender {
         worldRotation: Quat = obj.rotation,
     ): Plan {
         if (settings.isDisplacer) return Plan.Displacer(settings.displacerCut, settings.wakeStrength)
-        // Any sculpt (map or mesh): the drawn shape is the sculpt, not the
-        // parametric volume, so the parametric surface math does not apply.
-        // Supplying a sculpt as a PrimMesh (LlMesh→PrimMesh) is the
-        // follow-up that lifts this; until then sculpt prims are NotWater.
-        if (obj.sculpt != null) return Plan.NotWater
         val surface = surfaceFaceIndices(mesh, obj.scale)
         if (surface.isEmpty()) return Plan.NotWater
         val level = waterLevel(mesh, surface, obj.scale, worldPosition, worldRotation)
-        val finiteBox = isUntorturedBox(obj.params) && isYawOnly(worldRotation)
+        val finiteBox = obj.sculpt == null && isUntorturedBox(obj.params) && isYawOnly(worldRotation)
         val bounds = if (finiteBox) worldBounds(mesh, obj.scale, worldPosition, worldRotation) else null
         return Plan.Water(
             objectId = obj.fullId,
