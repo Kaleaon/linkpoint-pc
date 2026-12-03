@@ -11291,6 +11291,94 @@ object SelfTest {
             WaterPrimRender.planFor(
                 boxObj().copy(sculpt = SculptInfo(idB, 5)), WaterPrim.parseDescription(""), mesh24, eep,
             ) == WaterPrimRender.Plan.NotWater)
+        // ---- finite-box side walls (G1–G7 — side walls, b8e4fb27) ----
+        val planG = WaterPrimRender.planFor(obj, WaterPrim.parseDescription(""), mesh24, eep)
+            as WaterPrimRender.Plan.Water
+        val wallsG = WaterPrimRender.wallGeometry(planG, mesh24, obj.position, obj.rotation, obj.scale)
+        check("water prim G1: box walls span bottom to level (24 verts, z 29.5..30.5, x 9..11, y 18..22, outward unit normals -Y/+Y/+X/-X, UVs 0..1)",
+            wallsG.indexCount == 24 && wallsG.positions.size == 72 && wallsG.normals.size == 72 && wallsG.uvs.size == 48 &&
+                closeF((0 until wallsG.indexCount).minOf { wallsG.positions[it * 3 + 2] }, 29.5f) &&
+                closeF((0 until wallsG.indexCount).maxOf { wallsG.positions[it * 3 + 2] }, 30.5f) &&
+                closeF((0 until wallsG.indexCount).maxOf { wallsG.positions[it * 3 + 2] }, planG.waterLevel) &&
+                closeF((0 until wallsG.indexCount).minOf { wallsG.positions[it * 3] }, 9f) &&
+                closeF((0 until wallsG.indexCount).maxOf { wallsG.positions[it * 3] }, 11f) &&
+                closeF((0 until wallsG.indexCount).minOf { wallsG.positions[it * 3 + 1] }, 18f) &&
+                closeF((0 until wallsG.indexCount).maxOf { wallsG.positions[it * 3 + 1] }, 22f) &&
+                (0 until wallsG.indexCount).all {
+                    closeF(wallsG.normals[it * 3 + 2], 0f) &&
+                        closeF(sqrt(wallsG.normals[it * 3] * wallsG.normals[it * 3] + wallsG.normals[it * 3 + 1] * wallsG.normals[it * 3 + 1]), 1f)
+                } &&
+                (0 until 4).all { w ->
+                    (1 until 6).all {
+                        closeF(wallsG.normals[(w * 6 + it) * 3], wallsG.normals[w * 18]) &&
+                            closeF(wallsG.normals[(w * 6 + it) * 3 + 1], wallsG.normals[w * 18 + 1])
+                    }
+                } &&
+                (0 until 4).map { w -> wallsG.normals[w * 18] to wallsG.normals[w * 18 + 1] } ==
+                listOf(0f to -1f, 0f to 1f, 1f to 0f, -1f to 0f) &&
+                wallsG.uvs.all { it in 0f..1f } &&
+                (0 until 4).all { w ->
+                    closeF(wallsG.uvs[w * 12], 0f) && closeF(wallsG.uvs[w * 12 + 2], 1f) &&
+                        closeF(wallsG.uvs[w * 12 + 1], 0f) && closeF(wallsG.uvs[w * 12 + 5], 1f)
+                })
+        val yawObjG = boxObj(rotation = Quat.aroundZ((kotlin.math.PI / 4).toFloat()))
+        val planG2 = WaterPrimRender.planFor(yawObjG, WaterPrim.parseDescription(""), mesh24, eep)
+            as WaterPrimRender.Plan.Water
+        val wallsG2 = WaterPrimRender.wallGeometry(planG2, mesh24, yawObjG.position, yawObjG.rotation, yawObjG.scale)
+        val backG2 = Quat.aroundZ((-kotlin.math.PI / 4).toFloat())
+        check("water prim G2: 45° yaw walls follow the box, not the AABB (24 verts, every vertex on local x = ±1 or y = ±2)",
+            wallsG2.indexCount == 24 &&
+                (0 until wallsG2.indexCount).all {
+                    val local = backG2.rotate(Vec3(wallsG2.positions[it * 3] - 10f, wallsG2.positions[it * 3 + 1] - 20f, 0f))
+                    abs(abs(local.x) - 1f) < 1e-4f || abs(abs(local.y) - 2f) < 1e-4f
+                } &&
+                closeF((0 until wallsG2.indexCount).minOf { wallsG2.positions[it * 3 + 2] }, 29.5f) &&
+                closeF((0 until wallsG2.indexCount).maxOf { wallsG2.positions[it * 3 + 2] }, 30.5f))
+        val pitchObjG = boxObj(rotation = Quat(0.25881905f, 0f, 0f, 0.9659258f))
+        val planG3 = WaterPrimRender.planFor(pitchObjG, WaterPrim.parseDescription(""), mesh24, eep)
+            as WaterPrimRender.Plan.Water
+        check("water prim G3: pitched box is still Water but has no walls",
+            WaterPrimRender.wallGeometry(planG3, mesh24, pitchObjG.position, pitchObjG.rotation, pitchObjG.scale).indexCount == 0)
+        val cylObjG = boxObj(params = PrimParams(profileCurve = 0))
+        val cylMeshG = PrimVolume.build(PrimParams(profileCurve = 0))
+        val planG4 = WaterPrimRender.planFor(cylObjG, WaterPrim.parseDescription(""), cylMeshG, eep)
+            as WaterPrimRender.Plan.Water
+        check("water prim G4: cylinder has no walls",
+            WaterPrimRender.wallGeometry(planG4, cylMeshG, cylObjG.position, cylObjG.rotation, cylObjG.scale).indexCount == 0)
+        val teG = app.linkpoint.core.scene.TextureEntry(
+            app.linkpoint.core.scene.FaceAppearance(
+                app.linkpoint.core.scene.FaceAppearance.NULL_ID, floatArrayOf(0.2f, 0.4f, 0.6f, 0.5f), 1f, 1f, 0f,
+            ),
+            emptyMap(),
+        )
+        val objG5 = boxObj().copy(textures = teG)
+        val planG5 = WaterPrimRender.planFor(objG5, WaterPrim.parseDescription(""), mesh24, eep)
+            as WaterPrimRender.Plan.Water
+        check("water prim G5: wallAlpha comes from face 0 (colour 0.2/0.4/0.6, alpha 0.5, clarity matches)",
+            closeF(planG5.params.colour.r, 0.2f) && closeF(planG5.params.colour.g, 0.4f) &&
+                closeF(planG5.params.colour.b, 0.6f) && closeF(planG5.params.wallAlpha, 0.5f) &&
+                closeF(planG5.params.clarity, WaterPrim.clarityFromFaceAlpha(0.5f)))
+        val mesh16G = PrimVolume.build(PrimParams(), 16)
+        val planG6 = WaterPrimRender.planFor(obj, WaterPrim.parseDescription(""), mesh16G, eep)
+            as WaterPrimRender.Plan.Water
+        val wallsG6 = WaterPrimRender.wallGeometry(planG6, mesh16G, obj.position, obj.rotation, obj.scale)
+        check("water prim G6: walls hold at the feed detail 16 (24 verts, x 9..11, y 18..22, z 29.5..30.5)",
+            wallsG6.indexCount == 24 &&
+                closeF((0 until wallsG6.indexCount).minOf { wallsG6.positions[it * 3] }, 9f) &&
+                closeF((0 until wallsG6.indexCount).maxOf { wallsG6.positions[it * 3] }, 11f) &&
+                closeF((0 until wallsG6.indexCount).minOf { wallsG6.positions[it * 3 + 1] }, 18f) &&
+                closeF((0 until wallsG6.indexCount).maxOf { wallsG6.positions[it * 3 + 1] }, 22f) &&
+                closeF((0 until wallsG6.indexCount).minOf { wallsG6.positions[it * 3 + 2] }, 29.5f) &&
+                closeF((0 until wallsG6.indexCount).maxOf { wallsG6.positions[it * 3 + 2] }, 30.5f))
+        val mirrorObjG = boxObj(scale = Vec3(2f, 4f, -1f))
+        val planG7a = WaterPrimRender.planFor(mirrorObjG, WaterPrim.parseDescription(""), mesh24, eep)
+            as WaterPrimRender.Plan.Water
+        val collapsedObjG = boxObj(scale = Vec3(0f, 4f, 1f))
+        val planG7b = WaterPrimRender.planFor(collapsedObjG, WaterPrim.parseDescription(""), mesh24, eep)
+            as WaterPrimRender.Plan.Water
+        check("water prim G7: degenerate cases have no walls — mirrored box (bottom at level) and collapsed box (zero-width walls)",
+            WaterPrimRender.wallGeometry(planG7a, mesh24, mirrorObjG.position, mirrorObjG.rotation, mirrorObjG.scale).indexCount == 0 &&
+                WaterPrimRender.wallGeometry(planG7b, mesh24, collapsedObjG.position, collapsedObjG.rotation, collapsedObjG.scale).indexCount == 0)
     }
 
 

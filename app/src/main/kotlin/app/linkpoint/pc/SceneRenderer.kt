@@ -148,6 +148,22 @@ class SceneRenderer(
     private val waterPrimGpuPositions = HashMap<Long, FloatArray>()
     /** Water prims drawn this frame (status line). */
     private var waterPrimDrawnCount = 0
+    /**
+     * Killer Frost water prims, side walls (mirror cycle 88): the wall
+     * geometry per marked finite-box prim, built in [refreshWaterPrimPlans]
+     * from the same mesh the plan used, keyed by local id and pruned with
+     * the plans. The draw ([drawWaterPrims], wall loop) uploads each wall set once
+     * and re-uploads only when its positions change. Empty unless the plan
+     * is a finite box — non-finite plans, pitched boxes and cylinders get
+     * no walls.
+     */
+    private val waterPrimWalls = HashMap<Long, WaterPrimRender.WallGeometry>()
+    /** Uploaded wall meshes, keyed by local id (render thread only). */
+    private val waterPrimWallGpu = HashMap<Long, GpuMesh>()
+    /** Last uploaded wall positions per local id (change detection). */
+    private val waterPrimWallGpuPositions = HashMap<Long, FloatArray>()
+    /** Finite-box wall sets drawn this frame (status line). */
+    private var waterPrimWallsDrawnCount = 0
 
     // ---- HUD attachments (HUD contract §§2–4) ----
     /**
@@ -1060,6 +1076,7 @@ class SceneRenderer(
             // rendered here (K-M45-1).
             (lastGlowBloomOptions?.let { ", glow ${if (it.enabled) "on" else "off"} (bloom ${it.strength}, ${it.resolution}px, ${it.levels} levels)" } ?: ", glow —") +
             (if (waterPrimDrawnCount > 0) ", water prims $waterPrimDrawnCount drawn" else "") +
+            (if (waterPrimWallsDrawnCount > 0) ", water prim walls $waterPrimWallsDrawnCount drawn" else "") +
             ", terrain patches ${session.heightmap.patchCount}/256" +
             // Texture stats (design §6): the session window's status
             // line carries the eviction store's diagnostics, so an
@@ -1214,14 +1231,23 @@ class SceneRenderer(
                 if (plan is WaterPrimRender.Plan.Water) {
                     waterPrimFootprints[o.localId] =
                         WaterPrimRender.surfaceFootprint(plan, mesh, item.pos, item.rot, o.scale)
+                    // Side walls (mirror cycle 88): a Water plan carries its
+                    // walls with it — built here from the same mesh, so the
+                    // draw never rebuilds geometry. Empty unless the plan is
+                    // a finite box. Non-water plans drop any stale walls (a
+                    // prim that stops being water).
+                    waterPrimWalls[o.localId] =
+                        WaterPrimRender.wallGeometry(plan, mesh, item.pos, item.rot, o.scale)
                 } else {
                     waterPrimFootprints.remove(o.localId)
+                    waterPrimWalls.remove(o.localId)
                 }
             }
         }
         waterPrimTracker.prune(presentFull)
         waterPrimPlans.prune(presentLocal)
         waterPrimFootprints.keys.retainAll(presentLocal)
+        waterPrimWalls.keys.retainAll(presentLocal)
     }
 
     /**
@@ -1480,6 +1506,7 @@ class SceneRenderer(
         }
         if (waterPrimFootprints.isEmpty()) {
             waterPrimDrawnCount = 0
+            waterPrimWallsDrawnCount = 0
             return
         }
         GL20.glUseProgram(litProg)
@@ -1537,6 +1564,77 @@ class SceneRenderer(
             GL11.glEnable(GL11.GL_CULL_FACE)
             drawn++
         }
+        // Side walls (mirror cycle 88): one wall set per finite-box prim,
+        // drawn right after the footprints in the same transparent band.
+        // Reconcile the uploaded wall meshes with the current Water plans
+        // first: a plan that dropped (marker cleared, prim left,
+        // description re-planned to NotWater/Displacer, or stopped being
+        // a finite box) frees its GL buffers here, on the render thread
+        // — never in the feed, which owns no GL handles.
+        val staleWalls = waterPrimWallGpu.keys.filter { localId ->
+            val planW = waterPrimPlans.planFor(localId) as? WaterPrimRender.Plan.Water
+            planW == null || waterPrimWalls[localId] == null || waterPrimWalls[localId]?.indexCount == 0
+        }
+        for (id in staleWalls) {
+            waterPrimWallGpu.remove(id)?.let { deleteMesh(it) }
+            waterPrimWallGpuPositions.remove(id)
+        }
+        // The water fog DOES fog the walls (unlike the footprint): the
+        // eye→wall ray passes through this prim's water. The projector
+        // never lights them, the glint never glints them, and the
+        // underwater surface variant never replaces them — all three gates
+        // are reset here (program state persists from the footprint loop
+        // above, and from the object passes before it).
+        GL20.glUniform1f(litU["uUseProjector"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uUseWaterGlint"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uWaterUnderwater"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uUseWaterFog"] ?: -1, 1f)
+        var wallsDrawn = 0
+        for ((localId, walls) in waterPrimWalls) {
+            val plan = waterPrimPlans.planFor(localId) as? WaterPrimRender.Plan.Water ?: continue
+            if (walls.indexCount == 0) continue
+            var gpu = waterPrimWallGpu[localId]
+            val prev = waterPrimWallGpuPositions[localId]
+            if (gpu == null || prev == null || !walls.positions.contentEquals(prev)) {
+                gpu?.let { deleteMesh(it) }
+                gpu = uploadWaterPrimWall(walls)
+                waterPrimWallGpu[localId] = gpu
+                waterPrimWallGpuPositions[localId] = walls.positions.copyOf()
+            }
+            val p = plan.params
+            // Bridge equivalent of Android Materials.applyPrimWaterFog
+            // (D-W12): the prim's OWN water fogs its walls — face-0
+            // colour, clarity density (RAW, not the underwater-modified
+            // density — Android's updateWallUniforms passes p.fogDensity
+            // verbatim, D-W13), fogKS from the live light direction,
+            // water level. uEyePos rides in setLitLighting's eye.
+            GL20.glUniform3f(litU["uWaterFogColor"] ?: -1, p.colour.r, p.colour.g, p.colour.b)
+            GL20.glUniform1f(litU["uWaterFogDensity"] ?: -1, p.fogDensity)
+            GL20.glUniform1f(litU["uWaterFogKS"] ?: -1, WaterFog.waterFogKS(sun[2].toDouble()).toFloat())
+            GL20.glUniform1f(litU["uWaterHeight"] ?: -1, plan.waterLevel)
+            // T88-5: NO lift — the wall positions already carry absolute
+            // world z (bottomZ..topZ); the footprint's model translation
+            // would double-lift them. No object model either (T87-4).
+            val identity = Mat4.identity()
+            setMatrix(litU, "uModel", identity)
+            GL20.glUniformMatrix3fv(litU["uNormalMat"] ?: -1, false, Mat4.normalMatrix(identity))
+            // Face-0 colour + alpha as uColor: the walls look like the
+            // prim's own side faces (T88-7). fragAlpha = base.a; base.a <
+            // 0.02 discards, so a fully transparent face-0 draws nothing.
+            GL20.glUniform4f(litU["uColor"] ?: -1, p.colour.r, p.colour.g, p.colour.b, p.wallAlpha)
+            GL20.glUniform1f(litU["uUseTex"] ?: -1, 0f)
+            GL20.glUniform1f(litU["uFullbright"] ?: -1, 0f)
+            GL20.glUniform3f(litU["uEmissive"] ?: -1, 0f, 0f, 0f)
+            GL20.glUniform4f(litU["uUvT"] ?: -1, 1f, 1f, 0f, 0f)
+            GL20.glUniform2f(litU["uUvRot"] ?: -1, 1f, 0f)
+            bindTexture(0, whiteTex)
+            GL20.glUniform1i(litU["uTex"] ?: -1, 0)
+            GL11.glDisable(GL11.GL_CULL_FACE)
+            drawMesh(gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1, terrain = false)
+            GL11.glEnable(GL11.GL_CULL_FACE)
+            wallsDrawn++
+        }
+        waterPrimWallsDrawnCount = wallsDrawn
         GL20.glUseProgram(0)
         waterPrimDrawnCount = drawn
     }
@@ -1559,6 +1657,16 @@ class SceneRenderer(
         }
         return uploadMesh(geometry.positions, normals, uvs, null, IntArray(n) { it })
     }
+
+    /**
+     * Upload a wall set as a lit-program mesh: absolute world positions
+     * (bottomZ..topZ — no model lift), the geometry's own outward normals
+     * and 0..1 UVs, sequential indices. The bridge index buffer is INT, so
+     * Android's 65535 USHORT guard does not apply (D-W10); at most 24
+     * vertices exist in any case (T88-2).
+     */
+    private fun uploadWaterPrimWall(geometry: WaterPrimRender.WallGeometry): GpuMesh =
+        uploadMesh(geometry.positions, geometry.normals, geometry.uvs, null, IntArray(geometry.indexCount) { it })
 
     // ------------------------------------------------------------------ objects
 
