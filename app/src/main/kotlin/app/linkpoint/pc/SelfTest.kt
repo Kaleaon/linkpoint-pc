@@ -2298,6 +2298,7 @@ object SelfTest {
         runMirrorCycle94WindChecks()
         runMirrorCycle95ScrollChecks()
         runMirrorCycle96TurbulenceChecks()
+        runMirrorCycle97AnalyticChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
@@ -14712,8 +14713,10 @@ object SelfTest {
             renderer().litShaderHasSingleNormalMap())
 
         // C96-4: the displacer-cut hook still passes (C95-5 pattern:
-        // gate-off keeps the flat normal + wake slope).
-        c96("displacer-cut hook still passes: flat fallback + wake slope intact",
+        // the flat initialiser + wake slope are intact — the gate-off
+        // water-prim normal is now the analytic branch, cycle 97,
+        // D97-11 — so the label says initialiser, not fallback).
+        c96("displacer-cut hook still passes: flat initialiser + wake slope intact",
             renderer().litShaderHasDisplacerCutTerm())
 
         // C96-5: T=0 identity — null and 0 both give today's un-boosted
@@ -14787,6 +14790,163 @@ object SelfTest {
 
         // C96-10: the whole vector set ran (c84 V20 pattern).
         c96("all 9 turbulence vectors ran", c96Run == 9)
+    }
+
+    private fun runMirrorCycle97AnalyticChecks() {
+        // Local counter: every C97 check goes through this wrapper so the
+        // final check can prove the whole vector set ran (c84 V20 pattern).
+        var c97Run = 0
+        fun c97(name: String, ok: Boolean, detail: String = "") {
+            c97Run++
+            check("water prim c97-$c97Run: $name", ok, detail)
+        }
+
+        // ---- Analytic four-wave fallback on prim water vs Android 20ed5243 ----
+        // The trunk's analytic branch (water.mat :220-254) has no
+        // trunk-side unit test — the vectors below are computed from
+        // the trunk lines with float32 arithmetic (goldens in the
+        // cycle-97 spec, §5); the shader text is pinned separately by
+        // litShaderHasWaterAnalyticFallback. Same 64 KB reason for a
+        // separate function.
+        fun approx(a: Float, b: Float, eps: Float = 1e-6f) = kotlin.math.abs(a - b) <= eps
+        fun vecEqual(a: FloatArray, b: FloatArray, eps: Float = 1e-6f): Boolean {
+            if (a.size != b.size) return false
+            for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
+            return true
+        }
+        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        // The worked fragment: world (10, 20), 25 m from the eye,
+        // looking straight down (viewDir.z = 1), S-scaled time 2.5.
+        val px = PcWaterAnalytic.pixelAngle(1.05f, 720)
+        fun slopeAt(dist: Float, viewDirZ: Float, turbulence: Float?) =
+            PcWaterAnalytic.analyticSlope(10f, 20f, dist, px, viewDirZ, 2.5f, turbulence)
+        fun normalAt(dist: Float, viewDirZ: Float, turbulence: Float?) =
+            PcWaterAnalytic.analyticNormal(10f, 20f, dist, px, viewDirZ, 2.5f, turbulence)
+
+        // C97-1: the analytic hook — the trunk branch in bridge
+        // spelling (uniforms, else-if branch, direction unpack,
+        // footprint, four-wave loop, slope scale, slope normal,
+        // ordering, wake after and unscaled, fresnel absent).
+        c97("lit shader carries the analytic four-wave fallback: wave tables + pixel angle + normal scale + gate, trunk-verbatim branch, wake after and unscaled, no fresnel",
+            renderer().litShaderHasWaterAnalyticFallback())
+
+        // C97-2: the scroll hook still passes with the else-if branch
+        // after it (ordering gate < bigWave < littleB < n-line).
+        c97("scroll hook still passes with the analytic branch after it",
+            renderer().litShaderHasWaterPrimNormalMapScroll())
+
+        // C97-3: the turbulence hook still passes, updated for the
+        // fourth uTurbulence occurrence (the analytic slope scale).
+        c97("turbulence hook still passes with the analytic slope scale as the fourth read",
+            renderer().litShaderHasWaterTurbulence())
+
+        // C97-4: the displacer-cut hook still passes (flat initialiser
+        // + wake slope intact).
+        c97("displacer-cut hook still passes: flat initialiser + wake slope intact",
+            renderer().litShaderHasDisplacerCutTerm())
+
+        // C97-5: the wave tables are the trunk WATER_WAVES (sky.ts),
+        // unpacked the trunk's way, with the 0.06 normal scale.
+        c97("wave tables equal the trunk WATER_WAVES; direction unpack matches uDirection01/uDirection23; normal scale 0.06",
+            vecEqual(PcWaterAnalytic.FREQUENCY, floatArrayOf(17.951958f, 12.566371f, 8.975979f, 15.707963f)) &&
+                vecEqual(PcWaterAnalytic.PHASE, floatArrayOf(1.73f, 0.64f, 1.27f, 0.9f)) &&
+                vecEqual(PcWaterAnalytic.AMPLITUDE, floatArrayOf(0.5f, 0.5f, 0.3f, 0.4f)) &&
+                vecEqual(PcWaterAnalytic.DIRECTION01, floatArrayOf(1f, 0.3f, 0.4f, 0.75f)) &&
+                vecEqual(PcWaterAnalytic.DIRECTION23, floatArrayOf(-0.5f, 0.7f, 0.63f, -0.3f)) &&
+                approx(PcWaterAnalytic.NORMAL_SCALE, 0.06f) &&
+                vecEqual(PcWaterAnalytic.direction(0), floatArrayOf(1f, 0.3f)) &&
+                vecEqual(PcWaterAnalytic.direction(1), floatArrayOf(0.4f, 0.75f)) &&
+                vecEqual(PcWaterAnalytic.direction(2), floatArrayOf(-0.5f, 0.7f)) &&
+                vecEqual(PcWaterAnalytic.direction(3), floatArrayOf(0.63f, -0.3f)))
+
+        // C97-6: T=0 identity + (1+T) scale — the slope at T=0 is the
+        // unscaled four-wave golden; T=1 doubles it exactly, T=0.5
+        // scales it by 1.5; null (key absent) is T=0; the normals
+        // follow the scaled slopes.
+        run {
+            val s0 = slopeAt(25f, 1f, 0f)
+            val sNull = slopeAt(25f, 1f, null)
+            val sHalf = slopeAt(25f, 1f, 0.5f)
+            val sOne = slopeAt(25f, 1f, 1f)
+            c97("T=0 identity: slope (-2.4864552, -4.0680633), normal (0.14343384, 0.2346706, 0.9614346); T=1 doubles the slope, T=0.5 scales it 1.5x, null is T=0",
+                vecEqual(s0, floatArrayOf(-2.4864552f, -4.0680633f), 1e-4f) &&
+                    vecEqual(sNull, s0, 1e-4f) &&
+                    vecEqual(sHalf, floatArrayOf(s0[0] * 1.5f, s0[1] * 1.5f), 1e-4f) &&
+                    vecEqual(sOne, floatArrayOf(s0[0] * 2f, s0[1] * 2f), 1e-4f) &&
+                    vecEqual(normalAt(25f, 1f, 0f), floatArrayOf(0.14343384f, 0.2346706f, 0.9614346f), 1e-4f) &&
+                    vecEqual(normalAt(25f, 1f, 0.5f), floatArrayOf(0.20564786f, 0.33645833f, 0.9189694f), 1e-4f) &&
+                    vecEqual(normalAt(25f, 1f, 1f), floatArrayOf(0.25898322f, 0.42371973f, 0.86798006f), 1e-4f))
+        }
+
+        // C97-7: footprint fade — at 200 m only the longest wave
+        // survives (weight 0.080602); at 500 m every weight is 0, so
+        // the slope is (0, 0) and the normal is flat (0, 0, 1); at a
+        // grazing view (viewDir.z 0.02, clamped to 0.1) the footprint
+        // stretches past every wave and the slope is 0 too.
+        run {
+            val far = slopeAt(200f, 1f, 0f)
+            val gone = slopeAt(500f, 1f, 0f)
+            val grazing = slopeAt(25f, 0.02f, 0f)
+            c97("footprint fade: at 200 m only wave 2 survives (0.07045946, -0.09864325); at 500 m and at grazing view the slope is 0 and the normal is flat",
+                vecEqual(far, floatArrayOf(0.07045946f, -0.09864325f), 1e-4f) &&
+                    vecEqual(normalAt(200f, 1f, 0f), floatArrayOf(-0.0042274557f, 0.0059184385f, 0.99997354f), 1e-4f) &&
+                    vecEqual(gone, floatArrayOf(0f, 0f)) &&
+                    vecEqual(normalAt(500f, 1f, 0f), floatArrayOf(0f, 0f, 1f)) &&
+                    vecEqual(grazing, floatArrayOf(0f, 0f)) &&
+                    kotlin.math.abs(far[0]) < kotlin.math.abs(slopeAt(25f, 1f, 0f)[0]))
+        }
+
+        // C97-8: analytic fresnel — overhead 0, grazing 1, mid 0.64,
+        // both clamps.
+        run {
+            val flat = floatArrayOf(0f, 0f, 1f)
+            c97("analytic fresnel: overhead 0, grazing 1, mid 0.64, low clamp 0, high clamp 1",
+                approx(PcWaterAnalytic.analyticFresnel(flat, floatArrayOf(0f, 0f, 1f), 0.5f, 0.5f), 0f, 1e-5f) &&
+                    approx(PcWaterAnalytic.analyticFresnel(flat, floatArrayOf(1f, 0f, 0f), 0.5f, 0.5f), 1f, 1e-5f) &&
+                    approx(PcWaterAnalytic.analyticFresnel(flat, floatArrayOf(0f, 0.8660254f, 0.5f), 0.6f, 0.4f), 0.64f, 1e-5f) &&
+                    approx(PcWaterAnalytic.analyticFresnel(flat, floatArrayOf(0f, 0f, 1f), 0.2f, 0.9f), 0f, 1e-5f) &&
+                    approx(PcWaterAnalytic.analyticFresnel(flat, floatArrayOf(1f, 0f, 0f), 2.0f, 0.5f), 1f, 1e-5f))
+        }
+
+        // C97-9: pixel angle — the web renderer's formula, the 720
+        // default, and the 1080 = 2/3 of 720 scaling.
+        run {
+            c97("pixel angle: 2*tan(fov/2)/height; 720 default on bad height; 1080 is 2/3 of 720",
+                approx(px, 0.0016089446f) &&
+                    approx(PcWaterAnalytic.pixelAngle(1.05f, 0), px) &&
+                    approx(PcWaterAnalytic.pixelAngle(1.05f, -3), px) &&
+                    approx(PcWaterAnalytic.pixelAngle(1.05f, 1080), px * (2f / 3f)))
+        }
+
+        // C97-10: end-to-end feed — description T0.5 parses, resolves
+        // into the params, and scales the analytic slope 1.5x; the
+        // resolved default fresnel pair (offset 0.5, scale 0.3999)
+        // gives the overhead fresnel 0.04008.
+        run {
+            val settings = WaterPrim.parseDescription("T0.5")
+            val params = WaterPrimRender.resolveParams(settings, Env.DEFAULT_WATER, null)
+            val sFed = PcWaterAnalytic.analyticSlope(10f, 20f, 25f, px, 1f, 2.5f, params.turbulence)
+            val sPlain = slopeAt(25f, 1f, 0f)
+            val fres = PcWaterAnalytic.analyticFresnel(
+                floatArrayOf(0f, 0f, 1f), floatArrayOf(0f, 0f, 1f),
+                params.fresnelOffset, params.fresnelScale,
+            )
+            c97("feed chain T0.5 parses, resolves, scales the analytic slope 1.5x; default fresnel pair gives overhead 0.04008",
+                approx(settings.turbulence ?: -1f, 0.5f) &&
+                    approx(params.turbulence ?: -1f, 0.5f) &&
+                    vecEqual(sFed, floatArrayOf(sPlain[0] * 1.5f, sPlain[1] * 1.5f), 1e-4f) &&
+                    approx(params.fresnelOffset, 0.5f) &&
+                    approx(params.fresnelScale, 0.3999f) &&
+                    approx(fres, 0.04008f, 1e-5f))
+        }
+
+        // C97-11: the single-map hook still passes (the analytic
+        // branch adds no second map, no blend uniform).
+        c97("single-map hook still passes",
+            renderer().litShaderHasSingleNormalMap())
+
+        // C97-12: the whole vector set ran (c84 V20 pattern).
+        c97("all 11 analytic vectors ran", c97Run == 11)
     }
 
     /** The persistence checks (hardening pass) — atomic settings writes,

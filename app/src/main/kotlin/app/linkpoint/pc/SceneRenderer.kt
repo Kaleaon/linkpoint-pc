@@ -828,23 +828,84 @@ class SceneRenderer(
      * the float uniform declared in the shader and in the lookup list,
      * the boosted combine line with the (1+T) factor on the 0.4/0.6
      * small-wave weights only, the un-boosted line gone, `uTurbulence`
-     * occurring exactly three times in the shader (declaration + two
-     * uses in the combine line) and only inside the gated branch — and
-     * the fallback boundary (D96-3): no analytic slope scale anywhere
-     * (the bridge has no analytic four-wave path), the wake line
-     * byte-identical and unscaled, the flat fallback intact.
+     * occurring exactly four times in the shader (declaration + two
+     * uses in the combine line + the analytic slope scale, mirror
+     * cycle 97 — the D96-3 fallback now exists, so the old "no slope
+     * scale anywhere" pin is replaced by the analytic-branch pin
+     * below) and only inside the water branches — and the fallback
+     * boundary (D96-3/D97-5): the wake line byte-identical and
+     * unscaled, the flat fallback intact.
      */
     fun litShaderHasWaterTurbulence(): Boolean =
         LIT_FRAGMENT.contains("uniform float uTurbulence") &&
             LIT_UNIFORMS.contains("uTurbulence") &&
             LIT_FRAGMENT.contains("waveNormal = normalize((wave1 + wave2 * 0.4 * (1.0 + uTurbulence) + wave3 * 0.6 * (1.0 + uTurbulence)) * 0.5);") &&
             !LIT_FRAGMENT.contains("waveNormal = normalize((wave1 + wave2 * 0.4 + wave3 * 0.6) * 0.5);") &&
-            countOccurrences(LIT_FRAGMENT, "uTurbulence") == 3 &&
+            countOccurrences(LIT_FRAGMENT, "uTurbulence") == 4 &&
             LIT_FRAGMENT.indexOf("if (uUseNormalMap > 0.5) {") < LIT_FRAGMENT.indexOf("waveNormal = normalize((wave1 + wave2 * 0.4 * (1.0 + uTurbulence)") &&
             LIT_FRAGMENT.indexOf("waveNormal = normalize((wave1 + wave2 * 0.4 * (1.0 + uTurbulence)") < LIT_FRAGMENT.indexOf("vec3 n = normalize(waveNormal") &&
-            !LIT_FRAGMENT.contains("slope *=") &&
+            LIT_FRAGMENT.contains("slope *= 1.0 + uTurbulence;") &&
+            LIT_FRAGMENT.indexOf("} else if (uUseWaterAnalytic > 0.5) {") < LIT_FRAGMENT.indexOf("slope *= 1.0 + uTurbulence;") &&
+            LIT_FRAGMENT.indexOf("slope *= 1.0 + uTurbulence;") < LIT_FRAGMENT.indexOf("vec3 n = normalize(waveNormal") &&
+            !LIT_FRAGMENT.contains("wakeSlope *=") &&
+            !LIT_FRAGMENT.contains("wakeSlope * (1.0 + uTurbulence)") &&
             LIT_FRAGMENT.contains("vec3 waveNormal = normalize(vN);") &&
             LIT_FRAGMENT.contains("vec3 n = normalize(waveNormal + vec3(wakeSlope, 0.0));")
+
+    /**
+     * Selftest hook: the lit fragment shader carries the analytic
+     * four-wave fallback (mirror cycle 97 — the trunk water.mat
+     * :220-254 analytic path, D96-3 follow-up): the wave-table +
+     * pixel-angle + normal-scale + gate uniforms declared in the
+     * shader and in the lookup list, the else-if branch off the
+     * normal-map gate, the trunk-verbatim direction unpack, footprint,
+     * four-wave loop and slope scale, the slope-scaled normal — and
+     * the ordering (flat initialiser < map gate < analytic branch <
+     * wake-perturbed normal) with the wake slope AFTER both branches
+     * and unscaled, the flat fallback intact. The fresnel half is
+     * deliberately absent from the shader (no bridge consumer yet,
+     * D97-8 — it lives in PcWaterAnalytic).
+     */
+    fun litShaderHasWaterAnalyticFallback(): Boolean =
+        LIT_FRAGMENT.contains("uniform vec4 uFrequency") &&
+            LIT_FRAGMENT.contains("uniform vec4 uPhase") &&
+            LIT_FRAGMENT.contains("uniform vec4 uAmplitude") &&
+            LIT_FRAGMENT.contains("uniform vec4 uDirection01") &&
+            LIT_FRAGMENT.contains("uniform vec4 uDirection23") &&
+            LIT_FRAGMENT.contains("uniform float uPixelAngle") &&
+            LIT_FRAGMENT.contains("uniform float uNormalScale") &&
+            LIT_FRAGMENT.contains("uniform float uUseWaterAnalytic") &&
+            LIT_UNIFORMS.contains("uFrequency") &&
+            LIT_UNIFORMS.contains("uPhase") &&
+            LIT_UNIFORMS.contains("uAmplitude") &&
+            LIT_UNIFORMS.contains("uDirection01") &&
+            LIT_UNIFORMS.contains("uDirection23") &&
+            LIT_UNIFORMS.contains("uPixelAngle") &&
+            LIT_UNIFORMS.contains("uNormalScale") &&
+            LIT_UNIFORMS.contains("uUseWaterAnalytic") &&
+            LIT_FRAGMENT.contains("} else if (uUseWaterAnalytic > 0.5) {") &&
+            LIT_FRAGMENT.contains("direction[0] = uDirection01.xy;") &&
+            LIT_FRAGMENT.contains("direction[1] = uDirection01.zw;") &&
+            LIT_FRAGMENT.contains("direction[2] = uDirection23.xy;") &&
+            LIT_FRAGMENT.contains("direction[3] = uDirection23.zw;") &&
+            LIT_FRAGMENT.contains("float footprint = analyticDist * uPixelAngle / max(analyticViewDir.z, 0.1);") &&
+            LIT_FRAGMENT.contains("float weight = clamp(1.0 - footprint * frequency[i] / 3.14159, 0.0, 1.0);") &&
+            LIT_FRAGMENT.contains("float arg = dot(direction[i], vWorld.xy) * frequency[i] + uTime * phase[i];") &&
+            LIT_FRAGMENT.contains("slope += direction[i] * amplitude[i] * frequency[i] * cos(arg) * weight;") &&
+            LIT_FRAGMENT.contains("slope *= 1.0 + uTurbulence;") &&
+            LIT_FRAGMENT.contains("waveNormal = normalize(vec3(-slope * uNormalScale, 1.0));") &&
+            LIT_FRAGMENT.contains("vec3 waveNormal = normalize(vN);") &&
+            LIT_FRAGMENT.contains("vec3 n = normalize(waveNormal + vec3(wakeSlope, 0.0));") &&
+            !LIT_FRAGMENT.contains("uFresnelOffset") &&
+            !LIT_FRAGMENT.contains("uFresnelScale") &&
+            !LIT_FRAGMENT.contains("reflectance") &&
+            LIT_FRAGMENT.indexOf("vec3 waveNormal = normalize(vN);") < LIT_FRAGMENT.indexOf("if (uUseNormalMap > 0.5) {") &&
+            LIT_FRAGMENT.indexOf("if (uUseNormalMap > 0.5) {") < LIT_FRAGMENT.indexOf("} else if (uUseWaterAnalytic > 0.5) {") &&
+            LIT_FRAGMENT.indexOf("waveNormal = normalize(vec3(-slope * uNormalScale, 1.0));") < LIT_FRAGMENT.indexOf("vec3 n = normalize(waveNormal") &&
+            countOccurrences(LIT_FRAGMENT, "uFrequency") == 2 &&
+            countOccurrences(LIT_FRAGMENT, "uPixelAngle") == 2 &&
+            countOccurrences(LIT_FRAGMENT, "uNormalScale") == 2 &&
+            countOccurrences(LIT_FRAGMENT, "uUseWaterAnalytic") == 2
 
     /**
      * Selftest hook: the lit fragment shader carries exactly one normal
@@ -1268,7 +1329,7 @@ class SceneRenderer(
         GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA)
         GL11.glDepthMask(false)
         drawWater(session, view, proj, sun, sunColor, waterAmbient, horizon, eye, env.water)
-        drawWaterPrims(view, proj, sun, sunColor, waterAmbient, horizon, eye)
+        drawWaterPrims(view, proj, sun, sunColor, waterAmbient, horizon, eye, height)
         drawObjects(session, view, proj, sun, sunColor, ambient, horizon, eye, transparent = true, env.water, waterHeight)
         lastLodHistogram = LodUi.LodHistogram(
             frameLodCounts[0], frameLodCounts[1], frameLodCounts[2], frameLodCounts[3],
@@ -1748,6 +1809,11 @@ class SceneRenderer(
         // uTurbulence and stays at the .mat default 0 — the gate is 0
         // here so the uniform is unread, this upload is belt-and-braces.
         GL20.glUniform1f(litU["uTurbulence"] ?: -1, 0f)
+        // Analytic four-wave fallback (mirror cycle 97, D97-6): region
+        // water keeps the flat path — the analytic branch is
+        // prim-water only this cycle (the trunk's region water shares
+        // water.mat, so this is a follow-up, not a divergence).
+        GL20.glUniform1f(litU["uUseWaterAnalytic"] ?: -1, 0f)
         // PBR glint + underwater surface variant (design §6, water bullet;
         // mirror cycle 37, E-4 remainder): the trunk's EnvironmentRenderer
         // binds uRoughness / uReflectionLod / uSpecular and swaps the water
@@ -1827,6 +1893,7 @@ class SceneRenderer(
     private fun drawWaterPrims(
         view: Mat4, proj: Mat4,
         sun: FloatArray, sunColor: DoubleArray, ambient: DoubleArray, fog: DoubleArray, eye: Vec3,
+        viewportHeight: Int,
     ) {
         // Reconcile the uploaded meshes with the current Water plans first:
         // a plan that dropped (marker cleared, prim left, description
@@ -1865,6 +1932,43 @@ class SceneRenderer(
         // [drawWater] makes (prim faces are the fogged surface, not this).
         GL20.glUniform1f(litU["uUseProjector"] ?: -1, 0f)
         GL20.glUniform1f(litU["uUseWaterFog"] ?: -1, 0f)
+        // Analytic four-wave fallback (mirror cycle 97, D97-2/D97-3):
+        // the wave tables + pixel angle + normal scale are
+        // frame-constant — the trunk sets them once per material
+        // creation — so they upload once per call here, not per prim.
+        // The gate is 1 for every footprint below; the wall loop
+        // resets it to 0 afterwards, so a wall never takes the branch.
+        GL20.glUniform1f(litU["uUseWaterAnalytic"] ?: -1, 1f)
+        GL20.glUniform4f(
+            litU["uFrequency"] ?: -1,
+            PcWaterAnalytic.FREQUENCY[0], PcWaterAnalytic.FREQUENCY[1],
+            PcWaterAnalytic.FREQUENCY[2], PcWaterAnalytic.FREQUENCY[3],
+        )
+        GL20.glUniform4f(
+            litU["uPhase"] ?: -1,
+            PcWaterAnalytic.PHASE[0], PcWaterAnalytic.PHASE[1],
+            PcWaterAnalytic.PHASE[2], PcWaterAnalytic.PHASE[3],
+        )
+        GL20.glUniform4f(
+            litU["uAmplitude"] ?: -1,
+            PcWaterAnalytic.AMPLITUDE[0], PcWaterAnalytic.AMPLITUDE[1],
+            PcWaterAnalytic.AMPLITUDE[2], PcWaterAnalytic.AMPLITUDE[3],
+        )
+        GL20.glUniform4f(
+            litU["uDirection01"] ?: -1,
+            PcWaterAnalytic.DIRECTION01[0], PcWaterAnalytic.DIRECTION01[1],
+            PcWaterAnalytic.DIRECTION01[2], PcWaterAnalytic.DIRECTION01[3],
+        )
+        GL20.glUniform4f(
+            litU["uDirection23"] ?: -1,
+            PcWaterAnalytic.DIRECTION23[0], PcWaterAnalytic.DIRECTION23[1],
+            PcWaterAnalytic.DIRECTION23[2], PcWaterAnalytic.DIRECTION23[3],
+        )
+        GL20.glUniform1f(litU["uNormalScale"] ?: -1, PcWaterAnalytic.NORMAL_SCALE)
+        GL20.glUniform1f(
+            litU["uPixelAngle"] ?: -1,
+            PcWaterAnalytic.pixelAngle(fovRadians, viewportHeight),
+        )
         var drawn = 0
         // Underwater variant (mirror cycle 92): the live draw-list
         // transform per prim, built once per frame — the parity test
@@ -2022,6 +2126,10 @@ class SceneRenderer(
         // Turbulence (mirror cycle 96, D96-6): the walls do not consume
         // T — reset with the gate, same reason.
         GL20.glUniform1f(litU["uTurbulence"] ?: -1, 0f)
+        // Analytic four-wave fallback (mirror cycle 97, D97-2): the
+        // walls are the prim's own side faces, not its water surface —
+        // the gate resets here too, so a wall never takes the branch.
+        GL20.glUniform1f(litU["uUseWaterAnalytic"] ?: -1, 0f)
         var wallsDrawn = 0
         for ((localId, walls) in waterPrimWalls) {
             val plan = waterPrimPlans.planFor(localId) as? WaterPrimRender.Plan.Water ?: continue
@@ -2174,6 +2282,10 @@ class SceneRenderer(
         // Turbulence (mirror cycle 96, D96-6): prim faces never take the
         // prim-water boost either — reset with the gate, same reason.
         GL20.glUniform1f(litU["uTurbulence"] ?: -1, 0f)
+        // Analytic four-wave fallback (mirror cycle 97, D97-2): prim
+        // faces never take the prim-water branch either — reset with
+        // the gate, same reason.
+        GL20.glUniform1f(litU["uUseWaterAnalytic"] ?: -1, 0f)
         GL20.glUniform1i(litU["uTex"] ?: -1, 0)
         // U-57: the visibility rank the core's decideRender consumes —
         // self = 1, visible avatars 2, 3, 4… in per-frame draw order
@@ -2758,6 +2870,15 @@ class SceneRenderer(
             // mirror cycle 96): the (1+T) small-wave boost, uploaded
             // per prim by drawWaterPrims, reset to 0 everywhere else.
             "uTurbulence",
+            // Analytic four-wave fallback on prim water (Killer Frost
+            // water prims, mirror cycle 97, D96-3 follow-up): the trunk
+            // water.mat :220-254 wave tables + pixel angle + normal
+            // scale, uploaded once per drawWaterPrims call (they are
+            // frame-constant — the trunk sets them once per material
+            // creation), and the gate that keeps the branch prim-water
+            // only (set 1 by drawWaterPrims, reset 0 everywhere else).
+            "uFrequency", "uPhase", "uAmplitude", "uDirection01", "uDirection23",
+            "uPixelAngle", "uNormalScale", "uUseWaterAnalytic",
             // Analytic amblit term (design §6, E-6 remainder, mirror
             // cycle 59): the per-frame bind from Amblit.resolveBind —
             // grey (LINEAR), light direction, precomputed mix weight 1-s.
@@ -2911,6 +3032,26 @@ uniform float uUseNormalMap;
 uniform vec2 uWaveDir1;
 uniform vec2 uWaveDir2;
 uniform float uTurbulence;
+// Analytic four-wave fallback (Killer Frost water prims, spec §3;
+// mirror cycle 97, D96-3 follow-up): the trunk water.mat :220-254
+// analytic path — the wave tables from the web renderer's
+// WATER_WAVES (sky.ts), the pixel angle from the frame's fov +
+// viewport height (PcWaterAnalytic.pixelAngle), the slope-to-normal
+// scale. The gate keeps the branch prim-water only: the lit
+// program is shared by all prim faces and the trunk's material is
+// water-only, so only drawWaterPrims sets it (1 per call);
+// drawWater, the wall loop and drawObjects reset it to 0. The
+// fresnel pair is NOT declared here: the analytic fresnel has no
+// bridge consumer yet (no reflection cubemap, C93-1 open — D97-8),
+// so it lives in PcWaterAnalytic with vectors.
+uniform vec4 uFrequency;
+uniform vec4 uPhase;
+uniform vec4 uAmplitude;
+uniform vec4 uDirection01;
+uniform vec4 uDirection23;
+uniform float uPixelAngle;
+uniform float uNormalScale;
+uniform float uUseWaterAnalytic;
 // Analytic amblit term (design §6, E-6 remainder, mirror cycle 59):
 // the viewer's diffuse-ambient half of the (1-s)·amblit + s²·probe mix.
 // uAmblitGrey is the LINEAR per-frame grey (Amblit.resolveBind, the
@@ -3051,12 +3192,16 @@ void main() {
     // D96-1: the small-wave weights carry the turbulence boost; T = 0 is
     // today's line exactly). The tangent basis is the
     // identity (tangent +X, bitangent +Y, normal +Z), so the sampled
-    // field is already world-space. Gate off, waveNormal stays the flat
-    // face normal — the analytic fallback (D95-3): the wind keys move
-    // nothing there, S still moves it through uTime in the wake ripple
-    // above. The wake slope still perturbs the one bridge normal
-    // afterwards (D-W18 — the trunk perturbs both its surface and IBL
-    // normals).
+    // field is already world-space. Gate off, waveNormal takes the
+    // analytic four-wave fallback below when the prim-water gate is
+    // set (mirror cycle 97, D96-3 follow-up — the trunk water.mat
+    // :220-254 analytic path); gate off and analytic off, it stays
+    // the flat face normal (every non-water face, region water, the
+    // walls). The wind keys move nothing in the fallback (D95-3);
+    // S still moves it through uTime in the phase below and in the
+    // wake ripple above. The wake slope still perturbs the one bridge
+    // normal afterwards (D-W18 — the trunk perturbs both its surface
+    // and IBL normals), and is NEVER scaled by T (D97-5).
     vec3 waveNormal = normalize(vN);
     if (uUseNormalMap > 0.5) {
         float t = uTime * 0.5;
@@ -3067,6 +3212,43 @@ void main() {
         vec3 wave2 = texture2D(uNormalMap, littleA).rgb * 2.0 - 1.0;
         vec3 wave3 = texture2D(uNormalMap, littleB).rgb * 2.0 - 1.0;
         waveNormal = normalize((wave1 + wave2 * 0.4 * (1.0 + uTurbulence) + wave3 * 0.6 * (1.0 + uTurbulence)) * 0.5);
+    } else if (uUseWaterAnalytic > 0.5) {
+        // Analytic four-wave fallback (mirror cycle 97 — the trunk
+        // water.mat :220-254 analytic path verbatim, bridge spelling):
+        // the normal map has not landed yet, so the four-wave slope is
+        // the fallback normal instead of the flat face normal. The
+        // view direction and distance are computed here, in-branch, so
+        // the other paths stay byte-identical. The fresnel half of the
+        // trunk branch (:250-253) is NOT computed here — it has no
+        // bridge consumer yet (no reflection cubemap, C93-1 — D97-8);
+        // it lives in PcWaterAnalytic with vectors.
+        vec4 frequency = uFrequency;
+        vec4 phase = uPhase;
+        vec4 amplitude = uAmplitude;
+        vec2 direction[4];
+        direction[0] = uDirection01.xy;
+        direction[1] = uDirection01.zw;
+        direction[2] = uDirection23.xy;
+        direction[3] = uDirection23.zw;
+        vec3 analyticViewDir = normalize(uCamPos - vWorld);
+        float analyticDist = length(uCamPos - vWorld);
+        // Ground footprint of one pixel, stretched at grazing angles. A wave whose
+        // wavelength is shorter than two footprints would alias into speckle, so
+        // each wave fades out once it drops below that limit.
+        float footprint = analyticDist * uPixelAngle / max(analyticViewDir.z, 0.1);
+        vec2 slope = vec2(0.0);
+        for (int i = 0; i < 4; i++) {
+            float weight = clamp(1.0 - footprint * frequency[i] / 3.14159, 0.0, 1.0);
+            float arg = dot(direction[i], vWorld.xy) * frequency[i] + uTime * phase[i];
+            slope += direction[i] * amplitude[i] * frequency[i] * cos(arg) * weight;
+        }
+        // Turbulence (see the normal-mapped path above): the analytic
+        // slope scales by the same (1 + T) factor — scaling the slope
+        // changes the normal's direction (slope vs the fixed 1.0 z),
+        // so it survives the normalize(), unlike a uniform scale of
+        // the final normal. T = 0 leaves today's slope untouched.
+        slope *= 1.0 + uTurbulence;
+        waveNormal = normalize(vec3(-slope * uNormalScale, 1.0));
     }
     vec3 n = normalize(waveNormal + vec3(wakeSlope, 0.0));
     float diff = max(dot(n, uSunDir), 0.0);

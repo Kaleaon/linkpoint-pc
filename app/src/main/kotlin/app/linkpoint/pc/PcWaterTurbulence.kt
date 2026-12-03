@@ -18,11 +18,10 @@ package app.linkpoint.pc
  * ([SceneRenderer.litShaderHasWaterTurbulence]).
  *
  * The same (1+T) factor is the trunk's analytic-fallback scale
- * (`slope *= 1.0 + uTurbulence` in water.mat) — the bridge has no
- * analytic four-wave path (D96-3: the flat fallback IS the bridge's
- * fallback), so the factor has no slope to scale here; it is exposed as
- * [turbulenceFactor] so the fallback can take it verbatim if the
- * four-wave path ever lands. The displacer wake slope is deliberately
+ * (`slope *= 1.0 + uTurbulence` in water.mat) — the bridge's
+ * analytic four-wave fallback ([PcWaterAnalytic], mirror cycle 97,
+ * the D96-3 follow-up) takes it verbatim from [turbulenceFactor]
+ * after its four-wave loop. The displacer wake slope is deliberately
  * NOT scaled: in the trunk the wake perturbs the normal after both
  * branches with no T factor.
  *
