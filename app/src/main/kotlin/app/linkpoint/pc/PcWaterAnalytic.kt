@@ -37,7 +37,10 @@ import kotlin.math.tan
  * bridge keeps that order (D97-5). The analytic fresnel has no GLSL
  * consumer yet — no reflection cubemap on the bridge (C93-1 open,
  * same class as D96-8) — so it lives here with vectors and lands in
- * the shader with the cubemap.
+ * the shader with the cubemap. The dynamic-waves key Y freezes the
+ * analytic phase too (mirror cycle 105): [PcWaterDynamicWaves] gates
+ * `uTime` by `uDynamicWaves` before it reaches the phase term, so
+ * Y = 0 holds the four-wave slope at its t = 0 shape.
  */
 object PcWaterAnalytic {
 

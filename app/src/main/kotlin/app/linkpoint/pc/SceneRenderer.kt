@@ -804,7 +804,8 @@ class SceneRenderer(
             LIT_UNIFORMS.contains("uNormalMap") &&
             LIT_UNIFORMS.contains("uUseNormalMap") &&
             LIT_FRAGMENT.contains("if (uUseNormalMap > 0.5) {") &&
-            LIT_FRAGMENT.contains("float t = uTime * 0.5;") &&
+            LIT_FRAGMENT.contains("float t = uTime * 0.5 * uDynamicWaves;") &&
+            !LIT_FRAGMENT.contains("float t = uTime * 0.5;") &&
             LIT_FRAGMENT.contains("vec2 bigWave = vWorld.xy * vec2(0.04, 0.04) + uWaveDir1 * t * 0.055;") &&
             LIT_FRAGMENT.contains("vec2 littleA = vWorld.xy * vec2(0.45, 0.9) + uWaveDir2 * t * 0.13;") &&
             LIT_FRAGMENT.contains("vec2 littleB = vWorld.xy * vec2(0.1, 0.2) + uWaveDir1 * t * 0.1;") &&
@@ -890,7 +891,8 @@ class SceneRenderer(
             LIT_FRAGMENT.contains("direction[3] = uDirection23.zw;") &&
             LIT_FRAGMENT.contains("float footprint = analyticDist * uPixelAngle / max(analyticViewDir.z, 0.1);") &&
             LIT_FRAGMENT.contains("float weight = clamp(1.0 - footprint * frequency[i] / 3.14159, 0.0, 1.0);") &&
-            LIT_FRAGMENT.contains("float arg = dot(direction[i], vWorld.xy) * frequency[i] + uTime * phase[i];") &&
+            LIT_FRAGMENT.contains("float arg = dot(direction[i], vWorld.xy) * frequency[i] + uTime * uDynamicWaves * phase[i];") &&
+            !LIT_FRAGMENT.contains("float arg = dot(direction[i], vWorld.xy) * frequency[i] + uTime * phase[i];") &&
             LIT_FRAGMENT.contains("slope += direction[i] * amplitude[i] * frequency[i] * cos(arg) * weight;") &&
             LIT_FRAGMENT.contains("slope *= 1.0 + uTurbulence;") &&
             LIT_FRAGMENT.contains("waveNormal = normalize(vec3(-slope * uNormalScale, 1.0));") &&
@@ -906,6 +908,31 @@ class SceneRenderer(
             countOccurrences(LIT_FRAGMENT, "uPixelAngle") == 2 &&
             countOccurrences(LIT_FRAGMENT, "uNormalScale") == 2 &&
             countOccurrences(LIT_FRAGMENT, "uUseWaterAnalytic") == 2
+
+    /**
+     * Selftest hook: the lit fragment shader carries the Y dynamic-waves
+     * gate (mirror cycle 105, Android e32ae6d3 — the trunk
+     * `WaterDynamicWavesMaterialTest` transliterated, bridge spelling):
+     * the float uniform declared in the shader and in the lookup list,
+     * read exactly three times in the shader (declaration + the two
+     * application sites — the wave time in the normal-mapped path and
+     * the phase term in the analytic path), the un-gated lines gone,
+     * and the displacer wake NOT gated — its call sites still pass raw
+     * uTime, never the gated value — with the ordering (scroll time <
+     * analytic phase < wake-perturbed normal).
+     */
+    fun litShaderHasWaterDynamicWaves(): Boolean =
+        LIT_FRAGMENT.contains("uniform float uDynamicWaves") &&
+            LIT_UNIFORMS.contains("uDynamicWaves") &&
+            LIT_FRAGMENT.contains("float t = uTime * 0.5 * uDynamicWaves;") &&
+            !LIT_FRAGMENT.contains("float t = uTime * 0.5;") &&
+            LIT_FRAGMENT.contains("float arg = dot(direction[i], vWorld.xy) * frequency[i] + uTime * uDynamicWaves * phase[i];") &&
+            !LIT_FRAGMENT.contains("float arg = dot(direction[i], vWorld.xy) * frequency[i] + uTime * phase[i];") &&
+            countOccurrences(LIT_FRAGMENT, "uDynamicWaves") == 3 &&
+            LIT_FRAGMENT.contains("displacerCut(vWorld.xy, uDisplacerRect0, uDisplacerWake0, uTime, wakeSlope)") &&
+            !LIT_FRAGMENT.contains("uDynamicWaves, wakeSlope") &&
+            LIT_FRAGMENT.indexOf("float t = uTime * 0.5 * uDynamicWaves;") < LIT_FRAGMENT.indexOf("float arg = dot(direction[i], vWorld.xy) * frequency[i] + uTime * uDynamicWaves * phase[i];") &&
+            LIT_FRAGMENT.indexOf("float arg = dot(direction[i], vWorld.xy) * frequency[i] + uTime * uDynamicWaves * phase[i];") < LIT_FRAGMENT.indexOf("vec3 n = normalize(waveNormal")
 
     /**
      * Selftest hook: the lit fragment shader carries exactly one normal
@@ -1809,6 +1836,14 @@ class SceneRenderer(
         // uTurbulence and stays at the .mat default 0 — the gate is 0
         // here so the uniform is unread, this upload is belt-and-braces.
         GL20.glUniform1f(litU["uTurbulence"] ?: -1, 0f)
+        // Dynamic waves (mirror cycle 105, D105-5): region water has no
+        // description, so it is always animated — set uDynamicWaves to
+        // 1 explicitly, the trunk's EnvironmentRenderer line verbatim.
+        // The bridge has no .mat defaults to fall back on, so the
+        // explicit set is required here, not belt-and-braces (the gate
+        // is 0 here so the uniform is unread either way — the region
+        // water keeps the flat path, D97-6).
+        GL20.glUniform1f(litU["uDynamicWaves"] ?: -1, 1f)
         // Analytic four-wave fallback (mirror cycle 97, D97-6): region
         // water keeps the flat path — the analytic branch is
         // prim-water only this cycle (the trunk's region water shares
@@ -1887,8 +1922,11 @@ class SceneRenderer(
      * have no uniforms in the lit program. Since mirror cycle 96 the
      * same loop uploads the turbulence as `uTurbulence` from the plan's
      * params (`p.turbulence ?: 0f`), so the shader's small-wave weights
-     * carry (1+T). Displacers are tracked, not drawn; the region-water
-     * cut is the next chunk.
+     * carry (1+T); since mirror cycle 105 it uploads the dynamic-waves
+     * gate as `uDynamicWaves` from `p.dynamicWaves` (absent = 1), so
+     * Y = 0 freezes the wave field in both shader paths while the wake
+     * keeps reading raw uTime. Displacers are tracked, not drawn; the
+     * region-water cut is the next chunk.
      */
     private fun drawWaterPrims(
         view: Mat4, proj: Mat4,
@@ -2061,6 +2099,12 @@ class SceneRenderer(
             // params — absent = 0 = today's surface exactly. T is not a
             // wind key, so it comes from p.turbulence, not the resolver.
             GL20.glUniform1f(litU["uTurbulence"] ?: -1, p.turbulence ?: 0f)
+            // Dynamic waves (mirror cycle 105, D105-3): the description's
+            // `Y` (0/1) rides as uDynamicWaves from the plan's params —
+            // absent = 1 = today's animated surface; only an explicit
+            // `Y0` freezes the wave field. Same per-prim per-sync shape
+            // as uTurbulence (the trunk's updateUniforms line verbatim).
+            GL20.glUniform1f(litU["uDynamicWaves"] ?: -1, PcWaterDynamicWaves.factor(p.dynamicWaves))
             textureRequest(p.normalMapId)
             val normalTex = glTexture(p.normalMapId)
             if (normalTex != null) {
@@ -2126,6 +2170,9 @@ class SceneRenderer(
         // Turbulence (mirror cycle 96, D96-6): the walls do not consume
         // T — reset with the gate, same reason.
         GL20.glUniform1f(litU["uTurbulence"] ?: -1, 0f)
+        // Dynamic waves (mirror cycle 105, D105-6): the walls do not
+        // consume Y either — reset with the gate, same reason.
+        GL20.glUniform1f(litU["uDynamicWaves"] ?: -1, 0f)
         // Analytic four-wave fallback (mirror cycle 97, D97-2): the
         // walls are the prim's own side faces, not its water surface —
         // the gate resets here too, so a wall never takes the branch.
@@ -2282,6 +2329,10 @@ class SceneRenderer(
         // Turbulence (mirror cycle 96, D96-6): prim faces never take the
         // prim-water boost either — reset with the gate, same reason.
         GL20.glUniform1f(litU["uTurbulence"] ?: -1, 0f)
+        // Dynamic waves (mirror cycle 105, D105-6): prim faces never
+        // take the prim-water wave-time gate either — reset with the
+        // gate, same reason.
+        GL20.glUniform1f(litU["uDynamicWaves"] ?: -1, 0f)
         // Analytic four-wave fallback (mirror cycle 97, D97-2): prim
         // faces never take the prim-water branch either — reset with
         // the gate, same reason.
@@ -2870,6 +2921,12 @@ class SceneRenderer(
             // mirror cycle 96): the (1+T) small-wave boost, uploaded
             // per prim by drawWaterPrims, reset to 0 everywhere else.
             "uTurbulence",
+            // Dynamic waves on prim water (Killer Frost water prims,
+            // mirror cycle 105): the wave-time gate, uploaded per prim
+            // by drawWaterPrims (absent = 1), set to 1 by drawWater
+            // (region water is always animated), reset to 0 everywhere
+            // else.
+            "uDynamicWaves",
             // Analytic four-wave fallback on prim water (Killer Frost
             // water prims, mirror cycle 97, D96-3 follow-up): the trunk
             // water.mat :220-254 wave tables + pixel angle + normal
@@ -3032,6 +3089,15 @@ uniform float uUseNormalMap;
 uniform vec2 uWaveDir1;
 uniform vec2 uWaveDir2;
 uniform float uTurbulence;
+uniform float uDynamicWaves;
+// Dynamic waves (spec §3 Y, 0/1; mirror cycle 105): the wave-time
+// gate — the scroll time below carries the gate, and so does the
+// analytic phase below, so Y = 0 freezes the wave field at its t = 0
+// shape while Y = 1 (or absent) is today's animated surface. Only
+// drawWaterPrims sets it (per prim, from p.dynamicWaves — absent =
+// 1); drawWater sets it to 1 explicitly (region water has no
+// description and is always animated); the wall loop and drawObjects
+// reset it to 0. The displacer wake reads raw uTime and is NOT gated.
 // Analytic four-wave fallback (Killer Frost water prims, spec §3;
 // mirror cycle 97, D96-3 follow-up): the trunk water.mat :220-254
 // analytic path — the wave tables from the web renderer's
@@ -3199,12 +3265,16 @@ void main() {
     // the flat face normal (every non-water face, region water, the
     // walls). The wind keys move nothing in the fallback (D95-3);
     // S still moves it through uTime in the phase below and in the
-    // wake ripple above. The wake slope still perturbs the one bridge
-    // normal afterwards (D-W18 — the trunk perturbs both its surface
-    // and IBL normals), and is NEVER scaled by T (D97-5).
+    // wake ripple above. Y freezes both wave paths through the gate
+    // (mirror cycle 105 — the scroll time and the analytic phase are
+    // both gated, so Y = 0 holds a static snapshot of the wave
+    // pattern) while the wake keeps reading raw uTime.
+    // The wake slope still perturbs the one bridge normal afterwards
+    // (D-W18 — the trunk perturbs both its surface and IBL normals),
+    // and is NEVER scaled by T (D97-5).
     vec3 waveNormal = normalize(vN);
     if (uUseNormalMap > 0.5) {
-        float t = uTime * 0.5;
+        float t = uTime * 0.5 * uDynamicWaves;
         vec2 bigWave = vWorld.xy * vec2(0.04, 0.04) + uWaveDir1 * t * 0.055;
         vec2 littleA = vWorld.xy * vec2(0.45, 0.9) + uWaveDir2 * t * 0.13;
         vec2 littleB = vWorld.xy * vec2(0.1, 0.2) + uWaveDir1 * t * 0.1;
@@ -3239,7 +3309,7 @@ void main() {
         vec2 slope = vec2(0.0);
         for (int i = 0; i < 4; i++) {
             float weight = clamp(1.0 - footprint * frequency[i] / 3.14159, 0.0, 1.0);
-            float arg = dot(direction[i], vWorld.xy) * frequency[i] + uTime * phase[i];
+            float arg = dot(direction[i], vWorld.xy) * frequency[i] + uTime * uDynamicWaves * phase[i];
             slope += direction[i] * amplitude[i] * frequency[i] * cos(arg) * weight;
         }
         // Turbulence (see the normal-mapped path above): the analytic

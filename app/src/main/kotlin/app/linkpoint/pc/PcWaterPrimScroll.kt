@@ -22,7 +22,10 @@ package app.linkpoint.pc
  * freezes it at 0 through `uTime` — all three keys arrive here via
  * [PcWaterPrimWind]: the directions are the per-sync resolved ones
  * (prim-local → yaw → wind rotation → ×W, D95-4) and `uTime` is the
- * S-scaled frame time.
+ * S-scaled frame time. The dynamic-waves key Y freezes the scroll too
+ * (mirror cycle 105): [PcWaterDynamicWaves] gates `t` by
+ * `uDynamicWaves`, so Y = 0 holds the scroll at its t = 0 shape while
+ * the displacer wake keeps reading raw uTime.
  *
  * The analytic fallback has no scroll: W/O feed ONLY the normal-map
  * branch (D95-3). When the map has not landed yet the shader takes the

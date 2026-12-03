@@ -406,10 +406,13 @@ object WaterPrimRender {
      * program's `uWaveDir` uniforms + normal-map scroll; T is consumed
      * by the lit program since mirror cycle 96, as `uTurbulence` (the
      * (1+T) small-wave boost in the normal-mapped path, D96-1 — the
-     * fallback has no analytic slope to scale, D96-3). R/D/P/C/V/Y pass
-     * through as-is — the lit program has no consumer for them yet, and
-     * they are recorded here so the renderer can grow into them without
-     * a second parse.
+     * fallback has no analytic slope to scale, D96-3); Y is consumed by
+     * the lit program since mirror cycle 105, as `uDynamicWaves` (the
+     * wave-time gate in both paths — the scroll time and the analytic
+     * phase, D105-1; Y = 0 freezes the wave field, the wake still reads
+     * raw uTime). R/D/P/C/V pass through as-is — the lit program has no
+     * consumer for them yet, and they are recorded here so the renderer
+     * can grow into them without a second parse.
      */
     data class ResolvedWaterParams(
         val colour: WaterRgb,

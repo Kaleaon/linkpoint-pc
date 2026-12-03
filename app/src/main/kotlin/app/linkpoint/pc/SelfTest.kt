@@ -2299,6 +2299,7 @@ object SelfTest {
         runMirrorCycle95ScrollChecks()
         runMirrorCycle96TurbulenceChecks()
         runMirrorCycle97AnalyticChecks()
+        runMirrorCycle105DynamicWavesChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
@@ -14947,6 +14948,167 @@ object SelfTest {
 
         // C97-12: the whole vector set ran (c84 V20 pattern).
         c97("all 11 analytic vectors ran", c97Run == 11)
+    }
+
+    private fun runMirrorCycle105DynamicWavesChecks() {
+        // Local counter: every C105 check goes through this wrapper so the
+        // final check can prove the whole vector set ran (c84 V20 pattern).
+        var c105Run = 0
+        fun c105(name: String, ok: Boolean, detail: String = "") {
+            c105Run++
+            check("water prim c105-$c105Run: $name", ok, detail)
+        }
+
+        // ---- Dynamic waves on prim water vs Android e32ae6d3 ----
+        // The trunk's Y gate (water.mat + WaterPrimRenderer.updateUniforms
+        // + EnvironmentRenderer region pin) has one trunk-side test, the
+        // .mat-text WaterDynamicWavesMaterialTest (5 tests) — the vectors
+        // below are its transliteration (C105-1) plus the numeric goldens
+        // computed from the trunk lines with float32 arithmetic (goldens
+        // in the cycle-105 spec, §5); the shader text is pinned separately
+        // by litShaderHasWaterDynamicWaves. Same 64 KB reason for a
+        // separate function.
+        fun approx(a: Float, b: Float, eps: Float = 1e-6f) = kotlin.math.abs(a - b) <= eps
+        fun vecEqual(a: FloatArray, b: FloatArray, eps: Float = 1e-6f): Boolean {
+            if (a.size != b.size) return false
+            for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
+            return true
+        }
+        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        // The worked fragment (C97): world (10, 20), 25 m from the eye,
+        // looking straight down (viewDir.z = 1), S-scaled time 2.5; the
+        // scroll directions are the resolved (1, 0.3) / (0.4, 0.75).
+        val px = PcWaterAnalytic.pixelAngle(1.05f, 720)
+        val dir1 = floatArrayOf(1f, 0.3f)
+        val dir2 = floatArrayOf(0.4f, 0.75f)
+        fun scrollAt(dynamicWaves: Boolean?) =
+            PcWaterDynamicWaves.scrollOffsets(10f, 20f, 2.5f, dir1, dir2, dynamicWaves)
+        fun slopeAt(dynamicWaves: Boolean?) =
+            PcWaterDynamicWaves.analyticSlope(10f, 20f, 25f, px, 1f, 2.5f, 0f, dynamicWaves)
+        fun normalAt(dynamicWaves: Boolean?) =
+            PcWaterDynamicWaves.analyticNormal(10f, 20f, 25f, px, 1f, 2.5f, 0f, dynamicWaves)
+
+        // C105-1: the dynamic-waves hook — the trunk Y gate in bridge
+        // spelling (uniform declared + in the lookup list, exactly three
+        // reads: declaration + scroll time + analytic phase, the
+        // un-gated lines gone, the wake still on raw uTime, ordering).
+        c105("lit shader carries the Y wave-time gate: uniform declared + in the lookup list, exactly three reads, un-gated lines gone, wake on raw uTime",
+            renderer().litShaderHasWaterDynamicWaves())
+
+        // C105-2: the scroll hook still passes with the gated t line.
+        c105("scroll hook still passes with the gated wave time",
+            renderer().litShaderHasWaterPrimNormalMapScroll())
+
+        // C105-3: the turbulence hook still passes — uTurbulence is
+        // untouched by this cycle (still exactly four reads).
+        c105("turbulence hook still passes, uTurbulence count unchanged",
+            renderer().litShaderHasWaterTurbulence())
+
+        // C105-4: the analytic hook still passes with the gated phase.
+        c105("analytic hook still passes with the gated phase term",
+            renderer().litShaderHasWaterAnalyticFallback())
+
+        // C105-5: the displacer-cut hook still passes (flat initialiser
+        // + wake slope intact — the wake reads raw uTime, never the
+        // gated value, so it keeps rippling against a frozen surface).
+        c105("displacer-cut hook still passes: flat initialiser + wake slope intact",
+            renderer().litShaderHasDisplacerCutTerm())
+
+        // C105-6: the gate factor + gated times — absent and true are 1
+        // (today's animated surface), only an explicit false is 0; the
+        // gated scroll time is uTime * 0.5 * factor, the gated phase
+        // term uTime * factor * phase.
+        c105("factor: null and true are 1, false is 0; gated scroll time 1.25 at Y=1 and 0 at Y=0; gated phase term 4.325 at Y=1 and 0 at Y=0",
+            approx(PcWaterDynamicWaves.factor(null), 1f) &&
+                approx(PcWaterDynamicWaves.factor(true), 1f) &&
+                approx(PcWaterDynamicWaves.factor(false), 0f) &&
+                approx(PcWaterDynamicWaves.gatedScrollTime(2.5f, null), 1.25f) &&
+                approx(PcWaterDynamicWaves.gatedScrollTime(2.5f, true), 1.25f) &&
+                approx(PcWaterDynamicWaves.gatedScrollTime(2.5f, false), 0f) &&
+                approx(PcWaterDynamicWaves.gatedPhaseTerm(2.5f, 1.73f, null), 4.325f) &&
+                approx(PcWaterDynamicWaves.gatedPhaseTerm(2.5f, 1.73f, true), 4.325f) &&
+                approx(PcWaterDynamicWaves.gatedPhaseTerm(2.5f, 1.73f, false), 0f))
+
+        // C105-7: the scroll freezes at Y = 0 — the offsets are the t = 0
+        // shape (world XY only, no scroll drift); at Y = 1 they are the
+        // animated goldens; absent is Y = 1.
+        run {
+            val frozen = scrollAt(false)
+            val animated = scrollAt(true)
+            val absent = scrollAt(null)
+            c105("scroll frozen at Y=0: big (0.4, 0.8), littleA (4.5, 18), littleB (1, 4); animated at Y=1: big (0.46875, 0.820625), littleA (4.565, 18.121876), littleB (1.125, 4.0375); absent is Y=1",
+                vecEqual(frozen.bigWave, floatArrayOf(0.4f, 0.8f)) &&
+                    vecEqual(frozen.littleA, floatArrayOf(4.5f, 18f)) &&
+                    vecEqual(frozen.littleB, floatArrayOf(1f, 4f)) &&
+                    vecEqual(animated.bigWave, floatArrayOf(0.46875f, 0.820625f)) &&
+                    vecEqual(animated.littleA, floatArrayOf(4.565f, 18.121876f)) &&
+                    vecEqual(animated.littleB, floatArrayOf(1.125f, 4.0375f)) &&
+                    vecEqual(absent.bigWave, animated.bigWave) &&
+                    vecEqual(absent.littleA, animated.littleA) &&
+                    vecEqual(absent.littleB, animated.littleB))
+        }
+
+        // C105-8: the analytic slope freezes at Y = 0 — it equals the
+        // slope at uTime 0 (the t = 0 shape, slope (-0.17237891,
+        // 4.5328922)); at Y = 1 it is the C97 golden (-2.4864552,
+        // -4.0680633). The frozen pattern still reads as water — it is
+        // NOT a flat normal (the slope is non-zero).
+        run {
+            val frozenSlope = slopeAt(false)
+            val frozenNormal = normalAt(false)
+            val animatedSlope = slopeAt(true)
+            val t0Slope = PcWaterAnalytic.analyticSlope(10f, 20f, 25f, px, 1f, 0f, 0f)
+            c105("analytic frozen at Y=0: slope (-0.17237891, 4.5328922) == the uTime-0 slope, normal (0.00997971, -0.2624273, 0.9649002); animated at Y=1 is the C97 golden",
+                vecEqual(frozenSlope, floatArrayOf(-0.17237891f, 4.5328922f), 1e-4f) &&
+                    vecEqual(frozenSlope, t0Slope, 1e-4f) &&
+                    vecEqual(frozenNormal, floatArrayOf(0.00997971f, -0.2624273f, 0.9649002f), 1e-4f) &&
+                    vecEqual(animatedSlope, floatArrayOf(-2.4864552f, -4.0680633f), 1e-4f) &&
+                    vecEqual(normalAt(true), floatArrayOf(0.14343384f, 0.2346706f, 0.9614346f), 1e-4f) &&
+                    (kotlin.math.abs(frozenSlope[0]) > 0.01f || kotlin.math.abs(frozenSlope[1]) > 0.01f))
+        }
+
+        // C105-9: S = 0 freezes everything including the wake path —
+        // the S-scaled time is 0, so both gated times are 0 whatever Y
+        // says; with no S key the time passes through unchanged (the
+        // C94 behaviour this composes with).
+        c105("S=0 freezes everything: scaled time 0, both gated times 0 at any Y; absent S passes the time through",
+            approx(PcWaterPrimWind.scaledTime(2.5f, 0f), 0f) &&
+                approx(PcWaterDynamicWaves.gatedScrollTime(PcWaterPrimWind.scaledTime(2.5f, 0f), null), 0f) &&
+                approx(PcWaterDynamicWaves.gatedScrollTime(PcWaterPrimWind.scaledTime(2.5f, 0f), false), 0f) &&
+                approx(PcWaterDynamicWaves.gatedPhaseTerm(PcWaterPrimWind.scaledTime(2.5f, 0f), 1.73f, null), 0f) &&
+                approx(PcWaterPrimWind.scaledTime(2.5f, null), 2.5f))
+
+        // C105-10: end-to-end feed — description Y0 parses, resolves
+        // into the params, and freezes both paths; Y1 animates; an
+        // empty description leaves the key absent and the surface
+        // animated.
+        run {
+            val s0 = WaterPrim.parseDescription("Y0")
+            val p0 = WaterPrimRender.resolveParams(s0, Env.DEFAULT_WATER, null)
+            val s1 = WaterPrim.parseDescription("Y1")
+            val p1 = WaterPrimRender.resolveParams(s1, Env.DEFAULT_WATER, null)
+            val sAbsent = WaterPrim.parseDescription("")
+            val pAbsent = WaterPrimRender.resolveParams(sAbsent, Env.DEFAULT_WATER, null)
+            val frozenScroll = PcWaterDynamicWaves.scrollOffsets(10f, 20f, 2.5f, dir1, dir2, p0.dynamicWaves)
+            val frozenSlope = PcWaterDynamicWaves.analyticSlope(10f, 20f, 25f, px, 1f, 2.5f, 0f, p0.dynamicWaves)
+            c105("feed chain Y0 parses, resolves, freezes the scroll and the analytic slope; Y1 animates; absent Y animates",
+                s0.dynamicWaves == false && p0.dynamicWaves == false &&
+                    s1.dynamicWaves == true && p1.dynamicWaves == true &&
+                    sAbsent.dynamicWaves == null && pAbsent.dynamicWaves == null &&
+                    approx(PcWaterDynamicWaves.factor(p0.dynamicWaves), 0f) &&
+                    approx(PcWaterDynamicWaves.factor(p1.dynamicWaves), 1f) &&
+                    approx(PcWaterDynamicWaves.factor(pAbsent.dynamicWaves), 1f) &&
+                    vecEqual(frozenScroll.bigWave, floatArrayOf(0.4f, 0.8f)) &&
+                    vecEqual(frozenSlope, floatArrayOf(-0.17237891f, 4.5328922f), 1e-4f))
+        }
+
+        // C105-11: the single-map hook still passes (the gate adds no
+        // second map, no blend uniform).
+        c105("single-map hook still passes",
+            renderer().litShaderHasSingleNormalMap())
+
+        // C105-12: the whole vector set ran (c84 V20 pattern).
+        c105("all 11 dynamic-waves vectors ran", c105Run == 11)
     }
 
     /** The persistence checks (hardening pass) — atomic settings writes,
