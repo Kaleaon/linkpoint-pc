@@ -2265,6 +2265,12 @@ object SelfTest {
         // function.
         runMirrorCycle90A11yChecks()
 
+        // Reflections cubemap bind for prim water (mirror cycle 91,
+        // Android 0985e441) — the pure resolver (7 trunk vectors) + the
+        // bind-state holder (create-after-bind rule). Same 64 KB reason
+        // for a separate function.
+        runMirrorCycle91EnvMapBindChecks()
+
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
         // button, D-U61-UI-1) is spec-only in FilamentCameraSpec — the
@@ -13723,6 +13729,72 @@ object SelfTest {
 
         // A90-19: the whole vector set ran (c84 V20 pattern).
         a90("all 18 a11y vectors ran", a90Run == 18)
+    }
+
+    private fun runMirrorCycle91EnvMapBindChecks() {
+        // Local counter: every C91 check goes through this wrapper so the
+        // final check can prove the whole vector set ran (c84 V20 pattern).
+        var c91Run = 0
+        fun c91(name: String, ok: Boolean, detail: String = "") {
+            c91Run++
+            check("water prim c91-$c91Run: $name", ok, detail)
+        }
+
+        // ---- Reflections cubemap bind for prim water vs Android 0985e441 ----
+        // C91-1..7: the 7 trunk EnvironmentMapBindTest vectors, ported
+        // 1:1 — stand-in strings, as the trunk test does (the resolver
+        // is generic so :core stays Filament-free; the bridge handle is
+        // a GL texture id, see D91-1).
+        c91("same identity is no change",
+            !resolvePcEnvironmentMapBind("cubemap-A", "cubemap-A").changed)
+        c91("null-to-null is no change",
+            !resolvePcEnvironmentMapBind<String>(null, null).changed)
+        val firstBind = resolvePcEnvironmentMapBind("cubemap-A", null)
+        c91("null-to-texture binds and enables (flag 1)",
+            firstBind.changed && firstBind.texture == "cubemap-A" && firstBind.useEnvironmentMap)
+        val rebind = resolvePcEnvironmentMapBind("cubemap-B", "cubemap-A")
+        c91("texture-to-other-texture rebinds",
+            rebind.changed && rebind.texture == "cubemap-B" && rebind.useEnvironmentMap)
+        val unbind = resolvePcEnvironmentMapBind<String>(null, "cubemap-A")
+        c91("texture-to-null unbinds to the placeholder and disables (flag 0)",
+            unbind.changed && unbind.texture == null && !unbind.useEnvironmentMap)
+        val freshBound = resolvePcEnvironmentMapBind("cubemap-A", null)
+        c91("fresh instance takes an already-bound cubemap at once",
+            freshBound.changed && freshBound.texture == "cubemap-A" && freshBound.useEnvironmentMap)
+        c91("fresh instance with no cubemap stays analytic",
+            !resolvePcEnvironmentMapBind<String>(null, null).changed)
+
+        // C91-8..15: the bind-state holder (PcPrimWaterEnvBind) — the
+        // bridge analogue of WaterPrimRenderer's appliedEnvironmentMap +
+        // bindEnvironmentMap(). GL texture ids are Ints here.
+        val holder = PcPrimWaterEnvBind()
+        c91("holder starts unbound, and a prim created now stays analytic",
+            holder.appliedTextureId == null && !holder.isBound &&
+                !holder.bindForNewPrim().changed)
+        val bind7 = holder.bind(7)
+        c91("first bind changes, records the id, and enables",
+            bind7.changed && bind7.texture == 7 && bind7.useEnvironmentMap &&
+                holder.appliedTextureId == 7 && holder.isBound)
+        c91("same-id rebind is a no-change (never a re-set)",
+            !holder.bind(7).changed && holder.appliedTextureId == 7)
+        val bind9 = holder.bind(9)
+        c91("other-id rebind changes to the new texture",
+            bind9.changed && bind9.texture == 9 && bind9.useEnvironmentMap &&
+                holder.appliedTextureId == 9)
+        val freshAfterBind = holder.bindForNewPrim()
+        c91("a prim created after the cubemap landed starts in the bound state",
+            freshAfterBind.changed && freshAfterBind.texture == 9 && freshAfterBind.useEnvironmentMap)
+        val unbindHolder = holder.bind(null)
+        c91("null bind unbinds to the placeholder and disables",
+            unbindHolder.changed && unbindHolder.texture == null && !unbindHolder.useEnvironmentMap &&
+                holder.appliedTextureId == null && !holder.isBound)
+        c91("null-to-null bind is a no-change",
+            !holder.bind(null).changed)
+        c91("a prim created with no cubemap stays analytic",
+            !holder.bindForNewPrim().changed)
+
+        // C91-16: the whole vector set ran (c84 V20 pattern).
+        c91("all 15 env-map-bind vectors ran", c91Run == 15)
     }
 
     /** The persistence checks (hardening pass) — atomic settings writes,

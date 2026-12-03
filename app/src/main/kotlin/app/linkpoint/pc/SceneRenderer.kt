@@ -149,6 +149,20 @@ class SceneRenderer(
     /** Water prims drawn this frame (status line). */
     private var waterPrimDrawnCount = 0
     /**
+     * Killer Frost water prims, reflections cubemap bind (mirror cycle
+     * 91): the bind state for prim water — the bridge analogue of the
+     * trunk `WaterPrimRenderer`'s `appliedEnvironmentMap` +
+     * `bindEnvironmentMap()` (see [PcPrimWaterEnvBind]). The GL texture
+     * id is the bridge handle; null = the analytic atmosphereColor
+     * path. [waterPrimEnvMap] is the per-prim starting state: the
+     * cubemap id each prim started bound with when its footprint was
+     * uploaded (the create-after-bind rule), or null = analytic — the
+     * sampler bind (F91-2, gated on the cubemap itself, F91-1) reads
+     * this map at draw time.
+     */
+    private val primWaterEnvBind = PcPrimWaterEnvBind()
+    private val waterPrimEnvMap = HashMap<Long, Int?>()
+    /**
      * Killer Frost water prims, side walls (mirror cycle 88): the wall
      * geometry per marked finite-box prim, built in [refreshWaterPrimPlans]
      * from the same mesh the plan used, keyed by local id and pruned with
@@ -1035,6 +1049,16 @@ class SceneRenderer(
         // bump the scene version, so the version-gated refreshItems above
         // would never see it.
         refreshWaterPrimPlans(session, env.water)
+        // Reflections cubemap bind for prim water (mirror cycle 91): the
+        // trunk's `WorldRenderer.syncEnvironment` prim-water line, beside
+        // the region-water draw below. TODAY this passes null: the bridge
+        // has no reflections cubemap source (no DynamicCubemap /
+        // ReflectionsManager port — F91-1) and no region-water bind
+        // either, so the analytic path stands, exactly as before — the
+        // resolver makes the call a no-op. When the cubemap lands, this
+        // call passes its GL texture id and every live prim rebinds in
+        // the same sync, beside the region water.
+        syncWaterPrimEnvironmentMap(null)
         // Punctual lights (E-3, non-deferred): the bridge renderer is the
         // forward path, so the non-deferred cap (closest 6) and the
         // non-deferred max_dist (min of far clip and 80 m) apply. The
@@ -1134,6 +1158,10 @@ class SceneRenderer(
             // rendered here (K-M45-1).
             (lastGlowBloomOptions?.let { ", glow ${if (it.enabled) "on" else "off"} (bloom ${it.strength}, ${it.resolution}px, ${it.levels} levels)" } ?: ", glow —") +
             (if (waterPrimDrawnCount > 0) ", water prims $waterPrimDrawnCount drawn" else "") +
+            // Reflections cubemap bind (mirror cycle 91): how many live
+            // prim-water instances start bound to the cubemap — 0 until
+            // one lands (F91-1), so this stays silent until then.
+            (waterPrimEnvMap.values.count { it != null }.let { if (it > 0) ", prim water env $it bound" else "" }) +
             (if (waterPrimWallsDrawnCount > 0) ", water prim walls $waterPrimWallsDrawnCount drawn" else "") +
             (if (waterPrimDisplacerCuts.isNotEmpty()) ", displacers ${waterPrimDisplacerCuts.size}" else "") +
             ", terrain patches ${session.heightmap.patchCount}/256" +
@@ -1486,6 +1514,26 @@ class SceneRenderer(
     // the caller passes ShAmbient.waterAmbient (the raised sunAmbient by day),
     // NOT the scene ambient — the water surface rides the one lit program, so
     // this value is its uAmbient (there is no separate uSurfaceAmbient uniform).
+    /**
+     * Reflections cubemap bind for prim water (mirror cycle 91): the
+     * bridge `WorldRenderer.syncEnvironment` prim-water line — called
+     * from [frame] once per frame, beside the region-water draw, in
+     * both the teardown-null and the rebuild branch on the trunk. The
+     * bridge has only the one call site (null today — F91-1), but the
+     * shape is the trunk's: resolve against the applied state and, only
+     * when the bind changed, update every live prim's starting state
+     * to the new texture (the trunk's `for (pw in prims.values)
+     * applyEnvironmentMapBind(pw.mi, bind)`). The GL sampler bind that
+     * consumes [waterPrimEnvMap] is F91-2; until it lands this records
+     * the decision without touching any program state.
+     */
+    private fun syncWaterPrimEnvironmentMap(textureId: Int?) {
+        val bind = primWaterEnvBind.bind(textureId)
+        if (bind.changed) {
+            for (localId in waterPrimFootprints.keys) waterPrimEnvMap[localId] = bind.texture
+        }
+    }
+
     private fun drawWater(
         session: ViewerSession, view: Mat4, proj: Mat4,
         sun: FloatArray, sunColor: DoubleArray, ambient: DoubleArray, fog: DoubleArray, eye: Vec3, water: Water,
@@ -1593,6 +1641,10 @@ class SceneRenderer(
         for (id in stale) {
             waterPrimGpu.remove(id)?.let { deleteMesh(it) }
             waterPrimGpuPositions.remove(id)
+            // Reflections cubemap bind (mirror cycle 91): a dropped plan
+            // frees its bind state here, on the render thread — never in
+            // the feed, which owns no GL handles.
+            waterPrimEnvMap.remove(id)
         }
         if (waterPrimFootprints.isEmpty()) {
             waterPrimDrawnCount = 0
@@ -1619,6 +1671,16 @@ class SceneRenderer(
                 gpu = uploadWaterPrim(geometry)
                 waterPrimGpu[localId] = gpu
                 waterPrimGpuPositions[localId] = geometry.positions.copyOf()
+                // Reflections cubemap bind (mirror cycle 91): the upload
+                // IS the bridge creation point — a prim created after
+                // the cubemap landed resolves against the current
+                // applied state and starts in the bound state, so it
+                // never shows the analytic path until a rebind that may
+                // never come (trunk `create()`). Applied only when
+                // changed; otherwise the entry stays absent and the
+                // analytic defaults stand.
+                val initialEnvBind = primWaterEnvBind.bindForNewPrim()
+                if (initialEnvBind.changed) waterPrimEnvMap[localId] = initialEnvBind.texture
             }
             val p = plan.params
             val underwater = WaterFog.cameraUnderWater(eye.z.toDouble(), plan.waterLevel.toDouble())
