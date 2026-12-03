@@ -46,6 +46,9 @@ import app.linkpoint.core.macro.MacroSource
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.Friend
+import app.linkpoint.core.model.GroupNotice
+import app.linkpoint.core.model.GroupNoticeAttachment
+import app.linkpoint.core.model.GroupNoticeSummary
 import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.model.NearbyAvatar
@@ -2208,6 +2211,10 @@ object SelfTest {
         // Appearance (design §7, Android parity) — theme checks live in
         // runThemeChecks() below (same 64 KB reason).
         runThemeChecks()
+
+        // Group notices (design §14 U-14, C2) — merge/render checks live
+        // in runGroupNoticesChecks() below (same 64 KB reason).
+        runGroupNoticesChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
@@ -11132,6 +11139,65 @@ object SelfTest {
             AppConfig.fromProperties(java.util.Properties().apply {
                 setProperty("palette", "bogus"); setProperty("layout", "bogus")
             }).let { it.paletteKey == "ink" && it.layoutKey == "polished" })
+    }
+
+    private fun runGroupNoticesChecks() {
+        val groupId = Uuid.fromString("11111111-1111-1111-1111-111111111111")
+        val otherGroupId = Uuid.fromString("99999999-9999-9999-9999-999999999999")
+        val listedNewerId = Uuid.fromString("22222222-2222-2222-2222-222222222222")
+        val listedOlderId = Uuid.fromString("33333333-3333-3333-3333-333333333333")
+        val pushedId = Uuid.fromString("44444444-4444-4444-4444-444444444444")
+        val lists = mapOf(groupId to listOf(
+            GroupNoticeSummary(listedNewerId, 1760000000, "Ada", "Newer notice", false, 0),
+            GroupNoticeSummary(listedOlderId, 1750000000, "Bo", "Older notice", true, 3),
+        ))
+        val full = mapOf(
+            // A pushed notice the list reply did not carry: joins the list.
+            pushedId to GroupNotice(
+                pushedId, groupId, "Cy", "Pushed notice", "Fresh push body.", 1765000000,
+                GroupNoticeAttachment(3, "Landmark.lsl"),
+            ),
+            // The same notice the list already carries: must NOT duplicate.
+            listedNewerId to GroupNotice(
+                listedNewerId, groupId, "Ada", "Newer notice", "Listed body.", 1760000000, null,
+            ),
+            // Another group's notice: never leaks into this group's list.
+            Uuid.fromString("55555555-5555-5555-5555-555555555555") to GroupNotice(
+                Uuid.fromString("55555555-5555-5555-5555-555555555555"), otherGroupId,
+                "Dee", "Elsewhere", "Other group.", 1766000000, null,
+            ),
+        )
+        val merged = mergedNoticeSummaries(groupId, lists, full)
+        check("notices: merged list has the pushed notice plus the two listed, no duplicates",
+            merged.size == 3 && merged.map { it.id }.toSet().size == 3)
+        check("notices: merged list is newest first",
+            merged.map { it.id } == listOf(pushedId, listedNewerId, listedOlderId))
+        check("notices: synthetic summary carries the pushed notice's attachment flag",
+            merged.first().hasAttachment && merged.first().assetType == 3)
+        check("notices: empty group shows an empty list",
+            mergedNoticeSummaries(otherGroupId, lists, emptyMap()).isEmpty())
+        check("notices: summary line carries subject, sender and the attachment marker",
+            noticeSummaryLine(GroupNoticeSummary(listedOlderId, 1750000000, "Bo", "Older notice", true, 3))
+                .let { it.contains("Older notice") && it.contains("Bo") && it.contains("[attachment]") })
+        check("notices: summary line omits the attachment marker when there is none",
+            !noticeSummaryLine(GroupNoticeSummary(listedNewerId, 1760000000, "Ada", "Newer notice", false, 0))
+                .contains("[attachment]"))
+        check("notices: summary line names a blank subject instead of showing nothing",
+            noticeSummaryLine(GroupNoticeSummary(listedNewerId, 0, "Ada", "", false, 0)).contains("(no subject)"))
+        val detail = noticeDetailText(full.getValue(pushedId))
+        check("notices: detail text carries from, subject, body and the attachment name",
+            detail.contains("From: Cy") && detail.contains("Subject: Pushed notice") &&
+                detail.contains("Fresh push body.") && detail.contains("Landmark.lsl"))
+        check("notices: detail text names an empty body instead of showing nothing",
+            noticeDetailText(GroupNotice(pushedId, groupId, "Cy", "Pushed notice", "", 1765000000, null))
+                .contains("(no body)"))
+        check("notices: detail text says 'Attachment: none' without one",
+            noticeDetailText(GroupNotice(pushedId, groupId, "Cy", "Pushed notice", "Body.", 1765000000, null))
+                .contains("Attachment: none"))
+        check("notices: zero timestamp renders as an unknown date",
+            noticeDateText(0) == "unknown date")
+        check("notices: known timestamp renders as an ISO date",
+            noticeDateText(1760000000).startsWith("2025-10-09"))
     }
 
     private fun runSessionScopeChecks() {

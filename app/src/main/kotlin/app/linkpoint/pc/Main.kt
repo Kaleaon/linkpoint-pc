@@ -21,6 +21,7 @@ import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.ConnectionState
 import app.linkpoint.core.model.Friend
 import app.linkpoint.core.model.GroupInfo
+import app.linkpoint.core.model.GroupNoticeSummary
 import app.linkpoint.core.model.NearbyAvatar
 import app.linkpoint.core.model.PendingOffer
 import app.linkpoint.core.model.ViewerNotice
@@ -803,6 +804,19 @@ class SessionWindow(
     private var selectedGroup: Uuid? = null
     private val openGroups = HashSet<Uuid>()
 
+    // Group notices (U-14, C2): the selected group's notice list + detail.
+    private val noticesModel = DefaultListModel<GroupNoticeSummary>()
+    private val noticesList = JList(noticesModel)
+    private val noticeDetailArea = JTextArea()
+    private val noticeRefreshButton = JButton("Refresh notices")
+    private val noticeNewButton = JButton("New notice…")
+    private val noticeAcceptAttachmentButton = JButton("Accept attachment")
+    private val noticeDeclineAttachmentButton = JButton("Decline attachment")
+    private val noticesOnBox = JCheckBox("Group notices on")
+    private var selectedNoticeId: Uuid? = null
+    private val noticesRequested = HashSet<Uuid>()
+    private val noticeDetailRequested = HashSet<Uuid>()
+
     // Transactions tab (U-21): the session's money ledger from the core.
     private val transactionsModel = DefaultListModel<String>()
     private val transactionsList = JList(transactionsModel)
@@ -1385,6 +1399,7 @@ class SessionWindow(
             if (e.valueIsAdjusting) return@addListSelectionListener
             selectedGroup = groupsList.selectedValue?.id
             renderGroupTranscript()
+            renderNotices()
         }
         groupTranscript.isEditable = false
         val groupButtons = JPanel(FlowLayout(FlowLayout.LEFT))
@@ -1402,7 +1417,42 @@ class SessionWindow(
         val groupsLeft = JPanel(BorderLayout())
         groupsLeft.add(JScrollPane(groupsList), BorderLayout.CENTER)
         groupsLeft.preferredSize = Dimension(280, 0)
-        val groupsSplit = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, groupsLeft, groupRight)
+        // ---- Group notices (U-14, C2): list + detail for the selected group ----
+        noticesList.selectionMode = ListSelectionModel.SINGLE_SELECTION
+        noticesList.cellRenderer = object : DefaultListCellRenderer() {
+            override fun getListCellRendererComponent(
+                list: JList<*>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean,
+            ): java.awt.Component {
+                val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
+                (value as? GroupNoticeSummary)?.let { text = noticeSummaryLine(it) }
+                return c
+            }
+        }
+        noticesList.addListSelectionListener { e ->
+            if (e.valueIsAdjusting) return@addListSelectionListener
+            selectedNoticeId = noticesList.selectedValue?.id
+            renderNoticeDetail()
+        }
+        noticeDetailArea.isEditable = false
+        noticeDetailArea.lineWrap = true
+        noticeDetailArea.wrapStyleWord = true
+        val noticesHeader = JPanel(FlowLayout(FlowLayout.LEFT))
+        noticesHeader.add(JLabel("Notices"))
+        noticesHeader.add(noticeRefreshButton)
+        noticesHeader.add(noticeNewButton)
+        noticesHeader.add(noticesOnBox)
+        val noticesSplit = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, JScrollPane(noticesList), JScrollPane(noticeDetailArea))
+        noticesSplit.dividerLocation = 280
+        val noticesButtons = JPanel(FlowLayout(FlowLayout.LEFT))
+        noticesButtons.add(noticeAcceptAttachmentButton)
+        noticesButtons.add(noticeDeclineAttachmentButton)
+        val noticesPanel = JPanel(BorderLayout())
+        noticesPanel.add(noticesHeader, BorderLayout.NORTH)
+        noticesPanel.add(noticesSplit, BorderLayout.CENTER)
+        noticesPanel.add(noticesButtons, BorderLayout.SOUTH)
+        val groupsVerticalSplit = JSplitPane(JSplitPane.VERTICAL_SPLIT, groupRight, noticesPanel)
+        groupsVerticalSplit.resizeWeight = 0.55
+        val groupsSplit = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, groupsLeft, groupsVerticalSplit)
         val groupsTab = JPanel(BorderLayout())
         groupsTab.add(groupsSplit, BorderLayout.CENTER)
         // U-56: the Scenegate Communicate trim — Groups is hidden in Simplified mode, shown in Extended.
@@ -2644,6 +2694,59 @@ class SessionWindow(
                 renderGroupTranscript()
             }
         }
+        // Group notices (U-14, C2): refresh / compose / attachment answer / toggle.
+        noticeRefreshButton.addActionListener {
+            val g = selectedGroup
+            if (g == null) {
+                statusLabel.text = "Pick a group first."
+            } else {
+                runSessionAction("Notices requested") { session.requestGroupNotices(g) }
+            }
+        }
+        noticeNewButton.addActionListener {
+            val g = selectedGroup
+            if (g == null) {
+                statusLabel.text = "Pick a group first."
+                return@addActionListener
+            }
+            val subjectField = JTextField()
+            val bodyArea = JTextArea(6, 40)
+            bodyArea.lineWrap = true
+            bodyArea.wrapStyleWord = true
+            val go = JOptionPane.showConfirmDialog(
+                frame,
+                arrayOf<Any>(JLabel("Subject:"), subjectField, JLabel("Body:"), JScrollPane(bodyArea)),
+                "New group notice", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE,
+            )
+            if (go != JOptionPane.OK_OPTION) return@addActionListener
+            val subject = subjectField.text.trim()
+            val body = bodyArea.text.trim()
+            if (subject.isEmpty()) {
+                statusLabel.text = "A notice needs a subject."
+                return@addActionListener
+            }
+            // No attachment picker in this chunk: compose sends text only;
+            // the list is re-asked so the new notice shows up once the
+            // grid has stored it.
+            runSessionAction("Notice sent") {
+                session.sendGroupNotice(g, subject, body)
+                session.requestGroupNotices(g)
+            }
+        }
+        noticeAcceptAttachmentButton.addActionListener { answerSelectedNoticeAttachment(true) }
+        noticeDeclineAttachmentButton.addActionListener { answerSelectedNoticeAttachment(false) }
+        noticesOnBox.addItemListener {
+            val g = selectedGroup ?: return@addItemListener
+            val info = session.groups.value.firstOrNull { it.id == g } ?: return@addItemListener
+            val listInProfile = info.listInProfile ?: return@addItemListener
+            val on = noticesOnBox.isSelected
+            // Programmatic syncs land here too; ignore them — only a real
+            // change of mind sends.
+            if (on == info.acceptNotices) return@addItemListener
+            runSessionAction("Group notices ${if (on) "on" else "off"}") {
+                session.setGroupAcceptNotices(g, on, listInProfile)
+            }
+        }
         groupChatSendButton.addActionListener { sendGroupChat() }
         groupChatField.addActionListener { sendGroupChat() }
         muteAddButton.addActionListener {
@@ -2998,8 +3101,17 @@ class SessionWindow(
                     // are group traffic — refresh both IM views.
                     rebuildConversations()
                     renderGroupTranscript()
+                    renderNotices()
                 }
             }
+        }
+        // Group notices (U-14, C2): the list reply and the full-notice
+        // store both re-render the Notices view for the selected group.
+        appScope.launch {
+            session.groupStore.noticeLists.collect { SwingUtilities.invokeLater { renderNotices() } }
+        }
+        appScope.launch {
+            session.groupStore.notices.collect { SwingUtilities.invokeLater { renderNotices() } }
         }
         appScope.launch {
             session.notices.collect { notice ->
@@ -3895,6 +4007,91 @@ class SessionWindow(
         } catch (e: Exception) {
             statusLabel.text = "Could not send group chat: ${e.message ?: "not connected"}"
         }
+    }
+
+    private fun answerSelectedNoticeAttachment(accept: Boolean) {
+        val notice = selectedNoticeId?.let { session.groupStore.notices.value[it] }
+        if (notice == null || notice.attachment == null) {
+            statusLabel.text = "Pick a notice with an attachment first."
+            return
+        }
+        runSessionAction("Notice attachment ${if (accept) "accepted" else "declined"}") {
+            session.respondToGroupNoticeAttachment(notice, accept)
+        }
+    }
+
+    /**
+     * Group notices (U-14, C2): rebuild the Notices view for the selected
+     * group. The list is asked once per group per session on first
+     * selection; Refresh re-asks. The toggle syncs from the membership
+     * feed and stays disabled until the feed has carried listInProfile —
+     * the shell must not invent that value (it is sent back with the
+     * toggle).
+     */
+    private fun renderNotices() {
+        val group = selectedGroup
+        if (group != null && group !in noticesRequested) {
+            noticesRequested += group
+            runCatching { session.requestGroupNotices(group) }
+        }
+        val info = session.groups.value.firstOrNull { it.id == group }
+        noticesOnBox.isSelected = info?.acceptNotices == true
+        noticesOnBox.isEnabled = group != null && info?.listInProfile != null
+        noticesOnBox.toolTipText =
+            if (group != null && info?.listInProfile == null) "The grid hasn't reported this group's profile listing yet." else null
+        rebuildNoticesList()
+        renderNoticeDetail()
+    }
+
+    private fun rebuildNoticesList() {
+        val group = selectedGroup
+        val summaries = if (group == null) emptyList() else mergedNoticeSummaries(
+            group, session.groupStore.noticeLists.value, session.groupStore.notices.value,
+        )
+        val selectedId = noticesList.selectedValue?.id
+        noticesModel.clear()
+        summaries.forEach { noticesModel.addElement(it) }
+        if (selectedId != null) {
+            val idx = (0 until noticesModel.size()).firstOrNull { noticesModel.getElementAt(it).id == selectedId }
+            if (idx != null) noticesList.selectedIndex = idx else selectedNoticeId = null
+        }
+    }
+
+    private fun renderNoticeDetail() {
+        val group = selectedGroup
+        if (group == null) {
+            noticeDetailArea.text = "Pick a group to see its notices.\n"
+            setNoticeAttachmentButtonsEnabled(false)
+            return
+        }
+        val id = selectedNoticeId
+        if (id == null) {
+            noticeDetailArea.text = if (noticesModel.size() == 0) {
+                "No notices yet — use Refresh notices to ask the grid.\n"
+            } else {
+                "Pick a notice to read it.\n"
+            }
+            setNoticeAttachmentButtonsEnabled(false)
+            return
+        }
+        val notice = session.groupStore.notices.value[id]
+        if (notice == null) {
+            noticeDetailArea.text = "Fetching the full notice…\n"
+            if (id !in noticeDetailRequested) {
+                noticeDetailRequested += id
+                runCatching { session.requestGroupNotice(id) }
+            }
+            setNoticeAttachmentButtonsEnabled(false)
+            return
+        }
+        noticeDetailArea.text = noticeDetailText(notice)
+        noticeDetailArea.caretPosition = 0
+        setNoticeAttachmentButtonsEnabled(notice.attachment != null)
+    }
+
+    private fun setNoticeAttachmentButtonsEnabled(enabled: Boolean) {
+        noticeAcceptAttachmentButton.isEnabled = enabled
+        noticeDeclineAttachmentButton.isEnabled = enabled
     }
 
     private fun renderGroupTranscript() {
