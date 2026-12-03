@@ -946,6 +946,41 @@ class SceneRenderer(
             LIT_FRAGMENT.indexOf("float arg = dot(direction[i], vWorld.xy) * frequency[i] + uTime * uDynamicWaves * phase[i];") < LIT_FRAGMENT.indexOf("vec3 n = normalize(waveNormal")
 
     /**
+     * Selftest hook: the lit fragment shader carries the C caustics
+     * shimmer (mirror cycle 109, Android 73c9bdb6 — the trunk
+     * `WaterCausticsMaterialTest` transliterated, bridge spelling):
+     * the float uniform declared in the shader and in the lookup
+     * list, read exactly twice in the shader (declaration + the one
+     * application site — the refracted-colour modulation), the
+     * trunk-verbatim caustic term from the final surface normal and
+     * the modulation line, with the ordering (wave paths < final
+     * normal `n` < caustic term < modulation < underwater
+     * replacement < glint add) — so both wave paths feed the one
+     * site from the post-wake normal, the underwater variant (which
+     * replaces `col` wholesale below) is untouched, and the glint
+     * added after the modulation is not modulated either — the
+     * trunk's "only the refracted colour" rule. D109-1: the bridge
+     * has no reflection cubemap / fresnel mix, so the footprint's
+     * whole lit surface colour `col` is the refracted analogue and
+     * the modulation sits immediately after `col` is defined.
+     */
+    fun litShaderHasWaterCaustics(): Boolean =
+        LIT_FRAGMENT.contains("uniform float uCaustics") &&
+            LIT_UNIFORMS.contains("uCaustics") &&
+            LIT_FRAGMENT.contains("float caustic = pow(clamp((1.0 - n.z) * 4.0, 0.0, 1.0), 2.0);") &&
+            LIT_FRAGMENT.contains("col *= 1.0 + uCaustics * 0.1 * caustic;") &&
+            countOccurrences(LIT_FRAGMENT, "uCaustics") == 2 &&
+            countOccurrences(LIT_FRAGMENT, "float caustic = ") == 1 &&
+            LIT_FRAGMENT.indexOf("vec3 n = normalize(waveNormal + vec3(wakeSlope, 0.0));") < LIT_FRAGMENT.indexOf("float caustic = pow(clamp((1.0 - n.z) * 4.0, 0.0, 1.0), 2.0);") &&
+            LIT_FRAGMENT.indexOf("float caustic = pow(clamp((1.0 - n.z) * 4.0, 0.0, 1.0), 2.0);") < LIT_FRAGMENT.indexOf("col *= 1.0 + uCaustics * 0.1 * caustic;") &&
+            LIT_FRAGMENT.indexOf("vec3 col = base.rgb * light + uEmissive;") < LIT_FRAGMENT.indexOf("col *= 1.0 + uCaustics * 0.1 * caustic;") &&
+            LIT_FRAGMENT.indexOf("col *= 1.0 + uCaustics * 0.1 * caustic;") < LIT_FRAGMENT.indexOf("if (uWaterUnderwater > 0.5) {") &&
+            LIT_FRAGMENT.indexOf("col *= 1.0 + uCaustics * 0.1 * caustic;") < LIT_FRAGMENT.indexOf("col += waterGlint(n, glintViewDir, glintDist, normalize(uSunDir), uGlintRoughness, uGlintSpecular) * uSunColor;") &&
+            LIT_FRAGMENT.indexOf("if (uUseNormalMap > 0.5) {") < LIT_FRAGMENT.indexOf("float caustic = pow(clamp((1.0 - n.z) * 4.0, 0.0, 1.0), 2.0);") &&
+            LIT_FRAGMENT.indexOf("} else if (uUseWaterAnalytic > 0.5) {") < LIT_FRAGMENT.indexOf("float caustic = pow(clamp((1.0 - n.z) * 4.0, 0.0, 1.0), 2.0);") &&
+            !LIT_FRAGMENT.contains("underRefracted *= ")
+
+    /**
      * Selftest hook: the lit fragment shader carries exactly one normal
      * map (mirror cycle 95, D95-2 — the trunk's blend-0 collapse): one
      * sampler declaration, no second map, no blend uniform, sampled
@@ -1872,6 +1907,10 @@ class SceneRenderer(
         // prim-water only this cycle (the trunk's region water shares
         // water.mat, so this is a follow-up, not a divergence).
         GL20.glUniform1f(litU["uUseWaterAnalytic"] ?: -1, 0f)
+        // Caustics (mirror cycle 109, D109-3): region water never sets
+        // uCaustics and stays at the .mat default 0 — the gate is 0
+        // here so the uniform is unread, this upload is belt-and-braces.
+        GL20.glUniform1f(litU["uCaustics"] ?: -1, 0f)
         // PBR glint + underwater surface variant (design §6, water bullet;
         // mirror cycle 37, E-4 remainder): the trunk's EnvironmentRenderer
         // binds uRoughness / uReflectionLod / uSpecular and swaps the water
@@ -2128,6 +2167,12 @@ class SceneRenderer(
             // `Y0` freezes the wave field. Same per-prim per-sync shape
             // as uTurbulence (the trunk's updateUniforms line verbatim).
             GL20.glUniform1f(litU["uDynamicWaves"] ?: -1, PcWaterDynamicWaves.factor(p.dynamicWaves))
+            // Caustics (mirror cycle 109, D109-2): the description's
+            // `C` (0-10, default 0) rides as uCaustics from the plan's
+            // params — absent = 0 = today's colour exactly. Same
+            // per-prim per-sync shape as uTurbulence (the trunk's
+            // updateUniforms line verbatim).
+            GL20.glUniform1f(litU["uCaustics"] ?: -1, p.caustics ?: 0f)
             textureRequest(p.normalMapId)
             val normalTex = glTexture(p.normalMapId)
             if (normalTex != null) {
@@ -2200,6 +2245,9 @@ class SceneRenderer(
         // walls are the prim's own side faces, not its water surface —
         // the gate resets here too, so a wall never takes the branch.
         GL20.glUniform1f(litU["uUseWaterAnalytic"] ?: -1, 0f)
+        // Caustics (mirror cycle 109, D109-4): the walls do not consume
+        // C — reset with the gate, same reason.
+        GL20.glUniform1f(litU["uCaustics"] ?: -1, 0f)
         var wallsDrawn = 0
         for ((localId, walls) in waterPrimWalls) {
             val plan = waterPrimPlans.planFor(localId) as? WaterPrimRender.Plan.Water ?: continue
@@ -2360,6 +2408,10 @@ class SceneRenderer(
         // faces never take the prim-water branch either — reset with
         // the gate, same reason.
         GL20.glUniform1f(litU["uUseWaterAnalytic"] ?: -1, 0f)
+        // Caustics (mirror cycle 109, D109-5): prim faces never take
+        // the prim-water shimmer either — reset with the gate, same
+        // reason.
+        GL20.glUniform1f(litU["uCaustics"] ?: -1, 0f)
         GL20.glUniform1i(litU["uTex"] ?: -1, 0)
         // U-57: the visibility rank the core's decideRender consumes —
         // self = 1, visible avatars 2, 3, 4… in per-frame draw order
@@ -3003,6 +3055,11 @@ class SceneRenderer(
             // (region water is always animated), reset to 0 everywhere
             // else.
             "uDynamicWaves",
+            // Caustics on prim water (Killer Frost water prims, spec
+            // §3 `C`, 0-10, default 0; mirror cycle 109): the
+            // surface-caustic strength, uploaded per prim by
+            // drawWaterPrims (absent = 0), reset to 0 everywhere else.
+            "uCaustics",
             // Analytic four-wave fallback on prim water (Killer Frost
             // water prims, mirror cycle 97, D96-3 follow-up): the trunk
             // water.mat :220-254 wave tables + pixel angle + normal
@@ -3166,6 +3223,13 @@ uniform vec2 uWaveDir1;
 uniform vec2 uWaveDir2;
 uniform float uTurbulence;
 uniform float uDynamicWaves;
+uniform float uCaustics;
+// Caustics (spec §3 `C`, 0-10, default 0; mirror cycle 109): the
+// surface-caustic strength — the trunk water.mat surface form
+// verbatim (see the term in main() below). Only drawWaterPrims
+// sets it (per prim, from p.caustics — absent = 0); drawWater, the
+// wall loop and drawObjects reset it to 0. The underwater variant
+// and the walls do not consume it.
 // Dynamic waves (spec §3 Y, 0/1; mirror cycle 105): the wave-time
 // gate — the scroll time below carries the gate, and so does the
 // analytic phase below, so Y = 0 freezes the wave field at its t = 0
@@ -3426,6 +3490,29 @@ void main() {
         light += uLightColor[i] * pdiff * latten * spotAtten;
     }
     vec3 col = base.rgb * light + uEmissive;
+    // Caustics (Killer Frost water prims, spec §3 `C`, 0-10; mirror
+    // cycle 109 — the trunk water.mat surface form verbatim, bridge
+    // spelling): the refracted colour is brightened where the wave
+    // field tilts the surface normal — caustic =
+    // ((1 - normal.z) * 4)^2, clamped to [0, 1] before squaring, so
+    // flat water (normal.z = 1) is untouched and the tilted facets
+    // shimmer as the waves move. One site, after both wave paths,
+    // from the final post-wake normal `n` above (so the wake tilt
+    // moves it too, and both the normal-mapped and the analytic
+    // paths feed it). The strength scales with C/10, so C = 0 is
+    // today's colour exactly and C = 10 doubles the refracted colour
+    // at full tilt. D109-1 (bridge adaptation, stated): the bridge
+    // has no reflection cubemap and no fresnel mix, so the
+    // footprint's whole lit surface colour `col` IS the refracted
+    // analogue — the trunk's `refracted` — and this is the only
+    // place it is modulated. The term sits here, immediately after
+    // `col` is defined, so the later additive terms (projector,
+    // amblit, glint) are NOT modulated — the trunk's "only the
+    // refracted colour" rule — and the underwater branch below
+    // replaces `col` wholesale, so underwater fragments are
+    // untouched (underwater.mat does not consume C, trunk test).
+    float caustic = pow(clamp((1.0 - n.z) * 4.0, 0.0, 1.0), 2.0);
+    col *= 1.0 + uCaustics * 0.1 * caustic;
     // Spot-light projector postLighting term (design §6, E-3 material
     // pass, mirror cycle 31): the viewer runs one deferred pass per spot;
     // this forward renderer adds the single bound projector's contribution

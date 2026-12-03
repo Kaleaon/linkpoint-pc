@@ -2302,6 +2302,7 @@ object SelfTest {
         runMirrorCycle97AnalyticChecks()
         runMirrorCycle105DynamicWavesChecks()
         runMirrorCycle106MeshSculptChecks()
+        runMirrorCycle109CausticsChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
@@ -15323,6 +15324,131 @@ object SelfTest {
 
         // C106-12: the whole vector set ran (c84 V20 pattern).
         c106("all 11 mesh/sculpt vectors ran", c106Run == 11)
+    }
+
+    private fun runMirrorCycle109CausticsChecks() {
+        // Local counter: every C109 check goes through this wrapper so the
+        // final check can prove the whole vector set ran (c84 V20 pattern).
+        var c109Run = 0
+        fun c109(name: String, ok: Boolean, detail: String = "") {
+            c109Run++
+            check("water prim c109-$c109Run: $name", ok, detail)
+        }
+
+        // ---- C caustics shimmer on prim water vs Android 73c9bdb6 ----
+        // The trunk's 5 WaterCausticsMaterialTest methods are all
+        // shader-text pins, so they land as one conjunction in
+        // litShaderHasWaterCaustics (the C95-10 pattern); the numeric
+        // vectors pin the mirror (PcWaterCaustics) and the feed chain.
+        // Same 64 KB reason for a separate function.
+        fun approx(a: Float, b: Float, eps: Float = 1e-6f) = kotlin.math.abs(a - b) <= eps
+        fun vecEqual(a: FloatArray, b: FloatArray, eps: Float = 1e-6f): Boolean {
+            if (a.size != b.size) return false
+            for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
+            return true
+        }
+        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+
+        // C109-1: the caustics hook — the five trunk tests as one
+        // shader contract (uniform declared + in the lookup list, the
+        // trunk-verbatim caustic term from the final normal, the
+        // refracted modulation, exactly two reads, one site, ordering
+        // wave paths < n < caustic < modulation < underwater < glint,
+        // underRefracted untouched).
+        c109("lit shader carries the C caustics term: uCaustics declared, trunk-verbatim caustic + modulation, exactly 2 reads, one site after both wave paths, underwater + glint unmodulated",
+            renderer().litShaderHasWaterCaustics())
+
+        // C109-2: the turbulence hook still passes with the caustics
+        // term after it (the (1+T) combine line is untouched).
+        c109("turbulence hook still passes with the caustics term after it",
+            renderer().litShaderHasWaterTurbulence())
+
+        // C109-3: the dynamic-waves hook still passes (both wave-time
+        // gates untouched).
+        c109("dynamic-waves hook still passes with the caustics term after it",
+            renderer().litShaderHasWaterDynamicWaves())
+
+        // C109-4: the displacer-cut hook still passes (flat initialiser
+        // + wake slope intact — the wake tilt feeds the caustic term
+        // through `n`, D109-1).
+        c109("displacer-cut hook still passes: flat initialiser + wake slope intact",
+            renderer().litShaderHasDisplacerCutTerm())
+
+        // C109-5: C=0 identity — null and 0 both give today's colour
+        // exactly (factor 1.0, applyCaustics a no-op) at full tilt and
+        // flat alike (trunk: C = 0 is today's colour exactly).
+        run {
+            val tilted = PcWaterCaustics.applyCaustics(floatArrayOf(0.4f, 0.2f, 0.8f), 0.75f, 0f)
+            val tiltedNull = PcWaterCaustics.applyCaustics(floatArrayOf(0.4f, 0.2f, 0.8f), 0.75f, null)
+            c109("C=0 identity: factor 1.0 at null and 0, tilted and flat; applyCaustics is a no-op",
+                approx(PcWaterCaustics.causticsFactor(0.75f, 0f), 1f) &&
+                    approx(PcWaterCaustics.causticsFactor(0.75f, null), 1f) &&
+                    approx(PcWaterCaustics.causticsFactor(1f, 0f), 1f) &&
+                    vecEqual(tilted, floatArrayOf(0.4f, 0.2f, 0.8f)) &&
+                    vecEqual(tiltedNull, floatArrayOf(0.4f, 0.2f, 0.8f)))
+        }
+
+        // C109-6: C=10 doubles the refracted colour at full tilt
+        // (normal.z = 0.75 gives caustic 1; steeper still clamps to 1).
+        run {
+            val doubled = PcWaterCaustics.applyCaustics(floatArrayOf(0.4f, 0.2f, 0.8f), 0.75f, 10f)
+            c109("C=10 full-tilt doubling: factor 2.0 at nz 0.75 and nz 0.0; applyCaustics doubles (0.4, 0.2, 0.8) to (0.8, 0.4, 1.6)",
+                approx(PcWaterCaustics.causticsFactor(0.75f, 10f), 2f) &&
+                    approx(PcWaterCaustics.causticsFactor(0f, 10f), 2f) &&
+                    vecEqual(doubled, floatArrayOf(0.8f, 0.4f, 1.6f)))
+        }
+
+        // C109-7: flat normal gives zero caustic — no shimmer on flat
+        // water at any C (trunk: normal.z = 1 is untouched).
+        run {
+            c109("flat normal gives zero caustic: caustic 0 at nz 1.0 and above, factor 1.0 at C=10 and C=5",
+                approx(PcWaterCaustics.caustic(1f), 0f) &&
+                    approx(PcWaterCaustics.caustic(1.5f), 0f) &&
+                    approx(PcWaterCaustics.causticsFactor(1f, 10f), 1f) &&
+                    approx(PcWaterCaustics.causticsFactor(1f, 5f), 1f))
+        }
+
+        // C109-8: mid-C goldens — the strength scales with C/10 and the
+        // tilt with ((1 - nz) * 4)^2; out-of-range C clamps (the parser
+        // coerces too; the factor is safe on raw floats).
+        run {
+            c109("mid-C goldens: C=5 at nz 0.75 -> 1.5, C=10 at nz 0.875 -> 1.25, C=1.5 at nz 0.875 -> 1.0375; C=12 clamps to 10, C=-1 to 0",
+                approx(PcWaterCaustics.caustic(0.875f), 0.25f) &&
+                    approx(PcWaterCaustics.causticsFactor(0.75f, 5f), 1.5f) &&
+                    approx(PcWaterCaustics.causticsFactor(0.875f, 10f), 1.25f) &&
+                    approx(PcWaterCaustics.causticsFactor(0.875f, 1.5f), 1.0375f) &&
+                    approx(PcWaterCaustics.causticsFactor(0.75f, 12f), 2f) &&
+                    approx(PcWaterCaustics.causticsFactor(0.75f, -1f), 1f))
+        }
+
+        // C109-9: end-to-end feed — description C5 parses, resolves
+        // into the params, and factors 1.5 at full tilt; an empty
+        // description (region water: no description) carries no C and
+        // factors 1.0; the parser clamps C12/C-1.
+        run {
+            val settings = WaterPrim.parseDescription("C5")
+            val params = WaterPrimRender.resolveParams(settings, Env.DEFAULT_WATER, null)
+            val plain = WaterPrimRender.resolveParams(WaterPrim.parseDescription(""), Env.DEFAULT_WATER, null)
+            c109("feed chain C5 parses, resolves, factors 1.5 at full tilt; empty description is today's 1.0; C12 clamps to 10, C-1 to 0",
+                approx(settings.caustics ?: -1f, 5f) &&
+                    approx(params.caustics ?: -1f, 5f) &&
+                    approx(PcWaterCaustics.causticsFactor(0.75f, params.caustics), 1.5f) &&
+                    plain.caustics == null &&
+                    approx(PcWaterCaustics.causticsFactor(0.75f, plain.caustics), 1f) &&
+                    approx(WaterPrim.parseDescription("C12").caustics ?: -1f, 10f) &&
+                    approx(WaterPrim.parseDescription("C-1").caustics ?: -1f, 0f))
+        }
+
+        // C109-10: both wave paths feed the one site — the scroll and
+        // analytic hooks still pass with the caustics term after both
+        // branches (the hook pins the ordering; these pins prove the
+        // branches themselves survived).
+        c109("both wave paths feed the one site: scroll + analytic hooks still pass with the caustics term after them",
+            renderer().litShaderHasWaterPrimNormalMapScroll() &&
+                renderer().litShaderHasWaterAnalyticFallback())
+
+        // C109-11: the whole vector set ran (c84 V20 pattern).
+        c109("all 10 caustics vectors ran", c109Run == 10)
     }
 
     /** The persistence checks (hardening pass) — atomic settings writes,
