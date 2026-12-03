@@ -1,0 +1,119 @@
+package app.linkpoint.pc
+
+import app.linkpoint.base.Uuid
+import app.linkpoint.core.model.ChatEntry
+import app.linkpoint.core.model.ChatKind
+import app.linkpoint.core.model.GroupChatInvite
+import app.linkpoint.core.model.GroupInfo
+import app.linkpoint.core.model.GroupNotice
+
+/**
+ * Group chat sessions (mirror cycle 82 — Android PR #5 "group chat sessions,
+ * group notices, and interactive pending offer cards", merge 0637ec86).
+ *
+ * Pure helpers over the base's group surface. The trunk keeps group chat in
+ * a separate `GroupChatEntry` map with its own 16-session LRU, 100-notice
+ * and 500-line caps and a `startGroupSession` cap-first start; the base has
+ * none of that (base follow-up B2) — it routes group traffic through the
+ * shared [ChatEntry] list keyed by the group id as its session id, and the
+ * bridge opens/closes sessions with `openGroupChat` / `leaveGroupChat`
+ * (dialog 15 / 18). These helpers therefore render what the base actually
+ * carries, using the trunk's list/preview/badge rules verbatim where they
+ * apply. Kept free of Swing so SelfTest can cover the merge/preview rules
+ * offline; no live grid is needed for any of this.
+ *
+ * Base divergences, recorded not papered over:
+ * - D1: the base's [GroupNotice] has no `groupName` (trunk's fallback
+ *   "first notice's group name" cannot run) — an unknown group is "—".
+ * - D2: no 16-session LRU eviction in the base — `openGroups` is the
+ *   bridge's own opened set, and "Live" means "we opened it this session",
+ *   the same local-start meaning as the trunk's `activeGroupSessions`.
+ * - D3: no `startGroupSession` cap-first start — opening sends the UDP
+ *   dialog-15 start directly (base `openGroupChat`); the ChatSessionRequest
+ *   cap is only used for answering invitations (`acceptGroupChatInvite`).
+ * - D4: the trunk's dialog-41 (TYPING_START) bug — it maps typing-start to
+ *   creating a `PendingOffer.Friend`, so any resident starting to type
+ *   spawns a spurious friendship card — is NOT reproduced here: the bridge
+ *   has no typing-event input surface at all, and offers only ever arrive
+ *   from the base's `offers` flow. (Android leg V23, must-not-reproduce.)
+ */
+
+/** One row of the group-conversations list: the trunk's `GroupsChat` list item, in bridge terms. */
+data class PcGroupConversation(
+    val groupId: Uuid,
+    val name: String,
+    /** "From: text" for the last line, or the trunk's tap-to-join / session-active line. */
+    val preview: String,
+    val lastTimestampMs: Long,
+    /** We opened this group's chat this session (the trunk's "Live" badge). */
+    val isActive: Boolean,
+    /** Pushed full notices waiting in this group (the trunk's notice-count chip). */
+    val noticeCount: Int,
+)
+
+/**
+ * The conversation list: membership groups first (the feed's order), then
+ * any group we know only from an open session, a pushed notice, or a chat
+ * invitation — with the trunk's fallback name "—" (D1: no group name on the
+ * base's notice model). Mirrors the trunk's `GroupsChat` `allGroups` build.
+ */
+fun mergeGroupConversations(
+    groups: List<GroupInfo>,
+    entries: List<ChatEntry>,
+    openGroups: Set<Uuid>,
+    notices: Map<Uuid, GroupNotice>,
+    invites: List<GroupChatInvite>,
+): List<PcGroupConversation> {
+    val byId = LinkedHashMap<Uuid, GroupInfo>()
+    groups.forEach { byId[it.id] = it }
+    // Only ids the base can vouch for as groups count as extra
+    // conversations: an open session, a pushed notice's group, or a chat
+    // invitation's session. A chat entry's session id alone cannot — a
+    // 1-to-1 IM session id is an XOR of two agent ids, and nothing in the
+    // entry says it is a group.
+    val extraIds = (openGroups + notices.values.map { it.groupId } +
+        invites.map { it.sessionId }).filter { it !in byId }
+    extraIds.forEach { id ->
+        byId[id] = GroupInfo(id, "—", acceptNotices = true)
+    }
+    return byId.values.map { g ->
+        // Last line in the same (timestamp, id) order `groupChatEntries`
+        // renders in — the trunk takes the last arrival, not the first of a
+        // timestamp tie.
+        val last = entries.filter { it.kind == ChatKind.IM && it.sessionId == g.id }
+            .sortedWith(compareBy({ it.timestampMs }, { it.id })).lastOrNull()
+        PcGroupConversation(
+            groupId = g.id,
+            name = g.name.ifBlank { "—" },
+            preview = groupConversationPreview(last, g.id in openGroups),
+            lastTimestampMs = last?.timestampMs ?: 0L,
+            isActive = g.id in openGroups,
+            noticeCount = notices.values.count { it.groupId == g.id },
+        )
+    }
+}
+
+/** The trunk's preview rule: last line, else the active / tap-to-join line. */
+fun groupConversationPreview(last: ChatEntry?, isActive: Boolean): String = when {
+    last != null -> "${last.fromName}: ${last.text}"
+    isActive -> "Session active — tap to send a message"
+    else -> "Tap to join group chat on demand"
+}
+
+/** The session-view header line: joined (simulator-confirmed), starting, or not open. */
+fun groupSessionStatusText(isActive: Boolean, joined: Boolean): String = when {
+    joined -> "Group session active"
+    isActive -> "Starting group session…"
+    else -> "Chat not open — use Open chat to join it."
+}
+
+/** Pushed full notices for one group, newest first — the session view's live-notice strip. */
+fun liveNoticesForGroup(notices: Map<Uuid, GroupNotice>, groupId: Uuid): List<GroupNotice> =
+    notices.values.filter { it.groupId == groupId }.sortedByDescending { it.timestampSec }
+
+/** One line for a pending chat-session invitation in the Groups tab strip. */
+fun groupInviteLine(invite: GroupChatInvite): String {
+    val who = invite.fromName.ifBlank { "—" }
+    val what = if (invite.voice) "voice chat invitation" else "chat invitation"
+    return "Chat invitation from $who — $what" + if (invite.text.isNotBlank()) ": ${invite.text}" else ""
+}

@@ -46,9 +46,12 @@ import app.linkpoint.core.macro.MacroSource
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.Friend
+import app.linkpoint.core.model.GroupChatInvite
+import app.linkpoint.core.model.GroupInfo
 import app.linkpoint.core.model.GroupNotice
 import app.linkpoint.core.model.GroupNoticeAttachment
 import app.linkpoint.core.model.GroupNoticeSummary
+import app.linkpoint.core.mute.MuteType
 import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.model.NearbyAvatar
@@ -2224,6 +2227,13 @@ object SelfTest {
         // state checks live in runMirrorCycle76UpdateChecks() below
         // (same 64 KB reason).
         runMirrorCycle76UpdateChecks()
+
+        // Group chat sessions + offer cards (mirror cycle 82, PR #5) —
+        // conversation-merge/preview checks live in
+        // runGroupChatSessionChecks() and the card-rule checks in
+        // runOfferCardsChecks() below (same 64 KB reason).
+        runGroupChatSessionChecks()
+        runOfferCardsChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
@@ -11504,6 +11514,185 @@ object SelfTest {
                 pcUpdateStatusText(PcUpdateState.Available(rel606, "6.0.5")) == "Linkpoint v6.0.6 available" &&
                 pcUpdateStatusText(PcUpdateState.Downloading(rel606, 25, 200)) == "Downloading v6.0.6 — 12%" &&
                 pcUpdateStatusText(PcUpdateState.Failed("boom", rel606)) == "Update check failed — click to retry")
+    }
+
+    private fun runGroupChatSessionChecks() {
+        val groupA = Uuid.fromString("11111111-1111-1111-1111-111111111111")
+        val groupB = Uuid.fromString("22222222-2222-2222-2222-222222222222")
+        val groupC = Uuid.fromString("66666666-6666-6666-6666-666666666666")
+        val selfId = Uuid.fromString("33333333-3333-3333-3333-333333333333")
+        val otherId = Uuid.fromString("44444444-4444-4444-4444-444444444444")
+        val strangerSession = Uuid.fromString("55555555-5555-5555-5555-555555555555")
+        val groups = listOf(
+            GroupInfo(groupA, "Builders", acceptNotices = true),
+            GroupInfo(groupB, "Dancers", acceptNotices = true),
+        )
+        val entries = listOf(
+            ChatEntry(1, ChatKind.IM, otherId, "Ada", "hello", sessionId = groupA, timestampMs = 1000),
+            ChatEntry(2, ChatKind.IM, selfId, "Me", "hi back", sessionId = groupA, outgoing = true, timestampMs = 2000),
+            // The simulator's echo of our own line, 500 ms later: dedup drops it.
+            ChatEntry(3, ChatKind.IM, selfId, "Me", "hi back", sessionId = groupA, timestampMs = 2500),
+            ChatEntry(4, ChatKind.IM, otherId, "Bo", "later", sessionId = groupA, timestampMs = 3000),
+            // A 1-to-1 IM session id: never a group conversation.
+            ChatEntry(5, ChatKind.IM, otherId, "Ada", "private", sessionId = strangerSession, timestampMs = 4000),
+        )
+        val noticeId = Uuid.fromString("77777777-7777-7777-7777-777777777777")
+        val notices = mapOf(
+            noticeId to GroupNotice(noticeId, groupA, "Cy", "Party", "Fresh push body.", 1765000000, null),
+        )
+        val invites = listOf(
+            GroupChatInvite(groupC, otherId, "Dee", "Join us"),
+        )
+        val rows = mergeGroupConversations(groups, entries, setOf(groupA), notices, invites)
+        check("group-chat c82g-1: merge lists membership groups first, then the invite-only group",
+            rows.map { it.groupId } == listOf(groupA, groupB, groupC))
+        check("group-chat c82g-2: unknown group falls back to the em-dash name (D1)",
+            rows.last().name == "—")
+        check("group-chat c82g-3: preview is the last line, else the tap-to-join line",
+            rows[0].preview == "Bo: later" && rows[1].preview == "Tap to join group chat on demand")
+        check("group-chat c82g-4: Live means we opened it this session (D2)",
+            rows[0].isActive && !rows[1].isActive && !rows[2].isActive)
+        check("group-chat c82g-5: notice count counts pushed full notices per group",
+            rows[0].noticeCount == 1 && rows[1].noticeCount == 0)
+        check("group-chat c82g-6: preview rule pins the active / tap-to-join lines",
+            groupConversationPreview(null, true) == "Session active — tap to send a message" &&
+                groupConversationPreview(null, false) == "Tap to join group chat on demand")
+        check("group-chat c82g-7: session header pins active / starting / not-open",
+            groupSessionStatusText(true, true) == "Group session active" &&
+                groupSessionStatusText(true, false) == "Starting group session…" &&
+                groupSessionStatusText(false, false) == "Chat not open — use Open chat to join it.")
+        check("group-chat c82g-8: transcript is isolated per group; 1-to-1 traffic never leaks in",
+            groupChatEntries(entries, groupA).map { it.id } == listOf(1L, 2L, 3L, 4L) &&
+                groupChatEntries(entries, groupB).isEmpty())
+        check("group-chat c82g-9: echo dedup drops the simulator echo inside 10 s (B11)",
+            dedupedGroupChatEntries(entries, groupA, selfId).map { it.id } == listOf(1L, 2L, 4L))
+        check("group-chat c82g-10: an own line 11 s after the outgoing is kept, as is another resident's repeat",
+            dedupedGroupChatEntries(
+                entries + listOf(
+                    ChatEntry(6, ChatKind.IM, selfId, "Me", "hi back", sessionId = groupA, timestampMs = 13000),
+                    ChatEntry(7, ChatKind.IM, otherId, "Ada", "hi back", sessionId = groupA, timestampMs = 2600),
+                ),
+                groupA, selfId,
+            ).map { it.id } == listOf(1L, 2L, 7L, 4L, 6L))
+        check("group-chat c82g-11: with no self id nothing is dropped",
+            dedupedGroupChatEntries(entries, groupA, null).map { it.id } == listOf(1L, 2L, 3L, 4L))
+        check("group-chat c82g-12: live notices are the group's pushed full notices, newest first",
+            liveNoticesForGroup(notices, groupA).map { it.id } == listOf(noticeId) &&
+                liveNoticesForGroup(notices, groupB).isEmpty())
+        check("group-chat c82g-13: invite line names the inviter and the kind, voice included",
+            groupInviteLine(invites[0]).contains("Dee") && groupInviteLine(invites[0]).contains("chat invitation") &&
+                groupInviteLine(GroupChatInvite(groupC, otherId, "Dee", "", voice = true)).contains("voice chat invitation"))
+    }
+
+    private fun runOfferCardsChecks() {
+        val selfId = Uuid.fromString("33333333-3333-3333-3333-333333333333")
+        val otherId = Uuid.fromString("44444444-4444-4444-4444-444444444444")
+        val groupId = Uuid.fromString("11111111-1111-1111-1111-111111111111")
+        val offerId = Uuid.fromString("22222222-2222-2222-2222-222222222222")
+        val friend = PendingOffer.Friend(offerId, otherId, "Ada", "Let's be friends")
+        val lure = PendingOffer.Lure(offerId, otherId, "Bo", "Come here")
+        val invAgent = PendingOffer.Inventory(offerId, otherId, "Cy", "A texture", 0, null, fromTask = false)
+        val invTask = PendingOffer.Inventory(offerId, otherId, "Obj", "A mesh", 49, null, fromTask = true)
+        val inviteFree = PendingOffer.GroupInvite(offerId, groupId, "Dee", "", 0, Uuid.ZERO, offerId, offline = false)
+        val invitePaid = PendingOffer.GroupInvite(offerId, groupId, "Dee", "", 250, Uuid.ZERO, offerId, offline = false)
+        val groups = listOf(GroupInfo(groupId, "Builders", acceptNotices = true))
+
+        check("offer-cards c82o-1: asset-type labels pin the trunk table, unknown → Item",
+            assetTypeLabelFor(0) == "Texture" && assetTypeLabelFor(6) == "Object" &&
+                assetTypeLabelFor(49) == "Mesh" && assetTypeLabelFor(57) == "Material" &&
+                assetTypeLabelFor(99) == "Item" && assetTypeLabelFor(-1) == "Item")
+        check("offer-cards c82o-2: card titles pin the trunk badge titles",
+            offerCardTitle(lure) == "Teleport Offer" && offerCardTitle(friend) == "Friendship Offer" &&
+                offerCardTitle(invTask) == "Object Inventory Offer" &&
+                offerCardTitle(invAgent) == "Inventory Offer" &&
+                offerCardTitle(invitePaid) == "Group Invitation")
+        check("offer-cards c82o-3: accept label discloses a paid invite's fee up front",
+            offerAcceptLabel(invitePaid) == "Pay L$250 & Join" &&
+                offerAcceptLabel(inviteFree) == "Join Group" &&
+                offerAcceptLabel(friend) == "Accept")
+        check("offer-cards c82o-4: fee badge pins the paid / free lines",
+            offerFeeBadgeText(250) == "Enrollment fee: L$250 (charged upon joining)" &&
+                offerFeeBadgeText(0) == "Enrollment fee: L$0 (Free to join)")
+        check("offer-cards c82o-5: invite name resolves from membership, else the invite text, else em-dash (D1)",
+            offerGroupName(invitePaid, groups) == "Builders" &&
+                offerGroupName(invitePaid, emptyList()) == "—" &&
+                offerGroupName(
+                    PendingOffer.GroupInvite(offerId, groupId, "Dee", "Dee invited you to join group:\nThe Builders", 0, Uuid.ZERO, offerId, offline = false),
+                    emptyList(),
+                ) == "The Builders")
+        check("offer-cards c82o-6: invite-name regexes cover both standard templates and nothing else",
+            extractGroupNameFromInvitationText("Dee invited you to join the group \"Rooftop Club\"") == "Rooftop Club" &&
+                extractGroupNameFromInvitationText("hello there") == null)
+        check("offer-cards c82o-7: Block is null for group invites, the zero UUID, and ourselves",
+            offerBlockableSenderId(friend, selfId) == otherId &&
+                offerBlockableSenderId(invitePaid, selfId) == null &&
+                offerBlockableSenderId(PendingOffer.Friend(offerId, Uuid.ZERO, "Nobody", ""), selfId) == null &&
+                offerBlockableSenderId(PendingOffer.Friend(offerId, selfId, "Me", ""), selfId) == null)
+        check("offer-cards c82o-8: Block files task offers as objects, agents as residents (D3)",
+            offerBlockMuteType(invTask) == MuteType.OBJECT &&
+                offerBlockMuteType(invAgent) == MuteType.RESIDENT &&
+                offerBlockMuteType(friend) == MuteType.RESIDENT)
+        check("offer-cards c82o-9: counter shows 1 of N only past one offer",
+            offerCounterText(0, 3) == "1 of 3" && offerCounterText(2, 3) == "3 of 3" &&
+                offerCounterText(0, 1) == "")
+        check("offer-cards c82o-10: inventory body labels the type and never claims a Trash move (D2)",
+            offerInventoryBody(invTask).contains("Type: Mesh") &&
+                offerInventoryBody(invTask).contains("saves this mesh to your inventory") &&
+                offerInventoryBody(invAgent).contains("Type: Texture") &&
+                !offerInventoryBody(invAgent).contains("Trash") &&
+                !offerDetailText(invAgent, groups).contains("Trash"))
+        check("offer-cards c82o-11: invite detail carries the resolved name and the fee badge",
+            offerDetailText(invitePaid, groups).contains("Builders") &&
+                offerDetailText(invitePaid, groups).contains("Enrollment fee: L$250 (charged upon joining)") &&
+                offerDetailText(invTask, groups).contains("Type: Mesh"))
+        check("offer-cards c82o-12: .ics gating fires on event hints and SLurls, not on plain notices",
+            looksLikeEventNotice("DJ night", "party at 8pm SLT") &&
+                looksLikeEventNotice("Meetup", "secondlife://Aditi/secondlife/Region/1/2/3") &&
+                !looksLikeEventNotice("Minutes", "regular business, nothing scheduled"))
+        // Fixed now: 2026-12-02T12:00:00Z (epoch 1796212800).
+        val nowMs = 1796212800_000L
+        val eventNotice = GroupNotice(
+            Uuid.fromString("77777777-7777-7777-7777-777777777777"), groupId, "Cy",
+            "Rooftop Set", "DJ set Friday 8pm SLT", 1765000000, null,
+        )
+        val icsSlt = buildNoticeIcs(eventNotice, "Builders", nowMs)
+        check("offer-cards c82o-13: .ics SLT time parses to UTC (8pm PST = 04:00Z next day), 60 min, 15 min reminder",
+            icsSlt.contains("DTSTART:20261203T040000Z") && icsSlt.contains("DTEND:20261203T050000Z") &&
+                icsSlt.contains("TRIGGER:-PT15M") && icsSlt.contains("SUMMARY:Rooftop Set") &&
+                icsSlt.contains("BEGIN:VCALENDAR"))
+        val icsIso = buildNoticeIcs(
+            GroupNotice(
+                Uuid.fromString("88888888-8888-8888-8888-888888888888"), groupId, "Cy",
+                "Class", "Class 2026-12-05 20:00", 1765000000, null,
+            ),
+            "Builders", nowMs,
+        )
+        check("offer-cards c82o-14: .ics ISO date parses verbatim in UTC",
+            icsIso.contains("DTSTART:20261205T200000Z") && icsIso.contains("DTEND:20261205T210000Z"))
+        val icsDefault = buildNoticeIcs(
+            GroupNotice(
+                Uuid.fromString("99999999-9999-9999-9999-999999999999"), groupId, "Cy",
+                "Party", "come by sometime", 1765000000, null,
+            ),
+            "Builders", nowMs,
+        )
+        check("offer-cards c82o-15: .ics with no date defaults to the next upcoming hour",
+            icsDefault.contains("DTSTART:20261202T130000Z") && icsDefault.contains("DTEND:20261202T140000Z"))
+        check("offer-cards c82o-16: answered attachment state renders in the detail text (B5)",
+            noticeDetailText(
+                GroupNotice(
+                    Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"), groupId, "Cy",
+                    "With item", "Body.", 1765000000, GroupNoticeAttachment(6, "Chair.lsl"),
+                ),
+                answered = true,
+            ).contains("accepted (this session)") &&
+                noticeDetailText(
+                    GroupNotice(
+                        Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"), groupId, "Cy",
+                        "With item", "Body.", 1765000000, GroupNoticeAttachment(6, "Chair.lsl"),
+                    ),
+                    answered = false,
+                ).contains("declined (this session)"))
     }
 
     private fun runSessionScopeChecks() {

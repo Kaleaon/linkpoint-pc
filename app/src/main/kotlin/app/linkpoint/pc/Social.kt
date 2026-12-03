@@ -100,6 +100,38 @@ fun groupChatEntries(entries: List<ChatEntry>, groupId: Uuid): List<ChatEntry> =
     entries.filter { it.kind == ChatKind.IM && it.sessionId == groupId }
         .sortedWith(compareBy({ it.timestampMs }, { it.id }))
 
+/**
+ * The transcript as rendered: [groupChatEntries] with the self-echo
+ * dedup applied (mirror cycle 82, base follow-up B11). The base's
+ * `sendGroupChat` appends our outgoing line, and the simulator echoes it
+ * back as an incoming line from our own id; the trunk drops the echo when
+ * it matches an outgoing line within 10 s (`appendGroupChatEntry`). The
+ * base does not dedup yet, so the bridge drops it at render time — an
+ * incoming line from [selfId] whose text matches an outgoing line sent
+ * within the 10 s window. With no self id (before login) nothing is
+ * dropped; a genuinely repeated line from someone else is never dropped.
+ */
+fun dedupedGroupChatEntries(entries: List<ChatEntry>, groupId: Uuid, selfId: Uuid?): List<ChatEntry> {
+    val listed = groupChatEntries(entries, groupId)
+    if (selfId == null) return listed
+    val outgoing = ArrayList<Pair<String, Long>>()
+    val kept = ArrayList<ChatEntry>()
+    for (entry in listed) {
+        if (entry.outgoing) {
+            outgoing += entry.text to entry.timestampMs
+            kept += entry
+        } else if (entry.fromId == selfId) {
+            val echo = outgoing.any { (text, ts) ->
+                text == entry.text && entry.timestampMs - ts in 0..10_000L
+            }
+            if (!echo) kept += entry
+        } else {
+            kept += entry
+        }
+    }
+    return kept
+}
+
 /** One Transactions-tab line: signed amount, counterparty, description, refusal marked. */
 fun transactionLine(entry: TransactionHistoryEntry): String {
     val sign = if (entry.signedAmount < 0) "-" else "+"

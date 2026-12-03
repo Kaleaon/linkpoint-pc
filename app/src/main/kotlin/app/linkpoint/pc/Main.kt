@@ -28,6 +28,7 @@ import app.linkpoint.core.model.ViewerNotice
 import app.linkpoint.core.mute.MuteFlags
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.UrlConnectionHttp
+import app.linkpoint.core.tools.Ics
 import app.linkpoint.core.voice.VoiceController
 import app.linkpoint.core.voice.VoiceEngine
 import java.awt.BorderLayout
@@ -830,6 +831,10 @@ class SessionWindow(
     private val offerDetailArea = JTextArea()
     private val acceptOfferButton = JButton("Accept")
     private val declineOfferButton = JButton("Decline")
+    // Mirror cycle 82 (PR #5 offer cards): Block declines + mutes the
+    // sender, and the counter shows which offer of N is selected.
+    private val offerBlockButton = JButton("Block")
+    private val offerCounterLabel = JLabel("")
     private var offersTabIndex = -1
 
     // Groups tab: the groups list plus the selected group's chat (U-14).
@@ -842,6 +847,14 @@ class SessionWindow(
     private val groupLeaveButton = JButton("Leave chat")
     private var selectedGroup: Uuid? = null
     private val openGroups = HashSet<Uuid>()
+    // Mirror cycle 82 (PR #5): the conversation rows behind the groups
+    // list's preview/Live/notice rendering, rebuilt on every flow tick.
+    private var groupRowsById: Map<Uuid, PcGroupConversation> = emptyMap()
+    // Mirror cycle 82 (PR #5): pending chat-session invitations from the
+    // group store — the first one, with Accept / Dismiss.
+    private val inviteLabel = JLabel("")
+    private val inviteAcceptButton = JButton("Accept invite")
+    private val inviteDismissButton = JButton("Dismiss")
 
     // Group notices (U-14, C2): the selected group's notice list + detail.
     private val noticesModel = DefaultListModel<GroupNoticeSummary>()
@@ -855,6 +868,11 @@ class SessionWindow(
     private var selectedNoticeId: Uuid? = null
     private val noticesRequested = HashSet<Uuid>()
     private val noticeDetailRequested = HashSet<Uuid>()
+    // Mirror cycle 82 (PR #5): bridge-local attachment answers (the
+    // base's GroupNotice carries no attachment state, B5) and the .ics
+    // export for event-like notices.
+    private val noticeAnswers = HashMap<Uuid, Boolean>()
+    private val noticeExportIcsButton = JButton("Export .ics")
 
     // Transactions tab (U-21): the session's money ledger from the core.
     private val transactionsModel = DefaultListModel<String>()
@@ -1413,6 +1431,9 @@ class SessionWindow(
         val offerButtons = JPanel(FlowLayout(FlowLayout.LEFT))
         offerButtons.add(acceptOfferButton)
         offerButtons.add(declineOfferButton)
+        // Mirror cycle 82 (PR #5 offer cards): Block + the "1 of N" counter.
+        offerButtons.add(offerBlockButton)
+        offerButtons.add(offerCounterLabel)
         val offersSplit = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, JScrollPane(offersList), JScrollPane(offerDetailArea))
         offersSplit.dividerLocation = 280
         val offersTab = JPanel(BorderLayout())
@@ -1428,8 +1449,19 @@ class SessionWindow(
                 list: JList<*>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean,
             ): java.awt.Component {
                 val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
-                (value as? GroupInfo)?.let {
-                    text = "${it.name} — group notices ${if (it.acceptNotices) "on" else "off"}"
+                (value as? GroupInfo)?.let { info ->
+                    // Mirror cycle 82 (PR #5): the conversation row — name,
+                    // Live badge, notice-count chip, last-message preview.
+                    // The notices on/off state moved to the Notices panel
+                    // toggle, where it is actually set.
+                    val row = groupRowsById[info.id]
+                    text = if (row == null) {
+                        "${info.name} — group notices ${if (info.acceptNotices) "on" else "off"}"
+                    } else {
+                        val live = if (row.isActive) "[Live] " else ""
+                        val notices = if (row.noticeCount > 0) " (${row.noticeCount} notices)" else ""
+                        "$live${row.name}$notices — ${row.preview}"
+                    }
                 }
                 return c
             }
@@ -1456,6 +1488,15 @@ class SessionWindow(
         val groupsLeft = JPanel(BorderLayout())
         groupsLeft.add(JScrollPane(groupsList), BorderLayout.CENTER)
         groupsLeft.preferredSize = Dimension(280, 0)
+        // Mirror cycle 82 (PR #5): pending chat-session invitations from
+        // the group store — the first one, with Accept / Dismiss.
+        val invitesStrip = JPanel(BorderLayout())
+        invitesStrip.add(inviteLabel, BorderLayout.CENTER)
+        val invitesButtons = JPanel(FlowLayout(FlowLayout.LEFT))
+        invitesButtons.add(inviteAcceptButton)
+        invitesButtons.add(inviteDismissButton)
+        invitesStrip.add(invitesButtons, BorderLayout.SOUTH)
+        groupsLeft.add(invitesStrip, BorderLayout.NORTH)
         // ---- Group notices (U-14, C2): list + detail for the selected group ----
         noticesList.selectionMode = ListSelectionModel.SINGLE_SELECTION
         noticesList.cellRenderer = object : DefaultListCellRenderer() {
@@ -1485,6 +1526,8 @@ class SessionWindow(
         val noticesButtons = JPanel(FlowLayout(FlowLayout.LEFT))
         noticesButtons.add(noticeAcceptAttachmentButton)
         noticesButtons.add(noticeDeclineAttachmentButton)
+        // Mirror cycle 82 (PR #5): .ics export for event-like notices.
+        noticesButtons.add(noticeExportIcsButton)
         val noticesPanel = JPanel(BorderLayout())
         noticesPanel.add(noticesHeader, BorderLayout.NORTH)
         noticesPanel.add(noticesSplit, BorderLayout.CENTER)
@@ -2702,6 +2745,28 @@ class SessionWindow(
                 runSessionAction("${offerKindLabel(offer)} declined") { session.declineOffer(offer) }
             }
         }
+        // Mirror cycle 82 (PR #5 offer cards): Block declines the offer
+        // and mutes the sender (D3 — the base has no muteEntity verb, so
+        // this is decline + addMute). Group invitations are never
+        // blockable: the sender is the group itself.
+        offerBlockButton.addActionListener {
+            val offer = offersList.selectedValue
+            if (offer == null) {
+                statusLabel.text = "Pick an offer first."
+            } else {
+                val senderId = offerBlockableSenderId(offer, session.selfId)
+                if (senderId == null) {
+                    statusLabel.text = "This offer can't be blocked — group invitations have no sender to mute."
+                } else {
+                    val type = offerBlockMuteType(offer)
+                    val name = offer.fromName.ifBlank { senderId.toString() }
+                    runSessionAction("${offer.fromName} blocked") {
+                        session.declineOffer(offer)
+                        session.addMute(type, senderId, name)
+                    }
+                }
+            }
+        }
         refreshBalanceButton.addActionListener {
             runSessionAction("Balance refresh requested") { session.refreshBalance() }
         }
@@ -2749,6 +2814,7 @@ class SessionWindow(
                     session.openGroupChat(g)
                     openGroups += g
                 }
+                rebuildGroupRows()
                 renderGroupTranscript()
             }
         }
@@ -2761,7 +2827,30 @@ class SessionWindow(
                     session.leaveGroupChat(g)
                     openGroups -= g
                 }
+                rebuildGroupRows()
                 renderGroupTranscript()
+            }
+        }
+        // Mirror cycle 82 (PR #5): pending chat-session invitations —
+        // Accept goes through the ChatSessionRequest cap, Dismiss is
+        // local only (the base has no wire form for declining one).
+        inviteAcceptButton.addActionListener {
+            val invite = session.groupStore.invites.value.firstOrNull()
+            if (invite == null) {
+                statusLabel.text = "No chat invitation waiting."
+            } else {
+                runSessionAction("Chat invitation accepted") { session.acceptGroupChatInvite(invite) }
+                updateInvitesStrip()
+            }
+        }
+        inviteDismissButton.addActionListener {
+            val invite = session.groupStore.invites.value.firstOrNull()
+            if (invite == null) {
+                statusLabel.text = "No chat invitation waiting."
+            } else {
+                session.groupStore.removeInvite(invite.sessionId)
+                statusLabel.text = "Chat invitation dismissed."
+                updateInvitesStrip()
             }
         }
         // Group notices (U-14, C2): refresh / compose / attachment answer / toggle.
@@ -2805,6 +2894,25 @@ class SessionWindow(
         }
         noticeAcceptAttachmentButton.addActionListener { answerSelectedNoticeAttachment(true) }
         noticeDeclineAttachmentButton.addActionListener { answerSelectedNoticeAttachment(false) }
+        // Mirror cycle 82 (PR #5): .ics export for event-like notices —
+        // offered only when the notice looks like an event (the heuristic
+        // in GroupNotices.kt); the file goes where the user saves it.
+        noticeExportIcsButton.addActionListener {
+            val notice = selectedNoticeId?.let { session.groupStore.notices.value[it] }
+            if (notice == null) {
+                statusLabel.text = "Pick a notice first."
+                return@addActionListener
+            }
+            val groupName = session.groups.value.firstOrNull { it.id == notice.groupId }?.name ?: "—"
+            val chooser = JFileChooser()
+            chooser.selectedFile = java.io.File(Ics.fileName(notice.subject))
+            if (chooser.showSaveDialog(frame) != JFileChooser.APPROVE_OPTION) return@addActionListener
+            val file = chooser.selectedFile
+            guarded("export notice as .ics") {
+                file.writeText(buildNoticeIcs(notice, groupName), Charsets.UTF_8)
+                statusLabel.text = "Notice saved as ${file.name}."
+            }
+        }
         noticesOnBox.addItemListener {
             val g = selectedGroup ?: return@addItemListener
             val info = session.groups.value.firstOrNull { it.id == g } ?: return@addItemListener
@@ -3115,6 +3223,7 @@ class SessionWindow(
                     // U-55: a fresh IM entry pulses the gamepad rumble.
                     gameControlBridge?.noteChatEntries(entries)
                     rebuildConversations()
+                    rebuildGroupRows()
                     renderGroupTranscript()
                 }
             }
@@ -3182,6 +3291,14 @@ class SessionWindow(
         }
         appScope.launch {
             session.groupStore.notices.collect { SwingUtilities.invokeLater { renderNotices() } }
+        }
+        // Mirror cycle 82 (PR #5): chat-session invitations re-render the
+        // strip and the conversation rows (an invite's group may be
+        // unknown to the membership list).
+        appScope.launch {
+            session.groupStore.invites.collect {
+                SwingUtilities.invokeLater { updateInvitesStrip(); rebuildGroupRows() }
+            }
         }
         appScope.launch {
             session.notices.collect { notice ->
@@ -3927,26 +4044,14 @@ class SessionWindow(
 
     private fun updateOfferDetail() {
         val offer = offersList.selectedValue
-        offerDetailArea.text = when (offer) {
-            null -> "Friend requests, teleport offers and other requests land here. Pick one to see its message, then Accept or Decline."
-            is PendingOffer.Friend ->
-                "Friend request from ${offer.fromName}\n\n${offer.text}\n\nAccepting adds them to your friends and sends a calling card, as the core does it."
-            is PendingOffer.Lure ->
-                "Teleport offer from ${offer.fromName}\n\n${offer.text}\n\nAccepting starts the teleport to where they are."
-            is PendingOffer.Inventory ->
-                "Inventory offer from ${offer.fromName}\n\n${offer.text}\n\nAccepting files the offered item into your inventory; declining refuses it."
-            is PendingOffer.GroupInvite ->
-                "Invitation to join a group, from ${offer.fromName}\n\n${offer.text}\n\nJoining fee: L\$${offer.fee}. Accepting joins the group; declining refuses the invitation."
-            is PendingOffer.ScriptDialog ->
-                if (ScriptDialogs.isTextBox(offer.buttons))
-                    "Text-box dialog from the object ${offer.fromName}\n\n${offer.text}\n\nType your reply and Accept to send it (max ${ScriptDialogs.MAX_REPLY_BYTES} UTF-8 bytes; empty text is not an answer). Decline dismisses the dialog without answering."
-                else
-                    "Dialog from the object ${offer.fromName}\n\n${offer.text}\n\nButtons: ${offer.buttons.joinToString(", ")}\n\nAccept asks you to pick a button and answers with it; Decline dismisses the dialog without answering."
-            is PendingOffer.ScriptPermissions ->
-                "The object ${offer.fromName} asks for script permissions (bits ${offer.questions}).\n\n${offer.text}\n\nAccepting grants them; declining answers with no permissions granted."
-            is PendingOffer.LoadUrl ->
-                "Offer to open a web page, from ${offer.fromName}\n\n${offer.text}\n\n${offer.url}\n\nAccepting opens the page in your browser; declining just dismisses the offer."
-        }
+        // Mirror cycle 82 (PR #5 offer cards): the detail text, the
+        // fee-aware Accept label, the Block availability, and the counter
+        // all come from the OfferCards helpers.
+        offerDetailArea.text = offer?.let { offerDetailText(it, session.groups.value) }
+            ?: "Friend requests, teleport offers and other requests land here. Pick one to see its message, then Accept or Decline."
+        acceptOfferButton.text = offer?.let { offerAcceptLabel(it) } ?: "Accept"
+        offerBlockButton.isEnabled = offer != null && offerBlockableSenderId(offer, session.selfId) != null
+        offerCounterLabel.text = offerCounterText(offersList.selectedIndex, offersModel.size())
     }
 
     // ---- actions ----------------------------------------------------------------------
@@ -4087,6 +4192,11 @@ class SessionWindow(
         }
         runSessionAction("Notice attachment ${if (accept) "accepted" else "declined"}") {
             session.respondToGroupNoticeAttachment(notice, accept)
+            // Recorded only when the send did not throw (B5: the base's
+            // GroupNotice carries no attachment state, so the shell
+            // tracks this session's answers itself).
+            noticeAnswers[notice.id] = accept
+            renderNoticeDetail()
         }
     }
 
@@ -4111,6 +4221,32 @@ class SessionWindow(
             if (group != null && info?.listInProfile == null) "The grid hasn't reported this group's profile listing yet." else null
         rebuildNoticesList()
         renderNoticeDetail()
+        // Mirror cycle 82 (PR #5): notice counts feed the conversation rows.
+        rebuildGroupRows()
+    }
+
+    /**
+     * Mirror cycle 82 (PR #5): rebuild the conversation rows behind the
+     * groups list's preview / Live / notice-count rendering, from the
+     * current flows. Called on every flow tick that can change a row.
+     */
+    private fun rebuildGroupRows() {
+        groupRowsById = mergeGroupConversations(
+            session.groups.value,
+            session.chat.value,
+            openGroups,
+            session.groupStore.notices.value,
+            session.groupStore.invites.value,
+        ).associateBy { it.groupId }
+        groupsList.repaint()
+    }
+
+    /** Mirror cycle 82 (PR #5): the pending chat-invitation strip. */
+    private fun updateInvitesStrip() {
+        val invite = session.groupStore.invites.value.firstOrNull()
+        inviteLabel.text = invite?.let { groupInviteLine(it) } ?: "No chat invitations."
+        inviteAcceptButton.isEnabled = invite != null
+        inviteDismissButton.isEnabled = invite != null
     }
 
     private fun rebuildNoticesList() {
@@ -4129,6 +4265,7 @@ class SessionWindow(
 
     private fun renderNoticeDetail() {
         val group = selectedGroup
+        noticeExportIcsButton.isEnabled = false
         if (group == null) {
             noticeDetailArea.text = "Pick a group to see its notices.\n"
             setNoticeAttachmentButtonsEnabled(false)
@@ -4154,9 +4291,12 @@ class SessionWindow(
             setNoticeAttachmentButtonsEnabled(false)
             return
         }
-        noticeDetailArea.text = noticeDetailText(notice)
+        // Mirror cycle 82 (PR #5): the answered state (bridge-local, B5)
+        // and the .ics export, offered only for event-like notices.
+        noticeDetailArea.text = noticeDetailText(notice, noticeAnswers[notice.id])
         noticeDetailArea.caretPosition = 0
-        setNoticeAttachmentButtonsEnabled(notice.attachment != null)
+        setNoticeAttachmentButtonsEnabled(notice.attachment != null && noticeAnswers[notice.id] == null)
+        noticeExportIcsButton.isEnabled = looksLikeEventNotice(notice.subject, notice.body)
     }
 
     private fun setNoticeAttachmentButtonsEnabled(enabled: Boolean) {
@@ -4177,7 +4317,9 @@ class SessionWindow(
                 doc.insertString(0, "This group's chat is not open — use Open chat to join it.\n", systemAttrs())
                 return
             }
-            val entries = groupChatEntries(session.chat.value, group)
+            // Mirror cycle 82 (PR #5): the self-echo dedup (B11) is
+            // applied at render time — the base does not dedup yet.
+            val entries = dedupedGroupChatEntries(session.chat.value, group, session.selfId)
             if (entries.isEmpty()) {
                 doc.insertString(0, "No group messages yet.\n", systemAttrs())
                 return

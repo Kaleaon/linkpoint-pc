@@ -59,6 +59,6 @@ chat on top, notices below):
 - No live leg yet: reading/sending notices against a real grid
   (including the local OpenSim test grid, whose group-notices support is
   unverified) is Joe-gated. The merge/render rules are covered offline
-  by the `runGroupNoticesChecks` selftest checks (11 checks).
+  by the `runGroupNoticesChecks` selftest checks (12 checks).
 - The notices toggle is disabled for a group until the membership feed
   has carried its `listInProfile` value.
