@@ -26,6 +26,7 @@ import app.linkpoint.core.model.NearbyAvatar
 import app.linkpoint.core.model.PendingOffer
 import app.linkpoint.core.model.ViewerNotice
 import app.linkpoint.core.mute.MuteFlags
+import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.UrlConnectionHttp
 import app.linkpoint.core.voice.VoiceController
 import app.linkpoint.core.voice.VoiceEngine
@@ -120,7 +121,19 @@ fun platformVersion(): String = "${System.getProperty("os.name")} ${System.getPr
  * Selftest: runSessionScopeChecks() in SelfTest.kt pins the rule.
  */
 private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-private val http = UrlConnectionHttp()
+
+/**
+ * Streaming cache (mirror cycle 75, C3): the asset cache manager is built
+ * in [main] from `AppConfig` (total limit + bucket enables) BEFORE any
+ * window opens, and [http] is then the caching wrapper around the raw
+ * client — so the session, the 3D panel and the fetchers all read through
+ * the cache from day one. `BugReports.install` runs before this on the
+ * raw client on purpose: reports are POSTs (never cached) and must not
+ * depend on the cache store existing. `http` is a `var`, not a `val`,
+ * for exactly this one reassignment.
+ */
+private lateinit var cacheManager: PcAssetCacheManager
+private var http: Http = UrlConnectionHttp()
 
 /**
  * Install a voice media engine on the core's voice controller, the
@@ -173,6 +186,13 @@ fun main(args: Array<String>) {
     // the login screen). Defaults: palette "ink", layout "polished".
     val startupConfig = AppConfig.load()
     PcTheme.apply(startupConfig.paletteKey, startupConfig.layoutKey)
+    // Streaming cache (mirror cycle 75, C3): build the manager from the
+    // stored prefs and wrap the HTTP client — every consumer below
+    // (session, 3D panel, fetchers) takes this wrapped client. Map tiles
+    // and playlist fetches cache from day one; the fetcher disk hooks
+    // wait on the base commonMain cache port (O-C75-BASE).
+    cacheManager = PcAssetCacheManager.fromConfig(startupConfig)
+    http = PcCachingHttp(UrlConnectionHttp(), cacheManager.downloads)
     AppLog.info(startupLogLine())
     // Mirror cycle 74: `--slurl <url>` prefills the login form's start
     // location from an external SLurl — the bridge's half of Windows URI
@@ -2254,6 +2274,22 @@ class SessionWindow(
         srow(142, JLabel("Layout pack"))
         srow(143, layoutCombo)
         srow(144, appearanceNote)
+
+        // ---- Settings tab: disk cache (mirror cycle 75, C3) ---------------------
+        // The eighteenth Settings tab section — the bridge's disk cache
+        // (streaming cache infrastructure, Android 5de41303). The cycle-75
+        // spec said "insert after the bug-reports section", but the
+        // appearance section landed after that spec was written; this
+        // section appends after it instead (rows 145+) so no earlier row
+        // is renumbered. Total limit + per-bucket enables persist in
+        // AppConfig and apply to the live manager at once; the Downloads
+        // row (map tiles, playlists, web images) is LIVE through
+        // PcCachingHttp. Textures / meshes / sounds wait on the base
+        // commonMain cache port (O-C75-BASE) — their rows are not faked
+        // live here. The WinUI 3 Settings · 4030 Cache section
+        // translates this section at M3.
+        val cacheSection = PcCacheSettingsSection(cacheManager) { msg -> statusLabel.text = msg }
+        cacheSection.addRows(::srow, 145)
 
         gamepadApplyButton.addActionListener { applyGamepadSettingsFromUi() }
         textScaleBox.addActionListener { applyAccessibilitySettingsFromUi() }

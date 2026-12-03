@@ -2216,6 +2216,10 @@ object SelfTest {
         // in runGroupNoticesChecks() below (same 64 KB reason).
         runGroupNoticesChecks()
 
+        // Streaming cache (mirror cycle 75, C3) — disk-cache checks live
+        // in runStreamingCacheChecks() below (same 64 KB reason).
+        runStreamingCacheChecks()
+
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
         // button, D-U61-UI-1) is spec-only in FilamentCameraSpec — the
@@ -11198,6 +11202,154 @@ object SelfTest {
             noticeDateText(0) == "unknown date")
         check("notices: known timestamp renders as an ISO date",
             noticeDateText(1760000000).startsWith("2025-10-09"))
+    }
+
+    private fun runStreamingCacheChecks() {
+        // c75-1 LRU evict + persist (Android diskByteCachePersistsAndEvictsLru).
+        val dir1 = java.nio.file.Files.createTempDirectory("pc-cache-c75-1").toFile()
+        try {
+            val cache = PcDiskByteCache(dir1, 100L)
+            cache.put("k1", ByteArray(40) { 1 })
+            cache.put("k2", ByteArray(40) { 2 })
+            check("cache c75-1: first byte of k1 reads back",
+                cache.get("k1")?.get(0) == 1.toByte())
+            cache.put("k3", ByteArray(40) { 3 })
+            check("cache c75-1: untouched k2 is evicted, k1 and k3 survive",
+                cache.get("k2") == null && cache.get("k1")?.get(0) == 1.toByte() &&
+                    cache.get("k3")?.get(0) == 3.toByte())
+            check("cache c75-1: bytes used stay within the 100-byte cap",
+                cache.bytesUsed <= 100)
+            val reopened = PcDiskByteCache(dir1, 100L)
+            check("cache c75-1: reopened cache still holds k1 and k3, two entries",
+                reopened.get("k1")?.get(0) == 1.toByte() &&
+                    reopened.get("k3")?.get(0) == 3.toByte() && reopened.entryCount == 2)
+        } finally {
+            dir1.deleteRecursively()
+        }
+
+        // c75-2 100 GiB scale without overflow
+        // (Android assetCacheManagerScalesUpTo100GiBWithoutOverflow).
+        val dir2 = java.nio.file.Files.createTempDirectory("pc-cache-c75-2").toFile()
+        try {
+            val manager = PcAssetCacheManager(dir2, 102400L * 1024L * 1024L)
+            val overview = manager.overview()
+            check("cache c75-2: 100 GiB total is 107374182400 bytes",
+                manager.totalLimitBytes() == 107374182400L)
+            check("cache c75-2: every bucket limit exceeds Int.MAX_VALUE",
+                overview.buckets.all { it.limitBytes > Int.MAX_VALUE })
+            val sum = overview.buckets.sumOf { it.limitBytes }
+            check("cache c75-2: bucket limits sum to the total within 1024 bytes",
+                kotlin.math.abs(sum - manager.totalLimitBytes()) <= 1024)
+            check("cache c75-2: formatMbBudget(102400) is \"100 GB\"",
+                PcAssetCacheManager.formatMbBudget(102400) == "100 GB")
+        } finally {
+            dir2.deleteRecursively()
+        }
+
+        // c75-3 Disable reallocates + clear resets
+        // (Android disablingBucketReallocatesBudgetAndClearResetsStats).
+        val dir3 = java.nio.file.Files.createTempDirectory("pc-cache-c75-3").toFile()
+        try {
+            val manager = PcAssetCacheManager(dir3, 1000L * 1024L * 1024L)
+            manager.sounds.put("sound_x", ByteArray(4096) { 7 })
+            check("cache c75-3: sounds bucket holds the 4096-byte entry",
+                manager.sounds.bytesUsed > 0)
+            val texturesBefore = manager.bucketLimit(PcCacheBucket.TEXTURES)
+            manager.setBucketEnabled(PcCacheBucket.STREAMING, false)
+            check("cache c75-3: disabling streaming zeroes its limit and grows textures",
+                manager.bucketLimit(PcCacheBucket.STREAMING) == 0L &&
+                    manager.bucketLimit(PcCacheBucket.TEXTURES) > texturesBefore)
+            manager.clearBucket(PcCacheBucket.SOUNDS)
+            check("cache c75-3: clearing sounds leaves 0 bytes and 0 entries",
+                manager.sounds.bytesUsed == 0L && manager.sounds.entryCount == 0)
+        } finally {
+            dir3.deleteRecursively()
+        }
+
+        // c75-4 CachingHttp persist + bypass (Android
+        // animFetcherAndCachingHttpPersistAndBypassVolatileEndpoints, HTTP
+        // half only — the AnimFetcher half is base-blocked, §8).
+        val dir4 = java.nio.file.Files.createTempDirectory("pc-cache-c75-4").toFile()
+        try {
+            var upstreamCalls = 0
+            val fake = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+                    upstreamCalls++
+                    return if (url.contains("big")) HttpResponse(200, ByteArray(40 * 1024 * 1024) { 9 })
+                    else HttpResponse(200, "body-for-$url".encodeToByteArray())
+                }
+
+                override suspend fun post(
+                    url: String, body: ByteArray, contentType: String,
+                    headers: Map<String, String>, timeoutMs: Int,
+                ): HttpResponse {
+                    upstreamCalls++
+                    return HttpResponse(200, ByteArray(0))
+                }
+            }
+            val caching = PcCachingHttp(
+                fake,
+                PcDiskByteCache(java.io.File(dir4, "downloads"), 64L * 1024L * 1024L),
+            )
+            kotlinx.coroutines.runBlocking {
+                val tile = "https://map.secondlife.com/map-1-1000-1000-objects.jpg"
+                val first = caching.get(tile)
+                val second = caching.get(tile)
+                check("cache c75-4: map tile GET served twice from one upstream call",
+                    upstreamCalls == 1 && first.body.contentEquals(second.body))
+                val env = "https://sim.test/cap/ExtEnvironment"
+                caching.get(env)
+                caching.get(env)
+                check("cache c75-4: ExtEnvironment GET bypasses the cache (two upstream calls)",
+                    upstreamCalls == 3)
+                caching.post("https://sim.test/cap/seed", ByteArray(0), "application/octet-stream")
+                caching.post("https://sim.test/cap/seed", ByteArray(0), "application/octet-stream")
+                check("cache c75-4: POST is never cached (two upstream calls)",
+                    upstreamCalls == 5)
+                caching.get(tile, mapOf("Cache-Control" to "no-store"))
+                caching.get(tile, mapOf("Cache-Control" to "no-store"))
+                check("cache c75-4: request-side no-store GET bypasses the cache (response no-store is unobservable — HttpResponse carries no headers, see PcCachingHttp)",
+                    upstreamCalls == 7)
+                caching.get("https://sim.test/big-asset")
+                caching.get("https://sim.test/big-asset")
+                check("cache c75-4: 40 MiB body over the 32 MiB cap is never stored",
+                    upstreamCalls == 9)
+            }
+        } finally {
+            dir4.deleteRecursively()
+        }
+
+        // c75-5 Cache-key + format rules (bridge-pinned, no Android test).
+        check("cache c75-5: file name is 64 lowercase hex chars plus .dat",
+            pcCacheFileName("sound_abc").matches(Regex("[0-9a-f]{64}\\.dat")))
+        check("cache c75-5: same key maps to the same file name, different keys differ",
+            pcCacheFileName("k1") == pcCacheFileName("k1") && pcCacheFileName("k1") != pcCacheFileName("k2"))
+        check("cache c75-5: formatBytes pins hold",
+            PcAssetCacheManager.formatBytes(0) == "0 B" &&
+                PcAssetCacheManager.formatBytes(1023) == "1023 B" &&
+                PcAssetCacheManager.formatBytes(1024) == "1 KB" &&
+                PcAssetCacheManager.formatBytes(1024L * 1024L) == "1.0 MB" &&
+                PcAssetCacheManager.formatBytes(2L * 1024L * 1024L * 1024L) == "2.00 GB")
+        check("cache c75-5: bucket weights sum to 1.0",
+            kotlin.math.abs(PcCacheBucket.entries.sumOf { it.weight } - 1.0) < 1e-9)
+        check("cache c75-5: default total limit is 2048 MiB",
+            PcAssetCacheManager.DEFAULT_TOTAL_LIMIT_MB == 2048)
+
+        // c75-6 Bypass-list pins (bridge-pinned).
+        val bypasses = listOf(
+            "https://sim.test/cap/eventqueue?ack=1",
+            "https://sim.test/cap/ExtEnvironment",
+            "https://sim.test/cap/parcel?parcel_id=abc&environment=1",
+            "https://sim.test/get_grid_info",
+            "https://sim.test/voice/provision",
+            "https://sim.test/voice/signal",
+            "https://sim.test/voice/moderation",
+        )
+        check("cache c75-6: bypass-list URLs are not cacheable",
+            bypasses.all { !PcCachingHttp.isCacheableGet(it) })
+        check("cache c75-6: plain texture GET is cacheable, non-http(s) is not",
+            PcCachingHttp.isCacheableGet("https://asset.test/texture") &&
+                !PcCachingHttp.isCacheableGet("ftp://asset.test/texture"))
     }
 
     private fun runSessionScopeChecks() {

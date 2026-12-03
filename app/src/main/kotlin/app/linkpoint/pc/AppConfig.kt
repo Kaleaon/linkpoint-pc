@@ -131,6 +131,18 @@ data class AppConfig(
     // either changes independently of the other (Theme.kt).
     val paletteKey: String = "ink",
     val layoutKey: String = "polished",
+    // Streaming cache (mirror cycle 75, C3): the disk cache's total limit
+    // + per-bucket enables. `cacheTotalLimitMb` clamps 256..102400 on load
+    // (Android's `coerceIn`); `cacheLocationExternal` is stored and
+    // IGNORED on Windows — the bridge has no external dir (spec §4.4,
+    // O-C75-4), it is never a second root. `cacheBucketEnabled` persists
+    // as `cache_bucket_<dirName>` booleans (default true). Pref scope
+    // (per-machine vs per-account) is UNDECIDED (O-LOD-UI-4); this file
+    // follows the animesh pattern and does not decide it.
+    val cacheTotalLimitMb: Int = PcAssetCacheManager.DEFAULT_TOTAL_LIMIT_MB,
+    val cacheLocationExternal: Boolean = false,
+    val cacheBucketEnabled: Map<String, Boolean> =
+        PcCacheBucket.entries.associate { it.dirName to true },
 ) {
     /** The core's [AnimeshSettings] for this account's stored values. */
     fun toAnimeshSettings(): AnimeshSettings = AnimeshSettings(
@@ -198,6 +210,14 @@ data class AppConfig(
         p.setProperty("mediaTentativeAutoPlay", mediaTentativeAutoPlay.toString())
         p.setProperty("palette", paletteKey)
         p.setProperty("layout", layoutKey)
+        p.setProperty("cacheTotalLimitMb", cacheTotalLimitMb.toString())
+        p.setProperty("cacheLocationExternal", cacheLocationExternal.toString())
+        for (bucket in PcCacheBucket.entries) {
+            p.setProperty(
+                "cache_bucket_${bucket.dirName}",
+                (cacheBucketEnabled[bucket.dirName] ?: true).toString(),
+            )
+        }
         return p
     }
 
@@ -251,6 +271,14 @@ data class AppConfig(
             mediaTentativeAutoPlay = p.getProperty("mediaTentativeAutoPlay", "true") != "false",
             paletteKey = PcPalettes.byKey(p.getProperty("palette", "ink")).key,
             layoutKey = PcLayoutPacks.byKey(p.getProperty("layout", "polished")).key,
+            cacheTotalLimitMb = p.getProperty("cacheTotalLimitMb", "2048")?.toIntOrNull()?.coerceIn(
+                PcAssetCacheManager.MIN_TOTAL_LIMIT_MB,
+                PcAssetCacheManager.MAX_TOTAL_LIMIT_MB,
+            ) ?: PcAssetCacheManager.DEFAULT_TOTAL_LIMIT_MB,
+            cacheLocationExternal = p.getProperty("cacheLocationExternal", "false") == "true",
+            cacheBucketEnabled = PcCacheBucket.entries.associate { bucket ->
+                bucket.dirName to (p.getProperty("cache_bucket_${bucket.dirName}", "true") != "false")
+            },
         )
 
         fun load(file: File = FILE): AppConfig {
