@@ -2347,6 +2347,7 @@ object SelfTest {
         runMirrorCycle105DynamicWavesChecks()
         runMirrorCycle106MeshSculptChecks()
         runMirrorCycle109CausticsChecks()
+        runMirrorCycle111VolumetricChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
@@ -15493,6 +15494,125 @@ object SelfTest {
 
         // C109-11: the whole vector set ran (c84 V20 pattern).
         c109("all 10 caustics vectors ran", c109Run == 10)
+    }
+
+    /** V volumetric lighting on prim water vs Android 09a2beda. */
+    private fun runMirrorCycle111VolumetricChecks() {
+        var c111Run = 0
+        fun c111(name: String, ok: Boolean, detail: String = "") {
+            c111Run++
+            check("water prim c111-$c111Run: $name", ok, detail)
+        }
+        // ---- V volumetric lighting (sun-direction brightening of the
+        // underwater fog) vs Android 09a2beda ----
+        // The trunk's 5 WaterVolumetricMaterialTest methods are all
+        // shader-text pins, so they land as one conjunction in
+        // litShaderHasWaterVolumetric (the C95-10 pattern); the numeric
+        // vectors pin the mirror (PcWaterVolumetric) and the feed chain.
+        // Same 64 KB reason for a separate function.
+        fun approx(a: Float, b: Float, eps: Float = 1e-6f) = kotlin.math.abs(a - b) <= eps
+        fun vecEqual(a: FloatArray, b: FloatArray, eps: Float = 1e-6f): Boolean {
+            if (a.size != b.size) return false
+            for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
+            return true
+        }
+        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+
+        // V111-1: the volumetric hook — the five trunk tests as one
+        // shader contract (uniform declared + in the lookup list, the
+        // gate, the trunk-verbatim shaft term from the eye-to-fragment
+        // ray and the sun direction, the fog modulation, exactly three
+        // reads, one site inside waterFog() after the fog terms, the
+        // old fog line gone, no new uLightDir).
+        c111("lit shader carries the V volumetric term: uVolumetric declared, gate + trunk-verbatim shaft term + modulation inside waterFog(), exactly 3 reads, old fog line gone, no uLightDir",
+            renderer().litShaderHasWaterVolumetric())
+
+        // V111-2: the fog + caustics hooks still pass with the
+        // volumetric term inside waterFog() (the fog line changed
+        // under both — the caustic modulation sits outside the fog
+        // function and the fog term pins the new line).
+        c111("fog + caustics hooks still pass with the volumetric term inside waterFog()",
+            renderer().litShaderHasWaterFogTerm() &&
+                renderer().litShaderHasWaterCaustics())
+
+        // V111-3: V=0 identity — null, false and a zero shaft term all
+        // give today's fog exactly (factor 1.0, applyVolumetric a
+        // no-op) at sun alignment and looking away alike (trunk: V = 0
+        // is today's fog exactly).
+        run {
+            val aligned = PcWaterVolumetric.applyVolumetric(floatArrayOf(0.4f, 0.2f, 0.8f), false, 1f)
+            val alignedNull = PcWaterVolumetric.applyVolumetric(floatArrayOf(0.4f, 0.2f, 0.8f), null, 1f)
+            c111("V=0 identity: factor 1.0 at null, false and zero shaft term, aligned and away; applyVolumetric is a no-op",
+                approx(PcWaterVolumetric.volumetricFactor(false, 1f), 1f) &&
+                    approx(PcWaterVolumetric.volumetricFactor(null, 1f), 1f) &&
+                    approx(PcWaterVolumetric.volumetricFactor(true, 0f), 1f) &&
+                    vecEqual(aligned, floatArrayOf(0.4f, 0.2f, 0.8f)) &&
+                    vecEqual(alignedNull, floatArrayOf(0.4f, 0.2f, 0.8f)))
+        }
+
+        // V111-4: V=1 looking straight at the sun doubles the fog
+        // contribution (shaft term 1, factor 2.0).
+        run {
+            val doubled = PcWaterVolumetric.applyVolumetric(floatArrayOf(0.4f, 0.2f, 0.8f), true, 1f)
+            c111("V=1 sun-aligned doubling: shaft term 1.0, factor 2.0; applyVolumetric doubles (0.4, 0.2, 0.8) to (0.8, 0.4, 1.6)",
+                approx(PcWaterVolumetric.volumetric(floatArrayOf(0f, 0f, 1f), floatArrayOf(0f, 0f, 1f)), 1f) &&
+                    approx(PcWaterVolumetric.volumetricFactor(true, 1f), 2f) &&
+                    vecEqual(doubled, floatArrayOf(0.8f, 0.4f, 1.6f)))
+        }
+
+        // V111-5: looking away leaves the fog untouched — opposite
+        // the sun and at 90° both give a zero shaft term (trunk:
+        // looking away leaves it untouched).
+        run {
+            c111("looking away gives zero shaft term: opposite the sun and at 90 degrees, factor 1.0 at V=1",
+                approx(PcWaterVolumetric.volumetric(floatArrayOf(0f, 0f, 1f), floatArrayOf(0f, 0f, -1f)), 0f) &&
+                    approx(PcWaterVolumetric.volumetric(floatArrayOf(1f, 0f, 0f), floatArrayOf(0f, 0f, 1f)), 0f) &&
+                    approx(PcWaterVolumetric.volumetricFactor(true, 0f), 1f))
+        }
+
+        // V111-6: mid-angle goldens — 45° gives a 0.5 shaft term
+        // (dot squared) and factor 1.5; unnormalised inputs still
+        // work (both vectors normalised inside); a zero sun direction
+        // yields 0, never a NaN.
+        run {
+            c111("mid-angle goldens: 45 degrees -> shaft 0.5, factor 1.5; unnormalised view/sun still align to 1.0; zero sun direction gives 0",
+                approx(PcWaterVolumetric.volumetric(floatArrayOf(1f, 0f, 1f), floatArrayOf(0f, 0f, 1f)), 0.5f) &&
+                    approx(PcWaterVolumetric.volumetricFactor(true, 0.5f), 1.5f) &&
+                    approx(PcWaterVolumetric.volumetric(floatArrayOf(0f, 0f, 2f), floatArrayOf(0f, 0f, 3f)), 1f) &&
+                    approx(PcWaterVolumetric.volumetric(floatArrayOf(0f, 0f, 1f), floatArrayOf(0f, 0f, 0f)), 0f) &&
+                    approx(PcWaterVolumetric.volumetric(floatArrayOf(0f, 0f, 0f), floatArrayOf(0f, 0f, 1f)), 0f))
+        }
+
+        // V111-7: end-to-end feed — description V1 parses, resolves
+        // into the params, and factors 2.0 sun-aligned; an empty
+        // description (region water: no description) carries no V and
+        // factors 1.0; V0 is false and factors 1.0; V2 is not a 0/1
+        // value and parses to null.
+        run {
+            val settings = WaterPrim.parseDescription("V1")
+            val params = WaterPrimRender.resolveParams(settings, Env.DEFAULT_WATER, null)
+            val plain = WaterPrimRender.resolveParams(WaterPrim.parseDescription(""), Env.DEFAULT_WATER, null)
+            c111("feed chain V1 parses, resolves, factors 2.0 sun-aligned; empty description is today's 1.0; V0 is false, V2 is null",
+                settings.volumetricLighting == true &&
+                    params.volumetricLighting == true &&
+                    approx(PcWaterVolumetric.volumetricFactor(params.volumetricLighting, 1f), 2f) &&
+                    plain.volumetricLighting == null &&
+                    approx(PcWaterVolumetric.volumetricFactor(plain.volumetricLighting, 1f), 1f) &&
+                    WaterPrim.parseDescription("V0").volumetricLighting == false &&
+                    WaterPrim.parseDescription("V2").volumetricLighting == null)
+        }
+
+        // V111-8: both fog call sites share the one term — the
+        // underwater-variant hook still passes with the volumetric
+        // term inside waterFog() (the variant calls waterFog(), so it
+        // is the consumer; the transparent-pass gate calls the same
+        // function with the uniform reset to 0 outside the footprint
+        // draw).
+        c111("both fog call sites share the one term: underwater-variant hook still passes with the volumetric term inside waterFog()",
+            renderer().litShaderHasWaterUnderwaterVariant())
+
+        // V111-9: the whole vector set ran (c84 V20 pattern).
+        c111("all 8 volumetric vectors ran", c111Run == 8)
     }
 
     /** The persistence checks (hardening pass) — atomic settings writes,

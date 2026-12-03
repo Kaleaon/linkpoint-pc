@@ -426,9 +426,15 @@ object WaterPrimRender {
      * the lit program since mirror cycle 105, as `uDynamicWaves` (the
      * wave-time gate in both paths — the scroll time and the analytic
      * phase, D105-1; Y = 0 freezes the wave field, the wake still reads
-     * raw uTime). R/D/P/C/V pass through as-is — the lit program has no
-     * consumer for them yet, and they are recorded here so the renderer
-     * can grow into them without a second parse.
+     * raw uTime); C is consumed by the lit program since mirror cycle
+     * 109, as `uCaustics` (the surface-caustic shimmer on the refracted
+     * colour, from the wave-field normal, D109-1); V is consumed by the
+     * lit program since mirror cycle 111, as `uVolumetric` (the
+     * sun-direction brightening of the underwater fog in `waterFog()`,
+     * D111-1 — the surface itself does not consume V). R/D/P pass
+     * through as-is — the lit program has no consumer for them yet, and
+     * they are recorded here so the renderer can grow into them without
+     * a second parse.
      */
     data class ResolvedWaterParams(
         val colour: WaterRgb,

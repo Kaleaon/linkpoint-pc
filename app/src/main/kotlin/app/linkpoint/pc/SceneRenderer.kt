@@ -695,7 +695,11 @@ class SceneRenderer(
      * the `col = waterFog(col, vWorld)` call after the projector term. The
      * sRGB decode discipline (the trunk's UnlitSrgbTest narrowing): exactly
      * one srgbToLinear definition and exactly one call, on uWaterFogColor —
-     * the projector samples stay raw.
+     * the projector samples stay raw. The fog line carries the V
+     * volumetric modulation since mirror cycle 111 (Android 09a2beda):
+     * `* (1.0 + uVolumetric * volumetric)` — V = 0 is the old line
+     * exactly, so the old line must be gone (see
+     * [litShaderHasWaterVolumetric] for the full V contract).
      */
     fun litShaderHasWaterFogTerm(): Boolean =
         LIT_FRAGMENT.contains("if (uUseWaterFog > 0.5) {") &&
@@ -705,7 +709,7 @@ class SceneRenderer(
             LIT_FRAGMENT.contains("float L = pow(min(t1 / t2 * t3, 1.0), 1.0 / 1.7);") &&
             LIT_FRAGMENT.contains("float D = pow(0.98, l * kd);") &&
             LIT_FRAGMENT.contains("vec3 lin = pow(color, vec3(2.2));") &&
-            LIT_FRAGMENT.contains("lin = lin * D + srgbToLinear(uWaterFogColor) * L;") &&
+            LIT_FRAGMENT.contains("lin = lin * D + srgbToLinear(uWaterFogColor) * L * (1.0 + uVolumetric * volumetric);") &&
             LIT_FRAGMENT.contains("return pow(lin, vec3(1.0 / 2.2));") &&
             countOccurrences(LIT_FRAGMENT, "vec3 srgbToLinear(vec3 c) {") == 1 &&
             countOccurrences(LIT_FRAGMENT, "srgbToLinear(uWaterFogColor)") == 1
@@ -979,6 +983,42 @@ class SceneRenderer(
             LIT_FRAGMENT.indexOf("if (uUseNormalMap > 0.5) {") < LIT_FRAGMENT.indexOf("float caustic = pow(clamp((1.0 - n.z) * 4.0, 0.0, 1.0), 2.0);") &&
             LIT_FRAGMENT.indexOf("} else if (uUseWaterAnalytic > 0.5) {") < LIT_FRAGMENT.indexOf("float caustic = pow(clamp((1.0 - n.z) * 4.0, 0.0, 1.0), 2.0);") &&
             !LIT_FRAGMENT.contains("underRefracted *= ")
+
+    /**
+     * Selftest hook: the lit fragment shader carries the V volumetric
+     * lighting term (mirror cycle 111, Android 09a2beda — the trunk
+     * `WaterVolumetricMaterialTest` transliterated, bridge spelling):
+     * the float uniform declared in the shader and in the lookup
+     * list, read exactly three times in the shader (declaration +
+     * the gate + the one application site — the fog modulation inside
+     * `waterFog()`), the trunk-verbatim shaft term from the
+     * eye-to-fragment ray and the sun direction and the modulation
+     * line, with the ordering (fog terms L/D < gate < shaft term <
+     * modulation < re-encode) — so the fog is brightened where the eye
+     * looks toward the sun and nowhere else, V = 0 is today's fog
+     * line exactly, and the refracted surface tint (`lin * D`) is not
+     * modulated. D111-2: no new light-direction uniform — the term
+     * reads the lit program's existing uSunDir, so no `uLightDir`
+     * appears anywhere in the shader. D111-3: the term lives inside
+     * `waterFog()`, so the underwater variant (which calls it) is the
+     * consumer and the surface path (which never calls it with the
+     * gate set) is not.
+     */
+    fun litShaderHasWaterVolumetric(): Boolean =
+        LIT_FRAGMENT.contains("uniform float uVolumetric") &&
+            LIT_UNIFORMS.contains("uVolumetric") &&
+            LIT_FRAGMENT.contains("if (uVolumetric > 0.5) {") &&
+            LIT_FRAGMENT.contains("volumetric = pow(max(dot(view, normalize(uSunDir)), 0.0), 2.0);") &&
+            LIT_FRAGMENT.contains("lin = lin * D + srgbToLinear(uWaterFogColor) * L * (1.0 + uVolumetric * volumetric);") &&
+            !LIT_FRAGMENT.contains("lin = lin * D + srgbToLinear(uWaterFogColor) * L;") &&
+            !LIT_FRAGMENT.contains("uLightDir") &&
+            countOccurrences(LIT_FRAGMENT, "uVolumetric") == 3 &&
+            countOccurrences(LIT_FRAGMENT, "float volumetric = ") == 1 &&
+            LIT_FRAGMENT.indexOf("vec3 waterFog(vec3 color, vec3 fragPos) {") < LIT_FRAGMENT.indexOf("float volumetric = 0.0;") &&
+            LIT_FRAGMENT.indexOf("float D = pow(0.98, l * kd);") < LIT_FRAGMENT.indexOf("float volumetric = 0.0;") &&
+            LIT_FRAGMENT.indexOf("float volumetric = 0.0;") < LIT_FRAGMENT.indexOf("volumetric = pow(max(dot(view, normalize(uSunDir)), 0.0), 2.0);") &&
+            LIT_FRAGMENT.indexOf("volumetric = pow(max(dot(view, normalize(uSunDir)), 0.0), 2.0);") < LIT_FRAGMENT.indexOf("lin = lin * D + srgbToLinear(uWaterFogColor) * L * (1.0 + uVolumetric * volumetric);") &&
+            LIT_FRAGMENT.indexOf("lin = lin * D + srgbToLinear(uWaterFogColor) * L * (1.0 + uVolumetric * volumetric);") < LIT_FRAGMENT.indexOf("return pow(lin, vec3(1.0 / 2.2));")
 
     /**
      * Selftest hook: the lit fragment shader carries exactly one normal
@@ -1911,6 +1951,10 @@ class SceneRenderer(
         // uCaustics and stays at the .mat default 0 — the gate is 0
         // here so the uniform is unread, this upload is belt-and-braces.
         GL20.glUniform1f(litU["uCaustics"] ?: -1, 0f)
+        // Volumetric lighting (mirror cycle 111, D111-4): region water
+        // never sets uVolumetric and stays at the .mat default 0 —
+        // same belt-and-braces reset, same reason.
+        GL20.glUniform1f(litU["uVolumetric"] ?: -1, 0f)
         // PBR glint + underwater surface variant (design §6, water bullet;
         // mirror cycle 37, E-4 remainder): the trunk's EnvironmentRenderer
         // binds uRoughness / uReflectionLod / uSpecular and swaps the water
@@ -2173,6 +2217,13 @@ class SceneRenderer(
             // per-prim per-sync shape as uTurbulence (the trunk's
             // updateUniforms line verbatim).
             GL20.glUniform1f(litU["uCaustics"] ?: -1, p.caustics ?: 0f)
+            // Volumetric lighting (mirror cycle 111, D111-3): the
+            // description's `V` (0/1) rides as uVolumetric from the
+            // plan's params — absent = 0 = today's fog exactly. Same
+            // per-prim per-sync shape as uCaustics (the trunk's
+            // underwater-instance sync lines verbatim, minus the new
+            // uLightDir — the bridge reads its existing uSunDir).
+            GL20.glUniform1f(litU["uVolumetric"] ?: -1, if (p.volumetricLighting == true) 1f else 0f)
             textureRequest(p.normalMapId)
             val normalTex = glTexture(p.normalMapId)
             if (normalTex != null) {
@@ -2248,6 +2299,10 @@ class SceneRenderer(
         // Caustics (mirror cycle 109, D109-4): the walls do not consume
         // C — reset with the gate, same reason.
         GL20.glUniform1f(litU["uCaustics"] ?: -1, 0f)
+        // Volumetric lighting (mirror cycle 111, D111-5): the walls do
+        // not consume V either — reset with the gate, same reason
+        // (their fog is the plain water fog, never sun-brightened).
+        GL20.glUniform1f(litU["uVolumetric"] ?: -1, 0f)
         var wallsDrawn = 0
         for ((localId, walls) in waterPrimWalls) {
             val plan = waterPrimPlans.planFor(localId) as? WaterPrimRender.Plan.Water ?: continue
@@ -2412,6 +2467,10 @@ class SceneRenderer(
         // the prim-water shimmer either — reset with the gate, same
         // reason.
         GL20.glUniform1f(litU["uCaustics"] ?: -1, 0f)
+        // Volumetric lighting (mirror cycle 111, D111-5): prim faces
+        // never take the prim-water fog brightening either — reset
+        // with the gate, same reason.
+        GL20.glUniform1f(litU["uVolumetric"] ?: -1, 0f)
         GL20.glUniform1i(litU["uTex"] ?: -1, 0)
         // U-57: the visibility rank the core's decideRender consumes —
         // self = 1, visible avatars 2, 3, 4… in per-frame draw order
@@ -3060,6 +3119,13 @@ class SceneRenderer(
             // surface-caustic strength, uploaded per prim by
             // drawWaterPrims (absent = 0), reset to 0 everywhere else.
             "uCaustics",
+            // Volumetric lighting on prim water (Killer Frost water
+            // prims, spec §3 `V`, 0/1, default 0; mirror cycle 111):
+            // the sun-direction brightening of the underwater fog,
+            // uploaded per prim by drawWaterPrims (absent = 0), reset
+            // to 0 everywhere else. No new light-direction uniform:
+            // the term reads the lit program's existing uSunDir.
+            "uVolumetric",
             // Analytic four-wave fallback on prim water (Killer Frost
             // water prims, mirror cycle 97, D96-3 follow-up): the trunk
             // water.mat :220-254 wave tables + pixel angle + normal
@@ -3230,6 +3296,18 @@ uniform float uCaustics;
 // sets it (per prim, from p.caustics — absent = 0); drawWater, the
 // wall loop and drawObjects reset it to 0. The underwater variant
 // and the walls do not consume it.
+// Volumetric lighting (spec §3 `V`, 0/1, default 0; mirror cycle
+// 111): the sun-direction brightening of the underwater fog — the
+// trunk underwater.mat fog modulation verbatim (see the term in
+// waterFog() below). Only drawWaterPrims sets it (per prim, from
+// p.volumetricLighting — absent = 0); drawWater, the wall loop and
+// drawObjects reset it to 0. The surface itself does not consume
+// it, and neither do the walls: the footprint loop sets
+// uUseWaterFog = 0, so the only waterFog() call during a footprint
+// draw is the underwater-variant one. No new light-direction
+// uniform: the term reads the lit program's existing uSunDir,
+// uploaded every lit draw by setLitLighting.
+uniform float uVolumetric;
 // Dynamic waves (spec §3 Y, 0/1; mirror cycle 105): the wave-time
 // gate — the scroll time below carries the gate, and so does the
 // analytic phase below, so Y = 0 freezes the wave field at its t = 0
@@ -3352,7 +3430,31 @@ vec3 waterFog(vec3 color, vec3 fragPos) {
     float L = pow(min(t1 / t2 * t3, 1.0), 1.0 / 1.7);
     float D = pow(0.98, l * kd);
     vec3 lin = pow(color, vec3(2.2));
-    lin = lin * D + srgbToLinear(uWaterFogColor) * L;
+    // Volumetric lighting (Killer Frost water prims, spec §3 `V`, 0/1;
+    // Phase 5 track, step (c)+(d); mirror cycle 111, Android 09a2beda):
+    // a trunk choice — the spec gives the key but no formula, and a
+    // true light-shaft pass (a screen-space ray march through the
+    // volume) is out of scope for this chunk. This surface form
+    // brightens the underwater fog where the eye looks toward the sun:
+    // volumetric = max(dot(view, lightDir), 0)^2, so looking straight
+    // at the sun doubles the fog contribution at V = 1 and looking
+    // away leaves it untouched; V = 0 is today's fog exactly. Only
+    // the fog term is modulated — the refracted surface tint
+    // (lin * D) is not. The term is gated on the V uniform: the region
+    // water never sets the uniform (it resets to 0) and its sun
+    // direction stays unset there, so the normalize below only ever
+    // runs when the prim renderer has set a real sun direction beside
+    // V = 1 — and the bridge reads its existing uSunDir
+    // (uploaded every lit draw by setLitLighting) where the trunk's
+    // underwater.mat needed a new light-direction uniform. The surface itself does
+    // not consume V: the footprint loop sets uUseWaterFog = 0, so the
+    // only waterFog() call during a footprint draw is the
+    // underwater-variant one; the walls reset V to 0.
+    float volumetric = 0.0;
+    if (uVolumetric > 0.5) {
+        volumetric = pow(max(dot(view, normalize(uSunDir)), 0.0), 2.0);
+    }
+    lin = lin * D + srgbToLinear(uWaterFogColor) * L * (1.0 + uVolumetric * volumetric);
     return pow(lin, vec3(1.0 / 2.2));
 }
 // One displacer cut (spec §3 d/x/k): true when the fragment lies inside
