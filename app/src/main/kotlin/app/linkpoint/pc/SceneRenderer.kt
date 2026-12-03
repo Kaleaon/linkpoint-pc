@@ -164,6 +164,17 @@ class SceneRenderer(
     private val waterPrimWallGpuPositions = HashMap<Long, FloatArray>()
     /** Finite-box wall sets drawn this frame (status line). */
     private var waterPrimWallsDrawnCount = 0
+    /**
+     * Killer Frost water prims, displacer cuts (mirror cycle 89): the
+     * cut geometry per displacer prim, built in [refreshWaterPrimPlans]
+     * from the same mesh the plan used, keyed by local id and pruned
+     * with the plans. The draws ([drawWater] for the region, the
+     * footprint loop in [drawWaterPrims] per prim) filter it per water
+     * level ([WaterPrimRender.cutsForLevel]) and pack it into the
+     * shader slots ([applyDisplacerUniforms]). Empty unless the plan is
+     * a Displacer — sculpt displacers get no cut (T89-5).
+     */
+    private val waterPrimDisplacerCuts = HashMap<Long, WaterPrimRender.DisplacerCutGeometry>()
 
     // ---- HUD attachments (HUD contract §§2–4) ----
     /**
@@ -204,6 +215,9 @@ class SceneRenderer(
      */
     private val lightFader = NearbyLightFader()
     private var lastFrameNs = -1L
+    /** Seconds since the first frame (nanoTime clock) — the wake time for the displacer cut (T89-6). */
+    private var frameStartNs = -1L
+    private var frameTimeSec = 0f
     private var currentPunctual: List<FadedNearbyLight> = emptyList()
     /**
      * Analytic amblit bind (design §6, E-6 remainder, mirror cycle 59):
@@ -651,6 +665,46 @@ class SceneRenderer(
             LIT_FRAGMENT.contains("if (uWaterUnderwater < 0.5) {")
 
     /**
+     * Selftest hook: the lit fragment shader declares the displacer-cut
+     * uniforms (mirror cycle 89) — the time clock plus the count, the
+     * four rects and the four wakes — in the shader and in the uniform
+     * lookup list.
+     */
+    fun litShaderHasDisplacerCutUniforms(): Boolean =
+        LIT_FRAGMENT.contains("uniform float uTime") &&
+            LIT_FRAGMENT.contains("uniform float uDisplacerCount") &&
+            (0..3).all {
+                LIT_FRAGMENT.contains("uniform vec4 uDisplacerRect$it") &&
+                    LIT_FRAGMENT.contains("uniform float uDisplacerWake$it")
+            } &&
+            LIT_UNIFORMS.contains("uTime") &&
+            LIT_UNIFORMS.contains("uDisplacerCount") &&
+            (0..3).all {
+                LIT_UNIFORMS.contains("uDisplacerRect$it") &&
+                    LIT_UNIFORMS.contains("uDisplacerWake$it")
+            }
+
+    /**
+     * Selftest hook: the lit fragment shader carries the displacer-cut
+     * term (mirror cycle 89) — the helper (inside-true, 1 m wake band,
+     * k/10 slope topping at 0.15), the four count-gated discards before
+     * the normal is used, the wake perturbing the one bridge normal, and
+     * no Z-range test anywhere (the straddle test is CPU-side).
+     */
+    fun litShaderHasDisplacerCutTerm(): Boolean =
+        LIT_FRAGMENT.contains("bool displacerCut(vec2 p, vec4 rect, float wake, float time, inout vec2 wakeSlope) {") &&
+            LIT_FRAGMENT.contains("if (sd <= 0.0) return true;") &&
+            LIT_FRAGMENT.contains("if (wake > 0.0 && sd < 1.0) {") &&
+            LIT_FRAGMENT.contains("wakeSlope += dir * (wake / 10.0) * 0.15 * falloff * sin(sd * 6.0 - time * 3.0);") &&
+            LIT_FRAGMENT.contains("if (uDisplacerCount > 0.5 && displacerCut(vWorld.xy, uDisplacerRect0, uDisplacerWake0, uTime, wakeSlope)) discard;") &&
+            LIT_FRAGMENT.contains("if (uDisplacerCount > 3.5 && displacerCut(vWorld.xy, uDisplacerRect3, uDisplacerWake3, uTime, wakeSlope)) discard;") &&
+            LIT_FRAGMENT.contains("vec3 n = normalize(vN + vec3(wakeSlope, 0.0));") &&
+            LIT_FRAGMENT.indexOf("uDisplacerCount > 0.5") < LIT_FRAGMENT.indexOf("vec3 n = normalize(vN") &&
+            countOccurrences(LIT_FRAGMENT, "displacerCut(") == 5 &&
+            !LIT_FRAGMENT.contains("uDisplacerZ") &&
+            !LIT_FRAGMENT.contains("zMin") && !LIT_FRAGMENT.contains("zMax")
+
+    /**
      * Selftest hook: the lit fragment shader carries the E-5 remainder
      * glow additive (design §6, mirror cycle 51) — the `uEmissive`
      * uniform, added AFTER the lit BRDF (`vec3 col = base.rgb * light +
@@ -994,6 +1048,10 @@ class SceneRenderer(
         val frameInterval = if (lastFrameNs < 0L) 1f / 60f
             else ((nowNs - lastFrameNs).toFloat() / 1_000_000_000f).coerceAtLeast(0f)
         lastFrameNs = nowNs
+        // Displacer cuts (mirror cycle 89): the wake clock — seconds
+        // since the first frame, from the same nanoTime clock (T89-6).
+        if (frameStartNs < 0L) frameStartNs = nowNs
+        frameTimeSec = (nowNs - frameStartNs) / 1_000_000_000f
         currentPunctual = lightFader.update(
             lightStore.candidates(), eye, FAR_CLIP, deferred = false, frameInterval = frameInterval,
         )
@@ -1077,6 +1135,7 @@ class SceneRenderer(
             (lastGlowBloomOptions?.let { ", glow ${if (it.enabled) "on" else "off"} (bloom ${it.strength}, ${it.resolution}px, ${it.levels} levels)" } ?: ", glow —") +
             (if (waterPrimDrawnCount > 0) ", water prims $waterPrimDrawnCount drawn" else "") +
             (if (waterPrimWallsDrawnCount > 0) ", water prim walls $waterPrimWallsDrawnCount drawn" else "") +
+            (if (waterPrimDisplacerCuts.isNotEmpty()) ", displacers ${waterPrimDisplacerCuts.size}" else "") +
             ", terrain patches ${session.heightmap.patchCount}/256" +
             // Texture stats (design §6): the session window's status
             // line carries the eviction store's diagnostics, so an
@@ -1238,9 +1297,29 @@ class SceneRenderer(
                     // prim that stops being water).
                     waterPrimWalls[o.localId] =
                         WaterPrimRender.wallGeometry(plan, mesh, item.pos, item.rot, o.scale)
+                    waterPrimDisplacerCuts.remove(o.localId)
+                } else if (plan is WaterPrimRender.Plan.Displacer) {
+                    waterPrimFootprints.remove(o.localId)
+                    waterPrimWalls.remove(o.localId)
+                    // Displacer cuts (mirror cycle 89): the world-space
+                    // footprint + Z range for this displacer, built here
+                    // from the same mesh the plan used — the draw filters
+                    // it per water level (cutsForLevel). A sculpt
+                    // displacer has no cut: its footprint needs the same
+                    // LlMesh→PrimMesh supply as sculpt water (the trunk's
+                    // syncWaterPrims skips o.sculpt != null before
+                    // planFor — T89-5).
+                    if (o.sculpt == null) {
+                        WaterPrimRender.displacerCut(o, settings, mesh, item.pos, item.rot, o.scale)
+                            ?.let { waterPrimDisplacerCuts[o.localId] = it }
+                            ?: waterPrimDisplacerCuts.remove(o.localId)
+                    } else {
+                        waterPrimDisplacerCuts.remove(o.localId)
+                    }
                 } else {
                     waterPrimFootprints.remove(o.localId)
                     waterPrimWalls.remove(o.localId)
+                    waterPrimDisplacerCuts.remove(o.localId)
                 }
             }
         }
@@ -1248,6 +1327,7 @@ class SceneRenderer(
         waterPrimPlans.prune(presentLocal)
         waterPrimFootprints.keys.retainAll(presentLocal)
         waterPrimWalls.keys.retainAll(presentLocal)
+        waterPrimDisplacerCuts.keys.retainAll(presentLocal)
     }
 
     /**
@@ -1448,6 +1528,16 @@ class SceneRenderer(
         GL20.glUniform3f(litU["uWaterFogColor"] ?: -1, water.fogColor[0].toFloat(), water.fogColor[1].toFloat(), water.fogColor[2].toFloat())
         GL20.glUniform1f(litU["uWaterFogDensity"] ?: -1, WaterFog.modifiedWaterFogDensity(water.fogDensity, water.fogMod, underwater).toFloat())
         GL20.glUniform1f(litU["uWaterHeight"] ?: -1, z)
+        // Displacer cuts (mirror cycle 89): the region-water cuts at
+        // this level, largest first, capped at the shader slots — set
+        // unconditionally every sync like the other water uniforms, so
+        // a displacer that moves or leaves takes effect on the next sync
+        // (the selection re-runs per draw; the footprint itself is
+        // plan-time, D-W17).
+        GL20.glUniform1f(litU["uTime"] ?: -1, frameTimeSec)
+        applyDisplacerUniforms(
+            WaterPrimRender.cutsForLevel(waterPrimDisplacerCuts.values.toList(), z, DisplacerCut.REGION),
+        )
         setMatrix(litU, "uModel", Mat4.translation(Vec3(128f, 128f, z)))
         GL20.glUniformMatrix3fv(litU["uNormalMat"] ?: -1, false, Mat4.normalMatrix(Mat4.translation(Vec3(128f, 128f, z))))
         GL20.glUniform4f(litU["uColor"] ?: -1, water.fogColor[0].toFloat(), water.fogColor[1].toFloat(), water.fogColor[2].toFloat(), 0.78f)
@@ -1544,6 +1634,15 @@ class SceneRenderer(
                 WaterFog.modifiedWaterFogDensity(p.fogDensity.toDouble(), p.fogModifier.toDouble(), underwater).toFloat(),
             )
             GL20.glUniform1f(litU["uWaterHeight"] ?: -1, plan.waterLevel)
+            // Displacer cuts (mirror cycle 89): the displacers whose Z
+            // range straddles this prim's own water level and whose `x`
+            // cuts prims — set unconditionally every sync like the other
+            // water uniforms, so a displacer that moves or leaves takes
+            // effect on the next sync.
+            GL20.glUniform1f(litU["uTime"] ?: -1, frameTimeSec)
+            applyDisplacerUniforms(
+                WaterPrimRender.cutsForLevel(waterPrimDisplacerCuts.values.toList(), plan.waterLevel, DisplacerCut.PRIMS),
+            )
             // D-W8: the lift — the footprint is world XY at z = 0, and the
             // lit vertex shader does not lift z (unlike water.mat), so the
             // model translation carries the level (T87-3). Never apply the
@@ -1589,6 +1688,7 @@ class SceneRenderer(
         GL20.glUniform1f(litU["uUseWaterGlint"] ?: -1, 0f)
         GL20.glUniform1f(litU["uWaterUnderwater"] ?: -1, 0f)
         GL20.glUniform1f(litU["uUseWaterFog"] ?: -1, 1f)
+        GL20.glUniform1f(litU["uDisplacerCount"] ?: -1, 0f)
         var wallsDrawn = 0
         for ((localId, walls) in waterPrimWalls) {
             val plan = waterPrimPlans.planFor(localId) as? WaterPrimRender.Plan.Water ?: continue
@@ -1668,6 +1768,35 @@ class SceneRenderer(
     private fun uploadWaterPrimWall(geometry: WaterPrimRender.WallGeometry): GpuMesh =
         uploadMesh(geometry.positions, geometry.normals, geometry.uvs, null, IntArray(geometry.indexCount) { it })
 
+    /**
+     * The displacer-cut uniforms for one water draw (mirror cycle 89):
+     * the caller passes the cuts already selected for this water's level
+     * ([WaterPrimRender.cutsForLevel]) — the Z-range straddle test is
+     * CPU-side, so the shader tests XY only. The list is packed into the
+     * [WaterPrimRender.MAX_DISPLACERS] slots in order; missing slots are
+     * zeroed, and `uDisplacerCount` gates every slot in the shader, so a
+     * stale slot is never read. Set unconditionally per water draw, like
+     * the other water uniforms — the same contract as
+     * [Materials.applyPrimWaterFog] on Android (D-W12: the bridge sets
+     * them inline here, there is no Materials class).
+     */
+    private fun applyDisplacerUniforms(cuts: List<WaterPrimRender.DisplacerCutGeometry>) {
+        val n = minOf(cuts.size, WaterPrimRender.MAX_DISPLACERS)
+        GL20.glUniform1f(litU["uDisplacerCount"] ?: -1, n.toFloat())
+        val rects = arrayOf("uDisplacerRect0", "uDisplacerRect1", "uDisplacerRect2", "uDisplacerRect3")
+        val wakes = arrayOf("uDisplacerWake0", "uDisplacerWake1", "uDisplacerWake2", "uDisplacerWake3")
+        for (i in 0 until WaterPrimRender.MAX_DISPLACERS) {
+            val c = cuts.getOrNull(i)
+            if (c != null && i < n) {
+                GL20.glUniform4f(litU[rects[i]] ?: -1, c.rect[0], c.rect[1], c.rect[2], c.rect[3])
+                GL20.glUniform1f(litU[wakes[i]] ?: -1, c.wakeStrength)
+            } else {
+                GL20.glUniform4f(litU[rects[i]] ?: -1, 0f, 0f, 0f, 0f)
+                GL20.glUniform1f(litU[wakes[i]] ?: -1, 0f)
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ objects
 
     private fun drawObjects(
@@ -1694,6 +1823,7 @@ class SceneRenderer(
         // gates — prim faces never take either branch.
         GL20.glUniform1f(litU["uUseWaterGlint"] ?: -1, 0f)
         GL20.glUniform1f(litU["uWaterUnderwater"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uDisplacerCount"] ?: -1, 0f)
         GL20.glUniform1i(litU["uTex"] ?: -1, 0)
         // U-57: the visibility rank the core's decideRender consumes —
         // self = 1, visible avatars 2, 3, 4… in per-frame draw order
@@ -2262,6 +2392,13 @@ class SceneRenderer(
             // as uniforms on the one lit program (drawWater sets them,
             // drawObjects resets them).
             "uUseWaterGlint", "uGlintRoughness", "uGlintSpecular", "uWaterUnderwater",
+            // Displacer cuts (Killer Frost water prims, spec §3 d/x/k;
+            // mirror cycle 89): the trunk's water.mat slots, as uniforms
+            // on the one lit program (drawWater sets them, drawObjects
+            // resets the count).
+            "uTime", "uDisplacerCount",
+            "uDisplacerRect0", "uDisplacerRect1", "uDisplacerRect2", "uDisplacerRect3",
+            "uDisplacerWake0", "uDisplacerWake1", "uDisplacerWake2", "uDisplacerWake3",
             // Analytic amblit term (design §6, E-6 remainder, mirror
             // cycle 59): the per-frame bind from Amblit.resolveBind —
             // grey (LINEAR), light direction, precomputed mix weight 1-s.
@@ -2379,6 +2516,24 @@ uniform float uUseWaterGlint;
 uniform float uGlintRoughness;
 uniform vec3 uGlintSpecular;
 uniform float uWaterUnderwater;
+// Displacer cuts (Killer Frost water prims, spec §3 d/x/k; mirror cycle 89):
+// the trunk water.mat port. uTime is seconds since the first frame (the
+// wake ripple's clock — T89-6); uDisplacerCount gates every slot, so an
+// unused slot is never read; the rects are world XY AABBs (minX, minY,
+// maxX, maxY) and the wakes are k (0..10). Only drawWater sets these;
+// drawObjects resets the count to 0, so prim faces never take the cut.
+// The Z-range straddle test is CPU-side (cutsForLevel) — the shader
+// tests XY only and never sees a Z range.
+uniform float uTime;
+uniform float uDisplacerCount;
+uniform vec4 uDisplacerRect0;
+uniform vec4 uDisplacerRect1;
+uniform vec4 uDisplacerRect2;
+uniform vec4 uDisplacerRect3;
+uniform float uDisplacerWake0;
+uniform float uDisplacerWake1;
+uniform float uDisplacerWake2;
+uniform float uDisplacerWake3;
 // Analytic amblit term (design §6, E-6 remainder, mirror cycle 59):
 // the viewer's diffuse-ambient half of the (1-s)·amblit + s²·probe mix.
 // uAmblitGrey is the LINEAR per-frame grey (Amblit.resolveBind, the
@@ -2476,12 +2631,41 @@ vec3 waterFog(vec3 color, vec3 fragPos) {
     lin = lin * D + srgbToLinear(uWaterFogColor) * L;
     return pow(lin, vec3(1.0 / 2.2));
 }
+// One displacer cut (spec §3 d/x/k): true when the fragment lies inside
+// the displacer's world-XY footprint — the water surface is cut there
+// (the displacer prim's own faces stay drawn). Outside, within a 1 m
+// band of the edge, the wake strength k (0..10) ripples the surface
+// normal: the spec gives no wake formula, so the band and the slope
+// (up to 0.15 at k = 10, fading to nothing at the band's outer edge)
+// are a trunk choice, not a viewer behaviour.
+bool displacerCut(vec2 p, vec4 rect, float wake, float time, inout vec2 wakeSlope) {
+    vec2 toEdge = p - clamp(p, rect.xy, rect.zw);
+    float sd = length(toEdge);
+    if (sd <= 0.0) return true;
+    if (wake > 0.0 && sd < 1.0) {
+        float falloff = 1.0 - sd;
+        vec2 dir = toEdge / max(sd, 1e-4);
+        wakeSlope += dir * (wake / 10.0) * 0.15 * falloff * sin(sd * 6.0 - time * 3.0);
+    }
+    return false;
+}
 void main() {
     vec2 c = (vUv - 0.5) * uUvT.xy;
     vec2 uv = vec2(c.x * uUvRot.x - c.y * uUvRot.y, c.x * uUvRot.y + c.y * uUvRot.x) + 0.5 + uUvT.zw;
     vec4 base = uColor * mix(vec4(1.0), texture2D(uTex, uv), uUseTex);
     if (base.a < 0.02) discard;
-    vec3 n = normalize(vN);
+    // Displacer cuts (see displacerCut above): the count gates every
+    // slot, so unused slots are never read. The cut discards before the
+    // normal is used, so cut fragments skip the lighting work; the wake
+    // slope perturbs the one bridge normal (D-W18 — the trunk perturbs
+    // both its surface and IBL normals, the bridge has only this one,
+    // which feeds diffuse + projector + amblit + glint).
+    vec2 wakeSlope = vec2(0.0);
+    if (uDisplacerCount > 0.5 && displacerCut(vWorld.xy, uDisplacerRect0, uDisplacerWake0, uTime, wakeSlope)) discard;
+    if (uDisplacerCount > 1.5 && displacerCut(vWorld.xy, uDisplacerRect1, uDisplacerWake1, uTime, wakeSlope)) discard;
+    if (uDisplacerCount > 2.5 && displacerCut(vWorld.xy, uDisplacerRect2, uDisplacerWake2, uTime, wakeSlope)) discard;
+    if (uDisplacerCount > 3.5 && displacerCut(vWorld.xy, uDisplacerRect3, uDisplacerWake3, uTime, wakeSlope)) discard;
+    vec3 n = normalize(vN + vec3(wakeSlope, 0.0));
     float diff = max(dot(n, uSunDir), 0.0);
     vec3 light = mix(uAmbient + uSunColor * diff, vec3(1.0), uFullbright);
     // Punctual lights: the legacy distance attenuation at the normalised

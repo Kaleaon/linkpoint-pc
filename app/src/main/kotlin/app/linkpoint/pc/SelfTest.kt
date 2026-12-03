@@ -159,6 +159,7 @@ import app.linkpoint.core.scene.MotionBlurSettings
 import app.linkpoint.core.scene.PCode
 import app.linkpoint.core.scene.PhotoSettings
 import app.linkpoint.core.scene.Poser
+import app.linkpoint.core.scene.PrimMesh
 import app.linkpoint.core.scene.PrimVolume
 import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.SceneStore
@@ -11379,6 +11380,59 @@ object SelfTest {
         check("water prim G7: degenerate cases have no walls — mirrored box (bottom at level) and collapsed box (zero-width walls)",
             WaterPrimRender.wallGeometry(planG7a, mesh24, mirrorObjG.position, mirrorObjG.rotation, mirrorObjG.scale).indexCount == 0 &&
                 WaterPrimRender.wallGeometry(planG7b, mesh24, collapsedObjG.position, collapsedObjG.rotation, collapsedObjG.scale).indexCount == 0)
+        // ---- displacer cuts (H1–H9 — displacer cuts, dedb0723) ----
+        fun cutAt(
+            rect: FloatArray = floatArrayOf(0f, 0f, 2f, 2f),
+            zMin: Float = 29.5f, zMax: Float = 30.5f,
+            cut: DisplacerCut = DisplacerCut.BOTH, wake: Float = 0f,
+        ) = WaterPrimRender.DisplacerCutGeometry(rect, zMin, zMax, cut, wake)
+        val cutH1 = WaterPrimRender.displacerCut(obj, WaterPrim.parseDescription("d xr k2.5"), mesh24)!!
+        check("water prim H1: displacer cut is the world AABB (d xr k2.5 → REGION, wake 2.5, rect 9/18/11/22, z 29.5..30.5)",
+            cutH1.cut == DisplacerCut.REGION && closeF(cutH1.wakeStrength, 2.5f) &&
+                closeArrF(cutH1.rect, floatArrayOf(9f, 18f, 11f, 22f)) &&
+                closeF(cutH1.zMin, 29.5f) && closeF(cutH1.zMax, 30.5f))
+        val cutH2 = WaterPrimRender.displacerCut(obj, WaterPrim.parseDescription("d"), mesh24)!!
+        check("water prim H2: bare d → BOTH, wake 0",
+            cutH2.cut == DisplacerCut.BOTH && closeF(cutH2.wakeStrength, 0f))
+        val yawObjH = boxObj(rotation = Quat.aroundZ((kotlin.math.PI / 4).toFloat()))
+        val cutH3 = WaterPrimRender.displacerCut(yawObjH, WaterPrim.parseDescription("d"), mesh24)!!
+        val diagH = (3.0 / kotlin.math.sqrt(2.0)).toFloat()
+        check("water prim H3: 45° yaw widens the cut rect to 10 ± 3/√2, 20 ± 3/√2 (AABB, not the true corners)",
+            closeF(cutH3.rect[0], 10f - diagH) && closeF(cutH3.rect[1], 20f - diagH) &&
+                closeF(cutH3.rect[2], 10f + diagH) && closeF(cutH3.rect[3], 20f + diagH) &&
+                closeF(cutH3.zMin, 29.5f) && closeF(cutH3.zMax, 30.5f))
+        check("water prim H4: no usable bounds → no cut",
+            WaterPrimRender.displacerCut(obj, WaterPrim.parseDescription("d"), PrimMesh(emptyList())) == null)
+        check("water prim H5: cutsForLevel needs a straddling Z (30 → 1; 31 / 29 / exactly 30.5 / exactly 29.5 → 0)",
+            WaterPrimRender.cutsForLevel(listOf(cutAt()), 30f, DisplacerCut.REGION).size == 1 &&
+                WaterPrimRender.cutsForLevel(listOf(cutAt()), 31f, DisplacerCut.REGION).isEmpty() &&
+                WaterPrimRender.cutsForLevel(listOf(cutAt()), 29f, DisplacerCut.REGION).isEmpty() &&
+                WaterPrimRender.cutsForLevel(listOf(cutAt()), 30.5f, DisplacerCut.REGION).isEmpty() &&
+                WaterPrimRender.cutsForLevel(listOf(cutAt()), 29.5f, DisplacerCut.REGION).isEmpty())
+        val cutsH6 = listOf(
+            cutAt(cut = DisplacerCut.REGION),
+            cutAt(cut = DisplacerCut.PRIMS),
+            cutAt(cut = DisplacerCut.BOTH),
+            cutAt(cut = DisplacerCut.NONE),
+        )
+        check("water prim H6: cutsForLevel filters by kind (REGION → REGION+BOTH, PRIMS → PRIMS+BOTH; NONE matches neither)",
+            WaterPrimRender.cutsForLevel(cutsH6, 30f, DisplacerCut.REGION).map { it.cut } ==
+                listOf(DisplacerCut.REGION, DisplacerCut.BOTH) &&
+                WaterPrimRender.cutsForLevel(cutsH6, 30f, DisplacerCut.PRIMS).map { it.cut } ==
+                listOf(DisplacerCut.PRIMS, DisplacerCut.BOTH) &&
+                WaterPrimRender.cutsForLevel(cutsH6, 30f, DisplacerCut.BOTH).isEmpty() &&
+                WaterPrimRender.cutsForLevel(cutsH6, 30f, DisplacerCut.NONE).isEmpty())
+        val cutsH7 = (1..6).map { n -> cutAt(rect = floatArrayOf(0f, 0f, n.toFloat(), n.toFloat())) }
+        val pickedH7 = WaterPrimRender.cutsForLevel(cutsH7, 30f, DisplacerCut.REGION)
+        check("water prim H7: cutsForLevel takes the 4 largest first (areas 36, 25, 16, 9 of 1/4/9/16/25/36)",
+            pickedH7.size == 4 &&
+                pickedH7.map { (it.rect[2] - it.rect[0]) * (it.rect[3] - it.rect[1]) } ==
+                listOf(36f, 25f, 16f, 9f))
+        val cutRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        check("water prim H8: the lit shader declares the displacer uniforms (uTime, uDisplacerCount, 4 rects, 4 wakes)",
+            cutRenderer.litShaderHasDisplacerCutUniforms())
+        check("water prim H9: the lit shader carries the cut term (helper, 1 m wake band, k/10 slope to 0.15, 4 gated discards before the normal, wake on the one normal, no Z range)",
+            cutRenderer.litShaderHasDisplacerCutTerm())
     }
 
 
