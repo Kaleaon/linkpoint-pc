@@ -219,6 +219,10 @@ class SceneRenderer(
      * too — the footprint loop uploads them as the lit program's
      * `uWaveDir1`/`uWaveDir2` uniforms and binds the prim's normal map,
      * so the shader's normal-map scroll moves with W/O (C94-1 CLOSED).
+     * Since mirror cycle 96 the same loop uploads the turbulence as
+     * `uTurbulence` (`p.turbulence ?: 0f` — T is not a wind key and does
+     * not go through [PcWaterPrimWind]; D96-2), so the shader's small-wave
+     * weights move with T.
      * Absent = not evaluated this frame (no footprint).
      */
     private val waterPrimWind = HashMap<Long, PcWaterPrimWind.Resolved>()
@@ -807,7 +811,7 @@ class SceneRenderer(
             LIT_FRAGMENT.contains("vec3 wave1 = texture2D(uNormalMap, bigWave).rgb * 2.0 - 1.0;") &&
             LIT_FRAGMENT.contains("vec3 wave2 = texture2D(uNormalMap, littleA).rgb * 2.0 - 1.0;") &&
             LIT_FRAGMENT.contains("vec3 wave3 = texture2D(uNormalMap, littleB).rgb * 2.0 - 1.0;") &&
-            LIT_FRAGMENT.contains("waveNormal = normalize((wave1 + wave2 * 0.4 + wave3 * 0.6) * 0.5);") &&
+            LIT_FRAGMENT.contains("waveNormal = normalize((wave1 + wave2 * 0.4 * (1.0 + uTurbulence) + wave3 * 0.6 * (1.0 + uTurbulence)) * 0.5);") &&
             LIT_FRAGMENT.contains("vec3 waveNormal = normalize(vN);") &&
             LIT_FRAGMENT.contains("vec3 n = normalize(waveNormal + vec3(wakeSlope, 0.0));") &&
             !LIT_FRAGMENT.contains("uNormalMap2") &&
@@ -816,6 +820,31 @@ class SceneRenderer(
             LIT_FRAGMENT.indexOf("vec2 littleB = ") < LIT_FRAGMENT.indexOf("vec3 n = normalize(waveNormal") &&
             countOccurrences(LIT_FRAGMENT, "uWaveDir") == 5 &&
             countOccurrences(LIT_FRAGMENT, "texture2D(uNormalMap") == 3
+
+    /**
+     * Selftest hook: the lit fragment shader carries the T turbulence
+     * boost (mirror cycle 96, Android 20ed5243 — the trunk
+     * `WaterTurbulenceMaterialTest` transliterated, bridge spelling):
+     * the float uniform declared in the shader and in the lookup list,
+     * the boosted combine line with the (1+T) factor on the 0.4/0.6
+     * small-wave weights only, the un-boosted line gone, `uTurbulence`
+     * occurring exactly three times in the shader (declaration + two
+     * uses in the combine line) and only inside the gated branch — and
+     * the fallback boundary (D96-3): no analytic slope scale anywhere
+     * (the bridge has no analytic four-wave path), the wake line
+     * byte-identical and unscaled, the flat fallback intact.
+     */
+    fun litShaderHasWaterTurbulence(): Boolean =
+        LIT_FRAGMENT.contains("uniform float uTurbulence") &&
+            LIT_UNIFORMS.contains("uTurbulence") &&
+            LIT_FRAGMENT.contains("waveNormal = normalize((wave1 + wave2 * 0.4 * (1.0 + uTurbulence) + wave3 * 0.6 * (1.0 + uTurbulence)) * 0.5);") &&
+            !LIT_FRAGMENT.contains("waveNormal = normalize((wave1 + wave2 * 0.4 + wave3 * 0.6) * 0.5);") &&
+            countOccurrences(LIT_FRAGMENT, "uTurbulence") == 3 &&
+            LIT_FRAGMENT.indexOf("if (uUseNormalMap > 0.5) {") < LIT_FRAGMENT.indexOf("waveNormal = normalize((wave1 + wave2 * 0.4 * (1.0 + uTurbulence)") &&
+            LIT_FRAGMENT.indexOf("waveNormal = normalize((wave1 + wave2 * 0.4 * (1.0 + uTurbulence)") < LIT_FRAGMENT.indexOf("vec3 n = normalize(waveNormal") &&
+            !LIT_FRAGMENT.contains("slope *=") &&
+            LIT_FRAGMENT.contains("vec3 waveNormal = normalize(vN);") &&
+            LIT_FRAGMENT.contains("vec3 n = normalize(waveNormal + vec3(wakeSlope, 0.0));")
 
     /**
      * Selftest hook: the lit fragment shader carries exactly one normal
@@ -1715,6 +1744,10 @@ class SceneRenderer(
         // Normal-map scroll (mirror cycle 95, D95-9): region water keeps
         // the flat path — the scroll is prim-water only this cycle.
         GL20.glUniform1f(litU["uUseNormalMap"] ?: -1, 0f)
+        // Turbulence (mirror cycle 96, D96-5): region water never sets
+        // uTurbulence and stays at the .mat default 0 — the gate is 0
+        // here so the uniform is unread, this upload is belt-and-braces.
+        GL20.glUniform1f(litU["uTurbulence"] ?: -1, 0f)
         // PBR glint + underwater surface variant (design §6, water bullet;
         // mirror cycle 37, E-4 remainder): the trunk's EnvironmentRenderer
         // binds uRoughness / uReflectionLod / uSpecular and swaps the water
@@ -1785,8 +1818,11 @@ class SceneRenderer(
      * the lit program's `uWaveDir1`/`uWaveDir2` uniforms from the per-sync
      * resolved wind (mirror cycle 95, C94-1), and the prim's normal map
      * scrolls on them while resident — fresnel and normal scale still
-     * have no uniforms in the lit program. Displacers are tracked, not
-     * drawn; the region-water cut is the next chunk.
+     * have no uniforms in the lit program. Since mirror cycle 96 the
+     * same loop uploads the turbulence as `uTurbulence` from the plan's
+     * params (`p.turbulence ?: 0f`), so the shader's small-wave weights
+     * carry (1+T). Displacers are tracked, not drawn; the region-water
+     * cut is the next chunk.
      */
     private fun drawWaterPrims(
         view: Mat4, proj: Mat4,
@@ -1916,6 +1952,11 @@ class SceneRenderer(
             // prim draws exactly as before, flat normal + wake ripple.
             GL20.glUniform2f(litU["uWaveDir1"] ?: -1, wind.largeDirection[0], wind.largeDirection[1])
             GL20.glUniform2f(litU["uWaveDir2"] ?: -1, wind.smallDirection[0], wind.smallDirection[1])
+            // Turbulence (mirror cycle 96, D96-2/D96-4): the description's
+            // `T` (0-1, default 0) rides as uTurbulence from the plan's
+            // params — absent = 0 = today's surface exactly. T is not a
+            // wind key, so it comes from p.turbulence, not the resolver.
+            GL20.glUniform1f(litU["uTurbulence"] ?: -1, p.turbulence ?: 0f)
             textureRequest(p.normalMapId)
             val normalTex = glTexture(p.normalMapId)
             if (normalTex != null) {
@@ -1978,6 +2019,9 @@ class SceneRenderer(
         // prim's own side faces, not its water surface — the gate resets
         // here too, so a wall never takes the footprint's scroll.
         GL20.glUniform1f(litU["uUseNormalMap"] ?: -1, 0f)
+        // Turbulence (mirror cycle 96, D96-6): the walls do not consume
+        // T — reset with the gate, same reason.
+        GL20.glUniform1f(litU["uTurbulence"] ?: -1, 0f)
         var wallsDrawn = 0
         for ((localId, walls) in waterPrimWalls) {
             val plan = waterPrimPlans.planFor(localId) as? WaterPrimRender.Plan.Water ?: continue
@@ -2121,10 +2165,15 @@ class SceneRenderer(
         // gates — prim faces never take either branch. The normal-map
         // scroll gate (mirror cycle 95, D95-10) resets here too, for the
         // same reason — the transparent pass runs after the prim water.
+        // The turbulence uniform (mirror cycle 96, D96-6) resets here
+        // too, for the same reason.
         GL20.glUniform1f(litU["uUseWaterGlint"] ?: -1, 0f)
         GL20.glUniform1f(litU["uWaterUnderwater"] ?: -1, 0f)
         GL20.glUniform1f(litU["uDisplacerCount"] ?: -1, 0f)
         GL20.glUniform1f(litU["uUseNormalMap"] ?: -1, 0f)
+        // Turbulence (mirror cycle 96, D96-6): prim faces never take the
+        // prim-water boost either — reset with the gate, same reason.
+        GL20.glUniform1f(litU["uTurbulence"] ?: -1, 0f)
         GL20.glUniform1i(litU["uTex"] ?: -1, 0)
         // U-57: the visibility rank the core's decideRender consumes —
         // self = 1, visible avatars 2, 3, 4… in per-frame draw order
@@ -2705,6 +2754,10 @@ class SceneRenderer(
             // directions + the prim's normal map, on the one lit program
             // (drawWaterPrims sets them, everything else resets the gate).
             "uWaveDir1", "uWaveDir2", "uNormalMap", "uUseNormalMap",
+            // Turbulence on prim water (Killer Frost water prims,
+            // mirror cycle 96): the (1+T) small-wave boost, uploaded
+            // per prim by drawWaterPrims, reset to 0 everywhere else.
+            "uTurbulence",
             // Analytic amblit term (design §6, E-6 remainder, mirror
             // cycle 59): the per-frame bind from Amblit.resolveBind —
             // grey (LINEAR), light direction, precomputed mix weight 1-s.
@@ -2848,10 +2901,16 @@ uniform float uDisplacerWake3;
 // the projector sampler); the gate is 1 while the map is resident, 0
 // while it is still fetching — the flat fallback. Only drawWaterPrims
 // sets these; drawWater, the wall loop and drawObjects reset the gate.
+// Turbulence (spec §3 T, 0-1, default 0; mirror cycle 96): the small-wave
+// boost — the 0.4/0.6 weights below carry (1+T), so at T = 0 the combine
+// is today's line exactly and at T = 1 the small waves count double.
+// Only drawWaterPrims sets it (per prim, from p.turbulence); drawWater,
+// the wall loop and drawObjects reset it to 0.
 uniform sampler2D uNormalMap;
 uniform float uUseNormalMap;
 uniform vec2 uWaveDir1;
 uniform vec2 uWaveDir2;
+uniform float uTurbulence;
 // Analytic amblit term (design §6, E-6 remainder, mirror cycle 59):
 // the viewer's diffuse-ambient half of the (1-s)·amblit + s²·probe mix.
 // uAmblitGrey is the LINEAR per-frame grey (Amblit.resolveBind, the
@@ -2988,7 +3047,9 @@ void main() {
     // sets from world XY plus the resolved wave directions, one map
     // sampled three times (the trunk binds the same map in both slots
     // with a zero blend — the two-map form collapses to this), combined
-    // (wave1 + wave2*0.4 + wave3*0.6)*0.5. The tangent basis is the
+    // (wave1 + wave2*0.4*(1+T) + wave3*0.6*(1+T))*0.5 (mirror cycle 96,
+    // D96-1: the small-wave weights carry the turbulence boost; T = 0 is
+    // today's line exactly). The tangent basis is the
     // identity (tangent +X, bitangent +Y, normal +Z), so the sampled
     // field is already world-space. Gate off, waveNormal stays the flat
     // face normal — the analytic fallback (D95-3): the wind keys move
@@ -3005,7 +3066,7 @@ void main() {
         vec3 wave1 = texture2D(uNormalMap, bigWave).rgb * 2.0 - 1.0;
         vec3 wave2 = texture2D(uNormalMap, littleA).rgb * 2.0 - 1.0;
         vec3 wave3 = texture2D(uNormalMap, littleB).rgb * 2.0 - 1.0;
-        waveNormal = normalize((wave1 + wave2 * 0.4 + wave3 * 0.6) * 0.5);
+        waveNormal = normalize((wave1 + wave2 * 0.4 * (1.0 + uTurbulence) + wave3 * 0.6 * (1.0 + uTurbulence)) * 0.5);
     }
     vec3 n = normalize(waveNormal + vec3(wakeSlope, 0.0));
     float diff = max(dot(n, uSunDir), 0.0);

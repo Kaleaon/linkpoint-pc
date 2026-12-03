@@ -403,10 +403,13 @@ object WaterPrimRender {
      * renderer-specific keys S/W/O are consumed by the bridge per sync
      * via [PcWaterPrimWind] (time scale on uTime, wind speed/rotation on
      * the wave directions) and, since mirror cycle 95, by the lit
-     * program's `uWaveDir` uniforms + normal-map scroll; R/D/P/T/C/V/Y
-     * pass through as-is — the lit program has no consumer for them yet,
-     * and they are recorded here so the renderer can grow into them
-     * without a second parse.
+     * program's `uWaveDir` uniforms + normal-map scroll; T is consumed
+     * by the lit program since mirror cycle 96, as `uTurbulence` (the
+     * (1+T) small-wave boost in the normal-mapped path, D96-1 — the
+     * fallback has no analytic slope to scale, D96-3). R/D/P/C/V/Y pass
+     * through as-is — the lit program has no consumer for them yet, and
+     * they are recorded here so the renderer can grow into them without
+     * a second parse.
      */
     data class ResolvedWaterParams(
         val colour: WaterRgb,

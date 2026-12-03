@@ -2297,6 +2297,7 @@ object SelfTest {
         // reason for a separate function.
         runMirrorCycle94WindChecks()
         runMirrorCycle95ScrollChecks()
+        runMirrorCycle96TurbulenceChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
@@ -14668,6 +14669,124 @@ object SelfTest {
 
         // C95-12: the whole vector set ran (c84 V20 pattern).
         c95("all 11 scroll vectors ran", c95Run == 11)
+    }
+
+    private fun runMirrorCycle96TurbulenceChecks() {
+        // Local counter: every C96 check goes through this wrapper so the
+        // final check can prove the whole vector set ran (c84 V20 pattern).
+        var c96Run = 0
+        fun c96(name: String, ok: Boolean, detail: String = "") {
+            c96Run++
+            check("water prim c96-$c96Run: $name", ok, detail)
+        }
+
+        // ---- T turbulence on prim water vs Android 20ed5243 ----
+        // The trunk's 4 WaterTurbulenceMaterialTest methods are all
+        // shader-text pins, so they land as one conjunction in
+        // litShaderHasWaterTurbulence (the C95-10 pattern); the numeric
+        // vectors pin the mirror (PcWaterTurbulence) and the feed chain.
+        // Same 64 KB reason for a separate function.
+        fun approx(a: Float, b: Float, eps: Float = 1e-6f) = kotlin.math.abs(a - b) <= eps
+        fun vecEqual(a: FloatArray, b: FloatArray, eps: Float = 1e-6f): Boolean {
+            if (a.size != b.size) return false
+            for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
+            return true
+        }
+        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val w1 = floatArrayOf(1f, 2f, 3f)
+        val w2 = floatArrayOf(0.5f, 0.25f, 0.125f)
+        val w3 = floatArrayOf(2f, 1f, 0.5f)
+
+        // C96-1: the turbulence hook — the four trunk tests as one shader
+        // contract (declaration, boosted line + old line gone, exactly 3
+        // reads inside the gated branch, fallback boundary).
+        c96("lit shader carries the T boost: uTurbulence declared, boosted wavef line, old line gone, exactly 3 reads in the gated branch, no slope scale",
+            renderer().litShaderHasWaterTurbulence())
+
+        // C96-2: the scroll hook still passes with the boosted combine line.
+        c96("scroll hook still passes with the boosted combine line",
+            renderer().litShaderHasWaterPrimNormalMapScroll())
+
+        // C96-3: the single-map hook still passes.
+        c96("single-map hook still passes",
+            renderer().litShaderHasSingleNormalMap())
+
+        // C96-4: the displacer-cut hook still passes (C95-5 pattern:
+        // gate-off keeps the flat normal + wake slope).
+        c96("displacer-cut hook still passes: flat fallback + wake slope intact",
+            renderer().litShaderHasDisplacerCutTerm())
+
+        // C96-5: T=0 identity — null and 0 both give today's un-boosted
+        // combine (trunk: T=0 reproduces today's surface exactly).
+        run {
+            val atZero = PcWaterTurbulence.combineWaves(w1, w2, w3, 0f)
+            val atNull = PcWaterTurbulence.combineWaves(w1, w2, w3, null)
+            c96("T=0 identity: combine at 0 and at null both equal today's (1.2, 1.35, 1.675)",
+                vecEqual(atZero, floatArrayOf(1.2f, 1.35f, 1.675f)) &&
+                    vecEqual(atNull, floatArrayOf(1.2f, 1.35f, 1.675f)) &&
+                    vecEqual(atZero, atNull))
+        }
+
+        // C96-6: T=1 doubles the small waves (trunk: the small waves
+        // count double at T=1).
+        run {
+            val atOne = PcWaterTurbulence.combineWaves(w1, w2, w3, 1f)
+            c96("T=1 doubles the small waves: combine equals (1.9, 1.7, 1.85)",
+                vecEqual(atOne, floatArrayOf(1.9f, 1.7f, 1.85f)))
+        }
+
+        // C96-7: T=0.5 mid golden — the boost is relative, not a uniform
+        // scale; the big wave alone is untouched by T at any value.
+        run {
+            val atHalf = PcWaterTurbulence.combineWaves(w1, w2, w3, 0.5f)
+            val bigOnly = PcWaterTurbulence.combineWaves(w1, floatArrayOf(0f, 0f, 0f), floatArrayOf(0f, 0f, 0f), 1f)
+            c96("T=0.5 mid golden (1.55, 1.525, 1.7625); big wave alone is untouched by T",
+                vecEqual(atHalf, floatArrayOf(1.55f, 1.525f, 1.7625f)) &&
+                    vecEqual(bigOnly, floatArrayOf(0.5f, 1f, 1.5f)))
+        }
+
+        // C96-8: factor clamps — null = 0 = 1.0, 1 = 2.0, out-of-range
+        // values clamp (the parser coerces too; the factor is safe on
+        // raw floats).
+        run {
+            c96("factor clamps: null->1, 0->1, 0.5->1.5, 1->2, 2->2, -0.5->1",
+                approx(PcWaterTurbulence.turbulenceFactor(null), 1f) &&
+                    approx(PcWaterTurbulence.turbulenceFactor(0f), 1f) &&
+                    approx(PcWaterTurbulence.turbulenceFactor(0.5f), 1.5f) &&
+                    approx(PcWaterTurbulence.turbulenceFactor(1f), 2f) &&
+                    approx(PcWaterTurbulence.turbulenceFactor(2f), 2f) &&
+                    approx(PcWaterTurbulence.turbulenceFactor(-0.5f), 1f))
+        }
+
+        // C96-9: end-to-end feed + region water 0 — description T0.5
+        // parses, resolves into the params, and combines boosted; an
+        // empty description (region water: no description) carries no T
+        // and combines as today; the parser clamps T2/T-1.
+        run {
+            val settings = WaterPrim.parseDescription("T0.5")
+            val params = WaterPrimRender.resolveParams(settings, Env.DEFAULT_WATER, null)
+            val boosted = PcWaterTurbulence.combineWaves(
+                floatArrayOf(1f, 0f, 0f), floatArrayOf(0f, 1f, 0f), floatArrayOf(0f, 0f, 1f),
+                params.turbulence,
+            )
+            val plain = WaterPrimRender.resolveParams(WaterPrim.parseDescription(""), Env.DEFAULT_WATER, null)
+            val unboosted = PcWaterTurbulence.combineWaves(
+                floatArrayOf(1f, 0f, 0f), floatArrayOf(0f, 1f, 0f), floatArrayOf(0f, 0f, 1f),
+                plain.turbulence,
+            )
+            c96("feed chain T0.5 parses, resolves, combines (0.5, 0.3, 0.45); empty description is today's (0.5, 0.2, 0.3); T2 clamps to 1, T-1 to 0",
+                approx(settings.turbulence ?: -1f, 0.5f) &&
+                    approx(params.turbulence ?: -1f, 0.5f) &&
+                    approx(PcWaterTurbulence.turbulenceFactor(params.turbulence), 1.5f) &&
+                    vecEqual(boosted, floatArrayOf(0.5f, 0.3f, 0.45f)) &&
+                    plain.turbulence == null &&
+                    vecEqual(unboosted, floatArrayOf(0.5f, 0.2f, 0.3f)) &&
+                    approx(WaterPrim.parseDescription("T2").turbulence ?: -1f, 1f) &&
+                    approx(WaterPrim.parseDescription("T-1").turbulence ?: -1f, 0f))
+        }
+
+        // C96-10: the whole vector set ran (c84 V20 pattern).
+        c96("all 9 turbulence vectors ran", c96Run == 9)
     }
 
     /** The persistence checks (hardening pass) — atomic settings writes,
