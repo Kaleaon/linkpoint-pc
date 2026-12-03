@@ -1000,6 +1000,12 @@ class SessionWindow(
     // the M3 renderer draws control avatars and culls by animesh bounds.
     private val animeshLineLabel = JLabel("No animated objects in this region yet.")
 
+    // Radar summary on the Nearby tab (mirror cycle 81, PR #7): the
+    // count + nearest line from summarizeNearby (Minimap.kt) — the spoken
+    // announcement string, refreshed with every nearby snapshot in
+    // rebuildNearby. The row format (nearbyLine) is not this line's home.
+    private val nearbySummaryLabel = JLabel("Region radar: 0 other avatars nearby")
+
     // Avatar rendering (design §14 U-57, mirror cycle 62): the Settings
     // section's render-mode controls + the Nearby tab's warning-bar
     // line. The settings live in the session (core RenderSettings,
@@ -1387,8 +1393,14 @@ class SessionWindow(
         // avatars only (see updateRenderWarningLine).
         val nearbyWarningRow = JPanel(FlowLayout(FlowLayout.LEFT))
         nearbyWarningRow.add(renderWarningLineLabel)
+        // Mirror cycle 81 (PR #7): the radar summary sits between the
+        // animesh line and the warning-bar line, same north-stack
+        // pattern — visible without scrolling, list stays avatars only.
+        val nearbySummaryRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        nearbySummaryRow.add(nearbySummaryLabel)
         val nearbyNorthStack = JPanel(BorderLayout())
         nearbyNorthStack.add(nearbyNorth, BorderLayout.NORTH)
+        nearbyNorthStack.add(nearbySummaryRow, BorderLayout.CENTER)
         nearbyNorthStack.add(nearbyWarningRow, BorderLayout.SOUTH)
         nearbyTab.add(nearbyNorthStack, BorderLayout.NORTH)
         nearbyTab.add(JScrollPane(nearbyList), BorderLayout.CENTER)
@@ -3517,8 +3529,19 @@ class SessionWindow(
             val idx = (0 until nearbyModel.size()).firstOrNull { nearbyModel.getElementAt(it).id == selectedId }
             if (idx != null) nearbyList.selectedIndex = idx
         }
+        // Mirror cycle 81 (PR #7): the radar summary refreshes with
+        // every nearby snapshot, from the same session region position
+        // MinimapPanel.selfPosition() uses — never an invented position.
+        nearbySummaryLabel.text = summarizeNearby(nearby, selfRegionPosition())
         updateRecordingConsentPill()
         updateRenderWarningLine()
+    }
+
+    /** The live self position in region metres, or null while disconnected (PR #7 radar summary source). */
+    private fun selfRegionPosition(): Triple<Float, Float, Float>? {
+        val pos = session.region.value?.position ?: return null
+        if (pos.size < 3) return null
+        return Triple(pos[0], pos[1], pos[2])
     }
 
     /**

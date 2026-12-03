@@ -12,6 +12,8 @@ import java.awt.Font
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.RenderingHints
+import java.awt.event.KeyAdapter
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.io.File
@@ -31,6 +33,7 @@ import javax.swing.DefaultListModel
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -165,6 +168,76 @@ fun directionWord(bearingDeg: Double): String {
     val winds = arrayOf("N", "NE", "E", "SE", "S", "SW", "W", "NW")
     val idx = ((bearingDeg + 22.5) / 45.0).toInt() % 8
     return winds[idx]
+}
+
+/**
+ * The eight-wind direction word, full words, for spoken announcements
+ * (mirror cycle 81, PR #7). Same sector math as [directionWord]; the
+ * abbreviated form is a row-format contract and is NOT widened — the
+ * summary carries its own table instead.
+ */
+fun directionWordFull(bearingDeg: Double): String {
+    val winds = arrayOf(
+        "North", "North-East", "East", "South-East",
+        "South", "South-West", "West", "North-West",
+    )
+    val idx = ((bearingDeg + 22.5) / 45.0).toInt() % 8
+    return winds[idx]
+}
+
+/**
+ * The minimap's accessible description (mirror cycle 81, PR #7). The PC
+ * surface is ONE region, not Android's 5×5 grid, so the string names the
+ * surface honestly — it must never claim "5 by 5". The label is the
+ * trimmed region name, or the grid coords when the name is null/blank.
+ */
+fun formatMinimapDescription(regionName: String?, gridX: Long, gridY: Long): String {
+    val label = regionName?.trim()?.takeIf { it.isNotEmpty() } ?: "$gridX, $gridY"
+    return "Minimap centered on current region $label"
+}
+
+/**
+ * The Nearby tab's radar summary (mirror cycle 81, PR #7 — Android
+ * RadarAccessibility.summarizeRadar in the bridge's parameters): a
+ * spoken-announcement string, count + nearest only. The nearest is the
+ * smallest effective distance: the avatar's reported distance when it
+ * is finite and ≥ 0, else the 3D distance from positions when the self
+ * position is known. A bearing is never invented: self null means no
+ * bearing, and a nearest directly overhead (dx = dy = 0) reads "at
+ * current position". Distances round to whole metres (singular "meter"
+ * at exactly 1).
+ */
+fun summarizeNearby(nearby: List<NearbyAvatar>, selfPosition: Triple<Float, Float, Float>?): String {
+    if (nearby.isEmpty()) return "Region radar: 0 other avatars nearby"
+    val countLabel = if (nearby.size == 1) "1 avatar nearby" else "${nearby.size} avatars nearby"
+    var nearest: NearbyAvatar? = null
+    var nearestDistance = Double.MAX_VALUE
+    for (avatar in nearby) {
+        val d = radarEffectiveDistance(avatar, selfPosition)
+        if (d != null && d < nearestDistance) {
+            nearestDistance = d
+            nearest = avatar
+        }
+    }
+    val best = nearest ?: return "Region radar: $countLabel"
+    val metres = nearestDistance.roundToInt()
+    val unit = if (metres == 1) "meter" else "meters"
+    val self = selfPosition ?: return "Region radar: $countLabel, nearest $metres $unit"
+    val dx = (best.x - self.first).toDouble()
+    val dy = (best.y - self.second).toDouble()
+    if (dx == 0.0 && dy == 0.0) return "Region radar: $countLabel, nearest $metres $unit at current position"
+    return "Region radar: $countLabel, nearest $metres $unit ${directionWordFull(bearingDegrees(dx, dy))}"
+}
+
+/** The distance the radar summary's nearest pick uses (PR #7 rule). */
+private fun radarEffectiveDistance(avatar: NearbyAvatar, self: Triple<Float, Float, Float>?): Double? {
+    val reported = avatar.distance
+    if (reported != null && reported.isFinite() && reported >= 0) return reported
+    if (self == null) return null
+    val dx = (avatar.x - self.first).toDouble()
+    val dy = (avatar.y - self.second).toDouble()
+    val dz = (avatar.z - self.third).toDouble()
+    return sqrt(dx * dx + dy * dy + dz * dz)
 }
 
 /** Altitude mark for a height difference in metres (spec §4.5). */
@@ -604,6 +677,19 @@ class MinimapPanel(
             }
         })
 
+        // Mirror cycle 81 (PR #7): the canvas is one accessible stop with
+        // a name, and arrow keys move the waypoint (keyboard navigability
+        // = the Windows-parameters equivalent of the Compose grid's
+        // keyboard support). The markers JList already navigates by
+        // keyboard (Swing default).
+        canvas.isFocusable = true
+        canvas.accessibleContext.accessibleName = "Minimap"
+        canvas.addKeyListener(object : KeyAdapter() {
+            override fun keyPressed(e: KeyEvent) {
+                onCanvasArrowKey(e.keyCode)
+            }
+        })
+
         refreshAll()
     }
 
@@ -691,6 +777,43 @@ class MinimapPanel(
         onStatus("Waypoint set: ${formatWaypointRow(waypoint!!, self.first.toDouble(), self.second.toDouble(), current.handle)}")
     }
 
+    /**
+     * Arrow-key waypoint move (mirror cycle 81, PR #7). One step per
+     * press, the step 1/32 of the current zoom span so the move tracks
+     * the visible scale (2 m CLOSE / 4 m MEDIUM / 8 m FAR). Up is north
+     * (+Y), Down south, Left west, Right east. With no waypoint yet the
+     * keys plant one at the self position and then move it; a
+     * cross-region waypoint is left alone — the keys anchor at self
+     * instead of dragging a waypoint whose region the minimap does not
+     * show. Clamped to the region square.
+     */
+    fun onCanvasArrowKey(keyCode: Int) {
+        val self = selfPosition()
+        val currentRegion = region
+        if (self == null || currentRegion == null) {
+            onStatus("Connect first — the minimap needs your position.")
+            return
+        }
+        val step = zoom.spanMetres / 32.0
+        val anchor = if (waypoint != null && waypoint!!.regionHandle == currentRegion.handle) {
+            waypoint!!
+        } else {
+            Waypoint(
+                currentRegion.name, currentRegion.handle,
+                self.first, self.second, self.third, WaypointSource.MAP_TAP,
+            )
+        }
+        val (nx, ny) = when (keyCode) {
+            KeyEvent.VK_UP -> anchor.x to anchor.y + step.toFloat()
+            KeyEvent.VK_DOWN -> anchor.x to anchor.y - step.toFloat()
+            KeyEvent.VK_LEFT -> anchor.x - step.toFloat() to anchor.y
+            KeyEvent.VK_RIGHT -> anchor.x + step.toFloat() to anchor.y
+            else -> return
+        }
+        setWaypoint(anchor.copy(x = nx.coerceIn(0f, 256f), y = ny.coerceIn(0f, 256f)))
+        onStatus("Waypoint set: ${formatWaypointRow(waypoint!!, self.first.toDouble(), self.second.toDouble(), currentRegion.handle)}")
+    }
+
     /** The 1 s poll (spec §4.7): waypoint arrival + marker refresh. */
     fun tick() {
         val current = waypoint
@@ -716,6 +839,15 @@ class MinimapPanel(
     fun refreshAll() {
         val self = selfPosition()
         val currentRegion = region
+        // Mirror cycle 81 (PR #7): the canvas description tracks the live
+        // region — the name, or the grid coords when it has none.
+        canvas.accessibleContext.accessibleName = "Minimap"
+        canvas.accessibleContext.accessibleDescription = if (currentRegion == null) {
+            MINIMAP_NOT_CONNECTED_LINE
+        } else {
+            val (gx, gy) = regionGridCoords(currentRegion.handle)
+            formatMinimapDescription(currentRegion.name, gx, gy)
+        }
         statusLabel.text = when {
             currentRegion == null -> MINIMAP_NOT_CONNECTED_LINE
             !hasMapTiles() -> "live minimap · span ${zoom.spanMetres.toInt()} m · north-up · $MINIMAP_VECTOR_GRID_LINE"

@@ -56,6 +56,7 @@ import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.model.NearbyAvatar
 import app.linkpoint.core.model.PendingOffer
+import app.linkpoint.core.model.RegionInfo
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.input.GameControl
 import app.linkpoint.core.input.GameControlAxisOptions
@@ -2234,6 +2235,11 @@ object SelfTest {
         // runOfferCardsChecks() below (same 64 KB reason).
         runGroupChatSessionChecks()
         runOfferCardsChecks()
+
+        // Map / radar / logo a11y (mirror cycle 81, PR #7) — minimap
+        // description, radar bearings + summary, logo lockup vectors
+        // live in runMirrorCycle81A11yChecks() below (same 64 KB reason).
+        runMirrorCycle81A11yChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
@@ -11693,6 +11699,106 @@ object SelfTest {
                     ),
                     answered = false,
                 ).contains("declined (this session)"))
+    }
+
+    private fun runMirrorCycle81A11yChecks() {
+        // Map description (PR #7 §5 — PC form, never Android's "5 by 5").
+        check("map-radar-logo c81-1: minimap description names the region",
+            formatMinimapDescription("Ahern", 997, 1002) == "Minimap centered on current region Ahern")
+        check("map-radar-logo c81-2: minimap description falls back to grid coords on null/blank name",
+            formatMinimapDescription(null, 1000, 1001) == "Minimap centered on current region 1000, 1001" &&
+                formatMinimapDescription("   ", 1000, 1001) == "Minimap centered on current region 1000, 1001")
+
+        // Radar bearings — full words, 8 sectors (PR #7 §5).
+        val bearings = listOf(
+            Triple(0.0, 20.0, "North"), Triple(15.0, 15.0, "North-East"),
+            Triple(20.0, 0.0, "East"), Triple(15.0, -15.0, "South-East"),
+            Triple(0.0, -20.0, "South"), Triple(-15.0, -15.0, "South-West"),
+            Triple(-20.0, 0.0, "West"), Triple(-15.0, 15.0, "North-West"),
+        )
+        check("map-radar-logo c81-3: radar bearings cover all 8 sectors",
+            bearings.all { (dx, dy, word) -> directionWordFull(bearingDegrees(dx, dy)) == word })
+        check("map-radar-logo c81-4: radar bearings hold the North boundaries (19.3/26.6/340.7/333.4 deg)",
+            directionWordFull(bearingDegrees(3.5, 10.0)) == "North" &&
+                directionWordFull(bearingDegrees(5.0, 10.0)) == "North-East" &&
+                directionWordFull(bearingDegrees(-3.5, 10.0)) == "North" &&
+                directionWordFull(bearingDegrees(-5.0, 10.0)) == "North-West")
+
+        // Radar summary (PR #7 §5 — self 128,128,25).
+        val self = Triple(128f, 128f, 25f)
+        val idA = Uuid.fromString("11111111-1111-1111-1111-111111111111")
+        val idB = Uuid.fromString("22222222-2222-2222-2222-222222222222")
+        val idC = Uuid.fromString("33333333-3333-3333-3333-333333333333")
+        val three = listOf(
+            NearbyAvatar(idA, "Ada", 200, 128, 25, 72.0),
+            NearbyAvatar(idB, "Bo", 140, 140, 25, 12.1),
+            NearbyAvatar(idC, "Cy", 128, 200, 25, 39.6),
+        )
+        check("map-radar-logo c81-5: radar summary is empty-state honest with no one nearby",
+            summarizeNearby(emptyList(), self) == "Region radar: 0 other avatars nearby")
+        check("map-radar-logo c81-6: radar summary names count + nearest distance + bearing",
+            summarizeNearby(three, self) == "Region radar: 3 avatars nearby, nearest 12 meters North-East")
+        check("map-radar-logo c81-7: radar summary falls back to positions when the distance is null",
+            summarizeNearby(listOf(NearbyAvatar(idA, "Ada", 128, 127, 25, null)), self) ==
+                "Region radar: 1 avatar nearby, nearest 1 meter South")
+        check("map-radar-logo c81-8: radar summary reads 'at current position' for dx = dy = 0",
+            summarizeNearby(listOf(NearbyAvatar(idA, "Ada", 128, 128, 45, 20.0)), self) ==
+                "Region radar: 1 avatar nearby, nearest 20 meters at current position")
+        check("map-radar-logo c81-9: radar summary never invents a bearing when the self position is unknown",
+            summarizeNearby(three, null) == "Region radar: 3 avatars nearby, nearest 12 meters" &&
+                summarizeNearby(listOf(NearbyAvatar(idA, "Ada", 128, 127, 25, null)), null) ==
+                "Region radar: 1 avatar nearby")
+
+        // Logo lockup vectors (PR #7 §5).
+        val (titleSp, subtitleSp) = lockupFontSizesSp(240f)
+        check("map-radar-logo c81-10: logo lockup sizes hold the floor at 240 dp, double 100% to 200%, fall back on degenerate widths",
+            titleSp >= 14f && subtitleSp >= 11f && subtitleSp == 11f &&
+                lockupFontSizesSp(0f) == lockupFontSizesSp(256f) &&
+                lockupFontSizesSp(Float.NaN) == lockupFontSizesSp(256f) &&
+                kotlin.math.abs(scaledTextPx(titleSp, 2.75f, 2.0f) - 2f * scaledTextPx(titleSp, 2.75f, 1.0f)) < 0.001f &&
+                kotlin.math.abs(scaledTextPx(subtitleSp, 2.75f, 2.0f) - 2f * scaledTextPx(subtitleSp, 2.75f, 1.0f)) < 0.001f)
+        check("map-radar-logo c81-11: logo lockup colours hold 4.45 vs bg AND surf across the 24x6 matrix",
+            PcPalettes.ALL.all { pal ->
+                PcLayoutPacks.ALL.all { lay ->
+                    val c = PcTheme.resolve(pal, lay)
+                    val (title, subtitle) = resolveLockupTextColours(c.ink, c.ink2, c.bg, c.surf)
+                    PcColorContrast.contrastRatio(title, c.bg) >= 4.45 &&
+                        PcColorContrast.contrastRatio(title, c.surf) >= 4.45 &&
+                        PcColorContrast.contrastRatio(subtitle, c.bg) >= 4.45 &&
+                        PcColorContrast.contrastRatio(subtitle, c.surf) >= 4.45
+                }
+            })
+        check("map-radar-logo c81-12: reduced-motion truth table (isReducedMotion / shouldAnimate)",
+            isReducedMotion(0f) && !isReducedMotion(1f) &&
+                !shouldAnimate(true, 0f) && !shouldAnimate(false, 1f) && shouldAnimate(true, 1f))
+        check("map-radar-logo c81-13: logo content description — null stays null, Full upgrades, custom kept",
+            resolveContentDescription(null, true) == null &&
+                resolveContentDescription(LINKPOINT_LOGO_DESCRIPTION, true) == LINKPOINT_LOGO_FULL_DESCRIPTION &&
+                resolveContentDescription(LINKPOINT_LOGO_DESCRIPTION, false) == LINKPOINT_LOGO_DESCRIPTION &&
+                resolveContentDescription("Custom", true) == "Custom")
+        check("map-radar-logo c81-14: minimap canvas carries its accessible name + live description",
+            try {
+                val panel = MinimapPanel("agni", "selftest")
+                fun canvas(): javax.swing.JPanel? =
+                    panel.components.filterIsInstance<javax.swing.JPanel>().firstOrNull {
+                        it.accessibleContext.accessibleName == "Minimap"
+                    }
+                val named = canvas() != null
+                panel.updateRegion(
+                    RegionInfo("Ahern", null, regionHandle(1000, 1001), floatArrayOf(128f, 128f, 25f)),
+                )
+                named && canvas()?.accessibleContext?.accessibleDescription ==
+                    "Minimap centered on current region Ahern"
+            } catch (e: Exception) {
+                false
+            })
+        check("map-radar-logo c81-15: directionWord keeps its abbreviated contract (not widened)",
+            directionWord(0.0) == "N" && directionWord(45.0) == "NE" &&
+                directionWord(180.0) == "S" && directionWord(315.0) == "NW")
+        check("map-radar-logo c81-16: crystal / loader / hero image descriptions match the PR #7 defaults",
+            CRYSTAL_LOADER_DESCRIPTION == "Loading" &&
+                CRYSTAL_LOGO_DESCRIPTION == "Linkpoint crystal logo" &&
+                TELEPORT_HERO_DESCRIPTION == "Teleport transition progress")
     }
 
     private fun runSessionScopeChecks() {
