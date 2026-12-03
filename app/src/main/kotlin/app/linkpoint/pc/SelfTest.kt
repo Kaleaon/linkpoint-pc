@@ -2250,6 +2250,12 @@ object SelfTest {
         // vectors. Same 64 KB reason for a separate function.
         runMirrorCycle84CrashPopupChecks()
 
+        // Group-owned payment owner resolution (mirror cycle 86, PR #18) —
+        // "Group-owned" / "<Name> (Group)" owner labels, zero-UUID owner
+        // drop, group id on the pay target. Same 64 KB reason for a
+        // separate function.
+        runMirrorCycle86PaymentGroupOwnedChecks()
+
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
         // button, D-U61-UI-1) is spec-only in FilamentCameraSpec — the
@@ -13189,6 +13195,118 @@ object SelfTest {
             }
         }
         return false
+    }
+
+    private fun runMirrorCycle86PaymentGroupOwnedChecks() {
+        // Local counter: every c86 check goes through this wrapper so the
+        // final check can prove the whole vector set ran (c84 V20 pattern).
+        var c86Run = 0
+        fun c86(name: String, ok: Boolean, detail: String = "") {
+            c86Run++
+            check("payment c86-$c86Run: $name", ok, detail)
+        }
+
+        // ---- Group-owned payment owner resolution vs Android PR #18 (merge 15ea10ce) ----
+        // Fixture ids (distinct from the c77 ids): vendor object 3333…,
+        // group 4444… ("Creators Guild"), owner 5555… ("Ada Owner"),
+        // unknown group 6666…. Mirrors trunk LindenPaymentTest
+        // groupOwnedObjectResolvesGroupOwnerNameForPaymentConfirmation
+        // (ObjectPropertiesFamily OwnerID nil + GroupID set → "Group-owned",
+        // then UUIDGroupNameReply → "Creators Guild (Group)").
+        val vendor = Uuid(3333L, 1L)
+        val group = Uuid(4444L, 1L)
+        val owner = Uuid(5555L, 1L)
+        val unknownGroup = Uuid(6666L, 1L)
+        val agentNames = mapOf(owner to "Ada Owner")
+        val groupNames = mapOf(group to "Creators Guild")
+        val nameOf: (Uuid) -> String? = { agentNames[it] }
+        val groupNameOf: (Uuid) -> String? = { groupNames[it] }
+        val noNames: (Uuid) -> String? = { null }
+
+        // V1 (trunk test, first half): nil owner + group set + group name
+        // unknown → the "Group-owned" fallback label.
+        c86("nil owner + group, unknown group name resolves to Group-owned",
+            PcObjectOwnerName.resolve(null, group, nameOf, noNames) == "Group-owned")
+        // V2 (trunk test, second half): nil owner + group set + group name
+        // known → "<Group Name> (Group)".
+        c86("nil owner + group, known group name resolves to Creators Guild (Group)",
+            PcObjectOwnerName.resolve(null, group, nameOf, groupNameOf) == "Creators Guild (Group)")
+        // V3: nil owner + nil group → null (no group claimed the object).
+        c86("nil owner + nil group resolves to null, not Group-owned",
+            PcObjectOwnerName.resolve(null, null, nameOf, groupNameOf) == null &&
+                PcObjectOwnerName.resolve(Uuid.ZERO, Uuid.ZERO, nameOf, groupNameOf) == null)
+        // V4: a real owner wins over a group id (the trunk removes the
+        // object from _groupOwnedObjects when a valid owner appears).
+        c86("real owner wins over a group id",
+            PcObjectOwnerName.resolve(owner, group, nameOf, groupNameOf) == "Ada Owner")
+        // V5: real owner, unknown name → null from the resolver (the
+        // dialog shows the raw id — pinned in V10).
+        c86("real owner with unknown name resolves to null",
+            PcObjectOwnerName.resolve(owner, group, noNames, groupNameOf) == null)
+        // V6/V7: blank or exactly-"—" group names count as unknown
+        // (trunk resolveGroupNameOrNull rule).
+        c86("blank group name counts as unknown → Group-owned",
+            PcObjectOwnerName.resolve(null, group, nameOf) { "   " } == "Group-owned")
+        c86("em-dash group name counts as unknown → Group-owned",
+            PcObjectOwnerName.resolve(null, group, nameOf) { "—" } == "Group-owned")
+        // V8: sanitizeOwnerId drops ONLY the zero UUID.
+        c86("sanitizeOwnerId drops zero UUID only",
+            PcObjectOwnerName.sanitizeOwnerId(Uuid.ZERO) == null &&
+                PcObjectOwnerName.sanitizeOwnerId(null) == null &&
+                PcObjectOwnerName.sanitizeOwnerId(owner) == owner)
+        // V9: isGroupOwned over the four (owner, group) combinations.
+        c86("isGroupOwned is true only for nil owner + real group",
+            PcObjectOwnerName.isGroupOwned(null, group) &&
+                PcObjectOwnerName.isGroupOwned(Uuid.ZERO, group) &&
+                !PcObjectOwnerName.isGroupOwned(null, null) &&
+                !PcObjectOwnerName.isGroupOwned(null, Uuid.ZERO) &&
+                !PcObjectOwnerName.isGroupOwned(owner, group))
+        // V10 (dialog rule, pure): the owner line shows the raw id for a
+        // real unnamed owner, the resolver label for a group-owned object,
+        // and "—" for a fully unknown owner.
+        c86("owner line shows raw id for real unnamed owner, label for group-owned, dash for unknown",
+            PcObjectOwnerName.ownerLineText(owner, group, noNames, groupNameOf) == owner.toString() &&
+                PcObjectOwnerName.ownerLineText(null, group, nameOf, groupNameOf) == "Creators Guild (Group)" &&
+                PcObjectOwnerName.ownerLineText(null, group, nameOf, noNames) == "Group-owned" &&
+                PcObjectOwnerName.ownerLineText(null, null, noNames, noNames) == "—")
+        // V11 (dialog rule, pure): the nil UUID never renders as owner
+        // text in any (owner, group) combination.
+        c86("owner line never contains the nil UUID",
+            listOf(
+                PcObjectOwnerName.ownerLineText(null, group, nameOf, groupNameOf),
+                PcObjectOwnerName.ownerLineText(Uuid.ZERO, group, nameOf, groupNameOf),
+                PcObjectOwnerName.ownerLineText(Uuid.ZERO, Uuid.ZERO, nameOf, groupNameOf),
+                PcObjectOwnerName.ownerLineText(null, null, noNames, noNames),
+            ).none { it.contains("00000000") })
+        // V12 (honest limit): a group NOT in the membership list resolves
+        // to "Group-owned" even though the name exists on the grid — the
+        // bridge has no group-name request verb until BF-86-0 lands.
+        c86("unlisted group stays Group-owned (no base group-name request verb yet)",
+            PcObjectOwnerName.resolve(null, unknownGroup, nameOf, groupNameOf) == "Group-owned")
+        // V13 (target construction, Main.kt:1665 shape): properties with a
+        // nil owner + a real group build a target with ownerId null and
+        // groupId set — the zero-drop + pass-through.
+        val propsOwner: Uuid? = Uuid.ZERO
+        val propsGroup: Uuid? = group
+        val built = PcPaymentTarget.InWorldObject(
+            vendor, "Guild Donation Box", localId = 7,
+            ownerId = propsOwner?.takeIf { it != Uuid.ZERO },
+            groupId = propsGroup?.takeIf { it != Uuid.ZERO },
+        )
+        c86("pay target built from nil-owner properties drops the owner and keeps the group",
+            built.ownerId == null && built.groupId == group &&
+                PcObjectOwnerName.resolve(built.ownerId, built.groupId, nameOf, groupNameOf) == "Creators Guild (Group)")
+        // V14 (wire pins): UUIDNameRequest Low 235 and
+        // ObjectPropertiesFamily Medium 10 agree with base — the PR #18
+        // doc fix (Medium 9 → Medium 10) matches the base decode. The
+        // group-name messages have NO base symbols yet (BF-86-0): there
+        // is nothing to reference until they land, so the absence is
+        // recorded in the spec, not asserted by a compile reference.
+        c86("UUIDNameRequest is Low 235 and ObjectPropertiesFamily is Medium 10",
+            Msg.UUIDNameRequest == (0xFFFF0000L or 235L).toInt() &&
+                Msg.ObjectPropertiesFamily == (0xFF00 or 10))
+        // V15: the whole vector set ran (c84 V20 pattern).
+        c86("all 14 group-owned vectors ran", c86Run == 14)
     }
 
     /** The persistence checks (hardening pass) — atomic settings writes,

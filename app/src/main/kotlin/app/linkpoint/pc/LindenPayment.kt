@@ -116,11 +116,107 @@ sealed class PcPaymentTarget {
         val name: String,
         val localId: Long? = null,
         val ownerId: Uuid? = null,
+        /**
+         * The properties' GroupID, nil-dropped at the construction site
+         (mirror cycle 86, PR #18): a group-owned object carries a nil
+         owner + a real group id, and the group id is what the owner
+         label resolves through ([PcObjectOwnerName]). Null when the
+         properties never arrived or carried no group.
+         */
+        val groupId: Uuid? = null,
     ) : PcPaymentTarget() {
         override val targetId: Uuid get() = id
         override val initialName: String get() = name
         override val isResident: Boolean get() = false
     }
+}
+
+/**
+ * Group-owned object owner resolution — the Windows bridge mirror
+ * (mirror cycle 86) of Android PR #18 (`15ea10ce`, "fix(payments):
+ * resolve PR #3 post-merge regressions cleanly against latest main").
+ *
+ * The trunk change, in bridge terms:
+ * - `WorldActionSheet.kt`: a zero-UUID owner falls back to the scene
+ *   object's owner when the pay target is built
+ *   (`ownerId?.takeIf { it != UUID(0, 0) } ?: obj.ownerId`). The bridge
+ *   mirrors the zero-drop half only: base `SimObject` carries NO owner
+ *   field, so there is no scene owner to fall back to (base follow-up
+ *   BF-86-1) — a nil owner becomes null ("unknown"), never a wrong id.
+ * - `ViewerSession.knownObjectOwnerName`: the pre-PR-#18 test compared
+ *   the OWNER id against `_groupOwnedObjects` (a set of OBJECT ids) and
+ *   was dead code, so group-owned vendors showed no owner at all. The
+ *   fix tests the OBJECT id and resolves through the group name:
+ *   `"<Group Name> (Group)"`, else the `"Group-owned"` fallback label.
+ *   The bridge has no `_groupOwnedObjects` set — group-owned-ness is
+ *   derived per-read from (owner, group), exactly the trunk's arm logic
+ *   (nil owner + real group), recomputed each time, so it cannot go
+ *   stale the way the trunk's set could (the trunk also had to REMOVE
+ *   the object from the set when a valid owner later appeared).
+ * - `requestGroupNames` (UUIDGroupNameRequest, Low 237 / Reply Low 238)
+ *   has NO base spelling yet (base follow-up BF-86-0 — the cycle-86
+ *   brief's claim that base "already has" it is wrong; remote base
+ *   @ `f251ca87` has zero `GroupName` hits in `ViewerSession.kt`,
+ *   `Messages.kt`, or `Wire.kt`). Until it lands, [groupNameOf] is the
+ *   membership list (`session.groups`) — a group the agent does not
+ *   belong to resolves to `"Group-owned"`, pinned by vector V12, never
+ *   faked with a request the bridge cannot send.
+ *
+ * Wire numbers (trunk `Wire.kt` @ `15ea10ce`, verified): UUIDNameRequest
+ * Low 235, UUIDGroupNameRequest Low 237, UUIDGroupNameReply Low 238,
+ * ObjectPropertiesFamily Medium 10 (the PR #18 doc fix agrees with the
+ * base, which always decoded Medium 10 — the trunk's Medium 9 was the bug).
+ */
+object PcObjectOwnerName {
+    /** Drop ONLY the zero UUID (the trunk's `takeIf { it != UUID(0, 0) }`); any other id passes through untouched. */
+    fun sanitizeOwnerId(ownerId: Uuid?): Uuid? = ownerId?.takeIf { it != Uuid.ZERO }
+
+    /** True when the properties describe a group-owned object: nil owner + a real group id. */
+    fun isGroupOwned(ownerId: Uuid?, groupId: Uuid?): Boolean =
+        sanitizeOwnerId(ownerId) == null && groupId != null && groupId != Uuid.ZERO
+
+    /**
+     * Mirror of trunk `knownObjectOwnerName` (PR #18 fixed form).
+     * Group-owned objects resolve through the group name first
+     * (`"<Name> (Group)"`), else the `"Group-owned"` fallback label;
+     * resident-owned objects resolve through the agent-name cache;
+     * unknown owners are null — never the nil UUID. Group names that
+     * are blank or exactly "—" count as unknown (trunk
+     * `resolveGroupNameOrNull` rule). A real owner always wins over a
+     * group id (the trunk removes the object from `_groupOwnedObjects`
+     * when a valid owner appears).
+     */
+    fun resolve(
+        ownerId: Uuid?,
+        groupId: Uuid?,
+        nameOf: (Uuid) -> String?,
+        groupNameOf: (Uuid) -> String?,
+    ): String? {
+        if (isGroupOwned(ownerId, groupId)) {
+            val gid = groupId!!
+            return groupNameOf(gid)?.takeIf { it.isNotBlank() && it != "—" }?.let { "$it (Group)" }
+                ?: "Group-owned"
+        }
+        val cleanOwner = sanitizeOwnerId(ownerId) ?: return null
+        return nameOf(cleanOwner)?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * The dialog's owner line for one (owner, group) pair: the resolved
+     * label, else the raw id for a real but unnamed owner (cycle-77
+     * behaviour), else "—". The nil UUID never renders: it is dropped by
+     * [sanitizeOwnerId] before any string is built. The dialog's
+     * `ownerName()` delegates to this; vectors V10–V11 pin it.
+     */
+    fun ownerLineText(
+        ownerId: Uuid?,
+        groupId: Uuid?,
+        nameOf: (Uuid) -> String?,
+        groupNameOf: (Uuid) -> String?,
+    ): String =
+        resolve(ownerId, groupId, nameOf, groupNameOf)
+            ?: sanitizeOwnerId(ownerId)?.toString()
+            ?: "—"
 }
 
 /** Explicit two-step flow so `MoneyTransferRequest` is never sent on a single tap. */
@@ -437,8 +533,18 @@ fun submitPcPayment(
     }
     val cleanDescription = if (target.isResident) PcPaymentValidator.sanitizeDescription(description) else ""
     val resolvedName = (session.nameOf(target.targetId) ?: target.initialName).ifBlank { "—" }
+    // Mirror cycle 86 (PR #18): the notice carries the same owner label
+    // the dialog shows — "<Name> (Group)" / "Group-owned" for a
+    // group-owned object, the resolved agent name otherwise, null when
+    // unknown. The group name comes from the membership list today
+    // (session.groups); there is no base group-name request verb yet
+    // (BF-86-0), so an unlisted group stays "Group-owned".
     val ownerName = if (target is PcPaymentTarget.InWorldObject) {
-        target.ownerId?.let { session.nameOf(it) }
+        PcObjectOwnerName.resolve(
+            target.ownerId,
+            target.groupId,
+            session::nameOf,
+        ) { gid -> session.groups.value.firstOrNull { it.id == gid }?.name }
     } else {
         null
     }
@@ -514,6 +620,11 @@ class LindenPaymentDialog(
     private var payPrice: PcObjectPayPrice? = initialPayPrice
     private var loadingPayPrice = !target.isResident && initialPayPrice == null
     private var propertiesLoaded = target.isResident
+    // The properties' GroupID for this object (mirror cycle 86, PR #18):
+    // starts at the target's group id (the Area Search snapshot's) and is
+    // replaced by the fetched properties, which are authoritative. Drives
+    // the group-owned owner label via [PcObjectOwnerName].
+    private var objectGroupId: Uuid? = (target as? PcPaymentTarget.InWorldObject)?.groupId
     private var selectedPreset: Int? = null
     private var submitError: String? = null
 
@@ -553,7 +664,19 @@ class LindenPaymentDialog(
                     SwingUtilities.invokeLater {
                         if (p != null) {
                             recipientLabel.text = p.name.ifBlank { target.initialName }
-                            ownerLabel.text = session.nameOf(p.ownerId) ?: p.ownerId.toString()
+                            // Mirror cycle 86 (PR #18): the fetched
+                            // properties are authoritative for the group
+                            // id; the owner line resolves through the
+                            // group name ("<Name> (Group)") or the
+                            // "Group-owned" fallback — never the raw nil
+                            // UUID, which is what this line printed
+                            // before for group-owned objects.
+                            objectGroupId = p.groupId.takeIf { it != Uuid.ZERO }
+                            ownerLabel.text = PcObjectOwnerName.ownerLineText(
+                                p.ownerId,
+                                p.groupId,
+                                session::nameOf,
+                            ) { gid -> session.groups.value.firstOrNull { it.id == gid }?.name }
                         }
                         propertiesLoaded = true
                         // The pay price itself has no delivery yet: the
@@ -602,9 +725,18 @@ class LindenPaymentDialog(
 
     private fun ownerName(): String? {
         if (target !is PcPaymentTarget.InWorldObject) return null
-        val ownerId = target.ownerId
-        if (ownerId != null) session.nameOf(ownerId)?.let { return it }
-        return null
+        // Mirror cycle 86 (PR #18): group-owned objects resolve to
+        // "<Name> (Group)" or "Group-owned"; a real owner resolves through
+        // the agent-name cache; an unknown owner is null (the header shows
+        // "—"). The nil UUID never renders as owner text. The group name
+        // comes from the membership list today (session.groups); there is
+        // no base group-name request verb yet (BF-86-0).
+        return PcObjectOwnerName.ownerLineText(
+            target.ownerId,
+            objectGroupId,
+            session::nameOf,
+        ) { gid -> session.groups.value.firstOrNull { it.id == gid }?.name }
+            .takeIf { it != "—" }
     }
 
     private fun rebuildCards() {

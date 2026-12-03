@@ -1666,7 +1666,19 @@ class SessionWindow(
                             fullId,
                             hit.properties?.name?.ifBlank { null } ?: "Object",
                             localId = hit.obj.localId,
-                            ownerId = hit.properties?.ownerId,
+                            // Mirror cycle 86 (PR #18, WorldActionSheet half):
+                            // a zero-UUID owner is dropped, never passed
+                            // through — a nil owner means "unknown", and the
+                            // dialog would otherwise print the raw nil UUID
+                            // as the owner. The group id rides along so the
+                            // dialog can show "Group-owned" / "<Name>
+                            // (Group)" for group-owned objects. There is no
+                            // scene-object owner to fall back to (base
+                            // SimObject carries none — BF-86-1), so a nil
+                            // owner stays unknown rather than resolving to
+                            // a wrong id.
+                            ownerId = hit.properties?.ownerId?.takeIf { it != Uuid.ZERO },
+                            groupId = hit.properties?.groupId?.takeIf { it != Uuid.ZERO },
                         ),
                     )
                 }
