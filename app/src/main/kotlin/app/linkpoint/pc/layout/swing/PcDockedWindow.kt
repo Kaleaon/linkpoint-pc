@@ -494,7 +494,7 @@ class PcDockedSessionWindow(
         // requested pack's state with clamped rects, and render() reads
         // live geometryFor() — but the call pins the sequence, so a
         // future geometry-record change that needs a repair pass has
-        // its hook (C-O5-4 in the O5 spec).
+        // its hook (C-O5-8 in the O5 spec).
         val next = LpLayoutModel.applyPack(
             loaded.copy(zen = state.zen, paletteKey = paletteKey), key,
         )
