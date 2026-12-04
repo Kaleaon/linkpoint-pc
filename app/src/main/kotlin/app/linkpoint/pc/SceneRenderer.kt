@@ -4228,8 +4228,10 @@ void main() {
     // to the sampled colour, and the underwater branch below replaces
     // col wholesale, so underwater fragments are untouched.
     // Known unverified points (no device run yet): the refraction texture
-    // is sampled raw — if the refraction View tone-maps its target, the
-    // sample is double-tone-mapped through the main view; and the
+    // is sampled raw — the refraction View runs post-processing OFF
+    // (PcRefractionPass, mirror cycle 132 — Android 6d1e7a7f), so the
+    // sample carries no ACES_LEGACY grade or FXAA and matches the
+    // directly-visible scene, which the main view never tone-maps either; and the
     // transparent blend still composites the live framebuffer behind the
     // surface under the sampled colour, so a faint un-offset ghost remains
     // at low opacity. (The third cycle-118 point — the stereoscopic

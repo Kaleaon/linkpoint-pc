@@ -35,6 +35,27 @@ import app.linkpoint.pc.PcWaterRenderLayers.DrawSite
  * `uUseRefraction`) — but the GL half has not landed, so the gate
  * stays 0 and no pixel changes until it does.
  *
+ * Post-processing OFF (mirror cycle 132, Android 6d1e7a7f —
+ * "fix(water): disable post-processing on the refraction pass"): the
+ * pass renders into a half-res offscreen target that water.mat samples
+ * raw. Filament's default is post ON (View.h: "Enabled by default"),
+ * and the default tone-mapping operator is ACES_LEGACY
+ * (ColorGrading.h) — leaving it on would grade the sample (+ FXAA on
+ * the half-res target) while the directly-visible scene never gets
+ * that grade (the main View runs post OFF, LINEAR = no tone mapping
+ * when glow is on), so the refracted scene and the direct scene would
+ * disagree. View.h sanctions disabling it "when using custom render
+ * targets (see RenderTarget)". Setting LINEAR instead would be the
+ * wrong fix: it leaves FXAA/dithering/gamma-encoding running on the
+ * target. Same trunk convention as the main View and the HUD view:
+ * materials already output display-ready colour. In bridge terms this
+ * is a MODEL pin ([isPostProcessingEnabled] false, [toneMapping]
+ * [TONE_MAPPING_NONE]) — the bridge has no Filament View yet, so the
+ * GL half must set `isPostProcessingEnabled = false` on the View when
+ * it lands; until then the pass renders nothing and no pixel changes.
+ * The per-eye passes (cycle 119) are instances of this class, so they
+ * inherit the contract.
+ *
  * Ordering (D117-4): the pass renders in the mono path before the
  * main view — `SceneRenderer` owns one [PcRefractionPass] and calls
  * the resize seam from `frame()` (the bridge's surfaceChanged
@@ -67,6 +88,30 @@ class PcRefractionPass {
 
     /** Layers the refraction View shows: layer 0 only — water excluded. */
     val visibleLayers: Int = PcWaterRenderLayers.REFRACTION_VIEW_LAYERS
+
+    /**
+     * Post-processing is OFF on the refraction View (mirror cycle 132,
+     * Android 6d1e7a7f: `view.isPostProcessingEnabled = false`).
+     * Filament defaults to post ON with the ACES_LEGACY tone-mapping
+     * operator; the pass's half-res target is sampled raw by the water
+     * material, so any grade (+ FXAA on the half-res target) would make
+     * the refracted scene disagree with the directly-visible scene,
+     * which the main View never tone-maps. A `val`, not a `var`: the
+     * contract is construction-time — the GL half applies it when it
+     * creates the View, it never flips per frame.
+     */
+    val isPostProcessingEnabled: Boolean = false
+
+    /**
+     * Tone-mapping operator on the refraction View: NONE. Post is off,
+     * so no tone-mapping operator runs on the pass at all — the sample
+     * carries no ACES_LEGACY grade. LINEAR would be the wrong value
+     * here: it leaves FXAA/dithering/gamma-encoding running on the
+     * target (see the class KDoc). The main View's counterpart is
+     * [GlowSyncResult.toneMappingLinear] — LINEAR while its post chain
+     * is on, off otherwise — so neither view ever ACES-grades.
+     */
+    val toneMapping: String = TONE_MAPPING_NONE
 
     /** True once a target size has been resolved (i.e. after the first [resize]). */
     val isReady: Boolean get() = targetWidth > 0 && targetHeight > 0
@@ -148,5 +193,13 @@ class PcRefractionPass {
 
         /** Depth target internal format (trunk: `Texture.InternalFormat.DEPTH24`). */
         const val DEPTH_FORMAT = "DEPTH24"
+
+        /**
+         * Tone-mapping mode for [PcRefractionPass.toneMapping]: no
+         * tone-mapping operator runs on the refraction View (mirror
+         * cycle 132 — post-processing is off on the pass, so the
+         * sampled scene carries no ACES_LEGACY grade).
+         */
+        const val TONE_MAPPING_NONE = "NONE"
     }
 }

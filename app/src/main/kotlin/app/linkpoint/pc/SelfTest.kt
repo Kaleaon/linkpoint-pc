@@ -2375,6 +2375,7 @@ object SelfTest {
         runMirrorCycle117RenderTargetChecks()
         runMirrorCycle118RefractionChecks()
         runMirrorCycle119PerEyeRefractionChecks()
+        runMirrorCycle132RefractionPostProcessingChecks()
         runMirrorCycle115PresetGroupChecks()
         runMirrorCycle116RenderSettingsChecks()
         runMirrorCycle120AssetUploadChecks()
@@ -16213,6 +16214,127 @@ object SelfTest {
 
         // c119-9: the whole vector set ran (c84 V20 pattern).
         c119("all 8 per-eye refraction vectors ran", c119Run == 8)
+    }
+
+    private fun runMirrorCycle132RefractionPostProcessingChecks() {
+        var c132Run = 0
+        fun c132(name: String, ok: Boolean, detail: String = "") {
+            c132Run++
+            check("water refraction post-processing c132-$c132Run: $name", ok, detail)
+        }
+        // ---- Refraction-pass post-processing OFF (Android 6d1e7a7f) —
+        // the refraction View ran Filament defaults (post ON,
+        // ACES_LEGACY tone mapping) while the main View runs post OFF
+        // (LINEAR = no tone mapping when glow is on), so the sampled
+        // scene carried a single misplaced ACES_LEGACY grade (+ FXAA on
+        // the half-res target) that the directly-visible scene never
+        // gets. The trunk fix is one line in RefractionPass.init
+        // (`view.isPostProcessingEnabled = false`); the bridge has no
+        // Filament View yet, so the fix lands as the model pin
+        // (PcRefractionPass.isPostProcessingEnabled false,
+        // toneMapping NONE) + the corrected shader comment + these
+        // vectors. The trunk's source-text pin test
+        // (`refractionPassDisablesPostProcessing`) lands as c132-1,
+        // the post state on both views as c132-1 + c132-3, the
+        // tone-mapping mode as c132-2 + c132-3, the half-res target
+        // handling as c132-4. Same 64 KB reason for a separate
+        // function.
+        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+
+        // c132-1: the refraction pass runs post-processing OFF (trunk:
+        // `refractionPassDisablesPostProcessing` — the source-text pin
+        // `view.isPostProcessingEnabled = false`, in bridge terms the
+        // model property the GL half must apply when it creates the
+        // View).
+        c132("refraction pass runs post-processing OFF: isPostProcessingEnabled false",
+            !PcRefractionPass().isPostProcessingEnabled)
+
+        // c132-2: tone mapping NONE on the refraction pass — no
+        // ACES_LEGACY grade on the sampled scene. LINEAR would be the
+        // wrong fix (it leaves FXAA/dithering/gamma-encoding running
+        // on the target), so the pass pins NONE, not LINEAR.
+        c132("tone mapping NONE on the refraction pass: no ACES_LEGACY grade on the sample",
+            PcRefractionPass().toneMapping == PcRefractionPass.TONE_MAPPING_NONE &&
+                PcRefractionPass().toneMapping != "LINEAR" &&
+                PcRefractionPass().toneMapping != "ACES_LEGACY")
+
+        // c132-3: the main view never ACES-grades either — GlowSync
+        // reports post on + tone LINEAR while glow is on, post off +
+        // tone not-LINEAR (no tone mapping at all) while glow is off.
+        // LINEAR-or-off are the only two states the model can produce,
+        // so neither view ever carries an ACES grade and the refracted
+        // scene agrees with the directly-visible scene.
+        run {
+            val sync = GlowSync()
+            val on = sync.sync(resolveGlowBloom(true))
+            val off = sync.sync(resolveGlowBloom(false))
+            c132("main view never ACES-grades: glow on -> post on + LINEAR, glow off -> post off + no tone mapping",
+                on.postProcessingOn && on.toneMappingLinear &&
+                    !off.postProcessingOn && !off.toneMappingLinear)
+        }
+
+        // c132-4: half-res target + post OFF together — the FXAA the
+        // fix removes would have run on the half-res target, so the
+        // contract is pinned at the target sizes, not just at
+        // construction: 800x600 -> 400x300, 1920x1080 -> 960x540,
+        // post OFF + tone NONE on both.
+        run {
+            val a = PcRefractionPass()
+            a.resize(800, 600)
+            val b = PcRefractionPass()
+            b.resize(1920, 1080)
+            c132("half-res target + post OFF: 800x600 -> 400x300, 1920x1080 -> 960x540, post OFF + tone NONE at both sizes",
+                a.targetWidth == 400 && a.targetHeight == 300 &&
+                    b.targetWidth == 960 && b.targetHeight == 540 &&
+                    !a.isPostProcessingEnabled && !b.isPostProcessingEnabled &&
+                    a.toneMapping == PcRefractionPass.TONE_MAPPING_NONE &&
+                    b.toneMapping == PcRefractionPass.TONE_MAPPING_NONE)
+        }
+
+        // c132-5: the per-eye passes inherit the contract — the mono
+        // pass and both eye passes are instances of the same class, so
+        // each eye's half-res target is equally ungraded; the
+        // renderer-owned eye seams still resize to their eye
+        // viewports (c119-1 shapes).
+        run {
+            val r = renderer()
+            r.refractionPassLeftResize(800 / 2, 600)
+            r.refractionPassRightResize(800 - 800 / 2, 600)
+            val mono = PcRefractionPass()
+            val left = PcRefractionPass()
+            val right = PcRefractionPass()
+            c132("per-eye passes inherit the contract: mono + left + right all post OFF + tone NONE, renderer eye seams still split 800 -> (200,300) each",
+                !mono.isPostProcessingEnabled && !left.isPostProcessingEnabled &&
+                    !right.isPostProcessingEnabled &&
+                    mono.toneMapping == PcRefractionPass.TONE_MAPPING_NONE &&
+                    left.toneMapping == PcRefractionPass.TONE_MAPPING_NONE &&
+                    right.toneMapping == PcRefractionPass.TONE_MAPPING_NONE &&
+                    r.refractionPassLeftTargetSize() == (200 to 300) &&
+                    r.refractionPassRightTargetSize() == (200 to 300))
+        }
+
+        // c132-6: lifecycle preserves the contract — the post-off /
+        // tone-NONE pin is construction-time, so it holds before the
+        // first resize, after resize, and after destroy; render() is
+        // still false without a GL target (no pixel change — the
+        // scaffold negative pin carried forward, D117-3).
+        run {
+            val pass = PcRefractionPass()
+            val before = !pass.isPostProcessingEnabled &&
+                pass.toneMapping == PcRefractionPass.TONE_MAPPING_NONE && !pass.render()
+            pass.resize(800, 600)
+            val after = pass.isReady && !pass.isPostProcessingEnabled &&
+                pass.toneMapping == PcRefractionPass.TONE_MAPPING_NONE && !pass.render()
+            pass.destroy()
+            val destroyed = !pass.isReady &&
+                !pass.isPostProcessingEnabled &&
+                pass.toneMapping == PcRefractionPass.TONE_MAPPING_NONE && !pass.render()
+            c132("lifecycle preserves the contract: post OFF + tone NONE before resize, after resize, and after destroy; render() still false without a GL target",
+                before && after && destroyed)
+        }
+
+        // c132-7: the whole vector set ran (c84 V20 pattern).
+        c132("all 6 refraction post-processing vectors ran", c132Run == 6)
     }
 
     private fun runO1LayoutModelChecks() {
