@@ -1,0 +1,58 @@
+# Build the native WinUI 3 shell (hello-world, pass 3) on GitHub.
+#
+# This workflow is the toolchain proof pass 2 asked for: it restores the
+# Windows App SDK from NuGet and builds the unpackaged, self-contained
+# C++/WinRT WinUI 3 app in winui/ on windows-latest, then uploads the
+# output folder as an artifact. The artifact is the run-proof package:
+# unzip on a PC, run LinkpointWinUI.exe — no runtime install (the app
+# is self-contained), no Visual Studio.
+#
+# It publishes nothing and touches no release state; contrast
+# build-release.yml (the bridge app's pipeline), which this does not
+# modify or replace.
+name: winui-ci
+
+on:
+  push:
+    paths:
+      - "winui/**"
+      - ".github/workflows/winui-ci.yml"
+  pull_request:
+    paths:
+      - "winui/**"
+      - ".github/workflows/winui-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out linkpoint-pc
+        uses: actions/checkout@v4
+
+      - name: Add MSBuild to PATH
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Restore NuGet packages (Windows App SDK + C++/WinRT)
+        run: msbuild winui\LinkpointWinUI.sln -t:Restore -p:Configuration=Release -p:Platform=x64
+
+      - name: Build LinkpointWinUI (Release, x64)
+        run: msbuild winui\LinkpointWinUI.sln -m -p:Configuration=Release -p:Platform=x64
+
+      - name: Verify the self-contained output
+        shell: pwsh
+        run: |
+          $out = "winui\LinkpointWinUI\bin\x64\Release"
+          foreach ($f in @("LinkpointWinUI.exe", "LinkpointWinUI.pri", "Microsoft.UI.Xaml.dll")) {
+            if (-not (Test-Path (Join-Path $out $f))) { throw "missing build output: $f" }
+            Write-Host "found $f"
+          }
+
+      - name: Upload the run-proof artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linkpoint-winui-helloworld-x64
+          path: winui/LinkpointWinUI/bin/x64/Release/

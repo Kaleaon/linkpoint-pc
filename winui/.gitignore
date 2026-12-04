@@ -1,0 +1,5 @@
+# WinUI 3 shell build output (LinkpointWinUI) — never commit build products.
+LinkpointWinUI/bin/
+LinkpointWinUI/obj/
+LinkpointWinUI/x64/
+LinkpointWinUI/Generated Files/
