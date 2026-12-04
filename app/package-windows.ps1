@@ -63,6 +63,34 @@ pause
 Set-Content -Path (Join-Path $ImageDir "LinkpointPC.bat") -Value $bat -Encoding Ascii
 Copy-Item (Join-Path $AppDir "README.md") (Join-Path $ImageDir "README.txt")
 
+# First-install path (O6 P1, pass 2): a jpackage installer .exe
+# alongside the app-image. --win-per-user-install keeps the install
+# under %LOCALAPPDATA% so the install root stays writable — the app
+# pins -Duser.dir there and keeps its properties/log/updater state in
+# it (a Program Files install would break that). The zip remains the
+# updater + manual-install artifact; the installer is for first
+# installs only. Soft-fail by design: if the installer step ever
+# breaks on a future JDK, the release still ships the zip.
+& jpackage `
+    --type exe `
+    --name LinkpointPC `
+    --dest $DistDir `
+    --input $InputDir `
+    --main-jar linkpoint-pc.jar `
+    --main-class app.linkpoint.pc.MainKt `
+    --java-options "-Duser.dir=`$APPDIR\.." `
+    --vendor "Linkpoint" `
+    --description "Linkpoint Viewer for Windows" `
+    --app-version $Version `
+    --win-per-user-install `
+    --win-shortcut
+if ($LASTEXITCODE -ne 0) {
+    Write-Warning "jpackage installer step failed ($LASTEXITCODE) - shipping the zip only"
+} else {
+    $installer = Get-ChildItem $DistDir -Filter "LinkpointPC-*.exe" | Select-Object -First 1
+    if ($installer) { Write-Host "INSTALLER=$($installer.FullName)" }
+}
+
 $zip = Join-Path $DistDir "linkpoint-pc-app-$Version.zip"
 Compress-Archive -Path (Join-Path $ImageDir "*") -DestinationPath $zip -CompressionLevel Optimal
 $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()

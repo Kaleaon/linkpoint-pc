@@ -81,7 +81,10 @@ jobs:
         run: |
           $v = "${{ steps.ver.outputs.version }}"
           $zip = "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
-          gh release create "v$v" $zip --repo "${{ github.repository }}" --title "Linkpoint PC $v" --notes "Built on GitHub Actions (windows-latest). Download the zip, unzip, run LinkpointPC.exe. Installed copies can also use Check for Updates." --target main
+          $assets = @($zip)
+          $installer = Get-ChildItem "linkpoint-pc\dist" -Filter "LinkpointPC-*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($installer) { $assets += $installer.FullName }
+          gh release create "v$v" $assets --repo "${{ github.repository }}" --title "Linkpoint PC $v" --notes "Built on GitHub Actions (windows-latest). First install: download the LinkpointPC installer .exe and run it (per-user install, no admin needed). Manual path: download the zip, unzip, run LinkpointPC.exe. Installed copies can also use Check for Updates." --target main
 
       - name: Point update.json at the new release
         shell: pwsh
