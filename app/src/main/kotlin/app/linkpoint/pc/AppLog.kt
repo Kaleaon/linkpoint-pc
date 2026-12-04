@@ -69,6 +69,16 @@ object AppLog {
         write("INFO", message, null)
     }
 
+    /**
+     * The last [n] lines of the on-disk log (Grid Console panel,
+     * o4-grid-console-panel-spec.md). Failure-proof like everything
+     * here: any read problem yields an empty list, never a throw.
+     */
+    fun tailLines(n: Int): List<String> = runCatching {
+        if (!file.isFile) emptyList()
+        else file.readLines().takeLast(n.coerceAtLeast(0))
+    }.getOrDefault(emptyList())
+
     fun error(what: String, error: Throwable) {
         runCatching { LpLog.e("pc", what, error) }
         write("ERROR", what, error)

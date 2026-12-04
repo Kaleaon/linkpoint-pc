@@ -385,6 +385,12 @@ class PcDockedSessionWindow(
         "mute_list", "area_search", "blacklist", "animation_override",
         "poser", "photo_tools", "material_editor", "automation",
         "text_mode",
+        // Pass 3 (O4 new-code panels): every remaining registry panel
+        // now has a builder, so the legacy strip is empty in docked
+        // mode. asset_upload joins via its new registry entry.
+        "notices", "teleport", "objects", "parcel", "outfits",
+        "cache", "diagnostics", "offline_grid", "grid_console",
+        "asset_upload",
     )
 
     /**

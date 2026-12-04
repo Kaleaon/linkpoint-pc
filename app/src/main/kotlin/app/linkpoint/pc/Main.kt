@@ -3210,6 +3210,79 @@ class SessionWindow(
         voicePanel = voice
         tabs.addTab("Voice", voice)
 
+        // ---- O4 new-code panels (pass 3) ------------------------------------------
+        // The eight panels that had no docked presence: built once here
+        // and handed to the docked adapter as builders below. Notices
+        // re-parents the Groups tab's notices section (the adapter's
+        // established re-parent pattern); Cache hosts a second
+        // PcCacheSettingsSection over the same manager; the rest are
+        // PcInfoPanel/PcTeleportPanel over live session surfaces.
+        val diagnosticsPanel = PcInfoPanel {
+            val cfg = AppConfig.load()
+            diagnosticsSummaryLines(
+                version = LINKPOINT_PC_VERSION,
+                gridKey = gridKey,
+                regionName = session.region.value?.name ?: "",
+                pendingReports = BugReports.pendingCount(),
+                pendingCrashes = BugReports.pendingCrashCount(),
+                cacheLimitMb = cfg.cacheTotalLimitMb,
+                logFileName = AppLog.file.name,
+                logBytes = runCatching { AppLog.file.length() }.getOrDefault(0L),
+            ) + "Render settings: ${formatRenderSettingsSummary(session.renderSettings.value)}"
+        }
+        val teleportPanelComp = PcTeleportPanel(
+            currentRegion = { session.region.value?.name ?: "" },
+            onTeleport = { dest ->
+                appScope.launch {
+                    runCatching { session.teleport(dest) }
+                        .onFailure { AppLog.error("teleport to $dest failed", it) }
+                }
+            },
+            onTeleportHome = { session.teleportHome() },
+        )
+        val cachePanelComp = JPanel(java.awt.BorderLayout()).also { host ->
+            val section = PcCacheSettingsSection(cacheManager) { msg -> statusLabel.text = msg }
+            val rows = JPanel()
+            rows.layout = javax.swing.BoxLayout(rows, javax.swing.BoxLayout.Y_AXIS)
+            section.addRows({ _, comp -> rows.add(comp) }, 0)
+            section.refreshFromConfig()
+            host.add(rows, java.awt.BorderLayout.CENTER)
+        }
+        val objectsPanel = PcInfoPanel { objectsPanelLines(session.scene.snapshot()) }
+        val parcelPanel = PcInfoPanel {
+            parcelPanelLines(session.parcel.value, session.region.value?.name ?: "")
+        }
+        val outfitsPanel = PcInfoPanel {
+            val inv = session.inventory.value
+            val names = inv.items.values.flatten().associate { it.id to it.name }
+            outfitsPanelLines(session.ownAppearance.wearables.value, inv, names)
+        }
+        val offlineGridPanel = PcInfoPanel {
+            offlineGridLines(
+                gridKey,
+                session.region.value?.name ?: "",
+                session.state.value == app.linkpoint.core.model.ConnectionState.CONNECTED,
+            )
+        }
+        val gridConsolePanel = PcInfoPanel {
+            val cfg = AppConfig.load()
+            gridConsoleLines(
+                diagnostics = diagnosticsSummaryLines(
+                    version = LINKPOINT_PC_VERSION,
+                    gridKey = gridKey,
+                    regionName = session.region.value?.name ?: "",
+                    pendingReports = BugReports.pendingCount(),
+                    pendingCrashes = BugReports.pendingCrashCount(),
+                    cacheLimitMb = cfg.cacheTotalLimitMb,
+                    logFileName = AppLog.file.name,
+                    logBytes = runCatching { AppLog.file.length() }.getOrDefault(0L),
+                ),
+                sessionState = session.state.value.name,
+                capabilityNames = session.capabilities.value.keys.toList(),
+                logTail = AppLog.tailLines(30),
+            )
+        }
+
         // ---- Docked session window (O2) ------------------------------------------
         // When the layout.docked.enabled flag is on, the already-built
         // tab components are handed to PcDockedSessionWindow as builders
@@ -3251,6 +3324,16 @@ class SessionWindow(
                 "text_mode" to { textMode },
                 "camera" to { cameraPanel },
                 "voice" to { voice },
+                // O4 new-code panels (pass 3).
+                "notices" to { noticesPanel },
+                "teleport" to { teleportPanelComp },
+                "cache" to { cachePanelComp },
+                "diagnostics" to { diagnosticsPanel },
+                "objects" to { objectsPanel },
+                "parcel" to { parcelPanel },
+                "outfits" to { outfitsPanel },
+                "offline_grid" to { offlineGridPanel },
+                "grid_console" to { gridConsolePanel },
             )
             if (session.viewerMode.value.mode == ViewerMode.Extended) {
                 builders["chat.im"] = { imTab }
@@ -3269,6 +3352,11 @@ class SessionWindow(
                 "asset_upload" to "Asset Upload", "settings" to "Settings",
                 "automation" to "Automation", "text_mode" to "Text mode",
                 "camera" to "Camera", "voice" to "Voice",
+                "notices" to "Notices", "teleport" to "Teleport",
+                "cache" to "Cache", "diagnostics" to "Diagnostics",
+                "objects" to "Objects", "parcel" to "Parcel",
+                "outfits" to "Outfits", "offline_grid" to "Offline Grid",
+                "grid_console" to "Grid Console",
             )
             var initialState = PcDockedSessionWindow.loadLayoutState(
                 AppConfig.load().layoutKey,

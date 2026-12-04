@@ -192,10 +192,14 @@ object LpLayoutModel {
         sideDef("transactions", "3040", "TRANSACTIONS", LpDockSlot.FLOATING, false),
         sideDef("search", "4020", "SEARCH", LpDockSlot.FLOATING, false),
         sideDef("settings", "4030", "SETTINGS", LpDockSlot.FLOATING, false),
-        sideDef("cache", "5010", "CACHE", LpDockSlot.HIDDEN, false),
-        sideDef("diagnostics", "5020", "DIAGNOSTICS", LpDockSlot.HIDDEN, false),
-        sideDef("offline_grid", "5030", "OFFLINE GRID", LpDockSlot.HIDDEN, false),
-        sideDef("grid_console", "5040", "GRID CONSOLE", LpDockSlot.HIDDEN, false),
+        // Pass 3 (O4 new-code panels): default FLOATING, not HIDDEN —
+        // same reasoning as mute_list in pass 2: a HIDDEN default made
+        // openPanel a no-op, so these panels could never be raised
+        // from the PANELS launcher once their builders landed.
+        sideDef("cache", "5010", "CACHE", LpDockSlot.FLOATING, false),
+        sideDef("diagnostics", "5020", "DIAGNOSTICS", LpDockSlot.FLOATING, false),
+        sideDef("offline_grid", "5030", "OFFLINE GRID", LpDockSlot.FLOATING, false),
+        sideDef("grid_console", "5040", "GRID CONSOLE", LpDockSlot.FLOATING, false),
         // Bridge extras (spec §4.3): no design screen, code stays null.
         extraDef("area_search", "AREA SEARCH"),
         extraDef("blacklist", "BLACKLIST"),
@@ -208,6 +212,13 @@ object LpLayoutModel {
         extraDef("camera", "CAMERA"),
         extraDef("voice", "VOICE"),
         extraDef("offers", "OFFERS"),
+        // Pass 3 registry decision (was: asset_upload had a builder
+        // but NO registry entry, so it could never migrate — the
+        // registry was pinned at 32 by V-O1-4). Resolution: register
+        // it as bridge extra #12 (entry 33), codeless like every
+        // extra; V-O1-10's pin is updated to match, with this note as
+        // the spec record. No design screen is claimed for it.
+        extraDef("asset_upload", "ASSET UPLOAD"),
     )
 
     /** Registry lookup by id. */

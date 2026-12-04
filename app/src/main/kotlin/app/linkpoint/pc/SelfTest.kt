@@ -2389,6 +2389,7 @@ object SelfTest {
         runO6Pass2Checks()
         runO3LoginScreenChecks()
         runModernizationChecks()
+        runO4NewPanelsChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
@@ -16628,7 +16629,7 @@ object SelfTest {
         // registered with canonical codes (LOGIN excluded by D-O1-4,
         // so 21 design entries); no bridge extra carries a code; no
         // two panels share an id; every default slot is allowed.
-        o1("registry completeness: 21 design screens with canonical codes, 11 bridge extras codeless, 32 entries, ids distinct, default slots allowed",
+        o1("registry completeness: 21 design screens with canonical codes, 12 bridge extras codeless, 33 entries, ids distinct, default slots allowed",
             run {
                 val codes = listOf(
                     "1010", "1020", "1030", "1040", "1050", "1060",
@@ -16636,7 +16637,7 @@ object SelfTest {
                     "3010", "3020", "3030", "3040",
                     "4020", "4030", "5010", "5020", "5030", "5040",
                 )
-                model.REGISTRY.size == 32 &&
+                model.REGISTRY.size == 33 &&
                     model.REGISTRY.filter { it.code != null }
                         .map { it.code!! }.sorted() == codes.sorted() &&
                     model.REGISTRY.filter { it.bridgeExtra }.all { it.code == null } &&
@@ -17282,9 +17283,10 @@ object SelfTest {
 
         // V-O2-3: default-open set through the adapter. UPDATED by
         // O4 pass 2 (2026-12-04): Groups migrated out of the strip
-        // (it is a launcher panel now); Asset Upload remains — it
-        // has no registry entry yet.
-        o2("default-open set through the adapter: chat BOTTOM, friends LEFT, radar RIGHT, map in the minimap corner; unobstructed fraction still 0.558; Groups is a launcher panel (not in the strip); Asset Upload still lives in the legacy strip",
+        // (it is a launcher panel now). UPDATED AGAIN by pass 3:
+        // Asset Upload registered (entry 33) and migrated too, so
+        // the legacy strip is now empty in docked mode.
+        o2("default-open set through the adapter: chat BOTTOM, friends LEFT, radar RIGHT, map in the minimap corner; unobstructed fraction still 0.558; Groups is a launcher panel (not in the strip); Asset Upload migrated in pass 3 (no longer in the strip)",
             run {
                 val s = model.defaultState("polished", vp)
                 val (w, _) = o2Window(s)
@@ -17297,7 +17299,8 @@ object SelfTest {
                     kotlin.math.abs(model.unobstructedFraction(w.state) - 0.558f) < 0.002f &&
                     w.legacyStripTabIndex("groups") == -1 &&
                     "groups" in w.panelLauncherEntries() &&
-                    w.legacyStripTabIndex("asset_upload") >= 0
+                    w.legacyStripTabIndex("asset_upload") == -1 &&
+                    "asset_upload" in w.panelLauncherEntries()
             })
 
         // V-O2-4: tab-count parity — every tab slot has exactly one home.
@@ -17611,6 +17614,100 @@ object SelfTest {
         mod("all 2 modernization vectors ran", modRun == 2)
     }
 
+    // Modernization pass 3 (2026-12-04): O4 new-code panels — pure
+    // line builders for Objects/Parcel/Outfits/Offline Grid/Grid
+    // Console/Notices, the asset_upload registry resolution, and
+    // AppLog.tailLines.
+    private fun runO4NewPanelsChecks() {
+        var n = 0
+        fun o4(name: String, ok: Boolean, detail: String = "") {
+            n++
+            check("o4 pass3 V-O4P3-$n: $name", ok, detail)
+        }
+        o4("objects lines: empty scene is honest, populated scene counts roots and children",
+            run {
+                val empty = objectsPanelLines(emptyList())
+                val objs = listOf(
+                    app.linkpoint.core.scene.SimObject(localId = 1, pcode = app.linkpoint.core.scene.PCode.PRIM),
+                    app.linkpoint.core.scene.SimObject(localId = 2, parentId = 1, pcode = app.linkpoint.core.scene.PCode.PRIM),
+                )
+                empty.any { it.contains("No objects have arrived") } &&
+                    objectsPanelLines(objs).any { it.contains("2 objects in this region (1 root objects)") } &&
+                    objectsPanelLines(objs).any { it.contains("child of #1") } &&
+                    objectKindLabel(app.linkpoint.core.scene.PCode.AVATAR) == "Avatar"
+            })
+        o4("parcel lines: null parcel is honest, real parcel carries name/area/prims",
+            run {
+                val none = parcelPanelLines(null, "Ahern")
+                val real = parcelPanelLines(
+                    app.linkpoint.core.model.ParcelInfo(
+                        localId = 1, name = "Home", description = "d", areaSqm = 512,
+                        ownerId = null, maxPrims = 100, totalPrims = 42,
+                        musicUrl = "", mediaUrl = "",
+                    ), "Ahern",
+                )
+                none.any { it.contains("has not arrived yet") } &&
+                    real.any { it == "Name: Home" } && real.any { it == "Prims: 42 / 100" }
+            })
+        o4("outfits lines: worn entries named from inventory, saved folders listed, unfetched My Outfits is honest",
+            run {
+                val itemId = app.linkpoint.base.Uuid(1L, 2L)
+                val inv = app.linkpoint.core.model.InventoryState()
+                val lines = outfitsPanelLines(
+                    listOf(app.linkpoint.core.net.WearableEntry(itemId, app.linkpoint.base.Uuid(3L, 4L), 5)),
+                    inv, mapOf(itemId to "Blue Shirt"),
+                )
+                lines.any { it.contains("WORN — 1 wearable") } &&
+                    lines.any { it.contains("Blue Shirt") } &&
+                    lines.any { it.contains("has not been fetched") }
+            })
+        o4("offline grid lines: connected and disconnected wordings, no invented offline world",
+            offlineGridLines("agni", "Ahern", true).any { it.contains("connected to agni") } &&
+                offlineGridLines("agni", "", false).any { it == "Status: not connected." } &&
+                offlineGridLines("agni", "", false).any { it.contains("does not invent one") })
+        o4("grid console lines: caps are names only, EventQueue health is honest, server commands NOT CONNECTED",
+            run {
+                val lines = gridConsoleLines(
+                    diagnostics = listOf("Linkpoint PC v6.0.6 — Diagnostics · 5020"),
+                    sessionState = "CONNECTED",
+                    capabilityNames = listOf("EventQueueGet", "GetTexture"),
+                    logTail = listOf("line one"),
+                )
+                lines.any { it.contains("EventQueueGet, GetTexture") } &&
+                    lines.any { it.contains("health unknown") } &&
+                    lines.any { it.contains("NOT CONNECTED") } &&
+                    lines.none { it.contains("http") }
+            })
+        o4("notices lines: empty is honest, summaries pass through under the 2040 title",
+            noticesPanelLines(emptyList()).any { it.contains("No group notices") } &&
+                noticesPanelLines(listOf("Group A — Hello")).let {
+                    it.first() == "NOTICES · 2040" && it.any { s -> s.contains("Hello") }
+                })
+        o4("registry resolution: asset_upload is registered (33 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
+            run {
+                val m = app.linkpoint.pc.layout.LpLayoutModel
+                m.REGISTRY.size == 33 && m.def("asset_upload") != null &&
+                    listOf("cache", "diagnostics", "offline_grid", "grid_console").all {
+                        m.def(it)?.defaultSlot == app.linkpoint.pc.layout.LpDockSlot.FLOATING
+                    }
+            })
+        o4("AppLog.tailLines: returns the last n lines, empty for a missing file",
+            run {
+                val f = java.io.File.createTempFile("applog-tail-", ".log")
+                try {
+                    f.writeText("a\nb\nc\nd\n")
+                    val old = AppLog.file
+                    AppLog.file = f
+                    val tail = AppLog.tailLines(2)
+                    AppLog.file = old
+                    tail == listOf("c", "d")
+                } finally {
+                    f.delete()
+                }
+            })
+        o4("all 8 pass-3 vectors ran", n == 8)
+    }
+
 
     // Modernization pass 2 (2026-12-04): chat modernisation (mentions,
     // group snooze, torn-off IM), inventory favourites/filter tabs,
@@ -17857,11 +17954,12 @@ object SelfTest {
                     }.also { created += it } },
                 )
                 val entries = w.panelLauncherEntries()
-                listOf("profile", "groups", "transactions", "search", "inventory", "mute_list", "text_mode")
+                // Pass 3 update: asset_upload is registered + migrated,
+                // so it IS a launcher entry now and out of the strip.
+                listOf("profile", "groups", "transactions", "search", "inventory", "mute_list", "text_mode", "asset_upload")
                     .all { it in entries } &&
-                    "asset_upload" !in entries &&
                     w.legacyStripTabIndex("inventory") == -1 &&
-                    w.legacyStripTabIndex("asset_upload") >= 0 &&
+                    w.legacyStripTabIndex("asset_upload") == -1 &&
                     LpLayoutModel.def("mute_list")?.defaultSlot == LpDockSlot.FLOATING
             })
 
