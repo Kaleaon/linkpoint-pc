@@ -593,6 +593,11 @@ class LoginWindow(private val pendingSlurl: String? = null) {
         // on failure — never blocks login, never runs before the
         // window exists.
         updateController.checkAuto(frame)
+        // O6 (pass 2): first-run marker + kept-copy rollback evaluation
+        // — the same login-show point, after the window exists. Writes
+        // this version's marker; offers rollback only when a pending
+        // update never verified and a different version is running.
+        runCatching { updateController.handleFirstRunAndRollback(frame) }
         // Post-crash popup (PR #20, mirror cycle 84, M4): evaluated
         // ONCE per launch, after the frame is visible — never while a
         // login is in flight (isLoginWorking is false here by

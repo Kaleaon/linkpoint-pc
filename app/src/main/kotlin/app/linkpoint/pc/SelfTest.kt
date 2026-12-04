@@ -2386,6 +2386,7 @@ object SelfTest {
         runO5LayoutPackSwitchChecks()
         runO7ZenPersistenceChecks()
         runPass2Checks()
+        runO6Pass2Checks()
         runO3LoginScreenChecks()
         runModernizationChecks()
 
@@ -17616,6 +17617,45 @@ object SelfTest {
     // minimap range rings + camera wedge, adaptive quality, whole-UI
     // font scaling, O4 launcher migrations. Pure logic throughout —
     // no windows shown, no network.
+
+    // O6 pass 2: first-run marker, kept-copy retention, rollback decision.
+    private fun runO6Pass2Checks() {
+        var o6Run = 0
+        fun o6(name: String, ok: Boolean, detail: String = "") {
+            o6Run++
+            check("o6 pass2 V-O6P2-$o6Run: $name", ok, detail)
+        }
+        o6("rollback decision: no pending record is NONE; running the pending version is VERIFY (first launch always attempted)",
+            rollbackDecision("6.0.6", null, false) == PcRollbackDecision.NONE &&
+                rollbackDecision("6.0.6", "6.0.6", false) == PcRollbackDecision.VERIFY)
+        o6("rollback decision: a different running version with an unverified pending update is OFFER_ROLLBACK; a verified pending is NONE",
+            rollbackDecision("6.0.5", "6.0.6", false) == PcRollbackDecision.OFFER_ROLLBACK &&
+                rollbackDecision("6.0.5", "6.0.6", true) == PcRollbackDecision.NONE)
+        o6("first-run marker: absent before write, present after, per-version; pending record round-trips and clears",
+            run {
+                val dir = java.io.File.createTempFile("o6-marker-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val before = !PcFirstRunMarker.isVerified(dir, "6.0.6")
+                    PcFirstRunMarker.write(dir, "6.0.6")
+                    val after = PcFirstRunMarker.isVerified(dir, "6.0.6") && !PcFirstRunMarker.isVerified(dir, "6.0.7")
+                    AtomicFiles.writeText(java.io.File(dir, PcPendingUpdate.FILE_NAME), "6.0.6\n")
+                    val read = PcPendingUpdate.read(dir) == "6.0.6"
+                    PcPendingUpdate.clear(dir)
+                    before && after && read && PcPendingUpdate.read(dir) == null
+                } finally { dir.deleteRecursively() }
+            })
+        o6("apply script: with a new version it keeps the zip as the previous copy and writes the pending record; the 3-arg form keeps the zip too (retention is unconditional)",
+            run {
+                val withVersion = Updater.applyScriptText(4242, "update-staging", "linkpoint-update-6.0.6.zip", "6.0.6")
+                val plain = Updater.applyScriptText(4242, "update-staging", "linkpoint-update-6.0.6.zip")
+                withVersion.contains("move /Y \"linkpoint-update-6.0.6.zip\" \"linkpoint-previous-update.zip\"") &&
+                    withVersion.contains("echo 6.0.6> \"linkpoint-pending-update.txt\"") &&
+                    !withVersion.contains("del /F /Q \"linkpoint-update-6.0.6.zip\"") &&
+                    plain.contains("linkpoint-previous-update.zip")
+            })
+        o6("all 4 o6 pass-2 vectors ran", o6Run == 4)
+    }
+
     private fun runPass2Checks() {
         var p2Run = 0
         fun p2(name: String, ok: Boolean, detail: String = "") {

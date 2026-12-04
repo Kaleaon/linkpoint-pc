@@ -265,7 +265,7 @@ object Updater {
      *    for inspection instead of cleaning up the evidence;
      *  - only cleans up and self-deletes after a verified copy.
      */
-    fun applyScriptText(pid: Long, stagingDirName: String, zipName: String): String = buildString {
+    fun applyScriptText(pid: Long, stagingDirName: String, zipName: String, newVersion: String? = null): String = buildString {
         appendLine("@echo off")
         appendLine("setlocal")
         appendLine("cd /d \"%~dp0\"")
@@ -300,7 +300,17 @@ object Updater {
         appendLine(":copied")
         appendLine("echo [%DATE% %TIME%] apply-update: copy complete on attempt %TRIES%; cleaning up and relaunching >> \"%LOG%\"")
         appendLine("rmdir /S /Q \"$stagingDirName\"")
-        appendLine("del /F /Q \"$zipName\" 2>nul")
+        // O6 (D-O6-6, pass 2): the downloaded zip is KEPT, not
+        // deleted — it becomes the previous version's staged artifact
+        // (linkpoint-previous-update.zip) until the new version's
+        // first successful launch writes its first-run marker. The
+        // pending-update file names the version that must verify
+        // itself; PcUpdateController.handleFirstRunAndRollback owns
+        // the marker/rollback decisions on the next launches.
+        appendLine("move /Y \"$zipName\" \"${PcPendingUpdate.KEPT_ZIP_NAME}\" >nul 2>&1")
+        if (newVersion != null) {
+            appendLine("echo $newVersion> \"${PcPendingUpdate.FILE_NAME}\"")
+        }
         // 6.0.4: releases are built on GitHub Actions and ship a real
         // LinkpointPC.exe (jpackage app-image) next to the .bat — prefer
         // the exe, fall back to the bat for older zip-only installs.
@@ -507,6 +517,99 @@ class PcUpdateController(
      * path). A release with no digest is refused here, before any
      * download — nothing is applied from an unverified download.
      */
+    /**
+     * O6 first-run marker + rollback (D-O6-6, pass 2), called once at
+     * login-window show (the same point as [checkAuto]). The workable
+     * in-app shape under the jpackage launcher (which cannot run
+     * pre-launch logic — spec §8.2's honest limit): the app itself
+     * evaluates the pending-update state the apply script left behind.
+     * - The pending version IS running: it reached the login window,
+     *   so it verifies itself — write its marker, clear the pending
+     *   file, delete the kept previous zip (retention ends).
+     * - A DIFFERENT version is running and the pending one never
+     *   verified: the update did not start cleanly — offer rollback
+     *   to the kept zip. Never automatic, never on the new version's
+     *   first launch (that launch is this code running AS the pending
+     *   version, which is the VERIFY arm).
+     */
+    fun handleFirstRunAndRollback(owner: java.awt.Component?) {
+        val dir = File(System.getProperty("user.dir") ?: ".")
+        val pending = PcPendingUpdate.read(dir)
+        if (pending == null) {
+            PcFirstRunMarker.write(dir, LINKPOINT_PC_VERSION)
+            return
+        }
+        val verified = PcFirstRunMarker.isVerified(dir, pending)
+        when (rollbackDecision(LINKPOINT_PC_VERSION, pending, verified)) {
+            PcRollbackDecision.VERIFY -> {
+                PcFirstRunMarker.write(dir, pending)
+                PcPendingUpdate.clear(dir)
+                File(dir, PcPendingUpdate.KEPT_ZIP_NAME).delete()
+                AppLog.info("update $pending verified on first run; kept previous copy released")
+            }
+            PcRollbackDecision.OFFER_ROLLBACK -> {
+                val kept = File(dir, PcPendingUpdate.KEPT_ZIP_NAME)
+                AppLog.info("update $pending never verified; running $LINKPOINT_PC_VERSION with its kept copy ${if (kept.isFile) "present" else "MISSING"}")
+                if (!kept.isFile) {
+                    PcPendingUpdate.clear(dir)
+                    return
+                }
+                val choice = JOptionPane.showOptionDialog(
+                    owner,
+                    "Linkpoint $pending was installed but never started cleanly.\n" +
+                        "You are running $LINKPOINT_PC_VERSION. Roll back to the kept copy of the previous version?",
+                    "Update did not start", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE,
+                    null, arrayOf("Roll back", "Keep current"), "Keep current",
+                )
+                if (choice == JOptionPane.YES_OPTION) {
+                    rollbackToKeptCopy(owner, dir, kept)
+                } else {
+                    PcPendingUpdate.clear(dir)
+                    AppLog.info("rollback declined by the user; pending-update record cleared, kept copy left in place")
+                }
+            }
+            PcRollbackDecision.NONE -> Unit
+        }
+    }
+
+    /** Re-apply the kept previous zip through the same handover as an update. */
+    private fun rollbackToKeptCopy(owner: java.awt.Component?, dir: File, keptZip: File) {
+        val stagingDir = File(dir, "update-staging")
+        Thread {
+            val ok = Updater.extractZip(keptZip, stagingDir)
+            SwingUtilities.invokeLater {
+                if (!ok) {
+                    JOptionPane.showMessageDialog(
+                        owner,
+                        "The kept copy could not be unpacked — nothing was changed. See linkpoint-pc.log.",
+                        "Rollback failed", JOptionPane.ERROR_MESSAGE,
+                    )
+                    return@invokeLater
+                }
+                val script = File(dir, "apply-update.bat")
+                AtomicFiles.writeText(script, Updater.applyScriptText(ProcessHandle.current().pid(), stagingDir.name, keptZip.name))
+                val launched = try {
+                    ProcessBuilder("cmd", "/c", "apply-update.bat").directory(dir).start()
+                    true
+                } catch (e: Exception) {
+                    AppLog.error("rollback: apply-update.bat could not be launched", e)
+                    false
+                }
+                if (launched) {
+                    PcPendingUpdate.clear(dir)
+                    AppLog.info("rollback to the kept copy launched; exiting so it can swap the files")
+                    kotlin.system.exitProcess(0)
+                } else {
+                    JOptionPane.showMessageDialog(
+                        owner,
+                        "The rollback script could not be started — nothing was changed.",
+                        "Rollback not applied", JOptionPane.ERROR_MESSAGE,
+                    )
+                }
+            }
+        }.apply { isDaemon = true; name = "linkpoint-update-rollback" }.start()
+    }
+
     fun downloadRelease(owner: java.awt.Component?, release: PcReleaseInfo) {
         if (busy()) return
         val info = release.toUpdateInfo()
@@ -614,7 +717,7 @@ private fun downloadAndApply(
             } else {
                 val script = File(installDir, "apply-update.bat")
                 AtomicFiles.writeText(script,
-                    Updater.applyScriptText(ProcessHandle.current().pid(), stagingDir.name, zipFile.name),
+                    Updater.applyScriptText(ProcessHandle.current().pid(), stagingDir.name, zipFile.name, info.version),
                 )
                 AppLog.info("update ${info.version} staged; handing over to apply-update.bat")
                 JOptionPane.showMessageDialog(
@@ -656,3 +759,54 @@ private fun downloadAndApply(
     }.apply { isDaemon = true; name = "linkpoint-update-download" }.start()
     dialog.isVisible = true
 }
+
+// ---- O6 first-run marker + kept-copy rollback (D-O6-6, pass 2) ---------------
+//
+// Spec: hidden_files/o6-self-updating-exe-spec.md §8.2. Semantics pinned
+// there, filename chosen here: the marker is
+// `linkpoint-first-run-<version>.marker` in the install dir, written at
+// login-window show. The jpackage launcher cannot run pre-launch logic,
+// so the check lives in the app (PcUpdateController.handleFirstRunAndRollback)
+// and in the apply script (which leaves the pending-update record and
+// keeps the previous zip instead of deleting it).
+
+/** The first-run marker: a version's claim "I launched far enough to show login". */
+object PcFirstRunMarker {
+    fun fileName(version: String): String = "linkpoint-first-run-$version.marker"
+    fun markerFile(dir: File, version: String): File = File(dir, fileName(version))
+    fun isVerified(dir: File, version: String): Boolean = markerFile(dir, version).isFile
+    fun write(dir: File, version: String): Boolean =
+        AtomicFiles.writeText(markerFile(dir, version), version + "\n")
+}
+
+/** The pending-update record the apply script leaves for the new version. */
+object PcPendingUpdate {
+    const val FILE_NAME: String = "linkpoint-pending-update.txt"
+    /** The kept previous version's staged artifact (one extra zip, ~the release size). */
+    const val KEPT_ZIP_NAME: String = "linkpoint-previous-update.zip"
+
+    fun read(dir: File): String? =
+        runCatching { File(dir, FILE_NAME).takeIf { it.isFile }?.readText()?.trim()?.ifBlank { null } }
+            .getOrNull()
+
+    fun clear(dir: File) {
+        runCatching { File(dir, FILE_NAME).delete() }
+    }
+}
+
+enum class PcRollbackDecision { NONE, VERIFY, OFFER_ROLLBACK }
+
+/**
+ * The rollback decision, pure (spec §8.2): the FIRST launch of a new
+ * version is always attempted — running AS the pending version is
+ * VERIFY, never a rollback offer. A rollback is offered only when a
+ * different version is running, a pending record exists, and that
+ * pending version never wrote its marker.
+ */
+fun rollbackDecision(runningVersion: String, pendingVersion: String?, pendingVerified: Boolean): PcRollbackDecision =
+    when {
+        pendingVersion == null -> PcRollbackDecision.NONE
+        pendingVersion == runningVersion -> PcRollbackDecision.VERIFY
+        pendingVerified -> PcRollbackDecision.NONE
+        else -> PcRollbackDecision.OFFER_ROLLBACK
+    }
