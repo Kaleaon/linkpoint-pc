@@ -298,6 +298,39 @@ class SceneRenderer(
      */
     private val refractionPass = PcRefractionPass()
     /**
+     * Per-eye refraction passes (mirror cycle 119, Android e5839404):
+     * the bridge equivalent of the trunk `WorldRenderer`'s
+     * `refractionPassLeft` / `refractionPassRight` — one
+     * [PcRefractionPass] per eye of the stereoscopic preview, each
+     * rendering the behind-water scene from its eye's pose into its
+     * own target at half the eye viewport, so the water in each half
+     * samples the scene from its own eye instead of the last
+     * mono-pass texture. Same class and lifecycle as the mono pass
+     * (the trunk shares the mono pass's scene and camera — the pass
+     * reads whatever pose the shared camera holds when it renders;
+     * the bridge passes are pure models with no scene/camera, so the
+     * sharing is vacuous here and the lifecycle is what is mirrored).
+     * Resized in [frame] to the eye viewports (width/2 and
+     * width-width/2), rendered + bound per eye through the seams
+     * below, destroyed with the mono pass when the GL half wires
+     * teardown. The cubemap capture has no per-eye pass and keeps
+     * sampling the mono texture. No GL target yet
+     * ([PcRefractionPass.hasGlTarget] is false), so they render
+     * nothing and no pixel changes from these fields alone. The
+     * WinUI 3 stereo half is spec-only (see
+     * [PcStereoRefractionBind]) — the bridge `frame()` stays mono
+     * and no second stereo path is built here.
+     */
+    private val refractionPassLeft = PcRefractionPass()
+    private val refractionPassRight = PcRefractionPass()
+    /**
+     * Per-eye bind state (mirror cycle 119): the decision half of
+     * the stereo-branch binds — which eye (if any) is bound and
+     * whether stereo ran since the last mono restore. The renderer
+     * applies its decisions through [bindWaterRefractionMap].
+     */
+    private val stereoRefractionBind = PcStereoRefractionBind()
+    /**
      * Killer Frost water prims, displacer cuts (mirror cycle 89): the
      * cut geometry per displacer prim, built in [refreshWaterPrimPlans]
      * from the same mesh the plan used, keyed by local id and pruned
@@ -1530,6 +1563,36 @@ class SceneRenderer(
     fun refractionPassTargetSize(): Pair<Int, Int> =
         refractionPass.targetWidth to refractionPass.targetHeight
 
+    /**
+     * The left eye's refraction pass, resized to its eye viewport
+     * (mirror cycle 119, Android e5839404): the trunk's
+     * `refractionPassLeft.resize(width / 2, height)` in
+     * `surfaceChanged` — the pass halves internally, so the target
+     * is half the eye viewport, at the stereo aspect (halfW /
+     * height) the camera is projected with. No-op once sized.
+     */
+    fun refractionPassLeftResize(width: Int, height: Int): Boolean =
+        refractionPassLeft.resize(width, height)
+
+    /** The left eye pass's current target size, for the status line / SelfTest. */
+    fun refractionPassLeftTargetSize(): Pair<Int, Int> =
+        refractionPassLeft.targetWidth to refractionPassLeft.targetHeight
+
+    /**
+     * The right eye's refraction pass, resized to its eye viewport
+     * (mirror cycle 119): the trunk's
+     * `refractionPassRight.resize(width - width / 2, height)` — the
+     * remainder half, so the two eye viewports always sum to the
+     * full width (odd widths give the right eye the extra pixel).
+     * No-op once sized.
+     */
+    fun refractionPassRightResize(width: Int, height: Int): Boolean =
+        refractionPassRight.resize(width, height)
+
+    /** The right eye pass's current target size, for the status line / SelfTest. */
+    fun refractionPassRightTargetSize(): Pair<Int, Int> =
+        refractionPassRight.targetWidth to refractionPassRight.targetHeight
+
     fun frame(session: ViewerSession, camera: OrbitCamera, width: Int, height: Int) {
         if (!glReady || width <= 0 || height <= 0) return
         // Render settings (mirror cycle 116): resolve this frame's
@@ -1584,6 +1647,19 @@ class SceneRenderer(
         // `uUseRefraction`), but the gate stays 0 until the GL half
         // creates a real target.
         refractionPassResize(width, height)
+        // Per-eye refraction passes (mirror cycle 119, Android
+        // e5839404): the trunk's `surfaceChanged` eye resizes — each
+        // eye pass at its eye viewport (width/2 and width-width/2, so
+        // the halves sum to the full width and the right eye takes the
+        // extra pixel on odd widths). The passes halve internally, so
+        // each eye target is half its eye viewport — the same half-res
+        // rule as the mono pass, at the stereo aspect the camera is
+        // projected with. No-op once sized; the passes are ready
+        // whenever the mono pass is, so the stereo branch never binds
+        // a null eye texture. Today they render nothing (no GL target
+        // yet), so these calls cost size comparisons and no pixels.
+        refractionPassLeftResize(width / 2, height)
+        refractionPassRightResize(width - width / 2, height)
         GL11.glClearColor(horizon[0].toFloat(), horizon[1].toFloat(), horizon[2].toFloat(), 1f)
         GL11.glClear(GL11.GL_COLOR_BUFFER_BIT or GL11.GL_DEPTH_BUFFER_BIT)
 
@@ -1656,9 +1732,12 @@ class SceneRenderer(
         // region water and every prim-water instance in the same sync.
         // Null until the GL half lands (the pass has no target yet), so
         // both binds resolve no-change and the `uUseRefraction` guard
-        // stays 0.
-        syncWaterPrimRefractionMap(refractionPass.textureId)
-        syncRegionWaterRefractionMap(refractionPass.textureId)
+        // stays 0. Leaving stereo restores the mono texture first
+        // (mirror cycle 119 — see [restoreMonoRefractionMap]); the
+        // mono sync that follows is then a no-change through the
+        // identity gate when the restore already bound it.
+        restoreMonoRefractionMap()
+        bindWaterRefractionMap(refractionPass.textureId)
         reflectionsManager.destroyRetired(LwjglCubemapGl)
         // Punctual lights (E-3, non-deferred): the bridge renderer is the
         // forward path, so the non-deferred cap (closest 6) and the
@@ -2197,6 +2276,87 @@ class SceneRenderer(
      * half's job; until it lands this records the decision without
      * touching any program state.
      */
+    /**
+     * Bind one refraction texture to the region water and every
+     * prim-water instance (mirror cycle 119, Android e5839404 — the
+     * trunk's new `bindWaterRefractionMap`): the single call site
+     * that owns the pair, so the mono sync in [frame], the per-eye
+     * binds below, and the mono restore all go through one place.
+     * Both holders identity-gate, so re-binding the texture already
+     * applied is a no-op, and binding the left eye then the right eye
+     * in one frame applies each in turn. A null texture binds the
+     * white placeholder with `uUseRefraction` 0 (the holders' policy)
+     * — the eye seams never pass null, but the mono-restore bind may,
+     * before the first resize.
+     */
+    private fun bindWaterRefractionMap(textureId: Int?) {
+        syncWaterPrimRefractionMap(textureId)
+        syncRegionWaterRefractionMap(textureId)
+    }
+
+    /**
+     * Bind the left eye's refraction texture before that eye's main
+     * render (mirror cycle 119): the trunk `doFrame` stereo branch —
+     * the eye pass renders first (from the pose the shared camera
+     * holds), then the matching texture is bound to the region water
+     * and every prim-water instance. The bind lands after `update()`
+     * and before the eye's main render, so it wins over the mono bind
+     * the sync applies for this frame. Returns true when a bind was
+     * issued; false when the eye texture is null (pass not yet
+     * resized / no GL target yet) — the current bind is left alone
+     * instead of switching refraction off for that eye (D119-2).
+     * The stereo path is recorded either way (D119-3). Called by the
+     * stereo caller (the WinUI 3 shell drives the per-eye renders —
+     * spec-only here); the bridge `frame()` stays mono.
+     */
+    fun bindLeftEyeRefractionMap(): Boolean {
+        refractionPassLeft.render()
+        if (!stereoRefractionBind.bindEye(PcRefractionEye.LEFT, refractionPassLeft.textureId)) return false
+        bindWaterRefractionMap(refractionPassLeft.textureId)
+        return true
+    }
+
+    /**
+     * Bind the right eye's refraction texture before that eye's main
+     * render (mirror cycle 119): the trunk `doFrame` stereo branch,
+     * right half — same shape as [bindLeftEyeRefractionMap], after
+     * the left eye's bind in the same frame. Returns true when a bind
+     * was issued, false when the eye texture is null (bind left
+     * alone).
+     */
+    fun bindRightEyeRefractionMap(): Boolean {
+        refractionPassRight.render()
+        if (!stereoRefractionBind.bindEye(PcRefractionEye.RIGHT, refractionPassRight.textureId)) return false
+        bindWaterRefractionMap(refractionPassRight.textureId)
+        return true
+    }
+
+    /**
+     * Restore the mono refraction texture on leaving stereo (mirror
+     * cycle 119): the trunk `doFrame` mono branch — the water
+     * materials still hold the right-eye texture, so the mono texture
+     * is restored now instead of waiting for the next sync. Returns
+     * true when a restore bind was issued (exactly once per stereo
+     * exit), false when stereo never ran or mono was already
+     * restored. Called from [frame]'s mono sync; the stereo caller
+     * may also call it directly on exiting the preview. In the bridge
+     * the mono sync is per-frame (not the trunk's ~1/s), so the
+     * restore is immediate by construction — the rule is pinned here
+     * and the flag is cleared, and the sync that follows is a
+     * no-change through the identity gate.
+     */
+    fun restoreMonoRefractionMap(): Boolean {
+        if (!stereoRefractionBind.restoreMono()) return false
+        bindWaterRefractionMap(refractionPass.textureId)
+        return true
+    }
+
+    /** True once a stereo eye bind seam has run and mono has not been restored (status line / SelfTest). */
+    fun stereoRefractionApplied(): Boolean = stereoRefractionBind.lastStereoApplied
+
+    /** Which eye's refraction texture is currently bound, or null when the mono texture (or nothing) is bound. */
+    fun stereoRefractionBoundEye(): PcRefractionEye? = stereoRefractionBind.boundEye
+
     private fun syncWaterPrimRefractionMap(textureId: Int?) {
         val bind = primWaterRefractionBind.bind(textureId)
         if (bind.changed) {
@@ -4072,9 +4232,11 @@ void main() {
     // sample is double-tone-mapped through the main view; and the
     // transparent blend still composites the live framebuffer behind the
     // surface under the sampled colour, so a faint un-offset ghost remains
-    // at low opacity. The stereoscopic preview has no refraction pass and
-    // samples the last mono-pass texture there (per-eye pass is a
-    // follow-up).
+    // at low opacity. (The third cycle-118 point — the stereoscopic
+    // preview sampling the last mono-pass texture — is CLOSED by mirror
+    // cycle 119: the bridge owns one refraction pass per eye, bound
+    // before that eye's main render; the cubemap capture still samples
+    // the mono texture, by design.)
     if (uUseRefraction > 0.5) {
         vec2 refractUv = gl_FragCoord.xy / uViewportSize;
         vec2 offsetDir = n.xy;

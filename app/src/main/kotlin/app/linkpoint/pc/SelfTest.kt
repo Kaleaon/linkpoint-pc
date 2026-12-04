@@ -2353,6 +2353,7 @@ object SelfTest {
         runMirrorCycle112RefractionChecks()
         runMirrorCycle117RenderTargetChecks()
         runMirrorCycle118RefractionChecks()
+        runMirrorCycle119PerEyeRefractionChecks()
         runMirrorCycle115PresetGroupChecks()
         runMirrorCycle116RenderSettingsChecks()
 
@@ -16296,6 +16297,201 @@ object SelfTest {
 
         // c118-20: the whole vector set ran (c84 V20 pattern).
         c118("all 19 refraction vectors ran", c118Run == 19)
+    }
+
+    private fun runMirrorCycle119PerEyeRefractionChecks() {
+        var c119Run = 0
+        fun c119(name: String, ok: Boolean, detail: String = "") {
+            c119Run++
+            check("water per-eye refraction c119-$c119Run: $name", ok, detail)
+        }
+        // ---- Per-eye refraction pass (Android e5839404) — the stereo
+        // preview no longer samples the last mono-pass texture: the
+        // renderer owns one refraction pass per eye, each resized to
+        // its eye viewport and bound before that eye's main render.
+        // The trunk's frame-loop wiring lands 1:1 as the renderer
+        // seams (eye resize split, per-eye bind, mono restore) + the
+        // pure state machine (PcStereoRefractionBind, the trunk
+        // `lastStereoApplied` + `bindWaterRefractionMap` rules).
+        // Same 64 KB reason for a separate function.
+        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+
+        // c119-1: eye-viewport split (trunk: surfaceChanged resizes
+        // left to width/2, right to width-width/2; the pass halves
+        // internally, so each eye target is half its eye viewport).
+        // 800x600 -> both eyes (200,300); 803x600 -> left (200,300),
+        // right (201,300) — the right eye takes the extra pixel, and
+        // the two eye viewports sum to the full width.
+        run {
+            val r = renderer()
+            r.refractionPassLeftResize(800 / 2, 600)
+            r.refractionPassRightResize(800 - 800 / 2, 600)
+            val evenLeft = r.refractionPassLeftTargetSize()
+            val evenRight = r.refractionPassRightTargetSize()
+            val r2 = renderer()
+            r2.refractionPassLeftResize(803 / 2, 600)
+            r2.refractionPassRightResize(803 - 803 / 2, 600)
+            val oddLeft = r2.refractionPassLeftTargetSize()
+            val oddRight = r2.refractionPassRightTargetSize()
+            c119("eye-viewport split: 800 -> both (200,300); 803 -> left (200,300), right (201,300); halves sum to the full width",
+                evenLeft == (200 to 300) && evenRight == (200 to 300) &&
+                    oddLeft == (200 to 300) && oddRight == (201 to 300) &&
+                    803 / 2 + (803 - 803 / 2) == 803)
+        }
+
+        // c119-2: eye passes share the mono pass's model — same class,
+        // same visible layers (0x01, water hidden), same formats
+        // (RGBA8 + DEPTH24), same draw set (everything except the
+        // three water draws).
+        run {
+            val mono = PcRefractionPass()
+            val left = PcRefractionPass()
+            val right = PcRefractionPass()
+            c119("eye passes share the mono model: layers 0x01, RGBA8 + DEPTH24, water excluded / rest included, all start 0x0 unready",
+                left.visibleLayers == mono.visibleLayers &&
+                    right.visibleLayers == mono.visibleLayers &&
+                    left.colorFormat == mono.colorFormat &&
+                    left.depthFormat == mono.depthFormat &&
+                    !left.includesDraw(PcWaterRenderLayers.DrawSite.REGION_WATER) &&
+                    !left.includesDraw(PcWaterRenderLayers.DrawSite.PRIM_WATER_SURFACE) &&
+                    !left.includesDraw(PcWaterRenderLayers.DrawSite.FINITE_BOX_WALL) &&
+                    !right.includesDraw(PcWaterRenderLayers.DrawSite.REGION_WATER) &&
+                    left.includesDraw(PcWaterRenderLayers.DrawSite.OBJECTS) &&
+                    right.includesDraw(PcWaterRenderLayers.DrawSite.TERRAIN) &&
+                    !left.isReady && !right.isReady &&
+                    left.targetWidth == 0 && right.targetHeight == 0)
+        }
+
+        // c119-3: null eye texture leaves the bind alone (trunk:
+        // `texture?.let { bindWaterRefractionMap(it) }`) — no bind
+        // issued, the applied texture (7) unchanged, no eye recorded
+        // as bound. The stereo path IS recorded (D119-3): the flag
+        // is about the path, not the bind.
+        run {
+            val stereo = PcStereoRefractionBind()
+            val prim = PcPrimWaterRefractionBind()
+            val region = PcRegionWaterRefractionBind()
+            prim.bind(7)
+            region.bind(7)
+            val issued = stereo.bindEye(PcRefractionEye.LEFT, null)
+            c119("null eye texture leaves the bind alone: no bind issued, prim + region still on 7, no eye recorded, stereo path still flagged",
+                !issued && prim.appliedTextureId == 7 &&
+                    region.appliedTextureId == 7 &&
+                    stereo.boundEye == null && stereo.lastStereoApplied)
+        }
+
+        // c119-4: bind order — left then right in one frame applies
+        // each in turn (trunk: the binds land after update() and
+        // before each main render, so they win over the mono bind for
+        // that frame). The holders end on the right eye's texture.
+        run {
+            val stereo = PcStereoRefractionBind()
+            val prim = PcPrimWaterRefractionBind()
+            val region = PcRegionWaterRefractionBind()
+            val leftIssued = stereo.bindEye(PcRefractionEye.LEFT, 7)
+            if (leftIssued) {
+                prim.bind(7)
+                region.bind(7)
+            }
+            val leftEye = stereo.boundEye
+            val rightIssued = stereo.bindEye(PcRefractionEye.RIGHT, 8)
+            if (rightIssued) {
+                prim.bind(8)
+                region.bind(8)
+            }
+            c119("bind order: left(7) then right(8) both issue, bound eye ends RIGHT, prim + region end on 8",
+                leftIssued && rightIssued && leftEye == PcRefractionEye.LEFT &&
+                    stereo.boundEye == PcRefractionEye.RIGHT &&
+                    prim.appliedTextureId == 8 && region.appliedTextureId == 8 &&
+                    region.isEnabled)
+        }
+
+        // c119-5: mono restore — leaving stereo restores the mono
+        // texture exactly once per exit (trunk: the mono branch binds
+        // it instead of waiting up to a second for the next sync);
+        // a second restore issues nothing, and the flag + bound eye
+        // are cleared.
+        run {
+            val stereo = PcStereoRefractionBind()
+            stereo.bindEye(PcRefractionEye.LEFT, 7)
+            stereo.bindEye(PcRefractionEye.RIGHT, 8)
+            val first = stereo.restoreMono()
+            val flagAfterFirst = stereo.lastStereoApplied
+            val eyeAfterFirst = stereo.boundEye
+            val second = stereo.restoreMono()
+            val neverRan = PcStereoRefractionBind().restoreMono()
+            c119("mono restore: first restore issues once and clears flag + bound eye, second issues nothing, never-ran issues nothing",
+                first && !flagAfterFirst && eyeAfterFirst == null &&
+                    !second && !neverRan)
+        }
+
+        // c119-6: cubemap stays mono (D119-6) — the 360° capture has
+        // no per-eye pass. The cubemap holders sit on id 5 through a
+        // left bind, a right bind, and a mono restore; only the
+        // refraction holders move.
+        run {
+            val stereo = PcStereoRefractionBind()
+            val primEnv = PcPrimWaterEnvBind()
+            val regionEnv = PcPrimWaterEnvBind()
+            val primRefr = PcPrimWaterRefractionBind()
+            primEnv.bind(5)
+            regionEnv.bind(5)
+            stereo.bindEye(PcRefractionEye.LEFT, 7)
+            primRefr.bind(7)
+            stereo.bindEye(PcRefractionEye.RIGHT, 8)
+            primRefr.bind(8)
+            stereo.restoreMono()
+            primRefr.bind(null)
+            c119("cubemap stays mono: env holders still on 5 + bound after left(7)/right(8)/restore, refraction holder moved 7 -> 8 -> unbound",
+                primEnv.appliedTextureId == 5 && regionEnv.appliedTextureId == 5 &&
+                    primEnv.isBound && regionEnv.isBound &&
+                    !primRefr.isBound && primRefr.appliedTextureId == null)
+        }
+
+        // c119-7: renderer seams compose — a fresh renderer starts
+        // with 0x0 eye targets; the resize seams size them; the eye
+        // bind seams issue nothing (no GL target yet) but record the
+        // stereo path; the mono restore issues once and clears it.
+        run {
+            val r = renderer()
+            val startLeft = r.refractionPassLeftTargetSize()
+            val startRight = r.refractionPassRightTargetSize()
+            r.refractionPassLeftResize(800 / 2, 600)
+            r.refractionPassRightResize(800 - 800 / 2, 600)
+            val sizedLeft = r.refractionPassLeftTargetSize()
+            val sizedRight = r.refractionPassRightTargetSize()
+            val leftIssued = r.bindLeftEyeRefractionMap()
+            val rightIssued = r.bindRightEyeRefractionMap()
+            val flagged = r.stereoRefractionApplied()
+            val eyeAfterBinds = r.stereoRefractionBoundEye()
+            val restored = r.restoreMonoRefractionMap()
+            val restoredAgain = r.restoreMonoRefractionMap()
+            c119("renderer seams compose: eye targets start 0x0, size to (200,300)/(200,300), eye binds issue nothing (no GL target) but flag the path with no eye bound, restore issues once then nothing",
+                startLeft == (0 to 0) && startRight == (0 to 0) &&
+                    sizedLeft == (200 to 300) && sizedRight == (200 to 300) &&
+                    !leftIssued && !rightIssued && flagged &&
+                    eyeAfterBinds == null && restored && !restoredAgain &&
+                    !r.stereoRefractionApplied())
+        }
+
+        // c119-8: no GL target yet — the eye passes have hasGlTarget
+        // false and textureId null, so render() returns false and no
+        // pixel changes this cycle (same negative pin as c118-12,
+        // per-eye).
+        run {
+            val left = PcRefractionPass()
+            val right = PcRefractionPass()
+            left.resize(400, 600)
+            right.resize(402, 600)
+            c119("no GL target yet: eye passes sized but hasGlTarget false, textureId null, render() false",
+                !left.hasGlTarget && !right.hasGlTarget &&
+                    left.textureId == null && right.textureId == null &&
+                    !left.render() && !right.render() &&
+                    left.targetWidth == 200 && right.targetWidth == 201)
+        }
+
+        // c119-9: the whole vector set ran (c84 V20 pattern).
+        c119("all 8 per-eye refraction vectors ran", c119Run == 8)
     }
 
     private fun runMirrorCycle115PresetGroupChecks() {

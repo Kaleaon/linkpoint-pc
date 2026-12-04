@@ -39,11 +39,14 @@ import app.linkpoint.pc.PcWaterRenderLayers.DrawSite
  * main view — `SceneRenderer` owns one [PcRefractionPass] and calls
  * the resize seam from `frame()` (the bridge's surfaceChanged
  * analogue: the bridge has no surfaceChanged, `frame()` is the
- * per-frame entry that knows width/height). The stereoscopic preview
- * and the 360° cubemap capture get no refraction pass yet (per-eye
- * pass is a follow-up for the shader-consumption chunk), and the
- * underwater variant needs no separate layer (it swaps material
- * instances on the same surface entity).
+ * per-frame entry that knows width/height). Since mirror cycle 119
+ * the renderer owns two more instances of this class, one per eye of
+ * the stereoscopic preview (each resized to its eye viewport, bound
+ * before that eye's main render — see [PcStereoRefractionBind]);
+ * the 360° cubemap capture has no per-eye pass and keeps sampling
+ * the mono texture, by design. The underwater variant needs no
+ * separate layer (it swaps material instances on the same surface
+ * entity).
  *
  * Teardown (D117-5): the bridge has no renderer destroy
  * (`SceneRenderer` has none; `View3DPanel.disposeCanvas` owns GL
