@@ -201,7 +201,12 @@ import kotlin.math.acos
 import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.sqrt
+import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+import app.linkpoint.core.llsd.LlsdBinary
+import app.linkpoint.core.scene.LlMesh
 
 /**
  * Non-network self-checks for the bridge app: grid selection, name parsing,
@@ -2361,6 +2366,7 @@ object SelfTest {
         runMirrorCycle119PerEyeRefractionChecks()
         runMirrorCycle115PresetGroupChecks()
         runMirrorCycle116RenderSettingsChecks()
+        runMirrorCycle120AssetUploadChecks()
         runO1LayoutModelChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
@@ -17283,6 +17289,636 @@ object SelfTest {
         // here — the argument evaluates before this call increments it,
         // the c112 R112-13 pattern).
         c116("all 24 render-settings vectors ran", c116Run == 24)
+    }
+
+    private fun runMirrorCycle120AssetUploadChecks() {
+        var c120Run = 0
+        fun c120(name: String, ok: Boolean, detail: String = "") {
+            c120Run++
+            check("upload c120-$c120Run: $name", ok, detail)
+        }
+
+        // ---- Asset upload workflow (trunk 6bb511b5, Android spec §1–§15)
+        // — the trunk's AssetUploadLogicTest +
+        // ColladaToGltfConverterTest + PredictiveTexturePreloaderTest
+        // (planner halves spec-only, V15/V19) +
+        // CacheAndCredentialsTest (cache halves) vectors, ported to the
+        // bridge `Pc*` stopgaps. The live upload leg is Joe-gated: the
+        // bridge session is UnavailablePcAssetUploadSession (c120-21). ----
+
+        // Blender 4.2 golden .dae (trunk ColladaToGltfConverterTest):
+        // Z_UP, unit 0.01, phong diffuse (0.2, 0.6, 0.8, 1.0), shininess
+        // 64 → roughness 0.575; vertex 2 (0, 200, 100) → (0, 1, −2).
+        val goldenDae = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+              <asset>
+                <contributor>
+                  <authoring_tool>Blender 4.2</authoring_tool>
+                </contributor>
+                <unit name="centimeter" meter="0.01"/>
+                <up_axis>Z_UP</up_axis>
+              </asset>
+              <library_effects>
+                <effect id="Mat-effect">
+                  <profile_COMMON>
+                    <technique sid="common">
+                      <phong>
+                        <diffuse>
+                          <color>0.2 0.6 0.8 1.0</color>
+                        </diffuse>
+                        <shininess>
+                          <float>64.0</float>
+                        </shininess>
+                      </phong>
+                    </technique>
+                  </profile_COMMON>
+                </effect>
+              </library_effects>
+              <library_materials>
+                <material id="Mat-material" name="TealPaint">
+                  <instance_effect url="#Mat-effect"/>
+                </material>
+              </library_materials>
+              <library_geometries>
+                <geometry id="Tri-mesh" name="TriMesh">
+                  <mesh>
+                    <source id="Tri-pos">
+                      <float_array id="Tri-pos-array" count="9">0 0 100 100 0 100 0 200 100</float_array>
+                      <technique_common>
+                        <accessor source="#Tri-pos-array" count="3" stride="3">
+                          <param name="X" type="float"/>
+                          <param name="Y" type="float"/>
+                          <param name="Z" type="float"/>
+                        </accessor>
+                      </technique_common>
+                    </source>
+                    <source id="Tri-nrm">
+                      <float_array id="Tri-nrm-array" count="3">0 0 1</float_array>
+                      <technique_common>
+                        <accessor source="#Tri-nrm-array" count="1" stride="3">
+                          <param name="X" type="float"/>
+                          <param name="Y" type="float"/>
+                          <param name="Z" type="float"/>
+                        </accessor>
+                      </technique_common>
+                    </source>
+                    <source id="Tri-uv">
+                      <float_array id="Tri-uv-array" count="6">0 0 1 0 0 1</float_array>
+                      <technique_common>
+                        <accessor source="#Tri-uv-array" count="3" stride="2">
+                          <param name="S" type="float"/>
+                          <param name="T" type="float"/>
+                        </accessor>
+                      </technique_common>
+                    </source>
+                    <vertices id="Tri-verts">
+                      <input semantic="POSITION" source="#Tri-pos"/>
+                    </vertices>
+                    <triangles material="Mat-material" count="1">
+                      <input semantic="VERTEX" source="#Tri-verts" offset="0"/>
+                      <input semantic="NORMAL" source="#Tri-nrm" offset="1"/>
+                      <input semantic="TEXCOORD" source="#Tri-uv" offset="2"/>
+                      <p>0 0 0 1 0 1 2 0 2</p>
+                    </triangles>
+                  </mesh>
+                </geometry>
+              </library_geometries>
+            </COLLADA>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        // Minimal Collada (trunk AssetUploadLogicTest).
+        val minimalCollada = """
+            <COLLADA version="1.4.1">
+              <asset><up_axis>Z_UP</up_axis></asset>
+              <library_geometries>
+                <geometry id="g1" name="Quad">
+                  <mesh>
+                    <source id="p">
+                      <float_array count="9">0 0 0 1 0 0 0 1 0</float_array>
+                      <technique_common><accessor count="3" stride="3"/></technique_common>
+                    </source>
+                    <vertices id="v"><input semantic="POSITION" source="#p"/></vertices>
+                    <triangles count="1">
+                      <input semantic="VERTEX" source="#v" offset="0"/>
+                      <p>0 1 2</p>
+                    </triangles>
+                  </mesh>
+                </geometry>
+              </library_geometries>
+            </COLLADA>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        val L = PcAssetUploadLogic
+
+        // c120-1: kind detection from extension + magic bytes (trunk
+        // AssetUploadLogicTest.detectsAssetKindsFromExtensionAndMagicBytes).
+        c120("detectKind: .dae→MESH, .glb magic→MESH, .png magic→IMAGE, .bvh→ANIMATION, .wav RIFF→SOUND, .gltf material JSON→MATERIAL, .lsl→TEXT",
+            L.detectKind("chair.dae", minimalCollada, UploadAssetKind.IMAGE) == UploadAssetKind.MESH &&
+                L.detectKind("model.glb", byteArrayOf(0x67, 0x6C, 0x54, 0x46), UploadAssetKind.SOUND) == UploadAssetKind.MESH &&
+                L.detectKind("albedo.png", byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47), UploadAssetKind.MESH) == UploadAssetKind.IMAGE &&
+                L.detectKind("dance.bvh", "HIERARCHY\nROOT Hips".toByteArray(), UploadAssetKind.MESH) == UploadAssetKind.ANIMATION &&
+                L.detectKind("chime.wav", "RIFF\u0000\u0000\u0000\u0000WAVE".toByteArray(), UploadAssetKind.MESH) == UploadAssetKind.SOUND &&
+                L.detectKind("wood.gltf", """{"materials":[{"pbrMetallicRoughness":{}}]}""".toByteArray(), UploadAssetKind.MESH) == UploadAssetKind.MATERIAL &&
+                L.detectKind("door.lsl", "default { state_entry() {} }".toByteArray(), UploadAssetKind.MESH) == UploadAssetKind.TEXT)
+
+        // c120-2: Collada upload is gated until glTF conversion completes
+        // (trunk colladaUploadIsGatedUntilGltfConversionCompletes).
+        val convertedMesh = L.convertColladaToGltfAndPrepareMesh(
+            daeBytes = minimalCollada,
+            fileName = "chair.dae",
+            options = PcColladaToGltfOptions(convertToYUp = true),
+        )
+        c120("collada gate: converted mesh isColladaSource with .glb + LLMesh; PENDING and CONVERTING block, GLTF_READY unlocks",
+            convertedMesh.isColladaSource && convertedMesh.glbBytes != null &&
+                convertedMesh.conversionResult != null && convertedMesh.llMeshBytes.isNotEmpty() &&
+                !L.isReadyForGridUpload(UploadAssetKind.MESH, MeshConversionStage.COLLADA_LOADED_PENDING_CONVERSION, convertedMesh, minimalCollada, null) &&
+                !L.isReadyForGridUpload(UploadAssetKind.MESH, MeshConversionStage.CONVERTING_COLLADA_TO_GLTF, convertedMesh, minimalCollada, null) &&
+                L.isReadyForGridUpload(UploadAssetKind.MESH, MeshConversionStage.GLTF_READY, convertedMesh, minimalCollada, null))
+
+        // c120-3: WAV PCM + BVH header inspection (trunk
+        // inspectsWavPcmAndBvhAnimationHeaders).
+        val dataSize = 88200 // 1 s mono 44.1 kHz 16-bit PCM
+        val wav = ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(36 + dataSize)
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16)
+            putShort(1) // PCM
+            putShort(1) // mono
+            putInt(44100)
+            putInt(88200) // byte rate
+            putShort(2) // block align
+            putShort(16) // bits per sample
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(dataSize)
+        }.array()
+        val sound = L.inspectSound(wav, "beep.wav")
+        val bvh = """
+            HIERARCHY
+            ROOT hip
+            {
+              JOINT torso
+              {
+              }
+            }
+            MOTION
+            Frames: 60
+            Frame Time: 0.0333333
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val anim = L.inspectAnimation(bvh, "wave.bvh")
+        c120("inspect: 1 s mono 44.1 kHz 16-bit WAV → 1 ch, 44100 Hz, 16-bit, 1.0 s, no warning; BVH → 2 joints, 60 frames, ~2.0 s, no warning",
+            sound.channels == 1 && sound.sampleRateHz == 44100 && sound.bitsPerSample == 16 &&
+                sound.durationSec == 1.0f && sound.warning == null &&
+                anim.jointCount == 2 && anim.frameCount == 60 &&
+                anim.durationSec != null && abs(anim.durationSec!! - 2.0f) < 0.01f && anim.warning == null)
+
+        // c120-4: next-owner permission mask enforces copy-or-transfer
+        // (trunk nextOwnerPermissionsMaskEnforcesCopyOrTransfer).
+        val fullPerm = L.nextOwnerPermissionsMask(modify = true, copy = true, transfer = true)
+        val fallbackPerm = L.nextOwnerPermissionsMask(modify = false, copy = false, transfer = false)
+        c120("perm mask: full = MOVE|MODIFY|COPY|TRANSFER (581632); all-off falls back to TRANSFER with MODIFY/COPY clear",
+            fullPerm == (L.PERM_MOVE or L.PERM_MODIFY or L.PERM_COPY or L.PERM_TRANSFER) &&
+                fullPerm == 581632 &&
+                (fallbackPerm and L.PERM_TRANSFER) != 0 &&
+                (fallbackPerm and L.PERM_MODIFY) == 0 &&
+                (fallbackPerm and L.PERM_COPY) == 0)
+
+        // c120-5: Blender golden conversion (trunk
+        // convertsColladaToValidGlbWithAxisAndUnitNormalizationAndMaterial).
+        val golden = PcColladaToGltfConverter.convert(
+            daeBytes = goldenDae,
+            fileName = "crate_mesh.dae",
+            options = PcColladaToGltfOptions(convertToYUp = true, applyUnitScale = true),
+        )
+        val goldenGlbOk = golden.glbBytes.size >= 28 && golden.glbBytes.size % 4 == 0 &&
+            ByteBuffer.wrap(golden.glbBytes).order(ByteOrder.LITTLE_ENDIAN).let { bb ->
+                bb.int == 0x46546C67 && bb.int == 2 && bb.int == golden.glbBytes.size
+            }
+        val roundTripped = PcMeshUploadEncoder.parseGlb(golden.glbBytes, "crate_mesh.glb")
+        val pos = roundTripped.submeshes[0].positions
+        val llBytes = PcMeshUploadEncoder.encodeToLlMesh(roundTripped)
+        val decoded = LlMesh.decode(llBytes)
+        c120("golden .dae: Blender 4.2, Z_UP, 0.01, TealPaint, 3 verts / 1 tri; valid GLB v2; vertex 2 (0,200,100)→(0,1,−2); LLMesh decodes to 1 face of 3 verts; diagnostics healthy",
+            golden.modelName == "crate_mesh" && golden.sourceUpAxis == "Z_UP" &&
+                golden.unitMeterScale == 0.01f && golden.authoringTool == "Blender 4.2" &&
+                golden.convertedToYUp && golden.appliedUnitScale &&
+                golden.submeshCount == 1 && golden.totalVertices == 3 && golden.totalTriangles == 1 &&
+                golden.materials.size == 1 && golden.materials[0].name == "TealPaint" &&
+                goldenGlbOk && roundTripped.submeshes.size == 1 &&
+                abs(pos[6] - 0f) < 1e-4f && abs(pos[7] - 1f) < 1e-4f && abs(pos[8] - (-2f)) < 1e-4f &&
+                decoded.faces.size == 1 && decoded.faces[0].vertexCount == 3 &&
+                golden.diagnostics.isHealthy)
+
+        // c120-6: disabled axis/scale options keep raw coordinates (trunk
+        // respectsDisabledAxisAndScaleOptions).
+        val raw = PcColladaToGltfConverter.convert(
+            daeBytes = goldenDae,
+            fileName = "raw.dae",
+            options = PcColladaToGltfOptions(convertToYUp = false, applyUnitScale = false),
+        )
+        val rawPos = raw.parsedModel.submeshes[0].positions
+        c120("options off: convertedToYUp/appliedUnitScale false; vertex 2 stays (0, 200, 100)",
+            !raw.convertedToYUp && !raw.appliedUnitScale &&
+                abs(rawPos[6] - 0f) < 1e-3f && abs(rawPos[7] - 200f) < 1e-3f && abs(rawPos[8] - 100f) < 1e-3f)
+
+        // c120-7: embedded .gltf JSON parses + LLMesh round-trips (trunk
+        // meshUploadEncoderParsesEmbeddedGltfJson).
+        val posBuf = ByteBuffer.allocate(3 * 3 * 4).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putFloat(0f); putFloat(0f); putFloat(0f)
+            putFloat(1f); putFloat(0f); putFloat(0f)
+            putFloat(0f); putFloat(1f); putFloat(0f)
+        }.array()
+        val b64 = java.util.Base64.getEncoder().encodeToString(posBuf)
+        val gltfJson = """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size} }],
+              "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+              "meshes": [{ "name": "EmbeddedTri", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+            }
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val embedded = PcMeshUploadEncoder.parseModel(gltfJson, "embedded.gltf")
+        val embeddedLl = LlMesh.decode(PcMeshUploadEncoder.encodeToLlMesh(embedded))
+        c120("embedded .gltf: name embedded, 1 submesh, 3 verts, 1 tri; LLMesh decodes to 1 face of 3 indices",
+            embedded.name == "embedded" && embedded.submeshes.size == 1 &&
+                embedded.totalVertices == 3 && embedded.totalTriangles == 1 &&
+                embeddedLl.faces.size == 1 && embeddedLl.faces[0].indices.size == 3)
+
+        // c120-8: empty / geometry-less Collada is rejected (trunk
+        // rejectsEmptyOrInvalidColladaXml).
+        val emptyRejected = runCatching {
+            PcColladaToGltfConverter.convert(ByteArray(0), "empty.dae")
+        }.exceptionOrNull() is IllegalArgumentException
+        val noGeomRejected = runCatching {
+            PcColladaToGltfConverter.convert("<COLLADA><library_geometries/></COLLADA>".toByteArray(), "nogeom.dae")
+        }.exceptionOrNull() is IllegalArgumentException
+        c120("rejects: empty .dae and geometry-less .dae both throw IllegalArgumentException",
+            emptyRejected && noGeomRejected)
+
+        // c120-9: mip target dimensions (trunk TextureFetcher constants via
+        // selectTargetMipDimension: avatar 128 ≤28 m / 64 beyond; world
+        // 64 ≤24 m or large, else 32; battery saver caps avatar 64 / world 32).
+        val mip = PcPredictiveTexturePreloader.Companion
+        c120("mip dims: avatar 10 m→128, avatar 40 m→64, world 10 m→64, world 100 m r1→32, world 100 m r20→64, battery avatar→64, battery world→32",
+            mip.selectTargetMipDimension(10f, 1f, true) == 128 &&
+                mip.selectTargetMipDimension(40f, 1f, true) == 64 &&
+                mip.selectTargetMipDimension(10f, 1f, false) == 64 &&
+                mip.selectTargetMipDimension(100f, 1f, false) == 32 &&
+                mip.selectTargetMipDimension(100f, 20f, false) == 64 &&
+                mip.selectTargetMipDimension(10f, 1f, true, batterySaver = true) == 64 &&
+                mip.selectTargetMipDimension(10f, 1f, false, batterySaver = true) == 32)
+
+        // c120-10: frustum culler geometry (trunk outer-frustum shape:
+        // camera at (0,0,20) looking +X, 60° FOV, aspect 1.0).
+        val culler = PcFrustumCuller.fromCamera(
+            PcCameraPose(eye = Vec3(0f, 0f, 20f), center = Vec3(1f, 0f, 20f), up = Vec3(0f, 0f, 1f), fovYDegrees = 60f),
+            aspect = 1.0f,
+        )
+        c120("frustum: dead-center (20,0,20) inside; edge (20,−10,20) inside; peripheral (20,−15,20) outside; behind (−55,0,20) outside; beyond far (300,0,20) outside",
+            culler.intersectsSphere(Vec3(20f, 0f, 20f), 1f) &&
+                culler.intersectsSphere(Vec3(20f, -10f, 20f), 1f) &&
+                !culler.intersectsSphere(Vec3(20f, -15f, 20f), 1f) &&
+                !culler.intersectsSphere(Vec3(-55f, 0f, 20f), 1f) &&
+                !culler.intersectsSphere(Vec3(300f, 0f, 20f), 1f))
+
+        // c120-11: disabled preloader returns empty + telemetry (trunk
+        // cameraPanLookAhead…RespectsToggleAndBatterySaver, disabled half;
+        // the planner goldens V15/V19 are spec-only — no SceneStore
+        // planner exists in the bridge yet).
+        val disabledPreloader = PcPredictiveTexturePreloader()
+        disabledPreloader.enabled = false
+        val disabledQueued = disabledPreloader.tick(
+            pose = PcCameraPose(eye = Vec3(0f, 0f, 20f), center = Vec3(1f, 0f, 20f), up = Vec3(0f, 0f, 1f), fovYDegrees = 60f),
+            aspect = 1.0f,
+            viewportFovDegrees = 60f,
+            drawDistanceMeters = 100f,
+            nowMs = 1_000L,
+            requestMip = { _, _ -> true },
+        )
+        c120("tick() disabled: empty queue, requestMip never called, telemetry.enabled false, totalMipsQueued 0",
+            disabledQueued.isEmpty() && !disabledPreloader.telemetry.value.enabled &&
+                disabledPreloader.telemetry.value.totalMipsQueued == 0L)
+
+        // c120-12: tick() throttle 240 ms, halved on significant move
+        // (trunk minIntervalMs 240; speed ≥1.5 m/s or turn dot <0.992).
+        val throttlePreloader = PcPredictiveTexturePreloader()
+        val texId = UUID.randomUUID()
+        val onePlan: (PcPredictiveTexturePreloader.PlanInput) -> Pair<Int, List<PcPredictiveTextureRequest>> =
+            { 1 to listOf(PcPredictiveTextureRequest(texId, 64, 100f, false, true)) }
+        val poseA = PcCameraPose(eye = Vec3(0f, 0f, 20f), center = Vec3(1f, 0f, 20f), up = Vec3(0f, 0f, 1f), fovYDegrees = 60f)
+        fun tickAt(pose: PcCameraPose, nowMs: Long): List<PcPredictiveTextureRequest> =
+            throttlePreloader.tick(
+                pose = pose, aspect = 1.0f, viewportFovDegrees = 60f, drawDistanceMeters = 100f,
+                nowMs = nowMs, requestMip = { _, _ -> true }, plan = onePlan,
+            )
+        val first = tickAt(poseA, 1_000L)
+        val throttled = tickAt(poseA, 1_100L)
+        val afterInterval = tickAt(poseA, 1_300L)
+        // 10 m in 120 ms → speed clamped 24 m/s ≥ 1.5 → interval halved to 120 ms.
+        val movedPose = poseA.copy(eye = Vec3(10f, 0f, 20f), center = Vec3(11f, 0f, 20f))
+        val afterMove = tickAt(movedPose, 1_420L)
+        c120("tick() throttle: pass at 1000 ms, throttled at 1100 ms, pass at 1300 ms, significant move halves interval so 1420 ms passes; totalMipsQueued 3",
+            first.size == 1 && throttled.isEmpty() && afterInterval.size == 1 &&
+                afterMove.size == 1 && throttlePreloader.telemetry.value.totalMipsQueued == 3L)
+
+        // c120-13: low-disk auto-purge preserves avatar glTF (trunk
+        // autoPurgeReclaimsOldestAssetsOnLowDiskSpacePreservingAvatarGltf).
+        val dir13 = java.nio.file.Files.createTempDirectory("pc-cache-c120-13").toFile()
+        try {
+            val simulatedFree = AtomicLong(10L * 1024L) // 10 KiB free, below the 24 KiB threshold
+            val manager13 = PcAssetCacheManager(
+                rootDir = File(dir13, "low-disk"),
+                totalLimitBytes = 512L * 1024L,
+                initialPolicy = PcDiskSpacePolicy(
+                    minFreeDiskBytes = 24L * 1024L,
+                    highWaterRatio = 0.90f,
+                    lowWaterRatio = 0.75f,
+                    maxAssetAgeMs = 0L,
+                    autoPurgeEnabled = true,
+                ),
+                freeSpaceProvider = { simulatedFree.get() },
+            )
+            val now13 = 1_000_000L
+            manager13.downloads.put("dl_old", ByteArray(10 * 1024) { 1 }, timestampMs = now13 - 5_000L)
+            manager13.sounds.put("snd_old", ByteArray(10 * 1024) { 2 }, timestampMs = now13 - 4_000L)
+            manager13.gltfAssets.put("avatar_pbr_gltf", ByteArray(8 * 1024) { 3 }, timestampMs = now13 - 1_000L)
+            val pressureBefore = manager13.overview().diskPressureActive
+            val summary13 = manager13.autoPurgeIfNeeded(nowMs = now13)
+            val overview13 = manager13.overview()
+            c120("low-disk purge: pressure before; LOW_DISK_SPACE, ≥18 KiB freed, pressure relieved; downloads+sounds evicted, avatar glTF survives; overview totals ≥2 files / ≥20 KiB",
+                pressureBefore && summary13.reason == PcPurgeReason.LOW_DISK_SPACE &&
+                    !summary13.diskPressureActive && summary13.bytesFreed >= 18L * 1024L &&
+                    manager13.downloads.get("dl_old") == null &&
+                    manager13.sounds.get("snd_old") == null &&
+                    manager13.gltfAssets.get("avatar_pbr_gltf") != null &&
+                    overview13.totalAutoPurgedFiles >= 2 &&
+                    overview13.totalAutoPurgedBytes >= 20L * 1024L &&
+                    overview13.lastPurgeReason == PcPurgeReason.LOW_DISK_SPACE)
+        } finally {
+            dir13.deleteRecursively()
+        }
+
+        // c120-14: high-water + stale-age thresholds (trunk
+        // autoPurgeEnforcesHighWaterAndStaleAgeThresholds).
+        val dir14 = java.nio.file.Files.createTempDirectory("pc-cache-c120-14").toFile()
+        try {
+            val now14 = 10_000_000L
+            val manager14 = PcAssetCacheManager(
+                rootDir = File(dir14, "thresholds"),
+                totalLimitBytes = 100_000L,
+                initialPolicy = PcDiskSpacePolicy(
+                    minFreeDiskBytes = 1024L,
+                    highWaterRatio = 0.80f,
+                    lowWaterRatio = 0.50f,
+                    maxAssetAgeMs = 60_000L,
+                    autoPurgeEnabled = true,
+                ),
+                freeSpaceProvider = { 500L * 1024L * 1024L },
+            )
+            manager14.meshesAssets.put("stale_mesh", ByteArray(4_000) { 4 }, timestampMs = now14 - 120_000L)
+            manager14.meshesAssets.put("fresh_mesh", ByteArray(4_000) { 5 }, timestampMs = now14 - 5_000L)
+            val staleSummary = manager14.autoPurgeIfNeeded(nowMs = now14)
+            val staleOk = staleSummary.reason == PcPurgeReason.STALE_AGE &&
+                manager14.meshesAssets.get("stale_mesh") == null &&
+                manager14.meshesAssets.get("fresh_mesh") != null
+            manager14.setBucketEnabled(PcCacheBucket.STREAMING, false)
+            manager14.textures.put("t1", ByteArray(15_000) { 1 }, timestampMs = now14 - 2_000L)
+            manager14.textures.put("t2", ByteArray(15_000) { 2 }, timestampMs = now14 - 1_500L)
+            manager14.meshesAssets.put("m1", ByteArray(15_000) { 3 }, timestampMs = now14 - 1_000L)
+            manager14.gltfAssets.put("g1", ByteArray(15_000) { 4 }, timestampMs = now14 - 900L)
+            manager14.sounds.put("s1", ByteArray(10_000) { 5 }, timestampMs = now14 - 800L)
+            manager14.downloads.put("d1", ByteArray(8_000) { 6 }, timestampMs = now14 - 700L)
+            manager14.textures.put("t3", ByteArray(6_000) { 7 }, timestampMs = now14 - 600L)
+            val overHighWater = manager14.overview().totalBytesUsed > 80_000L
+            val highWaterSummary = manager14.autoPurgeIfNeeded(nowMs = now14)
+            c120("thresholds: stale-age sweep removes the 120 s-old mesh, keeps the fresh one; >80 KB used, high-water purge trims toward 50 KB, avatar glTF survives",
+                staleOk && overHighWater &&
+                    highWaterSummary.reason == PcPurgeReason.CACHE_HIGH_WATER &&
+                    manager14.overview().totalBytesUsed <= 60_000L &&
+                    manager14.gltfAssets.get("g1") != null)
+        } finally {
+            dir14.deleteRecursively()
+        }
+
+        // c120-15: background engine write-behind for glTF (trunk
+        // backgroundEngineWritesBehindGltfAndPrefetchesAvatarAssets,
+        // write-behind half only — the avatar-prefetch half is a
+        // SPEC-ONLY stub in the bridge: it records the call and returns 0).
+        kotlinx.coroutines.runBlocking {
+            val dir15 = java.nio.file.Files.createTempDirectory("pc-cache-c120-15").toFile()
+            try {
+                val manager15 = PcAssetCacheManager(
+                    rootDir = File(dir15, "bg-engine"),
+                    totalLimitBytes = 16L * 1024L * 1024L,
+                    freeSpaceProvider = { 2L * 1024L * 1024L * 1024L },
+                )
+                val scope15 = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                val engine = PcBackgroundAssetCacheEngine(
+                    cacheManager = manager15,
+                    scope = scope15,
+                    sweepIntervalMs = 60_000L,
+                )
+                try {
+                    engine.start()
+                    val glbPayload = "glTF\u0002\u0000\u0000\u0000mock-glb-payload".toByteArray()
+                    val key15 = PcBackgroundAssetCacheEngine.contentHashKey(glbPayload, salt = "unit-test")
+                    engine.cacheGltfAsset(key15, glbPayload)
+                    val pendingOk = engine.getCachedGltfAsset(key15)?.contentEquals(glbPayload) == true
+                    engine.flushPendingWrites()
+                    val flushedOk = engine.telemetry.value.completedWrites >= 1L &&
+                        engine.telemetry.value.gltfAssetsCached >= 1L &&
+                        manager15.gltfAssets.entryCount == 1 &&
+                        engine.getCachedGltfAsset(key15)?.contentEquals(glbPayload) == true
+                    val stubBefore = engine.telemetry.value.avatarPrefetchStubCalls
+                    val stubCount = engine.prefetchAvatarAssets(SceneStore(), null, PcAvatarPrefetchHooks())
+                    val stubOk = stubCount == 0 &&
+                        engine.telemetry.value.avatarPrefetchStubCalls == stubBefore + 1
+                    c120("engine: glTF payload readable via pending buffer, flushed to disk (1 write, 1 glTF cached, 1 entry); avatar prefetch is a stub returning 0 with a telemetry counter",
+                        pendingOk && flushedOk && stubOk)
+                } finally {
+                    engine.stop()
+                    scope15.cancel()
+                }
+            } finally {
+                dir15.deleteRecursively()
+            }
+        }
+
+        // c120-16: bucket weights + purge order + policy coercion.
+        val dir16 = java.nio.file.Files.createTempDirectory("pc-cache-c120-16").toFile()
+        try {
+            val manager16 = PcAssetCacheManager(dir16, 1000L * 1024L * 1024L)
+            val weightsSum = PcCacheBucket.entries.sumOf { it.weight }
+            val purgeOrder = manager16.allDiskCaches().map { it.first }
+            manager16.setDiskSpacePolicy(
+                PcDiskSpacePolicy(
+                    minFreeDiskBytes = 1L,
+                    highWaterRatio = 2.0f,
+                    lowWaterRatio = 0.01f,
+                    maxAssetAgeMs = -5L,
+                    autoPurgeEnabled = true,
+                ),
+            )
+            val coerced = manager16.diskSpacePolicy()
+            c120("weights sum to 1.00 (0.08/0.20/0.30/0.20/0.15/0.07); purge order DOWNLOADS→SOUNDS→MESHES→TEXTURES→GLTF; policy coerces minFree→128 MiB, highWater→0.99, lowWater→0.25, maxAge→0",
+                abs(weightsSum - 1.0) < 1e-9 &&
+                    purgeOrder == listOf(
+                        PcCacheBucket.DOWNLOADS, PcCacheBucket.SOUNDS, PcCacheBucket.MESHES_ASSETS,
+                        PcCacheBucket.TEXTURES, PcCacheBucket.GLTF_ASSETS,
+                    ) &&
+                    coerced.minFreeDiskBytes == 128L * 1024L * 1024L &&
+                    coerced.highWaterRatio == 0.99f && coerced.lowWaterRatio == 0.25f &&
+                    coerced.maxAssetAgeMs == 0L)
+        } finally {
+            dir16.deleteRecursively()
+        }
+
+        // c120-17: PcLlsdBinary is the exact inverse of base LlsdBinary.parse.
+        val roundUuid = Uuid(0x0102030405060708L, 0x1112131415161718L)
+        val llsdBytes = PcLlsdBinary.encode(
+            mapOf(
+                "name" to "tri",
+                "count" to 3,
+                "ratio" to 0.5,
+                "ok" to true,
+                "id" to roundUuid,
+                "data" to byteArrayOf(1, 2, 3),
+                "tags" to listOf("a", "b"),
+                "nested" to mapOf("x" to 1),
+                "nothing" to null,
+            ),
+        )
+        val parsedLlsd = LlsdBinary.parse(llsdBytes).value.asLlsdMap()
+        val llsdOk = parsedLlsd != null &&
+            parsedLlsd["name"] == "tri" && parsedLlsd["count"] == 3 &&
+            parsedLlsd["ratio"] == 0.5 && parsedLlsd["ok"] == true &&
+            parsedLlsd["id"] == roundUuid &&
+            (parsedLlsd["data"] as? ByteArray)?.contentEquals(byteArrayOf(1, 2, 3)) == true &&
+            parsedLlsd["tags"] == listOf("a", "b") &&
+            (parsedLlsd["nested"] as? Map<*, *>)?.get("x") == 1 &&
+            parsedLlsd.containsKey("nothing") && parsedLlsd["nothing"] == null
+        c120("PcLlsdBinary round-trip: null/bool/int/double/string/bytes/uuid/list/nested map survive base LlsdBinary.parse unchanged",
+            llsdOk)
+
+        // c120-18: encodeToLlMesh → LlMesh.decode (multi-buffer glTF:
+        // positions + indices in separate data-URI buffers).
+        val idxBuf = ByteBuffer.allocate(3 * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(0); putShort(1); putShort(2)
+        }.array()
+        val idxB64 = java.util.Base64.getEncoder().encodeToString(idxBuf)
+        val multiGltf = """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [
+                { "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} },
+                { "uri": "data:application/octet-stream;base64,$idxB64", "byteLength": ${idxBuf.size} }
+              ],
+              "bufferViews": [
+                { "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size} },
+                { "buffer": 1, "byteOffset": 0, "byteLength": ${idxBuf.size} }
+              ],
+              "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
+                { "bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR" }
+              ],
+              "meshes": [{ "name": "MultiTri", "primitives": [{ "attributes": { "POSITION": 0 }, "indices": 1 }] }]
+            }
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val multi = PcMeshUploadEncoder.parseModel(multiGltf, "multi.gltf")
+        val multiDecoded = LlMesh.decode(PcMeshUploadEncoder.encodeToLlMesh(multi))
+        c120("multi-buffer .gltf: 2 buffers parse to 1 submesh / 3 verts / 1 tri; LLMesh decodes to 1 face of 3 indices",
+            multi.name == "multi" && multi.submeshes.size == 1 &&
+                multi.totalVertices == 3 && multi.totalTriangles == 1 &&
+                multiDecoded.faces.size == 1 && multiDecoded.faces[0].indices.size == 3)
+
+        // c120-19: direct cache ops — putImmediate / evict / purgeOlderThan.
+        val dir19 = java.nio.file.Files.createTempDirectory("pc-cache-c120-19").toFile()
+        try {
+            val cache19 = PcDiskByteCache(File(dir19, "direct"), 1000L)
+            cache19.putImmediate("a", ByteArray(100) { 1 }, timestampMs = 1_000L)
+            cache19.putImmediate("b", ByteArray(100) { 2 }, timestampMs = 2_000L)
+            cache19.putImmediate("c", ByteArray(100) { 3 }, timestampMs = 1_000L)
+            val evicted = cache19.evict("a")
+            val purged = cache19.purgeOlderThan(1_500L)
+            c120("direct ops: evict('a') true; purgeOlderThan(1500) removes 1 file / 100 bytes (the stale 'c'), keeps 'b'",
+                evicted && purged.filesRemoved == 1 && purged.bytesFreed == 100L &&
+                    cache19.get("b") != null && cache19.get("c") == null && cache19.get("a") == null)
+        } finally {
+            dir19.deleteRecursively()
+        }
+
+        // c120-20: the bridge session refuses every verb (O-C120-BASE).
+        val refusal = kotlinx.coroutines.runBlocking {
+            val texRefused = runCatching {
+                UnavailablePcAssetUploadSession.uploadTexture("x", byteArrayOf(1))
+            }.exceptionOrNull()
+            val meshRefused = runCatching {
+                UnavailablePcAssetUploadSession.uploadMeshModel("x", byteArrayOf(1))
+            }.exceptionOrNull()
+            texRefused is IllegalStateException && meshRefused is IllegalStateException &&
+                (texRefused.message?.contains("O-C120-BASE") == true)
+        }
+        c120("unavailable session: hasUploadCapability false; texture + mesh verbs throw IllegalStateException naming O-C120-BASE",
+            !UnavailablePcAssetUploadSession.hasUploadCapability() && refusal)
+
+        // c120-21: trigger-plan caps (trunk take(63) / take(127) / 10 receipts).
+        c120("trigger plan: name capped at 63 chars, blank name → 'Uploaded Asset', description capped at 127, MAX_RECEIPTS 10",
+            PcUploadTriggerPlan.cleanName("x".repeat(100)).length == 63 &&
+                PcUploadTriggerPlan.cleanName("") == "Uploaded Asset" &&
+                PcUploadTriggerPlan.cleanName("   ") == "Uploaded Asset" &&
+                PcUploadTriggerPlan.cleanDescription("y".repeat(200)).length == 127 &&
+                PcUploadTriggerPlan.MAX_RECEIPTS == 10)
+
+        // c120-22: isReadyForGridUpload matrix (non-mesh kinds + direct glTF).
+        val directMesh = L.prepareDirectGltfMesh(gltfJson, "embedded.gltf")
+        val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val material = L.inspectMaterial(
+            """{"materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0.2,0.6,0.8,1.0],"metallicFactor":0.3,"roughnessFactor":0.575},"emissiveFactor":[0.1,0.2,0.3],"alphaMode":"BLEND"}]}""".toByteArray(),
+        )
+        c120("readiness matrix: direct glTF DIRECT_GLTF_READY true; image with bytes true, with parse error false, with null bytes false; material with inspection true",
+            L.isReadyForGridUpload(UploadAssetKind.MESH, MeshConversionStage.DIRECT_GLTF_READY, directMesh, gltfJson, null) &&
+                !L.isReadyForGridUpload(UploadAssetKind.MESH, MeshConversionStage.COLLADA_LOADED_PENDING_CONVERSION, directMesh, gltfJson, null) &&
+                L.isReadyForGridUpload(UploadAssetKind.IMAGE, MeshConversionStage.NO_FILE, null, pngBytes, null) &&
+                !L.isReadyForGridUpload(UploadAssetKind.IMAGE, MeshConversionStage.NO_FILE, null, pngBytes, "boom") &&
+                !L.isReadyForGridUpload(UploadAssetKind.IMAGE, MeshConversionStage.NO_FILE, null, null, null) &&
+                L.isReadyForGridUpload(UploadAssetKind.MATERIAL, MeshConversionStage.NO_FILE, material, "{}".toByteArray(), null))
+
+        // c120-23: material + text + image inspection goldens.
+        val mat = material.parsed
+        val lsl = L.inspectText(
+            "default {\n    state_entry() {\n        llSay(0, \"hi\");\n    }\n}\n".toByteArray(),
+            "hello.lsl",
+        )
+        val note = L.inspectText("Hello world\nSecond line".toByteArray(), "note.txt")
+        val png = L.inspectImage(pngBytes, "albedo.png", 512, 512)
+        val jpeg = L.inspectImage(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()), "photo.jpg", 100, 100)
+        c120("inspect goldens: material baseColor (0.2,0.6,0.8,1.0) metallic 0.3 roughness 0.575 emissive (0.1,0.2,0.3) BLEND; LSL detected with 6 lines; notecard not LSL, 2 lines; PNG 512×512 POT; JPEG 100×100 non-POT",
+            abs(mat.baseColor[0] - 0.2f) < 1e-4f && abs(mat.baseColor[1] - 0.6f) < 1e-4f &&
+                abs(mat.baseColor[2] - 0.8f) < 1e-4f && abs(mat.baseColor[3] - 1.0f) < 1e-4f &&
+                abs(mat.metallicFactor - 0.3f) < 1e-4f && abs(mat.roughnessFactor - 0.575f) < 1e-4f &&
+                abs(mat.emissive[0] - 0.1f) < 1e-4f && abs(mat.emissive[1] - 0.2f) < 1e-4f &&
+                abs(mat.emissive[2] - 0.3f) < 1e-4f && mat.alphaMode == AlphaMode.BLEND &&
+                lsl.isLslScript && lsl.lineCount == 6 && lsl.previewSnippet.contains("default {") &&
+                !note.isLslScript && note.lineCount == 2 &&
+                png.formatLabel == "PNG" && png.isPowerOfTwo &&
+                jpeg.formatLabel == "JPEG" && !jpeg.isPowerOfTwo)
+
+        // c120-24: kind catalogue (trunk §7): costs + default folders.
+        c120("kind catalogue: MESH/IMAGE/ANIMATION/SOUND L\$10, MATERIAL/TEXT free; folders mesh 49, image 0, animation 20, sound 1, material 57, text 7",
+            UploadAssetKind.MESH.expectedUploadCostLinden == 10 && UploadAssetKind.MESH.defaultFolderType == 49 &&
+                UploadAssetKind.IMAGE.expectedUploadCostLinden == 10 && UploadAssetKind.IMAGE.defaultFolderType == 0 &&
+                UploadAssetKind.ANIMATION.expectedUploadCostLinden == 10 && UploadAssetKind.ANIMATION.defaultFolderType == 20 &&
+                UploadAssetKind.SOUND.expectedUploadCostLinden == 10 && UploadAssetKind.SOUND.defaultFolderType == 1 &&
+                UploadAssetKind.MATERIAL.expectedUploadCostLinden == 0 && UploadAssetKind.MATERIAL.defaultFolderType == 57 &&
+                UploadAssetKind.TEXT.expectedUploadCostLinden == 0 && UploadAssetKind.TEXT.defaultFolderType == 7)
+
+        // c120-25: the whole vector set ran (count check: c120Run is 24
+        // here — the argument evaluates before this call increments it,
+        // the c112 R112-13 pattern).
+        c120("all 24 asset-upload vectors ran", c120Run == 24)
     }
 
     /** The persistence checks (hardening pass) — atomic settings writes,

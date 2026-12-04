@@ -5,8 +5,9 @@ import java.util.Locale
 
 /**
  * Bridge-local port of the Android trunk's `core/cache/DiskByteCache` +
- * `AssetCacheManager` (Android 5de41303, mirror cycle 75) — the streaming
- * cache infrastructure, bridge-owned half (C3).
+ * `AssetCacheManager` (Android 5de41303, mirror cycle 75; upload hunks from
+ * Android 6bb511b5, mirror cycle 121) — the streaming cache infrastructure,
+ * bridge-owned half (C3).
  *
  * The bridge consumes linkpoint-base, and base commonMain has NO cache
  * surface yet (O-C75-BASE), so this is a `Pc*` stopgap in the bridge app,
@@ -18,17 +19,19 @@ import java.util.Locale
  * a disk cache (§5 of the cycle-75 spec); only the HTTP layer
  * ([PcCachingHttp]) is wired, because the bridge owns both ends of it.
  *
- * Rules, adopted verbatim from Android 5de41303:
- * - Five buckets under one root (`user.dir/Cache/`): sounds 0.10,
- *   streaming 0.25, textures 0.35, meshes_assets 0.20, downloads 0.10
- *   (weights sum to 1.0; a disabled bucket drops out and the remainder
- *   re-scales). Total default 2048 MiB, min 256 MiB, max 100 GiB.
+ * Rules, adopted verbatim from Android 5de41303, rebalanced by 6bb511b5:
+ * - Six buckets under one root (`user.dir/Cache/`): sounds 0.08,
+ *   streaming 0.20, textures 0.30, meshes_assets 0.20, gltf_assets 0.15,
+ *   downloads 0.07 (weights sum to 1.0; a disabled bucket drops out and
+ *   the remainder re-scales). Total default 2048 MiB, min 256 MiB, max 100 GiB.
  * - File names are lowercase-hex SHA-256 of the key + `.dat` (R-06/U-41:
  *   no asset UUIDs or readable names on disk). Writes are atomic
  *   (`.tmp` → rename to `.dat`).
  * - LRU eviction, least-recently-used first; a `put` trims room BEFORE
  *   writing, then trims again after; the global budget trims the
- *   controllable disk buckets largest-used-first.
+ *   controllable disk buckets in purge-priority order (6bb511b5: was
+ *   largest-used-first). `purgePriority` lower = purged first, so avatar
+ *   glTF/textures survive longest.
  * - `streaming/` is EXTERNAL (tracked-only, provider lambdas, never a
  *   `DiskByteCache`) — the bridge has no Media3 SimpleCache; nothing
  *   writes there until the WinUI media pipeline exists
@@ -45,18 +48,21 @@ import java.util.Locale
  * one lock, matching Android's `synchronized(lock)`.
  */
 
-/** The five cache buckets, dir names + weights verbatim from Android 5de41303. */
+/** The six cache buckets, dir names + weights verbatim from Android 6bb511b5. */
 enum class PcCacheBucket(
     val dirName: String,
     val label: String,
     val description: String,
     val weight: Double,
+    /** Lower numbers are purged first when disk space is tight, so avatar glTF/meshes/textures survive longer. */
+    val purgePriority: Int,
 ) {
-    SOUNDS("sounds", "Sounds", "Fetched sound assets (Ogg bytes)", 0.10),
-    STREAMING("streaming", "Streaming media", "Finite streams + HLS segments (external store)", 0.25),
-    TEXTURES("textures", "Textures", "Fetched texture assets", 0.35),
-    MESHES_ASSETS("meshes_assets", "Meshes & sculpts", "Fetched mesh / sculpt / material assets", 0.20),
-    DOWNLOADS("downloads", "Downloads", "Map tiles, playlists, web images (HTTP cache)", 0.10),
+    SOUNDS("sounds", "Sounds", "Fetched sound assets (Ogg bytes)", 0.08, 1),
+    STREAMING("streaming", "Streaming media", "Finite streams + HLS segments (external store)", 0.20, 2),
+    TEXTURES("textures", "Textures", "Fetched texture assets", 0.30, 4),
+    MESHES_ASSETS("meshes_assets", "Meshes & sculpts", "Fetched mesh / sculpt / material assets", 0.20, 3),
+    GLTF_ASSETS("gltf_assets", "glTF & PBR Assets", "glTF 2.0 PBR materials, converted .glb/.gltf models & avatar PBR data", 0.15, 5),
+    DOWNLOADS("downloads", "Downloads", "Map tiles, playlists, web images (HTTP cache)", 0.07, 0),
 }
 
 /** File name for a cache [key]: lowercase-hex SHA-256 + `.dat`. */
@@ -69,6 +75,52 @@ data class PcCacheStats(
     val entryCount: Int,
     val hits: Long,
     val misses: Long,
+)
+
+/** Result of a purge/eviction sweep (additive `+`). */
+data class PcPurgeResult(
+    val filesRemoved: Int = 0,
+    val bytesFreed: Long = 0L,
+) {
+    operator fun plus(other: PcPurgeResult): PcPurgeResult =
+        PcPurgeResult(filesRemoved + other.filesRemoved, bytesFreed + other.bytesFreed)
+}
+
+/** Threshold policy controlling automatic background eviction of older cached assets. */
+data class PcDiskSpacePolicy(
+    /** Minimum free disk headroom to preserve; dropping below triggers automatic oldest-first purging. */
+    val minFreeDiskBytes: Long = DEFAULT_MIN_FREE_DISK_MB.toLong() * 1024L * 1024L,
+    /** Cache utilization ratio (0..1) that triggers proactive trimming down to [lowWaterRatio]. */
+    val highWaterRatio: Float = 0.90f,
+    /** Target utilization ratio (0..1) after a high-water purge sweep. */
+    val lowWaterRatio: Float = 0.75f,
+    /** Maximum untouched age before an asset becomes eligible for periodic stale eviction (0 disables). */
+    val maxAssetAgeMs: Long = DEFAULT_MAX_ASSET_AGE_MS,
+    /** Master switch for automatic threshold-based purging. */
+    val autoPurgeEnabled: Boolean = true,
+) {
+    companion object {
+        const val MIN_FREE_DISK_MB: Int = 128
+        const val DEFAULT_MIN_FREE_DISK_MB: Int = 512
+        const val MAX_FREE_DISK_MB: Int = 4096
+        const val DEFAULT_MAX_ASSET_AGE_MS: Long = 14L * 24L * 60L * 60L * 1000L // 14 days
+    }
+}
+
+enum class PcPurgeReason {
+    NONE,
+    LOW_DISK_SPACE,
+    CACHE_HIGH_WATER,
+    STALE_AGE,
+    MANUAL_MAINTENANCE,
+}
+
+data class PcAutoPurgeSummary(
+    val filesRemoved: Int = 0,
+    val bytesFreed: Long = 0L,
+    val reason: PcPurgeReason = PcPurgeReason.NONE,
+    val timestampMs: Long = 0L,
+    val diskPressureActive: Boolean = false,
 )
 
 /**
@@ -86,6 +138,15 @@ class PcDiskByteCache(
     private val lock = Any()
     private var dir: File = initialDir
     private var maxBytes: Long = maxBytes.coerceAtLeast(0)
+
+    /** Optional hook invoked after a new entry is persisted so background monitors can schedule threshold checks. */
+    @Volatile var onBytesWritten: ((bytesWritten: Long) -> Unit)? = null
+
+    /** Optional read-through hook for in-flight background writes not yet flushed to disk. */
+    @Volatile var pendingReader: ((key: String) -> ByteArray?)? = null
+
+    /** Optional async write-behind hook; returns true when the write was accepted for background persistence. */
+    @Volatile var backgroundWriter: ((key: String, data: ByteArray, timestampMs: Long) -> Boolean)? = null
 
     /** File names (hash + `.dat`) in access order — eldest first. Values are sizes. */
     private val entries = LinkedHashMap<String, Long>(16, 0.75f, true)
@@ -120,11 +181,21 @@ class PcDiskByteCache(
         PcCacheStats(bytesUsed = entries.values.sum(), entryCount = entries.size, hits = hits, misses = misses)
     }
 
+    /** Current byte cap (0 when the bucket is effectively disabled). */
+    fun maxBytes(): Long = synchronized(lock) { maxBytes }
+
     /** True when [key]'s file exists on disk (does not count as an access). */
-    fun contains(key: String): Boolean = synchronized(lock) { fileFor(key).isFile }
+    fun contains(key: String): Boolean = synchronized(lock) {
+        if (pendingReader?.invoke(key) != null) return true
+        fileFor(key).isFile
+    }
 
     /** Read [key]'s bytes, or null on a miss / unreadable entry (which is dropped). */
     fun get(key: String): ByteArray? = synchronized(lock) {
+        pendingReader?.invoke(key)?.let { pending ->
+            hits++
+            return pending
+        }
         val file = fileFor(key)
         if (!file.isFile) {
             misses++
@@ -151,8 +222,22 @@ class PcDiskByteCache(
      * Store [data] under [key]. Refuses empty data, oversize entries
      * (`size > maxBytes`), or a non-positive [maxBytes] — exactly the
      * Android rules. Returns false on a refusal or a write failure.
+     * When a [backgroundWriter] accepts the write, the bytes are persisted
+     * asynchronously and reads are served from [pendingReader] until the
+     * flush lands; [timestampMs] becomes the entry's last-modified time.
      */
-    fun put(key: String, data: ByteArray): Boolean = synchronized(lock) {
+    fun put(key: String, data: ByteArray, timestampMs: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
+        if (data.isEmpty() || maxBytes <= 0 || data.size > maxBytes) return false
+        val writer = backgroundWriter
+        if (writer != null && writer(key, data, timestampMs)) return true
+        return putImmediateLocked(key, data, timestampMs)
+    }
+
+    /** Synchronous disk write used directly or by [PcBackgroundAssetCacheEngine]'s IO worker. */
+    fun putImmediate(key: String, data: ByteArray, timestampMs: Long = System.currentTimeMillis()): Boolean =
+        synchronized(lock) { putImmediateLocked(key, data, timestampMs) }
+
+    private fun putImmediateLocked(key: String, data: ByteArray, timestampMs: Long): Boolean {
         if (data.isEmpty() || maxBytes <= 0 || data.size > maxBytes) return false
         trimLocked(maxBytes - data.size)
         val file = fileFor(key)
@@ -173,9 +258,10 @@ class PcDiskByteCache(
         }
         entries.remove(file.name)
         entries[file.name] = data.size.toLong()
-        file.setLastModified(System.currentTimeMillis())
+        file.setLastModified(timestampMs)
         trimLocked()
-        true
+        onBytesWritten?.invoke(data.size.toLong())
+        return true
     }
 
     /** Drop every entry + counters + dir contents. */
@@ -186,16 +272,73 @@ class PcDiskByteCache(
         dir.listFiles()?.forEach { deleteRecursively(it) }
     }
 
-    /** Evict eldest-first until [bytesUsed] <= [limit]. Returns entries evicted. */
-    fun trimToSize(limit: Long): Int = synchronized(lock) { trimLocked(limit) }
+    /** Delete [key]'s entry if present. */
+    fun evict(key: String): Boolean = synchronized(lock) {
+        val file = fileFor(key)
+        val existed = entries.remove(file.name) != null || file.isFile
+        file.delete()
+        existed
+    }
 
-    private fun trimLocked(limit: Long = maxBytes): Int {
-        var evicted = 0
-        while (entries.values.sum() > limit && entries.isNotEmpty()) {
-            if (!evictEldestLocked()) break
-            evicted++
+    /** Remove the least-recently-used entries until [bytesToFree] is freed; returns how much was removed. */
+    fun evictOldest(bytesToFree: Long): PcPurgeResult = synchronized(lock) {
+        var remaining = bytesToFree
+        var removed = 0
+        var freed = 0L
+        while (remaining > 0) {
+            val oldest = entries.entries.firstOrNull() ?: break
+            entries.remove(oldest.key)
+            val file = File(dir, oldest.key)
+            val size = oldest.value
+            if (file.delete()) {
+                removed++
+                freed += size
+                remaining -= size
+            }
         }
-        return evicted
+        PcPurgeResult(removed, freed)
+    }
+
+    /** Remove entries whose last access is older than [cutoffMs]; returns how much was removed. */
+    fun purgeOlderThan(cutoffMs: Long): PcPurgeResult = synchronized(lock) {
+        var removed = 0
+        var freed = 0L
+        val it = entries.entries.iterator()
+        while (it.hasNext()) {
+            val entry = it.next()
+            val file = File(dir, entry.key)
+            val lastAccess = if (file.isFile) file.lastModified() else Long.MAX_VALUE
+            if (lastAccess < cutoffMs) {
+                it.remove()
+                if (file.delete()) {
+                    removed++
+                    freed += entry.value
+                }
+            }
+        }
+        PcPurgeResult(removed, freed)
+    }
+
+    /** Evict eldest-first until [bytesUsed] <= [limit]. Returns entries evicted. */
+    fun trimToSize(limit: Long): Int = synchronized(lock) { trimLockedResult(limit).filesRemoved }
+
+    private fun trimLocked(limit: Long = maxBytes): Int = trimLockedResult(limit).filesRemoved
+
+    /** Evict least-recently-used entries until the bucket fits under [limit]. Caller must hold [lock]. */
+    private fun trimLockedResult(limit: Long = maxBytes): PcPurgeResult {
+        var removed = 0
+        var freed = 0L
+        while (entries.values.sum() > limit && entries.isNotEmpty()) {
+            val oldest = entries.entries.firstOrNull() ?: break
+            entries.remove(oldest.key)
+            val file = File(dir, oldest.key)
+            val size = oldest.value
+            if (file.delete()) {
+                removed++
+                freed += size
+            }
+        }
+        return PcPurgeResult(removed, freed)
     }
 
     /** Evict the single eldest entry. False when empty. */
@@ -258,11 +401,17 @@ data class PcCacheOverview(
     val freeDiskBytes: Long,
     val streamingExternal: Boolean,
     val rootPath: String,
+    val totalAutoPurgedFiles: Long = 0L,
+    val totalAutoPurgedBytes: Long = 0L,
+    val lastAutoPurgeMs: Long = 0L,
+    val lastPurgeReason: PcPurgeReason = PcPurgeReason.NONE,
+    val diskSpacePolicy: PcDiskSpacePolicy = PcDiskSpacePolicy(),
+    val diskPressureActive: Boolean = false,
 )
 
 /**
- * The five-bucket store under one root, mirroring Android's
- * `AssetCacheManager`. The four disk buckets are [PcDiskByteCache]s;
+ * The six-bucket store under one root, mirroring Android's
+ * `AssetCacheManager`. The five disk buckets are [PcDiskByteCache]s;
  * `streaming` is EXTERNAL — tracked/cleared only through the injected
  * provider lambdas (default 0 / no-op), never a `DiskByteCache`.
  */
@@ -274,15 +423,30 @@ class PcAssetCacheManager(
     bucketEnabled: Map<PcCacheBucket, Boolean> = PcCacheBucket.entries.associateWith { true },
     private val streamingBytesUsed: () -> Long = { 0L },
     private val clearStreaming: () -> Unit = {},
+    initialPolicy: PcDiskSpacePolicy = PcDiskSpacePolicy(),
+    private val freeSpaceProvider: (File) -> Long = { file -> file.usableSpace },
 ) {
     private var root: File = rootDir
     private var totalLimit: Long = totalLimitBytes.coerceIn(0, MAX_TOTAL_BYTES)
     private val enabled: MutableMap<PcCacheBucket, Boolean> =
         PcCacheBucket.entries.associateWith { bucketEnabled[it] ?: true }.toMutableMap()
 
+    var policy: PcDiskSpacePolicy = initialPolicy
+        private set
+
+    var totalAutoPurgedFiles: Long = 0L
+        private set
+    var totalAutoPurgedBytes: Long = 0L
+        private set
+    var lastAutoPurgeMs: Long = 0L
+        private set
+    var lastPurgeReason: PcPurgeReason = PcPurgeReason.NONE
+        private set
+
     val sounds = PcDiskByteCache(File(root, PcCacheBucket.SOUNDS.dirName), 0)
     val textures = PcDiskByteCache(File(root, PcCacheBucket.TEXTURES.dirName), 0)
     val meshesAssets = PcDiskByteCache(File(root, PcCacheBucket.MESHES_ASSETS.dirName), 0)
+    val gltfAssets = PcDiskByteCache(File(root, PcCacheBucket.GLTF_ASSETS.dirName), 0)
     val downloads = PcDiskByteCache(File(root, PcCacheBucket.DOWNLOADS.dirName), 0)
 
     init {
@@ -295,9 +459,16 @@ class PcAssetCacheManager(
         PcCacheBucket.SOUNDS -> sounds
         PcCacheBucket.TEXTURES -> textures
         PcCacheBucket.MESHES_ASSETS -> meshesAssets
+        PcCacheBucket.GLTF_ASSETS -> gltfAssets
         PcCacheBucket.DOWNLOADS -> downloads
         PcCacheBucket.STREAMING -> null
     }
+
+    /** The five disk caches in purge-priority order (DOWNLOADS first, GLTF_ASSETS last). */
+    fun allDiskCaches(): List<Pair<PcCacheBucket, PcDiskByteCache>> =
+        PcCacheBucket.entries.filter { it != PcCacheBucket.STREAMING }
+            .sortedBy { it.purgePriority }
+            .mapNotNull { bucket -> bucketFor(bucket)?.let { bucket to it } }
 
     fun totalLimitBytes(): Long = totalLimit
 
@@ -331,7 +502,7 @@ class PcAssetCacheManager(
 
     fun isBucketEnabled(bucket: PcCacheBucket): Boolean = enabled[bucket] == true
 
-    /** Move all four disk buckets under [newRoot] (optional old-dir delete). */
+    /** Move all five disk buckets under [newRoot] (optional old-dir delete). */
     fun configureLocation(newRoot: File, deleteOld: Boolean = false) {
         for (bucket in PcCacheBucket.entries) {
             bucketFor(bucket)?.switchDirectory(File(newRoot, bucket.dirName), deleteOld)
@@ -349,18 +520,99 @@ class PcAssetCacheManager(
 
     /** Controllable (disk) bytes only — streaming is external, never trimmed here. */
     fun controllableBytesUsed(): Long =
-        listOf(sounds, textures, meshesAssets, downloads).sumOf { it.bytesUsed }
+        listOf(sounds, textures, meshesAssets, gltfAssets, downloads).sumOf { it.bytesUsed }
+
+    /** Bytes used across every bucket, including the external streaming store. */
+    private fun totalBytesUsedLocked(): Long =
+        controllableBytesUsed() + streamingBytesUsed()
+
+    /** Free disk space under the store root (provider-injected for testability). */
+    fun queryFreeDiskBytesLocked(): Long = freeSpaceProvider(root)
 
     /**
-     * Trim the controllable disk buckets largest-used-first until the
-     * global total fits (Android's `enforceGlobalBudget`).
+     * Trim the controllable disk buckets in purge-priority order
+     * (DOWNLOADS first, GLTF_ASSETS last) until the global total fits.
      */
     fun enforceGlobalBudget() {
-        while (controllableBytesUsed() > totalLimit) {
-            val largest = listOf(sounds, textures, meshesAssets, downloads)
-                .maxByOrNull { it.bytesUsed }?.takeIf { it.bytesUsed > 0 } ?: break
-            if (!largest.evictEldest()) break
+        val overflow = controllableBytesUsed() - totalLimit
+        if (overflow > 0) purgeOldestAcrossBucketsLocked(overflow)
+    }
+
+    /**
+     * Evict oldest-first across buckets in purge-priority order until
+     * [bytesToFree] is freed; returns how much was removed.
+     */
+    fun purgeOldestAcrossBucketsLocked(bytesToFree: Long): PcPurgeResult {
+        var remaining = bytesToFree
+        var result = PcPurgeResult()
+        for ((_, cache) in allDiskCaches()) {
+            if (remaining <= 0) break
+            val reclaimed = cache.evictOldest(remaining)
+            result += reclaimed
+            remaining -= reclaimed.bytesFreed
         }
+        return result
+    }
+
+    /**
+     * Run one background maintenance sweep: stale-age eviction, low-disk
+     * eviction, and high-water trimming, in that order. Returns the
+     * sweep's totals with the reason for the most aggressive stage that
+     * ran (NONE when nothing was removed). A caller-supplied [nowMs]
+     * keeps the sweep deterministic in tests; [forceSweep] re-runs the
+     * stale sweep even when the periodic throttle (45 s) has not elapsed.
+     */
+    fun autoPurgeIfNeeded(nowMs: Long, forceSweep: Boolean = false): PcAutoPurgeSummary {
+        var total = PcPurgeResult()
+        var reason = PcPurgeReason.NONE
+        // Free space at sweep start; reclaimed bytes are added to it (the
+        // provider is a point-in-time reading, so a fixed test provider
+        // would otherwise report pressure forever).
+        val freeDiskAtStart = queryFreeDiskBytesLocked()
+
+        // 1) Stale-age sweep (throttled to once per 45 s unless forced).
+        if (forceSweep || nowMs - lastAutoPurgeMs >= STALE_SWEEP_THROTTLE_MS) {
+            if (policy.maxAssetAgeMs > 0) {
+                val cutoff = nowMs - policy.maxAssetAgeMs
+                for ((_, cache) in allDiskCaches()) total += cache.purgeOlderThan(cutoff)
+            }
+            if (total.filesRemoved > 0) reason = PcPurgeReason.STALE_AGE
+        }
+
+        // 2) Low-disk eviction: preserve minFree, plus a minFree/6 headroom capped at 128 MiB.
+        if (policy.autoPurgeEnabled) {
+            val liveFreeDisk = maxOf(freeDiskAtStart, freeDiskAtStart + total.bytesFreed)
+            if (liveFreeDisk < policy.minFreeDiskBytes) {
+                val headroom = minOf(policy.minFreeDiskBytes / 6L, 128L * 1024L * 1024L)
+                val target = policy.minFreeDiskBytes + headroom
+                val reclaimed = purgeOldestAcrossBucketsLocked(target - liveFreeDisk)
+                total += reclaimed
+                if (total.filesRemoved > 0) reason = PcPurgeReason.LOW_DISK_SPACE
+            }
+        }
+
+        // 3) High-water trimming down to lowWaterRatio of the total limit.
+        if (policy.autoPurgeEnabled) {
+            val used = totalBytesUsedLocked()
+            val highWaterBytes = (totalLimit * policy.highWaterRatio).toLong()
+            if (used > highWaterBytes) {
+                val targetBytes = (totalLimit * policy.lowWaterRatio).toLong()
+                val reclaimed = purgeOldestAcrossBucketsLocked(used - targetBytes)
+                total += reclaimed
+                if (total.filesRemoved > 0 && reason == PcPurgeReason.NONE) reason = PcPurgeReason.CACHE_HIGH_WATER
+            }
+        }
+
+        val finalFree = maxOf(queryFreeDiskBytesLocked(), freeDiskAtStart + total.bytesFreed)
+        val diskPressureActive = policy.minFreeDiskBytes > 0 &&
+            finalFree < policy.minFreeDiskBytes
+        totalAutoPurgedFiles += total.filesRemoved
+        totalAutoPurgedBytes += total.bytesFreed
+        if (total.filesRemoved > 0) {
+            lastAutoPurgeMs = nowMs
+            lastPurgeReason = reason
+        }
+        return PcAutoPurgeSummary(total.filesRemoved, total.bytesFreed, reason, nowMs, diskPressureActive)
     }
 
     fun overview(): PcCacheOverview {
@@ -377,11 +629,32 @@ class PcAssetCacheManager(
             buckets = rows,
             totalBytesUsed = rows.sumOf { it.bytesUsed },
             totalLimitBytes = totalLimit,
-            freeDiskBytes = root.usableSpace,
+            freeDiskBytes = queryFreeDiskBytesLocked(),
             streamingExternal = true,
             rootPath = root.absolutePath,
+            totalAutoPurgedFiles = totalAutoPurgedFiles,
+            totalAutoPurgedBytes = totalAutoPurgedBytes,
+            lastAutoPurgeMs = lastAutoPurgeMs,
+            lastPurgeReason = lastPurgeReason,
+            diskSpacePolicy = policy,
+            diskPressureActive = policy.minFreeDiskBytes > 0 && queryFreeDiskBytesLocked() < policy.minFreeDiskBytes,
         )
     }
+
+    /** Replace the threshold policy (coercions per Android's `setDiskSpacePolicy`). */
+    fun setDiskSpacePolicy(newPolicy: PcDiskSpacePolicy) {
+        policy = newPolicy.copy(
+            minFreeDiskBytes = newPolicy.minFreeDiskBytes.coerceIn(
+                PcDiskSpacePolicy.MIN_FREE_DISK_MB.toLong() * 1024L * 1024L,
+                PcDiskSpacePolicy.MAX_FREE_DISK_MB.toLong() * 1024L * 1024L,
+            ),
+            highWaterRatio = newPolicy.highWaterRatio.coerceIn(0.50f, 0.99f),
+            lowWaterRatio = newPolicy.lowWaterRatio.coerceIn(0.25f, newPolicy.highWaterRatio.coerceIn(0.50f, 0.99f)),
+            maxAssetAgeMs = newPolicy.maxAssetAgeMs.coerceAtLeast(0),
+        )
+    }
+
+    fun diskSpacePolicy(): PcDiskSpacePolicy = policy
 
     companion object {
         const val DEFAULT_TOTAL_LIMIT_MB: Int = 2048
@@ -389,6 +662,7 @@ class PcAssetCacheManager(
         const val MAX_TOTAL_LIMIT_MB: Int = 102400
         const val MAX_TOTAL_BYTES: Long = 102400L * 1024L * 1024L
         const val MAX_CACHEABLE_ENTRY_BYTES: Int = 32 * 1024 * 1024
+        const val STALE_SWEEP_THROTTLE_MS: Long = 45_000L
 
         /** B/KB 0dp, MB 1dp, GB 2dp, US locale — Android's `formatBytes` exactly. */
         fun formatBytes(bytes: Long): String = when {

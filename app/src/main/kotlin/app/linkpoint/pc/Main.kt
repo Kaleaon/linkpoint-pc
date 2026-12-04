@@ -1949,6 +1949,20 @@ class SessionWindow(
         // (winui/mirror60-windows-followup.md).
         tabs.addTab("Material editor", MaterialEditorPanel(session, appScope) { msg -> statusLabel.text = msg })
 
+        // ---- Asset Upload tab (mirror cycle 121, asset-upload workflow) ----
+        // The bridge side of the trunk's Local Asset Upload Studio
+        // (MeshUploadDialog + AssetUploadPreviewCards): .dae → glTF 2.0
+        // conversion, per-kind inspection, local .glb save. Grid upload is
+        // DISABLED here — the session is UnavailablePcAssetUploadSession
+        // (base has no upload verbs yet, O-C120-BASE), so the Upload
+        // button never enables and no folder context is passed
+        // (initialFolderId null → kind default folders). The WinUI 3 shell
+        // half is the M3 follow-up; the live upload leg is Joe-gated.
+        tabs.addTab(
+            "Asset Upload",
+            PcAssetUploadPanel(UnavailablePcAssetUploadSession, appScope, cacheManager.gltfAssets) { msg -> statusLabel.text = msg },
+        )
+
         // ---- Settings tab: animesh (U-58) ---------------------------------------------
         // The bridge app's first Settings tab section. The login form has
         // no start-location control (cycle-1 finding) — that omission is
