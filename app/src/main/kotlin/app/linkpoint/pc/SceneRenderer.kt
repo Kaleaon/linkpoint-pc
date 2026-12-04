@@ -1228,6 +1228,101 @@ class SceneRenderer(
     var glowOn: Boolean = GLOW_DEFAULT
 
     /**
+     * Render settings (design §6, mirror cycle 116 — Android 6bb511b5):
+     * the trunk's `WorldRenderer` live `@Volatile var`s, translated to
+     * the bridge's LWJGL renderer. Applied from the Settings tab's
+     * Graphics section through `View3DPanel.applyRenderSettings` and at
+     * login from `AppConfig.toRenderSettings()`.
+     *
+     * - `maxDrawnObjects` replaces the old hard `MAX_DRAW_OBJECTS =
+     *   2500` const (D116-3): the effective cap is now the trunk
+     *   default 1000 (300–2500, user-adjustable in Settings). The
+     *   status line still reports `skippedByCap`.
+     * - `batterySaverEnabled` / `vsyncMode` reset the vsync hysteresis
+     *   and the frame clock on change, exactly like the trunk's
+     *   setters (the trunk also pushes the flag into its power
+     *   monitor; the bridge's telemetry is built per frame from this
+     *   flag instead — `PcPowerMonitor.desktopDefault`).
+     * - `predictiveTexturePreloadingEnabled` is stored + published
+     *   and gates nothing yet: the trunk's `PredictiveTexturePreloader`
+     *   has no bridge port this cycle (the bridge's texture fetcher
+     *   has no mip-request API), so the flag is the toggle's honest
+     *   home until the preloader lands (D116-11). It is never
+     *   presented as working preloading.
+     * - `hapticFeedbackEnabled` is stored only: no haptics infra
+     *   exists on the bridge (D116-12).
+     * - `lastVSyncDecision` / `lastRenderResolutionProfile` publish
+     *   the resolved values each frame (the glow-options pattern) for
+     *   the Settings status line; null before the first frame. The
+     *   bridge has no Filament engine, so the profile is published
+     *   state only — the Filament `DynamicResolutionOptions` /
+     *   `FrameRateOptions` application is the WinUI 3 shell's (spec
+     *   §5). The frame gate below IS live.
+     */
+    @Volatile
+    var maxDrawnObjects: Int = PcRenderOptimization.DEFAULT_DRAWN_OBJECTS
+        set(value) {
+            field = PcRenderOptimization.clampMaxObjects(value)
+        }
+    @Volatile
+    var dynamicResolutionEnabled: Boolean = true
+    // Declared BEFORE the setters below use it: Kotlin invokes a
+    // custom setter for the property's own initializer, so a setter
+    // that touches a later-declared property would NPE at construction
+    // (vsyncMode's backing field starts null, so its setter's
+    // `field != value` branch runs on the initial assignment).
+    private val vsyncController = PcAdaptiveVSyncController()
+    @Volatile
+    private var lastRenderedFrameNanos = 0L
+    @Volatile
+    var batterySaverEnabled: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                vsyncController.resetLoadState()
+                lastRenderedFrameNanos = 0L
+            }
+        }
+    @Volatile
+    var vsyncMode: PcVSyncMode = PcVSyncMode.DEFAULT
+        set(value) {
+            if (field != value) {
+                field = value
+                vsyncController.resetLoadState()
+                lastRenderedFrameNanos = 0L
+            }
+        }
+    @Volatile
+    var predictiveTexturePreloadingEnabled: Boolean = true
+    @Volatile
+    var hapticFeedbackEnabled: Boolean = true
+    @Volatile
+    var lastVSyncDecision: PcVSyncDecision? = null
+        private set
+    @Volatile
+    var lastRenderResolutionProfile: PcRenderOptimization.PcRenderResolutionProfile? = null
+        private set
+
+    /**
+     * Apply the Settings tab's Graphics section to the live renderer
+     * (design §6, mirror cycle 116): the trunk's `ViewerHost` →
+     * `WorldRenderer` `@Volatile var` wiring. Takes effect on the next
+     * frame (the frame gate + profile resolve run per frame); a mode /
+     * battery-saver change also resets the vsync hysteresis and the
+     * frame clock through the field setters. Safe before the first
+     * frame: the fields apply whenever the next frame runs.
+     */
+    fun applyRenderSettings(settings: PcRenderOptimization.PcRenderSettings) {
+        val s = settings.clamped()
+        maxDrawnObjects = s.maxDrawnObjects
+        dynamicResolutionEnabled = s.dynamicResolutionEnabled
+        batterySaverEnabled = s.batterySaverEnabled
+        vsyncMode = PcVSyncMode.byKey(s.vsyncModeKey)
+        predictiveTexturePreloadingEnabled = s.predictiveTexturePreloading
+        hapticFeedbackEnabled = s.hapticFeedbackEnabled
+    }
+
+    /**
      * Glow/bloom options + post-processing state (design §6, E-5,
      * mirror cycle 45): the [GlowBloomOptions] the last [syncGlow]
      * applied (null before the first sync — the overlay shows "—",
@@ -1317,6 +1412,29 @@ class SceneRenderer(
 
     fun frame(session: ViewerSession, camera: OrbitCamera, width: Int, height: Int) {
         if (!glReady || width <= 0 || height <= 0) return
+        // Render settings (mirror cycle 116): resolve this frame's
+        // V-Sync decision + resolution profile from the live fields and
+        // publish them for the Settings status line / debug overlay,
+        // then apply the LIVE frame gate — the trunk's
+        // `WorldRenderer.doFrame` gate via
+        // `AdaptiveVSyncController.shouldRenderFrame`. With the defaults
+        // (adaptive, desktop plugged-in, battery saver off) the decision
+        // interval is 1, so the gate is a no-op and every frame renders;
+        // battery saver (or a constrained/eco decision) skips alternate
+        // vsync ticks to hold 30 FPS. The OTHER 30-FPS gate
+        // (`WorldRenderOptimization.shouldRenderFrame`) is test-only dead
+        // code on the trunk and is never called here (trap T116-6).
+        // The gate runs BEFORE any GL work, so a skipped frame costs no
+        // eviction clock, media drain, or draw.
+        val frameNowNs = System.nanoTime()
+        val telemetry = PcPowerMonitor.desktopDefault(batterySaverEnabled)
+        val decision = vsyncController.resolve(vsyncMode, telemetry.refreshRateHz, telemetry.powerState)
+        lastVSyncDecision = decision
+        lastRenderResolutionProfile = PcRenderOptimization.resolveRenderResolutionProfile(
+            dynamicResolutionEnabled, drawDistance.toFloat(), maxDrawnObjects, batterySaverEnabled,
+        )
+        if (!PcAdaptiveVSyncController.shouldRenderFrame(frameNowNs, lastRenderedFrameNanos, decision)) return
+        lastRenderedFrameNanos = frameNowNs
         // Eviction clock (design §6): one frame per render, so a burst
         // of arrivals does not stall one frame and last-used ages.
         texStore.beginFrame()
@@ -1595,10 +1713,10 @@ class SceneRenderer(
         if (hudDisplay.selectedRootLocalId == null) {
             Hud.autoSelect(candidates)?.let { hudDisplay.select(it) }
         }
-        if (worldItems.size > MAX_DRAW_OBJECTS) {
+        if (worldItems.size > maxDrawnObjects) {
             worldItems.sortBy { distanceSq(it.pos, camera.target) }
-            skippedByCap = worldItems.size - MAX_DRAW_OBJECTS
-            items = worldItems.subList(0, MAX_DRAW_OBJECTS)
+            skippedByCap = worldItems.size - maxDrawnObjects
+            items = worldItems.subList(0, maxDrawnObjects)
         } else {
             skippedByCap = 0
             items = worldItems
@@ -3060,8 +3178,6 @@ class SceneRenderer(
     }
 
     private companion object {
-        /** Most objects drawn per frame; the rest (farthest from the camera target) are skipped and counted. */
-        const val MAX_DRAW_OBJECTS = 2500
         /** Far plane of the frame's projection — also the E-3 far clip for nearby-light selection. */
         const val FAR_CLIP = 1200f
         /**

@@ -128,6 +128,8 @@ import app.linkpoint.core.scene.DirectorPlaybackMachine
 import app.linkpoint.core.scene.DirectorPlaybackState
 import app.linkpoint.core.scene.DirectorSampler
 import app.linkpoint.core.scene.DirectorTrack
+import app.linkpoint.core.scene.TextureEntry
+import app.linkpoint.core.scene.FaceAppearance
 import app.linkpoint.core.scene.FakeDirectorClock
 import app.linkpoint.core.scene.OrbitController
 import app.linkpoint.core.scene.OrbitState
@@ -2350,6 +2352,7 @@ object SelfTest {
         runMirrorCycle111VolumetricChecks()
         runMirrorCycle112RefractionChecks()
         runMirrorCycle115PresetGroupChecks()
+        runMirrorCycle116RenderSettingsChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
@@ -15952,6 +15955,396 @@ object SelfTest {
         // here — the argument evaluates before this call increments it,
         // the c112 R112-13 pattern).
         c115("all 17 preset-group vectors ran", c115Run == 17)
+    }
+
+    private fun runMirrorCycle116RenderSettingsChecks() {
+        var c116Run = 0
+        fun c116(name: String, ok: Boolean, detail: String = "") {
+            c116Run++
+            check("render c116-$c116Run: $name", ok, detail)
+        }
+        // ---- Render settings (trunk 6bb511b5) — the trunk's
+        // WorldRenderOptimizationTest + AdaptiveVSyncControllerTest
+        // vectors, ported 1:1 (Android spec §8, V1–V16), plus the
+        // bridge-side checks (AppConfig round-trip / fail-open, codec
+        // wire-compat, battery-saver interaction, bridge preset
+        // matching, renderer wiring). Corrected constants throughout:
+        // draw 32–512 m default 128, objects 300–2500 default 1000,
+        // LOD 0.5–4.0x default 1.25 (== MID; the brief's 64–256/160,
+        // 300–2000/1200, 0.5–2.0/1.0 were wrong). ----
+        val R = PcRenderOptimization
+
+        // c116-1: V1 — bounds clamping enforces the SL rendering limits.
+        c116("clamps: draw 8→32, 1024→512, 256→256; objects 50→300, 9999→2500, 1200→1200; LOD 0.1→0.5, 8.0→4.0, 2.5→2.5",
+            R.clampDrawDistance(8f) == 32f && R.clampDrawDistance(1024f) == 512f &&
+                R.clampDrawDistance(256f) == 256f &&
+                R.clampMaxObjects(50) == 300 && R.clampMaxObjects(9999) == 2500 &&
+                R.clampMaxObjects(1200) == 1200 &&
+                R.clampLodFactor(0.1f) == 0.5f && R.clampLodFactor(8.0f) == 4.0f &&
+                R.clampLodFactor(2.5f) == 2.5f)
+
+        // c116-2: V2 — all 7 SL quality presets monotonically increase
+        // fidelity and round-trip through matchingPreset.
+        val ladderOk = PcGraphicsPreset.entries.size == 7 &&
+            PcGraphicsPreset.byLevel(0) == PcGraphicsPreset.LOW &&
+            PcGraphicsPreset.byLevel(6) == PcGraphicsPreset.ULTRA &&
+            PcGraphicsPreset.byKey("balanced") == PcGraphicsPreset.MID &&
+            (1 until PcGraphicsPreset.entries.size).all { i ->
+                val prev = PcGraphicsPreset.entries[i - 1]
+                val curr = PcGraphicsPreset.entries[i]
+                curr.level == i &&
+                    curr.drawDistanceMeters > prev.drawDistanceMeters &&
+                    curr.maxDrawnObjects > prev.maxDrawnObjects &&
+                    curr.lodFactor > prev.lodFactor &&
+                    curr.shadowDetail >= prev.shadowDetail
+            } &&
+            PcGraphicsPreset.entries.all { preset ->
+                val snap = preset.toSnapshot()
+                R.matchingPreset(snap) == preset &&
+                    R.nearestPresetLevel(snap) == preset.level
+            }
+        val customMid = PcGraphicsPreset.MID.toSnapshot().copy(drawDistanceMeters = 192f)
+        c116("preset ladder: 7 entries, LOW→ULTRA, balanced→MID, monotonic, every preset round-trips through matchingPreset",
+            ladderOk)
+        c116("MID snapshot with draw=192 matches NO preset and its nearest level is MID..HIGH",
+            R.matchingPreset(customMid) == null &&
+                R.nearestPresetLevel(customMid) in PcGraphicsPreset.MID.level..PcGraphicsPreset.HIGH.level)
+
+        // c116-3: V3 — SavedGraphicsPresetCodec round-trips named
+        // presets and clamps values (kotlinx.serialization.json wire
+        // shape == trunk org.json wire shape).
+        val rawPresets = listOf(
+            PcSavedGraphicsPreset(
+                name = "  Clubbing   Mode  ",
+                snapshot = PcGraphicsPreset.LOW_MID.toSnapshot().copy(drawDistanceMeters = 72f, maxAvatarComplexity = 45_000),
+            ),
+            PcSavedGraphicsPreset(
+                name = "Photography",
+                snapshot = PcGraphicsPreset.ULTRA.toSnapshot().copy(drawDistanceMeters = 999f, lodFactor = 9.0f),
+            ),
+        )
+        val encoded = PcSavedGraphicsPresetCodec.encode(rawPresets)
+        val decoded = PcSavedGraphicsPresetCodec.decode(encoded)
+        c116("codec round-trips '  Clubbing   Mode  ' → 'Clubbing Mode' (72 m, ARC 45,000) and clamps Photography to 512 m / 4.0x; 'not-json' → empty",
+            decoded.size == 2 &&
+                decoded[0].name == "Clubbing Mode" &&
+                decoded[0].snapshot.drawDistanceMeters == 72f &&
+                decoded[0].snapshot.maxAvatarComplexity == 45_000 &&
+                decoded[1].name == "Photography" &&
+                decoded[1].snapshot.drawDistanceMeters == R.MAX_DRAW_DISTANCE_METERS &&
+                decoded[1].snapshot.lodFactor == R.MAX_LOD_FACTOR &&
+                PcSavedGraphicsPresetCodec.decode("not-json").isEmpty())
+
+        // c116-4: V4 — shouldCastShadows skips HUD, distant, tiny far
+        // props, and transparent prims.
+        val opaqueFace = FaceAppearance(FaceAppearance.NULL_ID, floatArrayOf(1f, 1f, 1f, 1f), 1f, 1f, 0f)
+        val glassFace = FaceAppearance(FaceAppearance.NULL_ID, floatArrayOf(1f, 1f, 1f, 0.15f), 1f, 1f, 0f)
+        val opaquePrim = SimObject(localId = 1L, pcode = PCode.PRIM, textures = TextureEntry(opaqueFace, emptyMap()))
+        val glassPrim = SimObject(localId = 2L, pcode = PCode.PRIM, textures = TextureEntry(glassFace, emptyMap()))
+        val mixedPrim = SimObject(localId = 3L, pcode = PCode.PRIM, textures = TextureEntry(glassFace, mapOf(0 to opaqueFace)))
+        val avatarObj = SimObject(localId = 4L, pcode = PCode.AVATAR)
+        c116("shouldCastShadows: HUD false; opaque 15 m true, 110 m false; tiny 35 m false, 10 m true; glass false; mixed true; avatar 40 m true, 120 m false",
+            !R.shouldCastShadows(opaquePrim, hud = true, distanceMeters = 1f, boundingRadiusMeters = 1f, drawDistanceMeters = 160f) &&
+                R.shouldCastShadows(opaquePrim, hud = false, distanceMeters = 15f, boundingRadiusMeters = 1.2f, drawDistanceMeters = 160f) &&
+                !R.shouldCastShadows(opaquePrim, hud = false, distanceMeters = 110f, boundingRadiusMeters = 3.0f, drawDistanceMeters = 160f) &&
+                !R.shouldCastShadows(opaquePrim, hud = false, distanceMeters = 35f, boundingRadiusMeters = 0.15f, drawDistanceMeters = 160f) &&
+                R.shouldCastShadows(opaquePrim, hud = false, distanceMeters = 10f, boundingRadiusMeters = 0.15f, drawDistanceMeters = 160f) &&
+                !R.shouldCastShadows(glassPrim, hud = false, distanceMeters = 8f, boundingRadiusMeters = 2.0f, drawDistanceMeters = 160f) &&
+                R.shouldCastShadows(mixedPrim, hud = false, distanceMeters = 8f, boundingRadiusMeters = 2.0f, drawDistanceMeters = 160f) &&
+                R.shouldCastShadows(avatarObj, hud = false, distanceMeters = 40f, boundingRadiusMeters = 1.0f, drawDistanceMeters = 160f) &&
+                !R.shouldCastShadows(avatarObj, hud = false, distanceMeters = 120f, boundingRadiusMeters = 1.0f, drawDistanceMeters = 160f))
+
+        // c116-5: V5 — dynamicResolutionMinScale adapts to graphics budget tiers.
+        c116("dynamicResolutionMinScale: (64,500)=0.60, (160,1300)=0.70, (320,2000)=0.80",
+            R.dynamicResolutionMinScale(64f, 500) == 0.60f &&
+                R.dynamicResolutionMinScale(160f, 1300) == 0.70f &&
+                R.dynamicResolutionMinScale(320f, 2000) == 0.80f)
+
+        // c116-6: V6 — battery saver forces reduced 3D render
+        // resolution scale and lightweight upscaling (even with dyn-res
+        // OFF — trap T116-5).
+        val eco = R.resolveRenderResolutionProfile(
+            dynamicResolutionEnabled = false, drawDistanceMeters = 512f,
+            maxDrawnObjects = 2500, batterySaverEnabled = true,
+        )
+        val normal = R.resolveRenderResolutionProfile(
+            dynamicResolutionEnabled = false, drawDistanceMeters = 320f,
+            maxDrawnObjects = 2000, batterySaverEnabled = false,
+        )
+        c116("battery-saver profile: eco enabled, 0.50–0.72, low-quality upscaling; normal disabled, min 0.80, max 1.00, high-quality",
+            eco.enabled && eco.minScale == R.BATTERY_SAVER_MIN_RES_SCALE &&
+                eco.maxScale == R.BATTERY_SAVER_MAX_RES_SCALE && !eco.highQualityUpscaling &&
+                !normal.enabled && normal.minScale == 0.80f && normal.maxScale == 1.0f &&
+                normal.highQualityUpscaling)
+
+        // c116-7: V7 — the WRO Choreographer frame gate (TEST-ONLY DEAD
+        // CODE — ported only so these vectors pin the arithmetic; the
+        // live gate is the AdaptiveVSyncController one, c116-16).
+        var v7ok = true
+        for (refreshHz in listOf(60, 90, 120)) {
+            val vsyncNs = 1_000_000_000L / refreshHz
+            var lastRendered = 0L
+            var renderedCount = 0
+            for (tick in 1..refreshHz) {
+                val t = tick * vsyncNs
+                if (R.shouldRenderFrameBatterySaverTestOnly(t, lastRendered, batterySaverEnabled = true)) {
+                    renderedCount++
+                    lastRendered = t
+                }
+            }
+            if (renderedCount != 30) v7ok = false
+        }
+        c116("test-only WRO gate caps to exactly 30 FPS on 60/90/120 Hz; off renders every frame; cubemap capture bypasses",
+            v7ok &&
+                R.shouldRenderFrameBatterySaverTestOnly(16_666_666L, 1_000_000L, batterySaverEnabled = false) &&
+                R.shouldRenderFrameBatterySaverTestOnly(
+                    frameTimeNanos = 16_666_666L, lastRenderedFrameNanos = 1_000_000L,
+                    batterySaverEnabled = true, capturingCubemap = true,
+                ))
+
+        // c116-8: V8 — avatarStreamingPriorityTier prioritizes own
+        // avatar then nearby avatars ahead of world prims.
+        c116("streaming tiers: self avatar 0, self attachment 0, nearby other avatar 1, nearby other attachment 1, distant avatar 2, world prim 2",
+            R.avatarStreamingPriorityTier(isAvatar = true, isSelfAvatar = true, isBodyAttachment = false, isSelfAttachment = false, distSq = 25f) == 0 &&
+                R.avatarStreamingPriorityTier(isAvatar = false, isSelfAvatar = false, isBodyAttachment = true, isSelfAttachment = true, distSq = 25f) == 0 &&
+                R.avatarStreamingPriorityTier(isAvatar = true, isSelfAvatar = false, isBodyAttachment = false, isSelfAttachment = false, distSq = 15f * 15f) == 1 &&
+                R.avatarStreamingPriorityTier(isAvatar = false, isSelfAvatar = false, isBodyAttachment = true, isSelfAttachment = false, distSq = 20f * 20f) == 1 &&
+                R.avatarStreamingPriorityTier(isAvatar = true, isSelfAvatar = false, isBodyAttachment = false, isSelfAttachment = false, distSq = 60f * 60f) == 2 &&
+                R.avatarStreamingPriorityTier(isAvatar = false, isSelfAvatar = false, isBodyAttachment = false, isSelfAttachment = false, distSq = 2f * 2f) == 2)
+
+        // c116-9: V9 — syncIntervalNanos speeds up while streaming.
+        c116("sync intervals: streaming 120,000,000 ns, idle 500,000,000 ns",
+            R.syncIntervalNanos(hasPendingStreams = true) == R.STREAMING_SYNC_INTERVAL_NS &&
+                R.syncIntervalNanos(hasPendingStreams = false) == R.IDLE_SYNC_INTERVAL_NS &&
+                R.syncIntervalNanos(true) < R.syncIntervalNanos(false))
+
+        // c116-10: V10 — GPU skinning eligibility filters alpha hair,
+        // invisible BoM faces, and partially rigged meshes.
+        c116("faceRequiresCpuSkinning: opaque no, BoM fully-transparent no, non-BoM alpha yes, BoM partial cutout yes, invisible/fullbright/alpha-0.5 yes",
+            !R.faceRequiresCpuSkinning(fullbright = false, alpha = 1f, isInvisible = false, isBom = false, textureHasAlpha = false, textureFullyTransparent = false) &&
+                !R.faceRequiresCpuSkinning(fullbright = false, alpha = 1f, isInvisible = false, isBom = true, textureHasAlpha = true, textureFullyTransparent = true) &&
+                R.faceRequiresCpuSkinning(fullbright = false, alpha = 1f, isInvisible = false, isBom = false, textureHasAlpha = true, textureFullyTransparent = false) &&
+                R.faceRequiresCpuSkinning(fullbright = false, alpha = 1f, isInvisible = false, isBom = true, textureHasAlpha = true, textureFullyTransparent = false) &&
+                R.faceRequiresCpuSkinning(fullbright = false, alpha = 1f, isInvisible = true, isBom = true, textureHasAlpha = false, textureFullyTransparent = false) &&
+                R.faceRequiresCpuSkinning(fullbright = true, alpha = 1f, isInvisible = false, isBom = false, textureHasAlpha = false, textureFullyTransparent = false) &&
+                R.faceRequiresCpuSkinning(fullbright = false, alpha = 0.5f, isInvisible = false, isBom = false, textureHasAlpha = false, textureFullyTransparent = false))
+        c116("canUseOpaqueGpuSkinning: 26 bones + all rigged + no CPU face yes; partially rigged or cpuSkinRequired no",
+            R.canUseOpaqueGpuSkinning(gpuSkinningEnabled = true, materialReady = true, cpuSkinRequired = false, boneCount = 26, allFacesRigged = true, anyFaceRequiresCpu = false) &&
+                !R.canUseOpaqueGpuSkinning(gpuSkinningEnabled = true, materialReady = true, cpuSkinRequired = false, boneCount = 26, allFacesRigged = false, anyFaceRequiresCpu = false) &&
+                !R.canUseOpaqueGpuSkinning(gpuSkinningEnabled = true, materialReady = true, cpuSkinRequired = true, boneCount = 26, allFacesRigged = true, anyFaceRequiresCpu = false))
+
+        // c116-11: V11 — VSyncMode resolves keys and falls back to ADAPTIVE.
+        c116("VSyncMode.byKey: adaptive→ADAPTIVE, STRICT→STRICT, low_latency→LOW_LATENCY, unknown→ADAPTIVE, null→ADAPTIVE",
+            PcVSyncMode.byKey("adaptive") == PcVSyncMode.ADAPTIVE &&
+                PcVSyncMode.byKey("STRICT") == PcVSyncMode.STRICT &&
+                PcVSyncMode.byKey("low_latency") == PcVSyncMode.LOW_LATENCY &&
+                PcVSyncMode.byKey("unknown") == PcVSyncMode.ADAPTIVE &&
+                PcVSyncMode.byKey(null) == PcVSyncMode.ADAPTIVE)
+
+        // c116-12: V12 — adaptive mode balances refresh rate and power
+        // state across 60/90/120 Hz displays.
+        val vsync = PcAdaptiveVSyncController()
+        val charging120 = vsync.resolve(PcVSyncMode.ADAPTIVE, 120f, PcDevicePowerState(isCharging = true, batteryPercent = 85))
+        val battery120 = vsync.resolve(PcVSyncMode.ADAPTIVE, 120f, PcDevicePowerState(isCharging = false, batteryPercent = 75))
+        val battery90Healthy = vsync.resolve(PcVSyncMode.ADAPTIVE, 90f, PcDevicePowerState(isCharging = false, batteryPercent = 70))
+        val battery90Moderate = vsync.resolve(PcVSyncMode.ADAPTIVE, 90f, PcDevicePowerState(isCharging = false, batteryPercent = 35))
+        val eco120s = listOf(
+            PcDevicePowerState(isCharging = false, batteryPercent = 15),
+            PcDevicePowerState(isCharging = true, batteryPercent = 80, osPowerSaveMode = true),
+            PcDevicePowerState(isCharging = true, batteryPercent = 90, thermalThrottling = true),
+        ).map { vsync.resolve(PcVSyncMode.ADAPTIVE, 120f, it) }
+        c116("adaptive decisions: charging 120 Hz full 120 FPS headRoom 0.06; unplugged 120 Hz half 60 FPS; 90 Hz healthy hint 60; 90 Hz ≤40% half 45 FPS; low-bat/saver/thermal 120 Hz → 30 FPS interval 4",
+            charging120.vsyncInterval == 1 && charging120.targetFps == 120f &&
+                charging120.headRoomRatio == 0.06f && !charging120.fixedSourceCompatibility &&
+                battery120.vsyncInterval == 2 && battery120.targetFps == 60f &&
+                battery120.fixedSourceCompatibility &&
+                battery90Healthy.vsyncInterval == 1 && battery90Healthy.surfaceFrameRateHint == 60f &&
+                battery90Moderate.vsyncInterval == 2 && battery90Moderate.targetFps == 45f &&
+                eco120s.all { it.vsyncInterval == 4 && it.targetFps == 30f && it.fixedSourceCompatibility })
+
+        // c116-13: V13 — in-app Battery Saver caps all V-Sync modes cleanly to 30 FPS.
+        val saverPower = PcDevicePowerState(isCharging = true, batteryPercent = 100, appBatterySaver = true)
+        c116("battery saver caps adaptive/strict/low-latency to 30 FPS at 60 Hz (interval 2) and 120 Hz (interval 4)",
+            PcVSyncMode.entries.all { mode ->
+                val d60 = vsync.resolve(mode, 60f, saverPower)
+                val d120 = vsync.resolve(mode, 120f, saverPower)
+                d60.vsyncInterval == 2 && d60.targetFps == 30f &&
+                    d120.vsyncInterval == 4 && d120.targetFps == 30f
+            })
+
+        // c116-14: V14 — strict and low latency modes configure distinct
+        // headroom and surface compatibility.
+        val strict = vsync.resolve(PcVSyncMode.STRICT, 60f, PcDevicePowerState(isCharging = false, batteryPercent = 80))
+        val lowLat = vsync.resolve(PcVSyncMode.LOW_LATENCY, 120f, PcDevicePowerState(isCharging = false, batteryPercent = 80))
+        c116("strict 60 Hz: interval 1, headRoom 0.15, history 15, fixedSource; low-latency 120 Hz: interval 1, headRoom 0.0, history 5, hint 0.0, not fixedSource",
+            strict.vsyncInterval == 1 && strict.headRoomRatio == 0.15f && strict.historySize == 15 &&
+                strict.fixedSourceCompatibility &&
+                lowLat.vsyncInterval == 1 && lowLat.headRoomRatio == 0.0f && lowLat.historySize == 5 &&
+                lowLat.surfaceFrameRateHint == 0f && !lowLat.fixedSourceCompatibility)
+
+        // c116-15: V15 — gpu backpressure hysteresis steps down cleanly
+        // and recovers after sustained healthy frames.
+        val hyster = PcAdaptiveVSyncController(stepDownBehindFrames = 4, stepUpHealthyFrames = 6)
+        val charging60 = PcDevicePowerState(isCharging = true, batteryPercent = 90)
+        var hysterOk = !hyster.recordFrameHealth(gpuFallenBehind = true) &&
+            !hyster.recordFrameHealth(gpuFallenBehind = false) &&
+            !hyster.isSteppedDownForLoad
+        repeat(3) { hysterOk = hysterOk && !hyster.recordFrameHealth(gpuFallenBehind = true) }
+        hysterOk = hysterOk && hyster.recordFrameHealth(gpuFallenBehind = true) && hyster.isSteppedDownForLoad
+        val stepped = hyster.resolve(PcVSyncMode.ADAPTIVE, 60f, charging60)
+        hysterOk = hysterOk && stepped.vsyncInterval == 2 && stepped.targetFps == 30f &&
+            stepped.steppedDownForLoad && stepped.fixedSourceCompatibility
+        repeat(5) { hysterOk = hysterOk && !hyster.recordFrameHealth(gpuFallenBehind = false) }
+        hysterOk = hysterOk && hyster.recordFrameHealth(gpuFallenBehind = false) && !hyster.isSteppedDownForLoad
+        val recovered = hyster.resolve(PcVSyncMode.ADAPTIVE, 60f, charging60)
+        hysterOk = hysterOk && recovered.vsyncInterval == 1 && recovered.targetFps == 60f &&
+            !recovered.steppedDownForLoad
+        c116("hysteresis: 1 glitch no flip; 4 behind → stepped-down 60→30 FPS; 5 healthy no restore; 6th healthy restores 60 FPS",
+            hysterOk)
+
+        // c116-16: V16 — the LIVE frame gate paces 120 Hz adaptive
+        // battery to exactly 60 FPS and constrained to 30 FPS.
+        val adaptive60 = vsync.resolve(PcVSyncMode.ADAPTIVE, 120f, PcDevicePowerState(isCharging = false, batteryPercent = 70))
+        val vsync120Ns = 1_000_000_000L / 120L
+        var last = 0L
+        var count60 = 0
+        for (tick in 1..120) {
+            val t = tick * vsync120Ns
+            if (PcAdaptiveVSyncController.shouldRenderFrame(t, last, adaptive60)) {
+                count60++
+                last = t
+            }
+        }
+        val thermal30 = vsync.resolve(PcVSyncMode.ADAPTIVE, 90f, PcDevicePowerState(isCharging = true, thermalThrottling = true))
+        val vsync90Ns = 1_000_000_000L / 90L
+        last = 0L
+        var count30 = 0
+        for (tick in 1..90) {
+            val t = tick * vsync90Ns
+            if (PcAdaptiveVSyncController.shouldRenderFrame(t, last, thermal30)) {
+                count30++
+                last = t
+            }
+        }
+        c116("live gate: 120 Hz unplugged 70% → exactly 60 rendered per 120 ticks; 90 Hz thermal → exactly 30 per 90; cubemap bypasses",
+            count60 == 60 && count30 == 30 &&
+                PcAdaptiveVSyncController.shouldRenderFrame(
+                    frameTimeNanos = 10_000_000L, lastRenderedFrameNanos = 1_000_000L,
+                    decision = thermal30, capturingCubemap = true,
+                ))
+
+        // c116-17: AppConfig round-trips the new keys through
+        // Properties, and fails open on garbage (defaults, never a
+        // throw): bad int → 1000, unknown vsync → adaptive, bad
+        // presets JSON → empty list.
+        val cfgIn = AppConfig(
+            maxDrawnObjects = 777, dynamicResolutionEnabled = false,
+            batterySaverEnabled = true, vsyncModeKey = "strict",
+            predictiveTexturePreloading = false,
+            savedGraphicsPresets = listOf(
+                PcSavedGraphicsPreset("Clubbing", PcGraphicsPreset.MID.toSnapshot()),
+            ),
+            hapticFeedbackEnabled = false,
+        )
+        val cfgOut = AppConfig.fromProperties(cfgIn.toProperties())
+        val badProps = Properties()
+        badProps.setProperty("max_drawn_objects", "abc")
+        badProps.setProperty("vsync_mode", "bogus")
+        badProps.setProperty("saved_graphics_presets_v1", "not-json")
+        badProps.setProperty("battery_saver_enabled", "maybe")
+        val cfgBad = AppConfig.fromProperties(badProps)
+        c116("AppConfig round-trips the new keys (777/false/true/strict/false/Clubbing/false); garbage fails open to 1000/adaptive/empty/false",
+            cfgOut.maxDrawnObjects == 777 && !cfgOut.dynamicResolutionEnabled &&
+                cfgOut.batterySaverEnabled && cfgOut.vsyncModeKey == "strict" &&
+                !cfgOut.predictiveTexturePreloading &&
+                cfgOut.savedGraphicsPresets.map { it.name } == listOf("Clubbing") &&
+                !cfgOut.hapticFeedbackEnabled &&
+                cfgBad.maxDrawnObjects == R.DEFAULT_DRAWN_OBJECTS &&
+                cfgBad.vsyncModeKey == PcVSyncMode.DEFAULT.key &&
+                cfgBad.savedGraphicsPresets.isEmpty() && !cfgBad.batterySaverEnabled)
+
+        // c116-18: codec wire-compat — a trunk-shaped JSON string
+        // (Android field names, missing fields) decodes with the
+        // trunk's defaults (shadows defaults to 1, not 2); saving keeps
+        // the LAST 12 (trap T116-11).
+        val trunkJson = """[{"name":"Photo","draw":512,"objs":2500,"lod":4.0,"dynRes":false,"shadows":2,"shadowScale":1.5,"glow":true,"skyIbl":true,"gpuSkin":true,"vram":1024,"arc":350000},{"name":"Bare"}]"""
+        val wire = PcSavedGraphicsPresetCodec.decode(trunkJson)
+        val thirteen = (1..13).map { PcSavedGraphicsPreset("P$it", PcGraphicsPreset.MID.toSnapshot()) }
+        val keptLast = thirteen.takeLast(PcSavedGraphicsPresetCodec.MAX_SAVED_PRESETS)
+        c116("codec wire-compat: trunk JSON decodes (Photo 512/2500/4.0; Bare defaults draw 128/objs 1000/lod 1.25/shadows 1); host keeps last 12 of 13",
+            wire.size == 2 &&
+                wire[0].name == "Photo" && wire[0].snapshot.drawDistanceMeters == 512f &&
+                wire[0].snapshot.maxDrawnObjects == 2500 && wire[0].snapshot.lodFactor == 4.0f &&
+                wire[1].name == "Bare" &&
+                wire[1].snapshot.drawDistanceMeters == R.DEFAULT_DRAW_DISTANCE_METERS &&
+                wire[1].snapshot.maxDrawnObjects == R.DEFAULT_DRAWN_OBJECTS &&
+                wire[1].snapshot.lodFactor == R.DEFAULT_LOD_FACTOR &&
+                wire[1].snapshot.shadowDetail == 1 &&
+                keptLast.size == 12 && keptLast.first().name == "P2" && keptLast.last().name == "P13")
+
+        // c116-19: battery saver overrides the dyn-res toggle in the
+        // profile AND in every vsync mode (T116-5); battery 0% is NOT
+        // low battery and an unreadable battery defaults to 100%
+        // (T116-7).
+        val ecoDynOn = R.resolveRenderResolutionProfile(
+            dynamicResolutionEnabled = true, drawDistanceMeters = 128f,
+            maxDrawnObjects = 1000, batterySaverEnabled = true,
+        )
+        val lowLatSaver = vsync.resolve(
+            PcVSyncMode.LOW_LATENCY, 60f,
+            PcDevicePowerState(isCharging = true, batteryPercent = 100, appBatterySaver = true),
+        )
+        val zeroBat = PcDevicePowerState(isCharging = false, batteryPercent = 0)
+        c116("battery saver forces eco profile even with dyn-res on, and Eco 30Hz even in Low Latency; battery 0% is not power-constrained",
+            ecoDynOn.enabled && ecoDynOn.minScale == 0.50f && ecoDynOn.maxScale == 0.72f &&
+                lowLatSaver.targetFps == 30f && lowLatSaver.statusBadge == "Eco 30Hz" &&
+                !zeroBat.isPowerConstrained && zeroBat.isUnpluggedNormal)
+
+        // c116-20: bridge snapshot + bridge preset matching (D116-1,
+        // D116-8, D116-13). A fresh bridge install reads 192 m / 1.0x
+        // (the bridge's pre-existing stored defaults, NOT the trunk's
+        // 128 / 1.25) — Custom, nearest MID..HIGH — and the trunk
+        // matcher never matches a bridge snapshot (gpuSkinning false),
+        // while the bridge matcher matches an applied MID exactly.
+        val freshSnap = AppConfig().toRenderSnapshot()
+        val midApplied = AppConfig().withGraphicsSnapshot(PcGraphicsPreset.MID.toSnapshot())
+        val midSnap = midApplied.toRenderSnapshot()
+        c116("fresh bridge snapshot is 192 m / 1000 / 1.0x, shadow 2, glow on, gpuSkin false; matches no preset (either matcher); nearest MID..HIGH",
+            freshSnap.drawDistanceMeters == 192f && freshSnap.maxDrawnObjects == 1000 &&
+                freshSnap.lodFactor == 1.0f && freshSnap.shadowDetail == 2 && freshSnap.glowOn &&
+                !freshSnap.gpuSkinningEnabled &&
+                R.matchingPreset(freshSnap) == null &&
+                R.matchingPresetForBridge(freshSnap) == null &&
+                R.nearestPresetLevel(freshSnap) in PcGraphicsPreset.MID.level..PcGraphicsPreset.HIGH.level)
+        c116("applied MID matches MID via the bridge matcher (but NOT the trunk matcher — gpuSkinning divergence, pinned)",
+            R.matchingPresetForBridge(midSnap) == PcGraphicsPreset.MID &&
+                R.matchingPreset(midSnap) == null &&
+                midApplied.drawDistance == 128 && midApplied.renderVolumeLodFactor == 1.25f &&
+                midApplied.maxDrawnObjects == 1000 && midApplied.shadowDetail == 1)
+
+        // c116-21: renderer wiring — applyRenderSettings clamps +
+        // normalises on a headless renderer; no vsync decision exists
+        // before the first frame (no measurement claimed before one).
+        val c116renderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        c116renderer.applyRenderSettings(
+            PcRenderOptimization.PcRenderSettings(
+                maxDrawnObjects = 9999, dynamicResolutionEnabled = false,
+                batterySaverEnabled = true, vsyncModeKey = "bogus-key",
+                predictiveTexturePreloading = false, hapticFeedbackEnabled = false,
+            ),
+        )
+        c116("renderer: applyRenderSettings clamps 9999→2500, normalises bogus vsync key→ADAPTIVE, stores flags; lastVSyncDecision null before any frame",
+            c116renderer.maxDrawnObjects == 2500 && !c116renderer.dynamicResolutionEnabled &&
+                c116renderer.batterySaverEnabled && c116renderer.vsyncMode == PcVSyncMode.ADAPTIVE &&
+                !c116renderer.predictiveTexturePreloadingEnabled &&
+                !c116renderer.hapticFeedbackEnabled &&
+                c116renderer.lastVSyncDecision == null &&
+                c116renderer.lastRenderResolutionProfile == null)
+
+        // c116-25: the whole vector set ran (count check: c116Run is 24
+        // here — the argument evaluates before this call increments it,
+        // the c112 R112-13 pattern).
+        c116("all 24 render-settings vectors ran", c116Run == 24)
     }
 
     /** The persistence checks (hardening pass) — atomic settings writes,

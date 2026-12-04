@@ -2,6 +2,7 @@ package app.linkpoint.pc
 
 import java.io.File
 import java.util.Properties
+import kotlin.math.roundToInt
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.login.LoginClient
 import app.linkpoint.core.scene.AnimeshSettings
@@ -175,6 +176,46 @@ data class AppConfig(
     // per-account) is UNDECIDED (O-LOD-UI-4); this file follows the
     // animesh pattern and does not decide it.
     val tosAcceptedGrids: Set<String> = emptySet(),
+    // Render settings (design §6, mirror cycle 116 — Android 6bb511b5):
+    // the trunk's `Prefs` render keys, same property names as Android's
+    // (`max_drawn_objects`, `dynamic_resolution_enabled`,
+    // `battery_saver_enabled`, `vsync_mode`,
+    // `predictive_texture_preloading`, `saved_graphics_presets_v1`,
+    // `haptic_feedback_enabled`). Defaults are the trunk's
+    // (WorldRenderOptimization — the corrected constants, NOT the
+    // brief's wrong 64–256/160, 300–2000/1200, 0.5–2.0/1.0): max
+    // objects 1000 (300–2500), dyn-res on, battery saver off, vsync
+    // adaptive, predictive preloading on, haptics on.
+    //
+    // D116-1 — draw distance + LOD factor are NOT new fields here: the
+    // bridge already persists them as `drawDistance` (Int, default 192,
+    // LodUi range 16–512) and `renderVolumeLodFactor` (Float, default
+    // 1.0, LodUi range 0.01–4.00). The trunk's defaults (128 m / 1.25x,
+    // == MID preset) differ from the bridge's pre-existing stored
+    // defaults, and silently changing a returning user's stored values
+    // would be a behaviour change disguised as parity — so the existing
+    // fields and defaults stay, and [toRenderSnapshot] clamps them
+    // into the trunk's ranges (32–512 m / 0.5–4.0x) when building the
+    // snapshot. A fresh bridge install therefore reads as "Custom
+    // (~Mid)" via nearestPresetLevel (192 m is not a preset step) —
+    // honest, not a preset claim. The new keys below take the trunk
+    // defaults verbatim.
+    //
+    // D116-13 — five snapshot fields have NO bridge pref yet and are
+    // fixed in [toRenderSnapshot]: shadowResolutionScale 1.0,
+    // dynamicSkyIbl true (the cycle-31 dynamic-sky SH splice is always
+    // on; no toggle exists), gpuSkinningEnabled false (the bridge has
+    // no GPU-skinned path), vramBudgetMb 256, maxAvatarComplexity
+    // 120,000 (both MID values). Preset apply writes the six modelled
+    // fields only; the codec still round-trips all eleven fields, so a
+    // preset saved here preserves them.
+    val maxDrawnObjects: Int = PcRenderOptimization.DEFAULT_DRAWN_OBJECTS,
+    val dynamicResolutionEnabled: Boolean = true,
+    val batterySaverEnabled: Boolean = false,
+    val vsyncModeKey: String = PcVSyncMode.DEFAULT.key,
+    val predictiveTexturePreloading: Boolean = true,
+    val savedGraphicsPresets: List<PcSavedGraphicsPreset> = emptyList(),
+    val hapticFeedbackEnabled: Boolean = true,
 ) {
     /**
      * True only after the user has been shown this grid's Terms of
@@ -206,6 +247,69 @@ data class AppConfig(
         drawDistance = LodUi.clampDrawDistance(drawDistance),
         showLodDebug = showLodDebug,
     )
+
+    /**
+     * The bridge app's [PcRenderOptimization.PcRenderSettings] for this
+     * account's stored render values (clamped; vsync key normalised —
+     * unknown keys fail to ADAPTIVE, trap T116-4).
+     */
+    fun toRenderSettings(): PcRenderOptimization.PcRenderSettings =
+        PcRenderOptimization.PcRenderSettings(
+            maxDrawnObjects = PcRenderOptimization.clampMaxObjects(maxDrawnObjects),
+            dynamicResolutionEnabled = dynamicResolutionEnabled,
+            batterySaverEnabled = batterySaverEnabled,
+            vsyncModeKey = PcVSyncMode.byKey(vsyncModeKey).key,
+            predictiveTexturePreloading = predictiveTexturePreloading,
+            hapticFeedbackEnabled = hapticFeedbackEnabled,
+        ).clamped()
+
+    /**
+     * The full graphics snapshot for this account's stored values —
+     * the trunk's `GraphicsQualitySnapshot` shape, built from the
+     * bridge's prefs. Draw distance / LOD factor come from the
+     * pre-existing `drawDistance` / `renderVolumeLodFactor` fields,
+     * clamped into the trunk's ranges (D116-1); the five unmodelled
+     * fields are the fixed values documented on the fields above
+     * (D116-13). Used for preset matching (via
+     * [PcRenderOptimization.matchingPresetForBridge] — the trunk
+     * matcher would never match, because the bridge honestly reports
+     * `gpuSkinningEnabled = false`, D116-8) and for the Settings
+     * status line.
+     */
+    fun toRenderSnapshot(): PcGraphicsQualitySnapshot = PcGraphicsQualitySnapshot(
+        drawDistanceMeters = PcRenderOptimization.clampDrawDistance(drawDistance.toFloat()),
+        maxDrawnObjects = PcRenderOptimization.clampMaxObjects(maxDrawnObjects),
+        lodFactor = PcRenderOptimization.clampLodFactor(renderVolumeLodFactor),
+        dynamicResolutionEnabled = dynamicResolutionEnabled,
+        shadowDetail = clampShadowDetail(shadowDetail),
+        shadowResolutionScale = 1.0f,
+        glowOn = glowOn,
+        dynamicSkyIbl = true,
+        gpuSkinningEnabled = false,
+        vramBudgetMb = 256,
+        maxAvatarComplexity = 120_000,
+    )
+
+    /**
+     * This config with a graphics preset's snapshot applied — the
+     * trunk's `applyGraphicsSnapshot`, complete, no partial-apply trap:
+     * all six modelled fields are written (draw, objects, LOD, dyn-res,
+     * shadow detail, glow). The five unmodelled snapshot fields are
+     * NOT written anywhere — the bridge has no pref for them (D116-13)
+     * — so applying a preset never invents a stored value for them.
+     * The snapshot is clamped first, exactly like the trunk.
+     */
+    fun withGraphicsSnapshot(snapshot: PcGraphicsQualitySnapshot): AppConfig {
+        val s = snapshot.clamped()
+        return copy(
+            drawDistance = LodUi.clampDrawDistance(s.drawDistanceMeters.roundToInt()),
+            renderVolumeLodFactor = LodUi.clampLodFactor(s.lodFactor),
+            maxDrawnObjects = PcRenderOptimization.clampMaxObjects(s.maxDrawnObjects),
+            dynamicResolutionEnabled = s.dynamicResolutionEnabled,
+            shadowDetail = clampShadowDetail(s.shadowDetail),
+            glowOn = s.glowOn,
+        )
+    }
 
     /** The bridge app's [GameControlSettings] for this account's stored gamepad values (clamped). */
     fun toGameControlSettings(): GameControlSettings = GameControlSettings(
@@ -265,6 +369,13 @@ data class AppConfig(
         p.setProperty("updateLastCheckMs", updateLastCheckMs.toString())
         p.setProperty("updateSkippedTag", updateSkippedTag)
         p.setProperty("tosAcceptedGrids", tosAcceptedGrids.filter { it.isNotBlank() }.joinToString(","))
+        p.setProperty("max_drawn_objects", PcRenderOptimization.clampMaxObjects(maxDrawnObjects).toString())
+        p.setProperty("dynamic_resolution_enabled", dynamicResolutionEnabled.toString())
+        p.setProperty("battery_saver_enabled", batterySaverEnabled.toString())
+        p.setProperty("vsync_mode", PcVSyncMode.byKey(vsyncModeKey).key)
+        p.setProperty("predictive_texture_preloading", predictiveTexturePreloading.toString())
+        p.setProperty("saved_graphics_presets_v1", PcSavedGraphicsPresetCodec.encode(savedGraphicsPresets))
+        p.setProperty("haptic_feedback_enabled", hapticFeedbackEnabled.toString())
         for (bucket in PcCacheBucket.entries) {
             p.setProperty(
                 "cache_bucket_${bucket.dirName}",
@@ -337,6 +448,25 @@ data class AppConfig(
             updateSkippedTag = p.getProperty("updateSkippedTag", ""),
             tosAcceptedGrids = p.getProperty("tosAcceptedGrids", "")
                 .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
+            maxDrawnObjects = PcRenderOptimization.clampMaxObjects(
+                p.getProperty("max_drawn_objects", "1000")?.toIntOrNull()
+                    ?: PcRenderOptimization.DEFAULT_DRAWN_OBJECTS,
+            ),
+            dynamicResolutionEnabled = p.getProperty("dynamic_resolution_enabled", "true") != "false",
+            batterySaverEnabled = p.getProperty("battery_saver_enabled", "false") == "true",
+            // Unknown vsync keys fail to ADAPTIVE on read (trap T116-4);
+            // the normalised key is what gets written back on save.
+            vsyncModeKey = PcVSyncMode.byKey(p.getProperty("vsync_mode", "adaptive")).key,
+            predictiveTexturePreloading = p.getProperty("predictive_texture_preloading", "true") != "false",
+            // Fail-open: corrupt preset JSON decodes to an empty list —
+            // the codec never throws (trap T116-10).
+            savedGraphicsPresets = PcSavedGraphicsPresetCodec.decode(
+                p.getProperty("saved_graphics_presets_v1", ""),
+            ),
+            // Pref key only this cycle: no haptics infra exists on the
+            // bridge yet, so the flag is stored and published to the
+            // renderer, and nothing consumes it (D116-12).
+            hapticFeedbackEnabled = p.getProperty("haptic_feedback_enabled", "true") != "false",
             cacheBucketEnabled = PcCacheBucket.entries.associate { bucket ->
                 bucket.dirName to (p.getProperty("cache_bucket_${bucket.dirName}", "true") != "false")
             },

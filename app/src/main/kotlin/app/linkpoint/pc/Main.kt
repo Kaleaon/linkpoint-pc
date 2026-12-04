@@ -1304,6 +1304,41 @@ class SessionWindow(
     private val glowOnBox = JCheckBox("Glow / bloom (RenderGlow)")
     private val glowApplyButton = JButton("Apply glow setting")
 
+    // Graphics / render settings (design §6, mirror cycle 116 —
+    // Android 6bb511b5): the trunk's GraphicsSettingsSection, translated
+    // to the Swing bridge panel. The preset combo stages one of the 7
+    // SL Quality & Speed presets (Apply writes the whole snapshot —
+    // draw, objects, LOD, dyn-res, shadow detail, glow — exactly like
+    // the trunk's applyGraphicsSnapshot, complete, no partial apply);
+    // the sliders/boxes own the render-budget fields; the saved-preset
+    // row is the Firestorm Save/Load workflow (max 12, codec
+    // PcSavedGraphicsPresetCodec). Draw distance + LOD factor stay in
+    // the LOD section above — the preset apply syncs those sliders
+    // rather than duplicating them. The dyn-res box is disabled (shown
+    // checked) while Battery Saver is on — the saver forces the 50–72%
+    // profile regardless of the stored toggle (trap T116-5) — and the
+    // stored value is preserved, never overwritten by the display
+    // state. The WinUI 3 Settings · 4030 GRAPHICS section translates
+    // this section at M3.
+    private val graphicsPresetCombo = JComboBox(PcGraphicsPreset.entries.map { it.label }.toTypedArray())
+    private val graphicsPresetApplyButton = JButton("Apply quality preset")
+    private val maxDrawnObjectsSlider = JSlider(300, 2500, 1000)
+    private val maxDrawnObjectsValueLabel = JLabel("1000 objects")
+    private val dynamicResolutionBox = JCheckBox("Dynamic resolution (scale render resolution under GPU load)")
+    private val batterySaverBox = JCheckBox("Battery saver (50–72% render scale, 30 FPS cap)")
+    private val vsyncGroup = ButtonGroup()
+    private val vsyncButtons = ArrayList<JRadioButton>()
+    private val predictivePreloadingBox = JCheckBox("Predictive texture preloading (preload low-res mipmaps before objects enter view)")
+    private val hapticFeedbackBox = JCheckBox("Haptic feedback (3D viewport, HUD, settings)")
+    private val graphicsApplyButton = JButton("Apply graphics settings")
+    private val graphicsResetButton = JButton("Reset graphics to Recommended (Mid)")
+    private val savedPresetNameField = JTextField(20)
+    private val savePresetButton = JButton("Save as preset")
+    private val savedPresetCombo = JComboBox<String>()
+    private val loadPresetButton = JButton("Load preset")
+    private val deletePresetButton = JButton("Delete preset")
+    private val graphicsStatusLabel = JLabel("—")
+
     // Bug reporting (mirror cycle 64, Joe's order Dec 1, 2026): the
     // "Send bug reports to Tinker automatically" toggle (default ON)
     // + the endpoint override field, persisted per account in
@@ -2583,7 +2618,97 @@ class SessionWindow(
         // live here. The WinUI 3 Settings · 4030 Cache section
         // translates this section at M3.
         val cacheSection = PcCacheSettingsSection(cacheManager) { msg -> statusLabel.text = msg }
-        cacheSection.addRows(::srow, 145)
+        val graphicsFirstRow = cacheSection.addRows(::srow, 145)
+
+        // ---- Settings tab: graphics / render settings (design §6, mirror cycle 116) ---------------------
+        // The nineteenth Settings tab section — the trunk's
+        // GraphicsSettingsSection (Android 6bb511b5), translated to the
+        // Swing bridge panel. Draw distance + LOD factor are NOT
+        // duplicated here: they live in the LOD section above (D116-1 —
+        // the bridge's stored defaults 192 m / 1.0x differ from the
+        // trunk's 128 m / 1.25x, and the preset apply syncs those
+        // sliders instead of owning a second copy). The preset combo
+        // stages a preset; Apply writes the whole snapshot (complete,
+        // no partial apply — trap T116-4's sibling: a preset must never
+        // leave half its fields behind). Battery saver forces the
+        // 50–72% scale + 30 FPS cap in EVERY vsync mode, even with
+        // dynamic resolution off (T116-5); while it is on, the dyn-res
+        // box shows checked-but-disabled and the stored toggle is
+        // preserved. Shadow detail 1 claims "sun shadows" in the MID
+        // presets but renders none on the trunk yet (T116-12) — the
+        // bridge already records level 1 as a no-op, so no new claim is
+        // made here. The predictive-preloading toggle is stored and
+        // wired to the renderer flag, but the preloader itself is not
+        // built yet (D116-11) — the section says so instead of showing
+        // fake mip counts. Haptics is a stored pref only (D116-12).
+        // The WinUI 3 Settings · 4030 GRAPHICS section translates this
+        // section at M3.
+        var grow = graphicsFirstRow
+        val gfxPrefs = AppConfig.load()
+        val gfxMatched = PcRenderOptimization.matchingPresetForBridge(gfxPrefs.toRenderSnapshot())
+        graphicsPresetCombo.selectedIndex = gfxMatched?.level ?: -1
+        maxDrawnObjectsSlider.value = gfxPrefs.maxDrawnObjects.coerceIn(300, 2500)
+        maxDrawnObjectsValueLabel.text = "${gfxPrefs.maxDrawnObjects} objects"
+        maxDrawnObjectsSlider.addChangeListener {
+            maxDrawnObjectsValueLabel.text = "${maxDrawnObjectsSlider.value} objects"
+        }
+        dynamicResolutionBox.isSelected = gfxPrefs.dynamicResolutionEnabled
+        batterySaverBox.isSelected = gfxPrefs.batterySaverEnabled
+        for (mode in PcVSyncMode.entries) {
+            val b = JRadioButton(mode.label)
+            b.isSelected = PcVSyncMode.byKey(gfxPrefs.vsyncModeKey) == mode
+            b.toolTipText = mode.summary
+            vsyncGroup.add(b)
+            vsyncButtons.add(b)
+        }
+        predictivePreloadingBox.isSelected = gfxPrefs.predictiveTexturePreloading
+        hapticFeedbackBox.isSelected = gfxPrefs.hapticFeedbackEnabled
+        syncGraphicsDynResRow()
+        refreshSavedPresetCombo()
+        refreshGraphicsStatusLine()
+        batterySaverBox.addActionListener { syncGraphicsDynResRow() }
+        srow(grow++, JLabel("Graphics — quality & speed (Second Life presets)"))
+        srow(grow++, JLabel("Quality presets, draw budget, dynamic resolution, battery saver and V-Sync. Presets are the official viewer's 7-step Quality & Speed ladder (Low–Ultra); Recommended is Mid."))
+        val graphicsPresetRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        graphicsPresetRow.add(JLabel("Quality preset:"))
+        graphicsPresetRow.add(graphicsPresetCombo)
+        graphicsPresetRow.add(graphicsPresetApplyButton)
+        graphicsPresetRow.add(graphicsResetButton)
+        srow(grow++, graphicsPresetRow)
+        srow(grow++, JLabel("A preset sets draw distance, object budget, LOD factor, dynamic resolution, shadow detail and glow together — including the LOD section's sliders above."))
+        val maxObjectsRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        maxObjectsRow.add(JLabel("Max drawn objects (300–2500):"))
+        maxObjectsRow.add(maxDrawnObjectsSlider)
+        maxObjectsRow.add(maxDrawnObjectsValueLabel)
+        srow(grow++, maxObjectsRow)
+        srow(grow++, JLabel("The object budget caps how many objects draw per frame (farthest first, beyond the draw cap). Default 1000 — the trunk's MID default."))
+        srow(grow++, dynamicResolutionBox)
+        srow(grow++, batterySaverBox)
+        srow(grow++, JLabel("Battery saver forces 50–72% render scale and a 30 FPS cap in every V-Sync mode, even with dynamic resolution off. While it is on, dynamic resolution shows checked-but-disabled and your stored toggle is kept."))
+        val vsyncRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        vsyncRow.add(JLabel("V-Sync:"))
+        for (b in vsyncButtons) vsyncRow.add(b)
+        srow(grow++, vsyncRow)
+        srow(grow++, JLabel("Adaptive balances latency and tearing from refresh rate, power and GPU load; Strict locks every frame to V-Sync; Low Latency minimises frame queuing. Unknown stored modes fall back to Adaptive."))
+        srow(grow++, predictivePreloadingBox)
+        srow(grow++, JLabel("Predictive preloading is stored and wired to the renderer, but the preloader itself is not built yet — the toggle takes effect when it lands; no mip counts are shown until then."))
+        srow(grow++, hapticFeedbackBox)
+        srow(grow++, JLabel("Haptic feedback is stored only — no haptics exist on Windows yet, so the toggle changes nothing until the infra lands."))
+        val savePresetRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        savePresetRow.add(JLabel("Preset name:"))
+        savePresetRow.add(savedPresetNameField)
+        savePresetRow.add(savePresetButton)
+        srow(grow++, savePresetRow)
+        val savedPresetRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        savedPresetRow.add(JLabel("Saved presets:"))
+        savedPresetRow.add(savedPresetCombo)
+        savedPresetRow.add(loadPresetButton)
+        savedPresetRow.add(deletePresetButton)
+        srow(grow++, savedPresetRow)
+        srow(grow++, JLabel("Saved presets keep the last 12 (oldest dropped first); names are trimmed to 32 characters. A corrupt presets file loads as an empty list — presets are never recovered from bad JSON."))
+        srow(grow++, graphicsApplyButton)
+        srow(grow++, graphicsStatusLabel)
+        srow(grow++, JLabel("Applies to the 3D view on the next frame and is saved for this account."))
 
         gamepadApplyButton.addActionListener { applyGamepadSettingsFromUi() }
         textScaleBox.addActionListener { applyAccessibilitySettingsFromUi() }
@@ -2640,6 +2765,12 @@ class SessionWindow(
             // first frame, so a returning user's glow state is live
             // from login, not only after Apply.
             panel3d.applyGlowOn(AppConfig.load().glowOn)
+            // Render settings (design §6, mirror cycle 116): the stored
+            // graphics values apply to the fresh renderer before the
+            // first frame, so a returning user's object budget, vsync
+            // mode and battery-saver state are live from login, not
+            // only after Apply.
+            panel3d.applyRenderSettings(AppConfig.load().toRenderSettings())
             // HUD attachments (HUD contract §7): the stored switch
             // applies to the fresh renderer before the first frame.
             panel3d.applyShowHudAttachments(AppConfig.load().showHudAttachments)
@@ -3025,6 +3156,14 @@ class SessionWindow(
         lodApplyButton.addActionListener { applyLodSettingsFromUi() }
         shadowDetailApplyButton.addActionListener { applyShadowDetailFromUi() }
         glowApplyButton.addActionListener { applyGlowFromUi() }
+        graphicsPresetApplyButton.addActionListener { applyGraphicsPresetFromUi() }
+        graphicsResetButton.addActionListener {
+            applyGraphicsPresetSnapshot(PcGraphicsPreset.RECOMMENDED.toSnapshot(), "Recommended graphics (Mid)")
+        }
+        graphicsApplyButton.addActionListener { applyGraphicsSettingsFromUi() }
+        savePresetButton.addActionListener { saveGraphicsPresetFromUi() }
+        loadPresetButton.addActionListener { loadSavedGraphicsPresetFromUi() }
+        deletePresetButton.addActionListener { deleteSavedGraphicsPresetFromUi() }
         voiceProcessingApplyButton.addActionListener { applyVoiceProcessingSettingsFromUi() }
         languageApplyButton.addActionListener { applyLanguageSettingsFromUi() }
         recordingConsentBox.addActionListener { applyRecordingConsentFromUi() }
@@ -4118,6 +4257,224 @@ class SessionWindow(
         saved.save()
         view3d?.applyGlowOn(on)
         statusLabel.text = "Glow / bloom ${if (on) "on" else "off"} — applied and saved for this account (bloom 0.325, 512px, 4 levels, ADD, 1.0 threshold)."
+    }
+
+    /**
+     * Mirror the trunk's Battery-Saver interaction (trap T116-5): while
+     * saver is on, the dyn-res toggle shows checked-but-disabled (the
+     * saver forces the 50–72% profile regardless of the stored
+     * toggle); off restores the stored value. Reads the stored config,
+     * so call it after a save when the stored value has just changed.
+     */
+    private fun syncGraphicsDynResRow() {
+        if (batterySaverBox.isSelected) {
+            dynamicResolutionBox.isSelected = true
+            dynamicResolutionBox.isEnabled = false
+        } else {
+            dynamicResolutionBox.isSelected = AppConfig.load().dynamicResolutionEnabled
+            dynamicResolutionBox.isEnabled = true
+        }
+    }
+
+    /** Sync this section's controls from a saved config (after a preset apply / load / reset). */
+    private fun syncGraphicsSectionFromConfig(saved: AppConfig) {
+        val matched = PcRenderOptimization.matchingPresetForBridge(saved.toRenderSnapshot())
+        graphicsPresetCombo.selectedIndex = matched?.level ?: -1
+        maxDrawnObjectsSlider.value = saved.maxDrawnObjects.coerceIn(300, 2500)
+        maxDrawnObjectsValueLabel.text = "${saved.maxDrawnObjects} objects"
+        batterySaverBox.isSelected = saved.batterySaverEnabled
+        for ((i, mode) in PcVSyncMode.entries.withIndex()) {
+            if (i < vsyncButtons.size) vsyncButtons[i].isSelected = PcVSyncMode.byKey(saved.vsyncModeKey) == mode
+        }
+        predictivePreloadingBox.isSelected = saved.predictiveTexturePreloading
+        hapticFeedbackBox.isSelected = saved.hapticFeedbackEnabled
+        syncGraphicsDynResRow()
+        refreshSavedPresetCombo()
+        refreshGraphicsStatusLine()
+    }
+
+    /** Rebuild the saved-preset combo from the stored list, keeping the selection when it still exists. */
+    private fun refreshSavedPresetCombo() {
+        val keep = savedPresetCombo.selectedItem as? String
+        savedPresetCombo.removeAllItems()
+        for (preset in AppConfig.load().savedGraphicsPresets) savedPresetCombo.addItem(preset.name)
+        if (keep != null) savedPresetCombo.selectedItem = keep
+    }
+
+    /** The Graphics section's status line: matched preset (or Custom ~nearest) + live renderer state. */
+    private fun refreshGraphicsStatusLine() {
+        val config = AppConfig.load()
+        val snapshot = config.toRenderSnapshot()
+        val matched = PcRenderOptimization.matchingPresetForBridge(snapshot)
+        val label = matched?.label
+            ?: "Custom (~${PcGraphicsPreset.byLevel(PcRenderOptimization.nearestPresetLevel(snapshot)).label})"
+        graphicsStatusLabel.text = "Current: $label · ${config.drawDistance} m draw · ${config.maxDrawnObjects} objs · " +
+            "${LodUi.formatLodFactor(config.renderVolumeLodFactor)}x LOD · " +
+            (view3d?.graphicsStatusLine() ?: "V-Sync: — (no 3D view yet)")
+    }
+
+    /**
+     * Read the Settings tab's Graphics controls, persist them for this
+     * account, and apply them to the live 3D view (design §6, mirror
+     * cycle 116). Draw distance / LOD factor / shadow detail / glow are
+     * NOT read here — they belong to the LOD / shadow / glow sections
+     * and their own Apply buttons; this section owns the object
+     * budget, dyn-res, battery saver, vsync, predictive preloading and
+     * haptics. While Battery Saver is on, the dyn-res box is disabled
+     * and shows checked — the STORED toggle is preserved, never
+     * overwritten by the display state (T116-5).
+     */
+    private fun applyGraphicsSettingsFromUi() {
+        val settings = PcRenderOptimization.PcRenderSettings(
+            maxDrawnObjects = maxDrawnObjectsSlider.value,
+            dynamicResolutionEnabled = if (dynamicResolutionBox.isEnabled) dynamicResolutionBox.isSelected
+            else AppConfig.load().dynamicResolutionEnabled,
+            batterySaverEnabled = batterySaverBox.isSelected,
+            vsyncModeKey = PcVSyncMode.entries.getOrNull(
+                vsyncButtons.indexOfFirst { it.isSelected },
+            )?.key ?: PcVSyncMode.DEFAULT.key,
+            predictiveTexturePreloading = predictivePreloadingBox.isSelected,
+            hapticFeedbackEnabled = hapticFeedbackBox.isSelected,
+        ).clamped()
+        val saved = AppConfig.load().copy(
+            maxDrawnObjects = settings.maxDrawnObjects,
+            dynamicResolutionEnabled = settings.dynamicResolutionEnabled,
+            batterySaverEnabled = settings.batterySaverEnabled,
+            vsyncModeKey = settings.vsyncModeKey,
+            predictiveTexturePreloading = settings.predictiveTexturePreloading,
+            hapticFeedbackEnabled = settings.hapticFeedbackEnabled,
+        )
+        saved.save()
+        view3d?.applyRenderSettings(settings)
+        syncGraphicsDynResRow()
+        refreshGraphicsStatusLine()
+        statusLabel.text = "Graphics settings applied and saved for this account (max ${settings.maxDrawnObjects} objects, " +
+            "${PcVSyncMode.byKey(settings.vsyncModeKey).label}, battery saver " +
+            if (settings.batterySaverEnabled) "on — 50–72% scale, 30 FPS cap." else "off."
+    }
+
+    /**
+     * Apply one graphics preset snapshot — the trunk's
+     * `applyGraphicsSnapshot`, complete, no partial-apply trap: all
+     * six modelled fields are written (draw, objects, LOD, dyn-res,
+     * shadow detail, glow) and the LOD / shadow / glow sections'
+     * controls are synced to match, so no section disagrees with the
+     * store afterwards. The five unmodelled snapshot fields are not
+     * written anywhere (D116-13).
+     */
+    private fun applyGraphicsPresetSnapshot(snapshot: PcGraphicsQualitySnapshot, sourceLabel: String) {
+        val saved = AppConfig.load().withGraphicsSnapshot(snapshot)
+        saved.save()
+        lodFactorSlider.value = (saved.renderVolumeLodFactor * 100).toInt().coerceIn(1, 400)
+        lodFactorValueLabel.text = LodUi.formatLodFactor(saved.renderVolumeLodFactor)
+        drawDistanceSlider.value = saved.drawDistance.coerceIn(16, 512)
+        drawDistanceValueLabel.text = "${saved.drawDistance} m"
+        for ((i, level) in SHADOW_DETAIL_LEVELS.withIndex()) {
+            if (i < shadowDetailButtons.size) shadowDetailButtons[i].isSelected = level.first == saved.shadowDetail
+        }
+        glowOnBox.isSelected = saved.glowOn
+        syncGraphicsSectionFromConfig(saved)
+        view3d?.applyLodSettings(saved.toLodSettings())
+        view3d?.applyShadowDetail(saved.shadowDetail)
+        view3d?.applyGlowOn(saved.glowOn)
+        view3d?.applyRenderSettings(saved.toRenderSettings())
+        statusLabel.text = "$sourceLabel applied and saved for this account " +
+            "(${saved.drawDistance} m draw · ${saved.maxDrawnObjects} objs · " +
+            "${LodUi.formatLodFactor(saved.renderVolumeLodFactor)}x LOD · shadow ${saved.shadowDetail} · glow ${if (saved.glowOn) "on" else "off"})."
+    }
+
+    /** Apply the preset staged in the combo (nothing staged = no-op with an honest line). */
+    private fun applyGraphicsPresetFromUi() {
+        val idx = graphicsPresetCombo.selectedIndex
+        if (idx < 0) {
+            statusLabel.text = "Pick a quality preset first — or Reset to Recommended (Mid)."
+            return
+        }
+        val preset = PcGraphicsPreset.byLevel(idx)
+        applyGraphicsPresetSnapshot(preset.toSnapshot(), "Quality preset ${preset.label}")
+    }
+
+    /**
+     * Read the current UI state as a snapshot and save it under the
+     * typed name — the trunk's `ViewerHost.saveGraphicsPreset`. The
+     * snapshot is read from the CONTROLS (the live UI state, including
+     * the LOD / shadow / glow sections), not from the stored config,
+     * so saving does not need an Apply first. Same-name (case-insensitive)
+     * replaces; the host keeps the LAST 12 (trap T116-11).
+     */
+    private fun saveGraphicsPresetFromUi() {
+        val name = PcSavedGraphicsPresetCodec.sanitizeName(savedPresetNameField.text)
+        if (name.isEmpty()) {
+            statusLabel.text = "Name the preset first — an empty name cannot be saved."
+            return
+        }
+        val snapshot = readGraphicsSnapshotFromUi()
+        val config = AppConfig.load()
+        val kept = config.savedGraphicsPresets
+            .filterNot { it.name.equals(name, ignoreCase = true) } +
+            PcSavedGraphicsPreset(name, snapshot)
+        val trimmed = kept.takeLast(PcSavedGraphicsPresetCodec.MAX_SAVED_PRESETS)
+        config.copy(savedGraphicsPresets = trimmed).save()
+        savedPresetNameField.text = ""
+        refreshSavedPresetCombo()
+        savedPresetCombo.selectedItem = name
+        statusLabel.text = "Graphics preset \"$name\" saved (${trimmed.size}/${PcSavedGraphicsPresetCodec.MAX_SAVED_PRESETS})."
+    }
+
+    /** The current UI state as a graphics snapshot (controls, not the stored config). */
+    private fun readGraphicsSnapshotFromUi(): PcGraphicsQualitySnapshot {
+        val shadow = SHADOW_DETAIL_LEVELS.getOrNull(
+            shadowDetailButtons.indexOfFirst { it.isSelected },
+        )?.first ?: AppConfig.load().shadowDetail
+        return PcGraphicsQualitySnapshot(
+            drawDistanceMeters = drawDistanceSlider.value.toFloat(),
+            maxDrawnObjects = maxDrawnObjectsSlider.value,
+            lodFactor = lodFactorSlider.value / 100f,
+            dynamicResolutionEnabled = if (dynamicResolutionBox.isEnabled) dynamicResolutionBox.isSelected
+            else AppConfig.load().dynamicResolutionEnabled,
+            shadowDetail = shadow,
+            shadowResolutionScale = 1.0f,
+            glowOn = glowOnBox.isSelected,
+            dynamicSkyIbl = true,
+            gpuSkinningEnabled = false,
+            vramBudgetMb = 256,
+            maxAvatarComplexity = 120_000,
+        ).clamped()
+    }
+
+    /** Load the selected saved preset (complete snapshot apply, same as a quality preset). */
+    private fun loadSavedGraphicsPresetFromUi() {
+        val name = savedPresetCombo.selectedItem as? String
+        if (name == null) {
+            statusLabel.text = "No saved preset selected — save one first."
+            return
+        }
+        val preset = AppConfig.load().savedGraphicsPresets.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        if (preset == null) {
+            statusLabel.text = "Saved preset \"$name\" is gone — the list was rebuilt; pick another."
+            refreshSavedPresetCombo()
+            return
+        }
+        applyGraphicsPresetSnapshot(preset.snapshot, "Saved preset \"${preset.name}\"")
+    }
+
+    /** Delete the selected saved preset (case-insensitive name match). */
+    private fun deleteSavedGraphicsPresetFromUi() {
+        val name = savedPresetCombo.selectedItem as? String
+        if (name == null) {
+            statusLabel.text = "No saved preset selected — nothing to delete."
+            return
+        }
+        val config = AppConfig.load()
+        val kept = config.savedGraphicsPresets.filterNot { it.name.equals(name, ignoreCase = true) }
+        if (kept.size == config.savedGraphicsPresets.size) {
+            statusLabel.text = "Saved preset \"$name\" is already gone."
+            refreshSavedPresetCombo()
+            return
+        }
+        config.copy(savedGraphicsPresets = kept).save()
+        refreshSavedPresetCombo()
+        statusLabel.text = "Graphics preset \"$name\" deleted (${kept.size} left)."
     }
 
     /**

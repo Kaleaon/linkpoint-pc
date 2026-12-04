@@ -331,6 +331,37 @@ class View3DPanel(
     }
 
     /**
+     * Apply the Settings tab's Graphics section to the live renderer
+     * (design §6, mirror cycle 116): the trunk's `ViewerHost` →
+     * `WorldRenderer` wiring. Delegates to
+     * [SceneRenderer.applyRenderSettings]; takes effect on the next
+     * frame. Safe before the first frame: the fields apply whenever
+     * the next frame runs. The bridge renders no Filament dynamic
+     * resolution — the resolved profile is published state only (see
+     * [SceneRenderer.lastRenderResolutionProfile]).
+     */
+    fun applyRenderSettings(settings: PcRenderOptimization.PcRenderSettings) {
+        renderer.applyRenderSettings(settings)
+    }
+
+    /**
+     * One-line live render status for the Settings Graphics section:
+     * the resolved V-Sync badge + render-scale ceiling from the last
+     * frame, or "—" before the first frame (no measurement claimed
+     * before one exists). Predictive-preload telemetry reads 0 until
+     * the preloader lands (D116-11) — the line says so rather than
+     * showing a bare 0.
+     */
+    fun graphicsStatusLine(): String {
+        val decision = renderer.lastVSyncDecision
+        val profile = renderer.lastRenderResolutionProfile
+        if (decision == null || profile == null) return "V-Sync: — · render scale: — (no frame yet)"
+        val scale = "${(profile.maxScale * 100).toInt()}% max scale" +
+            if (profile.enabled) " · dynamic resolution on (min ${(profile.minScale * 100).toInt()}%)" else " · dynamic resolution off"
+        return "V-Sync: ${decision.statusBadge} · $scale · predictive preloading: not built yet (0 mips)"
+    }
+
+    /**
      * Apply the Settings tab's "Show HUD Attachments" switch (HUD
      * contract §7) to the live renderer: OFF skips the overlay pass
      * AND the HUD hit-test in [installInput], so taps fall through to
