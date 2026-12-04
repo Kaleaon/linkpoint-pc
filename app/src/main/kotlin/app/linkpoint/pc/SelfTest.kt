@@ -4337,10 +4337,10 @@ object SelfTest {
             // ---- External-SLurl grid switching (picker keys only) ----
             val pickerKeys = PICKER_GRIDS.map { it.key }.toSet()
             check("slurl c74: osgrid hop SLurl switches the picker to osgrid", pickerGridKeyForSlurl(hop, pickerKeys) == "osgrid")
-            check("slurl c74: kitely hop SLurl does NOT switch the picker (no kitely entry)", pickerGridKeyForSlurl(parsed, pickerKeys) == null)
+            check("slurl c74: kitely hop SLurl switches the picker to kitely (O3 grid chips, 2026-12-04 — kitely is a picker entry now)", pickerGridKeyForSlurl(parsed, pickerKeys) == "kitely")
             val agniQualified = PcSlurlParser.parse("secondlife://login.agni.lindenlab.com/secondlife/Ahern/128/128/30")!!
             check("slurl c74: agni-qualified SLurl switches the picker to agni", pickerGridKeyForSlurl(agniQualified, pickerKeys) == "agni")
-            check("slurl c74: aditi-qualified SLurl does NOT switch the picker (no aditi entry)", pickerGridKeyForSlurl(PcSlurlParser.parse("secondlife://util.aditi.lindenlab.com/secondlife/Ahern/128/128/30")!!, pickerKeys) == null)
+            check("slurl c74: aditi-qualified SLurl switches the picker to aditi (O3 grid chips, 2026-12-04 — aditi is a picker entry now)", pickerGridKeyForSlurl(PcSlurlParser.parse("secondlife://util.aditi.lindenlab.com/secondlife/Ahern/128/128/30")!!, pickerKeys) == "aditi")
             check("slurl c74: unqualified SLurl does not switch the grid", pickerGridKeyForSlurl(sl, pickerKeys) == null)
             // ---- AppConfig startLocation persistence ----
             val cfgProps = AppConfig(startLocation = "uri:Ahern&10&20&30").toProperties()
@@ -17245,16 +17245,26 @@ object SelfTest {
             return out
         }
 
-        // V-O2-1: flag default + AppConfig round-trip.
-        o2("flag default off: fresh AppConfig has dockedLayoutEnabled false; toProperties/fromProperties round-trips false and true; a missing key loads false",
-            !AppConfig().dockedLayoutEnabled &&
+        // V-O2-1: flag default + AppConfig round-trip. UPDATED by the
+        // 2026-12-04 modernization programme: the docked window is now
+        // the DEFAULT experience — a fresh config and a missing key
+        // both load docked ON, while an explicitly stored "false"
+        // (the tabbed fallback) round-trips and is honoured.
+        o2("flag default on (modernization 2026-12-04): fresh AppConfig has dockedLayoutEnabled true; toProperties/fromProperties round-trips true and false; a missing key loads true; an explicit false loads false",
+            AppConfig().dockedLayoutEnabled &&
                 run {
                     val on = AppConfig().copy(dockedLayoutEnabled = true)
                     val props = on.toProperties()
                     props["layout.docked.enabled"] == "true" &&
                         AppConfig.fromProperties(props).dockedLayoutEnabled
                 } &&
-                !AppConfig.fromProperties(Properties()).dockedLayoutEnabled)
+                run {
+                    val off = AppConfig().copy(dockedLayoutEnabled = false)
+                    val props = off.toProperties()
+                    props["layout.docked.enabled"] == "false" &&
+                        !AppConfig.fromProperties(props).dockedLayoutEnabled
+                } &&
+                AppConfig.fromProperties(Properties()).dockedLayoutEnabled)
 
         // V-O2-2: flag-on root is a JLayeredPane, never the tabbed pane.
         o2("flag-on root is a JLayeredPane holding the BASE: direct children are BASE + side stacks + bottom chat + minimap corner, no JTabbedPane at the top level",
@@ -17461,8 +17471,133 @@ object SelfTest {
                 raisedOk && closedOk && reraisedOk
             })
 
-        // V-O2-12: the whole vector set ran (c84 V20 pattern).
-        o2("all 11 docked-window vectors ran", o2Run == 11)
+        // V-O2-12 (modernization 2026-12-04): live resize — the
+        // maximised-by-default docked frame feeds its real size into
+        // the model; panels keep their slots, the BASE follows the
+        // new viewport, a same-size resize is a no-op, and a
+        // non-positive size never becomes a viewport.
+        o2("live resize: resizeViewport(1600, 900) moves the model viewport and re-lays the BASE at the new size; same-size and 0x0 resizes are no-ops; panel slots survive",
+            run {
+                val (w, _) = o2Window(model.defaultState("polished", vp))
+                val changed = w.resizeViewport(1600, 900)
+                val base = w.dockedRoot.components.firstOrNull { it.name == "world_3d" }
+                val okSize = w.state.viewport.width == 1600 && w.state.viewport.height == 900 &&
+                    base != null && base.width == 1600 && base.height == 900
+                val slotsOk = w.state.panels["chat"]?.slot == LpDockSlot.BOTTOM &&
+                    w.state.panels["friends"]?.slot == LpDockSlot.LEFT &&
+                    w.state.panels["radar"]?.slot == LpDockSlot.RIGHT
+                val noop = !w.resizeViewport(1600, 900) && !w.resizeViewport(0, 0) &&
+                    w.state.viewport.width == 1600
+                changed && okSize && slotsOk && noop
+            })
+
+        // V-O2-13: the whole vector set ran (c84 V20 pattern).
+        o2("all 12 docked-window vectors ran", o2Run == 12)
+    }
+
+    // O3 login screen (spec §9 vectors, modernization 2026-12-04):
+    // pack geometry title, saved profiles, grid chips, fullscreen-
+    // capable column cap. Headless: no window is shown, no network.
+    private fun runO3LoginScreenChecks() {
+        var o3Run = 0
+        fun o3(name: String, ok: Boolean, detail: String = "") {
+            o3Run++
+            check("o3 login $o3Run: $name", ok, detail)
+        }
+
+        // V-O3-1 (partial, headless half): the title is the canonical
+        // screen code and follows the pack header treatment; geometry
+        // for every bridge pack is a real record (positive gaps).
+        o3("title is LOGIN · 4010 and every pack geometry record is usable",
+            LOGIN_SCREEN_TITLE == "LOGIN · 4010" &&
+                PcLayoutPacks.ALL.all { pack ->
+                    val g = app.linkpoint.pc.layout.LpLayoutModel.geometryFor(pack.key)
+                    g.panelGapDp > 0 && pack.spacingUnit > 0
+                })
+
+        // V-O3-4: saved profiles round-trip through properties —
+        // two profiles, one custom grid, one custom start.
+        o3("profiles round-trip: two profiles (custom grid + custom start) survive toProperties/fromProperties",
+            run {
+                val cfg = AppConfig(
+                    loginProfiles = listOf(
+                        PcLoginProfile("Ruth Resident", "agni"),
+                        PcLoginProfile("Test Resident", "custom", "http://127.0.0.1:9000/", "uri:Ahern&10&20&30"),
+                    ),
+                )
+                AppConfig.fromProperties(cfg.toProperties()).loginProfiles == cfg.loginProfiles
+            })
+
+        // V-O3-5: fail-open profiles — unknown grid → Agni, unparsable
+        // start → "last", blank name dropped, corrupt count → none.
+        o3("profiles fail-open: unknown grid loads as agni, bad start as last, blank name dropped, corrupt count as empty",
+            run {
+                val p = Properties()
+                p.setProperty("layout.login.profiles", "3")
+                p.setProperty("layout.login.profile.0.name", "Odd Resident")
+                p.setProperty("layout.login.profile.0.gridKey", "nowhere")
+                p.setProperty("layout.login.profile.0.start", "uri:Bad Region!&1&2")
+                p.setProperty("layout.login.profile.1.name", "  ")
+                p.setProperty("layout.login.profile.2.name", "Kitely Resident")
+                p.setProperty("layout.login.profile.2.gridKey", "kitely")
+                val loaded = AppConfig.fromProperties(p).loginProfiles
+                val corrupt = Properties().apply { setProperty("layout.login.profiles", "banana") }
+                loaded.size == 2 && loaded[0].gridKey == "agni" && loaded[0].start == "last" &&
+                    loaded[1].gridKey == "kitely" &&
+                    AppConfig.fromProperties(corrupt).loginProfiles.isEmpty()
+            })
+
+        // Profile upsert/remove helpers (the form's SAVE/REMOVE rules).
+        o3("profile upsert replaces same name+grid in place and appends new; remove deletes exactly the match; blank name never saves",
+            run {
+                val base = listOf(PcLoginProfile("A Resident", "agni"))
+                val replaced = upsertLoginProfile(base, PcLoginProfile("A Resident", "agni", "", "home"))
+                val appended = upsertLoginProfile(replaced, PcLoginProfile("B Resident", "osgrid"))
+                replaced.size == 1 && replaced[0].start == "home" && appended.size == 2 &&
+                    removeLoginProfile(appended, "A Resident", "agni") == listOf(PcLoginProfile("B Resident", "osgrid")) &&
+                    upsertLoginProfile(base, PcLoginProfile(" ", "agni")) == base
+            })
+
+        // V-O3-6: grid chips — picker order + the base set agreement.
+        o3("grid chips: picker is Agni/Aditi/OSgrid/Kitely/Local in order and agrees with Grid.ALL on the four shared grids",
+            PICKER_GRIDS.map { it.key } == listOf("agni", "aditi", "osgrid", "kitely", "local") &&
+                PICKER_GRIDS.filter { it.key != "local" }.map { it.key }.toSet() ==
+                Grid.ALL.map { it.key }.toSet() &&
+                gridForSelection(Grid.ADITI.label, "").key == "aditi" &&
+                gridForSelection(Grid.KITELY.label, "").key == "kitely")
+
+        // V-O3-7: fullscreen-capable column cap.
+        o3("fullscreen-capable: the form column caps at 480 at maximised widths and takes full width when narrower",
+            loginFormColumnWidth(1920) == 480 && loginFormColumnWidth(460) == 460 &&
+                loginFormColumnWidth(320) == 320 && loginFormColumnWidth(-5) == 0)
+
+        // V-O3-meta: the whole vector set ran.
+        o3("all 6 o3 vectors ran", o3Run == 6)
+    }
+
+    // Modernization 2026-12-04 (chunk d): the Diagnostics surface.
+    private fun runModernizationChecks() {
+        var modRun = 0
+        fun mod(name: String, ok: Boolean, detail: String = "") {
+            modRun++
+            check("modernization $modRun: $name", ok, detail)
+        }
+        mod("diagnostics lines carry the real values and the honest NOT CONNECTED SimStats line",
+            run {
+                val lines = diagnosticsSummaryLines(
+                    version = "9.9.9", gridKey = "agni", regionName = "Ahern",
+                    pendingReports = 2, pendingCrashes = 1, cacheLimitMb = 2048,
+                    logFileName = "linkpoint-pc.log", logBytes = 12345L,
+                )
+                lines.any { it.contains("v9.9.9") } && lines.any { it.contains("Ahern") } &&
+                    lines.any { it.contains("Queued bug reports: 2") } &&
+                    lines.any { it.contains("NOT CONNECTED") } &&
+                    lines.none { it.contains("ping:") }
+            })
+        mod("diagnostics lines name an unconnected region honestly",
+            diagnosticsSummaryLines("1", "local", "", 0, 0, 1, "x.log", 0L)
+                .any { it == "Region: not connected" })
+        mod("all 2 modernization vectors ran", modRun == 2)
     }
 
     private fun runO5LayoutPackSwitchChecks() {

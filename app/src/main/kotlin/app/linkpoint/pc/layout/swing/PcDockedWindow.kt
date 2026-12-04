@@ -467,6 +467,23 @@ class PcDockedSessionWindow(
      *  twice round-trips to the identical state by construction. */
     fun toggleZen() = transition(LpLayoutModel.setZen(state, !state.zen))
 
+    /** Live resize (modernization 2026-12-04, O7-a slice-2 half):
+     *  the frame now opens maximised by default in docked mode, so
+     *  the model's viewport must follow the docked root's real size
+     *  instead of staying at the 880×560 load-time guess. A resize
+     *  is a model transition like every other gesture (D-O2-11):
+     *  panels keep their slots/sizes, float rects are re-clamped by
+     *  the render path, and the new viewport persists through
+     *  onStateChange. Non-positive sizes are ignored (a minimising
+     *  frame reports 0×0 on some platforms — never a real viewport).
+     *  Returns true when the viewport actually changed. */
+    fun resizeViewport(widthDp: Int, heightDp: Int): Boolean {
+        if (widthDp <= 0 || heightDp <= 0) return false
+        if (state.viewport.width == widthDp && state.viewport.height == heightDp) return false
+        transition(state.copy(viewport = LpViewport(widthDp, heightDp)))
+        return true
+    }
+
     /** O5 pack switch (spec §3.1 — the user-facing switcher; the
      *  model half lives here, the theme half lives in Main.kt, which
      *  calls this before PcTheme.apply so geometry lands before theme

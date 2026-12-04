@@ -72,7 +72,63 @@ import kotlinx.coroutines.launch
 
 val LOCAL_GRID = Grid("local", "Local OpenSim (127.0.0.1:9000)", "http://127.0.0.1:9000/")
 const val CUSTOM_LABEL = "Custom grid URI…"
-val PICKER_GRIDS = listOf(Grid.AGNI, Grid.OSGRID, LOCAL_GRID)
+// O3 login screen spec §2 item 3: Aditi + Kitely join the picker —
+// the base already carries all four grids (Grid.ALL); the order is
+// Agni / Aditi / OSgrid / Kitely / Local grid / + CUSTOM.
+val PICKER_GRIDS = listOf(Grid.AGNI, Grid.ADITI, Grid.OSGRID, Grid.KITELY, LOCAL_GRID)
+
+/** The login screen's canonical title (O3 spec §3, LCARS study):
+ *  the screen names itself — LOGIN · 4010. */
+const val LOGIN_SCREEN_TITLE = "LOGIN · 4010"
+
+/** The login form's centred-column cap (O3 spec §4/§7): at any
+ *  window size the form column never stretches past ~480 px; at
+ *  smaller sizes it takes the full width. Pure, so the selftest can
+ *  pin the fullscreen-capable rule without a window. */
+fun loginFormColumnWidth(viewportWidth: Int): Int =
+    viewportWidth.coerceIn(0, 480)
+
+/** Upsert a saved login profile by (name, gridKey) — O3 spec §6.
+ *  Returns the new list; an existing entry with the same name + grid
+ *  is replaced in place, a new one appends. Blank names never save. */
+fun upsertLoginProfile(profiles: List<PcLoginProfile>, profile: PcLoginProfile): List<PcLoginProfile> {
+    if (profile.name.isBlank()) return profiles
+    val idx = profiles.indexOfFirst { it.name == profile.name && it.gridKey == profile.gridKey }
+    return if (idx >= 0) profiles.toMutableList().also { it[idx] = profile } else profiles + profile
+}
+
+/** Remove the saved login profile with this exact name + gridKey. */
+fun removeLoginProfile(profiles: List<PcLoginProfile>, name: String, gridKey: String): List<PcLoginProfile> =
+    profiles.filterNot { it.name == name && it.gridKey == gridKey }
+
+/**
+ * The Diagnostics surface's lines (modernization 2026-12-04, closes
+ * bridge gap G-D1 at the surface level): everything shown is a real
+ * value read from the running app, and the one surface the base does
+ * not have yet — simulator statistics — is named NOT CONNECTED
+ * rather than estimated (the honest-state rule; base B3.13 owns the
+ * decoder). Pure, so the selftest pins the wording without a window.
+ */
+fun diagnosticsSummaryLines(
+    version: String,
+    gridKey: String,
+    regionName: String,
+    pendingReports: Int,
+    pendingCrashes: Int,
+    cacheLimitMb: Int,
+    logFileName: String,
+    logBytes: Long,
+): List<String> = listOf(
+    "Linkpoint PC v$version — Diagnostics · 5020",
+    "Grid: $gridKey",
+    "Region: ${regionName.ifBlank { "not connected" }}",
+    "Queued bug reports: $pendingReports (crash reports: $pendingCrashes)",
+    "Asset cache limit: $cacheLimitMb MB",
+    "Log file: $logFileName (${logBytes} bytes, rotates at 1 MiB)",
+    "Simulator statistics (ping / packet loss / frame time): NOT CONNECTED — " +
+        "the shared core has no SimStats surface yet, so nothing here is estimated.",
+    "3D renderer: LWJGL OpenGL (bridge). The Filament/Vulkan renderer belongs to the native shell.",
+)
 
 fun gridForSelection(label: String?, customUrl: String): Grid = when (label) {
     CUSTOM_LABEL -> Grid("custom", "Custom grid", customUrl.trim().ifEmpty { LOCAL_GRID.loginUrl })
@@ -241,6 +297,15 @@ class LoginWindow(private val pendingSlurl: String? = null) {
     // validated through PcSlurlParser before any login is attempted.
     private val startCombo = JComboBox(START_MODE_LABELS)
     private val customStartField = JTextField(24)
+    // O3 login screen spec §3: saved profiles — a dropdown above the
+    // avatar-name row ("-- Custom Profile --" first, then one entry
+    // per saved profile) + SAVE PROFILE + REMOVE. Selecting a profile
+    // fills name/grid/start — never the password (there is none
+    // stored). SAVE PROFILE stores the form's current name + grid +
+    // start; REMOVE deletes the selected profile.
+    private val profileCombo = JComboBox<String>()
+    private val saveProfileButton = JButton("Save profile")
+    private val removeProfileButton = JButton("Remove")
     // The start string the last login attempt sent ("last" / "home" /
     // "uri:Region&x&y&z") — persisted to config on a successful login.
     private var lastStart: String = "last"
@@ -308,11 +373,21 @@ class LoginWindow(private val pendingSlurl: String? = null) {
         createAccountButton.addActionListener { openCreateAccount() }
         forgotPasswordButton.addActionListener { openForgotPassword() }
 
+        // O3 login screen spec §4: the form's geometry comes from the
+        // active layout pack — gaps are the O1 geometry record's
+        // panelGapDp, row insets follow the pack's spacingUnit. No
+        // per-screen geometry table, no hardcoded hex (design §7).
+        val loginPack = PcLayoutPacks.byKey(config.layoutKey)
+        val loginGeometry = LpLayoutModel.geometryFor(config.layoutKey)
+        val rowInsets = Insets(
+            loginGeometry.panelGapDp / 2, loginPack.spacingUnit,
+            loginGeometry.panelGapDp / 2, loginPack.spacingUnit,
+        )
         val form = JPanel(GridBagLayout())
         fun row(y: Int, label: String, field: JComponent): JLabel {
             val c = GridBagConstraints()
-            c.insets = Insets(4, 8, 4, 8); c.anchor = GridBagConstraints.WEST
-            val jLabel = JLabel(label)
+            c.insets = rowInsets; c.anchor = GridBagConstraints.WEST
+            val jLabel = JLabel(PcTheme.headerText(label))
             c.gridx = 0; c.gridy = y; form.add(jLabel, c)
             c.gridx = 1; c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1.0; form.add(field, c)
             // Mirror cycle 90 (PR #12 SC 3.3.2): the label names the
@@ -320,23 +395,38 @@ class LoginWindow(private val pendingSlurl: String? = null) {
             PcAccessibleControls.applyLabelFor(jLabel, field)
             return jLabel
         }
-        row(0, "Avatar name", usernameField)
-        row(1, "Password", passwordField)
+        // O3 spec §3: saved profiles sit above the avatar-name row
+        // (Login.jsx order). The combo's first entry is the neutral
+        // "-- Custom Profile --"; selecting a saved entry fills the
+        // form (see applySelectedProfile).
+        val profileRow = JPanel(BorderLayout(4, 0))
+        profileRow.add(profileCombo, BorderLayout.CENTER)
+        val profileButtons = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0))
+        profileButtons.add(saveProfileButton)
+        profileButtons.add(removeProfileButton)
+        profileRow.add(profileButtons, BorderLayout.EAST)
+        refreshProfileCombo()
+        profileCombo.addActionListener { applySelectedProfile() }
+        saveProfileButton.addActionListener { saveProfileFromForm() }
+        removeProfileButton.addActionListener { removeSelectedProfile() }
+        row(0, "Saved profile", profileRow)
+        row(1, "Avatar name", usernameField)
+        row(2, "Password", passwordField)
         // U-64: the LINKS row sits below PASSWORD, above the grid picker
         // (the official `links` panel's position: under the credentials,
         // over the login button). The buttons themselves carry the
         // labels; they have no panel title of their own (K-U64-5: no
         // invented code). FORGOT PASSWORD? sits under CREATE ACCOUNT.
         form.add(createAccountButton, GridBagConstraints().apply {
-            gridx = 1; gridy = 2; fill = GridBagConstraints.HORIZONTAL
-            insets = Insets(4, 8, 4, 8); anchor = GridBagConstraints.WEST
+            gridx = 1; gridy = 3; fill = GridBagConstraints.HORIZONTAL
+            insets = rowInsets; anchor = GridBagConstraints.WEST
         })
         form.add(forgotPasswordButton, GridBagConstraints().apply {
-            gridx = 1; gridy = 3; fill = GridBagConstraints.HORIZONTAL
-            insets = Insets(4, 8, 4, 8); anchor = GridBagConstraints.WEST
+            gridx = 1; gridy = 4; fill = GridBagConstraints.HORIZONTAL
+            insets = rowInsets; anchor = GridBagConstraints.WEST
         })
-        row(4, "Grid", gridCombo)
-        row(5, "Custom URI", customUrlField)
+        row(5, "Grid", gridCombo)
+        row(6, "Custom URI", customUrlField)
         // Mirror cycle 74 — start-location control (cycle-1 defect,
         // fixed): the stored value selects the mode; a stored custom
         // start shows as its coordinate path (Region/x/y/z), falling
@@ -355,8 +445,8 @@ class LoginWindow(private val pendingSlurl: String? = null) {
             customStartField.isEnabled =
                 startCombo.selectedItem == START_MODE_LABELS[PcStartMode.CUSTOM.ordinal]
         }
-        row(7, "Start location", startCombo)
-        row(8, "Custom start", customStartField)
+        row(8, "Start location", startCombo)
+        row(9, "Custom start", customStartField)
         textModeBox.isSelected = config.textMode
         // Mirror cycle 90 (PR #12): the login form's one checkbox row —
         // single focus stop with the full accessible name, 44px row
@@ -368,8 +458,8 @@ class LoginWindow(private val pendingSlurl: String? = null) {
             "Runs without the 3D view",
         )
         form.add(textModeBox, GridBagConstraints().apply {
-            gridx = 1; gridy = 6; fill = GridBagConstraints.HORIZONTAL
-            insets = Insets(4, 8, 4, 8); anchor = GridBagConstraints.WEST
+            gridx = 1; gridy = 7; fill = GridBagConstraints.HORIZONTAL
+            insets = rowInsets; anchor = GridBagConstraints.WEST
         })
         // Mirror cycle 110 (TPV): the Terms of Service block — link +
         // explicit-acceptance checkbox — and the not-Linden-Lab
@@ -394,12 +484,12 @@ class LoginWindow(private val pendingSlurl: String? = null) {
             "Agree to the Terms of Service",
         )
         form.add(tosPanel, GridBagConstraints().apply {
-            gridx = 0; gridy = 9; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
-            insets = Insets(4, 8, 4, 8); anchor = GridBagConstraints.WEST
+            gridx = 0; gridy = 10; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
+            insets = rowInsets; anchor = GridBagConstraints.WEST
         })
         form.add(JLabel("<html>${TpvCompliance.NOT_AFFILIATED_DISCLOSURE}</html>"), GridBagConstraints().apply {
-            gridx = 0; gridy = 10; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
-            insets = Insets(4, 8, 4, 8); anchor = GridBagConstraints.WEST
+            gridx = 0; gridy = 11; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
+            insets = rowInsets; anchor = GridBagConstraints.WEST
         })
         loginButton.addActionListener { startLogin() }
         frame.rootPane.defaultButton = loginButton
@@ -447,10 +537,43 @@ class LoginWindow(private val pendingSlurl: String? = null) {
         south.add(statusLabel, BorderLayout.CENTER)
         south.add(loginButton, BorderLayout.EAST)
 
+        // O3 spec §3/§4: the pack's top bar carries the screen's own
+        // title — LOGIN · 4010 — in the pack's header treatment. The
+        // bar spans the width at any window size (fullscreen-capable,
+        // §7); the form below it stays a centred column.
+        val titleBar = JPanel(BorderLayout())
+        val titleLabel = JLabel(PcTheme.headerText(LOGIN_SCREEN_TITLE))
+        titleLabel.font = titleLabel.font.deriveFont(java.awt.Font.BOLD, titleLabel.font.size2D + 4f)
+        titleBar.add(titleLabel, BorderLayout.WEST)
+        titleBar.border = BorderFactory.createEmptyBorder(
+            loginGeometry.panelGapDp, loginPack.spacingUnit,
+            loginGeometry.panelGapDp, loginPack.spacingUnit,
+        )
+        // Fullscreen-capable (O3 spec §7): the window is resizable and
+        // honours a maximised state; the form lives in a centring
+        // wrapper that caps its column at ~480 px instead of letting
+        // the fields stretch across a maximised screen. The default
+        // open stays the centred 460×430 until Joe answers O-3
+        // (D-O3-3) — capable, not forced.
+        val formScroller = JPanel(GridBagLayout())
+        formScroller.add(form, GridBagConstraints().apply {
+            anchor = GridBagConstraints.NORTH
+        })
         frame.defaultCloseOperation = JFrame.EXIT_ON_CLOSE
         frame.contentPane.layout = BorderLayout()
-        frame.add(form, BorderLayout.CENTER)
+        frame.isResizable = true
+        frame.add(titleBar, BorderLayout.NORTH)
+        frame.add(formScroller, BorderLayout.CENTER)
         frame.add(south, BorderLayout.SOUTH)
+        frame.addComponentListener(object : java.awt.event.ComponentAdapter() {
+            override fun componentResized(e: java.awt.event.ComponentEvent) {
+                val w = loginFormColumnWidth(formScroller.width - 16)
+                if (w > 0 && form.preferredSize.width != w) {
+                    form.preferredSize = Dimension(w, form.preferredSize.height)
+                    formScroller.revalidate()
+                }
+            }
+        })
         updateLinksRow()
         // Mirror cycle 110 (TPV): the ToS row shows this grid's
         // persisted acceptance and the login button starts gated.
@@ -496,6 +619,12 @@ class LoginWindow(private val pendingSlurl: String? = null) {
         forgotPasswordButton.isEnabled = !busy
         usernameField.isEnabled = !busy
         passwordField.isEnabled = !busy
+        // O3: profile controls are form controls — disabled while a
+        // login is in flight, like the rest of the form; REMOVE keeps
+        // its selection rule when re-enabled.
+        profileCombo.isEnabled = !busy
+        saveProfileButton.isEnabled = !busy
+        removeProfileButton.isEnabled = !busy && selectedProfile() != null
         gridCombo.isEnabled = !busy
         startCombo.isEnabled = !busy
         customStartField.isEnabled = !busy &&
@@ -515,6 +644,96 @@ class LoginWindow(private val pendingSlurl: String? = null) {
 
     /** The grid the form currently has selected. */
     private fun currentGrid(): Grid = gridForSelection(gridCombo.selectedItem as? String, customUrlField.text)
+
+    // ---- Saved profiles (O3 spec §3/§6) ----
+
+    /** The profile the dropdown currently selects, or null for the
+     *  neutral "-- Custom Profile --" entry. Labels are matched back
+     *  to the stored list — the combo never carries its own copy. */
+    private fun selectedProfile(): PcLoginProfile? {
+        val label = profileCombo.selectedItem as? String ?: return null
+        return config.loginProfiles.firstOrNull { it.label == label }
+    }
+
+    /** Rebuild the profile dropdown from config (neutral entry first). */
+    private fun refreshProfileCombo(select: PcLoginProfile? = null) {
+        profileCombo.removeAllItems()
+        profileCombo.addItem("-- Custom Profile --")
+        config.loginProfiles.forEach { profileCombo.addItem(it.label) }
+        if (select != null) profileCombo.selectedItem = select.label
+        removeProfileButton.isEnabled = select != null
+    }
+
+    /** Selecting a profile fills avatar name, grid, custom URI and
+     *  start location — never the password (none is stored, O3 §6). */
+    private fun applySelectedProfile() {
+        val profile = selectedProfile()
+        removeProfileButton.isEnabled = profile != null
+        if (profile == null) return
+        usernameField.text = profile.name
+        gridCombo.selectedItem = when (profile.gridKey) {
+            "custom" -> CUSTOM_LABEL
+            else -> PICKER_GRIDS.firstOrNull { it.key == profile.gridKey }?.label ?: Grid.AGNI.label
+        }
+        customUrlField.text = profile.customUrl
+        customUrlField.isEnabled = profile.gridKey == "custom"
+        val mode = startModeForStored(profile.start)
+        startCombo.selectedItem = START_MODE_LABELS[mode.ordinal]
+        customStartField.text = if (mode == PcStartMode.CUSTOM) {
+            PcSlurlParser.parse(profile.start)?.toCoordinatePath()
+                ?: profile.start.removePrefix("uri:").replace('&', '/')
+        } else {
+            ""
+        }
+        customStartField.isEnabled = mode == PcStartMode.CUSTOM
+        refreshTosRow()
+        refreshLoginButton()
+    }
+
+    /** SAVE PROFILE: store the form's current name + grid + start
+     *  (validated through the same start resolver login uses). */
+    private fun saveProfileFromForm() {
+        val name = usernameField.text.trim()
+        if (name.isEmpty()) {
+            statusLabel.text = "Enter an avatar name before saving a profile."
+            loginLiveRegion.announceCurrent(assertive = false)
+            return
+        }
+        val start = resolvePcLoginStart(
+            startModeForSelection(startCombo.selectedItem as? String),
+            customStartField.text,
+        )
+        if (start == null) {
+            statusLabel.text = "Enter a valid start location before saving a profile."
+            loginLiveRegion.announceCurrent(assertive = false)
+            return
+        }
+        val grid = currentGrid()
+        val profile = PcLoginProfile.sanitized(
+            name,
+            if (grid.key == "custom") "custom" else grid.key,
+            if (grid.key == "custom") customUrlField.text else "",
+            start,
+        )
+        config = config.copy(loginProfiles = upsertLoginProfile(config.loginProfiles, profile))
+        config.save()
+        refreshProfileCombo(select = profile)
+        statusLabel.text = "Saved profile ${profile.label}."
+        loginLiveRegion.announceCurrent(assertive = false)
+    }
+
+    /** REMOVE: delete the selected profile and clear the selection
+     *  back to the neutral entry (O3 spec §3). */
+    private fun removeSelectedProfile() {
+        val profile = selectedProfile() ?: return
+        config = config.copy(
+            loginProfiles = removeLoginProfile(config.loginProfiles, profile.name, profile.gridKey),
+        )
+        config.save()
+        refreshProfileCombo()
+        statusLabel.text = "Removed profile ${profile.label}."
+        loginLiveRegion.announceCurrent(assertive = false)
+    }
 
     /**
      * Mirror cycle 110 (TPV): the ToS row follows the selected grid —
@@ -920,6 +1139,11 @@ class SessionWindow(
     // note, captures a MANUAL report, and sends it even when
     // automatic sending is off (the user asked for this one).
     private val sendBugReportButton = JButton("Send bug report")
+    // Diagnostics (modernization 2026-12-04, G-D1): a header button
+    // in BOTH window shapes — the registry's Diagnostics panel stays
+    // HIDDEN in the docked model until its O4 migration, so this
+    // dialog is the reachable surface today.
+    private val diagnosticsButton = JButton("Diagnostics")
     private val directorButton = JButton("DIRECTOR")
     private val logoutButton = JButton("Log out")
     private val tabs = JTabbedPane()
@@ -1283,7 +1507,7 @@ class SessionWindow(
     // window (spec hidden_files/o2-session-window-migration-spec.md).
     // Persisted in AppConfig, read once at session-window build time;
     // takes effect at the next login.
-    private val dockedLayoutBox = JCheckBox("Docked layout (experimental) — takes effect at next login")
+    private val dockedLayoutBox = JCheckBox("Docked layout (world-first) — takes effect at next login")
     private val dockedLayoutApplyButton = JButton("Apply docked-layout settings")
     private val dockedLayoutStatusLabel = JLabel("")
 
@@ -2817,10 +3041,10 @@ class SessionWindow(
         // docked panels around the 3D view instead of the tab strip.
         // Read once at session-window build time; takes effect at the
         // next login.
-        srow(grow++, JLabel("Docked layout (experimental):"))
+        srow(grow++, JLabel("Docked layout:"))
         dockedLayoutBox.isSelected = AppConfig.load().dockedLayoutEnabled
         srow(grow++, dockedLayoutBox)
-        srow(grow++, JLabel("Replaces the session window's tab strip with docked panels around the 3D view — Chat at the bottom, Friends left, Nearby right, minimap corner, floating dialogs for Offers, Settings, Camera and Voice. Panels that have not migrated yet stay in a MORE · LEGACY strip. Off by default."))
+        srow(grow++, JLabel("Replaces the session window's tab strip with docked panels around the 3D view — Chat at the bottom, Friends left, Nearby right, minimap corner, floating dialogs for Offers, Settings, Camera and Voice. Panels that have not migrated yet stay in a MORE · LEGACY strip. On by default since the 2026-12-04 modernization; uncheck to return to the tabbed window at next login."))
         srow(grow++, dockedLayoutApplyButton)
         srow(grow++, dockedLayoutStatusLabel)
 
@@ -3032,6 +3256,7 @@ class SessionWindow(
         headerButtons.add(checkUpdatesButton)
         headerButtons.add(updateStatusLabel)
         headerButtons.add(sendBugReportButton)
+        headerButtons.add(diagnosticsButton)
         // U-66 Director (mirror cycle 33): the DIRECTOR button in the
         // session window's header action row (spec §1 — beside CAMERA
         // and LIGHTS in WinUI; the bridge has no CAMERA/LIGHTS header
@@ -3136,7 +3361,32 @@ class SessionWindow(
         frame.preferredSize = Dimension(880, 560)
         frame.pack()
         frame.setLocationRelativeTo(null)
+        // Modernization 2026-12-04 (completes O2 as the default
+        // experience): in docked mode the session window opens
+        // MAXIMISED — the 3D world is the base layer and fills the
+        // screen, Firestorm-style; the tabbed fallback keeps the
+        // historic 880×560 centred open. The docked root's resize
+        // listener feeds the real size into the layout model, so the
+        // docks re-lay-out live on maximise/restore/resize instead of
+        // staying at the load-time viewport (O7-a slice-2 half).
+        if (dockedWindow != null) {
+            frame.extendedState = java.awt.Frame.MAXIMIZED_BOTH
+            dockedWindow?.dockedRoot?.addComponentListener(object : java.awt.event.ComponentAdapter() {
+                override fun componentResized(e: java.awt.event.ComponentEvent) {
+                    val root = dockedWindow?.dockedRoot ?: return
+                    dockedWindow?.resizeViewport(root.width, root.height)
+                }
+            })
+        }
         frame.isVisible = true
+        // The listener fires on layout once visible; push the first
+        // real size explicitly so the first paint is already correct.
+        if (dockedWindow != null) {
+            val root = dockedWindow?.dockedRoot
+            if (root != null && root.width > 0 && root.height > 0) {
+                dockedWindow?.resizeViewport(root.width, root.height)
+            }
+        }
 
         wireActions()
         collectSession()
@@ -3417,6 +3667,7 @@ class SessionWindow(
         }
         checkUpdatesButton.addActionListener { updateController.checkManual(frame) }
         sendBugReportButton.addActionListener { sendManualBugReport() }
+        diagnosticsButton.addActionListener { showDiagnosticsDialog() }
         friendRemoveButton.addActionListener {
             val f = friendsList.selectedValue
             if (f == null) {
@@ -4826,6 +5077,29 @@ class SessionWindow(
      * queues in bug-reports/ instead — the status line says so
      * honestly rather than claiming it was delivered.
      */
+    /** Diagnostics dialog (G-D1): live values only, refreshed on
+     *  every open — version, grid/region, the bug-report queue, the
+     *  cache limit, the log file, and the honest SimStats line. */
+    private fun showDiagnosticsDialog() {
+        val cfg = AppConfig.load()
+        val lines = diagnosticsSummaryLines(
+            version = LINKPOINT_PC_VERSION,
+            gridKey = gridKey,
+            regionName = session.region.value?.name ?: "",
+            pendingReports = BugReports.pendingCount(),
+            pendingCrashes = BugReports.pendingCrashCount(),
+            cacheLimitMb = cfg.cacheTotalLimitMb,
+            logFileName = AppLog.file.name,
+            logBytes = runCatching { AppLog.file.length() }.getOrDefault(0L),
+        ) + "Render settings: ${formatRenderSettingsSummary(session.renderSettings.value)}"
+        JOptionPane.showMessageDialog(
+            frame,
+            lines.joinToString("\n"),
+            "Diagnostics",
+            JOptionPane.INFORMATION_MESSAGE,
+        )
+    }
+
     private fun sendManualBugReport() {
         val note = JOptionPane.showInputDialog(
             frame,

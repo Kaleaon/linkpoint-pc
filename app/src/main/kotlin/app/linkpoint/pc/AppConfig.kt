@@ -15,6 +15,35 @@ import app.linkpoint.core.scene.AnimeshSettings
  * the official viewer keeps). The account password is NEVER stored here or
  * anywhere else; it exists only in memory while a login is running.
  */
+/**
+ * One saved login profile (O3 login screen spec §6): avatar name +
+ * grid + start location. NEVER a password — the schema has no
+ * credential field by construction (the M1 spec §6 rule).
+ */
+data class PcLoginProfile(
+    val name: String,
+    val gridKey: String,
+    val customUrl: String = "",
+    val start: String = "last",
+) {
+    /** The dropdown label: `avatarName (gridKey)` (O3 spec §3). */
+    val label: String get() = "$name ($gridKey)"
+
+    companion object {
+        /** Grid keys a profile may name (O3 spec §6); anything else
+         *  loads as Agni (fail-open, V-O3-5). */
+        val KNOWN_GRID_KEYS = setOf("agni", "aditi", "osgrid", "kitely", "custom", "local")
+
+        fun sanitized(name: String, gridKey: String, customUrl: String, start: String): PcLoginProfile =
+            PcLoginProfile(
+                name = name.trim(),
+                gridKey = gridKey.takeIf { it in KNOWN_GRID_KEYS } ?: "agni",
+                customUrl = customUrl.trim(),
+                start = runCatching { LoginClient.normalizeStart(start) }.getOrDefault("last"),
+            )
+    }
+}
+
 data class AppConfig(
     val gridKey: String = "agni",
     val customUrl: String = "",
@@ -157,12 +186,22 @@ data class AppConfig(
     val layoutKey: String = "polished",
     // Docked layout (desktop overhaul O2, scope §4 item 2): the
     // session window's docked (docked-panels) shape vs the tabbed
-    // shape. Default OFF — the overhaul never strands Joe without a
-    // working viewer (scope §9). Read once, at session-window build
-    // time; toggling takes effect at the next login, never mid-session
-    // (O2 D-O2-1/D-O2-2). The Settings tab owns the only in-app
-    // checkbox for it; there is no command-line override.
-    val dockedLayoutEnabled: Boolean = false,
+    // shape. Default ON since the 2026-12-04 modernization programme
+    // (Joe's order: "fix and modernize all of linkpoint-pc") — the
+    // world-first docked window is the default experience, and the
+    // tabbed window stays reachable by unchecking the Settings toggle
+    // (an explicitly stored "false" is honoured forever; only a
+    // missing key defaults to docked). Read once, at session-window
+    // build time; toggling takes effect at the next login, never
+    // mid-session (O2 D-O2-1/D-O2-2). The Settings tab owns the only
+    // in-app checkbox for it; there is no command-line override.
+    val dockedLayoutEnabled: Boolean = true,
+    // Saved login profiles (O3 login screen spec §6): additive over
+    // the single-value last-used username/grid/start above — selecting
+    // a profile fills the login form, it never replaces the last-used
+    // values until a login actually happens. No password is ever
+    // stored with a profile (see PcLoginProfile).
+    val loginProfiles: List<PcLoginProfile> = emptyList(),
     // Streaming cache (mirror cycle 75, C3): the disk cache's total limit
     // + per-bucket enables. `cacheTotalLimitMb` clamps 256..102400 on load
     // (Android's `coerceIn`); `cacheLocationExternal` is stored and
@@ -391,6 +430,14 @@ data class AppConfig(
         p.setProperty("palette", paletteKey)
         p.setProperty("layout", layoutKey)
         p.setProperty("layout.docked.enabled", dockedLayoutEnabled.toString())
+        // Saved login profiles (O3 spec §6): flat indexed keys.
+        p.setProperty("layout.login.profiles", loginProfiles.size.toString())
+        loginProfiles.forEachIndexed { i, profile ->
+            p.setProperty("layout.login.profile.$i.name", profile.name)
+            p.setProperty("layout.login.profile.$i.gridKey", profile.gridKey)
+            p.setProperty("layout.login.profile.$i.customUrl", profile.customUrl)
+            p.setProperty("layout.login.profile.$i.start", profile.start)
+        }
         p.setProperty("cacheTotalLimitMb", cacheTotalLimitMb.toString())
         p.setProperty("cacheLocationExternal", cacheLocationExternal.toString())
         p.setProperty("updateLastCheckMs", updateLastCheckMs.toString())
@@ -467,7 +514,23 @@ data class AppConfig(
             mediaTentativeAutoPlay = p.getProperty("mediaTentativeAutoPlay", "true") != "false",
             paletteKey = PcPalettes.byKey(p.getProperty("palette", "ink")).key,
             layoutKey = PcLayoutPacks.byKey(p.getProperty("layout", "polished")).key,
-            dockedLayoutEnabled = p.getProperty("layout.docked.enabled", "false") == "true",
+            dockedLayoutEnabled = p.getProperty("layout.docked.enabled", "true") != "false",
+            // Saved login profiles (O3 spec §6, fail-open V-O3-5):
+            // a blank name drops the entry, an unknown grid key loads
+            // as Agni, an unparsable start loads as "last", and a
+            // corrupt count loads as no profiles — never a throw.
+            loginProfiles = runCatching {
+                val count = p.getProperty("layout.login.profiles", "0")?.toIntOrNull()?.coerceIn(0, 64) ?: 0
+                (0 until count).mapNotNull { i ->
+                    val name = p.getProperty("layout.login.profile.$i.name", "") ?: ""
+                    if (name.isBlank()) null else PcLoginProfile.sanitized(
+                        name,
+                        p.getProperty("layout.login.profile.$i.gridKey", "agni") ?: "agni",
+                        p.getProperty("layout.login.profile.$i.customUrl", "") ?: "",
+                        p.getProperty("layout.login.profile.$i.start", "last") ?: "last",
+                    )
+                }
+            }.getOrDefault(emptyList()),
             cacheTotalLimitMb = p.getProperty("cacheTotalLimitMb", "2048")?.toIntOrNull()?.coerceIn(
                 PcAssetCacheManager.MIN_TOTAL_LIMIT_MB,
                 PcAssetCacheManager.MAX_TOTAL_LIMIT_MB,
