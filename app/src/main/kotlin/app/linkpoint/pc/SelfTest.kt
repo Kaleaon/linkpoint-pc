@@ -2384,6 +2384,8 @@ object SelfTest {
         runO1LayoutModelChecks()
         runO2DockedWindowChecks()
         runO5LayoutPackSwitchChecks()
+        runO7ZenPersistenceChecks()
+        runPass2Checks()
         runO3LoginScreenChecks()
         runModernizationChecks()
 
@@ -17277,8 +17279,11 @@ object SelfTest {
                     root.components.size >= 4
             })
 
-        // V-O2-3: default-open set through the adapter.
-        o2("default-open set through the adapter: chat BOTTOM, friends LEFT, radar RIGHT, map in the minimap corner; unobstructed fraction still 0.558; Groups and Asset Upload live in the legacy strip",
+        // V-O2-3: default-open set through the adapter. UPDATED by
+        // O4 pass 2 (2026-12-04): Groups migrated out of the strip
+        // (it is a launcher panel now); Asset Upload remains — it
+        // has no registry entry yet.
+        o2("default-open set through the adapter: chat BOTTOM, friends LEFT, radar RIGHT, map in the minimap corner; unobstructed fraction still 0.558; Groups is a launcher panel (not in the strip); Asset Upload still lives in the legacy strip",
             run {
                 val s = model.defaultState("polished", vp)
                 val (w, _) = o2Window(s)
@@ -17289,7 +17294,8 @@ object SelfTest {
                     "chat" in names && "friends" in names && "radar" in names &&
                     "map" in names &&
                     kotlin.math.abs(model.unobstructedFraction(w.state) - 0.558f) < 0.002f &&
-                    w.legacyStripTabIndex("groups") >= 0 &&
+                    w.legacyStripTabIndex("groups") == -1 &&
+                    "groups" in w.panelLauncherEntries() &&
                     w.legacyStripTabIndex("asset_upload") >= 0
             })
 
@@ -17307,6 +17313,9 @@ object SelfTest {
                         id == "map" && w.state.panels[id]?.open == false -> "CORNER"
                         w.state.panels[id]?.open == true -> "DOCKED"
                         w.legacyStripTabIndex(id) >= 0 -> "STRIP"
+                        // O4 pass 2: a closed migrated panel's home
+                        // is the PANELS launcher (it raises on click).
+                        id in w.panelLauncherEntries() -> "LAUNCHER"
                         // A closed panel whose def floats and which is
                         // NOT in the strip is a migrated floating panel
                         // (offers/settings/camera/voice): its home is
@@ -17437,7 +17446,7 @@ object SelfTest {
             })
 
         // V-O2-10: guarded-builder drill (the M5.1 lesson, adapter-side).
-        o2("guarded builder: a throwing inventory builder yields the honest placeholder in its strip slot, the window still opens, and the builder runs exactly once (cached placeholder, no re-log)",
+        o2("guarded builder: a throwing inventory builder yields the honest placeholder (O4 pass 2: inventory is a launcher panel, not a strip slot), the window still opens, and the builder runs exactly once (cached placeholder, no re-log)",
             run {
                 var builds = 0
                 val builders = o2Builders().toMutableMap()
@@ -17448,7 +17457,8 @@ object SelfTest {
                 val (w, _) = o2Window(model.defaultState("polished", vp), builders)
                 val ph = w.panelComponent("inventory")
                 builds == 1 && ph is JLabel && ph.text.contains("could not start") &&
-                    w.legacyStripTabIndex("inventory") >= 0
+                    "inventory" in w.panelLauncherEntries() &&
+                    w.legacyStripTabIndex("inventory") == -1
             })
 
         // V-O2-11: raise from closed opens the floating dialog (the
@@ -17599,6 +17609,307 @@ object SelfTest {
                 .any { it == "Region: not connected" })
         mod("all 2 modernization vectors ran", modRun == 2)
     }
+
+
+    // Modernization pass 2 (2026-12-04): chat modernisation (mentions,
+    // group snooze, torn-off IM), inventory favourites/filter tabs,
+    // minimap range rings + camera wedge, adaptive quality, whole-UI
+    // font scaling, O4 launcher migrations. Pure logic throughout —
+    // no windows shown, no network.
+    private fun runPass2Checks() {
+        var p2Run = 0
+        fun p2(name: String, ok: Boolean, detail: String = "") {
+            p2Run++
+            check("pass2 modernization V-P2-$p2Run: $name", ok, detail)
+        }
+        fun entry(text: String, outgoing: Boolean = false, history: Boolean = false, from: String = "Someone Else") =
+            ChatEntry(id = 1L, kind = ChatKind.LOCAL, fromId = null, fromName = from, text = text,
+                outgoing = outgoing, timestampMs = 0L, history = history)
+
+        // Mentions.
+        p2("mentions: @full name, @first name and bare first name all match with word boundaries",
+            MentionDetector.findMentions("@Kaleaon Resident are you there?", "Kaleaon Resident").size == 1 &&
+                MentionDetector.findMentions("hey @kaleaon, look", "Kaleaon Resident").size == 1 &&
+                MentionDetector.findMentions("Kaleaon: nice build", "Kaleaon Resident").size == 1)
+        p2("mentions: substring of a longer word and the generic last name 'Resident' never match",
+            MentionDetector.findMentions("Kaleaons are great", "Kaleaon Resident").isEmpty() &&
+                MentionDetector.findMentions("Resident evil fan here", "Kaleaon Resident").isEmpty() &&
+                MentionDetector.findMentions("unrelated text", "Kaleaon Resident").isEmpty())
+        p2("mentions: isMentionFor excludes outgoing, history and self lines",
+            MentionDetector.isMentionFor(entry("@Kaleaon hi"), "Kaleaon Resident") &&
+                !MentionDetector.isMentionFor(entry("@Kaleaon hi", outgoing = true), "Kaleaon Resident") &&
+                !MentionDetector.isMentionFor(entry("@Kaleaon hi", history = true), "Kaleaon Resident") &&
+                !MentionDetector.isMentionFor(entry("@Kaleaon hi", from = "Kaleaon Resident"), "Kaleaon Resident"))
+
+        // Group snooze.
+        val g1 = Uuid(0L, 101L)
+        val g2 = Uuid(0L, 102L)
+        p2("snooze: timed snooze is live before expiry and dead after; indefinite never expires; unsnooze clears",
+            run {
+                val now = 1_000_000L
+                var m = GroupSnooze.snooze(emptyMap(), g1, GroupSnooze.ONE_HOUR_MS, now)
+                val timed = GroupSnooze.isSnoozed(m, g1, now + 1000) && !GroupSnooze.isSnoozed(m, g1, now + GroupSnooze.ONE_HOUR_MS + 1)
+                m = GroupSnooze.snooze(m, g2, GroupSnooze.INDEFINITE, now)
+                val indef = GroupSnooze.isSnoozed(m, g2, now + 999_999_999L)
+                m = GroupSnooze.unsnooze(m, g1)
+                timed && indef && !GroupSnooze.isSnoozed(m, g1, now)
+            })
+        p2("snooze: prune drops expired timed snoozes, keeps indefinite; serialize/parse round-trips; file save/load round-trips",
+            run {
+                val now = 5_000L
+                val m = mapOf(g1 to 4_000L, g2 to GroupSnooze.INDEFINITE)
+                val pruned = GroupSnooze.pruneExpired(m, now)
+                val rt = GroupSnooze.parse(GroupSnooze.serialize(m)) == m
+                val dir = java.io.File.createTempFile("p2-snooze-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    GroupSnooze.save(m, "agni", "Test Resident", dir) &&
+                        GroupSnooze.load("agni", "Test Resident", dir) == m &&
+                        pruned.keys == setOf(g2) && rt
+                } finally { dir.deleteRecursively() }
+            })
+
+        // Torn-off registry.
+        p2("torn-off: detach/reattach/prune set logic",
+            run {
+                val a = Uuid(0L, 201L); val b = Uuid(0L, 202L)
+                var d = TornOffConversations.detach(emptySet(), a)
+                d = TornOffConversations.detach(d, b)
+                TornOffConversations.isDetached(d, a) &&
+                    TornOffConversations.prune(d, setOf(b)) == setOf(b) &&
+                    TornOffConversations.reattach(d, a) == setOf(b)
+            })
+
+        // Adaptive quality.
+        p2("adaptive quality: sustained low FPS steps down one level at a time and never below LOW",
+            run {
+                val c = PcAdaptiveQualityController(ceilingLevel = 3)
+                var drops = 0
+                repeat(60) { if (c.evaluate(10).targetLevel != null) drops++ }
+                drops in 1..3 && c.currentLevel == 0
+            })
+        p2("adaptive quality: restores toward the ceiling on sustained headroom but never above it; a manual preset re-pins ceiling+current",
+            run {
+                val c = PcAdaptiveQualityController(ceilingLevel = 4, currentLevel = 2)
+                var restored = 0
+                repeat(80) { if (c.evaluate(60).targetLevel != null) restored++ }
+                val capped = c.currentLevel == 4 && restored == 2
+                c.onUserPreset(1)
+                capped && c.ceilingLevel == 1 && c.currentLevel == 1 &&
+                    PcAdaptiveQualityController(ceilingLevel = 2).evaluate(0).targetLevel == null
+            })
+
+        // Minimap rings + camera wedge.
+        p2("minimap rings: radius scales with span; shout ring hidden at CLOSE/MEDIUM spans and visible at FAR",
+            kotlin.math.abs(minimapRingRadiusPx(20.0, 128f, 300) - 46.875) < 0.01 &&
+                visibleRangeRings(64f, 300).map { it.label } == listOf("Whisper", "Chat") &&
+                visibleRangeRings(256f, 300).size == 3)
+        p2("minimap camera: bearing is -yaw (0=north, -90° yaw=east); wedge has centre + two edge points, east edge point is right of centre",
+            cameraBearingDegrees(0f) == 0.0 &&
+                kotlin.math.abs(cameraBearingDegrees(-(Math.PI / 2).toFloat()) - 90.0) < 0.01 &&
+                run {
+                    val w = cameraWedgePoints(150.0, 90.0, 80.0)
+                    w.size == 3 && w[2].first > 150.0
+                })
+
+        // Inventory favourites + filter tabs.
+        p2("inventory tabs: type tabs keep their family only; favourites tab keeps starred items and their folder path",
+            run {
+                val root = InventoryFolder(Uuid(0L, 301L), null, "My Inventory", 8, 1)
+                val objs = InventoryFolder(Uuid(0L, 302L), root.id, "Objects", 6, 1)
+                val tex = InventoryItem(Uuid(0L, 311L), objs.id, "Wood", 0, 0, "", null)
+                val obj = InventoryItem(Uuid(0L, 312L), objs.id, "Chair", 6, 0, "", null)
+                val script = InventoryItem(Uuid(0L, 313L), root.id, "Door script", 10, 0, "", null)
+                val tree = buildInventoryTree(listOf(root, objs), listOf(tex, obj, script), root.id)
+                fun allItems(nodes: List<InventoryTreeNode>): List<InventoryItem> =
+                    nodes.flatMap { it.items + allItems(it.children) }
+                allItems(filterInventoryTreeByTab(tree, PcInventoryFilterTab.TEXTURES, emptySet())) == listOf(tex) &&
+                    allItems(filterInventoryTreeByTab(tree, PcInventoryFilterTab.SCRIPTS, emptySet())) == listOf(script) &&
+                    allItems(filterInventoryTreeByTab(tree, PcInventoryFilterTab.FAVOURITES, setOf(obj.id))) == listOf(obj) &&
+                    filterInventoryTreeByTab(tree, PcInventoryFilterTab.ALL, emptySet()).size == tree.size
+            })
+        p2("inventory favourites: toggle adds/removes; serialize/parse round-trips and junk lines are skipped",
+            run {
+                val a = Uuid(0L, 401L)
+                val on = PcInventoryFavourites.toggle(emptySet(), a)
+                PcInventoryFavourites.toggle(on, a).isEmpty() &&
+                    PcInventoryFavourites.parse(PcInventoryFavourites.serialize(on)) == on &&
+                    PcInventoryFavourites.parse("not a uuid\n") == emptySet<Uuid>()
+            })
+
+        // Whole-UI font scaling.
+        p2("font scale: scaledSize follows TextScale; applyToTree scales a tree and SYSTEM restores originals exactly (no compounding)",
+            run {
+                PcUiFontScale.scaledSize(12f, TextScale.LARGE) == 15f &&
+                    PcUiFontScale.scaledSize(12f, TextScale.SYSTEM) == 12f &&
+                    run {
+                        val panel = JPanel()
+                        val label = JLabel("x")
+                        label.font = label.font.deriveFont(12f)
+                        panel.add(label)
+                        PcUiFontScale.applyToTree(panel, TextScale.EXTRA_LARGE)
+                        val big = kotlin.math.abs(label.font.size2D - 18f) < 0.01f
+                        PcUiFontScale.applyToTree(panel, TextScale.EXTRA_LARGE)
+                        val noCompound = kotlin.math.abs(label.font.size2D - 18f) < 0.01f
+                        PcUiFontScale.applyToTree(panel, TextScale.SYSTEM)
+                        big && noCompound && kotlin.math.abs(label.font.size2D - 12f) < 0.01f
+                    }
+            })
+
+        // O4 launcher migrations.
+        p2("O4 launcher: migrated panels are launcher entries and leave the strip; asset_upload stays in the strip; mute_list default slot is FLOATING (raisable)",
+            run {
+                val vp2 = LpViewport(1920, 1080)
+                val created = mutableListOf<DialogHandle>()
+                val builders: Map<String, () -> JComponent> = listOf(
+                    "world_3d", "chat", "chat.im", "friends", "radar", "map",
+                    "offers", "groups", "transactions", "mute_list", "inventory",
+                    "search", "profile", "area_search", "blacklist",
+                    "animation_override", "poser", "photo_tools", "material_editor",
+                    "asset_upload", "settings", "automation", "text_mode", "camera", "voice",
+                ).associateWith { id -> { JPanel().apply { name = id } } }
+                val w = PcDockedSessionWindow(
+                    owner = null,
+                    initialState = LpLayoutModel.defaultState("polished", vp2),
+                    panelBuilders = builders,
+                    titles = emptyMap(),
+                    onStateChange = {},
+                    dialogFactory = { _, t -> object : DialogHandle {
+                        override val title: String = t
+                        override var visible: Boolean = false
+                        override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {}
+                        override fun setTitle(title: String) {}
+                        override fun dispose() {}
+                    }.also { created += it } },
+                )
+                val entries = w.panelLauncherEntries()
+                listOf("profile", "groups", "transactions", "search", "inventory", "mute_list", "text_mode")
+                    .all { it in entries } &&
+                    "asset_upload" !in entries &&
+                    w.legacyStripTabIndex("inventory") == -1 &&
+                    w.legacyStripTabIndex("asset_upload") >= 0 &&
+                    LpLayoutModel.def("mute_list")?.defaultSlot == LpDockSlot.FLOATING
+            })
+
+        // AppConfig: adaptive quality flag round-trips, default off.
+        p2("AppConfig: adaptiveQualityEnabled defaults off and round-trips through properties",
+            !AppConfig().adaptiveQualityEnabled &&
+                run {
+                    val on = AppConfig().copy(adaptiveQualityEnabled = true)
+                    AppConfig.fromProperties(on.toProperties()).adaptiveQualityEnabled
+                })
+
+        p2("all 15 pass-2 vectors ran", p2Run == 15)
+    }
+
+
+    private fun runO7ZenPersistenceChecks() {
+        var o7Run = 0
+        fun o7(name: String, ok: Boolean, detail: String = "") {
+            o7Run++
+            check("o7 zen/persistence V-O7-$o7Run: $name", ok, detail)
+        }
+        // ---- O7 Zen mode + persistence polish (spec
+        // hidden_files/o7-zen-persistence-polish-spec.md) — SLICE 1:
+        // the storage/rename half (D-O7-3/8/9 + V-O7-7/8/11/12). The
+        // Main.kt frame-wiring half (D-O7-1/2/4/5/6/7/10 +
+        // V-O7-1..6/9/10) lands as slice 2 and extends this function
+        // (including the meta-check count below).
+        val vp = LpViewport(1920, 1080)
+        val model = LpLayoutModel
+
+        // V-O7-7: atomic save (D-O7-9).
+        o7("atomic save: save -> load round-trips all six packs' states (merge-save regression); no temp file remains after a successful save; a failed save returns false and logs",
+            run {
+                val dir = File.createTempFile("o7-layout-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val file = File(dir, "linkpoint-layout.properties")
+                    val saved = PcLayoutPacks.ALL.map { model.defaultState(it.key, vp) }
+                    saved.forEach { PcDockedSessionWindow.saveLayoutState(it, file) }
+                    val roundTripped = saved.all { s ->
+                        PcDockedSessionWindow.loadLayoutState(s.packKey, vp, file) == s
+                    }
+                    val noTemp = dir.listFiles()?.map { it.name } == listOf("linkpoint-layout.properties")
+                    // Failed save: the target's parent is a regular file,
+                    // so no temp file can be created there — root-proof,
+                    // where a read-only directory would still succeed
+                    // as root and the vector would pass vacuously.
+                    val logFile = File.createTempFile("o7-log-", ".log")
+                    val savedLogFile = AppLog.file
+                    val failedOk = try {
+                        AppLog.file = logFile
+                        val badParent = File.createTempFile("o7-badparent-", ".tmp")
+                        val badFile = File(badParent, "linkpoint-layout.properties")
+                        val ok = PcDockedSessionWindow.saveLayoutState(saved.first(), badFile)
+                        val logged = logFile.readText().contains("layout save failed")
+                        !ok && logged
+                    } finally {
+                        AppLog.file = savedLogFile
+                    }
+                    roundTripped && noTemp && failedOk
+                } finally {
+                    dir.deleteRecursively()
+                }
+            })
+
+        // V-O7-8: saved viewport (D-O7-8).
+        o7("saved viewport: save at 1600x900 -> load with a live 880x560 viewport keeps a stored 1200-wide float rect (not clamped to 880); a file with no saved-viewport keys loads exactly as today (fail-open, clamped to the live viewport)",
+            run {
+                val tmp = File.createTempFile("o7-layout-", ".properties")
+                try {
+                    val wide = LpViewport(1600, 900)
+                    val saved = model.defaultState("polished", wide)
+                        .let { model.floatPanel(it, "teleport", LpRect(100, 100, 1200, 600)) }
+                    PcDockedSessionWindow.saveLayoutState(saved, tmp)
+                    val loaded = PcDockedSessionWindow.loadLayoutState("polished", LpViewport(880, 560), tmp)
+                    val survives = loaded.panels["teleport"]?.floatRectDp?.widthDp == 1200
+                    // Fail-open half: strip the viewport keys and
+                    // rewrite the file — the load must fall back to the
+                    // live viewport, exactly as pre-O7 files load.
+                    val props = java.util.Properties()
+                    tmp.inputStream().use { props.load(it) }
+                    props.remove("layout.viewportWidthDp")
+                    props.remove("layout.viewportHeightDp")
+                    tmp.outputStream().use { props.store(it, null) }
+                    val loadedOld = PcDockedSessionWindow.loadLayoutState("polished", LpViewport(880, 560), tmp)
+                    val clamped = loadedOld.panels["teleport"]?.floatRectDp?.widthDp == 880
+                    survives && clamped
+                } finally {
+                    tmp.delete()
+                }
+            })
+
+        // V-O7-11: rename (D-O7-3).
+        o7("rename: parse of g.TOGGLE_ZEN_HUD=109 binds TOGGLE_HUD (alias); serialise writes g.TOGGLE_HUD; the Ctrl+Alt+H chord and the gamepad SELECT binding are unchanged",
+            run {
+                val parsed = PcInputConfig.parse("v=1\ng.TOGGLE_ZEN_HUD=109\n")
+                val aliasBinds = parsed.gamepadBindings[PcWorldAction.TOGGLE_HUD] == 109
+                val serialised = PcInputConfig.DEFAULT.serialize()
+                val writesNew = serialised.contains("g.TOGGLE_HUD=") && !serialised.contains("TOGGLE_ZEN_HUD")
+                val chord = PcInputConfig.DEFAULT.keyBindings[PcWorldAction.TOGGLE_HUD]
+                    ?.any { it.keyCode == KeyEvent.VK_H && it.ctrl && it.alt } == true
+                val pad = PcInputConfig.DEFAULT.gamepadBindings[PcWorldAction.TOGGLE_HUD] == 109
+                aliasBinds && writesNew && chord && pad
+            })
+
+        // V-O7-12: quit-in-Zen round-trip through the file (O1 §7 re-pinned).
+        o7("quit-in-Zen round-trip: save with zen = true -> loadLayoutState -> zen true and the pre-Zen dock state byte-identical to the saved state",
+            run {
+                val tmp = File.createTempFile("o7-layout-", ".properties")
+                try {
+                    val saved = model.setZen(model.defaultState("polished", vp), true)
+                    PcDockedSessionWindow.saveLayoutState(saved, tmp)
+                    val loaded = PcDockedSessionWindow.loadLayoutState("polished", vp, tmp)
+                    loaded == saved && loaded.zen
+                } finally {
+                    tmp.delete()
+                }
+            })
+
+        // Meta-check (c84 V20 pattern): slice 1 runs 4 vectors; slice 2
+        // (Main.kt frame wiring, V-O7-1..6/9/10) extends the count.
+        o7("all 4 slice-1 storage/rename vectors ran", o7Run == 4)
+    }
+
 
     private fun runO5LayoutPackSwitchChecks() {
         var o5Run = 0

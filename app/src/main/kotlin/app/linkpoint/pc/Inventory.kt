@@ -243,6 +243,87 @@ fun flattenFolderChoices(roots: List<InventoryTreeNode>): List<FolderChoice> {
     return out
 }
 
+
+/**
+ * Inventory filter tabs (modernization pass 2 — Firestorm's custom
+ * filter tabs + the official viewer's Favourites, in one row): ALL is
+ * today's behaviour; FAVOURITES keeps only starred items (and the
+ * folders on their path); the type tabs keep one asset family. Pure
+ * tree transforms, the [filterInventoryTree] shape.
+ */
+enum class PcInventoryFilterTab(val label: String) {
+    ALL("All"),
+    FAVOURITES("★ Favourites"),
+    TEXTURES("Textures"),
+    OBJECTS("Objects"),
+    WEARABLES("Wearables"),
+    MEDIA("Sound & Anim"),
+    SCRIPTS("Scripts"),
+    OTHER("Other"),
+}
+
+/** True when [item] belongs to [tab]'s family (ALL always true; FAVOURITES handled by [filterInventoryTreeByTab]). */
+fun inventoryItemMatchesTab(item: InventoryItem, tab: PcInventoryFilterTab): Boolean = when (tab) {
+    PcInventoryFilterTab.ALL, PcInventoryFilterTab.FAVOURITES -> true
+    PcInventoryFilterTab.TEXTURES -> item.assetType == 0 || item.assetType == 57
+    PcInventoryFilterTab.OBJECTS -> item.assetType == 6 || item.assetType == 49
+    PcInventoryFilterTab.WEARABLES -> item.assetType == 5 || item.assetType == 13
+    PcInventoryFilterTab.MEDIA -> item.assetType == 1 || item.assetType == 20 || item.assetType == 21
+    PcInventoryFilterTab.SCRIPTS -> item.assetType == 10
+    PcInventoryFilterTab.OTHER -> item.assetType !in setOf(0, 57, 6, 49, 5, 13, 1, 20, 21, 10)
+}
+
+/** Keep only items matching [tab] (and, for FAVOURITES, only [favouriteIds]); folders survive only on a kept item's path. */
+fun filterInventoryTreeByTab(
+    roots: List<InventoryTreeNode>,
+    tab: PcInventoryFilterTab,
+    favouriteIds: Set<Uuid>,
+): List<InventoryTreeNode> {
+    if (tab == PcInventoryFilterTab.ALL) return roots
+    fun keep(item: InventoryItem): Boolean =
+        inventoryItemMatchesTab(item, tab) && (tab != PcInventoryFilterTab.FAVOURITES || item.id in favouriteIds)
+    fun filterNode(node: InventoryTreeNode): InventoryTreeNode? {
+        val keptItems = node.items.filter { keep(it) }
+        val keptChildren = node.children.mapNotNull { filterNode(it) }
+        if (keptItems.isEmpty() && keptChildren.isEmpty()) return null
+        return InventoryTreeNode(node.folder, keptChildren, keptItems)
+    }
+    return roots.mapNotNull { filterNode(it) }
+}
+
+/**
+ * Inventory favourites (pass 2): a per-install set of item ids,
+ * starred from the Inventory panel. Persisted as one id per line via
+ * [AtomicFiles] (fail-open load — a corrupt file means no favourites,
+ * never a broken panel). Bridge-local by design: favourites are a
+ * viewer convenience, not grid state.
+ */
+object PcInventoryFavourites {
+    fun serialize(ids: Set<Uuid>): String = buildString {
+        appendLine("# linkpoint-inventory-favourites v1")
+        for (id in ids.map { it.toString() }.sorted()) appendLine(id)
+    }
+
+    fun parse(text: String?): Set<Uuid> {
+        if (text.isNullOrBlank()) return emptySet()
+        return text.lineSequence().map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .mapNotNull { runCatching { Uuid.parse(it) }.getOrNull() }
+            .toSet()
+    }
+
+    fun toggle(ids: Set<Uuid>, itemId: Uuid): Set<Uuid> = if (itemId in ids) ids - itemId else ids + itemId
+
+    fun file(dir: java.io.File = java.io.File(System.getProperty("user.dir") ?: ".")): java.io.File =
+        java.io.File(dir, "linkpoint-inventory-favourites.txt")
+
+    fun load(dir: java.io.File = java.io.File(System.getProperty("user.dir") ?: ".")): Set<Uuid> =
+        runCatching { parse(file(dir).takeIf { it.isFile }?.readText()) }.getOrDefault(emptySet())
+
+    fun save(ids: Set<Uuid>, dir: java.io.File = java.io.File(System.getProperty("user.dir") ?: ".")): Boolean =
+        AtomicFiles.writeText(file(dir), serialize(ids))
+}
+
 /**
  * Swing inventory browser wired to [ViewerSession.inventory] and the session's
  * real fetch/mutation methods (`fetchInventoryFolder`, `createInventoryFolder`,
@@ -282,6 +363,9 @@ class InventoryPanel(
     private val statusLabel = JLabel(" ")
 
     private var currentState: InventoryState = session.inventory.value
+    private var filterTab: PcInventoryFilterTab = PcInventoryFilterTab.ALL
+    private var favouriteIds: Set<Uuid> = PcInventoryFavourites.load()
+    private val favouriteButton = JButton("★ Favourite")
     private var displayedItemsByFolder: Map<Uuid, List<InventoryItem>> = emptyMap()
     private var selectedFolderId: Uuid? = null
     private var rebuildingTree = false
@@ -340,7 +424,9 @@ class InventoryPanel(
                 list: JList<*>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean,
             ): Component {
                 val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
-                (value as? InventoryItem)?.let { text = inventoryItemLine(it) }
+                (value as? InventoryItem)?.let {
+                    text = (if (it.id in favouriteIds) "★ " else "") + inventoryItemLine(it)
+                }
                 return c
             }
         }
@@ -364,11 +450,28 @@ class InventoryPanel(
         actions.add(moveButton)
         actions.add(copyItemButton)
         actions.add(deleteButton)
+        actions.add(favouriteButton)
         val south = JPanel(BorderLayout())
         south.add(actions, BorderLayout.NORTH)
         south.add(statusLabel, BorderLayout.SOUTH)
 
-        add(filterRow, BorderLayout.NORTH)
+        val tabRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
+        val tabGroup = javax.swing.ButtonGroup()
+        for (tab in PcInventoryFilterTab.entries) {
+            val toggle = javax.swing.JToggleButton(tab.label).apply {
+                isSelected = tab == PcInventoryFilterTab.ALL
+                addActionListener {
+                    filterTab = tab
+                    rebuildTree()
+                }
+            }
+            tabGroup.add(toggle)
+            tabRow.add(toggle)
+        }
+        val north = JPanel(BorderLayout())
+        north.add(filterRow, BorderLayout.NORTH)
+        north.add(tabRow, BorderLayout.SOUTH)
+        add(north, BorderLayout.NORTH)
         add(split, BorderLayout.CENTER)
         add(south, BorderLayout.SOUTH)
 
@@ -400,6 +503,19 @@ class InventoryPanel(
         moveButton.addActionListener { onMove() }
         copyItemButton.addActionListener { onCopyItem() }
         deleteButton.addActionListener { onDelete() }
+        favouriteButton.addActionListener {
+            val item = itemList.selectedValue
+            if (item == null) {
+                reportStatus("Pick an item to favourite.")
+            } else {
+                favouriteIds = PcInventoryFavourites.toggle(favouriteIds, item.id)
+                PcInventoryFavourites.save(favouriteIds)
+                reportStatus(
+                    if (item.id in favouriteIds) "Favourited ${item.name}." else "Removed ${item.name} from favourites.",
+                )
+                refreshItemList()
+            }
+        }
     }
 
     private fun collectInventory() {
@@ -435,7 +551,10 @@ class InventoryPanel(
             }
         }
         val query = filterField.text
-        val filteredRoots = filterInventoryTree(buildInventoryTree(currentState), query)
+        val filteredRoots = filterInventoryTreeByTab(
+            filterInventoryTree(buildInventoryTree(currentState), query),
+            filterTab, favouriteIds,
+        )
         val itemsIndex = HashMap<Uuid, List<InventoryItem>>()
         val nodeMap = HashMap<Uuid, DefaultMutableTreeNode>()
 

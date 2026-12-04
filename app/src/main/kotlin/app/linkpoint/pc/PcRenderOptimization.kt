@@ -617,3 +617,88 @@ object PcRenderOptimization {
             allFacesRigged &&
             !anyFaceRequiresCpu
 }
+
+// ---- Adaptive quality (modernization pass 2, DeltaFPS pattern) ---------------
+//
+// The official viewer's DeltaFPS work and Cool VL's low-VRAM engineering
+// share one idea: when the frame rate stays low, quality steps DOWN on
+// its own; when headroom returns, it steps back UP — but never above
+// the level the user chose. This controller is that decision, pure:
+// it consumes FPS samples (View3DPanel already computes them) and the
+// user's ceiling preset level, and emits a target level only when the
+// evidence is sustained (hysteresis + cooldown, so a single busy frame
+// or a teleport spike never flaps the settings).
+//
+// Texture/VRAM discipline is the preset ladder itself: every step down
+// lowers draw distance, object budget and LOD together (the cycle-116
+// snapshots), which is what bounds texture working set in the bridge's
+// GL renderer. There is no separate VRAM counter in the bridge — none
+// is invented here.
+
+/** A decision from [PcAdaptiveQualityController.evaluate]. */
+data class PcAdaptiveQualityDecision(
+    /** The preset level to apply, or null = keep the current level. */
+    val targetLevel: Int?,
+    /** Why, for the status line / log ("low fps", "headroom", "cooldown"). */
+    val reason: String,
+)
+
+class PcAdaptiveQualityController(
+    /** The user's chosen preset level: adaptive quality never exceeds it. */
+    var ceilingLevel: Int,
+    /** The level currently applied. Starts at the ceiling. */
+    var currentLevel: Int = ceilingLevel,
+) {
+    private var lowSamples = 0
+    private var highSamples = 0
+    private var samplesSinceChange = COOLDOWN_SAMPLES
+
+    /**
+     * Feed one FPS sample (~2/sec from View3DPanel). Returns a decision;
+     * [PcAdaptiveQualityDecision.targetLevel] is non-null only on the
+     * sample that should change the applied level.
+     */
+    fun evaluate(fps: Int): PcAdaptiveQualityDecision {
+        if (fps <= 0) return PcAdaptiveQualityDecision(null, "no sample")
+        samplesSinceChange++
+        when {
+            fps < LOW_FPS -> { lowSamples++; highSamples = 0 }
+            fps > HIGH_FPS -> { highSamples++; lowSamples = 0 }
+            else -> { lowSamples = 0; highSamples = 0 }
+        }
+        if (samplesSinceChange < COOLDOWN_SAMPLES) {
+            return PcAdaptiveQualityDecision(null, "cooldown")
+        }
+        if (lowSamples >= LOW_SAMPLES_TO_DROP && currentLevel > MIN_LEVEL) {
+            currentLevel--
+            lowSamples = 0
+            samplesSinceChange = 0
+            return PcAdaptiveQualityDecision(currentLevel, "sustained low fps (${fps})")
+        }
+        if (highSamples >= HIGH_SAMPLES_TO_RESTORE && currentLevel < ceilingLevel) {
+            currentLevel++
+            highSamples = 0
+            samplesSinceChange = 0
+            return PcAdaptiveQualityDecision(currentLevel, "sustained headroom (${fps})")
+        }
+        return PcAdaptiveQualityDecision(null, "holding")
+    }
+
+    /** The user picked a new preset by hand: it becomes the ceiling and the applied level. */
+    fun onUserPreset(level: Int) {
+        ceilingLevel = level
+        currentLevel = level
+        lowSamples = 0
+        highSamples = 0
+        samplesSinceChange = COOLDOWN_SAMPLES
+    }
+
+    companion object {
+        const val LOW_FPS = 24
+        const val HIGH_FPS = 55
+        const val LOW_SAMPLES_TO_DROP = 6
+        const val HIGH_SAMPLES_TO_RESTORE = 20
+        const val COOLDOWN_SAMPLES = 10
+        const val MIN_LEVEL = 0
+    }
+}

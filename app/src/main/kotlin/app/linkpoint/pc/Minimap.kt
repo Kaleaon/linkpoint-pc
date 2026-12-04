@@ -313,6 +313,51 @@ fun minimapPoint(
     }
 }
 
+
+/** One chat-range ring (modernization pass 2, Firestorm minimap parity):
+ * the SL voice/chat ranges — whisper 10 m, say 20 m, shout 96 m —
+ * drawn as concentric rings around the self marker so range reads at
+ * a glance, exactly what Firestorm's minimap rings are for. */
+data class MinimapRangeRing(val label: String, val rangeMetres: Double)
+
+val MINIMAP_RANGE_RINGS: List<MinimapRangeRing> = listOf(
+    MinimapRangeRing("Whisper", 10.0),
+    MinimapRangeRing("Chat", 20.0),
+    MinimapRangeRing("Shout", 96.0),
+)
+
+/** A ring's radius in canvas pixels at [spanMetres] (same scale as [minimapPoint]). */
+fun minimapRingRadiusPx(rangeMetres: Double, spanMetres: Float, sizePx: Int): Double =
+    rangeMetres * (sizePx / spanMetres.toDouble())
+
+/** The rings that fit inside the edge circle at this zoom (a ring larger than the span is not drawn, never clipped into a lie). */
+fun visibleRangeRings(spanMetres: Float, sizePx: Int): List<MinimapRangeRing> =
+    MINIMAP_RANGE_RINGS.filter { minimapRingRadiusPx(it.rangeMetres, spanMetres, sizePx) <= sizePx / 2.0 }
+
+/**
+ * The camera's bearing on the north-up minimap, from the orbit
+ * camera's yaw: forward2d is (-sin yaw, cos yaw), whose bearing
+ * (atan2(dx, dy), clockwise from north) is exactly -yaw.
+ */
+fun cameraBearingDegrees(yawRadians: Float): Double {
+    val deg = -Math.toDegrees(yawRadians.toDouble()) % 360.0
+    return if (deg < 0) deg + 360.0 else deg
+}
+
+/** A point on the canvas at [bearingDeg] and [radiusPx] from the centre (north-up). */
+fun minimapBearingPoint(centre: Double, bearingDeg: Double, radiusPx: Double): Pair<Double, Double> {
+    val rad = Math.toRadians(bearingDeg)
+    return (centre + radiusPx * kotlin.math.sin(rad)) to (centre - radiusPx * kotlin.math.cos(rad))
+}
+
+/** The camera FOV wedge polygon (centre + two edge points at ±[halfAngleDeg] around [bearingDeg]). */
+fun cameraWedgePoints(centre: Double, bearingDeg: Double, radiusPx: Double, halfAngleDeg: Double = 30.0): List<Pair<Double, Double>> =
+    listOf(
+        centre to centre,
+        minimapBearingPoint(centre, bearingDeg - halfAngleDeg, radiusPx),
+        minimapBearingPoint(centre, bearingDeg + halfAngleDeg, radiusPx),
+    )
+
 /**
  * Inverse of [minimapPoint]: a tap's canvas point back to region-local
  * metres, or null when the tap falls outside the edge circle (the
@@ -567,6 +612,12 @@ class MinimapPanel(
     private val gridKey: String,
     private val username: String,
     initialWaypoint: Waypoint? = null,
+    /** Camera heading provider (modernization pass 2): the orbit
+     *  camera's yaw in radians, or null when no 3D view exists — the
+     *  wedge is simply not drawn then, never invented. Main.kt wires
+     *  this to View3DPanel.camera.yaw. Declared before [onStatus] so
+     *  the trailing-lambda call site keeps binding to onStatus. */
+    var cameraYawProvider: (() -> Float?)? = null,
     private val onStatus: (String) -> Unit = {},
 ) : JPanel() {
 
@@ -575,6 +626,7 @@ class MinimapPanel(
     private var friendIds: Set<Uuid> = emptySet()
     private var selfId: Uuid? = null
     private var zoom: MinimapZoom = MinimapZoom.MEDIUM
+    private var showRangeRings: Boolean = true
     private var waypoint: Waypoint? = initialWaypoint
 
     private val canvas = MinimapCanvas()
@@ -624,6 +676,15 @@ class MinimapPanel(
             isEnabled = false
             toolTipText = MINIMAP_ROTATE_UNAVAILABLE_LINE
         }
+        val ringsButton = JToggleButton("RINGS").apply {
+            isSelected = showRangeRings
+            toolTipText = "Whisper / Chat / Shout range rings"
+            addActionListener {
+                showRangeRings = isSelected
+                refreshAll()
+            }
+        }
+        zoomRow.add(ringsButton)
         zoomRow.add(rotateButton)
         zoomRow.add(JLabel(MINIMAP_ROTATE_UNAVAILABLE_LINE))
         add(zoomRow)
@@ -913,6 +974,28 @@ class MinimapPanel(
             val centre = size / 2.0
             // Edge circle (spec §5.5).
             g2.drawOval(0, 0, size, size)
+            // Range rings (pass 2): whisper/chat/shout around SELF.
+            if (showRangeRings) {
+                g2.color = Color(255, 255, 255, 110)
+                g2.stroke = BasicStroke(1f)
+                for (ring in visibleRangeRings(zoom.spanMetres, size)) {
+                    val r = minimapRingRadiusPx(ring.rangeMetres, zoom.spanMetres, size)
+                    g2.drawOval((centre - r).toInt(), (centre - r).toInt(), (r * 2).toInt(), (r * 2).toInt())
+                    g2.drawString(ring.label, (centre + 3).toInt(), (centre - r + 11).toInt())
+                }
+            }
+            // Camera-direction wedge (pass 2): where the 3D camera
+            // looks, from its real yaw — absent provider, no wedge.
+            val yawNow = cameraYawProvider?.invoke()
+            if (yawNow != null) {
+                val wedge = cameraWedgePoints(centre, cameraBearingDegrees(yawNow), centre * 0.55)
+                g2.color = Color(255, 255, 0, 70)
+                g2.fillPolygon(
+                    wedge.map { it.first.toInt() }.toIntArray(),
+                    wedge.map { it.second.toInt() }.toIntArray(),
+                    wedge.size,
+                )
+            }
             // Waypoint bearing line first (under the markers).
             val current = waypoint
             if (current != null) {

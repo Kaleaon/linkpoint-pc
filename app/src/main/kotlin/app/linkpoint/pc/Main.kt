@@ -1176,6 +1176,15 @@ class SessionWindow(
         StyleConstants.setItalic(this, true)
         StyleConstants.setForeground(this, PcTheme.colors.ink2)
     }
+    // Modernization pass 2: a mention of the signed-in resident —
+    // bold, on the accent colour lifted to the text floor, so the
+    // line reads as addressed-to-you at a glance (official 26.5 /
+    // Firestorm mention highlighting).
+    private fun mentionAttrs() = SimpleAttributeSet().apply {
+        StyleConstants.setBold(this, true)
+        StyleConstants.setForeground(this, PcTheme.chatTextColor(PcTheme.colors.pri))
+        StyleConstants.setBackground(this, PcTheme.colors.surf2)
+    }
 
     // U-54: the transcript-consent toggle (the core's
     // KeepConversationLogTranscripts > 1 gate). Its state is set from
@@ -1280,6 +1289,16 @@ class SessionWindow(
     private val groupLeaveButton = JButton("Leave chat")
     private var selectedGroup: Uuid? = null
     private val openGroups = HashSet<Uuid>()
+    // Modernization pass 2 (ChatModern.kt): per-group snooze state,
+    // persisted per account; torn-off IM windows; adaptive quality.
+    private var groupSnoozes: Map<Uuid, Long> = GroupSnooze.load(gridKey, loginResult.fullName)
+    private val groupSnoozeButton = JButton("Snooze group")
+    private var tornOffPartners: Set<Uuid> = emptySet()
+    private val tornOffFrames = mutableMapOf<Uuid, JFrame>()
+    private val tornOffPanes = mutableMapOf<Uuid, JTextPane>()
+    private val imDetachButton = JButton("Detach conversation")
+    private var adaptiveQuality: PcAdaptiveQualityController? = null
+    private val adaptiveQualityBox = JCheckBox("Adaptive quality (auto-lower preset on sustained low FPS, restore on headroom)")
     // Mirror cycle 82 (PR #5): the conversation rows behind the groups
     // list's preview/Live/notice rendering, rebuilt on every flow tick.
     private var groupRowsById: Map<Uuid, PcGroupConversation> = emptyMap()
@@ -1814,6 +1833,7 @@ class SessionWindow(
         // conversation list — the gate the stitched view renders under.
         val historyRow = JPanel(FlowLayout(FlowLayout.LEFT))
         historyRow.add(transcriptConsentCheck)
+        historyRow.add(imDetachButton)
         imLeft.add(historyRow, BorderLayout.NORTH)
         imLeft.add(JScrollPane(conversationList), BorderLayout.CENTER)
         imLeft.add(newImRow, BorderLayout.SOUTH)
@@ -1916,6 +1936,7 @@ class SessionWindow(
             WaypointStore.load(mapAccount.gridKey, mapAccount.username),
         ) { msg -> statusLabel.text = msg }
         minimapPanel = minimap
+        minimap.cameraYawProvider = { view3d?.camera?.yaw }
         tabs.addTab("Map", minimap)
 
         // ---- Offers tab ---------------------------------------------------------
@@ -1963,12 +1984,13 @@ class SessionWindow(
                     // The notices on/off state moved to the Notices panel
                     // toggle, where it is actually set.
                     val row = groupRowsById[info.id]
+                    val snoozedTag = if (GroupSnooze.isSnoozed(groupSnoozes, info.id, System.currentTimeMillis())) " [snoozed]" else ""
                     text = if (row == null) {
-                        "${info.name} — group notices ${if (info.acceptNotices) "on" else "off"}"
+                        "${info.name}$snoozedTag — group notices ${if (info.acceptNotices) "on" else "off"}"
                     } else {
                         val live = if (row.isActive) "[Live] " else ""
                         val notices = if (row.noticeCount > 0) " (${row.noticeCount} notices)" else ""
-                        "$live${row.name}$notices — ${row.preview}"
+                        "$live${row.name}$notices$snoozedTag — ${row.preview}"
                     }
                 }
                 return c
@@ -1984,6 +2006,7 @@ class SessionWindow(
         val groupButtons = JPanel(FlowLayout(FlowLayout.LEFT))
         groupButtons.add(groupOpenButton)
         groupButtons.add(groupLeaveButton)
+        groupButtons.add(groupSnoozeButton)
         val groupSendRow = JPanel(BorderLayout())
         groupSendRow.add(groupChatField, BorderLayout.CENTER)
         groupSendRow.add(groupChatSendButton, BorderLayout.EAST)
@@ -2980,6 +3003,7 @@ class SessionWindow(
         }
         dynamicResolutionBox.isSelected = gfxPrefs.dynamicResolutionEnabled
         batterySaverBox.isSelected = gfxPrefs.batterySaverEnabled
+        adaptiveQualityBox.isSelected = gfxPrefs.adaptiveQualityEnabled
         for (mode in PcVSyncMode.entries) {
             val b = JRadioButton(mode.label)
             b.isSelected = PcVSyncMode.byKey(gfxPrefs.vsyncModeKey) == mode
@@ -3010,6 +3034,7 @@ class SessionWindow(
         srow(grow++, JLabel("The object budget caps how many objects draw per frame (farthest first, beyond the draw cap). Default 1000 — the trunk's MID default."))
         srow(grow++, dynamicResolutionBox)
         srow(grow++, batterySaverBox)
+        srow(grow++, adaptiveQualityBox)
         srow(grow++, JLabel("Battery saver forces 50–72% render scale and a 30 FPS cap in every V-Sync mode, even with dynamic resolution off. While it is on, dynamic resolution shows checked-but-disabled and your stored toggle is kept."))
         val vsyncRow = JPanel(FlowLayout(FlowLayout.LEFT))
         vsyncRow.add(JLabel("V-Sync:"))
@@ -3088,6 +3113,8 @@ class SessionWindow(
         val panel3d = guarded("3D view") { View3DPanel(session, http, appScope, mediaPlayback = mediaPlayback) }
         if (panel3d != null) {
             view3d = panel3d
+            panel3d.onFpsSample = { fps -> onAdaptiveFpsSample(fps) }
+            armAdaptiveQuality(AppConfig.load())
             // Mesh LOD (design §6, mirror cycle 14): the stored LOD
             // values apply to the fresh renderer before the first
             // frame, so a returning user's factor/distance/overlay
@@ -3696,6 +3723,42 @@ class SessionWindow(
                 renderGroupTranscript()
             }
         }
+        groupSnoozeButton.addActionListener {
+            val g = selectedGroup
+            if (g == null) {
+                statusLabel.text = "Pick a group first."
+            } else if (GroupSnooze.isSnoozed(groupSnoozes, g, System.currentTimeMillis())) {
+                groupSnoozes = GroupSnooze.unsnooze(groupSnoozes, g)
+                GroupSnooze.save(groupSnoozes, gridKey, loginResult.fullName)
+                statusLabel.text = "Group snooze off — notifications for this group are live again."
+                groupsList.repaint()
+            } else {
+                val choice = JOptionPane.showInputDialog(
+                    frame, "Snooze this group's notifications for:", "Snooze group",
+                    JOptionPane.PLAIN_MESSAGE, null,
+                    arrayOf("1 hour", "8 hours", "Until I turn it back on"), "1 hour",
+                ) as? String
+                if (choice != null) {
+                    val duration = when (choice) {
+                        "8 hours" -> GroupSnooze.EIGHT_HOURS_MS
+                        "Until I turn it back on" -> GroupSnooze.INDEFINITE
+                        else -> GroupSnooze.ONE_HOUR_MS
+                    }
+                    groupSnoozes = GroupSnooze.snooze(groupSnoozes, g, duration, System.currentTimeMillis())
+                    GroupSnooze.save(groupSnoozes, gridKey, loginResult.fullName)
+                    statusLabel.text = "Group snoozed ($choice) — its chat still shows here, it just won't raise notifications."
+                    groupsList.repaint()
+                }
+            }
+        }
+        imDetachButton.addActionListener {
+            val partner = selectedPartner
+            if (partner == null) {
+                statusLabel.text = "Pick or open a conversation first."
+            } else {
+                detachConversation(partner)
+            }
+        }
         groupLeaveButton.addActionListener {
             val g = selectedGroup
             if (g == null) {
@@ -4260,10 +4323,15 @@ class SessionWindow(
         shownLocalIds.addAll(fresh.map { it.id })
         for (entry in fresh) {
             val line = formatLocalChatLine(entry)
-            val attrs = when (entry.kind) {
-                ChatKind.SYSTEM -> systemAttrs()
-                ChatKind.OBJECT_IM -> objectAttrs()
+            val mentioned = entry.kind != ChatKind.SYSTEM && MentionDetector.isMentionFor(entry, loginResult.fullName)
+            val attrs = when {
+                mentioned -> mentionAttrs()
+                entry.kind == ChatKind.SYSTEM -> systemAttrs()
+                entry.kind == ChatKind.OBJECT_IM -> objectAttrs()
                 else -> normalAttrs
+            }
+            if (mentioned) {
+                chatLiveRegion.announce("${entry.fromName} mentioned you in local chat")
             }
             // U-74 (mirror cycle 43, spec §3): the colourblind preset
             // recolours the chat NAME span only — the timestamp and the
@@ -4335,6 +4403,7 @@ class SessionWindow(
             updatingConversations = false
         }
         renderImTranscript()
+        renderTornOffTranscripts()
     }
 
     private fun renderImTranscript() {
@@ -4383,11 +4452,97 @@ class SessionWindow(
             for (entry in entries) {
                 val line = if (entry.history) formatHistoryLine(entry, loginResult.fullName)
                     else formatImLine(entry, loginResult.fullName)
-                val attrs = if (entry.history) historyAttrs()
-                    else if (entry.outgoing) outgoingAttrs() else normalAttrs
+                val attrs = when {
+                    entry.history -> historyAttrs()
+                    entry.outgoing -> outgoingAttrs()
+                    MentionDetector.isMentionFor(entry, loginResult.fullName) -> mentionAttrs()
+                    else -> normalAttrs
+                }
                 doc.insertString(doc.length, line + "\n", attrs)
             }
             imTranscript.caretPosition = doc.length
+        }
+    }
+
+    // ---- torn-off IM conversations (pass 2, Firestorm pattern) ----
+
+    /**
+     * Detach [partner]'s conversation into its own window. The window
+     * renders the same stitched entries as the Messages pane (rebuilt
+     * on every [rebuildConversations]) and sends through the same
+     * session verb as the pane's Send button. Closing the window
+     * reattaches (the conversation returns to the pane only).
+     */
+    private fun detachConversation(partner: Uuid) {
+        tornOffPartners = TornOffConversations.detach(tornOffPartners, partner)
+        if (tornOffFrames.containsKey(partner)) {
+            tornOffFrames[partner]?.isVisible = true
+            tornOffFrames[partner]?.toFront()
+            return
+        }
+        val name = conversationDisplayName(partner, emptyList(), session.friends.value, session.nearby.value)
+        val pane = JTextPane().apply { isEditable = false }
+        val field = JTextField()
+        val win = JFrame("Linkpoint — IM with $name")
+        val send = JButton("Send")
+        val sendAction = {
+            val text = field.text
+            if (text.isNotBlank()) {
+                try {
+                    session.sendInstantMessage(partner, text)
+                    field.text = ""
+                } catch (e: Exception) {
+                    statusLabel.text = "Could not send IM: ${e.message ?: "not connected"}"
+                }
+            }
+        }
+        send.addActionListener { sendAction() }
+        field.addActionListener { sendAction() }
+        val south = JPanel(BorderLayout())
+        south.add(field, BorderLayout.CENTER)
+        south.add(send, BorderLayout.EAST)
+        win.defaultCloseOperation = JFrame.DISPOSE_ON_CLOSE
+        win.contentPane.add(JScrollPane(pane), BorderLayout.CENTER)
+        win.contentPane.add(south, BorderLayout.SOUTH)
+        win.setSize(420, 480)
+        win.addWindowListener(object : java.awt.event.WindowAdapter() {
+            override fun windowClosed(e: java.awt.event.WindowEvent?) {
+                tornOffPartners = TornOffConversations.reattach(tornOffPartners, partner)
+                tornOffFrames.remove(partner)
+                tornOffPanes.remove(partner)
+            }
+        })
+        tornOffFrames[partner] = win
+        tornOffPanes[partner] = pane
+        win.isVisible = true
+        renderTornOffTranscripts()
+    }
+
+    /** Re-render every torn-off transcript from the same stitched source as the pane. */
+    private fun renderTornOffTranscripts() {
+        if (tornOffPanes.isEmpty()) return
+        val groupIds = session.groups.value.map { it.id }.toSet()
+        val oneToOne = session.chat.value.filterNot { isGroupSessionEntry(it, groupIds) }
+        val byPartner = groupImConversations(oneToOne)
+        for ((partner, pane) in tornOffPanes) {
+            val liveEntries = byPartner[partner].orEmpty()
+            val entries = stitchedEntriesForRender(session.chatHistoryEntries(partner), liveEntries)
+            val doc = pane.styledDocument
+            runCatching {
+                doc.remove(0, doc.length)
+                for (entry in entries) {
+                    val line = if (entry.history) formatHistoryLine(entry, loginResult.fullName)
+                        else formatImLine(entry, loginResult.fullName)
+                    val attrs = when {
+                        entry.history -> historyAttrs()
+                        entry.outgoing -> outgoingAttrs()
+                        MentionDetector.isMentionFor(entry, loginResult.fullName) -> mentionAttrs()
+                        else -> normalAttrs
+                    }
+                    doc.insertString(doc.length, line + "\n", attrs)
+                }
+                pane.caretPosition = doc.length
+            }
         }
     }
 
@@ -4611,7 +4766,7 @@ class SessionWindow(
                 it.camera.distance = 35f
             }
             PcWorldAction.FOCUS_CHAT -> sayField.requestFocusInWindow()
-            PcWorldAction.TOGGLE_ZEN_HUD -> {
+            PcWorldAction.TOGGLE_HUD -> {
                 showHudBox.isSelected = !showHudBox.isSelected
                 applyShowHudFromUi()
             }
@@ -4680,6 +4835,11 @@ class SessionWindow(
 
     /** Applies the stored text scale to the chat panes (spec §2.1 — the bridge's live surface for the multiplier). */
     private fun applyTextScaleToChatPanes() {
+        // Pass 2: the scale now walks the whole session frame, not
+        // just the chat panes (PcUiFontScale keeps original sizes, so
+        // re-applying never compounds). The chat-pane code below still
+        // runs — it owns the panes' base-size bookkeeping.
+        runCatching { PcUiFontScale.applyToTree(frame, accessibilitySettings.textScale) }
         val base = chatBaseFontSize ?: run {
             val size = localChatPane.font.size2D
             chatBaseFontSize = size
@@ -4894,12 +5054,14 @@ class SessionWindow(
             maxDrawnObjects = settings.maxDrawnObjects,
             dynamicResolutionEnabled = settings.dynamicResolutionEnabled,
             batterySaverEnabled = settings.batterySaverEnabled,
+            adaptiveQualityEnabled = adaptiveQualityBox.isSelected,
             vsyncModeKey = settings.vsyncModeKey,
             predictiveTexturePreloading = settings.predictiveTexturePreloading,
             hapticFeedbackEnabled = settings.hapticFeedbackEnabled,
         )
         saved.save()
         view3d?.applyRenderSettings(settings)
+        armAdaptiveQuality(saved)
         syncGraphicsDynResRow()
         refreshGraphicsStatusLine()
         statusLabel.text = "Graphics settings applied and saved for this account (max ${settings.maxDrawnObjects} objects, " +
@@ -4938,6 +5100,38 @@ class SessionWindow(
     }
 
     /** Apply the preset staged in the combo (nothing staged = no-op with an honest line). */
+    // ---- adaptive quality (pass 2, DeltaFPS pattern) ----
+
+    /** (Re)arm the controller from the stored config: ceiling = the
+     *  currently matched preset level (or Recommended when custom). */
+    private fun armAdaptiveQuality(config: AppConfig) {
+        if (!config.adaptiveQualityEnabled) {
+            adaptiveQuality = null
+            return
+        }
+        val ceiling = PcRenderOptimization.matchingPresetForBridge(config.toRenderSnapshot())?.level
+            ?: PcGraphicsPreset.RECOMMENDED.level
+        val existing = adaptiveQuality
+        if (existing == null || existing.ceilingLevel != ceiling) {
+            adaptiveQuality = PcAdaptiveQualityController(ceilingLevel = ceiling)
+        }
+    }
+
+    /** One FPS sample from the 3D view (~2/sec): apply a step when the controller decides. */
+    private fun onAdaptiveFpsSample(fps: Int) {
+        val controller = adaptiveQuality ?: return
+        val decision = controller.evaluate(fps)
+        val target = decision.targetLevel ?: return
+        SwingUtilities.invokeLater {
+            val preset = PcGraphicsPreset.byLevel(target)
+            applyGraphicsPresetSnapshot(preset.toSnapshot(), "Adaptive quality: ${preset.label} (${decision.reason})")
+            // Applying a snapshot rewrites the stored preset, which
+            // would raise the ceiling — re-pin the controller to the
+            // level it chose (it tracks current/ceiling itself).
+            adaptiveQuality?.let { it.currentLevel = target }
+        }
+    }
+
     private fun applyGraphicsPresetFromUi() {
         val idx = graphicsPresetCombo.selectedIndex
         if (idx < 0) {
@@ -4945,6 +5139,7 @@ class SessionWindow(
             return
         }
         val preset = PcGraphicsPreset.byLevel(idx)
+        adaptiveQuality?.onUserPreset(preset.level)
         applyGraphicsPresetSnapshot(preset.toSnapshot(), "Quality preset ${preset.label}")
     }
 
@@ -5535,7 +5730,11 @@ class SessionWindow(
                 doc.insertString(
                     doc.length,
                     formatImLine(entry, loginResult.fullName) + "\n",
-                    if (entry.outgoing) outgoingAttrs() else normalAttrs,
+                    when {
+                        entry.outgoing -> outgoingAttrs()
+                        MentionDetector.isMentionFor(entry, loginResult.fullName) -> mentionAttrs()
+                        else -> normalAttrs
+                    },
                 )
             }
             groupTranscript.caretPosition = doc.length

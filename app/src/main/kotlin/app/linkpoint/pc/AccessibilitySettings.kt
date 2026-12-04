@@ -306,3 +306,45 @@ const val LIVE_CAPTIONS_UNAVAILABLE_LINE: String =
 /** The informational line for the screen-reader row (spec §2.7). */
 const val SCREEN_READER_INFO_LINE: String =
     "Screen reader: Narrator reads WinUI controls (UIA). For a text-only session, enable Text Mode — the text client is the screen-reader half (U-60)."
+
+// ---- Whole-UI font scaling (modernization pass 2) ----------------------------
+//
+// Before this chunk, TextScale reached only the three chat panes
+// (Main.kt applyTextScaleToChatPanes) — the official viewer's font
+// scaling covers the whole UI, and accessibility is Linkpoint's lead
+// lane, so the bridge now scales the whole component tree. The walk
+// is honest Swing work: every component's font is re-derived from the
+// ORIGINAL size captured on first walk (stored in a client property),
+// so switching scales repeatedly never compounds. SYSTEM (1.0x) restores
+// the originals exactly.
+
+object PcUiFontScale {
+    private const val BASE_SIZE_KEY = "linkpoint.baseFontSize"
+
+    /** The scaled size for [basePt] under [scale] (pure; selftest-pinned). */
+    fun scaledSize(basePt: Float, scale: TextScale): Float = scale.scaled(basePt)
+
+    /**
+     * Apply [scale] to every font in the tree rooted at [root].
+     * Returns the number of components whose font was (re)set.
+     */
+    fun applyToTree(root: java.awt.Component, scale: TextScale): Int {
+        var count = 0
+        fun walk(c: java.awt.Component) {
+            val font = c.font
+            if (font != null) {
+                val jc = c as? javax.swing.JComponent
+                val base = (jc?.getClientProperty(BASE_SIZE_KEY) as? Float)
+                    ?: font.size2D.also { if (jc != null) jc.putClientProperty(BASE_SIZE_KEY, it) }
+                val target = scaledSize(base, scale)
+                if (kotlin.math.abs(target - font.size2D) > 0.01f) {
+                    c.font = font.deriveFont(target)
+                }
+                count++
+            }
+            if (c is java.awt.Container) c.components.forEach(::walk)
+        }
+        walk(root)
+        return count
+    }
+}

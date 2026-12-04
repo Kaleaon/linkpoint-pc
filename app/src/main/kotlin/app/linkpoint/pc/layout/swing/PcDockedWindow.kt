@@ -26,6 +26,7 @@
 package app.linkpoint.pc.layout.swing
 
 import app.linkpoint.pc.AppLog
+import app.linkpoint.pc.AtomicFiles
 import app.linkpoint.pc.PcLayoutPack
 import app.linkpoint.pc.PcNavChrome
 import app.linkpoint.pc.layout.LpDockSlot
@@ -229,6 +230,7 @@ class PcDockedSessionWindow(
             renderSideDock(LpDockSlot.RIGHT, vp)
             renderBottomDock(vp)
             renderMinimapCorner(vp, geometry.minimapSizeDp, geometry.chatBarHeightDp)
+            renderPanelsLauncher(vp)
         }
         dockedRoot.revalidate()
         dockedRoot.repaint()
@@ -374,6 +376,17 @@ class PcDockedSessionWindow(
         dockedRoot.add(minimapCorner, JLayeredPane.POPUP_LAYER)
     }
 
+    /** The migrated panel ids (O2 set + the O4 pass-2 set). One
+     *  source for [buildLegacyStrip] and [panelLauncherEntries]. */
+    private fun migratedPanelIds(): Set<String> = setOf(
+        "world_3d", "chat", "chat.im", "friends", "radar", "map",
+        "offers", "settings", "camera", "voice",
+        "profile", "groups", "transactions", "search", "inventory",
+        "mute_list", "area_search", "blacklist", "animation_override",
+        "poser", "photo_tools", "material_editor", "automation",
+        "text_mode",
+    )
+
     /**
      * The MORE · LEGACY strip (D-O2-4): a JTabbedPane holding every
      * panel that has not migrated yet in O4, in registry order, plus
@@ -385,17 +398,34 @@ class PcDockedSessionWindow(
      * they stay where they are today until their O4 migration reads
      * their host (G-O2-1).
      */
+    /** The PANELS launcher button, rebuilt on every render (its
+     *  menu is built on click from the live state). Top-left of the
+     *  docked root, above the BASE layer — the one affordance that
+     *  opens every migrated panel, so a panel that leaves the legacy
+     *  strip is always reachable (pass 2). */
+    private fun renderPanelsLauncher(vp: LpViewport) {
+        val button = JButton("PANELS ▾")
+        button.toolTipText = "Open or close panels"
+        button.addActionListener {
+            val menu = javax.swing.JPopupMenu()
+            for (id in panelLauncherEntries()) {
+                val def = LpLayoutModel.def(id)
+                val title = titles[id] ?: def?.title ?: id
+                val open = state.panels[id]?.open == true
+                val item = javax.swing.JMenuItem(if (open) "Close $title" else title)
+                item.addActionListener { togglePanelFromLauncher(id) }
+                menu.add(item)
+            }
+            menu.show(button, 0, button.height)
+        }
+        button.setBounds(6, 6, 110, 26)
+        dockedRoot.add(button, JLayeredPane.POPUP_LAYER)
+    }
+
     fun buildLegacyStrip(): JTabbedPane {
         val strip = JTabbedPane()
         val state = this.state
-        val migrated = setOf(
-            // Migrated in O2: chat (BOTTOM, with IM mode), friends
-            // (LEFT), radar (RIGHT, Nearby is its alias view), map
-            // (RIGHT/corner), world_3d (BASE), offers/settings/camera/
-            // voice (FLOATING).
-            "world_3d", "chat", "chat.im", "friends", "radar", "map",
-            "offers", "settings", "camera", "voice",
-        )
+        val migrated = migratedPanelIds()
         val legacyIds = LpLayoutModel.REGISTRY
             .filter { it.id !in migrated }
             .map { it.id } +
@@ -435,6 +465,25 @@ class PcDockedSessionWindow(
             val ps = state.panels[id]
             handle.visible = !state.zen && ps?.open == true && ps.slot == LpDockSlot.FLOATING
         }
+    }
+
+    /**
+     * The panels the PANELS launcher offers: every migrated panel
+     * (the [buildLegacyStrip] set) that has a builder in this window,
+     * in registry order, bridge extras last. Pure bookkeeping over
+     * [panelBuilders] + the registry — selftest-pinned.
+     */
+    fun panelLauncherEntries(): List<String> {
+        val migrated = migratedPanelIds()
+        val registryOrder = LpLayoutModel.REGISTRY.map { it.id }.filter { it in migrated }
+        val extras = panelBuilders.keys.filter { it in migrated && LpLayoutModel.def(it) == null }
+        return (registryOrder + extras).filter { it in panelBuilders }
+    }
+
+    /** Toggle a launcher panel: open panels close, closed panels raise. */
+    fun togglePanelFromLauncher(id: String) {
+        val ps = state.panels[id]
+        if (ps?.open == true) closePanel(id) else raisePanel(id)
     }
 
     /** Open a panel (restores its previous slot — O1 V-O1-3). */
@@ -651,7 +700,22 @@ class PcDockedSessionWindow(
             return try {
                 file.inputStream().use { props.load(it) }
                 val map = props.entries.associate { (k, v) -> k.toString() to v.toString() }
-                LpLayoutModel.fromPropertiesForPack(map, packKey, viewport)
+                // O7 D-O7-8: the file records the viewport it was saved
+                // at — load against it, so a wide-monitor layout is
+                // never crushed by the 880x560 placeholder. The live
+                // resize feed (D-O7-6) corrects to the real frame size
+                // once the window is built. Files written before O7
+                // carry no saved viewport and load exactly as today
+                // (fail-open: absent or non-positive keys fall back to
+                // the live viewport).
+                val savedW = map["layout.viewportWidthDp"]?.toIntOrNull()
+                val savedH = map["layout.viewportHeightDp"]?.toIntOrNull()
+                val loadViewport = if (savedW != null && savedH != null && savedW > 0 && savedH > 0) {
+                    LpViewport(savedW, savedH)
+                } else {
+                    viewport
+                }
+                LpLayoutModel.fromPropertiesForPack(map, packKey, loadViewport)
             } catch (_: Exception) {
                 LpLayoutModel.defaultState(packKey, viewport)
             }
@@ -675,12 +739,18 @@ class PcDockedSessionWindow(
             props.keys.map { it.toString() }.filter { it.startsWith(prefix) }
                 .forEach { props.remove(it) }
             LpLayoutModel.toProperties(state).forEach { (k, v) -> props.setProperty(k, v) }
-            return try {
-                file.outputStream().use { props.store(it, "Linkpoint PC docked-layout state — O1 §7 schema") }
-                true
-            } catch (_: Exception) {
-                false
+            // O7 D-O7-9: atomic replace (temp file + ATOMIC_MOVE, plain
+            // replace fallback) so a crash mid-write can never truncate
+            // the only copy of all six packs' state; AtomicFiles also
+            // removes the temp file on the failure path. On failure log
+            // via AppLog and return false (today the return value is
+            // ignored in silence). The merge-save semantics (O5/C-O5-7)
+            // are unchanged.
+            val ok = AtomicFiles.write(file) { out ->
+                props.store(out, "Linkpoint PC docked-layout state — O1 §7 schema")
             }
+            if (!ok) AppLog.info("layout save failed: ${file.absolutePath}")
+            return ok
         }
     }
 }

@@ -181,7 +181,11 @@ object LpLayoutModel {
         sideDef("friends", "2020", "FRIENDS", LpDockSlot.LEFT, true),
         sideDef("groups", "2030", "GROUPS", LpDockSlot.LEFT, false),
         sideDef("notices", "2040", "NOTICES", LpDockSlot.LEFT, false),
-        sideDef("mute_list", "2050", "MUTE LIST", LpDockSlot.HIDDEN, false),
+        // Pass 2 (O4): default FLOATING, not HIDDEN — HIDDEN as a
+        // default slot made openPanel a no-op (it restores
+        // prevSlot ?: defaultSlot), so the panel could never be
+        // raised from the launcher. FLOATING is in its allowed set.
+        sideDef("mute_list", "2050", "MUTE LIST", LpDockSlot.FLOATING, false),
         sideDef("inventory", "3010", "INVENTORY", LpDockSlot.RIGHT, false),
         sideDef("outfits", "3020", "OUTFITS", LpDockSlot.RIGHT, false),
         sideDef("profile", "3030", "PROFILE", LpDockSlot.FLOATING, false),
@@ -816,6 +820,14 @@ object LpLayoutModel {
         out["layout.packKey"] = state.packKey
         out["layout.paletteKey"] = state.paletteKey
         out["layout.zen"] = state.zen.toString()
+        // O7 D-O7-8: the viewport the state was saved at, so a load
+        // never crushes a wide-monitor layout with the 880x560
+        // placeholder (PcDockedSessionWindow.loadLayoutState reads
+        // these back as the load viewport). Additive keys, schema
+        // stays v1 — files written before O7 carry neither and load
+        // exactly as today (fail-open).
+        out["layout.viewportWidthDp"] = state.viewport.width.toString()
+        out["layout.viewportHeightDp"] = state.viewport.height.toString()
         for ((id, panelState) in state.panels) {
             val prefix = "layout.pack.${state.packKey}.panel.$id"
             out["$prefix.open"] = panelState.open.toString()

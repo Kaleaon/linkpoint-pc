@@ -272,6 +272,8 @@ data class AppConfig(
     val maxDrawnObjects: Int = PcRenderOptimization.DEFAULT_DRAWN_OBJECTS,
     val dynamicResolutionEnabled: Boolean = true,
     val batterySaverEnabled: Boolean = false,
+    /** Modernization pass 2: DeltaFPS-style adaptive quality — auto-lower the applied preset under sustained low FPS, restore toward the user's ceiling under sustained headroom. Off by default: the user's preset is never changed silently until they opt in. */
+    val adaptiveQualityEnabled: Boolean = false,
     val vsyncModeKey: String = PcVSyncMode.DEFAULT.key,
     val predictiveTexturePreloading: Boolean = true,
     val savedGraphicsPresets: List<PcSavedGraphicsPreset> = emptyList(),
@@ -446,6 +448,7 @@ data class AppConfig(
         p.setProperty("max_drawn_objects", PcRenderOptimization.clampMaxObjects(maxDrawnObjects).toString())
         p.setProperty("dynamic_resolution_enabled", dynamicResolutionEnabled.toString())
         p.setProperty("battery_saver_enabled", batterySaverEnabled.toString())
+        p.setProperty("adaptive_quality_enabled", adaptiveQualityEnabled.toString())
         p.setProperty("vsync_mode", PcVSyncMode.byKey(vsyncModeKey).key)
         p.setProperty("predictive_texture_preloading", predictiveTexturePreloading.toString())
         p.setProperty("saved_graphics_presets_v1", PcSavedGraphicsPresetCodec.encode(savedGraphicsPresets))
@@ -546,6 +549,7 @@ data class AppConfig(
             ),
             dynamicResolutionEnabled = p.getProperty("dynamic_resolution_enabled", "true") != "false",
             batterySaverEnabled = p.getProperty("battery_saver_enabled", "false") == "true",
+            adaptiveQualityEnabled = p.getProperty("adaptive_quality_enabled", "false") == "true",
             // Unknown vsync keys fail to ADAPTIVE on read (trap T116-4);
             // the normalised key is what gets written back on save.
             vsyncModeKey = PcVSyncMode.byKey(p.getProperty("vsync_mode", "adaptive")).key,

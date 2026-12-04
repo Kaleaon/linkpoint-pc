@@ -197,7 +197,7 @@ enum class PcGamepadPreset(
             PcWorldAction.TURN_LEFT to PcGamepadButtonId.Canonical(GameControlButton.DPAD_LEFT),
             PcWorldAction.TURN_RIGHT to PcGamepadButtonId.Canonical(GameControlButton.DPAD_RIGHT),
             PcWorldAction.OPEN_QUICK_MENU to PcGamepadButtonId.Canonical(GameControlButton.START),
-            PcWorldAction.TOGGLE_ZEN_HUD to PcGamepadButtonId.Canonical(GameControlButton.SELECT),
+            PcWorldAction.TOGGLE_HUD to PcGamepadButtonId.Canonical(GameControlButton.SELECT),
         ),
         leftStickMode = PcLeftStickMode.SL_STRAFE,
     ),
@@ -220,7 +220,7 @@ enum class PcGamepadPreset(
             PcWorldAction.ORBIT_LEFT to PcGamepadButtonId.Canonical(GameControlButton.DPAD_LEFT),
             PcWorldAction.ORBIT_RIGHT to PcGamepadButtonId.Canonical(GameControlButton.DPAD_RIGHT),
             PcWorldAction.OPEN_QUICK_MENU to PcGamepadButtonId.Canonical(GameControlButton.START),
-            PcWorldAction.TOGGLE_ZEN_HUD to PcGamepadButtonId.Canonical(GameControlButton.SELECT),
+            PcWorldAction.TOGGLE_HUD to PcGamepadButtonId.Canonical(GameControlButton.SELECT),
         ),
         leftStickMode = PcLeftStickMode.SL_TURN,
     ),
@@ -433,7 +433,7 @@ object PcControllerMappingLabels {
         PcWorldAction.SIT_OR_STAND -> "Sit / Stand"
         PcWorldAction.TOGGLE_VOICE_MUTE -> "Voice Mic"
         PcWorldAction.FOCUS_CHAT -> "Local Chat"
-        PcWorldAction.TOGGLE_ZEN_HUD -> "Hide HUD"
+        PcWorldAction.TOGGLE_HUD -> "Hide HUD"
         PcWorldAction.OPEN_QUICK_MENU -> "Quick Menu"
     }
 

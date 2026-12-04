@@ -248,6 +248,8 @@ class View3DPanel(
     private var frames = 0
     private var fpsStamp = System.currentTimeMillis()
     @Volatile private var fps = 0
+    /** Pass 2 (adaptive quality): called with each computed FPS value (~2/sec). */
+    var onFpsSample: ((Int) -> Unit)? = null
     private var centredOnAvatar = false
     private val pressedKeys = java.util.Collections.synchronizedSet(HashSet<Int>())
 
@@ -546,6 +548,7 @@ class View3DPanel(
                     frames++
                     if (now - fpsStamp >= 500) {
                         fps = (frames * 1000 / (now - fpsStamp).coerceAtLeast(1)).toInt()
+                        onFpsSample?.invoke(fps)
                         frames = 0
                         fpsStamp = now
                         val stats = rendererError ?: renderer.lastStats

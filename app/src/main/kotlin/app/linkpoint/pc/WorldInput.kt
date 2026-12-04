@@ -172,7 +172,7 @@ enum class PcWorldAction(
     TOGGLE_VOICE_MUTE("Toggle Voice Mic", PcActionCategory.INTERACTION),
 
     FOCUS_CHAT("Focus Local Chat", PcActionCategory.INTERFACE),
-    TOGGLE_ZEN_HUD("Hide / Show HUD", PcActionCategory.INTERFACE),
+    TOGGLE_HUD("Hide / Show HUD", PcActionCategory.INTERFACE),
     OPEN_QUICK_MENU("Open Quick Menu", PcActionCategory.INTERFACE),
 }
 
@@ -369,7 +369,7 @@ data class PcInputConfig(
             PcWorldAction.SIT_OR_STAND to listOf(PcKeyChord(KeyEvent.VK_S, shift = true, ctrl = true)),
             PcWorldAction.TOGGLE_VOICE_MUTE to listOf(PcKeyChord(KeyEvent.VK_V, alt = true)),
             PcWorldAction.FOCUS_CHAT to listOf(PcKeyChord(KeyEvent.VK_ENTER)),
-            PcWorldAction.TOGGLE_ZEN_HUD to listOf(PcKeyChord(KeyEvent.VK_H, ctrl = true, alt = true)),
+            PcWorldAction.TOGGLE_HUD to listOf(PcKeyChord(KeyEvent.VK_H, ctrl = true, alt = true)),
             PcWorldAction.OPEN_QUICK_MENU to listOf(PcKeyChord(KeyEvent.VK_F, ctrl = true)),
         )
 
@@ -405,11 +405,22 @@ data class PcInputConfig(
             PcWorldAction.SIT_OR_STAND to 20, // DPAD_DOWN
             PcWorldAction.TOGGLE_VOICE_MUTE to 102, // BUTTON_L1
             PcWorldAction.FOCUS_CHAT to 0,
-            PcWorldAction.TOGGLE_ZEN_HUD to 109, // BUTTON_SELECT
+            PcWorldAction.TOGGLE_HUD to 109, // BUTTON_SELECT
             PcWorldAction.OPEN_QUICK_MENU to 108, // BUTTON_START
         )
 
         val DEFAULT = PcInputConfig()
+
+        /**
+         * Resolve an action name from a config line, honouring the
+         * O7 D-O7-3 rename alias: old `TOGGLE_ZEN_HUD` lines (written
+         * before the rename, `k.` or `g.`) bind `TOGGLE_HUD`, so old
+         * files keep working; serialisation writes the new name.
+         * Unknown names still resolve to null (fail-safe skip).
+         */
+        private fun resolveWorldAction(name: String): PcWorldAction? =
+            if (name == "TOGGLE_ZEN_HUD") PcWorldAction.TOGGLE_HUD
+            else runCatching { PcWorldAction.valueOf(name) }.getOrNull()
 
         /** Fail-safe parse: unknown lines ignored, unparseable values keep their defaults (the AccessibilitySettings pattern). */
         fun parse(raw: String?): PcInputConfig {
@@ -438,11 +449,11 @@ data class PcInputConfig(
                     k == "kb" -> kb = v.toBooleanStrictOrNull() ?: kb
                     k == "pad" -> pad = v.toBooleanStrictOrNull() ?: pad
                     k.startsWith("k.") -> {
-                        val act = runCatching { PcWorldAction.valueOf(k.removePrefix("k.")) }.getOrNull() ?: continue
+                        val act = resolveWorldAction(k.removePrefix("k.")) ?: continue
                         keys[act] = if (v.isEmpty()) emptyList() else v.split(',').mapNotNull { PcKeyChord.parse(it) }
                     }
                     k.startsWith("g.") -> {
-                        val act = runCatching { PcWorldAction.valueOf(k.removePrefix("g.")) }.getOrNull() ?: continue
+                        val act = resolveWorldAction(k.removePrefix("g.")) ?: continue
                         pads[act] = v.toIntOrNull() ?: 0
                     }
                 }
