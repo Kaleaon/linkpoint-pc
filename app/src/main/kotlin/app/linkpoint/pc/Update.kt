@@ -312,7 +312,6 @@ object Updater {
         appendLine(":copyfailed")
         appendLine("echo [%DATE% %TIME%] apply-update: xcopy FAILED after %TRIES% attempts - update NOT applied, staging kept for inspection >> \"%LOG%\"")
         appendLine("goto end")
-        appendLine("goto end")
         appendLine(":backupfailed")
         appendLine("echo [%DATE% %TIME%] apply-update: backup FAILED - update NOT applied, current version untouched, staging kept for inspection >> \"%LOG%\"")
         appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\")")
