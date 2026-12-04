@@ -212,6 +212,7 @@ import kotlin.math.acos
 import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.sqrt
+import kotlin.math.sqrt
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
@@ -2376,12 +2377,15 @@ object SelfTest {
         runMirrorCycle118RefractionChecks()
         runMirrorCycle119PerEyeRefractionChecks()
         runMirrorCycle132RefractionPostProcessingChecks()
+        runMirrorCycle133AnimSlerpChecks()
         runMirrorCycle115PresetGroupChecks()
         runMirrorCycle116RenderSettingsChecks()
         runMirrorCycle120AssetUploadChecks()
         runO1LayoutModelChecks()
         runO2DockedWindowChecks()
         runO5LayoutPackSwitchChecks()
+        runO3LoginScreenChecks()
+        runModernizationChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
@@ -16335,6 +16339,116 @@ object SelfTest {
 
         // c132-7: the whole vector set ran (c84 V20 pattern).
         c132("all 6 refraction post-processing vectors ran", c132Run == 6)
+    }
+
+    private fun runMirrorCycle133AnimSlerpChecks() {
+        var c133Run = 0
+        fun c133(name: String, ok: Boolean, detail: String = "") {
+            c133Run++
+            check("anim slerp c133-$c133Run: $name", ok, detail)
+        }
+        // ---- `.anim` rotation interpolation (Android 8b9d7f38) — the
+        // trunk's `KeyframeAnim.sampleRotation` and `AnimationPlayer`
+        // blend accumulation used normalized lerp, which is not
+        // constant-angular-velocity like the official viewer's slerp
+        // (`LLKeyframeMotion`). The fix adds `slerpQuat` (shortest arc,
+        // nlerp fallback when dot > 1 − 1e-6) and uses it at all three
+        // call sites. The bridge has no `.anim` player yet, so these
+        // vectors pin the ported pure functions + the two call-site seam
+        // functions ([sampleRotationSlerp], [accumulateBlendRotation]) —
+        // the future player calls them; nothing here claims the bridge
+        // plays `.anim` files. Goldens are the trunk's AnimationSlerpTest
+        // (7 tests), translated 1:1. Same 64 KB reason for a separate
+        // function.
+        val rot90 = Quat(0f, 0f, 0.70710677f, 0.70710677f)
+        fun quatLen(q: Quat): Float =
+            sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+
+        // c133-1: quarter-turn is constant velocity — 22.5° about Z at
+        // t = 0.25 of a 90° turn: z = sin 11.25° = 0.19509,
+        // w = cos 11.25° = 0.98079 (nlerp would give z = 0.18735).
+        run {
+            val q = slerpQuat(Quat.IDENTITY, rot90, 0.25f)
+            c133("quarter-turn is constant velocity: slerp at t=0.25 gives 22.5 deg (z 0.19509, w 0.98079, unit length)",
+                abs(q.z - 0.19509f) < 1e-3f && abs(q.w - 0.98079f) < 1e-3f &&
+                    abs(q.x) < 1e-6f && abs(q.y) < 1e-6f && abs(quatLen(q) - 1f) < 1e-4f)
+        }
+
+        // c133-2: midpoint is half the angle — 45° about Z at t = 0.5:
+        // z = sin 22.5° = 0.38268, w = cos 22.5° = 0.92388.
+        run {
+            val q = slerpQuat(Quat.IDENTITY, rot90, 0.5f)
+            c133("midpoint is half the angle: slerp at t=0.5 gives 45 deg (z 0.38268, w 0.92388, unit length)",
+                abs(q.z - 0.38268f) < 1e-3f && abs(q.w - 0.92388f) < 1e-3f &&
+                    abs(quatLen(q) - 1f) < 1e-4f)
+        }
+
+        // c133-3: endpoints return the inputs exactly.
+        run {
+            val at0 = slerpQuat(Quat.IDENTITY, rot90, 0f)
+            val at1 = slerpQuat(Quat.IDENTITY, rot90, 1f)
+            c133("endpoints return the inputs exactly: t=0 is identity, t=1 is rot90",
+                abs(at0.z) < 1e-6f && abs(at0.w - 1f) < 1e-6f &&
+                    abs(at1.z - rot90.z) < 1e-6f && abs(at1.w - rot90.w) < 1e-6f)
+        }
+
+        // c133-4: antipodal input takes the shortest arc — −rot90 is
+        // the same rotation as rot90, so the midpoint must match the
+        // non-negated path (45° about +Z), not the long way around.
+        run {
+            val negated = Quat(0f, 0f, -rot90.z, -rot90.w)
+            val q = slerpQuat(Quat.IDENTITY, negated, 0.5f)
+            c133("antipodal input takes the shortest arc: negated rot90 at t=0.5 still gives +45 deg about Z",
+                abs(q.z - 0.38268f) < 1e-3f && abs(q.w - 0.92388f) < 1e-3f && q.z > 0.3f)
+        }
+
+        // c133-5: near-identical input falls back without blowing up —
+        // 0.01° about Z: the dot is within 1e-6 of 1, so the nlerp
+        // fallback runs instead of dividing by sin(~0).
+        run {
+            val tiny = Quat(0f, 0f, 0.00008727f, 0.99999999f)
+            val q = slerpQuat(Quat.IDENTITY, tiny, 0.5f)
+            c133("near-identical input falls back without blowing up: 0.01 deg turn stays finite, unit, and tiny at t=0.5",
+                q.x.isFinite() && q.y.isFinite() && q.z.isFinite() && q.w.isFinite() &&
+                    abs(quatLen(q) - 1f) < 1e-4f && q.z > 0f && q.z < 0.001f)
+        }
+
+        // c133-6: sample-rotation seam — t = 0.5s is a quarter of a 2s
+        // key span, so 22.5° about Z (trunk: `sampleRotation`
+        // through the public API on a two-key mTorso track).
+        run {
+            val q = sampleRotationSlerp(Quat.IDENTITY, rot90, 0f, 2f, 0.5f)
+            c133("sample-rotation seam: keys identity@0s and rot90@2s sampled at 0.5s gives 22.5 deg",
+                abs(q.z - 0.19509f) < 1e-3f && abs(q.w - 0.98079f) < 1e-3f)
+        }
+
+        // c133-7: blend seam — 0.25s into a 1s ease-in is weight 0.25,
+        // so the blend from identity is a quarter of the 90° turn
+        // (trunk: `playerEaseInBlendUsesSlerp` through the public API).
+        run {
+            val q = accumulateBlendRotation(Quat.IDENTITY, rot90, 0.25f, 0f)
+            c133("blend seam: first contribution at weight 0.25 gives 22.5 deg about Z",
+                abs(q.z - 0.19509f) < 1e-3f && abs(q.w - 0.98079f) < 1e-3f)
+        }
+
+        // c133-8: the discriminator — nlerp at the same inputs gives
+        // z = 0.18735, measurably NOT the slerp value 0.19509. This pins
+        // that the two interpolators differ and that slerp is the one
+        // the seam functions use.
+        run {
+            val n = nlerpQuat(Quat.IDENTITY, rot90, 0.25f)
+            c133("nlerp discriminator: nlerp at t=0.25 gives z 0.18735, not the slerp 0.19509",
+                abs(n.z - 0.18735f) < 1e-3f && abs(n.z - 0.19509f) > 0.005f)
+        }
+
+        // c133-9: the fallback threshold is pinned, not invented —
+        // 1 − 1e-6, the trunk's value (the core's `slerp` uses 0.9995f;
+        // see AnimSlerp.kt, O-ANIM-SLERP-1).
+        c133("fallback threshold pinned: ANIM_SLERP_NEAR_IDENTICAL_DOT is 1 - 1e-6, the trunk value",
+            ANIM_SLERP_NEAR_IDENTICAL_DOT == 1f - 1e-6f)
+
+        // c133-10: the whole vector set ran (c84 V20 pattern).
+        c133("all 9 slerp vectors ran", c133Run == 9)
     }
 
     private fun runO1LayoutModelChecks() {
