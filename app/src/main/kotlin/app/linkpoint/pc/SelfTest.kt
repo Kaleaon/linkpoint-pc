@@ -2351,6 +2351,7 @@ object SelfTest {
         runMirrorCycle109CausticsChecks()
         runMirrorCycle111VolumetricChecks()
         runMirrorCycle112RefractionChecks()
+        runMirrorCycle117RenderTargetChecks()
         runMirrorCycle115PresetGroupChecks()
         runMirrorCycle116RenderSettingsChecks()
 
@@ -15795,6 +15796,203 @@ object SelfTest {
 
         // R112-13: the whole vector set ran (c84 V20 pattern).
         c112("all 12 refraction vectors ran", c112Run == 12)
+    }
+
+    private fun runMirrorCycle117RenderTargetChecks() {
+        var c117Run = 0
+        fun c117(name: String, ok: Boolean, detail: String = "") {
+            c117Run++
+            check("water render-target c117-$c117Run: $name", ok, detail)
+        }
+        // ---- Render-target pass scaffold (Android 9ec76b87) — the
+        // water layer + second View + offscreen target, in bridge
+        // terms: the layer-constant model (PcWaterRenderLayers, the
+        // trunk's WaterRenderLayers verbatim) + the pass model
+        // (PcRefractionPass, the trunk's RefractionPass as a pure
+        // model — no FBO in the bridge yet) + the SceneRenderer
+        // ownership (refractionPassResize seam, called from frame()).
+        // The trunk's 10 WaterRenderLayersTest methods land 1:1 as
+        // c117-1..c117-10; c117-11 is the bridge draw-site mapping
+        // (D117-2), c117-12..c117-15 the pass model, c117-16 the feed
+        // chain, c117-17 the negative pins (scaffold only — no GL
+        // target, no shader consumer), c117-18 the count check.
+        // Same 64 KB reason for a separate function.
+        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+
+        // c117-1: water layer is bit 1 (trunk: waterLayerIsBitOne).
+        c117("water layer is bit 1: WATER_LAYER 1, WATER_LAYER_MASK 0x02",
+            PcWaterRenderLayers.WATER_LAYER == 1 &&
+                PcWaterRenderLayers.WATER_LAYER_MASK == 0x02)
+
+        // c117-2: default layer is bit 0 (trunk: defaultLayerIsBitZero).
+        c117("default layer is bit 0: DEFAULT_LAYER_MASK 0x01",
+            PcWaterRenderLayers.DEFAULT_LAYER_MASK == 0x01)
+
+        // c117-3: main View shows default + water (trunk:
+        // mainViewShowsDefaultPlusWater).
+        c117("main View shows default + water: MAIN_VIEW_LAYERS 0x03, water visible",
+            PcWaterRenderLayers.MAIN_VIEW_LAYERS == 0x03 &&
+                PcWaterRenderLayers.waterVisible(PcWaterRenderLayers.MAIN_VIEW_LAYERS))
+
+        // c117-4: refraction View shows default only (trunk:
+        // refractionViewShowsDefaultOnly).
+        c117("refraction View shows default only: REFRACTION_VIEW_LAYERS 0x01, water hidden",
+            PcWaterRenderLayers.REFRACTION_VIEW_LAYERS == 0x01 &&
+                !PcWaterRenderLayers.waterVisible(PcWaterRenderLayers.REFRACTION_VIEW_LAYERS))
+
+        // c117-5: layer-mask select + values (trunk:
+        // layerMaskSelectAndValues).
+        c117("layer-mask select + values: SELECT 0x03, VALUES 0x02",
+            PcWaterRenderLayers.WATER_LAYER_SELECT == 0x03 &&
+                PcWaterRenderLayers.WATER_LAYER_VALUES == 0x02)
+
+        // c117-6: default renderable moves to water only (trunk:
+        // defaultRenderableMovesToWaterOnly).
+        c117("default renderable moves to water only: 0x01 -> 0x02",
+            PcWaterRenderLayers.waterOnlyLayerMask(0x01) == 0x02)
+
+        // c117-7: water-only keeps higher bits (trunk:
+        // waterOnlyKeepsHigherBits) — 0xFF -> 0xFE.
+        c117("water-only keeps higher bits: 0xFF -> 0xFE (bit 0 cleared, bit 1 set)",
+            PcWaterRenderLayers.waterOnlyLayerMask(0xFF) == 0xFE)
+
+        // c117-8: water-only is idempotent (trunk:
+        // waterOnlyIsIdempotent).
+        c117("water-only is idempotent: 0x02 -> 0x02",
+            PcWaterRenderLayers.waterOnlyLayerMask(0x02) == 0x02)
+
+        // c117-9: isOnWaterLayer (trunk: isOnWaterLayer).
+        c117("isOnWaterLayer: 0x02/0x03 on, 0x01/0x00 off",
+            PcWaterRenderLayers.isOnWaterLayer(0x02) &&
+                PcWaterRenderLayers.isOnWaterLayer(0x03) &&
+                !PcWaterRenderLayers.isOnWaterLayer(0x01) &&
+                !PcWaterRenderLayers.isOnWaterLayer(0x00))
+
+        // c117-10: waterVisible predicate (trunk: waterVisiblePredicate).
+        c117("waterVisible: 0x02/0xFF visible, 0x01/0x00 hidden",
+            PcWaterRenderLayers.waterVisible(0x02) &&
+                PcWaterRenderLayers.waterVisible(0xFF) &&
+                !PcWaterRenderLayers.waterVisible(0x01) &&
+                !PcWaterRenderLayers.waterVisible(0x00))
+
+        // c117-11: bridge draw-site layer assignment (D117-2) — the
+        // three water draws (region water, prim-water footprint loop,
+        // finite-box wall loop) move onto the water layer; terrain,
+        // objects (avatar/tree markers ride inside drawObjects) and
+        // the HUD stay on layer 0.
+        run {
+            c117("draw-site layers: region + footprint + walls on water (0x02), terrain/objects/HUD on default (0x01)",
+                PcWaterRenderLayers.WATER_DRAW_SITES.size == 3 &&
+                    PcWaterRenderLayers.isWaterDrawSite(PcWaterRenderLayers.DrawSite.REGION_WATER) &&
+                    PcWaterRenderLayers.isWaterDrawSite(PcWaterRenderLayers.DrawSite.PRIM_WATER_SURFACE) &&
+                    PcWaterRenderLayers.isWaterDrawSite(PcWaterRenderLayers.DrawSite.FINITE_BOX_WALL) &&
+                    !PcWaterRenderLayers.isWaterDrawSite(PcWaterRenderLayers.DrawSite.OBJECTS) &&
+                    !PcWaterRenderLayers.isWaterDrawSite(PcWaterRenderLayers.DrawSite.TERRAIN) &&
+                    !PcWaterRenderLayers.isWaterDrawSite(PcWaterRenderLayers.DrawSite.HUD) &&
+                    PcWaterRenderLayers.layerMaskForDrawSite(PcWaterRenderLayers.DrawSite.REGION_WATER) == 0x02 &&
+                    PcWaterRenderLayers.layerMaskForDrawSite(PcWaterRenderLayers.DrawSite.PRIM_WATER_SURFACE) == 0x02 &&
+                    PcWaterRenderLayers.layerMaskForDrawSite(PcWaterRenderLayers.DrawSite.FINITE_BOX_WALL) == 0x02 &&
+                    PcWaterRenderLayers.layerMaskForDrawSite(PcWaterRenderLayers.DrawSite.OBJECTS) == 0x01 &&
+                    PcWaterRenderLayers.layerMaskForDrawSite(PcWaterRenderLayers.DrawSite.TERRAIN) == 0x01 &&
+                    PcWaterRenderLayers.layerMaskForDrawSite(PcWaterRenderLayers.DrawSite.HUD) == 0x01)
+        }
+
+        // c117-12: pass target sizing — half the viewport, floored at
+        // 1x1 (the trunk's resize: w/2, h/2, coerceAtLeast(1)).
+        run {
+            val pass = PcRefractionPass()
+            pass.resize(800, 600)
+            val a = pass.targetWidth to pass.targetHeight
+            pass.resize(801, 601)
+            val b = pass.targetWidth to pass.targetHeight
+            pass.resize(1, 1)
+            val c = pass.targetWidth to pass.targetHeight
+            pass.resize(1920, 1080)
+            val d = pass.targetWidth to pass.targetHeight
+            c117("pass target is half-res, min 1x1: 800x600 -> 400x300, 801x601 -> 400x300, 1x1 -> 1x1, 1920x1080 -> 960x540",
+                a == (400 to 300) && b == (400 to 300) &&
+                    c == (1 to 1) && d == (960 to 540))
+        }
+
+        // c117-13: resize is a no-op when the size is unchanged (the
+        // trunk's early return), and recreates on a new size.
+        run {
+            val pass = PcRefractionPass()
+            val first = pass.resize(800, 600)
+            val same = pass.resize(800, 600)
+            val changed = pass.resize(1024, 768)
+            c117("resize no-op on unchanged size: first true, repeat false at 400x300, new size true at 512x384",
+                first && !same &&
+                    pass.targetWidth == 512 && pass.targetHeight == 384 && changed)
+        }
+
+        // c117-14: pass draw set + target shape — the refraction View
+        // sees layer 0 only, so it renders everything except the three
+        // water draws; the target is RGBA8 colour + DEPTH24 depth.
+        run {
+            val pass = PcRefractionPass()
+            c117("pass draw set excludes water only, target RGBA8 + DEPTH24, view layers 0x01",
+                pass.visibleLayers == 0x01 &&
+                    pass.colorFormat == "RGBA8" &&
+                    pass.depthFormat == "DEPTH24" &&
+                    pass.includesDraw(PcWaterRenderLayers.DrawSite.OBJECTS) &&
+                    pass.includesDraw(PcWaterRenderLayers.DrawSite.TERRAIN) &&
+                    pass.includesDraw(PcWaterRenderLayers.DrawSite.HUD) &&
+                    !pass.includesDraw(PcWaterRenderLayers.DrawSite.REGION_WATER) &&
+                    !pass.includesDraw(PcWaterRenderLayers.DrawSite.PRIM_WATER_SURFACE) &&
+                    !pass.includesDraw(PcWaterRenderLayers.DrawSite.FINITE_BOX_WALL))
+        }
+
+        // c117-15: pass lifecycle — not ready before the first resize,
+        // ready after, renders nothing without a GL target (D117-3),
+        // destroy resets to unready.
+        run {
+            val pass = PcRefractionPass()
+            val before = !pass.isReady && !pass.render() && !pass.hasGlTarget
+            pass.resize(800, 600)
+            val after = pass.isReady && !pass.render() && !pass.hasGlTarget
+            pass.destroy()
+            val destroyed = !pass.isReady && pass.targetWidth == 0 &&
+                pass.targetHeight == 0 && !pass.render()
+            c117("pass lifecycle: unready + renders nothing before resize, ready but still renders nothing after, destroy resets to 0x0 unready",
+                before && after && destroyed)
+        }
+
+        // c117-16: feed chain — every water draw site is on the water
+        // layer AND excluded from the refraction draw set; every
+        // default site is on layer 0 AND included; the main View
+        // shows water, the refraction View does not.
+        run {
+            val pass = PcRefractionPass()
+            val sites = PcWaterRenderLayers.DrawSite.values()
+            val waterOk = sites.filter { PcWaterRenderLayers.isWaterDrawSite(it) }
+                .all { PcWaterRenderLayers.layerMaskForDrawSite(it) == 0x02 && !pass.includesDraw(it) }
+            val defaultOk = sites.filter { !PcWaterRenderLayers.isWaterDrawSite(it) }
+                .all { PcWaterRenderLayers.layerMaskForDrawSite(it) == 0x01 && pass.includesDraw(it) }
+            c117("feed chain: water sites on 0x02 + excluded from pass, default sites on 0x01 + included, main View shows water / refraction View hides it",
+                waterOk && defaultOk &&
+                    PcWaterRenderLayers.waterVisible(PcWaterRenderLayers.MAIN_VIEW_LAYERS) &&
+                    !PcWaterRenderLayers.waterVisible(PcWaterRenderLayers.REFRACTION_VIEW_LAYERS))
+        }
+
+        // c117-17: negative pins — the scaffold changes no pixel: the
+        // lit program still carries no uRefraction consumer (the
+        // texture is unconsumed, R112-12 still holds), the renderer
+        // owns a pass that starts unready at 0x0, and the resize seam
+        // reports first-create then no-op.
+        run {
+            val r = renderer()
+            val first = r.refractionPassResize(800, 600)
+            val same = r.refractionPassResize(800, 600)
+            val size = r.refractionPassTargetSize()
+            c117("scaffold changes no pixel: no uRefraction consumer in the lit shader, renderer pass starts 0x0 unready, resize seam true then false at 400x300",
+                r.litShaderHasNoWaterRefractionConsumer() &&
+                    renderer().refractionPassTargetSize() == (0 to 0) &&
+                    first && !same && size == (400 to 300))
+        }
+
+        // c117-18: the whole vector set ran (c84 V20 pattern).
+        c117("all 17 render-target vectors ran", c117Run == 17)
     }
 
     private fun runMirrorCycle115PresetGroupChecks() {

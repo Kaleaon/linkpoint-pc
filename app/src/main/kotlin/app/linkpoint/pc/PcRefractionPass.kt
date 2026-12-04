@@ -1,0 +1,134 @@
+package app.linkpoint.pc
+
+import app.linkpoint.pc.PcWaterRenderLayers.DrawSite
+
+/**
+ * The refraction screen-sample pass (mirror cycle 117, Android
+ * 9ec76b87 — the render-target pass scaffold, studio-plan water
+ * prims Phase 5 track step (c)+(d)): the bridge equivalent of the
+ * trunk's `RefractionPass` — a second View rendering the same Scene
+ * from the same Camera into an offscreen colour target, with the
+ * water layer deselected, so the target holds the scene behind the
+ * water, which water.mat will sample with the resolved R/D/P offset
+ * (see [PcWaterRefraction]).
+ *
+ * The bridge has no Filament backend and no framebuffer object
+ * anywhere (grep-verified: no `glGenFramebuffer` / `GL_FRAMEBUFFER`
+ * in the bridge), so this is a PURE MODEL (D117-3): the target shape,
+ * the layer selection, the draw set, the ordering contract and the
+ * lifecycle — the GL half (FBO + RGBA8/DEPTH24 textures + the second
+ * draw) is the next chunk, and until it lands the pass renders
+ * nothing and no pixel changes. [hasGlTarget] is false and [render]
+ * returns false until then; the day the GL half lands both flip and
+ * the c117 vectors get updated with the real target contract, exactly
+ * the way the cycle-112 negative pin (`litShaderHasNoWaterRefractionConsumer`)
+ * guards the shader side.
+ *
+ * Target shape (the trunk's, verbatim): half the viewport size (same
+ * aspect, so the main Camera's projection stays valid), one mip level,
+ * RGBA8 colour ([COLOR_FORMAT]) that is both a colour attachment and
+ * sampleable, plus a DEPTH24 depth texture ([DEPTH_FORMAT]) — the pass
+ * renders a full 3D scene, so it needs depth testing, not just a
+ * colour attachment. The texture is NOT consumed by any shader yet:
+ * this chunk is the scaffold only (layer assignment + View + target +
+ * frame-loop hook). Shader consumption is the next chunk.
+ *
+ * Ordering (D117-4): the pass renders in the mono path before the
+ * main view — `SceneRenderer` owns one [PcRefractionPass] and calls
+ * the resize seam from `frame()` (the bridge's surfaceChanged
+ * analogue: the bridge has no surfaceChanged, `frame()` is the
+ * per-frame entry that knows width/height). The stereoscopic preview
+ * and the 360° cubemap capture get no refraction pass yet (per-eye
+ * pass is a follow-up for the shader-consumption chunk), and the
+ * underwater variant needs no separate layer (it swaps material
+ * instances on the same surface entity).
+ *
+ * Teardown (D117-5): the bridge has no renderer destroy
+ * (`SceneRenderer` has none; `View3DPanel.disposeCanvas` owns GL
+ * teardown), so [destroy] is the lifecycle contract, exercised in
+ * SelfTest; the GL half wires teardown when it lands.
+ *
+ * WinUI 3 position: the native shell has no water rendering home yet —
+ * this bridge piece is the parity reference. No second implementation
+ * built. UNVERIFIED-ON-WINDOWS until Joe runs it on his PC.
+ */
+class PcRefractionPass {
+
+    /** Colour target format: half-res RGBA8, colour attachment + sampleable. */
+    val colorFormat: String = COLOR_FORMAT
+
+    /** Depth target format: half-res DEPTH24, depth attachment. */
+    val depthFormat: String = DEPTH_FORMAT
+
+    /** Layers the refraction View shows: layer 0 only — water excluded. */
+    val visibleLayers: Int = PcWaterRenderLayers.REFRACTION_VIEW_LAYERS
+
+    /** True once a target size has been resolved (i.e. after the first [resize]). */
+    val isReady: Boolean get() = targetWidth > 0 && targetHeight > 0
+
+    /**
+     * True once the GL half exists (FBO + textures created). False for
+     * the whole scaffold chunk — the model tracks sizes only, no GL
+     * handle exists yet. The next chunk flips this and updates c117-15.
+     */
+    val hasGlTarget: Boolean get() = false
+
+    /** Current target width (0 before the first [resize]). */
+    var targetWidth: Int = 0
+        private set
+
+    /** Current target height (0 before the first [resize]). */
+    var targetHeight: Int = 0
+        private set
+
+    /**
+     * The draw sites the refraction pass renders: every `frame()` draw
+     * except the three water ones — the behind-water scene. The main
+     * frame draws all sites (layer 0 + water, no layer filter in the
+     * bridge's GL draws, so the water draws are unconditional there).
+     */
+    fun includesDraw(site: DrawSite): Boolean =
+        !PcWaterRenderLayers.isWaterDrawSite(site)
+
+    /**
+     * (Re)resolve the offscreen target at half the viewport size.
+     * Returns true when the target was (re)created, false when the
+     * size is unchanged and a target already exists (the trunk's
+     * no-op). Safe to call before the first frame (the pass simply
+     * renders nothing until then). Sizes are floored at 1×1, so a
+     * degenerate viewport still yields a valid target shape.
+     */
+    fun resize(viewportWidth: Int, viewportHeight: Int): Boolean {
+        val w = (viewportWidth / 2).coerceAtLeast(1)
+        val h = (viewportHeight / 2).coerceAtLeast(1)
+        if (w == targetWidth && h == targetHeight && isReady) return false
+        targetWidth = w
+        targetHeight = h
+        return true
+    }
+
+    /**
+     * Render the behind-water scene into the target. Must be called
+     * between begin/end frame, before the main view; no-op before the
+     * first [resize]. Returns true when the pass rendered, false when
+     * it rendered nothing — false for the whole scaffold chunk, since
+     * there is no GL target yet (D117-3). The caller owns the camera
+     * pose — the pass shares the main Camera, so it renders whatever
+     * the main view is about to render.
+     */
+    fun render(): Boolean = isReady && hasGlTarget
+
+    /** Destroy the target and the View — resets the model to unready. */
+    fun destroy() {
+        targetWidth = 0
+        targetHeight = 0
+    }
+
+    companion object {
+        /** Colour target internal format (trunk: `Texture.InternalFormat.RGBA8`). */
+        const val COLOR_FORMAT = "RGBA8"
+
+        /** Depth target internal format (trunk: `Texture.InternalFormat.DEPTH24`). */
+        const val DEPTH_FORMAT = "DEPTH24"
+    }
+}

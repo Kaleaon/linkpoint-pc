@@ -254,6 +254,19 @@ class SceneRenderer(
     /** Finite-box wall sets drawn this frame (status line). */
     private var waterPrimWallsDrawnCount = 0
     /**
+     * Refraction screen-sample pass (mirror cycle 117, Android
+     * 9ec76b87 — the render-target pass scaffold): the bridge
+     * equivalent of the trunk `WorldRenderer.refractionPass` — one
+     * [PcRefractionPass] owned by this renderer, resized from [frame]
+     * (the bridge's surfaceChanged analogue), rendered before the main
+     * view in the mono path. Scaffold only: the pass has no GL target
+     * yet ([PcRefractionPass.hasGlTarget] is false), so it renders
+     * nothing and no pixel changes from this field alone. The texture
+     * is unconsumed — the lit program still carries no `uRefraction`
+     * uniform ([litShaderHasNoWaterRefractionConsumer]).
+     */
+    private val refractionPass = PcRefractionPass()
+    /**
      * Killer Frost water prims, displacer cuts (mirror cycle 89): the
      * cut geometry per displacer prim, built in [refreshWaterPrimPlans]
      * from the same mesh the plan used, keyed by local id and pruned
@@ -1410,6 +1423,24 @@ class SceneRenderer(
 
     // ------------------------------------------------------------------ frame
 
+    /**
+     * Refraction-pass resize seam (mirror cycle 117): (re)resolve the
+     * offscreen target at half the viewport size; returns true when
+     * the target was (re)created, false when the size is unchanged.
+     * Called from [frame] (the bridge's surfaceChanged analogue) and
+     * exercised directly by the c117 SelfTest vectors — the renderer
+     * owns the pass, the model owns the sizing. The pass renders
+     * before the main view in the mono path; today it renders nothing
+     * (no GL target yet), so the call below costs a size comparison
+     * and no pixel changes.
+     */
+    fun refractionPassResize(width: Int, height: Int): Boolean =
+        refractionPass.resize(width, height)
+
+    /** The refraction pass's current target size, for the status line / SelfTest. */
+    fun refractionPassTargetSize(): Pair<Int, Int> =
+        refractionPass.targetWidth to refractionPass.targetHeight
+
     fun frame(session: ViewerSession, camera: OrbitCamera, width: Int, height: Int) {
         if (!glReady || width <= 0 || height <= 0) return
         // Render settings (mirror cycle 116): resolve this frame's
@@ -1445,6 +1476,21 @@ class SceneRenderer(
         val env = sampleEnvironment(session)
         val horizon = env.sky.blueHorizon
         GL11.glViewport(0, 0, width, height)
+        // Refraction screen-sample pass (mirror cycle 117, Android
+        // 9ec76b87 — the render-target pass scaffold): the trunk's
+        // `surfaceChanged` resize, on the bridge — `frame()` is the
+        // per-frame entry that knows width/height. The pass renders
+        // the behind-water scene (layer 0 only) into its half-res
+        // target BEFORE the main view, in the mono path only; the main
+        // frame below draws layer 0 + water by construction (the water
+        // draws are unconditional in the transparent pass — the bridge
+        // has no layer filter in its GL draws, so the main View's
+        // opt-in to the water layer is implicit). Today the pass
+        // renders nothing (no GL target yet — [PcRefractionPass.render]
+        // returns false), so this call costs a size comparison and no
+        // pixel changes; the texture is unconsumed until the shader
+        // chunk lands.
+        refractionPassResize(width, height)
         GL11.glClearColor(horizon[0].toFloat(), horizon[1].toFloat(), horizon[2].toFloat(), 1f)
         GL11.glClear(GL11.GL_COLOR_BUFFER_BIT or GL11.GL_DEPTH_BUFFER_BIT)
 
