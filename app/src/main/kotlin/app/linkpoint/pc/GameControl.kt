@@ -3,6 +3,7 @@ package app.linkpoint.pc
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.input.GameControl
+import app.linkpoint.core.input.GameControlAxis
 import app.linkpoint.core.input.GameControlAxisOptions
 import app.linkpoint.core.input.GameControlButton
 import app.linkpoint.core.input.GameControlMiscAction
@@ -43,7 +44,11 @@ import kotlinx.coroutines.launch
  *   as positive, the core's SDL convention reports it as negative, so
  *   stick-up must stay forward (core F55.1).
  * - Triggers: bLeftTrigger→LEFT_TRIGGER, bRightTrigger→RIGHT_TRIGGER,
- *   one-sided [0, 255] → [0, 1].
+ *   one-sided [0, 255] → [0, 1]. A trigger bound in the active
+ *   [PcGamepadMappingConfig] is consumed by the mapping (§4 below) —
+ *   its axis is zeroed in the core feed and the mapped action is
+ *   driven from the raw magnitude instead — so the core never also
+ *   flies/booms on it; an unbound trigger feeds through as before.
  * - Dead zones live in ONE place: the core's per-axis calibration
  *   (`GameControlAxisOptions.calibrate`, default 2048). The adapter does
  *   NOT also apply the XInput thumbstick dead zone (7849) — two dead
@@ -235,6 +240,21 @@ fun sitActionForToggle(sitting: Boolean): SitToggleAction =
     if (sitting) SitToggleAction.STAND_UP else SitToggleAction.SIT_ON_GROUND
 
 /**
+ * The per-tick camera zoom factor for a trigger-bound zoom delta
+ * (mirror cycle 126, §4): a held trigger at full deflection zooms
+ * 3% per 50 ms poll tick (≈1.8×/s), scaled by the deflection, so a
+ * half-pressed trigger zooms half as fast. The reciprocal keeps
+ * zoom-in and zoom-out symmetric (a full in-tick undoes a full
+ * out-tick). Pure; covered by --selftest.
+ */
+const val TRIGGER_ZOOM_PER_TICK: Float = 0.03f
+
+fun gamepadTriggerZoomFactor(delta: Float): Float {
+    val d = delta.coerceIn(-1f, 1f)
+    return if (d >= 0f) 1f + TRIGGER_ZOOM_PER_TICK * d else 1f / (1f + TRIGGER_ZOOM_PER_TICK * -d)
+}
+
+/**
  * The bridge's gamepad settings (persisted per account in AppConfig —
  * the animesh pattern). Sensitivity is the bridge's pre-feed scale
  * (0.5..2.0, default 1.0); dead zones are the core's per-axis values
@@ -350,6 +370,51 @@ class GameControlBridge(
     var settings: GameControlSettings = GameControlSettings.DEFAULT
         private set
 
+    /**
+     * The active gamepad mapping (mirror cycle 126, §4 — the
+     * cycle-123 visual mapper's follow-up). Main.kt pushes the
+     * stored config here at login and on every mapping change; the
+     * default is the SL_STANDARD preset, so trigger zoom works
+     * before the Settings wiring is ever opened. [feedFrame]
+     * consults it for the trigger-bound actions (below).
+     */
+    var mappingConfig: PcGamepadMappingConfig = PcGamepadMappingConfig.DEFAULT
+
+    /**
+     * Per-frame poll hook (mirror cycle 126, §1): invoked from
+     * [feedFrame] with the raw frame, after the core feed. Main.kt
+     * sets it to feed the [PcGamepadMapperSession] while the
+     * Settings mapper panel is showing. Null in --selftest.
+     */
+    var onFrame: ((XInputFrame) -> Unit)? = null
+
+    /**
+     * Per-frame signed zoom delta from trigger-bound hold actions
+     * (mirror cycle 126, §4): +1 at full right-trigger deflection
+     * with ZOOM_IN on RT, −1 at full left-trigger with ZOOM_OUT on
+     * LT, scaled by the deflection in between, 0 when no trigger
+     * is bound to a zoom action. Main.kt applies it to the 3D
+     * camera via [gamepadTriggerZoomFactor]. Null in --selftest.
+     */
+    var onZoomDelta: ((Float) -> Unit)? = null
+
+    /**
+     * Rising-edge one-shot actions bound to a trigger (mirror cycle
+     * 126, §4): invoked once when a trigger-bound one-shot action
+     * (TOGGLE_FLY, SIT_OR_STAND, …) crosses
+     * [TRIGGER_PRESS_THRESHOLD], not again while held. Main.kt
+     * dispatches it to the matching session verb. Null in
+     * --selftest.
+     */
+    var onTriggerAction: ((PcWorldAction) -> Unit)? = null
+
+    /** The last signed trigger zoom delta computed by [feedFrame] (0 when no trigger is bound to zoom). */
+    var lastTriggerZoomDelta: Float = 0f
+        private set
+
+    /** Trigger sides past [TRIGGER_PRESS_THRESHOLD] on the previous frame (the one-shot edge state). */
+    private var prevTriggerPressed: Set<PcTriggerSide> = emptySet()
+
     private val poller: GamepadPoller = pollerFactory()
     private var gateJob: Job? = null
     private var pollTimer: SwingTimer? = null
@@ -451,13 +516,61 @@ class GameControlBridge(
      * Feeds one controller frame to the core (convert → sensitivity →
      * feed → misc-bit actions → cursor position in CURSOR mode).
      * Public so --selftest can drive it without a live controller.
+     *
+     * Mirror cycle 126, §4 — the mapping owns the triggers: a
+     * trigger bound in [mappingConfig] is consumed by the mapping
+     * and its axis is zeroed in the core feed, so the core never
+     * also flies/booms on it (D126-1: in AVATAR mode the core binds
+     * FLY to the triggers, and in FLYCAM mode BOOM — feeding the
+     * axis through as well would make RT zoom AND fly at once with
+     * the SL_STANDARD preset, which binds ZOOM_IN to RT). A trigger
+     * bound to nothing feeds through exactly as before, so
+     * trigger-fly keeps working for an unbound trigger. The mapped
+     * action itself is driven from the raw trigger magnitude: a
+     * hold action (ZOOM_IN / ZOOM_OUT) reports a signed zoom delta
+     * through [onZoomDelta] ([lastTriggerZoomDelta] keeps it); a
+     * one-shot action fires [onTriggerAction] once on the rising
+     * threshold edge. Any OTHER hold action bound to a trigger
+     * (MOVE_FORWARD, ORBIT_*, …) is displayed and persisted but
+     * has no analog drive surface in the bridge — it is consumed
+     * (the core does not fly on it) and not actuated, recorded
+     * here so a later edit does not silently claim it. Digital
+     * rebinds are NOT translated here: a button bound in the
+     * mapping still feeds the core's default button mapping
+     * alongside it — translating those is a separate chunk, not
+     * this follow-up's §4 (which is trigger-only).
      */
     fun feedFrame(frame: XInputFrame) {
         val canonical = xinputFrameToCanonical(frame)
         val scaled = applyGameControlSensitivity(canonical.axes, settings.sensitivity)
-        session.feedGameControlInput(scaled, canonical.buttons)
+        val ltMagnitude = (frame.leftTrigger / 255f).coerceIn(0f, 1f)
+        val rtMagnitude = (frame.rightTrigger / 255f).coerceIn(0f, 1f)
+        val ltAction = mappingConfig.actionForGamepadButton(PcGamepadButtonId.Trigger(PcTriggerSide.LEFT))
+        val rtAction = mappingConfig.actionForGamepadButton(PcGamepadButtonId.Trigger(PcTriggerSide.RIGHT))
+        val fedAxes = scaled.toMutableList()
+        if (ltAction != null) fedAxes[GameControlAxis.LEFT_TRIGGER.index] = 0f
+        if (rtAction != null) fedAxes[GameControlAxis.RIGHT_TRIGGER.index] = 0f
+        session.feedGameControlInput(fedAxes, canonical.buttons)
         handleMiscActions(session.gameControlActions.value.miscBits)
         if (session.gameControl.mode == GameControlMode.CURSOR) feedCursorPosition()
+        // ---- Trigger-bound actuation (mirror cycle 126, §4) ----
+        var zoomDelta = 0f
+        if (ltAction == PcWorldAction.ZOOM_IN) zoomDelta += ltMagnitude
+        if (ltAction == PcWorldAction.ZOOM_OUT) zoomDelta -= ltMagnitude
+        if (rtAction == PcWorldAction.ZOOM_IN) zoomDelta += rtMagnitude
+        if (rtAction == PcWorldAction.ZOOM_OUT) zoomDelta -= rtMagnitude
+        lastTriggerZoomDelta = zoomDelta
+        if (zoomDelta != 0f) onZoomDelta?.invoke(zoomDelta)
+        val pressed = buildSet {
+            if (ltMagnitude >= TRIGGER_PRESS_THRESHOLD) add(PcTriggerSide.LEFT)
+            if (rtMagnitude >= TRIGGER_PRESS_THRESHOLD) add(PcTriggerSide.RIGHT)
+        }
+        for (side in pressed - prevTriggerPressed) {
+            val action = if (side == PcTriggerSide.LEFT) ltAction else rtAction
+            if (action != null && !action.isHold) onTriggerAction?.invoke(action)
+        }
+        prevTriggerPressed = pressed
+        onFrame?.invoke(frame)
     }
 
     /** Acts on the core's one-shot misc bits (see the file KDoc). */

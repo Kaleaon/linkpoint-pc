@@ -104,6 +104,19 @@ data class AppConfig(
     val gameControlRumbleTeleport: Boolean = true,
     val gameControlRumbleIm: Boolean = true,
     val gameControlRumbleCollision: Boolean = true,
+    // Gamepad mapping (design §14 U-55, mirror cycle 126 — the
+    // cycle-123 visual mapper's follow-up): the `v=2` text of the
+    // active [PcGamepadMappingConfig] (canonical GameControlButton
+    // names + LEFT_TRIGGER / RIGHT_TRIGGER, never Android key
+    // codes — see GamepadMapping.kt). Empty string reads as
+    // PcGamepadMappingConfig.DEFAULT (the SL_STANDARD preset).
+    // Stored per account like the other gamepad settings above;
+    // the mirror-78 `g.` table is NOT reused for this (that table
+    // carries Android KeyEvent codes verbatim for file-format
+    // parity and is stored, never actuated). Pref scope
+    // (per-machine vs per-account) is UNDECIDED (O-LOD-UI-4); this
+    // file follows the animesh pattern and does not decide it.
+    val gamepadMapping: String = "",
     // Bug reporting (mirror cycle 64, Joe's order Dec 1, 2026):
     // "Send bug reports to Tinker automatically" — default ON (Joe's
     // order). OFF still captures + queues reports on-device; it only
@@ -332,6 +345,10 @@ data class AppConfig(
         rumbleCollision = gameControlRumbleCollision,
     )
 
+    /** The stored gamepad mapping for this account (blank reads as the SL_STANDARD default). */
+    fun toGamepadMappingConfig(): PcGamepadMappingConfig =
+        PcGamepadMappingConfig.parse(gamepadMapping)
+
     fun toProperties(): Properties {
         val p = Properties()
         p.setProperty("grid", gridKey)
@@ -364,6 +381,7 @@ data class AppConfig(
         p.setProperty("gameControlRumbleTeleport", gameControlRumbleTeleport.toString())
         p.setProperty("gameControlRumbleIm", gameControlRumbleIm.toString())
         p.setProperty("gameControlRumbleCollision", gameControlRumbleCollision.toString())
+        p.setProperty("gamepadMapping", gamepadMapping)
         p.setProperty("bugReportsOn", bugReportsOn.toString())
         p.setProperty("bugReportEndpoint", bugReportEndpoint)
         p.setProperty("bugPromptAcknowledgedIds", bugPromptAcknowledgedIds.toList().takeLast(50).joinToString(","))
@@ -438,6 +456,7 @@ data class AppConfig(
             gameControlRumbleTeleport = p.getProperty("gameControlRumbleTeleport", "true") != "false",
             gameControlRumbleIm = p.getProperty("gameControlRumbleIm", "true") != "false",
             gameControlRumbleCollision = p.getProperty("gameControlRumbleCollision", "true") != "false",
+            gamepadMapping = p.getProperty("gamepadMapping", ""),
             bugReportsOn = p.getProperty("bugReportsOn", "true") != "false",
             bugReportEndpoint = p.getProperty("bugReportEndpoint", ""),
             bugPromptAcknowledgedIds = p.getProperty("bugPromptAcknowledgedIds", "")

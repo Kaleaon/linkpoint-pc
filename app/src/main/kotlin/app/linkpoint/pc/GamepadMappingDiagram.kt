@@ -19,6 +19,7 @@ import javax.swing.JRadioButton
 import javax.swing.JScrollPane
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
+import javax.swing.Timer as SwingTimer
 import javax.swing.UIManager
 
 /**
@@ -32,11 +33,11 @@ import javax.swing.UIManager
  * for the 16 physical controls — real buttons are keyboard-focusable
  * and expose accessible names, which a painted hit-zone could not.
  * Preset chips are real buttons; the rebind dialog is a modal
- * [JDialog] with an action list (click-to-pick). Hardware capture
- * ("press a controller button to bind it") is a follow-up: it needs
- * the [GameControlBridge] poll loop, wired in Main.kt, which the
- * Windows loop's O2 session owns right now (see
- * `winui/mirror123-windows-followup.md`).
+ * [JDialog] with an action list (click-to-pick) plus hardware
+ * capture: while it is open, pressing a controller button
+ * re-targets the dialog to that button (mirror cycle 126, §5 —
+ * the [captureSource] Main.kt wires to the mapper session's
+ * live state, fed from the [GameControlBridge] poll loop).
  *
  * COLOURS: every colour comes from [UIManager] (the active Look &
  * Feel / layout pack) — no hardcoded hex, no `Color(...)` literals
@@ -180,7 +181,10 @@ class PcGamepadDiagramPanel(
  * Owns a [PcGamepadMappingConfig] and reports every change through
  * [onConfigChanged] (the follow-up wiring persists it per account).
  * The rebind dialog opens on a diagram-button click; it is
- * click-to-pick — hardware capture is a follow-up (see the file KDoc).
+ * click-to-pick, and while it is open a controller press captured
+ * through [captureSource] re-targets it to the pressed button
+ * (mirror cycle 126, §5) — never while the world is active, which
+ * the mapper-active gate already guarantees.
  */
 class PcGamepadMappingPanel(
     initialConfig: PcGamepadMappingConfig = PcGamepadMappingConfig.DEFAULT,
@@ -190,6 +194,17 @@ class PcGamepadMappingPanel(
 
     /** Called with the new config on every preset / rebind / restore / mode change. */
     var onConfigChanged: ((PcGamepadMappingConfig) -> Unit)? = null
+
+    /**
+     * The live pressed button while a rebind dialog is open, or null
+     * when nothing is pressed (mirror cycle 126, §5). Main.kt wires
+     * it to the mapper session's `liveState.lastButton` — the poll
+     * loop's feed — so a controller press re-targets the open
+     * dialog; null (the default) leaves the dialog click-to-pick
+     * only. Read on the event thread by a 100 ms timer while the
+     * dialog is open, never by the poll loop itself.
+     */
+    var captureSource: (() -> PcGamepadButtonId?)? = null
 
     val diagramPanel: PcGamepadDiagramPanel
     val presetChips: List<JButton>
@@ -288,8 +303,11 @@ class PcGamepadMappingPanel(
 
     /** Modal rebind dialog: pick the action for [buttonId], or unbind it. Built lazily on click. */
     private fun showRebindDialog(buttonId: PcGamepadButtonId) {
-        val spec = PcGamepadButtonCatalog.byId(buttonId) ?: return
-        val current = config.actionForGamepadButton(buttonId)
+        // The dialog only ever targets a diagram button (the 16
+        // catalog controls); GUIDE/HOME has no diagram button and
+        // can never open — or re-target — this dialog.
+        var targetButton = buttonId
+        var targetSpec = PcGamepadButtonCatalog.byId(buttonId) ?: return
         val entries = ArrayList<String>()
         entries.add("Unbound")
         for (action in PcWorldAction.entries) {
@@ -297,31 +315,80 @@ class PcGamepadMappingPanel(
         }
         val list = JList(entries.toTypedArray())
         list.selectionMode = ListSelectionModel.SINGLE_SELECTION
-        list.selectedIndex = if (current == null) 0 else PcWorldAction.entries.indexOf(current) + 1
         list.visibleRowCount = 12
         val owner = SwingUtilities.getWindowAncestor(this)
-        val dialog = JDialog(owner, "Rebind ${spec.fullName}", java.awt.Dialog.ModalityType.APPLICATION_MODAL)
+        val dialog = JDialog(owner, "Rebind ${targetSpec.fullName}", java.awt.Dialog.ModalityType.APPLICATION_MODAL)
+        fun selectTargetAction() {
+            val current = config.actionForGamepadButton(targetButton)
+            list.selectedIndex = if (current == null) 0 else PcWorldAction.entries.indexOf(current) + 1
+        }
+        selectTargetAction()
         dialog.contentPane.add(JScrollPane(list), BorderLayout.CENTER)
-        val note = JLabel("Pick the action for ${spec.fullName}. Hardware capture (press a controller button) is a follow-up — see winui/mirror123-windows-followup.md.")
+        val note = JLabel("Press a controller button to pick it, or choose an action for ${targetSpec.fullName} below.")
         dialog.contentPane.add(note, BorderLayout.NORTH)
         val buttons = JPanel(FlowLayout(FlowLayout.RIGHT))
         val bindButton = JButton("Bind")
         bindButton.addActionListener {
             val picked = list.selectedIndex
             val action = if (picked <= 0) null else PcWorldAction.entries[picked - 1]
-            updateConfig(config.withGamepadButtonMapped(buttonId, action))
+            updateConfig(config.withGamepadButtonMapped(targetButton, action))
+            dialog.dispose()
+        }
+        val unbindButton = JButton("Unbind")
+        unbindButton.toolTipText = "Clear the binding on ${targetSpec.fullName}"
+        unbindButton.accessibleContext.accessibleName = "Unbind ${targetSpec.fullName}"
+        unbindButton.addActionListener {
+            updateConfig(config.withGamepadButtonMapped(targetButton, null))
             dialog.dispose()
         }
         val cancelButton = JButton("Cancel")
         cancelButton.addActionListener { dialog.dispose() }
         buttons.add(bindButton)
+        buttons.add(unbindButton)
         buttons.add(cancelButton)
         dialog.contentPane.add(buttons, BorderLayout.SOUTH)
+        // Hardware capture (mirror cycle 126, §5 — mirroring the
+        // keyboard capture in PcWorldInputController): while the
+        // dialog is open, a controller press re-targets it to the
+        // pressed button — the dialog follows the hardware, it never
+        // binds on press alone (Bind / Unbind still confirm). The
+        // timer stops when the dialog closes; with no capture source
+        // the dialog stays click-to-pick only.
+        val captureTimer = SwingTimer(100) {
+            val captured = captureSource?.invoke() ?: return@SwingTimer
+            val resolved = resolveCaptureTarget(targetButton, captured)
+            if (resolved == targetButton) return@SwingTimer
+            val resolvedSpec = PcGamepadButtonCatalog.byId(resolved) ?: return@SwingTimer
+            targetButton = resolved
+            targetSpec = resolvedSpec
+            dialog.title = "Rebind ${targetSpec.fullName}"
+            note.text = "Press a controller button to pick it, or choose an action for ${targetSpec.fullName} below."
+            unbindButton.toolTipText = "Clear the binding on ${targetSpec.fullName}"
+            unbindButton.accessibleContext.accessibleName = "Unbind ${targetSpec.fullName}"
+            selectTargetAction()
+        }
+        dialog.addWindowListener(object : java.awt.event.WindowAdapter() {
+            override fun windowClosed(e: java.awt.event.WindowEvent) {
+                captureTimer.stop()
+            }
+        })
+        captureTimer.start()
         dialog.pack()
         dialog.setLocationRelativeTo(this)
         dialog.isVisible = true
     }
 }
+
+/**
+ * The rebind dialog's pending pick (mirror cycle 126, §5): a freshly
+ * captured controller button re-targets the dialog to that button;
+ * no capture (null) or the button already targeted leaves the
+ * current target standing — the dialog never re-targets on a stale
+ * press, and it never binds on press alone. Pure; covered by
+ * --selftest.
+ */
+fun resolveCaptureTarget(current: PcGamepadButtonId, captured: PcGamepadButtonId?): PcGamepadButtonId =
+    if (captured != null && captured != current) captured else current
 
 /** Headless structural checks for the diagram panel (the Android diagram-source test, as runtime checks). */
 object PcGamepadMappingDiagramChecks {

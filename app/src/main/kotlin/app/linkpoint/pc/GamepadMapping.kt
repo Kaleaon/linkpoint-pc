@@ -29,9 +29,12 @@ import app.linkpoint.core.input.GameControlButton
  *   (`bLeftTrigger`/`bRightTrigger`, 0..255). A trigger binding in
  *   this model means "the action fires when that trigger passes
  *   [TRIGGER_PRESS_THRESHOLD]" — the thresholding lives in
- *   [xinputFrameToLiveState]; actuating a trigger binding through the
- *   core's trigger-pair axes is a WinUI-shell follow-up (the bridge
- *   feeds triggers as axes today, GameControl.kt).
+ *   [xinputFrameToLiveState]; the actuation lives in
+ *   [GameControlBridge.feedFrame] (mirror cycle 126, §4: hold
+ *   actions ZOOM_IN/ZOOM_OUT drive a zoom delta from the trigger
+ *   magnitude, one-shot actions fire on the rising edge, and a
+ *   bound trigger's axis is zeroed in the core feed so the core
+ *   never also flies/booms on it).
  * - The presets, the rebind/unbind semantics, the left-stick modes
  *   and the serialization shape are the Android behaviour by meaning:
  *   SL_STANDARD + SL_CAMERA_ORBIT with the same action→button

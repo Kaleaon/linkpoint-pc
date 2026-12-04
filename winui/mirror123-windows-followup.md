@@ -22,6 +22,56 @@ NOT done in this leg (the Windows loop's O2 session owns Main.kt /
 SelfTest.kt / AppConfig.kt right now — this leg deliberately did not touch
 them; do these once the O2 session lands and the tree is quiet):
 
+## Cycle 126 follow-up — LANDED (mirror cycle 126, Dec 4, 2026)
+
+O2 has landed since (remote `ee11e998`, local `eb41fed`), the tree is
+quiet, and §§1–5 below are now implemented in the bridge (commit
+pending — see the cycle-126 record in the Windows goal's STATE.md):
+
+- §1 Settings wiring: `PcGamepadMappingPanel` in the Settings tab
+  (srow 110, sharing the row with the XInput-only note — the srow
+  numbers below it do NOT shift), `onConfigChanged` persists the
+  `v=2` text at once and pushes it to the live bridge,
+  `GameControlBridge.onFrame` feeds the `PcGamepadMapperSession`
+  while the panel is showing (hierarchy listener activates /
+  deactivates it), `panel.setLiveState` on each polled frame.
+- §2 Persistence: `AppConfig.gamepadMapping` (the `v=2` text, blank
+  reads as DEFAULT) + `toGamepadMappingConfig()`; stored by
+  `onConfigChanged` and by `applyGamepadSettingsFromUi()`; loaded
+  into the panel at build time and into the bridge at login.
+- §3 SelfTest wiring: `runMirrorCycle126GamepadFollowupChecks()`
+  feeds every V-123-1..8 / V-123-D1..D5 result through `check(...)`
+  and adds the V-126 vectors (below).
+- §4 Trigger actuation: `GameControlBridge.feedFrame` consults the
+  active mapping — ZOOM_IN/ZOOM_OUT bound to a trigger drive a
+  signed zoom delta from the trigger magnitude (`onZoomDelta`,
+  applied to the 3D camera via `gamepadTriggerZoomFactor`, 3% per
+  50 ms tick at full deflection); a one-shot action bound to a
+  trigger fires `onTriggerAction` once on the rising 0.5 edge,
+  dispatched in Main.kt to the matching session verb where one
+  exists (SIT_OR_STAND → toggleSit, TOGGLE_MOUSELOOK → mode
+  toggle, RESET_CAMERA → camera reset, FOCUS_CHAT → chat focus,
+  TOGGLE_ZEN_HUD → HUD toggle; TOGGLE_FLY / INTERACT_RETICLE /
+  TOGGLE_VOICE_MUTE / OPEN_QUICK_MENU / TOGGLE_RUN have no bridge
+  verb and are logged, not faked). D126-1: a trigger bound in the
+  mapping is CONSUMED — its axis is zeroed in the core feed, so the
+  core never also flies (AVATAR) / booms (FLYCAM) on it; an unbound
+  trigger feeds through exactly as before. Any OTHER hold action
+  bound to a trigger is consumed and not actuated (no analog drive
+  surface). Digital rebinds are NOT translated — a button bound in
+  the mapping still feeds the core's default button mapping
+  alongside it; that translation is a separate chunk, not §4.
+- §5 Hardware capture: the rebind dialog takes its pending pick
+  from `captureSource` (Main.kt wires it to the mapper session's
+  `liveState.lastButton`) — a controller press while the dialog is
+  open re-targets it to the pressed button (GUIDE/HOME has no
+  diagram button and never re-targets); Bind / Unbind / Cancel
+  still confirm, nothing binds on press alone. Wired, not live
+  proven: no controller exists on this VM, so capture is
+  selftest-verified at the plumbing level only
+  (`resolveCaptureTarget` + the panel's capture source); a real pad
+  on Joe's PC is still the live proof.
+
 ## 1. Settings wiring (Main.kt, gamepad section ~line 2395, srows 97–109)
 
 Add a row after the gamepad Apply button (srow 109) holding a
@@ -97,10 +147,16 @@ pending everywhere; nothing in this leg claims it.
 ## Verification status
 
 - Scratch `build.sh` + full `--selftest`: see
-  `hidden_files/mirror123-verify-build.log` (this leg's run).
-- Model + diagram vectors V-123-1..8 / V-123-D1..D5: run headless from a
-  scratch main against the built jar (same log) — NOT yet in `--selftest`
-  (§3 closes that).
+  `hidden_files/mirror123-verify-build.log` (this leg's run) and
+  `hidden_files/mirror126-verify-build.log` (the cycle-126
+  follow-up run — the V-123 vectors now run inside `--selftest`
+  via `runMirrorCycle126GamepadFollowupChecks()`, plus the V-126
+  vectors: trigger zoom deltas, one-shot rising edges, trigger
+  consumption in the core feed, the onFrame hook, the zoom factor,
+  the AppConfig round-trip, and the capture plumbing).
+- Model + diagram vectors V-123-1..8 / V-123-D1..D5: inside
+  `--selftest` since cycle 126 (§3) — they ran from a scratch main
+  only before that (see the mirror123 log).
 - OpenSim local grid: `http://127.0.0.1:9000/` HTTP 404 = grid listening
   (no login leg — none is claimed).
 - UNVERIFIED-ON-WINDOWS until Joe runs it on his PC with a real

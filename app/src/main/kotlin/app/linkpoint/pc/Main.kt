@@ -41,6 +41,7 @@ import java.awt.FlowLayout
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
+import java.awt.event.HierarchyEvent
 import app.linkpoint.base.Uuid
 import app.linkpoint.base.systemLanguage
 import app.linkpoint.core.i18n.LanguagePreference
@@ -1185,6 +1186,18 @@ class SessionWindow(
     private val gamepadApplyButton = JButton("Apply gamepad settings")
     private val gamepadGateLabel = JLabel("Gamepad: region gate not checked yet — it is read at login.")
     private var gameControlBridge: GameControlBridge? = null
+
+    // Gamepad mapping visualizer (design §14 U-55, mirror cycle 126
+    // — the cycle-123 follow-up §§1–5): the Settings tab's
+    // PcGamepadMappingPanel (preset chips + controller diagram +
+    // rebind dialog) and its live mapper session. The panel is built
+    // in the Settings tab from the stored mapping; the session is
+    // active only while the panel is showing, so polled frames are
+    // telemetry there and world input everywhere else (see
+    // GamepadMapping.kt). Main.kt owns both — the bridge only gains
+    // the onFrame/onZoomDelta/onTriggerAction hooks (GameControl.kt).
+    private var gamepadMappingPanel: PcGamepadMappingPanel? = null
+    private val gamepadMapperSession = PcGamepadMapperSession()
 
     // Simplified / onboarding mode (design §14 U-56, mirror cycle 61):
     // the Settings section's mode picker + readouts. The mode itself
@@ -2461,7 +2474,36 @@ class SessionWindow(
         srow(107, gamepadRumbleCollisionBox)
         srow(108, gamepadGateLabel)
         srow(109, gamepadApplyButton)
-        srow(110, JLabel("XInput only: build app/src/main/native/xinput-bridge.c on Windows for the linkpoint-xinput.dll — until then no controller is found. Collision rumble has no trigger yet (no collision event in the session)."))
+        // ---- Settings tab: gamepad mapping visualizer (mirror cycle 126, §1) ----
+        // The cycle-123 diagram panel, one row below the Apply button:
+        // preset chips, the 16-control diagram, the left-stick mode
+        // radios, restore, and the live status line. Every change
+        // persists at once (per account, the v=2 text in AppConfig)
+        // and pushes into the live bridge's mapping — Apply is the
+        // explicit save point for the slider/checkbox section above,
+        // and it re-stores the panel config too (see
+        // applyGamepadSettingsFromUi). The mapper session is active
+        // only while this panel is showing (the hierarchy listener
+        // below): while it is, polled frames are mapper telemetry,
+        // not world input. The XInput-only note moves into this row
+        // with the panel — the srow numbers below it do not shift.
+        val gamepadMappingPanelLocal = PcGamepadMappingPanel(gamepadAccount.toGamepadMappingConfig())
+        gamepadMappingPanelLocal.onConfigChanged = { cfg ->
+            AppConfig.load().copy(gamepadMapping = cfg.serialize()).save()
+            gameControlBridge?.mappingConfig = cfg
+        }
+        gamepadMappingPanelLocal.captureSource = { gamepadMapperSession.liveState.lastButton }
+        gamepadMappingPanelLocal.addHierarchyListener { e ->
+            if (e.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) {
+                if (gamepadMappingPanelLocal.isShowing) gamepadMapperSession.activate()
+                else gamepadMapperSession.deactivate()
+            }
+        }
+        gamepadMappingPanel = gamepadMappingPanelLocal
+        val gamepadMappingRow = JPanel(BorderLayout())
+        gamepadMappingRow.add(gamepadMappingPanelLocal, BorderLayout.CENTER)
+        gamepadMappingRow.add(JLabel("XInput only: build app/src/main/native/xinput-bridge.c on Windows for the linkpoint-xinput.dll — until then no controller is found. Collision rumble has no trigger yet (no collision event in the session)."), BorderLayout.SOUTH)
+        srow(110, gamepadMappingRow)
 
         // ---- Settings tab: simplified / onboarding mode (U-56, mirror cycle 61) ----
         // The thirteenth Settings tab section — the mode picker over the
@@ -3066,6 +3108,25 @@ class SessionWindow(
             onGateStatus = { msg -> SwingUtilities.invokeLater { gamepadGateLabel.text = msg } },
         )
         gameControlBridge?.applySettings(AppConfig.load().toGameControlSettings())
+        // Mirror cycle 126, §§1+4: the stored gamepad mapping is the
+        // bridge's active mapping from login; the hooks below feed
+        // the mapper session (§1 — live diagram state while the
+        // Settings panel is showing), drive trigger-bound zoom on
+        // the 3D camera (§4 — hold actions), and dispatch
+        // trigger-bound one-shot actions to their session verbs (§4).
+        // All three run on the poll timer's event thread.
+        gameControlBridge?.mappingConfig = AppConfig.load().toGamepadMappingConfig()
+        gameControlBridge?.onFrame = { frame ->
+            if (gamepadMapperSession.noteFrame(frame)) {
+                SwingUtilities.invokeLater {
+                    gamepadMappingPanel?.setLiveState(gamepadMapperSession.liveState)
+                }
+            }
+        }
+        gameControlBridge?.onZoomDelta = { delta ->
+            view3d?.camera?.zoomBy(gamepadTriggerZoomFactor(delta))
+        }
+        gameControlBridge?.onTriggerAction = { action -> invokeTriggerAction(action) }
         gameControlBridge?.start()
         // U-79: the minimap's 1 s poll (spec §4.7) — waypoint arrival
         // from the live distance + marker refresh. Stopped on logout /
@@ -4214,10 +4275,54 @@ class SessionWindow(
             gameControlRumbleTeleport = gamepadRumbleTeleportBox.isSelected,
             gameControlRumbleIm = gamepadRumbleImBox.isSelected,
             gameControlRumbleCollision = gamepadRumbleCollisionBox.isSelected,
+            // Mirror cycle 126, §2: the mapping panel's config is
+            // stored with the rest of the gamepad settings (the panel
+            // also persists on every change — this is the explicit
+            // Apply save point for it).
+            gamepadMapping = gamepadMappingPanel?.config?.serialize() ?: account.gamepadMapping,
         )
         updated.save()
         gameControlBridge?.applySettings(updated.toGameControlSettings())
+        gameControlBridge?.mappingConfig = updated.toGamepadMappingConfig()
         statusLabel.text = "Gamepad settings saved for this account."
+    }
+
+    /**
+     * Dispatches a trigger-bound one-shot gamepad action to its
+     * session verb (mirror cycle 126, §4 — the bridge edge-detects
+     * the threshold crossing and calls this). Only the actions with
+     * a real bridge verb actuate; the rest are logged, not faked —
+     * the same honesty rule as GameControlBridge.handleMiscActions:
+     * TOGGLE_FLY has no bridge movement surface, INTERACT_RETICLE
+     * needs a real pick, TOGGLE_VOICE_MUTE has no bridge PTT/mute
+     * verb, OPEN_QUICK_MENU and TOGGLE_RUN have no bridge target —
+     * the WinUI 3 shell owns those. RESET_CAMERA mirrors the 3D
+     * view's reset button (yaw 0, pitch 0.45, distance 35 m) without
+     * re-centring on the avatar.
+     */
+    private fun invokeTriggerAction(action: PcWorldAction) {
+        when (action) {
+            PcWorldAction.SIT_OR_STAND -> gameControlBridge?.toggleSit()
+            PcWorldAction.TOGGLE_MOUSELOOK -> session.setGameControlMode(
+                modeAfterMiscToggle(
+                    session.gameControl.mode,
+                    app.linkpoint.core.input.GameControlMiscAction.TOGGLE_MOUSELOOK,
+                ),
+            )
+            PcWorldAction.RESET_CAMERA -> view3d?.let {
+                it.camera.yaw = 0f
+                it.camera.pitch = 0.45f
+                it.camera.distance = 35f
+            }
+            PcWorldAction.FOCUS_CHAT -> sayField.requestFocusInWindow()
+            PcWorldAction.TOGGLE_ZEN_HUD -> {
+                showHudBox.isSelected = !showHudBox.isSelected
+                applyShowHudFromUi()
+            }
+            PcWorldAction.TOGGLE_FLY, PcWorldAction.INTERACT_RETICLE, PcWorldAction.TOGGLE_VOICE_MUTE,
+            PcWorldAction.OPEN_QUICK_MENU, PcWorldAction.TOGGLE_RUN -> AppLog.info("gamepad: trigger-bound ${action.name} has no bridge verb yet — logged, not actuated (WinUI owns it)")
+            else -> AppLog.info("gamepad: trigger-bound ${action.name} is a hold action without an analog drive — logged, not actuated")
+        }
     }
 
     /**

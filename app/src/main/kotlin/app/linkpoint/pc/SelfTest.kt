@@ -6419,6 +6419,7 @@ object SelfTest {
         runShAmbientChecks()
         runChatHistoryChecks()
         runGameControlChecks()
+        runMirrorCycle126GamepadFollowupChecks()
         runAmblitChecks()
         runMaterialEditorChecks()
         runViewerModeChecks()
@@ -7537,6 +7538,150 @@ object SelfTest {
         bridge.noteChatEntries(listOf(im, ChatEntry(2L, ChatKind.LOCAL, null, "Me", "hi", timestampMs = 2L)))
         check("gamepad: a repeated IM and a local line rumble nothing",
             fake.rumbles.lastOrNull() == (0 to 0))
+        bridge.stop()
+        scope.cancel()
+    }
+
+    /**
+     * The cycle-123 gamepad follow-up checks (mirror cycle 126,
+     * §§1–5): the V-123 model + diagram vectors, now wired into
+     * --selftest (they ran from a scratch main before — §3 closes
+     * that gap); the v=2 mapping text through AppConfig (§2); the
+     * bridge's trigger actuation (§4 — zoom deltas from trigger
+     * magnitude, one-shot rising edges, trigger consumption in the
+     * core feed, the onFrame poll hook, the zoom factor); and the
+     * rebind dialog's hardware-capture plumbing (§5 — the pending
+     * pick resolution + the panel's capture source). No live
+     * controller is involved anywhere here (no XInput DLL on this
+     * VM): the bridge is driven with scripted frames, exactly like
+     * [runGameControlChecks].
+     */
+    private fun runMirrorCycle126GamepadFollowupChecks() {
+        fun closeTo(a: Float, b: Float) = kotlin.math.abs(a - b) < 0.001f
+
+        // ---- §3: the cycle-123 vectors, now inside --selftest ----
+        for (c in PcGamepadMappingChecks.runAll()) {
+            check("gamepad c126: ${c.name}", c.ok, c.detail)
+        }
+        for (c in PcGamepadMappingDiagramChecks.runAll()) {
+            check("gamepad c126: ${c.name}", c.ok, c.detail)
+        }
+
+        // ---- §2: the v=2 mapping text through AppConfig ----
+        val orbit = PcGamepadMappingConfig.DEFAULT.withGamepadPreset(PcGamepadPreset.SL_CAMERA_ORBIT)
+        val stored = AppConfig().copy(gamepadMapping = orbit.serialize())
+        val back = AppConfig.fromProperties(stored.toProperties())
+        check("gamepad c126: the v=2 mapping text round-trips through AppConfig properties (SL_CAMERA_ORBIT preset survives)",
+            back.gamepadMapping == orbit.serialize() && back.toGamepadMappingConfig() == orbit)
+        check("gamepad c126: a blank stored mapping reads as the SL_STANDARD default",
+            AppConfig().toGamepadMappingConfig() == PcGamepadMappingConfig.DEFAULT)
+
+        // ---- §5: the rebind capture plumbing (pure half) ----
+        val south = PcGamepadButtonId.Canonical(GameControlButton.SOUTH)
+        val north = PcGamepadButtonId.Canonical(GameControlButton.NORTH)
+        check("gamepad c126: the rebind capture keeps the target with no press, and re-targets on a fresh press",
+            resolveCaptureTarget(south, null) == south &&
+                resolveCaptureTarget(south, south) == south &&
+                resolveCaptureTarget(south, north) == north)
+        val capturePanel = PcGamepadMappingPanel()
+        val captureUnwiredOk = capturePanel.captureSource == null
+        capturePanel.captureSource = { north }
+        check("gamepad c126: the mapping panel's capture source is null until wired, then it reads the live button",
+            captureUnwiredOk && capturePanel.captureSource?.invoke() == north)
+
+        // ---- §4: the trigger zoom factor ----
+        check("gamepad c126: the trigger zoom factor is 1.03 at full in, its reciprocal at full out, 1.0 at rest",
+            closeTo(gamepadTriggerZoomFactor(1f), 1.03f) &&
+                closeTo(gamepadTriggerZoomFactor(-1f), 1f / 1.03f) &&
+                gamepadTriggerZoomFactor(0f) == 1f)
+
+        // ---- §4: the bridge over scripted frames (no XInput DLL on this VM) ----
+        val stubHttp = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                throw UnsupportedOperationException("selftest stub — no network")
+            override suspend fun post(
+                url: String, body: ByteArray, contentType: String,
+                headers: Map<String, String>, timeoutMs: Int,
+            ): HttpResponse = throw UnsupportedOperationException("selftest stub — no network")
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val session = ViewerSession(stubHttp, scope)
+        class FakePoller(var frame: XInputFrame? = null) : GamepadPoller {
+            override val name = "Fake"
+            override val available = true
+            override fun poll(): XInputFrame? = frame
+            override fun rumble(leftMotor: Int, rightMotor: Int) {}
+            override fun close() {}
+        }
+        val bridge = GameControlBridge(session, scope, pollerFactory = { FakePoller() })
+        bridge.applySettings(GameControlSettings.DEFAULT)
+        session.setGameControlMode(GameControlMode.AVATAR)
+
+        // The default mapping is SL_STANDARD: ZOOM_IN on RT,
+        // ZOOM_OUT on LT. Full RT zooms in at full magnitude.
+        val zoomDeltas = ArrayList<Float>()
+        bridge.onZoomDelta = { zoomDeltas += it }
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 255, 0))
+        check("gamepad c126: full right trigger with ZOOM_IN bound reports a +1.0 zoom delta",
+            zoomDeltas.lastOrNull() == 1f && bridge.lastTriggerZoomDelta == 1f)
+        // Half deflection drives half the zoom — magnitude, not a binary press.
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 128, 0))
+        check("gamepad c126: half right trigger reports a ~0.502 zoom delta (magnitude-driven, not binary)",
+            closeTo(bridge.lastTriggerZoomDelta, 128f / 255f))
+        // Full LT zooms out.
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 255, 0, 0))
+        check("gamepad c126: full left trigger with ZOOM_OUT bound reports a −1.0 zoom delta",
+            zoomDeltas.lastOrNull() == -1f && bridge.lastTriggerZoomDelta == -1f)
+        // No trigger pressed: no delta, and no callback.
+        val zoomCalls = zoomDeltas.size
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 0, 0))
+        check("gamepad c126: no trigger pressed reports no zoom delta and fires no callback",
+            bridge.lastTriggerZoomDelta == 0f && zoomDeltas.size == zoomCalls)
+
+        // A bound trigger is consumed by the mapping: full RT zooms
+        // but must NOT also fly (the core binds FLY to the triggers
+        // in AVATAR mode — D126-1). Unbound, the same frame flies.
+        bridge.mappingConfig = PcGamepadMappingConfig.DEFAULT
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 255, 0))
+        check("gamepad c126: a bound trigger is consumed — full RT zooms and sets no UP_POS",
+            session.gameControlActions.value.controlFlags and AgentControl.UP_POS == 0L)
+        val unboundTriggers = PcGamepadMappingConfig.DEFAULT
+            .withGamepadButtonMapped(PcGamepadButtonId.Trigger(PcTriggerSide.RIGHT), null)
+            .withGamepadButtonMapped(PcGamepadButtonId.Trigger(PcTriggerSide.LEFT), null)
+        bridge.mappingConfig = unboundTriggers
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 255, 0))
+        check("gamepad c126: an unbound trigger still feeds the core — full RT flies up (UP_POS)",
+            session.gameControlActions.value.controlFlags and AgentControl.UP_POS != 0L)
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 255, 0, 0))
+        check("gamepad c126: an unbound left trigger flies down (UP_NEG)",
+            session.gameControlActions.value.controlFlags and AgentControl.UP_NEG != 0L)
+
+        // One-shot edge: TOGGLE_FLY on RT fires once per press,
+        // not again while held, and again after release + press.
+        bridge.mappingConfig = PcGamepadMappingConfig.DEFAULT
+            .withGamepadButtonMapped(PcGamepadButtonId.Trigger(PcTriggerSide.RIGHT), PcWorldAction.TOGGLE_FLY)
+        val fired = ArrayList<PcWorldAction>()
+        bridge.onTriggerAction = { fired += it }
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 255, 0))
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 255, 0))
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 0, 0))
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 255, 0))
+        check("gamepad c126: a trigger-bound one-shot fires once per press (rising edge only)",
+            fired == listOf(PcWorldAction.TOGGLE_FLY, PcWorldAction.TOGGLE_FLY))
+        // Below the threshold, nothing fires.
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 0, 0))
+        val firedBefore = fired.size
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 100, 0))
+        check("gamepad c126: a trigger below the 0.5 threshold fires no one-shot action",
+            fired.size == firedBefore)
+
+        // The onFrame poll hook fires once per fed frame (§1).
+        var framesSeen = 0
+        bridge.onFrame = { framesSeen++ }
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 0, 0))
+        check("gamepad c126: the onFrame poll hook fires once per fed frame",
+            framesSeen == 1)
+
         bridge.stop()
         scope.cancel()
     }
