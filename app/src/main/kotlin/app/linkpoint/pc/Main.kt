@@ -2660,14 +2660,41 @@ class SessionWindow(
         paletteCombo.selectedIndex = PcPalettes.ALL.indexOfFirst { it.key == appearanceAccount.paletteKey }.coerceAtLeast(0)
         val layoutCombo = JComboBox(PcLayoutPacks.ALL.map { "${it.name} (${it.key})" }.toTypedArray())
         layoutCombo.selectedIndex = PcLayoutPacks.ALL.indexOfFirst { it.key == appearanceAccount.layoutKey }.coerceAtLeast(0)
-        val appearanceNote = JLabel("Theme applies live. The 3D view and chat name colours keep their own colours.")
+        // O5: the header quick-switcher (built with the header below,
+        // docked mode only) shares this handler; this var lets the
+        // handler keep the two combos in sync (D-O5-5). Null until the
+        // header is built — the Settings combo works alone before then.
+        var headerPackCombo: JComboBox<String>? = null
+        val packSubtitleLabel = JLabel(PcLayoutPacks.byKey(appearanceAccount.layoutKey).subtitle)
+        val appearanceNote = JLabel("Theme applies live. In the docked window, the layout pack also re-geometries the panels — open panels stay open, each pack remembers its own layout. The 3D view and chat name colours keep their own colours.")
         fun applyAppearanceFromUi() {
             val pal = PcPalettes.ALL.getOrNull(paletteCombo.selectedIndex) ?: PcPalettes.ALL.first()
             val lay = PcLayoutPacks.ALL.getOrNull(layoutCombo.selectedIndex) ?: PcLayoutPacks.DEFAULT
             AppConfig.load().copy(paletteKey = pal.key, layoutKey = lay.key).save()
+            // O5: geometry first, theme second (D-O5-10) — the docked
+            // window switches packs (load-or-default + transition)
+            // before the theme half runs, so a theme failure never
+            // leaves the geometry half-applied. In the tabbed window
+            // there is no dockedWindow, so this is the theme-only path
+            // (spec §3.2); a palette-only change no-ops the switch
+            // because the key is unchanged.
+            val docked = dockedWindow
+            if (docked != null && lay.key != docked.state.packKey) docked.switchPack(lay.key, pal.key)
             PcTheme.apply(pal.key, lay.key)
             PcTheme.applyTo(frame)
-            statusLabel.text = "Appearance: ${lay.name} · ${pal.name}"
+            packSubtitleLabel.text = lay.subtitle
+            // Keep the header quick-switcher in sync (D-O5-5); setting
+            // the same index fires no event, so this cannot loop.
+            headerPackCombo?.let { combo ->
+                val idx = PcLayoutPacks.ALL.indexOfFirst { it.key == lay.key }.coerceAtLeast(0)
+                if (combo.selectedIndex != idx) combo.selectedIndex = idx
+                combo.toolTipText = lay.subtitle
+            }
+            statusLabel.text = when {
+                docked != null && docked.state.zen -> "Layout: ${lay.name} (applies when Zen is off)"
+                docked != null -> "Layout: ${lay.name} · ${pal.name}"
+                else -> "Appearance: ${lay.name} · ${pal.name}"
+            }
         }
         paletteCombo.addActionListener { applyAppearanceFromUi() }
         layoutCombo.addActionListener { applyAppearanceFromUi() }
@@ -2677,6 +2704,7 @@ class SessionWindow(
         srow(142, JLabel("Layout pack"))
         srow(143, layoutCombo)
         srow(144, appearanceNote)
+        srow(145, packSubtitleLabel)
 
         // ---- Settings tab: disk cache (mirror cycle 75, C3) ---------------------
         // The eighteenth Settings tab section — the bridge's disk cache
@@ -2692,7 +2720,7 @@ class SessionWindow(
         // live here. The WinUI 3 Settings · 4030 Cache section
         // translates this section at M3.
         val cacheSection = PcCacheSettingsSection(cacheManager) { msg -> statusLabel.text = msg }
-        val graphicsFirstRow = cacheSection.addRows(::srow, 145)
+        val graphicsFirstRow = cacheSection.addRows(::srow, 146)
 
         // ---- Settings tab: graphics / render settings (design §6, mirror cycle 116) ---------------------
         // The nineteenth Settings tab section — the trunk's
@@ -3018,6 +3046,23 @@ class SessionWindow(
                 dockedWindow?.let { it.toggleZen(); it.applyZenToFrame() }
             }
             headerButtons.add(zenButton)
+            // O5: header quick-switcher (spec §2.2) — the same items in
+            // the same order as the Settings combo, docked mode only
+            // (the tabbed window has no dock geometry to switch, and
+            // the Settings combo is the switcher there). Selecting here
+            // drives the Settings combo, whose listener runs the shared
+            // handler (persist + geometry + theme + status + sync,
+            // D-O5-5); the header combo itself is synced back by that
+            // handler, so the two cannot drift. Its tooltip is the
+            // selected pack's subtitle (data, not copy).
+            val packCombo = JComboBox(PcLayoutPacks.ALL.map { "${it.name} (${it.key})" }.toTypedArray())
+            packCombo.selectedIndex = PcLayoutPacks.ALL.indexOfFirst { it.key == dockedWindow?.state?.packKey }.coerceAtLeast(0)
+            packCombo.toolTipText = PcLayoutPacks.byKey(dockedWindow?.state?.packKey).subtitle
+            packCombo.addActionListener {
+                layoutCombo.selectedIndex = packCombo.selectedIndex
+            }
+            headerButtons.add(packCombo)
+            headerPackCombo = packCombo
         }
         headerButtons.add(logoutButton)
         val header = JPanel(BorderLayout())

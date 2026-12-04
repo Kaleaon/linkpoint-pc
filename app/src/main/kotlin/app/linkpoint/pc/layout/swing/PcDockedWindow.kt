@@ -26,6 +26,8 @@
 package app.linkpoint.pc.layout.swing
 
 import app.linkpoint.pc.AppLog
+import app.linkpoint.pc.PcLayoutPack
+import app.linkpoint.pc.PcNavChrome
 import app.linkpoint.pc.layout.LpDockSlot
 import app.linkpoint.pc.layout.LpLayoutModel
 import app.linkpoint.pc.layout.LpLayoutState
@@ -465,6 +467,51 @@ class PcDockedSessionWindow(
      *  twice round-trips to the identical state by construction. */
     fun toggleZen() = transition(LpLayoutModel.setZen(state, !state.zen))
 
+    /** O5 pack switch (spec §3.1 — the user-facing switcher; the
+     *  model half lives here, the theme half lives in Main.kt, which
+     *  calls this before PcTheme.apply so geometry lands before theme
+     *  — D-O5-10). Steps: resolve (unknown -> polished, no throw);
+     *  no-op when already on the pack; load the TARGET pack's stored
+     *  state from the layout file (per-pack memory, D-O5-3) or its
+     *  defaults on first use (D-O5-4); repair pass via [LpLayoutModel.applyPack];
+     *  transition (persists via onStateChange, syncs floating-dialog
+     *  visibility, re-renders). Zen and the palette are session-level,
+     *  not per-pack, so the current values are carried into the loaded
+     *  state (D-O5-7, D-O5-9) — a switch in Zen stays in Zen, and the
+     *  stored palette never clobbers the live one. Returns the new
+     *  state. AppConfig's layoutKey persist is Main.kt's step (the
+     *  adapter never touches AppConfig). */
+    fun switchPack(
+        requestedKey: String,
+        paletteKey: String = state.paletteKey,
+        file: File = LAYOUT_FILE,
+    ): LpLayoutState {
+        val key = LpLayoutModel.resolvedPackKey(requestedKey)
+        if (key == state.packKey) return state
+        val loaded = loadLayoutState(key, state.viewport, file)
+        // Step-4 repair pass (spec §3.1): applyPack is a no-op here by
+        // construction — the forced loader already returns the
+        // requested pack's state with clamped rects, and render() reads
+        // live geometryFor() — but the call pins the sequence, so a
+        // future geometry-record change that needs a repair pass has
+        // its hook (C-O5-4 in the O5 spec).
+        val next = LpLayoutModel.applyPack(
+            loaded.copy(zen = state.zen, paletteKey = paletteKey), key,
+        )
+        transition(next)
+        return state
+    }
+
+    /** The nav-chrome placement for a pack (spec §4.2): the adapter
+     *  switches on the pack's [PcNavChrome] value, never the pack key,
+     *  so a future pack lands in the table by construction. The bridge
+     *  has no movable toolbar component to re-home today — the header
+     *  row is frame chrome (D-O5-8) and the chat bar is a panel — so
+     *  this is the placement as data, pinned by V-O5-11; the component
+     *  move waits on a toolbar component existing (C-O5-5 in the O5
+     *  spec). */
+    fun chromePlacementFor(pack: PcLayoutPack): PcNavChrome = pack.navChrome
+
     /** Apply Zen visibility to the live frame (spec §2): Zen ON hides
      *  every dock, floating dialog and the minimap corner; the frame
      *  header, status line and BASE stay. Zen OFF restores the exact
@@ -571,8 +618,12 @@ class PcDockedSessionWindow(
          *  the layout keys on every save. */
         val LAYOUT_FILE: File = File(System.getProperty("user.dir"), "linkpoint-layout.properties")
 
-        /** Load the persisted layout state, or the pack default when
-         *  no file (or a corrupt one) exists — fail-open, O1 D-O1-9. */
+        /** Load the persisted layout state FOR THE NAMED PACK, or
+         *  that pack's defaults when no file (or a corrupt one) exists
+         *  — fail-open, O1 D-O1-9. O5: this loads the named pack's
+         *  namespaced keys (see [LpLayoutModel.fromPropertiesForPack]);
+         *  the pre-O5 form read the file's top-level packKey instead,
+         *  so a switch into lcars loaded polished's stored panels. */
         fun loadLayoutState(
             packKey: String,
             viewport: LpViewport,
@@ -583,15 +634,29 @@ class PcDockedSessionWindow(
             return try {
                 file.inputStream().use { props.load(it) }
                 val map = props.entries.associate { (k, v) -> k.toString() to v.toString() }
-                LpLayoutModel.fromProperties(map, viewport)
+                LpLayoutModel.fromPropertiesForPack(map, packKey, viewport)
             } catch (_: Exception) {
                 LpLayoutModel.defaultState(packKey, viewport)
             }
         }
 
-        /** Persist the layout state (per-pack namespaced keys, O1 §7). */
+        /** Persist the layout state (per-pack namespaced keys, O1 §7).
+         *  O5: MERGE, never overwrite — the file holds one namespaced
+         *  state per pack, and a plain overwrite would destroy every
+         *  other pack's stored state on the first switch (D-O5-3 needs
+         *  per-pack memory). This pack's stale keys are dropped first
+         *  (a panel that stopped floating leaves floatXdp behind
+         *  otherwise); every other pack's keys survive untouched. The
+         *  top-level layout.packKey/paletteKey/zen are the last-saved
+         *  session values, as before. */
         fun saveLayoutState(state: LpLayoutState, file: File = LAYOUT_FILE): Boolean {
             val props = Properties()
+            if (file.isFile) {
+                runCatching { file.inputStream().use { props.load(it) } }
+            }
+            val prefix = "layout.pack.${state.packKey}."
+            props.keys.map { it.toString() }.filter { it.startsWith(prefix) }
+                .forEach { props.remove(it) }
             LpLayoutModel.toProperties(state).forEach { (k, v) -> props.setProperty(k, v) }
             return try {
                 file.outputStream().use { props.store(it, "Linkpoint PC docked-layout state — O1 §7 schema") }

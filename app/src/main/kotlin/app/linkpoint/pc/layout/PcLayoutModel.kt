@@ -858,12 +858,37 @@ object LpLayoutModel {
         }
     }
 
+    /** O5: load the NAMED pack's namespaced keys from a map that may
+     *  hold several packs (the layout file after the O5 merge-save).
+     *  Unlike [fromProperties] this never reads `layout.packKey` from
+     *  the map — the caller names the pack, so a switch into lcars
+     *  loads lcars' stored panels, not whatever pack was saved last
+     *  (the pre-O5 loader read the file's top-level packKey and the
+     *  pre-O5 save overwrote the file with one pack, so per-pack
+     *  memory did not exist — D-O5-3 was unimplementable until this
+     *  function + the merged save landed). Unknown key -> polished;
+     *  schemaVersion > 1 -> the named pack's defaults; never throws. */
+    fun fromPropertiesForPack(
+        map: Map<String, String>, packKey: String, viewport: LpViewport,
+        currentPaletteKey: String = "ink",
+    ): LpLayoutState {
+        return try {
+            fromPropertiesOrDefaults(map, viewport, currentPaletteKey, packKeyOverride = packKey)
+        } catch (_: Exception) {
+            defaultState(resolvedPackKey(packKey), viewport)
+        }
+    }
+
     private fun fromPropertiesOrDefaults(
         map: Map<String, String>, viewport: LpViewport, currentPaletteKey: String,
+        packKeyOverride: String? = null,
     ): LpLayoutState {
         val version = map["layout.schemaVersion"]?.toIntOrNull() ?: 1
-        if (version > 1) return defaultState(PcLayoutPacks.DEFAULT.key, viewport)
-        val packKey = resolvedPackKey(map["layout.packKey"] ?: PcLayoutPacks.DEFAULT.key)
+        // O5: the forced pack resolves first, so the > 1 fallback is
+        // that pack's defaults (not polished's) when a pack is named.
+        val packKey = packKeyOverride?.let { resolvedPackKey(it) }
+            ?: resolvedPackKey(map["layout.packKey"] ?: PcLayoutPacks.DEFAULT.key)
+        if (version > 1) return defaultState(packKey, viewport)
         val paletteKey = resolvedPaletteKey(map["layout.paletteKey"], currentPaletteKey)
         val zen = map["layout.zen"]?.toBooleanStrictOrNull() ?: false
         val geometry = geometryFor(packKey)

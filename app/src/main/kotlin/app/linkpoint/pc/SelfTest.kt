@@ -2380,6 +2380,7 @@ object SelfTest {
         runMirrorCycle120AssetUploadChecks()
         runO1LayoutModelChecks()
         runO2DockedWindowChecks()
+        runO5LayoutPackSwitchChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
@@ -17226,6 +17227,302 @@ object SelfTest {
 
         // V-O2-12: the whole vector set ran (c84 V20 pattern).
         o2("all 11 docked-window vectors ran", o2Run == 11)
+    }
+
+    private fun runO5LayoutPackSwitchChecks() {
+        var o5Run = 0
+        fun o5(name: String, ok: Boolean, detail: String = "") {
+            o5Run++
+            check("o5 layout pack switch V-O5-$o5Run: $name", ok, detail)
+        }
+        // ---- O5 layout-pack switcher (desktop-overhaul-scope.md §4
+        // item 5; spec hidden_files/o5-layout-pack-switcher-spec.md) —
+        // the in-app pack switch: switchPack (transition + theme +
+        // chrome, §3.1) + the header quick-switcher + the Settings
+        // combo extension. Model + adapter vectors run without a
+        // window (pure functions + the headless adapter, same guards
+        // as runO2); the two call-site halves Main.kt owns (the
+        // Settings handler branching on dockedWindow, the header
+        // combo) are asserted at the level the test can observe
+        // (V-O5-10) — the live-window proof is the Joe-run (O5-e).
+        val vp = LpViewport(1920, 1080)
+        val model = LpLayoutModel
+
+        fun o5Builders(): Map<String, () -> JComponent> =
+            (LpLayoutModel.REGISTRY.map { it.id } + listOf("chat.im", "asset_upload"))
+                .associateWith { id -> { JPanel().apply { name = id } } }
+        fun o5Window(
+            state: app.linkpoint.pc.layout.LpLayoutState,
+        ): PcDockedSessionWindow = PcDockedSessionWindow(
+            owner = null,
+            initialState = state,
+            panelBuilders = o5Builders(),
+            onStateChange = {},
+        )
+
+        // V-O5-1: switch loads the target pack's stored state (D-O5-3).
+        o5("switch loads the target pack's stored state: polished A (friends LEFT + inventory RIGHT) and lcars B (friends closed + map RIGHT) persist per pack; switch A->B yields B's open set, B->A yields A's",
+            run {
+                val tmp = File.createTempFile("o5-layout-", ".properties")
+                try {
+                    val a = model.defaultState("polished", vp)
+                        .let { model.openPanel(it, "inventory") }
+                        .let { model.movePanel(it, "inventory", LpDockSlot.RIGHT, 0) }
+                    val b = model.defaultState("lcars", vp)
+                        .let { model.closePanel(it, "friends") }
+                        .let { model.openPanel(it, "map") }
+                    val savedA = PcDockedSessionWindow.saveLayoutState(a, tmp)
+                    val savedB = PcDockedSessionWindow.saveLayoutState(b, tmp)
+                    val loadedA = PcDockedSessionWindow.loadLayoutState("polished", vp, tmp)
+                    val loadedB = PcDockedSessionWindow.loadLayoutState("lcars", vp, tmp)
+                    val w = o5Window(a)
+                    w.switchPack("lcars", file = tmp)
+                    val toB = w.state.panels.filter { it.value.open }.keys ==
+                        b.panels.filter { it.value.open }.keys
+                    w.switchPack("polished", file = tmp)
+                    val backA = w.state.panels.filter { it.value.open }.keys ==
+                        a.panels.filter { it.value.open }.keys
+                    savedA && savedB && loadedA == a && loadedB == b && toB && backA
+                } finally {
+                    tmp.delete()
+                }
+            })
+
+        // V-O5-2: first use is defaults (D-O5-4).
+        o5("first use is defaults: no stored state for metro -> switch yields defaultState(metro) exactly",
+            run {
+                val tmp = File.createTempFile("o5-layout-", ".properties")
+                try {
+                    val w = o5Window(model.defaultState("polished", vp))
+                    w.switchPack("metro", file = tmp)
+                    w.state == model.defaultState("metro", vp)
+                } finally {
+                    tmp.delete()
+                }
+            })
+
+        // V-O5-3: applyPack preserves the open set on the switch path
+        // (V-O1-8, referenced not duplicated — this asserts the switch
+        // path, with the corrected width: lcars rail 76 clamps up to
+        // the 240-dp minimum, so 320 -> 240, not 76 — C-O5-4).
+        o5("applyPack on the switch path: chat/friends/inventory/radar stay open across polished -> lcars, friends re-derives 320 -> 240 (clamped rail), chat bar stays 120",
+            run {
+                val s0 = model.defaultState("polished", vp)
+                    .let { model.openPanel(it, "inventory") }
+                val s1 = model.applyPack(s0, "lcars")
+                s1.packKey == "lcars" &&
+                    s1.panels["chat"]?.open == true &&
+                    s1.panels["friends"]?.open == true &&
+                    s1.panels["inventory"]?.open == true &&
+                    s1.panels["radar"]?.open == true &&
+                    s1.panels["friends"]?.widthDp == 240 &&
+                    s1.panels["chat"]?.heightDp == 120
+            })
+
+        // V-O5-4: unknown key -> polished, no throw (D-O5-6).
+        o5("unknown key -> polished, no throw: byKey('nope') is DEFAULT, resolvedPackKey('nope') is polished, a switch to 'nope' lands on polished defaults and validates empty",
+            run {
+                val tmp = File.createTempFile("o5-layout-", ".properties")
+                try {
+                    val w = o5Window(model.defaultState("lcars", vp))
+                    w.switchPack("nope", file = tmp)
+                    val junk = model.toProperties(model.defaultState("polished", vp)).toMutableMap()
+                    junk["layout.packKey"] = "nope"
+                    val loaded = model.fromPropertiesForPack(junk, "nope", vp)
+                    PcLayoutPacks.byKey("nope") == PcLayoutPacks.DEFAULT &&
+                        model.resolvedPackKey("nope") == "polished" &&
+                        w.state.packKey == "polished" &&
+                        model.validate(w.state).isEmpty() &&
+                        loaded.packKey == "polished" &&
+                        model.validate(loaded).isEmpty()
+                } finally {
+                    tmp.delete()
+                }
+            })
+
+        // V-O5-5: palette unchanged across switch (D-O5-7) + WCAG.
+        o5("palette unchanged across switch: paletteKey identical for every ordered pack pair (model level); PcTheme.resolve with the same palette + new pack still passes the WCAG floors on every token (24 palettes x 6 packs)",
+            run {
+                val pairsOk = PcLayoutPacks.ALL.flatMap { from ->
+                    PcLayoutPacks.ALL.filter { it.key != from.key }.map { to ->
+                        model.applyPack(
+                            model.defaultState(from.key, vp).copy(paletteKey = "lcars"),
+                            to.key,
+                        ).paletteKey == "lcars"
+                    }
+                }.all { it }
+                val wcagOk = PcPalettes.ALL.all { pal ->
+                    PcLayoutPacks.ALL.all { lay ->
+                        val c = PcTheme.resolve(pal, lay)
+                        PcColorContrast.contrastRatio(c.ink, c.bg) >= 4.5 &&
+                            PcColorContrast.contrastRatio(c.ink2, c.bg) >= 4.5 &&
+                            PcColorContrast.contrastRatio(c.ink, c.surf) >= 4.5 &&
+                            PcColorContrast.contrastRatio(c.ink2, c.surf) >= 4.5 &&
+                            listOf(c.pri, c.sec, c.sec2, c.ok, c.warn, c.info, c.bdg)
+                                .all { PcColorContrast.contrastRatio(it, c.bg) >= 3.0 }
+                    }
+                }
+                pairsOk && wcagOk
+            })
+
+        // V-O5-6: Zen composition (D-O5-9).
+        o5("Zen composition: Zen on + switch polished -> lcars keeps zen on with no visible panel and the stored pack lcars; Zen off shows the lcars geometry, byte-identical to the stored lcars state",
+            run {
+                val tmp = File.createTempFile("o5-layout-", ".properties")
+                try {
+                    val b = model.defaultState("lcars", vp)
+                    PcDockedSessionWindow.saveLayoutState(b, tmp)
+                    val w = o5Window(model.setZen(model.defaultState("polished", vp), true))
+                    w.switchPack("lcars", file = tmp)
+                    val zenOn = w.state.zen && w.state.packKey == "lcars" &&
+                        model.visiblePanels(w.state).isEmpty()
+                    w.toggleZen()
+                    val zenOff = !w.state.zen && w.state == b
+                    zenOn && zenOff
+                } finally {
+                    tmp.delete()
+                }
+            })
+
+        // V-O5-7: persistence round-trip across two switches (D-O5-3).
+        o5("persistence round-trip across two switches: A -> B -> A restores A's stored state byte-identical (merged file + merged map; namespaced keys do not collide)",
+            run {
+                val tmp = File.createTempFile("o5-layout-", ".properties")
+                try {
+                    val a = model.defaultState("polished", vp)
+                        .let { model.openPanel(it, "inventory") }
+                        .let { model.floatPanel(it, "teleport", LpRect(50, 60, 480, 360)) }
+                        .let { model.minimisePanel(it, "friends") }
+                        .let { model.closePanel(it, "radar") }
+                    val b = model.defaultState("lcars", vp)
+                        .let { model.closePanel(it, "friends") }
+                        .let { model.openPanel(it, "map") }
+                    PcDockedSessionWindow.saveLayoutState(a, tmp)
+                    PcDockedSessionWindow.saveLayoutState(b, tmp)
+                    val fileA = PcDockedSessionWindow.loadLayoutState("polished", vp, tmp)
+                    val fileB = PcDockedSessionWindow.loadLayoutState("lcars", vp, tmp)
+                    val merged = model.toProperties(a) + model.toProperties(b)
+                    val mapA = model.fromPropertiesForPack(merged, "polished", vp)
+                    val mapB = model.fromPropertiesForPack(merged, "lcars", vp)
+                    fileA == a && fileB == b && mapA == a && mapB == b
+                } finally {
+                    tmp.delete()
+                }
+            })
+
+        // V-O5-8: floating re-clamp on the switch path (O1 V-O1-13
+        // rule, asserted on the switch path — the unclamped rects are
+        // written into the file directly, because the model clamps on
+        // float; there is NO sideDockMaxWidthDp shrink — C-O5-6).
+        o5("floating re-clamp on the switch path: a stored lcars teleport rect half off-viewport pulls fully inside on switch, and an oversize rect shrinks to the viewport",
+            run {
+                val tmp = File.createTempFile("o5-layout-", ".properties")
+                try {
+                    fun writeRaw(floatX: Int, floatY: Int, floatW: Int, floatH: Int) {
+                        val raw = model.toProperties(
+                            model.defaultState("lcars", vp)
+                                .let { model.floatPanel(it, "teleport", LpRect(100, 100, 480, 360)) },
+                        ).toMutableMap()
+                        raw["layout.pack.lcars.panel.teleport.floatXdp"] = floatX.toString()
+                        raw["layout.pack.lcars.panel.teleport.floatYdp"] = floatY.toString()
+                        raw["layout.pack.lcars.panel.teleport.floatWidthDp"] = floatW.toString()
+                        raw["layout.pack.lcars.panel.teleport.floatHeightDp"] = floatH.toString()
+                        val props = java.util.Properties()
+                        raw.forEach { (k, v) -> props.setProperty(k, v) }
+                        tmp.outputStream().use { props.store(it, null) }
+                    }
+                    writeRaw(1800, 900, 600, 400)
+                    val w = o5Window(model.defaultState("polished", vp))
+                    w.switchPack("lcars", file = tmp)
+                    val pulled = w.state.panels["teleport"]?.floatRectDp == LpRect(1320, 680, 600, 400)
+                    writeRaw(-100, -50, 2500, 1400)
+                    w.switchPack("polished", file = tmp)
+                    w.switchPack("lcars", file = tmp)
+                    val shrunk = w.state.panels["teleport"]?.floatRectDp == LpRect(0, 0, 1920, 1080)
+                    pulled && shrunk
+                } finally {
+                    tmp.delete()
+                }
+            })
+
+        // V-O5-9: narrow viewport switch (O1 V-O1-12 rule, asserted on
+        // the switch path).
+        o5("narrow viewport switch: 700-dp viewport, switch into lcars -> side docks at the 240-dp minimum, radar FLOATING, nothing clipped",
+            run {
+                val narrow = LpViewport(700, 1080)
+                val tmp = File.createTempFile("o5-layout-", ".properties")
+                try {
+                    val w = o5Window(model.defaultState("polished", narrow))
+                    w.switchPack("lcars", file = tmp)
+                    val expected = model.defaultState("lcars", narrow)
+                    w.state == expected &&
+                        w.state.panels["friends"]?.widthDp == 240 &&
+                        w.state.panels["radar"]?.slot == LpDockSlot.FLOATING
+                } finally {
+                    tmp.delete()
+                }
+            })
+
+        // V-O5-10: tabbed-window switch is theme-only (spec §6). The
+        // geometry call needs a window (Main.kt branches on
+        // dockedWindow != null); the test pins the observable halves:
+        // a theme apply changes PcTheme.layout and persists the key,
+        // and leaves a live docked window's layout state untouched.
+        o5("tabbed-window switch is theme-only: applying a new pack's theme with no docked window changes PcTheme.layout and persists the key, and leaves a live docked window's layout state untouched",
+            run {
+                val before = PcTheme.layout.key
+                val w = o5Window(model.defaultState("polished", vp))
+                val stateBefore = w.state
+                PcTheme.apply("ink", "lcars")
+                val themeSwitched = PcTheme.layout.key == "lcars"
+                val untouched = w.state == stateBefore
+                val keyRoundTrips = run {
+                    val props = AppConfig().copy(layoutKey = "lcars").toProperties()
+                    AppConfig.fromProperties(props).layoutKey == "lcars"
+                }
+                PcTheme.apply("ink", before)
+                themeSwitched && untouched && keyRoundTrips
+            })
+
+        // V-O5-11: navChrome table completeness (spec §4.2).
+        o5("navChrome table completeness: every pack in ALL maps to a distinct chrome placement; the mapping is keyed by navChrome, not pack key (a synthetic TOP_PIVOT pack lands in the top strip)",
+            run {
+                val w = o5Window(model.defaultState("polished", vp))
+                val placements = PcLayoutPacks.ALL.map { w.chromePlacementFor(it) }
+                val synthetic = PcLayoutPack(
+                    "synthetic", "Synthetic", "test pack", PcNavChrome.TOP_PIVOT,
+                    0, 0, 0, 0, false, false, "SansSerif", "SansSerif", 12, 0f,
+                )
+                placements.toSet().size == PcNavChrome.entries.size &&
+                    placements.toSet() == PcNavChrome.entries.toSet() &&
+                    w.chromePlacementFor(PcLayoutPacks.METRO) == PcNavChrome.TOP_PIVOT &&
+                    w.chromePlacementFor(synthetic) == PcNavChrome.TOP_PIVOT
+            })
+
+        // V-O5-12: corrupt target-pack state fails open (O1 V-O1-7,
+        // asserted for the forced loader with the named pack).
+        o5("corrupt target-pack state fails open: schemaVersion 99 loads the named pack's defaults; unknown slot/id/negative size fall back per-panel and validate stays empty",
+            run {
+                val future = mutableMapOf<String, String>()
+                future["layout.schemaVersion"] = "99"
+                future["layout.packKey"] = "nope"
+                future["layout.pack.bad.panel.open"] = "maybe"
+                val loaded99 = model.fromPropertiesForPack(future, "lcars", vp)
+                val junk = model.toProperties(model.defaultState("lcars", vp)).toMutableMap()
+                junk["layout.pack.lcars.panel.friends.slot"] = "SIDEWAYS"
+                junk["layout.pack.lcars.panel.friends.widthDp"] = "-50"
+                junk["layout.pack.lcars.panel.ghost_panel.open"] = "true"
+                junk["layout.pack.lcars.panel.radar.slot"] = "BASE"
+                val loaded = model.fromPropertiesForPack(junk, "lcars", vp)
+                loaded99 == model.defaultState("lcars", vp) &&
+                    model.validate(loaded).isEmpty() &&
+                    loaded.panels["friends"]?.slot == LpDockSlot.LEFT &&
+                    loaded.panels["ghost_panel"] == null &&
+                    loaded.panels["radar"]?.slot == LpDockSlot.RIGHT
+            })
+
+        // V-O5-13: the whole vector set ran (c84 V20 pattern).
+        o5("all 12 layout-pack-switch vectors ran", o5Run == 12)
     }
 
     private fun runMirrorCycle115PresetGroupChecks() {
