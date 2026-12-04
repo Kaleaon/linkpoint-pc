@@ -223,6 +223,12 @@ data class AppConfig(
     // and does not decide it.
     val updateLastCheckMs: Long = 0,
     val updateSkippedTag: String = "",
+    // O6 (pass 2): the pending-update attempt counter — which version
+    // is mid-verification and how many launches it has had without
+    // writing its first-run marker. Stamped early in main() (before
+    // any window), read at login show by the rollback evaluation.
+    val updatePendingVersion: String = "",
+    val updateAttempts: Int = 0,
     // TPV compliance (mirror cycle 110 — Android 41e8d244): the grid
     // keys whose Terms of Service the user has actually been shown on
     // the login screen and explicitly accepted. Login may proceed for a
@@ -444,6 +450,8 @@ data class AppConfig(
         p.setProperty("cacheLocationExternal", cacheLocationExternal.toString())
         p.setProperty("updateLastCheckMs", updateLastCheckMs.toString())
         p.setProperty("updateSkippedTag", updateSkippedTag)
+        p.setProperty("updatePendingVersion", updatePendingVersion)
+        p.setProperty("updateAttempts", updateAttempts.toString())
         p.setProperty("tosAcceptedGrids", tosAcceptedGrids.filter { it.isNotBlank() }.joinToString(","))
         p.setProperty("max_drawn_objects", PcRenderOptimization.clampMaxObjects(maxDrawnObjects).toString())
         p.setProperty("dynamic_resolution_enabled", dynamicResolutionEnabled.toString())
@@ -541,6 +549,8 @@ data class AppConfig(
             cacheLocationExternal = p.getProperty("cacheLocationExternal", "false") == "true",
             updateLastCheckMs = (p.getProperty("updateLastCheckMs", "0")?.toLongOrNull() ?: 0).coerceAtLeast(0),
             updateSkippedTag = p.getProperty("updateSkippedTag", ""),
+            updatePendingVersion = p.getProperty("updatePendingVersion", ""),
+            updateAttempts = p.getProperty("updateAttempts", "0").toIntOrNull() ?: 0,
             tosAcceptedGrids = p.getProperty("tosAcceptedGrids", "")
                 .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
             maxDrawnObjects = PcRenderOptimization.clampMaxObjects(

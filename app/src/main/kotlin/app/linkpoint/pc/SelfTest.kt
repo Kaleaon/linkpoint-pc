@@ -17618,7 +17618,7 @@ object SelfTest {
     // font scaling, O4 launcher migrations. Pure logic throughout —
     // no windows shown, no network.
 
-    // O6 pass 2: first-run marker, kept-copy retention, rollback decision.
+    // O6 pass 2: first-run marker, backup-based rollback, attempt counter.
     private fun runO6Pass2Checks() {
         var o6Run = 0
         fun o6(name: String, ok: Boolean, detail: String = "") {
@@ -17644,16 +17644,51 @@ object SelfTest {
                     before && after && read && PcPendingUpdate.read(dir) == null
                 } finally { dir.deleteRecursively() }
             })
-        o6("apply script: with a new version it keeps the zip as the previous copy and writes the pending record; the 3-arg form keeps the zip too (retention is unconditional)",
+        o6("apply script: backs up the shipped rows to update-rollback BEFORE the swap and aborts+relaunches the old version if the backup fails; keeps the zip and writes the pending record",
             run {
-                val withVersion = Updater.applyScriptText(4242, "update-staging", "linkpoint-update-6.0.6.zip", "6.0.6")
-                val plain = Updater.applyScriptText(4242, "update-staging", "linkpoint-update-6.0.6.zip")
-                withVersion.contains("move /Y \"linkpoint-update-6.0.6.zip\" \"linkpoint-previous-update.zip\"") &&
-                    withVersion.contains("echo 6.0.6> \"linkpoint-pending-update.txt\"") &&
-                    !withVersion.contains("del /F /Q \"linkpoint-update-6.0.6.zip\"") &&
-                    plain.contains("linkpoint-previous-update.zip")
+                val script = Updater.applyScriptText(4242, "update-staging", "linkpoint-update-6.0.6.zip", "6.0.6")
+                val backupAt = script.indexOf("robocopy")
+                val copyAt = script.indexOf("xcopy /E /Y")
+                backupAt >= 0 && copyAt > backupAt &&
+                    script.contains("robocopy \".\" \"update-rollback\" LinkpointPC.exe LinkpointPC.bat README.txt") &&
+                    script.contains("if %ERRORLEVEL% GEQ 8 goto backupfailed") &&
+                    script.contains("backup FAILED - update NOT applied") &&
+                    script.contains("move /Y \"linkpoint-update-6.0.6.zip\" \"linkpoint-previous-update.zip\"") &&
+                    script.contains("echo 6.0.6> \"linkpoint-pending-update.txt\"") &&
+                    !script.contains("del /F /Q \"linkpoint-update-6.0.6.zip\"")
             })
-        o6("all 4 o6 pass-2 vectors ran", o6Run == 4)
+        o6("rollback script: waits on the exact PID, restores update-rollback with the retry pin, clears the pending record - and has NO backup step and NO zip move (it must never overwrite the good copy)",
+            run {
+                val script = rollbackScriptText(4242, "update-rollback")
+                script.contains("PID=4242") &&
+                    script.contains("xcopy /E /Y \"update-rollback\\*\" \".\"") &&
+                    script.contains("if %TRIES% GEQ 5 goto copyfailed") &&
+                    script.contains("del /F /Q \"linkpoint-pending-update.txt\"") &&
+                    !script.contains("robocopy") && !script.contains("move /Y")
+            })
+        o6("attempt counter: stamps only an unverified launch OF the pending version, increments per launch, and leaves other states untouched",
+            run {
+                val dir = java.io.File.createTempFile("o6-attempts-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    AtomicFiles.writeText(java.io.File(dir, PcPendingUpdate.FILE_NAME), LINKPOINT_PC_VERSION + "\n")
+                    val first = PcUpdateAttempts.stamp(dir, AppConfig())
+                    val second = PcUpdateAttempts.stamp(dir, first)
+                    val other = PcUpdateAttempts.stamp(dir, AppConfig(updatePendingVersion = "0.0.0", updateAttempts = 9))
+                    // A config tracking a DIFFERENT pending version starts a fresh count for this one.
+                    PcFirstRunMarker.write(dir, LINKPOINT_PC_VERSION)
+                    val verified = PcUpdateAttempts.stamp(dir, second)
+                    first.updateAttempts == 1 && first.updatePendingVersion == LINKPOINT_PC_VERSION &&
+                        second.updateAttempts == 2 &&
+                        other.updateAttempts == 1 && other.updatePendingVersion == LINKPOINT_PC_VERSION &&
+                        verified.updateAttempts == 2
+                } finally { dir.deleteRecursively() }
+            })
+        o6("exe header + payload audit (V-O6-4/V-O6-8): MZ passes, an HTML error page and a short buffer fail; a payload naming state rows or a chat-history dir is flagged, shipped rows are clean",
+            isExeHeader(byteArrayOf('M'.code.toByte(), 'Z'.code.toByte(), 0x50)) &&
+                !isExeHeader("<html>".toByteArray()) && !isExeHeader(byteArrayOf('M'.code.toByte())) &&
+                payloadStateViolations(listOf("LinkpointPC.exe", "app/linkpoint-pc.jar", "runtime/bin/server/libjvm.so")).isEmpty() &&
+                payloadStateViolations(listOf("linkpoint-pc.properties", "x/linkpoint-pc.log", "chat-history-alice/log.txt")).size == 3)
+        o6("all 7 o6 pass-2 vectors ran", o6Run == 7)
     }
 
     private fun runPass2Checks() {

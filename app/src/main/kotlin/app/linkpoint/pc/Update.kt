@@ -284,7 +284,22 @@ object Updater {
         appendLine("echo [%DATE% %TIME%] apply-update: PID %PID% still running after %WAITS% seconds - update NOT applied, staging kept >> \"%LOG%\"")
         appendLine("goto end")
         appendLine(":apply")
-        appendLine("echo [%DATE% %TIME%] apply-update: PID %PID% exited after %WAITS% seconds; copying the staged update >> \"%LOG%\"")
+        appendLine("echo [%DATE% %TIME%] apply-update: PID %PID% exited after %WAITS% seconds; backing up the current install >> \"%LOG%\"")
+        // O6 rollback backup (pass 2, audit correction): BEFORE the
+        // swap, copy the CURRENT shipped rows (spec S7 YES rows) into
+        // update-rollback/. The rollback source is this backup of the
+        // OLD files - the staged tree and the downloaded zip are the
+        // NEW version and can never roll anything back. A failed
+        // backup aborts the update with the old install untouched and
+        // relaunched (P4: a failed update leaves a working viewer).
+        appendLine("if exist \"${PcPendingUpdate.BACKUP_DIR_NAME}\" rmdir /S /Q \"${PcPendingUpdate.BACKUP_DIR_NAME}\"")
+        appendLine("robocopy \".\" \"${PcPendingUpdate.BACKUP_DIR_NAME}\" LinkpointPC.exe LinkpointPC.bat README.txt /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >> \"%LOG%\" 2>&1")
+        appendLine("if %ERRORLEVEL% GEQ 8 goto backupfailed")
+        appendLine("if exist \"app\" robocopy \"app\" \"${PcPendingUpdate.BACKUP_DIR_NAME}\\app\" /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >> \"%LOG%\" 2>&1")
+        appendLine("if %ERRORLEVEL% GEQ 8 goto backupfailed")
+        appendLine("if exist \"runtime\" robocopy \"runtime\" \"${PcPendingUpdate.BACKUP_DIR_NAME}\\runtime\" /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >> \"%LOG%\" 2>&1")
+        appendLine("if %ERRORLEVEL% GEQ 8 goto backupfailed")
+        appendLine("echo [%DATE% %TIME%] apply-update: backup complete; copying the staged update >> \"%LOG%\"")
         appendLine("set /a TRIES=0")
         appendLine(":copyloop")
         appendLine("set /a TRIES+=1")
@@ -297,13 +312,19 @@ object Updater {
         appendLine(":copyfailed")
         appendLine("echo [%DATE% %TIME%] apply-update: xcopy FAILED after %TRIES% attempts - update NOT applied, staging kept for inspection >> \"%LOG%\"")
         appendLine("goto end")
+        appendLine("goto end")
+        appendLine(":backupfailed")
+        appendLine("echo [%DATE% %TIME%] apply-update: backup FAILED - update NOT applied, current version untouched, staging kept for inspection >> \"%LOG%\"")
+        appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\")")
+        appendLine("goto end")
         appendLine(":copied")
         appendLine("echo [%DATE% %TIME%] apply-update: copy complete on attempt %TRIES%; cleaning up and relaunching >> \"%LOG%\"")
         appendLine("rmdir /S /Q \"$stagingDirName\"")
-        // O6 (D-O6-6, pass 2): the downloaded zip is KEPT, not
-        // deleted — it becomes the previous version's staged artifact
-        // (linkpoint-previous-update.zip) until the new version's
-        // first successful launch writes its first-run marker. The
+        // O6 (D-O6-6, pass 2): the downloaded zip is KEPT under a
+        // fixed name (linkpoint-previous-update.zip) for inspection /
+        // manual repair until the new version verifies itself; it is
+        // NOT the rollback source (it IS the new version) - rollback
+        // restores the update-rollback/ backup taken above. The
         // pending-update file names the version that must verify
         // itself; PcUpdateController.handleFirstRunAndRollback owns
         // the marker/rollback decisions on the next launches.
@@ -490,6 +511,10 @@ class PcUpdateController(
         val choice = JOptionPane.showOptionDialog(
             owner,
             "Linkpoint ${release.tag} is ready to install. You're on $LINKPOINT_PC_VERSION.\n" +
+                (release.zip?.let { zip ->
+                    "Download: ${zip.name}" +
+                        (if (zip.sizeBytes > 0) " (${zip.sizeBytes / (1024 * 1024)} MB)" else "") + ".\n"
+                } ?: "") +
                 "The new build downloads from the project's GitHub releases and installs over this one — your settings are kept.",
             "Update available", JOptionPane.DEFAULT_OPTION, JOptionPane.INFORMATION_MESSAGE,
             null, options, options[0],
@@ -539,75 +564,88 @@ class PcUpdateController(
             PcFirstRunMarker.write(dir, LINKPOINT_PC_VERSION)
             return
         }
-        val verified = PcFirstRunMarker.isVerified(dir, pending)
-        when (rollbackDecision(LINKPOINT_PC_VERSION, pending, verified)) {
+        val verifiedAtEntry = PcFirstRunMarker.isVerified(dir, pending)
+        val backupDir = File(dir, PcPendingUpdate.BACKUP_DIR_NAME)
+        when (rollbackDecision(LINKPOINT_PC_VERSION, pending, verifiedAtEntry)) {
             PcRollbackDecision.VERIFY -> {
+                // Audit predicate (V-O6-7): the offer comes only on a
+                // REPEAT unverified launch - attempts >= 2 stamped in
+                // main() before any window - never pre-empting the
+                // first launch, and only when a rollback source (the
+                // update-rollback/ backup of the previous version)
+                // actually exists.
+                val cfg = getConfig()
+                val attempts = if (cfg.updatePendingVersion == pending) cfg.updateAttempts else 0
+                if (!verifiedAtEntry && attempts >= 2 && backupDir.isDirectory) {
+                    val choice = JOptionPane.showOptionDialog(
+                        owner,
+                        "Linkpoint $pending has started $attempts times without a verified launch.\n" +
+                            "Roll back to the previous version (kept in ${PcPendingUpdate.BACKUP_DIR_NAME}), or keep starting $pending?",
+                        "Update did not start cleanly", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE,
+                        null, arrayOf("Roll back", "Keep starting $pending"), "Keep starting $pending",
+                    )
+                    if (choice == JOptionPane.YES_OPTION) {
+                        rollbackToBackup(owner, dir, backupDir)
+                        return
+                    }
+                    AppLog.info("update $pending: rollback offered at attempt $attempts and declined; verifying this launch")
+                }
                 PcFirstRunMarker.write(dir, pending)
                 PcPendingUpdate.clear(dir)
                 File(dir, PcPendingUpdate.KEPT_ZIP_NAME).delete()
-                AppLog.info("update $pending verified on first run; kept previous copy released")
+                backupDir.deleteRecursively()
+                saveConfig(cfg.copy(updatePendingVersion = "", updateAttempts = 0))
+                AppLog.info("update $pending verified on first run; kept copy and rollback backup released")
             }
             PcRollbackDecision.OFFER_ROLLBACK -> {
-                val kept = File(dir, PcPendingUpdate.KEPT_ZIP_NAME)
-                AppLog.info("update $pending never verified; running $LINKPOINT_PC_VERSION with its kept copy ${if (kept.isFile) "present" else "MISSING"}")
-                if (!kept.isFile) {
+                AppLog.info("update $pending never verified; running $LINKPOINT_PC_VERSION, rollback backup ${if (backupDir.isDirectory) "present" else "MISSING"}")
+                if (!backupDir.isDirectory) {
+                    // No rollback source exists (the backup is the only
+                    // faithful source - the kept zip IS the unverified
+                    // version). Clear the record rather than offer a
+                    // rollback that cannot restore anything.
                     PcPendingUpdate.clear(dir)
                     return
                 }
                 val choice = JOptionPane.showOptionDialog(
                     owner,
                     "Linkpoint $pending was installed but never started cleanly.\n" +
-                        "You are running $LINKPOINT_PC_VERSION. Roll back to the kept copy of the previous version?",
+                        "You are running $LINKPOINT_PC_VERSION. Restore the kept previous version?",
                     "Update did not start", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE,
-                    null, arrayOf("Roll back", "Keep current"), "Keep current",
+                    null, arrayOf("Restore previous version", "Keep current"), "Keep current",
                 )
                 if (choice == JOptionPane.YES_OPTION) {
-                    rollbackToKeptCopy(owner, dir, kept)
+                    rollbackToBackup(owner, dir, backupDir)
                 } else {
                     PcPendingUpdate.clear(dir)
-                    AppLog.info("rollback declined by the user; pending-update record cleared, kept copy left in place")
+                    AppLog.info("rollback declined by the user; pending-update record cleared, backup left in place")
                 }
             }
             PcRollbackDecision.NONE -> Unit
         }
     }
 
-    /** Re-apply the kept previous zip through the same handover as an update. */
-    private fun rollbackToKeptCopy(owner: java.awt.Component?, dir: File, keptZip: File) {
-        val stagingDir = File(dir, "update-staging")
-        Thread {
-            val ok = Updater.extractZip(keptZip, stagingDir)
-            SwingUtilities.invokeLater {
-                if (!ok) {
-                    JOptionPane.showMessageDialog(
-                        owner,
-                        "The kept copy could not be unpacked — nothing was changed. See linkpoint-pc.log.",
-                        "Rollback failed", JOptionPane.ERROR_MESSAGE,
-                    )
-                    return@invokeLater
-                }
-                val script = File(dir, "apply-update.bat")
-                AtomicFiles.writeText(script, Updater.applyScriptText(ProcessHandle.current().pid(), stagingDir.name, keptZip.name))
-                val launched = try {
-                    ProcessBuilder("cmd", "/c", "apply-update.bat").directory(dir).start()
-                    true
-                } catch (e: Exception) {
-                    AppLog.error("rollback: apply-update.bat could not be launched", e)
-                    false
-                }
-                if (launched) {
-                    PcPendingUpdate.clear(dir)
-                    AppLog.info("rollback to the kept copy launched; exiting so it can swap the files")
-                    kotlin.system.exitProcess(0)
-                } else {
-                    JOptionPane.showMessageDialog(
-                        owner,
-                        "The rollback script could not be started — nothing was changed.",
-                        "Rollback not applied", JOptionPane.ERROR_MESSAGE,
-                    )
-                }
-            }
-        }.apply { isDaemon = true; name = "linkpoint-update-rollback" }.start()
+    /** Hand the restore of the update-rollback/ backup to its script and exit. */
+    private fun rollbackToBackup(owner: java.awt.Component?, dir: File, backupDir: File) {
+        val script = File(dir, "apply-update.bat")
+        AtomicFiles.writeText(script, rollbackScriptText(ProcessHandle.current().pid(), backupDir.name))
+        val launched = try {
+            ProcessBuilder("cmd", "/c", "apply-update.bat").directory(dir).start()
+            true
+        } catch (e: Exception) {
+            AppLog.error("rollback: apply-update.bat could not be launched", e)
+            false
+        }
+        if (launched) {
+            AppLog.info("rollback to the kept previous version launched; exiting so it can restore the files")
+            kotlin.system.exitProcess(0)
+        } else {
+            JOptionPane.showMessageDialog(
+                owner,
+                "The rollback script could not be started — nothing was changed.",
+                "Rollback not applied", JOptionPane.ERROR_MESSAGE,
+            )
+        }
     }
 
     fun downloadRelease(owner: java.awt.Component?, release: PcReleaseInfo) {
@@ -639,6 +677,56 @@ class PcUpdateController(
         )
     }
 }
+
+    /**
+     * The rollback handover script (O6 pass 2): same wait/copy/relaunch
+     * pins as [applyScriptText], restoring the update-rollback/ backup
+     * of the PREVIOUS version over the install root. Deliberately has
+     * NO backup step (backing up here would overwrite the good copy
+     * with the broken version) and NO zip handling; it clears the
+     * pending-update record so the restored version starts clean.
+     */
+    fun rollbackScriptText(pid: Long, backupDirName: String): String = buildString {
+        appendLine("@echo off")
+        appendLine("setlocal")
+        appendLine("cd /d \"%~dp0\"")
+        appendLine("set PID=$pid")
+        appendLine("set LOG=update-apply.log")
+        appendLine("echo [%DATE% %TIME%] rollback: waiting for PID %PID% to exit >> \"%LOG%\"")
+        appendLine("set /a WAITS=0")
+        appendLine(":waitloop")
+        appendLine("tasklist /FI \"PID eq %PID%\" /NH 2>nul | findstr /C:\" %PID% \" >nul")
+        appendLine("if errorlevel 1 goto apply")
+        appendLine("set /a WAITS+=1")
+        appendLine("if %WAITS% GEQ 120 goto giveup")
+        appendLine("timeout /t 1 /nobreak >nul")
+        appendLine("goto waitloop")
+        appendLine(":giveup")
+        appendLine("echo [%DATE% %TIME%] rollback: PID %PID% still running after %WAITS% seconds - rollback NOT applied, backup kept >> \"%LOG%\"")
+        appendLine("goto end")
+        appendLine(":apply")
+        appendLine("echo [%DATE% %TIME%] rollback: PID %PID% exited; restoring the kept previous version >> \"%LOG%\"")
+        appendLine("set /a TRIES=0")
+        appendLine(":copyloop")
+        appendLine("set /a TRIES+=1")
+        appendLine("xcopy /E /Y \"$backupDirName\\*\" \".\" >> \"%LOG%\" 2>&1")
+        appendLine("if not errorlevel 1 goto copied")
+        appendLine("echo [%DATE% %TIME%] rollback: xcopy attempt %TRIES% failed >> \"%LOG%\"")
+        appendLine("if %TRIES% GEQ 5 goto copyfailed")
+        appendLine("timeout /t 2 /nobreak >nul")
+        appendLine("goto copyloop")
+        appendLine(":copyfailed")
+        appendLine("echo [%DATE% %TIME%] rollback: xcopy FAILED after %TRIES% attempts - rollback NOT applied, backup kept for inspection >> \"%LOG%\"")
+        appendLine("goto end")
+        appendLine(":copied")
+        appendLine("echo [%DATE% %TIME%] rollback: restore complete on attempt %TRIES%; cleaning up and relaunching >> \"%LOG%\"")
+        appendLine("del /F /Q \"${PcPendingUpdate.FILE_NAME}\" 2>nul")
+        appendLine("rmdir /S /Q \"$backupDirName\"")
+        appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\")")
+        appendLine("echo [%DATE% %TIME%] rollback: previous version restored and relaunched >> \"%LOG%\"")
+        appendLine("del \"%~f0\"")
+        appendLine(":end")
+    }
 
 /**
  * Download [info], verify it, and hand the swap to the apply script.
@@ -782,8 +870,10 @@ object PcFirstRunMarker {
 /** The pending-update record the apply script leaves for the new version. */
 object PcPendingUpdate {
     const val FILE_NAME: String = "linkpoint-pending-update.txt"
-    /** The kept previous version's staged artifact (one extra zip, ~the release size). */
+    /** The kept downloaded zip (the NEW version's artifact, kept for inspection). */
     const val KEPT_ZIP_NAME: String = "linkpoint-previous-update.zip"
+    /** The apply script's backup of the PREVIOUS version's shipped files - the rollback source. */
+    const val BACKUP_DIR_NAME: String = "update-rollback"
 
     fun read(dir: File): String? =
         runCatching { File(dir, FILE_NAME).takeIf { it.isFile }?.readText()?.trim()?.ifBlank { null } }
@@ -809,4 +899,51 @@ fun rollbackDecision(runningVersion: String, pendingVersion: String?, pendingVer
         pendingVersion == runningVersion -> PcRollbackDecision.VERIFY
         pendingVerified -> PcRollbackDecision.NONE
         else -> PcRollbackDecision.OFFER_ROLLBACK
+    }
+
+/**
+ * The pending-update attempt counter (O6 pass 2, audit L6). Stamped
+ * EARLY - in main(), before any window exists - so launches that die
+ * before the login window still count. A launch counts when the
+ * pending record names the running version and its first-run marker
+ * is absent. Persisted through AppConfig (updatePendingVersion /
+ * updateAttempts keys in linkpoint-pc.properties, itself a NEVER row
+ * the updater cannot overwrite).
+ */
+object PcUpdateAttempts {
+    fun stamp(dir: File, config: AppConfig): AppConfig {
+        val pending = PcPendingUpdate.read(dir) ?: return config
+        if (pending != LINKPOINT_PC_VERSION) return config
+        if (PcFirstRunMarker.isVerified(dir, pending)) return config
+        val attempts = if (config.updatePendingVersion == pending) config.updateAttempts + 1 else 1
+        val updated = config.copy(updatePendingVersion = pending, updateAttempts = attempts)
+        updated.save()
+        AppLog.info("update $pending: unverified launch attempt $attempts")
+        return updated
+    }
+
+}
+
+/** V-O6-4 (spec S4.2 rule 4): a downloaded .exe must start with the MZ header. */
+fun isExeHeader(bytes: ByteArray): Boolean =
+    bytes.size >= 2 && bytes[0] == 'M'.code.toByte() && bytes[1] == 'Z'.code.toByte()
+
+/**
+ * V-O6-8 (spec S7, R-O6-1): the state rows a release payload must
+ * NEVER contain. The audit is a pure function over the payload's file
+ * list so the selftest can pin it today; binding it to the real zip
+ * listing from the release runner is the Windows-gated half (W2).
+ */
+val UPDATE_STATE_NEVER_ROWS: List<String> = listOf(
+    "linkpoint-pc.properties",
+    "linkpoint-layout.properties",
+    "linkpoint-pc.log",
+    "update-apply.log",
+)
+
+fun payloadStateViolations(payloadNames: Collection<String>): List<String> =
+    payloadNames.filter { name ->
+        val segments = name.lowercase().split('/', '\\')
+        segments.any { it in UPDATE_STATE_NEVER_ROWS } ||
+            segments.any { it.startsWith("chat-history-") }
     }

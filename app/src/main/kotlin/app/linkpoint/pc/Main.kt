@@ -246,6 +246,13 @@ fun main(args: Array<String>) {
     // window itself is themed — Android does the same (its theme wraps
     // the login screen). Defaults: palette "ink", layout "polished".
     val startupConfig = AppConfig.load()
+    // O6 (pass 2): stamp the pending-update attempt counter NOW -
+    // before any window exists - so a launch that dies before login
+    // still counts toward the rollback offer (audit L6). No-op unless
+    // an update is mid-verification.
+    runCatching {
+        PcUpdateAttempts.stamp(java.io.File(System.getProperty("user.dir") ?: "."), startupConfig)
+    }
     PcTheme.apply(startupConfig.paletteKey, startupConfig.layoutKey)
     // Streaming cache (mirror cycle 75, C3): build the manager from the
     // stored prefs and wrap the HTTP client — every consumer below
