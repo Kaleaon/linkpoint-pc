@@ -12,27 +12,25 @@ package app.linkpoint.pc
  * (D112-1): same constants, same coercions, same channel scales, same
  * eta — no bridge adaptation was needed, the function is pure.
  *
- * Scope: the trunk has NO screen sample and no render-target pass
- * (no RenderTarget / readPixels anywhere in app/ or core/ — the only
- * SwapChain is the surface one), so true refraction — sampling the
- * scene behind the water, offset by the wave normal — cannot be drawn
- * yet. The bridge is in the same place (D112-3): no RenderTarget /
- * readPixels / screen-sample path anywhere in the bridge (grep-verified
- * — `uRefraction` appears nowhere in SceneRenderer.kt), so the lit
- * program has no consumer for R/D/P/a/b today and this chunk does not
- * pretend otherwise. This resolver is the contract the render-target
- * pass will implement, not a shader change. The spec itself allows
- * ignoring renderer-specific keys a renderer cannot support; the keys
- * are parsed and resolved here so the pass can grow into them without
- * a second parse.
+ * Scope: the screen sample now exists — the render-target pass scaffold
+ * (PcRefractionPass: a second View on the same Scene/Camera, water layer
+ * deselected, half-res RGBA8 + DEPTH24 target) renders the scene behind
+ * the water, and the lit program samples its texture with the plan this
+ * returns (see PcWaterRefractionBind / SceneRenderer.syncWaterPrimRefractionMap
+ * + syncRegionWaterRefractionMap, gated on uUseRefraction — the pass has no
+ * GL target yet, so the gate stays 0 until the GL half lands). This resolver
+ * is the contract the shader consumes: the lit program has a consumer for
+ * R/D/P/a/b, and this chunk does not pretend otherwise — the shader block is
+ * labelled with its unverified points.
  *
  * Trunk choices (the spec gives the keys and ranges but no formulas):
  * - **R (refraction mode, `i` / `s`, default SIMPLE)** — IOR mode
  *   bends the ray by Snell's law with water's index of refraction
- *   ([IOR] = 1.33, eta = 1/1.33 air-to-water); SIMPLE mode offsets
- *   the sample by the wave normal scaled by the refraction scale,
- *   with no Snell computation (eta is null). Absent R is SIMPLE:
- *   the simple offset is what a first render-target pass can draw.
+ *   ([IOR] = 1.33, eta = 1/1.33 air-to-water above the surface, 1.33
+ *   water-to-air below it); SIMPLE mode offsets the sample by the wave
+ *   normal scaled by the refraction scale, with no Snell computation
+ *   (eta is null). Absent R is SIMPLE: the simple offset is what a first
+ *   render-target pass can draw.
  * - **a / b (refraction scale above / below water, 0–3)** — the
  *   offset scale for the sample. Which one is active depends on
  *   which side of the surface the eye is on: `a` above, `b` below
@@ -88,7 +86,8 @@ object PcWaterRefraction {
         val depthMeters: Float,
         /** Dispersion (P, 0–1). */
         val dispersion: Float,
-        /** Air-to-water eta for IOR mode (1/1.33); null for SIMPLE. */
+        /** Eye-side-aware eta for IOR mode: 1/1.33 above the surface
+         * (air-to-water), 1.33 below it (water-to-air); null for SIMPLE. */
         val eta: Float?,
         /** Per-channel offset multipliers (r, g, b) from P: (1 + P, 1, 1 − P). */
         val channelScales: FloatArray,
@@ -117,7 +116,7 @@ object PcWaterRefraction {
             offsetScale = (if (eyeBelowWater) refractionBelow else refractionAbove).coerceIn(0f, 3f),
             depthMeters = (depth ?: DEFAULT_DEPTH_METERS).coerceIn(0.1f, 50f),
             dispersion = p,
-            eta = if (resolvedMode == RefractionMode.IOR) 1f / IOR else null,
+            eta = if (resolvedMode == RefractionMode.IOR) (if (eyeBelowWater) IOR else 1f / IOR) else null,
             channelScales = floatArrayOf(1f + p, 1f, 1f - p),
         )
     }

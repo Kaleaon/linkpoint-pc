@@ -433,13 +433,16 @@ object WaterPrimRender {
      * sun-direction brightening of the underwater fog in `waterFog()`,
      * D111-1 — the surface itself does not consume V). R/D/P/a/b are
      * resolved by [PcWaterRefraction] into the refraction plan the
-     * screen-sample pass will consume — since mirror cycle 117 the
+     * screen-sample pass consumes — since mirror cycle 117 the
      * pass scaffold exists ([PcRefractionPass]: the water layer, the
      * second-view draw set and the half-res target shape, owned by
-     * `SceneRenderer`), but the lit program still has no consumer for
-     * them (the texture is unconsumed — no GL target yet), and they
-     * are recorded here so the renderer can grow into them without a
-     * second parse.
+     * `SceneRenderer`), and since mirror cycle 118 the lit program
+     * samples the pass texture with the resolved offset (SIMPLE: wave
+     * normal; IOR: Snell-refracted ray), fogged toward the analytic
+     * tint by the resolved depth D, with the per-channel dispersion
+     * spread P — under the `uUseRefraction` gate, which stays 0 until
+     * the GL half creates a real target (see the lit-program comment
+     * for the trunk choices).
      */
     data class ResolvedWaterParams(
         val colour: WaterRgb,

@@ -21,17 +21,19 @@ import app.linkpoint.pc.PcWaterRenderLayers.DrawSite
  * nothing and no pixel changes. [hasGlTarget] is false and [render]
  * returns false until then; the day the GL half lands both flip and
  * the c117 vectors get updated with the real target contract, exactly
- * the way the cycle-112 negative pin (`litShaderHasNoWaterRefractionConsumer`)
- * guards the shader side.
+ * the way the cycle-118 consumer retired the cycle-112 negative pin
+ * (`litShaderHasNoWaterRefractionConsumer` →
+ * `litShaderHasWaterRefraction`).
  *
  * Target shape (the trunk's, verbatim): half the viewport size (same
  * aspect, so the main Camera's projection stays valid), one mip level,
  * RGBA8 colour ([COLOR_FORMAT]) that is both a colour attachment and
  * sampleable, plus a DEPTH24 depth texture ([DEPTH_FORMAT]) — the pass
  * renders a full 3D scene, so it needs depth testing, not just a
- * colour attachment. The texture is NOT consumed by any shader yet:
- * this chunk is the scaffold only (layer assignment + View + target +
- * frame-loop hook). Shader consumption is the next chunk.
+ * colour attachment. The texture IS consumed by the lit program since
+ * mirror cycle 118 ([SceneRenderer]'s refraction block, gated on
+ * `uUseRefraction`) — but the GL half has not landed, so the gate
+ * stays 0 and no pixel changes until it does.
  *
  * Ordering (D117-4): the pass renders in the mono path before the
  * main view — `SceneRenderer` owns one [PcRefractionPass] and calls
@@ -72,6 +74,19 @@ class PcRefractionPass {
      * handle exists yet. The next chunk flips this and updates c117-15.
      */
     val hasGlTarget: Boolean get() = false
+
+    /**
+     * The GL texture id of the pass's colour target — the scene behind
+     * the water, water entities excluded — for the water binds
+     * (`SceneRenderer.syncWaterPrimRefractionMap` /
+     * `syncRegionWaterRefractionMap`). Null until the GL half lands:
+     * the trunk's `RefractionPass.texture` is null before the first
+     * resize, and the bridge's is null until the FBO exists — the binds
+     * resolve a null feed as no-change, so the `uUseRefraction` guard
+     * stays 0 and the water keeps the analytic refracted colour until
+     * then. The GL half sets this when it creates the target.
+     */
+    val textureId: Int? get() = null
 
     /** Current target width (0 before the first [resize]). */
     var targetWidth: Int = 0

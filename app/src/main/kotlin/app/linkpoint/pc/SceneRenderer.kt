@@ -198,6 +198,35 @@ class SceneRenderer(
     private val regionWaterEnvBind = PcPrimWaterEnvBind()
     private var regionWaterEnvTextureId: Int? = null
     /**
+     * Screen-space refraction texture bind for prim water (mirror
+     * cycle 118): the bind state for prim water — the bridge analogue
+     * of the trunk `WaterPrimRenderer`'s `appliedRefractionMap` +
+     * `bindRefractionMap()` (see [PcPrimWaterRefractionBind]). The GL
+     * texture id is the bridge handle; null = the analytic fog-tint
+     * path. [waterPrimRefractionMap] is the per-prim starting state:
+     * the texture id each prim started bound with when its footprint
+     * was uploaded (the create-after-bind rule), or null = analytic —
+     * the sampler bind reads this map at draw time, beside the
+     * cubemap map above.
+     */
+    private val primWaterRefractionBind = PcPrimWaterRefractionBind()
+    private val waterPrimRefractionMap = HashMap<Long, Int?>()
+    /**
+     * Screen-space refraction texture bind for region water (mirror
+     * cycle 118): the region-water bind state — the bridge analogue of
+     * the trunk `EnvironmentRenderer.bindRefractionMap` (`uRefractionMap`
+     * + `uUseRefraction` on water.mat). The same holder class shape as
+     * prim water, one instance for the single region surface (not per
+     * prim); [regionWaterRefractionTextureId] is the recorded bind and
+     * [regionWaterRefractionEnabled] the trunk's `refractionMapEnabled`
+     * flag. The sampler bind that consumes them is the GL half's job —
+     * until it lands this records the decision without touching any
+     * program state, exactly as cycle 91 did for the cubemap.
+     */
+    private val regionWaterRefractionBind = PcRegionWaterRefractionBind()
+    private var regionWaterRefractionTextureId: Int? = null
+    private var regionWaterRefractionEnabled: Boolean = false
+    /**
      * Killer Frost water prims, underwater variant (mirror cycle 92): the
      * plan-time mesh per water prim, built in [refreshWaterPrimPlans] from
      * the same mesh the plan used, keyed by local id and pruned with the
@@ -262,8 +291,10 @@ class SceneRenderer(
      * view in the mono path. Scaffold only: the pass has no GL target
      * yet ([PcRefractionPass.hasGlTarget] is false), so it renders
      * nothing and no pixel changes from this field alone. The texture
-     * is unconsumed — the lit program still carries no `uRefraction`
-     * uniform ([litShaderHasNoWaterRefractionConsumer]).
+     * is consumed by the lit program since mirror cycle 118 (the
+     * refraction block, gated on `uUseRefraction` — see
+     * [litShaderHasWaterRefraction]), but the gate stays 0 until the
+     * GL half creates a real target.
      */
     private val refractionPass = PcRefractionPass()
     /**
@@ -320,6 +351,16 @@ class SceneRenderer(
     /** Seconds since the first frame (nanoTime clock) — the wake time for the displacer cut (T89-6). */
     private var frameStartNs = -1L
     private var frameTimeSec = 0f
+    /**
+     * Viewport size of the current frame (mirror cycle 118): the
+     * screen-UV denominator for the refraction block
+     * (`gl_FragCoord.xy / uViewportSize`), stored in [frame] where
+     * `glViewport` runs (the `frameTimeSec` pattern — the water draws
+     * are the only consumers, and they read these fields, not a
+     * parameter, so the call sites stay unchanged).
+     */
+    private var lastViewportWidth = 0
+    private var lastViewportHeight = 0
     private var currentPunctual: List<FadedNearbyLight> = emptyList()
     /**
      * Analytic amblit bind (design §6, E-6 remainder, mirror cycle 59):
@@ -1034,16 +1075,64 @@ class SceneRenderer(
             LIT_FRAGMENT.indexOf("lin = lin * D + srgbToLinear(uWaterFogColor) * L * (1.0 + uVolumetric * volumetric);") < LIT_FRAGMENT.indexOf("return pow(lin, vec3(1.0 / 2.2));")
 
     /**
-     * Selftest hook: the lit fragment shader carries NO refraction
-     * consumer yet (mirror cycle 112, D112-3 — the negative pin for
-     * R/D/P/a/b): no `uRefraction` uniform anywhere in the shader, so
-     * the screen-sample pass is the only future consumer and nothing
-     * on screen changes from the resolver landing. This check FAILS
-     * loudly the day a consumer lands, forcing the R112 vectors to be
-     * updated with the real uniform contract.
+     * Selftest hook: the lit fragment shader carries the screen-space
+     * refraction consumer (mirror cycle 118, Android 11b5e5d2 — the
+     * trunk `WaterRefractionMaterialTest` transliterated, bridge
+     * spelling): the sampler + gate + four plan uniforms declared in
+     * the shader and in the lookup list, the trunk-verbatim sample
+     * block (screen UV, SIMPLE wave-normal offset, IOR Snell refract
+     * with the TIR fallback, per-channel dispersion, depth fog toward
+     * the analytic tint), with the ordering (analytic refracted colour
+     * `col` < refraction block < caustics modulation) — so the
+     * caustics shimmer still applies to the sampled colour, the
+     * underwater variant (which replaces `col` wholesale below) is
+     * untouched, and the glint added after the modulation is not
+     * modulated either — the trunk's "only the refracted colour"
+     * rule. D118-4: the bridge's `col` IS the refracted analogue
+     * (D109-1), so the fog mix is `col = mix(sampled, col,
+     * refractFog)`; the screen UV is `gl_FragCoord.xy /
+     * uViewportSize` (GLSL ES 1.00 has no getNormalizedViewportCoord);
+     * the gate is read exactly twice (declaration + the block gate).
+     * This hook REPLACES the cycle-112 negative pin
+     * (`litShaderHasNoWaterRefractionConsumer`), on that pin's own
+     * terms — it "FAILS loudly the day a consumer lands, forcing the
+     * R112 vectors to be updated with the real uniform contract".
      */
-    fun litShaderHasNoWaterRefractionConsumer(): Boolean =
-        !LIT_FRAGMENT.contains("uRefraction")
+    fun litShaderHasWaterRefraction(): Boolean =
+        LIT_FRAGMENT.contains("uniform sampler2D uRefractionMap") &&
+            LIT_FRAGMENT.contains("uniform float uUseRefraction") &&
+            LIT_FRAGMENT.contains("uniform float uRefractionOffset") &&
+            LIT_FRAGMENT.contains("uniform float uRefractionEta") &&
+            LIT_FRAGMENT.contains("uniform float uRefractionDispersion") &&
+            LIT_FRAGMENT.contains("uniform float uRefractionDepth") &&
+            LIT_FRAGMENT.contains("uniform vec2 uViewportSize") &&
+            LIT_UNIFORMS.contains("uRefractionMap") &&
+            LIT_UNIFORMS.contains("uUseRefraction") &&
+            LIT_UNIFORMS.contains("uRefractionOffset") &&
+            LIT_UNIFORMS.contains("uRefractionEta") &&
+            LIT_UNIFORMS.contains("uRefractionDispersion") &&
+            LIT_UNIFORMS.contains("uRefractionDepth") &&
+            LIT_UNIFORMS.contains("uViewportSize") &&
+            LIT_FRAGMENT.contains("vec2 refractUv = gl_FragCoord.xy / uViewportSize;") &&
+            LIT_FRAGMENT.contains("vec2 offsetDir = n.xy;") &&
+            LIT_FRAGMENT.contains("vec3 refractViewDir = normalize(uCamPos - vWorld);") &&
+            LIT_FRAGMENT.contains("vec3 refr = refract(-refractViewDir, n, uRefractionEta);") &&
+            LIT_FRAGMENT.contains("if (dot(refr, refr) > 0.0001) offsetDir = refr.xy;") &&
+            LIT_FRAGMENT.contains("sampled.r = texture2D(uRefractionMap, refractUv + offsetDir * refractOff * (1.0 + refractDisp)).r;") &&
+            LIT_FRAGMENT.contains("sampled.g = texture2D(uRefractionMap, refractUv + offsetDir * refractOff).g;") &&
+            LIT_FRAGMENT.contains("sampled.b = texture2D(uRefractionMap, refractUv + offsetDir * refractOff * (1.0 - refractDisp)).b;") &&
+            LIT_FRAGMENT.contains("float refractFog = 1.0 - exp(-uWaterFogDensity * 0.6 * uRefractionDepth);") &&
+            LIT_FRAGMENT.contains("col = mix(sampled, col, refractFog);") &&
+            countOccurrences(LIT_FRAGMENT, "uUseRefraction") == 2 &&
+            countOccurrences(LIT_FRAGMENT, "uRefractionOffset") == 2 &&
+            countOccurrences(LIT_FRAGMENT, "uRefractionEta") == 3 &&
+            countOccurrences(LIT_FRAGMENT, "uRefractionDispersion") == 2 &&
+            countOccurrences(LIT_FRAGMENT, "uRefractionDepth") == 2 &&
+            countOccurrences(LIT_FRAGMENT, "uRefractionMap") == 4 &&
+            countOccurrences(LIT_FRAGMENT, "uViewportSize") == 2 &&
+            LIT_FRAGMENT.indexOf("vec3 col = base.rgb * light + uEmissive;") < LIT_FRAGMENT.indexOf("if (uUseRefraction > 0.5) {") &&
+            LIT_FRAGMENT.indexOf("if (uUseRefraction > 0.5) {") < LIT_FRAGMENT.indexOf("col *= 1.0 + uCaustics * 0.1 * caustic;") &&
+            LIT_FRAGMENT.indexOf("col = mix(sampled, col, refractFog);") < LIT_FRAGMENT.indexOf("if (uWaterUnderwater > 0.5) {")
 
     /**
      * Selftest hook: the lit fragment shader carries exactly one normal
@@ -1476,6 +1565,8 @@ class SceneRenderer(
         val env = sampleEnvironment(session)
         val horizon = env.sky.blueHorizon
         GL11.glViewport(0, 0, width, height)
+        lastViewportWidth = width
+        lastViewportHeight = height
         // Refraction screen-sample pass (mirror cycle 117, Android
         // 9ec76b87 — the render-target pass scaffold): the trunk's
         // `surfaceChanged` resize, on the bridge — `frame()` is the
@@ -1488,8 +1579,10 @@ class SceneRenderer(
         // opt-in to the water layer is implicit). Today the pass
         // renders nothing (no GL target yet — [PcRefractionPass.render]
         // returns false), so this call costs a size comparison and no
-        // pixel changes; the texture is unconsumed until the shader
-        // chunk lands.
+        // pixel changes; the texture is consumed by the lit program
+        // since mirror cycle 118 (the refraction block, gated on
+        // `uUseRefraction`), but the gate stays 0 until the GL half
+        // creates a real target.
         refractionPassResize(width, height)
         GL11.glClearColor(horizon[0].toFloat(), horizon[1].toFloat(), horizon[2].toFloat(), 1f)
         GL11.glClear(GL11.GL_COLOR_BUFFER_BIT or GL11.GL_DEPTH_BUFFER_BIT)
@@ -1557,6 +1650,15 @@ class SceneRenderer(
         reflectionsManager.update(env, System.nanoTime(), LwjglCubemapGl)
         syncWaterPrimEnvironmentMap(reflectionsManager.reflections)
         syncRegionWaterEnvironmentMap(reflectionsManager.reflections)
+        // Screen-space refraction (mirror cycle 118): the trunk's
+        // `WorldRenderer.syncEnvironment` refraction lines, beside the
+        // cubemap bind above — the behind-water texture bound to the
+        // region water and every prim-water instance in the same sync.
+        // Null until the GL half lands (the pass has no target yet), so
+        // both binds resolve no-change and the `uUseRefraction` guard
+        // stays 0.
+        syncWaterPrimRefractionMap(refractionPass.textureId)
+        syncRegionWaterRefractionMap(refractionPass.textureId)
         reflectionsManager.destroyRetired(LwjglCubemapGl)
         // Punctual lights (E-3, non-deferred): the bridge renderer is the
         // forward path, so the non-deferred cap (closest 6) and the
@@ -2081,6 +2183,48 @@ class SceneRenderer(
         if (bind.changed) regionWaterEnvTextureId = bind.texture
     }
 
+    /**
+     * Refraction texture bind for prim water (mirror cycle 118): the
+     * bridge `WorldRenderer.syncEnvironment` prim-water line — called
+     * from [frame] once per frame, beside the region-water sync, fed
+     * by the refraction pass texture (`refractionPass.textureId` —
+     * null until the GL half lands). Same shape as
+     * [syncWaterPrimEnvironmentMap]: resolve against the applied state
+     * and, only when the bind changed, update every live prim's
+     * starting state to the new texture (the trunk's `for (pw in
+     * prims.values) applyRefractionMapBind(pw.mi, bind)`). The GL
+     * sampler bind that consumes [waterPrimRefractionMap] is the GL
+     * half's job; until it lands this records the decision without
+     * touching any program state.
+     */
+    private fun syncWaterPrimRefractionMap(textureId: Int?) {
+        val bind = primWaterRefractionBind.bind(textureId)
+        if (bind.changed) {
+            for (localId in waterPrimFootprints.keys) waterPrimRefractionMap[localId] = bind.texture
+        }
+    }
+
+    /**
+     * Refraction texture bind for region water (mirror cycle 118):
+     * the bridge `EnvironmentRenderer.bindRefractionMap` — called from
+     * [frame] once per frame, beside the prim-water sync, fed by the
+     * refraction pass texture. Same shape as
+     * [syncRegionWaterEnvironmentMap]: resolve against the applied state
+     * and, only when the bind changed, record the new texture + the
+     * enabled flag. Region water is one surface, so there is no
+     * per-prim map — the single recorded id IS the state. The GL
+     * sampler bind that consumes it is the GL half's job; until it
+     * lands this records the decision without touching any program
+     * state.
+     */
+    private fun syncRegionWaterRefractionMap(textureId: Int?) {
+        val bind = regionWaterRefractionBind.bind(textureId)
+        if (bind.changed) {
+            regionWaterRefractionTextureId = bind.texture
+            regionWaterRefractionEnabled = bind.useRefraction
+        }
+    }
+
     private fun drawWater(
         session: ViewerSession, view: Mat4, proj: Mat4,
         sun: FloatArray, sunColor: DoubleArray, ambient: DoubleArray, fog: DoubleArray, eye: Vec3, water: Water,
@@ -2131,6 +2275,39 @@ class SceneRenderer(
         // never sets uVolumetric and stays at the .mat default 0 —
         // same belt-and-braces reset, same reason.
         GL20.glUniform1f(litU["uVolumetric"] ?: -1, 0f)
+        // Screen-space refraction (mirror cycle 118, D118-3/D118-4):
+        // the region water has no description, so the plan is the EEP
+        // water's a/b scales with the SIMPLE defaults (mode null, depth
+        // null → 1.0 m, dispersion null → 0); the eye side (eye below
+        // the region level) picks the active scale. Set unconditionally
+        // every sync like the other water uniforms; the shader only
+        // reads them while uUseRefraction is 1 (see the bind below).
+        // The trunk's EnvironmentRenderer lines verbatim, bridge
+        // spelling (glUniform in place of setParameter).
+        val regionRefraction = PcWaterRefraction.resolve(
+            water.scaleAbove.toFloat(), water.scaleBelow.toFloat(), null, null, null,
+            eye.z < z,
+        )
+        GL20.glUniform1f(litU["uRefractionOffset"] ?: -1, regionRefraction.offsetScale)
+        GL20.glUniform1f(litU["uRefractionEta"] ?: -1, regionRefraction.eta ?: 0f)
+        GL20.glUniform1f(litU["uRefractionDispersion"] ?: -1, regionRefraction.dispersion)
+        GL20.glUniform1f(litU["uRefractionDepth"] ?: -1, regionRefraction.depthMeters)
+        // Screen-space refraction, sampler bind (mirror cycle 118,
+        // D118-5): the RefractionPass texture on unit 3, gated on the
+        // region bind state — 1 while a texture is bound, 0 until the
+        // first bind lands (the GL half has no target yet, so this is
+        // 0 today and the region water renders exactly as before). The
+        // sampler is left alone while unbound (the normal-map
+        // precedent): the gate is 0, so the uniform is unread.
+        GL20.glUniform2f(litU["uViewportSize"] ?: -1, lastViewportWidth.toFloat(), lastViewportHeight.toFloat())
+        val regionRefractionTex = regionWaterRefractionTextureId
+        if (regionWaterRefractionEnabled && regionRefractionTex != null) {
+            bindTexture(3, regionRefractionTex)
+            GL20.glUniform1i(litU["uRefractionMap"] ?: -1, 3)
+            GL20.glUniform1f(litU["uUseRefraction"] ?: -1, 1f)
+        } else {
+            GL20.glUniform1f(litU["uUseRefraction"] ?: -1, 0f)
+        }
         // PBR glint + underwater surface variant (design §6, water bullet;
         // mirror cycle 37, E-4 remainder): the trunk's EnvironmentRenderer
         // binds uRoughness / uReflectionLod / uSpecular and swaps the water
@@ -2230,6 +2407,9 @@ class SceneRenderer(
             // frees its bind state here, on the render thread — never in
             // the feed, which owns no GL handles.
             waterPrimEnvMap.remove(id)
+            // Screen-space refraction bind (mirror cycle 118): a dropped
+            // plan frees its refraction bind state here too.
+            waterPrimRefractionMap.remove(id)
             // Underwater variant (mirror cycle 92): a dropped plan frees
             // its cached mesh and its underwater state here too.
             waterPrimMeshes.remove(id)
@@ -2315,6 +2495,15 @@ class SceneRenderer(
                 // analytic defaults stand.
                 val initialEnvBind = primWaterEnvBind.bindForNewPrim()
                 if (initialEnvBind.changed) waterPrimEnvMap[localId] = initialEnvBind.texture
+                // Screen-space refraction bind (mirror cycle 118): the
+                // same creation-point rule for the refraction texture
+                // (trunk `create()` — `applyRefractionMapBind(mi,
+                // appliedRefractionMap)`). A prim uploaded after the
+                // pass produced its texture starts bound; before that
+                // the entry stays absent and the analytic defaults
+                // stand.
+                val initialRefractionBind = primWaterRefractionBind.bindForNewPrim()
+                if (initialRefractionBind.changed) waterPrimRefractionMap[localId] = initialRefractionBind.texture
             }
             val p = plan.params
             // Underwater variant (mirror cycle 92, D92-1/D92-3): the eye
@@ -2400,6 +2589,42 @@ class SceneRenderer(
             // underwater-instance sync lines verbatim, minus the new
             // uLightDir — the bridge reads its existing uSunDir).
             GL20.glUniform1f(litU["uVolumetric"] ?: -1, if (p.volumetricLighting == true) 1f else 0f)
+            // Screen-space refraction (mirror cycle 118, D118-3): the
+            // resolved plan for this prim — the eye side (eye below the
+            // prim's level) picks the active a/b scale and inverts the
+            // IOR eta under the surface. Set unconditionally every sync
+            // like the other water uniforms; the shader only reads them
+            // while uUseRefraction is 1 (see the bind below). The
+            // underwater variant (underwater.mat) has no surface to
+            // refract through and does not consume R/D/P. The trunk's
+            // WaterPrimRenderer lines verbatim, bridge spelling
+            // (glUniform in place of setParameter; the eye side is the
+            // simple plane test, not the ray-parity underwater test).
+            val refraction = PcWaterRefraction.resolve(
+                p.refractionAbove, p.refractionBelow, p.refractionMode,
+                p.refractionDepth, p.dispersion, eye.z < plan.waterLevel,
+            )
+            GL20.glUniform1f(litU["uRefractionOffset"] ?: -1, refraction.offsetScale)
+            GL20.glUniform1f(litU["uRefractionEta"] ?: -1, refraction.eta ?: 0f)
+            GL20.glUniform1f(litU["uRefractionDispersion"] ?: -1, refraction.dispersion)
+            GL20.glUniform1f(litU["uRefractionDepth"] ?: -1, refraction.depthMeters)
+            // Screen-space refraction, sampler bind (mirror cycle 118,
+            // D118-5): the RefractionPass texture on unit 3, gated on
+            // this prim's bind state — 1 while a texture is bound, 0
+            // until the first bind lands (the GL half has no target
+            // yet, so this is 0 today and the prim renders exactly as
+            // before). The sampler is left alone while unbound (the
+            // normal-map precedent): the gate is 0, so the uniform is
+            // unread.
+            GL20.glUniform2f(litU["uViewportSize"] ?: -1, lastViewportWidth.toFloat(), lastViewportHeight.toFloat())
+            val primRefractionTex = waterPrimRefractionMap[localId]
+            if (primRefractionTex != null) {
+                bindTexture(3, primRefractionTex)
+                GL20.glUniform1i(litU["uRefractionMap"] ?: -1, 3)
+                GL20.glUniform1f(litU["uUseRefraction"] ?: -1, 1f)
+            } else {
+                GL20.glUniform1f(litU["uUseRefraction"] ?: -1, 0f)
+            }
             textureRequest(p.normalMapId)
             val normalTex = glTexture(p.normalMapId)
             if (normalTex != null) {
@@ -2479,6 +2704,16 @@ class SceneRenderer(
         // not consume V either — reset with the gate, same reason
         // (their fog is the plain water fog, never sun-brightened).
         GL20.glUniform1f(litU["uVolumetric"] ?: -1, 0f)
+        // Screen-space refraction (mirror cycle 118, D118-7): the walls
+        // are the prim's own side faces, not its water surface — the
+        // gate and the plan uniforms reset here too, so a wall never
+        // samples the behind-water texture. Defaults are the .mat
+        // defaults (offset 0, eta 0, dispersion 0, depth 1.0).
+        GL20.glUniform1f(litU["uUseRefraction"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uRefractionOffset"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uRefractionEta"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uRefractionDispersion"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uRefractionDepth"] ?: -1, 1f)
         var wallsDrawn = 0
         for ((localId, walls) in waterPrimWalls) {
             val plan = waterPrimPlans.planFor(localId) as? WaterPrimRender.Plan.Water ?: continue
@@ -2647,6 +2882,14 @@ class SceneRenderer(
         // never take the prim-water fog brightening either — reset
         // with the gate, same reason.
         GL20.glUniform1f(litU["uVolumetric"] ?: -1, 0f)
+        // Screen-space refraction (mirror cycle 118, D118-7): prim
+        // faces never sample the behind-water texture either — reset
+        // with the gate, same reason (defaults are the .mat defaults).
+        GL20.glUniform1f(litU["uUseRefraction"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uRefractionOffset"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uRefractionEta"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uRefractionDispersion"] ?: -1, 0f)
+        GL20.glUniform1f(litU["uRefractionDepth"] ?: -1, 1f)
         GL20.glUniform1i(litU["uTex"] ?: -1, 0)
         // U-57: the visibility rank the core's decideRender consumes —
         // self = 1, visible avatars 2, 3, 4… in per-frame draw order
@@ -3300,6 +3543,17 @@ class SceneRenderer(
             // to 0 everywhere else. No new light-direction uniform:
             // the term reads the lit program's existing uSunDir.
             "uVolumetric",
+            // Screen-space refraction on water (Killer Frost water
+            // prims, spec §3 R/D/P; mirror cycle 118): the
+            // RefractionPass texture + the resolved plan, uploaded per
+            // water draw by drawWater (region) and drawWaterPrims (per
+            // prim), reset to the .mat defaults everywhere else. The
+            // sampler rides texture unit 3 (0 diffuse, 1 projector, 2
+            // normal map); uViewportSize is the frame's viewport, for
+            // the screen UV in the shader block below.
+            "uRefractionMap", "uUseRefraction", "uRefractionOffset",
+            "uRefractionEta", "uRefractionDispersion", "uRefractionDepth",
+            "uViewportSize",
             // Analytic four-wave fallback on prim water (Killer Frost
             // water prims, mirror cycle 97, D96-3 follow-up): the trunk
             // water.mat :220-254 wave tables + pixel angle + normal
@@ -3482,6 +3736,28 @@ uniform float uCaustics;
 // uniform: the term reads the lit program's existing uSunDir,
 // uploaded every lit draw by setLitLighting.
 uniform float uVolumetric;
+// Screen-space refraction (Killer Frost water prims, spec §3 R/D/P;
+// Phase 5 track, step (c)+(d); mirror cycle 118, Android 11b5e5d2):
+// the trunk water.mat port. The RefractionPass texture (the scene
+// behind the water, water entities excluded) is sampled with the
+// resolved R/D/P offset — see the block in main() below. The sampler
+// rides texture unit 3 (0 diffuse, 1 projector, 2 normal map); the
+// gate is 1 while a texture is bound, 0 until the first bind lands
+// (the pass has no GL target yet, so it is 0 today and the water
+// renders exactly as before); the four plan uniforms are the per-sync
+// resolved plan (offset scale a/b by eye side, eye-side-aware eta,
+// dispersion P, depth D); the viewport size is the frame's viewport,
+// for the screen UV. Only drawWater (region) and drawWaterPrims (per
+// prim) set these; the wall loop and drawObjects reset the gate +
+// the plan uniforms to the .mat defaults. The underwater variant
+// and the walls do not consume them.
+uniform sampler2D uRefractionMap;
+uniform float uUseRefraction;
+uniform float uRefractionOffset;
+uniform float uRefractionEta;
+uniform float uRefractionDispersion;
+uniform float uRefractionDepth;
+uniform vec2 uViewportSize;
 // Dynamic waves (spec §3 Y, 0/1; mirror cycle 105): the wave-time
 // gate — the scroll time below carries the gate, and so does the
 // analytic phase below, so Y = 0 freezes the wave field at its t = 0
@@ -3766,6 +4042,56 @@ void main() {
         light += uLightColor[i] * pdiff * latten * spotAtten;
     }
     vec3 col = base.rgb * light + uEmissive;
+    // Screen-space refraction (Killer Frost water prims, spec §3 R/D/P;
+    // Phase 5 track, step (c)+(d); mirror cycle 118 — the trunk
+    // water.mat block verbatim, bridge spelling): the resolved plan comes
+    // from PcWaterRefraction (R = mode, a/b = offset scale by eye side,
+    // D = assumed water depth, P = dispersion). The fragment's screen UV
+    // is where this water fragment lands on screen
+    // (gl_FragCoord.xy over the viewport size — the bridge is GLSL ES
+    // 1.00 and has no getNormalizedViewportCoord), so the sample is the
+    // behind the surface at that point, offset by the wave normal:
+    // SIMPLE mode offsets by normal.xy * the resolved scale; IOR mode
+    // refracts the view ray by Snell's law (eta from the plan — 1/1.33
+    // above the surface, 1.33 below) and offsets by the refracted ray's
+    // xy, falling back to the wave normal on total internal reflection
+    // (refract returns the zero vector). Dispersion samples the three
+    // channels at the resolver's spread (1 + P, 1, 1 - P), so P = 0
+    // samples all channels together and P = 1 spreads red and blue
+    // around green. The sample is the scene WITHOUT water fog, so it is
+    // fogged toward the analytic tint above by the refracted ray's path
+    // through the water column: 1 - exp(-fogDensity * 0.6 * D), the same
+    // exponential shape and the same 0.6 fog-path constant as the opacity
+    // term, with the resolved depth D in place of the view-path length —
+    // murky water (or a deep D) keeps the analytic tint, clear shallow
+    // water shows the scene. The caustics modulation below still applies
+    // to the sampled colour, and the underwater branch below replaces
+    // col wholesale, so underwater fragments are untouched.
+    // Known unverified points (no device run yet): the refraction texture
+    // is sampled raw — if the refraction View tone-maps its target, the
+    // sample is double-tone-mapped through the main view; and the
+    // transparent blend still composites the live framebuffer behind the
+    // surface under the sampled colour, so a faint un-offset ghost remains
+    // at low opacity. The stereoscopic preview has no refraction pass and
+    // samples the last mono-pass texture there (per-eye pass is a
+    // follow-up).
+    if (uUseRefraction > 0.5) {
+        vec2 refractUv = gl_FragCoord.xy / uViewportSize;
+        vec2 offsetDir = n.xy;
+        vec3 refractViewDir = normalize(uCamPos - vWorld);
+        if (uRefractionEta > 0.001) {
+            vec3 refr = refract(-refractViewDir, n, uRefractionEta);
+            if (dot(refr, refr) > 0.0001) offsetDir = refr.xy;
+        }
+        float refractOff = uRefractionOffset;
+        float refractDisp = uRefractionDispersion;
+        vec3 sampled;
+        sampled.r = texture2D(uRefractionMap, refractUv + offsetDir * refractOff * (1.0 + refractDisp)).r;
+        sampled.g = texture2D(uRefractionMap, refractUv + offsetDir * refractOff).g;
+        sampled.b = texture2D(uRefractionMap, refractUv + offsetDir * refractOff * (1.0 - refractDisp)).b;
+        float refractFog = 1.0 - exp(-uWaterFogDensity * 0.6 * uRefractionDepth);
+        col = mix(sampled, col, refractFog);
+    }
     // Caustics (Killer Frost water prims, spec §3 `C`, 0-10; mirror
     // cycle 109 — the trunk water.mat surface form verbatim, bridge
     // spelling): the refracted colour is brightened where the wave

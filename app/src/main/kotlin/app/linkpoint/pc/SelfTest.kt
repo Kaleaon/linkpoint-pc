@@ -2352,6 +2352,7 @@ object SelfTest {
         runMirrorCycle111VolumetricChecks()
         runMirrorCycle112RefractionChecks()
         runMirrorCycle117RenderTargetChecks()
+        runMirrorCycle118RefractionChecks()
         runMirrorCycle115PresetGroupChecks()
         runMirrorCycle116RenderSettingsChecks()
 
@@ -15641,9 +15642,10 @@ object SelfTest {
         // depth, dispersion, IOR eta) vs Android d7fb4747 ----
         // The trunk's 10 WaterPrimRefractionTest methods land 1:1 as
         // R112-1..R112-10; R112-11 is the feed chain (description ->
-        // params -> resolver, D112-2) and R112-12 is the negative
-        // shader pin (no consumer yet, D112-3). Same 64 KB reason for
-        // a separate function.
+        // params -> resolver, D112-2) and R112-12 was the negative
+        // shader pin (no consumer yet, D112-3) — retired in mirror
+        // cycle 118 (D118-8) to the positive consumer pin, on the
+        // pin's own terms. Same 64 KB reason for a separate function.
         fun approx(a: Float, b: Float, eps: Float = 1e-6f) = kotlin.math.abs(a - b) <= eps
         fun vecEqual(a: FloatArray, b: FloatArray, eps: Float = 1e-6f): Boolean {
             if (a.size != b.size) return false
@@ -15788,11 +15790,14 @@ object SelfTest {
                     plainPlan.eta == null)
         }
 
-        // R112-12: no shader consumer yet — the lit program carries no
-        // uRefraction uniform (D112-3); the screen-sample pass is the
-        // only future consumer.
-        c112("no shader consumer yet: lit fragment shader carries no uRefraction uniform",
-            renderer().litShaderHasNoWaterRefractionConsumer())
+        // R112-12: the shader consumer landed in mirror cycle 118
+        // (D118-8) — the negative pin retired on its own terms, and
+        // the positive contract (litShaderHasWaterRefraction) is
+        // pinned in c118. This vector asserts the consumer exists;
+        // the gate that keeps unbound water byte-identical is
+        // c118-12 (no GL target yet, so uUseRefraction stays 0).
+        c112("shader consumer landed in cycle 118: lit fragment shader carries the refraction block",
+            renderer().litShaderHasWaterRefraction())
 
         // R112-13: the whole vector set ran (c84 V20 pattern).
         c112("all 12 refraction vectors ran", c112Run == 12)
@@ -15815,7 +15820,8 @@ object SelfTest {
         // c117-1..c117-10; c117-11 is the bridge draw-site mapping
         // (D117-2), c117-12..c117-15 the pass model, c117-16 the feed
         // chain, c117-17 the negative pins (scaffold only — no GL
-        // target, no shader consumer), c117-18 the count check.
+        // target, shader consumer gated — rewritten in cycle 118, when
+        // the consumer landed), c117-18 the count check.
         // Same 64 KB reason for a separate function.
         fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
 
@@ -15975,24 +15981,321 @@ object SelfTest {
                     !PcWaterRenderLayers.waterVisible(PcWaterRenderLayers.REFRACTION_VIEW_LAYERS))
         }
 
-        // c117-17: negative pins — the scaffold changes no pixel: the
-        // lit program still carries no uRefraction consumer (the
-        // texture is unconsumed, R112-12 still holds), the renderer
-        // owns a pass that starts unready at 0x0, and the resize seam
-        // reports first-create then no-op.
+        // c117-17: negative pins — the scaffold changes no pixel. The
+        // claim no longer rests on the shader having no consumer (the
+        // cycle-118 block exists — R112-12 rewritten): it rests on the
+        // gate — the pass has no GL target yet (hasGlTarget false,
+        // textureId null), so uUseRefraction stays 0 and the block is
+        // dead code — plus the renderer owning a pass that starts
+        // unready at 0x0, and the resize seam reporting first-create
+        // then no-op.
         run {
             val r = renderer()
             val first = r.refractionPassResize(800, 600)
             val same = r.refractionPassResize(800, 600)
             val size = r.refractionPassTargetSize()
-            c117("scaffold changes no pixel: no uRefraction consumer in the lit shader, renderer pass starts 0x0 unready, resize seam true then false at 400x300",
-                r.litShaderHasNoWaterRefractionConsumer() &&
+            val pass = PcRefractionPass()
+            c117("scaffold changes no pixel: shader consumer exists but is gated (pass has no GL target, textureId null), renderer pass starts 0x0 unready, resize seam true then false at 400x300",
+                r.litShaderHasWaterRefraction() &&
+                    !pass.hasGlTarget && pass.textureId == null &&
                     renderer().refractionPassTargetSize() == (0 to 0) &&
                     first && !same && size == (400 to 300))
         }
 
         // c117-18: the whole vector set ran (c84 V20 pattern).
         c117("all 17 render-target vectors ran", c117Run == 17)
+    }
+
+    private fun runMirrorCycle118RefractionChecks() {
+        var c118Run = 0
+        fun c118(name: String, ok: Boolean, detail: String = "") {
+            c118Run++
+            check("water refraction c118-$c118Run: $name", ok, detail)
+        }
+        // ---- Screen-space refraction, bridge half (Android 11b5e5d2) —
+        // the water material samples the RefractionPass texture with the
+        // resolved R/D/P offset, in bridge terms: the eye-side-aware eta
+        // (PcWaterRefraction, the trunk change verbatim) + the
+        // identity-gated bind for region + prim water
+        // (PcWaterRefractionBind, the cubemap-bind pattern) + the
+        // per-sync plan resolution in the draws (SceneRenderer) + the
+        // shader consumer in the lit program (the trunk water.mat block,
+        // bridge spelling, gated on uUseRefraction). The trunk's 11
+        // WaterRefractionMaterialTest methods land as the hook
+        // (litShaderHasWaterRefraction, D118-8 — the C95-10 pattern, one
+        // hook per feature) in c118-7, with the neighbouring hooks
+        // re-pinned in c118-8..c118-11; the new trunk
+        // `iorEtaInvertsBelowWater` lands 1:1 as c118-1. Same 64 KB
+        // reason for a separate function.
+        fun approx(a: Float, b: Float, eps: Float = 1e-6f) = kotlin.math.abs(a - b) <= eps
+        fun vecEqual(a: FloatArray, b: FloatArray, eps: Float = 1e-6f): Boolean {
+            if (a.size != b.size) return false
+            for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
+            return true
+        }
+        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+
+        // EEP defaults (eep.ts / Env.DEFAULT_WATER): scaleAbove 0.0299,
+        // scaleBelow 0.2.
+        val eepAbove = 0.0299f
+        val eepBelow = 0.2f
+        fun plan(
+            above: Float = eepAbove,
+            below: Float = eepBelow,
+            mode: RefractionMode? = null,
+            depth: Float? = null,
+            dispersion: Float? = null,
+            eyeBelow: Boolean = false,
+        ) = PcWaterRefraction.resolve(above, below, mode, depth, dispersion, eyeBelow)
+
+        // c118-1: eta inverts below water (trunk:
+        // iorEtaInvertsBelowWater) — Snell's law runs the other way
+        // under the surface: water-to-air eta is 1.33, not 1/1.33. The
+        // shader takes the plan's eta straight, so the resolver — not
+        // the shader — owns the side.
+        run {
+            val below = plan(mode = RefractionMode.IOR, eyeBelow = true)
+            val above = plan(mode = RefractionMode.IOR, eyeBelow = false)
+            val simpleBelow = plan(mode = RefractionMode.SIMPLE, eyeBelow = true)
+            val simpleAbove = plan(mode = RefractionMode.SIMPLE, eyeBelow = false)
+            c118("eta inverts below water: IOR above 1/1.33, below 1.33; SIMPLE null on both sides",
+                below.eta != null && approx(below.eta, 1.33f) &&
+                    above.eta != null && approx(above.eta, 1f / 1.33f) &&
+                    simpleBelow.eta == null && simpleAbove.eta == null)
+        }
+
+        // c118-2: resolver otherwise unchanged — the feed-chain goldens
+        // (description a0.04 b0.2 Ri D2.5 P0.5 parses, resolves, plans
+        // IOR 0.04/0.2 at 2.5 m P0.5 with eta; empty description is EEP
+        // scales with SIMPLE/1.0/0/no eta).
+        run {
+            val settings = WaterPrim.parseDescription("a0.04 b0.2 Ri D2.5 P0.5")
+            val params = WaterPrimRender.resolveParams(settings, Env.DEFAULT_WATER, null)
+            val above = PcWaterRefraction.resolve(
+                params.refractionAbove, params.refractionBelow,
+                params.refractionMode, params.refractionDepth, params.dispersion, false)
+            val below = PcWaterRefraction.resolve(
+                params.refractionAbove, params.refractionBelow,
+                params.refractionMode, params.refractionDepth, params.dispersion, true)
+            val plain = WaterPrimRender.resolveParams(WaterPrim.parseDescription(""), Env.DEFAULT_WATER, null)
+            val plainPlan = PcWaterRefraction.resolve(
+                plain.refractionAbove, plain.refractionBelow,
+                plain.refractionMode, plain.refractionDepth, plain.dispersion, false)
+            c118("feed chain a0.04 b0.2 Ri D2.5 P0.5 parses, resolves, plans IOR 0.04/0.2 at 2.5 m P0.5 with eta; empty description is EEP scales with SIMPLE/1.0/0/no eta",
+                approx(params.refractionAbove, 0.04f) &&
+                    approx(params.refractionBelow, 0.2f) &&
+                    params.refractionMode == RefractionMode.IOR &&
+                    approx(params.refractionDepth ?: -1f, 2.5f) &&
+                    approx(params.dispersion ?: -1f, 0.5f) &&
+                    above.mode == RefractionMode.IOR &&
+                    approx(above.offsetScale, 0.04f) &&
+                    approx(above.depthMeters, 2.5f) &&
+                    approx(above.dispersion, 0.5f) &&
+                    above.eta != null && approx(above.eta, 1f / 1.33f) &&
+                    vecEqual(above.channelScales, floatArrayOf(1.5f, 1f, 0.5f)) &&
+                    approx(below.offsetScale, 0.2f) &&
+                    below.eta != null && approx(below.eta, 1.33f) &&
+                    approx(plain.refractionAbove, eepAbove) &&
+                    approx(plain.refractionBelow, eepBelow) &&
+                    plainPlan.mode == RefractionMode.SIMPLE &&
+                    approx(plainPlan.offsetScale, eepAbove) &&
+                    approx(plainPlan.depthMeters, 1.0f) &&
+                    approx(plainPlan.dispersion, 0f) &&
+                    plainPlan.eta == null)
+        }
+
+        // c118-3: bind resolver — same texture (including null-to-null)
+        // is a no-change; null→texture binds with the flag 1;
+        // texture→null unbinds with the flag 0 (white restore).
+        c118("bind resolver: same id / null-to-null no change, null->7 binds with flag 1, 7->null unbinds with flag 0",
+            resolvePcRefractionMapBind(7, 7) == PcRefractionMapBind(false, null, false) &&
+                resolvePcRefractionMapBind(null, null) == PcRefractionMapBind(false, null, false) &&
+                resolvePcRefractionMapBind(7, null) == PcRefractionMapBind(true, 7, true) &&
+                resolvePcRefractionMapBind(null, 7) == PcRefractionMapBind(true, null, false))
+
+        // c118-4: prim holder — bind stores the applied id; a rebind of
+        // the same id is a no-change; unbind clears it.
+        run {
+            val holder = PcPrimWaterRefractionBind()
+            val first = holder.bind(7)
+            val appliedAfterBind = holder.appliedTextureId
+            val boundAfterBind = holder.isBound
+            val same = holder.bind(7)
+            val unbind = holder.bind(null)
+            val appliedAfterUnbind = holder.appliedTextureId
+            val boundAfterUnbind = holder.isBound
+            c118("prim holder: bind(7) changed + stored, rebind(7) no-change, unbind changed + cleared",
+                first.changed && first.texture == 7 && first.useRefraction &&
+                    appliedAfterBind == 7 && boundAfterBind &&
+                    !same.changed &&
+                    unbind.changed && unbind.texture == null && !unbind.useRefraction &&
+                    appliedAfterUnbind == null && !boundAfterUnbind)
+        }
+
+        // c118-5: prim holder create-after-bind — a prim created after
+        // the texture landed starts bound; created before any bind
+        // starts analytic.
+        run {
+            val before = PcPrimWaterRefractionBind().bindForNewPrim()
+            val holder = PcPrimWaterRefractionBind()
+            holder.bind(7)
+            val after = holder.bindForNewPrim()
+            c118("prim holder create-after-bind: before any bind unchanged (analytic), after bind(7) changed with texture 7",
+                !before.changed &&
+                    after.changed && after.texture == 7 && after.useRefraction)
+        }
+
+        // c118-6: region holder — enabled flag: bind → enabled true +
+        // use 1; same-id rebind → no change, still enabled; unbind →
+        // enabled false + use 0; unbind while never enabled → no change.
+        run {
+            val holder = PcRegionWaterRefractionBind()
+            val neverEnabled = holder.bind(null)
+            val enabledAfterNull = holder.isEnabled
+            val first = holder.bind(7)
+            val enabledAfterBind = holder.isEnabled
+            val appliedAfterBind = holder.appliedTextureId
+            val same = holder.bind(7)
+            val enabledAfterSame = holder.isEnabled
+            val unbind = holder.bind(null)
+            val enabledAfterUnbind = holder.isEnabled
+            val appliedAfterUnbind = holder.appliedTextureId
+            c118("region holder: null while never enabled no-change, bind(7) changed + enabled, rebind(7) no-change still enabled, unbind changed + disabled",
+                !neverEnabled.changed && !enabledAfterNull &&
+                    first.changed && first.texture == 7 && first.useRefraction &&
+                    enabledAfterBind && appliedAfterBind == 7 &&
+                    !same.changed && enabledAfterSame &&
+                    unbind.changed && unbind.texture == null && !unbind.useRefraction &&
+                    !enabledAfterUnbind && appliedAfterUnbind == null)
+        }
+
+        // c118-7: shader consumer hook — the trunk
+        // WaterRefractionMaterialTest transliterated (D118-8): the
+        // seven declarations in the shader + in LIT_UNIFORMS, the
+        // trunk-verbatim block lines, the counts, the ordering.
+        c118("shader consumer: lit fragment shader carries the refraction block (hook)",
+            renderer().litShaderHasWaterRefraction())
+
+        // c118-8: caustics hook still true — the block sits before the
+        // caustics modulation, which still follows it (the trunk
+        // ordering: analytic refracted colour < refraction block <
+        // caustics).
+        c118("caustics hook still true: block before the caustics modulation, which still follows it",
+            renderer().litShaderHasWaterCaustics())
+
+        // c118-9: volumetric hook still true — the block does not touch
+        // the fog term.
+        c118("volumetric hook still true: block does not touch the fog term",
+            renderer().litShaderHasWaterVolumetric())
+
+        // c118-10: single-normal-map hook still true — the block adds
+        // no second map and no uWaterBlend.
+        c118("single-normal-map hook still true: block adds no second map, no uWaterBlend",
+            renderer().litShaderHasSingleNormalMap())
+
+        // c118-11: glow-additive hook still true — the `col`
+        // definition the block follows is unchanged.
+        c118("glow-additive hook still true: col definition the block follows is unchanged",
+            renderer().litShaderHasGlowAdditive())
+
+        // c118-12: no GL target yet — a fresh pass has hasGlTarget
+        // false and textureId null, so the uUseRefraction guard stays 0
+        // and no pixel changes this cycle.
+        run {
+            val pass = PcRefractionPass()
+            c118("no GL target yet: fresh pass hasGlTarget false, textureId null, starts 0x0 unready",
+                !pass.hasGlTarget && pass.textureId == null &&
+                    pass.targetWidth == 0 && pass.targetHeight == 0 && !pass.isReady)
+        }
+
+        // c118-13: holders + pass compose — bind(null) on a fresh
+        // holder is a no-change; bind(7) then bind(7) is a no-change
+        // the second time (the identity gate).
+        run {
+            val prim = PcPrimWaterRefractionBind()
+            val region = PcRegionWaterRefractionBind()
+            val pass = PcRefractionPass()
+            val primNull = prim.bind(pass.textureId)
+            val regionNull = region.bind(pass.textureId)
+            prim.bind(7)
+            region.bind(7)
+            val primSame = prim.bind(7)
+            val regionSame = region.bind(7)
+            c118("holders + pass compose: null feed no-change on both, bind(7) then bind(7) no-change the second time",
+                !primNull.changed && !regionNull.changed &&
+                    !primSame.changed && !regionSame.changed &&
+                    prim.isBound && region.isEnabled)
+        }
+
+        // c118-14: region holder enabled survives a same-id rebind,
+        // and an unbind clears it.
+        run {
+            val holder = PcRegionWaterRefractionBind()
+            holder.bind(7)
+            holder.bind(7)
+            val stillEnabled = holder.isEnabled
+            holder.bind(null)
+            c118("region holder enabled survives a same-id rebind, unbind clears it",
+                stillEnabled && !holder.isEnabled)
+        }
+
+        // c118-15: prim holder isBound flag — false → true on bind →
+        // false on unbind.
+        run {
+            val holder = PcPrimWaterRefractionBind()
+            val before = holder.isBound
+            holder.bind(7)
+            val bound = holder.isBound
+            holder.bind(null)
+            c118("prim holder isBound: false before bind, true after bind(7), false after unbind",
+                !before && bound && !holder.isBound)
+        }
+
+        // c118-16: region holder appliedTextureId tracks the id (7 →
+        // null on unbind).
+        run {
+            val holder = PcRegionWaterRefractionBind()
+            holder.bind(7)
+            val bound = holder.appliedTextureId
+            holder.bind(null)
+            c118("region holder appliedTextureId tracks the id: 7 while bound, null after unbind",
+                bound == 7 && holder.appliedTextureId == null)
+        }
+
+        // c118-17: per-sync resolve shape, region inputs — the EEP
+        // scales with the SIMPLE defaults (the drawWater call: mode
+        // null, depth null → 1.0 m, dispersion null → 0).
+        run {
+            val region = PcWaterRefraction.resolve(eepAbove, eepBelow, null, null, null, false)
+            c118("region resolve shape: EEP scales SIMPLE, offset 0.0299, depth 1.0, dispersion 0, eta null",
+                region.mode == RefractionMode.SIMPLE &&
+                    approx(region.offsetScale, eepAbove) &&
+                    approx(region.depthMeters, 1.0f) &&
+                    approx(region.dispersion, 0f) &&
+                    region.eta == null)
+        }
+
+        // c118-18: per-sync resolve shape, prim inputs — IOR below the
+        // level (the drawWaterPrims call: eye below the prim's level).
+        run {
+            val prim = PcWaterRefraction.resolve(0.04f, 0.2f, RefractionMode.IOR, 2.5f, 0.5f, true)
+            c118("prim resolve shape, IOR below the level: offset 0.2, eta 1.33, depth 2.5, dispersion 0.5",
+                prim.mode == RefractionMode.IOR &&
+                    approx(prim.offsetScale, 0.2f) &&
+                    prim.eta != null && approx(prim.eta, 1.33f) &&
+                    approx(prim.depthMeters, 2.5f) &&
+                    approx(prim.dispersion, 0.5f))
+        }
+
+        // c118-19: dispersion channel scales at the resolver — P = 1
+        // spreads red and blue to twice / zero offset around green,
+        // the spread the shader applies per channel.
+        c118("dispersion channel scales: P 1 -> (2, 1, 0), P 0 -> (1, 1, 1)",
+            vecEqual(plan(dispersion = 1f).channelScales, floatArrayOf(2f, 1f, 0f)) &&
+                vecEqual(plan(dispersion = 0f).channelScales, floatArrayOf(1f, 1f, 1f)))
+
+        // c118-20: the whole vector set ran (c84 V20 pattern).
+        c118("all 19 refraction vectors ran", c118Run == 19)
     }
 
     private fun runMirrorCycle115PresetGroupChecks() {
