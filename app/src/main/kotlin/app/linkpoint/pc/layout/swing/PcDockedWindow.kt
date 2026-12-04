@@ -1,0 +1,604 @@
+// O2 Swing adapter — translates LpLayoutState into components
+// (desktop-overhaul-scope.md §4 item 2; spec:
+// hidden_files/o2-session-window-migration-spec.md).
+//
+// The model package (app.linkpoint.pc.layout) stays Swing-free; this
+// package is the Swing side of the boundary. The adapter never
+// constructs panels: Main.kt builds every tab component exactly as
+// today and hands the adapter a builders map (id -> () -> JComponent)
+// plus display titles. The adapter only decides CONTAINERS: which
+// component lives in which dock, which floats, which sits in the
+// MORE · LEGACY strip — and it re-parents components between those
+// containers as the model state changes (D-O2-3, D-O2-11).
+//
+// Headless rule: nothing in this file constructs a top-level window
+// (JFrame/JDialog) except through the DialogHandle seam. The docked
+// root is a JLayeredPane of lightweight components only, so the
+// SelfTest vectors (runO2DockedWindowChecks) build it headless. Real
+// floating dialogs are created by the production DialogHandle factory
+// (a JDialog owned by the session frame); the tests inject a fake
+// handle and verify the ownership/count/close-to-hidden behaviour
+// through it (spec G-O2-8 fallback, recorded in the V-O2-7 vector).
+//
+// Density: the bridge runs at 100% scaling, so dp == px here (scale
+// 1.0). If a HiDPI scale ever lands, this file gains one scale factor
+// at the LpRect -> bounds conversion; the model stays density-agnostic.
+package app.linkpoint.pc.layout.swing
+
+import app.linkpoint.pc.AppLog
+import app.linkpoint.pc.layout.LpDockSlot
+import app.linkpoint.pc.layout.LpLayoutModel
+import app.linkpoint.pc.layout.LpLayoutState
+import app.linkpoint.pc.layout.LpPanelDef
+import app.linkpoint.pc.layout.LpRect
+import app.linkpoint.pc.layout.LpViewport
+import java.awt.BorderLayout
+import java.awt.CardLayout
+import java.awt.Frame
+import java.awt.Window
+import java.io.File
+import java.util.Properties
+import javax.swing.JButton
+import javax.swing.JComponent
+import javax.swing.JDialog
+import javax.swing.JLabel
+import javax.swing.JLayeredPane
+import javax.swing.JPanel
+import javax.swing.JTabbedPane
+import javax.swing.SwingUtilities
+
+/** A floating panel's OS window, behind a seam so the adapter stays
+ *  testable headless (no JDialog construction in the selftest). The
+ *  production factory wraps a real owned JDialog; the tests inject a
+ *  recording fake. Close-to-HIDDEN (D-O2-10) is the adapter's rule:
+ *  closing hides the handle and moves the panel to HIDDEN in the
+ *  model — it never disposes the component, so reopening re-shows
+ *  the SAME handle at its saved rect. */
+interface DialogHandle {
+    val title: String
+    var visible: Boolean
+    fun setBoundsDp(x: Int, y: Int, width: Int, height: Int)
+    fun setTitle(title: String)
+    fun dispose()
+}
+
+/** Production [DialogHandle]: an owned, non-modal JDialog. */
+class SwingDialogHandle(owner: Window?, title: String) : DialogHandle {
+    private val dialog = JDialog(owner as? Frame, title, false).apply {
+        defaultCloseOperation = JDialog.HIDE_ON_CLOSE
+    }
+
+    override val title: String get() = dialog.title
+    override var visible: Boolean
+        get() = dialog.isVisible
+        set(value) {
+            dialog.isVisible = value
+        }
+
+    override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {
+        dialog.setBounds(x, y, width, height)
+    }
+
+    override fun setTitle(title: String) {
+        dialog.title = title
+    }
+
+    override fun dispose() {
+        dialog.dispose()
+    }
+
+    /** The wrapped dialog, for the live window to parent content into. */
+    fun dialog(): JDialog = dialog
+}
+
+/**
+ * The O2 docked session window (spec §2/§4).
+ *
+ * Owns the docked root (the CENTER component that replaces the
+ * JTabbedPane when the flag is on) and the floating dialogs. The
+ * session frame, header, TPV disclosure, sound strip and status line
+ * stay Main.kt's — the adapter never touches frame chrome (D-O2-7).
+ *
+ * @param owner the session frame (owner for floating dialogs; null in
+ *  headless tests, where the dialog factory is never invoked).
+ * @param initialState the model state to render first (loaded from the
+ *  layout file by [loadLayoutState], or the pack default).
+ * @param panelBuilders one lazy builder per panel id. Registry ids use
+ *  the O1 ids ("chat", "friends", "radar", "map", "world_3d", …);
+ *  "chat.im" is the IM-mode content of the Chat panel (the Messages
+ *  tab); ids with no registry entry (bridge extras added after O1,
+ *  e.g. "asset_upload") land in the legacy strip under their title.
+ * @param titles display titles per builder id (the tab titles Main.kt
+ *  already uses); the registry title is the fallback.
+ * @param onStateChange called with the new state after every gesture
+ *  (persist + re-render); Main.kt wires it to [saveLayoutState].
+ * @param dialogFactory creates floating-dialog handles; the default is
+ *  the real JDialog factory.
+ * @param onRaiseGroups called when the Chat panel's GROUP mode asks
+ *  for the Groups panel (the one list lives in the Groups panel —
+ *  O4-groups D-O4-groups-2 — so GROUP mode carries a chip + a GROUPS
+ *  raise button, not a second list).
+ */
+class PcDockedSessionWindow(
+    private val owner: Window?,
+    initialState: LpLayoutState,
+    private val panelBuilders: Map<String, () -> JComponent>,
+    private val titles: Map<String, String> = emptyMap(),
+    private val onStateChange: (LpLayoutState) -> Unit = {},
+    private val dialogFactory: (owner: Window?, title: String) -> DialogHandle =
+        { w, t -> SwingDialogHandle(w, t) },
+    private val onRaiseGroups: () -> Unit = {},
+) {
+    var state: LpLayoutState = initialState
+        private set
+
+    /** The docked root: the CENTER component for the session frame. */
+    val dockedRoot: JLayeredPane = JLayeredPane()
+
+    /** Built panel components, cached by id (builders run once, lazily,
+     *  guarded — D-O2-9). */
+    private val built: MutableMap<String, JComponent> = mutableMapOf()
+
+    /** Live floating dialogs, one handle per floating panel id.
+     *  A closed dialog stays in this map (hidden, undisposed) so
+     *  reopening re-shows the SAME handle (D-O2-10); the map is
+     *  cleared only by [disposeFloatingDialogs] at frame close. */
+    private val floating: MutableMap<String, DialogHandle> = mutableMapOf()
+
+    /** The live legacy strip (rebuilt on every [render]). */
+    private var legacyStrip: JTabbedPane? = null
+
+    /** The BASE component (the 3D view): kept across renders, never
+     *  removed and re-added — re-parenting a heavyweight canvas would
+     *  churn its peer (the M5.1 lesson, applied to the container). */
+    private var baseComponent: JComponent? = null
+
+    /** The minimap corner host (empty when the Map panel is open — the
+     *  full map is visible in the RIGHT dock then, and the corner
+     *  would duplicate it). */
+    private val minimapCorner: JPanel = JPanel(BorderLayout())
+
+    /** The Chat panel's mode cards (LOCAL / IM / GROUP). */
+    private var chatCards: CardLayout? = null
+    private var chatCardsPanel: JPanel? = null
+    private var chatPanel: JPanel? = null
+
+    init {
+        dockedRoot.layout = null
+        render()
+    }
+
+    // ---- Panel construction (lazy + guarded, D-O2-9) ----
+
+    /** Build (once) or return the cached component for [id]; a
+     *  throwing builder yields the honest placeholder in its slot and
+     *  a log line, and the window still opens (the M5.1 lesson). */
+    fun panelComponent(id: String): JComponent {
+        built[id]?.let { return it }
+        val def = LpLayoutModel.def(id)
+        val title = titles[id] ?: def?.title ?: id
+        val component = try {
+            panelBuilders[id]?.invoke()
+                ?: JLabel("The $title panel is not available in this build.")
+        } catch (t: Throwable) {
+            AppLog.error("docked layout: panel $id failed to build; showing a placeholder", t)
+            JLabel(
+                "<html>The $title panel could not start — see linkpoint-pc.log next to the app. " +
+                    "Everything else works.</html>",
+            )
+        }
+        built[id] = component
+        return component
+    }
+
+    // ---- Rendering (D-O2-11: the model is the only source of truth) ----
+
+    /** Rebuild the docked root's children from the current state.
+     *  Components are re-parented, never rebuilt. The BASE component
+     *  is kept across renders (see [baseComponent]) — everything else
+     *  is removed and re-laid-out. */
+    fun render() {
+        val s = state
+        val vp = s.viewport
+        val geometry = LpLayoutModel.geometryFor(s.packKey)
+
+        // BASE layer: the 3D view fills the root (D-O2-6 — the same
+        // guarded construction Main.kt already uses; the fallback
+        // JLabel is the BASE when the builder fails). Added once and
+        // kept: never removed on re-render.
+        val base = panelComponent("world_3d")
+        baseComponent = base
+        base.setBounds(0, 0, vp.width, vp.height)
+        if (base.parent != dockedRoot) dockedRoot.add(base, JLayeredPane.DEFAULT_LAYER)
+        // Remove every non-BASE child; the docks are rebuilt below.
+        dockedRoot.components.filter { it !== base }.forEach { dockedRoot.remove(it) }
+
+        if (!s.zen) {
+            // Side docks: one vertical stack per side. The stack is a
+            // plain JPanel with BoxLayout (G-O2-6 invoked at
+            // implementation time): the model's panelRect math already
+            // splits a stack's height equally among its open panels,
+            // and a JSplitPane's user-draggable dividers would fight
+            // that math — divider positions are not model state. If
+            // Joe wants draggable dividers, the model gains divider
+            // state first; the adapter follows the model, not the
+            // other way round.
+            renderSideDock(LpDockSlot.LEFT, vp)
+            renderSideDock(LpDockSlot.RIGHT, vp)
+            renderBottomDock(vp)
+            renderMinimapCorner(vp, geometry.minimapSizeDp, geometry.chatBarHeightDp)
+        }
+        dockedRoot.revalidate()
+        dockedRoot.repaint()
+    }
+
+    private fun renderSideDock(slot: LpDockSlot, vp: LpViewport) {
+        val s = state
+        val geometry = LpLayoutModel.geometryFor(s.packKey)
+        val open = LpLayoutModel.REGISTRY.filter { def ->
+            val ps = s.panels[def.id]
+            ps != null && ps.open && ps.slot == slot
+        }.sortedBy { s.panels[it.id]?.stackIndex ?: 0 }
+        // The legacy strip rides the RIGHT stack below Radar (spec §2);
+        // it is not a registry panel, so it joins the stack here.
+        val stack = JPanel().apply {
+            layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
+        }
+        val stackH = (vp.height - geometry.toolbarHeightDp - geometry.chatBarHeightDp)
+            .coerceAtLeast(0)
+        var anyChild = false
+        val strip = if (slot == LpDockSlot.RIGHT) buildLegacyStrip() else null
+        // The strip has no model rect, so it takes a fixed 240-dp band
+        // and the open RIGHT panels scale into what is left (an O2
+        // adapter choice, recorded here: the model gains a strip rect
+        // if Joe wants exact geometry — the panels stay visible and
+        // nothing clips, at the cost of the model's equal-split heights
+        // shrinking while the strip is present).
+        val stripH = if (strip != null && strip.tabCount > 0) STRIP_HEIGHT_DP else 0
+        val panelSpaceH = (stackH - stripH).coerceAtLeast(0)
+        val totalModelH = open.sumOf { LpLayoutModel.panelRect(s, it)?.heightDp ?: 0 }
+            .coerceAtLeast(1)
+        for (def in open) {
+            val rect = LpLayoutModel.panelRect(s, def) ?: continue
+            val child = panelComponent(def.id)
+            val h = if (slot == LpDockSlot.RIGHT && stripH > 0) {
+                (rect.heightDp * panelSpaceH / totalModelH).coerceAtLeast(HEADER_STRIP_DP)
+            } else {
+                rect.heightDp
+            }
+            child.preferredSize = java.awt.Dimension(rect.widthDp, h)
+            stack.add(child)
+            anyChild = true
+        }
+        if (strip != null && strip.tabCount > 0) {
+            strip.preferredSize = java.awt.Dimension(LpLayoutModel.dockWidth(s), stripH)
+            stack.add(strip)
+            legacyStrip = strip
+            anyChild = true
+        }
+        if (!anyChild) return
+        val width = LpLayoutModel.dockWidth(s)
+        val x = if (slot == LpDockSlot.LEFT) 0 else vp.width - width
+        val y = geometry.toolbarHeightDp
+        stack.setBounds(x, y, width, stackH)
+        dockedRoot.add(stack, JLayeredPane.PALETTE_LAYER)
+    }
+
+    private fun renderBottomDock(vp: LpViewport) {
+        val s = state
+        val chatState = s.panels["chat"] ?: return
+        if (!chatState.open) return
+        val rect = LpLayoutModel.panelRect(s, LpLayoutModel.def("chat")!!) ?: return
+        val panel = buildChatPanel()
+        panel.setBounds(rect.xDp, rect.yDp, rect.widthDp, rect.heightDp)
+        dockedRoot.add(panel, JLayeredPane.PALETTE_LAYER)
+    }
+
+    /** The Chat panel: LOCAL / IM / GROUP modes in one panel (spec
+     *  §2). LOCAL is the local-chat tab content, IM is the Messages
+     *  tab content, GROUP is a chip + a GROUPS raise button (the one
+     *  groups list lives in the Groups panel). */
+    fun buildChatPanel(): JPanel {
+        chatPanel?.let { return it }
+        val cards = CardLayout()
+        val panel = JPanel(BorderLayout())
+        val local = panelComponent("chat")
+        val im = try {
+            panelBuilders["chat.im"]?.invoke() ?: JLabel("Messages are not available in this build.")
+        } catch (t: Throwable) {
+            AppLog.error("docked layout: IM panel failed to build; showing a placeholder", t)
+            JLabel("The Messages panel could not start — see linkpoint-pc.log next to the app.")
+        }
+        val group = JPanel(BorderLayout()).apply {
+            add(JLabel("Group chat lives in the Groups panel — pick a group there."), BorderLayout.CENTER)
+            val raise = JButton("GROUPS")
+            raise.addActionListener { onRaiseGroups() }
+            add(raise, BorderLayout.EAST)
+        }
+        val cardsPanel = JPanel(cards).apply {
+            add(local, "LOCAL")
+            add(im, "IM")
+            add(group, "GROUP")
+        }
+        val switcher = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT)).apply {
+            val localBtn = JButton("LOCAL")
+            localBtn.addActionListener { cards.show(cardsPanel, "LOCAL") }
+            val imBtn = JButton("IM")
+            imBtn.addActionListener { cards.show(cardsPanel, "IM") }
+            val groupBtn = JButton("GROUP")
+            groupBtn.addActionListener { cards.show(cardsPanel, "GROUP") }
+            add(localBtn)
+            add(imBtn)
+            add(groupBtn)
+        }
+        panel.add(switcher, BorderLayout.NORTH)
+        panel.add(cardsPanel, BorderLayout.CENTER)
+        chatCards = cards
+        chatCardsPanel = cardsPanel
+        chatPanel = panel
+        return panel
+    }
+
+    /** Show a Chat panel mode ("chat", "chat.im", or "chat.group") —
+     *  used by Main.kt's Messages selection when the docked window is
+     *  live (the tabbed path selects the Messages tab instead). Opens
+     *  the Chat panel first when it is closed. */
+    fun showChatMode(modeId: String) {
+        openPanel("chat")
+        val cards = chatCards ?: return
+        val cardsPanel = chatCardsPanel ?: return
+        cards.show(cardsPanel, when (modeId) {
+            "chat.im" -> "IM"
+            "chat.group" -> "GROUP"
+            else -> "LOCAL"
+        })
+    }
+
+    private fun renderMinimapCorner(vp: LpViewport, minimapSizeDp: Int, chatBarHeightDp: Int) {
+        // The corner renders the Map panel's compact form — it IS the
+        // map component, re-parented (spec §2: a view of the Map
+        // panel, not a second Map). While the Map panel is open the
+        // corner stays empty: the full map is visible in the dock.
+        val mapState = state.panels["map"]
+        if (mapState?.open == true) return
+        if (!panelBuilders.containsKey("map")) return
+        minimapCorner.removeAll()
+        minimapCorner.add(panelComponent("map"), BorderLayout.CENTER)
+        minimapCorner.setBounds(
+            (vp.width - minimapSizeDp).coerceAtLeast(0),
+            (vp.height - chatBarHeightDp - minimapSizeDp).coerceAtLeast(0),
+            minimapSizeDp, minimapSizeDp,
+        )
+        dockedRoot.add(minimapCorner, JLayeredPane.POPUP_LAYER)
+    }
+
+    /**
+     * The MORE · LEGACY strip (D-O2-4): a JTabbedPane holding every
+     * panel that has not migrated yet in O4, in registry order, plus
+     * any builder id with no registry entry (bridge extras added
+     * after O1). The strip is labelled so Joe can see what is still
+     * tabbed; it shrinks panel by panel as O4 lands and disappears
+     * with the last panel. Panels that were never tabs (Notices,
+     * Teleport, Objects, Parcel, Cache, Diagnostics) are NOT here —
+     * they stay where they are today until their O4 migration reads
+     * their host (G-O2-1).
+     */
+    fun buildLegacyStrip(): JTabbedPane {
+        val strip = JTabbedPane()
+        val state = this.state
+        val migrated = setOf(
+            // Migrated in O2: chat (BOTTOM, with IM mode), friends
+            // (LEFT), radar (RIGHT, Nearby is its alias view), map
+            // (RIGHT/corner), world_3d (BASE), offers/settings/camera/
+            // voice (FLOATING).
+            "world_3d", "chat", "chat.im", "friends", "radar", "map",
+            "offers", "settings", "camera", "voice",
+        )
+        val legacyIds = LpLayoutModel.REGISTRY
+            .filter { it.id !in migrated }
+            .map { it.id } +
+            panelBuilders.keys.filter { id ->
+                id !in migrated && LpLayoutModel.def(id) == null
+            }
+        for (id in legacyIds) {
+            if (id !in panelBuilders) continue
+            val def = LpLayoutModel.def(id)
+            // Extended-gated panels are HIDDEN, not absent (spec §3):
+            // the strip still carries them; the gate hides them at
+            // render time via the panel state, never by dropping the
+            // tab. The gate itself lives in Main.kt (viewerMode), and
+            // the builder is only invoked when the tab first shows.
+            val title = titles[id] ?: def?.title ?: id
+            strip.addTab(title, panelComponent(id))
+        }
+        strip.name = "MORE · LEGACY"
+        return strip
+    }
+
+    // ---- Gestures (D-O2-11: every gesture is a model transition) ----
+
+    private fun transition(next: LpLayoutState) {
+        if (next == state) return
+        state = next
+        onStateChange(next)
+        syncDialogVisibility()
+        render()
+    }
+
+    /** Dialog visibility follows the model: a floating dialog is
+     *  visible exactly when its panel is open, floating, and Zen is
+     *  off. Docked/closed/hidden panels never show a dialog. */
+    private fun syncDialogVisibility() {
+        floating.forEach { (id, handle) ->
+            val ps = state.panels[id]
+            handle.visible = !state.zen && ps?.open == true && ps.slot == LpDockSlot.FLOATING
+        }
+    }
+
+    /** Open a panel (restores its previous slot — O1 V-O1-3). */
+    fun openPanel(id: String) = transition(LpLayoutModel.openPanel(state, id))
+
+    /** Close a panel (moves it to HIDDEN, keeps placement — O1 V-O1-3).
+     *  A floating panel closes through its dialog (hide, keep the
+     *  handle for reopening); a docked panel closes in the model. */
+    fun closePanel(id: String) {
+        if (floating.containsKey(id)) closeFloating(id)
+        else transition(LpLayoutModel.closePanel(state, id))
+    }
+
+    /** Float a panel at a rect (clamped to the viewport — O1 V-O1-13). */
+    fun floatPanel(id: String, rect: LpRect) {
+        transition(LpLayoutModel.floatPanel(state, id, rect))
+        openFloating(id)
+    }
+
+    /** Dock a panel into a slot (float rect discarded — O1 V-O1-4).
+     *  Docking disposes the floating dialog (the panel is leaving the
+     *  floating world; closing-to-HIDDEN is for closes, not docks —
+     *  the component itself is re-parented by [render]). */
+    fun dockPanel(id: String, slot: LpDockSlot) {
+        floating.remove(id)?.dispose()
+        transition(LpLayoutModel.dockPanel(state, id, slot))
+    }
+
+    /** Zen toggle (O1 §6): Zen never mutates panels, so toggling
+     *  twice round-trips to the identical state by construction. */
+    fun toggleZen() = transition(LpLayoutModel.setZen(state, !state.zen))
+
+    /** Apply Zen visibility to the live frame (spec §2): Zen ON hides
+     *  every dock, floating dialog and the minimap corner; the frame
+     *  header, status line and BASE stay. Zen OFF restores the exact
+     *  pre-Zen state (the model was never mutated). This is the named
+     *  entry Main.kt's Zen button calls after [toggleZen]; it is
+     *  idempotent with the transition path (dialog visibility is
+     *  synced on every transition too). */
+    fun applyZenToFrame() {
+        syncDialogVisibility()
+        render()
+    }
+
+    // ---- Floating dialogs (D-O2-10) ----
+
+    /** Open (or re-show) the floating dialog for [id] at the model's
+     *  rect. Closing hides the handle and moves the panel to HIDDEN;
+     *  reopening re-shows the SAME handle at its saved rect, with the
+     *  component re-attached (it was re-parented into its dock while
+     *  the dialog was hidden — D-O2-10). */
+    fun openFloating(id: String): DialogHandle? {
+        val def = LpLayoutModel.def(id) ?: return null
+        if (!def.canFloat) return null
+        val component = panelComponent(id)
+        floating[id]?.let { handle ->
+            if (handle is SwingDialogHandle) {
+                handle.dialog().contentPane.removeAll()
+                handle.dialog().contentPane.add(component, BorderLayout.CENTER)
+            }
+            handle.visible = true
+            return handle
+        }
+        val rect = state.panels[id]?.floatRectDp
+            ?: LpLayoutModel.panelRect(state, def)?.let { LpRect(it.xDp, it.yDp, it.widthDp, it.heightDp) }
+            ?: LpRect(100, 100, 480, 360)
+        val title = titles[id] ?: def.title
+        val handle = dialogFactory(owner, title)
+        handle.setBoundsDp(rect.xDp, rect.yDp, rect.widthDp, rect.heightDp)
+        if (handle is SwingDialogHandle) {
+            handle.dialog().contentPane.add(component, BorderLayout.CENTER)
+        }
+        handle.visible = true
+        floating[id] = handle
+        return handle
+    }
+
+    /** Close a floating dialog to HIDDEN (never disposes the panel —
+     *  the handle stays in the map, hidden, for reopening). */
+    fun closeFloating(id: String) {
+        floating[id]?.visible = false
+        transition(LpLayoutModel.closePanel(state, id))
+    }
+
+    /** Dispose every floating dialog with the frame (D-O2-8/D-O2-10). */
+    fun disposeFloatingDialogs() {
+        floating.values.forEach { it.dispose() }
+        floating.clear()
+    }
+
+    /** Raise a panel: floating panels show their dialog, docked
+     *  panels are already visible, legacy-strip panels are selected
+     *  in the strip by Main.kt through [legacyStripTabIndex]. */
+    fun raisePanel(id: String) {
+        val panelState = state.panels[id] ?: return
+        if (!panelState.open) openPanel(id)
+        // Re-read the state: openPanel() replaced it, so the captured
+        // panelState still reads HIDDEN for a freshly opened floating
+        // panel — without this, the first raise of a closed floating
+        // panel opens it in the model but shows no dialog (V-O2-12).
+        if (state.panels[id]?.slot == LpDockSlot.FLOATING) openFloating(id)
+    }
+
+    /** The legacy strip's tab index for [id], or -1 when the panel is
+     *  not in the strip (Main.kt selects it there). Uses the live
+     *  strip built by the last [render]. */
+    fun legacyStripTabIndex(id: String): Int {
+        val strip = legacyStrip ?: buildLegacyStrip()
+        val wanted = titles[id] ?: LpLayoutModel.def(id)?.title ?: id
+        for (i in 0 until strip.tabCount) {
+            if (strip.getTitleAt(i) == wanted) return i
+        }
+        return -1
+    }
+
+    /** How many floating dialogs are live (test seam: exactly one
+     *  handle per floating panel). */
+    fun floatingCount(): Int = floating.size
+
+    /** The live floating handle for [id], if any. */
+    fun floatingHandle(id: String): DialogHandle? = floating[id]
+
+    companion object {
+        /** The header-strip height the model reserves (48 dp, O1). */
+        const val HEADER_STRIP_DP: Int = LpLayoutModel.HEADER_STRIP_DP
+
+        /** The legacy strip's fixed band in the RIGHT stack (an O2
+         *  adapter choice — the model holds no strip rect; see
+         *  [renderSideDock]). */
+        const val STRIP_HEIGHT_DP: Int = 240
+
+        /** The layout state's file, next to the app (the bridge's
+         *  store; O-5 stays open — the schema is store-agnostic). Kept
+         *  separate from linkpoint-pc.properties on purpose:
+         *  AppConfig.save() writes only its known keys and would drop
+         *  the layout keys on every save. */
+        val LAYOUT_FILE: File = File(System.getProperty("user.dir"), "linkpoint-layout.properties")
+
+        /** Load the persisted layout state, or the pack default when
+         *  no file (or a corrupt one) exists — fail-open, O1 D-O1-9. */
+        fun loadLayoutState(
+            packKey: String,
+            viewport: LpViewport,
+            file: File = LAYOUT_FILE,
+        ): LpLayoutState {
+            if (!file.isFile) return LpLayoutModel.defaultState(packKey, viewport)
+            val props = Properties()
+            return try {
+                file.inputStream().use { props.load(it) }
+                val map = props.entries.associate { (k, v) -> k.toString() to v.toString() }
+                LpLayoutModel.fromProperties(map, viewport)
+            } catch (_: Exception) {
+                LpLayoutModel.defaultState(packKey, viewport)
+            }
+        }
+
+        /** Persist the layout state (per-pack namespaced keys, O1 §7). */
+        fun saveLayoutState(state: LpLayoutState, file: File = LAYOUT_FILE): Boolean {
+            val props = Properties()
+            LpLayoutModel.toProperties(state).forEach { (k, v) -> props.setProperty(k, v) }
+            return try {
+                file.outputStream().use { props.store(it, "Linkpoint PC docked-layout state — O1 §7 schema") }
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+}

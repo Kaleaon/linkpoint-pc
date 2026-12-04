@@ -142,6 +142,14 @@ data class AppConfig(
     // either changes independently of the other (Theme.kt).
     val paletteKey: String = "ink",
     val layoutKey: String = "polished",
+    // Docked layout (desktop overhaul O2, scope §4 item 2): the
+    // session window's docked (docked-panels) shape vs the tabbed
+    // shape. Default OFF — the overhaul never strands Joe without a
+    // working viewer (scope §9). Read once, at session-window build
+    // time; toggling takes effect at the next login, never mid-session
+    // (O2 D-O2-1/D-O2-2). The Settings tab owns the only in-app
+    // checkbox for it; there is no command-line override.
+    val dockedLayoutEnabled: Boolean = false,
     // Streaming cache (mirror cycle 75, C3): the disk cache's total limit
     // + per-bucket enables. `cacheTotalLimitMb` clamps 256..102400 on load
     // (Android's `coerceIn`); `cacheLocationExternal` is stored and
@@ -364,6 +372,7 @@ data class AppConfig(
         p.setProperty("mediaTentativeAutoPlay", mediaTentativeAutoPlay.toString())
         p.setProperty("palette", paletteKey)
         p.setProperty("layout", layoutKey)
+        p.setProperty("layout.docked.enabled", dockedLayoutEnabled.toString())
         p.setProperty("cacheTotalLimitMb", cacheTotalLimitMb.toString())
         p.setProperty("cacheLocationExternal", cacheLocationExternal.toString())
         p.setProperty("updateLastCheckMs", updateLastCheckMs.toString())
@@ -439,6 +448,7 @@ data class AppConfig(
             mediaTentativeAutoPlay = p.getProperty("mediaTentativeAutoPlay", "true") != "false",
             paletteKey = PcPalettes.byKey(p.getProperty("palette", "ink")).key,
             layoutKey = PcLayoutPacks.byKey(p.getProperty("layout", "polished")).key,
+            dockedLayoutEnabled = p.getProperty("layout.docked.enabled", "false") == "true",
             cacheTotalLimitMb = p.getProperty("cacheTotalLimitMb", "2048")?.toIntOrNull()?.coerceIn(
                 PcAssetCacheManager.MIN_TOTAL_LIMIT_MB,
                 PcAssetCacheManager.MAX_TOTAL_LIMIT_MB,

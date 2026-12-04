@@ -886,7 +886,12 @@ object LpLayoutModel {
             val stackIndex = (map["$prefix.stackIndex"]?.toIntOrNull() ?: 0)
                 .coerceAtLeast(0)
             val minimised = map["$prefix.minimised"]?.toBooleanStrictOrNull() ?: false
-            val floatRect = if (slotOk == LpDockSlot.FLOATING) {
+            // A closed panel carries no float rect (O1 V-O1-6 canonical
+            // closed representation): without the open gate, a closed
+            // panel whose def floats would load a centred rect the
+            // default state does not have, breaking the persistence
+            // round-trip (V-O2-9 garbage case).
+            val floatRect = if (open && slotOk == LpDockSlot.FLOATING) {
                 val fx = map["$prefix.floatXdp"]?.toIntOrNull()
                 val fy = map["$prefix.floatYdp"]?.toIntOrNull()
                 val fw = map["$prefix.floatWidthDp"]?.toIntOrNull()

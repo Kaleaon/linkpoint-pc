@@ -31,6 +31,9 @@ import app.linkpoint.core.net.UrlConnectionHttp
 import app.linkpoint.core.tools.Ics
 import app.linkpoint.core.voice.VoiceController
 import app.linkpoint.core.voice.VoiceEngine
+import app.linkpoint.pc.layout.LpLayoutModel
+import app.linkpoint.pc.layout.LpViewport
+import app.linkpoint.pc.layout.swing.PcDockedSessionWindow
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Dimension
@@ -1263,6 +1266,19 @@ class SessionWindow(
     private val noAssetFetchBox = JCheckBox("Skip asset downloads (no textures, meshes, sounds or gesture assets)")
     private val textModeApplyButton = JButton("Apply text-mode settings")
 
+    // Docked-layout settings (O2): the experimental docked session
+    // window (spec hidden_files/o2-session-window-migration-spec.md).
+    // Persisted in AppConfig, read once at session-window build time;
+    // takes effect at the next login.
+    private val dockedLayoutBox = JCheckBox("Docked layout (experimental) — takes effect at next login")
+    private val dockedLayoutApplyButton = JButton("Apply docked-layout settings")
+    private val dockedLayoutStatusLabel = JLabel("")
+
+    // The live docked session window (O2), when the flag is on; null
+    // in the tabbed window. Built once in show() from the already-built
+    // tab components (re-parented, never rebuilt).
+    private var dockedWindow: PcDockedSessionWindow? = null
+
     // Mesh LOD settings (design §6, mirror cycle 14): the Settings tab's
     // LOD section — lodFactor slider 0.01–4.00 (the 4.0 cap is a
     // Linkpoint choice, O-LOD-UI-1), avatar LOD factor DISABLED (no
@@ -1852,7 +1868,10 @@ class SessionWindow(
         profilePanel = profile
         val search = SearchPanel(session, { msg -> statusLabel.text = msg }) { id ->
             profile.showProfile(id)
-            if (profileTabIndex >= 0) tabs.selectedIndex = profileTabIndex
+            // O2: in docked mode the Profile panel is raised instead of
+            // selecting the (unshown) tab.
+            if (dockedWindow != null) dockedWindow?.raisePanel("profile")
+            else if (profileTabIndex >= 0) tabs.selectedIndex = profileTabIndex
         }
         searchPanel = search
         tabs.addTab("Search", search)
@@ -1947,7 +1966,8 @@ class SessionWindow(
         // exists yet — and live-commits every control change (no Apply
         // button). The WinUI 3 shell half is a follow-up spec note only
         // (winui/mirror60-windows-followup.md).
-        tabs.addTab("Material editor", MaterialEditorPanel(session, appScope) { msg -> statusLabel.text = msg })
+        val materialEditor = MaterialEditorPanel(session, appScope) { msg -> statusLabel.text = msg }
+        tabs.addTab("Material editor", materialEditor)
 
         // ---- Asset Upload tab (mirror cycle 121, asset-upload workflow) ----
         // The bridge side of the trunk's Local Asset Upload Studio
@@ -1958,10 +1978,8 @@ class SessionWindow(
         // button never enables and no folder context is passed
         // (initialFolderId null → kind default folders). The WinUI 3 shell
         // half is the M3 follow-up; the live upload leg is Joe-gated.
-        tabs.addTab(
-            "Asset Upload",
-            PcAssetUploadPanel(UnavailablePcAssetUploadSession, appScope, cacheManager.gltfAssets) { msg -> statusLabel.text = msg },
-        )
+        val assetUpload = PcAssetUploadPanel(UnavailablePcAssetUploadSession, appScope, cacheManager.gltfAssets) { msg -> statusLabel.text = msg }
+        tabs.addTab("Asset Upload", assetUpload)
 
         // ---- Settings tab: animesh (U-58) ---------------------------------------------
         // The bridge app's first Settings tab section. The login form has
@@ -2724,6 +2742,18 @@ class SessionWindow(
         srow(grow++, graphicsStatusLabel)
         srow(grow++, JLabel("Applies to the 3D view on the next frame and is saved for this account."))
 
+        // ---- Docked layout (O2, experimental) -------------------------------------
+        // The docked session window (spec o2-session-window-migration-spec.md):
+        // docked panels around the 3D view instead of the tab strip.
+        // Read once at session-window build time; takes effect at the
+        // next login.
+        srow(grow++, JLabel("Docked layout (experimental):"))
+        dockedLayoutBox.isSelected = AppConfig.load().dockedLayoutEnabled
+        srow(grow++, dockedLayoutBox)
+        srow(grow++, JLabel("Replaces the session window's tab strip with docked panels around the 3D view — Chat at the bottom, Friends left, Nearby right, minimap corner, floating dialogs for Offers, Settings, Camera and Voice. Panels that have not migrated yet stay in a MORE · LEGACY strip. Off by default."))
+        srow(grow++, dockedLayoutApplyButton)
+        srow(grow++, dockedLayoutStatusLabel)
+
         gamepadApplyButton.addActionListener { applyGamepadSettingsFromUi() }
         textScaleBox.addActionListener { applyAccessibilitySettingsFromUi() }
         colourblindBox.addActionListener { applyAccessibilitySettingsFromUi() }
@@ -2847,6 +2877,84 @@ class SessionWindow(
         voicePanel = voice
         tabs.addTab("Voice", voice)
 
+        // ---- Docked session window (O2) ------------------------------------------
+        // When the layout.docked.enabled flag is on, the already-built
+        // tab components are handed to PcDockedSessionWindow as builders
+        // (re-parented, never rebuilt) and its dockedRoot replaces the
+        // tab strip as CENTER. `tabs` stays populated-but-unshown, so
+        // tabs.selectedIndex / setTitleAt / indexOfTab keep operating
+        // (and the dock-aware call sites below raise panels instead).
+        // The flag is read once, here, at session-window build time.
+        // Viewer-mode gating follows the tabbed window: in Basic mode
+        // Messages/Friends/Groups are not offered — chat.im has no
+        // builder (the adapter shows its honest not-available label),
+        // and Friends/Groups are closed in the initial state.
+        if (AppConfig.load().dockedLayoutEnabled) {
+            val builders = mutableMapOf<String, () -> javax.swing.JComponent>(
+                // The 3D guard's fallback, verbatim: a null panel3d is
+                // the same "could not start" note the tabbed window
+                // shows (M5.1), not the adapter's generic placeholder.
+                "world_3d" to { panel3d ?: JLabel("The 3D view could not start on this machine — see linkpoint-pc.log next to the app. Everything else works.") },
+                "chat" to { localTab },
+                "friends" to { friendsTab },
+                "radar" to { nearbyTab },
+                "map" to { minimap },
+                "offers" to { offersTab },
+                "groups" to { groupsTab },
+                "transactions" to { transactionsTab },
+                "mute_list" to { muteTab },
+                "inventory" to { inventory },
+                "search" to { search },
+                "profile" to { profile },
+                "area_search" to { areaSearch },
+                "blacklist" to { assetBlacklist },
+                "animation_override" to { animationOverride },
+                "poser" to { poser },
+                "photo_tools" to { photoTools },
+                "material_editor" to { materialEditor },
+                "asset_upload" to { assetUpload },
+                "settings" to { settingsTab },
+                "automation" to { macroConsole },
+                "text_mode" to { textMode },
+                "camera" to { cameraPanel },
+                "voice" to { voice },
+            )
+            if (session.viewerMode.value.mode == ViewerMode.Extended) {
+                builders["chat.im"] = { imTab }
+            }
+            val titles = mapOf(
+                "world_3d" to "3D view", "chat" to "Local chat",
+                "chat.im" to "Messages", "friends" to "Friends",
+                "radar" to "Nearby", "map" to "Map", "offers" to "Offers",
+                "groups" to "Groups", "transactions" to "Transactions",
+                "mute_list" to "Mute", "inventory" to "Inventory",
+                "search" to "Search", "profile" to "Profile",
+                "area_search" to "Area search", "blacklist" to "Blacklist",
+                "animation_override" to "Animation override", "poser" to "Poser",
+                "photo_tools" to "Photo tools",
+                "material_editor" to "Material editor",
+                "asset_upload" to "Asset Upload", "settings" to "Settings",
+                "automation" to "Automation", "text_mode" to "Text mode",
+                "camera" to "Camera", "voice" to "Voice",
+            )
+            var initialState = PcDockedSessionWindow.loadLayoutState(
+                AppConfig.load().layoutKey,
+                LpViewport(880, 560),
+            )
+            if (session.viewerMode.value.mode != ViewerMode.Extended) {
+                initialState = LpLayoutModel.closePanel(initialState, "friends")
+                    .let { LpLayoutModel.closePanel(it, "groups") }
+            }
+            dockedWindow = PcDockedSessionWindow(
+                owner = frame,
+                initialState = initialState,
+                panelBuilders = builders,
+                titles = titles,
+                onStateChange = { PcDockedSessionWindow.saveLayoutState(it) },
+                onRaiseGroups = { dockedWindow?.raisePanel("groups") },
+            )
+        }
+
         // ---- Frame -----------------------------------------------------------------
         val headerButtons = JPanel(FlowLayout(FlowLayout.RIGHT))
         headerButtons.add(refreshBalanceButton)
@@ -2861,6 +2969,14 @@ class SessionWindow(
         // other header actions). Opens the DIRECTOR floater + timeline
         // strip; live on the session window only.
         headerButtons.add(directorButton)
+        // O2: the ZEN toggle lives beside DIRECTOR, docked mode only.
+        if (dockedWindow != null) {
+            val zenButton = JButton("ZEN")
+            zenButton.addActionListener {
+                dockedWindow?.let { it.toggleZen(); it.applyZenToFrame() }
+            }
+            headerButtons.add(zenButton)
+        }
         headerButtons.add(logoutButton)
         val header = JPanel(BorderLayout())
         header.add(headerLabel, BorderLayout.WEST)
@@ -2904,6 +3020,8 @@ class SessionWindow(
             override fun windowClosing(e: java.awt.event.WindowEvent) {
                 minimapTimer?.stop()
                 gameControlBridge?.stop()
+                // O2: floating dialogs die with the frame.
+                dockedWindow?.disposeFloatingDialogs()
                 view3d?.stop()
                 inventoryPanel?.stop()
                 searchPanel?.stop()
@@ -2924,7 +3042,9 @@ class SessionWindow(
         })
         frame.contentPane.layout = BorderLayout()
         frame.add(north, BorderLayout.NORTH)
-        frame.add(tabs, BorderLayout.CENTER)
+        // O2: the docked root replaces the tab strip as CENTER when the
+        // flag is on; `tabs` stays populated-but-unshown.
+        frame.add(dockedWindow?.dockedRoot ?: tabs, BorderLayout.CENTER)
         frame.add(statusLabel, BorderLayout.SOUTH)
         frame.preferredSize = Dimension(880, 560)
         frame.pack()
@@ -3167,6 +3287,7 @@ class SessionWindow(
         animeshApplyButton.addActionListener { applyAnimeshSettingsFromUi() }
         macroApplyButton.addActionListener { applyMacroSettingsFromUi() }
         textModeApplyButton.addActionListener { applyTextModeSettingsFromUi() }
+        dockedLayoutApplyButton.addActionListener { applyDockedLayoutSettingsFromUi() }
         lodApplyButton.addActionListener { applyLodSettingsFromUi() }
         shadowDetailApplyButton.addActionListener { applyShadowDetailFromUi() }
         glowApplyButton.addActionListener { applyGlowFromUi() }
@@ -3398,6 +3519,8 @@ class SessionWindow(
             statusLabel.text = "Logging out…"
             minimapTimer?.stop()
             gameControlBridge?.stop()
+            // O2: floating dialogs die with the frame.
+            dockedWindow?.disposeFloatingDialogs()
             view3d?.stop()
             inventoryPanel?.stop()
             searchPanel?.stop()
@@ -3824,7 +3947,10 @@ class SessionWindow(
         // absent or history is gated off; never a login failure.
         runCatching { session.requestChatHistory(partner) }
         rebuildConversations()
-        tabs.selectedIndex = tabs.indexOfTab("Messages")
+        // O2: in docked mode the Messages tab is the Chat panel's IM
+        // mode, not a tab selection.
+        if (dockedWindow != null) dockedWindow?.showChatMode("chat.im")
+        else tabs.selectedIndex = tabs.indexOfTab("Messages")
         imField.requestFocusInWindow()
     }
 
@@ -4207,6 +4333,19 @@ class SessionWindow(
         TextModeStore.saveSettings(settings)
         session.updateTextModeSettings(settings)
         statusLabel.text = "Text-mode settings applied and saved for this account. Text mode itself applies at your next login."
+    }
+
+    /**
+     * Read the Settings tab's docked-layout toggle, persist it for this
+     * account (O2). The flag is read once when the session window is
+     * built, so it takes effect at the next login.
+     */
+    private fun applyDockedLayoutSettingsFromUi() {
+        val saved = AppConfig.load().copy(dockedLayoutEnabled = dockedLayoutBox.isSelected)
+        saved.save()
+        val state = if (dockedLayoutBox.isSelected) "on — the docked layout applies at your next login" else "off — the tabbed window returns at your next login"
+        dockedLayoutStatusLabel.text = "Docked layout $state."
+        statusLabel.text = "Docked-layout setting applied and saved for this account."
     }
 
     /**
@@ -4679,6 +4818,10 @@ class SessionWindow(
         if (offersTabIndex >= 0) {
             tabs.setTitleAt(offersTabIndex, if (offers.isEmpty()) "Offers" else "Offers (${offers.size})")
         }
+        // O2: the Offers title also updates its floating dialog.
+        dockedWindow?.floatingHandle("offers")?.setTitle(
+            if (offers.isEmpty()) "Offers" else "Offers (${offers.size})",
+        )
         updateOfferDetail()
     }
 
