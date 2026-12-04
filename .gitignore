@@ -26,3 +26,9 @@ app/.deps/
 dist/
 __pycache__/
 *.pyc
+
+# App state written next to the exe at runtime (never a repo file)
+linkpoint-pc.properties
+linkpoint-layout.properties
+linkpoint-pc.log
+update-apply.log

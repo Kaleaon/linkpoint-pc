@@ -5173,7 +5173,7 @@ object SelfTest {
             check("update: apply script gives up on a stuck PID wait instead of looping forever",
                 script.contains("if %WAITS% GEQ 120 goto giveup") &&
                     script.contains("update NOT applied, staging kept"))
-            check("update: the running version is the shipped one", LINKPOINT_PC_VERSION == "6.0.5")
+            check("update: the running version is the shipped one", LINKPOINT_PC_VERSION == "6.0.6")
 
             // Group-session traffic is not a one-to-one conversation.
             val groupId = Uuid.fromString("44444444-4444-4444-4444-444444444444")

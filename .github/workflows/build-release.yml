@@ -50,6 +50,16 @@ jobs:
           repository: Kaleaon/linkpoint-base
           path: linkpoint-base
 
+      - name: Check the release version against the app version constant
+        shell: pwsh
+        run: |
+          $kt = Get-Content "linkpoint-pc\app\src\main\kotlin\app\linkpoint\pc\Update.kt" -Raw
+          if ($kt -notmatch 'LINKPOINT_PC_VERSION\s*=\s*"([^"]+)"') { throw "LINKPOINT_PC_VERSION not found in Update.kt" }
+          $appVersion = $Matches[1]
+          $relVersion = "${{ steps.ver.outputs.version }}"
+          if ($appVersion -ne $relVersion) { throw "release version $relVersion does not match LINKPOINT_PC_VERSION $appVersion - bump the constant (and the SelfTest shipped-one literal + README line) in the release-prep commit" }
+          Write-Host "Version gate OK: releasing $relVersion, app reports $appVersion"
+
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:

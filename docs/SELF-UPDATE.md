@@ -99,3 +99,22 @@ Scratch kotlinc build against base snapshot 9ab9dd4 (fixed
 - `SelfTest.kt` — `runMirrorCycle76UpdateChecks`, c76-1..c76-10.
 - `README.md` — the M6 paragraph now describes the releases-API
   check + auto-check (Android README parity).
+
+## Release sequence (O6 pass 2, audit L3c)
+
+1. **Release-prep commit** (one commit, all four surfaces): bump
+   `LINKPOINT_PC_VERSION` in `Update.kt`, the shipped-one literal in
+   `SelfTest.kt` ("the running version is the shipped one"), and the
+   README current-release line. Do NOT hand-edit `update.json`.
+2. Expect a **red window** in `ci.yml` between the prep commit and
+   the release: its consistency check compares `update.json` against
+   the new constant and fails until step 4 rewrites the manifest.
+   That window is known and accepted (audit §5).
+3. **Tag `v<version>`** on the prep commit (or run the workflow
+   manually with that version). `build-release.yml` first gates the
+   tag/dispatch version against `LINKPOINT_PC_VERSION` and fails the
+   run on a mismatch, then builds, selftests on Windows, packages
+   (app-image zip + per-user installer exe), and publishes.
+4. The workflow's final step rewrites `update.json` with the real
+   SHA-256 and commits it to main — CI goes green again and installed
+   copies start offering the update.

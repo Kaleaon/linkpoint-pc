@@ -2,7 +2,7 @@
 
 **Linkpoint Viewer for Windows** — the desktop Windows app.
 
-**Current release: [6.0.5](https://github.com/Kaleaon/linkpoint-pc/releases/tag/v6.0.5)** — crash-safe settings writes, a bounded log, and continuous integration, on top of the voice engine boundary (U-32) and the XR seam — shipped as a real `LinkpointPC.exe` built on GitHub. [Download the latest release](https://github.com/Kaleaon/linkpoint-pc/releases/latest) · [All releases](https://github.com/Kaleaon/linkpoint-pc/releases)
+**Current release: [6.0.6](https://github.com/Kaleaon/linkpoint-pc/releases/tag/v6.0.6)** — crash-safe settings writes, a bounded log, and continuous integration, on top of the voice engine boundary (U-32) and the XR seam — shipped as a real `LinkpointPC.exe` built on GitHub. [Download the latest release](https://github.com/Kaleaon/linkpoint-pc/releases/latest) · [All releases](https://github.com/Kaleaon/linkpoint-pc/releases)
 
 A native Windows shell over
 [linkpoint-base](https://github.com/Kaleaon/linkpoint-base), the shared
