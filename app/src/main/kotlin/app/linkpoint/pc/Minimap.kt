@@ -315,15 +315,18 @@ fun minimapPoint(
 
 
 /** One chat-range ring (modernization pass 2, Firestorm minimap parity):
- * the SL voice/chat ranges — whisper 10 m, say 20 m, shout 96 m —
+ * the SL voice/chat ranges — whisper 10 m, say 20 m, shout 100 m —
  * drawn as concentric rings around the self marker so range reads at
- * a glance, exactly what Firestorm's minimap rings are for. */
+ * a glance, exactly what Firestorm's minimap rings are for.
+ * Shout is 100 m (Firestorm lfsimfeaturehandler.cpp mShoutRange(100)
+ * default, cycle 146 D141.1; a sim may advertise another value via
+ * SimulatorFeatures "shout-range" — a live-value seam is a follow-up). */
 data class MinimapRangeRing(val label: String, val rangeMetres: Double)
 
 val MINIMAP_RANGE_RINGS: List<MinimapRangeRing> = listOf(
     MinimapRangeRing("Whisper", 10.0),
     MinimapRangeRing("Chat", 20.0),
-    MinimapRangeRing("Shout", 96.0),
+    MinimapRangeRing("Shout", 100.0),
 )
 
 /** A ring's radius in canvas pixels at [spanMetres] (same scale as [minimapPoint]). */

@@ -18135,6 +18135,25 @@ object SelfTest {
             kotlin.math.abs(minimapRingRadiusPx(20.0, 128f, 300) - 46.875) < 0.01 &&
                 visibleRangeRings(64f, 300).map { it.label } == listOf("Whisper", "Chat") &&
                 visibleRangeRings(256f, 300).size == 3)
+        // Cycle 146/147 (D141.1): Shout is 100 m, not 96 — Firestorm
+        // lfsimfeaturehandler.cpp mShoutRange(100) default. V1 pins the
+        // table; V2 the FAR radius; V3 the discriminator span 199 (100 m
+        // hides, 96 m would show); V4 the boundary span 200 (all three
+        // shown, Shout at exactly the 150 px edge circle).
+        p2("minimap rings: V1 shout ring is 100 m (Firestorm mShoutRange default)",
+            MINIMAP_RANGE_RINGS == listOf(
+                MinimapRangeRing("Whisper", 10.0),
+                MinimapRangeRing("Chat", 20.0),
+                MinimapRangeRing("Shout", 100.0)))
+        p2("minimap rings: V2 shout radius at FAR (256 m span) is 117.1875 px",
+            kotlin.math.abs(minimapRingRadiusPx(100.0, 256f, 300) - 117.1875) < 0.01)
+        p2("minimap rings: V3 span 199 hides the 100 m shout ring but would show a 96 m ring",
+            visibleRangeRings(199f, 300).map { it.label } == listOf("Whisper", "Chat") &&
+                minimapRingRadiusPx(100.0, 199f, 300) > 150.0 &&
+                minimapRingRadiusPx(96.0, 199f, 300) <= 150.0)
+        p2("minimap rings: V4 span 200 shows all three rings, shout at exactly 150 px",
+            visibleRangeRings(200f, 300).map { it.label } == listOf("Whisper", "Chat", "Shout") &&
+                kotlin.math.abs(minimapRingRadiusPx(100.0, 200f, 300) - 150.0) < 0.001)
         p2("minimap camera: bearing is -yaw (0=north, -90° yaw=east); wedge has centre + two edge points, east edge point is right of centre",
             cameraBearingDegrees(0f) == 0.0 &&
                 kotlin.math.abs(cameraBearingDegrees(-(Math.PI / 2).toFloat()) - 90.0) < 0.01 &&
@@ -18231,7 +18250,7 @@ object SelfTest {
                     AppConfig.fromProperties(on.toProperties()).adaptiveQualityEnabled
                 })
 
-        p2("all 15 pass-2 vectors ran", p2Run == 15)
+        p2("all 20 pass-2 vectors ran", p2Run == 20)
     }
 
 
