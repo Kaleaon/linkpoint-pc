@@ -165,6 +165,7 @@ import app.linkpoint.core.scene.AttachmentPoint
 import app.linkpoint.core.scene.AvatarSkeleton
 import app.linkpoint.core.scene.BlackAndWhiteSettings
 import app.linkpoint.core.scene.DepthOfFieldSettings
+import app.linkpoint.core.scene.AnimConstraint
 import app.linkpoint.core.scene.JointPose
 import app.linkpoint.core.scene.LensFlareSettings
 import app.linkpoint.core.scene.MotionBlurSettings
@@ -2378,6 +2379,7 @@ object SelfTest {
         runMirrorCycle119PerEyeRefractionChecks()
         runMirrorCycle132RefractionPostProcessingChecks()
         runMirrorCycle133AnimSlerpChecks()
+        runMirrorCycle175AnimConstraintsChecks()
         runMirrorCycle115PresetGroupChecks()
         runMirrorCycle116RenderSettingsChecks()
         runMirrorCycle120AssetUploadChecks()
@@ -16453,6 +16455,224 @@ object SelfTest {
 
         // c133-10: the whole vector set ran (c84 V20 pattern).
         c133("all 9 slerp vectors ran", c133Run == 9)
+    }
+
+    private fun runMirrorCycle175AnimConstraintsChecks() {
+        var c175Run = 0
+        fun c175(name: String, ok: Boolean, detail: String = "") {
+            c175Run++
+            check("anim constraints c175-$c175Run: $name", ok, detail)
+        }
+        // ---- `.anim` joint constraints (Android e62cc9fb) — the trunk's
+        // `AnimConstraints.apply` (POINT/PLANE solver: chain shear, verlet
+        // relaxation, shortest-arc fixups root-down, end joint keeps
+        // pre-solve world orientation, chainLength == 0 positional move).
+        // The bridge has no rig/player yet, so these vectors pin the
+        // ported pure solver + a minimal synthetic FK (the trunk test's
+        // `fk`), translated 1:1 from the trunk's AnimConstraintsTest
+        // (12 tests). 9 of the 12 port: the decoder round-trip needs the
+        // trunk's AnimDecoder (base KeyframeMotion.decode is a different
+        // API and its constraint decoding is the core's own test surface),
+        // and the player-collection + end-to-end rig tests need the
+        // trunk-only BlendedPose / AvatarRig — those surfaces do not exist
+        // in base-seed or the bridge, so they are not claimed here (see
+        // AnimConstraints.kt, NO RIG YET). Goldens are hand-computed from
+        // llkeyframemotion.cpp, not from the implementation. Same 64 KB
+        // reason for a separate function.
+        fun constraint(
+            chainLength: Int = 1,
+            type: Int = AnimConstraints.CONSTRAINT_TYPE_POINT,
+            sourceVolume: String = "B",
+            sourceOffset: Vec3 = Vec3.ZERO,
+            targetVolume: String = "R",
+            targetOffset: Vec3 = Vec3.ZERO,
+            easeInStart: Float = 0f,
+            easeInStop: Float = 1f,
+            easeOutStart: Float = 9f,
+            easeOutStop: Float = 10f,
+        ) = AnimConstraint(
+            chainLength = chainLength,
+            type = type,
+            sourceVolume = sourceVolume,
+            sourceOffset = sourceOffset,
+            targetVolume = targetVolume,
+            targetOffset = targetOffset,
+            targetDir = Vec3.ZERO,
+            easeInStart = easeInStart,
+            easeInStop = easeInStop,
+            easeOutStart = easeOutStart,
+            easeOutStop = easeOutStop,
+        )
+        // A straight 3-joint chain on the X axis: R at the origin, A at
+        // x=1, B at x=2.
+        val chainJoints = listOf(
+            AnimConstraints.RigJoint("R", null, Vec3.ZERO),
+            AnimConstraints.RigJoint("A", "R", Vec3(1f, 0f, 0f)),
+            AnimConstraints.RigJoint("B", "A", Vec3(1f, 0f, 0f)),
+        )
+        val chainOffsets = Array(chainJoints.size) { chainJoints[it].pos }
+        fun fk(
+            joints: List<AnimConstraints.RigJoint>,
+            offsets: Array<Vec3>,
+            rotations: Map<String, Quat>,
+            extraPositions: Map<String, Vec3> = emptyMap(),
+        ): Pair<Array<Vec3>, Array<Quat>> {
+            val idx = joints.withIndex().associate { it.value.name to it.index }
+            val pos = Array(joints.size) { Vec3.ZERO }
+            val rot = Array(joints.size) { Quat.IDENTITY }
+            for ((i, j) in joints.withIndex()) {
+                val lr = rotations[j.name] ?: Quat.IDENTITY
+                val off = offsets[i] + (extraPositions[j.name] ?: Vec3.ZERO)
+                val p = j.parent?.let { idx[it] }
+                if (p == null) {
+                    pos[i] = off
+                    rot[i] = lr
+                } else {
+                    pos[i] = pos[p] + rot[p].rotate(off)
+                    rot[i] = rot[p] * lr
+                }
+            }
+            return pos to rot
+        }
+        fun solve(
+            joints: List<AnimConstraints.RigJoint>,
+            offsets: Array<Vec3>,
+            rotations: Map<String, Quat>,
+            applications: List<AnimConstraints.ConstraintApplication>,
+        ): AnimConstraints.SolvedConstraints {
+            val (worldPos, worldRot) = fk(joints, offsets, rotations)
+            return AnimConstraints.apply(joints, offsets, rotations, worldPos, worldRot, applications) { rots, extras ->
+                fk(joints, offsets, rots, extras)
+            }
+        }
+        fun dist(a: Vec3, b: Vec3): Float = (a - b).length()
+
+        // c175-1: weight follows the ease windows (0 / 0.5 / 1 / 0.5 / 0).
+        run {
+            val c = constraint(easeInStart = 1f, easeInStop = 2f, easeOutStart = 8f, easeOutStop = 9f)
+            c175("weight follows the ease windows: 0 before ease-in, 0.5 mid-ramp, 1 plateau, 0.5 mid-fall, 0 after ease-out",
+                abs(AnimConstraints.constraintWeight(c, 0.5f)) < 1e-6f &&
+                    abs(AnimConstraints.constraintWeight(c, 1.5f) - 0.5f) < 1e-6f &&
+                    abs(AnimConstraints.constraintWeight(c, 5f) - 1f) < 1e-6f &&
+                    abs(AnimConstraints.constraintWeight(c, 8.5f) - 0.5f) < 1e-6f &&
+                    abs(AnimConstraints.constraintWeight(c, 9.5f)) < 1e-6f)
+        }
+
+        // c175-2: easeOutStop == 0 viewer quirk — never applies for
+        // time > 0, applies at time 0 (the early return runs before the
+        // weight formula's `easeOutStop == 0 ? 1 : ...` branch).
+        run {
+            val c = constraint(easeInStart = 0f, easeInStop = 0f, easeOutStart = 0f, easeOutStop = 0f)
+            c175("easeOutStop == 0 quirk: weight 0 at t=0.5, weight 1 at t=0",
+                abs(AnimConstraints.constraintWeight(c, 0.5f)) < 1e-6f &&
+                    abs(AnimConstraints.constraintWeight(c, 0f) - 1f) < 1e-6f)
+        }
+
+        // c175-3: shortest arc, quarter turn about Z (z = w = 0.70710677).
+        run {
+            val q = AnimConstraints.shortestArc(Vec3(1f, 0f, 0f), Vec3(0f, 1f, 0f))
+            val mapped = q.rotate(Vec3(1f, 0f, 0f))
+            c175("shortest arc quarter turn about Z: z = w = 0.70710677 and (1,0,0) maps to (0,1,0)",
+                abs(q.z - 0.70710677f) < 1e-5f && abs(q.w - 0.70710677f) < 1e-5f &&
+                    abs(mapped.x) < 1e-5f && abs(mapped.y - 1f) < 1e-5f)
+        }
+
+        // c175-4: shortest arc, parallel returns identity, opposite maps
+        // (1,0,0) onto (-1,0,0).
+        run {
+            val parallel = AnimConstraints.shortestArc(Vec3(1f, 0f, 0f), Vec3(2f, 0f, 0f))
+            val q = AnimConstraints.shortestArc(Vec3(1f, 0f, 0f), Vec3(-1f, 0f, 0f))
+            val mapped = q.rotate(Vec3(1f, 0f, 0f))
+            c175("shortest arc parallel/opposite: parallel is identity, opposite maps (1,0,0) to (-1,0,0)",
+                parallel == Quat.IDENTITY &&
+                    abs(mapped.x + 1f) < 1e-5f && abs(mapped.y) < 1e-5f && abs(mapped.z) < 1e-5f)
+        }
+
+        // c175-5: chain constraint rotates the root +90 deg about Z so A
+        // points at the target, A counter-rotates -90 deg so its world
+        // orientation is unchanged, B lands sqrt(2) from the target.
+        run {
+            val app = AnimConstraints.ConstraintApplication(
+                constraint(easeInStart = 0f, easeInStop = 1f, easeOutStart = 9f, easeOutStop = 10f).copy(
+                    sourceVolume = "B",
+                    targetVolume = "R",
+                    targetOffset = Vec3(0f, 2f, 0f),
+                ),
+                sampleTimeSec = 5f,
+            )
+            val solved = solve(chainJoints, chainOffsets, emptyMap(), listOf(app))
+            val rootRot = solved.rotations.getValue("R")
+            val endRot = solved.rotations.getValue("A")
+            val (finalPos, finalRot) = fk(chainJoints, chainOffsets, solved.rotations, solved.positions)
+            c175("chain rotates root and preserves end orientation: root +90 deg Z, end -90 deg Z, end world orientation identity, B sqrt(2) from target",
+                abs(rootRot.z - 0.70710677f) < 1e-4f && abs(rootRot.w - 0.70710677f) < 1e-4f &&
+                    abs(endRot.z + 0.70710677f) < 1e-4f && abs(endRot.w - 0.70710677f) < 1e-4f &&
+                    abs(finalRot[1].x) < 1e-4f && abs(finalRot[1].y) < 1e-4f &&
+                    abs(finalRot[1].z) < 1e-4f && abs(finalRot[1].w - 1f) < 1e-4f &&
+                    abs(dist(finalPos[2], Vec3(0f, 2f, 0f)) - sqrt(2f)) < 1e-3f &&
+                    dist(finalPos[2], Vec3(0f, 2f, 0f)) < 2f)
+        }
+
+        // c175-6: chainLength == 0 moves the source joint by the exact
+        // positional delta (A moves (1,0,0); no rotations touched).
+        run {
+            val app = AnimConstraints.ConstraintApplication(
+                constraint(chainLength = 0, sourceVolume = "A", targetVolume = "B"),
+                sampleTimeSec = 5f,
+            )
+            val solved = solve(chainJoints, chainOffsets, emptyMap(), listOf(app))
+            c175("chainLength 0 moves source joint by exact delta: A offset (1,0,0), no rotations",
+                solved.positions.getValue("A") == Vec3(1f, 0f, 0f) && solved.rotations.isEmpty())
+        }
+
+        // c175-7: chainLength == 0 delta is converted to parent space — R
+        // rotated +90 deg about Z, so world delta (0,1,0) becomes (1,0,0)
+        // in R's space and A lands at (0,2,0).
+        run {
+            val rots = mapOf("R" to Quat(0f, 0f, 0.70710677f, 0.70710677f))
+            val app = AnimConstraints.ConstraintApplication(
+                constraint(chainLength = 0, sourceVolume = "A", targetVolume = "B"),
+                sampleTimeSec = 5f,
+            )
+            val solved = solve(chainJoints, chainOffsets, rots, listOf(app))
+            val (finalPos, _) = fk(chainJoints, chainOffsets, solved.rotations, solved.positions)
+            c175("chainLength 0 delta is converted to parent space: A offset (1,0,0) in R space, A lands at (0,2,0)",
+                abs(solved.positions.getValue("A").x - 1f) < 1e-4f &&
+                    abs(solved.positions.getValue("A").y) < 1e-4f &&
+                    abs(finalPos[1].x) < 1e-4f && abs(finalPos[1].y - 2f) < 1e-4f)
+        }
+
+        // c175-8: unreachable target applies nothing (target 10 m away,
+        // chain 3 m long).
+        run {
+            val app = AnimConstraints.ConstraintApplication(
+                constraint(sourceVolume = "B", targetVolume = "R", targetOffset = Vec3(0f, 10f, 0f)),
+                sampleTimeSec = 5f,
+            )
+            val solved = solve(chainJoints, chainOffsets, emptyMap(), listOf(app))
+            c175("unreachable target applies nothing: no rotations, no positions",
+                solved.rotations.isEmpty() && solved.positions.isEmpty())
+        }
+
+        // c175-9: invalid constraints are all skipped (unknown source /
+        // target volume, unknown type 2, chain length 4, GROUND target,
+        // zero weight at t=5).
+        run {
+            val apps = listOf(
+                AnimConstraints.ConstraintApplication(constraint(sourceVolume = "NOPE"), 5f),
+                AnimConstraints.ConstraintApplication(constraint(targetVolume = "NOPE"), 5f),
+                AnimConstraints.ConstraintApplication(constraint(type = 2), 5f),
+                AnimConstraints.ConstraintApplication(constraint(chainLength = 4), 5f),
+                AnimConstraints.ConstraintApplication(constraint(targetVolume = "GROUND"), 5f),
+                AnimConstraints.ConstraintApplication(constraint(easeInStart = 6f), 5f),
+            )
+            val solved = solve(chainJoints, chainOffsets, emptyMap(), apps)
+            c175("invalid constraints are skipped: unknown volumes, type 2, chain 4, GROUND, zero weight — nothing applied",
+                solved.rotations.isEmpty() && solved.positions.isEmpty())
+        }
+
+        // c175-10: the whole vector set ran (c84 V20 pattern).
+        c175("all 9 constraint vectors ran", c175Run == 9)
     }
 
     private fun runO1LayoutModelChecks() {
