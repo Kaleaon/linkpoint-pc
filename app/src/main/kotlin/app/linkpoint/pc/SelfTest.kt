@@ -11320,7 +11320,7 @@ object SelfTest {
      */
     /**
      * Appearance checks (design §7, Android parity): the PC theme system
-     * must carry the same 24 colour packs × 6 layout packs as Android,
+     * must carry the same 35 colour packs × 6 layout packs as Android,
      * with the same keys/tokens, the LCARS void rule, WCAG contrast
      * floors after resolution, family grouping, and AppConfig
      * persistence under Android's key names. Token values below are
@@ -11328,13 +11328,16 @@ object SelfTest {
      * copied from a run of this code.
      */
     private fun runThemeChecks() {
-        check("theme: 24 colour packs at Android parity", PcPalettes.ALL.size == 24)
+        check("theme: 35 colour packs at Android parity (24 pre-D220 + 11 D220)", PcPalettes.ALL.size == 35)
         check("theme: palette keys match Android exactly",
             PcPalettes.ALL.map { it.key } == listOf(
                 "ink", "lcars", "metro", "aero", "navy", "paper", "deco", "noir",
                 "emerald", "amber", "crimson", "nouveau", "aurora", "burgundy",
                 "calm", "charcoal", "deep", "forest", "rose", "royalb", "royals",
                 "slatec", "slateg", "solarpunk",
+                "cobalt", "gold", "lcars_tng", "metro_cyan", "metro_zune",
+                "stargate_atlantis", "stargate_sg1", "material_design",
+                "material_design_dark", "liquid_glass", "liquid_glass_dark",
             ))
         check("theme: every palette carries all 25 Android tokens",
             PcPalettes.ALL.all { pal ->
@@ -11348,6 +11351,23 @@ object SelfTest {
         check("theme: lcars + paper palette tokens match Android values",
             PcPalettes.byKey("lcars").raw("pri") == 0xFFF2A65A && PcPalettes.byKey("lcars").raw("bg") == 0xFF120C1C &&
                 PcPalettes.byKey("paper").light && PcPalettes.byKey("paper").raw("bg") == 0xFFF0F0EB)
+        // D220 (mirror cycle 234): spot-pins from design palettes.js mkPal
+        // via Android Palettes.kt (verbatim token values, s469 lines).
+        check("theme: D220 palette tokens match design mkPal values",
+            PcPalettes.byKey("cobalt").raw("pri") == 0xFF38BDF8 && PcPalettes.byKey("cobalt").raw("bg") == 0xFF030712 &&
+                PcPalettes.byKey("gold").raw("pri") == 0xFFD4AF37 && PcPalettes.byKey("gold").raw("bg") == 0xFF0A0D14 &&
+                PcPalettes.byKey("lcars_tng").raw("pri") == 0xFFFF9900 && PcPalettes.byKey("lcars_tng").raw("bg") == 0xFF000000 &&
+                PcPalettes.byKey("metro_cyan").raw("pri") == 0xFF00AEEF && PcPalettes.byKey("metro_zune").raw("pri") == 0xFFF09609 &&
+                PcPalettes.byKey("stargate_sg1").raw("pri") == 0xFFFFC15A && PcPalettes.byKey("stargate_atlantis").raw("pri") == 0xFFC7A56A &&
+                PcPalettes.byKey("material_design").light && PcPalettes.byKey("material_design").raw("pri") == 0xFF6750A4 &&
+                PcPalettes.byKey("material_design_dark").raw("pri") == 0xFFD0BCFF &&
+                PcPalettes.byKey("liquid_glass").light && PcPalettes.byKey("liquid_glass").raw("pri") == 0xFF0E64F3 &&
+                PcPalettes.byKey("liquid_glass_dark").raw("pri") == 0xFF0091FF)
+        // D220 decision 2: the existing metro preset is renamed so the
+        // newcomer metro_cyan can keep its design name "Metro Cyan".
+        check("theme: metro renamed Windows Phone Metro, metro_cyan keeps Metro Cyan",
+            PcPalettes.byKey("metro").name == "Windows Phone Metro" &&
+                PcPalettes.byKey("metro_cyan").name == "Metro Cyan")
         check("theme: unknown palette falls back to ink (Android byKey rule)",
             PcPalettes.byKey("no-such-pack").key == "ink" && PcPalettes.byKey(null).key == "ink")
         check("theme: 6 layout packs at Android parity",
@@ -11370,6 +11390,26 @@ object SelfTest {
                 PcPalettes.byKey("lcars").family() == PcPaletteFamily.CONSOLE_AMBER &&
                 PcPalettes.byKey("paper").family() == PcPaletteFamily.DAYLIGHT &&
                 PcPalettes.byKey("navy").family() == PcPaletteFamily.METAL_JEWEL)
+        // D220 (mirror cycle 234): families per the design FAMILIES table
+        // (s500 correction), not the old computed default.
+        check("theme: D220 families follow the design FAMILIES table",
+            PcPalettes.byKey("cobalt").family() == PcPaletteFamily.METAL_JEWEL &&
+                PcPalettes.byKey("gold").family() == PcPaletteFamily.METAL_JEWEL &&
+                PcPalettes.byKey("lcars_tng").family() == PcPaletteFamily.CONSOLE_AMBER &&
+                PcPalettes.byKey("metro_cyan").family() == PcPaletteFamily.TERMINAL_NEON &&
+                PcPalettes.byKey("metro_zune").family() == PcPaletteFamily.TERMINAL_NEON &&
+                PcPalettes.byKey("stargate_atlantis").family() == PcPaletteFamily.CONSOLE_AMBER &&
+                PcPalettes.byKey("stargate_sg1").family() == PcPaletteFamily.CONSOLE_AMBER &&
+                PcPalettes.byKey("material_design").family() == PcPaletteFamily.DAYLIGHT &&
+                PcPalettes.byKey("material_design_dark").family() == PcPaletteFamily.TERMINAL_NEON &&
+                PcPalettes.byKey("liquid_glass").family() == PcPaletteFamily.DAYLIGHT &&
+                PcPalettes.byKey("liquid_glass_dark").family() == PcPaletteFamily.TERMINAL_NEON)
+        // s500 finding, fixed in the same D220 touch: forest + royalb are
+        // CONSOLE & AMBER and slateg is METAL & JEWEL in the design table.
+        check("theme: s500 family corrections (forest / royalb / slateg)",
+            PcPalettes.byKey("forest").family() == PcPaletteFamily.CONSOLE_AMBER &&
+                PcPalettes.byKey("royalb").family() == PcPaletteFamily.CONSOLE_AMBER &&
+                PcPalettes.byKey("slateg").family() == PcPaletteFamily.METAL_JEWEL)
         check("theme: contrast math — black/white ratio is 21, same colour is 1",
             kotlin.math.abs(PcColorContrast.contrastRatio(java.awt.Color.BLACK, java.awt.Color.WHITE) - 21.0) < 0.01 &&
                 kotlin.math.abs(PcColorContrast.contrastRatio(java.awt.Color.WHITE, java.awt.Color.WHITE) - 1.0) < 0.001)
@@ -11393,7 +11433,7 @@ object SelfTest {
         // and a probe of the nearest blends does NOT hold the text floor
         // (ink vs blend(surf, sec2, 0.60) worst 2.58, vs blend(surf, err,
         // 0.35) worst 4.42 across the matrix), so they are not asserted.
-        check("theme: Dec-feature chrome pairings meet contrast across the 24×6 matrix",
+        check("theme: Dec-feature chrome pairings meet contrast across the 35×6 matrix",
             PcPalettes.ALL.all { pal ->
                 PcLayoutPacks.ALL.all { lay ->
                     val c = PcTheme.resolve(pal, lay)
@@ -13439,11 +13479,11 @@ object SelfTest {
                 d.resolveTeleportMilestoneState(9, emptyList(), 50, isFailed = true) == "Failed")
 
         // A90-9: milestone colors RE-MEASURED on the bridge matrix —
-        // 24 palettes x 6 layout packs = 144 combos (NOT the trunk's
-        // 240). Same tolerances as the trunk test (text >= 4.45,
+        // 35 palettes x 6 layout packs = 210 combos (NOT the trunk's
+        // 328). Same tolerances as the trunk test (text >= 4.45,
         // icon/border >= 2.95 vs both surfaces).
-        a90("milestone colors meet WCAG across all 24x6=144 bridge palette x layout combos",
-            PcPalettes.ALL.size == 24 && PcLayoutPacks.ALL.size == 6 &&
+        a90("milestone colors meet WCAG across all 35x6=210 bridge palette x layout combos",
+            PcPalettes.ALL.size == 35 && PcLayoutPacks.ALL.size == 6 &&
                 PcPalettes.ALL.all { pal ->
                     PcLayoutPacks.ALL.all { lay ->
                         val c = PcTheme.resolve(pal, lay)
