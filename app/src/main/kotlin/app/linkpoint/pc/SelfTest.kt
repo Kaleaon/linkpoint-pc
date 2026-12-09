@@ -5892,6 +5892,270 @@ object SelfTest {
                         PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.PIP_BOY, colors350, true) &&
                     PcMovementPad.styleChangeResetsJoystick(PcMovementControlStyle.JOYSTICK, PcMovementControlStyle.DPAD))
         }
+        fun runMirrorCycle351RadarScreenChecks() {
+            // ---- Radar screen, R3 piece (Android a60b1d1c → d7557524) ----
+            // Android source, pinned at d7557524 (blob SHAs recomputed this cycle via git rev-parse):
+            // PeopleScreens.kt 4f540701 (1,182 lines) vs parent 324d91b7 (987 lines), +208/-13,
+            // all 5 hunks inside RadarScreen. LayoutPacks.kt corner tables re-verified verbatim
+            // (LIQUID 16/22/28, M3 12/20/28 — identical to the Windows packs, cycle 337).
+            // Fixed theme for the deterministic colour checks: ink palette × POLISHED pack.
+            val colors351 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
+            fun approx(a: Float, b: Float) = kotlin.math.abs(a - b) < 0.01f
+            fun approxTrig(a: Float, b: Float) = kotlin.math.abs(a - b) < 0.05f
+            fun circle(op: PcRadarScopeOp) = op as PcRadarScopeCircle
+            fun line(op: PcRadarScopeOp) = op as PcRadarScopeLine
+            // Scope frame shape: LIQUID/M3 take cornerMedium, everything else cornerSmall.
+            check("radar c351: scope frame shape — LIQUID 22, M3 20, PIP_BOY 2, STARGATE 4, TERMINAL 2, LCARS 12, METRO 0",
+                PcRadarScreen.scopeFrame(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS, colors351).cornerRadiusPx == 22 &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE, colors351).cornerRadiusPx == 20 &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.PIP_BOY, PcLayoutPacks.PIP_BOY, colors351).cornerRadiusPx == 2 &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.STARGATE_COMMAND, PcLayoutPacks.STARGATE, colors351).cornerRadiusPx == 4 &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.BOTTOM_TERMINAL, PcLayoutPacks.TERMINAL, colors351).cornerRadiusPx == 2 &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS, colors351).cornerRadiusPx == 12 &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.TOP_PIVOT, PcLayoutPacks.METRO, colors351).cornerRadiusPx == 0)
+            // Scope frame surface: PIP_BOY + TERMINAL take background; LIQUID surf@0.78; M3 + the rest surf (G348-2 collapse).
+            check("radar c351: scope frame surface — PIP_BOY/TERMINAL bg, LIQUID surf@0.78, M3/LCARS surf",
+                PcRadarScreen.scopeFrame(PcNavChrome.PIP_BOY, PcLayoutPacks.PIP_BOY, colors351).surfaceColor == colors351.bg &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.BOTTOM_TERMINAL, PcLayoutPacks.TERMINAL, colors351).surfaceColor == colors351.bg &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS, colors351).surfaceColor ==
+                        PcRadarScreen.withAlpha(colors351.surf, 0.78f) &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE, colors351).surfaceColor == colors351.surf &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS, colors351).surfaceColor == colors351.surf)
+            // Scope frame border: PIP_BOY 1.5 pri@0.78, STARGATE 1.5 pri@0.58, LIQUID 1.0 ink@0.22, M3 1.25 pri@0.45, else 1.0 outv.
+            check("radar c351: scope frame border — PIP_BOY 1.5/pri@0.78, STARGATE 1.5/pri@0.58, LIQUID 1.0/ink@0.22, M3 1.25/pri@0.45, LCARS 1.0/outv",
+                PcRadarScreen.scopeFrame(PcNavChrome.PIP_BOY, PcLayoutPacks.PIP_BOY, colors351).border.let {
+                    it.widthPx == 1.5f && it.color == PcRadarScreen.withAlpha(colors351.pri, 0.78f) && it.role == "primary@0.78"
+                } &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.STARGATE_COMMAND, PcLayoutPacks.STARGATE, colors351).border.let {
+                        it.widthPx == 1.5f && it.color == PcRadarScreen.withAlpha(colors351.pri, 0.58f) && it.role == "primary@0.58"
+                    } &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS, colors351).border.let {
+                        it.widthPx == 1f && it.color == PcRadarScreen.withAlpha(colors351.ink, 0.22f) && it.role == "onSurface@0.22"
+                    } &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE, colors351).border.let {
+                        it.widthPx == 1.25f && it.color == PcRadarScreen.withAlpha(colors351.pri, 0.45f) && it.role == "primary@0.45"
+                    } &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS, colors351).border.let {
+                        it.widthPx == 1f && it.color == colors351.outv && it.role == "outlineVariant"
+                    })
+            // Dim alpha + test tag: PIP_BOY 0.54, everything else 0.42; tag radar_scope_frame.
+            check("radar c351: scope dim — PIP_BOY 0.54, others 0.42; testTag radar_scope_frame",
+                PcRadarScreen.scopeFrame(PcNavChrome.PIP_BOY, PcLayoutPacks.PIP_BOY, colors351).dimAlpha == 0.54f &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS, colors351).dimAlpha == 0.42f &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.PIP_BOY, PcLayoutPacks.PIP_BOY, colors351).testTag == "radar_scope_frame")
+            // Scope geometry at 400x300: centre (200, 150), radius min(400, 300) * 0.46 = 138.
+            check("radar c351: scope geometry 400x300 — centre (200, 150), radius 138.0",
+                PcRadarScreen.scopeCenter(400f, 300f) == (200f to 150f) &&
+                    approx(PcRadarScreen.scopeRadiusPx(400f, 300f), 138f) &&
+                    approx(PcRadarScreen.scopeRadiusPx(256f, 512f), 117.76f))
+            // Frame colour + stroke: PIP_BOY pri@0.72, STARGATE pri@0.52, LIQUID ink@0.24, M3 pri@0.42/2.5px, else outv/2px.
+            check("radar c351: frame colour + stroke — PIP_BOY pri@0.72, STARGATE pri@0.52, LIQUID ink@0.24, M3 pri@0.42 at 2.5px, LCARS outv at 2px",
+                PcRadarScreen.frameColor(PcNavChrome.PIP_BOY, colors351) == PcRadarScreen.withAlpha(colors351.pri, 0.72f) &&
+                    PcRadarScreen.frameColor(PcNavChrome.STARGATE_COMMAND, colors351) == PcRadarScreen.withAlpha(colors351.pri, 0.52f) &&
+                    PcRadarScreen.frameColor(PcNavChrome.LIQUID_GLASS, colors351) == PcRadarScreen.withAlpha(colors351.ink, 0.24f) &&
+                    PcRadarScreen.frameColor(PcNavChrome.M3_EXPRESSIVE, colors351) == PcRadarScreen.withAlpha(colors351.pri, 0.42f) &&
+                    PcRadarScreen.frameColor(PcNavChrome.LCARS_SPLIT_FRAME, colors351) == colors351.outv &&
+                    PcRadarScreen.frameStrokeWidthPx(PcNavChrome.M3_EXPRESSIVE) == 2.5f &&
+                    PcRadarScreen.frameStrokeWidthPx(PcNavChrome.PIP_BOY) == 2f)
+            // Crosshair colour: PIP_BOY depends on CRT (0.42 on / 0.30 off), STARGATE 0.34, LIQUID ink@0.20, else outv@0.35.
+            check("radar c351: crosshair colour — PIP_BOY pri@0.42 CRT-on / pri@0.30 CRT-off, STARGATE pri@0.34, LIQUID ink@0.20, LCARS outv@0.35",
+                PcRadarScreen.crosshairColor(PcNavChrome.PIP_BOY, colors351, true) == PcRadarScreen.withAlpha(colors351.pri, 0.42f) &&
+                    PcRadarScreen.crosshairColor(PcNavChrome.PIP_BOY, colors351, false) == PcRadarScreen.withAlpha(colors351.pri, 0.30f) &&
+                    PcRadarScreen.crosshairColor(PcNavChrome.STARGATE_COMMAND, colors351, true) == PcRadarScreen.withAlpha(colors351.pri, 0.34f) &&
+                    PcRadarScreen.crosshairColor(PcNavChrome.LIQUID_GLASS, colors351, true) == PcRadarScreen.withAlpha(colors351.ink, 0.20f) &&
+                    PcRadarScreen.crosshairColor(PcNavChrome.LCARS_SPLIT_FRAME, colors351, true) == PcRadarScreen.withAlpha(colors351.outv, 0.35f))
+            // PIP_BOY reticle at 400x300: 29 ops — ring + 16 ticks + 12 axis ticks; ring pri@0.32 CRT-on, 1.4px.
+            check("radar c351: PIP_BOY reticle 400x300 — 29 ops, ring pri@0.32/1.4px CRT-on, cardinal tick 0 at (329,150)-(338,150) 2px/0.72",
+                PcRadarScreen.scopeReticleOps(PcNavChrome.PIP_BOY, 400f, 300f, colors351, true).let { ops ->
+                    ops.size == 29 &&
+                        circle(ops[0]).let {
+                            approx(it.centerX, 200f) && approx(it.centerY, 150f) && approx(it.radiusPx, 138f) &&
+                                it.color == PcRadarScreen.withAlpha(colors351.pri, 0.32f) && it.strokeWidthPx == 1.4f
+                        } &&
+                        line(ops[1]).let {
+                            approxTrig(it.x1, 329f) && approxTrig(it.y1, 150f) && approxTrig(it.x2, 338f) && approxTrig(it.y2, 150f) &&
+                                it.color == PcRadarScreen.withAlpha(colors351.pri, 0.72f) && it.strokeWidthPx == 2f
+                        } &&
+                        line(ops[2]).let {
+                            approxTrig(it.x1, 323.34f) && approxTrig(it.y1, 201.09f) && approxTrig(it.x2, 327.5f) && approxTrig(it.y2, 202.81f) &&
+                                it.color == PcRadarScreen.withAlpha(colors351.pri, 0.38f) && it.strokeWidthPx == 1.2f
+                        } &&
+                        line(ops[5]).let {
+                            approxTrig(it.x1, 200f) && approxTrig(it.y1, 279f) && approxTrig(it.x2, 200f) && approxTrig(it.y2, 288f) &&
+                                it.color == PcRadarScreen.withAlpha(colors351.pri, 0.72f) && it.strokeWidthPx == 2f
+                        }
+                })
+            // PIP_BOY axis ticks: 6 steps (1,2,3,5,6,7 — step 4 skipped), each +/- 4px, 1.2px, pri@0.45; first vertical at tx 50, last horizontal at ty 262.5.
+            check("radar c351: PIP_BOY axis ticks — step 4 skipped, 12 lines, first vertical tx 50, last horizontal ty 262.5, pri@0.45/1.2px",
+                PcRadarScreen.scopeReticleOps(PcNavChrome.PIP_BOY, 400f, 300f, colors351, true).let { ops ->
+                    ops.size == 29 &&
+                        line(ops[17]).let {
+                            approx(it.x1, 50f) && approx(it.y1, 146f) && approx(it.x2, 50f) && approx(it.y2, 154f) &&
+                                it.color == PcRadarScreen.withAlpha(colors351.pri, 0.45f) && it.strokeWidthPx == 1.2f
+                        } &&
+                        line(ops[18]).let {
+                            approx(it.x1, 196f) && approx(it.y1, 37.5f) && approx(it.x2, 204f) && approx(it.y2, 37.5f)
+                        } &&
+                        line(ops[27]).let { approx(it.x1, 350f) && approx(it.y1, 146f) && approx(it.x2, 350f) && approx(it.y2, 154f) } &&
+                        line(ops[28]).let { approx(it.x1, 196f) && approx(it.y1, 262.5f) && approx(it.x2, 204f) && approx(it.y2, 262.5f) } &&
+                        ops.subList(17, 29).none {
+                            it is PcRadarScopeLine && approx(it.x1, 200f) && approx(it.x2, 200f) && approx(it.y1, 146f)
+                        }
+                })
+            // PIP_BOY ring alpha follows CRT: 0.22 when the local is off.
+            check("radar c351: PIP_BOY ring follows CRT — pri@0.22 when crtEnabled is false (CRT_LOCAL_DEFAULT is true)",
+                PcRadarScreen.scopeReticleOps(PcNavChrome.PIP_BOY, 400f, 300f, colors351, false).let { ops ->
+                    circle(ops[0]).color == PcRadarScreen.withAlpha(colors351.pri, 0.22f)
+                } && PcRadarScreen.CRT_LOCAL_DEFAULT)
+            // STARGATE reticle at 400x300: 16 ops — ring pri@0.36/1.75px, chevron 0 primary/3.2px straight up, chevron 1 sec@0.85/2.2px.
+            check("radar c351: STARGATE reticle 400x300 — 16 ops, ring pri@0.36/1.75px, chevron 0 (200,20)-(200,8) 3.2px primary, chevron 1 (301.64,68.95)-(311.02,61.46) 2.2px sec@0.85",
+                PcRadarScreen.scopeReticleOps(PcNavChrome.STARGATE_COMMAND, 400f, 300f, colors351, true).let { ops ->
+                    ops.size == 16 &&
+                        circle(ops[0]).let {
+                            approx(it.radiusPx, 138f) && it.color == PcRadarScreen.withAlpha(colors351.pri, 0.36f) && it.strokeWidthPx == 1.75f
+                        } &&
+                        line(ops[1]).let {
+                            approxTrig(it.x1, 200f) && approxTrig(it.y1, 20f) && approxTrig(it.x2, 200f) && approxTrig(it.y2, 8f) &&
+                                it.color == colors351.pri && it.strokeWidthPx == 3.2f
+                        } &&
+                        line(ops[2]).let {
+                            approxTrig(it.x1, 301.64f) && approxTrig(it.y1, 68.95f) && approxTrig(it.x2, 311.02f) && approxTrig(it.y2, 61.46f) &&
+                                it.color == PcRadarScreen.withAlpha(colors351.sec, 0.85f) && it.strokeWidthPx == 2.2f
+                        } &&
+                        line(ops[4]).let {
+                            approxTrig(it.x1, 256.4f) && approxTrig(it.y1, 267.13f) && approxTrig(it.x2, 261.61f) && approxTrig(it.y2, 277.94f)
+                        }
+                })
+            // STARGATE corner brackets: 8 lines, 14px legs, pri@0.85, 2.5px — first corner (0,0), last corner (400,300).
+            check("radar c351: STARGATE brackets — 8 lines, first (0,0)-(14,0) + (0,0)-(0,14), last (400,300)-(386,300) + (400,300)-(400,286), pri@0.85/2.5px",
+                PcRadarScreen.scopeReticleOps(PcNavChrome.STARGATE_COMMAND, 400f, 300f, colors351, true).let { ops ->
+                    ops.size == 16 &&
+                        line(ops[8]).let {
+                            approx(it.x1, 0f) && approx(it.y1, 0f) && approx(it.x2, 14f) && approx(it.y2, 0f) &&
+                                it.color == PcRadarScreen.withAlpha(colors351.pri, 0.85f) && it.strokeWidthPx == 2.5f
+                        } &&
+                        line(ops[9]).let { approx(it.x1, 0f) && approx(it.y1, 0f) && approx(it.x2, 0f) && approx(it.y2, 14f) } &&
+                        line(ops[14]).let { approx(it.x1, 400f) && approx(it.y1, 300f) && approx(it.x2, 386f) && approx(it.y2, 300f) } &&
+                        line(ops[15]).let { approx(it.x1, 400f) && approx(it.y1, 300f) && approx(it.x2, 400f) && approx(it.y2, 286f) }
+                })
+            // LIQUID reticle: 2 ops — halo pri@0.14/5px + rim ink@0.24/1.2px, both radius 138 at the centre.
+            check("radar c351: LIQUID reticle 400x300 — 2 ops, halo pri@0.14/5px + rim ink@0.24/1.2px at (200,150) r 138",
+                PcRadarScreen.scopeReticleOps(PcNavChrome.LIQUID_GLASS, 400f, 300f, colors351, true).let { ops ->
+                    ops.size == 2 &&
+                        circle(ops[0]).let {
+                            approx(it.radiusPx, 138f) && it.color == PcRadarScreen.withAlpha(colors351.pri, 0.14f) && it.strokeWidthPx == 5f
+                        } &&
+                        circle(ops[1]).let {
+                            approx(it.radiusPx, 138f) && it.color == PcRadarScreen.withAlpha(colors351.ink, 0.24f) && it.strokeWidthPx == 1.2f
+                        }
+                })
+            // M3 reticle: 2 ops — tonal filled disc priC@0.14 (no stroke) + rim pri@0.34/2px.
+            check("radar c351: M3 reticle 400x300 — 2 ops, filled disc priC@0.14 + rim pri@0.34/2px at (200,150) r 138",
+                PcRadarScreen.scopeReticleOps(PcNavChrome.M3_EXPRESSIVE, 400f, 300f, colors351, true).let { ops ->
+                    ops.size == 2 &&
+                        circle(ops[0]).let {
+                            approx(it.radiusPx, 138f) && it.color == PcRadarScreen.withAlpha(colors351.priC, 0.14f) && it.strokeWidthPx == null
+                        } &&
+                        circle(ops[1]).let {
+                            approx(it.radiusPx, 138f) && it.color == PcRadarScreen.withAlpha(colors351.pri, 0.34f) && it.strokeWidthPx == 2f
+                        }
+                })
+            // Every other chrome draws no reticle (Android `else -> Unit`; ORBITAL/COMPACT fall through here too — G348-1).
+            check("radar c351: no reticle for the other chromes — LCARS / TERMINAL / BOTTOM_DOCK / TOP_PIVOT all empty",
+                PcRadarScreen.scopeReticleOps(PcNavChrome.LCARS_SPLIT_FRAME, 400f, 300f, colors351, true).isEmpty() &&
+                    PcRadarScreen.scopeReticleOps(PcNavChrome.BOTTOM_TERMINAL, 400f, 300f, colors351, true).isEmpty() &&
+                    PcRadarScreen.scopeReticleOps(PcNavChrome.BOTTOM_DOCK, 400f, 300f, colors351, true).isEmpty() &&
+                    PcRadarScreen.scopeReticleOps(PcNavChrome.TOP_PIVOT, 400f, 300f, colors351, true).isEmpty())
+            // Range radii: say = 20/256 * w, shout = 96/256 * w — the 256-wide identities pin the constants.
+            check("radar c351: range radii — say 20 + shout 96 at w 256; say 40 + shout 192 at w 512",
+                approx(PcRadarScreen.sayRadiusPx(256f), 20f) && approx(PcRadarScreen.shoutRadiusPx(256f), 96f) &&
+                    approx(PcRadarScreen.sayRadiusPx(512f), 40f) && approx(PcRadarScreen.shoutRadiusPx(512f), 192f) &&
+                    PcRadarScreen.SAY_RANGE_METERS == 20f && PcRadarScreen.SHOUT_RANGE_METERS == 96f &&
+                    PcRadarScreen.REGION_SIZE_METERS == 256f)
+            // Cone radius: say * 1.45, floored at 24px.
+            check("radar c351: cone radius — say 20 gives 29.0, say 10 floors at 24.0",
+                approx(PcRadarScreen.coneRadiusPx(20f), 29f) && approx(PcRadarScreen.coneRadiusPx(10f), 24f) &&
+                    PcRadarScreen.CONE_RADIUS_MIN_PX == 24f && PcRadarScreen.CONE_SWEEP_DEGREES == 50f)
+            // Shout ring style: sec2 (tertiary substitution) @ PIP_BOY 0.52 else 0.42, stroke M3 2.0 else 1.5, dashed 8/6.
+            check("radar c351: shout ring — PIP_BOY sec2@0.52/1.5px, M3 sec2@0.42/2.0px, LCARS sec2@0.42/1.5px, all dashed 8/6",
+                PcRadarScreen.shoutRingStyle(PcNavChrome.PIP_BOY, colors351).let {
+                    it.color == PcRadarScreen.withAlpha(colors351.sec2, 0.52f) && it.strokeWidthPx == 1.5f &&
+                        it.dashOnPx == 8f && it.dashOffPx == 6f
+                } &&
+                    PcRadarScreen.shoutRingStyle(PcNavChrome.M3_EXPRESSIVE, colors351).let {
+                        it.color == PcRadarScreen.withAlpha(colors351.sec2, 0.42f) && it.strokeWidthPx == 2f
+                    } &&
+                    PcRadarScreen.shoutRingStyle(PcNavChrome.LCARS_SPLIT_FRAME, colors351).let {
+                        it.color == PcRadarScreen.withAlpha(colors351.sec2, 0.42f) && it.strokeWidthPx == 1.5f
+                    })
+            // Say ring style: pri @ PIP_BOY 0.85 else 0.65, stroke M3 2.4 else 1.75, solid.
+            check("radar c351: say ring — PIP_BOY pri@0.85/1.75px, M3 pri@0.65/2.4px, LCARS pri@0.65/1.75px, all solid",
+                PcRadarScreen.sayRingStyle(PcNavChrome.PIP_BOY, colors351).let {
+                    it.color == PcRadarScreen.withAlpha(colors351.pri, 0.85f) && it.strokeWidthPx == 1.75f &&
+                        it.dashOnPx == null && it.dashOffPx == null
+                } &&
+                    PcRadarScreen.sayRingStyle(PcNavChrome.M3_EXPRESSIVE, colors351).let {
+                        it.color == PcRadarScreen.withAlpha(colors351.pri, 0.65f) && it.strokeWidthPx == 2.4f
+                    } &&
+                    PcRadarScreen.sayRingStyle(PcNavChrome.LCARS_SPLIT_FRAME, colors351).let {
+                        it.color == PcRadarScreen.withAlpha(colors351.pri, 0.65f) && it.strokeWidthPx == 1.75f
+                    })
+            // Say-ring extras: LIQUID halo pri@0.16/6px, M3 filled disc priC@0.18, nothing for PIP_BOY/LCARS.
+            check("radar c351: say-ring extras — LIQUID halo pri@0.16/6px, M3 filled disc priC@0.18, PIP_BOY + LCARS none",
+                PcRadarScreen.sayRingExtraOps(PcNavChrome.LIQUID_GLASS, 100f, 100f, 20f, colors351).let { ops ->
+                    ops.size == 1 && circle(ops[0]).let {
+                        approx(it.radiusPx, 20f) && it.color == PcRadarScreen.withAlpha(colors351.pri, 0.16f) && it.strokeWidthPx == 6f
+                    }
+                } &&
+                    PcRadarScreen.sayRingExtraOps(PcNavChrome.M3_EXPRESSIVE, 100f, 100f, 20f, colors351).let { ops ->
+                        ops.size == 1 && circle(ops[0]).let {
+                            approx(it.radiusPx, 20f) && it.color == PcRadarScreen.withAlpha(colors351.priC, 0.18f) && it.strokeWidthPx == null
+                        }
+                    } &&
+                    PcRadarScreen.sayRingExtraOps(PcNavChrome.PIP_BOY, 100f, 100f, 20f, colors351).isEmpty() &&
+                    PcRadarScreen.sayRingExtraOps(PcNavChrome.LCARS_SPLIT_FRAME, 100f, 100f, 20f, colors351).isEmpty())
+            // Cone fill alpha: PIP_BOY follows CRT (0.34 on / 0.26 off), STARGATE 0.30, LIQUID 0.22, M3 0.32, else 0.26.
+            check("radar c351: cone alpha — PIP_BOY 0.34 CRT-on / 0.26 CRT-off, STARGATE 0.30, LIQUID 0.22, M3 0.32, LCARS 0.26",
+                PcRadarScreen.coneAlpha(PcNavChrome.PIP_BOY, true) == 0.34f &&
+                    PcRadarScreen.coneAlpha(PcNavChrome.PIP_BOY, false) == 0.26f &&
+                    PcRadarScreen.coneAlpha(PcNavChrome.STARGATE_COMMAND, true) == 0.30f &&
+                    PcRadarScreen.coneAlpha(PcNavChrome.LIQUID_GLASS, true) == 0.22f &&
+                    PcRadarScreen.coneAlpha(PcNavChrome.M3_EXPRESSIVE, true) == 0.32f &&
+                    PcRadarScreen.coneAlpha(PcNavChrome.LCARS_SPLIT_FRAME, true) == 0.26f)
+            // Cone rim + ray: PIP_BOY + STARGATE only; rim pri@0.82, ray pri@0.90, both 1.75px; ray end along the yaw.
+            check("radar c351: cone rim + ray — PIP_BOY + STARGATE only, rim pri@0.82 / ray pri@0.90 at 1.75px, ray end (150,100) at yaw 0 and (100,50) at yaw -90",
+                PcRadarScreen.coneRimAndRay(PcNavChrome.PIP_BOY) &&
+                    PcRadarScreen.coneRimAndRay(PcNavChrome.STARGATE_COMMAND) &&
+                    !PcRadarScreen.coneRimAndRay(PcNavChrome.LIQUID_GLASS) &&
+                    !PcRadarScreen.coneRimAndRay(PcNavChrome.M3_EXPRESSIVE) &&
+                    !PcRadarScreen.coneRimAndRay(PcNavChrome.LCARS_SPLIT_FRAME) &&
+                    PcRadarScreen.coneRimColor(colors351) == PcRadarScreen.withAlpha(colors351.pri, 0.82f) &&
+                    PcRadarScreen.coneRayColor(colors351) == PcRadarScreen.withAlpha(colors351.pri, 0.90f) &&
+                    PcRadarScreen.CONE_RIM_STROKE_PX == 1.75f &&
+                    PcRadarScreen.coneRayEnd(100f, 100f, 50f, 0f).let { approxTrig(it.first, 150f) && approxTrig(it.second, 100f) } &&
+                    PcRadarScreen.coneRayEnd(100f, 100f, 50f, -90f).let { approxTrig(it.first, 100f) && approxTrig(it.second, 50f) } &&
+                    PcRadarScreen.coneRayEnd(100f, 100f, 50f, 30f).let { approxTrig(it.first, 143.3f) && approxTrig(it.second, 125f) })
+            // Yaw: Android -Math.toDegrees(bodyYawRadians) — 0 stays 0, PI becomes -180.
+            check("radar c351: yaw degrees — 0 rad is 0 deg, PI rad is -180 deg",
+                PcRadarScreen.yawDegrees(0.0) == -0.0f &&
+                    approx(PcRadarScreen.yawDegrees(Math.PI), -180f))
+            // V-910.1 HELD: LCARS chat-bar input is 20/10/20/10 and the feed is 16/8/8/8 — the radar frame has no chat-bar table.
+            check("radar c351: V-910.1 held — LCARS chat-bar input 20/10/20/10, feed 16/8/8/8",
+                PcNavChromeGeometry.chatBarShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) == PcCornerRadii(20, 10, 20, 10) &&
+                    PcNavChromeGeometry.chatBarFeedShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) == PcCornerRadii(16, 8, 8, 8))
+            // FORWARD/BACK + STALE-STICK: this cycle changes no key path — the model is pure style/geometry data
+            // (no input, no dispatch, no movement state), so W/S + arrows still move only the orbit camera
+            // (cycle 346 decision stands) and any radar-scope style application is covered by the cycle-346
+            // reset rule (gap G350-5: the shell must reset the pad before applying it). Purity is checkable.
+            check("radar c351: radar model is pure — same chrome/size/colours give identical results on repeat calls",
+                PcRadarScreen.scopeReticleOps(PcNavChrome.PIP_BOY, 400f, 300f, colors351, true) ==
+                    PcRadarScreen.scopeReticleOps(PcNavChrome.PIP_BOY, 400f, 300f, colors351, true) &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS, colors351) ==
+                        PcRadarScreen.scopeFrame(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS, colors351) &&
+                    PcRadarScreen.shoutRingStyle(PcNavChrome.M3_EXPRESSIVE, colors351) ==
+                        PcRadarScreen.shoutRingStyle(PcNavChrome.M3_EXPRESSIVE, colors351) &&
+                    PcMovementPad.styleChangeResetsJoystick(PcMovementControlStyle.JOYSTICK, PcMovementControlStyle.DPAD))
+        }
         fun runMirrorCycle339AoChecks() {
             // ---- Client-side Animation Overrider (D261) vs the Android landing (a60b1d1c, blobs 983ef37b / 23e1cdb2 / 314f0950) ----
             // Slots: 13, verbatim — FALL + TYPING deliberately absent (s743 §4.2: no landed slot for them).
@@ -6706,6 +6970,7 @@ object SelfTest {
         runMirrorCycle348NavChromeChecks()
         runMirrorCycle349SettingsThemeChecks()
         runMirrorCycle350AppearancePickerChecks()
+        runMirrorCycle351RadarScreenChecks()
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the
