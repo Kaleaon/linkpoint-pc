@@ -17,8 +17,8 @@ Before this work the Windows bridge had **no theme system**:
 
 Android has had the full design system since the layout-pack landing:
 
-- 24 Ktheme colour packs (`Palettes.kt`) × 6 layout packs
-  (`LayoutPacks.kt`), orthogonal — geometry ⊥ colour (design §7),
+- 51 Ktheme colour packs (`Palettes.kt`) × 12 layout packs
+  (`LayoutPacks.kt`) at Android a60b1d1c, orthogonal — geometry ⊥ colour (design §7),
 - live switching from the login screen **and** the viewer header
   (`AppearancePicker.kt`, a bottom sheet), plus the Settings screen,
 - persisted in Prefs under the keys `palette` / `layout`,
@@ -26,18 +26,21 @@ Android has had the full design system since the layout-pack landing:
   (`Theme.kt` + `ColorContrast.kt`): text 4.5, chrome 3.0, and the
   LCARS void rule (pure-black background, light-palette ink swap).
 
+This tree carries 34 × 10 of that 51 × 12 (see the cycle-337 note
+below); the rest is the re-chain gap, not a design gap.
+
 ## What the Windows bridge now carries (1:1)
 
 | Piece | Android | Windows bridge now |
 |---|---|---|
-| Colour packs | 24 in `Palettes.ALL` | 24 in `PcPalettes.ALL` — same keys, names, light flags, notes, and all token values verbatim |
-| Layout packs | 6 in `LayoutPacks.ALL` | 6 in `PcLayoutPacks.ALL` — same keys, names, subtitles, nav-chrome kinds, corner radii, border widths, void flag, header case, font families, spacing, letter spacing |
+| Colour packs | 51 in `Palettes.ALL` (Android a60b1d1c) | 34 in `PcPalettes.ALL` — same keys, names, light flags, notes, and all token values verbatim |
+| Layout packs | 12 in `LayoutPacks.ALL` | 10 in `PcLayoutPacks.ALL` — same keys, names, subtitles, nav-chrome kinds, corner radii, border widths, void flag, header case, font families, spacing, letter spacing |
 | Palette families | 5 (`PaletteFamily`) | 5 (`PcPaletteFamily`) — same grouping rule |
 | Contrast | `ColorContrast` (Compose) | `PcColorContrast` — same WCAG math ported to `java.awt.Color` |
 | Scheme resolution | `buildLinkpointColorScheme` + extra tokens, void rule | `PcTheme.resolve` — same void rule and contrast floors |
 | Picker | Bottom sheet from login + header + Settings | `AppearancePanel` dialog from the login window's APPEARANCE button + Settings · APPEARANCE rows in the session window; live on selection, no Apply step |
 | Persistence | Prefs `palette` / `layout`, defaults `ink` / `polished` | AppConfig properties `palette` / `layout`, same defaults, unknown keys fall back the same way |
-| Tests | Android theme unit tests | `SelfTest.runThemeChecks` — key/token spot-pins against Android values, 24×6 contrast sweep, void rule, persistence round-trip |
+| Tests | Android theme unit tests | `SelfTest.runThemeChecks` — key/token spot-pins against Android values, 34×10 contrast sweep, void rule, persistence round-trip |
 
 ## Parity with other viewers
 
@@ -45,8 +48,8 @@ Android has had the full design system since the layout-pack landing:
   a skin/theme choice in Preferences (Firestorm: Preferences → Skins;
   the official viewer: a small set of built-in skins). Linkpoint PC
   now meets that bar — a theme picker reachable before login and
-  in-session — and exceeds it in range: 24 colour packs × 6 layout
-  packs = 144 combinations, against a handful of fixed skins, with
+  in-session — and exceeds it in range: 34 colour packs × 10 layout
+  packs = 340 combinations, against a handful of fixed skins, with
   contrast enforced rather than assumed.
 - **LCARS / Zune labelling rule (Joe, Nov 28, 2026)** holds: the
   layout pack keeps its design name "Sweep Console" with the LCARS
@@ -84,12 +87,56 @@ both fixes:
   surf2, chat body text at the text floor, text over the two
   translucent-surface blends the bridge can express (status strip
   78%, picker tile 35%), and LCARS void accents — all across the
-  24×6 matrix at Android's 2.95 / 4.45 floors. The buy-drawer and
+  34×10 matrix at Android's 2.95 / 4.45 floors. The buy-drawer and
   incident-strip pairings have no PC token analogue (no
   secondary/error container tokens) and a probe showed the nearest
   blends do not hold the text floor, so they are not asserted.
 
 No palette values changed — `1440e2c4` touched enforcement only.
+
+## Mirror cycle 337 — 10 new palettes + 4 new layout packs (Android a60b1d1c)
+
+Android a60b1d1c ("feat(viewer): add new UI layout packs and movement
+preferences", parent cea65f1a) grew the theme set 41 → 51 palettes and
+8 → 12 layout packs, with no changes to the existing 41 palettes'
+token values (verified by diffing the cea65f1a and a60b1d1c blobs).
+This leg mirrors the theme data only — movement preferences, the
+touch joystick, and the rest of a60b1d1c are queued follow-ups.
+
+- New palettes, token values verbatim from `Palettes.kt` at a60b1d1c:
+  cyber_ice, lcars_picard, liquid_sky, pipboy_amber, pipboy_blue,
+  pipboy_green, pipboy_manual, pipboy_white, stargate_destiny,
+  synthwave (23 tokens each). Families per Android's `family()` at
+  a60b1d1c: cyber_ice / pipboy_green / pipboy_blue / pipboy_white /
+  synthwave → TERMINAL & NEON; lcars_picard / pipboy_amber /
+  stargate_destiny → CONSOLE & AMBER; liquid_sky / pipboy_manual are
+  light → DAYLIGHT. Bridge group sizes are now 10 / 7 / 10 / 7.
+- New layout packs, geometry verbatim from `LayoutPacks.kt` at
+  a60b1d1c: PIP_BOY (key `pipboy`, corners 2/3/4, border 1.5,
+  monospace, uppercase), STARGATE (key `stargate`, corners 4/6/10,
+  border 1.25, uppercase), LIQUID_GLASS (key `liquid_glass`, corners
+  16/22/28, border 1), M3_EXPRESSIVE (key `m3_expressive`, corners
+  12/20/28, border 1). `PcLayoutPack.borderWidth` is now Float so the
+  fractional 1.5 / 1.25 carry exactly; the six older packs keep their
+  values (1f / 1f / 0f / 0f / 1f / 1f).
+- Android's six new `FeaturedDesignCombo` entries have no Windows
+  equivalent (the bridge has no featured-combo surface) and are not
+  mirrored; noted as a follow-up, not a gap in the pack data.
+- Re-chain note: this tree is pre-D220 (24 base palettes), so this
+  commit lands 24 → 34 palettes and 6 → 10 packs locally. Remote pc
+  main already carries D220's 11 (35 total, head 9637acf8, tree
+  3c55b851); on re-chain the same delta lands as 35 → 45 palettes,
+  6 → 10 packs (45 × 10 = 450 combinations). Still unported after
+  this leg: the six A2 palettes (celestial, cyberv, frost,
+  obsidian_copper, parchment, phosphor) and layout packs ORBITAL +
+  COMPACT. The four new packs resolve to polished geometry in
+  `PcLayoutModel` via its documented unknown-pack fallback until a
+  geometry pass assigns them their own entries.
+- Verification this cycle: Python replication of `PcTheme.resolve`
+  + every SelfTest theme assertion over the 34×10 matrix (see the
+  cycle-337 verification note in the Windows STATE.md) — no kotlinc
+  build was run (memory gate: ~1 GB available, a sibling Quest
+  compile in flight). UNVERIFIED-ON-WINDOWS until Joe runs it.
 
 ## Honest limits
 

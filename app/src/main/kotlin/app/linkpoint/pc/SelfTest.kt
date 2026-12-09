@@ -11320,7 +11320,7 @@ object SelfTest {
      */
     /**
      * Appearance checks (design §7, Android parity): the PC theme system
-     * must carry the same 35 colour packs × 6 layout packs as Android,
+     * must carry the same 45 colour packs × 10 layout packs as Android,
      * with the same keys/tokens, the LCARS void rule, WCAG contrast
      * floors after resolution, family grouping, and AppConfig
      * persistence under Android's key names. Token values below are
@@ -11328,7 +11328,7 @@ object SelfTest {
      * copied from a run of this code.
      */
     private fun runThemeChecks() {
-        check("theme: 35 colour packs at Android parity (24 pre-D220 + 11 D220)", PcPalettes.ALL.size == 35)
+        check("theme: 45 colour packs at Android parity (24 base + 11 D220 + 10 cycle-337)", PcPalettes.ALL.size == 45)
         check("theme: palette keys match Android exactly",
             PcPalettes.ALL.map { it.key } == listOf(
                 "ink", "lcars", "metro", "aero", "navy", "paper", "deco", "noir",
@@ -11338,6 +11338,9 @@ object SelfTest {
                 "cobalt", "gold", "lcars_tng", "metro_cyan", "metro_zune",
                 "stargate_atlantis", "stargate_sg1", "material_design",
                 "material_design_dark", "liquid_glass", "liquid_glass_dark",
+                "pipboy_green", "pipboy_amber", "pipboy_blue", "pipboy_white",
+                "synthwave", "cyber_ice", "lcars_picard", "stargate_destiny",
+                "pipboy_manual", "liquid_sky",
             ))
         check("theme: every palette carries all 25 Android tokens",
             PcPalettes.ALL.all { pal ->
@@ -11368,28 +11371,56 @@ object SelfTest {
         check("theme: metro renamed Windows Phone Metro, metro_cyan keeps Metro Cyan",
             PcPalettes.byKey("metro").name == "Windows Phone Metro" &&
                 PcPalettes.byKey("metro_cyan").name == "Metro Cyan")
+        check("theme: cycle-337 palette tokens match Android values (pipboy_green / lcars_picard)",
+            PcPalettes.byKey("pipboy_green").raw("pri") == 0xFF20FF6B && PcPalettes.byKey("pipboy_green").raw("bg") == 0xFF040D06 &&
+                PcPalettes.byKey("lcars_picard").raw("bg") == 0xFF000000 && PcPalettes.byKey("lcars_picard").raw("pri") == 0xFFFF9C59 &&
+                PcPalettes.byKey("liquid_sky").light && PcPalettes.byKey("pipboy_manual").light &&
+                !PcPalettes.byKey("synthwave").light && PcPalettes.byKey("cyber_ice").raw("pri") == 0xFF5CEEFF)
         check("theme: unknown palette falls back to ink (Android byKey rule)",
             PcPalettes.byKey("no-such-pack").key == "ink" && PcPalettes.byKey(null).key == "ink")
-        check("theme: 6 layout packs at Android parity",
-            PcLayoutPacks.ALL.map { it.key } == listOf("polished", "terminal", "lcars", "metro", "rule_rail", "press"))
+        check("theme: 10 layout packs at Android parity",
+            PcLayoutPacks.ALL.map { it.key } == listOf("polished", "terminal", "lcars", "metro", "rule_rail", "press",
+                "pipboy", "stargate", "liquid_glass", "m3_expressive"))
         check("theme: layout geometry matches Android (corners / void / case)",
             PcLayoutPacks.LCARS.cornerLarge == 28 && PcLayoutPacks.LCARS.useVoidBackground &&
                 PcLayoutPacks.LCARS.uppercaseHeaders && PcLayoutPacks.METRO.cornerMedium == 0 &&
                 PcLayoutPacks.TERMINAL.displayFontFamily == java.awt.Font.MONOSPACED &&
                 PcLayoutPacks.PRESS.displayFontFamily == java.awt.Font.SERIF &&
-                PcLayoutPacks.DEFAULT.key == "polished")
+                PcLayoutPacks.DEFAULT.key == "polished" &&
+                PcLayoutPacks.PIP_BOY.cornerSmall == 2 && PcLayoutPacks.PIP_BOY.cornerLarge == 4 &&
+                PcLayoutPacks.PIP_BOY.borderWidth == 1.5f && PcLayoutPacks.PIP_BOY.uppercaseHeaders &&
+                PcLayoutPacks.PIP_BOY.displayFontFamily == java.awt.Font.MONOSPACED &&
+                PcLayoutPacks.STARGATE.cornerSmall == 4 && PcLayoutPacks.STARGATE.cornerLarge == 10 &&
+                PcLayoutPacks.STARGATE.borderWidth == 1.25f && PcLayoutPacks.STARGATE.uppercaseHeaders &&
+                PcLayoutPacks.LIQUID_GLASS.cornerSmall == 16 && PcLayoutPacks.LIQUID_GLASS.cornerLarge == 28 &&
+                PcLayoutPacks.LIQUID_GLASS.borderWidth == 1f && !PcLayoutPacks.LIQUID_GLASS.uppercaseHeaders &&
+                PcLayoutPacks.M3_EXPRESSIVE.cornerSmall == 12 && PcLayoutPacks.M3_EXPRESSIVE.cornerLarge == 28 &&
+                PcLayoutPacks.M3_EXPRESSIVE.borderWidth == 1f && !PcLayoutPacks.M3_EXPRESSIVE.uppercaseHeaders &&
+                PcLayoutPacks.M3_EXPRESSIVE.headerLetterSpacing == 0.1f)
         check("theme: nav chrome kinds match Android",
             PcLayoutPacks.POLISHED.navChrome == PcNavChrome.BOTTOM_DOCK &&
                 PcLayoutPacks.LCARS.navChrome == PcNavChrome.LCARS_SPLIT_FRAME &&
                 PcLayoutPacks.METRO.navChrome == PcNavChrome.TOP_PIVOT &&
                 PcLayoutPacks.RULE_RAIL.navChrome == PcNavChrome.LEFT_RAIL &&
                 PcLayoutPacks.PRESS.navChrome == PcNavChrome.BOTTOM_EDITORIAL &&
-                PcLayoutPacks.TERMINAL.navChrome == PcNavChrome.BOTTOM_TERMINAL)
+                PcLayoutPacks.TERMINAL.navChrome == PcNavChrome.BOTTOM_TERMINAL &&
+                PcLayoutPacks.PIP_BOY.navChrome == PcNavChrome.PIP_BOY &&
+                PcLayoutPacks.STARGATE.navChrome == PcNavChrome.STARGATE_COMMAND &&
+                PcLayoutPacks.LIQUID_GLASS.navChrome == PcNavChrome.LIQUID_GLASS &&
+                PcLayoutPacks.M3_EXPRESSIVE.navChrome == PcNavChrome.M3_EXPRESSIVE)
         check("theme: palette families match Android grouping",
             PcPalettes.byKey("ink").family() == PcPaletteFamily.TERMINAL_NEON &&
                 PcPalettes.byKey("lcars").family() == PcPaletteFamily.CONSOLE_AMBER &&
                 PcPalettes.byKey("paper").family() == PcPaletteFamily.DAYLIGHT &&
-                PcPalettes.byKey("navy").family() == PcPaletteFamily.METAL_JEWEL)
+                PcPalettes.byKey("navy").family() == PcPaletteFamily.METAL_JEWEL &&
+                PcPalettes.byKey("cyber_ice").family() == PcPaletteFamily.TERMINAL_NEON &&
+                PcPalettes.byKey("synthwave").family() == PcPaletteFamily.TERMINAL_NEON &&
+                PcPalettes.byKey("pipboy_green").family() == PcPaletteFamily.TERMINAL_NEON &&
+                PcPalettes.byKey("lcars_picard").family() == PcPaletteFamily.CONSOLE_AMBER &&
+                PcPalettes.byKey("pipboy_amber").family() == PcPaletteFamily.CONSOLE_AMBER &&
+                PcPalettes.byKey("stargate_destiny").family() == PcPaletteFamily.CONSOLE_AMBER &&
+                PcPalettes.byKey("liquid_sky").family() == PcPaletteFamily.DAYLIGHT &&
+                PcPalettes.byKey("pipboy_manual").family() == PcPaletteFamily.DAYLIGHT)
         // D220 (mirror cycle 234): families per the design FAMILIES table
         // (s500 correction), not the old computed default.
         check("theme: D220 families follow the design FAMILIES table",
@@ -11433,7 +11464,7 @@ object SelfTest {
         // and a probe of the nearest blends does NOT hold the text floor
         // (ink vs blend(surf, sec2, 0.60) worst 2.58, vs blend(surf, err,
         // 0.35) worst 4.42 across the matrix), so they are not asserted.
-        check("theme: Dec-feature chrome pairings meet contrast across the 35×6 matrix",
+        check("theme: Dec-feature chrome pairings meet contrast across the 45×10 matrix",
             PcPalettes.ALL.all { pal ->
                 PcLayoutPacks.ALL.all { lay ->
                     val c = PcTheme.resolve(pal, lay)
@@ -12088,7 +12119,7 @@ object SelfTest {
                 lockupFontSizesSp(Float.NaN) == lockupFontSizesSp(256f) &&
                 kotlin.math.abs(scaledTextPx(titleSp, 2.75f, 2.0f) - 2f * scaledTextPx(titleSp, 2.75f, 1.0f)) < 0.001f &&
                 kotlin.math.abs(scaledTextPx(subtitleSp, 2.75f, 2.0f) - 2f * scaledTextPx(subtitleSp, 2.75f, 1.0f)) < 0.001f)
-        check("map-radar-logo c81-11: logo lockup colours hold 4.45 vs bg AND surf across the 24x6 matrix",
+        check("map-radar-logo c81-11: logo lockup colours hold 4.45 vs bg AND surf across the 34x10 matrix",
             PcPalettes.ALL.all { pal ->
                 PcLayoutPacks.ALL.all { lay ->
                     val c = PcTheme.resolve(pal, lay)
@@ -13479,11 +13510,11 @@ object SelfTest {
                 d.resolveTeleportMilestoneState(9, emptyList(), 50, isFailed = true) == "Failed")
 
         // A90-9: milestone colors RE-MEASURED on the bridge matrix —
-        // 35 palettes x 6 layout packs = 210 combos (NOT the trunk's
-        // 328). Same tolerances as the trunk test (text >= 4.45,
+        // 45 palettes x 10 layout packs = 450 combos (NOT the trunk's
+        // 612). Same tolerances as the trunk test (text >= 4.45,
         // icon/border >= 2.95 vs both surfaces).
-        a90("milestone colors meet WCAG across all 35x6=210 bridge palette x layout combos",
-            PcPalettes.ALL.size == 35 && PcLayoutPacks.ALL.size == 6 &&
+        a90("milestone colors meet WCAG across all 45x10=450 bridge palette x layout combos",
+            PcPalettes.ALL.size == 45 && PcLayoutPacks.ALL.size == 10 &&
                 PcPalettes.ALL.all { pal ->
                     PcLayoutPacks.ALL.all { lay ->
                         val c = PcTheme.resolve(pal, lay)
@@ -18680,14 +18711,14 @@ object SelfTest {
         c115("group order is the trunk's PRESET_GROUP_ORDER (terminal, console, metal, daylight)",
             PcPresetGroupStyle.GROUP_ORDER == listOf(tn, ca, mj, dl))
 
-        // c115-2: group sizes partition all 24 palettes, none in two groups.
+        // c115-2: group sizes partition all 34 palettes, none in two groups.
         val grouped = PcPresetGroupStyle.GROUP_ORDER.flatMap { PcPresetGroupStyle.palettesIn(it) }
-        c115("group sizes 5/4/10/5 partition all 24 palettes exactly once",
-            PcPresetGroupStyle.palettesIn(tn).size == 5 &&
-                PcPresetGroupStyle.palettesIn(ca).size == 4 &&
+        c115("group sizes 10/7/10/7 partition all 34 palettes exactly once",
+            PcPresetGroupStyle.palettesIn(tn).size == 10 &&
+                PcPresetGroupStyle.palettesIn(ca).size == 7 &&
                 PcPresetGroupStyle.palettesIn(mj).size == 10 &&
-                PcPresetGroupStyle.palettesIn(dl).size == 5 &&
-                grouped.size == 24 && grouped.map { it.key }.toSet().size == 24 &&
+                PcPresetGroupStyle.palettesIn(dl).size == 7 &&
+                grouped.size == 34 && grouped.map { it.key }.toSet().size == 34 &&
                 grouped.map { it.key }.toSet() == PcPalettes.ALL.map { it.key }.toSet())
 
         // c115-3: taglines are the trunk's presetGroupTagline verbatim.
@@ -18708,12 +18739,12 @@ object SelfTest {
                 PcPresetGroupStyle.accent(ca, resolved) == resolved.pri &&
                 PcPresetGroupStyle.accent(mj, resolved) == resolved.sec2 &&
                 PcPresetGroupStyle.accent(dl, resolved) == resolved.sec)
-        // c115-5: the accent token slots hold across the whole 24x6
+        // c115-5: the accent token slots hold across the whole 34x10
         // matrix. No distinctness is claimed: it is palette-dependent
         // (ink's info, sec2 and bdg tokens are all 0xFF8AD0B0, so
         // TERMINAL_NEON and METAL_JEWEL share an accent colour there —
         // the trunk's tertiary and info can coincide the same way).
-        c115("accent token slots hold across the whole 24x6 matrix (terminal info, console primary, metal sec2, daylight secondary)",
+        c115("accent token slots hold across the whole 34x10 matrix (terminal info, console primary, metal sec2, daylight secondary)",
             PcPalettes.ALL.all { pal ->
                 PcLayoutPacks.ALL.all { lay ->
                     val c = PcTheme.resolve(pal, lay)
@@ -18743,21 +18774,22 @@ object SelfTest {
         // c115-8: family filter narrows to exactly that one group.
         panel.setFamily(ca)
         val narrowed = panel.visibleGroups() == listOf(ca) &&
-            panel.groupPaletteKeys(ca) == listOf("lcars", "amber", "crimson", "slateg")
+            panel.groupPaletteKeys(ca) == listOf("lcars", "amber", "crimson", "slateg",
+                "pipboy_amber", "lcars_picard", "stargate_destiny")
         panel.setFamily(PcPaletteFamily.ALL)
-        c115("family filter narrows to the one group (console & amber: lcars, amber, crimson, slateg)",
+        c115("family filter narrows to the one group (console & amber: lcars, amber, crimson, slateg, pipboy_amber, lcars_picard, stargate_destiny)",
             narrowed && panel.visibleGroups() == PcPresetGroupStyle.GROUP_ORDER)
 
         // c115-9: count badges are "$count presets" (trunk badge text).
-        c115("count badges read 'N presets' (5/4/10/5)",
-            panel.groupCountText(tn) == "5 presets" && panel.groupCountText(ca) == "4 presets" &&
-                panel.groupCountText(mj) == "10 presets" && panel.groupCountText(dl) == "5 presets")
+        c115("count badges read 'N presets' (10/7/10/7)",
+            panel.groupCountText(tn) == "10 presets" && panel.groupCountText(ca) == "7 presets" &&
+                panel.groupCountText(mj) == "10 presets" && panel.groupCountText(dl) == "7 presets")
 
         // c115-10: minimized header shows the chevron, label, count and
         // the active preset (ink is terminal & neon).
         val tnText = panel.groupToggleText(tn)
         c115("minimized terminal header shows chevron, label, count and the active preset",
-            tnText.startsWith("▸ ") && "Terminal & Neon" in tnText && "5 presets" in tnText &&
+            tnText.startsWith("▸ ") && "Terminal & Neon" in tnText && "10 presets" in tnText &&
                 "Active: Ink Terminal" in tnText)
 
         // c115-11: minimized preview swatches follow the trunk rule —
@@ -18771,7 +18803,7 @@ object SelfTest {
             panel.previewSwatchColors(ca) ==
                 PcPresetGroupStyle.palettesIn(ca).take(6).map { it.color("pri") } &&
                 panel.previewSwatchColors(mj).size == 6 &&
-                panel.previewSwatchColors(dl).size == 5)
+                panel.previewSwatchColors(dl).size == 6)
 
         // c115-13: the active summary strip is always visible and names
         // the active palette and its group.
