@@ -582,30 +582,72 @@ class SceneRenderer(
     }
 
     /**
-     * Glow / bloom sync (design §6, E-5 glow/bloom, mirror cycle 45):
-     * the Android trunk's `WorldRenderer.syncGlow`, on the bridge.
-     * Resolves the viewer `RenderGlow*` defaults to the Filament
-     * built-in bloom options ([resolveGlowBloom]: strength 0.325,
-     * resolution 512, 4 levels, ADD blend, 1.0 threshold) and feeds
-     * them to [glowSync], which applies them only when they moved —
-     * the trunk's applied-options gate, with no entity rebuild. The
-     * post-processing gate rides with the options: post-processing is
-     * on iff glow is on (bloom only runs inside the post chain — the
+     * Glow / bloom sync (design §6, E-5 glow/bloom, mirror cycle 45,
+     * re-resolved by mirror cycle 369): the Android trunk's
+     * `WorldRenderer.syncGlow`, on the bridge. Cycle 369 resolves the
+     * Filament post-process PLAN first ([PcFilamentRenderPolicy.
+     * resolvePostProcess]: bloom × 0.35, cap 0.28, 3 levels, highlight
+     * clamp 4.0, LINEAR tone mapping; off → post-processing off) and
+     * maps the plan back into the [GlowBloomOptions] [glowSync] gates
+     * — the trunk's applied-options gate, with no entity rebuild. The
+     * post-processing gate rides with the plan: post-processing is on
+     * iff bloom is on (bloom only runs inside the post chain — the
      * viewer's `sRenderGlow` gate, `pipeline.cpp:7370`), and the tone
      * mapping is LINEAR while it is on, so the display-ready in-shader
-     * colour is not tone-mapped twice. Called every frame from [frame]
+     * colour is not tone-mapped twice. BEHAVIOUR CHANGE (the Android
+     * 853f4c00 change itself, mirrored): the applied bloom is now
+     * strength 0.11375 (0.325 × 0.35), resolution 384, 3 levels — not
+     * the old 0.325 / 512 / 4 levels. Called every frame from [frame]
      * — the resolver is pure math, and the sync holder is what keeps
      * the published values from churning. Spec-only in the bridge (no
      * Filament backend, no `uGlow` additive — K-M45-1); the applied
-     * options + post-processing state land in [lastGlowBloomOptions] /
+     * plan + options + post-processing state land in
+     * [lastFilamentPostProcessPlan] / [lastGlowBloomOptions] /
      * [lastGlowPostProcessing] for the status line, and the WinUI 3
      * shell applies them to the view (see Glow.kt).
      */
     private fun syncGlow() {
-        val options = resolveGlowBloom(glowOn)
+        val plan = PcFilamentRenderPolicy.resolvePostProcess(
+            glowOn = glowOn,
+            settingsBloomStrength = GlowSettings().strength,
+            auroraFrame = auroraFrameInput,
+            filter = renderDebugFilter,
+        )
+        lastFilamentPostProcessPlan = plan
+        val options = GlowBloomOptions(
+            enabled = plan.bloomEnabled,
+            strength = plan.bloomStrength,
+            resolution = plan.bloomResolution,
+            levels = plan.bloomLevels,
+            threshold = plan.bloomThreshold,
+            blendAdditive = plan.bloomAdditive,
+        )
         val result = glowSync.sync(options)
         lastGlowBloomOptions = result.appliedOptions
         lastGlowPostProcessing = result.postProcessingOn
+    }
+
+    /**
+     * Filament view-fog plan sync (mirror cycle 369): the trunk's
+     * `WorldRenderer.syncAuroraFog`, on the bridge. Resolves the
+     * `View.FogOptions` plan from the aurora frame input (null until
+     * the aurora work lands a frame — then the plan is the disabled
+     * plan, exactly the trunk's default-OFF behaviour) and publishes
+     * it in [lastFilamentViewFogPlan] for the status line. Spec-only
+     * in the bridge: the bridge has no `View.FogOptions` equivalent
+     * (its fog lives in the Z-up water shaders — see WaterFog.kt), so
+     * the plan is published state, never applied to a GL call; the
+     * WinUI 3 shell applies it to the Filament view when the
+     * diagnostic opt-in is on. Called every frame from [frame],
+     * beside [syncGlow].
+     */
+    private fun syncFilamentViewFog() {
+        lastFilamentViewFogPlan = PcFilamentRenderPolicy.resolveViewFog(
+            auroraFrame = auroraFrameInput ?: PcAuroraFrameInput(),
+            drawDistanceMeters = drawDistance.toFloat(),
+            cameraFar = FAR_CLIP,
+            filter = renderDebugFilter,
+        )
     }
 
     /** Textures currently held in the eviction store (0 until the first upload). */
@@ -1478,6 +1520,79 @@ class SceneRenderer(
     var lastGlowPostProcessing: Boolean = false
         private set
 
+    /**
+     * Render debug filter (mirror cycle 369): the trunk's
+     * `RenderDebugFilter` new toggles, in bridge parameters (see
+     * [PcRenderDebugFilter]). Set by the WinUI 3 shell / diagnostics
+     * overlay; read by [syncGlow], [syncFilamentViewFog], and the
+     * dynamic-resolution resolve below. Defaults are all-layers-on
+     * except Filament view fog. The bridge has no layer filter in its
+     * GL draws, so these toggles gate the RESOLVERS and the published
+     * telemetry today — draw gating is the shell's once the sky
+     * passes exist.
+     */
+    @Volatile
+    var renderDebugFilter: PcRenderDebugFilter = PcRenderDebugFilter()
+
+    /**
+     * Aurora frame input (mirror cycle 369): the bridge-side stand-in
+     * for the trunk's `AuroraAtmosphereFrame`. Null until the aurora
+     * work lands a frame — the resolvers then fall back to the
+     * settings values, exactly the trunk's null-frame behaviour.
+     */
+    @Volatile
+    var auroraFrameInput: PcAuroraFrameInput? = null
+
+    /** The Filament post-process plan the last [syncGlow] resolved (null before the first sync). */
+    @Volatile
+    var lastFilamentPostProcessPlan: PcFilamentPostProcessPlan? = null
+        private set
+
+    /** The Filament view-fog plan the last [syncFilamentViewFog] resolved (null before the first sync). */
+    @Volatile
+    var lastFilamentViewFogPlan: PcFilamentViewFogPlan? = null
+        private set
+
+    /**
+     * Render-pipeline telemetry (mirror cycle 369): the trunk's
+     * `RenderPipelineTelemetry`, with the GL-side values the bridge
+     * can actually report. Backend is the bridge's own GL truth;
+     * aurora sky / god rays report false / 0 until the bridge grows
+     * those passes (honest zeroes, never Filament values); the
+     * refraction pass reports its real texture state. Computed on
+     * demand from the last applied plans, so it is never stale past
+     * the last frame's sync.
+     */
+    val renderPipelineTelemetry: PcRenderPipelineTelemetry
+        get() {
+            val postPlan = lastFilamentPostProcessPlan ?: PcFilamentRenderPolicy.resolvePostProcess(
+                glowOn = glowOn,
+                settingsBloomStrength = GlowSettings().strength,
+                auroraFrame = auroraFrameInput,
+                filter = renderDebugFilter,
+            )
+            val fogPlan = lastFilamentViewFogPlan
+            return PcRenderPipelineTelemetry(
+                backendLabel = "OpenGL (LWJGL)",
+                postProcessingEnabled = postPlan.postProcessingEnabled,
+                toneMapping = postPlan.toneMappingLabel,
+                bloomEnabled = postPlan.bloomEnabled,
+                bloomStrength = postPlan.bloomStrength,
+                bloomLevels = postPlan.bloomLevels,
+                bloomHighlightClamp = postPlan.bloomHighlightClamp,
+                viewFogEnabled = fogPlan?.enabled == true,
+                viewFogIblColor = fogPlan?.fogColorFromIbl == true,
+                dynamicResolutionEnabled = PcFilamentRenderPolicy.resolveDynamicResolutionEnabled(
+                    dynamicResolutionEnabled, renderDebugFilter,
+                ),
+                maxRenderScalePercent = ((lastRenderResolutionProfile?.maxScale ?: 1f) * 100f).toInt(),
+                auroraSkyActive = false,
+                godRaysActive = false,
+                godRaysStrength = 0f,
+                refractionPassActive = refractionPass.textureId != null,
+            )
+        }
+
     /** The glow/bloom apply state (see [GlowSync]). */
     private val glowSync = GlowSync()
 
@@ -1614,7 +1729,8 @@ class SceneRenderer(
         val decision = vsyncController.resolve(vsyncMode, telemetry.refreshRateHz, telemetry.powerState)
         lastVSyncDecision = decision
         lastRenderResolutionProfile = PcRenderOptimization.resolveRenderResolutionProfile(
-            dynamicResolutionEnabled, drawDistance.toFloat(), maxDrawnObjects, batterySaverEnabled,
+            PcFilamentRenderPolicy.resolveDynamicResolutionEnabled(dynamicResolutionEnabled, renderDebugFilter),
+            drawDistance.toFloat(), maxDrawnObjects, batterySaverEnabled,
         )
         if (!PcAdaptiveVSyncController.shouldRenderFrame(frameNowNs, lastRenderedFrameNanos, decision)) return
         lastRenderedFrameNanos = frameNowNs
@@ -1783,6 +1899,10 @@ class SceneRenderer(
         // K-M45-1); the resolved options + post-processing state land
         // in the status line.
         syncGlow()
+        // Filament view-fog plan (mirror cycle 369): the trunk's
+        // syncAuroraFog, on the bridge — resolved + published beside
+        // the glow sync; spec-only (see syncFilamentViewFog).
+        syncFilamentViewFog()
         drawTerrain(session, view, proj, sun, sunColor, ambient, horizon, eye)
         // LOD histogram (mirror cycle 14): reset before the object
         // passes, publish after both of them — the counts cover the

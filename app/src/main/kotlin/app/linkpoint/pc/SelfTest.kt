@@ -9402,6 +9402,7 @@ object SelfTest {
 
         runMinimapChecks()
         runGlowChecks()
+        runMirrorCycle369MaterialsChecks()
         runGlowFaceChecks()
         runU65Checks()
         runAssetBlacklistChecks()
@@ -12485,6 +12486,170 @@ object SelfTest {
             GLOW_NOISE_DEFAULT)
         check("glow: the Filament mismatch line is verbatim (blooms any pixel over 1.0)",
             GLOW_MISMATCH_LINE == "Filament blooms any pixel over 1.0, not only glow faces — the viewer blooms only the glow alpha; on-device tuning is owed.")
+    }
+
+    /** Mirror cycle 369 (Android 2.0.5 landing 853f4c00, MATERIALS /
+     * RENDERER half): the `FilamentRenderPolicyTest` goldens, re-pinned
+     * on the bridge-side port in PcFilamentRenderPolicy.kt — no trunk
+     * test result is cited. The `.mat` half of that commit (depth
+     * culling, the 1050 m dome, discard rules, premultiplied alpha)
+     * has no bridge equivalent to assert: the bridge has no `.mat`
+     * files and no sky-dome pass, so those rules are pinned as
+     * constants in the policy file + the WinUI 3 followup note, not
+     * as checks here. The bridge far (SceneRenderer.FAR_CLIP, 1200 m)
+     * is a private companion const, so the dome-vs-bridge-far
+     * comparison is recorded in the policy file's KDoc, not asserted
+     * here. No forward/back dispatch is touched by this cycle; no
+     * movement state is read or written. */
+    private fun runMirrorCycle369MaterialsChecks() {
+        fun gClose(a: Float, b: Float, eps: Float = 1e-6f) = abs(a - b) <= eps
+        val policy = PcFilamentRenderPolicy
+        check("c369: reversed-Z far plane is 0.0, bloom highlight clamp 4.0, bloom cap 0.28, god-ray cap 0.45",
+            gClose(policy.REVERSED_Z_FAR_PLANE_NDC, 0f) &&
+                gClose(policy.MAX_BLOOM_HIGHLIGHT_CLAMP, 4f) &&
+                gClose(policy.MAX_FILAMENT_BLOOM_STRENGTH, 0.28f) &&
+                gClose(policy.MAX_FILAMENT_GOD_RAYS_STRENGTH, 0.45f))
+        check("c369: the 1050 m sky dome sits inside the Android far plane (1100 m); the bridge far is 1200 m",
+            PC_SKY_DOME_DISTANCE_METERS < PC_ANDROID_CAMERA_FAR_METERS &&
+                gClose(PC_SKY_DOME_DISTANCE_METERS, 1050f) &&
+                gClose(PC_ANDROID_CAMERA_FAR_METERS, 1100f))
+        check("c369: the debug filter defaults to all layers on except Filament view fog, dynamic resolution on",
+            PcRenderDebugFilter() == PcRenderDebugFilter(
+                showSky = true, showCloudsAndStars = true, showSkyAurora = true,
+                showGodRays = true, showFilamentBloom = true, showFilamentViewFog = false,
+                enableDynamicResolution = true, isolatedLocalId = null,
+            ) && !PcRenderDebugFilter().hasActiveOverrides)
+        check("c369: every filter toggle flip reports an active override",
+            PcRenderDebugFilter(showSky = false).hasActiveOverrides &&
+                PcRenderDebugFilter(showCloudsAndStars = false).hasActiveOverrides &&
+                PcRenderDebugFilter(showSkyAurora = false).hasActiveOverrides &&
+                PcRenderDebugFilter(showGodRays = false).hasActiveOverrides &&
+                PcRenderDebugFilter(showFilamentBloom = false).hasActiveOverrides &&
+                PcRenderDebugFilter(showFilamentViewFog = true).hasActiveOverrides &&
+                PcRenderDebugFilter(enableDynamicResolution = false).hasActiveOverrides &&
+                PcRenderDebugFilter(isolatedLocalId = 42L).hasActiveOverrides)
+        val frame = PcAuroraFrameInput(
+            fogDensity = 0.04f, fogHorizonColor = floatArrayOf(0.75f, 0.82f, 0.95f), fogHeightFalloff = 0.03f,
+        )
+        val fogDefault = policy.resolveViewFog(frame, 128f, 1100f)
+        check("c369: view fog is disabled by default for Z-up worlds (flat, no IBL, no in-scattering)",
+            !fogDefault.enabled && gClose(fogDefault.heightFalloff, 0f) &&
+                !fogDefault.fogColorFromIbl && fogDefault.inScatteringSize < 0f)
+        check("c369: view fog stays disabled underwater even with the diagnostic opt-in",
+            !policy.resolveViewFog(
+                frame.copy(underwater = true, fogDensity = 0.08f), 128f, 1100f,
+                PcRenderDebugFilter(showFilamentViewFog = true),
+            ).enabled)
+        val fogOptIn = policy.resolveViewFog(
+            frame.copy(fogDensity = 0.5f), 128f, 1100f, PcRenderDebugFilter(showFilamentViewFog = true),
+        )
+        check("c369: diagnostic view-fog opt-in is Z-up-safe (distance 36, cut-off 140.8, opacity/density clamped, height 0)",
+            fogOptIn.enabled && gClose(fogOptIn.distance, 36f) &&
+                gClose(fogOptIn.cutOffDistance, 140.8f, 1e-4f) &&
+                gClose(fogOptIn.maximumOpacity, 0.45f) && gClose(fogOptIn.density, 0.012f) &&
+                gClose(fogOptIn.height, 0f) && gClose(fogOptIn.heightFalloff, 0f) &&
+                !fogOptIn.fogColorFromIbl && fogOptIn.inScatteringSize < 0f &&
+                gClose(fogOptIn.colorR, 0.75f) && gClose(fogOptIn.colorG, 0.82f) &&
+                gClose(fogOptIn.colorB, 0.95f))
+        val active = policy.resolvePostProcess(
+            glowOn = true, settingsBloomStrength = 1.5f,
+            auroraFrame = PcAuroraFrameInput(bloomStrength = 1.5f),
+        )
+        check("c369: post-process caps extreme bloom at 0.28 with highlight 4.0, 3 levels, LINEAR, resolution <= 384",
+            active.postProcessingEnabled && active.bloomEnabled &&
+                gClose(active.bloomStrength, 0.28f) &&
+                gClose(active.bloomHighlightClamp, 4f) &&
+                active.bloomLevels == 3 && active.bloomResolution <= 384 &&
+                gClose(active.bloomAnamorphism, 1f) && !active.bloomLensFlare &&
+                active.toneMappingLabel == "LINEAR")
+        val defaultPlan = policy.resolvePostProcess(
+            glowOn = true, settingsBloomStrength = GlowSettings().strength,
+        )
+        check("c369: the default glow settings resolve to strength 0.11375 (0.325 x 0.35), 384, 3 levels",
+            defaultPlan.postProcessingEnabled &&
+                gClose(defaultPlan.bloomStrength, 0.11375f) &&
+                defaultPlan.bloomResolution == 384 && defaultPlan.bloomLevels == 3)
+        val frameZeroBloom = policy.resolvePostProcess(
+            glowOn = true, settingsBloomStrength = 0.325f,
+            auroraFrame = PcAuroraFrameInput(bloomStrength = 0f),
+        )
+        val nullFrame = policy.resolvePostProcess(
+            glowOn = true, settingsBloomStrength = 0.325f, auroraFrame = null,
+        )
+        check("c369: a present frame with zero bloom turns bloom off; a null frame falls back to settings",
+            !frameZeroBloom.postProcessingEnabled && !frameZeroBloom.bloomEnabled &&
+                gClose(frameZeroBloom.bloomStrength, 0f) && nullFrame.postProcessingEnabled)
+        val byFilter = policy.resolvePostProcess(
+            glowOn = true, settingsBloomStrength = 1.5f,
+            auroraFrame = PcAuroraFrameInput(bloomStrength = 1.5f),
+            filter = PcRenderDebugFilter(showFilamentBloom = false),
+        )
+        val byUser = policy.resolvePostProcess(
+            glowOn = false, settingsBloomStrength = 1.5f,
+            auroraFrame = PcAuroraFrameInput(bloomStrength = 1.5f),
+        )
+        check("c369: post-process disables cleanly by filter and by user toggle (tone mapping OFF)",
+            !byFilter.postProcessingEnabled && !byFilter.bloomEnabled &&
+                gClose(byFilter.bloomStrength, 0f) && byFilter.toneMappingLabel == "OFF" &&
+                !byUser.postProcessingEnabled && !byUser.bloomEnabled &&
+                gClose(byUser.bloomStrength, 0f))
+        check("c369: god rays scale x0.65 and cap at 0.45 (raw 1.0 -> 0.45)",
+            gClose(policy.resolveGodRaysStrength(1.0f, showSky = true), 0.45f))
+        check("c369: god rays go to zero when gated (filter off, sky off, isolated, NaN, at-threshold)",
+            gClose(policy.resolveGodRaysStrength(0.8f, showSky = true, filter = PcRenderDebugFilter(showGodRays = false)), 0f) &&
+                gClose(policy.resolveGodRaysStrength(0.8f, showSky = false), 0f) &&
+                gClose(policy.resolveGodRaysStrength(0.8f, showSky = true, filter = PcRenderDebugFilter(isolatedLocalId = 42L)), 0f) &&
+                gClose(policy.resolveGodRaysStrength(Float.NaN, showSky = true), 0f) &&
+                gClose(policy.resolveGodRaysStrength(0.005f, showSky = true), 0f))
+        check("c369: sky aurora clamps to 0..1 and respects the filter gates",
+            gClose(policy.resolveSkyAuroraStrength(0.75f, showSky = true), 0.75f) &&
+                gClose(policy.resolveSkyAuroraStrength(1.5f, showSky = true), 1f) &&
+                gClose(policy.resolveSkyAuroraStrength(0.75f, showSky = true, filter = PcRenderDebugFilter(showSkyAurora = false)), 0f) &&
+                gClose(policy.resolveSkyAuroraStrength(0.75f, showSky = true, filter = PcRenderDebugFilter(isolatedLocalId = 42L)), 0f))
+        check("c369: dynamic resolution combines the user setting and the filter",
+            policy.resolveDynamicResolutionEnabled(true) &&
+                !policy.resolveDynamicResolutionEnabled(true, PcRenderDebugFilter(enableDynamicResolution = false)) &&
+                !policy.resolveDynamicResolutionEnabled(false))
+        val telemetry = PcRenderPipelineTelemetry(
+            backendLabel = "OpenGL (LWJGL)",
+            postProcessingEnabled = true,
+            toneMapping = "LINEAR",
+            bloomEnabled = true,
+            bloomStrength = 0.19f,
+            bloomLevels = 3,
+            bloomHighlightClamp = 4.0f,
+            viewFogEnabled = false,
+            viewFogIblColor = false,
+            dynamicResolutionEnabled = true,
+            maxRenderScalePercent = 100,
+            auroraSkyActive = false,
+            godRaysActive = true,
+            godRaysStrength = 0.15f,
+            refractionPassActive = false,
+        )
+        val telemetryMd = telemetry.toMarkdownSection()
+        check("c369: telemetry markdown carries the pipeline section with the GL-side values",
+            telemetryMd.contains("## Render Pipeline & Post-Processing Telemetry") &&
+                telemetryMd.contains("OpenGL (LWJGL)") &&
+                telemetryMd.contains("highlightClamp=`4.00`") &&
+                telemetryMd.contains("**Filament View Fog:** enabled=`false`, iblColor=`false`") &&
+                telemetryMd.contains("godRays=`true` (strength=`0.150`)"))
+        val renderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val liveTelemetry = renderer.renderPipelineTelemetry
+        check("c369: the renderer starts with the default filter, no aurora frame, and honest-zero telemetry",
+            renderer.renderDebugFilter == PcRenderDebugFilter() &&
+                renderer.auroraFrameInput == null &&
+                liveTelemetry.backendLabel == "OpenGL (LWJGL)" &&
+                liveTelemetry.postProcessingEnabled &&
+                liveTelemetry.toneMapping == "LINEAR" &&
+                gClose(liveTelemetry.bloomStrength, 0.11375f) &&
+                liveTelemetry.bloomLevels == 3 &&
+                !liveTelemetry.viewFogEnabled && !liveTelemetry.viewFogIblColor &&
+                liveTelemetry.dynamicResolutionEnabled &&
+                liveTelemetry.maxRenderScalePercent == 100 &&
+                !liveTelemetry.auroraSkyActive && !liveTelemetry.godRaysActive &&
+                gClose(liveTelemetry.godRaysStrength, 0f) &&
+                !liveTelemetry.refractionPassActive)
     }
 
     /** The E-5 remainder checks (mirror cycle 51) — the PASS_GLOW
