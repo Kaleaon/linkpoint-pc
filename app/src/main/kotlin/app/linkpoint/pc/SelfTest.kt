@@ -6156,6 +6156,246 @@ object SelfTest {
                         PcRadarScreen.shoutRingStyle(PcNavChrome.M3_EXPRESSIVE, colors351) &&
                     PcMovementPad.styleChangeResetsJoystick(PcMovementControlStyle.JOYSTICK, PcMovementControlStyle.DPAD))
         }
+        fun runMirrorCycle352MoreScreensChecks() {
+            // ---- More hub, R4 piece (Android a60b1d1c → d7557524) ----
+            // Android source, pinned at d7557524 (blob SHAs recomputed this cycle via git rev-parse):
+            // MoreScreens.kt 4af3a131 (1,293 lines) vs parent 74613d7b (896 lines), +431/-34,
+            // 7 hunks: imports, MoreSection + MoreScreen enum rework, hub rewrite (profile card +
+            // quick-tiles grid + 3 sectioned lists), SettingsScreen CRT wiring (2 hunks).
+            // Fixed theme for the deterministic colour checks: ink palette × POLISHED pack.
+            val colors352 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
+            fun wa(c: java.awt.Color, a: Float) = PcNavChromeGeometry.withAlpha(c, a)
+            // Enum: 17 entries in Android order; 4 quick tiles; 3/7/2 sectioned; DEVELOPER_SETTINGS hidden.
+            check("more c352: 17 entries in Android order — INVENTORY first, DEVELOPER_SETTINGS last",
+                PcMoreScreen.entries.size == 17 &&
+                    PcMoreScreen.entries.map { it.name } == listOf(
+                        "INVENTORY", "OUTFITS", "GROUPS", "GRID_SEARCH",
+                        "GESTURES", "ASSET_UPLOAD", "CONTROLS",
+                        "AREA_SEARCH", "OBJECTS", "PARCEL", "SOUND", "CONTACTS", "BLOCKED", "CALENDAR",
+                        "SETTINGS", "DIAGNOSTICS", "DEVELOPER_SETTINGS",
+                    ))
+            check("more c352: 4 quick tiles in order — INVENTORY, OUTFITS, GROUPS, GRID_SEARCH",
+                PcMoreScreen.QUICK_TILES.map { it.name } == listOf("INVENTORY", "OUTFITS", "GROUPS", "GRID_SEARCH") &&
+                    PcMoreScreen.QUICK_TILES.all { it.section == null })
+            check("more c352: sections hold 3/7/2 — AVATAR_CREATION GESTURES/ASSET_UPLOAD/CONTROLS, WORLD_SOCIAL 7, VIEWER_SYSTEM SETTINGS/DIAGNOSTICS",
+                PcMoreScreen.itemsFor(PcMoreSection.AVATAR_CREATION).map { it.name } ==
+                    listOf("GESTURES", "ASSET_UPLOAD", "CONTROLS") &&
+                    PcMoreScreen.itemsFor(PcMoreSection.WORLD_SOCIAL).map { it.name } ==
+                    listOf("AREA_SEARCH", "OBJECTS", "PARCEL", "SOUND", "CONTACTS", "BLOCKED", "CALENDAR") &&
+                    PcMoreScreen.itemsFor(PcMoreSection.VIEWER_SYSTEM).map { it.name } ==
+                    listOf("SETTINGS", "DIAGNOSTICS") &&
+                    PcMoreSection.entries.map { it.title } ==
+                    listOf("Avatar & Creation", "World & Social", "Viewer & System"))
+            check("more c352: DEVELOPER_SETTINGS is hidden — section null, not a quick tile, empty subtitle",
+                PcMoreScreen.DEVELOPER_SETTINGS.section == null &&
+                    !PcMoreScreen.DEVELOPER_SETTINGS.isQuickTile &&
+                    PcMoreScreen.DEVELOPER_SETTINGS.subtitle.isEmpty() &&
+                    PcMoreScreen.DEVELOPER_SETTINGS.iconKey == "Build")
+            // Labels + subtitles verbatim (incl. the CONTROLS "Movement pad" string — a label only, no dispatch).
+            check("more c352: labels + subtitles verbatim — CONTROLS 'Movement pad, camera & shortcuts', CALENDAR label, SETTINGS subtitle",
+                PcMoreScreen.CONTROLS.subtitle == "Movement pad, camera & shortcuts" &&
+                    PcMoreScreen.CALENDAR.label == "Calendar event (.ics)" &&
+                    PcMoreScreen.SETTINGS.subtitle == "Themes, layout packs & graphics" &&
+                    PcMoreScreen.INVENTORY.subtitle == "Folders, wearables & items" &&
+                    PcMoreScreen.GRID_SEARCH.shortTitle == "Grid Search" &&
+                    PcMoreScreen.GESTURES.shortTitle == "Gestures" &&
+                    PcMoreScreen.SOUND.subtitle == "Audio mix, parcel stream & WebRTC")
+            // Test tags: more_item_<lowercase>, quick-tiles grid tag, profile card tag.
+            check("more c352: testTags — more_item_inventory / more_item_developer_settings, grid more_quick_tiles, profile more_item_my_profile",
+                PcMoreScreen.INVENTORY.testTag == "more_item_inventory" &&
+                    PcMoreScreen.DEVELOPER_SETTINGS.testTag == "more_item_developer_settings" &&
+                    PcMoreScreens.QUICK_TILES_TEST_TAG == "more_quick_tiles" &&
+                    PcMoreScreens.PROFILE_TEST_TAG == "more_item_my_profile")
+            // Hub spacing: listSpacing (R1) coerced to at least 10 — PIP_BOY 10, STARGATE 12, LIQUID/M3/POLISHED 14.
+            check("more c352: hub spacing — PIP_BOY 10, STARGATE 12, LIQUID 14, M3 14, POLISHED 14 (listSpacing, floor 10)",
+                PcMoreScreens.hubSpacingDp(PcLayoutPacks.PIP_BOY) == 10 &&
+                    PcMoreScreens.hubSpacingDp(PcLayoutPacks.STARGATE) == 12 &&
+                    PcMoreScreens.hubSpacingDp(PcLayoutPacks.LIQUID_GLASS) == 14 &&
+                    PcMoreScreens.hubSpacingDp(PcLayoutPacks.M3_EXPRESSIVE) == 14 &&
+                    PcMoreScreens.hubSpacingDp(PcLayoutPacks.POLISHED) == 14 &&
+                    PcMoreScreens.HUB_PADDING_DP == 12 && PcMoreScreens.HUB_MIN_SPACING_DP == 10)
+            // Profile shape: PIP_BOY 3, STARGATE 4, LIQUID 26, M3 24, else cornerLarge (POLISHED 22, TERMINAL 4, LCARS 28, METRO 0).
+            check("more c352: profile shape — PIP_BOY 3, STARGATE 4, LIQUID 26, M3 24, POLISHED 22, TERMINAL 4, LCARS 28, METRO 0",
+                PcMoreScreens.profileShape(PcLayoutPacks.PIP_BOY).topStart == 3 &&
+                    PcMoreScreens.profileShape(PcLayoutPacks.STARGATE).topStart == 4 &&
+                    PcMoreScreens.profileShape(PcLayoutPacks.LIQUID_GLASS).topStart == 26 &&
+                    PcMoreScreens.profileShape(PcLayoutPacks.M3_EXPRESSIVE).topStart == 24 &&
+                    PcMoreScreens.profileShape(PcLayoutPacks.POLISHED).topStart == 22 &&
+                    PcMoreScreens.profileShape(PcLayoutPacks.TERMINAL).topStart == 4 &&
+                    PcMoreScreens.profileShape(PcLayoutPacks.LCARS).topStart == 28 &&
+                    PcMoreScreens.profileShape(PcLayoutPacks.METRO).topStart == 0)
+            // Tile shape: PIP_BOY 2, STARGATE 4, LIQUID 20, M3 18, else cornerMedium (POLISHED 16, TERMINAL 2, LCARS 20, METRO 0).
+            check("more c352: tile shape — PIP_BOY 2, STARGATE 4, LIQUID 20, M3 18, POLISHED 16, TERMINAL 2, LCARS 20, METRO 0",
+                PcMoreScreens.tileShape(PcLayoutPacks.PIP_BOY).topStart == 2 &&
+                    PcMoreScreens.tileShape(PcLayoutPacks.STARGATE).topStart == 4 &&
+                    PcMoreScreens.tileShape(PcLayoutPacks.LIQUID_GLASS).topStart == 20 &&
+                    PcMoreScreens.tileShape(PcLayoutPacks.M3_EXPRESSIVE).topStart == 18 &&
+                    PcMoreScreens.tileShape(PcLayoutPacks.POLISHED).topStart == 16 &&
+                    PcMoreScreens.tileShape(PcLayoutPacks.TERMINAL).topStart == 2 &&
+                    PcMoreScreens.tileShape(PcLayoutPacks.LCARS).topStart == 20 &&
+                    PcMoreScreens.tileShape(PcLayoutPacks.METRO).topStart == 0)
+            // Section shape: PIP_BOY 3, STARGATE 4, LIQUID 22, M3 20, else cornerMedium (POLISHED 16, TERMINAL 2, LCARS 20, METRO 0).
+            check("more c352: section shape — PIP_BOY 3, STARGATE 4, LIQUID 22, M3 20, POLISHED 16, TERMINAL 2, LCARS 20, METRO 0",
+                PcMoreScreens.sectionShape(PcLayoutPacks.PIP_BOY).topStart == 3 &&
+                    PcMoreScreens.sectionShape(PcLayoutPacks.STARGATE).topStart == 4 &&
+                    PcMoreScreens.sectionShape(PcLayoutPacks.LIQUID_GLASS).topStart == 22 &&
+                    PcMoreScreens.sectionShape(PcLayoutPacks.M3_EXPRESSIVE).topStart == 20 &&
+                    PcMoreScreens.sectionShape(PcLayoutPacks.POLISHED).topStart == 16 &&
+                    PcMoreScreens.sectionShape(PcLayoutPacks.TERMINAL).topStart == 2 &&
+                    PcMoreScreens.sectionShape(PcLayoutPacks.LCARS).topStart == 20 &&
+                    PcMoreScreens.sectionShape(PcLayoutPacks.METRO).topStart == 0)
+            // Profile surface: PIP_BOY bg, STARGATE surf, LIQUID surf2@0.78, M3/LCARS surf2 (surfaceContainerHigh collapse).
+            check("more c352: profile surface — PIP_BOY bg, STARGATE surf, LIQUID surf2@0.78, M3 surf2, LCARS surf2",
+                PcMoreScreens.profileSurfaceColor(colors352, PcLayoutPacks.PIP_BOY) == colors352.bg &&
+                    PcMoreScreens.profileSurfaceColor(colors352, PcLayoutPacks.STARGATE) == colors352.surf &&
+                    PcMoreScreens.profileSurfaceColor(colors352, PcLayoutPacks.LIQUID_GLASS) == wa(colors352.surf2, 0.78f) &&
+                    PcMoreScreens.profileSurfaceColor(colors352, PcLayoutPacks.M3_EXPRESSIVE) == colors352.surf2 &&
+                    PcMoreScreens.profileSurfaceColor(colors352, PcLayoutPacks.LCARS) == colors352.surf2)
+            // Tile surface: PIP_BOY bg, STARGATE surf, LIQUID surf@0.74, M3/LCARS surf.
+            check("more c352: tile surface — PIP_BOY bg, STARGATE surf, LIQUID surf@0.74, M3 surf, LCARS surf",
+                PcMoreScreens.tileSurfaceColor(colors352, PcLayoutPacks.PIP_BOY) == colors352.bg &&
+                    PcMoreScreens.tileSurfaceColor(colors352, PcLayoutPacks.STARGATE) == colors352.surf &&
+                    PcMoreScreens.tileSurfaceColor(colors352, PcLayoutPacks.LIQUID_GLASS) == wa(colors352.surf, 0.74f) &&
+                    PcMoreScreens.tileSurfaceColor(colors352, PcLayoutPacks.M3_EXPRESSIVE) == colors352.surf &&
+                    PcMoreScreens.tileSurfaceColor(colors352, PcLayoutPacks.LCARS) == colors352.surf)
+            // Section surface: PIP_BOY bg, STARGATE surf, LIQUID surf@0.72, M3/LCARS surf.
+            check("more c352: section surface — PIP_BOY bg, STARGATE surf, LIQUID surf@0.72, M3 surf, LCARS surf",
+                PcMoreScreens.sectionSurfaceColor(colors352, PcLayoutPacks.PIP_BOY) == colors352.bg &&
+                    PcMoreScreens.sectionSurfaceColor(colors352, PcLayoutPacks.STARGATE) == colors352.surf &&
+                    PcMoreScreens.sectionSurfaceColor(colors352, PcLayoutPacks.LIQUID_GLASS) == wa(colors352.surf, 0.72f) &&
+                    PcMoreScreens.sectionSurfaceColor(colors352, PcLayoutPacks.M3_EXPRESSIVE) == colors352.surf &&
+                    PcMoreScreens.sectionSurfaceColor(colors352, PcLayoutPacks.LCARS) == colors352.surf)
+            // Card border: PIP_BOY 1.25 pri@0.70, STARGATE 1.25 pri@0.48, LIQUID 1.0 ink@0.20, M3 1.0 outv@0.70, POLISHED 1.0 outv, LCARS/METRO null.
+            check("more c352: card border — PIP_BOY 1.25/pri@0.70, STARGATE 1.25/pri@0.48, LIQUID 1.0/ink@0.20, M3 1.0/outv@0.70, POLISHED 1.0/outv, LCARS + METRO null",
+                PcMoreScreens.cardBorder(colors352, PcLayoutPacks.PIP_BOY).let {
+                    it != null && it.widthPx == 1.25f && it.color == wa(colors352.pri, 0.70f) && it.role == "primary@0.70"
+                } &&
+                    PcMoreScreens.cardBorder(colors352, PcLayoutPacks.STARGATE).let {
+                        it != null && it.widthPx == 1.25f && it.color == wa(colors352.pri, 0.48f) && it.role == "primary@0.48"
+                    } &&
+                    PcMoreScreens.cardBorder(colors352, PcLayoutPacks.LIQUID_GLASS).let {
+                        it != null && it.widthPx == 1f && it.color == wa(colors352.ink, 0.20f) && it.role == "onSurface@0.20"
+                    } &&
+                    PcMoreScreens.cardBorder(colors352, PcLayoutPacks.M3_EXPRESSIVE).let {
+                        it != null && it.widthPx == 1f && it.color == wa(colors352.outv, 0.70f) && it.role == "outlineVariant@0.70"
+                    } &&
+                    PcMoreScreens.cardBorder(colors352, PcLayoutPacks.POLISHED).let {
+                        it != null && it.widthPx == 1f && it.color == colors352.outv && it.role == "outlineVariant"
+                    } &&
+                    PcMoreScreens.cardBorder(colors352, PcLayoutPacks.LCARS) == null &&
+                    PcMoreScreens.cardBorder(colors352, PcLayoutPacks.METRO) == null)
+            // Profile avatar: PIP_BOY/STARGATE rounded-4, others circle; bg priC, icon tint onPriC; geometry 44/28, padding 14/12, gap 12.
+            check("more c352: profile avatar — PIP_BOY + STARGATE rounded-4, LIQUID circle; bg priC, tint onPriC; 44/28, padding 14/12, gap 12",
+                PcMoreScreens.profileAvatarClip(PcLayoutPacks.PIP_BOY) == PcMoreAvatarClip.ROUNDED_4 &&
+                    PcMoreScreens.profileAvatarClip(PcLayoutPacks.STARGATE) == PcMoreAvatarClip.ROUNDED_4 &&
+                    PcMoreScreens.profileAvatarClip(PcLayoutPacks.LIQUID_GLASS) == PcMoreAvatarClip.CIRCLE &&
+                    PcMoreScreens.profileAvatarBackground(colors352) == colors352.priC &&
+                    PcMoreScreens.profileAvatarIconTint(colors352) == colors352.onPriC &&
+                    PcMoreScreens.PROFILE_AVATAR_SIZE_DP == 44 && PcMoreScreens.PROFILE_AVATAR_ICON_DP == 28 &&
+                    PcMoreScreens.PROFILE_PADDING_H_DP == 14 && PcMoreScreens.PROFILE_PADDING_V_DP == 12 &&
+                    PcMoreScreens.PROFILE_GAP_DP == 12 && PcMoreScreens.PRESENCE_DOT_DP == 8)
+            // Resident title: PIP_BOY "[ NAME ]", others verbatim; title colour PIP_BOY pri else ink; subtitle verbatim.
+            check("more c352: resident title — PIP_BOY '[ TEST RESIDENT ]' in pri, POLISHED verbatim in ink; subtitle verbatim",
+                PcMoreScreens.residentTitle("Test Resident", PcLayoutPacks.PIP_BOY) == "[ TEST RESIDENT ]" &&
+                    PcMoreScreens.residentTitle("Test Resident", PcLayoutPacks.POLISHED) == "Test Resident" &&
+                    PcMoreScreens.residentTitleColor(colors352, PcLayoutPacks.PIP_BOY) == colors352.pri &&
+                    PcMoreScreens.residentTitleColor(colors352, PcLayoutPacks.POLISHED) == colors352.ink &&
+                    PcMoreScreens.PROFILE_SUBTITLE == "My profile · Bio, picks, classifieds & notes")
+            // Presence dot: ONLINE pri, AWAY sec2, BUSY err; label uppercased iff uppercaseHeaders.
+            check("more c352: presence dot — ONLINE pri, AWAY sec2, BUSY err; label 'ONLINE' for PIP_BOY, 'Online' for POLISHED",
+                PcMoreScreens.presenceDotColor(PcPresenceStatus.ONLINE, colors352) == colors352.pri &&
+                    PcMoreScreens.presenceDotColor(PcPresenceStatus.AWAY, colors352) == colors352.sec2 &&
+                    PcMoreScreens.presenceDotColor(PcPresenceStatus.BUSY, colors352) == colors352.err &&
+                    PcMoreScreens.presenceLabel(PcPresenceStatus.ONLINE, PcLayoutPacks.PIP_BOY) == "ONLINE" &&
+                    PcMoreScreens.presenceLabel(PcPresenceStatus.ONLINE, PcLayoutPacks.POLISHED) == "Online" &&
+                    PcMoreScreens.presenceLabel(PcPresenceStatus.BUSY, PcLayoutPacks.PIP_BOY) == "BUSY (DO NOT DISTURB)")
+            // Profile chevron tint: PIP_BOY/STARGATE pri, otherwise ink2.
+            check("more c352: profile chevron — PIP_BOY + STARGATE pri, LCARS ink2",
+                PcMoreScreens.profileChevronTint(colors352, PcLayoutPacks.PIP_BOY) == colors352.pri &&
+                    PcMoreScreens.profileChevronTint(colors352, PcLayoutPacks.STARGATE) == colors352.pri &&
+                    PcMoreScreens.profileChevronTint(colors352, PcLayoutPacks.LCARS) == colors352.ink2)
+            // Quick-tile rows: 2 rows of 2, INVENTORY/OUTFITS then GROUPS/GRID_SEARCH; geometry 68/36/20, padding 12/10, gaps 10/8.
+            check("more c352: quick-tile rows — 2 rows of 2 (INVENTORY/OUTFITS, GROUPS/GRID_SEARCH); minHeight 68, icon box 36, icon 20, padding 12/10, gaps 10/8",
+                PcMoreScreens.quickTileRows().size == 2 &&
+                    PcMoreScreens.quickTileRows()[0].map { it.name } == listOf("INVENTORY", "OUTFITS") &&
+                    PcMoreScreens.quickTileRows()[1].map { it.name } == listOf("GROUPS", "GRID_SEARCH") &&
+                    PcMoreScreens.TILE_MIN_HEIGHT_DP == 68 && PcMoreScreens.TILE_ICON_BOX_DP == 36 &&
+                    PcMoreScreens.TILE_ICON_DP == 20 && PcMoreScreens.TILE_PADDING_H_DP == 12 &&
+                    PcMoreScreens.TILE_PADDING_V_DP == 10 && PcMoreScreens.TILE_GAP_DP == 10 &&
+                    PcMoreScreens.TILE_ROW_GAP_DP == 8)
+            // Tile icon box: LIQUID/M3 12, else cornerSmall (PIP_BOY 2, POLISHED 10); bg PIP_BOY pri@0.16 else priC@0.72; tint PIP_BOY pri else onPriC.
+            check("more c352: tile icon box — LIQUID + M3 12, PIP_BOY 2, POLISHED 10; bg PIP_BOY pri@0.16 else priC@0.72; tint PIP_BOY pri else onPriC",
+                PcMoreScreens.tileIconBoxShape(PcLayoutPacks.LIQUID_GLASS).topStart == 12 &&
+                    PcMoreScreens.tileIconBoxShape(PcLayoutPacks.M3_EXPRESSIVE).topStart == 12 &&
+                    PcMoreScreens.tileIconBoxShape(PcLayoutPacks.PIP_BOY).topStart == 2 &&
+                    PcMoreScreens.tileIconBoxShape(PcLayoutPacks.POLISHED).topStart == 10 &&
+                    PcMoreScreens.tileIconBoxBackground(colors352, PcLayoutPacks.PIP_BOY) == wa(colors352.pri, 0.16f) &&
+                    PcMoreScreens.tileIconBoxBackground(colors352, PcLayoutPacks.POLISHED) == wa(colors352.priC, 0.72f) &&
+                    PcMoreScreens.tileIconTint(colors352, PcLayoutPacks.PIP_BOY) == colors352.pri &&
+                    PcMoreScreens.tileIconTint(colors352, PcLayoutPacks.POLISHED) == colors352.onPriC)
+            // Tile title goes through formatTitle (R1): PIP_BOY uppercases, POLISHED does not.
+            check("more c352: tile title is formatTitle — PIP_BOY 'INVENTORY', POLISHED 'Inventory'; GRID_SEARCH shortTitle 'Grid Search'",
+                PcMoreScreens.tileTitle(PcMoreScreen.INVENTORY, PcLayoutPacks.PIP_BOY) == "INVENTORY" &&
+                    PcMoreScreens.tileTitle(PcMoreScreen.INVENTORY, PcLayoutPacks.POLISHED) == "Inventory" &&
+                    PcMoreScreens.tileTitle(PcMoreScreen.GRID_SEARCH, PcLayoutPacks.PIP_BOY) == "GRID SEARCH")
+            // Section title (ThemedSectionTitle): LCARS 18x8 sec pill + sec text, TERMINAL '>' pri, LEFT_RAIL 3x14 pri bar, POLISHED none + pri text; case follows uppercaseHeaders.
+            check("more c352: section title — LCARS 18x8 sec pill + 'AVATAR & CREATION' in sec; TERMINAL '>' pri; LEFT_RAIL 3x14 pri bar; POLISHED none + pri text 'Avatar & Creation'",
+                PcMoreScreens.sectionTitle(PcMoreSection.AVATAR_CREATION, colors352, PcLayoutPacks.LCARS).let {
+                    it.text == "AVATAR & CREATION" && it.markerKind == "pill" && it.markerWidthPx == 18 &&
+                        it.markerHeightPx == 8 && it.markerColor == colors352.sec && it.textColor == colors352.sec
+                } &&
+                    PcMoreScreens.sectionTitle(PcMoreSection.WORLD_SOCIAL, colors352, PcLayoutPacks.TERMINAL).let {
+                        it.text == "WORLD & SOCIAL" && it.markerKind == "chevron-text" && it.markerText == ">" &&
+                            it.markerColor == colors352.pri && it.textColor == colors352.pri
+                    } &&
+                    PcMoreScreens.sectionTitle(PcMoreSection.VIEWER_SYSTEM, colors352, PcLayoutPacks.RULE_RAIL).let {
+                        it.text == "VIEWER & SYSTEM" && it.markerKind == "bar" && it.markerWidthPx == 3 &&
+                            it.markerHeightPx == 14 && it.markerColor == colors352.pri && it.textColor == colors352.pri
+                    } &&
+                    PcMoreScreens.sectionTitle(PcMoreSection.AVATAR_CREATION, colors352, PcLayoutPacks.POLISHED).let {
+                        it.text == "Avatar & Creation" && it.markerKind == "none" && it.markerColor == null &&
+                            it.textColor == colors352.pri
+                    })
+            // Section rows: geometry 56/22/20, padding 14/10, gap 12, divider start 48; divider outv@0.55; icon pri; chevron ink2@0.70; subtitle ink2.
+            check("more c352: section rows — minHeight 56, icon 22, chevron 20, padding 14/10, gap 12, divider start 48; divider outv@0.55, icon pri, chevron ink2@0.70, subtitle ink2",
+                PcMoreScreens.SECTION_ROW_MIN_HEIGHT_DP == 56 && PcMoreScreens.SECTION_ICON_DP == 22 &&
+                    PcMoreScreens.SECTION_CHEVRON_DP == 20 && PcMoreScreens.SECTION_PADDING_H_DP == 14 &&
+                    PcMoreScreens.SECTION_PADDING_V_DP == 10 && PcMoreScreens.SECTION_ROW_GAP_DP == 12 &&
+                    PcMoreScreens.SECTION_DIVIDER_START_DP == 48 && PcMoreScreens.SECTION_LIST_GAP_DP == 6 &&
+                    PcMoreScreens.sectionDividerColor(colors352) == wa(colors352.outv, 0.55f) &&
+                    PcMoreScreens.sectionRowIconTint(colors352) == colors352.pri &&
+                    PcMoreScreens.sectionRowChevronTint(colors352) == wa(colors352.ink2, 0.70f) &&
+                    PcMoreScreens.sectionRowSubtitleColor(colors352) == colors352.ink2)
+            // CRT wiring (R4 hunk 6-7): visible iff PIP_BOY && toggle supplied; checked mirrors the state; title/summary/testTag verbatim; border 1.0 pri@0.55, surface surf, shape cornerSmall; local default true.
+            check("more c352: CRT wiring — visible PIP_BOY + toggle, hidden for POLISHED and when no toggle; checked mirrors state; title/summary/testTag verbatim; border 1.0/pri@0.55, surface surf, shape cornerSmall; CRT_LOCAL_DEFAULT true",
+                PcMoreScreens.moreSettingsCrt(true, true, PcLayoutPacks.PIP_BOY, colors352).let {
+                    it.visible && it.checked && it.title == "CRT scanlines & phosphor vignette" &&
+                        it.summary == "Subtle retro CRT texture over Pip-Boy chrome" &&
+                        it.testTag == "appearance_crt_scanlines_switch" &&
+                        it.border.widthPx == 1f && it.border.color == wa(colors352.pri, 0.55f) &&
+                        it.border.role == "primary@0.55" && it.surface == colors352.surf &&
+                        it.shape.topStart == 2
+                } &&
+                    !PcMoreScreens.moreSettingsCrt(true, true, PcLayoutPacks.POLISHED, colors352).visible &&
+                    !PcMoreScreens.moreSettingsCrt(true, false, PcLayoutPacks.PIP_BOY, colors352).visible &&
+                    !PcMoreScreens.moreSettingsCrt(false, true, PcLayoutPacks.PIP_BOY, colors352).checked &&
+                    PcMoreScreens.CRT_LOCAL_DEFAULT)
+            // V-910.1 HELD: LCARS chat-bar input 20/10/20/10, feed 16/8/8/8.
+            check("more c352: V-910.1 held — LCARS chat-bar input 20/10/20/10, feed 16/8/8/8",
+                PcNavChromeGeometry.chatBarShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) ==
+                    PcCornerRadii(20, 10, 20, 10) &&
+                    PcNavChromeGeometry.chatBarFeedShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) ==
+                    PcCornerRadii(16, 8, 8, 8))
+            // Purity: same chrome/colours give identical results on repeat calls; the pad-reset predicate still holds (G350-5 stands).
+            check("more c352: more model is pure — repeat calls identical; pad resets to NEUTRAL on a style change (G350-5 stands)",
+                PcMoreScreens.profileShape(PcLayoutPacks.LIQUID_GLASS) ==
+                    PcMoreScreens.profileShape(PcLayoutPacks.LIQUID_GLASS) &&
+                    PcMoreScreens.sectionTitle(PcMoreSection.WORLD_SOCIAL, colors352, PcLayoutPacks.LCARS) ==
+                        PcMoreScreens.sectionTitle(PcMoreSection.WORLD_SOCIAL, colors352, PcLayoutPacks.LCARS) &&
+                    PcMoreScreens.moreSettingsCrt(true, true, PcLayoutPacks.PIP_BOY, colors352) ==
+                        PcMoreScreens.moreSettingsCrt(true, true, PcLayoutPacks.PIP_BOY, colors352) &&
+                    PcMovementPad.styleChangeResetsJoystick(PcMovementControlStyle.JOYSTICK, PcMovementControlStyle.DPAD))
+        }
         fun runMirrorCycle339AoChecks() {
             // ---- Client-side Animation Overrider (D261) vs the Android landing (a60b1d1c, blobs 983ef37b / 23e1cdb2 / 314f0950) ----
             // Slots: 13, verbatim — FALL + TYPING deliberately absent (s743 §4.2: no landed slot for them).
@@ -6971,6 +7211,7 @@ object SelfTest {
         runMirrorCycle349SettingsThemeChecks()
         runMirrorCycle350AppearancePickerChecks()
         runMirrorCycle351RadarScreenChecks()
+        runMirrorCycle352MoreScreensChecks()
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the
