@@ -6113,6 +6113,13 @@ class SessionWindow(
     private fun say() {
         val text = sayField.text
         if (text.isBlank()) return
+        // W3 (mirror cycle 346 — Android WorldScreen's
+        // `WorldChatBar.onMessageSent` → `requestViewportFocus`):
+        // sending a line hands keyboard focus back to the 3D
+        // viewport, so the next WASD press moves instead of typing
+        // into the cleared composer. Covers both sends below (macro
+        // and chat) — the field is cleared on either path.
+        view3d?.requestViewportFocus()
         // U-59: a chat-bar line starting with the configured prefix
         // (default /lua) is a macro line, not chat — it runs through the
         // core's macro engine as CHAT_LINE and its result is shown in

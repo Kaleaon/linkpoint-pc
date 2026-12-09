@@ -5081,6 +5081,137 @@ object SelfTest {
                     PcTouchJoystickPanel.OUTER_RADIUS_FRACTION == 0.46f &&
                     PcTouchJoystickPanel.KNOB_RADIUS_FRACTION == 0.40f)
         }
+        fun runMirrorCycle346DispatchChecks() {
+            // ---- WorldScreen dispatch rework, W1–W4 (Android a60b1d1c → d7557524, WorldScreen.kt + WorldInput.kt) ----
+            // W1: the dispatch decision — state change, 96 ms refresh, yaw thresholds, autopilot-idle gate.
+            check("input c346: dispatch constants match Android (96 ms, yaw 0.02/0.04, tap 160 ms, turn 0.08)",
+                PcJoystickMovement.DISPATCH_INTERVAL_MS == 96L &&
+                    PcJoystickMovement.YAW_DISPATCH_WITH_INPUT_RAD == 0.02f &&
+                    PcJoystickMovement.YAW_DISPATCH_NO_INPUT_RAD == 0.04f &&
+                    PcJoystickMovement.STEP_PULSE_MS == 160L &&
+                    PcJoystickMovement.TURN_PULSE_RAD == 0.08f)
+            check("input c346: shouldDispatch fires on state change, on refresh-due, on yaw change with input",
+                PcJoystickMovement.shouldDispatch(true, false, false, false, false) &&
+                    PcJoystickMovement.shouldDispatch(false, true, true, false, false) &&
+                    PcJoystickMovement.shouldDispatch(false, true, false, true, false))
+            check("input c346: shouldDispatch stays quiet with input held and nothing changed",
+                !PcJoystickMovement.shouldDispatch(false, true, false, false, false))
+            check("input c346: no-input yaw dispatch needs the autopilot idle (false on Windows — no autopilot)",
+                PcJoystickMovement.shouldDispatch(false, false, false, true, true) &&
+                    !PcJoystickMovement.shouldDispatch(false, false, false, true, false) &&
+                    !PcJoystickMovement.shouldDispatch(false, false, false, false, true))
+            check("input c346: yawChanged uses 0.02 with input (0.021 yes, 0.019 no) and 0.04 without (0.041 yes, 0.039 no)",
+                PcJoystickMovement.yawChanged(1.0f, 1.021f, true) &&
+                    !PcJoystickMovement.yawChanged(1.0f, 1.019f, true) &&
+                    PcJoystickMovement.yawChanged(1.0f, 1.041f, false) &&
+                    !PcJoystickMovement.yawChanged(1.0f, 1.039f, false))
+            // W1 in the sink: a steady turn dispatches on the yaw arm before the 96 ms refresh.
+            // Turn rate 0.5 at 2.1 rad/s moves the yaw 0.0168 per 16 ms tick: tick 2 is 0.0168 past the
+            // last dispatch (under 0.02 — quiet), tick 3 is 0.0336 past it (over 0.02 — dispatches).
+            var now346 = 1000L
+            val dispatched346 = ArrayList<PcJoystickMovement.Dispatch>()
+            val orbited346 = ArrayList<Float>()
+            val sink346 = PcJoystickMovementSink(turnSpeedRadPerSec = 2.1f, nowMs = { now346 })
+            val fwdTurn = PcTouchJoystickState(forwardDir = 1, strafeDir = 0, turnRate = 0.5f, runDetent = true, active = true)
+            sink346.tick(fwdTurn, 0.016f, 1.0f, { orbited346 += it }, { dispatched346 += it })
+            check("input c346: sink dispatches the first forward+turn tick (state change), yaw seeded 1.0 + 0.0168",
+                dispatched346.size == 1 && kotlin.math.abs(dispatched346[0].yaw - 1.0168f) < 0.001f)
+            now346 = 1010L
+            sink346.tick(fwdTurn, 0.016f, 1.0f, { orbited346 += it }, { dispatched346 += it })
+            check("input c346: sink stays quiet 10 ms later (yaw moved 0.0168, under the 0.02 arm, refresh not due)",
+                dispatched346.size == 1)
+            now346 = 1020L
+            sink346.tick(fwdTurn, 0.016f, 1.0f, { orbited346 += it }, { dispatched346 += it })
+            check("input c346: sink dispatches on the yaw arm at 20 ms (yaw moved 0.0336 past the last dispatch)",
+                dispatched346.size == 2 && kotlin.math.abs(dispatched346[1].yaw - 1.0504f) < 0.001f)
+            // W2: tap pulses — first down only, never on repeat, in order, capped at 32, dropped on clearHeld.
+            val ctl346 = PcWorldInputController()
+            ctl346.worldActive = true
+            ctl346.viewportFocused = true
+            check("input c346: first W down queues one MOVE_FORWARD pulse",
+                ctl346.dispatchKeyDirect(KeyEvent.VK_W, true) && ctl346.pollMovementPulse() == PcWorldAction.MOVE_FORWARD &&
+                    ctl346.movementPulseCount == 0)
+            check("input c346: a repeat W down queues no second pulse (auto-repeat never re-pulses)",
+                ctl346.dispatchKeyDirect(KeyEvent.VK_W, true, repeat = true) && ctl346.pollMovementPulse() == null)
+            check("input c346: W up queues no pulse",
+                ctl346.dispatchKeyDirect(KeyEvent.VK_W, false) && ctl346.pollMovementPulse() == null)
+            val ctl346b = PcWorldInputController()
+            ctl346b.worldActive = true
+            ctl346b.viewportFocused = true
+            check("input c346: pulses drain oldest-first (W, bare A, S)",
+                ctl346b.dispatchKeyDirect(KeyEvent.VK_W, true) &&
+                    ctl346b.dispatchKeyDirect(KeyEvent.VK_A, true) &&
+                    ctl346b.dispatchKeyDirect(KeyEvent.VK_S, true) &&
+                    ctl346b.drainMovementPulses() == listOf(
+                        PcWorldAction.MOVE_FORWARD, PcWorldAction.TURN_LEFT, PcWorldAction.MOVE_BACKWARD,
+                    ) && ctl346b.movementPulseCount == 0)
+            check("input c346: a repeat down on a fresh press still holds the axis but queues no pulse",
+                run {
+                    val ctl = PcWorldInputController()
+                    ctl.worldActive = true
+                    ctl.viewportFocused = true
+                    ctl.dispatchKeyDirect(KeyEvent.VK_W, true, repeat = true) && ctl.axes.moveForward == 1f &&
+                        ctl.pollMovementPulse() == null
+                })
+            check("input c346: the pulse queue caps at 32 (40 rapid W taps keep 32, oldest-first)",
+                run {
+                    val ctl = PcWorldInputController()
+                    ctl.worldActive = true
+                    ctl.viewportFocused = true
+                    repeat(40) {
+                        ctl.dispatchKeyDirect(KeyEvent.VK_W, true)
+                        ctl.dispatchKeyDirect(KeyEvent.VK_W, false)
+                    }
+                    val full = ctl.movementPulseCount == 32
+                    val drained = ctl.drainMovementPulses()
+                    full && drained.size == 32 && drained.all { it == PcWorldAction.MOVE_FORWARD }
+                })
+            check("input c346: clearHeld drops queued pulses (a tap lost to a focus loss never steps later)",
+                run {
+                    val ctl = PcWorldInputController()
+                    ctl.worldActive = true
+                    ctl.viewportFocused = true
+                    ctl.dispatchKeyDirect(KeyEvent.VK_W, true) && ctl.movementPulseCount == 1 &&
+                        run { ctl.clearHeld(); ctl.pollMovementPulse() == null }
+                })
+            check("input c346: an unmatched key-up still frees a held action (Alt+W releases W held by Move Forward)",
+                run {
+                    val ctl = PcWorldInputController()
+                    ctl.worldActive = true
+                    ctl.viewportFocused = true
+                    ctl.dispatchKeyDirect(KeyEvent.VK_W, true) && ctl.axes.moveForward == 1f &&
+                        ctl.dispatchKeyDirect(KeyEvent.VK_W, false, alt = true) && ctl.axes.moveForward == 0f
+                })
+            // W2 step pulses: 160 ms window, re-pulse extends, turn carries its 0.08 rad orbit step, cancelAll clears.
+            var nowStep = 1000L
+            val steps = PcMovementStepPulses(nowMs = { nowStep })
+            steps.pulseForward(1)
+            check("input c346: a forward tap pulse holds fwd 1 inside 160 ms and clears at the deadline",
+                steps.snapshot().forward == 1 && steps.snapshot(1159L).forward == 1 &&
+                    steps.snapshot(1160L).forward == 0)
+            steps.pulseForward(1)
+            nowStep = 1100L
+            steps.pulseForward(1)
+            check("input c346: re-pulsing restarts the deadline (fwd 1 still held at 1200 ms)",
+                steps.snapshot(1200L).forward == 1 && steps.snapshot(1260L).forward == 0)
+            steps.pulseTurn(-1)
+            check("input c346: a turn tap pulse holds turn -1 with a -0.08 rad orbit step",
+                steps.snapshot().turn == -1 && steps.snapshot().turnOrbitRad == -0.08f)
+            steps.pulseStrafe(1)
+            steps.pulseVertical(-1)
+            check("input c346: strafe + vertical tap pulses hold their axes together",
+                steps.snapshot().strafe == 1 && steps.snapshot().up == -1)
+            steps.cancelAll()
+            check("input c346: cancelAll clears every step axis and the orbit step at once",
+                steps.snapshot() == PcStepPulseState())
+            // W4: D-pad hold suppression — a press held ≥ 220 ms must not fire its tap-step.
+            check("input c346: D-pad hold threshold is Android's 220 ms; 219 ms taps, 220 ms suppresses",
+                PcHudControls.DPAD_HOLD_THRESHOLD_MS == 220L &&
+                    !PcHudControls.shouldSuppressStepClick(0L) &&
+                    !PcHudControls.shouldSuppressStepClick(219L) &&
+                    PcHudControls.shouldSuppressStepClick(220L) &&
+                    PcHudControls.shouldSuppressStepClick(1000L))
+        }
         fun runMirrorCycle339AoChecks() {
             // ---- Client-side Animation Overrider (D261) vs the Android landing (a60b1d1c, blobs 983ef37b / 23e1cdb2 / 314f0950) ----
             // Slots: 13, verbatim — FALL + TYPING deliberately absent (s743 §4.2: no landed slot for them).
@@ -5890,6 +6021,7 @@ object SelfTest {
         runMirrorCycle342ShoppingToolsChecks()
         runMirrorCycle343PresenceChecks()
         runMirrorCycle344QuickPrefsChecks()
+        runMirrorCycle346DispatchChecks()
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the

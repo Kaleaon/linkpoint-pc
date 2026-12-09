@@ -216,6 +216,33 @@ class View3DPanel(
         worldInput.textInputFocused = focused
     }
 
+    /**
+     * Mirror cycle 346 (W3 — Android WorldScreen
+     * `requestViewportFocus`): return keyboard focus to the 3D
+     * viewport — the world view, not a HUD button, drawer, or the
+     * chat composer. Windows has no Compose focus to clear, so
+     * [clearComposeFocus] is accepted for parity and needs no action
+     * here: requesting the canvas moves focus off the composer
+     * already. The call is a no-op while the canvas is not yet
+     * displayable/showing (Android's attached + visible guard), and
+     * a deferred second attempt runs on the EDT (Android's
+     * `sv.post { … }`) unless a text field has since taken focus.
+     * Call sites: surface start, canvas touch-down below, and the
+     * session window's message-sent path (Main.say). Overlay-close
+     * has no call site yet — the bridge's AO / Quick-Prefs panels
+     * are tabs, not modal overlays, so there is no close event to
+     * hook; the WinUI 3 shell owns that call site.
+     */
+    fun requestViewportFocus(clearComposeFocus: Boolean = false) {
+        if (!canvas.isDisplayable || !canvas.isShowing) return
+        canvas.requestFocusInWindow()
+        SwingUtilities.invokeLater {
+            if (canvas.isDisplayable && canvas.isShowing && !worldInput.textInputFocused) {
+                canvas.requestFocusInWindow()
+            }
+        }
+    }
+
     private val pointerRouter = PcPointerRouter()
     private val errorLogOnce = OnceOnly()
     private val renderer = SceneRenderer(
@@ -583,7 +610,10 @@ class View3DPanel(
         var lastY = 0
         canvas.addMouseListener(object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
-                canvas.requestFocusInWindow()
+                // W3 (cycle 346): a press on the world view takes
+                // keyboard focus back (Android's onViewportTouchDown
+                // → requestViewportFocus(clearComposeFocus = true)).
+                requestViewportFocus(clearComposeFocus = true)
                 // Single-pointer split (mirror cycle 78, PcPointerRouter):
                 // disambiguation is by STATE, not region (S9) — while
                 // a HUD is displayed a left press addresses the HUD
@@ -652,8 +682,35 @@ class View3DPanel(
             camera.zoomBy(if (e.wheelRotation > 0) 1.12f else 1f / 1.12f)
         }
         canvas.addKeyListener(object : KeyAdapter() {
-            override fun keyPressed(e: KeyEvent) { pressedKeys += e.keyCode }
-            override fun keyReleased(e: KeyEvent) { pressedKeys -= e.keyCode }
+            override fun keyPressed(e: KeyEvent) {
+                // AWT delivers a keyPressed per auto-repeat with no
+                // repeat flag — a code already in the pressed set is
+                // a repeat (cycle 346, W2). The controller needs the
+                // flag so a held key's repeats never re-emit a tap
+                // pulse; the pressed set itself stays the camera's
+                // live path (applyKeys) and is untouched.
+                val repeat = e.keyCode in pressedKeys
+                pressedKeys += e.keyCode
+                worldInput.dispatchKeyDirect(
+                    e.keyCode,
+                    down = true,
+                    shift = e.isShiftDown,
+                    ctrl = e.isControlDown,
+                    alt = e.isAltDown,
+                    repeat = repeat,
+                )
+            }
+
+            override fun keyReleased(e: KeyEvent) {
+                pressedKeys -= e.keyCode
+                worldInput.dispatchKeyDirect(
+                    e.keyCode,
+                    down = false,
+                    shift = e.isShiftDown,
+                    ctrl = e.isControlDown,
+                    alt = e.isAltDown,
+                )
+            }
         })
         canvas.addFocusListener(object : FocusAdapter() {
             override fun focusGained(e: FocusEvent) {
@@ -691,6 +748,10 @@ class View3DPanel(
         if (running) return
         running = true
         worldInput.worldActive = true
+        // W3 (cycle 346): the surface is attached — take viewport
+        // focus for the world view (Android requests focus on surface
+        // attach/update); a no-op until the canvas is showing.
+        requestViewportFocus()
         renderThread = Thread({
             var last = System.currentTimeMillis()
             while (running) {

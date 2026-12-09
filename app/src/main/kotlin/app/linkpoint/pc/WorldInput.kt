@@ -516,6 +516,11 @@ sealed class PcCapturedInput {
  * escapes the viewport even if bare Tab was explicitly bound.
  */
 class PcWorldInputController(initialConfig: PcInputConfig = PcInputConfig.DEFAULT) {
+    companion object {
+        /** Tap-pulse queue depth (Android `movementPulses` extraBufferCapacity 32). */
+        const val MOVEMENT_PULSE_BUFFER = 32
+    }
+
     var config: PcInputConfig = initialConfig
         private set
 
@@ -585,9 +590,48 @@ class PcWorldInputController(initialConfig: PcInputConfig = PcInputConfig.DEFAUL
 
     private val heldActions = HashSet<PcWorldAction>()
 
+    /**
+     * Hardware nav-key tap pulses (Android WorldInput
+     * `movementPulses`, `MutableSharedFlow` with buffer 32 — mirror
+     * cycle 346, W2): the first key-down of a holdable action emits
+     * one pulse, so a rapid tap (down + up between frame ticks)
+     * still produces a crisp step instead of vanishing. AWT has no
+     * repeat flag, so the live key path derives it from the pressed
+     * set (View3DPanel) and passes it in — a held key's auto-repeat
+     * never re-pulses; the hold moves via the 96 ms dispatch loop.
+     * The queue drops new pulses when full (Android `tryEmit`
+     * semantics); [clearHeld] drops queued pulses too, so a tap
+     * whose key-up arrived while unfocused never steps later (a
+     * deliberate divergence from Android's flow, which keeps them —
+     * here every gate loss clears held state, pulses included).
+     * No consumer drains the queue yet: the render-loop merge that
+     * feeds pulses into the avatar dispatch is the pending
+     * keyboard→avatar mount (cycle-346 record) — keyboard W/S still
+     * moves only the orbit camera on Windows.
+     */
+    private val movementPulseQueue = ArrayDeque<PcWorldAction>()
+
+    /** Pulses waiting to be drained (0 when the queue is empty). */
+    val movementPulseCount: Int get() = movementPulseQueue.size
+
+    /** Take the oldest queued pulse, or null when the queue is empty. */
+    fun pollMovementPulse(): PcWorldAction? = movementPulseQueue.removeFirstOrNull()
+
+    /** Take every queued pulse in emission order, oldest first. */
+    fun drainMovementPulses(): List<PcWorldAction> {
+        val out = movementPulseQueue.toList()
+        movementPulseQueue.clear()
+        return out
+    }
+
+    private fun emitMovementPulse(action: PcWorldAction) {
+        if (movementPulseQueue.size < MOVEMENT_PULSE_BUFFER) movementPulseQueue.addLast(action)
+    }
+
     fun updateConfig(newConfig: PcInputConfig) {
         config = newConfig
         heldActions.clear()
+        movementPulseQueue.clear()
         recomputeAxes()
     }
 
@@ -652,12 +696,26 @@ class PcWorldInputController(initialConfig: PcInputConfig = PcInputConfig.DEFAUL
         // Always allow Shift+Tab to leave the 3D viewport even if bare Tab was explicitly bound.
         if (keyCode == KeyEvent.VK_TAB && shift && !ctrl && !alt) return false
 
-        val matchedAction = resolveKeyboardAction(cfg, keyCode, shift, ctrl, alt) ?: return false
+        val matchedAction = resolveKeyboardAction(cfg, keyCode, shift, ctrl, alt)
+        if (matchedAction == null) {
+            // W2 companion fix (Android WorldInput): if modifiers
+            // changed while a holdable key was down (e.g. Shift
+            // released before Arrow/A/D), still release any held
+            // action bound to this physical key so movement never
+            // gets stuck — even when the released chord matches
+            // nothing at all.
+            if (!down && releaseAllHoldingKey(cfg, keyCode)) return true
+            return false
+        }
 
         when {
             down -> {
                 if (matchedAction.isHold) {
-                    heldActions.add(matchedAction)
+                    // W2: the first down of a holdable action emits
+                    // one tap pulse (a rapid tap between frame ticks
+                    // still steps); auto-repeat never re-pulses.
+                    val newlyPressed = heldActions.add(matchedAction)
+                    if (newlyPressed && !repeat) emitMovementPulse(matchedAction)
                     recomputeAxes()
                 } else if (!repeat) {
                     onAction?.invoke(matchedAction)
@@ -665,8 +723,14 @@ class PcWorldInputController(initialConfig: PcInputConfig = PcInputConfig.DEFAUL
             }
             else -> {
                 if (matchedAction.isHold) {
-                    heldActions.remove(matchedAction)
-                    recomputeAxes()
+                    // W2 companion fix: releaseAllHoldingKey now
+                    // reports whether it freed anything (Android
+                    // returns Bool); recompute only when this key
+                    // itself removed nothing extra — the release
+                    // helper recomputes when it changes anything.
+                    val removed = heldActions.remove(matchedAction)
+                    val releasedOthers = releaseAllHoldingKey(cfg, keyCode)
+                    if (removed && !releasedOthers) recomputeAxes()
                 } else {
                     // Release any other hold action sharing this physical key when modifiers changed.
                     releaseAllHoldingKey(cfg, keyCode)
@@ -678,10 +742,13 @@ class PcWorldInputController(initialConfig: PcInputConfig = PcInputConfig.DEFAUL
 
     fun clearHeld() {
         heldActions.clear()
+        // W2: queued tap pulses die with the held state — a tap
+        // whose key-up arrived while unfocused never steps later.
+        movementPulseQueue.clear()
         recomputeAxes()
     }
 
-    private fun releaseAllHoldingKey(cfg: PcInputConfig, keyCode: Int) {
+    private fun releaseAllHoldingKey(cfg: PcInputConfig, keyCode: Int): Boolean {
         var changed = false
         for (act in heldActions.toList()) {
             if (cfg.keyBindings[act]?.any { it.keyCode == keyCode } == true) {
@@ -690,6 +757,7 @@ class PcWorldInputController(initialConfig: PcInputConfig = PcInputConfig.DEFAUL
             }
         }
         if (changed) recomputeAxes()
+        return changed
     }
 
     private fun resolveKeyboardAction(
@@ -938,6 +1006,25 @@ object PcHudControls {
 
     /** One D-pad turn tap orbits this far, radians. */
     const val STEP_TURN_RAD = 0.28f
+
+    /**
+     * A D-pad press held this long or longer is a sustained hold, not
+     * a tap (Android WorldScreen `DPAD_HOLD_THRESHOLD_MS = 220L`):
+     * the hold already moves via the dispatch loop, so the button's
+     * tap-step must not fire as well. Windows has no on-screen D-pad
+     * in the bridge (DPAD is Settings-only; the WinUI 3 shell owns
+     * the D-pad UI) — this is the shell's tap-vs-hold rule, kept
+     * here next to the step numbers so both surfaces share it.
+     */
+    const val DPAD_HOLD_THRESHOLD_MS = 220L
+
+    /**
+     * True when a D-pad press lasting [pressDurationMs] must NOT fire
+     * its tap-step (Android `DirectionalPadButton.onClick`: suppress
+     * when the press lasted ≥ [DPAD_HOLD_THRESHOLD_MS]).
+     */
+    fun shouldSuppressStepClick(pressDurationMs: Long): Boolean =
+        pressDurationMs >= DPAD_HOLD_THRESHOLD_MS
 
     /** One zoom-button tap moves the camera this far, metres. */
     const val CAMERA_ZOOM_STEP_METERS = 1.4f

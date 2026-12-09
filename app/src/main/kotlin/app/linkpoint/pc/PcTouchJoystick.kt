@@ -178,6 +178,56 @@ object PcJoystickMovement {
     /** Movement re-dispatch interval while input is held (Android's 96 ms `moveRefreshAccumMs`). */
     const val DISPATCH_INTERVAL_MS = 96L
 
+    /**
+     * Yaw change (radians) that forces a dispatch while input is held
+     * (Android WorldScreen `0.02f` — the with-input threshold).
+     */
+    const val YAW_DISPATCH_WITH_INPUT_RAD = 0.02f
+
+    /**
+     * Yaw change (radians) that forces a dispatch with no input held
+     * (Android WorldScreen `0.04f` — the no-input threshold).
+     */
+    const val YAW_DISPATCH_NO_INPUT_RAD = 0.04f
+
+    /**
+     * Hardware nav-key tap pulse length, ms (Android WorldScreen
+     * `KEY_TAP_PULSE_MS = 160L` — a tap between frame ticks holds one
+     * axis for this long so the step is never lost).
+     */
+    const val STEP_PULSE_MS = 160L
+
+    /**
+     * Camera orbit step for one tap-turn pulse, radians (Android
+     * WorldScreen `KEY_TAP_TURN_RAD = 0.08f`).
+     */
+    const val TURN_PULSE_RAD = 0.08f
+
+    /** Yaw-change test against the input-dependent threshold (Android `yawChanged`). */
+    fun yawChanged(lastYaw: Float, curYaw: Float, hasInput: Boolean): Boolean =
+        abs(curYaw - lastYaw) > if (hasInput) YAW_DISPATCH_WITH_INPUT_RAD else YAW_DISPATCH_NO_INPUT_RAD
+
+    /**
+     * The W1 dispatch decision (Android WorldScreen
+     * `shouldDispatchMovement`, verbatim): dispatch on state change,
+     * or while input is held when the 96 ms refresh is due or the yaw
+     * moved past its threshold, or with no input held when the yaw
+     * moved past its threshold while the autopilot is idle.
+     * [autoPilotIdle] is always false on Windows — the bridge has no
+     * autopilot (base gap B346-2: no `AutoPilotState` in base
+     * f251ca87) — so the no-input branch is present, tested, and
+     * never fires here; it fires only if an autopilot ever lands.
+     */
+    fun shouldDispatch(
+        stateChanged: Boolean,
+        hasInput: Boolean,
+        refreshDue: Boolean,
+        yawChanged: Boolean,
+        autoPilotIdle: Boolean,
+    ): Boolean = stateChanged ||
+        (hasInput && (refreshDue || yawChanged)) ||
+        (!hasInput && yawChanged && autoPilotIdle)
+
     /** Turn-rate magnitude below which the camera does not orbit (Android's `abs(activeTurnRate) > 0.01f`). */
     const val TURN_ORBIT_THRESHOLD = 0.01f
 
@@ -213,6 +263,105 @@ object PcJoystickMovement {
 }
 
 /**
+ * The active step-pulse axes (Android WorldScreen `stepFwd` /
+ * `stepStrafe` / `stepTurn` / `stepUp`, one snapshot). A tap pulse
+ * holds its axis for [PcJoystickMovement.STEP_PULSE_MS]; a turn pulse
+ * also carries its one-shot camera orbit step ([turnOrbitRad] =
+ * direction × [PcJoystickMovement.TURN_PULSE_RAD]).
+ */
+data class PcStepPulseState(
+    val forward: Int = 0,
+    val strafe: Int = 0,
+    val turn: Int = 0,
+    val up: Int = 0,
+    val turnOrbitRad: Float = 0f,
+)
+
+/**
+ * W2 step pulses (Android WorldScreen `pulseForwardStep` /
+ * `pulseStrafeStep` / `pulseTurnStep` / `pulseVerticalStep`): a rapid
+ * hardware nav-key tap (down + up between frame ticks) holds one axis
+ * for [PcJoystickMovement.STEP_PULSE_MS] so the step is never lost.
+ * Re-pulsing an axis restarts its deadline (Android cancels the old
+ * job first); [cancelAll] clears every axis at once (view stop /
+ * logout). Pure — the render-loop merge that feeds these axes into
+ * the joystick sink is the pending keyboard→avatar mount (see the
+ * cycle-346 record): keyboard W/S still moves only the orbit camera
+ * on Windows, so no pulse reaches the avatar this cycle.
+ */
+class PcMovementStepPulses(
+    private val nowMs: () -> Long = System::currentTimeMillis,
+) {
+    private var fwd = 0
+    private var strafe = 0
+    private var turn = 0
+    private var up = 0
+    private var fwdUntilMs = 0L
+    private var strafeUntilMs = 0L
+    private var turnUntilMs = 0L
+    private var upUntilMs = 0L
+    private var turnOrbitRad = 0f
+
+    /** Hold [dir] (±1) on the forward axis for [durationMs] (default the 160 ms tap pulse). */
+    fun pulseForward(dir: Int, durationMs: Long = PcJoystickMovement.STEP_PULSE_MS) {
+        fwd = dir
+        fwdUntilMs = nowMs() + durationMs
+    }
+
+    /** Hold [dir] (±1) on the strafe axis for [durationMs] (default the 160 ms tap pulse). */
+    fun pulseStrafe(dir: Int, durationMs: Long = PcJoystickMovement.STEP_PULSE_MS) {
+        strafe = dir
+        strafeUntilMs = nowMs() + durationMs
+    }
+
+    /**
+     * Hold [dir] (±1) on the turn axis for [durationMs] and record
+     * its one-shot camera orbit step ([orbitStepRad], default
+     * direction × 0.08 rad — Android's `KEY_TAP_TURN_RAD`).
+     */
+    fun pulseTurn(
+        dir: Int,
+        durationMs: Long = PcJoystickMovement.STEP_PULSE_MS,
+        orbitStepRad: Float = dir * PcJoystickMovement.TURN_PULSE_RAD,
+    ) {
+        turn = dir
+        turnUntilMs = nowMs() + durationMs
+        turnOrbitRad = orbitStepRad
+    }
+
+    /** Hold [dir] (±1) on the vertical axis for [durationMs] (default the 160 ms tap pulse). */
+    fun pulseVertical(dir: Int, durationMs: Long = PcJoystickMovement.STEP_PULSE_MS) {
+        up = dir
+        upUntilMs = nowMs() + durationMs
+    }
+
+    /** The axes still inside their pulse window at [now] (lapsed axes read 0). */
+    fun snapshot(now: Long = nowMs()): PcStepPulseState {
+        if (now >= fwdUntilMs) fwd = 0
+        if (now >= strafeUntilMs) strafe = 0
+        if (now >= turnUntilMs) {
+            turn = 0
+            turnOrbitRad = 0f
+        }
+        if (now >= upUntilMs) up = 0
+        return PcStepPulseState(forward = fwd, strafe = strafe, turn = turn, up = up, turnOrbitRad = turnOrbitRad)
+    }
+
+    /** Clear every axis at once (view stop / logout — Android cancels all four step jobs). */
+    fun cancelAll() {
+        fwd = 0
+        strafe = 0
+        turn = 0
+        up = 0
+        fwdUntilMs = 0L
+        strafeUntilMs = 0L
+        turnUntilMs = 0L
+        upUntilMs = 0L
+        turnOrbitRad = 0f
+    }
+}
+
+/**
  * Stateful joystick-to-session sink (Android WorldScreen's tick-loop
  * merge, minus the D-pad/hardware sources, which the bridge keeps on
  * their existing paths). Fed the latest resolved state once per
@@ -220,11 +369,15 @@ object PcJoystickMovement {
  * `setMovement` dispatch through the callbacks the caller supplies,
  * so the selftest drives it with a recording lambda and no session.
  *
- * Dispatch rule (Android's `shouldDispatchMovement`, reduced): dispatch
- * when the resolved state changes, or every [PcJoystickMovement.DISPATCH_INTERVAL_MS]
- * while input is held. On [release] (pointer up / panel removed / view
- * stopped) exactly one NEUTRAL dispatch goes out and the sink
- * disengages, so a held joystick can never stick.
+ * Dispatch rule (Android's `shouldDispatchMovement`, cycle 346 — the
+ * W1 rework): dispatch when the resolved state changes, or every
+ * [PcJoystickMovement.DISPATCH_INTERVAL_MS] while input is held, or
+ * when the yaw moved past its threshold (0.02 rad with input held,
+ * 0.04 without — the no-input branch also requires the autopilot to
+ * be idle, which never holds on Windows: no autopilot exists here).
+ * On [release] (pointer up / panel removed / view stopped) exactly
+ * one NEUTRAL dispatch goes out and the sink disengages, so a held
+ * joystick can never stick.
  */
 class PcJoystickMovementSink(
     private val turnSpeedRadPerSec: Float = PcJoystickMovement.DEFAULT_TURN_SPEED_RAD_PER_SEC,
@@ -240,6 +393,9 @@ class PcJoystickMovementSink(
 
     private var lastState: PcTouchJoystickState? = null
     private var lastDispatchMs: Long = 0L
+
+    /** The heading at the last dispatch (Android's `lastYaw`) — the yaw-change arm of the W1 rule. */
+    private var lastYaw: Float = 0f
 
     /**
      * Feed the latest resolved state for this frame. [bodyYaw] seeds
@@ -265,6 +421,7 @@ class PcJoystickMovementSink(
             yaw = bodyYaw
             lastState = null
             lastDispatchMs = 0L
+            lastYaw = bodyYaw
         }
         if (abs(state.turnRate) > PcJoystickMovement.TURN_ORBIT_THRESHOLD) {
             val deltaYaw = state.turnRate * turnSpeedRadPerSec * dtSeconds
@@ -276,9 +433,15 @@ class PcJoystickMovementSink(
         val now = nowMs()
         val stateChanged = state != lastState
         val refreshDue = hasInput && (lastDispatchMs == 0L || now - lastDispatchMs >= PcJoystickMovement.DISPATCH_INTERVAL_MS)
-        if (stateChanged || refreshDue) {
+        val yawChanged = PcJoystickMovement.yawChanged(lastYaw, yaw, hasInput)
+        // W1 (cycle 346): the no-input yaw branch needs the autopilot
+        // idle — always false on Windows (no autopilot; base gap
+        // B346-2) — so it is carried as the literal `false` here,
+        // never a faked idle.
+        if (PcJoystickMovement.shouldDispatch(stateChanged, hasInput, refreshDue, yawChanged, autoPilotIdle = false)) {
             lastState = state
             lastDispatchMs = now
+            lastYaw = yaw
             onDispatch(PcJoystickMovement.toDispatch(state, yaw))
         }
     }
