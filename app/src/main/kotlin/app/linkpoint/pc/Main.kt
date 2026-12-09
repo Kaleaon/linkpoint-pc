@@ -293,7 +293,13 @@ fun main(args: Array<String>) {
     }
 }
 
-class LoginWindow(private val pendingSlurl: String? = null) {
+class LoginWindow(
+    private val pendingSlurl: String? = null,
+    // Mirror cycle 343 (alt switcher): a Switch from the session
+    // window reopens the login form with this profile selected
+    // (name/grid/start filled — never the password, none stored).
+    private val preselectProfile: PcLoginProfile? = null,
+) {
     private var config = AppConfig.load()
     // Self-update (mirror cycle 76, C4): one controller per login
     // window; the session window shares this instance (passed at
@@ -424,6 +430,12 @@ class LoginWindow(private val pendingSlurl: String? = null) {
         profileButtons.add(removeProfileButton)
         profileRow.add(profileButtons, BorderLayout.EAST)
         refreshProfileCombo()
+        // Mirror cycle 343 (alt switcher): preselect the profile the
+        // session window's Switch asked for, filling name/grid/start.
+        preselectProfile?.let { wanted ->
+            config.loginProfiles.firstOrNull { it.name == wanted.name && it.gridKey == wanted.gridKey }
+                ?.let { refreshProfileCombo(select = it); applySelectedProfile() }
+        }
         profileCombo.addActionListener { applySelectedProfile() }
         saveProfileButton.addActionListener { saveProfileFromForm() }
         removeProfileButton.addActionListener { removeSelectedProfile() }
@@ -1190,6 +1202,13 @@ class SessionWindow(
     // dialog is the reachable surface today.
     private val diagnosticsButton = JButton("Diagnostics")
     private val directorButton = JButton("DIRECTOR")
+    // Mirror cycle 343 (PresenceAndLogsUi, a60b1d1c — Android's
+    // PresenceStatusChip in the ChatScreen header + the account hub
+    // in Root.kt): the header presence button. The dot + label show
+    // the live status; clicking opens the alt switcher (presence
+    // quick-picker + saved accounts), whose Edit button opens the
+    // presence settings dialog.
+    private val presenceButton = JButton("● Online")
     private val logoutButton = JButton("Log out")
     private val tabs = JTabbedPane()
 
@@ -1404,6 +1423,11 @@ class SessionWindow(
     // panel is the search/filter/export UI.
     private var pcChatLogHost: PcChatLogHost? = null
     private var pcChatLogPanel: PcChatLogPanel? = null
+    // Mirror cycle 343 (PresenceAndLogsUi, a60b1d1c): the host owns
+    // the presence config + auto-reply policy + live-apply; the
+    // header chip (below) opens the alt switcher, whose Edit button
+    // opens the presence settings dialog.
+    private var pcPresenceHost: PcPresenceHost? = null
     private var poserPanel: PoserPanel? = null
     private var photoToolsPanel: PhotoToolsPanel? = null
     private var profileTabIndex = -1
@@ -2339,6 +2363,62 @@ class SessionWindow(
         )
         pcChatLogPanel = chatLogs
         tabs.addTab("Chat Logs", chatLogs)
+        // ---- Presence (mirror cycle 343 — PresenceAndLogsUi, a60b1d1c) --------------------
+        // The bridge side of Android's PresenceStatusChip +
+        // AltAccountSwitcherDialog + PresenceSettingsDialog: the host
+        // owns the config (global AppConfig presence_* fields, as
+        // Android's global Prefs) + the auto-reply policy + the
+        // live-apply (built-in anims over sendOwnAnimations; the
+        // auto-reply text over sendInstantMessage — see B343-1/2/3 in
+        // PcPresence.kt for the base gaps). The WinUI 3 native shell
+        // has no presence home yet — the header chip + these dialogs
+        // are the parity reference.
+        val presenceHost = PcPresenceHost(
+            session = session,
+            loadConfig = {
+                val account = AppConfig.load()
+                PcPresenceConfig(
+                    awayMessage = account.presenceAwayMessage,
+                    busyMessage = account.presenceBusyMessage,
+                    busyAutoDeclineTp = account.presenceBusyAutoDeclineTp,
+                )
+            },
+            saveConfig = { updated ->
+                AppConfig.load().copy(
+                    presenceAwayMessage = updated.awayMessage,
+                    presenceBusyMessage = updated.busyMessage,
+                    presenceBusyAutoDeclineTp = updated.busyAutoDeclineTp,
+                ).save()
+            },
+            sendAnimations = { updates ->
+                if (updates.isNotEmpty() && session.state.value == ConnectionState.CONNECTED) {
+                    session.sendOwnAnimations(pcAoToBaseToggles(updates))
+                }
+            },
+            onStatus = { msg -> statusLabel.text = msg },
+            onPresenceChanged = { status ->
+                SwingUtilities.invokeLater { updatePresenceButton(status) }
+            },
+        )
+        pcPresenceHost = presenceHost
+        presenceButton.toolTipText = "Presence — Online. Click for presence & saved accounts"
+        presenceButton.addActionListener {
+            PcAltSwitcherDialog(
+                parent = frame,
+                host = presenceHost,
+                activeGridKey = gridKey,
+                activeName = loginResult.fullName.ifBlank { "Resident" },
+                loadAccounts = { AppConfig.load().loginProfiles },
+                onSwitchAccount = { profile -> switchToSavedAccount(profile) },
+                onRemoveAccount = { profile ->
+                    val account = AppConfig.load()
+                    account.copy(
+                        loginProfiles = removeLoginProfile(account.loginProfiles, profile.name, profile.gridKey),
+                    ).save()
+                },
+                onEditAutoReply = { PcPresenceDialog(frame, presenceHost).isVisible = true },
+            ).isVisible = true
+        }
         // ---- Poser + Photo tools (U-53) ---------------------------------------------
         // The bridge side of Firestorm's Poser (bone-by-bone overrides over
         // the AV-2 skeleton, pose save/load in the linkpoint-pose v1 LLSD
@@ -3598,6 +3678,7 @@ class SessionWindow(
             headerButtons.add(packCombo)
             headerPackCombo = packCombo
         }
+        headerButtons.add(presenceButton)
         headerButtons.add(logoutButton)
         val header = JPanel(BorderLayout())
         header.add(headerLabel, BorderLayout.WEST)
@@ -4215,42 +4296,58 @@ class SessionWindow(
                 AppConfig.load().copy(soundVolume = soundVolumeSlider.value).save()
             }
         }
-        logoutButton.addActionListener {
-            logoutButton.isEnabled = false
-            sayButton.isEnabled = false
-            statusLabel.text = "Logging out…"
-            minimapTimer?.stop()
-            gameControlBridge?.stop()
-            // O2: floating dialogs die with the frame.
-            dockedWindow?.disposeFloatingDialogs()
-            view3d?.stop()
-            inventoryPanel?.stop()
-            searchPanel?.stop()
-            profilePanel?.stop()
-            areaSearchPanel?.stop()
-            stopAudio()
-            // U-67 (T17): the session flag is cleared with the session.
-            // The store key persists — the next login re-pushes it.
-            recordingConsentSession.clear()
-            // U-54: the history archives save BEFORE logout — the
-            // store is cleared by teardown, and the archives are the
-            // durable half. Synchronous: the window-close path exits
-            // the process after logout returns, so a collector save
-            // could race it. A dropped connection (no logout) loses
-            // the in-memory rows — the archive is a cache, the service
-            // re-serves them on the next pass.
-            runCatching {
-                val account = AppConfig.load()
-                ChatHistoryArchiveStore.saveAll(session, loginResult.fullName, account.gridKey, account.username)
-            }
-            appScope.launch {
-                runCatching { session.logout() }
-                SwingUtilities.invokeLater {
-                    frame.dispose()
-                    LoginWindow().show()
-                }
+        logoutButton.addActionListener { logoutToLogin() }
+    }
+
+    /**
+     * Log out to the login form (mirror cycle 343: the alt switcher
+     * passes the profile to preselect there — the user still types
+     * the password, the bridge stores none).
+     */
+    private fun logoutToLogin(preselect: PcLoginProfile? = null) {
+        logoutButton.isEnabled = false
+        sayButton.isEnabled = false
+        statusLabel.text = "Logging out…"
+        minimapTimer?.stop()
+        gameControlBridge?.stop()
+        // O2: floating dialogs die with the frame.
+        dockedWindow?.disposeFloatingDialogs()
+        view3d?.stop()
+        inventoryPanel?.stop()
+        searchPanel?.stop()
+        profilePanel?.stop()
+        areaSearchPanel?.stop()
+        stopAudio()
+        // U-67 (T17): the session flag is cleared with the session.
+        // The store key persists — the next login re-pushes it.
+        recordingConsentSession.clear()
+        // U-54: the history archives save BEFORE logout — the
+        // store is cleared by teardown, and the archives are the
+        // durable half. Synchronous: the window-close path exits
+        // the process after logout returns, so a collector save
+        // could race it. A dropped connection (no logout) loses
+        // the in-memory rows — the archive is a cache, the service
+        // re-serves them on the next pass.
+        runCatching {
+            val account = AppConfig.load()
+            ChatHistoryArchiveStore.saveAll(session, loginResult.fullName, account.gridKey, account.username)
+        }
+        appScope.launch {
+            runCatching { session.logout() }
+            SwingUtilities.invokeLater {
+                frame.dispose()
+                LoginWindow(preselectProfile = preselect).show()
             }
         }
+    }
+
+    /**
+     * Alt-switcher Switch (mirror cycle 343): log out to the login
+     * form with [profile] preselected. The login itself still asks
+     * for the password — the bridge stores none (O3 §6).
+     */
+    private fun switchToSavedAccount(profile: PcLoginProfile) {
+        logoutToLogin(profile)
     }
 
     private fun soundStatusText(): String {
@@ -4393,6 +4490,11 @@ class SessionWindow(
                 // "playing" belief from a dropped session.
                 pcAoHost?.onLogin()
                 SwingUtilities.invokeLater { pcAoPanel?.refresh() }
+                // Mirror cycle 343: the presence messages load AFTER
+                // login, from AppConfig's global presence_* fields
+                // (Android ViewerHost restores them into the session;
+                // the status itself always starts ONLINE).
+                pcPresenceHost?.onLogin()
                 // U-53: the per-account photo settings load AFTER login, from
                 // the shell's per-account file (same pattern as the AO set:
                 // a missing file reads DEFAULT, a bad value drops that
@@ -4451,6 +4553,10 @@ class SessionWindow(
                     // — entry ids are session-local, so a stale
                     // watermark would swallow the next session's lines.
                     if (state == ConnectionState.DISCONNECTED) pcChatLogHost?.onDisconnected()
+                    // Mirror cycle 343: a dropped session clears the
+                    // presence reply history + resets the status to
+                    // ONLINE (same session-local rule as the chat log).
+                    if (state == ConnectionState.DISCONNECTED) pcPresenceHost?.onDisconnected()
                 }
             }
         }
@@ -4478,6 +4584,10 @@ class SessionWindow(
                     // per-account chat log (PcChatLogHost dedups by
                     // entry id, as Android's lastRecordedChatId).
                     pcChatLogHost?.noteChatEntries(entries)
+                    // Mirror cycle 343: the same snapshot feeds the
+                    // presence auto-reply (PcPresenceHost dedups by
+                    // entry id and replies only to fresh 1:1 IMs).
+                    pcPresenceHost?.noteChatEntries(entries)
                     // U-55: a fresh IM entry pulses the gamepad rumble.
                     gameControlBridge?.noteChatEntries(entries)
                     rebuildConversations()
@@ -5829,6 +5939,17 @@ class SessionWindow(
             append(if (regionName.isNullOrBlank()) "region …" else regionName)
             session.balance.value?.let { append("  —  L\$").append(it) }
         }
+    }
+
+    /**
+     * Mirror cycle 343 (PresenceAndLogsUi): the header presence
+     * button shows the live status (Android's PresenceStatusChip
+     * colours: primary / tertiary / error — the bridge has no theme
+     * tokens here, so the dot + label carry it in text).
+     */
+    private fun updatePresenceButton(status: PcPresenceStatus) {
+        presenceButton.text = "● ${status.label}"
+        presenceButton.toolTipText = "Presence — ${status.label}. Click for presence & saved accounts"
     }
 
     private fun say() {

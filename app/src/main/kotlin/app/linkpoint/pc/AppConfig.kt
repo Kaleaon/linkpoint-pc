@@ -71,6 +71,15 @@ data class AppConfig(
     // file (PcChatLogStore). Off still advances the host's watermark,
     // so re-enabling never backfills.
     val chatLogsEnabled: Boolean = true,
+    // Presence messages (mirror cycle 343): Android's Prefs
+    // `presence_away_message` / `presence_busy_message` (take(500))
+    // / `presence_busy_auto_decline_tp` (default true) — GLOBAL
+    // prefs on Android, not per-account, so global fields here too.
+    // The status itself is session-local and never persisted (it
+    // always starts ONLINE on login, as on Android).
+    val presenceAwayMessage: String = PcPresenceConfig.DEFAULT_AWAY_MESSAGE,
+    val presenceBusyMessage: String = PcPresenceConfig.DEFAULT_BUSY_MESSAGE,
+    val presenceBusyAutoDeclineTp: Boolean = true,
     val inputDevice: String = "",
     val outputDevice: String = "",
     // Animesh (U-58): the official viewer's AnimatedObjects* settings.
@@ -467,6 +476,9 @@ data class AppConfig(
         p.setProperty("soundEnabled", soundEnabled.toString())
         p.setProperty("soundVolume", soundVolume.toString())
         p.setProperty("chatLogsEnabled", chatLogsEnabled.toString())
+        p.setProperty("presence_away_message", presenceAwayMessage)
+        p.setProperty("presence_busy_message", presenceBusyMessage)
+        p.setProperty("presence_busy_auto_decline_tp", presenceBusyAutoDeclineTp.toString())
         p.setProperty("inputDevice", inputDevice)
         p.setProperty("outputDevice", outputDevice)
         p.setProperty("animeshAllowLeftClick", animeshAllowLeftClick.toString())
@@ -568,6 +580,15 @@ data class AppConfig(
             soundEnabled = p.getProperty("soundEnabled", "true") != "false",
             soundVolume = p.getProperty("soundVolume", "80")?.toIntOrNull()?.coerceIn(0, 100) ?: 80,
             chatLogsEnabled = p.getProperty("chatLogsEnabled", "true") != "false",
+            presenceAwayMessage = p.getProperty(
+                "presence_away_message",
+                PcPresenceConfig.DEFAULT_AWAY_MESSAGE,
+            )?.takeIf { it.isNotBlank() } ?: PcPresenceConfig.DEFAULT_AWAY_MESSAGE,
+            presenceBusyMessage = p.getProperty(
+                "presence_busy_message",
+                PcPresenceConfig.DEFAULT_BUSY_MESSAGE,
+            )?.takeIf { it.isNotBlank() } ?: PcPresenceConfig.DEFAULT_BUSY_MESSAGE,
+            presenceBusyAutoDeclineTp = p.getProperty("presence_busy_auto_decline_tp", "true") != "false",
             inputDevice = p.getProperty("inputDevice", ""),
             outputDevice = p.getProperty("outputDevice", ""),
             animeshAllowLeftClick = p.getProperty("animeshAllowLeftClick", "false") == "true",

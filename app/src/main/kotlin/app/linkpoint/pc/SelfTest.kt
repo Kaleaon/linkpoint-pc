@@ -5692,6 +5692,76 @@ object SelfTest {
                     createBlank && createNoTitle && createReady && editClean && editDirty && editSaving
                 })
         }
+
+        fun runMirrorCycle343PresenceChecks() {
+            // ---- Presence + auto-response (PresenceAndLogsUi / PresenceAndAo) vs Android a60b1d1c ----
+            // Statuses: 3, verbatim labels; fromKey fails open to ONLINE.
+            check("presence c343: 3 statuses, labels match Android, fromKey fails open to ONLINE",
+                PcPresenceStatus.entries.size == 3 &&
+                    PcPresenceStatus.ONLINE.label == "Online" &&
+                    PcPresenceStatus.AWAY.label == "Away" &&
+                    PcPresenceStatus.BUSY.label == "Busy (Do Not Disturb)" &&
+                    PcPresenceStatus.BUSY.shortLabel == "Busy" &&
+                    PcPresenceStatus.fromKey("away") == PcPresenceStatus.AWAY &&
+                    PcPresenceStatus.fromKey("BUSY") == PcPresenceStatus.BUSY &&
+                    PcPresenceStatus.fromKey("nonsense") == PcPresenceStatus.ONLINE &&
+                    PcPresenceStatus.fromKey(null) == PcPresenceStatus.ONLINE)
+            // Built-in anim UUIDs: the SL ANIM_AGENT_AWAY / ANIM_AGENT_BUSY ids, verbatim.
+            check("presence c343: built-in Away/Busy anim UUIDs match Android",
+                PcPresenceStatus.AWAY_ANIM_ID.toString() == "fd037134-85d4-f241-72c6-4f42164fedee" &&
+                    PcPresenceStatus.BUSY_ANIM_ID.toString() == "efcf670c-2d18-8128-973a-034ebc806b67")
+            // Config defaults: ONLINE, default messages verbatim, auto-decline on.
+            check("presence c343: fresh config is ONLINE with Android default messages + auto-decline on",
+                PcPresenceConfig().status == PcPresenceStatus.ONLINE &&
+                    PcPresenceConfig.DEFAULT_AWAY_MESSAGE ==
+                    "I am currently away from my device and will reply when I return." &&
+                    PcPresenceConfig.DEFAULT_BUSY_MESSAGE ==
+                    "I am in Busy mode right now and cannot respond to messages." &&
+                    PcPresenceConfig().busyAutoDeclineTp &&
+                    PcPresenceConfig.MAX_MESSAGE_CHARS == 500)
+            check("presence c343: activeAutoReplyText is null Online, the message Away/Busy, default when blank",
+                PcPresenceConfig().activeAutoReplyText() == null &&
+                    PcPresenceConfig(status = PcPresenceStatus.AWAY, awayMessage = "Grabbing coffee!")
+                        .activeAutoReplyText() == "Grabbing coffee!" &&
+                    PcPresenceConfig(status = PcPresenceStatus.BUSY, busyMessage = "   ")
+                        .activeAutoReplyText() == PcPresenceConfig.DEFAULT_BUSY_MESSAGE)
+            // Anim diff: stop previous built-in, start the new one; no-op changes send nothing.
+            val awayId = PcPresenceStatus.AWAY_ANIM_ID
+            val busyId = PcPresenceStatus.BUSY_ANIM_ID
+            check("presence c343: anim diff stops prev + starts next, empty on no-op change",
+                pcPresenceAnimDiff(PcPresenceStatus.ONLINE, PcPresenceStatus.AWAY) == listOf(awayId to true) &&
+                    pcPresenceAnimDiff(PcPresenceStatus.AWAY, PcPresenceStatus.BUSY) ==
+                    listOf(awayId to false, busyId to true) &&
+                    pcPresenceAnimDiff(PcPresenceStatus.BUSY, PcPresenceStatus.ONLINE) ==
+                    listOf(busyId to false) &&
+                    pcPresenceAnimDiff(PcPresenceStatus.AWAY, PcPresenceStatus.AWAY).isEmpty() &&
+                    pcPresenceAnimDiff(PcPresenceStatus.ONLINE, PcPresenceStatus.ONLINE).isEmpty())
+            // Policy: mirror of PresenceAndAoTest's policy test (10 s cooldown here, 10 min in production).
+            check("presence c343: policy respects status, cooldown, and loop safety (PresenceAndAoTest mirror)",
+                run {
+                    val policy = PcPresenceAutoReplyPolicy(cooldownMs = 10_000L)
+                    val selfId = java.util.UUID.randomUUID()
+                    val alice = java.util.UUID.randomUUID()
+                    val bob = java.util.UUID.randomUUID()
+                    val online = PcPresenceConfig(status = PcPresenceStatus.ONLINE)
+                    val onlineNull = policy.evaluateReply(online, alice, selfId, false, true, 1_000L) == null
+                    val away = PcPresenceConfig(status = PcPresenceStatus.AWAY, awayMessage = "Grabbing coffee!")
+                    val first = policy.evaluateReply(away, alice, selfId, false, true, 1_000L) == "Grabbing coffee!"
+                    val cooled = policy.evaluateReply(away, alice, selfId, false, true, 5_000L) == null
+                    val other = policy.evaluateReply(away, bob, selfId, false, true, 5_000L) == "Grabbing coffee!"
+                    val expired = policy.evaluateReply(away, alice, selfId, false, true, 12_000L) == "Grabbing coffee!"
+                    val busy = PcPresenceConfig(status = PcPresenceStatus.BUSY, busyMessage = "In a build session")
+                    val selfNull = policy.evaluateReply(busy, selfId, selfId, false, true, 20_000L) == null
+                    val groupNull = policy.evaluateReply(busy, java.util.UUID.randomUUID(), selfId, true, true, 20_000L) == null
+                    val nonStdNull = policy.evaluateReply(busy, java.util.UUID.randomUUID(), selfId, false, false, 20_000L) == null
+                    onlineNull && first && cooled && other && expired && selfNull && groupNull && nonStdNull
+                })
+            // AppConfig carries the three global presence fields with Android's defaults.
+            check("presence c343: AppConfig presence fields default to Android's Prefs values",
+                AppConfig().presenceAwayMessage == PcPresenceConfig.DEFAULT_AWAY_MESSAGE &&
+                    AppConfig().presenceBusyMessage == PcPresenceConfig.DEFAULT_BUSY_MESSAGE &&
+                    AppConfig().presenceBusyAutoDeclineTp)
+        }
         runMirrorCycle74SlurlChecks()
         runMirrorCycle77PaymentChecks()
         runMirrorCycle78WorldInputChecks()
@@ -5700,6 +5770,7 @@ object SelfTest {
         runMirrorCycle340ChatLogChecks()
         runMirrorCycle341SavedAccountChecks()
         runMirrorCycle342ShoppingToolsChecks()
+        runMirrorCycle343PresenceChecks()
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the
