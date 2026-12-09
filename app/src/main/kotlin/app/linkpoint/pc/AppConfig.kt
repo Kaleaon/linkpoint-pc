@@ -284,6 +284,20 @@ data class AppConfig(
     val predictiveTexturePreloading: Boolean = true,
     val savedGraphicsPresets: List<PcSavedGraphicsPreset> = emptyList(),
     val hapticFeedbackEnabled: Boolean = true,
+    // Movement preferences (mirror cycle 338 — Android a60b1d1c):
+    // the on-screen World movement pad mode + the joystick's
+    // horizontal-axis mapping, persisted under Android's exact
+    // property names ("movement_control_style" /
+    // "joystick_horizontal_mode"). Defaults match Android's
+    // (DPAD / TURN); an unknown stored key reads as the default
+    // (the fromKey rule), never a throw. Pref scope (per-machine
+    // vs per-account) is UNDECIDED (O-LOD-UI-4); this file follows
+    // the animesh pattern and does not decide it. The D-pad half
+    // has no on-screen UI in the bridge this cycle (see
+    // PcTouchJoystick.kt) — DPAD is the honest default, and the
+    // joystick panel shows only while JOYSTICK is stored.
+    val movementControlStyleKey: String = PcMovementControlStyle.DPAD.name,
+    val joystickHorizontalModeKey: String = PcJoystickHorizontalMode.TURN.name,
 ) {
     /**
      * True only after the user has been shown this grid's Terms of
@@ -396,6 +410,14 @@ data class AppConfig(
     fun toGamepadMappingConfig(): PcGamepadMappingConfig =
         PcGamepadMappingConfig.parse(gamepadMapping)
 
+    /** The stored movement control style (unknown keys read as DPAD — the Android fromKey rule). */
+    fun toMovementControlStyle(): PcMovementControlStyle =
+        PcMovementControlStyle.fromKey(movementControlStyleKey)
+
+    /** The stored joystick horizontal mode (unknown keys read as TURN — the Android fromKey rule). */
+    fun toJoystickHorizontalMode(): PcJoystickHorizontalMode =
+        PcJoystickHorizontalMode.fromKey(joystickHorizontalModeKey)
+
     fun toProperties(): Properties {
         val p = Properties()
         p.setProperty("grid", gridKey)
@@ -461,6 +483,8 @@ data class AppConfig(
         p.setProperty("predictive_texture_preloading", predictiveTexturePreloading.toString())
         p.setProperty("saved_graphics_presets_v1", PcSavedGraphicsPresetCodec.encode(savedGraphicsPresets))
         p.setProperty("haptic_feedback_enabled", hapticFeedbackEnabled.toString())
+        p.setProperty("movement_control_style", PcMovementControlStyle.fromKey(movementControlStyleKey).name)
+        p.setProperty("joystick_horizontal_mode", PcJoystickHorizontalMode.fromKey(joystickHorizontalModeKey).name)
         for (bucket in PcCacheBucket.entries) {
             p.setProperty(
                 "cache_bucket_${bucket.dirName}",
@@ -573,6 +597,16 @@ data class AppConfig(
             // bridge yet, so the flag is stored and published to the
             // renderer, and nothing consumes it (D116-12).
             hapticFeedbackEnabled = p.getProperty("haptic_feedback_enabled", "true") != "false",
+            // Movement preferences (mirror cycle 338): the stored key
+            // is written back normalised on save (see toProperties),
+            // so a hand-edited unknown value self-heals to the
+            // default instead of persisting as a bogus key.
+            movementControlStyleKey = PcMovementControlStyle.fromKey(
+                p.getProperty("movement_control_style", "DPAD"),
+            ).name,
+            joystickHorizontalModeKey = PcJoystickHorizontalMode.fromKey(
+                p.getProperty("joystick_horizontal_mode", "TURN"),
+            ).name,
             cacheBucketEnabled = PcCacheBucket.entries.associate { bucket ->
                 bucket.dirName to (p.getProperty("cache_bucket_${bucket.dirName}", "true") != "false")
             },

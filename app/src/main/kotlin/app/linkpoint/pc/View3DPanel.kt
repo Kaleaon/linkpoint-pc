@@ -142,6 +142,24 @@ class View3DPanel(
     private val worldInput = PcWorldInputController()
 
     /**
+     * Movement preferences + virtual touch joystick (mirror cycle 338
+     * — Android a60b1d1c): the on-screen pad, mouse-driven, in the
+     * toolbar next to the view buttons (a separate Swing component,
+     * so it never touches the canvas's pointer router — a press on
+     * the pad is not a world drag and never orbits). Hidden while
+     * the stored style is DPAD (the default — the bridge has no
+     * on-screen D-pad UI this cycle, see PcTouchJoystick.kt); the
+     * Settings tab's Movement section flips it live via
+     * [applyMovementSettings]. [joystickState] is the latest resolved
+     * state (EDT writes, render thread reads — hence @Volatile);
+     * [joystickSink] turns it into `session.setMovement` calls on
+     * the render loop's tick, throttled at Android's 96 ms.
+     */
+    private val joystickPanel = PcTouchJoystickPanel()
+    private val joystickSink = PcJoystickMovementSink()
+    @Volatile private var joystickState: PcTouchJoystickState = PcTouchJoystickState.NEUTRAL
+
+    /**
      * Mirror cycle 90 (PR #12 `worldTextInputFocus`): the session
      * window's composer focus listeners call this so typing never
      * triggers WASD movement keys. The controller itself stays private
@@ -258,6 +276,13 @@ class View3DPanel(
         toolbar.add(followButton)
         toolbar.add(resetButton)
         toolbar.add(JLabel("Drag: orbit · Right-drag: pan · Wheel: zoom · WASD: move (click view for keys)"))
+        // Mirror cycle 338: the touch joystick rides in the toolbar
+        // (hidden until the stored style is JOYSTICK — see
+        // applyMovementSettings, called from the session window at
+        // login and from the Settings Movement section on Apply).
+        joystickPanel.isVisible = false
+        joystickPanel.onStateChanged = { joystickState = it }
+        toolbar.add(joystickPanel)
         add(toolbar, BorderLayout.NORTH)
         add(canvas, BorderLayout.CENTER)
         val southStrip = JPanel(BorderLayout())
@@ -299,6 +324,55 @@ class View3DPanel(
             lodDebugLabel.isVisible = s.showLodDebug
             if (s.showLodDebug) updateLodDebugLabel(force = true)
         }
+    }
+
+    /**
+     * Apply the stored movement preferences to the live 3D view
+     * (mirror cycle 338): JOYSTICK shows the touch joystick in the
+     * toolbar (with the stored horizontal mode), DPAD hides it — and
+     * a mode switch away from JOYSTICK releases any press in flight
+     * first, so a held joystick can never stick across the switch.
+     * Safe before the first frame; the render loop picks the state
+     * up on its next tick. Called from the session window at login
+     * and from the Settings Movement section on Apply.
+     */
+    fun applyMovementSettings(style: PcMovementControlStyle, mode: PcJoystickHorizontalMode) {
+        val showJoystick = style == PcMovementControlStyle.JOYSTICK
+        if (!showJoystick) {
+            joystickPanel.release()
+            joystickState = PcTouchJoystickState.NEUTRAL
+            joystickSink.release { dispatch -> dispatchMovement(dispatch) }
+        }
+        joystickPanel.horizontalMode = mode
+        joystickPanel.refreshPalette()
+        SwingUtilities.invokeLater {
+            joystickPanel.isVisible = showJoystick
+            joystickPanel.parent?.revalidate()
+        }
+    }
+
+    /** One `setMovement` call from the joystick sink (the base's existing dispatch — no new wire protocol). */
+    private fun dispatchMovement(dispatch: PcJoystickMovement.Dispatch) {
+        session.setMovement(
+            forward = dispatch.forward,
+            strafe = dispatch.strafe,
+            up = 0,
+            yaw = dispatch.yaw,
+            fly = false,
+            fast = dispatch.fast,
+        )
+    }
+
+    /** Feed the latest joystick state to the sink; called from the render loop alongside [applyKeys]. */
+    private fun applyJoystick(dtSeconds: Float) {
+        if (!joystickPanel.isVisible) return
+        joystickSink.tick(
+            state = joystickState,
+            dtSeconds = dtSeconds,
+            bodyYaw = session.bodyYawRadians,
+            onOrbitCamera = { deltaYaw -> camera.orbit(deltaYaw, 0f) },
+            onDispatch = { dispatch -> dispatchMovement(dispatch) },
+        )
     }
 
     /**
@@ -538,6 +612,7 @@ class View3DPanel(
                 if (canvas.isDisplayable && canvas.isShowing) {
                     if (!centredOnAvatar) centreOnAvatar()
                     applyKeys(dt)
+                    applyJoystick(dt)
                     try {
                         canvas.render()
                         glSurfaceCreated = true
@@ -568,6 +643,11 @@ class View3DPanel(
     fun stop() {
         running = false
         worldInput.worldActive = false
+        // Mirror cycle 338: a joystick press held across logout
+        // releases with one NEUTRAL dispatch, never a stuck walk.
+        joystickPanel.release()
+        joystickState = PcTouchJoystickState.NEUTRAL
+        joystickSink.release { dispatch -> dispatchMovement(dispatch) }
         val thread = renderThread
         renderThread = null
         if (thread != null) {

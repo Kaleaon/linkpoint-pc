@@ -4927,9 +4927,164 @@ object SelfTest {
             check("input c78: keyboard toggle off consumes nothing (V17)",
                 !ctl6.dispatchKeyDirect(KeyEvent.VK_W, true) && ctl6.axes.moveForward == 0f)
         }
+        fun runMirrorCycle338JoystickChecks() {
+            // ---- Movement preferences + virtual touch joystick vs the Android landing (a60b1d1c, blobs f45ae911 / 9863ad16 / 10a46f9e) ----
+            // Resolver vectors (maxRadius 100, deadzone 0.18, run threshold 0.82 — Android's VirtualJoystickMath.resolve verbatim).
+            val (centre, centreNorm) = PcVirtualJoystickMath.resolve(0f, 0f, 100f, PcJoystickHorizontalMode.TURN)
+            // NOTE (c338): normY at rest is -0.0f (Android's `-cy / maxRadius`
+            // with cy == 0), so the pair is compared component-wise with
+            // IEEE == — Pair equality is bit-based and -0.0f != 0.0f there.
+            check("input c338: centre resolves to NEUTRAL, active, norm (0, 0)",
+                centre == PcTouchJoystickState.NEUTRAL.copy(active = true) &&
+                    centreNorm.first == 0f && centreNorm.second == 0f)
+            val (fullFwd, fwdNorm) = PcVirtualJoystickMath.resolve(0f, -100f, 100f, PcJoystickHorizontalMode.TURN)
+            check("input c338: full push up is forward 1 + run detent, norm (0, 1)",
+                fullFwd == PcTouchJoystickState(forwardDir = 1, strafeDir = 0, turnRate = 0f, runDetent = true, active = true) &&
+                    fwdNorm == (0f to 1f))
+            val (fullBack, _) = PcVirtualJoystickMath.resolve(0f, 100f, 100f, PcJoystickHorizontalMode.TURN)
+            check("input c338: full push down is backward -1 (screen Y down, up = forward)",
+                fullBack.forwardDir == -1 && fullBack.runDetent)
+            val (fullRight, _) = PcVirtualJoystickMath.resolve(100f, 0f, 100f, PcJoystickHorizontalMode.TURN)
+            check("input c338: full push right in TURN is turnRate -1 (right = CW, negative)",
+                fullRight.turnRate == -1f && fullRight.forwardDir == 0 && fullRight.strafeDir == 0 && !fullRight.runDetent)
+            val (fullLeft, _) = PcVirtualJoystickMath.resolve(-100f, 0f, 100f, PcJoystickHorizontalMode.TURN)
+            check("input c338: full push left in TURN is turnRate +1 (left = CCW, positive)",
+                fullLeft.turnRate == 1f && !fullLeft.runDetent)
+            val (strafeRight, _) = PcVirtualJoystickMath.resolve(100f, 0f, 100f, PcJoystickHorizontalMode.STRAFE)
+            check("input c338: full push right in STRAFE is strafeDir -1, turnRate 0, run detent on",
+                strafeRight == PcTouchJoystickState(forwardDir = 0, strafeDir = -1, turnRate = 0f, runDetent = true, active = true))
+            val (strafeLeft, _) = PcVirtualJoystickMath.resolve(-100f, 0f, 100f, PcJoystickHorizontalMode.STRAFE)
+            check("input c338: full push left in STRAFE is strafeDir +1, run detent on",
+                strafeLeft.strafeDir == 1 && strafeLeft.turnRate == 0f && strafeLeft.runDetent)
+            val (dead, deadNorm) = PcVirtualJoystickMath.resolve(10f, 0f, 100f, PcJoystickHorizontalMode.TURN)
+            check("input c338: inside the 0.18 deadzone resolves to NEUTRAL, active (mag 0.10)",
+                dead == PcTouchJoystickState.NEUTRAL.copy(active = true) &&
+                    deadNorm.first == 0.1f && deadNorm.second == 0f)
+            val (belowRun, _) = PcVirtualJoystickMath.resolve(0f, -81f, 100f, PcJoystickHorizontalMode.TURN)
+            check("input c338: mag 0.81 is forward but below the 0.82 run threshold (no detent)",
+                belowRun.forwardDir == 1 && !belowRun.runDetent)
+            val (atRun, _) = PcVirtualJoystickMath.resolve(0f, -85f, 100f, PcJoystickHorizontalMode.TURN)
+            check("input c338: mag 0.85 is forward with the run detent set",
+                atRun.forwardDir == 1 && atRun.runDetent)
+            val (clamped, _) = PcVirtualJoystickMath.resolve(200f, 0f, 100f, PcJoystickHorizontalMode.TURN)
+            check("input c338: displacement past the rim clamps to turnRate -1 (no overshoot)",
+                clamped.turnRate == -1f)
+            val (noRadius, noRadiusNorm) = PcVirtualJoystickMath.resolve(50f, 0f, 0f, PcJoystickHorizontalMode.TURN)
+            check("input c338: non-positive max radius resolves to NEUTRAL, inactive",
+                noRadius == PcTouchJoystickState.NEUTRAL && noRadiusNorm == (0f to 0f))
+            val (diagonal, _) = PcVirtualJoystickMath.resolve(-50f, -50f, 100f, PcJoystickHorizontalMode.TURN)
+            check("input c338: diagonal up-left shapes the turn rate to (0.5-0.18)/0.82, forward 1, no detent",
+                diagonal.forwardDir == 1 && !diagonal.runDetent &&
+                    kotlin.math.abs(diagonal.turnRate - 0.3902439f) < 0.001f)
+            // Enums (Android fromKey, case-insensitive, null/unknown -> default).
+            check("input c338: MovementControlStyle defaults DPAD; 'joystick' (any case) reads JOYSTICK; unknown reads DPAD",
+                PcMovementControlStyle.fromKey(null) == PcMovementControlStyle.DPAD &&
+                    PcMovementControlStyle.fromKey("joystick") == PcMovementControlStyle.JOYSTICK &&
+                    PcMovementControlStyle.fromKey("JOYSTICK") == PcMovementControlStyle.JOYSTICK &&
+                    PcMovementControlStyle.fromKey("bogus") == PcMovementControlStyle.DPAD)
+            check("input c338: JoystickHorizontalMode defaults TURN; 'strafe' (trimmed, any case) reads STRAFE",
+                PcJoystickHorizontalMode.fromKey(null) == PcJoystickHorizontalMode.TURN &&
+                    PcJoystickHorizontalMode.fromKey("  STRAFE  ") == PcJoystickHorizontalMode.STRAFE &&
+                    PcJoystickHorizontalMode.fromKey("bogus") == PcJoystickHorizontalMode.TURN)
+            check("input c338: enum labels match Android (D-Pad / Touch Joystick, Turn / Strafe Left / Right)",
+                PcMovementControlStyle.DPAD.label == "D-Pad" &&
+                    PcMovementControlStyle.JOYSTICK.shortLabel == "Joystick" &&
+                    PcJoystickHorizontalMode.TURN.label == "Turn Left / Right" &&
+                    PcJoystickHorizontalMode.STRAFE.label == "Strafe Left / Right")
+            // Persistence (Android's exact keys, AppConfig properties file).
+            val stored = AppConfig().copy(movementControlStyleKey = "JOYSTICK", joystickHorizontalModeKey = "STRAFE")
+            val props = stored.toProperties()
+            check("input c338: prefs persist under Android's keys movement_control_style / joystick_horizontal_mode",
+                props.getProperty("movement_control_style") == "JOYSTICK" &&
+                    props.getProperty("joystick_horizontal_mode") == "STRAFE")
+            val reloaded = AppConfig.fromProperties(props)
+            check("input c338: stored JOYSTICK / STRAFE round-trips through properties",
+                reloaded.toMovementControlStyle() == PcMovementControlStyle.JOYSTICK &&
+                    reloaded.toJoystickHorizontalMode() == PcJoystickHorizontalMode.STRAFE)
+            val bogusProps = java.util.Properties().apply {
+                setProperty("movement_control_style", "BOGUS")
+                setProperty("joystick_horizontal_mode", "BOGUS")
+            }
+            val bogusReloaded = AppConfig.fromProperties(bogusProps)
+            check("input c338: unknown stored keys self-heal to DPAD / TURN on load",
+                bogusReloaded.movementControlStyleKey == "DPAD" && bogusReloaded.joystickHorizontalModeKey == "TURN")
+            check("input c338: fresh AppConfig defaults to DPAD / TURN",
+                AppConfig().toMovementControlStyle() == PcMovementControlStyle.DPAD &&
+                    AppConfig().toJoystickHorizontalMode() == PcJoystickHorizontalMode.TURN)
+            // Movement mapping (Android WorldScreen tick loop, translated to the base's setMovement).
+            check("input c338: default turn speed matches PcInputConfig (the sink's fallback never drifts)",
+                PcJoystickMovement.DEFAULT_TURN_SPEED_RAD_PER_SEC == PcInputConfig.DEFAULT.turnSpeedRadPerSec)
+            check("input c338: turnDir thresholds at 0.2 (0.5 -> 1, -0.5 -> -1, 0.2 / 0.1 -> 0)",
+                PcJoystickMovement.turnDir(0.5f) == 1 && PcJoystickMovement.turnDir(-0.5f) == -1 &&
+                    PcJoystickMovement.turnDir(0.2f) == 0 && PcJoystickMovement.turnDir(0.1f) == 0)
+            check("input c338: integrateYaw adds rate * turnSpeed * dt (1 + 0.5*2*2 = 3)",
+                PcJoystickMovement.integrateYaw(1f, 0.5f, 2f, 2f) == 3f)
+            check("input c338: toDispatch maps forward/strafe verbatim and fast = runDetent",
+                PcJoystickMovement.toDispatch(
+                    PcTouchJoystickState(forwardDir = 1, strafeDir = -1, turnRate = 0.5f, runDetent = true, active = true),
+                    2f,
+                ) == PcJoystickMovement.Dispatch(forward = 1, strafe = -1, yaw = 2f, fast = true) &&
+                    PcJoystickMovement.neutralDispatch(2f) ==
+                    PcJoystickMovement.Dispatch(forward = 0, strafe = 0, yaw = 2f, fast = false))
+            // Sink (state-change dispatch, 96 ms refresh, orbit delta, NEUTRAL release — recording lambdas, no session).
+            // The clock starts at 1000 ms, not 0: the sink uses lastDispatchMs == 0 as its "never dispatched" sentinel.
+            var now = 1000L
+            val dispatched = ArrayList<PcJoystickMovement.Dispatch>()
+            val orbited = ArrayList<Float>()
+            val sink = PcJoystickMovementSink(turnSpeedRadPerSec = 2.1f, nowMs = { now })
+            val fwd = PcTouchJoystickState(forwardDir = 1, strafeDir = 0, turnRate = 0f, runDetent = true, active = true)
+            sink.tick(fwd, 0.016f, 1.0f, { orbited += it }, { dispatched += it })
+            check("input c338: sink dispatches on state change, yaw seeded from bodyYaw (1.0), no orbit at turnRate 0",
+                dispatched.size == 1 && dispatched[0] == PcJoystickMovement.Dispatch(1, 0, 1.0f, true) && orbited.isEmpty())
+            now = 1010L
+            sink.tick(fwd, 0.016f, 1.0f, { orbited += it }, { dispatched += it })
+            check("input c338: sink does not re-dispatch an unchanged state 10 ms later",
+                dispatched.size == 1)
+            now = 1200L
+            sink.tick(fwd, 0.016f, 1.0f, { orbited += it }, { dispatched += it })
+            check("input c338: sink re-dispatches held input after the 96 ms refresh interval",
+                dispatched.size == 2)
+            sink.release { dispatched += it }
+            check("input c338: release dispatches exactly one NEUTRAL and disengages",
+                dispatched.size == 3 && dispatched[2] == PcJoystickMovement.Dispatch(0, 0, 1.0f, false) && !sink.engaged)
+            sink.release { dispatched += it }
+            check("input c338: a second release dispatches nothing",
+                dispatched.size == 3)
+            val turn = PcTouchJoystickState(forwardDir = 0, strafeDir = 0, turnRate = 1f, runDetent = false, active = true)
+            val sink2 = PcJoystickMovementSink(turnSpeedRadPerSec = 2.1f, nowMs = { 0L })
+            sink2.tick(turn, 0.5f, 0f, { orbited += it }, { dispatched += it })
+            check("input c338: sink orbits the camera by turnRate * turnSpeed * dt (1 * 2.1 * 0.5 = 1.05) and tracks the yaw",
+                orbited.size == 1 && kotlin.math.abs(orbited[0] - 1.05f) < 0.001f &&
+                    kotlin.math.abs(sink2.yaw - 1.05f) < 0.001f)
+            check("input c338: an inactive tick on a disengaged sink dispatches nothing",
+                run {
+                    val before = dispatched.size
+                    sink2.release { dispatched += it }
+                    val sink3 = PcJoystickMovementSink(nowMs = { 0L })
+                    sink3.tick(PcTouchJoystickState.NEUTRAL, 0.016f, 0f, {}, { dispatched += it })
+                    dispatched.size == before + 1 // only sink2's release above
+                })
+            // Panel (mouse-drag surface: 136 px, geometry fractions, state seam — sized headless, no window).
+            val panel = PcTouchJoystickPanel(PcJoystickHorizontalMode.TURN)
+            panel.setSize(136, 136)
+            check("input c338: joystick panel is 136 px square (Android's 136dp)",
+                panel.preferredSize == java.awt.Dimension(136, 136))
+            val (padFwd, _) = panel.stateForPointer(68f, 22f)
+            check("input c338: panel pointer near the top rim resolves to forward 1 + run detent",
+                padFwd == PcTouchJoystickState(forwardDir = 1, strafeDir = 0, turnRate = 0f, runDetent = true, active = true))
+            panel.horizontalMode = PcJoystickHorizontalMode.STRAFE
+            val (padStrafe, _) = panel.stateForPointer(68f + 46f, 68f)
+            check("input c338: panel pointer at the right rim in STRAFE resolves to strafeDir -1 + run detent",
+                padStrafe == PcTouchJoystickState(forwardDir = 0, strafeDir = -1, turnRate = 0f, runDetent = true, active = true))
+            check("input c338: panel geometry fractions match Android (maxRadius 0.34, outer 0.46, knob 0.40)",
+                PcTouchJoystickPanel.MAX_RADIUS_FRACTION == 0.34f &&
+                    PcTouchJoystickPanel.OUTER_RADIUS_FRACTION == 0.46f &&
+                    PcTouchJoystickPanel.KNOB_RADIUS_FRACTION == 0.40f)
+        }
         runMirrorCycle74SlurlChecks()
         runMirrorCycle77PaymentChecks()
         runMirrorCycle78WorldInputChecks()
+        runMirrorCycle338JoystickChecks()
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the

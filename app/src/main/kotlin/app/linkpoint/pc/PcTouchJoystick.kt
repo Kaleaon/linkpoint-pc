@@ -1,0 +1,295 @@
+package app.linkpoint.pc
+
+import kotlin.math.abs
+import kotlin.math.hypot
+
+/**
+ * Movement preferences + virtual touch joystick (mirror cycle 338 —
+ * Android a60b1d1c "feat(viewer): add new UI layout packs and movement
+ * preferences", remote Linkpoint-Android head d7557524; the theme half
+ * of that commit landed as cycle 337, this is the movement half).
+ *
+ * Android sources, blob-verified against a60b1d1c via the Git Database
+ * API this cycle (do not trust the brief alone):
+ * - `ui/VirtualTouchJoystick.kt` blob f45ae911 (267 lines, 10,999 B):
+ *   TouchJoystickState + VirtualJoystickMath.resolve + the 136dp
+ *   composable (testTag "world_touch_joystick", NEUTRAL on dispose
+ *   and on release).
+ * - `data/SavedAccountProfiles.kt` blob 9863ad16 (96 lines): the two
+ *   enums, lines 5–28.
+ * - `data/Prefs.kt` blob 10a46f9e (623 lines): keys
+ *   "movement_control_style" / "joystick_horizontal_mode" (lines
+ *   560–568), defaults via fromKey(null).
+ * - `ui/WorldScreen.kt` blob 005e1121 (2,180 lines): the tick-loop
+ *   wiring (lines 700–850) — the joystick state merges with the
+ *   D-pad buttons and hardware axes on a 16/33 ms tick, turnRate
+ *   orbits the camera (`orbit(deltaYaw = turnRate * turnSpeed * dt)`),
+ *   the discrete turn direction is `turnRate > 0.2 -> 1` /
+ *   `< -0.2 -> -1`, `fast = stick.runDetent` while the stick is
+ *   active (else true), and movement dispatches on state change or
+ *   every 96 ms while input is held, with `yaw = renderer.yaw`.
+ *
+ * WINDOWS TRANSLATION (never a copy of the touch code):
+ * - The bridge is a Swing desktop app: one mouse pointer, no touch,
+ *   no haptics, no Compose. The joystick is a [PcTouchJoystickPanel]
+ *   (PcTouchJoystickPanel.kt — a JPanel, 136 px at 96 DPI, Windows
+ *   dp ≈ px) driven by mouse drag; the resolver, enums and
+ *   persistence keys are verbatim. This file is the pure half only
+ *   (no Swing, no AppConfig, no other bridge file) so it compiles
+ *   standalone — the panel file holds the Swing half.
+ * - The bridge has NO avatar-movement dispatch today: no pc-seed
+ *   file calls `ViewerSession.setMovement` (keyboard WASD moves the
+ *   ORBIT CAMERA in View3DPanel, it never moves the avatar). This
+ *   leg adds the first such call site, through the base's existing
+ *   `setMovement(forward, strafe, up, yaw, fly, fast)` — no new wire
+ *   protocol, no invented packet. The mapping is Android's, minus
+ *   the two parameters the base API does not carry: Android's
+ *   `turn` (discrete -1/0/1) and `mouselook` are Android-session
+ *   extras; the base takes the heading as an absolute `yaw`, so the
+ *   sink integrates turnRate into its own yaw accumulator (seeded
+ *   from `session.bodyYawRadians` on engage) and passes that.
+ * - Camera coupling is DELIBERATELY looser than Android's: Android
+ *   passes `renderer.yaw` (its camera yaw IS the avatar heading),
+ *   but the bridge camera is a free orbit camera — coupling the
+ *   avatar heading to every mouse orbit would rotate the avatar
+ *   whenever the user looks around. So the sink orbits the camera
+ *   by the same turn delta (the view follows the turn, as on
+ *   Android) while the avatar yaw accumulator tracks only joystick
+ *   turns; a mouse orbit moves the camera alone.
+ * - The D-pad half is Settings-only this cycle: the bridge has no
+ *   on-screen D-pad UI (PcHudControls.dpadStep exists only in the
+ *   selftest), so DPAD (the default) hides the joystick panel and
+ *   changes nothing — keyboard/camera behaviour as today. The
+ *   WinUI 3 shell owns the D-pad UI; the bridge's honest surface is
+ *   the joystick + the style choice.
+ * - WinUI 3 shell position is SPEC-ONLY this cycle: no WinUI code.
+ *   Shell code is UNVERIFIED-ON-WINDOWS until Joe runs it on his PC.
+ */
+
+/** Movement control style (Android MovementControlStyle, verbatim). */
+enum class PcMovementControlStyle(val label: String, val shortLabel: String) {
+    DPAD("D-Pad", "D-Pad"),
+    JOYSTICK("Touch Joystick", "Joystick"),
+    ;
+
+    companion object {
+        /** Case-insensitive; null / unknown -> DPAD (Android fromKey). */
+        fun fromKey(raw: String?): PcMovementControlStyle =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: DPAD
+    }
+}
+
+/** Horizontal axis behaviour for the on-screen virtual touch joystick (Android JoystickHorizontalMode, verbatim). */
+enum class PcJoystickHorizontalMode(val label: String) {
+    TURN("Turn Left / Right"),
+    STRAFE("Strafe Left / Right"),
+    ;
+
+    companion object {
+        /** Case-insensitive; null / unknown -> TURN (Android fromKey). */
+        fun fromKey(raw: String?): PcJoystickHorizontalMode =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: TURN
+    }
+}
+
+/** Resolved analog & digital movement state produced by [PcTouchJoystickPanel] (Android TouchJoystickState, verbatim). */
+data class PcTouchJoystickState(
+    val forwardDir: Int = 0,
+    val strafeDir: Int = 0,
+    val turnRate: Float = 0f,
+    val runDetent: Boolean = false,
+    val active: Boolean = false,
+) {
+    companion object {
+        val NEUTRAL = PcTouchJoystickState()
+    }
+}
+
+/** Pure, JVM-testable radial math translating pointer displacement into movement & steering axes (Android VirtualJoystickMath.resolve, verbatim). */
+object PcVirtualJoystickMath {
+    const val DEFAULT_DEADZONE: Float = 0.18f
+    const val DEFAULT_RUN_THRESHOLD: Float = 0.82f
+
+    fun resolve(
+        dxPx: Float,
+        dyPx: Float,
+        maxRadiusPx: Float,
+        horizontalMode: PcJoystickHorizontalMode,
+        deadzone: Float = DEFAULT_DEADZONE,
+        runThreshold: Float = DEFAULT_RUN_THRESHOLD,
+    ): Pair<PcTouchJoystickState, Pair<Float, Float>> {
+        if (maxRadiusPx <= 0.001f) return PcTouchJoystickState.NEUTRAL to (0f to 0f)
+        val dist = hypot(dxPx.toDouble(), dyPx.toDouble()).toFloat()
+        val clampedDist = dist.coerceAtMost(maxRadiusPx)
+        val scale = if (dist > 0.001f) clampedDist / dist else 0f
+        val cx = dxPx * scale
+        val cy = dyPx * scale
+        val normX = (cx / maxRadiusPx).coerceIn(-1f, 1f)
+        // Screen Y increases downward, so up = positive forward.
+        val normY = (-cy / maxRadiusPx).coerceIn(-1f, 1f)
+        val mag = (clampedDist / maxRadiusPx).coerceIn(0f, 1f)
+
+        if (mag < deadzone) {
+            return PcTouchJoystickState.NEUTRAL.copy(active = true) to (normX to normY)
+        }
+
+        val forwardDir = when {
+            normY >= deadzone -> 1
+            normY <= -deadzone -> -1
+            else -> 0
+        }
+        val horizStrength = if (abs(normX) >= deadzone) {
+            val shaped = ((abs(normX) - deadzone) / (1f - deadzone).coerceAtLeast(0.01f)).coerceIn(0f, 1f)
+            if (normX > 0f) -shaped else shaped // positive turn = left (CCW), negative = right (CW)
+        } else {
+            0f
+        }
+
+        val strafeDir = if (horizontalMode == PcJoystickHorizontalMode.STRAFE) {
+            when {
+                normX <= -deadzone -> 1 // strafe left
+                normX >= deadzone -> -1 // strafe right
+                else -> 0
+            }
+        } else {
+            0
+        }
+        val turnRate = if (horizontalMode == PcJoystickHorizontalMode.TURN) horizStrength else 0f
+        val runDetent = mag >= runThreshold && (forwardDir != 0 || strafeDir != 0)
+
+        return PcTouchJoystickState(
+            forwardDir = forwardDir,
+            strafeDir = strafeDir,
+            turnRate = turnRate,
+            runDetent = runDetent,
+            active = true,
+        ) to (normX to normY)
+    }
+}
+
+/**
+ * The joystick-to-session mapping (Android WorldScreen tick loop,
+ * translated to the base's 6-arg `setMovement` — see the file KDoc).
+ */
+object PcJoystickMovement {
+    /** Turn-rate magnitude that counts as a discrete turn step (Android's `stickTurnDir` 0.2 threshold). */
+    const val TURN_DISPATCH_THRESHOLD = 0.2f
+
+    /** Movement re-dispatch interval while input is held (Android's 96 ms `moveRefreshAccumMs`). */
+    const val DISPATCH_INTERVAL_MS = 96L
+
+    /** Turn-rate magnitude below which the camera does not orbit (Android's `abs(activeTurnRate) > 0.01f`). */
+    const val TURN_ORBIT_THRESHOLD = 0.01f
+
+    /**
+     * Default turn speed, rad/s — the same value as
+     * `PcInputConfig.DEFAULT.turnSpeedRadPerSec` (the user's live
+     * setting feeds the sink in View3DPanel; this is only the
+     * fallback for a bare sink). Kept in sync by a selftest check —
+     * if the config default ever moves, this constant moves with it.
+     */
+    const val DEFAULT_TURN_SPEED_RAD_PER_SEC = 2.1f
+
+    /** Discrete turn direction from an analog turn rate (Android `stickTurnDir`). */
+    fun turnDir(turnRate: Float): Int = when {
+        turnRate > TURN_DISPATCH_THRESHOLD -> 1
+        turnRate < -TURN_DISPATCH_THRESHOLD -> -1
+        else -> 0
+    }
+
+    /** Integrate a turn rate into a heading: yaw += rate * turnSpeed * dt (Android's `orbit(deltaYaw = activeTurnRate * cfg.turnSpeedRadPerSec * dt)`). */
+    fun integrateYaw(yaw: Float, turnRate: Float, dtSeconds: Float, turnSpeedRadPerSec: Float): Float =
+        yaw + turnRate * turnSpeedRadPerSec * dtSeconds
+
+    /** One `setMovement` call's arguments, as the base API takes them. */
+    data class Dispatch(val forward: Int, val strafe: Int, val yaw: Float, val fast: Boolean)
+
+    /** A resolved joystick state as a dispatch at heading [yaw] (forward/strafe verbatim, fast = runDetent). */
+    fun toDispatch(state: PcTouchJoystickState, yaw: Float): Dispatch =
+        Dispatch(forward = state.forwardDir, strafe = state.strafeDir, yaw = yaw, fast = state.runDetent)
+
+    /** NEUTRAL as a dispatch: all motion stops, heading kept. */
+    fun neutralDispatch(yaw: Float): Dispatch = Dispatch(forward = 0, strafe = 0, yaw = yaw, fast = false)
+}
+
+/**
+ * Stateful joystick-to-session sink (Android WorldScreen's tick-loop
+ * merge, minus the D-pad/hardware sources, which the bridge keeps on
+ * their existing paths). Fed the latest resolved state once per
+ * render-loop frame via [tick]; drives the camera orbit and the
+ * `setMovement` dispatch through the callbacks the caller supplies,
+ * so the selftest drives it with a recording lambda and no session.
+ *
+ * Dispatch rule (Android's `shouldDispatchMovement`, reduced): dispatch
+ * when the resolved state changes, or every [PcJoystickMovement.DISPATCH_INTERVAL_MS]
+ * while input is held. On [release] (pointer up / panel removed / view
+ * stopped) exactly one NEUTRAL dispatch goes out and the sink
+ * disengages, so a held joystick can never stick.
+ */
+class PcJoystickMovementSink(
+    private val turnSpeedRadPerSec: Float = PcJoystickMovement.DEFAULT_TURN_SPEED_RAD_PER_SEC,
+    private val nowMs: () -> Long = System::currentTimeMillis,
+) {
+    /** The avatar heading accumulator (radians, 0 faces east — the base's bodyYaw convention). */
+    var yaw: Float = 0f
+        private set
+
+    /** True while a joystick press is in flight (a state was fed and not yet released). */
+    var engaged: Boolean = false
+        private set
+
+    private var lastState: PcTouchJoystickState? = null
+    private var lastDispatchMs: Long = 0L
+
+    /**
+     * Feed the latest resolved state for this frame. [bodyYaw] seeds
+     * the heading accumulator on engage (the session's current
+     * bodyYaw — the joystick turns FROM where the avatar faces, it
+     * never snaps it to zero). [onOrbitCamera] receives the yaw delta
+     * to apply to the view camera; [onDispatch] receives each
+     * `setMovement` call to make.
+     */
+    fun tick(
+        state: PcTouchJoystickState,
+        dtSeconds: Float,
+        bodyYaw: Float,
+        onOrbitCamera: (Float) -> Unit,
+        onDispatch: (PcJoystickMovement.Dispatch) -> Unit,
+    ) {
+        if (!state.active) {
+            if (engaged) release(onDispatch)
+            return
+        }
+        if (!engaged) {
+            engaged = true
+            yaw = bodyYaw
+            lastState = null
+            lastDispatchMs = 0L
+        }
+        if (abs(state.turnRate) > PcJoystickMovement.TURN_ORBIT_THRESHOLD) {
+            val deltaYaw = state.turnRate * turnSpeedRadPerSec * dtSeconds
+            yaw = PcJoystickMovement.integrateYaw(yaw, state.turnRate, dtSeconds, turnSpeedRadPerSec)
+            onOrbitCamera(deltaYaw)
+        }
+        val hasInput = state.forwardDir != 0 || state.strafeDir != 0 ||
+            PcJoystickMovement.turnDir(state.turnRate) != 0
+        val now = nowMs()
+        val stateChanged = state != lastState
+        val refreshDue = hasInput && (lastDispatchMs == 0L || now - lastDispatchMs >= PcJoystickMovement.DISPATCH_INTERVAL_MS)
+        if (stateChanged || refreshDue) {
+            lastState = state
+            lastDispatchMs = now
+            onDispatch(PcJoystickMovement.toDispatch(state, yaw))
+        }
+    }
+
+    /** End the press: one NEUTRAL dispatch, then disengage. No-op when not engaged. */
+    fun release(onDispatch: (PcJoystickMovement.Dispatch) -> Unit) {
+        if (!engaged) return
+        engaged = false
+        lastState = null
+        lastDispatchMs = 0L
+        onDispatch(PcJoystickMovement.neutralDispatch(yaw))
+    }
+}
+

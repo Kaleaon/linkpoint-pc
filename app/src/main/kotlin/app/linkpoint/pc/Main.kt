@@ -1442,6 +1442,20 @@ class SessionWindow(
     private val gamepadGateLabel = JLabel("Gamepad: region gate not checked yet — it is read at login.")
     private var gameControlBridge: GameControlBridge? = null
 
+    // Movement preferences + virtual touch joystick (mirror cycle
+    // 338 — Android a60b1d1c): the on-screen World movement pad
+    // mode (D-Pad / Touch Joystick) + the joystick's horizontal-axis
+    // mapping (Turn / Strafe), persisted per account in AppConfig
+    // under Android's exact keys and applied to the live 3D view on
+    // Apply and at login (View3DPanel.applyMovementSettings). The
+    // mode picker enables only while JOYSTICK is selected — the
+    // mapping means nothing under DPAD, and greying it out says so
+    // instead of silently storing a dead value.
+    private val movementStyleBox = JComboBox(arrayOf("D-Pad", "Touch Joystick"))
+    private val joystickModeBox = JComboBox(arrayOf("Turn Left / Right", "Strafe Left / Right"))
+    private val movementApplyButton = JButton("Apply movement settings")
+    private val movementStatusLabel = JLabel(" ")
+
     // Gamepad mapping visualizer (design §14 U-55, mirror cycle 126
     // — the cycle-123 follow-up §§1–5): the Settings tab's
     // PcGamepadMappingPanel (preset chips + controller diagram +
@@ -3093,6 +3107,36 @@ class SessionWindow(
         remapButton.addActionListener { openRemapEditor() }
         accessibilityApplyButton.addActionListener { applyAccessibilitySettingsFromUi() }
 
+        // ---- Settings tab: Movement (mirror cycle 338) -----------------------
+        // The movement-preference section (Android a60b1d1c): the
+        // on-screen World movement pad mode + the joystick's
+        // horizontal-axis mapping. The last Settings section after
+        // Accept-In, so no srow number above it shifts (the
+        // mirror-78 Controls-section trap). The mode picker enables
+        // only while JOYSTICK is selected. Apply saves per account
+        // and pushes to the live 3D view at once; the stored values
+        // also apply at login (see the panel3d build below).
+        val movementAccount = AppConfig.load()
+        movementStyleBox.selectedIndex =
+            if (movementAccount.toMovementControlStyle() == PcMovementControlStyle.JOYSTICK) 1 else 0
+        joystickModeBox.selectedIndex =
+            if (movementAccount.toJoystickHorizontalMode() == PcJoystickHorizontalMode.STRAFE) 1 else 0
+        joystickModeBox.isEnabled = movementStyleBox.selectedIndex == 1
+        movementStyleBox.addActionListener { joystickModeBox.isEnabled = movementStyleBox.selectedIndex == 1 }
+        val movementStyleRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        movementStyleRow.add(JLabel("Movement control:"))
+        movementStyleRow.add(movementStyleBox)
+        val joystickModeRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        joystickModeRow.add(JLabel("Joystick horizontal axis:"))
+        joystickModeRow.add(joystickModeBox)
+        srow(grow++, JLabel("Movement (joystick)"))
+        srow(grow++, movementStyleRow)
+        srow(grow++, joystickModeRow)
+        srow(grow++, movementApplyButton)
+        srow(grow++, movementStatusLabel)
+        srow(grow++, JLabel("Touch Joystick shows the on-screen pad in the 3D view's toolbar — drag it with the mouse to walk, run (push to the outer ring), and turn or strafe. D-Pad is the default; the bridge has no on-screen D-pad UI yet (the WinUI 3 shell owns it), so D-Pad keeps today's keyboard/camera behaviour. Applies at once and is saved for this account."))
+        movementApplyButton.addActionListener { applyMovementSettingsFromUi() }
+
         val settingsTab = JPanel(BorderLayout())
         settingsTab.add(settingsForm, BorderLayout.NORTH)
         tabs.addTab("Settings", settingsTab)
@@ -3151,6 +3195,15 @@ class SessionWindow(
             // HUD attachments (HUD contract §7): the stored switch
             // applies to the fresh renderer before the first frame.
             panel3d.applyShowHudAttachments(AppConfig.load().showHudAttachments)
+            // Movement preferences (mirror cycle 338): the stored
+            // style/mode apply to the fresh 3D view before the first
+            // frame, so a returning user's joystick shows from login,
+            // not only after Apply.
+            val movementAccountAtLogin = AppConfig.load()
+            panel3d.applyMovementSettings(
+                movementAccountAtLogin.toMovementControlStyle(),
+                movementAccountAtLogin.toJoystickHorizontalMode(),
+            )
             tabs.addTab("3D view", panel3d)
             panel3d.start()
         } else {
@@ -4836,6 +4889,29 @@ class SessionWindow(
         gameControlBridge?.applySettings(updated.toGameControlSettings())
         gameControlBridge?.mappingConfig = updated.toGamepadMappingConfig()
         statusLabel.text = "Gamepad settings saved for this account."
+    }
+
+    /** Apply the Settings Movement section (mirror cycle 338): save per account, push to the live 3D view at once. */
+    private fun applyMovementSettingsFromUi() {
+        val account = AppConfig.load()
+        val style = if (movementStyleBox.selectedIndex == 1) {
+            PcMovementControlStyle.JOYSTICK
+        } else {
+            PcMovementControlStyle.DPAD
+        }
+        val mode = if (joystickModeBox.selectedIndex == 1) {
+            PcJoystickHorizontalMode.STRAFE
+        } else {
+            PcJoystickHorizontalMode.TURN
+        }
+        val updated = account.copy(
+            movementControlStyleKey = style.name,
+            joystickHorizontalModeKey = mode.name,
+        )
+        updated.save()
+        view3d?.applyMovementSettings(style, mode)
+        movementStatusLabel.text =
+            "Movement settings saved for this account (${style.shortLabel}, ${mode.label})."
     }
 
     /**
