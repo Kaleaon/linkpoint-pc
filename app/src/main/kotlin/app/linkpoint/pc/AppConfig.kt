@@ -291,17 +291,31 @@ data class AppConfig(
     // honest, not a preset claim. The new keys below take the trunk
     // defaults verbatim.
     //
-    // D116-13 — five snapshot fields have NO bridge pref yet and are
+    // D116-13 — four snapshot fields have NO bridge pref yet and are
     // fixed in [toRenderSnapshot]: shadowResolutionScale 1.0,
     // dynamicSkyIbl true (the cycle-31 dynamic-sky SH splice is always
     // on; no toggle exists), gpuSkinningEnabled false (the bridge has
-    // no GPU-skinned path), vramBudgetMb 256, maxAvatarComplexity
-    // 120,000 (both MID values). Preset apply writes the six modelled
-    // fields only; the codec still round-trips all eleven fields, so a
+    // no GPU-skinned path), vramBudgetMb 256. (Mirror cycle 344:
+    // maxAvatarComplexity is modelled now — AppConfig
+    // `max_avatar_complexity`, Android's key — so it leaves this
+    // fixed list.) Preset apply writes the seven modelled fields
+    // only; the codec still round-trips all eleven fields, so a
     // preset saved here preserves them.
     val maxDrawnObjects: Int = PcRenderOptimization.DEFAULT_DRAWN_OBJECTS,
     val dynamicResolutionEnabled: Boolean = true,
     val batterySaverEnabled: Boolean = false,
+    // Max avatar complexity (mirror cycle 344 — Android a60b1d1c
+    // QuickPrefsDrawer slider): the ARC cap before JellyDoll
+    // fallback (20k..350k, 5k step, default 120_000), persisted
+    // under Android's exact key "max_avatar_complexity". The bridge
+    // previously fixed this at 120_000 with no pref (D116-13); the
+    // snapshot + preset-apply paths now use this field. Pref scope
+    // (per-machine vs per-account) is UNDECIDED (O-LOD-UI-4); this
+    // file follows the animesh pattern and does not decide it. The
+    // cap is stored and feeds preset matching / the snapshot; no
+    // live ARC resolver exists in the bridge renderer yet, so it
+    // does not change live avatar rendering (see PcQuickPrefs.kt).
+    val maxAvatarComplexity: Int = QUICK_MAX_COMPLEXITY_DEFAULT,
     /** Modernization pass 2: DeltaFPS-style adaptive quality — auto-lower the applied preset under sustained low FPS, restore toward the user's ceiling under sustained headroom. Off by default: the user's preset is never changed silently until they opt in. */
     val adaptiveQualityEnabled: Boolean = false,
     val vsyncModeKey: String = PcVSyncMode.DEFAULT.key,
@@ -385,7 +399,7 @@ data class AppConfig(
      * the trunk's `GraphicsQualitySnapshot` shape, built from the
      * bridge's prefs. Draw distance / LOD factor come from the
      * pre-existing `drawDistance` / `renderVolumeLodFactor` fields,
-     * clamped into the trunk's ranges (D116-1); the five unmodelled
+     * clamped into the trunk's ranges (D116-1); the four unmodelled
      * fields are the fixed values documented on the fields above
      * (D116-13). Used for preset matching (via
      * [PcRenderOptimization.matchingPresetForBridge] — the trunk
@@ -404,14 +418,14 @@ data class AppConfig(
         dynamicSkyIbl = true,
         gpuSkinningEnabled = false,
         vramBudgetMb = 256,
-        maxAvatarComplexity = 120_000,
+        maxAvatarComplexity = pcClampMaxComplexity(maxAvatarComplexity),
     )
 
     /**
      * This config with a graphics preset's snapshot applied — the
      * trunk's `applyGraphicsSnapshot`, complete, no partial-apply trap:
-     * all six modelled fields are written (draw, objects, LOD, dyn-res,
-     * shadow detail, glow). The five unmodelled snapshot fields are
+     * all seven modelled fields are written (draw, objects, LOD, dyn-res,
+     * shadow detail, glow, max avatar complexity). The four unmodelled snapshot fields are
      * NOT written anywhere — the bridge has no pref for them (D116-13)
      * — so applying a preset never invents a stored value for them.
      * The snapshot is clamped first, exactly like the trunk.
@@ -425,6 +439,7 @@ data class AppConfig(
             dynamicResolutionEnabled = s.dynamicResolutionEnabled,
             shadowDetail = clampShadowDetail(s.shadowDetail),
             glowOn = s.glowOn,
+            maxAvatarComplexity = s.maxAvatarComplexity,
         )
     }
 
@@ -531,6 +546,7 @@ data class AppConfig(
         p.setProperty("max_drawn_objects", PcRenderOptimization.clampMaxObjects(maxDrawnObjects).toString())
         p.setProperty("dynamic_resolution_enabled", dynamicResolutionEnabled.toString())
         p.setProperty("battery_saver_enabled", batterySaverEnabled.toString())
+        p.setProperty("max_avatar_complexity", pcClampMaxComplexity(maxAvatarComplexity).toString())
         p.setProperty("adaptive_quality_enabled", adaptiveQualityEnabled.toString())
         p.setProperty("vsync_mode", PcVSyncMode.byKey(vsyncModeKey).key)
         p.setProperty("predictive_texture_preloading", predictiveTexturePreloading.toString())
@@ -671,6 +687,10 @@ data class AppConfig(
             ),
             dynamicResolutionEnabled = p.getProperty("dynamic_resolution_enabled", "true") != "false",
             batterySaverEnabled = p.getProperty("battery_saver_enabled", "false") == "true",
+            maxAvatarComplexity = pcClampMaxComplexity(
+                p.getProperty("max_avatar_complexity", QUICK_MAX_COMPLEXITY_DEFAULT.toString())?.toIntOrNull()
+                    ?: QUICK_MAX_COMPLEXITY_DEFAULT,
+            ),
             adaptiveQualityEnabled = p.getProperty("adaptive_quality_enabled", "false") == "true",
             // Unknown vsync keys fail to ADAPTIVE on read (trap T116-4);
             // the normalised key is what gets written back on save.

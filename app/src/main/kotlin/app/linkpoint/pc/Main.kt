@@ -1428,6 +1428,11 @@ class SessionWindow(
     // header chip (below) opens the alt switcher, whose Edit button
     // opens the presence settings dialog.
     private var pcPresenceHost: PcPresenceHost? = null
+    // Mirror cycle 344 (QuickPrefsDrawer, a60b1d1c): the panel is the
+    // drawer UI; the host is an anonymous PcQuickPrefsHost built at
+    // login (see the 3D-view block below) because it needs the live
+    // 3D view's orbit camera.
+    private var pcQuickPrefsPanel: PcQuickPrefsPanel? = null
     private var poserPanel: PoserPanel? = null
     private var photoToolsPanel: PhotoToolsPanel? = null
     private var profileTabIndex = -1
@@ -3411,6 +3416,83 @@ class SessionWindow(
                 }
             }
             panel3d.onAoEvaluate = { locomotion -> pcAoHost?.evaluate(locomotion, System.currentTimeMillis()) }
+            // Quick-Prefs drawer (mirror cycle 344 — Android's
+            // QuickPrefsDrawer, a60b1d1c blob ace465e8): the toolbar
+            // Quick chip raises this panel (docked: raisePanel;
+            // tabbed: select the tab), mirroring the AO chip above.
+            // The host wires each row to its live source — presence
+            // via the cycle-343 host, movement via the cycle-338
+            // keys + applyMovementSettings, camera via this view's
+            // orbit camera, graphics via AppConfig + the live render
+            // applies. Rows the base cannot serve (Always Run /
+            // Flight / Hover / Sky / Mouselook) are disabled on the
+            // panel with the reason (see PcQuickPrefs.kt) — the host
+            // has no methods for them.
+            val quickPrefsHost = object : PcQuickPrefsHost {
+                override val presenceStatus: PcPresenceStatus
+                    get() = pcPresenceHost?.status ?: PcPresenceStatus.ONLINE
+                override fun setPresenceStatus(status: PcPresenceStatus) {
+                    pcPresenceHost?.setPresenceStatus(status)
+                }
+                override val movementStyle: PcMovementControlStyle
+                    get() = AppConfig.load().toMovementControlStyle()
+                override fun setMovementControlStyle(style: PcMovementControlStyle) {
+                    val account = AppConfig.load()
+                    account.copy(movementControlStyleKey = style.name).save()
+                    view3d?.applyMovementSettings(style, account.toJoystickHorizontalMode())
+                }
+                override val joystickMode: PcJoystickHorizontalMode
+                    get() = AppConfig.load().toJoystickHorizontalMode()
+                override fun setJoystickHorizontalMode(mode: PcJoystickHorizontalMode) {
+                    val account = AppConfig.load()
+                    account.copy(joystickHorizontalModeKey = mode.name).save()
+                    view3d?.applyMovementSettings(account.toMovementControlStyle(), mode)
+                }
+                override fun applyCameraPreset(preset: PcQuickCameraPreset) {
+                    val view = view3d ?: return
+                    val current = PcQuickCameraState(view.camera.yaw, view.camera.pitch, view.camera.distance)
+                    val next = pcQuickCameraPresetState(current, preset) ?: return
+                    view.camera.applyQuickCameraState(next)
+                }
+                override fun resetCamera() {
+                    val view = view3d ?: return
+                    val current = PcQuickCameraState(view.camera.yaw, view.camera.pitch, view.camera.distance)
+                    view.camera.applyQuickCameraState(pcQuickCameraResetState(current))
+                }
+                override val drawDistanceMeters: Int
+                    get() = AppConfig.load().drawDistance
+                override fun setDrawDistanceMeters(meters: Int) {
+                    AppConfig.load().copy(drawDistance = LodUi.clampDrawDistance(meters)).save()
+                    view3d?.applyDrawDistanceMeters(meters.toFloat())
+                }
+                override val maxAvatarComplexity: Int
+                    get() = AppConfig.load().maxAvatarComplexity
+                override fun setMaxAvatarComplexity(arc: Int) {
+                    AppConfig.load().copy(maxAvatarComplexity = pcClampMaxComplexity(arc)).save()
+                }
+                override val glowOn: Boolean
+                    get() = AppConfig.load().glowOn
+                override fun setGlowOn(on: Boolean) {
+                    AppConfig.load().copy(glowOn = on).save()
+                    view3d?.applyGlowOn(on)
+                }
+                override val batterySaverEnabled: Boolean
+                    get() = AppConfig.load().batterySaverEnabled
+                override fun setBatterySaverEnabled(on: Boolean) {
+                    AppConfig.load().copy(batterySaverEnabled = on).save()
+                    view3d?.applyRenderSettings(AppConfig.load().toRenderSettings())
+                }
+            }
+            val quickPrefs = PcQuickPrefsPanel(quickPrefsHost) { msg -> statusLabel.text = msg }
+            pcQuickPrefsPanel = quickPrefs
+            panel3d.onQuickPrefsChipClick = {
+                if (dockedWindow != null) dockedWindow?.raisePanel("quick_prefs")
+                else {
+                    val idx = tabs.indexOfTab("Quick-Prefs")
+                    if (idx >= 0) tabs.selectedIndex = idx
+                }
+            }
+            tabs.addTab("Quick-Prefs", quickPrefs)
             tabs.addTab("3D view", panel3d)
             panel3d.start()
         } else {
@@ -3576,6 +3658,14 @@ class SessionWindow(
                 "blacklist" to { assetBlacklist },
                 "animation_override" to { animationOverride },
                 "ao_client" to { clientAo },
+                // Mirror cycle 344: the Quick-Prefs drawer. The panel
+                // is built in the 3D-view block above (it needs the
+                // live orbit camera); if the 3D view never started,
+                // the docked entry degrades to a note instead of
+                // crashing the docked window build.
+                "quick_prefs" to {
+                    pcQuickPrefsPanel ?: JLabel("Quick-Prefs unavailable — the 3D view could not start.")
+                },
                 "poser" to { poser },
                 "photo_tools" to { photoTools },
                 "material_editor" to { materialEditor },
@@ -3609,6 +3699,7 @@ class SessionWindow(
                 "area_search" to "Area search", "blacklist" to "Blacklist",
                 "animation_override" to "Animation override", "poser" to "Poser",
                 "ao_client" to "AO — client-side",
+                "quick_prefs" to "Quick-Prefs",
                 "photo_tools" to "Photo tools",
                 "material_editor" to "Material editor",
                 "asset_upload" to "Asset Upload", "settings" to "Settings",
@@ -4490,6 +4581,10 @@ class SessionWindow(
                 // "playing" belief from a dropped session.
                 pcAoHost?.onLogin()
                 SwingUtilities.invokeLater { pcAoPanel?.refresh() }
+                // Mirror cycle 344: the Quick-Prefs panel re-reads
+                // the host after login (stored movement / graphics
+                // values + ONLINE presence), like the AO panel above.
+                SwingUtilities.invokeLater { pcQuickPrefsPanel?.refresh() }
                 // Mirror cycle 343: the presence messages load AFTER
                 // login, from AppConfig's global presence_* fields
                 // (Android ViewerHost restores them into the session;

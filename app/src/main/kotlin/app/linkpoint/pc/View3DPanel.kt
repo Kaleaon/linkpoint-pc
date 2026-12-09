@@ -138,6 +138,19 @@ class View3DPanel(
     var onAoChipClick: (() -> Unit)? = null
 
     /**
+     * Quick-Prefs chip (mirror cycle 344 — Android's
+     * `world_quick_prefs_chip`, WorldScreen :1155, label "Quick").
+     * Tapping it toggles the Quick-Prefs drawer: Main wires
+     * [onQuickPrefsChipClick] to raise the Quick-Prefs panel
+     * (docked: raisePanel; tabbed: select the tab), mirroring the
+     * AO chip above. A toolbar button, not a drawer — the bridge
+     * has no drawer model; the Quick-Prefs panel is a tab (Main)
+     * and this chip is its entry point.
+     */
+    private val quickPrefsChipButton = JButton("Quick")
+    var onQuickPrefsChipClick: (() -> Unit)? = null
+
+    /**
      * Client-side AO locomotion feed (mirror cycle 339): the bridge's
      * ONLY avatar-movement source is the joystick dispatch (keyboard
      * WASD moves the orbit camera, never the avatar), so the feed is
@@ -322,6 +335,11 @@ class View3DPanel(
         // to raise the AO panel and pushes the label from the host.
         aoChipButton.addActionListener { onAoChipClick?.invoke() }
         toolbar.add(aoChipButton)
+        // Mirror cycle 344: the Quick chip rides in the toolbar next
+        // to the AO chip (Android's world_quick_prefs_chip); Main
+        // wires the click to raise the Quick-Prefs panel.
+        quickPrefsChipButton.addActionListener { onQuickPrefsChipClick?.invoke() }
+        toolbar.add(quickPrefsChipButton)
         add(toolbar, BorderLayout.NORTH)
         add(canvas, BorderLayout.CENTER)
         val southStrip = JPanel(BorderLayout())
@@ -461,6 +479,19 @@ class View3DPanel(
      */
     fun applyGlowOn(on: Boolean) {
         renderer.glowOn = on
+    }
+
+    /**
+     * Apply a Quick-Prefs draw-distance change to the live renderer
+     * (mirror cycle 344 — Android's drawer slider, 64–256 m): the
+     * value lands in the renderer's field and takes effect on the
+     * next frame, exactly like [applyLodSettings] but for the one
+     * value (the Settings LOD row still owns the full triple).
+     * Safe before the first frame: the field applies whenever the
+     * next frame runs.
+     */
+    fun applyDrawDistanceMeters(meters: Float) {
+        renderer.drawDistance = pcQuickDrawDistanceMeters(meters)
     }
 
     /**

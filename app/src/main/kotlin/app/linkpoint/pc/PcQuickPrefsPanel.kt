@@ -1,0 +1,307 @@
+package app.linkpoint.pc
+
+import java.awt.BorderLayout
+import java.awt.FlowLayout
+import javax.swing.BorderFactory
+import javax.swing.BoxLayout
+import javax.swing.ButtonGroup
+import javax.swing.JButton
+import javax.swing.JCheckBox
+import javax.swing.JLabel
+import javax.swing.JPanel
+import javax.swing.JScrollPane
+import javax.swing.JSlider
+import javax.swing.JToggleButton
+import javax.swing.SwingUtilities
+
+/**
+ * The Quick-Prefs drawer panel (mirror cycle 344 — the Swing
+ * translation of Android's `QuickPrefsDrawer.kt`, blob ace465e8).
+ *
+ * The same eight sections in Android's order — Presence, Movement &
+ * Controls, Always Run, Flight Mode, Hover Height, Camera Presets,
+ * Sky & Lighting, Graphics & Performance — with the same ranges,
+ * steps and labels, over the same prefs (see [PcQuickPrefs.kt] for
+ * the verbatim values and the live-vs-disabled table). Rows the base
+ * cannot serve yet (Always Run, Flight, Hover, Sky, Mouselook) are
+ * shown greyed with the reason, never a fake control.
+ *
+ * The panel is a thin view over [PcQuickPrefsHost]: every control
+ * reads the host and every action goes through it. [refresh]
+ * re-reads the host after a login load or a panel action. The
+ * active camera / sky preset is panel-local state (Android keeps it
+ * in `remember`, default Rear / Region) — it is not persisted.
+ *
+ * WINUI 3 POSITION: the native shell has no Quick-Prefs home yet —
+ * this panel is the parity reference for it. No second UI is built
+ * here. UNVERIFIED-ON-WINDOWS until Joe runs it on his PC.
+ */
+/** The session-side operations the Quick-Prefs panel needs; Main implements this at login. */
+interface PcQuickPrefsHost {
+    val presenceStatus: PcPresenceStatus
+    fun setPresenceStatus(status: PcPresenceStatus)
+    val movementStyle: PcMovementControlStyle
+    fun setMovementControlStyle(style: PcMovementControlStyle)
+    val joystickMode: PcJoystickHorizontalMode
+    fun setJoystickHorizontalMode(mode: PcJoystickHorizontalMode)
+    fun applyCameraPreset(preset: PcQuickCameraPreset)
+    fun resetCamera()
+    val drawDistanceMeters: Int
+    fun setDrawDistanceMeters(meters: Int)
+    val maxAvatarComplexity: Int
+    fun setMaxAvatarComplexity(arc: Int)
+    val glowOn: Boolean
+    fun setGlowOn(on: Boolean)
+    val batterySaverEnabled: Boolean
+    fun setBatterySaverEnabled(on: Boolean)
+}
+
+class PcQuickPrefsPanel(
+    private val host: PcQuickPrefsHost,
+    private val onStatus: (String) -> Unit = {},
+) : JPanel(BorderLayout()) {
+
+    private var refreshing = false
+    private var activeCameraPreset = PcQuickCameraPreset.REAR
+
+    // Presence chips (Android testTags quick_prefs_presence_<status>).
+    private val presenceButtons = PcPresenceStatus.entries.associateWith { status ->
+        JToggleButton(status.shortLabel).apply {
+            addActionListener {
+                if (isSelected) {
+                    host.setPresenceStatus(status)
+                    onStatus("Presence set to ${status.label}.")
+                }
+            }
+        }
+    }
+
+    // Movement chips (Android testTags quick_prefs_move_<style>).
+    private val movementButtons = PcMovementControlStyle.entries.associateWith { style ->
+        JToggleButton(style.label).apply {
+            addActionListener {
+                if (isSelected) {
+                    host.setMovementControlStyle(style)
+                    onStatus("Movement control: ${style.label}.")
+                    refresh()
+                }
+            }
+        }
+    }
+
+    // Joystick axis chips (Android testTags quick_prefs_stick_<axis>); shown only under JOYSTICK.
+    private val axisRow = JPanel(FlowLayout(FlowLayout.LEFT))
+    private val axisButtons = PcJoystickHorizontalMode.entries.associateWith { mode ->
+        JToggleButton(mode.label).apply {
+            addActionListener {
+                if (isSelected) {
+                    host.setJoystickHorizontalMode(mode)
+                    onStatus("Joystick horizontal axis: ${mode.label}.")
+                }
+            }
+        }
+    }
+
+    private val alwaysRunBox = JCheckBox("Always Run").apply {
+        isEnabled = false
+        toolTipText = PcQuickPrefsAvailability.ALWAYS_RUN_BLOCKED_REASON
+    }
+    private val flyBox = JCheckBox("Flight Mode").apply {
+        isEnabled = false
+        toolTipText = PcQuickPrefsAvailability.FLY_BLOCKED_REASON
+    }
+
+    // Hover height (Android slider -0.50..0.50, snap 0.015, Reset > 0.004) — disabled on base.
+    private val hoverValueLabel = JLabel("+0.00 m")
+    private val hoverSlider = JSlider(-50, 50, 0).apply { isEnabled = false }
+    private val hoverResetButton = JButton("Reset 0.00m").apply { isEnabled = false }
+
+    // Camera presets (Android testTags quick_prefs_cam_<preset>).
+    private val cameraButtons = PcQuickCameraPreset.entries.associateWith { preset ->
+        JToggleButton(preset.label).apply {
+            isEnabled = preset != PcQuickCameraPreset.MOUSELOOK
+            if (preset == PcQuickCameraPreset.MOUSELOOK) {
+                toolTipText = PcQuickPrefsAvailability.MOUSELOOK_BLOCKED_REASON
+            }
+            addActionListener {
+                if (isSelected && preset != PcQuickCameraPreset.MOUSELOOK) {
+                    activeCameraPreset = preset
+                    host.applyCameraPreset(preset)
+                    onStatus("Camera preset: ${preset.label}.")
+                }
+            }
+        }
+    }
+    private val cameraResetButton = JButton("Reset").apply {
+        addActionListener {
+            activeCameraPreset = PcQuickCameraPreset.REAR
+            host.resetCamera()
+            onStatus("Camera reset — Rear view (pitch 0.32, 7.5 m).")
+            refresh()
+        }
+    }
+
+    // Sky presets (Android testTags quick_prefs_sky_<preset>) — disabled on base.
+    private val skyButtons = PcQuickSkyPreset.entries.associateWith { preset ->
+        JToggleButton(preset.label).apply {
+            isEnabled = false
+            toolTipText = PcQuickPrefsAvailability.SKY_BLOCKED_REASON
+        }
+    }
+
+    // Graphics & Performance (Android sliders + toggles).
+    private val drawValueLabel = JLabel()
+    private val drawSlider = JSlider(
+        QUICK_DRAW_DISTANCE_MIN_METERS.toInt(),
+        QUICK_DRAW_DISTANCE_MAX_METERS.toInt(),
+        QUICK_DRAW_DISTANCE_MIN_METERS.toInt(),
+    ).apply {
+        addChangeListener {
+            if (!refreshing && !valueIsAdjusting) {
+                val meters = pcQuickDrawDistanceMeters(value.toFloat())
+                host.setDrawDistanceMeters(meters)
+                drawValueLabel.text = "$meters m"
+                onStatus("Draw distance: $meters m.")
+            }
+        }
+    }
+    private val complexityValueLabel = JLabel()
+    private val complexitySlider = JSlider(
+        QUICK_MAX_COMPLEXITY_MIN,
+        QUICK_MAX_COMPLEXITY_MAX,
+        QUICK_MAX_COMPLEXITY_DEFAULT,
+    ).apply {
+        addChangeListener {
+            if (!refreshing && !valueIsAdjusting) {
+                val snapped = pcSnapMaxComplexity(value.toFloat())
+                host.setMaxAvatarComplexity(snapped)
+                complexityValueLabel.text = pcFormatMaxComplexity(snapped)
+                onStatus("Max avatar complexity: ${pcFormatMaxComplexity(snapped)}.")
+            }
+        }
+    }
+    private val glowBox = JCheckBox("Glow / Bloom").apply {
+        addActionListener {
+            host.setGlowOn(isSelected)
+            onStatus("Glow / bloom ${if (isSelected) "on" else "off"}.")
+        }
+    }
+    private val batteryBox = JCheckBox("Battery Saver (30 FPS)").apply {
+        addActionListener {
+            host.setBatterySaverEnabled(isSelected)
+            onStatus("Battery saver ${if (isSelected) "on — 50–72% scale, 30 FPS cap" else "off"}.")
+        }
+    }
+
+    init {
+        val body = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
+        body.add(section("Presence"))
+        body.add(chipRow(presenceButtons.values.toList(), "presence"))
+        body.add(section("Movement & Controls"))
+        body.add(chipRow(movementButtons.values.toList(), "movement"))
+        axisButtons.values.forEach { axisRow.add(it) }
+        body.add(axisRow)
+        body.add(checkRow(alwaysRunBox, PcQuickPrefsAvailability.ALWAYS_RUN_BLOCKED_REASON))
+        body.add(checkRow(flyBox, PcQuickPrefsAvailability.FLY_BLOCKED_REASON))
+        body.add(section("Hover Height"))
+        body.add(hoverRow())
+        body.add(section("Camera Presets"))
+        body.add(cameraRow())
+        body.add(section("Sky & Lighting"))
+        body.add(chipRow(skyButtons.values.toList(), "sky"))
+        body.add(noteLabel(PcQuickPrefsAvailability.SKY_BLOCKED_REASON))
+        body.add(section("Graphics & Performance"))
+        body.add(sliderRow("Draw Distance", drawSlider, drawValueLabel))
+        body.add(sliderRow("Max Avatar Complexity", complexitySlider, complexityValueLabel))
+        body.add(noteLabel("Complexity cap is stored; no live avatar-complexity resolver exists in the bridge renderer yet — it feeds preset matching now."))
+        body.add(checkRow(glowBox, null))
+        body.add(checkRow(batteryBox, null))
+        add(JScrollPane(body), BorderLayout.CENTER)
+        refresh()
+    }
+
+    private fun section(title: String): JPanel =
+        JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(title).apply { font = font.deriveFont(java.awt.Font.BOLD) })
+        }
+
+    private fun chipRow(buttons: List<JToggleButton>, groupName: String): JPanel {
+        val group = ButtonGroup()
+        buttons.forEach { group.add(it) }
+        return JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            buttons.forEach { add(it) }
+            name = "quick_prefs_chip_row_$groupName"
+        }
+    }
+
+    private fun checkRow(box: JCheckBox, note: String?): JPanel =
+        JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(box)
+            if (note != null) add(JLabel(note).apply { foreground = java.awt.Color.GRAY })
+        }
+
+    private fun noteLabel(text: String): JPanel =
+        JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(text).apply { foreground = java.awt.Color.GRAY })
+            border = BorderFactory.createEmptyBorder(0, 6, 4, 6)
+        }
+
+    private fun hoverRow(): JPanel =
+        JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel("Hover Height · "))
+            add(hoverValueLabel)
+            add(hoverSlider)
+            add(hoverResetButton)
+            add(JLabel(PcQuickPrefsAvailability.HOVER_BLOCKED_REASON).apply {
+                foreground = java.awt.Color.GRAY
+            })
+        }
+
+    private fun cameraRow(): JPanel =
+        JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            cameraButtons.values.forEach { add(it) }
+            add(cameraResetButton)
+        }
+
+    private fun sliderRow(label: String, slider: JSlider, valueLabel: JLabel): JPanel =
+        JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(label))
+            add(slider)
+            add(valueLabel)
+        }
+
+    /**
+     * Re-read the host into every control (login load, or after a
+     * panel action that changes another row — e.g. the movement style
+     * shows/hides the joystick axis row). The active camera preset is
+     * panel-local and is not reset here.
+     */
+    fun refresh() {
+        if (!SwingUtilities.isEventDispatchThread()) {
+            SwingUtilities.invokeLater { refresh() }
+            return
+        }
+        refreshing = true
+        try {
+            presenceButtons[host.presenceStatus]?.isSelected = true
+            movementButtons[host.movementStyle]?.isSelected = true
+            axisRow.isVisible = host.movementStyle == PcMovementControlStyle.JOYSTICK
+            axisButtons[host.joystickMode]?.isSelected = true
+            cameraButtons[activeCameraPreset]?.isSelected = true
+            drawSlider.value = host.drawDistanceMeters.coerceIn(
+                QUICK_DRAW_DISTANCE_MIN_METERS.toInt(),
+                QUICK_DRAW_DISTANCE_MAX_METERS.toInt(),
+            )
+            drawValueLabel.text = "${host.drawDistanceMeters} m"
+            complexitySlider.value = host.maxAvatarComplexity.coerceIn(
+                QUICK_MAX_COMPLEXITY_MIN,
+                QUICK_MAX_COMPLEXITY_MAX,
+            )
+            complexityValueLabel.text = pcFormatMaxComplexity(host.maxAvatarComplexity)
+            glowBox.isSelected = host.glowOn
+            batteryBox.isSelected = host.batterySaverEnabled
+        } finally {
+            refreshing = false
+        }
+    }
+}

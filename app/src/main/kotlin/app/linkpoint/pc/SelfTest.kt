@@ -5762,6 +5762,102 @@ object SelfTest {
                     AppConfig().presenceBusyMessage == PcPresenceConfig.DEFAULT_BUSY_MESSAGE &&
                     AppConfig().presenceBusyAutoDeclineTp)
         }
+
+        fun runMirrorCycle344QuickPrefsChecks() {
+            // ---- Quick-Prefs drawer (QuickPrefsDrawer) vs Android a60b1d1c, blob ace465e8 ----
+            val base = PcQuickCameraState(yaw = 0.5f, pitch = 0.45f, distance = 35f)
+            // Camera presets: Android's applyQuickCameraPreset, verbatim values.
+            check("quickprefs c344: camera presets match Android (Rear/Front/Side/Overhead values)",
+                pcQuickCameraPresetState(base, PcQuickCameraPreset.REAR) ==
+                    PcQuickCameraState(0.5f, 0.28f, 6.5f) &&
+                    pcQuickCameraPresetState(base, PcQuickCameraPreset.FRONT)?.let {
+                        kotlin.math.abs(it.yaw - (0.5f + kotlin.math.PI.toFloat())) < 1e-6f &&
+                            it.pitch == 0.14f && it.distance == 3.8f
+                    } == true &&
+                    pcQuickCameraPresetState(base, PcQuickCameraPreset.SIDE)?.let {
+                        kotlin.math.abs(it.yaw - (0.5f + (kotlin.math.PI / 2.0).toFloat())) < 1e-6f &&
+                            it.pitch == 0.18f && it.distance == 4.6f
+                    } == true &&
+                    pcQuickCameraPresetState(base, PcQuickCameraPreset.OVERHEAD) ==
+                    PcQuickCameraState(0.5f, 1.15f, 12.0f))
+            check("quickprefs c344: Mouselook preset has no bridge application (null, chip disabled)",
+                pcQuickCameraPresetState(base, PcQuickCameraPreset.MOUSELOOK) == null &&
+                    !PcQuickPrefsAvailability.MOUSELOOK_LIVE)
+            check("quickprefs c344: camera Reset is Android resetToDefault (pitch 0.32, 7.5 m, yaw kept)",
+                pcQuickCameraResetState(base) == PcQuickCameraState(0.5f, 0.32f, 7.5f) &&
+                    QUICK_CAMERA_RESET_PITCH == 0.32f && QUICK_CAMERA_RESET_DISTANCE == 7.5f)
+            check("quickprefs c344: applyQuickCameraState drives the orbit camera, clamped to its ranges",
+                run {
+                    val camera = OrbitCamera()
+                    camera.applyQuickCameraState(PcQuickCameraState(yaw = 1f, pitch = 0.28f, distance = 6.5f))
+                    val ok = camera.yaw == 1f && camera.pitch == 0.28f && camera.distance == 6.5f
+                    camera.applyQuickCameraState(PcQuickCameraState(yaw = 0f, pitch = 9f, distance = 9000f))
+                    ok && camera.pitch == 1.52f && camera.distance == 500f
+                })
+            // Hover height: Android's snap (0.015), reset threshold (0.004), label format.
+            check("quickprefs c344: hover snap clamps to ±0.50 and snaps |x| < 0.015 to 0",
+                pcSnapHoverHeight(0.01f) == 0f && pcSnapHoverHeight(-0.01f) == 0f &&
+                    pcSnapHoverHeight(0.02f) == 0.02f && pcSnapHoverHeight(0.6f) == 0.5f &&
+                    pcSnapHoverHeight(-0.6f) == -0.5f)
+            check("quickprefs c344: hover Reset enables only past |h| > 0.004, label is +%.2f m",
+                pcHoverResetEnabled(0.005f) && !pcHoverResetEnabled(0.004f) &&
+                    !pcHoverResetEnabled(0f) &&
+                    pcFormatHoverHeight(0.2f) == "+0.20 m" && pcFormatHoverHeight(-0.1f) == "-0.10 m")
+            // Draw distance: Android's slider range 64–256 m, whole metres.
+            check("quickprefs c344: draw distance snaps to whole metres inside 64–256",
+                pcQuickDrawDistanceMeters(100.6f) == 101 && pcQuickDrawDistanceMeters(64f) == 64 &&
+                    pcQuickDrawDistanceMeters(256f) == 256 && pcQuickDrawDistanceMeters(300f) == 256 &&
+                    pcQuickDrawDistanceMeters(10f) == 64)
+            // Max avatar complexity: Android's 5k snap + 20k–350k clamp + "120k ARC" label.
+            check("quickprefs c344: complexity snaps to 5k steps inside 20k–350k, label is Nk ARC",
+                pcSnapMaxComplexity(123456f) == 125_000 && pcSnapMaxComplexity(20000f) == 20_000 &&
+                    pcSnapMaxComplexity(400000f) == 350_000 && pcSnapMaxComplexity(10000f) == 20_000 &&
+                    pcFormatMaxComplexity(120_000) == "120k ARC" &&
+                    pcFormatMaxComplexity(20_000) == "20k ARC" &&
+                    pcClampMaxComplexity(999_999) == 350_000)
+            // Sky presets: the five Android presets, verbatim numbers; Region clears.
+            check("quickprefs c344: sky presets carry Android's numbers (Midday/Sunset/Midnight/Portrait)",
+                PcQuickSkyPreset.entries.size == 5 &&
+                    PcQuickSkyPreset.MIDDAY.azimuthDeg == 20.0 &&
+                    PcQuickSkyPreset.MIDDAY.elevationDeg == 76.0 &&
+                    PcQuickSkyPreset.MIDDAY.sunlight.contentEquals(doubleArrayOf(0.95, 0.96, 1.0)) &&
+                    PcQuickSkyPreset.MIDDAY.starBrightness == 0.0 &&
+                    PcQuickSkyPreset.SUNSET.starBrightness == 120.0 &&
+                    PcQuickSkyPreset.MIDNIGHT.starBrightness == 500.0 &&
+                    PcQuickSkyPreset.MIDNIGHT.elevationDeg == -28.0 &&
+                    PcQuickSkyPreset.PORTRAIT.ambient.contentEquals(doubleArrayOf(0.56, 0.56, 0.58)) &&
+                    PcQuickSkyPreset.REGION.clearsFixedEnvironment &&
+                    !PcQuickSkyPreset.MIDDAY.clearsFixedEnvironment)
+            // Availability table: what is live vs honestly disabled (see PcQuickPrefs.kt).
+            check("quickprefs c344: presence/movement/camera/graphics live; always-run/fly/hover/sky blocked on base",
+                PcQuickPrefsAvailability.PRESENCE_LIVE &&
+                    PcQuickPrefsAvailability.MOVEMENT_LIVE &&
+                    PcQuickPrefsAvailability.CAMERA_ORBIT_LIVE &&
+                    PcQuickPrefsAvailability.GRAPHICS_LIVE &&
+                    !PcQuickPrefsAvailability.ALWAYS_RUN_LIVE &&
+                    !PcQuickPrefsAvailability.FLY_LIVE &&
+                    !PcQuickPrefsAvailability.HOVER_LIVE &&
+                    !PcQuickPrefsAvailability.SKY_LIVE)
+            // AppConfig: max_avatar_complexity persists under Android's exact key, default 120_000.
+            check("quickprefs c344: AppConfig max_avatar_complexity defaults to 120_000 and round-trips clamped",
+                run {
+                    val dir = java.io.File(System.getProperty("user.dir"), "selftest-c344-tmp")
+                    dir.mkdirs()
+                    val settings = java.io.File(dir, "linkpoint-pc.properties")
+                    val config = AppConfig(maxAvatarComplexity = 999_999)
+                    val saved = config.save(settings)
+                    val reloaded = AppConfig.load(settings)
+                    val hasKey = settings.readText().contains("max_avatar_complexity=350000")
+                    settings.delete()
+                    dir.delete()
+                    saved && reloaded.maxAvatarComplexity == 350_000 &&
+                        AppConfig().maxAvatarComplexity == 120_000 && hasKey
+                })
+            check("quickprefs c344: preset apply writes maxAvatarComplexity from the snapshot (D116-13 now modelled)",
+                AppConfig().withGraphicsSnapshot(
+                    AppConfig().toRenderSnapshot().copy(maxAvatarComplexity = 200_000),
+                ).maxAvatarComplexity == 200_000)
+        }
         runMirrorCycle74SlurlChecks()
         runMirrorCycle77PaymentChecks()
         runMirrorCycle78WorldInputChecks()
@@ -5771,6 +5867,7 @@ object SelfTest {
         runMirrorCycle341SavedAccountChecks()
         runMirrorCycle342ShoppingToolsChecks()
         runMirrorCycle343PresenceChecks()
+        runMirrorCycle344QuickPrefsChecks()
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the
