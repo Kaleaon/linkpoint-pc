@@ -3555,6 +3555,40 @@ class SessionWindow(
                     if (idx >= 0) tabs.selectedIndex = idx
                 }
             }
+            // Mirror cycle 347, W5/W8 (WorldScreen chrome): the
+            // Voice chip raises the Voice panel and the Tools chip's
+            // menu entries raise their tabs — the same docked /
+            // tabbed pattern as the AO and Quick chips above, resolved
+            // through the W8 mount table (PcWorldDrawerMounts /
+            // PcWorldToolsMenu). The Cam cluster's hover chip reads
+            // the Quick-Prefs hover value through this provider.
+            panel3d.onVoiceChipClick = {
+                if (dockedWindow != null) dockedWindow?.raisePanel("voice")
+                else {
+                    val idx = tabs.indexOfTab("Voice")
+                    if (idx >= 0) tabs.selectedIndex = idx
+                }
+            }
+            panel3d.onToolsMenuEntry = { entry ->
+                val registryId = entry.dockedRegistryId ?: return@onToolsMenuEntry
+                val title = entry.tabTitle ?: return@onToolsMenuEntry
+                if (dockedWindow != null) dockedWindow?.raisePanel(registryId)
+                else {
+                    val idx = tabs.indexOfTab(title)
+                    if (idx >= 0) tabs.selectedIndex = idx
+                }
+            }
+            panel3d.hoverHeightMetersProvider = { pcQuickPrefsPanel?.currentHoverHeightMeters() ?: 0f }
+            // Mirror cycle 347, W6: the pad style toggle swaps DPAD
+            // ↔ JOYSTICK — the same save + apply path as the
+            // QuickPrefs host's setMovementControlStyle above (the
+            // apply resets the joystick state to NEUTRAL on every
+            // change, the cycle-346 §10.5 stale-stick fix).
+            panel3d.onMovementStyleToggle = { style ->
+                val account = AppConfig.load()
+                account.copy(movementControlStyleKey = style.name).save()
+                view3d?.applyMovementSettings(style, account.toJoystickHorizontalMode())
+            }
             tabs.addTab("Quick-Prefs", quickPrefs)
             tabs.addTab("3D view", panel3d)
             panel3d.start()
@@ -6113,13 +6147,6 @@ class SessionWindow(
     private fun say() {
         val text = sayField.text
         if (text.isBlank()) return
-        // W3 (mirror cycle 346 — Android WorldScreen's
-        // `WorldChatBar.onMessageSent` → `requestViewportFocus`):
-        // sending a line hands keyboard focus back to the 3D
-        // viewport, so the next WASD press moves instead of typing
-        // into the cleared composer. Covers both sends below (macro
-        // and chat) — the field is cleared on either path.
-        view3d?.requestViewportFocus()
         // U-59: a chat-bar line starting with the configured prefix
         // (default /lua) is a macro line, not chat — it runs through the
         // core's macro engine as CHAT_LINE and its result is shown in
@@ -6127,6 +6154,10 @@ class SessionWindow(
         // on the wire as chat.
         if (isMacroChatLine(text, session.macroSettings.value.commandPrefix)) {
             sayField.text = ""
+            // Mirror cycle 347, W9 (Android WorldChatBar
+            // onMessageSent): the line is sent — hand keyboard focus
+            // back to the 3D viewport (see onChatMessageSent).
+            onChatMessageSent()
             appScope.launch {
                 val result = runCatching { session.runMacroCommand(text, MacroSource.CHAT_LINE) }.getOrNull()
                 SwingUtilities.invokeLater {
@@ -6150,6 +6181,10 @@ class SessionWindow(
         // the table falls through to chat (D-U65-4). sendChatLine is
         // suspend, so it runs in appScope like the macro path above.
         sayField.text = ""
+        // Mirror cycle 347, W9 (Android WorldChatBar onMessageSent):
+        // the line is sent — hand keyboard focus back to the 3D
+        // viewport (see onChatMessageSent).
+        onChatMessageSent()
         appScope.launch {
             runCatching { session.sendChatLine(text) }.onFailure { e ->
                 SwingUtilities.invokeLater {
@@ -6157,6 +6192,22 @@ class SessionWindow(
                 }
             }
         }
+    }
+
+    /**
+     * Mirror cycle 347, W9 — Android WorldChatBar's `onMessageSent`:
+     * on send, the chat bar clears its focus FIRST and then calls
+     * `requestViewportFocus` (cycle-346 W3 helper) — in that order
+     * ([PcChatBarFocus.MESSAGE_SENT_FOCUS_STEPS]). Clearing the
+     * composer's focus moves the next WASD press to the viewport
+     * instead of typing into the cleared composer; the viewport
+     * request then takes focus for the world view. Bridge panels are
+     * tabs, not modals, so there is no overlay-close call site here
+     * — that one still belongs to the WinUI 3 shell.
+     */
+    private fun onChatMessageSent() {
+        java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().clearGlobalFocusOwner()
+        view3d?.requestViewportFocus()
     }
 
     private fun sendIm() {

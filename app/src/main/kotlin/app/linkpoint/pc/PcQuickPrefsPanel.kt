@@ -246,6 +246,16 @@ class PcQuickPrefsPanel(
             border = BorderFactory.createEmptyBorder(0, 6, 4, 6)
         }
 
+    /**
+     * The current hover height in metres (mirror cycle 347, W7 —
+     * the Cam cluster's hover chip reads this): the slider spans
+     * -50..50 for -0.50..0.50 m ([PcQuickPrefs] range). The row is
+     * disabled on base (no setLocalHoverHeight), so the value stays
+     * 0 until a base hover verb lands — the chip shows the stored
+     * value, never a live one.
+     */
+    fun currentHoverHeightMeters(): Float = hoverSlider.value / 100f
+
     private fun hoverRow(): JPanel =
         JPanel(FlowLayout(FlowLayout.LEFT)).apply {
             add(JLabel("Hover Height · "))

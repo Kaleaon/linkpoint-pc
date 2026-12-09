@@ -5212,6 +5212,123 @@ object SelfTest {
                     PcHudControls.shouldSuppressStepClick(220L) &&
                     PcHudControls.shouldSuppressStepClick(1000L))
         }
+        fun runMirrorCycle347ChromeChecks() {
+            // ---- WorldScreen chrome, W5–W9 (Android a60b1d1c → d7557524, WorldScreen.kt) ----
+            // W5–W9 shared constants: the step numbers already live in PcHudControls (WorldInput.kt) — pin them here.
+            check("chrome c347: step constants match Android (nudge 350 ms, turn 0.28 rad, tap 160 ms / 0.08 rad, hold 220 ms)",
+                PcHudControls.STEP_NUDGE_MS == 350L &&
+                    PcHudControls.STEP_TURN_RAD == 0.28f &&
+                    PcJoystickMovement.STEP_PULSE_MS == 160L &&
+                    PcJoystickMovement.TURN_PULSE_RAD == 0.08f &&
+                    PcHudControls.DPAD_HOLD_THRESHOLD_MS == 220L)
+            check("chrome c347: camera zoom step is Android's 1.4 m and HUD scale step is 0.15, clamped [0.4, 1.9]",
+                PcHudControls.CAMERA_ZOOM_STEP_METERS == 1.4f &&
+                    PcHudControls.HUD_SCALE_STEP == 0.15f &&
+                    PcHudControls.HUD_SCALE_MIN == 0.4f && PcHudControls.HUD_SCALE_MAX == 1.9f &&
+                    PcCamClusterState.CAMERA_ZOOM_STEP_METERS == PcHudControls.CAMERA_ZOOM_STEP_METERS)
+            // W8: drawer mounts — Quick/AO raise their tabs, Tools is a menu (no single panel); geometry is Android's.
+            check("chrome c347: drawer mounts carry Android geometry (TopStart, top 112 dp, Quick/AO 420 dp, Tools 380 dp)",
+                PcWorldDrawerId.QUICK_PREFS.topOffsetDp == 112 && PcWorldDrawerId.QUICK_PREFS.maxHeightDp == 420 &&
+                    PcWorldDrawerId.AO.topOffsetDp == 112 && PcWorldDrawerId.AO.maxHeightDp == 420 &&
+                    PcWorldDrawerId.TOOLS_MENU.topOffsetDp == 112 && PcWorldDrawerId.TOOLS_MENU.maxHeightDp == 380)
+            check("chrome c347: Quick/AO mounts resolve to their docked registry ids + tab titles; Tools is a menu, not a panel",
+                PcWorldDrawerMounts.mountFor(PcWorldDrawerId.QUICK_PREFS).dockedRegistryId == "quick_prefs" &&
+                    PcWorldDrawerMounts.mountFor(PcWorldDrawerId.QUICK_PREFS).tabTitle == "Quick-Prefs" &&
+                    PcWorldDrawerMounts.mountFor(PcWorldDrawerId.AO).dockedRegistryId == "ao_client" &&
+                    PcWorldDrawerMounts.mountFor(PcWorldDrawerId.AO).tabTitle == "AO — client-side" &&
+                    PcWorldDrawerMounts.mountFor(PcWorldDrawerId.TOOLS_MENU).dockedRegistryId == null &&
+                    PcWorldDrawerMounts.mountFor(PcWorldDrawerId.TOOLS_MENU).tabTitle == null &&
+                    PcWorldDrawerMounts.all() == listOf(PcWorldDrawerId.QUICK_PREFS, PcWorldDrawerId.AO, PcWorldDrawerId.TOOLS_MENU))
+            // W5: the essentials row is Voice, Quick, AO, Tools in Android's order; XR/Stand/Beacon are absent, Zen stands alone.
+            check("chrome c347: essentials row is Voice, Quick, AO, Tools in Android's order",
+                PcCockpitAvailability.WINDOWS.visibleEssentials() ==
+                    listOf(PcEssentialChip.VOICE, PcEssentialChip.QUICK, PcEssentialChip.AO, PcEssentialChip.TOOLS))
+            check("chrome c347: XR Recenter/Exit absent (no XR runtime); Zen stands alone in the docked header",
+                !PcCockpitAvailability.WINDOWS.xrRecenterExit && PcCockpitAvailability.WINDOWS.zenStandalone)
+            check("chrome c347: Stand pill never shows without a seated source; Beacon pill never shows (no beacon surface)",
+                !PcCockpitAvailability.WINDOWS.standPillVisible(isSeated = true) &&
+                    !PcCockpitAvailability.WINDOWS.standPillVisible(isSeated = false) &&
+                    !PcCockpitAvailability.WINDOWS.beaconPillVisible())
+            // W7: Cam toggle — expanding shows the cluster; closing hides the hover popover with it.
+            val cam = PcCamClusterState()
+            check("chrome c347: Cam cluster starts collapsed with the hover popover hidden",
+                !cam.camExpanded && !cam.hoverPopoverVisible)
+            cam.toggleCam()
+            check("chrome c347: opening Cam expands the cluster",
+                cam.camExpanded)
+            cam.showHoverPopover()
+            check("chrome c347: the hover popover opens only while Cam is expanded",
+                cam.hoverPopoverVisible)
+            cam.toggleCam()
+            check("chrome c347: closing Cam collapses the cluster AND hides the hover popover",
+                !cam.camExpanded && !cam.hoverPopoverVisible)
+            val cam2 = PcCamClusterState()
+            cam2.showHoverPopover()
+            check("chrome c347: the hover popover cannot open while Cam is collapsed",
+                !cam2.hoverPopoverVisible)
+            // W7: Fly chip + Up/Down only while flying; HUD scale only when a HUD is worn.
+            check("chrome c347: Fly row shows only while flying (bridge never flies — always hidden here)",
+                !cam.flyVisible(isFlying = false) && cam.flyVisible(isFlying = true))
+            check("chrome c347: HUD scale row shows only when a HUD is worn",
+                !cam.hudScaleVisible(hudWorn = false) && cam.hudScaleVisible(hudWorn = true))
+            // W7: zoom steps are 1.4 m, clamped to the orbit camera's [1.5, 500] m.
+            check("chrome c347: one zoom tap moves 1.4 m in/out (35 → 33.6 in, 35 → 36.4 out)",
+                PcCamClusterState.zoomStepDistance(35f, zoomIn = true) == 33.6f &&
+                    PcCamClusterState.zoomStepDistance(35f, zoomIn = false) == 36.4f)
+            check("chrome c347: zoom taps clamp at the orbit camera's 1.5 m / 500 m ends",
+                PcCamClusterState.zoomStepDistance(1.5f, zoomIn = true) == 1.5f &&
+                    PcCamClusterState.zoomStepDistance(500f, zoomIn = false) == 500f &&
+                    PcCamClusterState.zoomStepDistance(2.0f, zoomIn = true) == 1.5f)
+            // W7: HUD scale steps reuse the shared step (0.15, clamped [0.4, 1.9]).
+            check("chrome c347: HUD scale steps are 0.15 and clamp (1.0 → 1.15 up, 0.4 stays at the floor)",
+                PcHudControls.hudScaleStep(1.0f, up = true) == 1.15f &&
+                    PcHudControls.hudScaleStep(1.0f, up = false) == 0.85f &&
+                    PcHudControls.hudScaleStep(0.4f, up = false) == 0.4f &&
+                    PcHudControls.hudScaleStep(1.9f, up = true) == 1.9f)
+            // W6: corner toggle swaps DPAD ↔ JOYSTICK; pad padding is 12 px (Android 16 → 12).
+            check("chrome c347: pad style toggle swaps DPAD ↔ JOYSTICK both ways",
+                PcMovementPad.nextStyle(PcMovementControlStyle.DPAD) == PcMovementControlStyle.JOYSTICK &&
+                    PcMovementPad.nextStyle(PcMovementControlStyle.JOYSTICK) == PcMovementControlStyle.DPAD)
+            check("chrome c347: pad padding is 12 px (Android 16 → 12 dp this rework)",
+                PcMovementPad.PAD_PADDING_PX == 12)
+            // W6 (§10.5 stale-stick fix): EVERY style change resets the joystick state to NEUTRAL — both directions.
+            check("chrome c347: every style change resets the joystick state (JOYSTICK→DPAD, DPAD→JOYSTICK, same-style)",
+                PcMovementPad.styleChangeResetsJoystick(PcMovementControlStyle.JOYSTICK, PcMovementControlStyle.DPAD) &&
+                    PcMovementPad.styleChangeResetsJoystick(PcMovementControlStyle.DPAD, PcMovementControlStyle.JOYSTICK) &&
+                    PcMovementPad.styleChangeResetsJoystick(PcMovementControlStyle.JOYSTICK, PcMovementControlStyle.JOYSTICK) &&
+                    PcMovementPad.resetState() == PcTouchJoystickState.NEUTRAL)
+            // W6: a style change mid-press yields NEUTRAL through the sink too (the release path the panel uses).
+            check("chrome c347: a joystick press released by a style change dispatches exactly one NEUTRAL and disengages",
+                run {
+                    var now347 = 1000L
+                    val dispatched = ArrayList<PcJoystickMovement.Dispatch>()
+                    val sink = PcJoystickMovementSink(nowMs = { now347 })
+                    val pressed = PcTouchJoystickState(forwardDir = 1, strafeDir = 0, turnRate = 0f, runDetent = true, active = true)
+                    sink.tick(pressed, 0.016f, 1.0f, {}, { dispatched += it })
+                    val wasEngaged = sink.engaged && dispatched.size == 1
+                    sink.release { dispatched += it }
+                    wasEngaged && !sink.engaged && dispatched.size == 2 &&
+                        dispatched[1] == PcJoystickMovement.neutralDispatch(1.0f)
+                })
+            // W5: the Tools menu — Camera/Search/Photo/Gestures raise tabs; Quick-Touch/RLVa are disabled with reasons; Inspect 3D is dev-only.
+            val tools = PcWorldToolsMenu.entries()
+            check("chrome c347: Tools menu lists Camera, Search, Photo, Gestures, Quick-Touch, RLVa (Inspect 3D hidden — no developer mode)",
+                tools.map { it.id } == listOf("camera", "search", "photo", "gestures", "quick_touch", "rlva"))
+            check("chrome c347: Camera/Search/Photo/Gestures raise their tabs (camera/search/photo_tools/text_mode)",
+                tools[0].enabled && tools[0].dockedRegistryId == "camera" && tools[0].tabTitle == "Camera" &&
+                    tools[1].enabled && tools[1].dockedRegistryId == "search" && tools[1].tabTitle == "Search" &&
+                    tools[2].enabled && tools[2].dockedRegistryId == "photo_tools" && tools[2].tabTitle == "Photo tools" &&
+                    tools[3].enabled && tools[3].dockedRegistryId == "text_mode" && tools[3].tabTitle == "Text mode")
+            check("chrome c347: Quick-Touch and RLVa are disabled with reasons, not hidden and not faked live",
+                !tools[4].enabled && tools[4].disabledReason != null &&
+                    !tools[5].enabled && tools[5].disabledReason != null)
+            check("chrome c347: Inspect 3D appears only in developer mode (bridge has none, so it is hidden here)",
+                PcWorldToolsMenu.entries(developerMode = false).none { it.id == "inspect_3d" } &&
+                    PcWorldToolsMenu.entries(developerMode = true).any { it.id == "inspect_3d" && it.developerOnly })
+            // W9: onMessageSent clears the composer focus FIRST, then requests viewport focus — in that order.
+            check("chrome c347: onMessageSent focus order is clearComposerFocus, then requestViewportFocus",
+                PcChatBarFocus.MESSAGE_SENT_FOCUS_STEPS == listOf("clearComposerFocus", "requestViewportFocus"))
+        }
         fun runMirrorCycle339AoChecks() {
             // ---- Client-side Animation Overrider (D261) vs the Android landing (a60b1d1c, blobs 983ef37b / 23e1cdb2 / 314f0950) ----
             // Slots: 13, verbatim — FALL + TYPING deliberately absent (s743 §4.2: no landed slot for them).
@@ -6022,6 +6139,7 @@ object SelfTest {
         runMirrorCycle343PresenceChecks()
         runMirrorCycle344QuickPrefsChecks()
         runMirrorCycle346DispatchChecks()
+        runMirrorCycle347ChromeChecks()
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the

@@ -15,9 +15,12 @@ import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
+import javax.swing.BorderFactory
 import javax.swing.JButton
 import javax.swing.JLabel
+import javax.swing.JMenuItem
 import javax.swing.JPanel
+import javax.swing.JPopupMenu
 import javax.swing.SwingUtilities
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -138,6 +141,52 @@ class View3DPanel(
     var onAoChipClick: (() -> Unit)? = null
 
     /**
+     * Voice chip (mirror cycle 347, W5 — Android's essentials row,
+     * first chip). Tapping it raises the Voice panel (Main wires
+     * [onVoiceChipClick]); a toolbar button, not a drawer — the
+     * Voice panel is a tab (Main), like the AO and Quick chips.
+     */
+    private val voiceChipButton = JButton("Voice")
+    var onVoiceChipClick: (() -> Unit)? = null
+
+    /**
+     * Tools chip (mirror cycle 347, W5 — Android's
+     * `world_tools_menu_chip`). Tapping it opens the TOOLS_MENU
+     * ("World Tools", [PcWorldToolsMenu]) as a popup menu anchored
+     * at the chip — the bridge has no drawer model, so the menu is
+     * the drawer translation; each entry raises its tab through
+     * [onToolsMenuEntry] (Main). Disabled entries are shown with
+     * their reason, never hidden silently.
+     */
+    private val toolsChipButton = JButton("Tools")
+    var onToolsMenuEntry: ((PcToolsMenuEntry) -> Unit)? = null
+
+    /**
+     * Cam toggle (mirror cycle 347, W7 — Android's
+     * `world_cam_controls_toggle`). Tapping it expands or collapses
+     * the camera cluster strip ([camStrip]) below the toolbar;
+     * closing Cam hides the hover popover (enforced in
+     * [PcCamClusterState], not here). The toggle lives in the
+     * essentials row; the strip is the bridge's bottom-end cluster.
+     */
+    private val camToggleButton = JButton("Cam")
+    private var camState = PcCamClusterState()
+
+    /**
+     * Movement-pad style toggle (mirror cycle 347, W6 — Android's
+     * corner toggle, `world_movement_style_toggle`). Tapping it
+     * swaps DPAD ↔ JOYSTICK through [onMovementStyleToggle] (Main
+     * persists the style and calls [applyMovementSettings], which
+     * resets the joystick state to NEUTRAL on EVERY style change —
+     * the cycle-346 §10.5 stale-stick fix). The label always shows
+     * the CURRENT style, so the toggle reads as what the pad is,
+     * not what it will become.
+     */
+    private val movementStyleToggleButton = JButton("Pad: D-Pad")
+    var onMovementStyleToggle: ((PcMovementControlStyle) -> Unit)? = null
+    private var currentMovementStyle: PcMovementControlStyle = PcMovementControlStyle.DPAD
+
+    /**
      * Quick-Prefs chip (mirror cycle 344 — Android's
      * `world_quick_prefs_chip`, WorldScreen :1155, label "Quick").
      * Tapping it toggles the Quick-Prefs drawer: Main wires
@@ -205,6 +254,82 @@ class View3DPanel(
     private val joystickPanel = PcTouchJoystickPanel()
     private val joystickSink = PcJoystickMovementSink()
     @Volatile private var joystickState: PcTouchJoystickState = PcTouchJoystickState.NEUTRAL
+
+    /**
+     * The pad's container (mirror cycle 347, W6 — Android pad
+     * padding 16 → 12 dp): 12 px insets around the joystick panel
+     * ([PcMovementPad.PAD_PADDING_PX]). The wrap, not the panel,
+     * carries the padding, so the panel's own 136 px geometry (its
+     * max-radius math, its knob math) is untouched. Hidden with the
+     * pad while the stored style is DPAD.
+     */
+    private val joystickPadWrap = JPanel(BorderLayout()).apply {
+        border = BorderFactory.createEmptyBorder(
+            PcMovementPad.PAD_PADDING_PX,
+            PcMovementPad.PAD_PADDING_PX,
+            PcMovementPad.PAD_PADDING_PX,
+            PcMovementPad.PAD_PADDING_PX,
+        )
+        add(joystickPanel, BorderLayout.CENTER)
+        isVisible = false
+    }
+
+    /**
+     * The W7 camera cluster strip (mirror cycle 347 — Android's
+     * bottom-end cluster, collapsed behind the "Cam" toggle): zoom
+     * − / +, the hover chip, the HUD scale row, and the fly row.
+     * Hidden until the Cam toggle expands it. The fly row is built
+     * hidden and stays hidden — the bridge never flies (no fly
+     * surface), so [PcCamClusterState.flyVisible] is always false
+     * here; the row exists as the mount point, not as a live
+     * control. The hover chip is disabled with the base-gap reason
+     * (no setLocalHoverHeight in base f251ca87) and shows the
+     * Quick-Prefs hover value through [hoverHeightMetersProvider].
+     */
+    private val zoomOutButton = JButton("Zoom −")
+    private val zoomInButton = JButton("Zoom +")
+    private val hoverChipButton = JButton("Hover +0.00 m").apply {
+        isEnabled = false
+        toolTipText = "Hover height is not applied — linkpoint-base has no setLocalHoverHeight yet (cycles 343–344)."
+    }
+    private val hudScaleDownButton = JButton("HUD −")
+    private val hudScaleUpButton = JButton("HUD +")
+    private val hudScaleLabel = JLabel("HUD 1.00×")
+    private val hudScaleRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+        add(JLabel("HUD scale:"))
+        add(hudScaleDownButton)
+        add(hudScaleLabel)
+        add(hudScaleUpButton)
+    }
+    private val flyChipButton = JButton("Fly").apply {
+        isEnabled = false
+        toolTipText = "Flight has no bridge surface — TOGGLE_FLY is not wired (Main.kt)."
+    }
+    private val flyUpButton = JButton("Up").apply {
+        isEnabled = false
+        toolTipText = "Flight has no bridge surface."
+    }
+    private val flyDownButton = JButton("Down").apply {
+        isEnabled = false
+        toolTipText = "Flight has no bridge surface."
+    }
+    private val flyRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+        add(flyChipButton)
+        add(flyUpButton)
+        add(flyDownButton)
+        isVisible = false
+    }
+    private val camStrip = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+        add(zoomOutButton)
+        add(zoomInButton)
+        add(hoverChipButton)
+        add(hudScaleRow)
+        add(flyRow)
+        isVisible = false
+    }
+
+    /** The Quick-Prefs hover height in metres, for the hover chip label (Main wires this to the Quick-Prefs panel). */
+    var hoverHeightMetersProvider: (() -> Float)? = null
 
     /**
      * Mirror cycle 90 (PR #12 `worldTextInputFocus`): the session
@@ -351,23 +476,58 @@ class View3DPanel(
         toolbar.add(resetButton)
         toolbar.add(JLabel("Drag: orbit · Right-drag: pan · Wheel: zoom · WASD: move (click view for keys)"))
         // Mirror cycle 338: the touch joystick rides in the toolbar
-        // (hidden until the stored style is JOYSTICK — see
-        // applyMovementSettings, called from the session window at
-        // login and from the Settings Movement section on Apply).
+        // in its 12 px pad wrap (hidden until the stored style is
+        // JOYSTICK — see applyMovementSettings, called from the
+        // session window at login and from the Settings Movement
+        // section on Apply).
         joystickPanel.isVisible = false
         joystickPanel.onStateChanged = { joystickState = it }
-        toolbar.add(joystickPanel)
-        // Mirror cycle 339: the AO chip rides in the toolbar next to
-        // the joystick (Android's world_ao_chip); Main wires the click
-        // to raise the AO panel and pushes the label from the host.
-        aoChipButton.addActionListener { onAoChipClick?.invoke() }
-        toolbar.add(aoChipButton)
-        // Mirror cycle 344: the Quick chip rides in the toolbar next
-        // to the AO chip (Android's world_quick_prefs_chip); Main
-        // wires the click to raise the Quick-Prefs panel.
+        // Mirror cycle 347, W5: the essentials row, in Android's
+        // order — Voice, Quick, AO, Tools. XR Recenter/Exit are
+        // absent (no XR runtime) and the Stand/Beacon pills are
+        // absent (no seated source, no beacon surface); the Zen
+        // toggle already stands alone in the docked header (Main).
+        voiceChipButton.addActionListener { onVoiceChipClick?.invoke() }
+        toolbar.add(voiceChipButton)
+        // Mirror cycle 344: the Quick chip (Android's
+        // world_quick_prefs_chip); Main wires the click to raise the
+        // Quick-Prefs panel.
         quickPrefsChipButton.addActionListener { onQuickPrefsChipClick?.invoke() }
         toolbar.add(quickPrefsChipButton)
-        add(toolbar, BorderLayout.NORTH)
+        // Mirror cycle 339: the AO chip (Android's world_ao_chip);
+        // Main wires the click to raise the AO panel and pushes the
+        // label from the host.
+        aoChipButton.addActionListener { onAoChipClick?.invoke() }
+        toolbar.add(aoChipButton)
+        // Mirror cycle 347, W5: the Tools chip opens the TOOLS_MENU
+        // ("World Tools") as a popup menu at the chip — the bridge
+        // has no drawer model, so the menu is the drawer translation.
+        toolsChipButton.addActionListener { showToolsMenu() }
+        toolbar.add(toolsChipButton)
+        // Mirror cycle 347, W7: the Cam toggle expands/collapses the
+        // camera cluster strip below the toolbar.
+        camToggleButton.addActionListener { toggleCamCluster() }
+        toolbar.add(camToggleButton)
+        // Mirror cycle 347, W6: the pad style toggle swaps DPAD ↔
+        // JOYSTICK; Main persists the style and applies it (which
+        // resets the joystick state to NEUTRAL on every change).
+        movementStyleToggleButton.addActionListener {
+            onMovementStyleToggle?.invoke(PcMovementPad.nextStyle(currentMovementStyle))
+        }
+        toolbar.add(movementStyleToggleButton)
+        toolbar.add(joystickPadWrap)
+        // Mirror cycle 347, W7: the camera cluster strip is the
+        // second north row, hidden until the Cam toggle expands it.
+        zoomOutButton.addActionListener { camera.distance = PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = false) }
+        zoomInButton.addActionListener { camera.distance = PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = true) }
+        hudScaleDownButton.addActionListener { stepHudScale(up = false) }
+        hudScaleUpButton.addActionListener { stepHudScale(up = true) }
+        val northBox = JPanel().apply {
+            layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
+            add(toolbar)
+            add(camStrip)
+        }
+        add(northBox, BorderLayout.NORTH)
         add(canvas, BorderLayout.CENTER)
         val southStrip = JPanel(BorderLayout())
         southStrip.add(lodDebugLabel, BorderLayout.NORTH)
@@ -421,18 +581,94 @@ class View3DPanel(
      * and from the Settings Movement section on Apply.
      */
     fun applyMovementSettings(style: PcMovementControlStyle, mode: PcJoystickHorizontalMode) {
+        // Mirror cycle 347, W6 (the cycle-346 §10.5 stale-stick fix):
+        // EVERY style application resets the joystick state to
+        // NEUTRAL first — in both directions, and on a mode-only
+        // change too — before the new style applies. A press resolved
+        // under the old style/mode must never survive into the new
+        // one: the panel releases (NEUTRAL out, knob centred), the
+        // sink releases (one NEUTRAL dispatch, then disengages), and
+        // the held state reads NEUTRAL. Safe before the first frame
+        // and at login: both releases are no-ops when nothing is in
+        // flight. Called from the session window at login, from the
+        // Settings Movement section on Apply, from the QuickPrefs
+        // host, and from the toolbar pad toggle (all through Main).
+        joystickPanel.release()
+        joystickState = PcTouchJoystickState.NEUTRAL
+        joystickSink.release { dispatch -> dispatchMovement(dispatch) }
         val showJoystick = style == PcMovementControlStyle.JOYSTICK
-        if (!showJoystick) {
-            joystickPanel.release()
-            joystickState = PcTouchJoystickState.NEUTRAL
-            joystickSink.release { dispatch -> dispatchMovement(dispatch) }
-        }
+        currentMovementStyle = style
         joystickPanel.horizontalMode = mode
         joystickPanel.refreshPalette()
         SwingUtilities.invokeLater {
+            movementStyleToggleButton.text = "Pad: ${style.shortLabel}"
             joystickPanel.isVisible = showJoystick
+            joystickPadWrap.isVisible = showJoystick
             joystickPanel.parent?.revalidate()
+            joystickPadWrap.parent?.revalidate()
         }
+    }
+
+    /**
+     * Open the TOOLS_MENU (mirror cycle 347, W5/W8 — Android's
+     * "World Tools" drawer, TopStart, top 112 dp, max 380 dp): a
+     * popup menu anchored at the Tools chip listing
+     * [PcWorldToolsMenu.entries]. An enabled entry raises its tab
+     * through [onToolsMenuEntry] (Main); a disabled entry is shown
+     * with its reason in the label, never hidden silently. Inspect
+     * 3D is absent — the bridge has no developer mode
+     * ([PcWorldToolsMenu.DEVELOPER_MODE] is false).
+     */
+    private fun showToolsMenu() {
+        val menu = JPopupMenu("World Tools")
+        for (entry in PcWorldToolsMenu.entries()) {
+            val label = if (entry.enabled) entry.label else "${entry.label} — ${entry.disabledReason}"
+            val item = JMenuItem(label).apply {
+                isEnabled = entry.enabled
+                if (!entry.enabled) toolTipText = entry.disabledReason
+                if (entry.enabled) addActionListener { onToolsMenuEntry?.invoke(entry) }
+            }
+            menu.add(item)
+        }
+        menu.show(toolsChipButton, 0, toolsChipButton.height)
+    }
+
+    /**
+     * Flip the Cam toggle (mirror cycle 347, W7): expand or collapse
+     * the camera cluster strip. Closing Cam hides the hover popover
+     * (enforced in [PcCamClusterState.toggleCam]); opening it
+     * refreshes the strip (hover value, HUD-scale row).
+     */
+    fun toggleCamCluster() {
+        camState.toggleCam()
+        camStrip.isVisible = camState.camExpanded
+        camToggleButton.text = if (camState.camExpanded) "Cam ▲" else "Cam"
+        if (camState.camExpanded) refreshCamCluster()
+        camStrip.parent?.revalidate()
+    }
+
+    /**
+     * Refresh the expanded camera cluster (mirror cycle 347, W7):
+     * the hover chip label from the Quick-Prefs hover value, the HUD
+     * scale row's visibility (only when a HUD is worn) and label,
+     * and the fly row (always hidden on the bridge — no fly
+     * surface). No-op while collapsed; EDT-safe (callers are the
+     * toggle handler and the render loop's 500 ms status tick).
+     */
+    fun refreshCamCluster() {
+        if (!camState.camExpanded) return
+        val hover = hoverHeightMetersProvider?.invoke() ?: 0f
+        hoverChipButton.text = "Hover ${pcFormatHoverHeight(hover)}"
+        val hudWorn = renderer.hudDisplay.selectedRootLocalId != null
+        hudScaleRow.isVisible = camState.hudScaleVisible(hudWorn)
+        hudScaleLabel.text = "HUD ${String.format(java.util.Locale.US, "%.2f", renderer.hudDisplay.scale)}×"
+        flyRow.isVisible = camState.flyVisible(isFlying = false)
+    }
+
+    /** One HUD-scale tap (mirror cycle 347, W7): ±[PcHudControls.HUD_SCALE_STEP], clamped [0.4, 1.9]. */
+    private fun stepHudScale(up: Boolean) {
+        renderer.hudDisplay.setScale(PcHudControls.hudScaleStep(renderer.hudDisplay.scale, up))
+        refreshCamCluster()
     }
 
     /** One `setMovement` call from the joystick sink (the base's existing dispatch — no new wire protocol). */
@@ -779,6 +1015,12 @@ class View3DPanel(
                         updateLodDebugLabel()
                         SwingUtilities.invokeLater {
                             statusLabel.text = if (stats.isEmpty()) "3D view" else "$stats — $fps fps"
+                            // Mirror cycle 347, W7: the Cam cluster's
+                            // HUD-scale row follows the worn HUD (it
+                            // hides when no HUD is worn) and its label
+                            // follows the live scale — refreshed on the
+                            // same 500 ms tick as the status strip.
+                            refreshCamCluster()
                         }
                     }
                     // Mirror cycle 339: the client-side AO stand-cycle
