@@ -5403,12 +5403,91 @@ object SelfTest {
                     AppConfig.fromProperties(AppConfig().copy(chatLogsEnabled = false).toProperties()).chatLogsEnabled == false &&
                     AppConfig.fromProperties(AppConfig().toProperties()).chatLogsEnabled)
         }
+
+        fun runMirrorCycle341SavedAccountChecks() {
+            // ---- Saved accounts on login (SavedAccountProfiles) vs the Android landing (a60b1d1c, blob 9863ad16) ----
+            // Codec: exact bytes for one profile, and the escaping rules (| -> \p, \ -> \\, newline stripped).
+            val prof = PcSavedAccountProfile("agni", "Second Life", "Jane Doe", "home", 1_700_000_000_000L)
+            check("savedacct c341: encode emits Android's exact pipe-delimited bytes",
+                PcSavedAccountCodec.encode(listOf(prof)) ==
+                    "agni|Second Life|Jane Doe|home|1700000000000")
+            val tricky = PcSavedAccountProfile("os|grid", "la\\bel", "A\nB", "uri:Region&1&2&3", 5L)
+            check("savedacct c341: codec escapes pipes/backslashes, strips newlines, and round-trips",
+                PcSavedAccountCodec.decode(PcSavedAccountCodec.encode(listOf(tricky))) ==
+                    listOf(tricky.copy(residentName = "AB")) &&
+                    PcSavedAccountCodec.encode(listOf(tricky)) == "os\\pgrid|la\\\\bel|AB|uri:Region&1&2&3|5")
+            // Decode: dedupe by normalized identity (first wins), malformed lines skipped, most-recent-first.
+            val raw = "agni|Second Life|Jane Doe|home|100\n" +
+                "AGNI|Second Life|jane doe|last|999\n" +
+                "badline\n" +
+                "osgrid||Bob|last|200\n" +
+                "|Second Life|No Grid|last|300\n" +
+                "kitely|Kitely|Kit Resident|last|notanumber\n"
+            val decoded = PcSavedAccountCodec.decode(raw)
+            check("savedacct c341: decode dedupes case-insensitively, skips bad lines, sorts most-recent-first",
+                decoded.map { it.residentName } == listOf("Bob", "Jane Doe", "Kit Resident") &&
+                    decoded[0].lastLoginMs == 200L && decoded[1].lastLoginMs == 100L &&
+                    decoded[2].lastLoginMs == 0L && decoded[2].gridLabel == "Kitely" &&
+                    PcSavedAccountCodec.decode(null).isEmpty() &&
+                    PcSavedAccountCodec.decode("  ").isEmpty())
+            // Identity + chip label: Android's normalizedIdentity and "name · Grid label" chip.
+            check("savedacct c341: normalized identity lowercases/trims; chip label is name · grid label",
+                prof.normalizedIdentity() == "agni|jane doe" &&
+                    PcSavedAccountProfile("AGNI", "Second Life", "  Jane Doe ").normalizedIdentity() ==
+                    prof.normalizedIdentity() &&
+                    prof.chipLabel == "Jane Doe · Second Life")
+            // Bridge conversion: PcLoginProfile <-> Android model round-trips (gridLabel falls back to the key).
+            check("savedacct c341: PcLoginProfile converts to the Android model and back, keeping lastLoginMs",
+                PcSavedAccountProfile.fromPcLoginProfile(PcLoginProfile("Jane Doe", "agni", "", "home", 42L)) ==
+                    PcSavedAccountProfile("agni", "agni", "Jane Doe", "home", 42L) &&
+                    PcSavedAccountProfile.fromPcLoginProfile(
+                        PcLoginProfile("Jane Doe", "agni", "", "home", 42L), "Second Life",
+                    ).toPcLoginProfile() == PcLoginProfile("Jane Doe", "agni", "", "home", 42L))
+            // Upsert stamping + recency load order: the two cycle-341 behaviour deltas on the O3 store.
+            check("savedacct c341: upsert stamps lastLoginMs when given and keeps it otherwise; load sorts most-recent-first",
+                upsertLoginProfile(
+                    listOf(PcLoginProfile("A Resident", "agni", "", "last", 10L)),
+                    PcLoginProfile("B Resident", "osgrid"), 20L,
+                ).map { it.name } == listOf("A Resident", "B Resident") &&
+                    upsertLoginProfile(
+                        listOf(PcLoginProfile("A Resident", "agni", "", "last", 10L)),
+                        PcLoginProfile("A Resident", "agni", "", "home"), 30L,
+                    ).single().let { it.lastLoginMs == 30L && it.start == "home" } &&
+                    upsertLoginProfile(
+                        listOf(PcLoginProfile("A Resident", "agni", "", "last", 10L)),
+                        PcLoginProfile("B Resident", "osgrid"),
+                    ).single { it.name == "B Resident" }.lastLoginMs == 0L)
+            check("savedacct c341: lastLoginMs round-trips through properties and loads most-recent-first",
+                run {
+                    val cfg = AppConfig().copy(
+                        loginProfiles = listOf(
+                            PcLoginProfile("Old Resident", "agni", "", "last", 100L),
+                            PcLoginProfile("New Resident", "osgrid", "", "home", 500L),
+                        ),
+                    )
+                    val loaded = AppConfig.fromProperties(cfg.toProperties()).loginProfiles
+                    loaded.map { it.name } == listOf("New Resident", "Old Resident") &&
+                        loaded[0].lastLoginMs == 500L &&
+                        AppConfig.fromProperties(
+                            Properties().apply {
+                                setProperty("layout.login.profiles", "1")
+                                setProperty("layout.login.profile.0.name", "Bad Stamp")
+                                setProperty("layout.login.profile.0.lastLoginMs", "banana")
+                            },
+                        ).loginProfiles.single().lastLoginMs == 0L
+                })
+            // No-password schema: the codec text carries only the five profile fields — no credential can hide in it.
+            check("savedacct c341: encoded profiles carry no credential field (five pipe fields only)",
+                PcSavedAccountCodec.encode(listOf(prof)).split('|').size == 5 &&
+                    !PcSavedAccountCodec.encode(listOf(prof)).contains("password", ignoreCase = true))
+        }
         runMirrorCycle74SlurlChecks()
         runMirrorCycle77PaymentChecks()
         runMirrorCycle78WorldInputChecks()
         runMirrorCycle338JoystickChecks()
         runMirrorCycle339AoChecks()
         runMirrorCycle340ChatLogChecks()
+        runMirrorCycle341SavedAccountChecks()
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the

@@ -19,12 +19,18 @@ import app.linkpoint.core.scene.AnimeshSettings
  * One saved login profile (O3 login screen spec §6): avatar name +
  * grid + start location. NEVER a password — the schema has no
  * credential field by construction (the M1 spec §6 rule).
+ * Mirror cycle 341 (SavedAccountProfiles, a60b1d1c): `lastLoginMs`
+ * is the epoch ms of the profile's last successful login (0 =
+ * never / pre-341 profile); the stored list loads most-recent-first
+ * (Android's SavedAccountCodec.decode sorts by lastLoginMs desc),
+ * so the dropdown lists the most recently used account first.
  */
 data class PcLoginProfile(
     val name: String,
     val gridKey: String,
     val customUrl: String = "",
     val start: String = "last",
+    val lastLoginMs: Long = 0L,
 ) {
     /** The dropdown label: `avatarName (gridKey)` (O3 spec §3). */
     val label: String get() = "$name ($gridKey)"
@@ -206,7 +212,10 @@ data class AppConfig(
     // the single-value last-used username/grid/start above — selecting
     // a profile fills the login form, it never replaces the last-used
     // values until a login actually happens. No password is ever
-    // stored with a profile (see PcLoginProfile).
+    // stored with a profile (see PcLoginProfile). Mirror cycle 341
+    // (SavedAccountProfiles, a60b1d1c): every successful login
+    // auto-upserts its account with lastLoginMs = now (Main
+    // .onLoggedIn), and the list loads most-recent-first.
     val loginProfiles: List<PcLoginProfile> = emptyList(),
     // Streaming cache (mirror cycle 75, C3): the disk cache's total limit
     // + per-bucket enables. `cacheTotalLimitMb` clamps 256..102400 on load
@@ -497,6 +506,8 @@ data class AppConfig(
             p.setProperty("layout.login.profile.$i.gridKey", profile.gridKey)
             p.setProperty("layout.login.profile.$i.customUrl", profile.customUrl)
             p.setProperty("layout.login.profile.$i.start", profile.start)
+            // Mirror cycle 341: last successful login, epoch ms (0 = never / pre-341).
+            p.setProperty("layout.login.profile.$i.lastLoginMs", profile.lastLoginMs.toString())
         }
         p.setProperty("cacheTotalLimitMb", cacheTotalLimitMb.toString())
         p.setProperty("cacheLocationExternal", cacheLocationExternal.toString())
@@ -603,6 +614,10 @@ data class AppConfig(
             // a blank name drops the entry, an unknown grid key loads
             // as Agni, an unparsable start loads as "last", and a
             // corrupt count loads as no profiles — never a throw.
+            // Mirror cycle 341: an unparsable lastLoginMs loads as 0,
+            // and the list loads most-recent-first (Android's decode
+            // sorts by lastLoginMs desc; the sort is stable, so equal
+            // timestamps keep file order).
             loginProfiles = runCatching {
                 val count = p.getProperty("layout.login.profiles", "0")?.toIntOrNull()?.coerceIn(0, 64) ?: 0
                 (0 until count).mapNotNull { i ->
@@ -612,8 +627,11 @@ data class AppConfig(
                         p.getProperty("layout.login.profile.$i.gridKey", "agni") ?: "agni",
                         p.getProperty("layout.login.profile.$i.customUrl", "") ?: "",
                         p.getProperty("layout.login.profile.$i.start", "last") ?: "last",
+                    ).copy(
+                        lastLoginMs = (p.getProperty("layout.login.profile.$i.lastLoginMs", "0")?.toLongOrNull() ?: 0L)
+                            .coerceAtLeast(0L),
                     )
-                }
+                }.sortedByDescending { it.lastLoginMs }
             }.getOrDefault(emptyList()),
             cacheTotalLimitMb = p.getProperty("cacheTotalLimitMb", "2048")?.toIntOrNull()?.coerceIn(
                 PcAssetCacheManager.MIN_TOTAL_LIMIT_MB,

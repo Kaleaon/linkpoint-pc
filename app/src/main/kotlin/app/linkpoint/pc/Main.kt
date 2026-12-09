@@ -90,11 +90,22 @@ fun loginFormColumnWidth(viewportWidth: Int): Int =
 
 /** Upsert a saved login profile by (name, gridKey) — O3 spec §6.
  *  Returns the new list; an existing entry with the same name + grid
- *  is replaced in place, a new one appends. Blank names never save. */
-fun upsertLoginProfile(profiles: List<PcLoginProfile>, profile: PcLoginProfile): List<PcLoginProfile> {
+ *  is replaced in place, a new one appends. Blank names never save.
+ *  Mirror cycle 341 (SavedAccountProfiles, a60b1d1c): when [nowMs] is
+ *  given (> 0) the upserted profile is stamped with it as its
+ *  lastLoginMs — the caller passes the login/save instant; the load
+ *  side (AppConfig.fromProperties) sorts most-recent-first. With no
+ *  [nowMs] the profile keeps its own lastLoginMs, so the helper stays
+ *  pure and the O3 selftest pins hold. */
+fun upsertLoginProfile(
+    profiles: List<PcLoginProfile>,
+    profile: PcLoginProfile,
+    nowMs: Long = 0L,
+): List<PcLoginProfile> {
     if (profile.name.isBlank()) return profiles
-    val idx = profiles.indexOfFirst { it.name == profile.name && it.gridKey == profile.gridKey }
-    return if (idx >= 0) profiles.toMutableList().also { it[idx] = profile } else profiles + profile
+    val stamped = if (nowMs > 0) profile.copy(lastLoginMs = nowMs) else profile
+    val idx = profiles.indexOfFirst { it.name == stamped.name && it.gridKey == stamped.gridKey }
+    return if (idx >= 0) profiles.toMutableList().also { it[idx] = stamped } else profiles + stamped
 }
 
 /** Remove the saved login profile with this exact name + gridKey. */
@@ -727,7 +738,9 @@ class LoginWindow(private val pendingSlurl: String? = null) {
             if (grid.key == "custom") customUrlField.text else "",
             start,
         )
-        config = config.copy(loginProfiles = upsertLoginProfile(config.loginProfiles, profile))
+        config = config.copy(
+            loginProfiles = upsertLoginProfile(config.loginProfiles, profile, System.currentTimeMillis()),
+        )
         config.save()
         refreshProfileCombo(select = profile)
         statusLabel.text = "Saved profile ${profile.label}."
@@ -1076,6 +1089,26 @@ class LoginWindow(private val pendingSlurl: String? = null) {
             startLocation = lastStart,
             mfaHash = result.mfaHash ?: config.mfaHash,
             textMode = textModeBox.isSelected,
+        )
+        // Mirror cycle 341 (SavedAccountProfiles, a60b1d1c — Android
+        // ViewerHost upserts the logged-in account when remember is
+        // on): record this account in the saved profiles with
+        // lastLoginMs = now, so the next login form lists it
+        // most-recent-first. The bridge has no remember toggle — it
+        // always persists the last-used name + grid — so every
+        // successful login records the profile. No password is stored
+        // with it (O3 §6); the next login still asks for one.
+        config = config.copy(
+            loginProfiles = upsertLoginProfile(
+                config.loginProfiles,
+                PcLoginProfile.sanitized(
+                    username,
+                    grid.key,
+                    if (grid.key == "custom") grid.loginUrl else "",
+                    lastStart,
+                ),
+                System.currentTimeMillis(),
+            ),
         )
         config.save()
         // Bug reporting (mirror cycle 64): the session context for
