@@ -5519,6 +5519,130 @@ object SelfTest {
                     PcNavChromeGeometry.chatBarBorder(PcNavChrome.PIP_BOY, colors348, true) ==
                         PcNavChromeGeometry.chatBarBorder(PcNavChrome.PIP_BOY, colors348, true))
         }
+        fun runMirrorCycle349SettingsThemeChecks() {
+            // ---- Settings theme style, R1 piece (Android a60b1d1c → d7557524) ----
+            // Android source, pinned at d7557524 (blob re-fetched + SHA-verified this cycle):
+            // SettingsThemeStyle.kt 28b87d21 (418 lines), test e2a1a10a (78 lines).
+            // Fixed theme for the deterministic colour checks: ink palette × POLISHED pack.
+            val colors349 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
+            val accent349 = colors349.pri
+            fun ratio349(fg: java.awt.Color, bg: java.awt.Color) = PcColorContrast.contrastRatio(fg, bg)
+            // listSpacing: the 4 new packs — PIP_BOY 10, STARGATE 12, LIQUID/M3 14.
+            check("settingstheme c349: listSpacing — PIP_BOY 10, STARGATE 12, LIQUID_GLASS 14, M3_EXPRESSIVE 14",
+                PcSettingsThemeStyle.listSpacingDp(PcLayoutPacks.PIP_BOY) == 10 &&
+                    PcSettingsThemeStyle.listSpacingDp(PcLayoutPacks.STARGATE) == 12 &&
+                    PcSettingsThemeStyle.listSpacingDp(PcLayoutPacks.LIQUID_GLASS) == 14 &&
+                    PcSettingsThemeStyle.listSpacingDp(PcLayoutPacks.M3_EXPRESSIVE) == 14)
+            // listSpacing: the 6 base packs are unchanged by a60b1d1c.
+            check("settingstheme c349: listSpacing base packs — TERMINAL 10, LCARS 12, LEFT_RAIL 12, BOTTOM_DOCK/BOTTOM_EDITORIAL/TOP_PIVOT 14",
+                PcSettingsThemeStyle.listSpacingDp(PcLayoutPacks.TERMINAL) == 10 &&
+                    PcSettingsThemeStyle.listSpacingDp(PcLayoutPacks.LCARS) == 12 &&
+                    PcSettingsThemeStyle.listSpacingDp(PcLayoutPacks.RULE_RAIL) == 12 &&
+                    PcSettingsThemeStyle.listSpacingDp(PcLayoutPacks.POLISHED) == 14 &&
+                    PcSettingsThemeStyle.listSpacingDp(PcLayoutPacks.PRESS) == 14 &&
+                    PcSettingsThemeStyle.listSpacingDp(PcLayoutPacks.METRO) == 14)
+            // Android test rule: listSpacing >= 8 for every layout.
+            check("settingstheme c349: listSpacing is >= 8dp for every layout pack (Android SettingsThemeStyleTest rule)",
+                PcLayoutPacks.ALL.all { PcSettingsThemeStyle.listSpacingDp(it) >= 8 })
+            // buttonShape: the 4 new packs — PIP_BOY 2, STARGATE 4, LIQUID/M3 pill.
+            check("settingstheme c349: buttonShape — PIP_BOY 2, STARGATE 4, LIQUID_GLASS pill, M3_EXPRESSIVE pill",
+                PcSettingsThemeStyle.buttonShape(PcLayoutPacks.PIP_BOY) == PcCornerRadii.uniform(2) &&
+                    PcSettingsThemeStyle.buttonShape(PcLayoutPacks.STARGATE) == PcCornerRadii.uniform(4) &&
+                    PcSettingsThemeStyle.buttonShape(PcLayoutPacks.LIQUID_GLASS) == PcCornerRadii.PILL &&
+                    PcSettingsThemeStyle.buttonShape(PcLayoutPacks.M3_EXPRESSIVE) == PcCornerRadii.PILL)
+            // buttonShape: base packs — TOP_PIVOT rectangle, TERMINAL/BOTTOM_EDITORIAL 2, LEFT_RAIL 4, LCARS pill, BOTTOM_DOCK cornerSmall 10.
+            check("settingstheme c349: buttonShape base packs — TOP_PIVOT rectangle, TERMINAL/PRESS 2, RULE_RAIL 4, LCARS pill, POLISHED cornerSmall 10",
+                PcSettingsThemeStyle.buttonShape(PcLayoutPacks.METRO) == PcCornerRadii.RECTANGLE &&
+                    PcSettingsThemeStyle.buttonShape(PcLayoutPacks.TERMINAL) == PcCornerRadii.uniform(2) &&
+                    PcSettingsThemeStyle.buttonShape(PcLayoutPacks.PRESS) == PcCornerRadii.uniform(2) &&
+                    PcSettingsThemeStyle.buttonShape(PcLayoutPacks.RULE_RAIL) == PcCornerRadii.uniform(4) &&
+                    PcSettingsThemeStyle.buttonShape(PcLayoutPacks.LCARS) == PcCornerRadii.PILL &&
+                    PcSettingsThemeStyle.buttonShape(PcLayoutPacks.POLISHED) == PcCornerRadii.uniform(10))
+            // badgeShape: the 4 new packs — same pattern as buttonShape.
+            check("settingstheme c349: badgeShape — PIP_BOY 2, STARGATE 4, LIQUID_GLASS pill, M3_EXPRESSIVE pill",
+                PcSettingsThemeStyle.badgeShape(PcLayoutPacks.PIP_BOY) == PcCornerRadii.uniform(2) &&
+                    PcSettingsThemeStyle.badgeShape(PcLayoutPacks.STARGATE) == PcCornerRadii.uniform(4) &&
+                    PcSettingsThemeStyle.badgeShape(PcLayoutPacks.LIQUID_GLASS) == PcCornerRadii.PILL &&
+                    PcSettingsThemeStyle.badgeShape(PcLayoutPacks.M3_EXPRESSIVE) == PcCornerRadii.PILL)
+            // badgeShape: base packs — and the deliberate BOTTOM_DOCK split: badge is a pill while the button reads cornerSmall 10.
+            check("settingstheme c349: badgeShape base packs — TOP_PIVOT rectangle, TERMINAL/PRESS 2, RULE_RAIL 4, LCARS pill, POLISHED pill (not cornerSmall)",
+                PcSettingsThemeStyle.badgeShape(PcLayoutPacks.METRO) == PcCornerRadii.RECTANGLE &&
+                    PcSettingsThemeStyle.badgeShape(PcLayoutPacks.TERMINAL) == PcCornerRadii.uniform(2) &&
+                    PcSettingsThemeStyle.badgeShape(PcLayoutPacks.PRESS) == PcCornerRadii.uniform(2) &&
+                    PcSettingsThemeStyle.badgeShape(PcLayoutPacks.RULE_RAIL) == PcCornerRadii.uniform(4) &&
+                    PcSettingsThemeStyle.badgeShape(PcLayoutPacks.LCARS) == PcCornerRadii.PILL &&
+                    PcSettingsThemeStyle.badgeShape(PcLayoutPacks.POLISHED) == PcCornerRadii.PILL &&
+                    PcSettingsThemeStyle.badgeShape(PcLayoutPacks.POLISHED) != PcSettingsThemeStyle.buttonShape(PcLayoutPacks.POLISHED))
+            // Header marker: PIP_BOY shares the BOTTOM_TERMINAL branch but draws "[::]" where the terminal draws "::".
+            check("settingstheme c349: header marker — PIP_BOY \"[::]\" vs TERMINAL \"::\" (shared branch, different text)",
+                PcSettingsThemeStyle.presetGroupHeaderMarker(PcLayoutPacks.PIP_BOY).let { it.kind == PcPresetGroupMarkerKind.TEXT && it.text == "[::]" } &&
+                    PcSettingsThemeStyle.presetGroupHeaderMarker(PcLayoutPacks.TERMINAL).let { it.kind == PcPresetGroupMarkerKind.TEXT && it.text == "::" })
+            // Header marker: STARGATE's own 14x6 chevron, corner 2.
+            check("settingstheme c349: header marker — STARGATE is a 14x6 chevron with corner 2",
+                PcSettingsThemeStyle.presetGroupHeaderMarker(PcLayoutPacks.STARGATE).let {
+                    it.kind == PcPresetGroupMarkerKind.CHEVRON && it.widthDp == 14 && it.heightDp == 6 && it.cornerDp == 2 && it.text == null
+                })
+            // Header marker: LCARS pill 22x10; LEFT_RAIL + BOTTOM_EDITORIAL bar 3x16.
+            check("settingstheme c349: header marker — LCARS 22x10 pill, RULE_RAIL + PRESS 3x16 bar",
+                PcSettingsThemeStyle.presetGroupHeaderMarker(PcLayoutPacks.LCARS).let {
+                    it.kind == PcPresetGroupMarkerKind.PILL && it.widthDp == 22 && it.heightDp == 10
+                } &&
+                    PcSettingsThemeStyle.presetGroupHeaderMarker(PcLayoutPacks.RULE_RAIL).let {
+                        it.kind == PcPresetGroupMarkerKind.BAR && it.widthDp == 3 && it.heightDp == 16
+                    } &&
+                    PcSettingsThemeStyle.presetGroupHeaderMarker(PcLayoutPacks.PRESS).let {
+                        it.kind == PcPresetGroupMarkerKind.BAR && it.widthDp == 3 && it.heightDp == 16
+                    })
+            // Header marker: the fall-through 10x10 box, corner = the pack's badge radius (999 pill / 0 rectangle).
+            check("settingstheme c349: header marker — POLISHED/LIQUID/M3 10x10 box corner 999, METRO 10x10 box corner 0 (badge radius)",
+                PcSettingsThemeStyle.presetGroupHeaderMarker(PcLayoutPacks.POLISHED).let {
+                    it.kind == PcPresetGroupMarkerKind.BOX && it.widthDp == 10 && it.heightDp == 10 && it.cornerDp == 999
+                } &&
+                    PcSettingsThemeStyle.presetGroupHeaderMarker(PcLayoutPacks.LIQUID_GLASS).let {
+                        it.kind == PcPresetGroupMarkerKind.BOX && it.cornerDp == 999
+                    } &&
+                    PcSettingsThemeStyle.presetGroupHeaderMarker(PcLayoutPacks.M3_EXPRESSIVE).let {
+                        it.kind == PcPresetGroupMarkerKind.BOX && it.cornerDp == 999
+                    } &&
+                    PcSettingsThemeStyle.presetGroupHeaderMarker(PcLayoutPacks.METRO).let {
+                        it.kind == PcPresetGroupMarkerKind.BOX && it.widthDp == 10 && it.heightDp == 10 && it.cornerDp == 0
+                    })
+            // Accent badge: bg blends surf2 0.24 toward the accent; border is 1px accent@0.55.
+            check("settingstheme c349: accent badge — bg is blend(surf2, accent, 0.24), border 1.0 accent@0.55",
+                PcSettingsThemeStyle.accentBadgeStyle(accent349, colors349, PcLayoutPacks.POLISHED).let {
+                    it.background == PcColorContrast.blend(colors349.surf2, accent349, 0.24f) &&
+                        it.border?.widthPx == 1f && it.border?.color == PcNavChromeGeometry.withAlpha(accent349, 0.55f)
+                })
+            // Accent badge: TOP_PIVOT draws no border (Android's null-border branch).
+            check("settingstheme c349: accent badge has no border for TOP_PIVOT (METRO)",
+                PcSettingsThemeStyle.accentBadgeStyle(accent349, colors349, PcLayoutPacks.METRO).border == null)
+            // Android contrast loop, adapted: every palette × layout × preset-group accent holds 4.5:1 on its badge bg
+            // (sectionAccent is G349-1 — not yet modelled — so the loop runs over the preset-group accents, which exist).
+            check("settingstheme c349: accent-badge fg holds WCAG AA text (4.5:1) for every palette × layout × preset-group accent",
+                PcPalettes.ALL.all { palette ->
+                    PcLayoutPacks.ALL.all { layout ->
+                        val colors = PcTheme.resolve(palette, layout)
+                        PcPaletteFamily.entries.all { family ->
+                            val accent = PcPresetGroupStyle.accent(family, colors)
+                            val style = PcSettingsThemeStyle.accentBadgeStyle(accent, colors, layout)
+                            ratio349(style.foreground, style.background) >= 4.5
+                        }
+                    }
+                })
+            // FORWARD/BACK: this cycle changes no key path — the model is pure style tables (no input, no dispatch, no state),
+            // so W/S + arrows still move only the orbit camera (cycle 346 decision stands). Purity is checkable: same inputs, same outputs.
+            check("settingstheme c349: style tables are pure — same pack/colours give identical results on repeat calls",
+                PcSettingsThemeStyle.listSpacingDp(PcLayoutPacks.STARGATE) ==
+                    PcSettingsThemeStyle.listSpacingDp(PcLayoutPacks.STARGATE) &&
+                    PcSettingsThemeStyle.buttonShape(PcLayoutPacks.LIQUID_GLASS) ==
+                        PcSettingsThemeStyle.buttonShape(PcLayoutPacks.LIQUID_GLASS) &&
+                    PcSettingsThemeStyle.badgeShape(PcLayoutPacks.PIP_BOY) ==
+                        PcSettingsThemeStyle.badgeShape(PcLayoutPacks.PIP_BOY) &&
+                    PcSettingsThemeStyle.presetGroupHeaderMarker(PcLayoutPacks.STARGATE) ==
+                        PcSettingsThemeStyle.presetGroupHeaderMarker(PcLayoutPacks.STARGATE) &&
+                    PcSettingsThemeStyle.accentBadgeStyle(accent349, colors349, PcLayoutPacks.POLISHED) ==
+                        PcSettingsThemeStyle.accentBadgeStyle(accent349, colors349, PcLayoutPacks.POLISHED))
+        }
         fun runMirrorCycle339AoChecks() {
             // ---- Client-side Animation Overrider (D261) vs the Android landing (a60b1d1c, blobs 983ef37b / 23e1cdb2 / 314f0950) ----
             // Slots: 13, verbatim — FALL + TYPING deliberately absent (s743 §4.2: no landed slot for them).
@@ -6331,6 +6455,7 @@ object SelfTest {
         runMirrorCycle346DispatchChecks()
         runMirrorCycle347ChromeChecks()
         runMirrorCycle348NavChromeChecks()
+        runMirrorCycle349SettingsThemeChecks()
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the
