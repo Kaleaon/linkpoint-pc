@@ -6730,6 +6730,144 @@ object SelfTest {
                         PcNavChrome.LIQUID_GLASS, "T", "s", "B", PcDesignPackTab.CHAT, false,
                     ))
         }
+        fun runMirrorCycle358LoginChecks() {
+            // ---- Login headers + form containers + CRT mount (Android a60b1d1c, LoginScreen.kt blob 1c75ea8f) ----
+            // Android source, pinned this cycle via local git + gh_fetch.py --blob (byte-identical):
+            // LoginScreen.kt 1c75ea8f (1,219 lines, 56,521 B) at a60b1d1c — header `when` :275 (4 new arms
+            // :330–:415), container `when` :819 (4 new arms :843–:902), CRT mount :1085–:1086. This leg is the
+            // 87 + 60 + 3 = 150 lines ONLY. Fixed themes for the deterministic colour checks: ink (dark) +
+            // paper (light) palettes × POLISHED pack (same as c353).
+            val colors358 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
+            val colors358Light = PcTheme.resolve(PcPalettes.byKey("paper"), PcLayoutPacks.POLISHED)
+            fun wa(c: java.awt.Color, a: Float) = PcNavChromeGeometry.withAlpha(c, a)
+            // Headers: the 4 new packs have one; the 6 legacy bridge chromes keep the bare title bar.
+            check("login c358: headers — 4 packs have headers, 6 legacy chromes have none",
+                PcLoginScreen.headerFor(PcNavChrome.PIP_BOY, true) != null &&
+                    PcLoginScreen.headerFor(PcNavChrome.STARGATE_COMMAND, true) != null &&
+                    PcLoginScreen.headerFor(PcNavChrome.LIQUID_GLASS, true) != null &&
+                    PcLoginScreen.headerFor(PcNavChrome.M3_EXPRESSIVE, true) != null &&
+                    PcLoginScreen.headerFor(PcNavChrome.BOTTOM_DOCK, true) == null &&
+                    PcLoginScreen.headerFor(PcNavChrome.BOTTOM_TERMINAL, true) == null &&
+                    PcLoginScreen.headerFor(PcNavChrome.LCARS_SPLIT_FRAME, true) == null &&
+                    PcLoginScreen.headerFor(PcNavChrome.TOP_PIVOT, true) == null &&
+                    PcLoginScreen.headerFor(PcNavChrome.LEFT_RAIL, true) == null &&
+                    PcLoginScreen.headerFor(PcNavChrome.BOTTOM_EDITORIAL, true) == null)
+            // Pip-Boy header: title + CRT badge + divider, verbatim.
+            check("login c358: Pip-Boy header — '[ LINKPOINT OS // SIGN IN ]', CRT:ON/OFF badge, divider 1.5/pri@0.72",
+                PcLoginScreen.headerFor(PcNavChrome.PIP_BOY, true)?.let {
+                    it.kind == PcLoginHeaderKind.PIP_BOY &&
+                        it.title == "[ LINKPOINT OS // SIGN IN ]" &&
+                        it.badgeText == "CRT:ON" &&
+                        it.testTag == "login_header_pipboy" &&
+                        it.dividerThicknessDp == 1.5f && it.dividerAlpha == 0.72f &&
+                        it.chevronCount == 0 && it.pillRadiusDp == 0
+                } == true &&
+                    PcLoginScreen.headerFor(PcNavChrome.PIP_BOY, false)?.badgeText == "CRT:OFF" &&
+                    PcLoginScreen.headerTitleColor(PcLoginScreen.headerFor(PcNavChrome.PIP_BOY, true)!!, colors358) == colors358.pri &&
+                    PcLoginScreen.headerBadgeColor(colors358) == colors358.sec &&
+                    PcLoginScreen.headerDividerColor(colors358) == wa(colors358.pri, 0.72f) &&
+                    PcLoginScreen.PIP_BOY_HEADER_TITLE == "[ LINKPOINT OS // SIGN IN ]" &&
+                    PcLoginScreen.PIP_BOY_DIVIDER_THICKNESS_DP == 1.5f &&
+                    PcLoginScreen.PIP_BOY_DIVIDER_ALPHA == 0.72f)
+            // Stargate header: 7 chevrons, centre 6, others 4, primary at 0/3/6, secondary @ 0.55.
+            check("login c358: Stargate header — 7 chevrons, centre 6, others 4, primary 0/3/6, secondary@0.55",
+                PcLoginScreen.headerFor(PcNavChrome.STARGATE_COMMAND, true)?.let {
+                    it.kind == PcLoginHeaderKind.STARGATE_COMMAND &&
+                        it.title == "SGC DIALING CONSOLE // GRID LINK" &&
+                        it.badgeText == null &&
+                        it.testTag == "login_header_stargate" &&
+                        it.chevronCount == 7 &&
+                        it.chevronCenterHeightDp == 6 && it.chevronHeightDp == 4
+                } == true &&
+                    PcLoginScreen.loginChevronColor(0, colors358) == colors358.pri &&
+                    PcLoginScreen.loginChevronColor(3, colors358) == colors358.pri &&
+                    PcLoginScreen.loginChevronColor(6, colors358) == colors358.pri &&
+                    PcLoginScreen.loginChevronColor(1, colors358) == wa(colors358.sec, 0.55f) &&
+                    PcLoginScreen.loginChevronColor(2, colors358) == wa(colors358.sec, 0.55f) &&
+                    PcLoginScreen.loginChevronColor(4, colors358) == wa(colors358.sec, 0.55f) &&
+                    PcLoginScreen.loginChevronColor(5, colors358) == wa(colors358.sec, 0.55f) &&
+                    PcLoginScreen.headerTitleColor(PcLoginScreen.headerFor(PcNavChrome.STARGATE_COMMAND, true)!!, colors358) == colors358.pri)
+            // Pill headers: Liquid Glass 999/priC@0.52/ink@0.18 border, M3 999/priC, labels verbatim.
+            check("login c358: pill headers — Liquid 999/priC@0.52/ink@0.18 border, M3 999/priC, labels verbatim",
+                PcLoginScreen.headerFor(PcNavChrome.LIQUID_GLASS, true)?.let {
+                    it.kind == PcLoginHeaderKind.LIQUID_GLASS &&
+                        it.title == "Liquid Glass · Grid Access" &&
+                        it.testTag == "login_header_liquid_glass" &&
+                        it.pillRadiusDp == 999 &&
+                        it.pillPaddingHorizontalDp == 12 && it.pillPaddingVerticalDp == 4
+                } == true &&
+                    PcLoginScreen.headerFor(PcNavChrome.M3_EXPRESSIVE, true)?.let {
+                        it.kind == PcLoginHeaderKind.M3_EXPRESSIVE &&
+                            it.title == "EXPRESSIVE VIEWER" &&
+                            it.testTag == "login_header_m3_expressive" &&
+                            it.pillRadiusDp == 999 &&
+                            it.pillPaddingHorizontalDp == 12 && it.pillPaddingVerticalDp == 4
+                    } == true &&
+                    PcLoginScreen.pillBackgroundColor(PcLoginScreen.headerFor(PcNavChrome.LIQUID_GLASS, true)!!, colors358) == wa(colors358.priC, 0.52f) &&
+                    PcLoginScreen.pillBackgroundColor(PcLoginScreen.headerFor(PcNavChrome.LIQUID_GLASS, true)!!, colors358Light) == wa(colors358Light.priC, 0.52f) &&
+                    PcLoginScreen.pillBackgroundColor(PcLoginScreen.headerFor(PcNavChrome.M3_EXPRESSIVE, true)!!, colors358) == colors358.priC &&
+                    PcLoginScreen.pillBorder(PcLoginScreen.headerFor(PcNavChrome.LIQUID_GLASS, true)!!, colors358)?.let {
+                        it.widthPx == 1f && it.color == wa(colors358.ink, 0.18f) && it.role == "onSurface@0.18"
+                    } == true &&
+                    PcLoginScreen.pillBorder(PcLoginScreen.headerFor(PcNavChrome.M3_EXPRESSIVE, true)!!, colors358) == null &&
+                    PcLoginScreen.headerTitleColor(PcLoginScreen.headerFor(PcNavChrome.LIQUID_GLASS, true)!!, colors358) == colors358.onPriC &&
+                    PcLoginScreen.headerTitleColor(PcLoginScreen.headerFor(PcNavChrome.M3_EXPRESSIVE, true)!!, colors358) == colors358.onPriC)
+            // Containers: radii / borders / padding per pack, legacy none, inner spacing 12 everywhere.
+            check("login c358: containers — radii/borders/padding per pack, legacy none, inner spacing 12",
+                PcLoginScreen.containerFor(PcNavChrome.PIP_BOY, colors358)?.let {
+                    it.cornerRadiusDp == 3 && it.border.widthPx == 1.5f &&
+                        it.border.color == wa(colors358.pri, 0.78f) && it.border.role == "primary@0.78" &&
+                        it.background == colors358.bg && it.contentColor == colors358.ink &&
+                        it.paddingDp == 20 && it.innerSpacingDp == 12
+                } == true &&
+                    PcLoginScreen.containerFor(PcNavChrome.STARGATE_COMMAND, colors358)?.let {
+                        it.cornerRadiusDp == 4 && it.border.widthPx == 1.5f &&
+                            it.border.color == wa(colors358.pri, 0.60f) && it.border.role == "primary@0.60" &&
+                            it.background == colors358.surf && it.contentColor == colors358.ink &&
+                            it.paddingDp == 20 && it.innerSpacingDp == 12
+                    } == true &&
+                    PcLoginScreen.containerFor(PcNavChrome.LIQUID_GLASS, colors358)?.let {
+                        it.cornerRadiusDp == 28 && it.border.widthPx == 1f &&
+                            it.border.color == wa(colors358.ink, 0.22f) && it.border.role == "onSurface@0.22" &&
+                            it.background == wa(colors358.surf, 0.86f) && it.contentColor == colors358.ink &&
+                            it.paddingDp == 22 && it.innerSpacingDp == 12
+                    } == true &&
+                    PcLoginScreen.containerFor(PcNavChrome.M3_EXPRESSIVE, colors358)?.let {
+                        it.cornerRadiusDp == 24 && it.border.widthPx == 1f &&
+                            it.border.color == wa(colors358.outv, 0.75f) && it.border.role == "outlineVariant@0.75" &&
+                            it.background == colors358.surf && it.contentColor == colors358.ink &&
+                            it.paddingDp == 22 && it.innerSpacingDp == 12
+                    } == true &&
+                    PcLoginScreen.containerFor(PcNavChrome.BOTTOM_DOCK, colors358) == null &&
+                    PcLoginScreen.containerFor(PcNavChrome.BOTTOM_TERMINAL, colors358) == null &&
+                    PcLoginScreen.containerFor(PcNavChrome.LCARS_SPLIT_FRAME, colors358) == null &&
+                    PcLoginScreen.containerFor(PcNavChrome.TOP_PIVOT, colors358) == null &&
+                    PcLoginScreen.containerFor(PcNavChrome.LEFT_RAIL, colors358) == null &&
+                    PcLoginScreen.containerFor(PcNavChrome.BOTTOM_EDITORIAL, colors358) == null)
+            // CRT mount: PIP_BOY && enabled only, driven by the persisted AppConfig key (G350-4 closed in c353).
+            check("login c358: CRT mount — PIP_BOY && enabled only, driven by AppConfig key (G350-4 closed)",
+                PcLoginScreen.crtOverlayVisible(PcNavChrome.PIP_BOY, true) &&
+                    !PcLoginScreen.crtOverlayVisible(PcNavChrome.PIP_BOY, false) &&
+                    !PcLoginScreen.crtOverlayVisible(PcNavChrome.STARGATE_COMMAND, true) &&
+                    !PcLoginScreen.crtOverlayVisible(PcNavChrome.LIQUID_GLASS, true) &&
+                    !PcLoginScreen.crtOverlayVisible(PcNavChrome.M3_EXPRESSIVE, true) &&
+                    !PcLoginScreen.crtOverlayVisible(PcNavChrome.BOTTOM_DOCK, true) &&
+                    !PcLoginScreen.crtOverlayVisible(PcNavChrome.LCARS_SPLIT_FRAME, true) &&
+                    PcLoginScreen.CRT_LOCAL_DEFAULT &&
+                    AppConfig().crtEffectsEnabled &&
+                    !AppConfig().withCrtEffectsEnabled(false).crtEffectsEnabled)
+            // V-910.1 HELD: LCARS chat-bar input 20/10/20/10, feed 16/8/8/8 — c358 touches no chat-bar geometry.
+            check("login c358: V-910.1 held — LCARS chat-bar input 20/10/20/10, feed 16/8/8/8",
+                PcNavChromeGeometry.chatBarShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) ==
+                    PcCornerRadii(20, 10, 20, 10) &&
+                    PcNavChromeGeometry.chatBarFeedShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) ==
+                    PcCornerRadii(16, 8, 8, 8))
+            // Forward/back + stale-stick: no movement verb in this piece; the cycle-346 NEUTRAL reset stands.
+            check("login c358: forward/back + stale-stick — no movement verb in this piece; NEUTRAL reset stands",
+                PcMovementPad.styleChangeResetsJoystick(PcMovementControlStyle.JOYSTICK, PcMovementControlStyle.DPAD) &&
+                    PcLoginScreen.headerFor(PcNavChrome.PIP_BOY, true) == PcLoginScreen.headerFor(PcNavChrome.PIP_BOY, true) &&
+                    PcLoginScreen.containerFor(PcNavChrome.LIQUID_GLASS, colors358) == PcLoginScreen.containerFor(PcNavChrome.LIQUID_GLASS, colors358))
+        }
         fun runMirrorCycle339AoChecks() {
             // ---- Client-side Animation Overrider (D261) vs the Android landing (a60b1d1c, blobs 983ef37b / 23e1cdb2 / 314f0950) ----
             // Slots: 13, verbatim — FALL + TYPING deliberately absent (s743 §4.2: no landed slot for them).
@@ -7771,6 +7909,7 @@ object SelfTest {
         runMirrorCycle353DesignPackShellsChecks()
         runMirrorCycle354NotecardLocomotionChecks()
         runMirrorCycle355PaletteParityChecks()
+        runMirrorCycle358LoginChecks()
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the

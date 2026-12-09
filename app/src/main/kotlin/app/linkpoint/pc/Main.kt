@@ -417,6 +417,14 @@ class LoginWindow(
         // per-screen geometry table, no hardcoded hex (design §7).
         val loginPack = PcLayoutPacks.byKey(config.layoutKey)
         val loginGeometry = LpLayoutModel.geometryFor(config.layoutKey)
+        // Mirror cycle 358 (a60b1d1c login headers/containers/CRT mount):
+        // the pack-aware header + form container for the 4 new packs;
+        // the 6 legacy chromes keep the existing title bar + bare form.
+        // CRT is driven by the persisted AppConfig key (G350-4 closed
+        // in cycle 353), NOT by a local default.
+        val loginChrome = loginPack.navChrome
+        val loginHeader = PcLoginScreen.headerFor(loginChrome, config.crtEffectsEnabled)
+        val loginContainer = PcLoginScreen.containerFor(loginChrome, PcTheme.colors)
         val rowInsets = Insets(
             loginGeometry.panelGapDp / 2, loginPack.spacingUnit,
             loginGeometry.panelGapDp / 2, loginPack.spacingUnit,
@@ -606,6 +614,132 @@ class LoginWindow(
             loginGeometry.panelGapDp, loginPack.spacingUnit,
             loginGeometry.panelGapDp, loginPack.spacingUnit,
         )
+        // Mirror cycle 358: the pack header strip (Android LoginScreen.kt
+        // header `when`, :275) sits under the LOGIN · 4010 title for the
+        // 4 new packs only; the 6 legacy chromes keep the bare title bar.
+        // Strings are verbatim from Android; colours come from
+        // PcLoginScreen so the model stays the single source of truth.
+        // Gap G358-1: PcTheme.applyTo repaints JLabel foregrounds to ink
+        // on Appearance apply — header label colours are best-effort
+        // until applyTo learns pack-aware header colours.
+        val packHeaderStrip: JComponent? = loginHeader?.let { header ->
+            val strip = JPanel()
+            strip.layout = BoxLayout(strip, BoxLayout.Y_AXIS)
+            strip.isOpaque = false
+            when (header.kind) {
+                PcLoginHeaderKind.PIP_BOY -> {
+                    val topRow = JPanel(BorderLayout())
+                    topRow.isOpaque = false
+                    val title = JLabel(header.title)
+                    title.foreground = PcLoginScreen.headerTitleColor(header, PcTheme.colors)
+                    title.font = PcTheme.displayFont(12, true)
+                    topRow.add(title, BorderLayout.WEST)
+                    val badge = JLabel(header.badgeText)
+                    badge.foreground = PcLoginScreen.headerBadgeColor(PcTheme.colors)
+                    badge.font = PcTheme.displayFont(12, true)
+                    topRow.add(badge, BorderLayout.EAST)
+                    strip.add(topRow)
+                    strip.add(Box.createVerticalStrut(PcLoginScreen.HEADER_STACK_SPACING_DP))
+                    val divider = JPanel()
+                    divider.background = PcLoginScreen.headerDividerColor(PcTheme.colors)
+                    divider.preferredSize = Dimension(0, 2)
+                    divider.maximumSize = Dimension(Int.MAX_VALUE, 2)
+                    strip.add(divider)
+                }
+                PcLoginHeaderKind.STARGATE_COMMAND -> {
+                    // 7 chevron bars, equal widths (GridBag weightx),
+                    // centre bar 6px, the rest 4px, primary at 0/3/6.
+                    // GridBag with fill HORIZONTAL keeps each bar's own
+                    // preferred height, centred in the 6px row.
+                    val chevrons = JPanel(GridBagLayout())
+                    chevrons.isOpaque = false
+                    repeat(PcLoginScreen.STARGATE_CHEVRON_COUNT) { idx ->
+                        val bar = JPanel()
+                        bar.background = PcLoginScreen.loginChevronColor(idx, PcTheme.colors)
+                        val h = if (idx == 3) PcLoginScreen.STARGATE_CHEVRON_CENTER_HEIGHT_DP
+                            else PcLoginScreen.STARGATE_CHEVRON_HEIGHT_DP
+                        bar.preferredSize = Dimension(0, h)
+                        chevrons.add(bar, GridBagConstraints().apply {
+                            gridx = idx; weightx = 1.0; fill = GridBagConstraints.HORIZONTAL
+                            if (idx > 0) insets = Insets(0, 4, 0, 0)
+                        })
+                    }
+                    strip.add(chevrons)
+                    strip.add(Box.createVerticalStrut(PcLoginScreen.HEADER_STACK_SPACING_DP))
+                    val label = JLabel(header.title)
+                    label.foreground = PcLoginScreen.headerTitleColor(header, PcTheme.colors)
+                    label.font = PcTheme.displayFont(12, true)
+                    strip.add(label)
+                }
+                PcLoginHeaderKind.LIQUID_GLASS, PcLoginHeaderKind.M3_EXPRESSIVE -> {
+                    val pill = object : JPanel(FlowLayout(FlowLayout.CENTER, 0, 0)) {
+                        override fun paintComponent(g: java.awt.Graphics) {
+                            val g2 = g as java.awt.Graphics2D
+                            g2.setRenderingHint(
+                                java.awt.RenderingHints.KEY_ANTIALIASING,
+                                java.awt.RenderingHints.VALUE_ANTIALIAS_ON,
+                            )
+                            g2.color = PcLoginScreen.pillBackgroundColor(header, PcTheme.colors)
+                                ?: PcTheme.colors.priC
+                            g2.fillRoundRect(0, 0, width, height, height, height)
+                            PcLoginScreen.pillBorder(header, PcTheme.colors)?.let { border ->
+                                g2.color = border.color
+                                g2.stroke = java.awt.BasicStroke(border.widthPx)
+                                g2.drawRoundRect(0, 0, width - 1, height - 1, height, height)
+                            }
+                        }
+                    }
+                    pill.isOpaque = false
+                    val label = JLabel(header.title)
+                    label.foreground = PcLoginScreen.headerTitleColor(header, PcTheme.colors)
+                    label.font = PcTheme.bodyFont(12)
+                    label.border = BorderFactory.createEmptyBorder(
+                        header.pillPaddingVerticalDp, header.pillPaddingHorizontalDp,
+                        header.pillPaddingVerticalDp, header.pillPaddingHorizontalDp,
+                    )
+                    pill.add(label)
+                    // Centred pill at its natural width, left-aligned in
+                    // the strip (Android's Surface wraps its content).
+                    val pillRow = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0))
+                    pillRow.isOpaque = false
+                    pillRow.add(pill)
+                    strip.add(pillRow)
+                }
+            }
+            strip
+        }
+        packHeaderStrip?.let { titleBar.add(it, BorderLayout.SOUTH) }
+        // Mirror cycle 358: the form container (Android LoginScreen.kt
+        // container `when`, :819) wraps the form in a per-pack Surface
+        // for the 4 new packs only; the 6 legacy chromes keep the bare
+        // form. The holder paints its own fill + border so a later
+        // PcTheme.applyTo (which resets JPanel backgrounds to surf)
+        // cannot clobber the pack colours.
+        val formHolder: JComponent = loginContainer?.let { container ->
+            form.isOpaque = false
+            object : JPanel(BorderLayout()) {
+                init {
+                    isOpaque = false
+                    border = BorderFactory.createEmptyBorder(
+                        container.paddingDp, container.paddingDp,
+                        container.paddingDp, container.paddingDp,
+                    )
+                }
+                override fun paintComponent(g: java.awt.Graphics) {
+                    val g2 = g as java.awt.Graphics2D
+                    g2.setRenderingHint(
+                        java.awt.RenderingHints.KEY_ANTIALIASING,
+                        java.awt.RenderingHints.VALUE_ANTIALIAS_ON,
+                    )
+                    val arc = container.cornerRadiusDp * 2
+                    g2.color = container.background
+                    g2.fillRoundRect(0, 0, width, height, arc, arc)
+                    g2.color = container.border.color
+                    g2.stroke = java.awt.BasicStroke(container.border.widthPx)
+                    g2.drawRoundRect(0, 0, width - 1, height - 1, arc, arc)
+                }
+            }.also { it.add(form, BorderLayout.CENTER) }
+        } ?: form
         // Fullscreen-capable (O3 spec §7): the window is resizable and
         // honours a maximised state; the form lives in a centring
         // wrapper that caps its column at ~480 px instead of letting
@@ -613,7 +747,7 @@ class LoginWindow(
         // open stays the centred 460×430 until Joe answers O-3
         // (D-O3-3) — capable, not forced.
         val formScroller = JPanel(GridBagLayout())
-        formScroller.add(form, GridBagConstraints().apply {
+        formScroller.add(formHolder, GridBagConstraints().apply {
             anchor = GridBagConstraints.NORTH
         })
         frame.defaultCloseOperation = JFrame.EXIT_ON_CLOSE
@@ -622,6 +756,10 @@ class LoginWindow(
         frame.add(titleBar, BorderLayout.NORTH)
         frame.add(formScroller, BorderLayout.CENTER)
         frame.add(south, BorderLayout.SOUTH)
+        // Mirror cycle 358: the CRT overlay mounts Pip-Boy-only (see
+        // below, after the frame is visible); this slot is synced to the
+        // layered pane on every resize.
+        var crtOverlay: JPanel? = null
         frame.addComponentListener(object : java.awt.event.ComponentAdapter() {
             override fun componentResized(e: java.awt.event.ComponentEvent) {
                 val w = loginFormColumnWidth(formScroller.width - 16)
@@ -629,6 +767,7 @@ class LoginWindow(
                     form.preferredSize = Dimension(w, form.preferredSize.height)
                     formScroller.revalidate()
                 }
+                crtOverlay?.setBounds(0, 0, frame.layeredPane.width, frame.layeredPane.height)
             }
         })
         updateLinksRow()
@@ -645,6 +784,53 @@ class LoginWindow(
         frame.setLocationRelativeTo(null)
         frame.isVisible = true
         AppLog.info("login window open")
+        // Mirror cycle 358: the CRT scanline overlay mounts Pip-Boy-only
+        // (Android LoginScreen.kt:1085–1086; the cycle-353 one-rule
+        // reconciliation — PIP_BOY && crtEffectsEnabled). The panel is
+        // click-transparent (contains() is false) so it can never eat a
+        // form click, and it paints from PcCrtScanlineOverlay's records
+        // (3px step / 1px stroke + the radial phosphor-glow/vignette),
+        // so the mount is the model, not a copy.
+        if (PcLoginScreen.crtOverlayVisible(loginChrome, config.crtEffectsEnabled)) {
+            crtOverlay = object : JPanel() {
+                init { isOpaque = false }
+                override fun contains(x: Int, y: Int): Boolean = false
+                override fun paintComponent(g: java.awt.Graphics) {
+                    super.paintComponent(g)
+                    val g2 = g as java.awt.Graphics2D
+                    g2.color = PcDesignPackShells.crtLineColor(PcTheme.colors)
+                    var y = 0
+                    val stroke = PcDesignPackShells.CRT_STROKE_DP.toInt().coerceAtLeast(1)
+                    val step = PcDesignPackShells.CRT_STEP_DP.toInt().coerceAtLeast(3)
+                    while (y < height) {
+                        g2.fillRect(0, y, width, stroke)
+                        y += step
+                    }
+                    val radius = maxOf(width, height) * PcDesignPackShells.CRT_GRADIENT_RADIUS_FACTOR
+                    if (radius > 1f) {
+                        val gradient = java.awt.RadialGradientPaint(
+                            java.awt.geom.Point2D.Float(
+                                width * PcDesignPackShells.CRT_GRADIENT_CENTER_X,
+                                height * PcDesignPackShells.CRT_GRADIENT_CENTER_Y,
+                            ),
+                            radius,
+                            PcDesignPackShells.CRT_GRADIENT_STOPS.toFloatArray(),
+                            arrayOf(
+                                PcDesignPackShells.crtGlowColor(PcTheme.colors),
+                                java.awt.Color(0, 0, 0, 0),
+                                PcDesignPackShells.crtVignetteColor(PcTheme.colors),
+                            ),
+                        )
+                        g2.paint = gradient
+                        g2.fillRect(0, 0, width, height)
+                    }
+                }
+            }
+            frame.layeredPane.add(crtOverlay, JLayeredPane.PALETTE_LAYER)
+            crtOverlay!!.setBounds(0, 0, frame.layeredPane.width, frame.layeredPane.height)
+            frame.layeredPane.revalidate()
+            frame.layeredPane.repaint()
+        }
         // Self-update (mirror cycle 76, C4 — O-C76-4): one automatic
         // check at login-window show, on a daemon thread, fully silent
         // on failure — never blocks login, never runs before the
