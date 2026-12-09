@@ -2180,7 +2180,7 @@ class SessionWindow(
         tabs.addTab("Mute", muteTab)
 
         // ---- Inventory tab ------------------------------------------------------------
-        val inventory = InventoryPanel(session) { msg -> statusLabel.text = msg }
+        val inventory = InventoryPanel(session, http) { msg -> statusLabel.text = msg }
         inventoryPanel = inventory
         tabs.addTab("Inventory", inventory)
 

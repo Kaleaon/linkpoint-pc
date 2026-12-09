@@ -5481,6 +5481,217 @@ object SelfTest {
                 PcSavedAccountCodec.encode(listOf(prof)).split('|').size == 5 &&
                     !PcSavedAccountCodec.encode(listOf(prof)).contains("password", ignoreCase = true))
         }
+        fun runMirrorCycle342ShoppingToolsChecks() {
+            // ---- Inventory shopping tools (Quick Unpacker + texture preview + notecard editor) vs Android a60b1d1c ----
+            // Action logic: the InventoryActionLogic delta (blob 0f92479c) — texture taps open the preview.
+            val texItem = InventoryItem(
+                Uuid.fromString("00000000-0000-0000-0000-000000000101"), Uuid.ZERO, "Brick Texture",
+                PcInventoryActionLogic.ASSET_TEXTURE, 0, "", Uuid.fromString("00000000-0000-0000-0000-000000000201"),
+            )
+            val landmarkItem = texItem.copy(
+                name = "Home", assetType = PcInventoryActionLogic.ASSET_LANDMARK, assetId = null,
+            )
+            val notecardItem = texItem.copy(
+                name = "Read me", assetType = PcInventoryActionLogic.ASSET_NOTECARD, assetId = null,
+            )
+            val boxItem = texItem.copy(
+                name = "Boxed Jacket", assetType = PcInventoryActionLogic.ASSET_OBJECT, assetId = null,
+            )
+            check("shoptools c342: primary-tap decision routes texture/landmark/notecard/object like Android",
+                PcInventoryActionLogic.primaryTapDecision(texItem) ==
+                    PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_TEXTURE_PREVIEW &&
+                    PcInventoryActionLogic.primaryTapDecision(landmarkItem) ==
+                    PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_LANDMARK_TELEPORT_CONFIRM &&
+                    PcInventoryActionLogic.primaryTapDecision(notecardItem) ==
+                    PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_NOTECARD_READER &&
+                    PcInventoryActionLogic.primaryTapDecision(boxItem) ==
+                    PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_ACTION_SHEET &&
+                    PcInventoryActionLogic.ASSET_TEXTURE == 0 &&
+                    PcInventoryActionLogic.ASSET_ANIMATION == 20 &&
+                    PcInventoryActionLogic.isUnpackable(boxItem) &&
+                    !PcInventoryActionLogic.isUnpackable(texItem))
+            // Unpack state: sealed-class equality, Android's four states verbatim.
+            check("shoptools c342: unpack progress states carry item name + step/summary/reason",
+                PcUnpackProgressState.Idle == PcUnpackProgressState.Idle &&
+                    PcUnpackProgressState.Working("Box", "Rezzing box in front of avatar…") ==
+                    PcUnpackProgressState.Working("Box", "Rezzing box in front of avatar…") &&
+                    PcUnpackProgressState.Done("Box", "Copied 2 items into \"Box\".") !=
+                    PcUnpackProgressState.Error("Box", "Copied 2 items into \"Box\"."))
+
+            // Fake session driving the flow with no real delays.
+            class FakeUnpackSession : PcUnpackSession {
+                var connectedFlag: Boolean = true
+                override val connected: Boolean get() = connectedFlag
+                var selfIdOverride: Uuid? = Uuid.fromString("00000000-0000-0000-0000-000000000001")
+                override val selfId: Uuid? get() = selfIdOverride
+                val scene = mutableListOf<SimObject>()
+                var rezAddsObject: Boolean = true
+                var throwOnRez: Throwable? = null
+                var taskContents: Map<Uuid, List<PcTaskInventoryItem>> = emptyMap()
+                val calls = mutableListOf<String>()
+                val createdFolders = mutableListOf<Pair<Uuid, String>>()
+                val deletedLocalIds = mutableListOf<Long>()
+                val fetchedFolders = mutableListOf<Uuid>()
+                val copied = mutableListOf<Triple<Long, Uuid, Uuid>>()
+                val boxFullId = Uuid.fromString("00000000-0000-0000-0000-000000000301")
+
+                override fun sceneSnapshot(): List<SimObject> = scene.toList()
+                override suspend fun objectProps(fullId: Uuid): PcObjectProps? =
+                    PcObjectProps("Boxed Jacket", selfIdOverride ?: Uuid.ZERO)
+                override suspend fun rezInventoryItem(item: InventoryItem) {
+                    calls += "rez"
+                    throwOnRez?.let { throw it }
+                    if (rezAddsObject) scene += SimObject(localId = 100L, fullId = boxFullId, parentId = 0L)
+                }
+                override suspend fun inspectObject(localId: Long) { calls += "inspect" }
+                override suspend fun requestTaskInventory(localId: Long) { calls += "requestTask" }
+                override fun taskInventory(fullId: Uuid): List<PcTaskInventoryItem> =
+                    taskContents[fullId].orEmpty()
+                override suspend fun createInventoryFolder(parentId: Uuid, name: String): Uuid {
+                    val id = Uuid.fromString("00000000-0000-0000-0000-000000000401")
+                    createdFolders += parentId to name
+                    return id
+                }
+                override suspend fun copyTaskInventoryToFolder(localId: Long, folderId: Uuid, itemId: Uuid) {
+                    copied += Triple(localId, folderId, itemId)
+                }
+                override suspend fun deleteObject(localId: Long) { deletedLocalIds += localId }
+                override suspend fun fetchInventoryFolder(folderId: Uuid) { fetchedFolders += folderId }
+            }
+
+            // Success path: rez → read contents → folder → copy 2 → cleanup → Done, exact step labels.
+            check("shoptools c342: unpack flow copies 2 items into a folder named after the box, then cleans up",
+                run {
+                    val fake = FakeUnpackSession()
+                    fake.taskContents = mapOf(
+                        fake.boxFullId to listOf(
+                            PcTaskInventoryItem(Uuid.fromString("00000000-0000-0000-0000-000000000501"), "Jacket"),
+                            PcTaskInventoryItem(Uuid.fromString("00000000-0000-0000-0000-000000000502"), "Shirt"),
+                        ),
+                    )
+                    val emitted = mutableListOf<PcUnpackProgressState>()
+                    val final = kotlinx.coroutines.runBlocking {
+                        PcUnpackFlow.run(boxItem, fake, { emitted += it }, delayMs = {})
+                    }
+                    final == PcUnpackProgressState.Done("Boxed Jacket", "Copied 2 items into \"Boxed Jacket\".") &&
+                        emitted.filterIsInstance<PcUnpackProgressState.Working>().map { it.stepLabel } ==
+                        listOf(
+                            "Rezzing box in front of avatar…",
+                            "Reading contents inside box…",
+                            "Creating folder & copying 2 items…",
+                            "Cleaning up temporary box…",
+                        ) &&
+                        fake.createdFolders.single() == Uuid.ZERO to "Boxed Jacket" &&
+                        fake.copied.size == 2 &&
+                        fake.copied.all {
+                            it.first == 100L &&
+                                it.second == Uuid.fromString("00000000-0000-0000-0000-000000000401")
+                        } &&
+                        fake.deletedLocalIds == listOf(100L) &&
+                        fake.fetchedFolders.single() == Uuid.fromString("00000000-0000-0000-0000-000000000401")
+                })
+            // Not connected: the flow refuses before touching the session.
+            check("shoptools c342: unpack flow reports not-connected without rezzing anything",
+                run {
+                    val fake = FakeUnpackSession().apply { connectedFlag = false }
+                    val final = kotlinx.coroutines.runBlocking {
+                        PcUnpackFlow.run(boxItem, fake, {}, delayMs = {})
+                    }
+                    final == PcUnpackProgressState.Error("Boxed Jacket", "Not connected to a region.") &&
+                        fake.calls.isEmpty()
+                })
+            // Box never rezes: the parcel/sandbox error, after the 16 polls.
+            check("shoptools c342: unpack flow reports the box-did-not-rez error when no object appears",
+                run {
+                    val fake = FakeUnpackSession().apply { rezAddsObject = false }
+                    val final = kotlinx.coroutines.runBlocking {
+                        PcUnpackFlow.run(boxItem, fake, {}, delayMs = {})
+                    }
+                    final is PcUnpackProgressState.Error &&
+                        final.reason.startsWith("Box did not rez here.")
+                })
+            // Empty contents: the temp box is deleted and the touch-to-unpack hint is reported.
+            check("shoptools c342: unpack flow deletes the temp box and hints at touch-to-unpack on empty contents",
+                run {
+                    val fake = FakeUnpackSession()
+                    val final = kotlinx.coroutines.runBlocking {
+                        PcUnpackFlow.run(boxItem, fake, {}, delayMs = {})
+                    }
+                    final is PcUnpackProgressState.Error &&
+                        final.reason.contains("touch-to-unpack script") &&
+                        fake.deletedLocalIds == listOf(100L) &&
+                        fake.copied.isEmpty()
+                })
+            // Missing base surface: the adapter's PcUnpackSurfaceMissing becomes an honest Error.
+            check("shoptools c342: a missing base surface surfaces as an Error naming linkpoint-base, not a silent success",
+                run {
+                    val fake = FakeUnpackSession().apply {
+                        throwOnRez = PcUnpackSurfaceMissing("rezInventoryItem (in-world RezObject)")
+                    }
+                    val final = kotlinx.coroutines.runBlocking {
+                        PcUnpackFlow.run(boxItem, fake, {}, delayMs = {})
+                    }
+                    final is PcUnpackProgressState.Error &&
+                        final.reason.contains("linkpoint-base")
+                })
+            // Texture pixels: bottom-up RGBA8 flips upright into ARGB, exactly; bad buffers are null.
+            check("shoptools c342: texture RGBA8 flips bottom-up to upright ARGB and rejects bad buffers",
+                run {
+                    val rgba = byteArrayOf(
+                        // Bottom row first (SL v = 0): red opaque, green opaque.
+                        255.toByte(), 0, 0, 255.toByte(), 0, 255.toByte(), 0, 255.toByte(),
+                        // Top row: blue opaque, white fully transparent.
+                        0, 0, 255.toByte(), 255.toByte(), 255.toByte(), 255.toByte(), 255.toByte(), 0,
+                    )
+                    val pixels = textureDataToArgbPixels(TextureData(2, 2, true, listOf(rgba)))
+                    pixels != null && pixels.contentEquals(
+                        intArrayOf(
+                            0xFF0000FF.toInt(), 0x00FFFFFF,
+                            0xFFFF0000.toInt(), 0xFF00FF00.toInt(),
+                        ),
+                    ) &&
+                        textureDataToArgbPixels(TextureData(2, 2, true, emptyList())) == null &&
+                        textureDataToArgbPixels(TextureData(2, 2, true, listOf(ByteArray(4)))) == null &&
+                        textureInfoLine(2, 2, true) == "2 × 2px · RGBA (alpha)" &&
+                        textureInfoLine(640, 480, false) == "640 × 480px · RGB opaque"
+                })
+            // Zoom: presets, the 1..4 clamp, the ±360 pan clamp, pan reset at 1x.
+            check("shoptools c342: texture zoom clamps to 1..4, pans clamp to ±360, 1x resets the pan",
+                run {
+                    val zoom = PcTextureZoom()
+                    zoom.applyPreset(2f)
+                    zoom.applyGesture(2f, 500f, -500f)
+                    val atMax = zoom.zoom == 4f && zoom.panX == 360f && zoom.panY == -360f
+                    zoom.applyGesture(2f, 0f, 0f)
+                    val staysMax = zoom.zoom == 4f
+                    zoom.applyPreset(1f)
+                    atMax && staysMax && zoom.zoom == 1f && zoom.panX == 0f && zoom.panY == 0f
+                })
+            // Notecard editor: create/edit defaults, UTF-8 byte count, dirty/canSave rules.
+            check("shoptools c342: notecard editor defaults, UTF-8 byte count, dirty/canSave rules match Android",
+                run {
+                    val create = PcNotecardEditorState(
+                        PcNotecardEditMode.Create(Uuid.fromString("00000000-0000-0000-0000-000000000601")),
+                    )
+                    val createBlank = create.canSave && create.title == "New Notecard" &&
+                        create.byteCount == 0 && create.isDirty
+                    create.title = ""
+                    val createNoTitle = !create.canSave
+                    create.title = "My Note"
+                    create.body = "héllo"
+                    val createReady = create.canSave && create.byteCount == 6
+                    val edit = PcNotecardEditorState(
+                        PcNotecardEditMode.Edit(notecardItem, "abc"),
+                    )
+                    val editClean = edit.title == "Read me" && !edit.isDirty && edit.canSave &&
+                        edit.byteCount == 3
+                    edit.body = "abcd"
+                    val editDirty = edit.isDirty && edit.byteCount == 4
+                    edit.saving = true
+                    val editSaving = !edit.canSave
+                    createBlank && createNoTitle && createReady && editClean && editDirty && editSaving
+                })
+        }
         runMirrorCycle74SlurlChecks()
         runMirrorCycle77PaymentChecks()
         runMirrorCycle78WorldInputChecks()
@@ -5488,6 +5699,7 @@ object SelfTest {
         runMirrorCycle339AoChecks()
         runMirrorCycle340ChatLogChecks()
         runMirrorCycle341SavedAccountChecks()
+        runMirrorCycle342ShoppingToolsChecks()
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the

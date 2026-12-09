@@ -2,7 +2,9 @@ package app.linkpoint.pc
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
+import app.linkpoint.core.image.TextureFetcher
 import app.linkpoint.core.model.ConnectionState
+import app.linkpoint.core.net.Http
 import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.model.InventoryState
@@ -333,6 +335,7 @@ object PcInventoryFavourites {
  */
 class InventoryPanel(
     private val session: ViewerSession,
+    private val http: Http? = null,
     private val onStatus: (String) -> Unit = {},
 ) : JPanel(BorderLayout()) {
 
@@ -361,6 +364,22 @@ class InventoryPanel(
     private val copyItemButton = JButton("Copy item…")
     private val deleteButton = JButton("Delete")
     private val statusLabel = JLabel(" ")
+
+    // Mirror cycle 342 (Android a60b1d1c — Quick Unpacker + shopping
+    // tools): the unpack banner + Unpack Box button, and the texture
+    // preview fetcher. The fetcher exists only when Main passes its
+    // Http; without it, double-clicking a texture reports so honestly.
+    private val unpackHost = PcUnpackHost(panelScope, PcUnpackSessionAdapter(session))
+    private val textureFetcher: TextureFetcher? =
+        http?.let { TextureFetcher(it, panelScope) { session.capabilities.value["GetTexture"] } }
+    private val unpackButton = JButton("Unpack Box")
+    private val unpackBannerLabel = JLabel(" ")
+    private val unpackDismissButton = JButton("Dismiss")
+    private val unpackBanner = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
+        add(unpackBannerLabel)
+        add(unpackDismissButton)
+        isVisible = false
+    }
 
     private var currentState: InventoryState = session.inventory.value
     private var filterTab: PcInventoryFilterTab = PcInventoryFilterTab.ALL
@@ -436,6 +455,29 @@ class InventoryPanel(
                 updateButtons()
             }
         }
+        // Mirror cycle 342: double-click follows Android's primary-tap
+        // decision (InventoryActionLogic) — texture opens the preview,
+        // the other two readers are not in the bridge yet (honest
+        // status line), anything else has no bridge action sheet.
+        itemList.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(e: MouseEvent) {
+                if (e.clickCount != 2) return
+                val item = itemList.selectedValue ?: return
+                when (PcInventoryActionLogic.primaryTapDecision(item)) {
+                    PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_TEXTURE_PREVIEW ->
+                        openTexturePreview(item)
+                    PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_NOTECARD_READER ->
+                        reportStatus(
+                            "Notecard reading is not in the bridge yet — the editor model " +
+                                "landed in cycle 342; the reader + save need the base " +
+                                "notecard surface.",
+                        )
+                    PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_LANDMARK_TELEPORT_CONFIRM ->
+                        reportStatus("Landmark teleport confirm is not wired in the bridge yet.")
+                    PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_ACTION_SHEET -> Unit
+                }
+            }
+        })
 
         val leftPane = JScrollPane(folderTree).apply { preferredSize = Dimension(280, 0) }
         val rightPane = JPanel(BorderLayout())
@@ -451,8 +493,10 @@ class InventoryPanel(
         actions.add(copyItemButton)
         actions.add(deleteButton)
         actions.add(favouriteButton)
+        actions.add(unpackButton)
         val south = JPanel(BorderLayout())
-        south.add(actions, BorderLayout.NORTH)
+        south.add(unpackBanner, BorderLayout.NORTH)
+        south.add(actions, BorderLayout.CENTER)
         south.add(statusLabel, BorderLayout.SOUTH)
 
         val tabRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
@@ -478,6 +522,11 @@ class InventoryPanel(
         wireControls()
         applyState(currentState)
         collectInventory()
+        // Mirror cycle 342: the unpack banner follows the host state
+        // (Android's InventoryUnpackStatusBanner over unpackProgress).
+        unpackHost.addListener { state ->
+            SwingUtilities.invokeLater { updateUnpackBanner(state) }
+        }
     }
 
     private fun wireControls() {
@@ -503,6 +552,8 @@ class InventoryPanel(
         moveButton.addActionListener { onMove() }
         copyItemButton.addActionListener { onCopyItem() }
         deleteButton.addActionListener { onDelete() }
+        unpackButton.addActionListener { onUnpackBox() }
+        unpackDismissButton.addActionListener { unpackHost.dismiss() }
         favouriteButton.addActionListener {
             val item = itemList.selectedValue
             if (item == null) {
@@ -663,6 +714,59 @@ class InventoryPanel(
         moveButton.isEnabled = hasFolders && (item != null || (folderId != null && !isRoot))
         copyItemButton.isEnabled = hasFolders && item != null
         deleteButton.isEnabled = item != null || (folderId != null && !isRoot)
+        unpackButton.isEnabled = item != null && PcInventoryActionLogic.isUnpackable(item)
+    }
+
+    /** Mirror cycle 342: Android's InventoryUnpackStatusBanner as a Swing strip. */
+    private fun updateUnpackBanner(state: PcUnpackProgressState) {
+        when (state) {
+            is PcUnpackProgressState.Idle -> {
+                unpackBanner.isVisible = false
+            }
+            is PcUnpackProgressState.Working -> {
+                unpackBannerLabel.text = "Unpacking ${state.itemName} — ${state.stepLabel}"
+                unpackDismissButton.isVisible = false
+                unpackBanner.isVisible = true
+            }
+            is PcUnpackProgressState.Done -> {
+                unpackBannerLabel.text = "Unpacked ${state.itemName} — ${state.summary}"
+                unpackDismissButton.isVisible = true
+                unpackBanner.isVisible = true
+            }
+            is PcUnpackProgressState.Error -> {
+                unpackBannerLabel.text = "Could not unpack ${state.itemName} — ${state.reason}"
+                unpackDismissButton.isVisible = true
+                unpackBanner.isVisible = true
+            }
+        }
+    }
+
+    /** Mirror cycle 342: the action sheet's "Unpack Box (Rez & Copy Contents)". */
+    private fun onUnpackBox() {
+        val item = itemList.selectedValue
+        if (item == null) {
+            reportStatus("Pick a boxed object to unpack.")
+            return
+        }
+        if (!PcInventoryActionLogic.isUnpackable(item)) {
+            reportStatus("Only boxed objects (asset type 6) can be unpacked.")
+            return
+        }
+        unpackHost.unpackBoxItem(item)
+    }
+
+    /** Mirror cycle 342: double-click on a texture opens the J2K preview dialog. */
+    private fun openTexturePreview(item: InventoryItem) {
+        if (item.assetId == null) {
+            reportStatus("This texture item has no asset UUID.")
+            return
+        }
+        val fetcher = textureFetcher
+        if (fetcher == null) {
+            reportStatus("No texture fetcher is wired in this build (no Http passed to the inventory panel).")
+            return
+        }
+        PcTexturePreviewDialog(SwingUtilities.getWindowAncestor(this), fetcher, item).isVisible = true
     }
 
     private fun triggerFetch(folderId: Uuid, automatic: Boolean) {
