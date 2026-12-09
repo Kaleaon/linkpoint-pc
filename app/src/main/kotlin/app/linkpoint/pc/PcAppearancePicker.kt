@@ -18,8 +18,9 @@ import kotlin.math.max
  *   a60b1d1c is the newest commit touching the file at d7557524,
  *   so the parent->head diff IS the a60b1d1c delta for this file.
  * - LayoutPacks.kt blob 3d6acd37 (vs parent e019d86a) — the
- *   FEATURED_COMBOS list the new strip consumes (6 combos, NEW
- *   in a60b1d1c) + the FeaturedDesignCombo data class.
+ *   FEATURED_COMBOS list the new strip consumes (11 combos: 6
+ *   NEW in a60b1d1c + 5 classic-app combos in 853f4c00,
+ *   mirror cycle 370) + the FeaturedDesignCombo data class.
  * - Palettes.kt blob 7c14e8c3 — the four combo palette keys
  *   (stargate_atlantis, liquid_glass, material_design_dark, lcars_tng)
  *   with their bg/pri/sec tokens — landed locally in mirror cycle 355
@@ -40,8 +41,9 @@ import kotlin.math.max
  *    "live_design_preview" item), followed by the featured strip
  *    and a divider before the layout-pack section.
  * 2. FeaturedDesignCombosStrip (NEW): "Featured Design Combos"
- *    section title + a horizontally scrolling row of the six
- *    FEATURED_COMBOS chips. Chip shape = buttonShape(current
+ *    section title + a horizontally scrolling row of the eleven
+ *    FEATURED_COMBOS chips (6 in a60b1d1c + 5 classic-app in
+ *    853f4c00, mirror cycle 370, in Android's 853f4c00 order). Chip shape = buttonShape(current
  *    layout); selected chip (layout AND palette keys both match):
  *    primaryContainer@0.65 bg, 1.5dp primary border, bold label,
  *    onPrimaryContainer fg; unselected: surfaceContainerLow bg,
@@ -73,6 +75,20 @@ import kotlin.math.max
  *    transcribed verbatim from the parent blob (regression-pinned
  *    by the checks, not re-derived).
  *
+ * Mirror cycle 370 (Android 853f4c00, 2.0.5 landing) adds:
+ * 5. FEATURED_COMBOS gains the 5 classic-app combos AND is
+ *    reordered to Android's 853f4c00 list order (liquid_glass_light
+ *    first; metro_zune_hd omitted — its `metro_zune` palette is
+ *    not in this tree, so that combo stays unported); the live
+ *    card gains a GLASS ON / GLASS OFF badge for glass-capable
+ *    non-PipBoy packs (accent info when on, onSurfaceVariant
+ *    when off); the layout-pack section gains a glass switch
+ *    row (visible when the pack supports glass and a toggle
+ *    callback exists). The 5 new wireframe arms are NOT
+ *    modelled — their Compose arms use drawCircle / drawPath
+ *    and the PcWireframeOp model has only Rect / RoundRect /
+ *    Line (gap, see winui/mirror370-windows-followup.md).
+ *
  * DEPENDS ON R1 (cycle 349): the card + strip call
  * SettingsThemeStyle.formatTitle / buttonShape / badgeShape
  * (PcSettingsThemeStyle) and the PresetGroupHeaderStrip markers;
@@ -98,7 +114,7 @@ import kotlin.math.max
  *   .accent uses — the bridge has no tertiary token),
  *   outlineVariant -> outv, onSurfaceVariant -> ink2,
  *   Color.Black -> Color.BLACK.
- * - Android `NavChrome` has 12 values; [PcNavChrome] has 10 —
+ * - Android `NavChrome` has 17 values; [PcNavChrome] has 15 —
  *   ORBITAL_HUD and COMPACT_DOCK are still unported (gap
  *   G348-1 carried): their wireframe arms (ORBITAL_HUD 10 / 3-op
  *   arm, COMPACT_DOCK 3 / 3-op arm) are unreachable from this
@@ -110,10 +126,11 @@ import kotlin.math.max
  *   overlay composable rides with R5 (DesignPackShells + CRT
  *   riders, cycle 349 decision D348-18).
  * - The CRT toggle STATE (host.crtEffectsEnabled /
- *   setCrtEffectsEnabled on Android) has no Windows home yet:
- *   no AppConfig key, no PcTheme field. This file takes
- *   crtEffectsEnabled as a parameter; persisting it is gap
- *   G350-4 (AppConfig follow-up, same family as G348-3).
+ *   setCrtEffectsEnabled on Android) gained its Windows home in
+ *   mirror cycle 353 (AppConfig.crtEffectsEnabled, gap G350-4
+ *   closed). The glass toggle follows the same pattern: this
+ *   file takes glassEffectsEnabled as a parameter and AppConfig
+ *   persists it (mirror cycle 370).
  * - FORWARD/BACK: untouched by this cycle — the picker only
  *   selects style (layout/palette/CRT); no key path, no
  *   dispatch path, no input state. W/S + arrows still move
@@ -217,6 +234,10 @@ data class PcLiveDesignPreviewCard(
     val statusBadgeText: String,
     /** The status badge style (accent ok / ink2 / info). */
     val statusBadge: PcAccentBadgeStyle,
+    /** "GLASS ON" / "GLASS OFF" for glass-capable non-PipBoy packs, null otherwise (853f4c00). */
+    val glassBadgeText: String?,
+    /** The glass badge style (accent info when on, onSurfaceVariant when off), null otherwise. */
+    val glassBadge: PcAccentBadgeStyle?,
     /** Border: width = max(pack borderWidth, 1), primary@0.65. */
     val border: PcChromeBorder,
     /** Card bg: surfaceContainer (bridge surf). */
@@ -260,11 +281,11 @@ data class PcFeaturedComboChip(
     val labelColor: Color,
     /** The three 10dp swatches: bg / pri / sec of the combo palette. */
     val swatches: List<Color>,
-    /** False when the combo's palette key is not in PcPalettes.ALL — always true since cycle 355 landed all six combo palettes (G350-1 closed). */
+    /** False when the combo's palette key is not in PcPalettes.ALL — always true since cycle 355 landed all six combo palettes (G350-1 closed) and cycle 370 landed the five classic-app keys. */
     val paletteResolved: Boolean,
     /** The resolved combo palette (byKey fallback when unresolved). */
     val palette: PcPaletteDef,
-    /** The resolved combo layout (always resolves — all five layout keys exist). */
+    /** The resolved combo layout (always resolves — all eleven layout keys exist). */
     val layout: PcLayoutPack,
 )
 
@@ -281,7 +302,20 @@ data class PcCrtSwitchRow(
     val checked: Boolean,
 )
 
-/** The layout-pack section header + CRT switch (Android AppearanceLayoutPackSection). */
+/** The glass switch row (Android AppearanceLayoutPackSection glass row, 853f4c00). */
+data class PcGlassSwitchRow(
+    val title: String,
+    val summary: String,
+    val testTag: String,
+    /** surfaceContainerLow (bridge surf). */
+    val surface: Color,
+    /** 1dp primary@0.55. */
+    val border: PcChromeBorder,
+    /** The current glass state. */
+    val checked: Boolean,
+)
+
+/** The layout-pack section header + CRT switch + glass switch (Android AppearanceLayoutPackSection). */
 data class PcAppearanceLayoutPackSection(
     /** "Layout Pack (N)" — N = PcLayoutPacks.ALL.size. */
     val title: String,
@@ -291,6 +325,10 @@ data class PcAppearanceLayoutPackSection(
     val crtSwitchVisible: Boolean,
     /** The switch row when visible, null otherwise. */
     val crtSwitch: PcCrtSwitchRow?,
+    /** True only for glass-capable packs (the switch itself also needs a toggle callback on the shell side). */
+    val glassSwitchVisible: Boolean,
+    /** The glass switch row when visible, null otherwise. */
+    val glassSwitch: PcGlassSwitchRow?,
 )
 
 /** The sections of the appearance settings, in render order. */
@@ -462,16 +500,19 @@ object PcAppearancePicker {
      * "name · palette" otherwise); the family badge takes the
      * secondary accent; the status badge is "CRT ON"/"CRT OFF"
      * (accent ok when on, onSurfaceVariant when off) for PIP_BOY
-     * and "Daylight"/"Dark" (accent info) otherwise; the border
-     * is the pack borderWidth coerced to >= 1 in primary@0.65;
-     * the bg is surfaceContainer and the corner is shapes.medium
-     * (the pack's cornerMedium).
+     * and "Daylight"/"Dark" (accent info) otherwise; the glass
+     * badge is "GLASS ON"/"GLASS OFF" (accent info when on,
+     * onSurfaceVariant when off) for glass-capable non-PipBoy
+     * packs, null otherwise; the border is the pack borderWidth
+     * coerced to >= 1 in primary@0.65; the bg is surfaceContainer
+     * and the corner is shapes.medium (the pack's cornerMedium).
      */
     fun liveDesignPreviewCard(
         layout: PcLayoutPack,
         palette: PcPaletteDef,
         colors: PcThemeColors,
         crtEffectsEnabled: Boolean,
+        glassEffectsEnabled: Boolean = true,
     ): PcLiveDesignPreviewCard {
         val isPipBoy = layout.navChrome == PcNavChrome.PIP_BOY
         val rawTitle = if (isPipBoy) "[ ${layout.name} · ${palette.name} ]"
@@ -485,6 +526,13 @@ object PcAppearancePicker {
             statusText = if (palette.light) "Daylight" else "Dark"
             statusAccent = colors.info
         }
+        val glassCapable = layout.navChrome.supportsGlassEffects() && !isPipBoy
+        val glassBadgeText = if (!glassCapable) null
+        else if (glassEffectsEnabled) "GLASS ON" else "GLASS OFF"
+        val glassBadge = if (!glassCapable) null
+        else PcSettingsThemeStyle.accentBadgeStyle(
+            if (glassEffectsEnabled) colors.info else colors.ink2, colors, layout,
+        )
         return PcLiveDesignPreviewCard(
             title = formatTitle(rawTitle, layout),
             subtitle = layout.subtitle,
@@ -492,6 +540,8 @@ object PcAppearancePicker {
             familyBadge = PcSettingsThemeStyle.accentBadgeStyle(colors.sec, colors, layout),
             statusBadgeText = statusText,
             statusBadge = PcSettingsThemeStyle.accentBadgeStyle(statusAccent, colors, layout),
+            glassBadgeText = glassBadgeText,
+            glassBadge = glassBadge,
             border = PcChromeBorder(
                 max(layout.borderWidth, 1f),
                 PcNavChromeGeometry.withAlpha(colors.pri, 0.65f),
@@ -509,18 +559,27 @@ object PcAppearancePicker {
     // ---- featured design combos ----
 
     /**
-     * The curated combos (Android LayoutPacks.FEATURED_COMBOS,
-     * NEW in a60b1d1c — order is the Android list order).
-     * All six palette keys exist in the local PcPalettes list since
-     * mirror cycle 355 (G350-1 closed — stargate_atlantis,
-     * liquid_glass, material_design_dark, lcars_tng landed with
-     * Android-verbatim tokens), so every chip resolves.
+     * The curated combos (Android LayoutPacks.FEATURED_COMBOS —
+     * order is the Android list order at fe51689d, minus
+     * metro_zune_hd, whose `metro_zune` palette is not in this
+     * tree). The 6 a60b1d1c combos were reordered by 853f4c00
+     * (liquid_glass_light moved first); the 5 classic-app combos
+     * sit between mojave_amber and stargate_atlantis, as on
+     * Android. All eleven palette keys exist in the local
+     * PcPalettes list (the 6 a60b1d1c keys since mirror cycle
+     * 355, G350-1 closed; the 5 cycle-370 keys landed this
+     * cycle), so every chip resolves.
      */
     val FEATURED_COMBOS: List<PcFeaturedDesignCombo> = listOf(
+        PcFeaturedDesignCombo("liquid_glass_light", "Liquid Glass", "liquid_glass", "liquid_glass"),
         PcFeaturedDesignCombo("pipboy_3000", "Pip-Boy 3000", "pipboy", "pipboy_green"),
         PcFeaturedDesignCombo("mojave_amber", "Mojave Amber", "pipboy", "pipboy_amber"),
+        PcFeaturedDesignCombo("winamp_classic_combo", "Winamp 2.x", "winamp", "winamp_classic"),
+        PcFeaturedDesignCombo("win95_desktop", "Windows 95", "win95", "win95_classic"),
+        PcFeaturedDesignCombo("frutiger_aero_glass", "Frutiger Aero", "frutiger_aero", "aero_aurora"),
+        PcFeaturedDesignCombo("psp_xmb_wave", "PSP XMB", "psp_xmb", "xmb_wave"),
+        PcFeaturedDesignCombo("mac_aqua_gel", "Mac OS Aqua", "mac_aqua", "aqua_pinstripe"),
         PcFeaturedDesignCombo("stargate_atlantis", "Stargate Atlantis", "stargate", "stargate_atlantis"),
-        PcFeaturedDesignCombo("liquid_glass_light", "Liquid Glass", "liquid_glass", "liquid_glass"),
         PcFeaturedDesignCombo("m3_expressive_dark", "M3 Expressive", "m3_expressive", "material_design_dark"),
         PcFeaturedDesignCombo("lcars_tng", "LCARS TNG", "lcars", "lcars_tng"),
     )
@@ -571,19 +630,22 @@ object PcAppearancePicker {
     // ---- layout-pack section ----
 
     /**
-     * The layout-pack section header + CRT switch. The title
-     * carries the pack count and the subtitle the colour-preset
-     * count, both computed from the live lists (10 / 38 on this
-     * tree; 12 / 51 on Android — ORBITAL + COMPACT and 13 Android
-     * palettes are not in this tree yet: 6 D220 packs plus the 7
-     * remote-only keys). The CRT switch row is
-     * visible only for PIP_BOY (the shell additionally needs a
-     * non-null toggle callback, as on Android).
+     * The layout-pack section header + CRT switch + glass switch.
+     * The title carries the pack count and the subtitle the
+     * colour-preset count, both computed from the live lists
+     * (15 / 43 on this tree; 17 / 56 on Android — ORBITAL +
+     * COMPACT and 13 Android palettes are not in this tree yet:
+     * 6 D220 packs plus the 7 remote-only keys). The CRT switch
+     * row is visible only for PIP_BOY (the shell additionally
+     * needs a non-null toggle callback, as on Android); the
+     * glass switch row is visible only for glass-capable packs
+     * (same callback rule).
      */
     fun appearanceLayoutPackSection(
         layout: PcLayoutPack,
         colors: PcThemeColors,
         crtEffectsEnabled: Boolean,
+        glassEffectsEnabled: Boolean = true,
     ): PcAppearanceLayoutPackSection {
         val isPipBoy = layout.navChrome == PcNavChrome.PIP_BOY
         val switch = if (!isPipBoy) null else PcCrtSwitchRow(
@@ -594,12 +656,23 @@ object PcAppearancePicker {
             border = PcChromeBorder(1f, PcNavChromeGeometry.withAlpha(colors.pri, 0.55f), "primary@0.55"),
             checked = crtEffectsEnabled,
         )
+        val glassCapable = layout.navChrome.supportsGlassEffects()
+        val glassSwitch = if (!glassCapable) null else PcGlassSwitchRow(
+            title = "Refractive glass & specular blur",
+            summary = "Translucent glass chrome on glass-capable packs — WinUI treatment, never an AGSL shader",
+            testTag = "appearance_glass_effects_switch",
+            surface = PcNavChromeGeometry.surfaceContainerLow(colors),
+            border = PcChromeBorder(1f, PcNavChromeGeometry.withAlpha(colors.pri, 0.55f), "primary@0.55"),
+            checked = glassEffectsEnabled,
+        )
         return PcAppearanceLayoutPackSection(
             title = "Layout Pack (${PcLayoutPacks.ALL.size})",
             subtitle = "Structural geometry, framing, typography and navigation chrome — " +
                 "pairs independently with any of the ${PcPalettes.ALL.size} colour presets.",
             crtSwitchVisible = isPipBoy,
             crtSwitch = switch,
+            glassSwitchVisible = glassCapable,
+            glassSwitch = glassSwitch,
         )
     }
 

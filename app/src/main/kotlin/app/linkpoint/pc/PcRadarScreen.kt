@@ -89,7 +89,7 @@ import kotlin.math.sin
  *   (gap G351-4 — the frame/crosshair `else` branches read
  *   Android `outline`, not outlineVariant; both collapse to
  *   outv here), Color.Black -> Color.BLACK.
- * - Android `NavChrome` has 12 values; [PcNavChrome] has 10 —
+ * - Android `NavChrome` has 17 values; [PcNavChrome] has 15 —
  *   ORBITAL_HUD and COMPACT_DOCK are still unported (gap
  *   G348-1 carried into this file: their reticle branches are
  *   the Android `else -> Unit` fall-through, i.e. no reticle;

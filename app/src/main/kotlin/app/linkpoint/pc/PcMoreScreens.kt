@@ -56,7 +56,7 @@ import kotlin.math.max
  *   onSurfaceVariant -> ink2, outlineVariant -> outv (gap
  *   G352-4 — the M3 card border reads Android `outlineVariant`,
  *   not `outline`; both collapse to outv here), error -> err.
- * - Android `NavChrome` has 12 values; [PcNavChrome] has 10 —
+ * - Android `NavChrome` has 17 values; [PcNavChrome] has 15 —
  *   ORBITAL_HUD and COMPACT_DOCK are still unported (gap
  *   G348-1 carried into this file: their shape/surface/border
  *   branches are the Android `else` fall-throughs, and the

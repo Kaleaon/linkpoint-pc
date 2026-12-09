@@ -17,8 +17,8 @@ Before this work the Windows bridge had **no theme system**:
 
 Android has had the full design system since the layout-pack landing:
 
-- 51 Ktheme colour packs (`Palettes.kt`) × 12 layout packs
-  (`LayoutPacks.kt`) at Android a60b1d1c, orthogonal — geometry ⊥ colour (design §7),
+- 56 Ktheme colour packs (`Palettes.kt`) × 17 layout packs
+  (`LayoutPacks.kt`) at Android 853f4c00, orthogonal — geometry ⊥ colour (design §7),
 - live switching from the login screen **and** the viewer header
   (`AppearancePicker.kt`, a bottom sheet), plus the Settings screen,
 - persisted in Prefs under the keys `palette` / `layout`,
@@ -26,21 +26,21 @@ Android has had the full design system since the layout-pack landing:
   (`Theme.kt` + `ColorContrast.kt`): text 4.5, chrome 3.0, and the
   LCARS void rule (pure-black background, light-palette ink swap).
 
-This tree carries 34 × 10 of that 51 × 12 (see the cycle-337 note
+This tree carries 43 × 15 of that 56 × 17 (see the cycle-337 note
 below); the rest is the re-chain gap, not a design gap.
 
 ## What the Windows bridge now carries (1:1)
 
 | Piece | Android | Windows bridge now |
 |---|---|---|
-| Colour packs | 51 in `Palettes.ALL` (Android a60b1d1c) | 34 in `PcPalettes.ALL` — same keys, names, light flags, notes, and all token values verbatim |
-| Layout packs | 12 in `LayoutPacks.ALL` | 10 in `PcLayoutPacks.ALL` — same keys, names, subtitles, nav-chrome kinds, corner radii, border widths, void flag, header case, font families, spacing, letter spacing |
+| Colour packs | 56 in `Palettes.ALL` (Android 853f4c00) | 43 in `PcPalettes.ALL` — same keys, names, light flags, notes, and all token values verbatim |
+| Layout packs | 17 in `LayoutPacks.ALL` | 15 in `PcLayoutPacks.ALL` — same keys, names, subtitles, nav-chrome kinds, corner radii, border widths, void flag, header case, font families, spacing, letter spacing |
 | Palette families | 5 (`PaletteFamily`) | 5 (`PcPaletteFamily`) — same grouping rule |
 | Contrast | `ColorContrast` (Compose) | `PcColorContrast` — same WCAG math ported to `java.awt.Color` |
 | Scheme resolution | `buildLinkpointColorScheme` + extra tokens, void rule | `PcTheme.resolve` — same void rule and contrast floors |
 | Picker | Bottom sheet from login + header + Settings | `AppearancePanel` dialog from the login window's APPEARANCE button + Settings · APPEARANCE rows in the session window; live on selection, no Apply step |
 | Persistence | Prefs `palette` / `layout`, defaults `ink` / `polished` | AppConfig properties `palette` / `layout`, same defaults, unknown keys fall back the same way |
-| Tests | Android theme unit tests | `SelfTest.runThemeChecks` — key/token spot-pins against Android values, 34×10 contrast sweep, void rule, persistence round-trip |
+| Tests | Android theme unit tests | `SelfTest.runThemeChecks` — key/token spot-pins against Android values, 43×15 contrast sweep, void rule, persistence round-trip |
 
 ## Parity with other viewers
 
@@ -48,8 +48,8 @@ below); the rest is the re-chain gap, not a design gap.
   a skin/theme choice in Preferences (Firestorm: Preferences → Skins;
   the official viewer: a small set of built-in skins). Linkpoint PC
   now meets that bar — a theme picker reachable before login and
-  in-session — and exceeds it in range: 38 colour packs × 10 layout
-  packs = 380 combinations, against a handful of fixed skins, with
+  in-session — and exceeds it in range: 43 colour packs × 15 layout
+  packs = 645 combinations, against a handful of fixed skins, with
   contrast enforced rather than assumed.
 - **LCARS / Zune labelling rule (Joe, Nov 28, 2026)** holds: the
   layout pack keeps its design name "Sweep Console" with the LCARS
@@ -165,3 +165,67 @@ touch joystick, and the rest of a60b1d1c are queued follow-ups.
   colours; only UI chrome is themed.
 - No Windows run yet: proof is kotlinc compile + selftest on Linux,
   labelled UNVERIFIED-ON-WINDOWS until Joe runs the next release.
+
+## Mirror cycle 370 — 5 classic-app palettes + 5 packs + glass toggle (Android 853f4c00)
+
+Android 853f4c00 ("feat(materials): enable depth culling and correct
+sky dome clipping", v2.0.0.107) grew the theme set 51 → 56 palettes
+and 12 → 17 layout packs. This leg mirrors the theme data only —
+the materials/renderer half landed in mirror cycle 369; the
+ClassicAppShells / LiquidGlassShaders / SkinNativeControls surfaces
+and the screen deltas are design-gated and NOT implemented here
+(see winui/mirror370-windows-followup.md).
+
+- New palettes, token values verbatim from `Palettes.kt` at
+  fe51689d: winamp_classic, aero_aurora, xmb_wave, win95_classic,
+  aqua_pinstripe (23 tokens each). Families per Android's
+  `family()` at 853f4c00: winamp_classic → TERMINAL & NEON,
+  aero_aurora → CONSOLE & AMBER, xmb_wave → METAL & JEWEL,
+  win95_classic / aqua_pinstripe are light → DAYLIGHT. Bridge
+  group sizes are now 12 / 10 / 11 / 10.
+- New layout packs, geometry verbatim from `LayoutPacks.kt` at
+  fe51689d: WINAMP (key `winamp`, corners 0/1/2, border 1.5,
+  monospace, uppercase, spacing 8, letter 1.1), WIN95 (key
+  `win95`, corners 0/0/0, border 1.5, sans, spacing 8, letter
+  0.0), FRUTIGER_AERO (key `frutiger_aero`, corners 10/14/18,
+  border 1, spacing 10, letter 0.2), PSP_XMB (key `psp_xmb`,
+  corners 8/12/16, border 0.75, spacing 10, letter 0.45),
+  MAC_AQUA (key `mac_aqua`, corners 8/12/16, border 1, spacing
+  10, letter 0.15). New `PcNavChrome` values WINAMP_CLASSIC,
+  WIN95_CLASSIC, FRUTIGER_AERO, PSP_XMB, MAC_AQUA (15 total);
+  LIQUID_GLASS subtitle updated to the frosted-glass wording.
+- Glass effects: Android `Prefs.glass_effects_enabled` (default
+  true) + `LinkpointTheme.glassEffectsEnabled` land as
+  `AppConfig.glassEffectsEnabled` (persisted, default true) and
+  `PcTheme.glassEffectsActive(layout, enabled)` — the toggle gates
+  the Windows glass treatment via `PcNavChrome.supportsGlassEffects()`
+  (true for LIQUID_GLASS, FRUTIGER_AERO, MAC_AQUA, BOTTOM_DOCK,
+  PSP_XMB); AGSL shaders are Android-only and are never faked here.
+  The picker gains the GLASS ON / GLASS OFF live-preview badge and
+  the glass switch row (testTag `appearance_glass_effects_switch`),
+  and FEATURED_COMBOS grows 6 → 11 with the five classic-app
+  combos, reordered to Android's 853f4c00 list order
+  (liquid_glass_light first; metro_zune_hd omitted — its
+  `metro_zune` palette is not in the Windows tree).
+- Geometry tables (`PcNavChromeGeometry`, `PcSettingsThemeStyle`)
+  carry the 5 new chromes' branches verbatim from
+  ThemedToolChrome.kt / WorldChatBar.kt / AdaptiveSplitCockpit.kt
+  at fe51689d, under the bridge's token-collapse rules
+  (surfaceContainer → surf, surfaceContainerLow → surf, G348-2).
+  The bevel3D / frutigerAeroGloss / silk-wave / pinstripe /
+  traffic-light surface modifiers have no bridge equivalent —
+  geometry only, not shaders. The 5 new wireframe arms are not
+  modelled (Compose drawCircle / drawPath; PcWireframeOp has only
+  Rect / RoundRect / Line).
+- Re-chain note: this tree is pre-D220 (24 base palettes), so this
+  commit lands 38 → 43 palettes and 10 → 15 packs locally. On
+  re-chain the same delta lands as 45 → 50 palettes, 10 → 15 packs
+  (50 × 15 = 750 combinations). Still unported after this leg: the
+  six A2 palettes (celestial, cyberv, frost, obsidian_copper,
+  parchment, phosphor) and layout packs ORBITAL + COMPACT, plus
+  metro_zune_hd (its `metro_zune` palette is not in the Windows
+  tree).
+- Verification this cycle: Python replication of `PcTheme.resolve`
+  + every SelfTest theme assertion over the 43×15 matrix (see the
+  cycle-370 verification note in the Windows STATE.md) — no kotlinc
+  build was run (memory gate: ~1.4 GB available). UNVERIFIED-ON-WINDOWS until Joe runs it.

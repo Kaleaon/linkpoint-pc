@@ -57,13 +57,13 @@ import java.awt.Color
  *   at 0.24, fg is the accent contrast-raised to the 4.5 text
  *   floor on that bg, and the border is 1px accent@0.55 except
  *   TOP_PIVOT, which has none.
- * - Android `NavChrome` has 12 values; [PcNavChrome] has 10 —
+ * - Android `NavChrome` has 17 values; [PcNavChrome] has 15 —
  *   ORBITAL_HUD and COMPACT_DOCK packs are still unported
  *   (cycle 337 note, gap G348-1 carried). Their Android branches
  *   (listSpacing 12 / button 8 / badge 6 for COMPACT_DOCK,
  *   listSpacing 12 / button + badge pill for ORBITAL_HUD) are
  *   unreachable from this model and gain branches when the packs
- *   land.
+ *   land. PSP_XMB now carries the COMPACT_DOCK 8/6 radii (cycle 370).
  * - FORWARD/BACK: untouched by this cycle — pure style tables,
  *   no key path, no dispatch path, no input state. W/S + arrows
  *   still move only the orbit camera; avatar forward/back stays
@@ -121,31 +121,39 @@ object PcSettingsThemeStyle {
      * (Android SettingsThemeStyle.listSpacing, dp).
      * PIP_BOY joins the tight 10dp group; STARGATE_COMMAND joins
      * the 12dp group; LIQUID_GLASS + M3_EXPRESSIVE join the airy
-     * 14dp group.
+     * 14dp group. Cycle 370: WINAMP_CLASSIC + WIN95_CLASSIC join
+     * the tight 10dp group, PSP_XMB joins the 12dp group, and
+     * FRUTIGER_AERO + MAC_AQUA join the airy 14dp group.
      */
     fun listSpacingDp(layout: PcLayoutPack): Int = when (layout.navChrome) {
-        PcNavChrome.BOTTOM_TERMINAL, PcNavChrome.PIP_BOY -> 10
-        PcNavChrome.LCARS_SPLIT_FRAME, PcNavChrome.STARGATE_COMMAND -> 12
+        PcNavChrome.BOTTOM_TERMINAL, PcNavChrome.PIP_BOY,
+        PcNavChrome.WINAMP_CLASSIC, PcNavChrome.WIN95_CLASSIC -> 10
+        PcNavChrome.LCARS_SPLIT_FRAME, PcNavChrome.STARGATE_COMMAND, PcNavChrome.PSP_XMB -> 12
         PcNavChrome.BOTTOM_DOCK, PcNavChrome.BOTTOM_EDITORIAL, PcNavChrome.TOP_PIVOT,
         PcNavChrome.LIQUID_GLASS, PcNavChrome.M3_EXPRESSIVE,
+        PcNavChrome.FRUTIGER_AERO, PcNavChrome.MAC_AQUA,
         -> 14
         PcNavChrome.LEFT_RAIL -> 12
     }
 
     /**
      * Button corner shape (Android SettingsThemeStyle.buttonShape).
-     * TOP_PIVOT is a sharp rectangle; BOTTOM_DOCK reads the pack's
-     * own cornerSmall; the rest are fixed radii, LIQUID_GLASS +
-     * M3_EXPRESSIVE pills.
+     * TOP_PIVOT + WINAMP_CLASSIC + WIN95_CLASSIC are sharp rectangles;
+     * BOTTOM_DOCK reads the pack's own cornerSmall; PSP_XMB is 8;
+     * the rest are fixed radii, LIQUID_GLASS + M3_EXPRESSIVE +
+     * FRUTIGER_AERO + MAC_AQUA pills.
      */
     fun buttonShape(layout: PcLayoutPack): PcCornerRadii = when (layout.navChrome) {
-        PcNavChrome.TOP_PIVOT -> PcCornerRadii.RECTANGLE
+        PcNavChrome.TOP_PIVOT, PcNavChrome.WINAMP_CLASSIC, PcNavChrome.WIN95_CLASSIC -> PcCornerRadii.RECTANGLE
         PcNavChrome.BOTTOM_TERMINAL, PcNavChrome.PIP_BOY -> PcCornerRadii.uniform(2)
         PcNavChrome.BOTTOM_EDITORIAL -> PcCornerRadii.uniform(2)
         PcNavChrome.LEFT_RAIL, PcNavChrome.STARGATE_COMMAND -> PcCornerRadii.uniform(4)
+        PcNavChrome.PSP_XMB -> PcCornerRadii.uniform(8)
         PcNavChrome.LCARS_SPLIT_FRAME,
         PcNavChrome.LIQUID_GLASS,
         PcNavChrome.M3_EXPRESSIVE,
+        PcNavChrome.FRUTIGER_AERO,
+        PcNavChrome.MAC_AQUA,
         -> PcCornerRadii.PILL
         PcNavChrome.BOTTOM_DOCK -> PcCornerRadii.uniform(layout.cornerSmall)
     }
@@ -154,15 +162,20 @@ object PcSettingsThemeStyle {
      * Badge corner shape (Android SettingsThemeStyle.badgeShape).
      * Same pattern as [buttonShape] except BOTTOM_DOCK is a pill
      * here, not cornerSmall — the one place the two shapes differ.
+     * PSP_XMB is 6 here (8 for buttons); FRUTIGER_AERO + MAC_AQUA
+     * are pills, WINAMP_CLASSIC + WIN95_CLASSIC rectangles.
      */
     fun badgeShape(layout: PcLayoutPack): PcCornerRadii = when (layout.navChrome) {
-        PcNavChrome.TOP_PIVOT -> PcCornerRadii.RECTANGLE
+        PcNavChrome.TOP_PIVOT, PcNavChrome.WINAMP_CLASSIC, PcNavChrome.WIN95_CLASSIC -> PcCornerRadii.RECTANGLE
         PcNavChrome.BOTTOM_TERMINAL, PcNavChrome.BOTTOM_EDITORIAL, PcNavChrome.PIP_BOY -> PcCornerRadii.uniform(2)
         PcNavChrome.LEFT_RAIL, PcNavChrome.STARGATE_COMMAND -> PcCornerRadii.uniform(4)
+        PcNavChrome.PSP_XMB -> PcCornerRadii.uniform(6)
         PcNavChrome.LCARS_SPLIT_FRAME,
         PcNavChrome.BOTTOM_DOCK,
         PcNavChrome.LIQUID_GLASS,
         PcNavChrome.M3_EXPRESSIVE,
+        PcNavChrome.FRUTIGER_AERO,
+        PcNavChrome.MAC_AQUA,
         -> PcCornerRadii.PILL
     }
 

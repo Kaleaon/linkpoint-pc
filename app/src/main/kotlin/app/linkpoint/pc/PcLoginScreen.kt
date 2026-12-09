@@ -92,8 +92,8 @@ enum class PcLoginHeaderKind {
  * BOTTOM_TERMINAL, LCARS_SPLIT_FRAME, TOP_PIVOT, LEFT_RAIL,
  * BOTTOM_EDITORIAL) have NO record — they keep the existing
  * LOGIN · 4010 title bar, exactly as Android's `else -> Unit`
- * keeps theirs. Android NavChrome has 12 values; PcNavChrome has
- * 10 — ORBITAL_HUD and COMPACT_DOCK are still unported (cycle 337
+ * keeps theirs. Android NavChrome has 17 values; PcNavChrome has
+ * 15 — ORBITAL_HUD and COMPACT_DOCK are still unported (cycle 337
  * note, gap G348-1); their Android header arms are unreachable
  * from this model.
  */

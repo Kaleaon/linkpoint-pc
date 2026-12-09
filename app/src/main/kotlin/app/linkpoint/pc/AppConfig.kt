@@ -210,6 +210,15 @@ data class AppConfig(
     // the host boolean behind the Pip-Boy overlay gate. Closes
     // gap G350-4 (no AppConfig key until this leg).
     val crtEffectsEnabled: Boolean = true,
+    // Refractive glass & specular blur (Android Prefs
+    // "glass_effects_enabled", default true — mirror cycle 370):
+    // the host boolean behind the glass treatment gate
+    // (PcTheme.glassEffectsActive). AGSL shaders are Android-only;
+    // on Windows the toggle gates the WinUI translucent-chrome
+    // treatment and never fakes an AGSL shader. An explicitly
+    // stored "false" is honoured forever; only a missing key
+    // defaults to glass on.
+    val glassEffectsEnabled: Boolean = true,
     // Docked layout (desktop overhaul O2, scope §4 item 2): the
     // session window's docked (docked-panels) shape vs the tabbed
     // shape. Default ON since the 2026-12-04 modernization programme
@@ -375,6 +384,12 @@ data class AppConfig(
     fun withCrtEffectsEnabled(enabled: Boolean): AppConfig =
         copy(crtEffectsEnabled = enabled)
 
+    /** Glass toggle (mirror cycle 370): the Appearance-panel switch
+     * row writes through here (copy + save), mirroring Android
+     * ViewerHost.setGlassEffectsEnabled (prefs write + StateFlow update). */
+    fun withGlassEffectsEnabled(enabled: Boolean): AppConfig =
+        copy(glassEffectsEnabled = enabled)
+
     /** The core's [AnimeshSettings] for this account's stored values. */
     fun toAnimeshSettings(): AnimeshSettings = AnimeshSettings(
         allowLeftClick = animeshAllowLeftClick,
@@ -537,6 +552,7 @@ data class AppConfig(
         p.setProperty("palette", paletteKey)
         p.setProperty("layout", layoutKey)
         p.setProperty("crt_effects_enabled", crtEffectsEnabled.toString())
+        p.setProperty("glass_effects_enabled", glassEffectsEnabled.toString())
         p.setProperty("layout.docked.enabled", dockedLayoutEnabled.toString())
         // Saved login profiles (O3 spec §6): flat indexed keys.
         p.setProperty("layout.login.profiles", loginProfiles.size.toString())
@@ -659,6 +675,7 @@ data class AppConfig(
             paletteKey = PcPalettes.byKey(p.getProperty("palette", "ink")).key,
             layoutKey = PcLayoutPacks.byKey(p.getProperty("layout", "polished")).key,
             crtEffectsEnabled = p.getProperty("crt_effects_enabled", "true") != "false",
+            glassEffectsEnabled = p.getProperty("glass_effects_enabled", "true") != "false",
             dockedLayoutEnabled = p.getProperty("layout.docked.enabled", "true") != "false",
             // Saved login profiles (O3 spec §6, fail-open V-O3-5):
             // a blank name drops the entry, an unknown grid key loads

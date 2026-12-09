@@ -27,12 +27,11 @@ import kotlin.math.pow
  * Swing look-and-feel, two hard-coded chat colours, and a disabled
  * "High contrast theme" checkbox whose note said no Ktheme variant
  * was minted. Android (Linkpoint-Android) has had the full system
- * since the layout-pack landing; the bridge carries 45 colour
- * packs \u00d7 10 layout packs (24 base + 11 D220 cycle-234 + 10
- * cycle-337 newcomers), orthogonal, switchable live from the login
- * screen and the viewer header, persisted, with WCAG contrast
- * enforcement. The six A2 packs (celestial, cyberv, frost,
- * obsidian_copper, parchment, phosphor) are not yet ported.
+ * since the layout-pack landing: 56 Ktheme colour packs \u00d7 17 layout packs at 853f4c00, orthogonal,
+ * switchable live from the login screen and the viewer header,
+ * persisted, with WCAG contrast enforcement. The bridge carries
+ * 50 \u00d7 15 of them (43 local + 7 D220 remote-only keys joined
+ * on the Dec 11, 2026 re-chain) (see the cycle-370 note above).
  *
  * Mirror cycle 337 (Android a60b1d1c) added the 10 newest packs and
  * the 4 newest layout packs below; cycle 355 adds the 4 featured-combo
@@ -40,22 +39,32 @@ import kotlin.math.pow
  * liquid_glass). All four already exist on remote pc main with identical
  * values (verified via the GitHub API read of head 9637acf8 this cycle),
  * so on re-chain this local add dedupes against the remote copy — no
- * value conflict. This tree is pre-D220 (24 base palettes); remote pc
+ * value conflict. Mirror cycle 370 (Android 853f4c00, 2.0.5 landing)
+ * adds the 5 classic-app palettes (winamp_classic, aero_aurora,
+ * xmb_wave, win95_classic, aqua_pinstripe) and the 5 classic-app
+ * layout packs (WINAMP, WIN95, FRUTIGER_AERO, PSP_XMB, MAC_AQUA)
+ * below, plus the supportsGlassEffects() predicate and the
+ * glassEffectsEnabled toggle (AppConfig, default true). This tree is pre-D220 (24 base palettes); remote pc
  * main carries 35 (24 + 11: cobalt, gold, lcars_tng, metro_cyan,
  * metro_zune, stargate_atlantis, stargate_sg1, material_design,
  * material_design_dark, liquid_glass, liquid_glass_dark — head 9637acf8),
- * so on re-chain this lands as 45 \u00d7 10 (38 local + the 7 remote-only
+ * so on re-chain this lands as 50 \u00d7 15 (43 local + the 7 remote-only
  * keys). The six A2 packs (celestial, cyberv, frost, obsidian_copper,
  * parchment, phosphor) and layout packs ORBITAL + COMPACT are still
  * unported.
  *
  * This file ports that system to Swing, token for token:
  *  - [PcPalettes.ALL] is the Android `Palettes.ALL` list verbatim —
- *    same 45 keys here (24 base + 11 D220 + the 10 cycle-337 newcomers below),
- *    names, light flags, notes and token values; D220's 11 joined on the Dec 11, 2026 re-chain.
- *  - [PcLayoutPacks.ALL] mirrors Android `LayoutPacks.ALL` — same 10
- *    keys (6 base + PIP_BOY / STARGATE / LIQUID_GLASS / M3_EXPRESSIVE),
- *    names, subtitles, nav-chrome kinds, corner radii, border
+ *    same 50 keys here (24 base + 11 D220 + the 10 cycle-337 newcomers
+ *    + the 5 cycle-370 classic-app palettes below; cycle-355's 4
+ *    deduped against D220), names, light flags, notes and token
+ *    values; the 7 remote-only D220 keys joined on re-chain. The 6 A2 packs
+ *    (celestial, cyberv, frost, obsidian_copper, parchment, phosphor)
+ *    are still unported — 56 on Android, 43 here, 50 on re-chain.
+ *  - [PcLayoutPacks.ALL] mirrors Android `LayoutPacks.ALL` — same 15
+ *    keys (6 base + PIP_BOY / STARGATE / LIQUID_GLASS / M3_EXPRESSIVE
+ *    + the 5 cycle-370 classic-app packs WINAMP / WIN95 / FRUTIGER_AERO
+ *    / PSP_XMB / MAC_AQUA), names, subtitles, nav-chrome kinds, corner radii, border
  *    widths (Float — PIP_BOY 1.5 and STARGATE 1.25 are fractional),
  *    void-background flag, header case, font families,
  *    spacing units and header letter spacing. ORBITAL + COMPACT are
@@ -135,12 +144,31 @@ p("cobalt", "Linkpoint Cobalt", false, "linkpoint-cobalt, deep cobalt blue metal
         p("stargate_destiny", "Stargate Destiny", false, "stargate-destiny, weathered Ancient hull bronze and starlight cyan", "bg" to 0xFF0A0E14, "surf" to 0xFF131A24, "surf2" to 0xFF222E3D, "ink" to 0xFFEDF3FA, "ink2" to 0xFFB3C2D4, "pri" to 0xFFE0B46C, "onpri" to 0xFF0A0E14, "priC" to 0xFF6B4F24, "onpriC" to 0xFFFFF5E6, "sec" to 0xFF74D4F0, "onsec" to 0xFF0A0E14, "sec2" to 0xFFD99A6C, "bdg" to 0xFF74D4F0, "onbdg" to 0xFF0A0E14, "info" to 0xFF74D4F0, "outv" to 0xFF42556B, "ok" to 0xFF7BD9A8, "err" to 0xFFFF7575, "warn" to 0xFFF2BE63, "sky1" to 0xFF1F2D40, "sky2" to 0xFF101824, "gnd" to 0xFF141D29, "gnd2" to 0xFF0A0E14),
         p("pipboy_manual", "Pip-Boy Field Manual", true, "pipboy-manual, vintage technical blueprint cream with forest phosphor ink", "bg" to 0xFFF5F2E6, "surf" to 0xFFFCFBF5, "surf2" to 0xFFE6E2CE, "ink" to 0xFF1B2B20, "ink2" to 0xFF44594B, "pri" to 0xFF166B3B, "onpri" to 0xFFFFFFFF, "priC" to 0xFFC5E8D2, "onpriC" to 0xFF102B1B, "sec" to 0xFF1F688A, "onsec" to 0xFFFFFFFF, "sec2" to 0xFF8A5A12, "bdg" to 0xFF1F688A, "onbdg" to 0xFFFFFFFF, "info" to 0xFF1F688A, "outv" to 0xFFB8B39C, "ok" to 0xFF166B3B, "err" to 0xFFB81D24, "warn" to 0xFF8A5600, "sky1" to 0xFFD9D5C0, "sky2" to 0xFFEDEAD9, "gnd" to 0xFFE2DEC9, "gnd2" to 0xFFD1CCB4),
         p("liquid_sky", "Liquid Sky Daylight", true, "liquid-sky, luminous translucent daylight azure on crisp alabaster", "bg" to 0xFFF2F7FC, "surf" to 0xFFFFFFFF, "surf2" to 0xFFE2ECF7, "ink" to 0xFF10243B, "ink2" to 0xFF3E5570, "pri" to 0xFF0E66D4, "onpri" to 0xFFFFFFFF, "priC" to 0xFFD4E7FF, "onpriC" to 0xFF0B2547, "sec" to 0xFF147A74, "onsec" to 0xFFFFFFFF, "sec2" to 0xFF8F4A9E, "bdg" to 0xFF0E66D4, "onbdg" to 0xFFFFFFFF, "info" to 0xFF147A74, "outv" to 0xFFB4C6D9, "ok" to 0xFF147A58, "err" to 0xFFC41E3A, "warn" to 0xFF8C5300, "sky1" to 0xFFC7DEF5, "sky2" to 0xFFE8F2FC, "gnd" to 0xFFDEEBF7, "gnd2" to 0xFFC7DBED),
+        p("winamp_classic", "Winamp Classic LED", false, "winamp-classic, brushed gunmetal bevels with iconic neon green LED readout and EQ peaks", "bg" to 0xFF0B0E12, "surf" to 0xFF1A1F29, "surf2" to 0xFF28303E, "ink" to 0xFFE8FFF0, "ink2" to 0xFFA9C7B6, "pri" to 0xFF42FF68, "onpri" to 0xFF07140A, "priC" to 0xFF1A572A, "onpriC" to 0xFFE8FFF0, "sec" to 0xFF6EC6FF, "onsec" to 0xFF07121C, "sec2" to 0xFFFFC857, "bdg" to 0xFF6EC6FF, "onbdg" to 0xFF07121C, "info" to 0xFF6EC6FF, "outv" to 0xFF53637D, "ok" to 0xFF42FF68, "err" to 0xFFFF6B72, "warn" to 0xFFFFC857, "sky1" to 0xFF1E2B3D, "sky2" to 0xFF111822, "gnd" to 0xFF151C26, "gnd2" to 0xFF0B0E12),
+        p("aero_aurora", "Aero Aurora Glass", false, "aero-aurora, luminous Vista/7 aurora cyan and spring-leaf highlights over midnight glass", "bg" to 0xFF071522, "surf" to 0xFF0F2438, "surf2" to 0xFF193752, "ink" to 0xFFEAF8FF, "ink2" to 0xFFA7CFE6, "pri" to 0xFF56DCFF, "onpri" to 0xFF041420, "priC" to 0xFF135578, "onpriC" to 0xFFEAF8FF, "sec" to 0xFF6CEB9B, "onsec" to 0xFF051A0F, "sec2" to 0xFFFFD166, "bdg" to 0xFF56DCFF, "onbdg" to 0xFF041420, "info" to 0xFF56DCFF, "outv" to 0xFF3F6E91, "ok" to 0xFF6CEB9B, "err" to 0xFFFF7582, "warn" to 0xFFFFD166, "sky1" to 0xFF134E6F, "sky2" to 0xFF09253B, "gnd" to 0xFF0C2A40, "gnd2" to 0xFF071522),
+        p("xmb_wave", "XMB Midnight Wave", false, "xmb-wave, serene PlayStation obsidian-indigo silk waves with ice-cyan and violet luminance", "bg" to 0xFF0B1121, "surf" to 0xFF131D36, "surf2" to 0xFF1F2E52, "ink" to 0xFFF0F5FF, "ink2" to 0xFFB3C3E6, "pri" to 0xFF7FD4FF, "onpri" to 0xFF081426, "priC" to 0xFF1D4D7A, "onpriC" to 0xFFF0F5FF, "sec" to 0xFFC0B0FF, "onsec" to 0xFF110D26, "sec2" to 0xFF6CE6B8, "bdg" to 0xFF7FD4FF, "onbdg" to 0xFF081426, "info" to 0xFF7FD4FF, "outv" to 0xFF49608F, "ok" to 0xFF6CE6B8, "err" to 0xFFFF7A8C, "warn" to 0xFFFFD275, "sky1" to 0xFF1F386E, "sky2" to 0xFF101C3B, "gnd" to 0xFF142140, "gnd2" to 0xFF0B1121),
+        p("win95_classic", "Windows 95 Classic", true, "win95-classic, authentic 3D beveled desktop silver, royal navy titlebar, and classic teal", "bg" to 0xFFDCE0E4, "surf" to 0xFFEAECEF, "surf2" to 0xFFC9CFD6, "ink" to 0xFF0B0E12, "ink2" to 0xFF333942, "pri" to 0xFF0B2C8A, "onpri" to 0xFFFFFFFF, "priC" to 0xFFC8D6F5, "onpriC" to 0xFF071A52, "sec" to 0xFF005C61, "onsec" to 0xFFFFFFFF, "sec2" to 0xFF7A4400, "bdg" to 0xFF0B2C8A, "onbdg" to 0xFFFFFFFF, "info" to 0xFF005C61, "outv" to 0xFF68707A, "ok" to 0xFF0F6636, "err" to 0xFFAD1622, "warn" to 0xFF7A4400, "sky1" to 0xFF287D7D, "sky2" to 0xFF195E5E, "gnd" to 0xFFD2D7DC, "gnd2" to 0xFFB8BFC7),
+        p("aqua_pinstripe", "Mac OS Aqua Pinstripe", true, "aqua-pinstripe, OS X brushed porcelain pinstripe chrome with sapphire liquid-gel buttons", "bg" to 0xFFEDF1F7, "surf" to 0xFFF8FAFD, "surf2" to 0xFFDEE5F0, "ink" to 0xFF141B26, "ink2" to 0xFF3E4B5E, "pri" to 0xFF095CC2, "onpri" to 0xFFFFFFFF, "priC" to 0xFFD1E5FF, "onpriC" to 0xFF092347, "sec" to 0xFF3E5673, "onsec" to 0xFFFFFFFF, "sec2" to 0xFF13706B, "bdg" to 0xFF095CC2, "onbdg" to 0xFFFFFFFF, "info" to 0xFF13706B, "outv" to 0xFF7D8C9F, "ok" to 0xFF126E44, "err" to 0xFFB81D2B, "warn" to 0xFF8C4E00, "sky1" to 0xFFC4DCF7, "sky2" to 0xFFE3EEF9, "gnd" to 0xFFE2E8F0, "gnd2" to 0xFFCED7E3),
     )
 
     fun byKey(key: String?): PcPaletteDef = ALL.firstOrNull { it.key == key } ?: ALL.first()
 }
 
-enum class PcNavChrome { BOTTOM_DOCK, BOTTOM_TERMINAL, LCARS_SPLIT_FRAME, TOP_PIVOT, LEFT_RAIL, BOTTOM_EDITORIAL, PIP_BOY, STARGATE_COMMAND, LIQUID_GLASS, M3_EXPRESSIVE }
+enum class PcNavChrome { BOTTOM_DOCK, BOTTOM_TERMINAL, LCARS_SPLIT_FRAME, TOP_PIVOT, LEFT_RAIL, BOTTOM_EDITORIAL, PIP_BOY, STARGATE_COMMAND, LIQUID_GLASS, M3_EXPRESSIVE, WINAMP_CLASSIC, WIN95_CLASSIC, FRUTIGER_AERO, PSP_XMB, MAC_AQUA }
+
+/**
+ * True when this nav chrome uses frosted backdrop blur, refractive glass, or animated glass atmosphere
+ * (Android NavChrome.supportsGlassEffects(), 853f4c00). On Windows the toggle gates the WinUI glass
+ * treatment (translucent Acrylic/Mica-style chrome); AGSL shaders are Android-only and are never
+ * faked here. ORBITAL_HUD joins when that pack lands (not yet in PcNavChrome).
+ */
+fun PcNavChrome.supportsGlassEffects(): Boolean = this in setOf(
+    PcNavChrome.LIQUID_GLASS,
+    PcNavChrome.FRUTIGER_AERO,
+    PcNavChrome.MAC_AQUA,
+    PcNavChrome.BOTTOM_DOCK,
+    PcNavChrome.PSP_XMB,
+)
 
 data class PcLayoutPack(
     val key: String,
@@ -177,12 +205,29 @@ object PcLayoutPacks {
         PcNavChrome.PIP_BOY, 2, 3, 4, 1.5f, false, true, Font.MONOSPACED, Font.MONOSPACED, 8, 1.3f)
     val STARGATE = PcLayoutPack("stargate", "Stargate Command", "7-chevron telemetry strip, angular frames & tactical dock",
         PcNavChrome.STARGATE_COMMAND, 4, 6, 10, 1.25f, false, true, Font.SANS_SERIF, Font.SANS_SERIF, 10, 1.4f)
-    val LIQUID_GLASS = PcLayoutPack("liquid_glass", "Liquid Glass", "Frosted floating capsule dock, specular rims & airy depth",
+    val LIQUID_GLASS = PcLayoutPack("liquid_glass", "Liquid Glass", "Frosted refractive AGSL glass capsules, specular rims & HUD lenses",
         PcNavChrome.LIQUID_GLASS, 16, 22, 28, 1f, false, false, Font.SANS_SERIF, Font.SANS_SERIF, 12, 0.15f)
     val M3_EXPRESSIVE = PcLayoutPack("m3_expressive", "Material 3 Expressive", "Bold pill indicators, expressive type & tactile M3 depth",
         PcNavChrome.M3_EXPRESSIVE, 12, 20, 28, 1f, false, false, Font.SANS_SERIF, Font.SANS_SERIF, 12, 0.1f)
 
-    val ALL: List<PcLayoutPack> = listOf(POLISHED, TERMINAL, LCARS, METRO, RULE_RAIL, PRESS, PIP_BOY, STARGATE, LIQUID_GLASS, M3_EXPRESSIVE)
+    // Mirror cycle 370 (Android 853f4c00, LayoutPacks.kt blob at fe51689d):
+    // the 5 classic-app packs, geometry verbatim from Android, in Android
+    // list order (WINAMP 13, WIN95 14, FRUTIGER_AERO 15, PSP_XMB 16,
+    // MAC_AQUA 17). Corners are Ints (all whole numbers here); the
+    // fractional borders ride PcLayoutPack.borderWidth (Float — WINAMP
+    // and WIN95 1.5, PSP_XMB 0.75).
+    val WINAMP = PcLayoutPack("winamp", "Winamp Classic", "3D beveled gunmetal chassis, LED spectrum EQ & transport dock",
+        PcNavChrome.WINAMP_CLASSIC, 0, 1, 2, 1.5f, false, true, Font.MONOSPACED, Font.MONOSPACED, 8, 1.1f)
+    val WIN95 = PcLayoutPack("win95", "Windows 95", "Chiseled 3D beveled frames, classic titlebars & Start taskbar",
+        PcNavChrome.WIN95_CLASSIC, 0, 0, 0, 1.5f, false, false, Font.SANS_SERIF, Font.SANS_SERIF, 8, 0.0f)
+    val FRUTIGER_AERO = PcLayoutPack("frutiger_aero", "Frutiger Aero", "Glossy wet-glass sheen, aurora glow & Vista/7 luminous dock",
+        PcNavChrome.FRUTIGER_AERO, 10, 14, 18, 1f, false, false, Font.SANS_SERIF, Font.SANS_SERIF, 10, 0.2f)
+    val PSP_XMB = PcLayoutPack("psp_xmb", "PSP XMB", "Cross-Media icon bar floating over animated silk wave ribbons",
+        PcNavChrome.PSP_XMB, 8, 12, 16, 0.75f, false, false, Font.SANS_SERIF, Font.SANS_SERIF, 10, 0.45f)
+    val MAC_AQUA = PcLayoutPack("mac_aqua", "Mac OS Aqua", "Brushed pinstripe chrome, traffic-light gels & floating glass dock",
+        PcNavChrome.MAC_AQUA, 8, 12, 16, 1f, false, false, Font.SANS_SERIF, Font.SANS_SERIF, 10, 0.15f)
+
+    val ALL: List<PcLayoutPack> = listOf(POLISHED, TERMINAL, LCARS, METRO, RULE_RAIL, PRESS, PIP_BOY, STARGATE, LIQUID_GLASS, M3_EXPRESSIVE, WINAMP, WIN95, FRUTIGER_AERO, PSP_XMB, MAC_AQUA)
     val DEFAULT: PcLayoutPack = POLISHED
     fun byKey(key: String?): PcLayoutPack = ALL.firstOrNull { it.key == key } ?: DEFAULT
 }
@@ -203,8 +248,8 @@ enum class PcPaletteFamily(val label: String) {
 // light newcomers reach DAYLIGHT via the light rule.
 fun PcPaletteDef.family(): PcPaletteFamily = when {
     light -> PcPaletteFamily.DAYLIGHT
-    key in setOf("ink", "metro", "noir", "aurora", "slatec", "cyber_ice", "pipboy_green", "pipboy_blue", "pipboy_white", "synthwave", "metro_cyan", "metro_zune", "material_design_dark", "liquid_glass_dark") -> PcPaletteFamily.TERMINAL_NEON
-    key in setOf("lcars", "amber", "crimson", "lcars_picard", "pipboy_amber", "stargate_destiny", "lcars_tng", "stargate_atlantis", "stargate_sg1", "forest", "royalb") -> PcPaletteFamily.CONSOLE_AMBER
+    key in setOf("ink", "metro", "noir", "aurora", "slatec", "cyber_ice", "pipboy_green", "pipboy_blue", "pipboy_white", "synthwave", "metro_cyan", "metro_zune", "material_design_dark", "liquid_glass_dark", "winamp_classic") -> PcPaletteFamily.TERMINAL_NEON
+    key in setOf("lcars", "amber", "crimson", "lcars_picard", "pipboy_amber", "stargate_destiny", "lcars_tng", "stargate_atlantis", "stargate_sg1", "forest", "royalb", "aero_aurora") -> PcPaletteFamily.CONSOLE_AMBER
     else -> PcPaletteFamily.METAL_JEWEL
 }
 
@@ -468,6 +513,17 @@ object PcTheme {
 
     /** Header text in the pack's case (Android: uppercaseHeaders). */
     fun headerText(text: String): String = if (layout.uppercaseHeaders) text.uppercase() else text
+
+    /**
+     * Whether the Windows glass treatment is active for [layout] under the
+     * persisted [AppConfig.glassEffectsEnabled] toggle. Mirrors Android's
+     * `NavChrome.supportsGlassEffects()` gate on `LocalGlassEffectsEnabled`:
+     * the toggle gates the treatment, and only glass-capable packs get it.
+     * AGSL shaders are Android-only — this never fakes one; the WinUI 3
+     * shell renders the treatment with its own translucent chrome.
+     */
+    fun glassEffectsActive(layout: PcLayoutPack, glassEffectsEnabled: Boolean): Boolean =
+        glassEffectsEnabled && layout.navChrome.supportsGlassEffects()
 
     /**
      * Select a palette \u00d7 layout, set UIManager defaults for windows

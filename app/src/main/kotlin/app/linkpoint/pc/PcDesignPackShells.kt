@@ -66,12 +66,15 @@ import java.awt.Color
  *   sec2 (the same tertiary substitution PcPresetGroupStyle.accent
  *   uses), onSurface -> ink, onSurfaceVariant -> ink2,
  *   outlineVariant -> outv, error -> err.
- * - Android `NavChrome` has 12 values; [PcNavChrome] has 10 —
+ * - Android `NavChrome` has 17 values; [PcNavChrome] has 15 —
  *   ORBITAL_HUD and COMPACT_DOCK are still unported (gap G348-1
  *   carried). The 4 new shells map 1:1 onto the 4 new PcNavChrome
- *   values; the other 6 PcNavChrome values resolve to null here —
+ *   values; the other 11 PcNavChrome values resolve to null here —
  *   their shells were modelled in earlier cycles (PcNavChromeGeometry
- *   / PcWorldChrome), not in this file.
+ *   / PcWorldChrome), not in this file. The 5 cycle-370 chromes
+ *   (WINAMP_CLASSIC, WIN95_CLASSIC, FRUTIGER_AERO, PSP_XMB,
+ *   MAC_AQUA) also resolve to null — their shells are the
+ *   design-gated ClassicAppShells, not modelled here.
  * - Android `Tab` has 6 entries (CHAT / PEOPLE / RADAR / MAP /
  *   WORLD / MORE); the bridge session window has its own tab set
  *   (Swing JTabbedPane, string tabs), so [PcDesignPackTab] is the
@@ -214,9 +217,11 @@ object PcDesignPackShells {
     /**
      * The Root.kt 4-shell dispatch (Main, after the 8 pre-existing
      * shell branches): the 4 new packs resolve to their shells, the
-     * other 6 PcNavChrome values resolve to null (their shells were
-     * modelled in earlier cycles). Android NavChrome has 12 values;
-     * ORBITAL_HUD + COMPACT_DOCK have no PcNavChrome value (G348-1).
+     * other 11 PcNavChrome values resolve to null (their shells were
+     * modelled in earlier cycles, or — for the 5 cycle-370 chromes —
+     * are the design-gated ClassicAppShells). Android NavChrome has
+     * 17 values; ORBITAL_HUD + COMPACT_DOCK have no PcNavChrome
+     * value (G348-1).
      */
     fun shellFor(chrome: PcNavChrome): PcDesignPackShell? = when (chrome) {
         PcNavChrome.PIP_BOY -> PcDesignPackShell.PIP_BOY
@@ -228,7 +233,15 @@ object PcDesignPackShells {
         PcNavChrome.LCARS_SPLIT_FRAME,
         PcNavChrome.TOP_PIVOT,
         PcNavChrome.LEFT_RAIL,
-        PcNavChrome.BOTTOM_EDITORIAL -> null
+        PcNavChrome.BOTTOM_EDITORIAL,
+        // Cycle 370: the 5 classic-app chromes resolve to null — their
+        // shells are the design-gated ClassicAppShells (no design
+        // contract yet), not modelled here.
+        PcNavChrome.WINAMP_CLASSIC,
+        PcNavChrome.WIN95_CLASSIC,
+        PcNavChrome.FRUTIGER_AERO,
+        PcNavChrome.PSP_XMB,
+        PcNavChrome.MAC_AQUA -> null
     }
 
     /** The full dispatch mount for a chrome, or null when it is not a design-pack shell. */

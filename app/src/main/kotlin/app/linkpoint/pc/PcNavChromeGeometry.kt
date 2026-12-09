@@ -64,11 +64,18 @@ import kotlin.math.roundToInt
  *   function that reads surfaceContainerLow goes through
  *   [surfaceContainerLow], so the mapping lives in exactly one
  *   place and a future 4-token scheme fixes it everywhere.
- * - Android `NavChrome` has 12 values; [PcNavChrome] has 10 —
+ * - Android `NavChrome` has 17 values; [PcNavChrome] has 15 —
  *   ORBITAL_HUD and COMPACT_DOCK packs are still unported
  *   (cycle 337 note). Their Android branches are unreachable
  *   from this model and are recorded as gap G348-1; when those
  *   packs land, each function below gains the two branches.
+ * - Mirror cycle 370 (Android 853f4c00, 2.0.5 landing) adds the
+ *   5 classic-app chromes' branches below, values verbatim from
+ *   ThemedToolChrome.kt / WorldChatBar.kt / AdaptiveSplitCockpit.kt
+ *   at fe51689d. The bevel3D / frutigerAeroGloss / silk-wave /
+ *   pinstripe / traffic-light surface modifiers have no bridge
+ *   equivalent — the geometry tables carry the values, not the
+ *   shaders.
  * - FORWARD/BACK: untouched by this cycle — W/S + arrows still
  *   move only the orbit camera; avatar forward/back stays
  *   joystick-only. The keyboard→avatar mount is still the open
@@ -131,6 +138,12 @@ enum class PcPanelHeaderVariant {
     STARGATE_CHEVRON,
     /** Rounded elevated card with crisp header. */
     POLISHED_CARD,
+    /** Grooved metallic mini titlebar + sunken dark chassis (WINAMP_CLASSIC). */
+    WINAMP_TITLEBAR,
+    /** Vibrant accent titlebar + classic 3D raised square close button (WIN95_CLASSIC). */
+    WIN95_TITLEBAR,
+    /** Brushed pinstripe titlebar + left traffic-light orbs (MAC_AQUA; orbs have no bridge equivalent yet). */
+    MAC_AQUA_PINSTRIPE,
 }
 
 /** Title case a header renders in. */
@@ -160,6 +173,10 @@ enum class PcAccentBarKind {
     ORBITAL_DOT,
     /** Vertical rule at the panel's left edge (LEFT_RAIL, 3 px wide). */
     LEFT_RULE,
+    /** Horizontal bar before the title (WINAMP_CLASSIC, 12x4 px). */
+    LEADING_BAR,
+    /** Small accent dot before the title (PSP_XMB, 8x8 px). */
+    LEADING_DOT,
 }
 
 /** The header contract for one chrome: variant + title + accent bar + divider. */
@@ -182,12 +199,16 @@ data class PcPanelHeaderChrome(
 
 /** The section-divider marker ThemedSectionTitle draws for this chrome. */
 enum class PcSectionTitleMarker {
-    /** No marker — plain title (all 4 new packs land here). */
+    /** No marker — plain title (the a60b1d1c packs + FRUTIGER_AERO + MAC_AQUA land here). */
     NONE,
     /** LCARS 18x8 secondary pill before the title. */
     LCARS_PILL,
     /** ORBITAL_HUD 10x10 primary dot before the title. */
     ORBITAL_DOT,
+    /** PSP_XMB 8x8 primary dot before the title. */
+    PSP_DOT,
+    /** WINAMP_CLASSIC 6px primary dot before the title. */
+    WINAMP_DOT,
     /** LEFT_RAIL 3x14 primary rule before the title. */
     LEFT_RULE,
     /** BOTTOM_TERMINAL ">" prompt glyph before the title. */
@@ -243,7 +264,8 @@ object PcNavChromeGeometry {
         accent: Color,
         colors: PcThemeColors,
     ): Pair<Color, Color> = when (navChrome) {
-        PcNavChrome.LCARS_SPLIT_FRAME -> {
+        PcNavChrome.LCARS_SPLIT_FRAME, PcNavChrome.WIN95_CLASSIC -> {
+            // 853f4c00: WIN95 joins LCARS — the vibrant accent titlebar.
             val bg = withAlpha(accent, 1f)
             activeAccentForeground(bg, colors) to bg
         }
@@ -251,19 +273,31 @@ object PcNavChromeGeometry {
             val bg = PcColorContrast.blend(colors.bg, accent, 0.14f)
             PcColorContrast.ensureMinContrast(accent, bg, PcColorContrast.WCAG_AA_TEXT) to bg
         }
+        PcNavChrome.WINAMP_CLASSIC -> {
+            // 853f4c00: Android blends surfaceContainerHighest; the bridge has no
+            // highest-container token, so surf2 stands in (same collapse family as G348-2).
+            val bg = PcColorContrast.blend(colors.surf2, accent, 0.12f)
+            PcColorContrast.ensureMinContrast(accent, bg, PcColorContrast.WCAG_AA_TEXT) to bg
+        }
         PcNavChrome.STARGATE_COMMAND -> {
             val bg = PcColorContrast.blend(surfaceContainerLow(colors), accent, 0.14f)
             PcColorContrast.ensureMinContrast(accent, bg, PcColorContrast.WCAG_AA_TEXT) to bg
         }
-        PcNavChrome.LIQUID_GLASS -> {
-            // Android groups ORBITAL_HUD + LIQUID_GLASS here (0.10
-            // blend of surfaceContainerHigh); ORBITAL_HUD has no
-            // Windows pack (gap G348-1), so only LIQUID_GLASS lands.
+        PcNavChrome.LIQUID_GLASS, PcNavChrome.FRUTIGER_AERO -> {
+            // Android groups ORBITAL_HUD + LIQUID_GLASS + FRUTIGER_AERO here (0.10
+            // blend of surfaceContainerHigh); ORBITAL_HUD has no Windows pack
+            // (gap G348-1), so only LIQUID_GLASS + FRUTIGER_AERO land.
             val bg = PcColorContrast.blend(colors.surf2, accent, 0.10f)
             PcColorContrast.ensureMinContrast(colors.ink, bg, PcColorContrast.WCAG_AA_TEXT) to bg
         }
-        PcNavChrome.M3_EXPRESSIVE -> {
+        PcNavChrome.M3_EXPRESSIVE, PcNavChrome.MAC_AQUA -> {
+            // 853f4c00: MAC_AQUA joins M3_EXPRESSIVE on surfaceContainerHigh.
             val bg = colors.surf2
+            PcColorContrast.ensureMinContrast(colors.ink, bg, PcColorContrast.WCAG_AA_TEXT) to bg
+        }
+        PcNavChrome.PSP_XMB -> {
+            // 853f4c00: surfaceContainerLow (collapsed to surf, G348-2).
+            val bg = surfaceContainerLow(colors)
             PcColorContrast.ensureMinContrast(colors.ink, bg, PcColorContrast.WCAG_AA_TEXT) to bg
         }
         PcNavChrome.TOP_PIVOT -> {
@@ -391,6 +425,67 @@ object PcNavChromeGeometry {
             dividerThicknessPx = 1f,
             dividerAccentAlpha = 0.45f,
         )
+        PcNavChrome.WINAMP_CLASSIC -> PcPanelHeaderChrome(
+            variant = PcPanelHeaderVariant.WINAMP_TITLEBAR,
+            titleCase = PcTitleCase.UPPER,
+            // 853f4c00: Black-weight title — the bridge has no Black weight,
+            // so bold is the closest rendering.
+            titleBold = true,
+            titleLetterSpacingSp = 1.2f,
+            accentBar = PcHeaderAccentBar(PcAccentBarKind.LEADING_BAR, widthPx = 12, heightPx = 4),
+            headerBandAccentAlpha = null,
+            dividerThicknessPx = 1f,
+            dividerAccentAlpha = null,
+        )
+        PcNavChrome.WIN95_CLASSIC -> PcPanelHeaderChrome(
+            variant = PcPanelHeaderVariant.WIN95_TITLEBAR,
+            titleCase = PcTitleCase.AS_IS,
+            titleBold = true,
+            titleLetterSpacingSp = null,
+            accentBar = null,
+            // The whole title row is the accent fill (band alpha 1f, as
+            // LCARS); the close button is a 3D raised square (no bridge field).
+            headerBandAccentAlpha = 1f,
+            dividerThicknessPx = null,
+            dividerAccentAlpha = null,
+        )
+        PcNavChrome.MAC_AQUA -> PcPanelHeaderChrome(
+            variant = PcPanelHeaderVariant.MAC_AQUA_PINSTRIPE,
+            titleCase = PcTitleCase.AS_IS,
+            // 853f4c00: SemiBold title — the bridge has no SemiBold weight,
+            // so bold is the closest rendering. The traffic-light orbs have
+            // no bridge equivalent (Compose MacAquaTrafficLights); the
+            // divider is outlineVariant at 0.65 alpha on Android, carried
+            // here as a plain outlineVariant divider.
+            titleBold = true,
+            titleLetterSpacingSp = null,
+            accentBar = null,
+            headerBandAccentAlpha = null,
+            dividerThicknessPx = 1f,
+            dividerAccentAlpha = null,
+        )
+        PcNavChrome.FRUTIGER_AERO -> PcPanelHeaderChrome(
+            // 853f4c00: joins the polished branch (same values as LIQUID_GLASS).
+            variant = PcPanelHeaderVariant.POLISHED_CARD,
+            titleCase = PcTitleCase.AS_IS,
+            titleBold = false,
+            titleLetterSpacingSp = null,
+            accentBar = null,
+            headerBandAccentAlpha = null,
+            dividerThicknessPx = 1f,
+            dividerAccentAlpha = 0.45f,
+        )
+        PcNavChrome.PSP_XMB -> PcPanelHeaderChrome(
+            // 853f4c00: polished branch + the 8px accent dot before the title.
+            variant = PcPanelHeaderVariant.POLISHED_CARD,
+            titleCase = PcTitleCase.AS_IS,
+            titleBold = false,
+            titleLetterSpacingSp = null,
+            accentBar = PcHeaderAccentBar(PcAccentBarKind.LEADING_DOT, widthPx = 8, heightPx = 8),
+            headerBandAccentAlpha = null,
+            dividerThicknessPx = 1f,
+            dividerAccentAlpha = 0.45f,
+        )
     }
 
     // ---- ThemedToolPanel: shape / container / border / elevation ----
@@ -398,15 +493,19 @@ object PcNavChromeGeometry {
     /**
      * Android ThemedToolPanel `shape`. LCARS is asymmetric
      * (24/10/24/10); the 4 new packs: PIP_BOY 2, STARGATE 6,
-     * LIQUID_GLASS + M3_EXPRESSIVE cornerLarge.
+     * LIQUID_GLASS + M3_EXPRESSIVE cornerLarge. Cycle 370:
+     * WINAMP + WIN95 rectangles, FRUTIGER_AERO + MAC_AQUA 14,
+     * PSP_XMB 10.
      */
     fun panelShape(navChrome: PcNavChrome, pack: PcLayoutPack): PcCornerRadii = when (navChrome) {
-        PcNavChrome.TOP_PIVOT -> PcCornerRadii.RECTANGLE
+        PcNavChrome.TOP_PIVOT, PcNavChrome.WINAMP_CLASSIC, PcNavChrome.WIN95_CLASSIC -> PcCornerRadii.RECTANGLE
         PcNavChrome.LCARS_SPLIT_FRAME -> PcCornerRadii(24, 10, 24, 10)
         PcNavChrome.BOTTOM_TERMINAL, PcNavChrome.PIP_BOY -> PcCornerRadii.uniform(2)
         PcNavChrome.BOTTOM_EDITORIAL -> PcCornerRadii.uniform(2)
         PcNavChrome.LEFT_RAIL, PcNavChrome.STARGATE_COMMAND -> PcCornerRadii.uniform(6)
         PcNavChrome.LIQUID_GLASS, PcNavChrome.M3_EXPRESSIVE -> PcCornerRadii.uniform(pack.cornerLarge)
+        PcNavChrome.FRUTIGER_AERO, PcNavChrome.MAC_AQUA -> PcCornerRadii.uniform(14)
+        PcNavChrome.PSP_XMB -> PcCornerRadii.uniform(10)
         PcNavChrome.BOTTOM_DOCK -> PcCornerRadii.uniform(pack.cornerLarge)
     }
 
@@ -420,6 +519,14 @@ object PcNavChromeGeometry {
         PcNavChrome.M3_EXPRESSIVE -> withAlpha(colors.surf2, 0.96f)
         PcNavChrome.BOTTOM_DOCK -> withAlpha(colors.surf2, 0.92f)
         PcNavChrome.LEFT_RAIL, PcNavChrome.BOTTOM_EDITORIAL -> withAlpha(colors.surf, 0.96f)
+        // Cycle 370: surfaceContainer collapses to surf (G348-2), so
+        // WINAMP / WIN95 / MAC_AQUA read surf; PSP_XMB reads the
+        // surfaceContainerLow helper (also surf).
+        PcNavChrome.WINAMP_CLASSIC -> withAlpha(colors.surf, 0.96f)
+        PcNavChrome.WIN95_CLASSIC -> withAlpha(colors.surf, 0.98f)
+        PcNavChrome.FRUTIGER_AERO -> withAlpha(colors.surf2, 0.86f)
+        PcNavChrome.PSP_XMB -> withAlpha(surfaceContainerLow(colors), 0.82f)
+        PcNavChrome.MAC_AQUA -> withAlpha(colors.surf, 0.96f)
     }
 
     /** Android ThemedToolPanel `border` (null = no border). */
@@ -439,16 +546,24 @@ object PcNavChromeGeometry {
                 PcChromeBorder(1f, withAlpha(colors.outv, 1f), "outlineVariant")
             PcNavChrome.BOTTOM_DOCK ->
                 PcChromeBorder(1f, withAlpha(colors.outv, 0.55f), "outlineVariant@0.55")
-            PcNavChrome.LCARS_SPLIT_FRAME, PcNavChrome.TOP_PIVOT -> null
+            PcNavChrome.FRUTIGER_AERO ->
+                PcChromeBorder(1f, withAlpha(Color.WHITE, 0.42f), "white@0.42")
+            PcNavChrome.PSP_XMB ->
+                PcChromeBorder(0.75f, withAlpha(accent, 0.36f), "accent@0.36")
+            PcNavChrome.MAC_AQUA ->
+                PcChromeBorder(1f, withAlpha(colors.outv, 0.75f), "outlineVariant@0.75")
+            PcNavChrome.LCARS_SPLIT_FRAME, PcNavChrome.TOP_PIVOT, PcNavChrome.WINAMP_CLASSIC, PcNavChrome.WIN95_CLASSIC -> null
         }
 
     /**
      * Android `elevatedChrome` — tonal 6 dp / shadow 8 dp.
      * Android elevates BOTTOM_DOCK, ORBITAL_HUD, LIQUID_GLASS,
-     * M3_EXPRESSIVE; ORBITAL_HUD has no Windows pack (G348-1).
+     * M3_EXPRESSIVE, FRUTIGER_AERO, MAC_AQUA (853f4c00 adds the
+     * last two); ORBITAL_HUD has no Windows pack (G348-1).
      */
     fun panelElevated(navChrome: PcNavChrome): Boolean = when (navChrome) {
-        PcNavChrome.BOTTOM_DOCK, PcNavChrome.LIQUID_GLASS, PcNavChrome.M3_EXPRESSIVE -> true
+        PcNavChrome.BOTTOM_DOCK, PcNavChrome.LIQUID_GLASS, PcNavChrome.M3_EXPRESSIVE,
+        PcNavChrome.FRUTIGER_AERO, PcNavChrome.MAC_AQUA -> true
         else -> false
     }
 
@@ -499,12 +614,15 @@ object PcNavChromeGeometry {
      * (cornerMedium), which has no Windows pack (gap G348-1).
      */
     fun hudChipShape(navChrome: PcNavChrome): PcCornerRadii = when (navChrome) {
-        PcNavChrome.TOP_PIVOT -> PcCornerRadii.RECTANGLE
+        PcNavChrome.TOP_PIVOT, PcNavChrome.WINAMP_CLASSIC, PcNavChrome.WIN95_CLASSIC -> PcCornerRadii.RECTANGLE
         PcNavChrome.LCARS_SPLIT_FRAME,
         PcNavChrome.BOTTOM_DOCK,
         PcNavChrome.LIQUID_GLASS,
         PcNavChrome.M3_EXPRESSIVE,
+        PcNavChrome.FRUTIGER_AERO,
+        PcNavChrome.MAC_AQUA,
         -> PcCornerRadii.PILL
+        PcNavChrome.PSP_XMB -> PcCornerRadii.uniform(10)
         PcNavChrome.BOTTOM_TERMINAL, PcNavChrome.PIP_BOY -> PcCornerRadii.uniform(2)
         PcNavChrome.LEFT_RAIL, PcNavChrome.BOTTOM_EDITORIAL, PcNavChrome.STARGATE_COMMAND ->
             PcCornerRadii.uniform(4)
@@ -523,6 +641,13 @@ object PcNavChromeGeometry {
             withAlpha(colors.bg, 0.88f)
         navChrome == PcNavChrome.STARGATE_COMMAND -> withAlpha(surfaceContainerLow(colors), 0.88f)
         navChrome == PcNavChrome.LIQUID_GLASS -> withAlpha(colors.surf2, 0.78f)
+        // Cycle 370: surfaceContainer collapses to surf (G348-2), so
+        // WINAMP / WIN95 read surf; PSP_XMB reads the low helper (also surf).
+        navChrome == PcNavChrome.WINAMP_CLASSIC || navChrome == PcNavChrome.WIN95_CLASSIC ->
+            withAlpha(colors.surf, 0.94f)
+        navChrome == PcNavChrome.FRUTIGER_AERO -> withAlpha(colors.surf2, 0.82f)
+        navChrome == PcNavChrome.PSP_XMB -> withAlpha(surfaceContainerLow(colors), 0.78f)
+        navChrome == PcNavChrome.MAC_AQUA -> withAlpha(colors.surf2, 0.90f)
         else -> withAlpha(colors.surf2, 0.86f)
     }
 
@@ -557,7 +682,21 @@ object PcNavChromeGeometry {
             PcChromeBorder(1f, colors.outv, "outlineVariant")
         PcNavChrome.BOTTOM_DOCK ->
             PcChromeBorder(1f, if (isActive) accent else colors.outv, if (isActive) "accent" else "outlineVariant")
-        PcNavChrome.TOP_PIVOT -> null
+        PcNavChrome.FRUTIGER_AERO ->
+            PcChromeBorder(
+                1f,
+                if (isActive) withAlpha(Color.WHITE, 0.65f) else withAlpha(Color.WHITE, 0.35f),
+                if (isActive) "white@0.65" else "white@0.35",
+            )
+        PcNavChrome.PSP_XMB ->
+            PcChromeBorder(
+                1f,
+                if (isActive) accent else withAlpha(colors.outv, 0.45f),
+                if (isActive) "accent" else "outlineVariant@0.45",
+            )
+        PcNavChrome.MAC_AQUA ->
+            PcChromeBorder(1f, if (isActive) accent else colors.outv, if (isActive) "accent" else "outlineVariant")
+        PcNavChrome.TOP_PIVOT, PcNavChrome.WINAMP_CLASSIC, PcNavChrome.WIN95_CLASSIC -> null
     }
 
     /**
@@ -575,12 +714,18 @@ object PcNavChromeGeometry {
      * Android ThemedSectionTitle's marker. VERIFIED NO-CHANGE in
      * a60b1d1c: none of the 4 new packs adds a branch, so they all
      * return [PcSectionTitleMarker.NONE] — the plain title.
+     * Cycle 370 adds branches for 3 of the 5 new packs: PSP_XMB
+     * gets the 8x8 primary dot, WINAMP_CLASSIC the 6px primary
+     * dot, WIN95_CLASSIC the hairline divider under the title
+     * (as BOTTOM_EDITORIAL); FRUTIGER_AERO + MAC_AQUA stay plain.
      */
     fun sectionTitleMarker(navChrome: PcNavChrome): PcSectionTitleMarker = when (navChrome) {
         PcNavChrome.LCARS_SPLIT_FRAME -> PcSectionTitleMarker.LCARS_PILL
         PcNavChrome.LEFT_RAIL -> PcSectionTitleMarker.LEFT_RULE
         PcNavChrome.BOTTOM_TERMINAL -> PcSectionTitleMarker.TERMINAL_PROMPT
-        PcNavChrome.BOTTOM_EDITORIAL -> PcSectionTitleMarker.EDITORIAL_DIVIDER
+        PcNavChrome.BOTTOM_EDITORIAL, PcNavChrome.WIN95_CLASSIC -> PcSectionTitleMarker.EDITORIAL_DIVIDER
+        PcNavChrome.PSP_XMB -> PcSectionTitleMarker.PSP_DOT
+        PcNavChrome.WINAMP_CLASSIC -> PcSectionTitleMarker.WINAMP_DOT
         else -> PcSectionTitleMarker.NONE
     }
 
@@ -590,28 +735,32 @@ object PcNavChromeGeometry {
      * Android WorldChatBar `shape` (the bar itself). LCARS is
      * asymmetric (20/10/20/10); the 4 new packs: PIP_BOY 2,
      * STARGATE 4, LIQUID_GLASS 999 (pill), M3_EXPRESSIVE
-     * cornerLarge.
+     * cornerLarge. Cycle 370: WINAMP + WIN95 rectangles,
+     * FRUTIGER_AERO + MAC_AQUA pills, PSP_XMB 12.
      */
     fun chatBarShape(navChrome: PcNavChrome, pack: PcLayoutPack): PcCornerRadii = when (navChrome) {
-        PcNavChrome.TOP_PIVOT -> PcCornerRadii.RECTANGLE
+        PcNavChrome.TOP_PIVOT, PcNavChrome.WINAMP_CLASSIC, PcNavChrome.WIN95_CLASSIC -> PcCornerRadii.RECTANGLE
         PcNavChrome.LCARS_SPLIT_FRAME -> PcCornerRadii(20, 10, 20, 10)
         PcNavChrome.BOTTOM_TERMINAL, PcNavChrome.BOTTOM_EDITORIAL, PcNavChrome.PIP_BOY ->
             PcCornerRadii.uniform(2)
         PcNavChrome.STARGATE_COMMAND -> PcCornerRadii.uniform(4)
         PcNavChrome.LEFT_RAIL -> PcCornerRadii.uniform(6)
-        PcNavChrome.LIQUID_GLASS -> PcCornerRadii.PILL
+        PcNavChrome.LIQUID_GLASS, PcNavChrome.FRUTIGER_AERO, PcNavChrome.MAC_AQUA -> PcCornerRadii.PILL
+        PcNavChrome.PSP_XMB -> PcCornerRadii.uniform(12)
         PcNavChrome.BOTTOM_DOCK, PcNavChrome.M3_EXPRESSIVE -> PcCornerRadii.uniform(pack.cornerLarge)
     }
 
     /** Android WorldChatBar `feedShape` (the collapsible mini-feed above the bar). */
     fun chatBarFeedShape(navChrome: PcNavChrome, pack: PcLayoutPack): PcCornerRadii = when (navChrome) {
-        PcNavChrome.TOP_PIVOT -> PcCornerRadii.RECTANGLE
+        PcNavChrome.TOP_PIVOT, PcNavChrome.WINAMP_CLASSIC, PcNavChrome.WIN95_CLASSIC -> PcCornerRadii.RECTANGLE
         PcNavChrome.BOTTOM_TERMINAL, PcNavChrome.BOTTOM_EDITORIAL, PcNavChrome.PIP_BOY ->
             PcCornerRadii.uniform(2)
         PcNavChrome.STARGATE_COMMAND -> PcCornerRadii.uniform(4)
         PcNavChrome.LCARS_SPLIT_FRAME -> PcCornerRadii(16, 8, 8, 8)
         PcNavChrome.LIQUID_GLASS -> PcCornerRadii.uniform(24)
         PcNavChrome.M3_EXPRESSIVE -> PcCornerRadii.uniform(20)
+        PcNavChrome.FRUTIGER_AERO, PcNavChrome.MAC_AQUA -> PcCornerRadii.uniform(14)
+        PcNavChrome.PSP_XMB -> PcCornerRadii.uniform(10)
         else -> PcCornerRadii.uniform(pack.cornerMedium)
     }
 
@@ -622,6 +771,13 @@ object PcNavChromeGeometry {
         PcNavChrome.STARGATE_COMMAND -> withAlpha(surfaceContainerLow(colors), 0.92f)
         PcNavChrome.LIQUID_GLASS -> withAlpha(colors.surf2, 0.80f)
         PcNavChrome.M3_EXPRESSIVE -> withAlpha(colors.surf2, 0.90f)
+        // Cycle 370: surfaceContainer collapses to surf (G348-2), so
+        // WINAMP / WIN95 / MAC_AQUA read surf; PSP_XMB reads the low
+        // helper (also surf).
+        PcNavChrome.WINAMP_CLASSIC, PcNavChrome.WIN95_CLASSIC -> withAlpha(colors.surf, 0.96f)
+        PcNavChrome.FRUTIGER_AERO -> withAlpha(colors.surf2, 0.84f)
+        PcNavChrome.PSP_XMB -> withAlpha(surfaceContainerLow(colors), 0.80f)
+        PcNavChrome.MAC_AQUA -> withAlpha(colors.surf, 0.94f)
         else -> withAlpha(colors.surf, 0.90f)
     }
 
@@ -663,6 +819,30 @@ object PcNavChromeGeometry {
                     if (inputFocused) colors.pri else withAlpha(colors.pri, 0.45f),
                     if (inputFocused) "primary" else "primary@0.45",
                 )
+            PcNavChrome.WINAMP_CLASSIC, PcNavChrome.WIN95_CLASSIC ->
+                PcChromeBorder(
+                    0.5f,
+                    Color(0, 0, 0, 0),
+                    "transparent",
+                )
+            PcNavChrome.FRUTIGER_AERO ->
+                PcChromeBorder(
+                    1f,
+                    if (inputFocused) colors.pri else withAlpha(Color.WHITE, 0.42f),
+                    if (inputFocused) "primary" else "white@0.42",
+                )
+            PcNavChrome.PSP_XMB ->
+                PcChromeBorder(
+                    1f,
+                    if (inputFocused) colors.pri else withAlpha(colors.pri, 0.32f),
+                    if (inputFocused) "primary" else "primary@0.32",
+                )
+            PcNavChrome.MAC_AQUA ->
+                PcChromeBorder(
+                    1f,
+                    if (inputFocused) colors.pri else colors.outv,
+                    if (inputFocused) "primary" else "outlineVariant",
+                )
             else ->
                 PcChromeBorder(
                     1f,
@@ -678,12 +858,17 @@ object PcNavChromeGeometry {
      * alpha). The 4-new-packs delta: PIP_BOY joins
      * BOTTOM_TERMINAL on background; LIQUID_GLASS +
      * M3_EXPRESSIVE join ORBITAL_HUD on surfaceContainerHigh;
-     * STARGATE_COMMAND takes surfaceContainerLow.
+     * STARGATE_COMMAND takes surfaceContainerLow. Cycle 370:
+     * FRUTIGER_AERO + MAC_AQUA join LIQUID_GLASS +
+     * M3_EXPRESSIVE on surfaceContainerHigh; WINAMP_CLASSIC +
+     * WIN95_CLASSIC take surfaceContainer (collapsed to surf)
+     * and PSP_XMB surfaceContainerLow — both the else branch.
      */
     fun cockpitHeaderBackground(navChrome: PcNavChrome, colors: PcThemeColors): Color = when (navChrome) {
         PcNavChrome.LCARS_SPLIT_FRAME -> colors.surf
         PcNavChrome.BOTTOM_TERMINAL, PcNavChrome.PIP_BOY -> colors.bg
-        PcNavChrome.LIQUID_GLASS, PcNavChrome.M3_EXPRESSIVE -> colors.surf2
+        PcNavChrome.LIQUID_GLASS, PcNavChrome.M3_EXPRESSIVE,
+        PcNavChrome.FRUTIGER_AERO, PcNavChrome.MAC_AQUA -> colors.surf2
         PcNavChrome.STARGATE_COMMAND -> surfaceContainerLow(colors)
         else -> surfaceContainerLow(colors)
     }
