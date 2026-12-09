@@ -6396,6 +6396,304 @@ object SelfTest {
                         PcMoreScreens.moreSettingsCrt(true, true, PcLayoutPacks.PIP_BOY, colors352) &&
                     PcMovementPad.styleChangeResetsJoystick(PcMovementControlStyle.JOYSTICK, PcMovementControlStyle.DPAD))
         }
+
+        fun runMirrorCycle353DesignPackShellsChecks() {
+            // ---- Design-pack shells + Root dispatch + CRT riders, R5 piece (Android a60b1d1c → d7557524) ----
+            // Android source, pinned at d7557524 (blob SHAs recomputed this cycle via git rev-parse):
+            // DesignPackShells.kt NEW 81229d7d (991 lines, +991/-0); Root.kt 18fa1635 (2,401 lines)
+            // vs parent 11a3bd14 (2,102 lines), +340/-41, 10 hunks: 4-shell dispatch, CRT host wiring
+            // (LinkpointApp -> LinkpointTheme crtEffectsEnabled), HeaderActionIcons rewrite (Account Hub).
+            // Fixed themes for the deterministic colour checks: ink (dark) + paper (light) palettes × POLISHED pack.
+            val colors353 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
+            val colors353Light = PcTheme.resolve(PcPalettes.byKey("paper"), PcLayoutPacks.POLISHED)
+            fun wa(c: java.awt.Color, a: Float) = PcNavChromeGeometry.withAlpha(c, a)
+            // Tab enum: 6 entries in Android order, labels verbatim (Root.kt:62-69).
+            check("shells c353: 6 tabs in Android order — CHAT/PEOPLE/RADAR/MAP/WORLD/MORE, labels verbatim",
+                PcDesignPackTab.entries.map { it.name } == listOf(
+                    "CHAT", "PEOPLE", "RADAR", "MAP", "WORLD", "MORE",
+                ) &&
+                    PcDesignPackTab.entries.map { it.label } == listOf(
+                        "Chat", "People", "Radar", "Map", "World", "More",
+                    ))
+            // Shell enum: 4 entries in Root.kt dispatch order, testTag roots verbatim.
+            check("shells c353: 4 shells in dispatch order — PIP_BOY/STARGATE_COMMAND/LIQUID_GLASS/M3_EXPRESSIVE",
+                PcDesignPackShell.entries.map { it.name } == listOf(
+                    "PIP_BOY", "STARGATE_COMMAND", "LIQUID_GLASS", "M3_EXPRESSIVE",
+                ) &&
+                    PcDesignPackShell.PIP_BOY.testTagRoot == "shell_pipboy_root" &&
+                    PcDesignPackShell.STARGATE_COMMAND.testTagRoot == "shell_stargate_root" &&
+                    PcDesignPackShell.LIQUID_GLASS.testTagRoot == "shell_liquid_glass_root" &&
+                    PcDesignPackShell.M3_EXPRESSIVE.testTagRoot == "shell_m3_expressive_root")
+            // Dispatch: the 4 new chromes resolve, the other 6 PcNavChrome values resolve to null.
+            check("shells c353: shellFor maps the 4 new chromes, null for the other 6 PcNavChrome values",
+                PcDesignPackShells.shellFor(PcNavChrome.PIP_BOY) == PcDesignPackShell.PIP_BOY &&
+                    PcDesignPackShells.shellFor(PcNavChrome.STARGATE_COMMAND) == PcDesignPackShell.STARGATE_COMMAND &&
+                    PcDesignPackShells.shellFor(PcNavChrome.LIQUID_GLASS) == PcDesignPackShell.LIQUID_GLASS &&
+                    PcDesignPackShells.shellFor(PcNavChrome.M3_EXPRESSIVE) == PcDesignPackShell.M3_EXPRESSIVE &&
+                    PcDesignPackShells.shellFor(PcNavChrome.BOTTOM_DOCK) == null &&
+                    PcDesignPackShells.shellFor(PcNavChrome.BOTTOM_TERMINAL) == null &&
+                    PcDesignPackShells.shellFor(PcNavChrome.LCARS_SPLIT_FRAME) == null &&
+                    PcDesignPackShells.shellFor(PcNavChrome.TOP_PIVOT) == null &&
+                    PcDesignPackShells.shellFor(PcNavChrome.LEFT_RAIL) == null &&
+                    PcDesignPackShells.shellFor(PcNavChrome.BOTTOM_EDITORIAL) == null)
+            // Dispatch call site: all 12 Root.kt arguments, verbatim expressions + activeContent lambda.
+            check("shells c353: mountFor carries the 12 dispatch arguments verbatim + activeContent lambda",
+                PcDesignPackShells.mountFor(
+                    PcNavChrome.PIP_BOY, "Test Region", "resident", "L\$ 1,000",
+                    PcDesignPackTab.WORLD, true,
+                ).let {
+                    it != null && it.chrome == PcNavChrome.PIP_BOY && it.shell == PcDesignPackShell.PIP_BOY &&
+                        it.callSite.title == "Test Region" && it.callSite.subtitle == "resident" &&
+                        it.callSite.balance == "L\$ 1,000" &&
+                        it.callSite.selectedTab == PcDesignPackTab.WORLD && it.callSite.isWide &&
+                        it.callSite.snackHost == "snack" && it.callSite.host == "host" &&
+                        it.callSite.onSelectTab == "{ tab = it }" &&
+                        it.callSite.onOpenBalance == "onOpenBalancePill" &&
+                        it.callSite.onOpenMyProfile == "host::openOwnProfile" &&
+                        it.callSite.onOpenAppearance == "{ showAppearanceSheet = true }" &&
+                        it.callSite.onLogout == "host::logout" &&
+                        it.callSite.content == "activeContent(tab, false) { zenMode = !zenMode }"
+                } &&
+                    PcDesignPackShells.mountFor(
+                        PcNavChrome.BOTTOM_DOCK, "Test Region", "resident", "L\$ 1,000",
+                        PcDesignPackTab.WORLD, true,
+                    ) == null)
+            // Pip-Boy geometry: rail 118, divider 1.5, tab 48/2, borders 1.5/0.75, icon 16, bezel 1.5.
+            check("shells c353: Pip-Boy geometry — rail 118, divider 1.5, tab 48/2, borders 1.5/0.75, icon 16, bezel 1.5",
+                PcDesignPackShells.PIP_BOY_RAIL_WIDTH_DP == 118f &&
+                    PcDesignPackShells.PIP_BOY_DIVIDER_DP == 1.5f &&
+                    PcDesignPackShells.PIP_BOY_TAB_MIN_HEIGHT_DP == 48f &&
+                    PcDesignPackShells.PIP_BOY_TAB_CORNER_DP == 2f &&
+                    PcDesignPackShells.PIP_BOY_TAB_BORDER_ACTIVE_DP == 1.5f &&
+                    PcDesignPackShells.PIP_BOY_TAB_BORDER_IDLE_DP == 0.75f &&
+                    PcDesignPackShells.PIP_BOY_TAB_ICON_DP == 16f &&
+                    PcDesignPackShells.PIP_BOY_BEZEL_DP == 1.5f)
+            // Pip-Boy top tabs + telemetry cells: 56/48, notch 4, letterSpacing 1.1, cell 8/5, corner 2, border 1.
+            check("shells c353: Pip-Boy top tabs + telemetry cells — 56/48, notch 4, ls 1.1, cell 8/5, corner 2, border 1",
+                PcDesignPackShells.PIP_BOY_TOP_TAB_MIN_WIDTH_DP == 56f &&
+                    PcDesignPackShells.PIP_BOY_TOP_TAB_MIN_HEIGHT_DP == 48f &&
+                    PcDesignPackShells.PIP_BOY_TOP_TAB_NOTCH_DP == 4f &&
+                    PcDesignPackShells.PIP_BOY_TOP_TAB_LETTER_SPACING == 1.1f &&
+                    PcDesignPackShells.PIP_BOY_CELL_PADDING_H_DP == 8f &&
+                    PcDesignPackShells.PIP_BOY_CELL_PADDING_V_DP == 5f &&
+                    PcDesignPackShells.PIP_BOY_CELL_CORNER_DP == 2f &&
+                    PcDesignPackShells.PIP_BOY_CELL_BORDER_DP == 1f &&
+                    PcDesignPackShells.PIP_BOY_TAB_ACTIVE_BG_ALPHA == 0.65f &&
+                    PcDesignPackShells.PIP_BOY_DIVIDER_ALPHA == 0.70f &&
+                    PcDesignPackShells.PIP_BOY_CELL_BG_ALPHA == 0.28f &&
+                    PcDesignPackShells.PIP_BOY_CELL_BORDER_ALPHA == 0.45f)
+            // Pip-Boy text: rail header "[ PIP-OS ]", bracketed title, uppercased subtitle + STAT cell.
+            check("shells c353: Pip-Boy text — '[ PIP-OS ]', bracketed title, uppercased subtitle + STAT cell",
+                PcDesignPackShells.PIP_BOY_RAIL_HEADER == "[ PIP-OS ]" &&
+                    PcDesignPackShells.pipBoyTitle("Test Region") == "[ Test Region ]" &&
+                    PcDesignPackShells.pipBoySubtitle("my home") == "MY HOME" &&
+                    PcDesignPackShells.pipBoyTelemetryStat(PcPresenceStatus.ONLINE) == "ONLINE" &&
+                    PcDesignPackShells.pipBoyTelemetryStat(PcPresenceStatus.AWAY) == "AWAY" &&
+                    PcDesignPackShells.pipBoyTelemetryStat(PcPresenceStatus.BUSY) == "BUSY (DO NOT DISTURB)" &&
+                    PcDesignPackShells.PIP_BOY_TELEMETRY_BAR_TEST_TAG == "shell_pipboy_telemetry_bar" &&
+                    PcDesignPackShells.PIP_BOY_RAIL_TEST_TAG == "shell_pipboy_rail" &&
+                    PcDesignPackShells.PIP_BOY_TOP_TABS_TEST_TAG == "shell_pipboy_top_tabs")
+            // Stargate geometry: rail 96, strip 10, 7 chevrons, gap 6, tip 4, divider 1.25, dock 52/4.
+            check("shells c353: Stargate geometry — rail 96, strip 10, 7 chevrons, gap 6, tip 4, divider 1.25, dock 52/4",
+                PcDesignPackShells.STARGATE_RAIL_WIDTH_DP == 96f &&
+                    PcDesignPackShells.STARGATE_CHEVRON_STRIP_HEIGHT_DP == 10f &&
+                    PcDesignPackShells.STARGATE_CHEVRON_COUNT == 7 &&
+                    PcDesignPackShells.STARGATE_CHEVRON_GAP_DP == 6f &&
+                    PcDesignPackShells.STARGATE_CHEVRON_TIP_DP == 4f &&
+                    PcDesignPackShells.STARGATE_DIVIDER_DP == 1.25f &&
+                    PcDesignPackShells.STARGATE_DOCK_TAB_MIN_HEIGHT_DP == 52f &&
+                    PcDesignPackShells.STARGATE_TAB_CORNER_DP == 4f &&
+                    PcDesignPackShells.STARGATE_TAB_BORDER_ACTIVE_DP == 1.25f &&
+                    PcDesignPackShells.STARGATE_TAB_BORDER_IDLE_DP == 0.75f &&
+                    PcDesignPackShells.STARGATE_ACTIVE_BAR_WIDTH_DP == 18f &&
+                    PcDesignPackShells.STARGATE_IDLE_BAR_WIDTH_DP == 8f &&
+                    PcDesignPackShells.STARGATE_BAR_HEIGHT_DP == 2.5f &&
+                    PcDesignPackShells.STARGATE_DOCK_LABEL_SP == 9f &&
+                    PcDesignPackShells.STARGATE_TAB_ICON_DP == 18f &&
+                    PcDesignPackShells.STARGATE_RAIL_HEADER == "SGC" &&
+                    PcDesignPackShells.STARGATE_RAIL_LETTER_SPACING == 2f)
+            // Stargate chevron lock: tab ordinals 0..5; the 7th chevron (index 6) NEVER locks (G353-1).
+            check("shells c353: Stargate chevron lock — CHAT 0 .. MORE 5; 7th chevron (index 6) never locks (G353-1)",
+                PcDesignPackTab.entries.all {
+                    PcDesignPackShells.stargateActiveChevronIndex(it) == it.ordinal
+                } &&
+                    PcDesignPackShells.stargateActiveChevronIndex(PcDesignPackTab.CHAT) == 0 &&
+                    PcDesignPackShells.stargateActiveChevronIndex(PcDesignPackTab.MORE) == 5 &&
+                    PcDesignPackTab.entries.none {
+                        PcDesignPackShells.stargateActiveChevronIndex(it) == 6
+                    })
+            // Stargate chevron colours: locked primary, engaged secondary @ 0.70, idle outlineVariant @ 0.45.
+            check("shells c353: Stargate chevron colours — locked pri, engaged sec@0.70, idle outv@0.45",
+                PcDesignPackShells.stargateChevronColor(1, 1, colors353) == colors353.pri &&
+                    PcDesignPackShells.stargateChevronColor(0, 1, colors353) == wa(colors353.sec, 0.70f) &&
+                    PcDesignPackShells.stargateChevronColor(2, 1, colors353) == wa(colors353.outv, 0.45f) &&
+                    PcDesignPackShells.stargateChevronColor(6, 5, colors353) == wa(colors353.outv, 0.45f) &&
+                    PcDesignPackShells.stargateSubtitle(PcDesignPackTab.CHAT, "my home") == "CHEVRON 1 · MY HOME" &&
+                    PcDesignPackShells.stargateSubtitle(PcDesignPackTab.MORE, "my home") == "CHEVRON 6 · MY HOME" &&
+                    PcDesignPackShells.STARGATE_RAIL_TEST_TAG == "shell_stargate_rail" &&
+                    PcDesignPackShells.STARGATE_DOCK_TEST_TAG == "shell_stargate_dock")
+            // Liquid Glass geometry: rail 84/28/0.84, canopy 24/0.86, dock 28/0.88, elevations 6/4/6.
+            check("shells c353: Liquid Glass geometry — rail 84/28/0.84, canopy 24/0.86, dock 28/0.88, elev 6/4/6",
+                PcDesignPackShells.LIQUID_RAIL_WIDTH_DP == 84f &&
+                    PcDesignPackShells.LIQUID_RAIL_CORNER_DP == 28f &&
+                    PcDesignPackShells.LIQUID_RAIL_ALPHA == 0.84f &&
+                    PcDesignPackShells.LIQUID_CANOPY_CORNER_DP == 24f &&
+                    PcDesignPackShells.LIQUID_CANOPY_ALPHA == 0.86f &&
+                    PcDesignPackShells.LIQUID_DOCK_CORNER_DP == 28f &&
+                    PcDesignPackShells.LIQUID_DOCK_ALPHA == 0.88f &&
+                    PcDesignPackShells.LIQUID_RAIL_ELEVATION_DP == 6f &&
+                    PcDesignPackShells.LIQUID_CANOPY_ELEVATION_DP == 4f &&
+                    PcDesignPackShells.LIQUID_DOCK_ELEVATION_DP == 6f)
+            // Liquid Glass pills + rim: 20/22 corners, icons 20/19, dock label 10, rim 0.26/0.18, labels NOT uppercased.
+            check("shells c353: Liquid Glass pills + rim — 20/22, icons 20/19, dock label 10, rim 0.26/0.18, no uppercase",
+                PcDesignPackShells.LIQUID_RAIL_PILL_CORNER_DP == 20f &&
+                    PcDesignPackShells.LIQUID_DOCK_PILL_CORNER_DP == 22f &&
+                    PcDesignPackShells.LIQUID_RAIL_ICON_DP == 20f &&
+                    PcDesignPackShells.LIQUID_DOCK_ICON_DP == 19f &&
+                    PcDesignPackShells.LIQUID_DOCK_LABEL_SP == 10f &&
+                    PcDesignPackShells.LIQUID_RIM_TOP_ALPHA == 0.26f &&
+                    PcDesignPackShells.LIQUID_RIM_BOTTOM_ALPHA == 0.18f &&
+                    PcDesignPackShells.LIQUID_PILL_ACTIVE_BG_ALPHA == 0.85f &&
+                    PcDesignPackShells.liquidGlassLabel("Chat") == "Chat" &&
+                    PcDesignPackShells.LIQUID_RAIL_TEST_TAG == "shell_liquid_glass_rail" &&
+                    PcDesignPackShells.LIQUID_DOCK_TEST_TAG == "shell_liquid_glass_dock")
+            // M3 Expressive: content top corner 24, dock elevation 4, subtitle NOT uppercased.
+            check("shells c353: M3 Expressive — content top corner 24, dock elevation 4, subtitle not uppercased",
+                PcDesignPackShells.M3_CONTENT_TOP_CORNER_DP == 24f &&
+                    PcDesignPackShells.M3_DOCK_ELEVATION_DP == 4f &&
+                    PcDesignPackShells.m3Subtitle("my home") == "my home" &&
+                    PcDesignPackShells.M3_RAIL_TEST_TAG == "shell_m3_expressive_rail" &&
+                    PcDesignPackShells.M3_DOCK_TEST_TAG == "shell_m3_expressive_dock")
+            // CRT overlay constants: step 3, stroke 1, alphas, stops 0.0/0.68/1.0, centre 0.5/0.45, radius 0.78.
+            check("shells c353: CRT overlay constants — step 3, stroke 1, stops 0.0/0.68/1.0, centre 0.5/0.45, radius 0.78",
+                PcDesignPackShells.CRT_STEP_DP == 3f &&
+                    PcDesignPackShells.CRT_STROKE_DP == 1f &&
+                    PcDesignPackShells.CRT_LINE_ALPHA_LIGHT == 0.045f &&
+                    PcDesignPackShells.CRT_LINE_ALPHA_DARK == 0.14f &&
+                    PcDesignPackShells.CRT_GLOW_ALPHA_LIGHT == 0.03f &&
+                    PcDesignPackShells.CRT_GLOW_ALPHA_DARK == 0.045f &&
+                    PcDesignPackShells.CRT_VIGNETTE_ALPHA_LIGHT == 0.06f &&
+                    PcDesignPackShells.CRT_VIGNETTE_ALPHA_DARK == 0.22f &&
+                    PcDesignPackShells.CRT_GRADIENT_STOPS == listOf(0.0f, 0.68f, 1.0f) &&
+                    PcDesignPackShells.CRT_GRADIENT_CENTER_X == 0.5f &&
+                    PcDesignPackShells.CRT_GRADIENT_CENTER_Y == 0.45f &&
+                    PcDesignPackShells.CRT_GRADIENT_RADIUS_FACTOR == 0.78f &&
+                    PcDesignPackShells.CRT_OVERLAY_TEST_TAG == "pipboy_crt_scanline_overlay")
+            // CRT overlay colours: dark line black@0.14 / glow pri@0.045 / vignette black@0.22; light pri@0.045 / pri@0.03 / ink@0.06.
+            check("shells c353: CRT overlay colours — dark black@0.14/pri@0.045/black@0.22, light pri@0.045/pri@0.03/ink@0.06",
+                PcDesignPackShells.crtLineColor(colors353) == wa(java.awt.Color.BLACK, 0.14f) &&
+                    PcDesignPackShells.crtGlowColor(colors353) == wa(colors353.pri, 0.045f) &&
+                    PcDesignPackShells.crtVignetteColor(colors353) == wa(java.awt.Color.BLACK, 0.22f) &&
+                    PcDesignPackShells.crtLineColor(colors353Light) == wa(colors353Light.pri, 0.045f) &&
+                    PcDesignPackShells.crtGlowColor(colors353Light) == wa(colors353Light.pri, 0.03f) &&
+                    PcDesignPackShells.crtVignetteColor(colors353Light) == wa(colors353Light.ink, 0.06f) &&
+                    !colors353.isLight && colors353Light.isLight)
+            // CRT overlay gate: PIP_BOY && enabled only (the one CRT rule).
+            check("shells c353: CRT overlay gate — PIP_BOY && enabled only; every other pack/chrome is off",
+                PcDesignPackShells.overlayVisible(PcNavChrome.PIP_BOY, true) &&
+                    !PcDesignPackShells.overlayVisible(PcNavChrome.PIP_BOY, false) &&
+                    !PcDesignPackShells.overlayVisible(PcNavChrome.STARGATE_COMMAND, true) &&
+                    !PcDesignPackShells.overlayVisible(PcNavChrome.LIQUID_GLASS, true) &&
+                    !PcDesignPackShells.overlayVisible(PcNavChrome.M3_EXPRESSIVE, true) &&
+                    !PcDesignPackShells.overlayVisible(PcNavChrome.BOTTOM_DOCK, true) &&
+                    !PcDesignPackShells.overlayVisible(PcNavChrome.LCARS_SPLIT_FRAME, true))
+            // CRT host wiring (G350-4 CLOSED): AppConfig key, default true, copy + round-trip + fail-open.
+            check("shells c353: CRT host wiring — AppConfig key 'crt_effects_enabled', default true, copy + round-trip (G350-4 closed)",
+                PcDesignPackShells.CRT_APP_CONFIG_KEY == "crt_effects_enabled" &&
+                    AppConfig().crtEffectsEnabled &&
+                    !AppConfig().withCrtEffectsEnabled(false).crtEffectsEnabled &&
+                    AppConfig().withCrtEffectsEnabled(false).paletteKey == "ink" &&
+                    AppConfig().withCrtEffectsEnabled(false).layoutKey == "polished" &&
+                    !AppConfig.fromProperties(AppConfig().withCrtEffectsEnabled(false).toProperties()).crtEffectsEnabled &&
+                    AppConfig.fromProperties(AppConfig().withCrtEffectsEnabled(true).toProperties()).crtEffectsEnabled &&
+                    PcMoreScreens.CRT_LOCAL_DEFAULT)
+            // CRT persistence fail-open: a corrupt stored value loads true; an explicit "false" loads false.
+            check("shells c353: CRT persistence fail-open — corrupt value loads true, explicit 'false' loads false",
+                AppConfig.fromProperties(
+                    java.util.Properties().also { it.setProperty("crt_effects_enabled", "banana") },
+                ).crtEffectsEnabled &&
+                    !AppConfig.fromProperties(
+                        java.util.Properties().also { it.setProperty("crt_effects_enabled", "false") },
+                    ).crtEffectsEnabled)
+            // R1 consumption: formattedTitle uppercases iff the pack sets uppercaseHeaders (Root.kt:185).
+            check("shells c353: R1 consumption — formattedTitle uppercases for LCARS/TERMINAL/PIP_BOY/STARGATE, not POLISHED/METRO/LIQUID/M3",
+                PcDesignPackShells.formattedTitle("Test Region", PcLayoutPacks.LCARS) == "TEST REGION" &&
+                    PcDesignPackShells.formattedTitle("Test Region", PcLayoutPacks.TERMINAL) == "TEST REGION" &&
+                    PcDesignPackShells.formattedTitle("Test Region", PcLayoutPacks.PIP_BOY) == "TEST REGION" &&
+                    PcDesignPackShells.formattedTitle("Test Region", PcLayoutPacks.STARGATE) == "TEST REGION" &&
+                    PcDesignPackShells.formattedTitle("Test Region", PcLayoutPacks.POLISHED) == "Test Region" &&
+                    PcDesignPackShells.formattedTitle("Test Region", PcLayoutPacks.METRO) == "Test Region" &&
+                    PcDesignPackShells.formattedTitle("Test Region", PcLayoutPacks.LIQUID_GLASS) == "Test Region" &&
+                    PcDesignPackShells.formattedTitle("Test Region", PcLayoutPacks.M3_EXPRESSIVE) == "Test Region")
+            // Account Hub presence dot: ONLINE pri, AWAY sec2 (tertiary substitution), BUSY err.
+            check("shells c353: Hub presence dot — ONLINE pri, AWAY sec2, BUSY err; sizes 9/11, border 1.5, header icon 38",
+                PcDesignPackShells.hubPresenceDotColor(PcPresenceStatus.ONLINE, colors353) == colors353.pri &&
+                    PcDesignPackShells.hubPresenceDotColor(PcPresenceStatus.AWAY, colors353) == colors353.sec2 &&
+                    PcDesignPackShells.hubPresenceDotColor(PcPresenceStatus.BUSY, colors353) == colors353.err &&
+                    PcDesignPackShells.HUB_DOT_ICON_DP == 9f &&
+                    PcDesignPackShells.HUB_DOT_SHEET_DP == 11f &&
+                    PcDesignPackShells.HUB_DOT_BORDER_DP == 1.5f &&
+                    PcDesignPackShells.HUB_HEADER_ICON_DP == 38f &&
+                    PcDesignPackShells.HUB_ACTION_MIN_HEIGHT_DP == 48f &&
+                    PcDesignPackShells.hubPresenceTestTag(PcPresenceStatus.ONLINE) == "account_hub_presence_online" &&
+                    PcDesignPackShells.hubPresenceTestTag(PcPresenceStatus.AWAY) == "account_hub_presence_away" &&
+                    PcDesignPackShells.hubPresenceTestTag(PcPresenceStatus.BUSY) == "account_hub_presence_busy")
+            // Account Hub TP History: visible iff canGoBack || canGoForward; testTags preserved through the move.
+            check("shells c353: Hub TP History — visible iff back||forward; all Hub testTags preserved through the move",
+                PcDesignPackShells.tpHistoryVisible(false, false) == false &&
+                    PcDesignPackShells.tpHistoryVisible(true, false) &&
+                    PcDesignPackShells.tpHistoryVisible(false, true) &&
+                    PcDesignPackShells.tpHistoryVisible(true, true) &&
+                    PcDesignPackShells.HUB_SHEET_TEST_TAG == "account_hub_sheet" &&
+                    PcDesignPackShells.HUB_BUTTON_TEST_TAG == "topbar_account_hub_button" &&
+                    PcDesignPackShells.HUB_AUTOREPLY_TEST_TAG == "account_hub_autoreply_button" &&
+                    PcDesignPackShells.HUB_ALT_SWITCHER_TEST_TAG == "topbar_alt_switcher_button" &&
+                    PcDesignPackShells.HUB_MY_PROFILE_TEST_TAG == "topbar_my_profile_button" &&
+                    PcDesignPackShells.HUB_APPEARANCE_TEST_TAG == "topbar_appearance_button" &&
+                    PcDesignPackShells.HUB_LOGOUT_TEST_TAG == "topbar_logout_button" &&
+                    PcDesignPackShells.HUB_TP_BACK_TEST_TAG == "topbar_teleport_back_button" &&
+                    PcDesignPackShells.HUB_TP_FORWARD_TEST_TAG == "topbar_teleport_forward_button")
+            // Account Hub alt surface + border: surf2 @ 0.65, border = layout.borderWidth (R1) outv @ 0.50.
+            check("shells c353: Hub alt surface + border — surf2@0.65, border layout.borderWidth outv@0.50 (PIP_BOY 1.5)",
+                PcDesignPackShells.hubAltSurfaceColor(colors353) == wa(colors353.surf2, 0.65f) &&
+                    PcDesignPackShells.hubAltBorder(colors353, PcLayoutPacks.PIP_BOY).let {
+                        it.widthPx == 1.5f && it.color == wa(colors353.outv, 0.50f) && it.role == "outlineVariant@0.50"
+                    } &&
+                    PcDesignPackShells.hubAltBorder(colors353, PcLayoutPacks.POLISHED).widthPx == 1f &&
+                    PcDesignPackShells.HUB_ALT_SURFACE_ALPHA == 0.65f &&
+                    PcDesignPackShells.HUB_ALT_BORDER_ALPHA == 0.50f &&
+                    PcDesignPackShells.HUB_LOGOUT_BORDER_ALPHA == 0.65f &&
+                    PcDesignPackShells.HUB_DIVIDER_ALPHA == 0.50f)
+            // Surface slots (G348-2): R5 consumes surfaceContainerLow -> surf and surfaceContainerHigh -> surf2, unchanged.
+            check("shells c353: surface slots — surfaceContainerLow -> surf, surfaceContainerHigh -> surf2 (G348-2 unchanged)",
+                PcDesignPackShells.shellSurfaceLow(colors353) == colors353.surf &&
+                    PcDesignPackShells.shellSurfaceHigh(colors353) == colors353.surf2)
+            // V-910.1 HELD: LCARS chat-bar input 20/10/20/10, feed 16/8/8/8 — R5 touches no chat-bar geometry.
+            check("shells c353: V-910.1 held — LCARS chat-bar input 20/10/20/10, feed 16/8/8/8",
+                PcNavChromeGeometry.chatBarShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) ==
+                    PcCornerRadii(20, 10, 20, 10) &&
+                    PcNavChromeGeometry.chatBarFeedShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) ==
+                    PcCornerRadii(16, 8, 8, 8))
+            // Forward/back + stale-stick: R5 reaches no movement verb and no style-change verb (G350-5 stands).
+            check("shells c353: forward/back + stale-stick — reachable verbs are tab/presence/TP-history/logout only (G350-5 stands)",
+                PcDesignPackShells.R5_REACHABLE_VERBS == listOf(
+                    "onSelectTab", "setPresenceStatus", "teleportBack", "teleportForward", "logout",
+                ) &&
+                    PcDesignPackShells.R5_REACHABLE_VERBS.none { it.contains("Movement") || it.contains("Layout") || it.contains("Palette") } &&
+                    PcMovementPad.styleChangeResetsJoystick(PcMovementControlStyle.JOYSTICK, PcMovementControlStyle.DPAD))
+            // Purity: same chrome/colours give identical results on repeat calls.
+            check("shells c353: shells model is pure — repeat calls identical",
+                PcDesignPackShells.shellFor(PcNavChrome.PIP_BOY) == PcDesignPackShells.shellFor(PcNavChrome.PIP_BOY) &&
+                    PcDesignPackShells.stargateChevronColor(1, 1, colors353) ==
+                        PcDesignPackShells.stargateChevronColor(1, 1, colors353) &&
+                    PcDesignPackShells.hubAltBorder(colors353, PcLayoutPacks.PIP_BOY) ==
+                        PcDesignPackShells.hubAltBorder(colors353, PcLayoutPacks.PIP_BOY) &&
+                    PcDesignPackShells.mountFor(
+                        PcNavChrome.LIQUID_GLASS, "T", "s", "B", PcDesignPackTab.CHAT, false,
+                    ) == PcDesignPackShells.mountFor(
+                        PcNavChrome.LIQUID_GLASS, "T", "s", "B", PcDesignPackTab.CHAT, false,
+                    ))
+        }
         fun runMirrorCycle339AoChecks() {
             // ---- Client-side Animation Overrider (D261) vs the Android landing (a60b1d1c, blobs 983ef37b / 23e1cdb2 / 314f0950) ----
             // Slots: 13, verbatim — FALL + TYPING deliberately absent (s743 §4.2: no landed slot for them).
@@ -7212,6 +7510,7 @@ object SelfTest {
         runMirrorCycle350AppearancePickerChecks()
         runMirrorCycle351RadarScreenChecks()
         runMirrorCycle352MoreScreensChecks()
+        runMirrorCycle353DesignPackShellsChecks()
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the

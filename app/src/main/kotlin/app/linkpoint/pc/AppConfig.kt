@@ -205,6 +205,11 @@ data class AppConfig(
     // either changes independently of the other (Theme.kt).
     val paletteKey: String = "ink",
     val layoutKey: String = "polished",
+    // CRT scanline & phosphor vignette overlay (Android Prefs
+    // "crt_effects_enabled", default true — mirror cycle 353, R5):
+    // the host boolean behind the Pip-Boy overlay gate. Closes
+    // gap G350-4 (no AppConfig key until this leg).
+    val crtEffectsEnabled: Boolean = true,
     // Docked layout (desktop overhaul O2, scope §4 item 2): the
     // session window's docked (docked-panels) shape vs the tabbed
     // shape. Default ON since the 2026-12-04 modernization programme
@@ -363,6 +368,12 @@ data class AppConfig(
             tosAcceptedGrids = if (accepted) tosAcceptedGrids + gridKey else tosAcceptedGrids - gridKey,
         )
     }
+
+    /** CRT toggle (mirror cycle 353, R5): the Appearance-panel switch
+     * row writes through here (copy + save), mirroring Android
+     * ViewerHost.setCrtEffectsEnabled (prefs write + StateFlow update). */
+    fun withCrtEffectsEnabled(enabled: Boolean): AppConfig =
+        copy(crtEffectsEnabled = enabled)
 
     /** The core's [AnimeshSettings] for this account's stored values. */
     fun toAnimeshSettings(): AnimeshSettings = AnimeshSettings(
@@ -525,6 +536,7 @@ data class AppConfig(
         p.setProperty("mediaTentativeAutoPlay", mediaTentativeAutoPlay.toString())
         p.setProperty("palette", paletteKey)
         p.setProperty("layout", layoutKey)
+        p.setProperty("crt_effects_enabled", crtEffectsEnabled.toString())
         p.setProperty("layout.docked.enabled", dockedLayoutEnabled.toString())
         // Saved login profiles (O3 spec §6): flat indexed keys.
         p.setProperty("layout.login.profiles", loginProfiles.size.toString())
@@ -646,6 +658,7 @@ data class AppConfig(
             mediaTentativeAutoPlay = p.getProperty("mediaTentativeAutoPlay", "true") != "false",
             paletteKey = PcPalettes.byKey(p.getProperty("palette", "ink")).key,
             layoutKey = PcLayoutPacks.byKey(p.getProperty("layout", "polished")).key,
+            crtEffectsEnabled = p.getProperty("crt_effects_enabled", "true") != "false",
             dockedLayoutEnabled = p.getProperty("layout.docked.enabled", "true") != "false",
             // Saved login profiles (O3 spec §6, fail-open V-O3-5):
             // a blank name drops the entry, an unknown grid key loads
