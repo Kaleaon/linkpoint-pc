@@ -5329,6 +5329,196 @@ object SelfTest {
             check("chrome c347: onMessageSent focus order is clearComposerFocus, then requestViewportFocus",
                 PcChatBarFocus.MESSAGE_SENT_FOCUS_STEPS == listOf("clearComposerFocus", "requestViewportFocus"))
         }
+        fun runMirrorCycle348NavChromeChecks() {
+            // ---- NavChrome geometry, 4-new-packs piece (Android a60b1d1c → d7557524) ----
+            // Android sources, pinned at d7557524 (blobs re-fetched + SHA-verified this cycle):
+            // ThemedToolChrome.kt f86fefbb, WorldChatBar.kt dabd1dbf, AdaptiveSplitCockpit.kt d4f62ae9.
+            // Fixed theme for every colour check: ink palette × POLISHED pack (deterministic).
+            val colors348 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
+            val accent348 = colors348.pri
+            fun ratio348(fg: java.awt.Color, bg: java.awt.Color) = PcColorContrast.contrastRatio(fg, bg)
+            // Pack corner pins the shape functions depend on (Android LayoutPacks.kt, verbatim).
+            check("navchrome c348: 4-new-pack corner radii match Android (PIP_BOY 2/3/4, STARGATE 4/6/10, LIQUID 16/22/28, M3 12/20/28)",
+                PcLayoutPacks.PIP_BOY.cornerSmall == 2 && PcLayoutPacks.PIP_BOY.cornerMedium == 3 && PcLayoutPacks.PIP_BOY.cornerLarge == 4 &&
+                    PcLayoutPacks.STARGATE.cornerSmall == 4 && PcLayoutPacks.STARGATE.cornerMedium == 6 && PcLayoutPacks.STARGATE.cornerLarge == 10 &&
+                    PcLayoutPacks.LIQUID_GLASS.cornerSmall == 16 && PcLayoutPacks.LIQUID_GLASS.cornerMedium == 22 && PcLayoutPacks.LIQUID_GLASS.cornerLarge == 28 &&
+                    PcLayoutPacks.M3_EXPRESSIVE.cornerSmall == 12 && PcLayoutPacks.M3_EXPRESSIVE.cornerMedium == 20 && PcLayoutPacks.M3_EXPRESSIVE.cornerLarge == 28)
+            // Panel shape: the 4 new packs + the asymmetric LCARS shape + the flat TOP_PIVOT.
+            check("navchrome c348: panel shape — PIP_BOY 2, STARGATE 6, LIQUID/M3 cornerLarge, BOTTOM_DOCK cornerLarge 22, LCARS 24/10/24/10, TOP_PIVOT rectangle",
+                PcNavChromeGeometry.panelShape(PcNavChrome.PIP_BOY, PcLayoutPacks.PIP_BOY) == PcCornerRadii.uniform(2) &&
+                    PcNavChromeGeometry.panelShape(PcNavChrome.STARGATE_COMMAND, PcLayoutPacks.STARGATE) == PcCornerRadii.uniform(6) &&
+                    PcNavChromeGeometry.panelShape(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS) == PcCornerRadii.uniform(28) &&
+                    PcNavChromeGeometry.panelShape(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE) == PcCornerRadii.uniform(28) &&
+                    PcNavChromeGeometry.panelShape(PcNavChrome.BOTTOM_DOCK, PcLayoutPacks.POLISHED) == PcCornerRadii.uniform(22) &&
+                    PcNavChromeGeometry.panelShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) == PcCornerRadii(24, 10, 24, 10) &&
+                    PcNavChromeGeometry.panelShape(PcNavChrome.TOP_PIVOT, PcLayoutPacks.METRO) == PcCornerRadii.RECTANGLE)
+            // Panel container colours carry the a60b1d1c alphas (PIP_BOY bg 0.95, LIQUID surf2 0.85, STARGATE surf 0.95 via the Low collapse, LCARS black 0.94).
+            check("navchrome c348: panel container — PIP_BOY bg@0.95, LIQUID surf2@0.85, STARGATE surf@0.95, LCARS black@0.94",
+                PcNavChromeGeometry.panelContainerColor(PcNavChrome.PIP_BOY, colors348).alpha == 242 &&
+                    PcNavChromeGeometry.panelContainerColor(PcNavChrome.PIP_BOY, colors348).rgb == PcNavChromeGeometry.withAlpha(colors348.bg, 0.95f).rgb &&
+                    PcNavChromeGeometry.panelContainerColor(PcNavChrome.LIQUID_GLASS, colors348).alpha == 217 &&
+                    PcNavChromeGeometry.panelContainerColor(PcNavChrome.STARGATE_COMMAND, colors348) == PcNavChromeGeometry.withAlpha(colors348.surf, 0.95f) &&
+                    PcNavChromeGeometry.panelContainerColor(PcNavChrome.LCARS_SPLIT_FRAME, colors348).alpha == 240)
+            // Panel borders: PIP_BOY 1.5 accent@0.85, STARGATE 1.25 accent@0.65, LIQUID 1.0 onSurface@0.24, M3 1.0 outlineVariant@0.50; LCARS + TOP_PIVOT have none.
+            check("navchrome c348: panel border — PIP_BOY 1.5 accent@0.85, STARGATE 1.25 accent@0.65, LIQUID 1.0 onSurface@0.24, M3 1.0 outlineVariant@0.50",
+                PcNavChromeGeometry.panelBorder(PcNavChrome.PIP_BOY, colors348, accent348)?.widthPx == 1.5f &&
+                    PcNavChromeGeometry.panelBorder(PcNavChrome.PIP_BOY, colors348, accent348)?.color == PcNavChromeGeometry.withAlpha(accent348, 0.85f) &&
+                    PcNavChromeGeometry.panelBorder(PcNavChrome.STARGATE_COMMAND, colors348, accent348)?.widthPx == 1.25f &&
+                    PcNavChromeGeometry.panelBorder(PcNavChrome.STARGATE_COMMAND, colors348, accent348)?.color == PcNavChromeGeometry.withAlpha(accent348, 0.65f) &&
+                    PcNavChromeGeometry.panelBorder(PcNavChrome.LIQUID_GLASS, colors348, accent348)?.widthPx == 1f &&
+                    PcNavChromeGeometry.panelBorder(PcNavChrome.LIQUID_GLASS, colors348, accent348)?.color == PcNavChromeGeometry.withAlpha(colors348.ink, 0.24f) &&
+                    PcNavChromeGeometry.panelBorder(PcNavChrome.M3_EXPRESSIVE, colors348, accent348)?.color == PcNavChromeGeometry.withAlpha(colors348.outv, 0.5f))
+            check("navchrome c348: panel border is null for LCARS + TOP_PIVOT, 1.0 accent@0.70 for BOTTOM_TERMINAL",
+                PcNavChromeGeometry.panelBorder(PcNavChrome.LCARS_SPLIT_FRAME, colors348, accent348) == null &&
+                    PcNavChromeGeometry.panelBorder(PcNavChrome.TOP_PIVOT, colors348, accent348) == null &&
+                    PcNavChromeGeometry.panelBorder(PcNavChrome.BOTTOM_TERMINAL, colors348, accent348)?.widthPx == 1f)
+            // Elevation: only BOTTOM_DOCK / LIQUID_GLASS / M3_EXPRESSIVE (ORBITAL_HUD has no Windows pack — G348-1).
+            check("navchrome c348: elevated chrome is BOTTOM_DOCK + LIQUID_GLASS + M3_EXPRESSIVE only",
+                PcNavChromeGeometry.panelElevated(PcNavChrome.BOTTOM_DOCK) &&
+                    PcNavChromeGeometry.panelElevated(PcNavChrome.LIQUID_GLASS) &&
+                    PcNavChromeGeometry.panelElevated(PcNavChrome.M3_EXPRESSIVE) &&
+                    !PcNavChromeGeometry.panelElevated(PcNavChrome.PIP_BOY) &&
+                    !PcNavChromeGeometry.panelElevated(PcNavChrome.STARGATE_COMMAND) &&
+                    !PcNavChromeGeometry.panelElevated(PcNavChrome.LCARS_SPLIT_FRAME) &&
+                    !PcNavChromeGeometry.panelElevated(PcNavChrome.TOP_PIVOT))
+            // Header colours: PIP_BOY shares the BOTTOM_TERMINAL branch; STARGATE blends surfaceContainerLow (collapsed to surf);
+            // M3's header bg is surf2; every chrome's title holds 4.5:1 on its header bg.
+            check("navchrome c348: PIP_BOY header colours equal BOTTOM_TERMINAL's (shared branch)",
+                PcNavChromeGeometry.panelHeaderColors(PcNavChrome.PIP_BOY, accent348, colors348) ==
+                    PcNavChromeGeometry.panelHeaderColors(PcNavChrome.BOTTOM_TERMINAL, accent348, colors348))
+            check("navchrome c348: STARGATE header bg is blend(surf, accent, 0.14); M3 header bg is surf2",
+                PcNavChromeGeometry.panelHeaderColors(PcNavChrome.STARGATE_COMMAND, accent348, colors348).second ==
+                    PcColorContrast.blend(colors348.surf, accent348, 0.14f) &&
+                    PcNavChromeGeometry.panelHeaderColors(PcNavChrome.M3_EXPRESSIVE, accent348, colors348).second == colors348.surf2)
+            check("navchrome c348: every chrome's header title holds WCAG AA text (4.5:1) on its header bg",
+                PcNavChrome.entries.all {
+                    val (fg, bg) = PcNavChromeGeometry.panelHeaderColors(it, accent348, colors348)
+                    ratio348(fg, bg) >= 4.5
+                })
+            // Header chrome: PIP_BOY's 2px bar, STARGATE's 14x6 chevron + bold + 1.25 divider, M3's 4x22 pill + bold title.
+            check("navchrome c348: PIP_BOY header is the terminal bracket + a 2px full-width accent bar",
+                PcNavChromeGeometry.panelHeaderChrome(PcNavChrome.PIP_BOY).let {
+                    it.variant == PcPanelHeaderVariant.TERMINAL_BRACKET && it.accentBar?.kind == PcAccentBarKind.TOP_FULL_WIDTH && it.accentBar.heightPx == 2
+                })
+            check("navchrome c348: STARGATE header is the chevron variant — 14x6 bar, bold uppercase title at 1.4 sp, 1.25 divider at accent@0.55",
+                PcNavChromeGeometry.panelHeaderChrome(PcNavChrome.STARGATE_COMMAND).let {
+                    it.variant == PcPanelHeaderVariant.STARGATE_CHEVRON && it.accentBar?.kind == PcAccentBarKind.CHEVRON &&
+                        it.accentBar.widthPx == 14 && it.accentBar.heightPx == 6 && it.titleBold &&
+                        it.titleCase == PcTitleCase.UPPER && it.titleLetterSpacingSp == 1.4f &&
+                        it.dividerThicknessPx == 1.25f && it.dividerAccentAlpha == 0.55f
+                })
+            check("navchrome c348: M3 header is the polished card, bold title, 4x22 leading pill; LIQUID is the same card without the pill or bold",
+                PcNavChromeGeometry.panelHeaderChrome(PcNavChrome.M3_EXPRESSIVE).let {
+                    it.variant == PcPanelHeaderVariant.POLISHED_CARD && it.titleBold &&
+                        it.accentBar?.kind == PcAccentBarKind.LEADING_PILL && it.accentBar.widthPx == 4 && it.accentBar.heightPx == 22
+                } &&
+                    PcNavChromeGeometry.panelHeaderChrome(PcNavChrome.LIQUID_GLASS).let {
+                        it.variant == PcPanelHeaderVariant.POLISHED_CARD && !it.titleBold && it.accentBar == null
+                    })
+            // HUD chip shape: PIP_BOY 2, STARGATE 4, LIQUID/M3 pill, TOP_PIVOT rectangle.
+            check("navchrome c348: HUD chip shape — PIP_BOY 2, STARGATE 4, LIQUID/M3 pill, TOP_PIVOT rectangle",
+                PcNavChromeGeometry.hudChipShape(PcNavChrome.PIP_BOY) == PcCornerRadii.uniform(2) &&
+                    PcNavChromeGeometry.hudChipShape(PcNavChrome.STARGATE_COMMAND) == PcCornerRadii.uniform(4) &&
+                    PcNavChromeGeometry.hudChipShape(PcNavChrome.LIQUID_GLASS) == PcCornerRadii.PILL &&
+                    PcNavChromeGeometry.hudChipShape(PcNavChrome.M3_EXPRESSIVE) == PcCornerRadii.PILL &&
+                    PcNavChromeGeometry.hudChipShape(PcNavChrome.TOP_PIVOT) == PcCornerRadii.RECTANGLE)
+            // HUD chip colours: inactive STARGATE is onSurface on surfaceContainerLow (surf); PIP_BOY inactive matches BOTTOM_TERMINAL.
+            check("navchrome c348: inactive STARGATE chip is onSurface on surf (Low collapse) at 4.5:1; PIP_BOY inactive matches BOTTOM_TERMINAL",
+                PcNavChromeGeometry.hudChipColors(false, accent348, PcNavChrome.STARGATE_COMMAND, colors348).let { (fg, bg) ->
+                    bg == colors348.surf && ratio348(fg, bg) >= 4.5
+                } &&
+                    PcNavChromeGeometry.hudChipColors(false, accent348, PcNavChrome.PIP_BOY, colors348) ==
+                        PcNavChromeGeometry.hudChipColors(false, accent348, PcNavChrome.BOTTOM_TERMINAL, colors348))
+            // HUD chip colours: active chips are the opaque accent fill with a 4.5:1 label on it, for every chrome.
+            check("navchrome c348: active HUD chips are the opaque accent fill with a 4.5:1 label, for every chrome",
+                PcNavChrome.entries.all {
+                    val (fg, bg) = PcNavChromeGeometry.hudChipColors(true, accent348, it, colors348)
+                    bg == PcNavChromeGeometry.withAlpha(accent348, 1f) && ratio348(fg, bg) >= 4.5
+                })
+            // HUD chip background: inactive LIQUID surf2@0.78, STARGATE surf@0.88, LCARS black@0.85; active returns baseBg.
+            check("navchrome c348: HUD chip bg — inactive LIQUID surf2@0.78, STARGATE surf@0.88, LCARS black@0.85; active returns baseBg",
+                PcNavChromeGeometry.hudChipBackground(false, PcNavChrome.LIQUID_GLASS, colors348, colors348.surf2).alpha == 199 &&
+                    PcNavChromeGeometry.hudChipBackground(false, PcNavChrome.STARGATE_COMMAND, colors348, colors348.surf) ==
+                        PcNavChromeGeometry.withAlpha(colors348.surf, 0.88f) &&
+                    PcNavChromeGeometry.hudChipBackground(false, PcNavChrome.LCARS_SPLIT_FRAME, colors348, java.awt.Color.BLACK).alpha == 217 &&
+                    PcNavChromeGeometry.hudChipBackground(true, PcNavChrome.PIP_BOY, colors348, accent348) == accent348)
+            // HUD chip border: PIP_BOY 1.5 (accent when active, accent@0.55 when not), STARGATE 1.25 outlineVariant when not active,
+            // LIQUID 1.0 onSurface@0.22 when not active, TOP_PIVOT none, LCARS 1.5 accent always.
+            check("navchrome c348: HUD chip border — PIP_BOY 1.5 accent / accent@0.55, STARGATE 1.25 outlineVariant inactive, LIQUID 1.0 onSurface@0.22 inactive",
+                PcNavChromeGeometry.hudChipBorder(PcNavChrome.PIP_BOY, colors348, accent348, true)?.color == accent348 &&
+                    PcNavChromeGeometry.hudChipBorder(PcNavChrome.PIP_BOY, colors348, accent348, false)?.color == PcNavChromeGeometry.withAlpha(accent348, 0.55f) &&
+                    PcNavChromeGeometry.hudChipBorder(PcNavChrome.PIP_BOY, colors348, accent348, false)?.widthPx == 1.5f &&
+                    PcNavChromeGeometry.hudChipBorder(PcNavChrome.STARGATE_COMMAND, colors348, accent348, false)?.color == colors348.outv &&
+                    PcNavChromeGeometry.hudChipBorder(PcNavChrome.STARGATE_COMMAND, colors348, accent348, false)?.widthPx == 1.25f &&
+                    PcNavChromeGeometry.hudChipBorder(PcNavChrome.LIQUID_GLASS, colors348, accent348, false)?.color == PcNavChromeGeometry.withAlpha(colors348.ink, 0.22f))
+            check("navchrome c348: HUD chip border is null for TOP_PIVOT and 1.5 accent for LCARS in both states",
+                PcNavChromeGeometry.hudChipBorder(PcNavChrome.TOP_PIVOT, colors348, accent348, false) == null &&
+                    PcNavChromeGeometry.hudChipBorder(PcNavChrome.TOP_PIVOT, colors348, accent348, true) == null &&
+                    PcNavChromeGeometry.hudChipBorder(PcNavChrome.LCARS_SPLIT_FRAME, colors348, accent348, false)?.widthPx == 1.5f &&
+                    PcNavChromeGeometry.hudChipBorder(PcNavChrome.LCARS_SPLIT_FRAME, colors348, accent348, true)?.color == accent348)
+            // HUD chip label weight: bold when active or LCARS, plain otherwise.
+            check("navchrome c348: HUD chip label is bold when active or LCARS, plain for an inactive PIP_BOY chip",
+                PcNavChromeGeometry.hudChipLabelBold(true, PcNavChrome.PIP_BOY) &&
+                    PcNavChromeGeometry.hudChipLabelBold(false, PcNavChrome.LCARS_SPLIT_FRAME) &&
+                    !PcNavChromeGeometry.hudChipLabelBold(false, PcNavChrome.PIP_BOY))
+            // Section title: VERIFIED NO-CHANGE — all 4 new packs have no marker.
+            check("navchrome c348: section title has no marker for any of the 4 new packs (verified no-change in a60b1d1c)",
+                listOf(PcNavChrome.PIP_BOY, PcNavChrome.STARGATE_COMMAND, PcNavChrome.LIQUID_GLASS, PcNavChrome.M3_EXPRESSIVE)
+                    .all { PcNavChromeGeometry.sectionTitleMarker(it) == PcSectionTitleMarker.NONE } &&
+                    PcNavChromeGeometry.sectionTitleMarker(PcNavChrome.LCARS_SPLIT_FRAME) == PcSectionTitleMarker.LCARS_PILL &&
+                    PcNavChromeGeometry.sectionTitleMarker(PcNavChrome.LEFT_RAIL) == PcSectionTitleMarker.LEFT_RULE &&
+                    PcNavChromeGeometry.sectionTitleMarker(PcNavChrome.BOTTOM_TERMINAL) == PcSectionTitleMarker.TERMINAL_PROMPT &&
+                    PcNavChromeGeometry.sectionTitleMarker(PcNavChrome.BOTTOM_EDITORIAL) == PcSectionTitleMarker.EDITORIAL_DIVIDER)
+            // Chat bar shape: PIP_BOY 2, STARGATE 4, LIQUID pill, M3 cornerLarge 28, LCARS 20/10/20/10, BOTTOM_DOCK cornerLarge 22.
+            check("navchrome c348: chat bar shape — PIP_BOY 2, STARGATE 4, LIQUID pill, M3 cornerLarge 28, LCARS 20/10/20/10, BOTTOM_DOCK 22",
+                PcNavChromeGeometry.chatBarShape(PcNavChrome.PIP_BOY, PcLayoutPacks.PIP_BOY) == PcCornerRadii.uniform(2) &&
+                    PcNavChromeGeometry.chatBarShape(PcNavChrome.STARGATE_COMMAND, PcLayoutPacks.STARGATE) == PcCornerRadii.uniform(4) &&
+                    PcNavChromeGeometry.chatBarShape(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS) == PcCornerRadii.PILL &&
+                    PcNavChromeGeometry.chatBarShape(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE) == PcCornerRadii.uniform(28) &&
+                    PcNavChromeGeometry.chatBarShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) == PcCornerRadii(20, 10, 20, 10) &&
+                    PcNavChromeGeometry.chatBarShape(PcNavChrome.BOTTOM_DOCK, PcLayoutPacks.POLISHED) == PcCornerRadii.uniform(22))
+            // Chat feed shape: LIQUID 24, M3 20, STARGATE 4, PIP_BOY 2, LCARS 16/8/8/8, BOTTOM_DOCK cornerMedium 16.
+            check("navchrome c348: chat feed shape — LIQUID 24, M3 20, STARGATE 4, PIP_BOY 2, LCARS 16/8/8/8, BOTTOM_DOCK cornerMedium 16",
+                PcNavChromeGeometry.chatBarFeedShape(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS) == PcCornerRadii.uniform(24) &&
+                    PcNavChromeGeometry.chatBarFeedShape(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE) == PcCornerRadii.uniform(20) &&
+                    PcNavChromeGeometry.chatBarFeedShape(PcNavChrome.STARGATE_COMMAND, PcLayoutPacks.STARGATE) == PcCornerRadii.uniform(4) &&
+                    PcNavChromeGeometry.chatBarFeedShape(PcNavChrome.PIP_BOY, PcLayoutPacks.PIP_BOY) == PcCornerRadii.uniform(2) &&
+                    PcNavChromeGeometry.chatBarFeedShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) == PcCornerRadii(16, 8, 8, 8) &&
+                    PcNavChromeGeometry.chatBarFeedShape(PcNavChrome.BOTTOM_DOCK, PcLayoutPacks.POLISHED) == PcCornerRadii.uniform(16))
+            // Chat container: PIP_BOY bg@0.92, STARGATE surf@0.92, LIQUID surf2@0.80, LCARS black@0.88.
+            check("navchrome c348: chat container — PIP_BOY bg@0.92, STARGATE surf@0.92, LIQUID surf2@0.80, LCARS black@0.88",
+                PcNavChromeGeometry.chatBarContainerColor(PcNavChrome.PIP_BOY, colors348) == PcNavChromeGeometry.withAlpha(colors348.bg, 0.92f) &&
+                    PcNavChromeGeometry.chatBarContainerColor(PcNavChrome.STARGATE_COMMAND, colors348) == PcNavChromeGeometry.withAlpha(colors348.surf, 0.92f) &&
+                    PcNavChromeGeometry.chatBarContainerColor(PcNavChrome.LIQUID_GLASS, colors348).alpha == 204 &&
+                    PcNavChromeGeometry.chatBarContainerColor(PcNavChrome.LCARS_SPLIT_FRAME, colors348).alpha == 224)
+            // Chat border: the a60b1d1c width change (BOTTOM_TERMINAL/PIP_BOY 1.0 -> 1.25) + focus-driven colours.
+            check("navchrome c348: chat border — PIP_BOY 1.25 primary / primary@0.65, STARGATE 1.25 primary@0.55 unfocused, LIQUID 1.0 onSurface@0.24 unfocused",
+                PcNavChromeGeometry.chatBarBorder(PcNavChrome.PIP_BOY, colors348, true).let { it.widthPx == 1.25f && it.color == colors348.pri } &&
+                    PcNavChromeGeometry.chatBarBorder(PcNavChrome.PIP_BOY, colors348, false).color == PcNavChromeGeometry.withAlpha(colors348.pri, 0.65f) &&
+                    PcNavChromeGeometry.chatBarBorder(PcNavChrome.STARGATE_COMMAND, colors348, false).let { it.widthPx == 1.25f && it.color == PcNavChromeGeometry.withAlpha(colors348.pri, 0.55f) } &&
+                    PcNavChromeGeometry.chatBarBorder(PcNavChrome.LIQUID_GLASS, colors348, false).color == PcNavChromeGeometry.withAlpha(colors348.ink, 0.24f) &&
+                    PcNavChromeGeometry.chatBarBorder(PcNavChrome.LCARS_SPLIT_FRAME, colors348, false).let { it.widthPx == 1.5f && it.color == PcNavChromeGeometry.withAlpha(colors348.sec, 0.7f) })
+            // Cockpit header bg (AdaptiveSplitCockpit): PIP_BOY bg, STARGATE surf (Low collapse), LIQUID/M3 surf2, LCARS surf.
+            check("navchrome c348: cockpit header bg — PIP_BOY bg, STARGATE surf, LIQUID/M3 surf2, LCARS surf, BOTTOM_TERMINAL bg",
+                PcNavChromeGeometry.cockpitHeaderBackground(PcNavChrome.PIP_BOY, colors348) == colors348.bg &&
+                    PcNavChromeGeometry.cockpitHeaderBackground(PcNavChrome.STARGATE_COMMAND, colors348) == colors348.surf &&
+                    PcNavChromeGeometry.cockpitHeaderBackground(PcNavChrome.LIQUID_GLASS, colors348) == colors348.surf2 &&
+                    PcNavChromeGeometry.cockpitHeaderBackground(PcNavChrome.M3_EXPRESSIVE, colors348) == colors348.surf2 &&
+                    PcNavChromeGeometry.cockpitHeaderBackground(PcNavChrome.LCARS_SPLIT_FRAME, colors348) == colors348.surf &&
+                    PcNavChromeGeometry.cockpitHeaderBackground(PcNavChrome.BOTTOM_TERMINAL, colors348) == colors348.bg)
+            // The surfaceContainerLow collapse is explicit: the one mapping function returns surf.
+            check("navchrome c348: surfaceContainerLow collapses to surf (G348-2 — one mapping function, documented)",
+                PcNavChromeGeometry.surfaceContainerLow(colors348) == colors348.surf)
+            // FORWARD/BACK: this cycle changes no key path — the model is pure geometry (no input, no dispatch, no state),
+            // so W/S + arrows still move only the orbit camera (cycle 346 decision stands). Purity is checkable: same inputs, same outputs.
+            check("navchrome c348: geometry is pure — same chrome/pack/colours give identical results on repeat calls",
+                PcNavChromeGeometry.panelHeaderColors(PcNavChrome.STARGATE_COMMAND, accent348, colors348) ==
+                    PcNavChromeGeometry.panelHeaderColors(PcNavChrome.STARGATE_COMMAND, accent348, colors348) &&
+                    PcNavChromeGeometry.panelShape(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE) ==
+                        PcNavChromeGeometry.panelShape(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE) &&
+                    PcNavChromeGeometry.chatBarBorder(PcNavChrome.PIP_BOY, colors348, true) ==
+                        PcNavChromeGeometry.chatBarBorder(PcNavChrome.PIP_BOY, colors348, true))
+        }
         fun runMirrorCycle339AoChecks() {
             // ---- Client-side Animation Overrider (D261) vs the Android landing (a60b1d1c, blobs 983ef37b / 23e1cdb2 / 314f0950) ----
             // Slots: 13, verbatim — FALL + TYPING deliberately absent (s743 §4.2: no landed slot for them).
@@ -6140,6 +6330,7 @@ object SelfTest {
         runMirrorCycle344QuickPrefsChecks()
         runMirrorCycle346DispatchChecks()
         runMirrorCycle347ChromeChecks()
+        runMirrorCycle348NavChromeChecks()
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the
