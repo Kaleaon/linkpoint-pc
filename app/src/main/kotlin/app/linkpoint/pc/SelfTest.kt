@@ -5643,6 +5643,255 @@ object SelfTest {
                     PcSettingsThemeStyle.accentBadgeStyle(accent349, colors349, PcLayoutPacks.POLISHED) ==
                         PcSettingsThemeStyle.accentBadgeStyle(accent349, colors349, PcLayoutPacks.POLISHED))
         }
+        fun runMirrorCycle350AppearancePickerChecks() {
+            // ---- Appearance picker, R2 piece (Android a60b1d1c → d7557524) ----
+            // Android source, pinned at d7557524 (blobs re-fetched + SHA-verified this cycle):
+            // AppearancePicker.kt 5e08c1e3 (954 lines) vs parent 6dcb1fe6 (680 lines), +279/-5;
+            // LayoutPacks.kt 3d6acd37 (FEATURED_COMBOS, NEW in a60b1d1c);
+            // Palettes.kt 7c14e8c3 (the 4 combo palette tokens, for G350-1).
+            // Fixed theme for the deterministic colour checks: ink palette × POLISHED pack.
+            val colors350 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
+            fun approx(a: Float, b: Float) = kotlin.math.abs(a - b) < 0.01f
+            fun rect(op: PcWireframeOp) = op as PcWireframeRect
+            fun rrect(op: PcWireframeOp) = op as PcWireframeRoundRect
+            fun line(op: PcWireframeOp) = op as PcWireframeLine
+            // Wireframe frame radii: the 4 new packs — LIQUID 10, M3 9, STARGATE 3, PIP_BOY 2.
+            check("appearance c350: wireframe frame radius — LIQUID_GLASS 10, M3_EXPRESSIVE 9, STARGATE_COMMAND 3, PIP_BOY 2",
+                PcAppearancePicker.wireframeFrameRadius(PcNavChrome.LIQUID_GLASS) == 10f &&
+                    PcAppearancePicker.wireframeFrameRadius(PcNavChrome.M3_EXPRESSIVE) == 9f &&
+                    PcAppearancePicker.wireframeFrameRadius(PcNavChrome.STARGATE_COMMAND) == 3f &&
+                    PcAppearancePicker.wireframeFrameRadius(PcNavChrome.PIP_BOY) == 2f)
+            // Wireframe frame radii: the 6 base packs are unchanged by a60b1d1c.
+            check("appearance c350: wireframe frame radius base packs — BOTTOM_DOCK 6, LCARS 8, TOP_PIVOT/BOTTOM_EDITORIAL 0, TERMINAL/LEFT_RAIL 2",
+                PcAppearancePicker.wireframeFrameRadius(PcNavChrome.BOTTOM_DOCK) == 6f &&
+                    PcAppearancePicker.wireframeFrameRadius(PcNavChrome.LCARS_SPLIT_FRAME) == 8f &&
+                    PcAppearancePicker.wireframeFrameRadius(PcNavChrome.TOP_PIVOT) == 0f &&
+                    PcAppearancePicker.wireframeFrameRadius(PcNavChrome.BOTTOM_EDITORIAL) == 0f &&
+                    PcAppearancePicker.wireframeFrameRadius(PcNavChrome.BOTTOM_TERMINAL) == 2f &&
+                    PcAppearancePicker.wireframeFrameRadius(PcNavChrome.LEFT_RAIL) == 2f)
+            // PIP_BOY wireframe at 72x48 (card size): frame + 8 ops; scanlines at h*0.42 / h*0.58.
+            check("appearance c350: PIP_BOY wireframe 72x48 — 9 ops, tab line + notched tab + screen + 2 scanlines at 20.16/27.84",
+                PcAppearancePicker.wireframeElements(PcNavChrome.PIP_BOY, 72f, 48f).let { ops ->
+                    ops.size == 9 &&
+                        rrect(ops[0]).let { approx(it.x, 0f) && approx(it.width, 72f) && approx(it.cornerRadius, 2f) } &&
+                        line(ops[1]).let { it.role == PcWireframeRole.ACCENT && approx(it.y1, 7f) && approx(it.x2, 70f) && approx(it.strokeWidth, 1.5f) } &&
+                        rect(ops[2]).let { it.role == PcWireframeRole.ACCENT && approx(it.x, 4f) && approx(it.width, 20.16f) && approx(it.height, 4f) } &&
+                        rect(ops[3]).let { it.role == PcWireframeRole.SURFACE && approx(it.y, 9f) && approx(it.height, 32f) } &&
+                        line(ops[4]).let { approx(it.y1, 20.16f) && approx(it.alpha, 0.25f) } &&
+                        line(ops[5]).let { approx(it.y1, 27.84f) && approx(it.alpha, 0.25f) }
+                })
+            // PIP_BOY telemetry footer: 3 segments, first accent, rest muted, segW = (w-8)/3.
+            check("appearance c350: PIP_BOY telemetry footer — 3 segments at x 2 / 25.33 / 48.67, first accent, rest muted",
+                PcAppearancePicker.wireframeElements(PcNavChrome.PIP_BOY, 72f, 48f).let { ops ->
+                    ops.size == 9 &&
+                        rect(ops[6]).let { it.role == PcWireframeRole.ACCENT && approx(it.x, 2f) && approx(it.width, 21.33f) && approx(it.y, 43f) } &&
+                        rect(ops[7]).let { it.role == PcWireframeRole.MUTED && approx(it.x, 25.33f) } &&
+                        rect(ops[8]).let { it.role == PcWireframeRole.MUTED && approx(it.x, 48.67f) }
+                })
+            // STARGATE wireframe at 72x48: frame + 7 chevrons + viewport + dock; chevron 2 (index 2) is the accent one.
+            check("appearance c350: STARGATE wireframe 72x48 — 10 ops, 7 chevrons segW 8.86, index 2 accent at x 21.71",
+                PcAppearancePicker.wireframeElements(PcNavChrome.STARGATE_COMMAND, 72f, 48f).let { ops ->
+                    ops.size == 10 &&
+                        (0..6).all { i ->
+                            rect(ops[1 + i]).let {
+                                approx(it.width, (72f - 10f) / 7f) && approx(it.x, 2f + i * ((72f - 10f) / 7f + 1f)) &&
+                                    approx(it.y, 2f) && approx(it.height, 3f) &&
+                                    it.role == if (i == 2) PcWireframeRole.ACCENT else PcWireframeRole.MUTED
+                            }
+                        } &&
+                        rect(ops[8]).let { it.role == PcWireframeRole.SURFACE && approx(it.y, 7f) && approx(it.height, 34f) } &&
+                        rect(ops[9]).let { it.role == PcWireframeRole.ACCENT && approx(it.y, 43f) && approx(it.height, 3f) }
+                })
+            // LIQUID_GLASS wireframe at 72x48: canopy (accent@0.45, r6) + viewport (r6) + dock island (r8).
+            check("appearance c350: LIQUID_GLASS wireframe 72x48 — 4 ops, canopy accent@0.45 r6, viewport r6, dock island r8",
+                PcAppearancePicker.wireframeElements(PcNavChrome.LIQUID_GLASS, 72f, 48f).let { ops ->
+                    ops.size == 4 &&
+                        rrect(ops[1]).let { it.role == PcWireframeRole.ACCENT && approx(it.alpha, 0.45f) && approx(it.cornerRadius, 6f) && approx(it.y, 2f) && approx(it.height, 5f) } &&
+                        rrect(ops[2]).let { it.role == PcWireframeRole.SURFACE && approx(it.cornerRadius, 6f) && approx(it.y, 9f) && approx(it.height, 31f) } &&
+                        rrect(ops[3]).let { it.role == PcWireframeRole.ACCENT && approx(it.cornerRadius, 8f) && approx(it.y, 41f) && approx(it.height, 5f) }
+                })
+            // M3_EXPRESSIVE wireframe at 72x48: sculpted viewport (r6) + muted bar@0.5 + pill indicator (x 11.52, w 20.16, r4).
+            check("appearance c350: M3_EXPRESSIVE wireframe 72x48 — 4 ops, viewport r6, muted bar@0.5, pill at x 11.52 w 20.16 r4",
+                PcAppearancePicker.wireframeElements(PcNavChrome.M3_EXPRESSIVE, 72f, 48f).let { ops ->
+                    ops.size == 4 &&
+                        rrect(ops[1]).let { it.role == PcWireframeRole.SURFACE && approx(it.cornerRadius, 6f) && approx(it.height, 37f) } &&
+                        rect(ops[2]).let { it.role == PcWireframeRole.MUTED && approx(it.alpha, 0.5f) && approx(it.y, 41f) && approx(it.height, 5f) } &&
+                        rrect(ops[3]).let { it.role == PcWireframeRole.ACCENT && approx(it.x, 11.52f) && approx(it.width, 20.16f) && approx(it.height, 3.5f) && approx(it.cornerRadius, 4f) }
+                })
+            // Base arms unchanged (parent blob, verbatim): op counts + the LCARS tertiary elbow.
+            check("appearance c350: base wireframe arms unchanged — TERMINAL 4 ops, LCARS 5 with TERTIARY elbow, TOP_PIVOT 5, LEFT_RAIL 4, EDITORIAL 4, DOCK 3",
+                PcAppearancePicker.wireframeElements(PcNavChrome.BOTTOM_TERMINAL, 72f, 48f).size == 4 &&
+                    PcAppearancePicker.wireframeElements(PcNavChrome.LCARS_SPLIT_FRAME, 72f, 48f).let { ops ->
+                        ops.size == 5 && rrect(ops[3]).let {
+                            it.role == PcWireframeRole.TERTIARY && approx(it.y, 26.88f) && approx(it.height, 19.2f)
+                        }
+                    } &&
+                    PcAppearancePicker.wireframeElements(PcNavChrome.TOP_PIVOT, 72f, 48f).size == 5 &&
+                    PcAppearancePicker.wireframeElements(PcNavChrome.LEFT_RAIL, 72f, 48f).size == 4 &&
+                    PcAppearancePicker.wireframeElements(PcNavChrome.BOTTOM_EDITORIAL, 72f, 48f).size == 4 &&
+                    PcAppearancePicker.wireframeElements(PcNavChrome.BOTTOM_DOCK, 72f, 48f).size == 3)
+            // Wireframe geometry scales: PIP_BOY at the 48x32 tile size — scanlines 13.44/18.56, segW 13.33.
+            check("appearance c350: PIP_BOY wireframe scales to the 48x32 tile — scanlines 13.44/18.56, segments segW 13.33",
+                PcAppearancePicker.wireframeElements(PcNavChrome.PIP_BOY, 48f, 32f).let { ops ->
+                    ops.size == 9 &&
+                        line(ops[4]).let { approx(it.y1, 13.44f) } &&
+                        line(ops[5]).let { approx(it.y1, 18.56f) } &&
+                        rect(ops[6]).let { approx(it.width, 13.33f) } &&
+                        rect(ops[8]).let { approx(it.x, 32.67f) }
+                })
+            // Wireframe colours: selected accent is primary, unselected secondary; LCARS frame is pure black.
+            check("appearance c350: wireframe colours — selected accent pri, unselected sec, LCARS frame black, others bg, surface surf2, muted outv",
+                PcAppearancePicker.wireframeColors(PcNavChrome.PIP_BOY, true, colors350).let {
+                    it.accent == colors350.pri && it.frameBg == colors350.bg && it.surface == colors350.surf2 && it.muted == colors350.outv
+                } &&
+                    PcAppearancePicker.wireframeColors(PcNavChrome.PIP_BOY, false, colors350).accent == colors350.sec &&
+                    PcAppearancePicker.wireframeColors(PcNavChrome.LCARS_SPLIT_FRAME, true, colors350).frameBg == java.awt.Color.BLACK &&
+                    PcAppearancePicker.opColor(
+                        PcWireframeRoundRect(PcWireframeRole.ACCENT, 5f, 2f, 62f, 5f, 6f, 0.45f),
+                        PcAppearancePicker.wireframeColors(PcNavChrome.LIQUID_GLASS, true, colors350),
+                    ) == PcNavChromeGeometry.withAlpha(colors350.pri, 0.45f))
+            // Live preview card — PIP_BOY × pipboy_green: bracketed uppercased title, CRT badge, overlay rules.
+            check("appearance c350: live card PIP_BOY — title \"[ PIP-BOY · PIP-BOY 3000 GREEN ]\", CRT ON badge (ok), border 1.5 pri@0.65, corner 3, overlay iff enabled",
+                PcAppearancePicker.liveDesignPreviewCard(PcLayoutPacks.PIP_BOY, PcPalettes.byKey("pipboy_green"), colors350, true).let {
+                    it.title == "[ PIP-BOY · PIP-BOY 3000 GREEN ]" &&
+                        it.subtitle == PcLayoutPacks.PIP_BOY.subtitle &&
+                        it.familyBadgeText == "Terminal & Neon" &&
+                        it.statusBadgeText == "CRT ON" &&
+                        it.border.widthPx == 1.5f && it.border.color == PcNavChromeGeometry.withAlpha(colors350.pri, 0.65f) &&
+                        it.background == colors350.surf && it.cornerRadiusDp == 3 &&
+                        it.wireframeWidthPx == 72 && it.wireframeHeightPx == 48 &&
+                        it.crtOverlayVisible && it.isPipBoy
+                } &&
+                    PcAppearancePicker.liveDesignPreviewCard(PcLayoutPacks.PIP_BOY, PcPalettes.byKey("pipboy_green"), colors350, false).let {
+                        it.statusBadgeText == "CRT OFF" && !it.crtOverlayVisible
+                    })
+            // Live preview card — POLISHED × ink: plain title, "Dark" badge (info), border coerced from 1.0, no overlay.
+            check("appearance c350: live card POLISHED/ink — title \"Polished / Glass · Ink Terminal\", Dark badge, border 1.0, corner 16, no overlay",
+                PcAppearancePicker.liveDesignPreviewCard(PcLayoutPacks.POLISHED, PcPalettes.byKey("ink"), colors350, true).let {
+                    it.title == "Polished / Glass · Ink Terminal" &&
+                        it.statusBadgeText == "Dark" &&
+                        it.border.widthPx == 1f && it.cornerRadiusDp == 16 &&
+                        !it.crtOverlayVisible && !it.isPipBoy
+                })
+            // Live preview card — LCARS borderWidth 0 coerces to 1.0; a light palette reads "Daylight".
+            check("appearance c350: live card — LCARS border coerces 0 to 1.0; light palette (aero) reads Daylight",
+                PcAppearancePicker.liveDesignPreviewCard(PcLayoutPacks.LCARS, PcPalettes.byKey("ink"), colors350, false).border.widthPx == 1f &&
+                    PcAppearancePicker.liveDesignPreviewCard(PcLayoutPacks.POLISHED, PcPalettes.byKey("aero"), colors350, false).statusBadgeText == "Daylight")
+            // Featured combos: the six Android entries, verbatim, in order.
+            check("appearance c350: FEATURED_COMBOS — 6 entries, ids/labels/layoutKeys/paletteKeys verbatim in Android order",
+                PcAppearancePicker.FEATURED_COMBOS.map { it.id } == listOf(
+                    "pipboy_3000", "mojave_amber", "stargate_atlantis",
+                    "liquid_glass_light", "m3_expressive_dark", "lcars_tng",
+                ) &&
+                    PcAppearancePicker.FEATURED_COMBOS.map { it.label } == listOf(
+                        "Pip-Boy 3000", "Mojave Amber", "Stargate Atlantis",
+                        "Liquid Glass", "M3 Expressive", "LCARS TNG",
+                    ) &&
+                    PcAppearancePicker.FEATURED_COMBOS.map { it.layoutKey } == listOf(
+                        "pipboy", "pipboy", "stargate", "liquid_glass", "m3_expressive", "lcars",
+                    ) &&
+                    PcAppearancePicker.FEATURED_COMBOS.map { it.paletteKey } == listOf(
+                        "pipboy_green", "pipboy_amber", "stargate_atlantis",
+                        "liquid_glass", "material_design_dark", "lcars_tng",
+                    ) &&
+                    PcAppearancePicker.featuredComboById("lcars_tng")?.paletteKey == "lcars_tng" &&
+                    PcAppearancePicker.featuredComboById("nope") == null)
+            // Featured chip selection: both keys must match.
+            check("appearance c350: combo chip selected iff layout AND palette keys both match",
+                PcAppearancePicker.featuredComboChip(
+                    PcAppearancePicker.FEATURED_COMBOS[0], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                ).selected &&
+                    !PcAppearancePicker.featuredComboChip(
+                        PcAppearancePicker.FEATURED_COMBOS[0], "pipboy", "pipboy_amber", PcLayoutPacks.POLISHED, colors350,
+                    ).selected &&
+                    !PcAppearancePicker.featuredComboChip(
+                        PcAppearancePicker.FEATURED_COMBOS[0], "polished", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                    ).selected)
+            // Featured chip style: selected priC@0.65 bg + 1.5 primary border + bold onPriC label; unselected surf bg + 1.0 outv border + plain ink label.
+            check("appearance c350: combo chip style — selected priC@0.65/1.5/bold/onPriC, unselected surf/1.0/plain/ink, shape = buttonShape(current layout)",
+                PcAppearancePicker.featuredComboChip(
+                    PcAppearancePicker.FEATURED_COMBOS[0], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                ).let {
+                    it.background == PcNavChromeGeometry.withAlpha(colors350.priC, 0.65f) &&
+                        it.border.widthPx == 1.5f && it.border.color == colors350.pri &&
+                        it.labelBold && it.labelColor == colors350.onPriC &&
+                        it.shape == PcSettingsThemeStyle.buttonShape(PcLayoutPacks.POLISHED) &&
+                        it.label == "Pip-Boy 3000"
+                } &&
+                    PcAppearancePicker.featuredComboChip(
+                        PcAppearancePicker.FEATURED_COMBOS[0], "pipboy", "pipboy_amber", PcLayoutPacks.POLISHED, colors350,
+                    ).let {
+                        it.background == colors350.surf &&
+                            it.border.widthPx == 1f && it.border.color == colors350.outv &&
+                            !it.labelBold && it.labelColor == colors350.ink
+                    })
+            // Featured chip swatches: bg/pri/sec of the combo palette, exact for the two resolvable combos; the other four report unresolved.
+            check("appearance c350: combo chip swatches — pipboy_green (040D06/20FF6B/38E89A) + pipboy_amber exact; 4 of 6 palettes unresolved (G350-1)",
+                PcAppearancePicker.featuredComboChip(
+                    PcAppearancePicker.FEATURED_COMBOS[0], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                ).let {
+                    it.paletteResolved && it.palette.key == "pipboy_green" &&
+                        it.swatches == listOf(
+                            java.awt.Color(0x04, 0x0D, 0x06), java.awt.Color(0x20, 0xFF, 0x6B),
+                            java.awt.Color(0x38, 0xE8, 0x9A),
+                        )
+                } &&
+                    PcAppearancePicker.featuredComboChip(
+                        PcAppearancePicker.FEATURED_COMBOS[1], "pipboy", "pipboy_amber", PcLayoutPacks.POLISHED, colors350,
+                    ).let {
+                        it.paletteResolved && it.swatches == listOf(
+                            java.awt.Color(0x10, 0x0A, 0x03), java.awt.Color(0xFF, 0xB6, 0x42),
+                            java.awt.Color(0xFF, 0x96, 0x42),
+                        )
+                    } &&
+                    PcAppearancePicker.FEATURED_COMBOS.count {
+                        PcAppearancePicker.featuredComboChip(it, "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350).paletteResolved
+                    } == 2)
+            // Layout-pack section: title carries the pack count, subtitle the colour-preset count; CRT switch only for PIP_BOY.
+            check("appearance c350: layout-pack section — title \"Layout Pack (10)\", subtitle names 34 colour presets, CRT switch PIP_BOY-only",
+                PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.POLISHED, colors350, true).let {
+                    it.title == "Layout Pack (10)" &&
+                        it.subtitle.contains("34 colour presets") && !it.crtSwitchVisible && it.crtSwitch == null
+                } &&
+                    PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.PIP_BOY, colors350, true).let {
+                        it.crtSwitchVisible && it.crtSwitch != null &&
+                            it.crtSwitch!!.title == "CRT scanlines & phosphor vignette" &&
+                            it.crtSwitch!!.summary == "Subtle retro CRT texture over Pip-Boy chrome" &&
+                            it.crtSwitch!!.testTag == "appearance_crt_scanlines_switch" &&
+                            it.crtSwitch!!.surface == colors350.surf &&
+                            it.crtSwitch!!.border.widthPx == 1f &&
+                            it.crtSwitch!!.border.color == PcNavChromeGeometry.withAlpha(colors350.pri, 0.55f) &&
+                            it.crtSwitch!!.checked
+                    } &&
+                    PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.PIP_BOY, colors350, false).crtSwitch?.checked == false)
+            // Section order: the R2 additions come first in both Android variants.
+            check("appearance c350: settings item order — LIVE_DESIGN_PREVIEW, FEATURED_DESIGN_COMBOS, LAYOUT_PACKS, COLOUR_PACKS",
+                PcAppearancePicker.appearanceSettingsItemOrder() == listOf(
+                    PcAppearanceSettingsItem.LIVE_DESIGN_PREVIEW,
+                    PcAppearanceSettingsItem.FEATURED_DESIGN_COMBOS,
+                    PcAppearanceSettingsItem.LAYOUT_PACKS,
+                    PcAppearanceSettingsItem.COLOUR_PACKS,
+                ))
+            // V-910.1 HELD: LCARS chat-bar input is 20/10/20/10 and the feed is 16/8/8/8 — the wireframe frame radius (8) is a different table.
+            check("appearance c350: V-910.1 held — LCARS chat-bar input 20/10/20/10, feed 16/8/8/8 (wireframe frame radius 8 is a separate table)",
+                PcNavChromeGeometry.chatBarShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) == PcCornerRadii(20, 10, 20, 10) &&
+                    PcNavChromeGeometry.chatBarFeedShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) == PcCornerRadii(16, 8, 8, 8) &&
+                    PcAppearancePicker.wireframeFrameRadius(PcNavChrome.LCARS_SPLIT_FRAME) == 8f)
+            // FORWARD/BACK + STALE-STICK: this cycle changes no key path — the model is pure style/selection data
+            // (no input, no dispatch, no movement state), so W/S + arrows still move only the orbit camera
+            // (cycle 346 decision stands) and the combo apply is covered by the cycle-346 reset rule (gap G350-5:
+            // the shell must reset the pad before applying it). Purity is checkable: same inputs, same outputs.
+            check("appearance c350: picker model is pure — same pack/palette/colours give identical results on repeat calls",
+                PcAppearancePicker.wireframeElements(PcNavChrome.STARGATE_COMMAND, 72f, 48f) ==
+                    PcAppearancePicker.wireframeElements(PcNavChrome.STARGATE_COMMAND, 72f, 48f) &&
+                    PcAppearancePicker.liveDesignPreviewCard(PcLayoutPacks.PIP_BOY, PcPalettes.byKey("pipboy_green"), colors350, true) ==
+                        PcAppearancePicker.liveDesignPreviewCard(PcLayoutPacks.PIP_BOY, PcPalettes.byKey("pipboy_green"), colors350, true) &&
+                    PcAppearancePicker.featuredComboChip(PcAppearancePicker.FEATURED_COMBOS[0], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350) ==
+                        PcAppearancePicker.featuredComboChip(PcAppearancePicker.FEATURED_COMBOS[0], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350) &&
+                    PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.PIP_BOY, colors350, true) ==
+                        PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.PIP_BOY, colors350, true) &&
+                    PcMovementPad.styleChangeResetsJoystick(PcMovementControlStyle.JOYSTICK, PcMovementControlStyle.DPAD))
+        }
         fun runMirrorCycle339AoChecks() {
             // ---- Client-side Animation Overrider (D261) vs the Android landing (a60b1d1c, blobs 983ef37b / 23e1cdb2 / 314f0950) ----
             // Slots: 13, verbatim — FALL + TYPING deliberately absent (s743 §4.2: no landed slot for them).
@@ -6456,6 +6705,7 @@ object SelfTest {
         runMirrorCycle347ChromeChecks()
         runMirrorCycle348NavChromeChecks()
         runMirrorCycle349SettingsThemeChecks()
+        runMirrorCycle350AppearancePickerChecks()
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the
