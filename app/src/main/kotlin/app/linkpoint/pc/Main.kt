@@ -1366,6 +1366,11 @@ class SessionWindow(
     // controller + live-apply; the panel is the drawer UI.
     private var pcAoHost: PcAoHost? = null
     private var pcAoPanel: PcAoPanel? = null
+    // Mirror cycle 340 (ChatLogStore, a60b1d1c): the host owns the
+    // per-account transcript append from the session's chat feed; the
+    // panel is the search/filter/export UI.
+    private var pcChatLogHost: PcChatLogHost? = null
+    private var pcChatLogPanel: PcChatLogPanel? = null
     private var poserPanel: PoserPanel? = null
     private var photoToolsPanel: PhotoToolsPanel? = null
     private var profileTabIndex = -1
@@ -2269,6 +2274,38 @@ class SessionWindow(
         ) { msg -> statusLabel.text = msg }
         pcAoPanel = clientAo
         tabs.addTab("AO — client-side", clientAo)
+        // ---- Chat logs (mirror cycle 340 — ChatLogStore, a60b1d1c) --------------------
+        // The bridge side of Android's PresenceAndLogsUi logs sheet +
+        // ViewerHost append wiring: the host records the session's
+        // chat/IM/group feed into the per-account transcript file
+        // (`chat_logs/<sanitized accountKey>/transcript.log`, next to
+        // the app — the MacroStore home); the panel is the search /
+        // channel filter / plain-text export UI. The account key is
+        // Android's verbatim `"<grid>_<name>"` (ViewerHost
+        // activeAccountKey); the enabled toggle is Android's
+        // `chat_logs_enabled` pref, persisted here as AppConfig
+        // `chatLogsEnabled` (default true). The WinUI 3 native shell
+        // has no logs home yet — this tab is the parity reference.
+        val chatLogHost = PcChatLogHost(
+            session = session,
+            accountKey = {
+                pcChatLogAccountKey(
+                    gridKey,
+                    loginResult.fullName.ifBlank { aoAccount.username.ifBlank { "resident" } },
+                )
+            },
+            accountLabel = { loginResult.fullName.ifBlank { "Resident" } },
+            enabled = { AppConfig.load().chatLogsEnabled },
+        )
+        pcChatLogHost = chatLogHost
+        val chatLogs = PcChatLogPanel(
+            chatLogHost,
+            onStatus = { msg -> statusLabel.text = msg },
+            enabled = AppConfig.load().chatLogsEnabled,
+            onEnabledChanged = { on -> AppConfig.load().copy(chatLogsEnabled = on).save() },
+        )
+        pcChatLogPanel = chatLogs
+        tabs.addTab("Chat Logs", chatLogs)
         // ---- Poser + Photo tools (U-53) ---------------------------------------------
         // The bridge side of Firestorm's Poser (bone-by-bone overrides over
         // the AV-2 skeleton, pose save/load in the linkpoint-pose v1 LLSD
@@ -4376,6 +4413,11 @@ class SessionWindow(
                     // active client-side AO override cleanly (Android
                     // ViewerHost :449 + reset()).
                     if (state == ConnectionState.DISCONNECTED) pcAoHost?.onDisconnected()
+                    // Mirror cycle 340: a dropped session resets the
+                    // chat-log watermark too (Android ViewerHost :449)
+                    // — entry ids are session-local, so a stale
+                    // watermark would swallow the next session's lines.
+                    if (state == ConnectionState.DISCONNECTED) pcChatLogHost?.onDisconnected()
                 }
             }
         }
@@ -4399,6 +4441,10 @@ class SessionWindow(
                     // Mirror cycle 90 (PR #12): polite coalesced chat
                     // announcements (scrollback suppressed on mount).
                     chatAnnouncer.onChatSnapshot(entries)
+                    // Mirror cycle 340: the same snapshot feeds the
+                    // per-account chat log (PcChatLogHost dedups by
+                    // entry id, as Android's lastRecordedChatId).
+                    pcChatLogHost?.noteChatEntries(entries)
                     // U-55: a fresh IM entry pulses the gamepad rumble.
                     gameControlBridge?.noteChatEntries(entries)
                     rebuildConversations()

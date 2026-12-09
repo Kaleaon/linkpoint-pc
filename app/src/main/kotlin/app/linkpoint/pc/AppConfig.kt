@@ -59,6 +59,12 @@ data class AppConfig(
     val mfaHash: String = "",
     val soundEnabled: Boolean = true,
     val soundVolume: Int = 80,
+    // Chat logs (mirror cycle 340): Android's `chat_logs_enabled`
+    // pref (Prefs.kt, default true) — persist incoming/outgoing local
+    // chat, IMs, and group messages to the per-account transcript
+    // file (PcChatLogStore). Off still advances the host's watermark,
+    // so re-enabling never backfills.
+    val chatLogsEnabled: Boolean = true,
     val inputDevice: String = "",
     val outputDevice: String = "",
     // Animesh (U-58): the official viewer's AnimatedObjects* settings.
@@ -451,6 +457,7 @@ data class AppConfig(
         p.setProperty("mfaHash", mfaHash)
         p.setProperty("soundEnabled", soundEnabled.toString())
         p.setProperty("soundVolume", soundVolume.toString())
+        p.setProperty("chatLogsEnabled", chatLogsEnabled.toString())
         p.setProperty("inputDevice", inputDevice)
         p.setProperty("outputDevice", outputDevice)
         p.setProperty("animeshAllowLeftClick", animeshAllowLeftClick.toString())
@@ -549,6 +556,7 @@ data class AppConfig(
             mfaHash = p.getProperty("mfaHash", ""),
             soundEnabled = p.getProperty("soundEnabled", "true") != "false",
             soundVolume = p.getProperty("soundVolume", "80")?.toIntOrNull()?.coerceIn(0, 100) ?: 80,
+            chatLogsEnabled = p.getProperty("chatLogsEnabled", "true") != "false",
             inputDevice = p.getProperty("inputDevice", ""),
             outputDevice = p.getProperty("outputDevice", ""),
             animeshAllowLeftClick = p.getProperty("animeshAllowLeftClick", "false") == "true",

@@ -5234,11 +5234,181 @@ object SelfTest {
                         PcAoRuntimeState(enabled = true, detectedSlot = PcAoSlot.STAND),
                     ) == "Active · Stand (no override assigned)")
         }
+        fun runMirrorCycle340ChatLogChecks() {
+            // ---- Per-account chat & IM transcript store (ChatLogStore) vs the Android landing (a60b1d1c, blob 5e2ffc12) ----
+            // sanitizeKey: Android's Prefs rule (also reused for `ao_profile_<safeKey>`).
+            check("chatlog c340: sanitizeKey lowercases, blanks specials, blanks to default",
+                PcChatLogStore.sanitizeKey("agni_Jane.Doe") == "agni_jane.doe" &&
+                    PcChatLogStore.sanitizeKey("  AGNI / Test Resident  ") == "agni___test_resident" &&
+                    PcChatLogStore.sanitizeKey("   ") == "default" &&
+                    PcChatLogStore.sanitizeKey("") == "default")
+            // Codec: exact bytes for Android's MobileDailyDriverTest record 1 (tab in the message).
+            val rec1 = PcChatLogRecord(
+                1_700_000_000_000L, PcChatLogStore.CHANNEL_LOCAL, "Local Chat",
+                "Alice", "Meet at the sandbox!\tNow", false,
+            )
+            check("chatlog c340: encodeRecord emits Android's exact tab-delimited bytes",
+                PcChatLogStore.encodeRecord(rec1) ==
+                    "1700000000000\tlocal\tLocal Chat\tAlice\t0\tMeet at the sandbox!\\tNow")
+            // Codec round-trip incl. backslash / newline / carriage return (stripped, as on Android).
+            val tricky = PcChatLogRecord(
+                1_700_000_060_000L, "im_123", "IM · Bob", "Jane Doe",
+                "back\\slash\nline\rreturn", true,
+            )
+            check("chatlog c340: codec round-trips escapes and strips carriage returns",
+                PcChatLogStore.decodeRecord(PcChatLogStore.encodeRecord(tricky)) ==
+                    tricky.copy(message = "back\\slash\nlinereturn"))
+            // Decode rejects: blank lines, <6 fields, bad timestamps; unknown escapes keep the char.
+            check("chatlog c340: decodeRecord drops blank / short / bad-timestamp lines",
+                PcChatLogStore.decodeRecord("") == null &&
+                    PcChatLogStore.decodeRecord("   ") == null &&
+                    PcChatLogStore.decodeRecord("1\tlocal\tLocal Chat\tAlice\t0") == null &&
+                    PcChatLogStore.decodeRecord("not-a-number\tlocal\tLocal Chat\tAlice\t0\thi") == null &&
+                    PcChatLogStore.decodeRecord("1\tlocal\tLocal Chat\tAlice\t0\thi\\qthere")?.message == "hiqthere")
+            // Channels: "All" first, distinct, blank label falls back to the key.
+            val chanRecs = listOf(
+                rec1,
+                PcChatLogRecord(1_700_000_060_000L, "im_123", "IM · Bob", "Jane Doe", "On my way", true),
+                PcChatLogRecord(1_700_000_120_000L, "group_abc", "", "Carol", "meeting at 8", false),
+                PcChatLogRecord(1_700_000_180_000L, "im_123", "IM · Bob", "Bob", "see you", false),
+            )
+            check("chatlog c340: channels() lists All first, dedups, falls back to the key for a blank label",
+                PcChatLogStore.channels(chanRecs) == listOf(
+                    "all" to "All",
+                    "local" to "Local Chat",
+                    "im_123" to "IM · Bob",
+                    "group_abc" to "group_abc",
+                ))
+            // Filter: case-insensitive over message / sender / channel label, plus the channel gate.
+            check("chatlog c340: filter() matches message, sender and channel label case-insensitively",
+                PcChatLogStore.filter(chanRecs, "AO").isEmpty() &&
+                    PcChatLogStore.filter(chanRecs, "bob").size == 2 &&
+                    PcChatLogStore.filter(chanRecs, "LOCAL").size == 1 &&
+                    PcChatLogStore.filter(chanRecs, "alice").size == 1 &&
+                    PcChatLogStore.filter(chanRecs, "", "im_123").size == 2 &&
+                    PcChatLogStore.filter(chanRecs, "see", "local").isEmpty())
+            // Export: header + per-line shape (no exact wall time — SimpleDateFormat uses the local zone).
+            val export = PcChatLogStore.formatPlainTextExport(chanRecs.take(2), accountLabel = "Jane Doe")
+            check("chatlog c340: formatPlainTextExport header + You/sender lines match Android",
+                export.startsWith("# Linkpoint Chat Log — Jane Doe (All Channels)\n# Entries: 2\n\n") &&
+                    export.contains("Alice: Meet at the sandbox!") &&
+                    export.contains("You: On my way") &&
+                    export.contains("[Local Chat]") && export.contains("[IM · Bob]"))
+            // Store round-trip (mirror of MobileDailyDriverTest's ChatLogStore test, same vectors).
+            val chatLogDir = java.nio.file.Files.createTempDirectory("linkpoint-chatlog-selftest").toFile()
+            try {
+                val store = PcChatLogStore(chatLogDir)
+                val account = "agni_Jane.Doe"
+                check("chatlog c340: transcript file sits at chat_logs/<sanitized>/transcript.log",
+                    store.fileForAccount(account) ==
+                        java.io.File(java.io.File(chatLogDir, "agni_jane.doe"), "transcript.log"))
+                store.append(account, rec1)
+                store.append(
+                    account,
+                    PcChatLogRecord(
+                        1_700_000_060_000L, "im_123", "IM · Bob", "Jane Doe",
+                        "On my way\nwith the new AO", true,
+                    ),
+                )
+                val loaded = store.loadAll(account)
+                check("chatlog c340: append/loadAll round-trips both Android test records",
+                    loaded.size == 2 &&
+                        loaded[0].message == "Meet at the sandbox!\tNow" &&
+                        loaded[1].message == "On my way\nwith the new AO")
+                check("chatlog c340: channels + filter over the loaded records match Android's test",
+                    PcChatLogStore.channels(loaded).size == 3 &&
+                        PcChatLogStore.channels(loaded)[0].first == PcChatLogStore.CHANNEL_ALL &&
+                        PcChatLogStore.filter(loaded, query = "ao", channelKey = "im_123").size == 1 &&
+                        PcChatLogStore.filter(loaded, query = "ao", channelKey = "im_123")[0].channelLabel == "IM · Bob")
+                check("chatlog c340: export over the loaded records carries the header and both lines",
+                    PcChatLogStore.formatPlainTextExport(loaded, accountLabel = "Jane Doe")
+                        .contains("# Linkpoint Chat Log — Jane Doe") &&
+                        PcChatLogStore.formatPlainTextExport(loaded, accountLabel = "Jane Doe")
+                            .contains("Alice: Meet at the sandbox!"))
+                // Blank messages are skipped; a missing account reads empty; corrupt lines are dropped.
+                store.append(account, rec1.copy(message = "   "))
+                check("chatlog c340: blank messages are skipped, unknown accounts read empty",
+                    store.loadAll(account).size == 2 && store.loadAll("nobody").isEmpty())
+                val transcript = store.fileForAccount(account)
+                transcript.appendText("garbage line\n\n123\tnot-enough-fields\n", Charsets.UTF_8)
+                check("chatlog c340: corrupt lines are dropped on load, good lines survive",
+                    store.loadAll(account).size == 2)
+                store.clear(account)
+                check("chatlog c340: clear deletes the transcript",
+                    store.loadAll(account).isEmpty() && !transcript.exists())
+                // Retention: a >4 MiB file trims to the last 8,000 lines on the next append.
+                val bigAccount = "agni_Big"
+                val bigFile = store.fileForAccount(bigAccount)
+                bigFile.parentFile?.mkdirs()
+                val pad = "x".repeat(460)
+                val seeded = (1..9_000).joinToString("\n", postfix = "\n") { i ->
+                    "1700000000000\tlocal\tLocal Chat\tAlice\t0\tline-$i $pad"
+                }
+                bigFile.writeText(seeded, Charsets.UTF_8)
+                check("chatlog c340: retention fixture is over the 4 MiB cap", bigFile.length() > 4L * 1024L * 1024L)
+                store.append(
+                    bigAccount,
+                    PcChatLogRecord(1_700_000_000_001L, "local", "Local Chat", "Alice", "trigger", false),
+                )
+                val kept = store.loadAll(bigAccount)
+                check("chatlog c340: oversized transcript trims to the last 8,000 lines",
+                    kept.size == 8_000 &&
+                        kept.first().message.startsWith("line-1002 ") &&
+                        kept.last().message == "trigger")
+            } finally {
+                chatLogDir.deleteRecursively()
+            }
+            // Channel derivation (Android ViewerHost :503–511 + :540–548), pure — no session needed.
+            val groupId = Uuid.fromString("33333333-3333-3333-3333-333333333333")
+            val aliceId = Uuid.fromString("11111111-1111-1111-1111-111111111111")
+            val noName: (Uuid) -> String? = { null }
+            check("chatlog c340: local + object IM map to the local channel, system maps to nothing",
+                pcChatLogChannel(
+                    ChatEntry(1, ChatKind.LOCAL, aliceId, "Alice", "hi", 1, null, false, 1_000),
+                    emptySet(), noName, noName,
+                ) == ("local" to "Local Chat") &&
+                    pcChatLogChannel(
+                        ChatEntry(2, ChatKind.OBJECT_IM, aliceId, "Box", "touched", 1, null, false, 2_000),
+                        emptySet(), noName, noName,
+                    ) == ("local" to "Local Chat") &&
+                    pcChatLogChannel(
+                        ChatEntry(3, ChatKind.SYSTEM, null, "", "welcome", 1, null, false, 3_000),
+                        emptySet(), noName, noName,
+                    ) == null)
+            check("chatlog c340: group IM maps to group_<id> with the group name",
+                pcChatLogChannel(
+                    ChatEntry(4, ChatKind.IM, aliceId, "Alice", "hi all", 1, groupId, false, 4_000),
+                    setOf(groupId), { gid -> if (gid == groupId) "Builders" else null }, noName,
+                ) == ("group_$groupId" to "Group · Builders"))
+            check("chatlog c340: one-to-one IM maps to im_<sessionId> with the sender / resolved partner",
+                pcChatLogChannel(
+                    ChatEntry(5, ChatKind.IM, aliceId, "Alice A", "hi", 1, aliceId, false, 5_000),
+                    emptySet(), noName, noName,
+                ) == ("im_$aliceId" to "IM · Alice A") &&
+                    pcChatLogChannel(
+                        ChatEntry(6, ChatKind.IM, aliceId, "Me", "hello back", 1, aliceId, true, 6_000),
+                        emptySet(), noName, { id -> if (id == aliceId) "Alice A" else null },
+                    ) == ("im_$aliceId" to "IM · Alice A") &&
+                    pcChatLogChannel(
+                        ChatEntry(7, ChatKind.IM, null, "", "?", 1, null, true, 7_000),
+                        emptySet(), noName, noName,
+                    ) == ("im_im" to "IM · IM"))
+            // Account key + pref: Android's "<grid>_<name>" verbatim; AppConfig default true, round-trips.
+            check("chatlog c340: account key is <grid>_<name> with agni/resident fallbacks",
+                pcChatLogAccountKey("agni", "Jane Doe") == "agni_Jane Doe" &&
+                    pcChatLogAccountKey("", "") == "agni_resident" &&
+                    pcChatLogAccountKey("osgrid", "Test Resident") == "osgrid_Test Resident")
+            check("chatlog c340: chatLogsEnabled defaults true and round-trips through properties",
+                AppConfig().chatLogsEnabled &&
+                    AppConfig.fromProperties(AppConfig().copy(chatLogsEnabled = false).toProperties()).chatLogsEnabled == false &&
+                    AppConfig.fromProperties(AppConfig().toProperties()).chatLogsEnabled)
+        }
         runMirrorCycle74SlurlChecks()
         runMirrorCycle77PaymentChecks()
         runMirrorCycle78WorldInputChecks()
         runMirrorCycle338JoystickChecks()
         runMirrorCycle339AoChecks()
+        runMirrorCycle340ChatLogChecks()
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the
