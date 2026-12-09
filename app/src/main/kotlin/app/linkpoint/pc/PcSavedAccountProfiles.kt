@@ -105,6 +105,35 @@ data class PcSavedAccountProfile(
 }
 
 /**
+ * Android's chip `selected` rule (LoginScreen.kt, a60b1d1c, +205 hunk
+ * @@ -347 — the saved-accounts chip row): the account whose gridKey
+ * matches the form's grid (case-insensitive) AND whose residentName
+ * matches the form's name trimmed (case-insensitive) is the selected
+ * chip. First match wins; a blank form name never matches (blank
+ * names can never be saved, so no stored profile has one).
+ *
+ * Mirror cycle 345: the bridge already had the chip row's fill half
+ * (applySelectedProfile) and the upsert half (cycle 341); the live
+ * `selected` derivation was the missing piece — the dropdown kept
+ * showing a stale profile after the name/grid were edited by hand.
+ * The LoginWindow derives its dropdown selection from this function
+ * on every name/grid edit; it never fills from it (filling stays a
+ * tap/pick action, as on Android).
+ */
+fun matchingSavedProfile(
+    profiles: List<PcSavedAccountProfile>,
+    gridKey: String,
+    residentName: String,
+): PcSavedAccountProfile? {
+    val name = residentName.trim()
+    if (name.isEmpty()) return null
+    return profiles.firstOrNull {
+        it.gridKey.equals(gridKey, ignoreCase = true) &&
+            it.residentName.equals(name, ignoreCase = true)
+    }
+}
+
+/**
  * Dependency-free wire codec for persisting [PcSavedAccountProfile]
  * lists — Android's SavedAccountCodec verbatim (same escaping, same
  * decode rules): one profile per line, `|`-separated

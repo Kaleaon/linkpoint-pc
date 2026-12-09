@@ -5480,6 +5480,28 @@ object SelfTest {
             check("savedacct c341: encoded profiles carry no credential field (five pipe fields only)",
                 PcSavedAccountCodec.encode(listOf(prof)).split('|').size == 5 &&
                     !PcSavedAccountCodec.encode(listOf(prof)).contains("password", ignoreCase = true))
+            // Mirror cycle 345 (a60b1d1c login remainder — the chip row's
+            // `selected` rule): the profile whose grid + name match the
+            // form, both case-insensitive, name trimmed; first match
+            // wins; a blank form name never matches.
+            val cands = listOf(
+                PcSavedAccountProfile("agni", "Second Life", "Jane Doe", "home", 100L),
+                PcSavedAccountProfile("osgrid", "OSGrid", "Bob Builder", "last", 200L),
+            )
+            check("savedacct c345: matchingSavedProfile follows Android's chip selected rule (grid+name, case-insensitive, name trimmed)",
+                matchingSavedProfile(cands, "agni", "Jane Doe")?.residentName == "Jane Doe" &&
+                    matchingSavedProfile(cands, "AGNI", "  jane doe  ")?.residentName == "Jane Doe" &&
+                    matchingSavedProfile(cands, "osgrid", "bob builder")?.gridKey == "osgrid" &&
+                    matchingSavedProfile(cands, "agni", "Bob Builder") == null &&
+                    matchingSavedProfile(cands, "kitely", "Jane Doe") == null &&
+                    matchingSavedProfile(cands, "agni", "   ") == null &&
+                    matchingSavedProfile(emptyList(), "agni", "Jane Doe") == null &&
+                    matchingSavedProfile(
+                        listOf(
+                            PcSavedAccountProfile("agni", "Second Life", "Jane Doe", "home", 1L),
+                            PcSavedAccountProfile("AGNI", "Second Life", "jane doe", "last", 2L),
+                        ), "agni", "Jane Doe",
+                    )?.lastLoginMs == 1L)
         }
         fun runMirrorCycle342ShoppingToolsChecks() {
             // ---- Inventory shopping tools (Quick Unpacker + texture preview + notecard editor) vs Android a60b1d1c ----

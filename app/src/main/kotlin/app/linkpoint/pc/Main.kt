@@ -330,6 +330,16 @@ class LoginWindow(
     private val profileCombo = JComboBox<String>()
     private val saveProfileButton = JButton("Save profile")
     private val removeProfileButton = JButton("Remove")
+    // Mirror cycle 345 (a60b1d1c login remainder — Android's chip
+    // `selected` rule): two re-entry guards for the live profile
+    // derivation. [applyingProfile] is set while applySelectedProfile
+    // fills the form, so the name/grid listeners do not re-derive
+    // mid-fill; [syncingProfileCombo] is set while syncProfileCombo-
+    // ToForm moves the dropdown, so the move does not itself trigger
+    // a fill (the dropdown move is a highlight, not a pick — the
+    // fill stays a tap/pick action, as on Android).
+    private var applyingProfile = false
+    private var syncingProfileCombo = false
     // The start string the last login attempt sent ("last" / "home" /
     // "uri:Region&x&y&z") — persisted to config on a successful login.
     private var lastStart: String = "last"
@@ -393,6 +403,10 @@ class LoginWindow(
             // follow the newly selected grid's persisted acceptance.
             refreshTosRow()
             refreshLoginButton()
+            // Mirror cycle 345: a grid change re-derives which saved
+            // profile (if any) the form now matches — Android's chip
+            // `selected` rule, live.
+            syncProfileComboToForm()
         }
         createAccountButton.addActionListener { openCreateAccount() }
         forgotPasswordButton.addActionListener { openForgotPassword() }
@@ -436,7 +450,20 @@ class LoginWindow(
             config.loginProfiles.firstOrNull { it.name == wanted.name && it.gridKey == wanted.gridKey }
                 ?.let { refreshProfileCombo(select = it); applySelectedProfile() }
         }
-        profileCombo.addActionListener { applySelectedProfile() }
+        profileCombo.addActionListener { if (!syncingProfileCombo) applySelectedProfile() }
+        // Mirror cycle 345 (a60b1d1c login remainder — Android's chip
+        // `selected` rule): typing a name re-derives which saved
+        // profile (if any) the form now matches. The derivation only
+        // moves the dropdown highlight; it never fills the form.
+        usernameField.document.addDocumentListener(object : javax.swing.event.DocumentListener {
+            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = syncProfileComboToForm()
+            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = syncProfileComboToForm()
+            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = syncProfileComboToForm()
+        })
+        // Initial derivation: the form opens pre-filled from config,
+        // so the dropdown shows the matching profile (if any) instead
+        // of the neutral entry — the chip row's initial state.
+        syncProfileComboToForm()
         saveProfileButton.addActionListener { saveProfileFromForm() }
         removeProfileButton.addActionListener { removeSelectedProfile() }
         row(0, "Saved profile", profileRow)
@@ -702,6 +729,15 @@ class LoginWindow(
     /** Selecting a profile fills avatar name, grid, custom URI and
      *  start location — never the password (none is stored, O3 §6). */
     private fun applySelectedProfile() {
+        applyingProfile = true
+        try {
+            applySelectedProfileBody()
+        } finally {
+            applyingProfile = false
+        }
+    }
+
+    private fun applySelectedProfileBody() {
         val profile = selectedProfile()
         removeProfileButton.isEnabled = profile != null
         if (profile == null) return
@@ -723,6 +759,33 @@ class LoginWindow(
         customStartField.isEnabled = mode == PcStartMode.CUSTOM
         refreshTosRow()
         refreshLoginButton()
+    }
+
+    /** Mirror cycle 345 (a60b1d1c login remainder — Android's chip
+     *  `selected` rule, LoginScreen.kt @@ -347): derive the profile
+     *  dropdown's selection from the form's current grid + name, on
+     *  every name/grid edit. This moves the highlight only — it never
+     *  fills the form (the [syncingProfileCombo] guard keeps the move
+     *  from triggering applySelectedProfile) and never touches the
+     *  password field. When no saved profile matches, the dropdown
+     *  falls back to the neutral "-- Custom Profile --" entry. */
+    private fun syncProfileComboToForm() {
+        if (applyingProfile) return
+        val candidates = config.loginProfiles.map { PcSavedAccountProfile.fromPcLoginProfile(it) }
+        val match = matchingSavedProfile(candidates, currentGrid().key, usernameField.text)
+        val label = match?.let { m ->
+            config.loginProfiles.firstOrNull {
+                it.gridKey.equals(m.gridKey, ignoreCase = true) &&
+                    it.name.equals(m.residentName, ignoreCase = true)
+            }?.label
+        }
+        syncingProfileCombo = true
+        try {
+            profileCombo.selectedItem = label ?: "-- Custom Profile --"
+        } finally {
+            syncingProfileCombo = false
+        }
+        removeProfileButton.isEnabled = match != null
     }
 
     /** SAVE PROFILE: store the form's current name + grid + start
