@@ -20,10 +20,10 @@ import kotlin.math.max
  * - LayoutPacks.kt blob 3d6acd37 (vs parent e019d86a) — the
  *   FEATURED_COMBOS list the new strip consumes (6 combos, NEW
  *   in a60b1d1c) + the FeaturedDesignCombo data class.
- * - Palettes.kt blob 7c14e8c3 — the four combo palette keys the
- *   local tree does not have yet (stargate_atlantis, liquid_glass,
- *   material_design_dark, lcars_tng) with their bg/pri/sec tokens,
- *   for the Python replication + gap G350-1.
+ * - Palettes.kt blob 7c14e8c3 — the four combo palette keys
+ *   (stargate_atlantis, liquid_glass, material_design_dark, lcars_tng)
+ *   with their bg/pri/sec tokens — landed locally in mirror cycle 355
+ *   (G350-1 closed); their chips now resolve.
  *
  * WHAT a60b1d1c ADDS to AppearancePicker.kt (all of it is in this
  * model — nothing else in the file changes):
@@ -260,7 +260,7 @@ data class PcFeaturedComboChip(
     val labelColor: Color,
     /** The three 10dp swatches: bg / pri / sec of the combo palette. */
     val swatches: List<Color>,
-    /** False when the combo's palette key is not in PcPalettes.ALL yet (gap G350-1). */
+    /** False when the combo's palette key is not in PcPalettes.ALL — always true since cycle 355 landed all six combo palettes (G350-1 closed). */
     val paletteResolved: Boolean,
     /** The resolved combo palette (byKey fallback when unresolved). */
     val palette: PcPaletteDef,
@@ -511,12 +511,10 @@ object PcAppearancePicker {
     /**
      * The curated combos (Android LayoutPacks.FEATURED_COMBOS,
      * NEW in a60b1d1c — order is the Android list order).
-     * Four of the six palette keys do not exist in the local
-     * PcPalettes list yet (gap G350-1): stargate_atlantis,
-     * liquid_glass, material_design_dark, lcars_tng — their chips
-     * resolve through the byKey fallback and report
-     * paletteResolved = false. The two Pip-Boy combos resolve
-     * today (pipboy_green, pipboy_amber).
+     * All six palette keys exist in the local PcPalettes list since
+     * mirror cycle 355 (G350-1 closed — stargate_atlantis,
+     * liquid_glass, material_design_dark, lcars_tng landed with
+     * Android-verbatim tokens), so every chip resolves.
      */
     val FEATURED_COMBOS: List<PcFeaturedDesignCombo> = listOf(
         PcFeaturedDesignCombo("pipboy_3000", "Pip-Boy 3000", "pipboy", "pipboy_green"),
@@ -575,9 +573,10 @@ object PcAppearancePicker {
     /**
      * The layout-pack section header + CRT switch. The title
      * carries the pack count and the subtitle the colour-preset
-     * count, both computed from the live lists (10 / 34 on this
-     * tree; 12 / 51 on Android — ORBITAL + COMPACT and the D220
-     * packs are not in this tree yet). The CRT switch row is
+     * count, both computed from the live lists (10 / 38 on this
+     * tree; 12 / 51 on Android — ORBITAL + COMPACT and 13 Android
+     * palettes are not in this tree yet: 6 D220 packs plus the 7
+     * remote-only keys). The CRT switch row is
      * visible only for PIP_BOY (the shell additionally needs a
      * non-null toggle callback, as on Android).
      */

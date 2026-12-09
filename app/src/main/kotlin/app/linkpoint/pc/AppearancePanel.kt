@@ -22,7 +22,7 @@ import javax.swing.ListSelectionModel
 /**
  * Appearance picker for the Windows bridge app — the Swing translation
  * of Android's AppearanceBottomSheet / appearanceSettingsItems
- * (AppearancePicker.kt): the 10 layout packs and the 34 colour packs,
+ * (AppearancePicker.kt): the 10 layout packs and the 38 colour packs,
  * filterable by the same five palette families, switchable live in
  * place from both the login window and the session Settings tab —
  * Android reaches its sheet from the login screen and the viewer

@@ -5648,7 +5648,7 @@ object SelfTest {
             // Android source, pinned at d7557524 (blobs re-fetched + SHA-verified this cycle):
             // AppearancePicker.kt 5e08c1e3 (954 lines) vs parent 6dcb1fe6 (680 lines), +279/-5;
             // LayoutPacks.kt 3d6acd37 (FEATURED_COMBOS, NEW in a60b1d1c);
-            // Palettes.kt 7c14e8c3 (the 4 combo palette tokens, for G350-1).
+            // Palettes.kt 7c14e8c3 (the 4 combo palette tokens — landed cycle 355, G350-1 closed).
             // Fixed theme for the deterministic colour checks: ink palette × POLISHED pack.
             val colors350 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
             fun approx(a: Float, b: Float) = kotlin.math.abs(a - b) < 0.01f
@@ -5826,7 +5826,7 @@ object SelfTest {
                             !it.labelBold && it.labelColor == colors350.ink
                     })
             // Featured chip swatches: bg/pri/sec of the combo palette, exact for the two resolvable combos; the other four report unresolved.
-            check("appearance c350: combo chip swatches — pipboy_green (040D06/20FF6B/38E89A) + pipboy_amber exact; 4 of 6 palettes unresolved (G350-1)",
+            check("appearance c350: combo chip swatches — pipboy_green (040D06/20FF6B/38E89A) + pipboy_amber exact; all 6 palettes resolved since cycle 355 (G350-1 closed)",
                 PcAppearancePicker.featuredComboChip(
                     PcAppearancePicker.FEATURED_COMBOS[0], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                 ).let {
@@ -5844,14 +5844,50 @@ object SelfTest {
                             java.awt.Color(0xFF, 0x96, 0x42),
                         )
                     } &&
+                    PcAppearancePicker.featuredComboChip(
+                        PcAppearancePicker.FEATURED_COMBOS[2], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                    ).let {
+                        it.paletteResolved && it.palette.key == "stargate_atlantis" &&
+                            it.swatches == listOf(
+                                java.awt.Color(0x0B, 0x1B, 0x2E), java.awt.Color(0xC7, 0xA5, 0x6A),
+                                java.awt.Color(0x6F, 0xCF, 0xE8),
+                            )
+                    } &&
+                    PcAppearancePicker.featuredComboChip(
+                        PcAppearancePicker.FEATURED_COMBOS[3], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                    ).let {
+                        it.paletteResolved && it.palette.key == "liquid_glass" &&
+                            it.swatches == listOf(
+                                java.awt.Color(0xFF, 0xFF, 0xFF), java.awt.Color(0x0E, 0x64, 0xF3),
+                                java.awt.Color(0x56, 0x4A, 0xDE),
+                            )
+                    } &&
+                    PcAppearancePicker.featuredComboChip(
+                        PcAppearancePicker.FEATURED_COMBOS[4], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                    ).let {
+                        it.paletteResolved && it.palette.key == "material_design_dark" &&
+                            it.swatches == listOf(
+                                java.awt.Color(0x14, 0x12, 0x18), java.awt.Color(0xD0, 0xBC, 0xFF),
+                                java.awt.Color(0xCC, 0xC2, 0xDC),
+                            )
+                    } &&
+                    PcAppearancePicker.featuredComboChip(
+                        PcAppearancePicker.FEATURED_COMBOS[5], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                    ).let {
+                        it.paletteResolved && it.palette.key == "lcars_tng" &&
+                            it.swatches == listOf(
+                                java.awt.Color(0x00, 0x00, 0x00), java.awt.Color(0xFF, 0x99, 0x00),
+                                java.awt.Color(0xCC, 0x99, 0xCC),
+                            )
+                    } &&
                     PcAppearancePicker.FEATURED_COMBOS.count {
                         PcAppearancePicker.featuredComboChip(it, "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350).paletteResolved
-                    } == 2)
+                    } == 6)
             // Layout-pack section: title carries the pack count, subtitle the colour-preset count; CRT switch only for PIP_BOY.
-            check("appearance c350: layout-pack section — title \"Layout Pack (10)\", subtitle names 34 colour presets, CRT switch PIP_BOY-only",
+            check("appearance c350: layout-pack section — title \"Layout Pack (10)\", subtitle names 38 colour presets, CRT switch PIP_BOY-only",
                 PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.POLISHED, colors350, true).let {
                     it.title == "Layout Pack (10)" &&
-                        it.subtitle.contains("34 colour presets") && !it.crtSwitchVisible && it.crtSwitch == null
+                        it.subtitle.contains("38 colour presets") && !it.crtSwitchVisible && it.crtSwitch == null
                 } &&
                     PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.PIP_BOY, colors350, true).let {
                         it.crtSwitchVisible && it.crtSwitch != null &&
@@ -6965,6 +7001,110 @@ object SelfTest {
                         !t.standUpLatchActive(51_200L)
                 })
         }
+        fun runMirrorCycle355PaletteParityChecks() {
+            // ---- Palette parity, G350-1 (Android a60b1d1c, Palettes.kt blob 7c14e8c3, SHA-verified this cycle) ----
+            // The four featured-combo palettes, token-for-token verbatim from Android,
+            // in Android list order (lcars_tng 41, stargate_atlantis 44,
+            // material_design_dark 47, liquid_glass 48). Families per Android
+            // LayoutPacks.kt family() (D220 + full 51-palette parity 16/12/12/11):
+            // lcars_tng + stargate_atlantis CONSOLE_AMBER, material_design_dark
+            // TERMINAL_NEON, liquid_glass DAYLIGHT (light). Bridge partition is
+            // now 11/9/10/8 = 38. All four already exist on remote pc main
+            // (head 9637acf8) with identical values — verified via the GitHub
+            // API read this cycle — so on re-chain this local add dedupes
+            // against the remote copy. G350-3 drift (forest/royalb/slateg
+            // family assignments pre-s500) is NOT fixed here — deliberate call.
+            val colors355 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
+            check("palette c355: 38 palettes × 10 packs = 380 combos",
+                PcPalettes.ALL.size == 38 && PcLayoutPacks.ALL.size == 10 &&
+                    PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 380)
+            check("palette c355: the 4 land in Android list order (solarpunk, lcars_tng, stargate_atlantis, material_design_dark, liquid_glass, pipboy_green)",
+                PcPalettes.ALL.map { it.key }.let {
+                    it.indexOf("solarpunk") == 23 && it.indexOf("lcars_tng") == 24 &&
+                        it.indexOf("stargate_atlantis") == 25 && it.indexOf("material_design_dark") == 26 &&
+                        it.indexOf("liquid_glass") == 27 && it.indexOf("pipboy_green") == 28
+                })
+            check("palette c355: lcars_tng tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+                PcPalettes.byKey("lcars_tng").let {
+                    it.name == "LCARS — TNG" && !it.light && it.note == "lcars-tng, canonical TNG Okuda palette on pure black" &&
+                        it.raw("bg") == 0xFF000000 && it.raw("surf") == 0xFF000000 && it.raw("ink") == 0xFFFFCC99 &&
+                        it.raw("pri") == 0xFFFF9900 && it.raw("onpri") == 0xFF000000 && it.raw("priC") == 0xFFFFCC99 &&
+                        it.raw("sec") == 0xFFCC99CC && it.raw("sec2") == 0xFFCC6699 && it.raw("err") == 0xFFFF4040 &&
+                        it.raw("sky1") == 0xFF333366 && it.raw("gnd2") == 0xFF000000 && it.c.size == 23
+                })
+            check("palette c355: stargate_atlantis tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+                PcPalettes.byKey("stargate_atlantis").let {
+                    it.name == "Stargate Atlantis" && !it.light && it.note == "stargate-atlantis, Atlantean blue glass and bronze" &&
+                        it.raw("bg") == 0xFF0B1B2E && it.raw("surf") == 0xFF133355 && it.raw("ink") == 0xFFE8EFF7 &&
+                        it.raw("pri") == 0xFFC7A56A && it.raw("onpri") == 0xFF0B1B2E && it.raw("priC") == 0xFF8A6E3D &&
+                        it.raw("sec") == 0xFF6FCFE8 && it.raw("sec2") == 0xFFE8D7A3 && it.raw("err") == 0xFFD99A98 &&
+                        it.raw("sky1") == 0xFF1A4068 && it.raw("gnd2") == 0xFF0B1B2E && it.c.size == 23
+                })
+            check("palette c355: material_design_dark tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+                PcPalettes.byKey("material_design_dark").let {
+                    it.name == "Material Design 3 Dark" && !it.light && it.note == "material-design-dark, M3 baseline dark scheme, seed #6750A4" &&
+                        it.raw("bg") == 0xFF141218 && it.raw("surf") == 0xFF141218 && it.raw("ink") == 0xFFE6E0E9 &&
+                        it.raw("pri") == 0xFFD0BCFF && it.raw("onpri") == 0xFF381E72 && it.raw("priC") == 0xFF4F378B &&
+                        it.raw("sec") == 0xFFCCC2DC && it.raw("sec2") == 0xFFEFB8C8 && it.raw("err") == 0xFFF2B8B5 &&
+                        it.raw("sky1") == 0xFF4F378B && it.raw("gnd2") == 0xFF141218 && it.c.size == 23
+                })
+            check("palette c355: liquid_glass tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+                PcPalettes.byKey("liquid_glass").let {
+                    it.name == "Liquid Glass" && it.light && it.note == "liquid-glass, Apple Liquid Glass light, HIG system colours" &&
+                        it.raw("bg") == 0xFFFFFFFF && it.raw("surf") == 0xFFFFFFFF && it.raw("ink") == 0xFF000000 &&
+                        it.raw("pri") == 0xFF0E64F3 && it.raw("onpri") == 0xFFFFFFFF && it.raw("priC") == 0xFFE4EEFE &&
+                        it.raw("sec") == 0xFF564ADE && it.raw("sec2") == 0xFF008198 && it.raw("err") == 0xFFD9142A &&
+                        it.raw("sky1") == 0xFFE4EEFE && it.raw("gnd2") == 0xFFE5E5EA && it.c.size == 23
+                })
+            check("palette c355: families partition 11/9/10/8 (material_design_dark TERMINAL_NEON, lcars_tng + stargate_atlantis CONSOLE_AMBER, liquid_glass DAYLIGHT)",
+                PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 11 &&
+                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.CONSOLE_AMBER).size == 9 &&
+                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.METAL_JEWEL).size == 10 &&
+                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).size == 8 &&
+                    PcPalettes.byKey("material_design_dark").family() == PcPaletteFamily.TERMINAL_NEON &&
+                    PcPalettes.byKey("lcars_tng").family() == PcPaletteFamily.CONSOLE_AMBER &&
+                    PcPalettes.byKey("stargate_atlantis").family() == PcPaletteFamily.CONSOLE_AMBER &&
+                    PcPalettes.byKey("liquid_glass").family() == PcPaletteFamily.DAYLIGHT &&
+                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).map { it.key }.contains("material_design_dark") &&
+                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).map { it.key }.contains("liquid_glass"))
+            check("palette c355: all 6 featured combos resolve (G350-1 closed) with exact bg/pri/sec swatches for the 4 new ones",
+                PcAppearancePicker.FEATURED_COMBOS.count {
+                    PcAppearancePicker.featuredComboChip(it, "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors355).paletteResolved
+                } == 6 &&
+                    PcAppearancePicker.featuredComboChip(
+                        PcAppearancePicker.FEATURED_COMBOS[2], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355,
+                    ).let {
+                        it.selected && it.palette.key == "stargate_atlantis" &&
+                            it.swatches == listOf(
+                                java.awt.Color(0x0B, 0x1B, 0x2E), java.awt.Color(0xC7, 0xA5, 0x6A),
+                                java.awt.Color(0x6F, 0xCF, 0xE8),
+                            )
+                    } &&
+                    PcAppearancePicker.featuredComboChip(
+                        PcAppearancePicker.FEATURED_COMBOS[5], "lcars", "lcars_tng", PcLayoutPacks.LCARS, colors355,
+                    ).let {
+                        it.selected && it.palette.key == "lcars_tng" &&
+                            it.swatches == listOf(
+                                java.awt.Color(0x00, 0x00, 0x00), java.awt.Color(0xFF, 0x99, 0x00),
+                                java.awt.Color(0xCC, 0x99, 0xCC),
+                            )
+                    })
+            // FORWARD/BACK + STALE-STICK + V-910.1: this cycle changes style data only —
+            // no key path, no dispatch, no movement state, no chat-bar geometry — so
+            // W/S + arrows still move only the orbit camera (cycle-346 decision stands),
+            // the combo apply stays covered by the cycle-346 reset rule (gap G350-5:
+            // the shell must reset the pad before applying it — NOT wired here), and
+            // V-910.1 stays held (LCARS chat-bar input 20/10/20/10, feed 16/8/8/8).
+            // Purity is checkable: same inputs, same outputs.
+            check("palette c355: picker model is pure — same pack/palette/colours give identical results on repeat calls; V-910.1 held",
+                PcAppearancePicker.featuredComboChip(PcAppearancePicker.FEATURED_COMBOS[2], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355) ==
+                    PcAppearancePicker.featuredComboChip(PcAppearancePicker.FEATURED_COMBOS[2], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355) &&
+                    PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.POLISHED, colors355, true) ==
+                        PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.POLISHED, colors355, true) &&
+                    PcNavChromeGeometry.chatBarShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) == PcCornerRadii(20, 10, 20, 10) &&
+                    PcNavChromeGeometry.chatBarFeedShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) == PcCornerRadii(16, 8, 8, 8) &&
+                    PcMovementPad.styleChangeResetsJoystick(PcMovementControlStyle.JOYSTICK, PcMovementControlStyle.DPAD))
+        }
         fun runMirrorCycle340ChatLogChecks() {
             // ---- Per-account chat & IM transcript store (ChatLogStore) vs the Android landing (a60b1d1c, blob 5e2ffc12) ----
             // sanitizeKey: Android's Prefs rule (also reused for `ao_profile_<safeKey>`).
@@ -7630,6 +7770,7 @@ object SelfTest {
         runMirrorCycle352MoreScreensChecks()
         runMirrorCycle353DesignPackShellsChecks()
         runMirrorCycle354NotecardLocomotionChecks()
+        runMirrorCycle355PaletteParityChecks()
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the
@@ -14076,6 +14217,15 @@ object SelfTest {
                 PcPalettes.byKey("lcars_picard").raw("bg") == 0xFF000000 && PcPalettes.byKey("lcars_picard").raw("pri") == 0xFFFF9C59 &&
                 PcPalettes.byKey("liquid_sky").light && PcPalettes.byKey("pipboy_manual").light &&
                 !PcPalettes.byKey("synthwave").light && PcPalettes.byKey("cyber_ice").raw("pri") == 0xFF5CEEFF)
+        check("theme: cycle-355 palette tokens match Android values (the 4 featured-combo palettes)",
+            PcPalettes.byKey("lcars_tng").raw("bg") == 0xFF000000 && PcPalettes.byKey("lcars_tng").raw("pri") == 0xFFFF9900 &&
+                PcPalettes.byKey("lcars_tng").raw("sec") == 0xFFCC99CC && !PcPalettes.byKey("lcars_tng").light &&
+                PcPalettes.byKey("stargate_atlantis").raw("bg") == 0xFF0B1B2E && PcPalettes.byKey("stargate_atlantis").raw("pri") == 0xFFC7A56A &&
+                PcPalettes.byKey("stargate_atlantis").raw("sec") == 0xFF6FCFE8 && !PcPalettes.byKey("stargate_atlantis").light &&
+                PcPalettes.byKey("material_design_dark").raw("bg") == 0xFF141218 && PcPalettes.byKey("material_design_dark").raw("pri") == 0xFFD0BCFF &&
+                PcPalettes.byKey("material_design_dark").raw("sec") == 0xFFCCC2DC && !PcPalettes.byKey("material_design_dark").light &&
+                PcPalettes.byKey("liquid_glass").light && PcPalettes.byKey("liquid_glass").raw("bg") == 0xFFFFFFFF &&
+                PcPalettes.byKey("liquid_glass").raw("pri") == 0xFF0E64F3 && PcPalettes.byKey("liquid_glass").raw("sec") == 0xFF564ADE)
         check("theme: unknown palette falls back to ink (Android byKey rule)",
             PcPalettes.byKey("no-such-pack").key == "ink" && PcPalettes.byKey(null).key == "ink")
         check("theme: 10 layout packs at Android parity",
@@ -14819,7 +14969,7 @@ object SelfTest {
                 lockupFontSizesSp(Float.NaN) == lockupFontSizesSp(256f) &&
                 kotlin.math.abs(scaledTextPx(titleSp, 2.75f, 2.0f) - 2f * scaledTextPx(titleSp, 2.75f, 1.0f)) < 0.001f &&
                 kotlin.math.abs(scaledTextPx(subtitleSp, 2.75f, 2.0f) - 2f * scaledTextPx(subtitleSp, 2.75f, 1.0f)) < 0.001f)
-        check("map-radar-logo c81-11: logo lockup colours hold 4.45 vs bg AND surf across the 34x10 matrix",
+        check("map-radar-logo c81-11: logo lockup colours hold 4.45 vs bg AND surf across the 38x10 matrix",
             PcPalettes.ALL.all { pal ->
                 PcLayoutPacks.ALL.all { lay ->
                     val c = PcTheme.resolve(pal, lay)
@@ -21411,14 +21561,14 @@ object SelfTest {
         c115("group order is the trunk's PRESET_GROUP_ORDER (terminal, console, metal, daylight)",
             PcPresetGroupStyle.GROUP_ORDER == listOf(tn, ca, mj, dl))
 
-        // c115-2: group sizes partition all 34 palettes, none in two groups.
+        // c115-2: group sizes partition all 38 palettes, none in two groups.
         val grouped = PcPresetGroupStyle.GROUP_ORDER.flatMap { PcPresetGroupStyle.palettesIn(it) }
-        c115("group sizes 10/7/10/7 partition all 34 palettes exactly once",
-            PcPresetGroupStyle.palettesIn(tn).size == 10 &&
-                PcPresetGroupStyle.palettesIn(ca).size == 7 &&
+        c115("group sizes 11/9/10/8 partition all 38 palettes exactly once",
+            PcPresetGroupStyle.palettesIn(tn).size == 11 &&
+                PcPresetGroupStyle.palettesIn(ca).size == 9 &&
                 PcPresetGroupStyle.palettesIn(mj).size == 10 &&
-                PcPresetGroupStyle.palettesIn(dl).size == 7 &&
-                grouped.size == 34 && grouped.map { it.key }.toSet().size == 34 &&
+                PcPresetGroupStyle.palettesIn(dl).size == 8 &&
+                grouped.size == 38 && grouped.map { it.key }.toSet().size == 38 &&
                 grouped.map { it.key }.toSet() == PcPalettes.ALL.map { it.key }.toSet())
 
         // c115-3: taglines are the trunk's presetGroupTagline verbatim.
@@ -21439,12 +21589,12 @@ object SelfTest {
                 PcPresetGroupStyle.accent(ca, resolved) == resolved.pri &&
                 PcPresetGroupStyle.accent(mj, resolved) == resolved.sec2 &&
                 PcPresetGroupStyle.accent(dl, resolved) == resolved.sec)
-        // c115-5: the accent token slots hold across the whole 34x10
+        // c115-5: the accent token slots hold across the whole 38x10
         // matrix. No distinctness is claimed: it is palette-dependent
         // (ink's info, sec2 and bdg tokens are all 0xFF8AD0B0, so
         // TERMINAL_NEON and METAL_JEWEL share an accent colour there —
         // the trunk's tertiary and info can coincide the same way).
-        c115("accent token slots hold across the whole 34x10 matrix (terminal info, console primary, metal sec2, daylight secondary)",
+        c115("accent token slots hold across the whole 38x10 matrix (terminal info, console primary, metal sec2, daylight secondary)",
             PcPalettes.ALL.all { pal ->
                 PcLayoutPacks.ALL.all { lay ->
                     val c = PcTheme.resolve(pal, lay)
@@ -21475,15 +21625,15 @@ object SelfTest {
         panel.setFamily(ca)
         val narrowed = panel.visibleGroups() == listOf(ca) &&
             panel.groupPaletteKeys(ca) == listOf("lcars", "amber", "crimson", "slateg",
-                "pipboy_amber", "lcars_picard", "stargate_destiny")
+                "lcars_tng", "stargate_atlantis", "pipboy_amber", "lcars_picard", "stargate_destiny")
         panel.setFamily(PcPaletteFamily.ALL)
-        c115("family filter narrows to the one group (console & amber: lcars, amber, crimson, slateg, pipboy_amber, lcars_picard, stargate_destiny)",
+        c115("family filter narrows to the one group (console & amber: lcars, amber, crimson, slateg, lcars_tng, stargate_atlantis, pipboy_amber, lcars_picard, stargate_destiny)",
             narrowed && panel.visibleGroups() == PcPresetGroupStyle.GROUP_ORDER)
 
         // c115-9: count badges are "$count presets" (trunk badge text).
-        c115("count badges read 'N presets' (10/7/10/7)",
-            panel.groupCountText(tn) == "10 presets" && panel.groupCountText(ca) == "7 presets" &&
-                panel.groupCountText(mj) == "10 presets" && panel.groupCountText(dl) == "7 presets")
+        c115("count badges read 'N presets' (11/9/10/8)",
+            panel.groupCountText(tn) == "11 presets" && panel.groupCountText(ca) == "9 presets" &&
+                panel.groupCountText(mj) == "10 presets" && panel.groupCountText(dl) == "8 presets")
 
         // c115-10: minimized header shows the chevron, label, count and
         // the active preset (ink is terminal & neon).

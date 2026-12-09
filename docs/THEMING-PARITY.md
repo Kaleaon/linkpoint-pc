@@ -48,8 +48,8 @@ below); the rest is the re-chain gap, not a design gap.
   a skin/theme choice in Preferences (Firestorm: Preferences → Skins;
   the official viewer: a small set of built-in skins). Linkpoint PC
   now meets that bar — a theme picker reachable before login and
-  in-session — and exceeds it in range: 34 colour packs × 10 layout
-  packs = 340 combinations, against a handful of fixed skins, with
+  in-session — and exceeds it in range: 38 colour packs × 10 layout
+  packs = 380 combinations, against a handful of fixed skins, with
   contrast enforced rather than assumed.
 - **LCARS / Zune labelling rule (Joe, Nov 28, 2026)** holds: the
   layout pack keeps its design name "Sweep Console" with the LCARS
@@ -123,15 +123,21 @@ touch joystick, and the rest of a60b1d1c are queued follow-ups.
   equivalent (the bridge has no featured-combo surface) and are not
   mirrored; noted as a follow-up, not a gap in the pack data.
 - Re-chain note: this tree is pre-D220 (24 base palettes), so this
-  commit lands 24 → 34 palettes and 6 → 10 packs locally. Remote pc
-  main already carries D220's 11 (35 total, head 9637acf8, tree
-  3c55b851); on re-chain the same delta lands as 35 → 45 palettes,
-  6 → 10 packs (45 × 10 = 450 combinations). Still unported after
-  this leg: the six A2 palettes (celestial, cyberv, frost,
-  obsidian_copper, parchment, phosphor) and layout packs ORBITAL +
-  COMPACT. The four new packs resolve to polished geometry in
-  `PcLayoutModel` via its documented unknown-pack fallback until a
-  geometry pass assigns them their own entries.
+  commit lands 24 → 34 palettes and 6 → 10 packs locally. Mirror
+  cycle 355 adds the 4 featured-combo palettes locally (34 → 38);
+  all four already exist on remote pc main with identical values
+  (verified via the GitHub API read of head 9637acf8), so on
+  re-chain they dedupe. Remote pc main already carries 35 (24 + 11:
+  cobalt, gold, lcars_tng, metro_cyan, metro_zune, stargate_atlantis,
+  stargate_sg1, material_design, material_design_dark, liquid_glass,
+  liquid_glass_dark — head 9637acf8, tree 3c55b851); on re-chain the
+  same delta lands as 35 → 45 palettes, 6 → 10 packs
+  (45 × 10 = 450 combinations). Still unported after this leg: the
+  six A2 palettes (celestial, cyberv, frost, obsidian_copper,
+  parchment, phosphor) and layout packs ORBITAL + COMPACT. The four
+  new packs resolve to polished geometry in `PcLayoutModel` via its
+  documented unknown-pack fallback until a geometry pass assigns
+  them their own entries.
 - Verification this cycle: Python replication of `PcTheme.resolve`
   + every SelfTest theme assertion over the 34×10 matrix (see the
   cycle-337 verification note in the Windows STATE.md) — no kotlinc

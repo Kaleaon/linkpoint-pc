@@ -35,11 +35,19 @@ import kotlin.math.pow
  * obsidian_copper, parchment, phosphor) are not yet ported.
  *
  * Mirror cycle 337 (Android a60b1d1c) added the 10 newest packs and
- * the 4 newest layout packs below. This tree is pre-D220 (24 base
- * palettes); remote pc main already carries D220's 11 (35 total, head
- * 9637acf8), so on re-chain this lands as 45 \u00d7 10. The six A2
- * packs (celestial, cyberv, frost, obsidian_copper, parchment,
- * phosphor) and layout packs ORBITAL + COMPACT are still unported.
+ * the 4 newest layout packs below; cycle 355 adds the 4 featured-combo
+ * palettes (lcars_tng, stargate_atlantis, material_design_dark,
+ * liquid_glass). All four already exist on remote pc main with identical
+ * values (verified via the GitHub API read of head 9637acf8 this cycle),
+ * so on re-chain this local add dedupes against the remote copy — no
+ * value conflict. This tree is pre-D220 (24 base palettes); remote pc
+ * main carries 35 (24 + 11: cobalt, gold, lcars_tng, metro_cyan,
+ * metro_zune, stargate_atlantis, stargate_sg1, material_design,
+ * material_design_dark, liquid_glass, liquid_glass_dark — head 9637acf8),
+ * so on re-chain this lands as 45 \u00d7 10 (38 local + the 7 remote-only
+ * keys). The six A2 packs (celestial, cyberv, frost, obsidian_copper,
+ * parchment, phosphor) and layout packs ORBITAL + COMPACT are still
+ * unported.
  *
  * This file ports that system to Swing, token for token:
  *  - [PcPalettes.ALL] is the Android `Palettes.ALL` list verbatim —
