@@ -23,22 +23,27 @@ import java.util.UUID
  * controller's `(java.util.UUID, start)` pairs onto it; the UUID
  * text round-trips through the canonical hyphenated form.
  *
- * LOCOMOTION FEED (what the bridge can honestly supply — see
- * View3DPanel): forward/strafe/turn + run come from the joystick
- * dispatch (the bridge's ONLY avatar-movement call site; keyboard
- * WASD moves the orbit camera, never the avatar). isFlying is false
- * — TOGGLE_FLY has no bridge movement surface (Main.kt:4972) and
- * the joystick passes fly=false — so FLY/HOVER/FLY_UP/FLY_DOWN can
- * never fire until a fly actuation lands. isSeated/isGroundSitting
- * are false — the bridge has no seated source; the base knows
- * sittingOnPrim inside its AO engine but does not expose it, and
- * Android derives it from scene parenting (followOwnAvatar). BASE
- * FOLLOW-UP: publish a locomotion snapshot from the session (as
- * Android's ViewerSession._locomotion does) or expose the seated
- * flag, so the SIT/GROUND_SIT slots and the fly slots can fire.
- * Until then the feed drives STAND/WALK/RUN/TURN_LEFT/TURN_RIGHT
- * only — the model still carries all 13 slots, and sit/fly
- * animations assigned in the panel are stored, not lost.
+ * LOCOMOTION FEED (mirror cycle 354 — the cycle-339 gap, closed
+ * at contract level): forward/strafe/turn + run come from the
+ * joystick dispatch (the bridge's ONLY avatar-movement call site;
+ * keyboard WASD moves the orbit camera, never the avatar), built
+ * through `buildLocomotionSnapshot` (PcLocomotionSnapshot.kt) so
+ * `isRunning = (fast || alwaysRun) && moving` holds per Android's
+ * movement publish. isSeated NOW has a source: View3DPanel's
+ * `PcSeatedTracker`, fed from scene parenting on the 1 s tick
+ * (Android's `followOwnAvatar` — the base exposes
+ * `session.scene` + `session.selfId`), so SIT can fire. isFlying
+ * is still false — TOGGLE_FLY has no bridge movement surface
+ * (Main.kt:4972) and the joystick passes fly=false — so
+ * FLY/HOVER/FLY_UP/FLY_DOWN can never fire until a fly actuation
+ * lands. isGroundSitting is still false — the SIT_ON_GROUND
+ * one-pulse lives in GameControl (`sitOnGround()`), not in the
+ * joystick dispatch (gap G354-3). BASE FOLLOW-UP (unchanged):
+ * publish a locomotion snapshot from the session (as Android's
+ * ViewerSession._locomotion does) so the shells share one feed
+ * instead of each building it — until then the bridge feed drives
+ * STAND/WALK/RUN/TURN_LEFT/TURN_RIGHT/SIT, and sit/fly animations
+ * assigned in the panel are stored, not lost.
  *
  * TWO AOs, ONE AVATAR: the base's Firestorm-style AO engine (26
  * states, AnimationOverridePanel, cycle 52) and this client-side AO

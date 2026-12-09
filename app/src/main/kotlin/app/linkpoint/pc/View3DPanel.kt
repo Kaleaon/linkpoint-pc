@@ -200,20 +200,29 @@ class View3DPanel(
     var onQuickPrefsChipClick: (() -> Unit)? = null
 
     /**
-     * Client-side AO locomotion feed (mirror cycle 339): the bridge's
-     * ONLY avatar-movement source is the joystick dispatch (keyboard
-     * WASD moves the orbit camera, never the avatar), so the feed is
-     * built from each dispatch — forward/strafe verbatim, turn from
-     * the live stick rate (Android's `stickTurnDir` 0.2 threshold),
-     * run from the run detent, up 0. isFlying is false (TOGGLE_FLY
-     * has no bridge movement surface; the joystick passes fly=false),
-     * isSeated/isGroundSitting are false (no bridge seated source —
-     * see PcAoHost.kt). [onAoEvaluate] is invoked on every dispatch
-     * and once a second from the render loop (Android's 1 s
-     * stand-cycling ticker); Main wires it to the host.
+     * Client-side AO locomotion feed (mirror cycle 339, feed rules
+     * closed at contract level in cycle 354 — PcLocomotionSnapshot.kt):
+     * the bridge's ONLY avatar-movement source is the joystick
+     * dispatch (keyboard WASD moves the orbit camera, never the
+     * avatar), so the feed is built from each dispatch via
+     * [buildLocomotionSnapshot] — run is a MOVING state
+     * (`(fast || alwaysRun) && moving`), turn from the live stick
+     * rate (Android's `stickTurnDir` 0.2 threshold), up 0.
+     * isSeated now comes from [seatedTracker], fed from scene
+     * parenting on the 1 s tick (Android's `followOwnAvatar` —
+     * the base exposes `session.scene` + `session.selfId`, so the
+     * cycle-339 "no seated source" gap is closed for the AO feed).
+     * isFlying is false (TOGGLE_FLY has no bridge movement surface;
+     * the joystick passes fly=false) and isGroundSitting is false
+     * (the SIT_ON_GROUND one-pulse lives in GameControl, not in
+     * this dispatch — gap G354-3). [onAoEvaluate] is invoked on
+     * every dispatch and once a second from the render loop
+     * (Android's 1 s stand-cycling ticker); Main wires it to the
+     * host.
      */
     var onAoEvaluate: ((PcAoLocomotionState) -> Unit)? = null
     @Volatile private var lastAoLocomotion: PcAoLocomotionState = PcAoLocomotionState()
+    private val seatedTracker = PcSeatedTracker()
     private var lastAoTickMs: Long = 0L
 
     /** Push the AO chip label from the host runtime ("AO" / "AO · <slot>"), EDT-safe. */
@@ -681,21 +690,26 @@ class View3DPanel(
             fly = false,
             fast = dispatch.fast,
         )
-        // Mirror cycle 339: the same dispatch feeds the client-side
-        // AO locomotion (Android's session.locomotion, built in its
-        // setMovement — the base has no locomotion flow, so the
-        // bridge builds it here from the only avatar-movement source
-        // it has). Turn comes from the live stick rate, not the
-        // dispatch (which carries no turn) — at a NEUTRAL release the
-        // stick is already at rest, so the turn reads 0.
-        lastAoLocomotion = PcAoLocomotionState(
+        // Mirror cycle 339, feed rules closed cycle 354: the same
+        // dispatch feeds the client-side AO locomotion (Android's
+        // session.locomotion, built in its setMovement — the base has
+        // no locomotion flow, so the bridge builds it here from the
+        // only avatar-movement source it has, via
+        // buildLocomotionSnapshot). Turn comes from the live stick
+        // rate, not the dispatch (which carries no turn) — at a
+        // NEUTRAL release the stick is already at rest, so the turn
+        // reads 0. isSeated rides the pending-sit latch
+        // (PcSeatedTracker); alwaysRun is false until the base
+        // setAlwaysRun verb lands (PcQuickPrefs blocked row).
+        lastAoLocomotion = buildLocomotionSnapshot(
             forward = dispatch.forward,
             strafe = dispatch.strafe,
             up = 0,
             turn = PcJoystickMovement.turnDir(joystickState.turnRate),
             isFlying = false,
-            isRunning = dispatch.fast,
-            isSeated = false,
+            fast = dispatch.fast,
+            alwaysRun = false,
+            isSeated = seatedTracker.isSeated,
             isGroundSitting = false,
         )
         onAoEvaluate?.invoke(lastAoLocomotion)
@@ -1029,6 +1043,21 @@ class View3DPanel(
                     // cycles on schedule even with no new input.
                     if (now - lastAoTickMs >= 1_000L) {
                         lastAoTickMs = now
+                        // Mirror cycle 354: refresh the seated flag
+                        // from scene parenting on the same tick
+                        // (Android's followOwnAvatar — the base
+                        // exposes session.scene + session.selfId).
+                        // Only a CHANGED seated value rebuilds the
+                        // snapshot, so a steady stand re-evaluates
+                        // exactly as before.
+                        val selfId = session.selfId
+                        val parented = selfId?.let { id ->
+                            session.scene.findByFullId(id)?.parentId != 0L
+                        } ?: false
+                        val seatedNow = seatedTracker.onSceneParented(parented, now)
+                        if (seatedNow != lastAoLocomotion.isSeated) {
+                            lastAoLocomotion = lastAoLocomotion.copy(isSeated = seatedNow)
+                        }
                         onAoEvaluate?.invoke(lastAoLocomotion)
                     }
                     if (!sleepUnlessStopped(10)) break

@@ -6847,6 +6847,124 @@ object SelfTest {
                         PcAoRuntimeState(enabled = true, detectedSlot = PcAoSlot.STAND),
                     ) == "Active · Stand (no override assigned)")
         }
+        fun runMirrorCycle354NotecardLocomotionChecks() {
+            // ---- D261 follow-ups: NotecardEncoder contract + locomotion snapshot feed (Android a60b1d1c) ----
+            // Encode vectors — byte-exact against PresenceAndAo.kt:433–454 (NotecardEncoder.encodeLindenTextV2).
+            val emptyHeader = "Linden text version 2\n{\nLLEmbeddedItems version 1\n{\ncount 0\n}\nText length 0\n"
+            check("notecard c354: empty text encodes to the bare envelope (Text length 0 + footer)",
+                PcNotecardEncoder.encodeLindenTextV2("").contentEquals((emptyHeader + "\n}\n").toByteArray(Charsets.UTF_8)))
+            check("notecard c354: 'Hello' encodes byte-identically (header + 5 body bytes + footer)",
+                PcNotecardEncoder.encodeLindenTextV2("Hello").contentEquals(
+                    ("Linden text version 2\n{\nLLEmbeddedItems version 1\n{\ncount 0\n}\nText length 5\nHello\n}\n")
+                        .toByteArray(Charsets.UTF_8),
+                ))
+            check("notecard c354: CRLF/CR normalize to LF before counting (7 body bytes, no CR survives)",
+                run {
+                    val encoded = PcNotecardEncoder.encodeLindenTextV2("a\r\nb\rc\nd")
+                    val text = String(encoded, Charsets.UTF_8)
+                    "Text length 7\n" in text && "a\nb\nc\nd" in text && '\r' !in text
+                })
+            check("notecard c354: Text length counts UTF-8 BYTES, not chars (h + é×2 + llo + →×3 = 9)",
+                run {
+                    val body = "héllo→"
+                    val encoded = PcNotecardEncoder.encodeLindenTextV2(body)
+                    val text = String(encoded, Charsets.UTF_8)
+                    "Text length 9\n" in text && encoded.size ==
+                        "Linden text version 2\n{\nLLEmbeddedItems version 1\n{\ncount 0\n}\nText length 9\n"
+                            .toByteArray(Charsets.UTF_8).size + 9 + "\n}\n".toByteArray(Charsets.UTF_8).size
+                })
+            check("notecard c354: braces and a 'Text length' lookalike inside the body survive verbatim",
+                run {
+                    val body = "} Text length 99\n{"
+                    val encoded = PcNotecardEncoder.encodeLindenTextV2(body)
+                    val text = String(encoded, Charsets.UTF_8)
+                    "Text length 18\n" in text && text.endsWith("} Text length 99\n{\n}\n")
+                })
+            // Decode twin — round-trip through extractBodyText (Android NotecardParser.extractBodyText).
+            check("notecard c354: encode→decode round-trips plain, CRLF-normalized and multi-byte bodies",
+                PcNotecardEncoder.extractBodyText(PcNotecardEncoder.encodeLindenTextV2("Hello notecard")) == "Hello notecard" &&
+                    PcNotecardEncoder.extractBodyText(PcNotecardEncoder.encodeLindenTextV2("a\r\nb\rc")) == "a\nb\nc" &&
+                    PcNotecardEncoder.extractBodyText(PcNotecardEncoder.encodeLindenTextV2("héllo→ ✓")) == "héllo→ ✓" &&
+                    PcNotecardEncoder.extractBodyText(PcNotecardEncoder.encodeLindenTextV2("")) == "")
+            check("notecard c354: decode of a header-less asset returns the raw text; BOM is skipped",
+                PcNotecardEncoder.extractBodyText("plain text, no header".toByteArray(Charsets.UTF_8)) == "plain text, no header" &&
+                    PcNotecardEncoder.extractBodyText(
+                        byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) +
+                            PcNotecardEncoder.encodeLindenTextV2("bom body"),
+                    ) == "bom body" &&
+                    PcNotecardEncoder.extractBodyText(ByteArray(0)) == "")
+            check("notecard c354: decode honours the byte count, not the char count, on multi-byte bodies",
+                PcNotecardEncoder.extractBodyText(PcNotecardEncoder.encodeLindenTextV2("→→→")) == "→→→")
+            // Feed rules — buildLocomotionSnapshot (Android ViewerSession movement publish, verbatim).
+            check("locomotion c354: isRunning needs motion — fast alone does not run, alwaysRun alone does not run",
+                buildLocomotionSnapshot(0, 0, 0, 0, false, fast = true).isRunning == false &&
+                    buildLocomotionSnapshot(0, 0, 0, 0, false, fast = false, alwaysRun = true).isRunning == false &&
+                    buildLocomotionSnapshot(1, 0, 0, 0, false, fast = true).isRunning &&
+                    buildLocomotionSnapshot(0, -1, 0, 0, false, fast = false, alwaysRun = true).isRunning &&
+                    buildLocomotionSnapshot(1, 0, 0, 0, false, fast = false).isRunning == false)
+            check("locomotion c354: the built snapshot detects RUN/WALK through the controller's slot chain",
+                buildLocomotionSnapshot(1, 0, 0, 0, false, fast = true).detectSlot() == PcAoSlot.RUN &&
+                    buildLocomotionSnapshot(1, 0, 0, 0, false, fast = false).detectSlot() == PcAoSlot.WALK &&
+                    buildLocomotionSnapshot(0, 0, 0, 1, false, fast = true).detectSlot() == PcAoSlot.TURN_LEFT)
+            check("locomotion c354: seated / ground-sit flags ride the snapshot into SIT / GROUND_SIT",
+                buildLocomotionSnapshot(0, 0, 0, 0, false, fast = false, isSeated = true).detectSlot() == PcAoSlot.SIT &&
+                    buildLocomotionSnapshot(0, 0, 0, 0, false, fast = false, isGroundSitting = true).detectSlot() == PcAoSlot.GROUND_SIT &&
+                    buildLocomotionSnapshot(0, 0, 0, 0, isFlying = true, fast = false).detectSlot() == PcAoSlot.HOVER)
+            // Pending-sit latch — PcSeatedTracker (Android followOwnAvatar + sitOn/standUp, verbatim).
+            check("locomotion c354: tracker follows scene parenting directly with no request pending",
+                run {
+                    val t = PcSeatedTracker()
+                    t.isSeated == false && t.onSceneParented(true, 1_000L) && t.isSeated &&
+                        t.onSceneParented(false, 2_000L) == false && !t.isSeated
+                })
+            check("locomotion c354: requestSit sets seated at once and confirms on parenting within the 3 s grace",
+                run {
+                    val t = PcSeatedTracker()
+                    t.requestSit(10_000L)
+                    t.isSeated && t.onSceneParented(true, 10_500L) && t.isSeated &&
+                        // Confirmed: a later unparent reads straight through (no pending left).
+                        t.onSceneParented(false, 11_000L) == false
+                })
+            check("locomotion c354: requestSit holds seated through a lagging scene, then believes it at grace expiry",
+                run {
+                    val t = PcSeatedTracker()
+                    t.requestSit(20_000L)
+                    t.onSceneParented(false, 20_500L) && t.isSeated && // still inside the grace: sit not yet disproven
+                        t.onSceneParented(false, 23_000L) == false && !t.isSeated // grace expired: the sit failed
+                })
+            check("locomotion c354: requestStandUp clears seated at once; a still-parented scene re-seats at grace expiry",
+                run {
+                    val t = PcSeatedTracker()
+                    t.requestSit(30_000L)
+                    t.onSceneParented(true, 30_100L)
+                    t.requestStandUp(31_000L)
+                    !t.isSeated && t.onSceneParented(true, 31_500L) == false && !t.isSeated && // inside grace: stand-up pending
+                        t.onSceneParented(true, 34_000L) && t.isSeated // grace expired: the stand-up failed, still seated
+                })
+            check("locomotion c354: stand-up latch is live for 600 ms after requestStandUp, dead after requestSit/reset",
+                run {
+                    val t = PcSeatedTracker()
+                    t.requestStandUp(40_000L)
+                    t.standUpLatchActive(40_599L) && !t.standUpLatchActive(40_600L) &&
+                        run {
+                            t.requestSit(41_000L)
+                            !t.standUpLatchActive(41_000L)
+                        } &&
+                        run {
+                            t.reset()
+                            !t.isSeated && !t.standUpLatchActive(41_000L) && t.onSceneParented(false, 41_000L) == false
+                        }
+                })
+            check("locomotion c354: a confirmed stand-up clears the stand-up latch at once",
+                run {
+                    val t = PcSeatedTracker()
+                    t.requestSit(50_000L)
+                    t.onSceneParented(true, 50_100L)
+                    t.requestStandUp(51_000L)
+                    t.standUpLatchActive(51_100L) && t.onSceneParented(false, 51_200L) == false &&
+                        !t.standUpLatchActive(51_200L)
+                })
+        }
         fun runMirrorCycle340ChatLogChecks() {
             // ---- Per-account chat & IM transcript store (ChatLogStore) vs the Android landing (a60b1d1c, blob 5e2ffc12) ----
             // sanitizeKey: Android's Prefs rule (also reused for `ao_profile_<safeKey>`).
@@ -7511,6 +7629,7 @@ object SelfTest {
         runMirrorCycle351RadarScreenChecks()
         runMirrorCycle352MoreScreensChecks()
         runMirrorCycle353DesignPackShellsChecks()
+        runMirrorCycle354NotecardLocomotionChecks()
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the
