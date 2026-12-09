@@ -5081,10 +5081,164 @@ object SelfTest {
                     PcTouchJoystickPanel.OUTER_RADIUS_FRACTION == 0.46f &&
                     PcTouchJoystickPanel.KNOB_RADIUS_FRACTION == 0.40f)
         }
+        fun runMirrorCycle339AoChecks() {
+            // ---- Client-side Animation Overrider (D261) vs the Android landing (a60b1d1c, blobs 983ef37b / 23e1cdb2 / 314f0950) ----
+            // Slots: 13, verbatim — FALL + TYPING deliberately absent (s743 §4.2: no landed slot for them).
+            check("ao c339: 13 slots, STAND..TURN_RIGHT in Android order, no FALL/TYPING",
+                PcAoSlot.entries.size == 13 &&
+                    PcAoSlot.entries.map { it.name } == listOf(
+                        "STAND", "WALK", "RUN", "FLY", "HOVER", "FLY_UP", "FLY_DOWN",
+                        "SIT", "GROUND_SIT", "JUMP", "CROUCH", "TURN_LEFT", "TURN_RIGHT",
+                    ) &&
+                    PcAoSlot.fromKey("fall") == null && PcAoSlot.fromKey("typing") == null)
+            check("ao c339: slot labels match Android (Standing/Stand … Turning Right/Turn R)",
+                PcAoSlot.STAND.label == "Standing" && PcAoSlot.STAND.shortLabel == "Stand" &&
+                    PcAoSlot.GROUND_SIT.label == "Ground Sit" && PcAoSlot.TURN_RIGHT.shortLabel == "Turn R")
+            check("ao c339: fresh profile defaults to OFF, Default AO, one empty set",
+                PcAoProfile().enabled == false && PcAoProfile().activeSet().name == "Default AO" &&
+                    PcAoProfile().activeSet().totalAnimationCount() == 0 &&
+                    PcAoProfile.DEFAULT_SET_ID == "default_ao")
+            // detectSlot priority matrix (Android AoLocomotionState.detectSlot, verbatim).
+            check("ao c339: detectSlot covers all 13 slots in priority order",
+                PcAoLocomotionState().detectSlot() == PcAoSlot.STAND &&
+                    PcAoLocomotionState(forward = 1).detectSlot() == PcAoSlot.WALK &&
+                    PcAoLocomotionState(forward = 1, isRunning = true).detectSlot() == PcAoSlot.RUN &&
+                    PcAoLocomotionState(forward = 1, isFlying = true).detectSlot() == PcAoSlot.FLY &&
+                    PcAoLocomotionState(isFlying = true).detectSlot() == PcAoSlot.HOVER &&
+                    PcAoLocomotionState(up = 1, isFlying = true).detectSlot() == PcAoSlot.FLY_UP &&
+                    PcAoLocomotionState(up = -1, isFlying = true).detectSlot() == PcAoSlot.FLY_DOWN &&
+                    PcAoLocomotionState(isSeated = true).detectSlot() == PcAoSlot.SIT &&
+                    PcAoLocomotionState(isGroundSitting = true).detectSlot() == PcAoSlot.GROUND_SIT &&
+                    PcAoLocomotionState(up = 1).detectSlot() == PcAoSlot.JUMP &&
+                    PcAoLocomotionState(up = -1).detectSlot() == PcAoSlot.CROUCH &&
+                    PcAoLocomotionState(turn = 1).detectSlot() == PcAoSlot.TURN_LEFT &&
+                    PcAoLocomotionState(turn = -1).detectSlot() == PcAoSlot.TURN_RIGHT &&
+                    // Seated beats flying; flying beats jump/crouch; strafe counts as walk.
+                    PcAoLocomotionState(isSeated = true, isFlying = true).detectSlot() == PcAoSlot.SIT &&
+                    PcAoLocomotionState(strafe = -1).detectSlot() == PcAoSlot.WALK)
+            // Controller transitions (mirror of PresenceAndAoTest's controller test, seeded Random).
+            val stand1 = PcAoAnimEntry(java.util.UUID.randomUUID(), java.util.UUID.randomUUID(), "Stand 1")
+            val stand2 = PcAoAnimEntry(java.util.UUID.randomUUID(), java.util.UUID.randomUUID(), "Stand 2")
+            val walk = PcAoAnimEntry(java.util.UUID.randomUUID(), java.util.UUID.randomUUID(), "Catwalk")
+            val sit = PcAoAnimEntry(java.util.UUID.randomUUID(), java.util.UUID.randomUUID(), "Lounge Sit")
+            val baseSet = PcAoSet(
+                id = "set1", name = "Daily",
+                slots = mapOf(
+                    PcAoSlot.STAND to listOf(stand1, stand2),
+                    PcAoSlot.WALK to listOf(walk),
+                    PcAoSlot.SIT to listOf(sit),
+                ),
+                standCycleSeconds = 10, randomizeStands = false, overrideSits = false,
+            )
+            val aoProfile = PcAoProfile(enabled = true, activeSetId = "set1", sets = listOf(baseSet))
+            val controller = PcAoController(random = kotlin.random.Random(42))
+            val (u1, r1) = controller.evaluate(aoProfile, PcAoLocomotionState(), nowMs = 1_000L)
+            check("ao c339: standing starts stand1",
+                u1 == listOf(stand1.assetId to true) && r1.playingAssetId == stand1.assetId)
+            val (u2, _) = controller.evaluate(aoProfile, PcAoLocomotionState(), nowMs = 5_000L)
+            check("ao c339: same stand within the interval sends zero redundant packets", u2.isEmpty())
+            val (u3, r3) = controller.evaluate(aoProfile, PcAoLocomotionState(), nowMs = 12_000L)
+            check("ao c339: after the 10 s interval it cycles to stand2 (stop stand1, start stand2)",
+                u3 == listOf(stand1.assetId to false, stand2.assetId to true) && r3.playingAssetId == stand2.assetId)
+            val (u4, r4) = controller.evaluate(aoProfile, PcAoLocomotionState(forward = 1, isRunning = true), nowMs = 13_000L)
+            check("ao c339: running switches stand2 to walk (RUN falls back to WALK when RUN is empty)",
+                u4 == listOf(stand2.assetId to false, walk.assetId to true) && r4.playingAssetId == walk.assetId)
+            val (u5, r5) = controller.evaluate(aoProfile, PcAoLocomotionState(isSeated = true), nowMs = 14_000L)
+            check("ao c339: smart-sit OFF stops walk and yields to the furniture animation",
+                u5 == listOf(walk.assetId to false) && r5.playingAssetId == null)
+            val overrideProfile = aoProfile.copy(sets = listOf(baseSet.copy(overrideSits = true)))
+            val (u6, r6) = controller.evaluate(overrideProfile, PcAoLocomotionState(isSeated = true), nowMs = 15_000L)
+            check("ao c339: smart-sit ON plays our SIT animation",
+                u6 == listOf(sit.assetId to true) && r6.playingAssetId == sit.assetId)
+            val (u7, r7) = controller.evaluate(overrideProfile.copy(enabled = false), PcAoLocomotionState(isSeated = true), nowMs = 16_000L)
+            check("ao c339: disabling AO stops the active animation cleanly",
+                u7 == listOf(sit.assetId to false) && !r7.enabled && r7.playingAssetId == null)
+            val (u8, _) = controller.evaluate(aoProfile, PcAoLocomotionState(forward = 1), nowMs = 17_000L)
+            check("ao c339: reset() stops the playing animation and a fresh evaluate restarts it",
+                run {
+                    val stops = controller.reset()
+                    stops == listOf(walk.assetId to false) && controller.currentPlayingAssetId() == null
+                } && u8 == listOf(walk.assetId to true))
+            // Fallbacks: HOVER -> FLY, FLY_UP/DOWN -> FLY -> HOVER, TURN -> STAND, RUN -> WALK (already covered above).
+            val flyOnly = PcAoSet(id = "f", name = "Fly", slots = mapOf(PcAoSlot.FLY to listOf(walk)))
+            val flyProfile = PcAoProfile(enabled = true, activeSetId = "f", sets = listOf(flyOnly))
+            val flyController = PcAoController(random = kotlin.random.Random(1))
+            check("ao c339: HOVER falls back to FLY, FLY_UP falls back to FLY",
+                flyController.evaluate(flyProfile, PcAoLocomotionState(isFlying = true), nowMs = 1_000L).first == listOf(walk.assetId to true) &&
+                    flyController.evaluate(flyProfile, PcAoLocomotionState(up = 1, isFlying = true), nowMs = 2_000L).first.isEmpty())
+            val standOnly = PcAoSet(id = "s", name = "Stand", slots = mapOf(PcAoSlot.STAND to listOf(stand1)))
+            val standProfile = PcAoProfile(enabled = true, activeSetId = "s", sets = listOf(standOnly))
+            val turnController = PcAoController(random = kotlin.random.Random(1))
+            check("ao c339: TURN_LEFT falls back to STAND",
+                turnController.evaluate(standProfile, PcAoLocomotionState(turn = 1), nowMs = 1_000L).first == listOf(stand1.assetId to true))
+            // Codec round-trip (mirror of PresenceAndAoTest's AoCodec test, incl. escaped names) + fail-open decode.
+            val codecAnim = PcAoAnimEntry(java.util.UUID.randomUUID(), java.util.UUID.randomUUID(), "Fancy | Stand \\ 1")
+            val setA = PcAoSet(
+                id = "a", name = "Casual | Everyday",
+                slots = mapOf(PcAoSlot.STAND to listOf(codecAnim)),
+                standCycleSeconds = 45, randomizeStands = true, overrideSits = true,
+            )
+            val setB = PcAoSet(id = "b", name = "Dance", standCycleSeconds = 15)
+            val codecProfile = PcAoProfile(enabled = true, activeSetId = "a", sets = listOf(setA, setB))
+            val decoded = PcAoCodec.decode(PcAoCodec.encode(codecProfile))
+            check("ao c339: codec round-trips a multi-set profile with escaped names (Android AoCodec format)",
+                decoded.enabled && decoded.activeSetId == "a" && decoded.sets.size == 2 &&
+                    decoded.sets.first { it.id == "a" }.name == "Casual | Everyday" &&
+                    decoded.sets.first { it.id == "a" }.standCycleSeconds == 45 &&
+                    decoded.sets.first { it.id == "a" }.randomizeStands &&
+                    decoded.sets.first { it.id == "a" }.overrideSits &&
+                    decoded.sets.first { it.id == "a" }.animationsFor(PcAoSlot.STAND) == listOf(codecAnim))
+            check("ao c339: codec encodes the exact Android line records (v=1/enabled/active/set|/anim|)",
+                PcAoCodec.encode(PcAoProfile(enabled = false, activeSetId = "default_ao", sets = listOf(PcAoSet(id = "default_ao", name = "Default AO")))) ==
+                    "v=1\nenabled=false\nactive=default_ao\nset|default_ao|Default AO|30|false|false\n")
+            check("ao c339: codec decodes blank/garbage to the default profile and clamps the stand cycle to 5..600",
+                PcAoCodec.decode(null) == PcAoProfile() && PcAoCodec.decode("garbage\nnope") == PcAoProfile() &&
+                    PcAoCodec.decode("v=1\nset|x|X|3|false|false\nset|y|Y|999|false|false\n").sets
+                        .let { it.first { s -> s.id == "x" }.standCycleSeconds == 5 && it.first { s -> s.id == "y" }.standCycleSeconds == 600 })
+            // AppConfig persistence: per-account `ao_profile_<slug>` keys, exact Android stem.
+            check("ao c339: prefs persist under ao_profile_<slug> and round-trip through properties",
+                run {
+                    val text = PcAoCodec.encode(codecProfile)
+                    val stored = AppConfig().withAoProfile("agni-test-resident", text)
+                    val props = stored.toProperties()
+                    props.getProperty("ao_profile_agni-test-resident") == text &&
+                        AppConfig.fromProperties(props).aoProfileText("agni-test-resident") == text &&
+                        PcAoCodec.decode(AppConfig.fromProperties(props).aoProfileText("agni-test-resident")) == codecProfile
+                })
+            check("ao c339: unknown account reads blank (codec default) and blank text drops the entry",
+                AppConfig().aoProfileText("nobody") == "" &&
+                    AppConfig().withAoProfile("a", "v=1\n").withAoProfile("a", "").aoProfileText("a") == "")
+            // Live-apply mapping: controller diffs -> base AoToggle batch (the sendOwnAnimations verb).
+            check("ao c339: pcAoToBaseToggles maps (assetId, start) pairs onto base AoToggle with the same ids",
+                run {
+                    val a = java.util.UUID.randomUUID()
+                    val b = java.util.UUID.randomUUID()
+                    val toggles = pcAoToBaseToggles(listOf(a to true, b to false))
+                    toggles.size == 2 && toggles[0] == app.linkpoint.core.scene.AoToggle(app.linkpoint.base.Uuid.fromString(a.toString()), true) &&
+                        toggles[1] == app.linkpoint.core.scene.AoToggle(app.linkpoint.base.Uuid.fromString(b.toString()), false)
+                })
+            // Live subtitle (Android WorldAoDrawer.liveSubtitle, verbatim logic — pure, no session).
+            check("ao c339: live subtitle reads Off / playing / paused-sit / active-no-override",
+                pcAoLiveSubtitle(PcAoProfile(enabled = false), PcAoRuntimeState(enabled = false)) ==
+                    "Off · Default AO (0 anims)" &&
+                    pcAoLiveSubtitle(
+                        PcAoProfile(enabled = true),
+                        PcAoRuntimeState(enabled = true, detectedSlot = PcAoSlot.WALK, playingName = "Catwalk"),
+                    ) == "Walk · Catwalk" &&
+                    pcAoLiveSubtitle(
+                        PcAoProfile(enabled = true),
+                        PcAoRuntimeState(enabled = true, detectedSlot = PcAoSlot.SIT),
+                    ) == "Paused on furniture sit" &&
+                    pcAoLiveSubtitle(
+                        PcAoProfile(enabled = true),
+                        PcAoRuntimeState(enabled = true, detectedSlot = PcAoSlot.STAND),
+                    ) == "Active · Stand (no override assigned)")
+        }
         runMirrorCycle74SlurlChecks()
         runMirrorCycle77PaymentChecks()
         runMirrorCycle78WorldInputChecks()
         runMirrorCycle338JoystickChecks()
+        runMirrorCycle339AoChecks()
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the

@@ -125,6 +125,40 @@ class View3DPanel(
     private val followButton = JButton("Go to my avatar")
     private val resetButton = JButton("Reset view")
 
+    /**
+     * Client-side Animation Overrider chip (mirror cycle 339 — D261
+     * as landed on Android in a60b1d1c; Android's `world_ao_chip`,
+     * WorldScreen :1157–1169, label "AO" / "AO · <slot>"). Tapping it
+     * raises the AO panel (Main wires [onAoChipClick]); the label is
+     * pushed from the host runtime via [setAoChipLabel]. A toolbar
+     * button, not a drawer — the bridge has no drawer model; the AO
+     * panel is a tab (Main) and this chip is its entry point.
+     */
+    private val aoChipButton = JButton("AO")
+    var onAoChipClick: (() -> Unit)? = null
+
+    /**
+     * Client-side AO locomotion feed (mirror cycle 339): the bridge's
+     * ONLY avatar-movement source is the joystick dispatch (keyboard
+     * WASD moves the orbit camera, never the avatar), so the feed is
+     * built from each dispatch — forward/strafe verbatim, turn from
+     * the live stick rate (Android's `stickTurnDir` 0.2 threshold),
+     * run from the run detent, up 0. isFlying is false (TOGGLE_FLY
+     * has no bridge movement surface; the joystick passes fly=false),
+     * isSeated/isGroundSitting are false (no bridge seated source —
+     * see PcAoHost.kt). [onAoEvaluate] is invoked on every dispatch
+     * and once a second from the render loop (Android's 1 s
+     * stand-cycling ticker); Main wires it to the host.
+     */
+    var onAoEvaluate: ((PcAoLocomotionState) -> Unit)? = null
+    @Volatile private var lastAoLocomotion: PcAoLocomotionState = PcAoLocomotionState()
+    private var lastAoTickMs: Long = 0L
+
+    /** Push the AO chip label from the host runtime ("AO" / "AO · <slot>"), EDT-safe. */
+    fun setAoChipLabel(text: String) {
+        SwingUtilities.invokeLater { aoChipButton.text = text }
+    }
+
     @Volatile private var rendererError: String? = null
 
     /**
@@ -283,6 +317,11 @@ class View3DPanel(
         joystickPanel.isVisible = false
         joystickPanel.onStateChanged = { joystickState = it }
         toolbar.add(joystickPanel)
+        // Mirror cycle 339: the AO chip rides in the toolbar next to
+        // the joystick (Android's world_ao_chip); Main wires the click
+        // to raise the AO panel and pushes the label from the host.
+        aoChipButton.addActionListener { onAoChipClick?.invoke() }
+        toolbar.add(aoChipButton)
         add(toolbar, BorderLayout.NORTH)
         add(canvas, BorderLayout.CENTER)
         val southStrip = JPanel(BorderLayout())
@@ -361,6 +400,24 @@ class View3DPanel(
             fly = false,
             fast = dispatch.fast,
         )
+        // Mirror cycle 339: the same dispatch feeds the client-side
+        // AO locomotion (Android's session.locomotion, built in its
+        // setMovement — the base has no locomotion flow, so the
+        // bridge builds it here from the only avatar-movement source
+        // it has). Turn comes from the live stick rate, not the
+        // dispatch (which carries no turn) — at a NEUTRAL release the
+        // stick is already at rest, so the turn reads 0.
+        lastAoLocomotion = PcAoLocomotionState(
+            forward = dispatch.forward,
+            strafe = dispatch.strafe,
+            up = 0,
+            turn = PcJoystickMovement.turnDir(joystickState.turnRate),
+            isFlying = false,
+            isRunning = dispatch.fast,
+            isSeated = false,
+            isGroundSitting = false,
+        )
+        onAoEvaluate?.invoke(lastAoLocomotion)
     }
 
     /** Feed the latest joystick state to the sink; called from the render loop alongside [applyKeys]. */
@@ -631,6 +688,14 @@ class View3DPanel(
                         SwingUtilities.invokeLater {
                             statusLabel.text = if (stats.isEmpty()) "3D view" else "$stats — $fps fps"
                         }
+                    }
+                    // Mirror cycle 339: the client-side AO stand-cycle
+                    // ticker (Android's 1 s evaluateAoNow loop) — the
+                    // last locomotion re-evaluates so a held stand
+                    // cycles on schedule even with no new input.
+                    if (now - lastAoTickMs >= 1_000L) {
+                        lastAoTickMs = now
+                        onAoEvaluate?.invoke(lastAoLocomotion)
                     }
                     if (!sleepUnlessStopped(10)) break
                 } else {

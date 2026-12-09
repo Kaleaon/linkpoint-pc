@@ -1361,6 +1361,11 @@ class SessionWindow(
     private var areaSearchPanel: AreaSearchPanel? = null
     private var assetBlacklistPanel: AssetBlacklistPanel? = null
     private var animationOverridePanel: AnimationOverridePanel? = null
+    // Client-side AO (mirror cycle 339 — D261 as landed on Android
+    // in a60b1d1c): the host owns the per-account profile +
+    // controller + live-apply; the panel is the drawer UI.
+    private var pcAoHost: PcAoHost? = null
+    private var pcAoPanel: PcAoPanel? = null
     private var poserPanel: PoserPanel? = null
     private var photoToolsPanel: PhotoToolsPanel? = null
     private var profileTabIndex = -1
@@ -2224,6 +2229,46 @@ class SessionWindow(
         ) { msg -> statusLabel.text = msg }
         animationOverridePanel = animationOverride
         tabs.addTab("Animation override", animationOverride)
+        // ---- Client-side AO tab (mirror cycle 339 — D261 as landed
+        // on Android in a60b1d1c) -------------------------------------
+        // The bridge side of Android's WorldAoDrawer + ViewerHost AO
+        // wiring: the host owns the per-account profile (AppConfig
+        // `ao_profile_<slug>`, Android's `ao_profile_<safeKey>`) +
+        // the controller + live-apply via the base's sendOwnAnimations;
+        // the panel is the drawer UI (master toggle, sets, stand
+        // cycle, slots, "Playing now"). A DIFFERENT AO from the
+        // "Animation override" tab above (the base's Firestorm-style
+        // 26-state engine, cycle 52) — enabling this one parks that
+        // engine for the session (PcAoHost), so the two never fight
+        // over AgentAnimation toggles. The WinUI 3 native shell has
+        // no AO home yet — this tab is the parity reference for it.
+        val aoAccount = AppConfig.load()
+        val aoSlug = languagePreferenceSlug(gridKey, aoAccount.username)
+        val clientAoHost = PcAoHost(session, aoSlug) { runtime ->
+            view3d?.setAoChipLabel(if (runtime.enabled) "AO · ${runtime.detectedSlot.shortLabel}" else "AO")
+            pcAoPanel?.refresh()
+        }
+        pcAoHost = clientAoHost
+        val clientAo = PcAoPanel(
+            clientAoHost,
+            inventoryAnimations = {
+                session.inventory.value.items.values.flatten()
+                    .filter { it.assetType == 20 }
+                    .distinctBy { it.id }
+                    .sortedBy { it.name.lowercase() }
+            },
+            onLoadAnimationsFolder = {
+                appScope.launch {
+                    runCatching {
+                        val inv = session.inventory.value
+                        val animFolder = inv.folders.values.firstOrNull { it.typeDefault == 20 }
+                        if (animFolder != null && animFolder.id !in inv.loaded) session.fetchInventoryFolder(animFolder.id)
+                    }
+                }
+            },
+        ) { msg -> statusLabel.text = msg }
+        pcAoPanel = clientAo
+        tabs.addTab("AO — client-side", clientAo)
         // ---- Poser + Photo tools (U-53) ---------------------------------------------
         // The bridge side of Firestorm's Poser (bone-by-bone overrides over
         // the AV-2 skeleton, pose save/load in the linkpoint-pose v1 LLSD
@@ -3204,6 +3249,18 @@ class SessionWindow(
                 movementAccountAtLogin.toMovementControlStyle(),
                 movementAccountAtLogin.toJoystickHorizontalMode(),
             )
+            // Client-side AO (mirror cycle 339): the toolbar chip
+            // raises the AO panel (docked: raisePanel; tabbed: select
+            // the tab), and the joystick dispatch + 1 s ticker feed
+            // the host's locomotion evaluate.
+            panel3d.onAoChipClick = {
+                if (dockedWindow != null) dockedWindow?.raisePanel("ao_client")
+                else {
+                    val idx = tabs.indexOfTab("AO — client-side")
+                    if (idx >= 0) tabs.selectedIndex = idx
+                }
+            }
+            panel3d.onAoEvaluate = { locomotion -> pcAoHost?.evaluate(locomotion, System.currentTimeMillis()) }
             tabs.addTab("3D view", panel3d)
             panel3d.start()
         } else {
@@ -3368,6 +3425,7 @@ class SessionWindow(
                 "area_search" to { areaSearch },
                 "blacklist" to { assetBlacklist },
                 "animation_override" to { animationOverride },
+                "ao_client" to { clientAo },
                 "poser" to { poser },
                 "photo_tools" to { photoTools },
                 "material_editor" to { materialEditor },
@@ -3400,6 +3458,7 @@ class SessionWindow(
                 "search" to "Search", "profile" to "Profile",
                 "area_search" to "Area search", "blacklist" to "Blacklist",
                 "animation_override" to "Animation override", "poser" to "Poser",
+                "ao_client" to "AO — client-side",
                 "photo_tools" to "Photo tools",
                 "material_editor" to "Material editor",
                 "asset_upload" to "Asset Upload", "settings" to "Settings",
@@ -4255,6 +4314,15 @@ class SessionWindow(
                 // state — no set selected, never a login failure).
                 AnimationOverrideStore.loadInto(session, gridKey, blacklistAccount.username)
                 SwingUtilities.invokeLater { animationOverridePanel?.refresh() }
+                // Mirror cycle 339: the client-side AO profile loads
+                // AFTER login, from AppConfig's per-account
+                // `ao_profile_<slug>` entry (Android ViewerHost :438)
+                // — a missing entry is the normal first-run state
+                // (default profile, AO off). The host also resets its
+                // controller so a reconnect never inherits a stale
+                // "playing" belief from a dropped session.
+                pcAoHost?.onLogin()
+                SwingUtilities.invokeLater { pcAoPanel?.refresh() }
                 // U-53: the per-account photo settings load AFTER login, from
                 // the shell's per-account file (same pattern as the AO set:
                 // a missing file reads DEFAULT, a bad value drops that
@@ -4304,6 +4372,10 @@ class SessionWindow(
                         ConnectionState.DISCONNECTED -> "Disconnected."
                     }
                     updateHeader()
+                    // Mirror cycle 339: a dropped session stops any
+                    // active client-side AO override cleanly (Android
+                    // ViewerHost :449 + reset()).
+                    if (state == ConnectionState.DISCONNECTED) pcAoHost?.onDisconnected()
                 }
             }
         }

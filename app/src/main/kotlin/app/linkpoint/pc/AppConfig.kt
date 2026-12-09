@@ -298,6 +298,17 @@ data class AppConfig(
     // joystick panel shows only while JOYSTICK is stored.
     val movementControlStyleKey: String = PcMovementControlStyle.DPAD.name,
     val joystickHorizontalModeKey: String = PcJoystickHorizontalMode.TURN.name,
+    // Client-side Animation Overrider (mirror cycle 339 — D261 as
+    // landed on Android in a60b1d1c): the per-account AO profiles,
+    // as [PcAoCodec] line-record text (byte-identical to Android's
+    // AoCodec — a profile written here decodes on Android and vice
+    // versa). One entry per account slug, under Android's exact key
+    // stem `ao_profile_<slug>` (Android Prefs: `ao_profile_<safeKey>`
+    // in SharedPreferences). A missing entry reads as the default
+    // profile (enabled OFF, "Default AO", empty slots); a corrupt
+    // entry decodes fail-open to the default profile (the codec
+    // never throws). Pref scope follows the animesh pattern.
+    val aoProfiles: Map<String, String> = emptyMap(),
 ) {
     /**
      * True only after the user has been shown this grid's Terms of
@@ -418,6 +429,18 @@ data class AppConfig(
     fun toJoystickHorizontalMode(): PcJoystickHorizontalMode =
         PcJoystickHorizontalMode.fromKey(joystickHorizontalModeKey)
 
+    /** The stored client-side AO profile text for [accountKey] ("" = none stored — the codec default applies). */
+    fun aoProfileText(accountKey: String): String =
+        aoProfiles[aoProfilePropertyKey(accountKey)] ?: ""
+
+    /** This config with [accountKey]'s AO profile text replaced (blank text drops the entry). */
+    fun withAoProfile(accountKey: String, text: String): AppConfig {
+        val key = aoProfilePropertyKey(accountKey)
+        val next = aoProfiles.toMutableMap()
+        if (text.isBlank()) next -= key else next[key] = text
+        return copy(aoProfiles = next)
+    }
+
     fun toProperties(): Properties {
         val p = Properties()
         p.setProperty("grid", gridKey)
@@ -485,6 +508,12 @@ data class AppConfig(
         p.setProperty("haptic_feedback_enabled", hapticFeedbackEnabled.toString())
         p.setProperty("movement_control_style", PcMovementControlStyle.fromKey(movementControlStyleKey).name)
         p.setProperty("joystick_horizontal_mode", PcJoystickHorizontalMode.fromKey(joystickHorizontalModeKey).name)
+        // Client-side AO (mirror cycle 339): one `ao_profile_<slug>`
+        // property per account, holding the PcAoCodec line-record
+        // text (Android's `ao_profile_<safeKey>` key stem).
+        for ((key, text) in aoProfiles) {
+            if (text.isNotBlank()) p.setProperty(key, text)
+        }
         for (bucket in PcCacheBucket.entries) {
             p.setProperty(
                 "cache_bucket_${bucket.dirName}",
@@ -496,6 +525,18 @@ data class AppConfig(
 
     companion object {
         val FILE = File(System.getProperty("user.dir"), "linkpoint-pc.properties")
+
+        /**
+         * The properties key holding [accountKey]'s client-side AO
+         * profile text (mirror cycle 339 — Android's
+         * `ao_profile_<safeKey>` stem). The slug is reduced to
+         * properties-safe characters so a hand-edited account name
+         * can never smuggle a newline or `=` into the file.
+         */
+        fun aoProfilePropertyKey(accountKey: String): String =
+            "ao_profile_" + accountKey.map { c ->
+                if (c.isLetterOrDigit() || c == '_' || c == '-' || c == '.') c else '_'
+            }.joinToString("").ifBlank { "default" }
 
         fun fromProperties(p: Properties): AppConfig = AppConfig(
             gridKey = p.getProperty("grid", "agni"),
@@ -607,6 +648,14 @@ data class AppConfig(
             joystickHorizontalModeKey = PcJoystickHorizontalMode.fromKey(
                 p.getProperty("joystick_horizontal_mode", "TURN"),
             ).name,
+            // Client-side AO (mirror cycle 339): every `ao_profile_*`
+            // property is one account's PcAoCodec text; the slug in
+            // the key is already properties-safe (see
+            // aoProfilePropertyKey). A blank value reads as no entry.
+            aoProfiles = p.stringPropertyNames()
+                .filter { it.startsWith("ao_profile_") }
+                .associateWith { p.getProperty(it, "") }
+                .filterValues { it.isNotBlank() },
             cacheBucketEnabled = PcCacheBucket.entries.associate { bucket ->
                 bucket.dirName to (p.getProperty("cache_bucket_${bucket.dirName}", "true") != "false")
             },
