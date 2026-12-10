@@ -32,6 +32,9 @@
     <ClInclude Include="CinematicLook.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="LoginMfaPolicy.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="App.xaml.h">
       <Filter>Header Files</Filter>
     </ClInclude>
