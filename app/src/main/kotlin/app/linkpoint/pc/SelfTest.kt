@@ -9492,6 +9492,7 @@ object SelfTest {
         runGlowChecks()
         runMirrorCycle369MaterialsChecks()
         runMirrorCycle370ThemeDataChecks()
+        runMirrorCycle414SkyWorldDomainChecks()
         runGlowFaceChecks()
         runU65Checks()
         runAssetBlacklistChecks()
@@ -12862,6 +12863,29 @@ object SelfTest {
                 PcNavChromeGeometry.chatBarShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) == PcCornerRadii(20, 10, 20, 10) &&
                 PcNavChromeGeometry.chatBarFeedShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) == PcCornerRadii(16, 8, 8, 8) &&
                 PcMovementPad.styleChangeResetsJoystick(PcMovementControlStyle.JOYSTICK, PcMovementControlStyle.DPAD))
+    }
+
+    private fun runMirrorCycle414SkyWorldDomainChecks() {
+        fun close(a: Float, b: Float) = abs(a - b) <= 1e-4f
+        check("c414: sky elements use the world vertex domain (supersedes c369 device pin)",
+            PC_SKY_VERTEX_DOMAIN == "world" &&
+                PC_SKY_WORLD_DOMAIN_MATERIALS == listOf(
+                    "aurora_sky.mat", "clouds.mat", "god_rays.mat", "stars.mat",
+                ))
+        check("c414: trunk's new sky/underwater/water materials are pinned",
+            PC_SKY_NEW_MATERIALS == listOf("sky.mat", "underwater.mat", "water.mat"))
+        val center = resolvePcSkyDomeCenter(128f, 64f, 32f)
+        check("c414: dome centre is exactly the camera position",
+            center.size == 3 && close(center[0], 128f) && close(center[1], 64f) && close(center[2], 32f))
+        val up = resolvePcSkyDomeVertex(128f, 64f, 32f, 0f, 0f, 1f)
+        val east = resolvePcSkyDomeVertex(128f, 64f, 32f, 1f, 0f, 0f)
+        check("c414: dome vertex is camera + unit direction x 1050 m, inside the far plane",
+            close(up[0], 128f) && close(up[1], 64f) && close(up[2], 1082f) &&
+                close(east[0], 1178f) && close(east[1], 64f) && close(east[2], 32f) &&
+                PC_SKY_DOME_DISTANCE_METERS < PC_ANDROID_CAMERA_FAR_METERS)
+        val bad = resolvePcSkyDomeVertex(10f, 20f, 30f, Float.NaN, 0f, 1f)
+        check("c414: non-finite direction degenerates to the camera, never NaN out",
+            bad.all { it.isFinite() } && close(bad[0], 10f) && close(bad[1], 20f) && close(bad[2], 30f))
     }
 
     private fun runMirrorCycle369MaterialsChecks() {

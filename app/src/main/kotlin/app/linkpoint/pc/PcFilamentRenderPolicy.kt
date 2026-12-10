@@ -82,6 +82,69 @@ const val PC_GOD_RAYS_DISCARD_INTENSITY: Float = 0.002f
 const val PC_STAR_DISCARD_ALPHA: Float = 0.001f
 
 /**
+ * Mirror cycle 414 — Android 96331384 'refactor(materials): switch
+ * sky elements to world vertex domain' (parent fe51689d). SUPERSEDES
+ * the cycle-369 device-vertex-domain pin for the sky elements: the
+ * aurora / clouds / god-rays / stars materials now declare
+ * `vertexDomain : world` and their domes are camera-centered
+ * world-space geometry (the vertex is placed at
+ * camera + direction * [PC_SKY_DOME_DISTANCE_METERS] in world space,
+ * then projected normally) instead of device-space pins. Depth
+ * culling / discard / premultiplied-alpha rules from cycle 369 are
+ * unchanged. The trunk also adds sky.mat / underwater.mat /
+ * water.mat and touches renderer/environment/terrain/particles/
+ * water/materials plus core CameraRig + FilamentRenderPolicy; the
+ * per-file terrain/particle/water deltas are NOT pinned here (no
+ * trunk diff readback this cycle — gh.py/gh_fetch flag; see
+ * winui/mirror414-windows-followup.md), never invented.
+ *
+ * Bridge translation: the bridge GL path still has no sky-dome draw
+ * pass, so this is the contract the WinUI 3 Filament-on-Vulkan shell
+ * applies; [resolvePcSkyDomeVertex] is the pure math both sides
+ * share. Camera position comes from the shell's camera rig each
+ * frame (mouse+keyboard orbit/fly on Windows), never a fixed origin.
+ * UNVERIFIED-ON-WINDOWS.
+ */
+const val PC_SKY_VERTEX_DOMAIN: String = "world"
+
+/** Sky-element materials switched device -> world vertex domain (c414). */
+val PC_SKY_WORLD_DOMAIN_MATERIALS: List<String> =
+    listOf("aurora_sky.mat", "clouds.mat", "god_rays.mat", "stars.mat")
+
+/** Materials added by the trunk in the same landing (c414). */
+val PC_SKY_NEW_MATERIALS: List<String> =
+    listOf("sky.mat", "underwater.mat", "water.mat")
+
+/** Camera-centered dome centre: exactly the camera position. */
+fun resolvePcSkyDomeCenter(cameraX: Float, cameraY: Float, cameraZ: Float): FloatArray =
+    floatArrayOf(cameraX, cameraY, cameraZ)
+
+/**
+ * World-space dome vertex for a unit [direction] from the camera:
+ * camera + direction * [PC_SKY_DOME_DISTANCE_METERS]. Non-finite
+ * input resolves to the camera position (degenerate, never NaN out).
+ */
+fun resolvePcSkyDomeVertex(
+    cameraX: Float, cameraY: Float, cameraZ: Float,
+    dirX: Float, dirY: Float, dirZ: Float,
+): FloatArray {
+    if (!cameraX.isFinite() || !cameraY.isFinite() || !cameraZ.isFinite() ||
+        !dirX.isFinite() || !dirY.isFinite() || !dirZ.isFinite()
+    ) {
+        return floatArrayOf(
+            if (cameraX.isFinite()) cameraX else 0f,
+            if (cameraY.isFinite()) cameraY else 0f,
+            if (cameraZ.isFinite()) cameraZ else 0f,
+        )
+    }
+    return floatArrayOf(
+        cameraX + dirX * PC_SKY_DOME_DISTANCE_METERS,
+        cameraY + dirY * PC_SKY_DOME_DISTANCE_METERS,
+        cameraZ + dirZ * PC_SKY_DOME_DISTANCE_METERS,
+    )
+}
+
+/**
  * Bridge-side aurora frame input — the stand-in for the trunk's
  * `AuroraAtmosphereFrame`, which does not exist in linkpoint-base.
  * Defaults are "no atmosphere": zero fog, zero bloom, zero god rays,
