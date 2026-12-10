@@ -9494,6 +9494,7 @@ object SelfTest {
         runMirrorCycle370ThemeDataChecks()
         runMirrorCycle414SkyWorldDomainChecks()
         runMirrorCycle415CameraCouplingChecks()
+        runMirrorCycle416RenderStatsChecks()
         runGlowFaceChecks()
         runU65Checks()
         runAssetBlacklistChecks()
@@ -12980,6 +12981,29 @@ object SelfTest {
                 close(pcCameraClampPitch(PcCameraMode.MOUSELOOK, -2f), -1.42f) &&
                 close(pcCameraClampPitch(PcCameraMode.ORBIT, -2f), -0.45f) &&
                 close(pcCameraWrapAngle(Float.NaN), 0f))
+    }
+
+    private fun runMirrorCycle416RenderStatsChecks() {
+        // Trunk contract (Android b3e3f113, brief s1008), pure-resolver form.
+        check("c416: pref key show_render_stats, default off, AppConfig defaults off",
+            PC_SHOW_RENDER_STATS_PREF_KEY == "show_render_stats" &&
+                !PC_SHOW_RENDER_STATS_DEFAULT && !AppConfig().showRenderStats)
+        check("c416: overlay/chip ids and Stats label pinned",
+            PC_WORLD_RENDER_STATS_OVERLAY_ID == "world_render_stats_overlay" &&
+                PC_WORLD_STATS_TOGGLE_CHIP_ID == "world_stats_toggle_chip" &&
+                PC_WORLD_STATS_TOGGLE_CHIP_LABEL == "Stats")
+        check("c416: else-if gating — perf monitor wins, strip only when monitor hidden and pref on",
+            resolvePcRenderStatsOverlay(perfMonitorVisible = true, showRenderStats = true) == PcRenderStatsOverlay.PERF_MONITOR &&
+                resolvePcRenderStatsOverlay(perfMonitorVisible = true, showRenderStats = false) == PcRenderStatsOverlay.PERF_MONITOR &&
+                resolvePcRenderStatsOverlay(perfMonitorVisible = false, showRenderStats = true) == PcRenderStatsOverlay.COMPACT_STRIP &&
+                resolvePcRenderStatsOverlay(perfMonitorVisible = false, showRenderStats = false) == PcRenderStatsOverlay.NONE)
+        val on = togglePcRenderStats(showRenderStats = false)
+        val off = togglePcRenderStats(showRenderStats = true)
+        check("c416: Stats chip flips the pref and clears the perf monitor either way",
+            on.showRenderStats && !on.perfMonitorVisible &&
+                !off.showRenderStats && !off.perfMonitorVisible &&
+                resolvePcRenderStatsOverlay(on.perfMonitorVisible, on.showRenderStats) == PcRenderStatsOverlay.COMPACT_STRIP &&
+                resolvePcRenderStatsOverlay(off.perfMonitorVisible, off.showRenderStats) == PcRenderStatsOverlay.NONE)
     }
 
     private fun runMirrorCycle369MaterialsChecks() {

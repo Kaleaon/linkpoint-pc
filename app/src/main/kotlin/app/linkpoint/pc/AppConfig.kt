@@ -107,6 +107,10 @@ data class AppConfig(
     val renderVolumeLodFactor: Float = 1.0f,
     val drawDistance: Int = 192,
     val showLodDebug: Boolean = false,
+    // Compact render-stats HUD (mirror cycle 416, Android b3e3f113):
+    // trunk Prefs `show_render_stats`, default false; persisted under
+    // that exact key. See PcRenderStatsHud.kt for the contract.
+    val showRenderStats: Boolean = PC_SHOW_RENDER_STATS_DEFAULT,
     // Shadow detail (design §6, E-3 spot shadows, mirror cycle 25):
     // the viewer's RenderShadowDetail — 0 None, 1 Sun/Moon, 2
     // Sun/Moon + Projectors. Default 2 (viewer default); spot shadows
@@ -530,6 +534,7 @@ data class AppConfig(
         p.setProperty("renderVolumeLodFactor", renderVolumeLodFactor.toString())
         p.setProperty("drawDistance", drawDistance.toString())
         p.setProperty("showLodDebug", showLodDebug.toString())
+        p.setProperty(PC_SHOW_RENDER_STATS_PREF_KEY, showRenderStats.toString())
         p.setProperty("shadowDetail", shadowDetail.toString())
         p.setProperty("showHudAttachments", showHudAttachments.toString())
         p.setProperty("glowOn", glowOn.toString())
@@ -647,6 +652,7 @@ data class AppConfig(
                 p.getProperty("drawDistance", "192")?.toIntOrNull() ?: 192,
             ),
             showLodDebug = p.getProperty("showLodDebug", "false") == "true",
+            showRenderStats = p.getProperty(PC_SHOW_RENDER_STATS_PREF_KEY, "false") == "true",
             shadowDetail = clampShadowDetail(
                 p.getProperty("shadowDetail", SHADOW_DETAIL_DEFAULT.toString())?.toIntOrNull()
                     ?: SHADOW_DETAIL_DEFAULT,
