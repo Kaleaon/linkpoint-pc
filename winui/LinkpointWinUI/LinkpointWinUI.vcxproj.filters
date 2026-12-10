@@ -38,6 +38,9 @@
     <ClInclude Include="VoiceParityPolicy.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="WearableResolutionPolicy.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="App.xaml.h">
       <Filter>Header Files</Filter>
     </ClInclude>

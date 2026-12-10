@@ -114,6 +114,7 @@
     <ClInclude Include="CinematicLook.h" />
     <ClInclude Include="LoginMfaPolicy.h" />
     <ClInclude Include="VoiceParityPolicy.h" />
+    <ClInclude Include="WearableResolutionPolicy.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>
