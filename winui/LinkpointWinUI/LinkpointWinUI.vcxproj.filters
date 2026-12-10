@@ -35,6 +35,9 @@
     <ClInclude Include="LoginMfaPolicy.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="VoiceParityPolicy.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="App.xaml.h">
       <Filter>Header Files</Filter>
     </ClInclude>
