@@ -9493,6 +9493,7 @@ object SelfTest {
         runMirrorCycle369MaterialsChecks()
         runMirrorCycle370ThemeDataChecks()
         runMirrorCycle414SkyWorldDomainChecks()
+        runMirrorCycle415CameraCouplingChecks()
         runGlowFaceChecks()
         runU65Checks()
         runAssetBlacklistChecks()
@@ -12886,6 +12887,99 @@ object SelfTest {
         val bad = resolvePcSkyDomeVertex(10f, 20f, 30f, Float.NaN, 0f, 1f)
         check("c414: non-finite direction degenerates to the camera, never NaN out",
             bad.all { it.isFinite() } && close(bad[0], 10f) && close(bad[1], 20f) && close(bad[2], 30f))
+    }
+
+    private fun runMirrorCycle415CameraCouplingChecks() {
+        fun close(a: Float, b: Float) = abs(a - b) <= 1e-4f
+        // Trunk CameraRigCouplingTest vectors (Android 96331384), pure-resolver form.
+        check("c415: Follow/Mouselook couple avatar heading, Free Orbit/Camera Pan do not; labels relabelled",
+            PcCameraMode.ORBIT.label == "Follow" && PcCameraMode.FOCUS.label == "Free Orbit" &&
+                PcCameraMode.FREE_PAN.label == "Camera Pan" && PcCameraMode.MOUSELOOK.label == "Mouselook" &&
+                PcCameraMode.ORBIT.couplesAvatarHeading && PcCameraMode.MOUSELOOK.couplesAvatarHeading &&
+                !PcCameraMode.FOCUS.couplesAvatarHeading && !PcCameraMode.FREE_PAN.couplesAvatarHeading)
+        val drag = resolvePcCameraMouseDrag(PcCameraMode.ORBIT, PC_CAMERA_DEFAULT_DISTANCE, -60f, 0f)
+        val dragYaw = (drag as? PcCameraDragStep.Orbit)?.deltaYaw ?: 0f
+        val turnStep = resolvePcCameraMovementStep(
+            PcCameraMode.ORBIT, dragYaw, 0f, 0f, 0f,
+            hasMovementInput = false, explicitTurn = 0, stateChanged = false,
+            moveRefreshDue = false, autoPilotIdle = true, cameraTurnPulseActive = false,
+        )
+        check("c415: coupled mouse drag turns camera (yaw>0.2) and dispatches avatar turn +1",
+            dragYaw > 0.2f && turnStep.shouldDispatch && close(turnStep.avatarYaw, dragYaw) &&
+                turnStep.effectiveTurn == 1)
+        val settle = resolvePcCameraMovementStep(
+            PcCameraMode.ORBIT, dragYaw, 0f, turnStep.avatarYaw, turnStep.avatarYaw,
+            hasMovementInput = false, explicitTurn = 0, stateChanged = false,
+            moveRefreshDue = false, autoPilotIdle = true, cameraTurnPulseActive = true,
+        )
+        val idle = resolvePcCameraMovementStep(
+            PcCameraMode.ORBIT, dragYaw, 0f, turnStep.avatarYaw, turnStep.avatarYaw,
+            hasMovementInput = false, explicitTurn = 0, stateChanged = false,
+            moveRefreshDue = false, autoPilotIdle = true, cameraTurnPulseActive = false,
+        )
+        check("c415: turn pulse settles with one turn=0 dispatch, then idle ticks stay silent",
+            settle.shouldDispatch && settle.effectiveTurn == 0 &&
+                !idle.shouldDispatch && idle.effectiveTurn == 0)
+        val panDrag = resolvePcCameraMouseDrag(PcCameraMode.FREE_PAN, PC_CAMERA_DEFAULT_DISTANCE, 120f, -80f)
+        val panStep = resolvePcCameraMovementStep(
+            PcCameraMode.FREE_PAN, 0.75f, 0f, 0.75f, 0.75f,
+            hasMovementInput = false, explicitTurn = 0, stateChanged = false,
+            moveRefreshDue = false, autoPilotIdle = true, cameraTurnPulseActive = false,
+        )
+        val orbitStep = resolvePcCameraMovementStep(
+            PcCameraMode.FOCUS, 2.0f, 0f, 0.75f, 0.75f,
+            hasMovementInput = false, explicitTurn = 0, stateChanged = false,
+            moveRefreshDue = false, autoPilotIdle = true, cameraTurnPulseActive = false,
+        )
+        check("c415: camera-only pan/orbit never move or turn the avatar",
+            panDrag is PcCameraDragStep.Pan && abs(panDrag.deltaRight) > 1e-3f &&
+                abs(panDrag.deltaUp) > 1e-3f &&
+                !panStep.shouldDispatch && panStep.effectiveTurn == 0 && close(panStep.avatarYaw, 0.75f) &&
+                !orbitStep.shouldDispatch && orbitStep.effectiveTurn == 0 && close(orbitStep.avatarYaw, 0.75f) &&
+                close(pcCameraAvatarHeading(PcCameraMode.FOCUS, 2.0f, 0f, 0.75f), 0.75f))
+        val front1 = resolvePcCameraSnapPreset(PcCameraSnapPreset.FRONT, 1.0f)
+        val front2 = resolvePcCameraSnapPreset(PcCameraSnapPreset.FRONT, 1.0f)
+        val left = resolvePcCameraSnapPreset(PcCameraSnapPreset.LEFT, 1.0f)
+        val right = resolvePcCameraSnapPreset(PcCameraSnapPreset.RIGHT, 1.0f)
+        val shoulder = resolvePcCameraSnapPreset(PcCameraSnapPreset.SHOULDER, 1.0f)
+        val overhead = resolvePcCameraSnapPreset(PcCameraSnapPreset.OVERHEAD, 1.0f)
+        val reset = resolvePcCameraReset(1.0f)
+        check("c415: snap presets deterministic vs avatar yaw, decoupling respected, reset restores defaults",
+            front1.mode == PcCameraMode.FOCUS && close(front1.yaw, pcCameraWrapAngle(1.0f + kotlin.math.PI.toFloat())) &&
+                close(front1.yaw, front2.yaw) &&
+                close(left.yaw, pcCameraWrapAngle(1.0f + (kotlin.math.PI / 2.0).toFloat())) &&
+                close(right.yaw, pcCameraWrapAngle(1.0f - (kotlin.math.PI / 2.0).toFloat())) &&
+                shoulder.mode == PcCameraMode.ORBIT &&
+                close(pcCameraAvatarHeading(shoulder.mode, shoulder.yaw, shoulder.lockedYawOffset, 1.0f), 1.0f) &&
+                overhead.mode == PcCameraMode.ORBIT && close(overhead.distanceMeters, 12.0f) &&
+                reset.mode == PcCameraMode.ORBIT && close(reset.yaw, 1.0f) &&
+                close(reset.lockedYawOffset, 0f) && close(reset.pitch, PC_CAMERA_DEFAULT_PITCH) &&
+                close(reset.distanceMeters, PC_CAMERA_DEFAULT_DISTANCE))
+        val captured = capturePcCameraSnapAngle(
+            PcCameraMode.FOCUS, pcCameraWrapAngle(-0.6f + 1.25f), 0.55f, 9.25f, -0.6f,
+        )
+        val parsed = PcCameraSnapAngle.parse(captured.serialize())
+        val applied = parsed?.let { resolvePcCameraSnapCustom(it, 2.0f) }
+        val clamped = PcCameraSnapAngle.parse("0.0|9.0|500.0|0")
+        check("c415: custom snap angle round-trips, reapplies at new yaw, malformed rejected, ranges clamped",
+            parsed != null && close(parsed.yawOffsetRad, captured.yawOffsetRad) &&
+                close(parsed.pitchRad, 0.55f) && close(parsed.distanceMeters, 9.25f) &&
+                parsed.decouplesAvatar == captured.decouplesAvatar &&
+                applied != null && applied.mode == PcCameraMode.FOCUS &&
+                close(applied.yaw, pcCameraWrapAngle(2.0f + 1.25f)) &&
+                PcCameraSnapAngle.parse("") == null && PcCameraSnapAngle.parse("bad|data") == null &&
+                PcCameraSnapAngle.parse("NaN|0.2|5.0|1") == null &&
+                PcCameraSnapAngle.parse("0.2|0.2|5.0|maybe") == null &&
+                clamped != null && close(clamped.pitchRad, 1.42f) &&
+                close(clamped.distanceMeters, PC_CAMERA_MAX_DISTANCE) && !clamped.decouplesAvatar)
+        check("c415: mode cycle ORBIT->FOCUS->FREE_PAN->MOUSELOOK->ORBIT, pitch clamps per mode",
+            pcCameraNextMode(PcCameraMode.ORBIT) == PcCameraMode.FOCUS &&
+                pcCameraNextMode(PcCameraMode.FOCUS) == PcCameraMode.FREE_PAN &&
+                pcCameraNextMode(PcCameraMode.FREE_PAN) == PcCameraMode.MOUSELOOK &&
+                pcCameraNextMode(PcCameraMode.MOUSELOOK) == PcCameraMode.ORBIT &&
+                close(pcCameraClampPitch(PcCameraMode.MOUSELOOK, -2f), -1.42f) &&
+                close(pcCameraClampPitch(PcCameraMode.ORBIT, -2f), -0.45f) &&
+                close(pcCameraWrapAngle(Float.NaN), 0f))
     }
 
     private fun runMirrorCycle369MaterialsChecks() {
