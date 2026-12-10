@@ -116,6 +116,7 @@
     <ClInclude Include="VoiceParityPolicy.h" />
     <ClInclude Include="WearableResolutionPolicy.h" />
     <ClInclude Include="AgentWearablesCofSyncPolicy.h" />
+    <ClInclude Include="AgentWearablesFoundationPolicy.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>
