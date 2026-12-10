@@ -41,6 +41,9 @@
     <ClInclude Include="WearableResolutionPolicy.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="AgentWearablesCofSyncPolicy.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="App.xaml.h">
       <Filter>Header Files</Filter>
     </ClInclude>
