@@ -1,8 +1,13 @@
 // WearableResolutionPolicy.h — Windows mirror of the Android wearable
 // type/slot resolution contract (Android d9639795, parent 5959400e;
 // ViewerSession.kt +174/-46, Models.kt helpers it builds on),
-// mirror cycle 420. Texture-upload executor changes in that commit
-// are NOT this cycle.
+// mirror cycle 420; reconciled to Android d5c1e82b (PR #78, shipped
+// v2.0.0.129; ViewerSession.kt +19/-7) in mirror cycle 421:
+// session resolver AT_LINK branch, isBodyPartItem resolved-type
+// clause, takeOffOrDetachItem mandatory-body-part pre-refusal +
+// no double take-off, unresolved-link assetId NULL_UUID, COF scan
+// from the captured inventory snapshot. Texture-upload executor
+// changes in d9639795 are NOT this cycle.
 //
 // Pure C++ header/logic only: no WinRT, no UI, no inventory service,
 // no network. The WinUI shell has no live outfit/appearance surface
@@ -236,18 +241,20 @@ inline std::optional<WearableType> stateResolveWearableType(
     return std::nullopt;
 }
 
-// ViewerSession.resolveWearableType (pre-existing, kept): one-hop
-// link resolve against loaded items, then guarded fallback —
+// ViewerSession.resolveWearableType (d5c1e82b form): full cycle-safe
+// resolveItem against the captured inventory snapshot (replacing
+// the pre-d5c resolveLinkedItem hop), then guarded fallback —
 // body part keeps only body-part codes else SHAPE; clothing keeps
 // only non-body-part codes else SHIRT (flags==0 never overwrites
-// SHAPE). Other asset types: none.
+// SHAPE). NEW AT_LINK branch (resolved item still a link, i.e.
+// target unloaded): stateResolveWearableType(item), else the first
+// live worn wearable whose itemId == linkTargetId(item) — note:
+// target id only, the link's own id is NOT matched here. Other
+// asset types: none.
 inline std::optional<WearableType> sessionResolveWearableType(
-    const Inventory& inv, const InventoryItem& item) {
-    InventoryItem resolved = item;
-    if (item.assetType == kAssetLink && item.assetId) {
-        if (const InventoryItem* t = inv.findItem(*item.assetId))
-            resolved = *t;
-    }
+    const Inventory& inv, const std::vector<WornWearable>& worn,
+    const InventoryItem& item) {
+    const InventoryItem resolved = resolveItem(inv, item);
     if (resolved.assetType == kAssetBodyPart) {
         const auto wt = wearableTypeFromCode(resolved.flags & 0xFF);
         return (wt && isBodyPart(*wt)) ? wt : WearableType::Shape;
@@ -255,6 +262,13 @@ inline std::optional<WearableType> sessionResolveWearableType(
     if (resolved.assetType == kAssetClothing) {
         const auto wt = wearableTypeFromCode(resolved.flags & 0xFF);
         return (wt && !isBodyPart(*wt)) ? wt : WearableType::Shirt;
+    }
+    if (resolved.assetType == kAssetLink) {
+        if (auto wt = stateResolveWearableType(inv, item)) return wt;
+        const std::string targetId = linkTargetId(inv, item);
+        for (const auto& w : worn)
+            if (w.itemId == targetId) return w.wearableType;
+        return std::nullopt;
     }
     return std::nullopt;
 }
@@ -303,7 +317,15 @@ inline bool isWearableItem(const Inventory& inv,
 inline bool isBodyPartItem(const Inventory& inv,
                            const std::vector<WornWearable>& worn,
                            const InventoryItem& item) {
-    if (effectiveAssetType(inv, item) == kAssetBodyPart) return true;
+    // d5c1e82b clause: a resolved wearable type that is a body part
+    // counts even when effective type is clothing — e.g. an
+    // assetType-5 item whose raw flags code is SKIN, or a link
+    // resolving to one. (Unresolved invType-18 links with code
+    // 1..3 already reach eff==13; code 0 stays excluded.)
+    const auto resolvedType = stateResolveWearableType(inv, item);
+    if (effectiveAssetType(inv, item) == kAssetBodyPart ||
+        (resolvedType && isBodyPart(*resolvedType)))
+        return true;
     const std::string targetId = linkTargetId(inv, item);
     for (const auto& w : worn)
         if ((w.itemId == item.id || w.itemId == targetId) &&
@@ -348,6 +370,18 @@ inline FolderItemKind classifyFolderItem(
     return FolderItemKind::Ignored;
 }
 
+// COF snapshot scan (d5c1e82b): the replace sweep reads existing
+// COF entries from the SAME captured inventory snapshot the rest
+// of the wear operation uses (inv.items[cofId]), never a fresh
+// re-read of live inventory state mid-operation.
+inline std::vector<InventoryItem> cofSnapshotEntries(
+    const Inventory& snapshot, const std::string& cofId) {
+    std::vector<InventoryItem> out;
+    for (const auto& it : snapshot.items)
+        if (it.parentId == cofId) out.push_back(it);
+    return out;
+}
+
 enum class CofReplaceAction { Keep, RemoveStaleLink, DetachAndRemove };
 // Replace-mode COF sweep, in d9639795 order: link-folder stale;
 // body part ALWAYS kept; incoming target kept (link id intact);
@@ -383,13 +417,18 @@ inline WornReplacement wornReplacement(
 }
 // WornWearable recorded for an applied item: target id, resolved
 // asset id (NULL when absent), resolved name or slot label.
+// d5c1e82b: an unresolved AT_LINK resolved item records NULL_UUID
+// ("" here) — its assetId is the link TARGET id, never an asset id,
+// and must not leak into the worn record.
 inline WornWearable appliedWornWearable(WearableType slot,
                                         const std::string& targetId,
                                         const InventoryItem& resolved) {
     WornWearable w;
     w.wearableType = slot;
     w.itemId = targetId;
-    w.assetId = resolved.assetId.value_or("");
+    w.assetId = resolved.assetType == kAssetLink
+                    ? ""
+                    : resolved.assetId.value_or("");
     w.name = resolved.name.empty() ? wearableLabel(slot) : resolved.name;
     return w;
 }
@@ -405,16 +444,32 @@ inline AttachRoute attachRoute(const Inventory& inv,
                : AttachRoute::RezAttachment;
 }
 
-enum class TakeOffRoute { TakeOffWearable, DetachAttachment };
-// takeOffOrDetachItem: wearable (by isWearableItem) takes off —
-// trying target id first, then the item's own id — else detach by
-// target id.
+enum class TakeOffRoute {
+    RefuseMandatoryBodyPart,
+    TakeOffWearable,
+    DetachAttachment
+};
+// takeOffOrDetachItem (d5c1e82b form): FIRST, a mandatory body
+// part (isBodyPartItem) is refused outright — exact notice naming
+// resolveWearableSlot's label, or "Body part" when no slot
+// resolves — before any take-off/detach is attempted. Otherwise
+// wearable (by isWearableItem) takes off, else detach by target id.
 inline TakeOffRoute takeOffOrDetachRoute(
     const Inventory& inv, const std::vector<WornWearable>& worn,
     const InventoryItem& item) {
+    if (isBodyPartItem(inv, worn, item))
+        return TakeOffRoute::RefuseMandatoryBodyPart;
     return isWearableItem(inv, worn, item)
                ? TakeOffRoute::TakeOffWearable
                : TakeOffRoute::DetachAttachment;
+}
+// Take-off attempt order (d5c1e82b no-double rule): target id
+// first; the item's own id is tried ONLY when it differs from the
+// target id (a direct item is never taken off twice).
+inline std::vector<std::string> takeOffAttemptIds(
+    const InventoryItem& item, const std::string& targetId) {
+    if (item.id == targetId) return {targetId};
+    return {targetId, item.id};
 }
 
 // takeOffWearableItem lookup order: direct worn entry, then worn
@@ -430,6 +485,29 @@ inline std::string bodyPartRemovalNotice(
 inline std::string rlvaRemovalNotice(WearableType slot) {
     return std::string("Removing ") + wearableLabel(slot) +
            " is restricted by RLVa";
+}
+
+// Full takeOffOrDetachItem plan (d5c1e82b): route + refusal notice
+// (empty unless refused) + take-off attempt ids (empty unless
+// taking off; detach uses targetId alone).
+struct TakeOffOrDetachPlan {
+    TakeOffRoute route = TakeOffRoute::DetachAttachment;
+    std::string notice;
+    std::string targetId;
+    std::vector<std::string> attemptIds;
+};
+inline TakeOffOrDetachPlan planTakeOffOrDetach(
+    const Inventory& inv, const std::vector<WornWearable>& worn,
+    const InventoryItem& item) {
+    TakeOffOrDetachPlan plan;
+    plan.route = takeOffOrDetachRoute(inv, worn, item);
+    plan.targetId = linkTargetId(inv, item);
+    if (plan.route == TakeOffRoute::RefuseMandatoryBodyPart)
+        plan.notice =
+            bodyPartRemovalNotice(resolveWearableSlot(inv, worn, item));
+    if (plan.route == TakeOffRoute::TakeOffWearable)
+        plan.attemptIds = takeOffAttemptIds(item, plan.targetId);
+    return plan;
 }
 
 // Save-outfit planning: skip AT_LINK_FOLDER, dedupe by target id
@@ -556,14 +634,14 @@ inline int runWearableResolutionPolicySelfTest() {
     check(!stateResolveWearableType(inv, object));
 
     // sessionResolveWearableType: guarded fallbacks.
-    check(sessionResolveWearableType(inv, item("c", 5, 18, 0)) ==
+    check(sessionResolveWearableType(inv, noWorn, item("c", 5, 18, 0)) ==
           WearableType::Shirt);
-    check(sessionResolveWearableType(inv, item("c", 5, 18, 1)) ==
+    check(sessionResolveWearableType(inv, noWorn, item("c", 5, 18, 1)) ==
           WearableType::Shirt);
-    check(sessionResolveWearableType(inv, item("b", 13, 18, 4)) ==
+    check(sessionResolveWearableType(inv, noWorn, item("b", 13, 18, 4)) ==
           WearableType::Shape);
-    check(sessionResolveWearableType(inv, skin) == WearableType::Skin);
-    check(!sessionResolveWearableType(inv, object));
+    check(sessionResolveWearableType(inv, noWorn, skin) == WearableType::Skin);
+    check(!sessionResolveWearableType(inv, noWorn, object));
 
     // resolveWearableSlot order: worn beats flags; target id matches.
     const std::vector<WornWearable> worn{
@@ -644,6 +722,99 @@ inline int runWearableResolutionPolicySelfTest() {
           "replacement");
     check(rlvaRemovalNotice(WearableType::Shirt) ==
           "Removing Shirt is restricted by RLVa");
+
+    // --- d5c1e82b reconciliation vectors (cycle 421) ---
+    // Session resolver AT_LINK branch: unresolved link resolves via
+    // state layer (invType 18, code 1..16)...
+    check(sessionResolveWearableType(inv, noWorn, deadLink) ==
+          WearableType::Socks);
+    // ...code 0 excluded there, worn match by TARGET id fills in...
+    const std::vector<WornWearable> wornGone{
+        {WearableType::Hair, "gone", "", ""}};
+    check(sessionResolveWearableType(inv, wornGone,
+                                     item("l0", 24, 18, 0,
+                                          std::string("gone"))) ==
+          WearableType::Hair);
+    // ...but a worn entry under the link's OWN id does NOT match.
+    const std::vector<WornWearable> wornOwn{
+        {WearableType::Hair, "l0", "", ""}};
+    check(!sessionResolveWearableType(
+        inv, wornOwn, item("l0", 24, 18, 0, std::string("gone"))));
+    // Non-wearable unresolved link (invType 6): state layer silent,
+    // worn-by-target still answers (exact d5c branch order).
+    check(sessionResolveWearableType(inv, wornGone,
+                                     item("lo", 24, 6, 0,
+                                          std::string("gone"))) ==
+          WearableType::Hair);
+    check(!sessionResolveWearableType(
+        inv, noWorn, item("lo", 24, 6, 0, std::string("gone"))));
+    // Multi-hop link chain resolves through resolveItem (d5c).
+    const Inventory chain{{shirt, item("mid", 24, 18, 0,
+                                       std::string("shirt")),
+                           item("top", 24, 18, 0, std::string("mid"))}};
+    check(sessionResolveWearableType(chain, noWorn, chain.items[2]) ==
+          WearableType::Shirt);
+
+    // isBodyPartItem resolved-type clause: clothing item carrying
+    // a body-part flags code now counts; plain clothing does not.
+    check(isBodyPartItem(inv, noWorn, item("c", 5, 18, 1)));
+    check(isBodyPartItem(inv, noWorn, item("c", 5, 18, 3)));
+    check(!isBodyPartItem(inv, noWorn, item("c", 5, 18, 4)));
+    // Replace sweep consequence: such an entry is always kept.
+    check(cofReplaceAction(inv, noWorn, item("c", 5, 18, 1), {}) ==
+          CofReplaceAction::Keep);
+
+    // takeOffOrDetach pre-refusal + no double take-off.
+    const auto refuseSkin = planTakeOffOrDetach(inv, noWorn, skin);
+    check(refuseSkin.route == TakeOffRoute::RefuseMandatoryBodyPart);
+    check(refuseSkin.notice ==
+          "Cannot remove required body part (Skin) without a "
+          "replacement");
+    check(refuseSkin.attemptIds.empty());
+    // Clothing-with-body-code refuses too (clause above), slot from
+    // resolveWearableSlot = raw SKIN code.
+    const auto refuseCloth =
+        planTakeOffOrDetach(inv, noWorn, item("c", 5, 18, 1));
+    check(refuseCloth.route == TakeOffRoute::RefuseMandatoryBodyPart &&
+          refuseCloth.notice.find("(Skin)") != std::string::npos);
+    // Direct wearable: single attempt (no double take-off).
+    const auto offShirt = planTakeOffOrDetach(inv, noWorn, shirt);
+    check(offShirt.route == TakeOffRoute::TakeOffWearable);
+    check(offShirt.attemptIds.size() == 1 &&
+          offShirt.attemptIds[0] == "shirt");
+    // Link wearable: target first, then own id.
+    const auto offLink = planTakeOffOrDetach(inv, noWorn, shirtLink);
+    check(offLink.attemptIds.size() == 2 &&
+          offLink.attemptIds[0] == "shirt" &&
+          offLink.attemptIds[1] == "slink");
+    // Object still detaches by target id, no attempts.
+    const auto offObj = planTakeOffOrDetach(inv, noWorn, object);
+    check(offObj.route == TakeOffRoute::DetachAttachment &&
+          offObj.targetId == "obj" && offObj.attemptIds.empty());
+
+    // Unresolved-link applied record: assetId NULL, name kept.
+    const WornWearable appliedLink = appliedWornWearable(
+        WearableType::Socks, "gone",
+        item("dlink", 24, 18, 7, std::string("gone"), "Socks Link"));
+    check(appliedLink.assetId.empty() &&
+          appliedLink.itemId == "gone" &&
+          appliedLink.name == "Socks Link");
+    // Resolved wearable keeps its real asset id.
+    check(appliedWornWearable(WearableType::Shirt, "shirt",
+                              item("shirt", 5, 18, 4,
+                                   std::string("asset-1"), "Tee"))
+                  .assetId == "asset-1");
+
+    // COF snapshot scan: only entries parented to the COF folder,
+    // from the snapshot passed in.
+    InventoryItem cofChild = shirtLink;
+    cofChild.parentId = "cof";
+    InventoryItem otherChild = object;
+    otherChild.parentId = "elsewhere";
+    const Inventory snap{{shirt, cofChild, otherChild}};
+    const auto cofEntries = cofSnapshotEntries(snap, "cof");
+    check(cofEntries.size() == 1 && cofEntries[0].id == "slink");
+    check(cofSnapshotEntries(snap, "missing").empty());
 
     // Save-outfit plan: folder-link skip, dedupe, worn second pass.
     const std::vector<InventoryItem> cof{
