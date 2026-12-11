@@ -147,6 +147,7 @@
     <ClInclude Include="NarrowRowSurfacePolicy.h" />
     <ClInclude Include="McpRelayPolicy.h" />
     <ClInclude Include="McpAppShellPolicy.h" />
+    <ClInclude Include="McpUiTeleportPolicy.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>

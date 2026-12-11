@@ -116,6 +116,9 @@
     <ClInclude Include="McpAppShellPolicy.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="McpUiTeleportPolicy.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="App.xaml.h">
       <Filter>Header Files</Filter>
     </ClInclude>
