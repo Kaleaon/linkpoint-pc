@@ -125,6 +125,7 @@
     <ClInclude Include="GpuSkinningPolicy.h" />
     <ClInclude Include="CapsGonePolicy.h" />
     <ClInclude Include="SeedCapsHandoverPolicy.h" />
+    <ClInclude Include="InventoryRecordPolicy.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>
