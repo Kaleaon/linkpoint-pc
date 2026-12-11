@@ -77,6 +77,9 @@
     <ClInclude Include="MapSearchTeleportPolicy.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="NotificationCenterPolicy.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="App.xaml.h">
       <Filter>Header Files</Filter>
     </ClInclude>
