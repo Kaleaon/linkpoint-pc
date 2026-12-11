@@ -154,6 +154,7 @@
     <ClInclude Include="PoseRiggedUnifyPolicy.h" />
     <ClInclude Include="HttpResponseCapPolicy.h" />
     <ClInclude Include="RlvaPolicy.h" />
+    <ClInclude Include="LocalizationCatalogPolicy.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>
