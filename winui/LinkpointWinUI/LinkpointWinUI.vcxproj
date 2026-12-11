@@ -124,6 +124,7 @@
     <ClInclude Include="SafeListRowPolicy.h" />
     <ClInclude Include="GpuSkinningPolicy.h" />
     <ClInclude Include="CapsGonePolicy.h" />
+    <ClInclude Include="SeedCapsHandoverPolicy.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>
