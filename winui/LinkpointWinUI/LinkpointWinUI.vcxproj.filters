@@ -95,6 +95,9 @@
     <ClInclude Include="FilamentUploadGradingPolicy.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="WaterMaterialDriverPolicy.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="App.xaml.h">
       <Filter>Header Files</Filter>
     </ClInclude>
