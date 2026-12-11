@@ -12,12 +12,13 @@
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center"
                 Spacing="12">
-        <TextBlock Text="Linkpoint"
+        <!-- 457B: title resolves via x:Uid -> MainTitle.Text in
+             Strings/en/Resources.resw; no hardcoded UI text. -->
+        <TextBlock x:Uid="MainTitle"
                    FontSize="32"
                    FontWeight="SemiBold"
                    HorizontalAlignment="Center" />
         <TextBlock x:Name="GreetingText"
-                   Text="Linkpoint"
                    FontSize="16"
                    HorizontalAlignment="Center" />
         <TextBlock x:Name="CatalogueText"

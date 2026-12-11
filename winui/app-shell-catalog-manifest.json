@@ -1,0 +1,4531 @@
+{
+ "source": "Android PR #115 feature 188999315f0a0a76770556d2035a2c4719290bd8 + HEAD delta 6030ffad5dff400e1e24774ceda0dbaec5b20fd0 (27a1c8a8 touched no strings_*.xml)",
+ "sourceLanguage": "en",
+ "localesInFeature": [
+  "en"
+ ],
+ "pseudoLocaleDebugOnly": "en-rXA (Android) -> en-XA scheme pseudolanguage (iOS)",
+ "counts": {
+  "strings": 738,
+  "plurals": 8
+ },
+ "byDomain": {
+  "commerce": 59,
+  "settings": 156,
+  "shell": 223,
+  "social": 151,
+  "world": 157
+ },
+ "entries": [
+  {
+   "key": "chat_action_back_cd",
+   "domain": "social",
+   "kind": "string",
+   "en": "Back"
+  },
+  {
+   "key": "chat_action_block",
+   "domain": "social",
+   "kind": "string",
+   "en": "Block"
+  },
+  {
+   "key": "chat_action_unblock",
+   "domain": "social",
+   "kind": "string",
+   "en": "Unblock"
+  },
+  {
+   "key": "chat_group_empty",
+   "domain": "social",
+   "kind": "string",
+   "en": "No groups yet. Join a group or wait for the grid to send your group list."
+  },
+  {
+   "key": "chat_group_notice_count",
+   "domain": "social",
+   "kind": "plurals",
+   "variants": {
+    "one": "%1$d notice",
+    "other": "%1$d notices"
+   }
+  },
+  {
+   "key": "chat_group_notices_button",
+   "domain": "social",
+   "kind": "plurals",
+   "variants": {
+    "one": "Notices (%1$d)",
+    "other": "Notices (%1$d)"
+   }
+  },
+  {
+   "key": "chat_group_session_active",
+   "domain": "social",
+   "kind": "string",
+   "en": "Group session active"
+  },
+  {
+   "key": "chat_group_session_active_preview",
+   "domain": "social",
+   "kind": "string",
+   "en": "Session active — tap to send a message"
+  },
+  {
+   "key": "chat_group_session_starting",
+   "domain": "social",
+   "kind": "string",
+   "en": "Starting group session…"
+  },
+  {
+   "key": "chat_group_tap_to_join_preview",
+   "domain": "social",
+   "kind": "string",
+   "en": "Tap to join group chat on demand"
+  },
+  {
+   "key": "chat_message_hint",
+   "domain": "social",
+   "kind": "string",
+   "en": "Message %1$s"
+  },
+  {
+   "key": "chat_open_profile_cd",
+   "domain": "social",
+   "kind": "string",
+   "en": "Open profile"
+  },
+  {
+   "key": "commerce_asset_upload_preview_c_convert_dae_gltf_2_0",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Convert .dae → glTF 2.0"
+  },
+  {
+   "key": "commerce_asset_upload_preview_c_converting_collada_xml_geometries_normal",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Converting Collada XML geometries, normals, UVs, and materials to binary glTF 2.0 (.glb)…"
+  },
+  {
+   "key": "commerce_asset_upload_preview_c_mesh_ready_tris",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Mesh ready (%1$s tris)"
+  },
+  {
+   "key": "commerce_asset_upload_preview_c_re_convert_to_gltf",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Re-convert to glTF"
+  },
+  {
+   "key": "commerce_asset_upload_preview_c_save_glb",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Save .glb"
+  },
+  {
+   "key": "commerce_grid_search_activate_tag",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Activate Tag"
+  },
+  {
+   "key": "commerce_grid_search_cancel",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Cancel"
+  },
+  {
+   "key": "commerce_grid_search_confirm_join_l",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Confirm Join (L$%1$s)"
+  },
+  {
+   "key": "commerce_grid_search_creator_profile",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Creator Profile"
+  },
+  {
+   "key": "commerce_grid_search_find",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Find"
+  },
+  {
+   "key": "commerce_grid_search_group_chat",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Group Chat"
+  },
+  {
+   "key": "commerce_grid_search_host_profile",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Host Profile"
+  },
+  {
+   "key": "commerce_grid_search_invite_only",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Invite Only"
+  },
+  {
+   "key": "commerce_grid_search_joining_has_a_membership_fee",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Joining %1$s has a membership fee of L$%2$s. Tap Confirm Join to proceed."
+  },
+  {
+   "key": "commerce_grid_search_owner_profile",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Owner Profile"
+  },
+  {
+   "key": "commerce_grid_search_search",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Search %1$s"
+  },
+  {
+   "key": "commerce_grid_search_teleport",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Teleport"
+  },
+  {
+   "key": "commerce_inventory_shopping_too_bytes_utf_8",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "%1$s bytes UTF-8"
+  },
+  {
+   "key": "commerce_inventory_shopping_too_close",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Close"
+  },
+  {
+   "key": "commerce_inventory_shopping_too_notecard_body_utf_8",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Notecard body (UTF-8)"
+  },
+  {
+   "key": "commerce_inventory_shopping_too_notecard_title",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Notecard title"
+  },
+  {
+   "key": "commerce_inventory_shopping_too_retry",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Retry"
+  },
+  {
+   "key": "commerce_inventory_shopping_too_saving",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Saving…"
+  },
+  {
+   "key": "commerce_linden_payment_modal_back",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Back"
+  },
+  {
+   "key": "commerce_linden_payment_modal_confirm_pay_l",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Confirm Pay L$ %1$s"
+  },
+  {
+   "key": "commerce_linden_payment_modal_current_balance",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Current Balance"
+  },
+  {
+   "key": "commerce_linden_payment_modal_custom_l_amount",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Custom L$ Amount"
+  },
+  {
+   "key": "commerce_linden_payment_modal_enter_positive_l_integer",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Enter positive L$ integer"
+  },
+  {
+   "key": "commerce_linden_payment_modal_owner",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Owner"
+  },
+  {
+   "key": "commerce_linden_payment_modal_payment_note_optional",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Payment note (optional)"
+  },
+  {
+   "key": "commerce_linden_payment_modal_please_confirm_exact_payment_details",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Please confirm exact payment details"
+  },
+  {
+   "key": "commerce_linden_payment_modal_refresh",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Refresh"
+  },
+  {
+   "key": "commerce_linden_payment_modal_this_object_has_hidden_all",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "This object has hidden all L$ payment buttons and custom input."
+  },
+  {
+   "key": "commerce_linden_payment_modal_your_balance",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Your Balance"
+  },
+  {
+   "key": "commerce_mesh_upload_description",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Description"
+  },
+  {
+   "key": "commerce_mesh_upload_files_tga_j2k",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Files (.tga/.j2k)"
+  },
+  {
+   "key": "commerce_mesh_upload_inventory_item_name",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Inventory Item Name"
+  },
+  {
+   "key": "commerce_mesh_upload_next_owner_permissions",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Next-Owner Permissions"
+  },
+  {
+   "key": "commerce_mesh_upload_photo_picker",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Photo Picker"
+  },
+  {
+   "key": "more_area_search_label",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Area search"
+  },
+  {
+   "key": "more_area_search_subtitle",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Find objects across the region"
+  },
+  {
+   "key": "more_asset_upload_label",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Upload local assets"
+  },
+  {
+   "key": "more_asset_upload_subtitle",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Import textures, sounds & animations"
+  },
+  {
+   "key": "more_blocked_label",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Blocked & muted"
+  },
+  {
+   "key": "more_blocked_subtitle",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Manage muted residents & objects"
+  },
+  {
+   "key": "more_calendar_label",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Calendar event (.ics)"
+  },
+  {
+   "key": "more_calendar_subtitle",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Create & export in-world invites"
+  },
+  {
+   "key": "more_contacts_label",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Contacts"
+  },
+  {
+   "key": "more_contacts_subtitle",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Saved resident notes & links"
+  },
+  {
+   "key": "more_controls_label",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Controls & keybindings"
+  },
+  {
+   "key": "more_controls_subtitle",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Movement pad, camera & shortcuts"
+  },
+  {
+   "key": "more_developer_settings_label",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Developer settings"
+  },
+  {
+   "key": "more_diagnostics_label",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Diagnostics & bug reports"
+  },
+  {
+   "key": "more_diagnostics_subtitle",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Connection health, logs & reports"
+  },
+  {
+   "key": "more_empty_subtitle",
+   "domain": "shell",
+   "kind": "string",
+   "en": ""
+  },
+  {
+   "key": "more_gestures_label",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Gestures"
+  },
+  {
+   "key": "more_gestures_subtitle",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Trigger animations, sounds & text"
+  },
+  {
+   "key": "more_grid_search_label",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Grid search"
+  },
+  {
+   "key": "more_grid_search_short",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Grid Search"
+  },
+  {
+   "key": "more_grid_search_subtitle",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Places, people & events"
+  },
+  {
+   "key": "more_groups_label",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Groups"
+  },
+  {
+   "key": "more_groups_subtitle",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Notices, roles & tags"
+  },
+  {
+   "key": "more_inventory_label",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Inventory"
+  },
+  {
+   "key": "more_inventory_subtitle",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Folders, wearables & items"
+  },
+  {
+   "key": "more_mcp_agent_label",
+   "domain": "shell",
+   "kind": "string",
+   "en": "MCP Agent Server"
+  },
+  {
+   "key": "more_mcp_agent_subtitle",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Local AI bridge, permissions & kill switch"
+  },
+  {
+   "key": "more_outfits_label",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Outfits, wear & shape"
+  },
+  {
+   "key": "more_outfits_short",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Outfits"
+  },
+  {
+   "key": "more_outfits_subtitle",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Looks, attachments & shape"
+  },
+  {
+   "key": "more_parcel_label",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Land & parcel admin"
+  },
+  {
+   "key": "more_parcel_subtitle",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Parcel info, media & access tools"
+  },
+  {
+   "key": "more_section_avatar_creation",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Avatar & Creation"
+  },
+  {
+   "key": "more_section_viewer_system",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Viewer & System"
+  },
+  {
+   "key": "more_section_world_social",
+   "domain": "shell",
+   "kind": "string",
+   "en": "World & Social"
+  },
+  {
+   "key": "more_settings_label",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Settings & appearance"
+  },
+  {
+   "key": "more_settings_subtitle",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Themes, layout packs & graphics"
+  },
+  {
+   "key": "more_sound_label",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Sound, voice & media"
+  },
+  {
+   "key": "more_sound_subtitle",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Audio mix, parcel stream & WebRTC"
+  },
+  {
+   "key": "radar_nearby_count_header",
+   "domain": "social",
+   "kind": "plurals",
+   "variants": {
+    "one": "%1$d nearby (this region) · 20m say / 96m shout rings",
+    "other": "%1$d nearby (this region) · 20m say / 96m shout rings"
+   }
+  },
+  {
+   "key": "render_engine_filament_name",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Filament (PBR)"
+  },
+  {
+   "key": "render_engine_filament_subtitle",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Physically based PBR materials, sky IBL, cascaded sun shadows, and bloom"
+  },
+  {
+   "key": "render_engine_gles_name",
+   "domain": "settings",
+   "kind": "string",
+   "en": "OpenGL ES (Lumiya)"
+  },
+  {
+   "key": "render_engine_gles_subtitle",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Lightweight GLES 3.0 (with ES 2.0 fallback) shader & draw-list engine modeled on Lumiya"
+  },
+  {
+   "key": "render_fallback_filament_init_failed",
+   "domain": "world",
+   "kind": "string",
+   "en": "Filament could not initialize on this GPU (%1$s). Linkpoint automatically switched to the OpenGL ES engine."
+  },
+  {
+   "key": "render_fallback_gles_too_low",
+   "domain": "world",
+   "kind": "string",
+   "en": "This device reports OpenGL ES %1$d.%2$d, while Filament requires OpenGL ES 3.0+. Linkpoint automatically switched to the OpenGL ES engine."
+  },
+  {
+   "key": "render_fallback_running_gles",
+   "domain": "world",
+   "kind": "string",
+   "en": "Running on OpenGL ES (%1$s)."
+  },
+  {
+   "key": "settings_appearance_picker_active",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Active: %1$s"
+  },
+  {
+   "key": "settings_appearance_picker_structural_geometry_framing_typography_a",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Structural geometry, framing, typography and navigation chrome — pairs independently with any of the %1$s colour presets."
+  },
+  {
+   "key": "settings_appearance_picker_tap_any_preset_group_below",
+   "domain": "settings",
+   "kind": "string",
+   "en": "%1$s · Tap any preset group below to expand"
+  },
+  {
+   "key": "settings_cache_settings_apply",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Apply"
+  },
+  {
+   "key": "settings_cache_settings_auto_purged_older_asset_s",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Auto-purged %1$s older asset(s) (%2$s) this session."
+  },
+  {
+   "key": "settings_cache_settings_automatic_disk_space_purging",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Automatic Disk-Space Purging"
+  },
+  {
+   "key": "settings_cache_settings_automatically_evicts_older_cached_files",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Automatically evicts older cached files when free storage drops below threshold or cache reaches 90%, keeping recent avatar glTF & textures longer.",
+   "formatted": false
+  },
+  {
+   "key": "settings_cache_settings_cancel",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Cancel"
+  },
+  {
+   "key": "settings_cache_settings_clear",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Clear"
+  },
+  {
+   "key": "settings_cache_settings_clear_all",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Clear All"
+  },
+  {
+   "key": "settings_cache_settings_clear_all_caches",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Clear All Caches"
+  },
+  {
+   "key": "settings_cache_settings_clear_all_caches_2",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Clear all caches?"
+  },
+  {
+   "key": "settings_cache_settings_clear_all_saved_passwords",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Clear All Saved Passwords (%1$s)"
+  },
+  {
+   "key": "settings_cache_settings_clear_saved_passwords",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Clear saved passwords?"
+  },
+  {
+   "key": "settings_cache_settings_free_space",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Free space: %1$s"
+  },
+  {
+   "key": "settings_cache_settings_max_total_limit",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Max Total Limit: %1$s"
+  },
+  {
+   "key": "settings_cache_settings_minimum_free_disk_space_headroom",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Minimum Free Disk Space Headroom: %1$s"
+  },
+  {
+   "key": "settings_cache_settings_note_configured_cap_exceeds_current",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Note: Configured cap exceeds current free space — LRU eviction trims caches automatically to keep space safe."
+  },
+  {
+   "key": "settings_cache_settings_purge_older_assets_now",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Purge Older Assets Now"
+  },
+  {
+   "key": "settings_cache_settings_remove_passwords",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Remove Passwords"
+  },
+  {
+   "key": "settings_cache_settings_removes_all_saved_encrypted_passwords",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Removes all saved encrypted passwords from this device. You will need to re-enter your password next time you sign in."
+  },
+  {
+   "key": "settings_cache_settings_saved_login_passwords_aes_gcm",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Saved Login Passwords (AES-GCM Keystore)"
+  },
+  {
+   "key": "settings_cache_settings_store_caches_in_app_private",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Store Caches in App-Private External Storage"
+  },
+  {
+   "key": "settings_cache_settings_this_deletes_cached_local_sounds",
+   "domain": "settings",
+   "kind": "string",
+   "en": "This deletes cached local sounds, streaming segments, textures, meshes, glTF PBR assets, animations, and downloads (%1$s)."
+  },
+  {
+   "key": "settings_controller_mapping_dia_actions",
+   "domain": "settings",
+   "kind": "string",
+   "en": "ACTIONS"
+  },
+  {
+   "key": "settings_controller_mapping_dia_all",
+   "domain": "settings",
+   "kind": "string",
+   "en": "All"
+  },
+  {
+   "key": "settings_controller_mapping_dia_bind",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Bind %1$s"
+  },
+  {
+   "key": "settings_controller_mapping_dia_clear_pad",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Clear Pad"
+  },
+  {
+   "key": "settings_controller_mapping_dia_d_pad",
+   "domain": "settings",
+   "kind": "string",
+   "en": "D-PAD"
+  },
+  {
+   "key": "settings_controller_mapping_dia_left_stick_horizontal_axis",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Left Stick Horizontal Axis"
+  },
+  {
+   "key": "settings_controller_mapping_dia_or_tap_a_physical_controller",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Or tap a physical controller button visually:"
+  },
+  {
+   "key": "settings_controller_mapping_dia_sl_default",
+   "domain": "settings",
+   "kind": "string",
+   "en": "SL Default"
+  },
+  {
+   "key": "settings_controller_mapping_dia_sl_default_current",
+   "domain": "settings",
+   "kind": "string",
+   "en": "SL Default: %1$s · Current: %2$s"
+  },
+  {
+   "key": "settings_controller_mapping_dia_unbind",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Unbind"
+  },
+  {
+   "key": "settings_controls_settings_bind_esc",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Bind Esc"
+  },
+  {
+   "key": "settings_controls_settings_bind_tab",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Bind Tab"
+  },
+  {
+   "key": "settings_controls_settings_binding_conflict",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Binding Conflict"
+  },
+  {
+   "key": "settings_controls_settings_camera_look_sensitivity",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Camera Look Sensitivity: %1$s"
+  },
+  {
+   "key": "settings_controls_settings_clear_binding",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Clear Binding"
+  },
+  {
+   "key": "settings_controls_settings_game_controller_second_life_twin",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Game Controller (Second Life Twin-Stick)"
+  },
+  {
+   "key": "settings_controls_settings_hardware_keyboard_sl_standard",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Hardware Keyboard (SL Standard)"
+  },
+  {
+   "key": "settings_controls_settings_invert_look_x_yaw",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Invert Look X (Yaw)"
+  },
+  {
+   "key": "settings_controls_settings_invert_look_y_pitch",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Invert Look Y (Pitch)"
+  },
+  {
+   "key": "settings_controls_settings_is_already_assigned_to_reassign",
+   "domain": "settings",
+   "kind": "string",
+   "en": "%1$s is already assigned to “%2$s”. Reassign it?"
+  },
+  {
+   "key": "settings_controls_settings_keyboard_stick_turn_speed",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Keyboard / Stick Turn Speed: %1$s"
+  },
+  {
+   "key": "settings_controls_settings_left_stick_moves_right_stick",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Left stick moves, Right stick rotates camera, A jump, B crouch, Y fly, LT/RT zoom"
+  },
+  {
+   "key": "settings_controls_settings_listening_for_hardware_input",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Listening for hardware input…"
+  },
+  {
+   "key": "settings_controls_settings_overwrite",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Overwrite"
+  },
+  {
+   "key": "settings_controls_settings_rebind",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Rebind %1$s"
+  },
+  {
+   "key": "settings_controls_settings_reset_sl_defaults",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Reset SL Defaults"
+  },
+  {
+   "key": "settings_controls_settings_stick_deadzone",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Stick Deadzone: %1$s%%"
+  },
+  {
+   "key": "settings_controls_settings_tap_any_key_or_controller",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Tap any key or controller button chip to rebind"
+  },
+  {
+   "key": "settings_controls_settings_wasd_arrows_move_shift_a",
+   "domain": "settings",
+   "kind": "string",
+   "en": "WASD / Arrows move, Shift+A/D strafe, E/C jump/crouch, F fly, M mouselook"
+  },
+  {
+   "key": "settings_developer_settings_changes_apply_immediately_across_the",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Changes apply immediately across the 3D World view and persist between sessions. All exported logs automatically strip passwords, auth tokens, session IDs, capability URLs, and public IPs."
+  },
+  {
+   "key": "settings_developer_settings_configured_render_profile",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Configured Render Profile"
+  },
+  {
+   "key": "settings_developer_settings_dynres_eco_preload_queued_ready",
+   "domain": "settings",
+   "kind": "string",
+   "en": "DynRes=%1$s · Eco=%2$s · Preload=%3$s queued / %4$s ready / %5$s full"
+  },
+  {
+   "key": "settings_developer_settings_export_all_bug_reports_to",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Export All Bug Reports to Downloads (%1$s)"
+  },
+  {
+   "key": "settings_developer_settings_export_session_telemetry_log_to",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Export Session & Telemetry Log to Downloads"
+  },
+  {
+   "key": "settings_developer_settings_open_full_bug_reports_filamat",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Open Full Bug Reports & .filamat Diagnostics"
+  },
+  {
+   "key": "settings_developer_settings_tip_while_in_the_3d",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Tip: While in the 3D World view, you can close the Performance Monitor Overlay directly from its header or re-enable it anytime here."
+  },
+  {
+   "key": "settings_developer_settings_v_sync_draw_m_objs",
+   "domain": "settings",
+   "kind": "string",
+   "en": "V-Sync: %1$s · Draw: %2$sm / %3$s objs · VRAM cap: %4$sMB"
+  },
+  {
+   "key": "settings_estate_tools_broadcast",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Broadcast"
+  },
+  {
+   "key": "settings_estate_tools_broadcast_region_notice_message",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Broadcast Region Notice Message"
+  },
+  {
+   "key": "settings_estate_tools_buy_land",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Buy Land"
+  },
+  {
+   "key": "settings_estate_tools_cancel_restart",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Cancel Restart"
+  },
+  {
+   "key": "settings_estate_tools_confirm",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Confirm"
+  },
+  {
+   "key": "settings_estate_tools_covenant_notecard_uuid",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Covenant Notecard UUID: %1$s"
+  },
+  {
+   "key": "settings_estate_tools_covenant_updated",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Covenant Updated: %1$s"
+  },
+  {
+   "key": "settings_estate_tools_deed_group",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Deed Group: %1$s"
+  },
+  {
+   "key": "settings_estate_tools_deed_parcel_to_group",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Deed Parcel to Group"
+  },
+  {
+   "key": "settings_estate_tools_estate",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Estate: %1$s"
+  },
+  {
+   "key": "settings_estate_tools_estate_owner",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Estate Owner: %1$s"
+  },
+  {
+   "key": "settings_estate_tools_fetching_estate_covenant",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Fetching estate covenant…"
+  },
+  {
+   "key": "settings_estate_tools_reclaim",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Reclaim"
+  },
+  {
+   "key": "settings_estate_tools_refresh_estate_covenant",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Refresh Estate Covenant"
+  },
+  {
+   "key": "settings_estate_tools_restart_2m",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Restart (2m)"
+  },
+  {
+   "key": "settings_estate_tools_top_scripts",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Top Scripts"
+  },
+  {
+   "key": "settings_graphics_settings_live_target",
+   "domain": "settings",
+   "kind": "string",
+   "en": "%1$s. Live target: %2$s (%3$s)."
+  },
+  {
+   "key": "settings_graphics_settings_preset_name_e_g_clubbing",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Preset name (e.g. Clubbing, Photo)"
+  },
+  {
+   "key": "settings_graphics_settings_reset_graphics_to_recommended",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Reset Graphics to Recommended (%1$s)"
+  },
+  {
+   "key": "settings_graphics_settings_save",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Save"
+  },
+  {
+   "key": "settings_graphics_settings_save_custom_graphics_profiles_e",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Save custom graphics profiles (e.g. Clubbing, Sailing, Photography) to switch in one tap."
+  },
+  {
+   "key": "settings_graphics_settings_save_graphics_preset",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Save Graphics Preset"
+  },
+  {
+   "key": "settings_graphics_settings_store_your_current_draw_distance",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Store your current Draw Distance, LOD, Shadows, Glow, Sky, VRAM, and ARC as a reusable preset."
+  },
+  {
+   "key": "settings_graphics_settings_switch_between_filament_pbr_and",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Switch between Filament PBR and Linkpoint\\'s Lumiya-inspired OpenGL ES 3.0 engine (with automatic ES 2.0 fallback)."
+  },
+  {
+   "key": "settings_lovense_discover",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Discover Toys"
+  },
+  {
+   "key": "settings_lovense_test_pulse",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Test Pulse"
+  },
+  {
+   "key": "settings_mcp_control_center_apply_public_url",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Apply Public URL"
+  },
+  {
+   "key": "settings_mcp_control_center_apply_relay_url",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Apply Relay URL"
+  },
+  {
+   "key": "settings_mcp_control_center_bearer_token_android_keystore",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Bearer Token (Android Keystore)"
+  },
+  {
+   "key": "settings_mcp_control_center_copy_client_config",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Copy Client Config"
+  },
+  {
+   "key": "settings_mcp_control_center_copy_token",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Copy Token"
+  },
+  {
+   "key": "settings_mcp_control_center_copy_url",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Copy URL"
+  },
+  {
+   "key": "settings_mcp_control_center_emergency_kill_switch",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Emergency Kill Switch"
+  },
+  {
+   "key": "settings_mcp_control_center_encrypted_relay_websocket_url_wss",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Encrypted Relay WebSocket URL (wss://)"
+  },
+  {
+   "key": "settings_mcp_control_center_https_linkpoint_mcp_example_com",
+   "domain": "settings",
+   "kind": "string",
+   "en": "https://linkpoint-mcp.example.com/mcp"
+  },
+  {
+   "key": "settings_mcp_control_center_internet_security_active_tls_https",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Internet security active: TLS (https:// or wss://), Keystore Bearer token, Host allowlist, and per-IP brute-force rate limiting (HTTP 429) are enforced."
+  },
+  {
+   "key": "settings_mcp_control_center_local_loopback",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Local loopback: %1$s"
+  },
+  {
+   "key": "settings_mcp_control_center_mcp_server_internet_bridge",
+   "domain": "settings",
+   "kind": "string",
+   "en": "MCP Server & Internet Bridge"
+  },
+  {
+   "key": "settings_mcp_control_center_network_access_scope",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Network Access Scope"
+  },
+  {
+   "key": "settings_mcp_control_center_no_agent_tool_calls_recorded",
+   "domain": "settings",
+   "kind": "string",
+   "en": "No agent tool calls recorded yet. Once an external MCP client connects locally or via the internet, every read, prompt, and tool call appears here."
+  },
+  {
+   "key": "settings_mcp_control_center_public_https_url_tunnel_reverse",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Public HTTPS URL (Tunnel / Reverse Proxy)"
+  },
+  {
+   "key": "settings_mcp_control_center_quick_permission_profiles",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Quick Permission Profiles"
+  },
+  {
+   "key": "settings_mcp_control_center_re_arm_mcp_server",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Re-Arm MCP Server"
+  },
+  {
+   "key": "settings_mcp_control_center_rotate_token",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Rotate Token"
+  },
+  {
+   "key": "settings_mcp_control_center_safety_floor_world_building_tools",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Safety floor: World Building tools always require explicit confirmation when enabled."
+  },
+  {
+   "key": "settings_mcp_control_center_switch_quickly_between_locked_down",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Switch quickly between locked-down read-only governance and unattended Full App Control & E2E Testing (World Building always stays Ask)."
+  },
+  {
+   "key": "settings_mcp_control_center_wss_relay_example_com_mcp",
+   "domain": "settings",
+   "kind": "string",
+   "en": "wss://relay.example.com/mcp-relay"
+  },
+  {
+   "key": "settings_mcp_hud_agent_action_request",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Agent Action Request"
+  },
+  {
+   "key": "settings_mcp_hud_allow_for_session",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Allow For Session"
+  },
+  {
+   "key": "settings_mcp_hud_approve",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Approve"
+  },
+  {
+   "key": "settings_mcp_hud_deny",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Deny"
+  },
+  {
+   "key": "settings_mcp_hud_kill_switch",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Kill Switch"
+  },
+  {
+   "key": "settings_mcp_hud_wants_to_run",
+   "domain": "settings",
+   "kind": "string",
+   "en": "%1$s wants to run %2$s (%3$s)"
+  },
+  {
+   "key": "settings_outfit_bom_dialogs_links_all_currently_worn_body",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Links all currently worn body parts, wearables, BoM layers, and attachments into a new folder in My Outfits."
+  },
+  {
+   "key": "settings_outfit_bom_dialogs_outfit_name",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Outfit Name"
+  },
+  {
+   "key": "settings_outfit_bom_dialogs_rebake",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Rebake"
+  },
+  {
+   "key": "settings_outfit_bom_dialogs_rename",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Rename"
+  },
+  {
+   "key": "settings_outfit_bom_dialogs_rename_outfit",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Rename Outfit"
+  },
+  {
+   "key": "settings_outfit_bom_dialogs_save_current_outfit",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Save Current Outfit"
+  },
+  {
+   "key": "settings_outfit_bom_dialogs_save_outfit",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Save Outfit"
+  },
+  {
+   "key": "settings_outfit_bom_dialogs_wearables_bakes_on_mesh",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Wearables & Bakes on Mesh"
+  },
+  {
+   "key": "settings_outfit_bom_dialogs_wearables_bom_layers_classic_slot",
+   "domain": "settings",
+   "kind": "string",
+   "en": "%1$s wearables (%2$s BoM layers) · %3$s classic slot(s) BoM-active"
+  },
+  {
+   "key": "settings_outfits_appearance_attachment",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Attachment"
+  },
+  {
+   "key": "settings_outfits_appearance_body_shape",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Body Shape"
+  },
+  {
+   "key": "settings_outfits_appearance_delete",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Delete \\\"%1$s\\\"?"
+  },
+  {
+   "key": "settings_outfits_appearance_delete_2",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Delete"
+  },
+  {
+   "key": "settings_outfits_appearance_outfits",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Outfits"
+  },
+  {
+   "key": "settings_outfits_appearance_removes_this_outfit_folder_and",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Removes this outfit folder and its links from My Outfits."
+  },
+  {
+   "key": "settings_outfits_appearance_reset_neutral",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Reset Neutral"
+  },
+  {
+   "key": "settings_outfits_appearance_sync_to_grid",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Sync to Grid"
+  },
+  {
+   "key": "settings_outfits_appearance_syncing_outfit_folders",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Syncing outfit folders…"
+  },
+  {
+   "key": "settings_parcel_admin_add_allowed",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Add Allowed"
+  },
+  {
+   "key": "settings_parcel_admin_allowed",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Allowed (%1$s)"
+  },
+  {
+   "key": "settings_parcel_admin_applies_a_second_life_modifyland",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Applies a Second Life ModifyLand terrain brush centered on your avatar\\'s current parcel coordinates."
+  },
+  {
+   "key": "settings_parcel_admin_apply_brush_here",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Apply %1$s Brush Here"
+  },
+  {
+   "key": "settings_parcel_admin_apply_permissions",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Apply Permissions"
+  },
+  {
+   "key": "settings_parcel_admin_ban_resident",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Ban Resident"
+  },
+  {
+   "key": "settings_parcel_admin_banned",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Banned (%1$s)"
+  },
+  {
+   "key": "settings_parcel_admin_brush_size",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Brush Size: %1$s"
+  },
+  {
+   "key": "settings_parcel_admin_description",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Description"
+  },
+  {
+   "key": "settings_parcel_admin_owner_uuid",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Owner: %1$s"
+  },
+  {
+   "key": "settings_parcel_admin_parcel_media_url",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Parcel Media URL"
+  },
+  {
+   "key": "settings_parcel_admin_parcel_music_stream_url",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Parcel Music Stream URL"
+  },
+  {
+   "key": "settings_parcel_admin_parcel_name",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Parcel Name"
+  },
+  {
+   "key": "settings_parcel_admin_resident_uuid_to_add",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Search resident name or paste UUID"
+  },
+  {
+   "key": "settings_parcel_admin_return_group",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Return Group"
+  },
+  {
+   "key": "settings_parcel_admin_return_others",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Return Others"
+  },
+  {
+   "key": "settings_parcel_admin_save_parcel_changes",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Save Parcel Changes"
+  },
+  {
+   "key": "settings_parcel_admin_waiting_for_parcel_data_from",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Waiting for parcel data from the region…"
+  },
+  {
+   "key": "settings_settings_theme_style_linkpoint_is_an_open_source",
+   "domain": "settings",
+   "kind": "string",
+   "en": "Linkpoint is an open-source third-party viewer. It is not made by, affiliated with, or endorsed by Linden Lab. Second Life is a trademark of Linden Lab."
+  },
+  {
+   "key": "settings_settings_theme_style_v",
+   "domain": "settings",
+   "kind": "string",
+   "en": "%1$s · v%2$s"
+  },
+  {
+   "key": "shell_bug_report_a_sanitized_crash_report_is",
+   "domain": "shell",
+   "kind": "string",
+   "en": "A sanitized crash report is ready. Send it to the reporting endpoint, GitHub Issues, Downloads, or inspect details."
+  },
+  {
+   "key": "shell_bug_report_bug_collector_https_endpoint",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Bug Collector HTTPS Endpoint"
+  },
+  {
+   "key": "shell_bug_report_capabilities",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Capabilities (%1$s): %2$s"
+  },
+  {
+   "key": "shell_bug_report_circuit",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Circuit: %1$s"
+  },
+  {
+   "key": "shell_bug_report_clear",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Clear"
+  },
+  {
+   "key": "shell_bug_report_clear_all",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Clear All"
+  },
+  {
+   "key": "shell_bug_report_clear_mobile_filamat_shader_cache",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Clear Mobile .filamat Shader Cache"
+  },
+  {
+   "key": "shell_bug_report_copy_markdown",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Copy Markdown"
+  },
+  {
+   "key": "shell_bug_report_copy_report",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Copy Report"
+  },
+  {
+   "key": "shell_bug_report_custom_mat_shaders_compile_natively",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Custom .mat shaders compile natively on-device into mobile OpenGL ES .filamat binaries and persist in cache."
+  },
+  {
+   "key": "shell_bug_report_details",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Details"
+  },
+  {
+   "key": "shell_bug_report_downloads",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Downloads: %1$s"
+  },
+  {
+   "key": "shell_bug_report_endpoint_must_be_a_valid",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Endpoint must be a valid https:// URL (or http://localhost for local testing)."
+  },
+  {
+   "key": "shell_bug_report_enter_the_3d_world_tab",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Enter the 3D World tab to initialize Filament and populate live material metrics."
+  },
+  {
+   "key": "shell_bug_report_full_3d_scene_report_scene",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Full 3D Scene Report (%1$s scene objs · %2$s drawn):"
+  },
+  {
+   "key": "shell_bug_report_included_diagnostics",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Included diagnostics: %1$s"
+  },
+  {
+   "key": "shell_bug_report_includes",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Includes: %1$s"
+  },
+  {
+   "key": "shell_bug_report_last_upload_error",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Last upload error: %1$s"
+  },
+  {
+   "key": "shell_bug_report_linkpoint_crashed_during_your_previous",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Linkpoint crashed during your previous session. Passwords, auth tokens, session IDs, capability URLs, and public IPs were redacted automatically."
+  },
+  {
+   "key": "shell_bug_report_lod_face_s_v_t",
+   "domain": "shell",
+   "kind": "string",
+   "en": "%1$s · LOD %2$s · %3$s face(s) · %4$sv / %5$st"
+  },
+  {
+   "key": "shell_bug_report_long_stack_trace_will_be",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Long stack trace will be trimmed to fit GitHub URL limits; the full sanitized report will also be copied to your clipboard automatically."
+  },
+  {
+   "key": "shell_bug_report_no_3d_assets_matched_the",
+   "domain": "shell",
+   "kind": "string",
+   "en": "No 3D assets matched the active filter (%1$s)."
+  },
+  {
+   "key": "shell_bug_report_no_bug_reports_captured_yet",
+   "domain": "shell",
+   "kind": "string",
+   "en": "No bug reports captured yet. Any crash, ANR, shader error, or network failure will appear here automatically."
+  },
+  {
+   "key": "shell_bug_report_not_now",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Not now"
+  },
+  {
+   "key": "shell_bug_report_notes",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Notes: %1$s"
+  },
+  {
+   "key": "shell_bug_report_region_handle",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Region: %1$s (handle %2$s)"
+  },
+  {
+   "key": "shell_bug_report_reporting",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Reporting: %1$s"
+  },
+  {
+   "key": "shell_bug_report_save",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Save"
+  },
+  {
+   "key": "shell_bug_report_save_all",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Save All"
+  },
+  {
+   "key": "shell_bug_report_save_endpoint",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Save Endpoint"
+  },
+  {
+   "key": "shell_bug_report_save_snapshot",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Save Snapshot"
+  },
+  {
+   "key": "shell_bug_report_save_to_downloads",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Save to Downloads"
+  },
+  {
+   "key": "shell_bug_report_scans_loaded_3d_meshes_sculpt",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Scans loaded 3D meshes, sculpt maps, procedural prims, and rig bind-shape matrices for reversed normals/winding, inverted UV coordinates, and negative scaling."
+  },
+  {
+   "key": "shell_bug_report_send_bug_report",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Send bug report"
+  },
+  {
+   "key": "shell_bug_report_send_bug_report_2",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Send Bug Report"
+  },
+  {
+   "key": "shell_bug_report_share",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Share"
+  },
+  {
+   "key": "shell_bug_report_short_summary",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Short summary"
+  },
+  {
+   "key": "shell_bug_report_steps_to_reproduce_what_happened",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Steps to reproduce & what happened"
+  },
+  {
+   "key": "shell_bug_report_test_capture",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Test Capture"
+  },
+  {
+   "key": "shell_bug_report_total_scanned_healthy_flagged",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Total Scanned: %1$s   ·   Healthy: %2$s   ·   Flagged: %3$s"
+  },
+  {
+   "key": "shell_bug_report_viewer",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Viewer: %1$s %2$s (%3$s)"
+  },
+  {
+   "key": "shell_bug_report_what_were_you_doing_optional",
+   "domain": "shell",
+   "kind": "string",
+   "en": "What were you doing? (optional)"
+  },
+  {
+   "key": "shell_classic_app_file_view_world_help",
+   "domain": "shell",
+   "kind": "string",
+   "en": "File  View  World  Help"
+  },
+  {
+   "key": "shell_classic_app_linkpoint",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Linkpoint — %1$s"
+  },
+  {
+   "key": "shell_classic_app_linkpoint_winamp",
+   "domain": "shell",
+   "kind": "string",
+   "en": "LINKPOINT // WINAMP"
+  },
+  {
+   "key": "shell_classic_app_playlist",
+   "domain": "shell",
+   "kind": "string",
+   "en": "PLAYLIST"
+  },
+  {
+   "key": "shell_design_pack_chevron",
+   "domain": "shell",
+   "kind": "string",
+   "en": "CHEVRON %1$s · %2$s"
+  },
+  {
+   "key": "shell_design_pack_chv_0_locked",
+   "domain": "shell",
+   "kind": "string",
+   "en": "CHV-0%1$s // LOCKED"
+  },
+  {
+   "key": "shell_design_pack_link",
+   "domain": "shell",
+   "kind": "string",
+   "en": "LINK"
+  },
+  {
+   "key": "shell_design_pack_pip_os",
+   "domain": "shell",
+   "kind": "string",
+   "en": "[ PIP-OS ]"
+  },
+  {
+   "key": "shell_design_pack_sgc",
+   "domain": "shell",
+   "kind": "string",
+   "en": "SGC"
+  },
+  {
+   "key": "shell_error_recovery_connection_recovery",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Connection Recovery"
+  },
+  {
+   "key": "shell_error_recovery_issue",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Issue: %1$s (%2$s)"
+  },
+  {
+   "key": "shell_error_recovery_retry",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Retry"
+  },
+  {
+   "key": "shell_error_recovery_return_to_login",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Return to Login"
+  },
+  {
+   "key": "shell_error_recovery_safe_home",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Safe Home"
+  },
+  {
+   "key": "shell_error_recovery_share_bug_report",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Share Bug Report"
+  },
+  {
+   "key": "shell_error_recovery_tried_of_3_times",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Tried %1$s of 3 times"
+  },
+  {
+   "key": "shell_error_recovery_view_chat",
+   "domain": "shell",
+   "kind": "string",
+   "en": "View Chat"
+  },
+  {
+   "key": "shell_grid_splash_no_destinations_guide_url_is",
+   "domain": "shell",
+   "kind": "string",
+   "en": "No Destinations Guide URL is configured for %1$s."
+  },
+  {
+   "key": "shell_grid_splash_note",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Note: %1$s"
+  },
+  {
+   "key": "shell_grid_splash_open_in_browser",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Open in Browser"
+  },
+  {
+   "key": "shell_grid_splash_querying_live_grid_status",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Querying live grid status…"
+  },
+  {
+   "key": "shell_grid_splash_refresh_live_grid_info",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Refresh Live Grid Info"
+  },
+  {
+   "key": "shell_grid_splash_reload",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Reload"
+  },
+  {
+   "key": "shell_grid_splash_start_destination_selected",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Start destination selected"
+  },
+  {
+   "key": "shell_grid_splash_status",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Status: %1$s"
+  },
+  {
+   "key": "shell_grid_splash_tap_any_destination_or_slurl",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Tap any destination or SLurl link below to set your login region."
+  },
+  {
+   "key": "shell_grid_splash_tap_visit_this_location_or",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Tap \\\"Visit this location\\\" or any secondlife:// / hop:// link to start there on login."
+  },
+  {
+   "key": "shell_grid_splash_this_grid_does_not_publish",
+   "domain": "shell",
+   "kind": "string",
+   "en": "This grid does not publish a web splash page. Check the Grid Info tab for live grid endpoints."
+  },
+  {
+   "key": "shell_login_128kbps",
+   "domain": "shell",
+   "kind": "string",
+   "en": "128KBPS"
+  },
+  {
+   "key": "shell_login_6_digit_code_from_authenticator",
+   "domain": "shell",
+   "kind": "string",
+   "en": "6-digit code from authenticator app"
+  },
+  {
+   "key": "shell_login_add_custom_grid",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Add custom grid"
+  },
+  {
+   "key": "shell_login_add_custom_grid_2",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Add Custom Grid"
+  },
+  {
+   "key": "shell_login_add_grid",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Add Grid"
+  },
+  {
+   "key": "shell_login_aero_glass_grid_access",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Aero Glass · Grid Access"
+  },
+  {
+   "key": "shell_login_ahern_128_128_30_or",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Ahern/128/128/30 or secondlife://…"
+  },
+  {
+   "key": "shell_login_avatar_name",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Avatar name"
+  },
+  {
+   "key": "shell_login_before_logging_in_read_the",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Before logging in, read the Terms of Service published by %1$s on its website."
+  },
+  {
+   "key": "shell_login_cancel",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Cancel"
+  },
+  {
+   "key": "shell_login_checking_grid_info",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Checking grid info…"
+  },
+  {
+   "key": "shell_login_clear_saved",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Clear saved"
+  },
+  {
+   "key": "shell_login_custom_region_or_slurl",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Custom region or SLurl…"
+  },
+  {
+   "key": "shell_login_destination",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Destination: %1$s"
+  },
+  {
+   "key": "shell_login_enter_a_valid_region_name",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Enter a valid region name, Region/x/y/z, or SLurl"
+  },
+  {
+   "key": "shell_login_enter_an_opensim_login_uri",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Enter an OpenSim login URI. Linkpoint checks /get_grid_info automatically and falls back to the login URI if unavailable."
+  },
+  {
+   "key": "shell_login_expressive_viewer",
+   "domain": "shell",
+   "kind": "string",
+   "en": "EXPRESSIVE VIEWER"
+  },
+  {
+   "key": "shell_login_grid",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Grid"
+  },
+  {
+   "key": "shell_login_grid_authentication_terminal",
+   "domain": "shell",
+   "kind": "string",
+   "en": "// GRID AUTHENTICATION TERMINAL"
+  },
+  {
+   "key": "shell_login_grid_label_optional",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Grid label (optional)"
+  },
+  {
+   "key": "shell_login_home",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Home"
+  },
+  {
+   "key": "shell_login_http_grid_example_org_8002",
+   "domain": "shell",
+   "kind": "string",
+   "en": "http://grid.example.org:8002/"
+  },
+  {
+   "key": "shell_login_last_location",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Last location"
+  },
+  {
+   "key": "shell_login_linkpoint_95_grid_sign_in",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Linkpoint 95 — Grid Sign-In"
+  },
+  {
+   "key": "shell_login_linkpoint_aqua_sign_in",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Linkpoint Aqua — Sign In"
+  },
+  {
+   "key": "shell_login_linkpoint_is_an_open_source",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Linkpoint is an open-source third-party viewer. It is not made by, affiliated with, or endorsed by Linden Lab. Second Life is a trademark of Linden Lab."
+  },
+  {
+   "key": "shell_login_linkpoint_os_sign_in",
+   "domain": "shell",
+   "kind": "string",
+   "en": "[ LINKPOINT OS // SIGN IN ]"
+  },
+  {
+   "key": "shell_login_liquid_glass_grid_access",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Liquid Glass · Grid Access"
+  },
+  {
+   "key": "shell_login_login_uri",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Login URI"
+  },
+  {
+   "key": "shell_login_orbital_cockpit_link",
+   "domain": "shell",
+   "kind": "string",
+   "en": "ORBITAL COCKPIT LINK"
+  },
+  {
+   "key": "shell_login_password",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Password"
+  },
+  {
+   "key": "shell_login_read_the_terms_of_service",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Read the %1$s Terms of Service"
+  },
+  {
+   "key": "shell_login_region_region_x_y_z",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Region, Region/x/y/z, or SLurl"
+  },
+  {
+   "key": "shell_login_saved_accounts",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Saved Accounts"
+  },
+  {
+   "key": "shell_login_settings",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Settings"
+  },
+  {
+   "key": "shell_login_sgc_dialing_console_grid_link",
+   "domain": "shell",
+   "kind": "string",
+   "en": "SGC DIALING CONSOLE // GRID LINK"
+  },
+  {
+   "key": "shell_login_start_at",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Start at"
+  },
+  {
+   "key": "shell_login_winamp_linkpoint_deck",
+   "domain": "shell",
+   "kind": "string",
+   "en": "WINAMP // LINKPOINT DECK"
+  },
+  {
+   "key": "shell_login_xmb_cross_media_grid_access",
+   "domain": "shell",
+   "kind": "string",
+   "en": "XMB™ Cross Media · Grid Access"
+  },
+  {
+   "key": "shell_more_a_compact_single_region_opensim",
+   "domain": "shell",
+   "kind": "string",
+   "en": "A compact, single-region OpenSim-compatible sandbox with terrain, objects, local chat and a starter inventory. Resident names and inventory identities are saved on this device. After starting it, choose On-device Local Region on the login screen. Public-internet hosting, scripts and physics are not available in this first runtime."
+  },
+  {
+   "key": "shell_more_access",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Access"
+  },
+  {
+   "key": "shell_more_add_block",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Add block"
+  },
+  {
+   "key": "shell_more_add_link",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Add link"
+  },
+  {
+   "key": "shell_more_add_this_login_url_as",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Add this login URL as a custom grid on the visiting Linkpoint, then use the invite code as its password. Anyone with the shared code can choose a resident name. Use trusted Wi-Fi only; traffic is not encrypted."
+  },
+  {
+   "key": "shell_more_add_to_block_list",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Add to block list"
+  },
+  {
+   "key": "shell_more_block",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Block"
+  },
+  {
+   "key": "shell_more_controller_l_stick_move_r",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Controller: L-Stick Move · R-Stick Camera · Jump %1$s · Fly %2$s"
+  },
+  {
+   "key": "shell_more_copy",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Copy"
+  },
+  {
+   "key": "shell_more_create_and_share_ics",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Create and share .ics"
+  },
+  {
+   "key": "shell_more_developer_settings_3d_hud_log",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Developer Settings (3D HUD: %1$s · Log Export: %2$s · Perf: %3$s)"
+  },
+  {
+   "key": "shell_more_filter_blocked_residents_objects",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Filter blocked residents & objects"
+  },
+  {
+   "key": "shell_more_invite_code",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Invite code: %1$s"
+  },
+  {
+   "key": "shell_more_length_in_minutes",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Length in minutes"
+  },
+  {
+   "key": "shell_more_links",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Links"
+  },
+  {
+   "key": "shell_more_my_profile_bio_picks_classifieds",
+   "domain": "shell",
+   "kind": "string",
+   "en": "My profile · Bio, picks, classifieds & notes"
+  },
+  {
+   "key": "shell_more_note",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Note"
+  },
+  {
+   "key": "shell_more_remove",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Remove"
+  },
+  {
+   "key": "shell_more_start_local_e_g_2026",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Start (local, e.g. 2026-11-05 19:30)"
+  },
+  {
+   "key": "shell_more_the_share_address_appears_after",
+   "domain": "shell",
+   "kind": "string",
+   "en": "The share address appears after the server starts. Visitors enter it as a custom grid login URL."
+  },
+  {
+   "key": "shell_more_title",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Title"
+  },
+  {
+   "key": "shell_more_turn_an_event_you_read",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Turn an event you read in a group notice into a calendar file for any calendar app."
+  },
+  {
+   "key": "shell_more_unblock",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Unblock"
+  },
+  {
+   "key": "shell_more_username_id_or_address",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Username, id or address"
+  },
+  {
+   "key": "shell_more_visual_game_controller_key_mapping",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Visual Game Controller & Key Mapping (SL Defaults)"
+  },
+  {
+   "key": "shell_more_where_region_slurl",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Where (region / SLurl)"
+  },
+  {
+   "key": "shell_notification_center_accept",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Accept"
+  },
+  {
+   "key": "shell_notification_center_blocked_unsafe_link",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Blocked unsafe link: %1$s"
+  },
+  {
+   "key": "shell_notification_center_clear_read",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Clear Read"
+  },
+  {
+   "key": "shell_notification_center_decline",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Decline"
+  },
+  {
+   "key": "shell_notification_center_deny",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Deny"
+  },
+  {
+   "key": "shell_notification_center_destination_host",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Destination host: %1$s"
+  },
+  {
+   "key": "shell_notification_center_dismiss",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Dismiss"
+  },
+  {
+   "key": "shell_notification_center_do_not_disturb",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Do Not Disturb"
+  },
+  {
+   "key": "shell_notification_center_from",
+   "domain": "shell",
+   "kind": "string",
+   "en": "From: %1$s"
+  },
+  {
+   "key": "shell_notification_center_grant",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Grant"
+  },
+  {
+   "key": "shell_notification_center_no_notifications_in",
+   "domain": "shell",
+   "kind": "string",
+   "en": "No notifications in %1$s"
+  },
+  {
+   "key": "shell_notification_center_notifications",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Notifications"
+  },
+  {
+   "key": "shell_notification_center_open_external_web_link",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Open External Web Link?"
+  },
+  {
+   "key": "shell_notification_center_open_link",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Open Link"
+  },
+  {
+   "key": "shell_notification_center_owner",
+   "domain": "shell",
+   "kind": "string",
+   "en": "%1$s · Owner: %2$s"
+  },
+  {
+   "key": "shell_notification_center_requested",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Requested: %1$s"
+  },
+  {
+   "key": "shell_notification_center_response",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Response"
+  },
+  {
+   "key": "shell_notification_center_submit",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Submit"
+  },
+  {
+   "key": "shell_notification_center_this_link_will_open_in",
+   "domain": "shell",
+   "kind": "string",
+   "en": "This link will open in your device browser outside Linkpoint. Verify the host before continuing."
+  },
+  {
+   "key": "shell_root_1_of",
+   "domain": "shell",
+   "kind": "string",
+   "en": "1 of %1$s"
+  },
+  {
+   "key": "shell_root_47_ok",
+   "domain": "shell",
+   "kind": "string",
+   "en": "47-OK"
+  },
+  {
+   "key": "shell_root_an_external_link_requested_an",
+   "domain": "shell",
+   "kind": "string",
+   "en": "An external link requested an in-world teleport to this region and coordinates. Confirm to teleport now."
+  },
+  {
+   "key": "shell_root_auto_reply",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Auto-Reply"
+  },
+  {
+   "key": "shell_root_by",
+   "domain": "shell",
+   "kind": "string",
+   "en": "by %1$s"
+  },
+  {
+   "key": "shell_root_contents",
+   "domain": "shell",
+   "kind": "string",
+   "en": "CONTENTS"
+  },
+  {
+   "key": "shell_root_grid_host",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Grid host: %1$s"
+  },
+  {
+   "key": "shell_root_ignore",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Ignore"
+  },
+  {
+   "key": "shell_root_lcars_47",
+   "domain": "shell",
+   "kind": "string",
+   "en": "LCARS-47"
+  },
+  {
+   "key": "shell_root_linkpoint",
+   "domain": "shell",
+   "kind": "string",
+   "en": "LINKPOINT · %1$s"
+  },
+  {
+   "key": "shell_root_log_out",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Log Out"
+  },
+  {
+   "key": "shell_root_my_profile",
+   "domain": "shell",
+   "kind": "string",
+   "en": "My Profile"
+  },
+  {
+   "key": "shell_root_nav",
+   "domain": "shell",
+   "kind": "string",
+   "en": "// NAV"
+  },
+  {
+   "key": "shell_root_switch_alt_account",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Switch Alt Account"
+  },
+  {
+   "key": "shell_root_teleport",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Teleport"
+  },
+  {
+   "key": "shell_root_tp_back",
+   "domain": "shell",
+   "kind": "string",
+   "en": "TP Back"
+  },
+  {
+   "key": "shell_root_tp_forward",
+   "domain": "shell",
+   "kind": "string",
+   "en": "TP Forward"
+  },
+  {
+   "key": "shell_root_uid",
+   "domain": "shell",
+   "kind": "string",
+   "en": "UID: %1$s"
+  },
+  {
+   "key": "shell_teleport_history_dropd_no_locations_match",
+   "domain": "shell",
+   "kind": "string",
+   "en": "No locations match \\\"%1$s\\\""
+  },
+  {
+   "key": "shell_teleport_history_dropd_no_recent_teleport_locations_yet",
+   "domain": "shell",
+   "kind": "string",
+   "en": "No recent teleport locations yet"
+  },
+  {
+   "key": "shell_teleport_history_dropd_recent_teleports",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Recent Teleports"
+  },
+  {
+   "key": "shell_teleport_history_dropd_regions_you_teleport_from_or",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Regions you teleport from or arrive in appear here."
+  },
+  {
+   "key": "shell_teleport_history_dropd_search_region_or_coords",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Search region or coords…"
+  },
+  {
+   "key": "shell_teleport_history_dropd_show_all",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Show all (%1$s)"
+  },
+  {
+   "key": "social_chat_groups",
+   "domain": "social",
+   "kind": "string",
+   "en": "Groups"
+  },
+  {
+   "key": "social_chat_is_typing",
+   "domain": "social",
+   "kind": "string",
+   "en": "%1$s is typing…"
+  },
+  {
+   "key": "social_chat_leave",
+   "domain": "social",
+   "kind": "string",
+   "en": "Leave"
+  },
+  {
+   "key": "social_chat_live",
+   "domain": "social",
+   "kind": "string",
+   "en": "Live"
+  },
+  {
+   "key": "social_chat_local",
+   "domain": "social",
+   "kind": "string",
+   "en": "Local"
+  },
+  {
+   "key": "social_chat_messages",
+   "domain": "social",
+   "kind": "string",
+   "en": "Messages"
+  },
+  {
+   "key": "social_chat_no_notices_received_in_during",
+   "domain": "social",
+   "kind": "string",
+   "en": "No notices received in %1$s during this session."
+  },
+  {
+   "key": "social_info_1_of",
+   "domain": "social",
+   "kind": "string",
+   "en": "1 of %1$s"
+  },
+  {
+   "key": "social_info_activate_gesture",
+   "domain": "social",
+   "kind": "string",
+   "en": "Activate Gesture"
+  },
+  {
+   "key": "social_info_add_event_ics",
+   "domain": "social",
+   "kind": "string",
+   "en": "Add Event (.ics)"
+  },
+  {
+   "key": "social_info_add_to_client_side_ao",
+   "domain": "social",
+   "kind": "string",
+   "en": "Add to Client-Side AO…"
+  },
+  {
+   "key": "social_info_all",
+   "domain": "social",
+   "kind": "string",
+   "en": "All"
+  },
+  {
+   "key": "social_info_assign_to_stand_walk_run",
+   "domain": "social",
+   "kind": "string",
+   "en": "Assign to Stand, Walk, Run, Fly, Sit, or other AO slot"
+  },
+  {
+   "key": "social_info_attach_wear_clothing_body_parts",
+   "domain": "social",
+   "kind": "string",
+   "en": "Attach & wear clothing, body parts, and objects in this folder"
+  },
+  {
+   "key": "social_info_block",
+   "domain": "social",
+   "kind": "string",
+   "en": "Block"
+  },
+  {
+   "key": "social_info_cancel",
+   "domain": "social",
+   "kind": "string",
+   "en": "Cancel"
+  },
+  {
+   "key": "social_info_chat",
+   "domain": "social",
+   "kind": "string",
+   "en": "Chat"
+  },
+  {
+   "key": "social_info_close",
+   "domain": "social",
+   "kind": "string",
+   "en": "Close"
+  },
+  {
+   "key": "social_info_confirm_to_start_teleporting_to",
+   "domain": "social",
+   "kind": "string",
+   "en": "Confirm to start teleporting to this landmark."
+  },
+  {
+   "key": "social_info_create",
+   "domain": "social",
+   "kind": "string",
+   "en": "Create"
+  },
+  {
+   "key": "social_info_decline",
+   "domain": "social",
+   "kind": "string",
+   "en": "Decline"
+  },
+  {
+   "key": "social_info_declined",
+   "domain": "social",
+   "kind": "string",
+   "en": "Declined"
+  },
+  {
+   "key": "social_info_delete_permanently",
+   "domain": "social",
+   "kind": "string",
+   "en": "Delete Permanently?"
+  },
+  {
+   "key": "social_info_delete_permanently_2",
+   "domain": "social",
+   "kind": "string",
+   "en": "Delete Permanently"
+  },
+  {
+   "key": "social_info_delete_permanently_3",
+   "domain": "social",
+   "kind": "string",
+   "en": "Delete Permanently…"
+  },
+  {
+   "key": "social_info_dismiss",
+   "domain": "social",
+   "kind": "string",
+   "en": "Dismiss"
+  },
+  {
+   "key": "social_info_edit",
+   "domain": "social",
+   "kind": "string",
+   "en": "Edit"
+  },
+  {
+   "key": "social_info_edit_notecard",
+   "domain": "social",
+   "kind": "string",
+   "en": "Edit Notecard"
+  },
+  {
+   "key": "social_info_empty_trash",
+   "domain": "social",
+   "kind": "string",
+   "en": "Empty Trash?"
+  },
+  {
+   "key": "social_info_empty_trash_2",
+   "domain": "social",
+   "kind": "string",
+   "en": "Empty Trash"
+  },
+  {
+   "key": "social_info_empty_trash_3",
+   "domain": "social",
+   "kind": "string",
+   "en": "Empty Trash…"
+  },
+  {
+   "key": "social_info_export_ics",
+   "domain": "social",
+   "kind": "string",
+   "en": "Export .ics"
+  },
+  {
+   "key": "social_info_filter_destination_folders",
+   "domain": "social",
+   "kind": "string",
+   "en": "Filter destination folders"
+  },
+  {
+   "key": "social_info_filter_destination_folders_2",
+   "domain": "social",
+   "kind": "string",
+   "en": "Filter destination folders…"
+  },
+  {
+   "key": "social_info_folder_name",
+   "domain": "social",
+   "kind": "string",
+   "en": "Folder name"
+  },
+  {
+   "key": "social_info_from",
+   "domain": "social",
+   "kind": "string",
+   "en": "From %1$s"
+  },
+  {
+   "key": "social_info_from_2",
+   "domain": "social",
+   "kind": "string",
+   "en": "From: %1$s"
+  },
+  {
+   "key": "social_info_group_notices",
+   "domain": "social",
+   "kind": "string",
+   "en": "Group Notices (%1$s)"
+  },
+  {
+   "key": "social_info_inside",
+   "domain": "social",
+   "kind": "string",
+   "en": "Inside: %1$s"
+  },
+  {
+   "key": "social_info_invited_by",
+   "domain": "social",
+   "kind": "string",
+   "en": "Invited by %1$s"
+  },
+  {
+   "key": "social_info_leave",
+   "domain": "social",
+   "kind": "string",
+   "en": "Leave %1$s?"
+  },
+  {
+   "key": "social_info_move",
+   "domain": "social",
+   "kind": "string",
+   "en": "Move \\\"%1$s\\\""
+  },
+  {
+   "key": "social_info_move_to_folder",
+   "domain": "social",
+   "kind": "string",
+   "en": "Move to Folder…"
+  },
+  {
+   "key": "social_info_move_to_trash",
+   "domain": "social",
+   "kind": "string",
+   "en": "Move to Trash"
+  },
+  {
+   "key": "social_info_new_folder",
+   "domain": "social",
+   "kind": "string",
+   "en": "New Folder"
+  },
+  {
+   "key": "social_info_new_name",
+   "domain": "social",
+   "kind": "string",
+   "en": "New name"
+  },
+  {
+   "key": "social_info_new_notecard_here",
+   "domain": "social",
+   "kind": "string",
+   "en": "New Notecard Here"
+  },
+  {
+   "key": "social_info_no_archived_notices_returned_by",
+   "domain": "social",
+   "kind": "string",
+   "en": "No archived notices returned by simulator."
+  },
+  {
+   "key": "social_info_no_group_notices_received_during",
+   "domain": "social",
+   "kind": "string",
+   "en": "No group notices received during this session."
+  },
+  {
+   "key": "social_info_no_matching_destination_folders",
+   "domain": "social",
+   "kind": "string",
+   "en": "No matching destination folders."
+  },
+  {
+   "key": "social_info_outfit_items_in_folder",
+   "domain": "social",
+   "kind": "string",
+   "en": "Outfit items in folder"
+  },
+  {
+   "key": "social_info_permanently_delete_all_folders_and",
+   "domain": "social",
+   "kind": "string",
+   "en": "Permanently delete all folders and items inside your Trash folder?"
+  },
+  {
+   "key": "social_info_permanently_delete_this_cannot_be",
+   "domain": "social",
+   "kind": "string",
+   "en": "Permanently delete \\\"%1$s\\\"? This cannot be undone."
+  },
+  {
+   "key": "social_info_play_gesture",
+   "domain": "social",
+   "kind": "string",
+   "en": "Play Gesture"
+  },
+  {
+   "key": "social_info_preview_texture",
+   "domain": "social",
+   "kind": "string",
+   "en": "Preview Texture"
+  },
+  {
+   "key": "social_info_protected_system_folders_cannot_be",
+   "domain": "social",
+   "kind": "string",
+   "en": "Protected system folders cannot be renamed, moved, or deleted."
+  },
+  {
+   "key": "social_info_read",
+   "domain": "social",
+   "kind": "string",
+   "en": "Read"
+  },
+  {
+   "key": "social_info_read_notecard",
+   "domain": "social",
+   "kind": "string",
+   "en": "Read Notecard"
+  },
+  {
+   "key": "social_info_remove_from",
+   "domain": "social",
+   "kind": "string",
+   "en": "Remove from %1$s"
+  },
+  {
+   "key": "social_info_rename",
+   "domain": "social",
+   "kind": "string",
+   "en": "Rename"
+  },
+  {
+   "key": "social_info_required_body_part_cannot_be",
+   "domain": "social",
+   "kind": "string",
+   "en": "Required body part cannot be removed without a replacement"
+  },
+  {
+   "key": "social_info_retry",
+   "domain": "social",
+   "kind": "string",
+   "en": "Retry"
+  },
+  {
+   "key": "social_info_rezzes_box_copies_contents_into",
+   "domain": "social",
+   "kind": "string",
+   "en": "Rezzes box, copies contents into a folder, then cleans up"
+  },
+  {
+   "key": "social_info_save",
+   "domain": "social",
+   "kind": "string",
+   "en": "Save"
+  },
+  {
+   "key": "social_info_save_attachment",
+   "domain": "social",
+   "kind": "string",
+   "en": "Save Attachment"
+  },
+  {
+   "key": "social_info_saved_to_inventory",
+   "domain": "social",
+   "kind": "string",
+   "en": "Saved to Inventory"
+  },
+  {
+   "key": "social_info_search_loaded_folders_items",
+   "domain": "social",
+   "kind": "string",
+   "en": "Search loaded folders & items…"
+  },
+  {
+   "key": "social_info_take_off",
+   "domain": "social",
+   "kind": "string",
+   "en": "Take Off"
+  },
+  {
+   "key": "social_info_teleport",
+   "domain": "social",
+   "kind": "string",
+   "en": "Teleport"
+  },
+  {
+   "key": "social_info_teleport_to_landmark",
+   "domain": "social",
+   "kind": "string",
+   "en": "Teleport to Landmark?"
+  },
+  {
+   "key": "social_info_teleport_to_landmark_2",
+   "domain": "social",
+   "kind": "string",
+   "en": "Teleport to Landmark…"
+  },
+  {
+   "key": "social_info_this_landmark_has_no_destination",
+   "domain": "social",
+   "kind": "string",
+   "en": "This landmark has no destination asset ID."
+  },
+  {
+   "key": "social_info_unpack_box_rez_copy_contents",
+   "domain": "social",
+   "kind": "string",
+   "en": "Unpack Box (Rez & Copy Contents)"
+  },
+  {
+   "key": "social_info_wear",
+   "domain": "social",
+   "kind": "string",
+   "en": "Wear"
+  },
+  {
+   "key": "social_info_wear_add_outfit_items",
+   "domain": "social",
+   "kind": "string",
+   "en": "Wear / Add Outfit Items"
+  },
+  {
+   "key": "social_info_wear_attach",
+   "domain": "social",
+   "kind": "string",
+   "en": "Wear / Attach"
+  },
+  {
+   "key": "social_info_you_will_forfeit_your_group",
+   "domain": "social",
+   "kind": "string",
+   "en": "You will forfeit your group role and title unless re-invited."
+  },
+  {
+   "key": "social_people_look_at",
+   "domain": "social",
+   "kind": "string",
+   "en": "Look At"
+  },
+  {
+   "key": "social_people_map_backdrop",
+   "domain": "social",
+   "kind": "string",
+   "en": "Map Backdrop"
+  },
+  {
+   "key": "social_people_map_location",
+   "domain": "social",
+   "kind": "string",
+   "en": "Map Location"
+  },
+  {
+   "key": "social_people_modify_objects",
+   "domain": "social",
+   "kind": "string",
+   "en": "Modify Objects"
+  },
+  {
+   "key": "social_people_my_profile",
+   "domain": "social",
+   "kind": "string",
+   "en": "My Profile"
+  },
+  {
+   "key": "social_people_offer",
+   "domain": "social",
+   "kind": "string",
+   "en": "Offer"
+  },
+  {
+   "key": "social_people_pay_l",
+   "domain": "social",
+   "kind": "string",
+   "en": "Pay L$"
+  },
+  {
+   "key": "social_people_permissions",
+   "domain": "social",
+   "kind": "string",
+   "en": "Permissions:"
+  },
+  {
+   "key": "social_people_profile",
+   "domain": "social",
+   "kind": "string",
+   "en": "Profile"
+  },
+  {
+   "key": "social_people_remove",
+   "domain": "social",
+   "kind": "string",
+   "en": "Remove"
+  },
+  {
+   "key": "social_people_remove_friend",
+   "domain": "social",
+   "kind": "string",
+   "en": "Remove Friend"
+  },
+  {
+   "key": "social_people_remove_from_your_friends_list",
+   "domain": "social",
+   "kind": "string",
+   "en": "Remove %1$s from your Friends list?"
+  },
+  {
+   "key": "social_people_request",
+   "domain": "social",
+   "kind": "string",
+   "en": "Request"
+  },
+  {
+   "key": "social_people_see_online",
+   "domain": "social",
+   "kind": "string",
+   "en": "See Online"
+  },
+  {
+   "key": "social_people_stop",
+   "domain": "social",
+   "kind": "string",
+   "en": "Stop"
+  },
+  {
+   "key": "social_people_walk_to",
+   "domain": "social",
+   "kind": "string",
+   "en": "Walk To"
+  },
+  {
+   "key": "social_presence_and_logs_auto_reply",
+   "domain": "social",
+   "kind": "string",
+   "en": "Auto-Reply"
+  },
+  {
+   "key": "social_presence_and_logs_away_and_busy_trigger_simulator",
+   "domain": "social",
+   "kind": "string",
+   "en": "Away and Busy trigger simulator presence animations and auto-reply at most once every 10 minutes per resident."
+  },
+  {
+   "key": "social_presence_and_logs_away_auto_reply",
+   "domain": "social",
+   "kind": "string",
+   "en": "Away auto-reply"
+  },
+  {
+   "key": "social_presence_and_logs_busy_auto_reply",
+   "domain": "social",
+   "kind": "string",
+   "en": "Busy auto-reply"
+  },
+  {
+   "key": "social_presence_and_logs_chat_im_logs",
+   "domain": "social",
+   "kind": "string",
+   "en": "Chat & IM Logs"
+  },
+  {
+   "key": "social_presence_and_logs_clear",
+   "domain": "social",
+   "kind": "string",
+   "en": "Clear"
+  },
+  {
+   "key": "social_presence_and_logs_clear_chat_logs",
+   "domain": "social",
+   "kind": "string",
+   "en": "Clear Chat Logs?"
+  },
+  {
+   "key": "social_presence_and_logs_delete_all_stored_local_chat",
+   "domain": "social",
+   "kind": "string",
+   "en": "Delete all stored local chat, IM, and group transcripts for %1$s? This cannot be undone."
+  },
+  {
+   "key": "social_presence_and_logs_filter_by_resident_channel_or",
+   "domain": "social",
+   "kind": "string",
+   "en": "Filter by resident, channel, or keyword…"
+  },
+  {
+   "key": "social_presence_and_logs_presence_auto_response",
+   "domain": "social",
+   "kind": "string",
+   "en": "Presence & Auto-Response"
+  },
+  {
+   "key": "social_presence_and_logs_presence_switch_alt",
+   "domain": "social",
+   "kind": "string",
+   "en": "Presence & Switch Alt"
+  },
+  {
+   "key": "social_presence_and_logs_search_transcripts",
+   "domain": "social",
+   "kind": "string",
+   "en": "Search transcripts"
+  },
+  {
+   "key": "social_presence_and_logs_sign_in_with_remember_checked",
+   "domain": "social",
+   "kind": "string",
+   "en": "Sign in with Remember checked to add accounts here for quick switching."
+  },
+  {
+   "key": "social_presence_and_logs_stored_lines",
+   "domain": "social",
+   "kind": "string",
+   "en": "%1$s · %2$s stored lines"
+  },
+  {
+   "key": "social_presence_and_logs_switch",
+   "domain": "social",
+   "kind": "string",
+   "en": "Switch"
+  },
+  {
+   "key": "social_profile_extras_about_bio_second_life_511",
+   "domain": "social",
+   "kind": "string",
+   "en": "About Bio (Second Life · %1$s/511)"
+  },
+  {
+   "key": "social_profile_extras_add_friend",
+   "domain": "social",
+   "kind": "string",
+   "en": "Add Friend"
+  },
+  {
+   "key": "social_profile_extras_born",
+   "domain": "social",
+   "kind": "string",
+   "en": "Born: %1$s"
+  },
+  {
+   "key": "social_profile_extras_copy_uuid",
+   "domain": "social",
+   "kind": "string",
+   "en": "Copy UUID"
+  },
+  {
+   "key": "social_profile_extras_description",
+   "domain": "social",
+   "kind": "string",
+   "en": "Description"
+  },
+  {
+   "key": "social_profile_extras_edit_own_profile",
+   "domain": "social",
+   "kind": "string",
+   "en": "Edit Own Profile"
+  },
+  {
+   "key": "social_profile_extras_first_life_bio_254",
+   "domain": "social",
+   "kind": "string",
+   "en": "First Life Bio (%1$s/254)"
+  },
+  {
+   "key": "social_profile_extras_first_life_photo_uuid_optional",
+   "domain": "social",
+   "kind": "string",
+   "en": "First Life Photo UUID (optional)"
+  },
+  {
+   "key": "social_profile_extras_listing_title",
+   "domain": "social",
+   "kind": "string",
+   "en": "Listing Title"
+  },
+  {
+   "key": "social_profile_extras_no_classifieds_listed",
+   "domain": "social",
+   "kind": "string",
+   "en": "No classifieds listed."
+  },
+  {
+   "key": "social_profile_extras_no_picks_listed",
+   "domain": "social",
+   "kind": "string",
+   "en": "No picks listed."
+  },
+  {
+   "key": "social_profile_extras_offer_tp",
+   "domain": "social",
+   "kind": "string",
+   "en": "Offer TP"
+  },
+  {
+   "key": "social_profile_extras_partner",
+   "domain": "social",
+   "kind": "string",
+   "en": "Partner: %1$s"
+  },
+  {
+   "key": "social_profile_extras_pick_title",
+   "domain": "social",
+   "kind": "string",
+   "en": "Pick Title"
+  },
+  {
+   "key": "social_profile_extras_private_grid_notes_1023",
+   "domain": "social",
+   "kind": "string",
+   "en": "Private Grid Notes (%1$s/1023)"
+  },
+  {
+   "key": "social_profile_extras_save_notes",
+   "domain": "social",
+   "kind": "string",
+   "en": "Save Notes"
+  },
+  {
+   "key": "social_profile_extras_save_profile",
+   "domain": "social",
+   "kind": "string",
+   "en": "Save Profile"
+  },
+  {
+   "key": "social_profile_extras_second_life_portrait_uuid_optional",
+   "domain": "social",
+   "kind": "string",
+   "en": "Second Life Portrait UUID (optional)"
+  },
+  {
+   "key": "social_profile_extras_teleport_to_listing",
+   "domain": "social",
+   "kind": "string",
+   "en": "Teleport to Listing"
+  },
+  {
+   "key": "social_profile_extras_teleport_to_pick",
+   "domain": "social",
+   "kind": "string",
+   "en": "Teleport to Pick"
+  },
+  {
+   "key": "social_profile_extras_web",
+   "domain": "social",
+   "kind": "string",
+   "en": "Web: %1$s"
+  },
+  {
+   "key": "social_profile_extras_web_url",
+   "domain": "social",
+   "kind": "string",
+   "en": "Web URL"
+  },
+  {
+   "key": "social_profile_extras_weekly_listing_fee_l",
+   "domain": "social",
+   "kind": "string",
+   "en": "Weekly Listing Fee (L$)"
+  },
+  {
+   "key": "social_social_and_rlva_active_rlva_3_4_guards",
+   "domain": "social",
+   "kind": "string",
+   "en": "Active RLVa 3.4+ guards: %1$s"
+  },
+  {
+   "key": "social_social_and_rlva_deny",
+   "domain": "social",
+   "kind": "string",
+   "en": "Deny"
+  },
+  {
+   "key": "social_social_and_rlva_grant",
+   "domain": "social",
+   "kind": "string",
+   "en": "Grant"
+  },
+  {
+   "key": "social_social_and_rlva_requests",
+   "domain": "social",
+   "kind": "string",
+   "en": "Requests: %1$s"
+  },
+  {
+   "key": "social_social_and_rlva_restrainedlove_api_rlva_is_disabled",
+   "domain": "social",
+   "kind": "string",
+   "en": "RestrainedLove API (RLVa) is disabled by default. Enable it in Settings → Advanced & Safety if you use RLVa-enabled attachments."
+  },
+  {
+   "key": "social_social_and_rlva_rlva_is_active_no_objects",
+   "domain": "social",
+   "kind": "string",
+   "en": "RLVa is active. No objects are currently imposing restrictions on your viewer."
+  },
+  {
+   "key": "social_voice_noise_suppression",
+   "domain": "social",
+   "kind": "string",
+   "en": "Noise Suppression"
+  },
+  {
+   "key": "tab_chat",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Chat"
+  },
+  {
+   "key": "tab_map",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Map"
+  },
+  {
+   "key": "tab_more",
+   "domain": "shell",
+   "kind": "string",
+   "en": "More"
+  },
+  {
+   "key": "tab_people",
+   "domain": "shell",
+   "kind": "string",
+   "en": "People"
+  },
+  {
+   "key": "tab_radar",
+   "domain": "shell",
+   "kind": "string",
+   "en": "Radar"
+  },
+  {
+   "key": "tab_world",
+   "domain": "shell",
+   "kind": "string",
+   "en": "World"
+  },
+  {
+   "key": "upload_btn_convert_first",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Convert .dae to glTF Before Upload"
+  },
+  {
+   "key": "upload_btn_converted_mesh",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Upload Converted Mesh to Grid (%1$s)"
+  },
+  {
+   "key": "upload_btn_converting",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Converting Collada → glTF 2.0…"
+  },
+  {
+   "key": "upload_btn_generic",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Upload %1$s to Grid (%2$s)"
+  },
+  {
+   "key": "upload_choose_file",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Choose %1$s File…"
+  },
+  {
+   "key": "upload_cost_free",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Free"
+  },
+  {
+   "key": "upload_cost_linden",
+   "domain": "commerce",
+   "kind": "plurals",
+   "variants": {
+    "one": "L$%1$d",
+    "other": "L$%1$d"
+   }
+  },
+  {
+   "key": "upload_folder_current",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Current Folder"
+  },
+  {
+   "key": "upload_folder_default",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Default (%1$s)"
+  },
+  {
+   "key": "upload_grid_no_cap",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Grid asset upload unavailable in this region"
+  },
+  {
+   "key": "upload_grid_offline",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Not connected to a grid — you can still convert .dae → glTF 2.0 and save .glb locally."
+  },
+  {
+   "key": "upload_grid_ready",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Grid Ready · Upload active · Target: %1$s"
+  },
+  {
+   "key": "upload_panel_subtitle",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Meshes (.dae → glTF 2.0), Images, Animations, Sounds, Materials & Scripts"
+  },
+  {
+   "key": "upload_panel_title",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Local Asset Upload Studio"
+  },
+  {
+   "key": "upload_perm_copy",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Copy"
+  },
+  {
+   "key": "upload_perm_modify",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Modify"
+  },
+  {
+   "key": "upload_perm_transfer",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Transfer"
+  },
+  {
+   "key": "upload_progress_label",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Uploading %1$s to grid…"
+  },
+  {
+   "key": "upload_section_details",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "3. Inventory Details & Permissions"
+  },
+  {
+   "key": "upload_selected_file",
+   "domain": "commerce",
+   "kind": "string",
+   "en": "Selected: %1$s"
+  },
+  {
+   "key": "world_area_search_avatars",
+   "domain": "world",
+   "kind": "string",
+   "en": "Avatars"
+  },
+  {
+   "key": "world_area_search_hover_text",
+   "domain": "world",
+   "kind": "string",
+   "en": "Hover Text"
+  },
+  {
+   "key": "world_area_search_lights",
+   "domain": "world",
+   "kind": "string",
+   "en": "Lights"
+  },
+  {
+   "key": "world_area_search_no_matching_objects_or_residents",
+   "domain": "world",
+   "kind": "string",
+   "en": "No matching objects or residents nearby."
+  },
+  {
+   "key": "world_area_search_objects",
+   "domain": "world",
+   "kind": "string",
+   "en": "Objects"
+  },
+  {
+   "key": "world_area_search_scripted",
+   "domain": "world",
+   "kind": "string",
+   "en": "Scripted"
+  },
+  {
+   "key": "world_area_search_search_name_hover_text_owner",
+   "domain": "world",
+   "kind": "string",
+   "en": "Search name, hover text, owner, UUID…"
+  },
+  {
+   "key": "world_area_search_search_nearby_objects_avatars",
+   "domain": "world",
+   "kind": "string",
+   "en": "Search nearby objects & avatars"
+  },
+  {
+   "key": "world_build_studio_all_faces",
+   "domain": "world",
+   "kind": "string",
+   "en": "All Faces"
+  },
+  {
+   "key": "world_build_studio_apply_position_size",
+   "domain": "world",
+   "kind": "string",
+   "en": "Apply Position & Size"
+  },
+  {
+   "key": "world_build_studio_apply_shape_parameters",
+   "domain": "world",
+   "kind": "string",
+   "en": "Apply Shape Parameters"
+  },
+  {
+   "key": "world_build_studio_apply_texture_color",
+   "domain": "world",
+   "kind": "string",
+   "en": "Apply Texture & Color"
+  },
+  {
+   "key": "world_build_studio_blank",
+   "domain": "world",
+   "kind": "string",
+   "en": "Blank"
+  },
+  {
+   "key": "world_build_studio_close",
+   "domain": "world",
+   "kind": "string",
+   "en": "Close"
+  },
+  {
+   "key": "world_build_studio_description",
+   "domain": "world",
+   "kind": "string",
+   "en": "Description"
+  },
+  {
+   "key": "world_build_studio_edit",
+   "domain": "world",
+   "kind": "string",
+   "en": "Edit"
+  },
+  {
+   "key": "world_build_studio_f",
+   "domain": "world",
+   "kind": "string",
+   "en": "F%1$s"
+  },
+  {
+   "key": "world_build_studio_loading_object_contents_from_simulator",
+   "domain": "world",
+   "kind": "string",
+   "en": "Loading object contents from simulator…"
+  },
+  {
+   "key": "world_build_studio_name",
+   "domain": "world",
+   "kind": "string",
+   "en": "Name"
+  },
+  {
+   "key": "world_build_studio_object_contains_no_items",
+   "domain": "world",
+   "kind": "string",
+   "en": "Object contains no items."
+  },
+  {
+   "key": "world_build_studio_price_l",
+   "domain": "world",
+   "kind": "string",
+   "en": "Price (L$)"
+  },
+  {
+   "key": "world_build_studio_read",
+   "domain": "world",
+   "kind": "string",
+   "en": "Read"
+  },
+  {
+   "key": "world_build_studio_repeat_u",
+   "domain": "world",
+   "kind": "string",
+   "en": "Repeat U"
+  },
+  {
+   "key": "world_build_studio_repeat_v",
+   "domain": "world",
+   "kind": "string",
+   "en": "Repeat V"
+  },
+  {
+   "key": "world_build_studio_set_sale",
+   "domain": "world",
+   "kind": "string",
+   "en": "Set Sale"
+  },
+  {
+   "key": "world_build_studio_size_x",
+   "domain": "world",
+   "kind": "string",
+   "en": "Size X"
+  },
+  {
+   "key": "world_build_studio_size_y",
+   "domain": "world",
+   "kind": "string",
+   "en": "Size Y"
+  },
+  {
+   "key": "world_build_studio_size_z",
+   "domain": "world",
+   "kind": "string",
+   "en": "Size Z"
+  },
+  {
+   "key": "world_build_studio_texture_uuid",
+   "domain": "world",
+   "kind": "string",
+   "en": "Texture UUID"
+  },
+  {
+   "key": "world_build_studio_update_name_description",
+   "domain": "world",
+   "kind": "string",
+   "en": "Update Name & Description"
+  },
+  {
+   "key": "world_eep_editor_4_phase_day_cycle",
+   "domain": "world",
+   "kind": "string",
+   "en": "4-Phase Day Cycle"
+  },
+  {
+   "key": "world_eep_editor_eep_environment_studio",
+   "domain": "world",
+   "kind": "string",
+   "en": "EEP Environment Studio"
+  },
+  {
+   "key": "world_eep_editor_fixed_sky_water",
+   "domain": "world",
+   "kind": "string",
+   "en": "Fixed Sky + Water"
+  },
+  {
+   "key": "world_eep_editor_revert",
+   "domain": "world",
+   "kind": "string",
+   "en": "Revert"
+  },
+  {
+   "key": "world_eep_editor_save_to_inventory_settings_folder",
+   "domain": "world",
+   "kind": "string",
+   "en": "Save to Inventory Settings Folder"
+  },
+  {
+   "key": "world_eep_editor_settings_asset_name",
+   "domain": "world",
+   "kind": "string",
+   "en": "Settings Asset Name"
+  },
+  {
+   "key": "world_gesture_activate_cd",
+   "domain": "world",
+   "kind": "string",
+   "en": "Activate %1$s"
+  },
+  {
+   "key": "world_gesture_deactivate_cd",
+   "domain": "world",
+   "kind": "string",
+   "en": "Deactivate %1$s"
+  },
+  {
+   "key": "world_gesture_fallback_name",
+   "domain": "world",
+   "kind": "string",
+   "en": "Gesture %1$s"
+  },
+  {
+   "key": "world_gesture_loading_asset",
+   "domain": "world",
+   "kind": "string",
+   "en": "loading asset…"
+  },
+  {
+   "key": "world_gesture_play_cd",
+   "domain": "world",
+   "kind": "string",
+   "en": "Play %1$s"
+  },
+  {
+   "key": "world_gesture_status_active",
+   "domain": "world",
+   "kind": "string",
+   "en": "Active"
+  },
+  {
+   "key": "world_gesture_status_inactive",
+   "domain": "world",
+   "kind": "string",
+   "en": "Inactive gesture"
+  },
+  {
+   "key": "world_gesture_step_count",
+   "domain": "world",
+   "kind": "plurals",
+   "variants": {
+    "one": "%1$d step",
+    "other": "%1$d steps"
+   }
+  },
+  {
+   "key": "world_gesture_trigger_prefix",
+   "domain": "world",
+   "kind": "string",
+   "en": "Trigger: %1$s"
+  },
+  {
+   "key": "world_gestures_active_section",
+   "domain": "world",
+   "kind": "plurals",
+   "variants": {
+    "one": "Active Gestures (%1$d)",
+    "other": "Active Gestures (%1$d)"
+   }
+  },
+  {
+   "key": "world_gestures_active_subtitle",
+   "domain": "world",
+   "kind": "plurals",
+   "variants": {
+    "one": "%1$d active · tap play to use a gesture in-world",
+    "other": "%1$d active · tap play to use a gesture in-world"
+   }
+  },
+  {
+   "key": "world_gestures_empty_active",
+   "domain": "world",
+   "kind": "string",
+   "en": "No active gestures yet. Activate one from your inventory below."
+  },
+  {
+   "key": "world_gestures_empty_inventory",
+   "domain": "world",
+   "kind": "string",
+   "en": "Open your Gestures folder in Inventory if your gestures have not loaded yet."
+  },
+  {
+   "key": "world_gestures_inventory_section",
+   "domain": "world",
+   "kind": "plurals",
+   "variants": {
+    "one": "Inventory Gestures (%1$d)",
+    "other": "Inventory Gestures (%1$d)"
+   }
+  },
+  {
+   "key": "world_gestures_no_active_gestures_yet_activate",
+   "domain": "world",
+   "kind": "string",
+   "en": "No active gestures yet. Activate a gesture from your inventory below."
+  },
+  {
+   "key": "world_gestures_open_your_gestures_folder_in",
+   "domain": "world",
+   "kind": "string",
+   "en": "Open your Gestures folder in Inventory if your gestures have not loaded yet."
+  },
+  {
+   "key": "world_gestures_title",
+   "domain": "world",
+   "kind": "string",
+   "en": "Gestures"
+  },
+  {
+   "key": "world_lsl_script_editor_reset",
+   "domain": "world",
+   "kind": "string",
+   "en": "Reset"
+  },
+  {
+   "key": "world_map_back",
+   "domain": "world",
+   "kind": "string",
+   "en": "Back"
+  },
+  {
+   "key": "world_map_bookmark",
+   "domain": "world",
+   "kind": "string",
+   "en": "Bookmark"
+  },
+  {
+   "key": "world_map_fwd",
+   "domain": "world",
+   "kind": "string",
+   "en": "Fwd"
+  },
+  {
+   "key": "world_map_go",
+   "domain": "world",
+   "kind": "string",
+   "en": "Go"
+  },
+  {
+   "key": "world_map_offline_water",
+   "domain": "world",
+   "kind": "string",
+   "en": "Offline / Water"
+  },
+  {
+   "key": "world_map_region_128_128_30_or",
+   "domain": "world",
+   "kind": "string",
+   "en": "Region/128/128/30 or secondlife://…"
+  },
+  {
+   "key": "world_map_set_home",
+   "domain": "world",
+   "kind": "string",
+   "en": "Set Home"
+  },
+  {
+   "key": "world_map_teleport_home",
+   "domain": "world",
+   "kind": "string",
+   "en": "Teleport Home"
+  },
+  {
+   "key": "world_map_teleport_to",
+   "domain": "world",
+   "kind": "string",
+   "en": "Teleport to %1$s"
+  },
+  {
+   "key": "world_map_teleport_to_region_or_slurl",
+   "domain": "world",
+   "kind": "string",
+   "en": "Teleport to region or SLurl"
+  },
+  {
+   "key": "world_phototools_force_sky_aurora_preview",
+   "domain": "world",
+   "kind": "string",
+   "en": "Force Sky Aurora Preview"
+  },
+  {
+   "key": "world_phototools_gles_notice",
+   "domain": "world",
+   "kind": "string",
+   "en": "OpenGL ES active: Filament PBR bokeh, bloom, and advanced color grading are reduced or unavailable."
+  },
+  {
+   "key": "world_phototools_tone",
+   "domain": "world",
+   "kind": "string",
+   "en": "Tone: %1$s"
+  },
+  {
+   "key": "world_poser_save",
+   "domain": "world",
+   "kind": "string",
+   "en": "Save"
+  },
+  {
+   "key": "world_poser_save_pose_name",
+   "domain": "world",
+   "kind": "string",
+   "en": "Save Pose Name"
+  },
+  {
+   "key": "world_quick_prefs_hover_height",
+   "domain": "world",
+   "kind": "string",
+   "en": "Hover Height · %1$s"
+  },
+  {
+   "key": "world_quick_prefs_reset_0_00m",
+   "domain": "world",
+   "kind": "string",
+   "en": "Reset 0.00m"
+  },
+  {
+   "key": "world_sound_active_nearby_sound_sources",
+   "domain": "world",
+   "kind": "string",
+   "en": "Active Nearby Sound Sources"
+  },
+  {
+   "key": "world_sound_clear_sounds",
+   "domain": "world",
+   "kind": "string",
+   "en": "Clear Sounds"
+  },
+  {
+   "key": "world_sound_clear_streams",
+   "domain": "world",
+   "kind": "string",
+   "en": "Clear Streams"
+  },
+  {
+   "key": "world_sound_close_player",
+   "domain": "world",
+   "kind": "string",
+   "en": "Close Player"
+  },
+  {
+   "key": "world_sound_custom_stream_url_override_optional",
+   "domain": "world",
+   "kind": "string",
+   "en": "Custom stream URL override (optional)"
+  },
+  {
+   "key": "world_sound_enter_an_http_or_https",
+   "domain": "world",
+   "kind": "string",
+   "en": "Enter an http:// or https:// stream URL."
+  },
+  {
+   "key": "world_sound_https_stream_example_com_listen",
+   "domain": "world",
+   "kind": "string",
+   "en": "https://stream.example.com/listen.pls"
+  },
+  {
+   "key": "world_sound_local_sounds",
+   "domain": "world",
+   "kind": "string",
+   "en": "Local Sounds: %1$s / %2$s"
+  },
+  {
+   "key": "world_sound_open_externally",
+   "domain": "world",
+   "kind": "string",
+   "en": "Open Externally"
+  },
+  {
+   "key": "world_sound_play_stream",
+   "domain": "world",
+   "kind": "string",
+   "en": "Play Stream"
+  },
+  {
+   "key": "world_sound_stream_status",
+   "domain": "world",
+   "kind": "string",
+   "en": "Stream status: %1$s"
+  },
+  {
+   "key": "world_sound_streaming_media",
+   "domain": "world",
+   "kind": "string",
+   "en": "Streaming Media: %1$s / %2$s"
+  },
+  {
+   "key": "world_sound_this_parcel_has_no_media",
+   "domain": "world",
+   "kind": "string",
+   "en": "This parcel has no media stream."
+  },
+  {
+   "key": "world_sound_use_parcel_stream",
+   "domain": "world",
+   "kind": "string",
+   "en": "Use Parcel Stream"
+  },
+  {
+   "key": "world_sound_watch_in_app",
+   "domain": "world",
+   "kind": "string",
+   "en": "Watch In-App"
+  },
+  {
+   "key": "world_world_action_beacon",
+   "domain": "world",
+   "kind": "string",
+   "en": "Beacon"
+  },
+  {
+   "key": "world_world_action_creator_profile",
+   "domain": "world",
+   "kind": "string",
+   "en": "Creator Profile"
+  },
+  {
+   "key": "world_world_action_object_name",
+   "domain": "world",
+   "kind": "string",
+   "en": "Object Name"
+  },
+  {
+   "key": "world_world_action_owner_profile",
+   "domain": "world",
+   "kind": "string",
+   "en": "Owner Profile"
+  },
+  {
+   "key": "world_world_action_save_info",
+   "domain": "world",
+   "kind": "string",
+   "en": "Save Info"
+  },
+  {
+   "key": "world_world_action_stand",
+   "domain": "world",
+   "kind": "string",
+   "en": "Stand"
+  },
+  {
+   "key": "world_world_action_uuid",
+   "domain": "world",
+   "kind": "string",
+   "en": "UUID: %1$s"
+  },
+  {
+   "key": "world_world_adjust_hud",
+   "domain": "world",
+   "kind": "string",
+   "en": "Adjust HUD"
+  },
+  {
+   "key": "world_world_adjusting",
+   "domain": "world",
+   "kind": "string",
+   "en": "Adjusting %1$s"
+  },
+  {
+   "key": "world_world_ao_add_animation",
+   "domain": "world",
+   "kind": "string",
+   "en": "Add %1$s Animation"
+  },
+  {
+   "key": "world_world_ao_add_to",
+   "domain": "world",
+   "kind": "string",
+   "en": "Add to %1$s"
+  },
+  {
+   "key": "world_world_ao_add_to_client_side_ao",
+   "domain": "world",
+   "kind": "string",
+   "en": "Add to Client-Side AO"
+  },
+  {
+   "key": "world_world_ao_cancel",
+   "domain": "world",
+   "kind": "string",
+   "en": "Cancel"
+  },
+  {
+   "key": "world_world_ao_choose_which_locomotion_slot_this",
+   "domain": "world",
+   "kind": "string",
+   "en": "Choose which locomotion slot this animation overrides:"
+  },
+  {
+   "key": "world_world_ao_create",
+   "domain": "world",
+   "kind": "string",
+   "en": "Create"
+  },
+  {
+   "key": "world_world_ao_done",
+   "domain": "world",
+   "kind": "string",
+   "en": "Done"
+  },
+  {
+   "key": "world_world_ao_e_g_formal_club_casual",
+   "domain": "world",
+   "kind": "string",
+   "en": "e.g. Formal, Club, Casual"
+  },
+  {
+   "key": "world_world_ao_filter_animations",
+   "domain": "world",
+   "kind": "string",
+   "en": "Filter animations"
+  },
+  {
+   "key": "world_world_ao_load_animations_folder",
+   "domain": "world",
+   "kind": "string",
+   "en": "Load Animations Folder"
+  },
+  {
+   "key": "world_world_ao_loading_animations_folder",
+   "domain": "world",
+   "kind": "string",
+   "en": "Loading Animations folder…"
+  },
+  {
+   "key": "world_world_ao_new_ao_set",
+   "domain": "world",
+   "kind": "string",
+   "en": "New AO Set"
+  },
+  {
+   "key": "world_world_ao_no_animation_assigned_yet_tap",
+   "domain": "world",
+   "kind": "string",
+   "en": "No %1$s animation assigned yet. Tap \\\"Add Animation\\\" or pick any Animation in Inventory."
+  },
+  {
+   "key": "world_world_ao_no_loaded_animations_found_browse",
+   "domain": "world",
+   "kind": "string",
+   "en": "No loaded animations found. Browse your Animations folder in Inventory or load it now."
+  },
+  {
+   "key": "world_world_ao_playing_now",
+   "domain": "world",
+   "kind": "string",
+   "en": "Playing now"
+  },
+  {
+   "key": "world_world_ao_set_name",
+   "domain": "world",
+   "kind": "string",
+   "en": "Set name"
+  },
+  {
+   "key": "world_world_avatars_particles",
+   "domain": "world",
+   "kind": "string",
+   "en": "%1$s avatars%2$s%3$s%4$s · %5$s%6$s"
+  },
+  {
+   "key": "world_world_cam",
+   "domain": "world",
+   "kind": "string",
+   "en": "Cam"
+  },
+  {
+   "key": "world_world_capturing_360_panorama",
+   "domain": "world",
+   "kind": "string",
+   "en": "Capturing 360° Panorama"
+  },
+  {
+   "key": "world_world_chat_bar_full_chat",
+   "domain": "world",
+   "kind": "string",
+   "en": "Full Chat"
+  },
+  {
+   "key": "world_world_chat_bar_local_chat",
+   "domain": "world",
+   "kind": "string",
+   "en": "Local Chat"
+  },
+  {
+   "key": "world_world_chat_bar_no_nearby_chat_yet",
+   "domain": "world",
+   "kind": "string",
+   "en": "No nearby chat yet."
+  },
+  {
+   "key": "world_world_diagnostics_attachment_owner",
+   "domain": "world",
+   "kind": "string",
+   "en": "Attachment: %1$s · Owner: %2$s (#%3$s)"
+  },
+  {
+   "key": "world_world_diagnostics_copy",
+   "domain": "world",
+   "kind": "string",
+   "en": "Copy"
+  },
+  {
+   "key": "world_world_diagnostics_distance_fill_camera_inside",
+   "domain": "world",
+   "kind": "string",
+   "en": "Distance: %1$s · Fill: %2$s · Camera Inside: %3$s"
+  },
+  {
+   "key": "world_world_diagnostics_focus",
+   "domain": "world",
+   "kind": "string",
+   "en": "Focus"
+  },
+  {
+   "key": "world_world_diagnostics_full_3d_scene",
+   "domain": "world",
+   "kind": "string",
+   "en": "Full 3D Scene"
+  },
+  {
+   "key": "world_world_diagnostics_geometry_lod_skinning_asset",
+   "domain": "world",
+   "kind": "string",
+   "en": "Geometry: %1$s · LOD: %2$s · Skinning: %3$s · Asset: %4$s"
+  },
+  {
+   "key": "world_world_diagnostics_github",
+   "domain": "world",
+   "kind": "string",
+   "en": "GitHub"
+  },
+  {
+   "key": "world_world_diagnostics_hover_text",
+   "domain": "world",
+   "kind": "string",
+   "en": "Hover Text: %1$s"
+  },
+  {
+   "key": "world_world_diagnostics_inspect",
+   "domain": "world",
+   "kind": "string",
+   "en": "Inspect"
+  },
+  {
+   "key": "world_world_diagnostics_issue_summary_notes_optional",
+   "domain": "world",
+   "kind": "string",
+   "en": "Issue summary & notes (optional)"
+  },
+  {
+   "key": "world_world_diagnostics_live_snapshot",
+   "domain": "world",
+   "kind": "string",
+   "en": "Live Snapshot"
+  },
+  {
+   "key": "world_world_diagnostics_localid_fullid",
+   "domain": "world",
+   "kind": "string",
+   "en": "localId=%1$s · fullId=%2$s · %3$s · %4$s"
+  },
+  {
+   "key": "world_world_diagnostics_mesh_warning",
+   "domain": "world",
+   "kind": "string",
+   "en": "Mesh Warning: %1$s"
+  },
+  {
+   "key": "world_world_diagnostics_pipeline",
+   "domain": "world",
+   "kind": "string",
+   "en": "Pipeline · %1$s"
+  },
+  {
+   "key": "world_world_diagnostics_pos_scale_radius",
+   "domain": "world",
+   "kind": "string",
+   "en": "Pos: (%1$s) · Scale: (%2$s) · Radius: %3$s"
+  },
+  {
+   "key": "world_world_diagnostics_rgba_fb_glow_bom",
+   "domain": "world",
+   "kind": "string",
+   "en": "RGBA (%1$s) · FB=%2$s · Glow=%3$s · BoM=%4$s"
+  },
+  {
+   "key": "world_world_diagnostics_save_md_jpg",
+   "domain": "world",
+   "kind": "string",
+   "en": "Save (.md + .jpg)"
+  },
+  {
+   "key": "world_world_diagnostics_search_objects_shaders_labels",
+   "domain": "world",
+   "kind": "string",
+   "en": "Search objects, shaders, labels"
+  },
+  {
+   "key": "world_world_diagnostics_send_3d_scene_snapshot_bug",
+   "domain": "world",
+   "kind": "string",
+   "en": "Send 3D Scene & Snapshot Bug Report"
+  },
+  {
+   "key": "world_world_diagnostics_sort",
+   "domain": "world",
+   "kind": "string",
+   "en": "Sort: %1$s"
+  },
+  {
+   "key": "world_world_diagnostics_tap_an_object_on_screen",
+   "domain": "world",
+   "kind": "string",
+   "en": "Tap an object on screen in Tap-to-Inspect mode, or choose Inspect on any object in the Objects tab."
+  },
+  {
+   "key": "world_world_diagnostics_tex_pbr_alpha",
+   "domain": "world",
+   "kind": "string",
+   "en": "Tex: %1$s (%2$s) · PBR Alpha=%3$s"
+  },
+  {
+   "key": "world_world_down",
+   "domain": "world",
+   "kind": "string",
+   "en": "Down"
+  },
+  {
+   "key": "world_world_fly",
+   "domain": "world",
+   "kind": "string",
+   "en": "Fly"
+  },
+  {
+   "key": "world_world_holding_steady_display_while_6",
+   "domain": "world",
+   "kind": "string",
+   "en": "Holding steady display while 6 cubemap views are rendered…"
+  },
+  {
+   "key": "world_world_loading_meshes_textures",
+   "domain": "world",
+   "kind": "string",
+   "en": "loading: %1$s meshes, %2$s textures"
+  },
+  {
+   "key": "world_world_menu",
+   "domain": "world",
+   "kind": "string",
+   "en": "Menu"
+  },
+  {
+   "key": "world_world_minimap_tap_walk_hold_tp",
+   "domain": "world",
+   "kind": "string",
+   "en": "Tap: Walk · Hold: TP"
+  },
+  {
+   "key": "world_world_none",
+   "domain": "world",
+   "kind": "string",
+   "en": "None"
+  },
+  {
+   "key": "world_world_objs_fps_mb",
+   "domain": "world",
+   "kind": "string",
+   "en": "[%1$s] %2$s/%3$s objs%4$s · %5$s fps%6$s · %7$sMB"
+  },
+  {
+   "key": "world_world_performance_avatars_att_gpu_skin_jelly",
+   "domain": "world",
+   "kind": "string",
+   "en": "Avatars: %1$s · Att: %2$s · GPU-Skin: %3$s · Jelly: %4$s"
+  },
+  {
+   "key": "world_world_performance_perf_fps",
+   "domain": "world",
+   "kind": "string",
+   "en": "PERF [%1$s] · %2$s/%3$s FPS · %4$s"
+  },
+  {
+   "key": "world_world_performance_queue_m_t_fail_ptcl",
+   "domain": "world",
+   "kind": "string",
+   "en": "Queue: %1$sm/%2$st (%3$s fail) · Ptcl: %4$s · Preload: %5$s/%6$s · 3D HUD=%7$s"
+  },
+  {
+   "key": "world_world_performance_scene_drawn_culled_lights_water",
+   "domain": "world",
+   "kind": "string",
+   "en": "Scene: %1$s/%2$s drawn (%3$s culled) · %4$s lights · %5$s water"
+  },
+  {
+   "key": "world_world_performance_vram_mb_sync_csm_ibl",
+   "domain": "world",
+   "kind": "string",
+   "en": "VRAM: %1$s/%2$sMB · Sync: %3$s · CSM=%4$s · IBL=%5$s"
+  },
+  {
+   "key": "world_world_tap_any_3d_object_or",
+   "domain": "world",
+   "kind": "string",
+   "en": "Tap any 3D object or attachment to inspect"
+  },
+  {
+   "key": "world_world_up",
+   "domain": "world",
+   "kind": "string",
+   "en": "Up"
+  }
+ ],
+ "windowsMapping": {
+  "reswFile": "winui/Strings/en/Resources.resw (merged beside U-63 base catalog; key spaces distinct)",
+  "stringKey": "Android snake_case key unchanged",
+  "pluralsKey": "<key>.one / <key>.other (resw has no plurals element; quantity selection is shell code per LocalizationCatalogPolicy.h)",
+  "format": "Android %N$s/%N$d -> WinUI {N-1}; %% -> %; formatted=false literal % preserved",
+  "locales": "en only (PR #115 ships no translations); fr/ja keep the 346-entry U-63 base catalog and fall back per-key to en for shell keys",
+  "generator": "winui/generate_resw.py",
+  "cycle": "mirror 458 (457B call-site migration)"
+ }
+}
