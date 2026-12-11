@@ -135,6 +135,7 @@
     <ClInclude Include="InventoryRecordPolicy.h" />
     <ClInclude Include="MapSearchTeleportPolicy.h" />
     <ClInclude Include="NotificationCenterPolicy.h" />
+    <ClInclude Include="PredictivePreloadPolicy.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>
