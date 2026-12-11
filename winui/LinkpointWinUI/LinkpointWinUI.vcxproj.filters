@@ -86,6 +86,9 @@
     <ClInclude Include="McpBridgeLifecyclePolicy.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="SwapChainLifecyclePolicy.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="App.xaml.h">
       <Filter>Header Files</Filter>
     </ClInclude>
