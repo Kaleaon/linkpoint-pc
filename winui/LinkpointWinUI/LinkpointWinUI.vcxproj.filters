@@ -50,6 +50,9 @@
     <ClInclude Include="NetworkRecoveryPolicy.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="NotecardCodecPolicy.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="App.xaml.h">
       <Filter>Header Files</Filter>
     </ClInclude>

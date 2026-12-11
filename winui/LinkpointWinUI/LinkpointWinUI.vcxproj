@@ -118,6 +118,7 @@
     <ClInclude Include="AgentWearablesCofSyncPolicy.h" />
     <ClInclude Include="AgentWearablesFoundationPolicy.h" />
     <ClInclude Include="NetworkRecoveryPolicy.h" />
+    <ClInclude Include="NotecardCodecPolicy.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>
