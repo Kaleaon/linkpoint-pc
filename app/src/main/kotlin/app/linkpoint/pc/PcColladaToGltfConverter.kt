@@ -11,11 +11,11 @@
 package app.linkpoint.pc
 
 import app.linkpoint.core.scene.MeshFace
-import java.io.ByteArrayInputStream
+import app.linkpoint.pc.PcXmlSupport.childElementsByTag
+import app.linkpoint.pc.PcXmlSupport.firstChildByTag
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.max
 import kotlin.math.sqrt
 import kotlinx.serialization.json.Json
@@ -116,17 +116,8 @@ object PcColladaToGltfConverter {
         val startedNs = System.nanoTime()
         require(daeBytes.isNotEmpty()) { "Collada (.dae) payload is empty" }
 
-        val factory = DocumentBuilderFactory.newInstance()
-        for ((feature, value) in listOf(
-            "http://apache.org/xml/features/disallow-doctype-decl" to true,
-            "http://xml.org/sax/features/external-general-entities" to false,
-            "http://xml.org/sax/features/external-parameter-entities" to false,
-        )) {
-            runCatching { factory.setFeature(feature, value) }
-        }
-        factory.isExpandEntityReferences = false
         val doc = try {
-            factory.newDocumentBuilder().parse(ByteArrayInputStream(daeBytes))
+            PcXmlSupport.parseDocument(daeBytes)
         } catch (e: Exception) {
             throw IllegalArgumentException("Invalid Collada (.dae) XML: ${e.message ?: "parse error"}", e)
         }
@@ -737,26 +728,6 @@ object PcColladaToGltfConverter {
             i += 3
         }
         return normalizeVec3Array(n)
-    }
-
-    private fun firstChildByTag(parent: Element?, tag: String): Element? {
-        parent ?: return null
-        var node = parent.firstChild
-        while (node != null) {
-            if (node is Element && node.tagName == tag) return node
-            node = node.nextSibling
-        }
-        return null
-    }
-
-    private fun childElementsByTag(parent: Element, tag: String): List<Element> {
-        val out = ArrayList<Element>()
-        var node = parent.firstChild
-        while (node != null) {
-            if (node is Element && node.tagName == tag) out += node
-            node = node.nextSibling
-        }
-        return out
     }
 
     private fun parseFloatList(raw: String): FloatArray {

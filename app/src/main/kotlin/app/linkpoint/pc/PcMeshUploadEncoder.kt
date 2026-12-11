@@ -9,13 +9,13 @@
  */
 package app.linkpoint.pc
 
-import java.io.ByteArrayInputStream
+import app.linkpoint.pc.PcXmlSupport.childElementsByTag
+import app.linkpoint.pc.PcXmlSupport.firstChildByTag
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Base64
 import java.util.zip.Deflater
-import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -155,16 +155,7 @@ object PcMeshUploadEncoder {
     }
 
     fun parseCollada(xmlBytes: ByteArray, fileName: String = "mesh.dae"): ParsedModel {
-        val factory = DocumentBuilderFactory.newInstance()
-        for ((feature, value) in listOf(
-            "http://apache.org/xml/features/disallow-doctype-decl" to true,
-            "http://xml.org/sax/features/external-general-entities" to false,
-            "http://xml.org/sax/features/external-parameter-entities" to false,
-        )) {
-            runCatching { factory.setFeature(feature, value) }
-        }
-        factory.isExpandEntityReferences = false
-        val doc = factory.newDocumentBuilder().parse(ByteArrayInputStream(xmlBytes))
+        val doc = PcXmlSupport.parseDocument(xmlBytes)
         val geometries = doc.getElementsByTagName("geometry")
         val submeshes = ArrayList<SubmeshInput>()
 
@@ -447,26 +438,6 @@ object PcMeshUploadEncoder {
         } finally {
             def.end()
         }
-    }
-
-    private fun firstChildByTag(parent: Element?, tag: String): Element? {
-        parent ?: return null
-        var node = parent.firstChild
-        while (node != null) {
-            if (node is Element && node.tagName == tag) return node
-            node = node.nextSibling
-        }
-        return null
-    }
-
-    private fun childElementsByTag(parent: Element, tag: String): List<Element> {
-        val out = ArrayList<Element>()
-        var node = parent.firstChild
-        while (node != null) {
-            if (node is Element && node.tagName == tag) out += node
-            node = node.nextSibling
-        }
-        return out
     }
 
     private fun parseFloatList(raw: String): FloatArray {

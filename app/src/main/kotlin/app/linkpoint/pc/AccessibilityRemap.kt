@@ -298,7 +298,7 @@ data class KeyboardRemap(
             appendLine("  <key>AVATAR</key>")
             appendLine("  <map>")
             for ((label, key) in remap.bindings) {
-                appendLine("    <key>${xmlEscape(label)}</key><string>${xmlEscape(key)}</string>")
+                appendLine("    <key>${PcXmlSupport.escapeXml(label)}</key><string>${PcXmlSupport.escapeXml(key)}</string>")
             }
             appendLine("  </map>")
             appendLine("</map>")
@@ -307,15 +307,16 @@ data class KeyboardRemap(
             appendLine("  <key>AVATAR</key>")
             appendLine("  <map>")
             for ((label, mode) in remap.holdToggle) {
-                appendLine("    <key>${xmlEscape(label)}</key><string>${mode.key}</string>")
+                appendLine("    <key>${PcXmlSupport.escapeXml(label)}</key><string>${mode.key}</string>")
             }
             appendLine("  </map>")
             appendLine("</map>")
         }
 
-        private fun xmlEscape(s: String): String =
-            s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
+        // Escaping is PcXmlSupport.escapeXml (mirror cycle 453,
+        // Android PR #90); xmlUnescape stays local — PR #90 has no
+        // unescape, and this hand-rolled section parser never
+        // expands entities, so DOCTYPE/XXE cannot reach it.
         private fun xmlUnescape(s: String): String =
             s.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
     }

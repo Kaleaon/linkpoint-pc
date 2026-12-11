@@ -9512,6 +9512,7 @@ object SelfTest {
         runObjectMediaChecks()
         runMediaPlaybackChecks()
         runBugReportChecks()
+        runMirrorCycle453XmlChecks()
         runPersistenceChecks()
 
         println("================================")
@@ -9523,6 +9524,103 @@ object SelfTest {
             1
         }
     }
+
+    /** Mirror cycle 453 — Android PR #90 (90d3ee76) XmlSupport XXE
+     *  consolidation, Windows translation. Vectors mirror
+     *  XmlSupportTest for the surfaces this shell owns: the shared
+     *  PcXmlSupport parser/escape/traversal and both Collada entry
+     *  points. LLSD/XML-RPC/grid-info parsing is core-owned here. */
+    private fun runMirrorCycle453XmlChecks() {
+        val xxeCollada = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <!DOCTYPE COLLADA [
+              <!ENTITY xxe SYSTEM "file:///etc/passwd">
+            ]>
+            <COLLADA version="1.4.1"><asset><contributor><authoring_tool>&xxe;</authoring_tool></contributor></asset></COLLADA>
+        """.trimIndent()
+        val billionLaughs = """
+            <?xml version="1.0"?>
+            <!DOCTYPE llsd [
+              <!ENTITY a "xxxxxxxxxx">
+              <!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">
+              <!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;">
+            ]>
+            <llsd><string>&c;</string></llsd>
+        """.trimIndent()
+        fun saxRejected(xml: String): Boolean = try {
+            PcXmlSupport.parseDocument(xml.toByteArray(Charsets.UTF_8)); false
+        } catch (_: org.xml.sax.SAXParseException) { true }
+
+        check("xml453: parseDocument rejects XXE DOCTYPE payload",
+            saxRejected(xxeCollada))
+        check("xml453: parseDocument rejects bare DOCTYPE",
+            saxRejected("<!DOCTYPE root><root/>"))
+        check("xml453: parseDocument rejects entity-expansion (billion laughs) DOCTYPE",
+            saxRejected(billionLaughs))
+        check("xml453: parseDocument accepts plain XML and predefined entities",
+            PcXmlSupport.parseDocument(
+                "<root><item>a &amp; b &lt;tag&gt;</item></root>".toByteArray(Charsets.UTF_8),
+            ).documentElement.let { PcXmlSupport.firstChildByTag(it, "item")?.textContent } == "a & b <tag>")
+
+        val root = PcXmlSupport.parseDocument(
+            "<root><!-- c -->text<item id=\"1\"><item id=\"nested\"/></item><other>hello</other><item id=\"2\"/></root>"
+                .toByteArray(Charsets.UTF_8),
+        ).documentElement
+        check("xml453: childElements traverses direct children only",
+            PcXmlSupport.childElements(root).map { it.tagName } == listOf("item", "other", "item"))
+        check("xml453: firstChildByTag/childElementsByTag + null-parent behaviour",
+            PcXmlSupport.firstChildByTag(root, "item")?.getAttribute("id") == "1" &&
+                PcXmlSupport.childElementsByTag(root, "item").map { it.getAttribute("id") } == listOf("1", "2") &&
+                PcXmlSupport.firstChildByTag(root, "missing") == null &&
+                PcXmlSupport.firstChildByTag(null, "item") == null &&
+                PcXmlSupport.childElements(null).isEmpty() &&
+                PcXmlSupport.childElementsByTag(null, "item").isEmpty())
+
+        check("xml453: escapeXml default mode escapes &<> only, quotes pass through",
+            PcXmlSupport.escapeXml("") == "" &&
+                PcXmlSupport.escapeXml("plain text 123") == "plain text 123" &&
+                PcXmlSupport.escapeXml("a & b <tag> \"quoted\" 'single'") ==
+                    "a &amp; b &lt;tag&gt; \"quoted\" 'single'")
+        check("xml453: escapeXml quote mode also escapes quot/apos",
+            PcXmlSupport.escapeXml("a & b <tag> \"quoted\" 'single'", escapeQuotes = true) ==
+                "a &amp; b &lt;tag&gt; &quot;quoted&quot; &apos;single&apos;")
+
+        val meshRejected = try {
+            PcMeshUploadEncoder.parseCollada(xxeCollada.toByteArray(Charsets.UTF_8)); false
+        } catch (_: org.xml.sax.SAXParseException) { true }
+        val convertErr = try {
+            PcColladaToGltfConverter.convert(xxeCollada.toByteArray(Charsets.UTF_8)); null
+        } catch (e: IllegalArgumentException) { e }
+        check("xml453: both Collada parsers reject XXE, converter keeps its error wrapping",
+            meshRejected && convertErr?.message?.startsWith("Invalid Collada (.dae) XML:") == true)
+
+        val minimalCollada = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+              <asset><up_axis>Y_UP</up_axis></asset>
+              <library_geometries><geometry id="tri" name="Triangle"><mesh>
+                <source id="pos">
+                  <float_array id="pos-arr" count="9">0 0 0 1 0 0 0 1 0</float_array>
+                  <technique_common><accessor source="#pos-arr" count="3" stride="3"/></technique_common>
+                </source>
+                <vertices id="verts"><input semantic="POSITION" source="#pos"/></vertices>
+                <triangles count="1"><input semantic="VERTEX" source="#verts" offset="0"/><p>0 1 2</p></triangles>
+              </mesh></geometry></library_geometries>
+            </COLLADA>
+        """.trimIndent()
+        check("xml453: minimal Collada still parses through both entry points",
+            PcMeshUploadEncoder.parseCollada(minimalCollada.toByteArray(Charsets.UTF_8))
+                .let { it.submeshes.size == 1 && it.totalTriangles == 1 } &&
+                PcColladaToGltfConverter.convert(minimalCollada.toByteArray(Charsets.UTF_8))
+                    .let { it.submeshCount == 1 && it.totalTriangles == 1 })
+
+        val remapXml = KeyboardRemap.serializeSections(
+            KeyboardRemap(bindings = mapOf("a<&>b" to "KeyW")),
+        )
+        check("xml453: AccessibilityRemap serialisation escapes via PcXmlSupport",
+            remapXml.contains("<key>a&lt;&amp;&gt;b</key>") && !remapXml.contains("<key>a<"))
+    }
+
     /** The U-51 checks (mirror cycle 50) — the Asset Blacklist manager
      * + the Area Search blacklist/teleport actions + the Pass-1
      * isHidden enforcement hookup. Pure helpers + the per-account
