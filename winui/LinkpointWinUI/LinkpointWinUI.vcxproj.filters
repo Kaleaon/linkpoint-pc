@@ -122,6 +122,9 @@
     <ClInclude Include="RiggedPickMeshPolicy.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="TestVectorsEPolicy.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="App.xaml.h">
       <Filter>Header Files</Filter>
     </ClInclude>
