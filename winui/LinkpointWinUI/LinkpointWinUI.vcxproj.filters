@@ -59,6 +59,9 @@
     <ClInclude Include="RendererCrashSafetyPolicy.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="SafeListRowPolicy.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="App.xaml.h">
       <Filter>Header Files</Filter>
     </ClInclude>
