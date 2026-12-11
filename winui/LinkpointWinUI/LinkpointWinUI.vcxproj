@@ -136,6 +136,7 @@
     <ClInclude Include="MapSearchTeleportPolicy.h" />
     <ClInclude Include="NotificationCenterPolicy.h" />
     <ClInclude Include="PredictivePreloadPolicy.h" />
+    <ClInclude Include="McpBridgeLifecyclePolicy.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>
