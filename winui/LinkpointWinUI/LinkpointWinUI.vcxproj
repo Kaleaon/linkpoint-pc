@@ -148,6 +148,7 @@
     <ClInclude Include="McpRelayPolicy.h" />
     <ClInclude Include="McpAppShellPolicy.h" />
     <ClInclude Include="McpUiTeleportPolicy.h" />
+    <ClInclude Include="RiggedPickMeshPolicy.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>
