@@ -142,6 +142,9 @@
     <Manifest Include="app.manifest">
       <Filter>Resource Files</Filter>
     </Manifest>
+    <PRIResource Include="..\Strings\en\Resources.resw">
+      <Filter>Resource Files</Filter>
+    </PRIResource>
     <Midl Include="App.idl">
       <Filter>Source Files</Filter>
     </Midl>
