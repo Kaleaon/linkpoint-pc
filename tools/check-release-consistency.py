@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""Check that update.json matches the version the app actually reports.
+"""Check every release-version surface against the canonical constant.
+
+Mirror cycle 452 extended this from the update.json pair to all
+surfaces that carry the shipped version: README current-release line,
+the SelfTest shipped-one literal, and the WinUI app.manifest
+assemblyIdentity (four-part form). LINKPOINT_PC_VERSION in Update.kt
+is the one canonical source; everything else must equal it. There is
+deliberately no Package.appxmanifest: the WinUI shell is unpackaged
+(WindowsPackageType=None, AppxPackage=false in the .vcxproj), so no
+MSIX Identity Version exists to pin.
 
 The channel that ships a release is two files that are edited in
 different places (by a human, or by the release workflow's last step):
@@ -24,9 +33,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 UPDATE_KT = ROOT / "app" / "src" / "main" / "kotlin" / "app" / "linkpoint" / "pc" / "Update.kt"
 MANIFEST = ROOT / "update.json"
+README = ROOT / "README.md"
+SELFTEST_KT = ROOT / "app" / "src" / "main" / "kotlin" / "app" / "linkpoint" / "pc" / "SelfTest.kt"
+APP_MANIFEST = ROOT / "winui" / "LinkpointWinUI" / "app.manifest"
 
 VERSION_RE = re.compile(r'const val LINKPOINT_PC_VERSION\s*=\s*"([^"]+)"')
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+README_RE = re.compile(
+    r"\*\*Current release: \[([^\]]+)\]\(https://github\.com/Kaleaon/linkpoint-pc/releases/tag/v([^)]+)\)\*\*"
+)
+SELFTEST_RE = re.compile(
+    r'"update: the running version is the shipped one", LINKPOINT_PC_VERSION == "([^"]+)"'
+)
+ASSEMBLY_RE = re.compile(r'<assemblyIdentity version="([^"]+)"')
 
 
 def app_version() -> str | None:
@@ -68,12 +87,35 @@ def main() -> int:
         if not url.endswith(expected_tail):
             problems.append(f"update.json: 'downloadUrl' should end with {expected_tail!r}")
 
+    if version is not None:
+        readme = README_RE.search(README.read_text(encoding="utf-8"))
+        if readme is None:
+            problems.append("README.md: no current-release line found")
+        elif readme.groups() != (version, version):
+            problems.append(
+                f"README.md current release is {readme.groups()!r} but the app reports {version!r}"
+            )
+        shipped = SELFTEST_RE.search(SELFTEST_KT.read_text(encoding="utf-8"))
+        if shipped is None:
+            problems.append("SelfTest.kt: shipped-one literal not found")
+        elif shipped.group(1) != version:
+            problems.append(
+                f"SelfTest.kt shipped-one literal is {shipped.group(1)!r} but the app reports {version!r}"
+            )
+        assembly = ASSEMBLY_RE.search(APP_MANIFEST.read_text(encoding="utf-8"))
+        if assembly is None:
+            problems.append("app.manifest: no assemblyIdentity version found")
+        elif assembly.group(1) != f"{version}.0":
+            problems.append(
+                f"app.manifest assemblyIdentity is {assembly.group(1)!r}, expected {version + '.0'!r}"
+            )
+
     if problems:
         for problem in problems:
             print(f"FAIL: {problem}")
         return 1
 
-    print(f"OK: update.json and the app version constant agree on {version}")
+    print(f"OK: update.json, README, SelfTest literal and app.manifest agree with the app version constant on {version}")
     return 0
 
 

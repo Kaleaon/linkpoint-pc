@@ -1,10 +1,14 @@
-# winui/ — the future WinUI 3 shell's home (M3)
+# winui/ — the WinUI 3 shell's home (M3)
 
-This directory holds the WinUI 3 shell's catalogue position only — no
-WinUI project lives here yet (no MSVC/WinUI compile exists in this
-sandbox; the shell is M3 spec-only). Nothing in this directory is
-loaded by the Kotlin/Swing bridge app in `app/`; it is the position
-the WinUI shell generates from when it lands.
+This directory holds the WinUI 3 shell project
+(`LinkpointWinUI/LinkpointWinUI.vcxproj`, C++/WinRT, unpackaged and
+self-contained — no `Package.appxmanifest`, `AppxPackage=false`) plus
+its policy headers and the string catalogue below. The shell is
+unshipped and UNVERIFIED-ON-WINDOWS: no MSVC/WinUI compile exists in
+this sandbox, and the shipped app is still the Kotlin/Swing bridge in
+`app/`, which loads nothing from here. The shell carries no version
+of its own: `app.manifest`'s assemblyIdentity mirrors the bridge's
+canonical `LINKPOINT_PC_VERSION` (see `docs/SELF-UPDATE.md`).
 
 ## Strings/ — the .resw catalogue (U-63)
 

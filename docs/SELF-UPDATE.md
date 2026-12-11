@@ -102,10 +102,13 @@ Scratch kotlinc build against base snapshot 9ab9dd4 (fixed
 
 ## Release sequence (O6 pass 2, audit L3c)
 
-1. **Release-prep commit** (one commit, all four surfaces): bump
-   `LINKPOINT_PC_VERSION` in `Update.kt`, the shipped-one literal in
-   `SelfTest.kt` ("the running version is the shipped one"), and the
-   README current-release line. Do NOT hand-edit `update.json`.
+1. **Release-prep commit** (one commit, all surfaces): bump
+   `LINKPOINT_PC_VERSION` in `Update.kt` (the canonical source), the
+   shipped-one literal in `SelfTest.kt` ("the running version is the
+   shipped one"), the README current-release line, and the WinUI
+   `app.manifest` assemblyIdentity (four-part form, e.g. `6.0.6.0`).
+   `tools/check-release-consistency.py` pins all of them against the
+   constant. Do NOT hand-edit `update.json`.
 2. Expect a **red window** in `ci.yml` between the prep commit and
    the release: its consistency check compares `update.json` against
    the new constant and fails until step 4 rewrites the manifest.
