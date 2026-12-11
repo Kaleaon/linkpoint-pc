@@ -30,7 +30,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <utility>
@@ -224,43 +226,49 @@ struct ReadyQueue {
         std::vector<std::string> evicted;
         const std::int64_t cap = coercePoolCap(maxReadyBytes);
         while (readyBytes > cap) {
-            int victim = -1;
-            for (int i = 0; i < static_cast<int>(entries.size()); ++i) {
+            std::size_t victim = entries.size();
+            for (std::size_t i = 0; i < entries.size(); ++i) {
                 if (entries[i].id == excludeId) continue;
-                if (victim < 0 ||
+                if (victim == entries.size() ||
                     isLowerPriority(entries[i], entries[victim]))
                     victim = i;
             }
-            if (victim < 0) break;  // only the protected entry remains
+            if (victim == entries.size()) break;  // only protected remains
             readyBytes =
                 poolBytesAfterRemoval(readyBytes, entries[victim].entryBytes);
             evicted.push_back(entries[victim].id);
-            entries.erase(entries.begin() + victim);
+            entries.erase(std::next(
+                entries.begin(),
+                static_cast<std::ptrdiff_t>(victim)));
         }
         return evicted;
     }
 
     // pollNextReadyForGpu untracks the polled entry's bytes.
     std::optional<ReadyRequest> pollNext(int maxPriorityTier) {
-        int best = -1;
-        for (int i = 0; i < static_cast<int>(entries.size()); ++i) {
+        std::size_t best = entries.size();
+        for (std::size_t i = 0; i < entries.size(); ++i) {
             if (entries[i].priorityTier > maxPriorityTier) continue;
-            if (best < 0 || isLowerPriority(entries[best], entries[i]))
+            if (best == entries.size() ||
+                isLowerPriority(entries[best], entries[i]))
                 best = i;
         }
-        if (best < 0) return std::nullopt;
+        if (best == entries.size()) return std::nullopt;
         ReadyRequest out = entries[best];
         readyBytes = poolBytesAfterRemoval(readyBytes, out.entryBytes);
-        entries.erase(entries.begin() + best);
+        entries.erase(std::next(
+            entries.begin(), static_cast<std::ptrdiff_t>(best)));
         return out;
     }
 
     bool remove(const std::string& id) {  // onTextureConsumed queue part
-        for (int i = 0; i < static_cast<int>(entries.size()); ++i) {
+        for (std::size_t i = 0; i < entries.size(); ++i) {
             if (entries[i].id == id) {
                 readyBytes =
                     poolBytesAfterRemoval(readyBytes, entries[i].entryBytes);
-                entries.erase(entries.begin() + i);
+                entries.erase(std::next(
+                    entries.begin(),
+                    static_cast<std::ptrdiff_t>(i)));
                 return true;
             }
         }

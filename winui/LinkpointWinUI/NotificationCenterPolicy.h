@@ -328,12 +328,14 @@ inline LoadUrlResult validateLoadUrl(const std::optional<std::string>& raw) {
     LoadUrlResult out;
     const std::string t = trim(raw.value_or(""));
     if (t.empty()) { out.reason = "Empty URL"; return out; }
-    for (unsigned char c : t)
+    for (char ch : t) {
+        const auto c = static_cast<unsigned char>(ch);
         if (c <= 0x20 || c == 0x7F) {
             out.reason =
                 "URL contains invalid whitespace or control characters";
             return out;
         }
+    }
     const auto colon = t.find(':');
     if (colon == std::string::npos || colon == 0) {
         out.reason = "Missing URL scheme";

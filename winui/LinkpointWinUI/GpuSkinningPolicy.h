@@ -372,7 +372,7 @@ class DynamicVertexBufferPair {
   };
   Slice next(std::size_t byteCount) {
     if (capacities_[0] < byteCount) {
-      for (int i = 0; i < 2; ++i) {
+      for (std::size_t i = 0; i < 2; ++i) {
         buffers_[i] = std::vector<std::uint8_t>(byteCount);
         capacities_[i] = byteCount;
       }
@@ -381,7 +381,8 @@ class DynamicVertexBufferPair {
     }
     const int idx = nextIndex_;
     nextIndex_ ^= 1;
-    return Slice{buffers_[idx].data(), byteCount, idx};
+    return Slice{buffers_[static_cast<std::size_t>(idx)].data(),
+                 byteCount, idx};
   }
   void destroy() {
     buffers_[0].clear();

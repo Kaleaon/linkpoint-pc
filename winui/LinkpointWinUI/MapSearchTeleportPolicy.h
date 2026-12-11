@@ -417,8 +417,10 @@ inline TapResult resolveTap(float worldX, float worldY,
         r.gridX == currentGridX && r.gridY == currentGridY;
     if (!isCurrent && !isBlockOnline(block)) return r;
     r.online = true;
-    r.localX = clampFloat((worldX - r.gridX) * 256.0f, 1, 254);
-    r.localY = clampFloat((worldY - r.gridY) * 256.0f, 1, 254);
+    r.localX = clampFloat(
+        (worldX - static_cast<float>(r.gridX)) * 256.0f, 1, 254);
+    r.localY = clampFloat(
+        (worldY - static_cast<float>(r.gridY)) * 256.0f, 1, 254);
     if (block && !isBlank(block->name))
         r.regionName = block->name;
     else if (isCurrent && curName && !isBlank(*curName))
