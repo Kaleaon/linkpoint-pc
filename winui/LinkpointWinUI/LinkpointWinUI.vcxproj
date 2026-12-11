@@ -87,6 +87,13 @@
       <!-- /utf-8: sources are UTF-8 (one em dash literal). /bigobj: XAML
            generated code units are large. -->
       <AdditionalOptions>%(AdditionalOptions) /bigobj /utf-8</AdditionalOptions>
+      <!-- NOMINMAX: pch.h includes <windows.h>, whose min/max macros
+           expand inside std::min/std::max in the policy headers
+           (6 headers, plain two-arg calls) and break MSVC compiles
+           the moment one is included after pch.h. No source uses the
+           bare macros. Session 852 audit proved the trap by macro
+           simulation; keep this defined for every configuration. -->
+      <PreprocessorDefinitions>NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
