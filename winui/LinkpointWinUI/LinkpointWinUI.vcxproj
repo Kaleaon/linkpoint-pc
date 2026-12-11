@@ -123,6 +123,7 @@
     <ClInclude Include="RendererCrashSafetyPolicy.h" />
     <ClInclude Include="SafeListRowPolicy.h" />
     <ClInclude Include="GpuSkinningPolicy.h" />
+    <ClInclude Include="CapsGonePolicy.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>
