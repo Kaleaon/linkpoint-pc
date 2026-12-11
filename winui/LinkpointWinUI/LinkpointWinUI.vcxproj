@@ -151,6 +151,7 @@
     <ClInclude Include="RiggedPickMeshPolicy.h" />
     <ClInclude Include="TestVectorsEPolicy.h" />
     <ClInclude Include="XmlXxePolicy.h" />
+    <ClInclude Include="PoseRiggedUnifyPolicy.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>
