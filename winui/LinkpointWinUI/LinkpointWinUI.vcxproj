@@ -139,6 +139,7 @@
     <ClInclude Include="McpBridgeLifecyclePolicy.h" />
     <ClInclude Include="SwapChainLifecyclePolicy.h" />
     <ClInclude Include="WeatherPrecipMaterialPolicy.h" />
+    <ClInclude Include="FilamentUploadGradingPolicy.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>

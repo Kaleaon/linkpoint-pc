@@ -92,6 +92,9 @@
     <ClInclude Include="WeatherPrecipMaterialPolicy.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="FilamentUploadGradingPolicy.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="App.xaml.h">
       <Filter>Header Files</Filter>
     </ClInclude>
