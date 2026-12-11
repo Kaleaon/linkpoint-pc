@@ -101,6 +101,9 @@
     <ClInclude Include="FilamentRendererSafetyPolicy.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="UploadedCpuEvictionPolicy.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="App.xaml.h">
       <Filter>Header Files</Filter>
     </ClInclude>
