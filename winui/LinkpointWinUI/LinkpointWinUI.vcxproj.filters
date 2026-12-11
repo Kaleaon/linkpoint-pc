@@ -110,6 +110,9 @@
     <ClInclude Include="NarrowRowSurfacePolicy.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="McpRelayPolicy.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="App.xaml.h">
       <Filter>Header Files</Filter>
     </ClInclude>
