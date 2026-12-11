@@ -22,10 +22,13 @@
 // Manager at wiring time); labels, reason strings, error codes
 // and thresholds are exact. Default bind stays 127.0.0.1; LAN /
 // REMOTE_PUBLIC / INTERNET_RELAY are explicit opt-ins, matching
-// Android. NOTE discrepancy in the Android commit itself: audit
-// redaction emits "***" (McpPolicyController) while its own new
-// test asserts summary contains "password=<redacted>" -- source
-// governs here; flagged for the Android loop, not silently fixed.
+// Android. Audit redaction: cycle 451 supersession --
+// Android ffc5db73 harmonized McpPolicyController.
+// summarizeArguments and its E test to the house form
+// "password=[REDACTED]" / "token=[REDACTED]" (BugReportModels
+// sanitizer, ErrorRecoveryManager), replacing the 5959400e
+// star-mask both sides originally carried. Windows aligns to
+// [REDACTED]; neither the star-mask nor <redacted> is used.
 
 #pragma once
 
@@ -732,8 +735,9 @@ inline ProfileAudit profileAudit(PermissionProfile p) {
     return a;
 }
 // args: ordered (key, rawJsonValue) pairs. password/token keys
-// (case-insensitive substring) redact to "***"; other values take
-// 48 chars; joined ", "; whole summary capped at 160 chars.
+// (case-insensitive substring) redact to "[REDACTED]" (house
+// form, Android ffc5db73); other values take 48 chars; joined
+// ", "; whole summary capped at 160 chars.
 inline std::string summarizeArguments(
     const std::vector<std::pair<std::string, std::string>>& args) {
     if (args.empty()) return "(no arguments)";
@@ -744,7 +748,7 @@ inline std::string summarizeArguments(
         std::string value;
         if (containsIgnoreCase(k, "password") ||
             containsIgnoreCase(k, "token")) {
-            value = "***";
+            value = "[REDACTED]";
         } else {
             value = args[i].second.substr(0, kAuditValueMaxChars);
         }
@@ -1159,10 +1163,12 @@ inline SelfTestResult runMcpRelayPolicySelfTest() {
          {"bearerToken", "\"abc\""},
          {"residentName", "\"Kal\""}});
     check(summary.find("SuperSecretPassword123") == std::string::npos);
-    check(summary.find("password=***") != std::string::npos);
-    check(summary.find("bearerToken=***") != std::string::npos);
+    check(summary.find("password=[REDACTED]") != std::string::npos);
+    check(summary.find("bearerToken=[REDACTED]") !=
+          std::string::npos);
     check(summary.find("residentName=\"Kal\"") != std::string::npos);
-    check(summarizeArguments({{"PASSWORD", "\"x\""}}) == "PASSWORD=***");
+    check(summarizeArguments({{"PASSWORD", "\"x\""}}) ==
+          "PASSWORD=[REDACTED]");
     check(summarizeArguments({{"k", std::string(100, 'y')}}).size() ==
           2 + 48);
     check(summarizeArguments({{"a", std::string(200, 'z')},

@@ -17,10 +17,17 @@
 // -- EXCLUDED here, encoded as pending/OpenSim-only registry
 // rows, never run. The McpServerAndPolicyTest socket execution
 // is likewise not run; only its pure gate/limiter/relay/profile
-// decisions are pinned. Known divergence carried from 445: the
-// Android audit source emits "password=***" while its own new
-// test asserts "password=<redacted>"; source governs, flagged
-// in the self-test, not silently "fixed" either way.
+// decisions are pinned. Redaction form, cycle 451
+// supersession: at 5959400e both the Android audit source
+// (McpPolicyController.summarizeArguments) and its E test
+// (McpServerAndPolicyTest) carried the star-mask (the
+// apparent source/test split in cycles 445/449 was a
+// display-redaction artifact). Android ffc5db73 then
+// harmonized BOTH sides to the house form
+// "password=[REDACTED]" / "token=[REDACTED]"
+// (BugReportModels sanitizer, ErrorRecoveryManager).
+// CANONICAL FORM IS [REDACTED]. Windows aligns to it here;
+// neither the star-mask nor <redacted> is used.
 // Pure C++ contract: no WinRT/XAML/sockets/Filament. Shell owns
 // the WinUI surface, Credential Manager storage, base C ABI.
 // UNVERIFIED-ON-WINDOWS (no MSVC/WinUI compile in this sandbox).
@@ -539,10 +546,18 @@ inline SelfTestResult runTestVectorsEPolicySelfTest() {
         {{"action", "login_credentials"},
          {"password", "SuperSecretPassword123"}});
     check(audit.find("SuperSecretPassword123") == std::string::npos);
-    // Divergence: source emits ***, Android test asserts
-    // <redacted>. Pin the source, flag the test.
-    check(audit.find("password=***") != std::string::npos);
+    // Cycle 451 canonical pin (Android ffc5db73): exact-
+    // equality vectors prove Windows carries the house
+    // [REDACTED] form for password and token keys, never
+    // the old star-mask or <redacted>.
+    check(audit ==
+          "action=login_credentials, password=[REDACTED]");
+    check(audit.find("password=***") == std::string::npos);
     check(audit.find("password=<redacted>") == std::string::npos);
+    check(relay::summarizeArguments({{"bearerToken", "abc"}}) ==
+          "bearerToken=[REDACTED]");
+    check(relay::summarizeArguments({{"PASSWORD", "x"}}) ==
+          "PASSWORD=[REDACTED]");
     relay::ExecutionResult image;
     image.text = "{\"captured\":true}";
     image.imageBase64 = "AQIDBA==";
