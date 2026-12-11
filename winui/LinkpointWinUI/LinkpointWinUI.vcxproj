@@ -143,6 +143,7 @@
     <ClInclude Include="WaterMaterialDriverPolicy.h" />
     <ClInclude Include="FilamentRendererSafetyPolicy.h" />
     <ClInclude Include="UploadedCpuEvictionPolicy.h" />
+    <ClInclude Include="SceneDirtyMotionPolicy.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>

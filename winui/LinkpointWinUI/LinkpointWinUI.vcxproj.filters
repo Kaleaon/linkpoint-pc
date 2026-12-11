@@ -104,6 +104,9 @@
     <ClInclude Include="UploadedCpuEvictionPolicy.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="SceneDirtyMotionPolicy.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="App.xaml.h">
       <Filter>Header Files</Filter>
     </ClInclude>
