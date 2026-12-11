@@ -146,6 +146,7 @@
     <ClInclude Include="SceneDirtyMotionPolicy.h" />
     <ClInclude Include="NarrowRowSurfacePolicy.h" />
     <ClInclude Include="McpRelayPolicy.h" />
+    <ClInclude Include="McpAppShellPolicy.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>
