@@ -122,6 +122,7 @@
     <ClInclude Include="BackgroundSessionPolicy.h" />
     <ClInclude Include="RendererCrashSafetyPolicy.h" />
     <ClInclude Include="SafeListRowPolicy.h" />
+    <ClInclude Include="GpuSkinningPolicy.h" />
     <ClInclude Include="App.xaml.h">
       <DependentUpon>App.xaml</DependentUpon>
     </ClInclude>

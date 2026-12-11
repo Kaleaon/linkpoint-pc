@@ -62,6 +62,9 @@
     <ClInclude Include="SafeListRowPolicy.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="GpuSkinningPolicy.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="App.xaml.h">
       <Filter>Header Files</Filter>
     </ClInclude>
