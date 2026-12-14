@@ -7,12 +7,19 @@ import app.linkpoint.core.scene.PCode
 import app.linkpoint.core.scene.SimObject
 import java.awt.BorderLayout
 import java.awt.FlowLayout
+import java.awt.Font
+import javax.swing.BorderFactory
+import javax.swing.Box
+import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JLabel
 import javax.swing.JPanel
+import javax.swing.JProgressBar
 import javax.swing.JScrollPane
 import javax.swing.JTextArea
 import javax.swing.JTextField
+import javax.swing.SwingUtilities
+import javax.swing.Timer
 
 /**
  * O4 new-code panels (modernization pass 3, 2026-12-04): the eight
@@ -191,41 +198,232 @@ class PcInfoPanel(
 
 /**
  * Teleport panel (1040): a destination field + Teleport / Home
- * buttons over the session's real teleport calls. Progress and
- * failure arrive as session notices in chat/status, as elsewhere in
- * the bridge — the panel invents no progress state of its own.
+ * buttons over the session's real teleport calls, wired to
+ * [TeleportPanel.Controller] so live progress, elapsed time, failure
+ * text, and gated Retry / Cancel / Dismiss actions render inline.
  */
 class PcTeleportPanel(
-    currentRegion: () -> String,
+    private val currentRegion: () -> String,
     private val onTeleport: (String) -> Unit,
     private val onTeleportHome: () -> Unit,
-) : JPanel(BorderLayout()) {
-    private val regionField = JTextField(24)
-    private val status = JLabel("")
+    private val controller: TeleportPanel.Controller? = null,
+) : JPanel(BorderLayout(0, 8)) {
+    private val regionField = JTextField(16)
+    private val goButton = JButton("Teleport")
+    private val homeButton = JButton("Teleport home")
+    private val currentRegionLabel = JLabel("")
+    private val inputHintLabel = JLabel(" ")
+
+    // Inline TeleportPanelView card (hidden when no teleport session is active).
+    private val progressCard = JPanel().apply {
+        layout = BoxLayout(this, BoxLayout.Y_AXIS)
+        isOpaque = true
+        background = PcTheme.colors.surf2
+        border = BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(PcTheme.colors.ink2),
+            BorderFactory.createEmptyBorder(10, 12, 10, 12),
+        )
+        isVisible = false
+    }
+    private val phaseHeadingLabel = JLabel("")
+    private val destinationElapsedLabel = JLabel("")
+    private val detailStatusLabel = JLabel("")
+    private val progressBar = JProgressBar(0, 100).apply {
+        isStringPainted = true
+        alignmentX = LEFT_ALIGNMENT
+    }
+    private val errorLabel = JLabel("").apply {
+        isVisible = false
+    }
+    private val retryReasonLabel = JLabel("").apply {
+        isVisible = false
+    }
+    private val retryButton = JButton("Retry")
+    private val cancelButton = JButton("Cancel")
+    private val dismissButton = JButton("Dismiss")
+
+    private var connected: Boolean = true
+    private val elapsedTimer = Timer(1_000) { renderView() }.apply {
+        isRepeats = true
+    }
 
     init {
-        val form = JPanel(FlowLayout(FlowLayout.LEFT))
+        border = BorderFactory.createEmptyBorder(8, 8, 8, 8)
+        val form = JPanel(FlowLayout(FlowLayout.LEFT, 6, 4))
         form.add(JLabel("Region:"))
         form.add(regionField)
-        val go = JButton("Teleport")
-        go.addActionListener {
-            val dest = regionField.text.trim()
-            if (dest.isEmpty()) {
-                status.text = "Type a region name first."
-            } else {
-                status.text = "Teleporting to $dest…"
-                onTeleport(dest)
+        goButton.addActionListener { triggerTeleport() }
+        regionField.addActionListener { triggerTeleport() }
+        form.add(goButton)
+        homeButton.addActionListener {
+            if (!connected) {
+                inputHintLabel.text = "Not connected to a region."
+                return@addActionListener
             }
-        }
-        form.add(go)
-        val home = JButton("Teleport home")
-        home.addActionListener {
-            status.text = "Teleporting home…"
+            inputHintLabel.text = " "
             onTeleportHome()
+            refresh()
         }
-        form.add(home)
-        add(form, BorderLayout.NORTH)
-        status.text = "Current region: ${currentRegion().ifBlank { "not connected" }}"
-        add(status, BorderLayout.CENTER)
+        form.add(homeButton)
+
+        val headerBlock = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            add(form)
+            val regionRow = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2)).apply {
+                add(currentRegionLabel)
+                add(inputHintLabel)
+            }
+            add(regionRow)
+        }
+        add(headerBlock, BorderLayout.NORTH)
+
+        phaseHeadingLabel.font = phaseHeadingLabel.font.deriveFont(Font.BOLD, 14f)
+        phaseHeadingLabel.foreground = PcTheme.colors.ink
+        phaseHeadingLabel.alignmentX = LEFT_ALIGNMENT
+        destinationElapsedLabel.foreground = PcTheme.colors.ink2
+        destinationElapsedLabel.alignmentX = LEFT_ALIGNMENT
+        detailStatusLabel.foreground = PcTheme.colors.ink
+        detailStatusLabel.alignmentX = LEFT_ALIGNMENT
+        errorLabel.foreground = PcTheme.chatTextColor(PcTheme.colors.err)
+        errorLabel.font = errorLabel.font.deriveFont(Font.BOLD)
+        errorLabel.alignmentX = LEFT_ALIGNMENT
+        retryReasonLabel.foreground = PcTheme.colors.ink2
+        retryReasonLabel.alignmentX = LEFT_ALIGNMENT
+
+        val actionsRow = JPanel(FlowLayout(FlowLayout.LEFT, 8, 0)).apply {
+            isOpaque = false
+            alignmentX = LEFT_ALIGNMENT
+            add(retryButton)
+            add(cancelButton)
+            add(dismissButton)
+        }
+
+        retryButton.addActionListener {
+            controller?.retry()
+            refresh()
+        }
+        cancelButton.addActionListener {
+            controller?.cancel()
+            refresh()
+        }
+        dismissButton.addActionListener {
+            controller?.dismiss()
+            refresh()
+        }
+
+        progressCard.add(phaseHeadingLabel)
+        progressCard.add(Box.createVerticalStrut(4))
+        progressCard.add(destinationElapsedLabel)
+        progressCard.add(Box.createVerticalStrut(4))
+        progressCard.add(detailStatusLabel)
+        progressCard.add(Box.createVerticalStrut(6))
+        progressCard.add(progressBar)
+        progressCard.add(Box.createVerticalStrut(6))
+        progressCard.add(errorLabel)
+        progressCard.add(retryReasonLabel)
+        progressCard.add(Box.createVerticalStrut(8))
+        progressCard.add(actionsRow)
+
+        val centerHost = JPanel(BorderLayout())
+        centerHost.add(progressCard, BorderLayout.NORTH)
+        add(centerHost, BorderLayout.CENTER)
+
+        refresh()
+    }
+
+    private fun triggerTeleport() {
+        if (!connected) {
+            inputHintLabel.text = "Not connected to a region."
+            return
+        }
+        val dest = regionField.text.trim()
+        if (dest.isEmpty()) {
+            inputHintLabel.text = "Type a region name or SLurl first."
+            return
+        }
+        inputHintLabel.text = " "
+        onTeleport(dest)
+        refresh()
+    }
+
+    /** Enable or disable teleport launch controls and refresh controller-gated Retry state. */
+    fun setConnected(isConnected: Boolean) {
+        val update = {
+            connected = isConnected
+            regionField.isEnabled = isConnected
+            goButton.isEnabled = isConnected
+            homeButton.isEnabled = isConnected
+            val tip = if (isConnected) null else "Connect to a region to teleport."
+            goButton.toolTipText = tip
+            homeButton.toolTipText = tip
+            renderView()
+        }
+        if (SwingUtilities.isEventDispatchThread()) update() else SwingUtilities.invokeLater(update)
+    }
+
+    /** Re-read region name and [TeleportPanel.Controller] view on the EDT. */
+    fun refresh() {
+        if (SwingUtilities.isEventDispatchThread()) {
+            renderView()
+        } else {
+            SwingUtilities.invokeLater { renderView() }
+        }
+    }
+
+    /** Stop the elapsed-time ticker when the session window closes or logs out. */
+    fun stop() {
+        val halt = { elapsedTimer.stop() }
+        if (SwingUtilities.isEventDispatchThread()) halt() else SwingUtilities.invokeLater(halt)
+    }
+
+    private fun renderView() {
+        val regionName = currentRegion().ifBlank { "not connected" }
+        currentRegionLabel.text = "Current region: $regionName"
+        val view = controller?.view()
+        if (view == null) {
+            progressCard.isVisible = false
+            if (elapsedTimer.isRunning) elapsedTimer.stop()
+            revalidate()
+            repaint()
+            return
+        }
+
+        progressCard.isVisible = true
+        phaseHeadingLabel.text = view.phaseLabel
+        val attemptSuffix = view.attemptText?.let { " · $it" }.orEmpty()
+        destinationElapsedLabel.text = "Destination: ${view.destinationText} · Elapsed: ${view.elapsedText}$attemptSuffix"
+        detailStatusLabel.text = view.statusText
+        progressBar.value = view.stepPercent
+        progressBar.string = "${view.stepPercent}%"
+
+        val isFailed = view.phase == PcTeleportPhase.FAILED
+        errorLabel.text = view.errorText?.let { "Error: $it" }.orEmpty()
+        errorLabel.isVisible = isFailed && !view.errorText.isNullOrBlank()
+
+        val reason = view.retryUnavailableReason
+        retryReasonLabel.text = if (isFailed && !view.retryEnabled && !reason.isNullOrBlank()) {
+            "Retry unavailable: $reason"
+        } else {
+            ""
+        }
+        retryReasonLabel.isVisible = retryReasonLabel.text.isNotEmpty()
+
+        retryButton.isVisible = isFailed
+        retryButton.isEnabled = view.retryEnabled
+        retryButton.toolTipText = reason
+
+        cancelButton.isVisible = view.cancelEnabled
+        cancelButton.isEnabled = view.cancelEnabled
+
+        dismissButton.isVisible = view.dismissEnabled
+        dismissButton.isEnabled = view.dismissEnabled
+
+        if (TeleportPanel.isInFlight(view.phase)) {
+            if (!elapsedTimer.isRunning) elapsedTimer.start()
+        } else {
+            if (elapsedTimer.isRunning) elapsedTimer.stop()
+        }
+        revalidate()
+        repaint()
     }
 }

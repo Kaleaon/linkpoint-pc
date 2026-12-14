@@ -69,6 +69,13 @@ class SceneRenderer(
      * fetch every frame instead of dropping it.
      */
     private val waterPrimFetch: ((Uuid) -> Unit)? = null,
+    /**
+     * Non-fatal transient warnings (e.g. fallback sky sampling) routed
+     * separately from fatal GL/shader errors so [View3DPanel] can
+     * auto-clear them after consecutive healthy frames without tripping
+     * the fatal render circuit breaker.
+     */
+    private val onWarning: (String) -> Unit = {},
 ) {
     // ---- GL resources (render thread only) ----
     private var litProg = 0
@@ -126,6 +133,8 @@ class SceneRenderer(
     private val layerFallbackTex = HashMap<Int, Int>()
     private var waterGpu: GpuMesh? = null
     private var glReady = false
+    /** Whether the OpenGL shader programs initialized cleanly in [init]. */
+    val isGlReady: Boolean get() = glReady
 
     // ---- scene snapshot ----
     private class Item(val obj: SimObject, val pos: Vec3, val rot: Quat)
@@ -1274,7 +1283,7 @@ class SceneRenderer(
         GL11.glEnable(GL11.GL_CULL_FACE)
         GL11.glCullFace(GL11.GL_BACK)
         glReady = litProg != 0 && terrainProg != 0
-        if (!glReady) onError("3D shaders failed to compile — see the log.")
+        if (!glReady) onError("3D graphics shaders failed to initialize on this device.")
     }
 
     private fun collectUniforms(prog: Int, into: MutableMap<String, Int>, names: List<String>) {
@@ -1287,7 +1296,9 @@ class SceneRenderer(
         GL20.glShaderSource(id, src)
         GL20.glCompileShader(id)
         if (GL20.glGetShaderi(id, GL20.GL_COMPILE_STATUS) == 0) {
-            onError("Shader compile failed: " + GL20.glGetShaderInfoLog(id))
+            val infoLog = GL20.glGetShaderInfoLog(id)
+            AppLog.error("3D shader compile failed: $infoLog", RuntimeException("GL shader compile failed"))
+            onError("3D graphics shaders failed to compile on this device.")
             GL20.glDeleteShader(id)
             return 0
         }
@@ -1304,7 +1315,9 @@ class SceneRenderer(
         GL20.glLinkProgram(prog)
         GL20.glDeleteShader(vs); GL20.glDeleteShader(fs)
         if (GL20.glGetProgrami(prog, GL20.GL_LINK_STATUS) == 0) {
-            onError("Shader link failed: " + GL20.glGetProgramInfoLog(prog))
+            val infoLog = GL20.glGetProgramInfoLog(prog)
+            AppLog.error("3D shader link failed: $infoLog", RuntimeException("GL shader link failed"))
+            onError("3D graphics shaders failed to link on this device.")
             return 0
         }
         return prog
@@ -1998,11 +2011,14 @@ class SceneRenderer(
      */
     private fun sampleEnvironment(session: ViewerSession): EnvSample {
         return try {
-            session.environment.value.sample(System.currentTimeMillis() / 1000.0)
+            val sample = session.environment.value.sample(System.currentTimeMillis() / 1000.0)
+            sampleFailureReported = false
+            sample
         } catch (t: Throwable) {
             if (!sampleFailureReported) {
                 sampleFailureReported = true
-                onError("3D environment sample failed (${t.message ?: t.javaClass.simpleName}) — drawing with the fallback sky")
+                AppLog.error("3D environment sample failed; using fallback sky", t)
+                onWarning("Using fallback sky lighting")
             }
             FALLBACK_ENV
         }

@@ -9514,6 +9514,7 @@ object SelfTest {
         runBugReportChecks()
         runMirrorCycle453XmlChecks()
         runPersistenceChecks()
+        runRecoverySurfaceChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -23726,5 +23727,94 @@ object SelfTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    /** Recovery surfaces: connection banner state machine, teleport recovery, and 3D circuit breaker. */
+    private fun runRecoverySurfaceChecks() {
+        val conn = ConnectionRecoveryController()
+        check("recovery: banner starts hidden", !conn.state.visible)
+        val failed = conn.onConnectFailure(plainConnectionError(java.net.SocketTimeoutException("Read timed out")))
+        check("recovery: connect failure shows banner with plain reason",
+            failed.visible && failed.reconnectEnabled && !failed.message.contains("SocketTimeoutException"))
+        val afterDisconnect = conn.onConnectionState(ConnectionState.DISCONNECTED)
+        check("recovery: disconnect preserves explicit connect failure reason",
+            afterDisconnect.visible && afterDisconnect.message == failed.message)
+        check("recovery: tryBeginReconnect blocks duplicate clicks while CONNECTING",
+            !conn.tryBeginReconnect(ConnectionState.CONNECTING))
+        check("recovery: tryBeginReconnect succeeds from DISCONNECTED and disables duplicate click",
+            conn.tryBeginReconnect(ConnectionState.DISCONNECTED) &&
+                !conn.state.reconnectEnabled &&
+                !conn.tryBeginReconnect(ConnectionState.DISCONNECTED))
+        val reconnected = conn.onConnectionState(ConnectionState.CONNECTED)
+        check("recovery: CONNECTED hides banner and resets reconnect state",
+            !reconnected.visible && !reconnected.reconnecting)
+        val dropped = conn.onConnectionState(ConnectionState.DISCONNECTED)
+        check("recovery: mid-session DISCONNECTED shows banner with plain copy",
+            dropped.visible && dropped.reconnectEnabled && dropped.message.contains("Disconnected"))
+        val loggingOut = conn.onLoggingOut()
+        check("recovery: intentional logout hides banner and suppresses subsequent DISCONNECTED",
+            !loggingOut.visible && !conn.onConnectionState(ConnectionState.DISCONNECTED).visible)
+
+        // Teleport tracker + controller stale attemptId guard & retry gating
+        val tracker = TeleportSessionTracker(clock = { 1000L })
+        var connected = true
+        val restarted = mutableListOf<String>()
+        val controller = TeleportPanel.Controller(
+            tracker = tracker,
+            isConnected = { connected },
+            onRestart = { dest -> restarted.add(dest) },
+        )
+        val a1 = tracker.beginLookup("Ahern")
+        controller.lookupFailed("Region offline", a1)
+        val vFailed = controller.view(2000L)
+        check("recovery: teleport failure surfaces reason and enables Retry when connected",
+            vFailed != null && vFailed.phase == PcTeleportPhase.FAILED &&
+                vFailed.errorText == "Region offline" && vFailed.retryEnabled && vFailed.dismissEnabled)
+        connected = false
+        val vDisconnected = controller.view(2000L)
+        check("recovery: teleport Retry disables with clear reason when disconnected",
+            vDisconnected != null && !vDisconnected.retryEnabled && vDisconnected.retryUnavailableReason == "Not connected")
+        connected = true
+        controller.retry()
+        val a2 = tracker.current?.attemptId ?: -1L
+        check("recovery: teleport retry starts a newer attemptId and invokes restart",
+            a2 > a1 && restarted == listOf("Ahern") && tracker.current?.phase == PcTeleportPhase.INITIATING)
+        controller.lookupFailed("Stale error from attempt 1", a1)
+        check("recovery: stale attemptId failure never overwrites newer retry",
+            tracker.current?.attemptId == a2 && tracker.current?.phase == PcTeleportPhase.INITIATING)
+        controller.dismiss()
+        controller.lookupFailed("Stale error after dismiss", a2)
+        check("recovery: stale attemptId failure never resurrects dismissed panel",
+            tracker.current == null)
+
+        // 3D render health: transient warning auto-clears; 5 fatal faults trip circuit breaker
+        val health = View3DRenderHealthTracker(fatalThreshold = 5, warningClearFrames = 3)
+        health.noteWarning("Using fallback sky lighting")
+        check("recovery: transient warning displays in status summary without tripping breaker",
+            health.statusSummary("10 prims") == "Using fallback sky lighting" && !health.circuitTripped)
+        health.onFrameRendered(glReady = true)
+        health.onFrameRendered(glReady = true)
+        check("recovery: transient warning remains before threshold healthy frames",
+            health.transientWarning != null)
+        health.onFrameRendered(glReady = true)
+        check("recovery: transient warning auto-clears after 3 healthy frames and restores live stats",
+            health.transientWarning == null && health.statusSummary("10 prims") == "10 prims")
+
+        repeat(4) {
+            check("recovery: fewer than 5 consecutive faults do not trip breaker",
+                !health.onFrameException("3D error", "RuntimeException"))
+        }
+        check("recovery: 5th consecutive fault trips circuit breaker",
+            health.onFrameException("3D error", "RuntimeException") && health.circuitTripped)
+        health.resetForRetry()
+        check("recovery: resetForRetry clears circuit breaker and failure count",
+            !health.circuitTripped && health.consecutiveFailures == 0)
+
+        repeat(4) {
+            check("recovery: fewer than 5 glReady==false frames do not trip breaker",
+                !health.onFrameRendered(glReady = false))
+        }
+        check("recovery: 5th consecutive glReady==false trips circuit breaker",
+            health.onFrameRendered(glReady = false) && health.circuitTripped)
     }
 }
