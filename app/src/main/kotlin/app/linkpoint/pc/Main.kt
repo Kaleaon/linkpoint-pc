@@ -5,7 +5,6 @@ import app.linkpoint.core.audio.Listener
 import app.linkpoint.core.audio.SoundFetcher
 import app.linkpoint.core.audio.SoundScene
 import app.linkpoint.core.im.ChatHistoryProtocol
-import app.linkpoint.core.login.CredentialPrefill
 import app.linkpoint.core.login.Grid
 import app.linkpoint.core.login.JoinFlow
 import app.linkpoint.core.login.LoginClient
@@ -1108,69 +1107,6 @@ class LoginWindow(
             AppLog.info("account creation: forgot-password page opened in system browser")
         } else {
             statusLabel.text = FORGOT_PASSWORD_NO_BROWSER_LINE
-        }
-    }
-
-    /**
-     * U-64 (spec §6, mirror cycle 26): credential prefill from a valid
-     * `join/...` handoff, as core's [CredentialPrefill]. The username
-     * goes in verbatim (no `parseName` normalisation — the normal login
-     * path validates it when the user presses Log in); the password
-     * lives ONLY in the form field — it is never written to the config,
-     * never logged, never stored. Remember-name persists the name+grid
-     * IF no profile with that name+grid already exists (the bridge's
-     * store-side reading of the prefill's rememberName=true);
-     * remember-password has no M2 effect (K-U64-4). Focus lands on Log
-     * in; the user logs in normally. The live caller is the WinUI
-     * WebView2 interceptor — in the bridge an external browser cannot
-     * call back, so this method is the wired seam, exercised by
-     * --selftest at the model level and by compile here.
-     */
-    private fun applyJoinPrefill(prefill: CredentialPrefill) {
-        val grid = gridForSelection(gridCombo.selectedItem as? String, customUrlField.text)
-        usernameField.text = prefill.username
-        passwordField.text = prefill.password
-        if (shouldRememberName(prefill.username, grid.key, config)) {
-            config = config.copy(gridKey = grid.key, username = prefill.username)
-            config.save()
-        }
-        statusLabel.text = "New account details filled in — press Log in."
-        loginButton.requestFocusInWindow()
-    }
-
-    /**
-     * U-64 (spec §4): dispatch one floaterjoin bridge URL. The log
-     * carries the action kind ONLY — never the URL, never any segment
-     * of it (spec §4.3: the join password must never reach the log).
-     * Sheets open in the system browser (bridge fallback); `close`
-     * is a no-op here because the bridge has no modal; an unknown
-     * action is ignored; a malformed join shows the honest line and
-     * stays put. The live caller is the WinUI WebView2 navigation
-     * handler; the bridge exposes this as the same wired seam.
-     */
-    private fun handleFloaterJoinUrl(url: String) {
-        val action = parseFloaterJoinUrl(url)
-        AppLog.info(
-            "account creation: floaterjoin action " +
-                when (action) {
-                    FloaterJoinAction.Close -> "close"
-                    FloaterJoinAction.Tos -> "tos"
-                    FloaterJoinAction.Tc -> "tc"
-                    FloaterJoinAction.Privacy -> "privacy"
-                    is FloaterJoinAction.Join -> "join"
-                    FloaterJoinAction.Ignored -> "ignored"
-                    FloaterJoinAction.Rejected -> "rejected"
-                    FloaterJoinAction.NotIntercepted -> "not-intercepted"
-                },
-        )
-        when (val effect = effectOf(action)) {
-            is FloaterJoinEffect.OpenSheet -> {
-                if (!openInBrowser(effect.url)) statusLabel.text = CREATE_ACCOUNT_NO_BROWSER_LINE
-            }
-            is FloaterJoinEffect.Prefill -> applyJoinPrefill(effect.prefill)
-            FloaterJoinEffect.CloseModal -> { /* No modal in the bridge. */ }
-            FloaterJoinEffect.Ignore -> { /* Unknown action: forward-safe, stay open. */ }
-            FloaterJoinEffect.Reject -> statusLabel.text = JOIN_REJECTED_LINE
         }
     }
 
