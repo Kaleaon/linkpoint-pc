@@ -2337,6 +2337,7 @@ object SelfTest {
         // formatting + coalescing. Same 64 KB reason for a separate
         // function.
         runMirrorCycle90A11yChecks()
+        runAccessibleKeyboardSinglePointerChecks()
 
         // Reflections cubemap bind for prim water (mirror cycle 91,
         // Android 0985e441) — the pure resolver (7 trunk vectors) + the
@@ -17425,6 +17426,149 @@ object SelfTest {
 
         // A90-19: the whole vector set ran (c84 V20 pattern).
         a90("all 18 a11y vectors ran", a90Run == 18)
+    }
+
+    private fun runAccessibleKeyboardSinglePointerChecks() {
+        var kbRun = 0
+        fun kb(name: String, ok: Boolean, detail: String = "") {
+            kbRun++
+            check("a11y kb-$kbRun: $name", ok, detail)
+        }
+
+        // 1: accessibleActionButton respects 44px floor, sets name/description, fires callback.
+        var clicked = 0
+        val actionBtn = PcAccessibleControls.accessibleActionButton(
+            text = "Rebind selected",
+            accessibleDescription = "Start keybind capture",
+        ) { clicked++ }
+        actionBtn.doClick()
+        kb(
+            "accessibleActionButton sets name, description, 44px floor, and fires action",
+            clicked == 1 &&
+                actionBtn.accessibleContext.accessibleName == "Rebind selected" &&
+                actionBtn.accessibleContext.accessibleDescription == "Start keybind capture" &&
+                actionBtn.preferredSize.height >= PcAccessibleControlsDefaults.MIN_CONTROL_ROW_HEIGHT_PX &&
+                actionBtn.minimumSize.height == PcAccessibleControlsDefaults.MIN_CONTROL_ROW_HEIGHT_PX,
+        )
+
+        // 2: bindListActivation binds Enter on WHEN_FOCUSED and invokes with selectedValue.
+        val list = javax.swing.JList(arrayOf("Texture A", "Texture B"))
+        var activatedItem: String? = null
+        PcAccessibleControls.bindListActivation(list, actionKey = "test-list-activate") { activatedItem = it }
+        val listKey = list.getInputMap(javax.swing.JComponent.WHEN_FOCUSED)
+            .get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ENTER, 0))
+        val listAction = list.actionMap.get(listKey)
+        listAction?.actionPerformed(java.awt.event.ActionEvent(list, java.awt.event.ActionEvent.ACTION_PERFORMED, "enter"))
+        val ignoredWhenUnselected = activatedItem == null
+        list.selectedIndex = 1
+        listAction?.actionPerformed(java.awt.event.ActionEvent(list, java.awt.event.ActionEvent.ACTION_PERFORMED, "enter"))
+        kb(
+            "bindListActivation activates selected JList item on Enter (WHEN_FOCUSED)",
+            listKey == "test-list-activate" && ignoredWhenUnselected && activatedItem == "Texture B",
+        )
+
+        // 3: bindTableRowAction binds Enter and Space on WHEN_FOCUSED and invokes with selectedRow.
+        val tableModel = javax.swing.table.DefaultTableModel(arrayOf("Action", "Key"), 0).apply {
+            addRow(arrayOf("Move Forward", "W"))
+            addRow(arrayOf("Move Back", "S"))
+        }
+        val table = javax.swing.JTable(tableModel)
+        val activatedRows = mutableListOf<Int>()
+        PcAccessibleControls.bindTableRowAction(table, actionKey = "test-table-row", includeSpace = true) { activatedRows += it }
+        val enterKey = table.getInputMap(javax.swing.JComponent.WHEN_FOCUSED)
+            .get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ENTER, 0))
+        val spaceKey = table.getInputMap(javax.swing.JComponent.WHEN_FOCUSED)
+            .get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_SPACE, 0))
+        table.setRowSelectionInterval(1, 1)
+        table.actionMap.get(enterKey)?.actionPerformed(null)
+        table.actionMap.get(spaceKey)?.actionPerformed(null)
+        kb(
+            "bindTableRowAction triggers on Enter and Space with selected row",
+            enterKey == "test-table-row" && spaceKey == "test-table-row" && activatedRows == listOf(1, 1),
+        )
+
+        // 4: bindHoldAndToggleButton supports Space hold/release, Enter toggle, and focus-lost release.
+        val pttBtn = javax.swing.JButton("Hold to talk")
+        var presses = 0
+        var releases = 0
+        PcAccessibleControls.bindHoldAndToggleButton(
+            button = pttBtn,
+            actionPrefix = "test-ptt",
+            onPress = { presses++ },
+            onRelease = { releases++ },
+        )
+        val pttMap = pttBtn.getInputMap(javax.swing.JComponent.WHEN_FOCUSED)
+        val spaceDown = pttBtn.actionMap.get(pttMap.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_SPACE, 0, false)))
+        val spaceUp = pttBtn.actionMap.get(pttMap.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_SPACE, 0, true)))
+        val enterToggle = pttBtn.actionMap.get(pttMap.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ENTER, 0, false)))
+        spaceDown?.actionPerformed(null)
+        spaceDown?.actionPerformed(null) // repeat ignored
+        val heldOnce = presses == 1 && releases == 0
+        spaceUp?.actionPerformed(null)
+        val releasedOnSpaceUp = presses == 1 && releases == 1
+        enterToggle?.actionPerformed(null)
+        val toggledOn = presses == 2 && releases == 1
+        for (l in pttBtn.focusListeners) {
+            l.focusLost(java.awt.event.FocusEvent(pttBtn, java.awt.event.FocusEvent.FOCUS_LOST))
+        }
+        val releasedOnBlur = presses == 2 && releases == 2
+        kb(
+            "bindHoldAndToggleButton handles Space hold/release, Enter toggle, and focus-lost mute",
+            heldOnce && releasedOnSpaceUp && toggledOn && releasedOnBlur,
+        )
+
+        // 5: bindDirectionalPan sets focusable, installs focus border, binds WHEN_FOCUSED arrows/Home/Escape.
+        val panSurface = javax.swing.JPanel()
+        val steps = mutableListOf<Pair<Int, Int>>()
+        var homed = 0
+        var stopped = 0
+        PcAccessibleControls.bindDirectionalPan(
+            component = panSurface,
+            actionPrefix = "test-pan",
+            onStep = { dx, dy -> steps += dx to dy },
+            onHome = { homed++ },
+            onStop = { stopped++ },
+        )
+        val panInput = panSurface.getInputMap(javax.swing.JComponent.WHEN_FOCUSED)
+        val windowInput = panSurface.getInputMap(javax.swing.JComponent.WHEN_IN_FOCUSED_WINDOW)
+        panSurface.actionMap.get(panInput.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_LEFT, 0)))?.actionPerformed(null)
+        panSurface.actionMap.get(panInput.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_UP, 0)))?.actionPerformed(null)
+        panSurface.actionMap.get(panInput.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_HOME, 0)))?.actionPerformed(null)
+        panSurface.actionMap.get(panInput.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ESCAPE, 0)))?.actionPerformed(null)
+        kb(
+            "bindDirectionalPan makes surface focusable with WHEN_FOCUSED arrows, Home, and Escape",
+            panSurface.isFocusable &&
+                panSurface.border != null &&
+                windowInput.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_LEFT, 0)) == null &&
+                steps == listOf(-1 to 0, 0 to -1) &&
+                homed == 1 && stopped == 1,
+        )
+
+        // 6: PcTouchJoystickPanel supports keyboard arrows, focus-loss release, and single-click directionalPad while preserving 136x136 size.
+        val joy = PcTouchJoystickPanel(PcJoystickHorizontalMode.TURN)
+        val emitted = mutableListOf<PcTouchJoystickState>()
+        joy.onStateChanged = { emitted += it }
+        val joyInput = joy.getInputMap(javax.swing.JComponent.WHEN_FOCUSED)
+        joy.actionMap.get(joyInput.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_UP, 0)))?.actionPerformed(null)
+        val forwardActive = joy.state.forwardDir == 1 && joy.state.active
+        for (l in joy.focusListeners) {
+            l.focusLost(java.awt.event.FocusEvent(joy, java.awt.event.FocusEvent.FOCUS_LOST))
+        }
+        val blurNeutral = joy.state == PcTouchJoystickState.NEUTRAL
+        val padButtons = joy.directionalPad.components.filterIsInstance<javax.swing.JButton>()
+        padButtons.firstOrNull { it.text == "Up" }?.doClick()
+        val padForward = joy.state.forwardDir == 1 && joy.state.active
+        padButtons.firstOrNull { it.text == "Stop" }?.doClick()
+        val padStopped = joy.state == PcTouchJoystickState.NEUTRAL
+        kb(
+            "PcTouchJoystickPanel keyboard + directionalPad route through emitState/release and preserve 136x136",
+            joy.isFocusable &&
+                joy.preferredSize == java.awt.Dimension(136, 136) &&
+                !joy.accessibleContext.accessibleName.isNullOrBlank() &&
+                forwardActive && blurNeutral && padForward && padStopped && emitted.size >= 4,
+        )
+
+        kb("all 6 keyboard/single-pointer helper vectors ran", kbRun == 6)
     }
 
     private fun runMirrorCycle91EnvMapBindChecks() {

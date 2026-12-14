@@ -358,6 +358,12 @@ class InventoryPanel(
     private val itemList = JList(itemModel)
     private val detailLabel = JLabel("Pick a folder to inspect its contents.")
 
+    private val openButton = PcAccessibleControls.accessibleActionButton(
+        text = "Open",
+        accessibleDescription = "Open the selected inventory item",
+    ) {
+        itemList.selectedValue?.let { activateItem(it) }
+    }
     private val newFolderButton = JButton("New folder")
     private val renameButton = JButton("Rename")
     private val moveButton = JButton("Move…")
@@ -455,29 +461,22 @@ class InventoryPanel(
                 updateButtons()
             }
         }
-        // Mirror cycle 342: double-click follows Android's primary-tap
-        // decision (InventoryActionLogic) — texture opens the preview,
-        // the other two readers are not in the bridge yet (honest
+        // Mirror cycle 342: double-click, Enter, and Open share Android's
+        // primary-tap decision (InventoryActionLogic) — texture opens the
+        // preview, the other two readers are not in the bridge yet (honest
         // status line), anything else has no bridge action sheet.
         itemList.addMouseListener(object : MouseAdapter() {
             override fun mouseClicked(e: MouseEvent) {
                 if (e.clickCount != 2) return
                 val item = itemList.selectedValue ?: return
-                when (PcInventoryActionLogic.primaryTapDecision(item)) {
-                    PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_TEXTURE_PREVIEW ->
-                        openTexturePreview(item)
-                    PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_NOTECARD_READER ->
-                        reportStatus(
-                            "Notecard reading is not in the bridge yet — the editor model " +
-                                "landed in cycle 342; the reader + save need the base " +
-                                "notecard surface.",
-                        )
-                    PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_LANDMARK_TELEPORT_CONFIRM ->
-                        reportStatus("Landmark teleport confirm is not wired in the bridge yet.")
-                    PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_ACTION_SHEET -> Unit
-                }
+                activateItem(item)
             }
         })
+        PcAccessibleControls.bindListActivation(
+            list = itemList,
+            actionKey = "inventory-open-selected-item",
+            onActivate = ::activateItem,
+        )
 
         val leftPane = JScrollPane(folderTree).apply { preferredSize = Dimension(280, 0) }
         val rightPane = JPanel(BorderLayout())
@@ -487,6 +486,7 @@ class InventoryPanel(
         split.dividerLocation = 280
 
         val actions = JPanel(FlowLayout(FlowLayout.LEFT))
+        actions.add(openButton)
         actions.add(newFolderButton)
         actions.add(renameButton)
         actions.add(moveButton)
@@ -708,6 +708,7 @@ class InventoryPanel(
         val item = itemList.selectedValue
         val isRoot = folderId != null && folderId == currentState.rootId
 
+        openButton.isEnabled = item != null
         fetchFolderButton.isEnabled = folderId != null || currentState.rootId != null
         newFolderButton.isEnabled = folderId != null || currentState.rootId != null
         renameButton.isEnabled = item != null || folderId != null
@@ -715,6 +716,22 @@ class InventoryPanel(
         copyItemButton.isEnabled = hasFolders && item != null
         deleteButton.isEnabled = item != null || (folderId != null && !isRoot)
         unpackButton.isEnabled = item != null && PcInventoryActionLogic.isUnpackable(item)
+    }
+
+    private fun activateItem(item: InventoryItem) {
+        when (PcInventoryActionLogic.primaryTapDecision(item)) {
+            PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_TEXTURE_PREVIEW ->
+                openTexturePreview(item)
+            PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_NOTECARD_READER ->
+                reportStatus(
+                    "Notecard reading is not in the bridge yet — the editor model " +
+                        "landed in cycle 342; the reader + save need the base " +
+                        "notecard surface.",
+                )
+            PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_LANDMARK_TELEPORT_CONFIRM ->
+                reportStatus("Landmark teleport confirm is not wired in the bridge yet.")
+            PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_ACTION_SHEET -> Unit
+        }
     }
 
     /** Mirror cycle 342: Android's InventoryUnpackStatusBanner as a Swing strip. */

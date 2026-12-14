@@ -280,6 +280,7 @@ class View3DPanel(
             PcMovementPad.PAD_PADDING_PX,
         )
         add(joystickPanel, BorderLayout.CENTER)
+        add(joystickPanel.directionalPad, BorderLayout.SOUTH)
         isVisible = false
     }
 
