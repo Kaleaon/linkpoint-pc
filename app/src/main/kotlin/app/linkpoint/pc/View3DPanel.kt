@@ -383,7 +383,7 @@ class View3DPanel(
         textureRequest = { textureFetcher.request(it) },
         texturePeek = { textureFetcher.peek(it) },
         textureUploaded = { textureFetcher.release(it) },
-        meshRequest = { meshFetcher.request(it) },
+        meshRequest = { id, lod -> meshFetcher.request(id, lod) },
         meshPeek = { id, lod -> meshFetcher.peek(id, lod) },
         sculptRequest = { sculptFetcher.request(it) },
         sculptPeek = { sculptFetcher.peek(it) },
