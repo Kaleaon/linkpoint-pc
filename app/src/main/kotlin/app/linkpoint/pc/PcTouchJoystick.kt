@@ -252,14 +252,22 @@ object PcJoystickMovement {
         yaw + turnRate * turnSpeedRadPerSec * dtSeconds
 
     /** One `setMovement` call's arguments, as the base API takes them. */
-    data class Dispatch(val forward: Int, val strafe: Int, val yaw: Float, val fast: Boolean)
+    data class Dispatch(
+        val forward: Int,
+        val strafe: Int,
+        val yaw: Float,
+        val fast: Boolean,
+        val up: Int = 0,
+        val fly: Boolean = false,
+    )
 
-    /** A resolved joystick state as a dispatch at heading [yaw] (forward/strafe verbatim, fast = runDetent). */
-    fun toDispatch(state: PcTouchJoystickState, yaw: Float): Dispatch =
-        Dispatch(forward = state.forwardDir, strafe = state.strafeDir, yaw = yaw, fast = state.runDetent)
+    /** A resolved joystick/keyboard state as a dispatch at heading [yaw] (forward/strafe/up/fly verbatim, fast = runDetent). */
+    fun toDispatch(state: PcTouchJoystickState, yaw: Float, up: Int = 0, fly: Boolean = false): Dispatch =
+        Dispatch(forward = state.forwardDir, strafe = state.strafeDir, yaw = yaw, fast = state.runDetent, up = up, fly = fly)
 
-    /** NEUTRAL as a dispatch: all motion stops, heading kept. */
-    fun neutralDispatch(yaw: Float): Dispatch = Dispatch(forward = 0, strafe = 0, yaw = yaw, fast = false)
+    /** NEUTRAL as a dispatch: all motion stops, heading and flight flag kept. */
+    fun neutralDispatch(yaw: Float, fly: Boolean = false): Dispatch =
+        Dispatch(forward = 0, strafe = 0, yaw = yaw, fast = false, up = 0, fly = fly)
 }
 
 /**
@@ -392,6 +400,8 @@ class PcJoystickMovementSink(
         private set
 
     private var lastState: PcTouchJoystickState? = null
+    private var lastUp: Int = 0
+    private var lastFly: Boolean = false
     private var lastDispatchMs: Long = 0L
 
     /** The heading at the last dispatch (Android's `lastYaw`) — the yaw-change arm of the W1 rule. */
@@ -400,10 +410,11 @@ class PcJoystickMovementSink(
     /**
      * Feed the latest resolved state for this frame. [bodyYaw] seeds
      * the heading accumulator on engage (the session's current
-     * bodyYaw — the joystick turns FROM where the avatar faces, it
-     * never snaps it to zero). [onOrbitCamera] receives the yaw delta
-     * to apply to the view camera; [onDispatch] receives each
-     * `setMovement` call to make.
+     * bodyYaw — movement turns FROM where the avatar faces, it
+     * never snaps it to zero). [up] (-1/0/+1) and [fly] come from
+     * keyboard input alongside optional joystick state. [onOrbitCamera]
+     * receives the yaw delta to apply to the view camera; [onDispatch]
+     * receives each `setMovement` call to make.
      */
     fun tick(
         state: PcTouchJoystickState,
@@ -411,15 +422,26 @@ class PcJoystickMovementSink(
         bodyYaw: Float,
         onOrbitCamera: (Float) -> Unit,
         onDispatch: (PcJoystickMovement.Dispatch) -> Unit,
+        up: Int = 0,
+        fly: Boolean = false,
     ) {
-        if (!state.active) {
-            if (engaged) release(onDispatch)
+        val active = state.active || up != 0
+        if (!active) {
+            if (engaged) {
+                release(fly = fly, onDispatch = onDispatch)
+            } else if (fly != lastFly) {
+                yaw = bodyYaw
+                lastYaw = bodyYaw
+                lastFly = fly
+                onDispatch(PcJoystickMovement.neutralDispatch(yaw, fly = fly))
+            }
             return
         }
         if (!engaged) {
             engaged = true
             yaw = bodyYaw
             lastState = null
+            lastUp = 0
             lastDispatchMs = 0L
             lastYaw = bodyYaw
         }
@@ -428,10 +450,10 @@ class PcJoystickMovementSink(
             yaw = PcJoystickMovement.integrateYaw(yaw, state.turnRate, dtSeconds, turnSpeedRadPerSec)
             onOrbitCamera(deltaYaw)
         }
-        val hasInput = state.forwardDir != 0 || state.strafeDir != 0 ||
+        val hasInput = state.forwardDir != 0 || state.strafeDir != 0 || up != 0 ||
             PcJoystickMovement.turnDir(state.turnRate) != 0
         val now = nowMs()
-        val stateChanged = state != lastState
+        val stateChanged = state != lastState || up != lastUp || fly != lastFly
         val refreshDue = hasInput && (lastDispatchMs == 0L || now - lastDispatchMs >= PcJoystickMovement.DISPATCH_INTERVAL_MS)
         val yawChanged = PcJoystickMovement.yawChanged(lastYaw, yaw, hasInput)
         // W1 (cycle 346): the no-input yaw branch needs the autopilot
@@ -440,19 +462,23 @@ class PcJoystickMovementSink(
         // never a faked idle.
         if (PcJoystickMovement.shouldDispatch(stateChanged, hasInput, refreshDue, yawChanged, autoPilotIdle = false)) {
             lastState = state
+            lastUp = up
+            lastFly = fly
             lastDispatchMs = now
             lastYaw = yaw
-            onDispatch(PcJoystickMovement.toDispatch(state, yaw))
+            onDispatch(PcJoystickMovement.toDispatch(state, yaw, up = up, fly = fly))
         }
     }
 
     /** End the press: one NEUTRAL dispatch, then disengage. No-op when not engaged. */
-    fun release(onDispatch: (PcJoystickMovement.Dispatch) -> Unit) {
+    fun release(fly: Boolean = lastFly, onDispatch: (PcJoystickMovement.Dispatch) -> Unit) {
         if (!engaged) return
         engaged = false
         lastState = null
+        lastUp = 0
+        lastFly = fly
         lastDispatchMs = 0L
-        onDispatch(PcJoystickMovement.neutralDispatch(yaw))
+        onDispatch(PcJoystickMovement.neutralDispatch(yaw, fly = fly))
     }
 }
 

@@ -516,20 +516,37 @@ class VoicePanel(
             else session.voice.setMicrophoneMuted(micMuteBox.isSelected)
         }
         pttButton.isEnabled = false
+        var pttHeld = false
+        fun beginPtt() {
+            if (!pttButton.isEnabled || pttHeld) return
+            pttHeld = true
+            if (pttModeBox.isSelected) session.voice.setMicrophoneMuted(false) else mic.start()
+        }
+        fun endPtt() {
+            if (!pttHeld) return
+            pttHeld = false
+            if (pttModeBox.isSelected) {
+                session.voice.setMicrophoneMuted(true)
+            } else if (!micTestButton.isSelected) {
+                mic.stop()
+            }
+        }
         pttButton.addMouseListener(object : MouseAdapter() {
-            override fun mousePressed(e: MouseEvent) {
-                if (pttModeBox.isSelected) session.voice.setMicrophoneMuted(false) else mic.start()
-            }
-
-            override fun mouseReleased(e: MouseEvent) {
-                if (pttModeBox.isSelected) {
-                    session.voice.setMicrophoneMuted(true)
-                } else if (!micTestButton.isSelected) {
-                    mic.stop()
-                }
-            }
+            override fun mousePressed(e: MouseEvent) = beginPtt()
+            override fun mouseReleased(e: MouseEvent) = endPtt()
         })
-        pttButton.text = "Hold to talk / test"
+        pttButton.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_SPACE, 0, false), "voice-ptt-press")
+        pttButton.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_SPACE, 0, true), "voice-ptt-release")
+        pttButton.actionMap.put("voice-ptt-press", object : AbstractAction() {
+            override fun actionPerformed(e: java.awt.event.ActionEvent) = beginPtt()
+        })
+        pttButton.actionMap.put("voice-ptt-release", object : AbstractAction() {
+            override fun actionPerformed(e: java.awt.event.ActionEvent) = endPtt()
+        })
+        pttButton.addFocusListener(object : java.awt.event.FocusAdapter() {
+            override fun focusLost(e: java.awt.event.FocusEvent) = endPtt()
+        })
+        pttButton.text = "Hold to talk / test (Space)"
 
         val form = JPanel(GridBagLayout())
         val c = GridBagConstraints().apply { insets = Insets(4, 6, 4, 6); anchor = GridBagConstraints.WEST }
@@ -590,6 +607,26 @@ class VoicePanel(
             "Voice engine: WebRTC (webrtc-java) — mic and speakers above drive it. The mic check is local only."
         else ->
             "No voice engine is installed in this build — joins are refused, never faked."
+    }
+
+    private var pttKeyboardOpen: Boolean = false
+
+    /**
+     * Toggle microphone mute from keyboard (`TOGGLE_VOICE_MUTE` / Alt+V).
+     * In push-to-talk mode this toggles PTT transmission; in open-mic mode
+     * it toggles [micMuteBox] and pushes the mute state to the session.
+     */
+    fun toggleVoiceMute() {
+        SwingUtilities.invokeLater {
+            if (pttModeBox.isSelected) {
+                pttKeyboardOpen = !pttKeyboardOpen
+                session.voice.setMicrophoneMuted(!pttKeyboardOpen)
+            } else {
+                pttKeyboardOpen = false
+                micMuteBox.isSelected = !micMuteBox.isSelected
+                session.voice.setMicrophoneMuted(micMuteBox.isSelected)
+            }
+        }
     }
 
     /** Install the media engine after login (called by the session window). */

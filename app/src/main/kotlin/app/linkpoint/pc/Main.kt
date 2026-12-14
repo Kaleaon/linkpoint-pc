@@ -264,6 +264,9 @@ fun main(args: Array<String>) {
     runCatching {
         PcUpdateAttempts.stamp(java.io.File(System.getProperty("user.dir") ?: "."), startupConfig)
     }
+    PcUiFontScale.installGlobalListener()
+    val startupA11y = AccessibilityStore.loadSettings(startupConfig.gridKey, startupConfig.username)
+    PcUiFontScale.setCurrentScale(startupA11y.textScale)
     PcTheme.apply(startupConfig.paletteKey, startupConfig.layoutKey)
     // Streaming cache (mirror cycle 75, C3): build the manager from the
     // stored prefs and wrap the HTTP client — every consumer below
@@ -2558,8 +2561,8 @@ class SessionWindow(
         // engine for the session (PcAoHost), so the two never fight
         // over AgentAnimation toggles. The WinUI 3 native shell has
         // no AO home yet — this tab is the parity reference for it.
-        val aoAccount = AppConfig.load()
-        val aoSlug = languagePreferenceSlug(gridKey, aoAccount.username)
+        val clientAoAccount = AppConfig.load()
+        val aoSlug = languagePreferenceSlug(gridKey, clientAoAccount.username)
         val clientAoHost = PcAoHost(session, aoSlug) { runtime ->
             view3d?.setAoChipLabel(if (runtime.enabled) "AO · ${runtime.detectedSlot.shortLabel}" else "AO")
             pcAoPanel?.refresh()
@@ -3121,7 +3124,7 @@ class SessionWindow(
         comfortFovBox.addItem("Standard (60°)")
         comfortFovBox.selectedIndex = 0
         comfortFovValueLabel.text = comfortFovLine()
-        applyTextScaleToChatPanes()
+        PcUiFontScale.setCurrentScale(accessibilitySettings.textScale)
         val textScaleRow = JPanel(FlowLayout(FlowLayout.LEFT))
         textScaleRow.add(JLabel("Text size:"))
         textScaleRow.add(textScaleBox)
@@ -3583,7 +3586,7 @@ class SessionWindow(
         srow(grow++, joystickModeRow)
         srow(grow++, movementApplyButton)
         srow(grow++, movementStatusLabel)
-        srow(grow++, JLabel("Touch Joystick shows the on-screen pad in the 3D view's toolbar — drag it with the mouse to walk, run (push to the outer ring), and turn or strafe. D-Pad is the default; the bridge has no on-screen D-pad UI yet (the WinUI 3 shell owns it), so D-Pad keeps today's keyboard/camera behaviour. Applies at once and is saved for this account."))
+        srow(grow++, JLabel("Keyboard WASD / arrow keys move, strafe (Shift+A/D), turn, jump/crouch (E/C), and fly (F) the avatar; Alt+arrows orbit the camera. Touch Joystick adds a focusable on-screen pad in the 3D view's toolbar (drag or use arrow keys + Shift to run). D-Pad is the default and hides the on-screen pad (the bridge has no on-screen D-pad UI yet; the WinUI 3 shell owns it). Applies at once and is saved for this account."))
         movementApplyButton.addActionListener { applyMovementSettingsFromUi() }
 
         val settingsTab = JPanel(BorderLayout())
@@ -3756,12 +3759,35 @@ class SessionWindow(
                 }
             }
             panel3d.onToolsMenuEntry = { entry ->
-                val registryId = entry.dockedRegistryId ?: return@onToolsMenuEntry
-                val title = entry.tabTitle ?: return@onToolsMenuEntry
-                if (dockedWindow != null) dockedWindow?.raisePanel(registryId)
-                else {
-                    val idx = tabs.indexOfTab(title)
-                    if (idx >= 0) tabs.selectedIndex = idx
+                val registryId = entry.dockedRegistryId
+                val title = entry.tabTitle
+                if (registryId != null && title != null) {
+                    if (dockedWindow != null) dockedWindow?.raisePanel(registryId)
+                    else {
+                        val idx = tabs.indexOfTab(title)
+                        if (idx >= 0) tabs.selectedIndex = idx
+                    }
+                }
+            }
+            panel3d.onWorldAction = { action ->
+                when (action) {
+                    PcWorldAction.SIT_OR_STAND -> gameControlBridge?.toggleSit()
+                    PcWorldAction.TOGGLE_VOICE_MUTE -> voicePanel?.toggleVoiceMute()
+                    PcWorldAction.FOCUS_CHAT -> SwingUtilities.invokeLater { sayField.requestFocusInWindow() }
+                    PcWorldAction.TOGGLE_HUD -> SwingUtilities.invokeLater {
+                        showHudBox.isSelected = !showHudBox.isSelected
+                        applyShowHudFromUi()
+                    }
+                    PcWorldAction.TOGGLE_MOUSELOOK -> session.setGameControlMode(
+                        modeAfterMiscToggle(
+                            session.gameControl.mode,
+                            app.linkpoint.core.input.GameControlMiscAction.TOGGLE_MOUSELOOK,
+                        ),
+                    )
+                    PcWorldAction.OPEN_QUICK_MENU -> SwingUtilities.invokeLater {
+                        panel3d.onQuickPrefsChipClick?.invoke()
+                    }
+                    else -> Unit
                 }
             }
             panel3d.hoverHeightMetersProvider = { pcQuickPrefsPanel?.currentHoverHeightMeters() ?: 0f }
@@ -4124,6 +4150,7 @@ class SessionWindow(
         frame.add(statusLabel, BorderLayout.SOUTH)
         frame.preferredSize = Dimension(880, 560)
         frame.pack()
+        applyTextScaleToChatPanes()
         frame.setLocationRelativeTo(null)
         // Modernization 2026-12-04 (completes O2 as the default
         // experience): in docked mode the session window opens
@@ -5648,13 +5675,9 @@ class SessionWindow(
         return "Active preset ${active.name}: FoV ${"%.1f".format(fovDegrees(active.fovRadians))}°. Standard writes 60° on Apply."
     }
 
-    /** Applies the stored text scale to the chat panes (spec §2.1 — the bridge's live surface for the multiplier). */
+    /** Applies the stored text scale across all open windows and the chat panes. */
     private fun applyTextScaleToChatPanes() {
-        // Pass 2: the scale now walks the whole session frame, not
-        // just the chat panes (PcUiFontScale keeps original sizes, so
-        // re-applying never compounds). The chat-pane code below still
-        // runs — it owns the panes' base-size bookkeeping.
-        runCatching { PcUiFontScale.applyToTree(frame, accessibilitySettings.textScale) }
+        runCatching { PcUiFontScale.applyToAllWindows(accessibilitySettings.textScale) }
         val base = chatBaseFontSize ?: run {
             val size = localChatPane.font.size2D
             chatBaseFontSize = size

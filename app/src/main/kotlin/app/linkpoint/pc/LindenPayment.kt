@@ -9,11 +9,14 @@ import java.awt.CardLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.GridLayout
+import java.awt.event.ActionEvent
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.util.concurrent.atomic.AtomicLong
+import javax.swing.AbstractAction
 import javax.swing.BorderFactory
 import javax.swing.BoxLayout
 import javax.swing.ButtonGroup
@@ -26,6 +29,7 @@ import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JTextField
 import javax.swing.JToggleButton
+import javax.swing.KeyStroke
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
 import javax.swing.DefaultListModel
@@ -963,20 +967,36 @@ class BalanceAndPaymentsDialog(
         val lists = JPanel(GridLayout(2, 1))
         val sentList = JList(sentModel)
         sentList.selectionMode = ListSelectionModel.SINGLE_SELECTION
+        fun paySelectedAgain() {
+            val notice = sentNotices.getOrNull(sentList.selectedIndex) ?: return
+            val id = notice.targetId ?: return
+            dispose()
+            onPayTarget(
+                if (notice.isResident) PcPaymentTarget.Resident(id, notice.targetName)
+                else PcPaymentTarget.InWorldObject(id, notice.targetName, ownerId = null),
+            )
+        }
+        val payAgainButton = JButton("Pay again").apply {
+            isEnabled = false
+            addActionListener { paySelectedAgain() }
+        }
+        sentList.addListSelectionListener { e ->
+            if (!e.valueIsAdjusting) {
+                payAgainButton.isEnabled = sentNotices.getOrNull(sentList.selectedIndex)?.targetId != null
+            }
+        }
         sentList.addMouseListener(object : MouseAdapter() {
             override fun mouseClicked(e: MouseEvent) {
                 if (e.clickCount != 2) return
-                val notice = sentNotices.getOrNull(sentList.selectedIndex) ?: return
-                val id = notice.targetId ?: return
-                dispose()
-                onPayTarget(
-                    if (notice.isResident) PcPaymentTarget.Resident(id, notice.targetName)
-                    else PcPaymentTarget.InWorldObject(id, notice.targetName, ownerId = null),
-                )
+                paySelectedAgain()
             }
         })
+        sentList.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "payment-pay-again")
+        sentList.actionMap.put("payment-pay-again", object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent) = paySelectedAgain()
+        })
         val sentPane = JPanel(BorderLayout())
-        sentPane.add(JLabel("Payments sent this session (double-click to pay again):"), BorderLayout.NORTH)
+        sentPane.add(JLabel("Payments sent this session (double-click or press Enter to pay again):"), BorderLayout.NORTH)
         sentPane.add(JScrollPane(sentList), BorderLayout.CENTER)
         lists.add(sentPane)
         val historyPane = JPanel(BorderLayout())
@@ -987,6 +1007,7 @@ class BalanceAndPaymentsDialog(
         val close = JButton("Close")
         close.addActionListener { dispose() }
         val bottom = JPanel(FlowLayout(FlowLayout.RIGHT))
+        bottom.add(payAgainButton)
         bottom.add(close)
         root.add(bottom, BorderLayout.SOUTH)
         contentPane.add(root)

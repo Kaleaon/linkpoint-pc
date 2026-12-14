@@ -526,6 +526,31 @@ object PcTheme {
         glassEffectsEnabled && layout.navChrome.supportsGlassEffects()
 
     /**
+     * Write scaled `FontUIResource` defaults into `UIManager` for [scale]
+     * (default [PcUiFontScale.currentScale]) and record `uiManagerScale` so
+     * newly opened windows inherit the active scale without compounding.
+     */
+    fun applyFontDefaults(scale: TextScale = PcUiFontScale.currentScale) {
+        val displayBase = displayFont()
+        val bodyBase = bodyFont()
+        val display = javax.swing.plaf.FontUIResource(
+            displayBase.deriveFont(PcUiFontScale.scaledSize(displayBase.size2D, scale)),
+        )
+        val body = javax.swing.plaf.FontUIResource(
+            bodyBase.deriveFont(PcUiFontScale.scaledSize(bodyBase.size2D, scale)),
+        )
+        PcUiFontScale.uiManagerScale = scale
+        UIManager.put("Label.font", body)
+        UIManager.put("Button.font", display)
+        UIManager.put("CheckBox.font", body)
+        UIManager.put("ComboBox.font", body)
+        UIManager.put("TextField.font", body)
+        UIManager.put("TextArea.font", body)
+        UIManager.put("List.font", body)
+        UIManager.put("TabbedPane.font", display)
+    }
+
+    /**
      * Select a palette \u00d7 layout, set UIManager defaults for windows
      * opened afterwards, and return the resolved colours.
      */
@@ -534,42 +559,33 @@ object PcTheme {
         layout = PcLayoutPacks.byKey(layoutKey)
         val c = resolve(palette, layout)
         colors = c
-        val display = displayFont()
-        val body = bodyFont()
         UIManager.put("Panel.background", c.surf)
         UIManager.put("Panel.foreground", c.ink)
         UIManager.put("Label.background", c.surf)
         UIManager.put("Label.foreground", c.ink)
-        UIManager.put("Label.font", body)
         UIManager.put("Button.background", c.surf2)
         UIManager.put("Button.foreground", c.ink)
-        UIManager.put("Button.font", display)
         UIManager.put("CheckBox.background", c.surf)
         UIManager.put("CheckBox.foreground", c.ink)
-        UIManager.put("CheckBox.font", body)
         UIManager.put("RadioButton.background", c.surf)
         UIManager.put("RadioButton.foreground", c.ink)
         UIManager.put("ComboBox.background", c.surf2)
         UIManager.put("ComboBox.foreground", c.ink)
-        UIManager.put("ComboBox.font", body)
         UIManager.put("TextField.background", c.bg)
         UIManager.put("TextField.foreground", c.ink)
         UIManager.put("TextField.caretForeground", c.ink)
-        UIManager.put("TextField.font", body)
         UIManager.put("PasswordField.background", c.bg)
         UIManager.put("PasswordField.foreground", c.ink)
         UIManager.put("PasswordField.caretForeground", c.ink)
         UIManager.put("TextArea.background", c.bg)
         UIManager.put("TextArea.foreground", c.ink)
         UIManager.put("TextArea.caretForeground", c.ink)
-        UIManager.put("TextArea.font", body)
         UIManager.put("TextPane.background", c.bg)
         UIManager.put("TextPane.foreground", c.ink)
         UIManager.put("List.background", c.bg)
         UIManager.put("List.foreground", c.ink)
         UIManager.put("List.selectionBackground", c.priC)
         UIManager.put("List.selectionForeground", c.onPriC)
-        UIManager.put("List.font", body)
         UIManager.put("Table.background", c.bg)
         UIManager.put("Table.foreground", c.ink)
         UIManager.put("Table.gridColor", c.outv)
@@ -578,7 +594,6 @@ object PcTheme {
         UIManager.put("TabbedPane.background", c.surf2)
         UIManager.put("TabbedPane.foreground", c.ink)
         UIManager.put("TabbedPane.selected", c.surf)
-        UIManager.put("TabbedPane.font", display)
         UIManager.put("ScrollPane.background", c.surf)
         UIManager.put("Viewport.background", c.surf)
         UIManager.put("OptionPane.background", c.surf)
@@ -591,13 +606,15 @@ object PcTheme {
         UIManager.put("ToolTip.foreground", c.ink)
         UIManager.put("Separator.foreground", c.outv)
         UIManager.put("TitledBorder.titleColor", c.pri)
+        applyFontDefaults(PcUiFontScale.currentScale)
         return c
     }
 
-    /** Recolour an already-open window tree in place (live switch). */
+    /** Recolour an already-open window tree in place (live switch), preserving [PcUiFontScale.currentScale]. */
     fun applyTo(root: Component) {
         val c = colors
         fun walk(comp: Component) {
+            PcUiFontScale.ensureBaseSizeRecorded(comp)
             when (comp) {
                 is JTabbedPane -> { comp.background = c.surf2; comp.foreground = c.ink; comp.font = displayFont() }
                 is JButton -> { comp.background = c.surf2; comp.foreground = c.ink; comp.font = displayFont() }
@@ -610,13 +627,21 @@ object PcTheme {
                     comp.background = c.bg; comp.foreground = c.ink
                     comp.selectionBackground = c.priC; comp.selectionForeground = c.onPriC; comp.font = bodyFont()
                 }
-                is JLabel -> { comp.foreground = c.ink; if (comp.font != null) comp.font = bodyFont(comp.font.size) }
+                is JLabel -> {
+                    comp.foreground = c.ink
+                    val base = PcUiFontScale.ensureBaseSizeRecorded(comp)
+                    if (base != null) comp.font = bodyFont().deriveFont(base)
+                }
                 is JPanel -> { comp.background = c.surf; comp.foreground = c.ink }
                 else -> { runCatching { comp.background = c.surf; comp.foreground = c.ink } }
             }
             if (comp is Container) comp.components.forEach(::walk)
         }
         walk(root)
-        if (root is Container) root.repaint()
+        PcUiFontScale.applyToTree(root, PcUiFontScale.currentScale)
+        if (root is Container) {
+            root.revalidate()
+            root.repaint()
+        }
     }
 }

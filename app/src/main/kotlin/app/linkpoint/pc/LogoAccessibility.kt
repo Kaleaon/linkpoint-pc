@@ -9,9 +9,9 @@ import java.awt.Color
  * or crystal surface — no animated loader anywhere — so these are the
  * WinUI-consumable vectors: the WinUI shell implements the lockup from
  * them (see the Windows goal's hidden_files/mirror81-winui-logo-spec.md),
- * and --selftest pins them here. The bridge's TextScale stays capped at
- * 1.50× (AccessibilitySettings) — the 200% rule governs the WinUI lockup
- * only, never the bridge's chat text scaling.
+ * and --selftest pins them here. The bridge's TextScale now scales up to
+ * 2.00× (`TextScale.MAXIMUM`, 200% in AccessibilitySettings), matching
+ * Android's 200% text scaling parity across all windows and dialogs.
  */
 
 /**

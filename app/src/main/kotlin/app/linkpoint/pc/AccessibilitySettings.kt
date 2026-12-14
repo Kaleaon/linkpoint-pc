@@ -66,9 +66,10 @@ import kotlin.math.exp
 enum class TextScale(val key: String, val label: String, val multiplier: Float) {
     SYSTEM("system", "System", 1.0f),
     LARGE("large", "Large", 1.25f),
-    EXTRA_LARGE("extra_large", "Extra Large", 1.50f);
+    EXTRA_LARGE("extra_large", "Extra Large", 1.50f),
+    MAXIMUM("maximum", "200% (Maximum)", 2.0f);
 
-    /** Scaled size in points (spec §10 T2/T3: 16 pt → 20.0 / 24.0; 14 pt → 17.5 / 21.0; 12 pt → 15.0 / 18.0). */
+    /** Scaled size in points (spec §10 T2/T3: 16 pt → 20.0 / 24.0 / 32.0; 14 pt → 17.5 / 21.0 / 28.0; 12 pt → 15.0 / 18.0 / 24.0). */
     fun scaled(basePt: Float): Float = basePt * multiplier
 
     companion object {
@@ -321,8 +322,43 @@ const val SCREEN_READER_INFO_LINE: String =
 object PcUiFontScale {
     private const val BASE_SIZE_KEY = "linkpoint.baseFontSize"
 
+    /** Active UI text scale applied to all open and newly opened JFrames and JDialogs. */
+    @Volatile
+    var currentScale: TextScale = TextScale.SYSTEM
+        private set
+
+    /** The scale already baked into `UIManager` `FontUIResource` defaults by [PcTheme.applyFontDefaults]. */
+    @Volatile
+    internal var uiManagerScale: TextScale = TextScale.SYSTEM
+
+    private val globalListenerInstalled = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Update [currentScale] without walking windows (used before the first window opens). */
+    fun setCurrentScale(scale: TextScale) {
+        currentScale = scale
+    }
+
     /** The scaled size for [basePt] under [scale] (pure; selftest-pinned). */
     fun scaledSize(basePt: Float, scale: TextScale): Float = scale.scaled(basePt)
+
+    /**
+     * Record the component's unscaled 1.0x base font size in `linkpoint.baseFontSize`
+     * if not already stored, un-scaling `UIResource` fonts when `UIManager` already
+     * carries a scaled default so repeated scale or theme switches never compound.
+     */
+    fun ensureBaseSizeRecorded(c: java.awt.Component): Float? {
+        val font = c.font ?: return null
+        val jc = c as? javax.swing.JComponent
+        val existing = jc?.getClientProperty(BASE_SIZE_KEY) as? Float
+        if (existing != null) return existing
+        val base = if (font is javax.swing.plaf.UIResource && uiManagerScale.multiplier > 0f) {
+            font.size2D / uiManagerScale.multiplier
+        } else {
+            font.size2D
+        }
+        if (jc != null) jc.putClientProperty(BASE_SIZE_KEY, base)
+        return base
+    }
 
     /**
      * Apply [scale] to every font in the tree rooted at [root].
@@ -333,9 +369,7 @@ object PcUiFontScale {
         fun walk(c: java.awt.Component) {
             val font = c.font
             if (font != null) {
-                val jc = c as? javax.swing.JComponent
-                val base = (jc?.getClientProperty(BASE_SIZE_KEY) as? Float)
-                    ?: font.size2D.also { if (jc != null) jc.putClientProperty(BASE_SIZE_KEY, it) }
+                val base = ensureBaseSizeRecorded(c) ?: font.size2D
                 val target = scaledSize(base, scale)
                 if (kotlin.math.abs(target - font.size2D) > 0.01f) {
                     c.font = font.deriveFont(target)
@@ -346,5 +380,44 @@ object PcUiFontScale {
         }
         walk(root)
         return count
+    }
+
+    /**
+     * Install a process-wide AWT `WINDOW_OPENED` listener (idempotent) so every
+     * `JFrame` and `JDialog` opened anywhere in the app automatically applies
+     * [currentScale] and records its base font sizes.
+     */
+    fun installGlobalListener() {
+        if (!globalListenerInstalled.compareAndSet(false, true)) return
+        runCatching {
+            java.awt.Toolkit.getDefaultToolkit().addAWTEventListener({ event ->
+                val we = event as? java.awt.event.WindowEvent ?: return@addAWTEventListener
+                if (we.id == java.awt.event.WindowEvent.WINDOW_OPENED) {
+                    val win = we.window
+                    if (win is javax.swing.JFrame || win is javax.swing.JDialog) {
+                        applyToTree(win, currentScale)
+                    }
+                }
+            }, java.awt.AWTEvent.WINDOW_EVENT_MASK)
+        }
+    }
+
+    /**
+     * Set [currentScale], update `UIManager` font defaults via [PcTheme.applyFontDefaults],
+     * and re-apply [scale] across every top-level `JFrame` and `JDialog` in `Window.getWindows()`.
+     * Returns the total number of components scaled.
+     */
+    fun applyToAllWindows(scale: TextScale): Int {
+        currentScale = scale
+        PcTheme.applyFontDefaults(scale)
+        var total = 0
+        for (window in java.awt.Window.getWindows()) {
+            if (window is javax.swing.JFrame || window is javax.swing.JDialog) {
+                total += applyToTree(window, scale)
+                window.revalidate()
+                window.repaint()
+            }
+        }
+        return total
     }
 }

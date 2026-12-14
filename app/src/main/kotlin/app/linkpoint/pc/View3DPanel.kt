@@ -245,6 +245,18 @@ class View3DPanel(
      * delivers its keyReleased to this listener).
      */
     private val worldInput = PcWorldInputController()
+    private val stepPulses = PcMovementStepPulses()
+    @Volatile private var isFlying: Boolean = false
+    @Volatile private var alwaysRun: Boolean = false
+    @Volatile private var lastMergedTurnRate: Float = 0f
+
+    /**
+     * Discrete world-action callback for actions owned by the session window
+     * (`SIT_OR_STAND`, `TOGGLE_VOICE_MUTE`, `FOCUS_CHAT`, `TOGGLE_HUD`,
+     * `TOGGLE_MOUSELOOK`, `OPEN_QUICK_MENU`). `TOGGLE_FLY`, `TOGGLE_RUN`,
+     * and `RESET_CAMERA` are handled locally in this panel and also forwarded.
+     */
+    var onWorldAction: ((PcWorldAction) -> Unit)? = null
 
     /**
      * Movement preferences + virtual touch joystick (mirror cycle 338
@@ -548,7 +560,32 @@ class View3DPanel(
             camera.yaw = 0f; camera.pitch = 0.45f; camera.distance = 35f
             centreOnAvatar()
         }
+        worldInput.onAction = { action -> handleWorldAction(action) }
         installInput()
+    }
+
+    private fun handleWorldAction(action: PcWorldAction) {
+        when (action) {
+            PcWorldAction.TOGGLE_FLY -> {
+                isFlying = !isFlying
+                SwingUtilities.invokeLater {
+                    statusLabel.text = if (isFlying) "Flight enabled" else "Flight disabled"
+                    refreshCamCluster()
+                }
+            }
+            PcWorldAction.TOGGLE_RUN -> {
+                alwaysRun = !alwaysRun
+                SwingUtilities.invokeLater {
+                    statusLabel.text = if (alwaysRun) "Always run enabled" else "Always run disabled"
+                }
+            }
+            PcWorldAction.RESET_CAMERA -> {
+                camera.yaw = 0f; camera.pitch = 0.45f; camera.distance = 35f
+                centreOnAvatar()
+            }
+            else -> Unit
+        }
+        onWorldAction?.invoke(action)
     }
 
     private fun centreOnAvatar() {
@@ -671,7 +708,7 @@ class View3DPanel(
         val hudWorn = renderer.hudDisplay.selectedRootLocalId != null
         hudScaleRow.isVisible = camState.hudScaleVisible(hudWorn)
         hudScaleLabel.text = "HUD ${String.format(java.util.Locale.US, "%.2f", renderer.hudDisplay.scale)}×"
-        flyRow.isVisible = camState.flyVisible(isFlying = false)
+        flyRow.isVisible = camState.flyVisible(isFlying = isFlying)
     }
 
     /** One HUD-scale tap (mirror cycle 347, W7): ±[PcHudControls.HUD_SCALE_STEP], clamped [0.4, 1.9]. */
@@ -680,50 +717,120 @@ class View3DPanel(
         refreshCamCluster()
     }
 
-    /** One `setMovement` call from the joystick sink (the base's existing dispatch — no new wire protocol). */
+    /** One `setMovement` call from the keyboard/joystick movement sink (the base's existing dispatch — no new wire protocol). */
     private fun dispatchMovement(dispatch: PcJoystickMovement.Dispatch) {
         session.setMovement(
             forward = dispatch.forward,
             strafe = dispatch.strafe,
-            up = 0,
+            up = dispatch.up,
             yaw = dispatch.yaw,
-            fly = false,
+            fly = dispatch.fly,
             fast = dispatch.fast,
         )
-        // Mirror cycle 339, feed rules closed cycle 354: the same
-        // dispatch feeds the client-side AO locomotion (Android's
-        // session.locomotion, built in its setMovement — the base has
-        // no locomotion flow, so the bridge builds it here from the
-        // only avatar-movement source it has, via
-        // buildLocomotionSnapshot). Turn comes from the live stick
-        // rate, not the dispatch (which carries no turn) — at a
-        // NEUTRAL release the stick is already at rest, so the turn
-        // reads 0. isSeated rides the pending-sit latch
-        // (PcSeatedTracker); alwaysRun is false until the base
-        // setAlwaysRun verb lands (PcQuickPrefs blocked row).
         lastAoLocomotion = buildLocomotionSnapshot(
             forward = dispatch.forward,
             strafe = dispatch.strafe,
-            up = 0,
-            turn = PcJoystickMovement.turnDir(joystickState.turnRate),
-            isFlying = false,
+            up = dispatch.up,
+            turn = PcJoystickMovement.turnDir(lastMergedTurnRate),
+            isFlying = dispatch.fly,
             fast = dispatch.fast,
-            alwaysRun = false,
+            alwaysRun = alwaysRun,
             isSeated = seatedTracker.isSeated,
             isGroundSitting = false,
         )
         onAoEvaluate?.invoke(lastAoLocomotion)
     }
 
-    /** Feed the latest joystick state to the sink; called from the render loop alongside [applyKeys]. */
-    private fun applyJoystick(dtSeconds: Float) {
-        if (!joystickPanel.isVisible) return
+    /**
+     * Merge [worldInput] keyboard axes + [stepPulses] 160 ms tap pulses +
+     * optional on-screen [joystickState] into [joystickSink] and apply
+     * `Alt+arrow` orbit / `Ctrl+=`/`Ctrl+-` zoom camera axes.
+     */
+    private fun applyWorldMovement(dtSeconds: Float) {
+        // 1. Drain first-down movement pulses into PcMovementStepPulses so
+        //    rapid key taps between frames still produce a crisp 160 ms step.
+        for (pulse in worldInput.drainMovementPulses()) {
+            when (pulse) {
+                PcWorldAction.MOVE_FORWARD -> stepPulses.pulseForward(1)
+                PcWorldAction.MOVE_BACKWARD -> stepPulses.pulseForward(-1)
+                PcWorldAction.STRAFE_LEFT -> stepPulses.pulseStrafe(1)
+                PcWorldAction.STRAFE_RIGHT -> stepPulses.pulseStrafe(-1)
+                PcWorldAction.TURN_LEFT -> {
+                    stepPulses.pulseTurn(1)
+                    camera.orbit(PcJoystickMovement.TURN_PULSE_RAD, 0f)
+                }
+                PcWorldAction.TURN_RIGHT -> {
+                    stepPulses.pulseTurn(-1)
+                    camera.orbit(-PcJoystickMovement.TURN_PULSE_RAD, 0f)
+                }
+                PcWorldAction.JUMP_FLY_UP -> stepPulses.pulseVertical(1)
+                PcWorldAction.CROUCH_FLY_DOWN -> stepPulses.pulseVertical(-1)
+                else -> Unit
+            }
+        }
+
+        // 2. Apply keyboard camera axes (Alt+arrows orbit, Ctrl+= / Ctrl+- zoom).
+        val axes = worldInput.axes
+        if (kotlin.math.abs(axes.lookYaw) > 0.01f || kotlin.math.abs(axes.lookPitch) > 0.01f) {
+            camera.orbit(axes.lookYaw * 1.8f * dtSeconds, axes.lookPitch * 1.4f * dtSeconds)
+        }
+        if (kotlin.math.abs(axes.zoomDelta) > 0.01f) {
+            val zoomFactor = if (axes.zoomDelta > 0f) 1f / (1f + 1.5f * dtSeconds) else 1f + 1.5f * dtSeconds
+            camera.zoomBy(zoomFactor)
+        }
+
+        // 3. Merge keyboard axes + active step pulses + optional touch joystick.
+        val step = stepPulses.snapshot()
+        val stick = if (joystickPanel.isVisible) joystickState else PcTouchJoystickState.NEUTRAL
+        val kbForward = when {
+            axes.moveForward > 0.01f -> 1
+            axes.moveForward < -0.01f -> -1
+            else -> 0
+        }
+        val kbStrafe = when {
+            axes.moveStrafe > 0.01f -> 1
+            axes.moveStrafe < -0.01f -> -1
+            else -> 0
+        }
+        val kbUp = when {
+            axes.moveUp > 0.01f -> 1
+            axes.moveUp < -0.01f -> -1
+            else -> 0
+        }
+        val forwardDir = when {
+            kbForward != 0 -> kbForward
+            step.forward != 0 -> step.forward
+            else -> stick.forwardDir
+        }
+        val strafeDir = when {
+            kbStrafe != 0 -> kbStrafe
+            step.strafe != 0 -> step.strafe
+            else -> stick.strafeDir
+        }
+        val upDir = if (kbUp != 0) kbUp else step.up
+        val turnRate = when {
+            kotlin.math.abs(axes.turnYaw) > 0.01f -> axes.turnYaw
+            step.turn != 0 -> step.turn.toFloat()
+            else -> stick.turnRate
+        }
+        lastMergedTurnRate = turnRate
+        val hasInput = forwardDir != 0 || strafeDir != 0 || upDir != 0 ||
+            kotlin.math.abs(turnRate) > 0.01f || stick.active
+        val mergedState = PcTouchJoystickState(
+            forwardDir = forwardDir,
+            strafeDir = strafeDir,
+            turnRate = turnRate,
+            runDetent = stick.runDetent || alwaysRun,
+            active = hasInput,
+        )
         joystickSink.tick(
-            state = joystickState,
+            state = mergedState,
             dtSeconds = dtSeconds,
             bodyYaw = session.bodyYawRadians,
             onOrbitCamera = { deltaYaw -> camera.orbit(deltaYaw, 0f) },
             onDispatch = { dispatch -> dispatchMovement(dispatch) },
+            up = upDir,
+            fly = isFlying,
         )
     }
 
@@ -933,15 +1040,9 @@ class View3DPanel(
         }
         canvas.addKeyListener(object : KeyAdapter() {
             override fun keyPressed(e: KeyEvent) {
-                // AWT delivers a keyPressed per auto-repeat with no
-                // repeat flag — a code already in the pressed set is
-                // a repeat (cycle 346, W2). The controller needs the
-                // flag so a held key's repeats never re-emit a tap
-                // pulse; the pressed set itself stays the camera's
-                // live path (applyKeys) and is untouched.
                 val repeat = e.keyCode in pressedKeys
                 pressedKeys += e.keyCode
-                worldInput.dispatchKeyDirect(
+                val consumed = worldInput.dispatchKeyDirect(
                     e.keyCode,
                     down = true,
                     shift = e.isShiftDown,
@@ -949,17 +1050,19 @@ class View3DPanel(
                     alt = e.isAltDown,
                     repeat = repeat,
                 )
+                if (consumed) e.consume()
             }
 
             override fun keyReleased(e: KeyEvent) {
                 pressedKeys -= e.keyCode
-                worldInput.dispatchKeyDirect(
+                val consumed = worldInput.dispatchKeyDirect(
                     e.keyCode,
                     down = false,
                     shift = e.isShiftDown,
                     ctrl = e.isControlDown,
                     alt = e.isAltDown,
                 )
+                if (consumed) e.consume()
             }
         })
         canvas.addFocusListener(object : FocusAdapter() {
@@ -970,28 +1073,15 @@ class View3DPanel(
             }
 
             override fun focusLost(e: FocusEvent) {
-                // Losing viewport focus clears held keys at once — a
-                // key held across the focus loss never sticks, and the
-                // movement set is cleared with it (a key released
-                // while unfocused never delivers its keyReleased).
+                // Losing viewport focus clears held keys and step pulses at once
+                // and emits a NEUTRAL movement dispatch so movement never sticks.
                 worldInput.viewportFocused = false
                 pressedKeys.clear()
+                stepPulses.cancelAll()
+                lastMergedTurnRate = 0f
+                joystickSink.release(onDispatch = { dispatch -> dispatchMovement(dispatch) }, fly = isFlying)
             }
         })
-    }
-
-    /** Apply held movement keys; called from the render loop so motion is smooth. */
-    private fun applyKeys(dtSeconds: Float) {
-        if (pressedKeys.isEmpty()) return
-        val speed = (if (pressedKeys.contains(KeyEvent.VK_SHIFT)) 30f else 10f) * dtSeconds
-        var f = 0f; var r = 0f; var u = 0f
-        if (pressedKeys.contains(KeyEvent.VK_W) || pressedKeys.contains(KeyEvent.VK_UP)) f += speed
-        if (pressedKeys.contains(KeyEvent.VK_S) || pressedKeys.contains(KeyEvent.VK_DOWN)) f -= speed
-        if (pressedKeys.contains(KeyEvent.VK_D) || pressedKeys.contains(KeyEvent.VK_RIGHT)) r += speed
-        if (pressedKeys.contains(KeyEvent.VK_A) || pressedKeys.contains(KeyEvent.VK_LEFT)) r -= speed
-        if (pressedKeys.contains(KeyEvent.VK_R) || pressedKeys.contains(KeyEvent.VK_PAGE_UP)) u += speed
-        if (pressedKeys.contains(KeyEvent.VK_F) || pressedKeys.contains(KeyEvent.VK_PAGE_DOWN)) u -= speed
-        if (f != 0f || r != 0f || u != 0f) camera.move(f, r, u)
     }
 
     fun start() {
@@ -1010,8 +1100,7 @@ class View3DPanel(
                 last = now
                 if (canvas.isDisplayable && canvas.isShowing) {
                     if (!centredOnAvatar) centreOnAvatar()
-                    applyKeys(dt)
-                    applyJoystick(dt)
+                    applyWorldMovement(dt)
                     try {
                         canvas.render()
                         glSurfaceCreated = true
@@ -1071,11 +1160,13 @@ class View3DPanel(
     fun stop() {
         running = false
         worldInput.worldActive = false
-        // Mirror cycle 338: a joystick press held across logout
+        stepPulses.cancelAll()
+        lastMergedTurnRate = 0f
+        // Mirror cycle 338: a joystick or keyboard movement held across logout
         // releases with one NEUTRAL dispatch, never a stuck walk.
         joystickPanel.release()
         joystickState = PcTouchJoystickState.NEUTRAL
-        joystickSink.release { dispatch -> dispatchMovement(dispatch) }
+        joystickSink.release(onDispatch = { dispatch -> dispatchMovement(dispatch) }, fly = false)
         val thread = renderThread
         renderThread = null
         if (thread != null) {

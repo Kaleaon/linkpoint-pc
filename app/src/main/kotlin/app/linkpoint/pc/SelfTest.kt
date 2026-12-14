@@ -5080,6 +5080,39 @@ object SelfTest {
                 PcTouchJoystickPanel.MAX_RADIUS_FRACTION == 0.34f &&
                     PcTouchJoystickPanel.OUTER_RADIUS_FRACTION == 0.46f &&
                     PcTouchJoystickPanel.KNOB_RADIUS_FRACTION == 0.40f)
+            // Keyboard + vertical/fly sink extensions: focusable pad, arrow keys + Shift run detent, up/fly dispatch.
+            check("input world: PcTouchJoystickPanel is focusable and handles arrow keys + Shift run detent",
+                run {
+                    val kbPanel = PcTouchJoystickPanel(PcJoystickHorizontalMode.TURN)
+                    kbPanel.setSize(136, 136)
+                    val focusable = kbPanel.isFocusable
+                    val walkHandled = kbPanel.handleKey(KeyEvent.VK_UP, down = true, shiftDown = false)
+                    val walkState = kbPanel.state
+                    val runHandled = kbPanel.handleKey(KeyEvent.VK_SHIFT, down = true, shiftDown = true)
+                    val runState = kbPanel.state
+                    kbPanel.handleKey(KeyEvent.VK_UP, down = false, shiftDown = false)
+                    val released = kbPanel.state == PcTouchJoystickState.NEUTRAL
+                    focusable && walkHandled && walkState.forwardDir == 1 && !walkState.runDetent &&
+                        runHandled && runState.forwardDir == 1 && runState.runDetent && released
+                })
+            check("input world: PcJoystickMovementSink dispatches vertical (up) and fly flags and preserves fly on release",
+                run {
+                    var tNow = 2000L
+                    val out = ArrayList<PcJoystickMovement.Dispatch>()
+                    val flySink = PcJoystickMovementSink(nowMs = { tNow })
+                    // Toggling fly while idle dispatches neutral with fly=true.
+                    flySink.tick(PcTouchJoystickState.NEUTRAL, 0.016f, 0.5f, {}, { out += it }, up = 0, fly = true)
+                    val flyIdleOk = out.size == 1 && out[0] == PcJoystickMovement.Dispatch(0, 0, 0.5f, false, up = 0, fly = true)
+                    // Pressing jump/fly-up dispatches up=1, fly=true.
+                    tNow = 2016L
+                    flySink.tick(PcTouchJoystickState.NEUTRAL, 0.016f, 0.5f, {}, { out += it }, up = 1, fly = true)
+                    val flyUpOk = out.size == 2 && out[1] == PcJoystickMovement.Dispatch(0, 0, 0.5f, false, up = 1, fly = true)
+                    // Releasing up dispatches neutral with fly=true preserved.
+                    tNow = 2032L
+                    flySink.tick(PcTouchJoystickState.NEUTRAL, 0.016f, 0.5f, {}, { out += it }, up = 0, fly = true)
+                    val hoverOk = out.size == 3 && out[2] == PcJoystickMovement.Dispatch(0, 0, 0.5f, false, up = 0, fly = true) && !flySink.engaged
+                    flyIdleOk && flyUpOk && hoverOk
+                })
         }
         fun runMirrorCycle346DispatchChecks() {
             // ---- WorldScreen dispatch rework, W1–W4 (Android a60b1d1c → d7557524, WorldScreen.kt + WorldInput.kt) ----
@@ -7458,7 +7491,7 @@ object SelfTest {
             // Channel derivation (Android ViewerHost :503–511 + :540–548), pure — no session needed.
             val groupId = Uuid.fromString("33333333-3333-3333-3333-333333333333")
             val aliceId = Uuid.fromString("11111111-1111-1111-1111-111111111111")
-            val noName: (Uuid) -> String? = { null }
+            val noName: (Uuid?) -> String? = { null }
             check("chatlog c340: local + object IM map to the local channel, system maps to nothing",
                 pcChatLogChannel(
                     ChatEntry(1, ChatKind.LOCAL, aliceId, "Alice", "hi", 1, null, false, 1_000),
@@ -22004,21 +22037,49 @@ object SelfTest {
             })
 
         // Whole-UI font scaling.
-        p2("font scale: scaledSize follows TextScale; applyToTree scales a tree and SYSTEM restores originals exactly (no compounding)",
+        p2("font scale: scaledSize follows TextScale (up to 200% MAXIMUM); applyToTree and PcTheme preserve scale with no compounding",
             run {
                 PcUiFontScale.scaledSize(12f, TextScale.LARGE) == 15f &&
                     PcUiFontScale.scaledSize(12f, TextScale.SYSTEM) == 12f &&
+                    PcUiFontScale.scaledSize(16f, TextScale.MAXIMUM) == 32f &&
+                    TextScale.fromKey("maximum") == TextScale.MAXIMUM &&
+                    TextScale.MAXIMUM.label == "200% (Maximum)" &&
                     run {
-                        val panel = JPanel()
-                        val label = JLabel("x")
-                        label.font = label.font.deriveFont(12f)
-                        panel.add(label)
-                        PcUiFontScale.applyToTree(panel, TextScale.EXTRA_LARGE)
-                        val big = kotlin.math.abs(label.font.size2D - 18f) < 0.01f
-                        PcUiFontScale.applyToTree(panel, TextScale.EXTRA_LARGE)
-                        val noCompound = kotlin.math.abs(label.font.size2D - 18f) < 0.01f
-                        PcUiFontScale.applyToTree(panel, TextScale.SYSTEM)
-                        big && noCompound && kotlin.math.abs(label.font.size2D - 12f) < 0.01f
+                        val prevScale = PcUiFontScale.currentScale
+                        val prevLayout = PcTheme.layout.key
+                        val prevPalette = PcTheme.palette.key
+                        try {
+                            val panel = JPanel()
+                            val label = JLabel("x")
+                            label.font = label.font.deriveFont(12f)
+                            val button = javax.swing.JButton("ok")
+                            button.font = button.font.deriveFont(13f)
+                            panel.add(label)
+                            panel.add(button)
+                            PcUiFontScale.applyToTree(panel, TextScale.EXTRA_LARGE)
+                            val big = kotlin.math.abs(label.font.size2D - 18f) < 0.01f
+                            PcUiFontScale.applyToTree(panel, TextScale.EXTRA_LARGE)
+                            val noCompound = kotlin.math.abs(label.font.size2D - 18f) < 0.01f
+                            PcUiFontScale.setCurrentScale(TextScale.MAXIMUM)
+                            PcTheme.apply("paper", "lcars")
+                            PcTheme.applyTo(panel)
+                            val maxAfterTheme = kotlin.math.abs(label.font.size2D - 24f) < 0.01f &&
+                                kotlin.math.abs(button.font.size2D - 26f) < 0.01f
+                            // Newly constructed UIResource-font component under 200% UIManager defaults must not compound.
+                            val fresh = JLabel("fresh")
+                            PcUiFontScale.applyToTree(fresh, TextScale.MAXIMUM)
+                            val freshNoCompound = kotlin.math.abs(fresh.font.size2D - 26f) < 0.01f
+                            PcUiFontScale.setCurrentScale(TextScale.SYSTEM)
+                            PcTheme.apply(prevPalette, prevLayout)
+                            PcUiFontScale.applyToTree(panel, TextScale.SYSTEM)
+                            PcUiFontScale.applyToTree(fresh, TextScale.SYSTEM)
+                            val restored = kotlin.math.abs(label.font.size2D - 12f) < 0.01f &&
+                                kotlin.math.abs(fresh.font.size2D - 13f) < 0.01f
+                            big && noCompound && maxAfterTheme && freshNoCompound && restored
+                        } finally {
+                            PcUiFontScale.setCurrentScale(prevScale)
+                            PcTheme.apply(prevPalette, prevLayout)
+                        }
                     }
             })
 
@@ -22441,7 +22502,7 @@ object SelfTest {
                 val placements = PcLayoutPacks.ALL.map { w.chromePlacementFor(it) }
                 val synthetic = PcLayoutPack(
                     "synthetic", "Synthetic", "test pack", PcNavChrome.TOP_PIVOT,
-                    0, 0, 0, 0, false, false, "SansSerif", "SansSerif", 12, 0f,
+                    0, 0, 0, 0f, false, false, "SansSerif", "SansSerif", 12, 0f,
                 )
                 placements.toSet().size == PcNavChrome.entries.size &&
                     placements.toSet() == PcNavChrome.entries.toSet() &&

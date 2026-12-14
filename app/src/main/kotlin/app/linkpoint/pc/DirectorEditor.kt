@@ -21,10 +21,16 @@ import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Frame
 import java.awt.Graphics
+import java.awt.event.ActionEvent
+import java.awt.event.FocusAdapter
+import java.awt.event.FocusEvent
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
+import javax.swing.AbstractAction
 import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JCheckBox
@@ -562,8 +568,11 @@ class DirectorEditorDialog(
         scrubTo(kf.timeSeconds)
     }
 
+    private var scrubTimeSeconds: Double = 0.0
+
     private fun scrubTo(timeSeconds: Double) {
-        val ok = runCatching { session.scrubDirectorTo(timeSeconds) }.getOrDefault(false)
+        scrubTimeSeconds = timeSeconds.coerceIn(0.0, doc.totalDuration().coerceAtLeast(1.0))
+        val ok = runCatching { session.scrubDirectorTo(scrubTimeSeconds) }.getOrDefault(false)
         if (ok) {
             runCatching { session.cameraState.value }.onSuccess { onCameraApplied(it) }
             syncLiveViewFromSession()
@@ -780,10 +789,80 @@ class DirectorEditorDialog(
         dispose()
     }
 
-    /** The timeline strip (spec §4): fixed-fit in v1 — the whole track is visible; keyframe markers, playhead, click/drag/double-click. */
+    /** The timeline strip (spec §4): fixed-fit in v1 — the whole track is visible; keyframe markers, playhead, click/drag/double-click + keyboard scrub/step/nudge. */
     private inner class TimelineStrip : JPanel() {
         init {
             preferredSize = Dimension(680, 64)
+            isFocusable = true
+            focusTraversalKeysEnabled = false
+            getAccessibleContext().accessibleName = "Director timeline strip"
+            toolTipText = "Click or drag to scrub; Left/Right arrows scrub time, Tab steps keyframes, Shift+Left/Right nudges selected keyframe timing"
+            addFocusListener(object : FocusAdapter() {
+                override fun focusGained(e: FocusEvent) = repaint()
+                override fun focusLost(e: FocusEvent) = repaint()
+            })
+            fun scrubBy(deltaSeconds: Double) {
+                val total = doc.totalDuration().coerceAtLeast(1.0)
+                val target = (scrubTimeSeconds + deltaSeconds).coerceIn(0.0, total)
+                scrubTo(target)
+                repaint()
+            }
+            fun nudgeSelected(deltaSeconds: Double) {
+                val kf = selectedKeyframe() ?: return
+                val idx = doc.keyframes.indexOfFirst { it.id == kf.id }
+                if (idx < 0) return
+                history.push(doc)
+                val nextTime = (kf.timeSeconds + deltaSeconds).coerceAtLeast(0.0)
+                doc = doc.withKeyframeTime(idx, nextTime)
+                dirty = true
+                publish()
+                refreshFromDoc()
+            }
+            fun stepKeyframe(forward: Boolean) {
+                val kfs = doc.keyframes
+                if (kfs.isEmpty()) {
+                    if (forward) transferFocus() else transferFocusBackward()
+                    return
+                }
+                val currentIdx = kfs.indexOfFirst { it.id == selectedKeyframeId }
+                val nextIdx = when {
+                    currentIdx < 0 -> if (forward) 0 else kfs.lastIndex
+                    forward -> currentIdx + 1
+                    else -> currentIdx - 1
+                }
+                if (nextIdx !in kfs.indices) {
+                    if (forward) transferFocus() else transferFocusBackward()
+                    return
+                }
+                val kf = kfs[nextIdx]
+                selectedKeyframeId = kf.id
+                scrubTimeSeconds = kf.timeSeconds
+                refreshFromDoc()
+            }
+            inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_LEFT, 0), "director-scrub-left")
+            inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_RIGHT, 0), "director-scrub-right")
+            inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_LEFT, InputEvent.SHIFT_DOWN_MASK), "director-nudge-left")
+            inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_RIGHT, InputEvent.SHIFT_DOWN_MASK), "director-nudge-right")
+            inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_TAB, 0), "director-step-next")
+            inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_TAB, InputEvent.SHIFT_DOWN_MASK), "director-step-prev")
+            actionMap.put("director-scrub-left", object : AbstractAction() {
+                override fun actionPerformed(e: ActionEvent) = scrubBy(-0.25)
+            })
+            actionMap.put("director-scrub-right", object : AbstractAction() {
+                override fun actionPerformed(e: ActionEvent) = scrubBy(0.25)
+            })
+            actionMap.put("director-nudge-left", object : AbstractAction() {
+                override fun actionPerformed(e: ActionEvent) = nudgeSelected(-0.1)
+            })
+            actionMap.put("director-nudge-right", object : AbstractAction() {
+                override fun actionPerformed(e: ActionEvent) = nudgeSelected(0.1)
+            })
+            actionMap.put("director-step-next", object : AbstractAction() {
+                override fun actionPerformed(e: ActionEvent) = stepKeyframe(forward = true)
+            })
+            actionMap.put("director-step-prev", object : AbstractAction() {
+                override fun actionPerformed(e: ActionEvent) = stepKeyframe(forward = false)
+            })
             addMouseListener(object : MouseAdapter() {
                 override fun mouseClicked(e: MouseEvent) {
                     if (e.clickCount == 2) {
@@ -801,6 +880,7 @@ class DirectorEditorDialog(
                 }
 
                 override fun mousePressed(e: MouseEvent) {
+                    requestFocusInWindow()
                     dragKeyframe = nearestKeyframe(e.x)
                     if (dragKeyframe != null) history.push(doc)
                 }

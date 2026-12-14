@@ -12,8 +12,11 @@ import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Dimension
 import java.awt.FlowLayout
+import java.awt.event.ActionEvent
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import javax.swing.AbstractAction
 import javax.swing.DefaultListCellRenderer
 import javax.swing.DefaultListModel
 import javax.swing.JButton
@@ -25,6 +28,7 @@ import javax.swing.JScrollPane
 import javax.swing.JSplitPane
 import javax.swing.JTextField
 import javax.swing.JTree
+import javax.swing.KeyStroke
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
 import javax.swing.event.DocumentEvent
@@ -371,7 +375,8 @@ class InventoryPanel(
     // Http; without it, double-clicking a texture reports so honestly.
     private val unpackHost = PcUnpackHost(panelScope, PcUnpackSessionAdapter(session))
     private val textureFetcher: TextureFetcher? =
-        http?.let { TextureFetcher(it, panelScope) { session.capabilities.value["GetTexture"] } }
+        http?.let { TextureFetcher(it, panelScope, capability = { session.capabilities.value["GetTexture"] }) }
+    private val previewButton = JButton("Preview")
     private val unpackButton = JButton("Unpack Box")
     private val unpackBannerLabel = JLabel(" ")
     private val unpackDismissButton = JButton("Dismiss")
@@ -462,20 +467,24 @@ class InventoryPanel(
         itemList.addMouseListener(object : MouseAdapter() {
             override fun mouseClicked(e: MouseEvent) {
                 if (e.clickCount != 2) return
-                val item = itemList.selectedValue ?: return
-                when (PcInventoryActionLogic.primaryTapDecision(item)) {
-                    PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_TEXTURE_PREVIEW ->
-                        openTexturePreview(item)
-                    PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_NOTECARD_READER ->
-                        reportStatus(
-                            "Notecard reading is not in the bridge yet — the editor model " +
-                                "landed in cycle 342; the reader + save need the base " +
-                                "notecard surface.",
-                        )
-                    PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_LANDMARK_TELEPORT_CONFIRM ->
-                        reportStatus("Landmark teleport confirm is not wired in the bridge yet.")
-                    PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_ACTION_SHEET -> Unit
+                activateSelectedItem()
+            }
+        })
+        itemList.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "inventory-clear-item-selection")
+        itemList.actionMap.put("inventory-clear-item-selection", object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent) {
+                if (itemList.selectedIndex >= 0) {
+                    itemList.clearSelection()
+                    updateDetailLabel()
+                    updateButtons()
                 }
+                folderTree.requestFocusInWindow()
+            }
+        })
+        itemList.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "inventory-activate-item")
+        itemList.actionMap.put("inventory-activate-item", object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent) {
+                activateSelectedItem()
             }
         })
 
@@ -493,6 +502,7 @@ class InventoryPanel(
         actions.add(copyItemButton)
         actions.add(deleteButton)
         actions.add(favouriteButton)
+        actions.add(previewButton)
         actions.add(unpackButton)
         val south = JPanel(BorderLayout())
         south.add(unpackBanner, BorderLayout.NORTH)
@@ -552,6 +562,7 @@ class InventoryPanel(
         moveButton.addActionListener { onMove() }
         copyItemButton.addActionListener { onCopyItem() }
         deleteButton.addActionListener { onDelete() }
+        previewButton.addActionListener { activateSelectedItem() }
         unpackButton.addActionListener { onUnpackBox() }
         unpackDismissButton.addActionListener { unpackHost.dismiss() }
         favouriteButton.addActionListener {
@@ -714,7 +725,26 @@ class InventoryPanel(
         moveButton.isEnabled = hasFolders && (item != null || (folderId != null && !isRoot))
         copyItemButton.isEnabled = hasFolders && item != null
         deleteButton.isEnabled = item != null || (folderId != null && !isRoot)
+        previewButton.isEnabled = item != null &&
+            PcInventoryActionLogic.primaryTapDecision(item) != PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_ACTION_SHEET
         unpackButton.isEnabled = item != null && PcInventoryActionLogic.isUnpackable(item)
+    }
+
+    private fun activateSelectedItem() {
+        val item = itemList.selectedValue ?: return
+        when (PcInventoryActionLogic.primaryTapDecision(item)) {
+            PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_TEXTURE_PREVIEW ->
+                openTexturePreview(item)
+            PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_NOTECARD_READER ->
+                reportStatus(
+                    "Notecard reading is not in the bridge yet — the editor model " +
+                        "landed in cycle 342; the reader + save need the base " +
+                        "notecard surface.",
+                )
+            PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_LANDMARK_TELEPORT_CONFIRM ->
+                reportStatus("Landmark teleport confirm is not wired in the bridge yet.")
+            PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_ACTION_SHEET -> Unit
+        }
     }
 
     /** Mirror cycle 342: Android's InventoryUnpackStatusBanner as a Swing strip. */
