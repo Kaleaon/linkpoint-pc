@@ -5778,32 +5778,31 @@ object SelfTest {
             check("appearance c350: live card — LCARS border coerces 0 to 1.0; light palette (aero) reads Daylight",
                 PcAppearancePicker.liveDesignPreviewCard(PcLayoutPacks.LCARS, PcPalettes.byKey("ink"), colors350, false).border.widthPx == 1f &&
                     PcAppearancePicker.liveDesignPreviewCard(PcLayoutPacks.POLISHED, PcPalettes.byKey("aero"), colors350, false).statusBadgeText == "Daylight")
-            // Featured combos: the eleven Android entries, verbatim, in order
-            // (Android list order at fe51689d, minus metro_zune_hd — its
-            // palette is not in this tree; 853f4c00 reordered the 6 a60b1d1c
-            // combos, liquid_glass_light first).
-            check("appearance c350: FEATURED_COMBOS — 11 entries, ids/labels/layoutKeys/paletteKeys verbatim in Android order",
+            // Featured combos: all 12 Android entries, verbatim, in order
+            // (including restored metro_zune_hd at index 3).
+            check("appearance c350: FEATURED_COMBOS — 12 entries, ids/labels/layoutKeys/paletteKeys verbatim in Android order",
                 PcAppearancePicker.FEATURED_COMBOS.map { it.id } == listOf(
-                    "liquid_glass_light", "pipboy_3000", "mojave_amber",
+                    "liquid_glass_light", "pipboy_3000", "mojave_amber", "metro_zune_hd",
                     "winamp_classic_combo", "win95_desktop", "frutiger_aero_glass",
                     "psp_xmb_wave", "mac_aqua_gel", "stargate_atlantis",
                     "m3_expressive_dark", "lcars_tng",
                 ) &&
                     PcAppearancePicker.FEATURED_COMBOS.map { it.label } == listOf(
-                        "Liquid Glass", "Pip-Boy 3000", "Mojave Amber",
+                        "Liquid Glass", "Pip-Boy 3000", "Mojave Amber", "Metro Zune HD",
                         "Winamp 2.x", "Windows 95", "Frutiger Aero", "PSP XMB", "Mac OS Aqua",
                         "Stargate Atlantis", "M3 Expressive", "LCARS TNG",
                     ) &&
                     PcAppearancePicker.FEATURED_COMBOS.map { it.layoutKey } == listOf(
-                        "liquid_glass", "pipboy", "pipboy",
+                        "liquid_glass", "pipboy", "pipboy", "metro",
                         "winamp", "win95", "frutiger_aero", "psp_xmb", "mac_aqua",
                         "stargate", "m3_expressive", "lcars",
                     ) &&
                     PcAppearancePicker.FEATURED_COMBOS.map { it.paletteKey } == listOf(
-                        "liquid_glass", "pipboy_green", "pipboy_amber",
+                        "liquid_glass", "pipboy_green", "pipboy_amber", "metro_zune",
                         "winamp_classic", "win95_classic", "aero_aurora", "xmb_wave", "aqua_pinstripe",
                         "stargate_atlantis", "material_design_dark", "lcars_tng",
                     ) &&
+                    PcAppearancePicker.featuredComboById("metro_zune_hd")?.paletteKey == "metro_zune" &&
                     PcAppearancePicker.featuredComboById("lcars_tng")?.paletteKey == "lcars_tng" &&
                     PcAppearancePicker.featuredComboById("mac_aqua_gel")?.paletteKey == "aqua_pinstripe" &&
                     PcAppearancePicker.featuredComboById("nope") == null)
@@ -5836,8 +5835,8 @@ object SelfTest {
                             it.border.widthPx == 1f && it.border.color == colors350.outv &&
                             !it.labelBold && it.labelColor == colors350.ink
                     })
-            // Featured chip swatches: bg/pri/sec of the combo palette, exact for the two resolvable combos; the other four report unresolved.
-            check("appearance c350: combo chip swatches — pipboy_green (040D06/20FF6B/38E89A) + pipboy_amber exact; all 11 palettes resolved since cycle 370 (G350-1 closed, classic-app keys this cycle)",
+            // Featured chip swatches: bg/pri/sec of the combo palette, exact for all 12 resolvable combos.
+            check("appearance c350: combo chip swatches — all 12 palettes resolved including metro_zune_hd",
                 PcAppearancePicker.featuredComboChip(
                     PcAppearancePicker.FEATURED_COMBOS[1], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                 ).let {
@@ -5856,7 +5855,12 @@ object SelfTest {
                         )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[8], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[3], "metro", "metro_zune", PcLayoutPacks.METRO, colors350,
+                    ).let {
+                        it.selected && it.paletteResolved && it.palette.key == "metro_zune"
+                    } &&
+                    PcAppearancePicker.featuredComboChip(
+                        PcAppearancePicker.FEATURED_COMBOS[9], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "stargate_atlantis" &&
                             it.swatches == listOf(
@@ -5874,7 +5878,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[9], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[10], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "material_design_dark" &&
                             it.swatches == listOf(
@@ -5883,7 +5887,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[10], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[11], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "lcars_tng" &&
                             it.swatches == listOf(
@@ -5892,7 +5896,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[3], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[4], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "winamp_classic" &&
                             it.swatches == listOf(
@@ -5901,7 +5905,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[4], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[5], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "win95_classic" &&
                             it.swatches == listOf(
@@ -5910,7 +5914,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[5], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[6], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "aero_aurora" &&
                             it.swatches == listOf(
@@ -5919,7 +5923,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[6], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[7], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "xmb_wave" &&
                             it.swatches == listOf(
@@ -5928,7 +5932,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[7], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[8], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "aqua_pinstripe" &&
                             it.swatches == listOf(
@@ -5938,12 +5942,12 @@ object SelfTest {
                     } &&
                     PcAppearancePicker.FEATURED_COMBOS.count {
                         PcAppearancePicker.featuredComboChip(it, "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350).paletteResolved
-                    } == 11)
+                    } == 12)
             // Layout-pack section: title carries the pack count, subtitle the colour-preset count; CRT switch only for PIP_BOY, glass switch only for glass-capable packs.
-            check("appearance c350: layout-pack section — title \"Layout Pack (15)\", subtitle names 43 colour presets, CRT switch PIP_BOY-only, glass switch glass-capable-only",
+            check("appearance c350: layout-pack section — title \"Layout Pack (17)\", subtitle names 56 colour presets, CRT switch PIP_BOY-only, glass switch glass-capable-only",
                 PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.POLISHED, colors350, true).let {
-                    it.title == "Layout Pack (15)" &&
-                        it.subtitle.contains("43 colour presets") && !it.crtSwitchVisible && it.crtSwitch == null &&
+                    it.title == "Layout Pack (17)" &&
+                        it.subtitle.contains("56 colour presets") && !it.crtSwitchVisible && it.crtSwitch == null &&
                         // POLISHED is BOTTOM_DOCK, which supports glass — its switch is present.
                         it.glassSwitchVisible && it.glassSwitch != null && it.glassSwitch!!.checked
                 } &&
@@ -7236,14 +7240,14 @@ object SelfTest {
             // TERMINAL_NEON, aero_aurora CONSOLE_AMBER, xmb_wave
             // METAL_JEWEL, win95_classic + aqua_pinstripe DAYLIGHT).
             val colors355 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
-            check("palette c355: 43 palettes × 15 packs = 645 combos",
-                PcPalettes.ALL.size == 43 && PcLayoutPacks.ALL.size == 15 &&
-                    PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 645)
+            check("palette c355: 56 palettes × 17 packs = 952 combos",
+                PcPalettes.ALL.size == 56 && PcLayoutPacks.ALL.size == 17 &&
+                    PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 952)
             check("palette c355: the 4 land in Android list order (solarpunk, lcars_tng, stargate_atlantis, material_design_dark, liquid_glass, pipboy_green)",
                 PcPalettes.ALL.map { it.key }.let {
-                    it.indexOf("solarpunk") == 23 && it.indexOf("lcars_tng") == 24 &&
-                        it.indexOf("stargate_atlantis") == 25 && it.indexOf("material_design_dark") == 26 &&
-                        it.indexOf("liquid_glass") == 27 && it.indexOf("pipboy_green") == 28
+                    it.indexOf("solarpunk") == 23 && it.indexOf("lcars_tng") == 26 &&
+                        it.indexOf("stargate_atlantis") == 29 && it.indexOf("material_design_dark") == 32 &&
+                        it.indexOf("liquid_glass") == 33 && it.indexOf("pipboy_green") == 35
                 })
             check("palette c355: lcars_tng tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("lcars_tng").let {
@@ -7277,11 +7281,11 @@ object SelfTest {
                         it.raw("sec") == 0xFF564ADE && it.raw("sec2") == 0xFF008198 && it.raw("err") == 0xFFD9142A &&
                         it.raw("sky1") == 0xFFE4EEFE && it.raw("gnd2") == 0xFFE5E5EA && it.c.size == 23
                 })
-            check("palette c355: families partition 12/10/11/10 (material_design_dark TERMINAL_NEON, lcars_tng + stargate_atlantis CONSOLE_AMBER, liquid_glass DAYLIGHT; cycle 370: winamp_classic TERMINAL_NEON, aero_aurora CONSOLE_AMBER, xmb_wave METAL_JEWEL, win95_classic + aqua_pinstripe DAYLIGHT)",
-                PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 12 &&
-                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.CONSOLE_AMBER).size == 10 &&
-                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.METAL_JEWEL).size == 11 &&
-                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).size == 10 &&
+            check("palette c355: families partition 17/13/13/13 across all 56 palettes",
+                PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 17 &&
+                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.CONSOLE_AMBER).size == 13 &&
+                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.METAL_JEWEL).size == 13 &&
+                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).size == 13 &&
                     PcPalettes.byKey("material_design_dark").family() == PcPaletteFamily.TERMINAL_NEON &&
                     PcPalettes.byKey("lcars_tng").family() == PcPaletteFamily.CONSOLE_AMBER &&
                     PcPalettes.byKey("stargate_atlantis").family() == PcPaletteFamily.CONSOLE_AMBER &&
@@ -7293,12 +7297,12 @@ object SelfTest {
                     PcPalettes.byKey("aqua_pinstripe").family() == PcPaletteFamily.DAYLIGHT &&
                     PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).map { it.key }.contains("material_design_dark") &&
                     PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).map { it.key }.contains("liquid_glass"))
-            check("palette c355: all 11 featured combos resolve (G350-1 closed) with exact bg/pri/sec swatches for the 4 new ones",
+            check("palette c355: all 12 featured combos resolve with exact bg/pri/sec swatches",
                 PcAppearancePicker.FEATURED_COMBOS.count {
                     PcAppearancePicker.featuredComboChip(it, "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors355).paletteResolved
-                } == 11 &&
+                } == 12 &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[8], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355,
+                        PcAppearancePicker.FEATURED_COMBOS[9], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355,
                     ).let {
                         it.selected && it.palette.key == "stargate_atlantis" &&
                             it.swatches == listOf(
@@ -7307,7 +7311,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[10], "lcars", "lcars_tng", PcLayoutPacks.LCARS, colors355,
+                        PcAppearancePicker.FEATURED_COMBOS[11], "lcars", "lcars_tng", PcLayoutPacks.LCARS, colors355,
                     ).let {
                         it.selected && it.palette.key == "lcars_tng" &&
                             it.swatches == listOf(
@@ -7315,16 +7319,9 @@ object SelfTest {
                                 java.awt.Color(0xCC, 0x99, 0xCC),
                             )
                     })
-            // FORWARD/BACK + STALE-STICK + V-910.1: this cycle changes style data only —
-            // no key path, no dispatch, no movement state, no chat-bar geometry — so
-            // W/S + arrows still move only the orbit camera (cycle-346 decision stands),
-            // the combo apply stays covered by the cycle-346 reset rule (gap G350-5:
-            // the shell must reset the pad before applying it — NOT wired here), and
-            // V-910.1 stays held (LCARS chat-bar input 20/10/20/10, feed 16/8/8/8).
-            // Purity is checkable: same inputs, same outputs.
             check("palette c355: picker model is pure — same pack/palette/colours give identical results on repeat calls; V-910.1 held",
-                PcAppearancePicker.featuredComboChip(PcAppearancePicker.FEATURED_COMBOS[8], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355) ==
-                    PcAppearancePicker.featuredComboChip(PcAppearancePicker.FEATURED_COMBOS[8], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355) &&
+                PcAppearancePicker.featuredComboChip(PcAppearancePicker.FEATURED_COMBOS[9], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355) ==
+                    PcAppearancePicker.featuredComboChip(PcAppearancePicker.FEATURED_COMBOS[9], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355) &&
                     PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.POLISHED, colors355, true) ==
                         PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.POLISHED, colors355, true) &&
                     PcNavChromeGeometry.chatBarShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) == PcCornerRadii(20, 10, 20, 10) &&
@@ -12696,14 +12693,14 @@ object SelfTest {
         // The 5 classic-app palettes, token-for-token verbatim from Android,
         // in Android list order after liquid_sky (indices 38-42).
         val colors370 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
-        check("theme c370: 43 palettes × 15 packs = 645 combos",
-            PcPalettes.ALL.size == 43 && PcLayoutPacks.ALL.size == 15 &&
-                PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 645)
-        check("theme c370: the 5 land in Android list order after liquid_sky (winamp_classic 38, aero_aurora 39, xmb_wave 40, win95_classic 41, aqua_pinstripe 42)",
+        check("theme c370: 56 palettes × 17 packs = 952 combos",
+            PcPalettes.ALL.size == 56 && PcLayoutPacks.ALL.size == 17 &&
+                PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 952)
+        check("theme c370: the 5 land in Android list order after liquid_sky (winamp_classic 45, aero_aurora 46, xmb_wave 47, win95_classic 48, aqua_pinstripe 49)",
             PcPalettes.ALL.map { it.key }.let {
-                it.indexOf("liquid_sky") == 37 && it.indexOf("winamp_classic") == 38 &&
-                    it.indexOf("aero_aurora") == 39 && it.indexOf("xmb_wave") == 40 &&
-                    it.indexOf("win95_classic") == 41 && it.indexOf("aqua_pinstripe") == 42
+                it.indexOf("liquid_sky") == 44 && it.indexOf("winamp_classic") == 45 &&
+                    it.indexOf("aero_aurora") == 46 && it.indexOf("xmb_wave") == 47 &&
+                    it.indexOf("win95_classic") == 48 && it.indexOf("aqua_pinstripe") == 49
             })
         check("theme c370: winamp_classic tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("winamp_classic").let {
@@ -12745,24 +12742,24 @@ object SelfTest {
                     it.raw("sec") == 0xFF3E5673 && it.raw("sec2") == 0xFF13706B && it.raw("err") == 0xFFB81D2B &&
                     it.raw("sky1") == 0xFFC4DCF7 && it.raw("gnd2") == 0xFFCED7E3 && it.c.size == 23
             })
-        check("theme c370: families partition 12/10/11/10 with the 5 new keys in their Android families",
-            PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 12 &&
-                PcPresetGroupStyle.palettesIn(PcPaletteFamily.CONSOLE_AMBER).size == 10 &&
-                PcPresetGroupStyle.palettesIn(PcPaletteFamily.METAL_JEWEL).size == 11 &&
-                PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).size == 10 &&
+        check("theme c370: families partition 17/13/13/13 with the 5 classic-app + 6 A2 keys in their Android families",
+            PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 17 &&
+                PcPresetGroupStyle.palettesIn(PcPaletteFamily.CONSOLE_AMBER).size == 13 &&
+                PcPresetGroupStyle.palettesIn(PcPaletteFamily.METAL_JEWEL).size == 13 &&
+                PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).size == 13 &&
                 PcPalettes.byKey("winamp_classic").family() == PcPaletteFamily.TERMINAL_NEON &&
                 PcPalettes.byKey("aero_aurora").family() == PcPaletteFamily.CONSOLE_AMBER &&
                 PcPalettes.byKey("xmb_wave").family() == PcPaletteFamily.METAL_JEWEL &&
                 PcPalettes.byKey("win95_classic").family() == PcPaletteFamily.DAYLIGHT &&
                 PcPalettes.byKey("aqua_pinstripe").family() == PcPaletteFamily.DAYLIGHT)
-        // The 5 new packs: keys, nav chromes (15 distinct), geometry verbatim from LayoutPacks.kt.
+        // The 5 new packs: keys, nav chromes (17 distinct), geometry verbatim from LayoutPacks.kt.
         check("theme c370: the 5 new packs — keys/nav chromes/geometry verbatim",
             PcLayoutPacks.ALL.map { it.key }.let {
-                it.indexOf("winamp") == 10 && it.indexOf("win95") == 11 &&
-                    it.indexOf("frutiger_aero") == 12 && it.indexOf("psp_xmb") == 13 &&
-                    it.indexOf("mac_aqua") == 14
+                it.indexOf("winamp") == 12 && it.indexOf("win95") == 13 &&
+                    it.indexOf("frutiger_aero") == 14 && it.indexOf("psp_xmb") == 15 &&
+                    it.indexOf("mac_aqua") == 16
             } &&
-                PcLayoutPacks.ALL.map { it.navChrome }.toSet().size == 15 &&
+                PcLayoutPacks.ALL.map { it.navChrome }.toSet().size == 17 &&
                 PcLayoutPacks.WINAMP.navChrome == PcNavChrome.WINAMP_CLASSIC &&
                 PcLayoutPacks.WIN95.navChrome == PcNavChrome.WIN95_CLASSIC &&
                 PcLayoutPacks.FRUTIGER_AERO.navChrome == PcNavChrome.FRUTIGER_AERO &&
@@ -12787,12 +12784,13 @@ object SelfTest {
                 PcLayoutPacks.MAC_AQUA.spacingUnit == 10 && PcLayoutPacks.MAC_AQUA.headerLetterSpacing == 0.15f)
         check("theme c370: LIQUID_GLASS subtitle is the frosted-glass wording",
             PcLayoutPacks.LIQUID_GLASS.subtitle == "Frosted refractive AGSL glass capsules, specular rims & HUD lenses")
-        // supportsGlassEffects truth table (Android NavChrome.supportsGlassEffects, 853f4c00).
-        check("theme c370: supportsGlassEffects — true for LIQUID_GLASS/FRUTIGER_AERO/MAC_AQUA/BOTTOM_DOCK/PSP_XMB, false for the other 10 Windows chromes",
+        // supportsGlassEffects truth table (Android NavChrome.supportsGlassEffects, 853f4c00 + ORBITAL_HUD).
+        check("theme c370: supportsGlassEffects — true for LIQUID_GLASS/FRUTIGER_AERO/MAC_AQUA/BOTTOM_DOCK/ORBITAL_HUD/PSP_XMB, false for the other 11 chromes",
             PcNavChrome.LIQUID_GLASS.supportsGlassEffects() &&
                 PcNavChrome.FRUTIGER_AERO.supportsGlassEffects() &&
                 PcNavChrome.MAC_AQUA.supportsGlassEffects() &&
                 PcNavChrome.BOTTOM_DOCK.supportsGlassEffects() &&
+                PcNavChrome.ORBITAL_HUD.supportsGlassEffects() &&
                 PcNavChrome.PSP_XMB.supportsGlassEffects() &&
                 !PcNavChrome.BOTTOM_TERMINAL.supportsGlassEffects() &&
                 !PcNavChrome.PIP_BOY.supportsGlassEffects() &&
@@ -12800,6 +12798,7 @@ object SelfTest {
                 !PcNavChrome.TOP_PIVOT.supportsGlassEffects() &&
                 !PcNavChrome.LEFT_RAIL.supportsGlassEffects() &&
                 !PcNavChrome.BOTTOM_EDITORIAL.supportsGlassEffects() &&
+                !PcNavChrome.COMPACT_DOCK.supportsGlassEffects() &&
                 !PcNavChrome.STARGATE_COMMAND.supportsGlassEffects() &&
                 !PcNavChrome.M3_EXPRESSIVE.supportsGlassEffects() &&
                 !PcNavChrome.WINAMP_CLASSIC.supportsGlassEffects() &&
@@ -12894,14 +12893,14 @@ object SelfTest {
                 PcSettingsThemeStyle.badgeShape(PcLayoutPacks.WIN95) == PcCornerRadii.RECTANGLE &&
                 PcSettingsThemeStyle.badgeShape(PcLayoutPacks.PSP_XMB) == PcCornerRadii.uniform(6) &&
                 PcSettingsThemeStyle.badgeShape(PcLayoutPacks.MAC_AQUA) == PcCornerRadii.PILL)
-        // Picker: 11 combos resolve; the 5 new ones carry exact swatches; glass badge + glass switch row.
-        check("theme c370: 11 featured combos resolve, the 5 new ones with exact bg/pri/sec swatches",
-            PcAppearancePicker.FEATURED_COMBOS.size == 11 &&
+        // Picker: 12 combos resolve; the 5 classic-app + metro_zune_hd carry exact swatches; glass badge + glass switch row.
+        check("theme c370: 12 featured combos resolve, including winamp_classic_combo and mac_aqua_gel with exact bg/pri/sec swatches",
+            PcAppearancePicker.FEATURED_COMBOS.size == 12 &&
                 PcAppearancePicker.FEATURED_COMBOS.count {
                     PcAppearancePicker.featuredComboChip(it, "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors370).paletteResolved
-                } == 11 &&
+                } == 12 &&
                 PcAppearancePicker.featuredComboChip(
-                    PcAppearancePicker.FEATURED_COMBOS[3], "winamp", "winamp_classic", PcLayoutPacks.WINAMP, colors370,
+                    PcAppearancePicker.FEATURED_COMBOS[4], "winamp", "winamp_classic", PcLayoutPacks.WINAMP, colors370,
                 ).let {
                     it.selected && it.palette.key == "winamp_classic" &&
                         it.swatches == listOf(
@@ -12910,7 +12909,7 @@ object SelfTest {
                         )
                 } &&
                 PcAppearancePicker.featuredComboChip(
-                    PcAppearancePicker.FEATURED_COMBOS[7], "mac_aqua", "aqua_pinstripe", PcLayoutPacks.MAC_AQUA, colors370,
+                    PcAppearancePicker.FEATURED_COMBOS[8], "mac_aqua", "aqua_pinstripe", PcLayoutPacks.MAC_AQUA, colors370,
                 ).let {
                     it.selected && it.palette.key == "aqua_pinstripe" &&
                         it.swatches == listOf(
@@ -15076,7 +15075,7 @@ object SelfTest {
      * copied from a run of this code.
      */
     private fun runThemeChecks() {
-        check("theme: 50 colour packs at Android parity (43 local + 7 D220 remote-only)", PcPalettes.ALL.size == 50)
+        check("theme: 56 colour packs at full Android parity (including 6 A2 palettes)", PcPalettes.ALL.size == 56)
         check("theme: palette keys match Android exactly",
             PcPalettes.ALL.map { it.key } == listOf(
                 "ink", "lcars", "metro", "aero", "navy", "paper", "deco", "noir",
@@ -15090,7 +15089,15 @@ object SelfTest {
                 "synthwave", "cyber_ice", "lcars_picard", "stargate_destiny",
                 "pipboy_manual", "liquid_sky",
                 "winamp_classic", "aero_aurora", "xmb_wave", "win95_classic", "aqua_pinstripe",
+                "cyberv", "phosphor", "obsidian_copper", "celestial", "frost", "parchment",
             ))
+        check("theme: 6 A2 palettes carry exact Android tokens and family assignments",
+            PcPalettes.byKey("cyberv").let { !it.light && it.raw("bg") == 0xFF0A0514 && it.raw("pri") == 0xFFFF2A9D && it.family() == PcPaletteFamily.TERMINAL_NEON } &&
+                PcPalettes.byKey("phosphor").let { !it.light && it.raw("bg") == 0xFF050E06 && it.raw("pri") == 0xFF39FF14 && it.family() == PcPaletteFamily.TERMINAL_NEON } &&
+                PcPalettes.byKey("obsidian_copper").let { !it.light && it.raw("bg") == 0xFF0D0906 && it.raw("pri") == 0xFFE8864A && it.family() == PcPaletteFamily.CONSOLE_AMBER } &&
+                PcPalettes.byKey("celestial").let { !it.light && it.raw("bg") == 0xFF06081A && it.raw("pri") == 0xFF9E7BFF && it.family() == PcPaletteFamily.METAL_JEWEL } &&
+                PcPalettes.byKey("frost").let { it.light && it.raw("bg") == 0xFFF2F7FC && it.raw("pri") == 0xFF0D6E96 && it.family() == PcPaletteFamily.DAYLIGHT } &&
+                PcPalettes.byKey("parchment").let { it.light && it.raw("bg") == 0xFFF5EFE3 && it.raw("pri") == 0xFF6B3E26 && it.family() == PcPaletteFamily.DAYLIGHT })
         check("theme: every palette carries all 25 Android tokens",
             PcPalettes.ALL.all { pal ->
                 setOf("bg", "surf", "surf2", "ink", "ink2", "pri", "onpri", "priC", "onpriC",
@@ -15136,10 +15143,18 @@ object SelfTest {
                 PcPalettes.byKey("liquid_glass").raw("pri") == 0xFF0E64F3 && PcPalettes.byKey("liquid_glass").raw("sec") == 0xFF564ADE)
         check("theme: unknown palette falls back to ink (Android byKey rule)",
             PcPalettes.byKey("no-such-pack").key == "ink" && PcPalettes.byKey(null).key == "ink")
-        check("theme: 15 layout packs at Android parity",
+        check("theme: 17 layout packs at full Android parity (including orbital & compact)",
             PcLayoutPacks.ALL.map { it.key } == listOf("polished", "terminal", "lcars", "metro", "rule_rail", "press",
+                "orbital", "compact",
                 "pipboy", "stargate", "liquid_glass", "m3_expressive",
                 "winamp", "win95", "frutiger_aero", "psp_xmb", "mac_aqua"))
+        check("theme: all 17 layout packs have dedicated LpPackGeometry entries and non-empty wireframes",
+            PcLayoutPacks.ALL.all { LpLayoutModel.GEOMETRY.containsKey(it.key) } &&
+                LpLayoutModel.GEOMETRY.size == 17 &&
+                PcNavChrome.entries.all { PcAppearancePicker.wireframeElements(it, 72f, 48f).isNotEmpty() } &&
+                PcAppearancePicker.wireframeElements(PcNavChrome.ORBITAL_HUD, 72f, 48f).any { it is PcWireframeCircle } &&
+                PcAppearancePicker.wireframeElements(PcNavChrome.WINAMP_CLASSIC, 72f, 48f).any { it is PcWireframePolyline } &&
+                PcAppearancePicker.wireframeElements(PcNavChrome.PSP_XMB, 72f, 48f).any { it is PcWireframePolyline })
         check("theme: layout geometry matches Android (corners / void / case)",
             PcLayoutPacks.LCARS.cornerLarge == 28 && PcLayoutPacks.LCARS.useVoidBackground &&
                 PcLayoutPacks.LCARS.uppercaseHeaders && PcLayoutPacks.METRO.cornerMedium == 0 &&
@@ -17295,11 +17310,9 @@ object SelfTest {
                 d.resolveTeleportMilestoneState(9, emptyList(), 50, isFailed = true) == "Failed")
 
         // A90-9: milestone colors RE-MEASURED on the bridge matrix —
-        // 50 palettes x 15 layout packs = 750 combos (NOT the trunk's
-        // 612). Same tolerances as the trunk test (text >= 4.45,
-        // icon/border >= 2.95 vs both surfaces).
-        a90("milestone colors meet WCAG across all 50x15=750 bridge palette x layout combos",
-            PcPalettes.ALL.size == 50 && PcLayoutPacks.ALL.size == 15 &&
+        // 56 palettes x 17 layout packs = 952 combos.
+        a90("milestone colors meet WCAG across all 56x17=952 bridge palette x layout combos",
+            PcPalettes.ALL.size == 56 && PcLayoutPacks.ALL.size == 17 &&
                 PcPalettes.ALL.all { pal ->
                     PcLayoutPacks.ALL.all { lay ->
                         val c = PcTheme.resolve(pal, lay)
@@ -22471,8 +22484,29 @@ object SelfTest {
                     loaded.panels["radar"]?.slot == LpDockSlot.RIGHT
             })
 
-        // V-O5-13: the whole vector set ran (c84 V20 pattern).
-        o5("all 12 layout-pack-switch vectors ran", o5Run == 12)
+        // V-O5-13: PcChromeHost adapts nav strip slot (TOP/LEFT/BOTTOM), preserves open panels across live pack switches, stays unclipped on resize, and toggles Pip-Boy CRT overlay.
+        o5("PcChromeHost positions TOP/LEFT/BOTTOM nav strip, preserves open panels on switchPack, stays unclipped on resize, and toggles Pip-Boy CRT overlay",
+            run {
+                val w = o5Window(model.defaultState("polished", vp))
+                w.setCrtEffectsEnabled(true)
+                val bottomOk = w.chromeHost.currentSlot == app.linkpoint.pc.layout.swing.PcChromeSlot.BOTTOM &&
+                    !w.chromeHost.crtOverlayVisible
+                w.switchPack("lcars")
+                val leftOk = w.chromeHost.currentSlot == app.linkpoint.pc.layout.swing.PcChromeSlot.LEFT &&
+                    !w.chromeHost.crtOverlayVisible
+                w.switchPack("pipboy")
+                val topCrtOk = w.chromeHost.currentSlot == app.linkpoint.pc.layout.swing.PcChromeSlot.TOP &&
+                    w.chromeHost.crtOverlayVisible
+                w.setCrtEffectsEnabled(false)
+                val crtOffOk = !w.chromeHost.crtOverlayVisible
+                w.onViewportResize(LpViewport(420, 300))
+                val b = w.chromeHost.navStrip.bounds
+                val unclipped = b.x >= 0 && b.y >= 0 && b.x + b.width <= 420 && b.y + b.height <= 300
+                bottomOk && leftOk && topCrtOk && crtOffOk && unclipped
+            })
+
+        // V-O5-14: the whole vector set ran (c84 V20 pattern).
+        o5("all 13 layout-pack-switch vectors ran", o5Run == 13)
     }
 
     private fun runMirrorCycle115PresetGroupChecks() {
@@ -22496,14 +22530,14 @@ object SelfTest {
         c115("group order is the trunk's PRESET_GROUP_ORDER (terminal, console, metal, daylight)",
             PcPresetGroupStyle.GROUP_ORDER == listOf(tn, ca, mj, dl))
 
-        // c115-2: group sizes partition all 43 palettes, none in two groups.
+        // c115-2: group sizes partition all 56 palettes, none in two groups.
         val grouped = PcPresetGroupStyle.GROUP_ORDER.flatMap { PcPresetGroupStyle.palettesIn(it) }
-        c115("group sizes 12/10/11/10 partition all 43 palettes exactly once",
-            PcPresetGroupStyle.palettesIn(tn).size == 12 &&
-                PcPresetGroupStyle.palettesIn(ca).size == 10 &&
-                PcPresetGroupStyle.palettesIn(mj).size == 11 &&
-                PcPresetGroupStyle.palettesIn(dl).size == 10 &&
-                grouped.size == 43 && grouped.map { it.key }.toSet().size == 43 &&
+        c115("group sizes 17/13/13/13 partition all 56 palettes exactly once",
+            PcPresetGroupStyle.palettesIn(tn).size == 17 &&
+                PcPresetGroupStyle.palettesIn(ca).size == 13 &&
+                PcPresetGroupStyle.palettesIn(mj).size == 13 &&
+                PcPresetGroupStyle.palettesIn(dl).size == 13 &&
+                grouped.size == 56 && grouped.map { it.key }.toSet().size == 56 &&
                 grouped.map { it.key }.toSet() == PcPalettes.ALL.map { it.key }.toSet())
 
         // c115-3: taglines are the trunk's presetGroupTagline verbatim.
@@ -22560,21 +22594,22 @@ object SelfTest {
         panel.setFamily(ca)
         val narrowed = panel.visibleGroups() == listOf(ca) &&
             panel.groupPaletteKeys(ca) == listOf("lcars", "amber", "crimson", "slateg",
-                "lcars_tng", "stargate_atlantis", "pipboy_amber", "lcars_picard", "stargate_destiny")
+                "lcars_tng", "metro_zune", "stargate_atlantis", "stargate_sg1",
+                "pipboy_amber", "lcars_picard", "stargate_destiny", "aero_aurora", "obsidian_copper")
         panel.setFamily(PcPaletteFamily.ALL)
-        c115("family filter narrows to the one group (console & amber: lcars, amber, crimson, slateg, lcars_tng, stargate_atlantis, pipboy_amber, lcars_picard, stargate_destiny)",
+        c115("family filter narrows to the one group (console & amber: 13 palettes)",
             narrowed && panel.visibleGroups() == PcPresetGroupStyle.GROUP_ORDER)
 
         // c115-9: count badges are "$count presets" (trunk badge text).
-        c115("count badges read 'N presets' (12/10/11/10)",
-            panel.groupCountText(tn) == "12 presets" && panel.groupCountText(ca) == "10 presets" &&
-                panel.groupCountText(mj) == "11 presets" && panel.groupCountText(dl) == "10 presets")
+        c115("count badges read 'N presets' (17/13/13/13)",
+            panel.groupCountText(tn) == "17 presets" && panel.groupCountText(ca) == "13 presets" &&
+                panel.groupCountText(mj) == "13 presets" && panel.groupCountText(dl) == "13 presets")
 
         // c115-10: minimized header shows the chevron, label, count and
         // the active preset (ink is terminal & neon).
         val tnText = panel.groupToggleText(tn)
         c115("minimized terminal header shows chevron, label, count and the active preset",
-            tnText.startsWith("▸ ") && "Terminal & Neon" in tnText && "12 presets" in tnText &&
+            tnText.startsWith("▸ ") && "Terminal & Neon" in tnText && "17 presets" in tnText &&
                 "Active: Ink Terminal" in tnText)
 
         // c115-11: minimized preview swatches follow the trunk rule —
