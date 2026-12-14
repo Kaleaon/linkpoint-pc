@@ -99,6 +99,7 @@ class AnimationOverridePanel(
     private val session: ViewerSession,
     private val gridKey: String,
     private val username: String,
+    private val onEnabled: () -> Unit = {},
     private val onStatus: (String) -> Unit = {},
 ) : JPanel(BorderLayout()) {
 
@@ -151,6 +152,7 @@ class AnimationOverridePanel(
         add(lower, BorderLayout.SOUTH)
 
         enableBox.addActionListener {
+            if (enableBox.isSelected) onEnabled()
             session.setAnimationOverrideEnabled(enableBox.isSelected)
             refresh()
             onStatus(

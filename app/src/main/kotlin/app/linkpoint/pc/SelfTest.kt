@@ -6505,6 +6505,195 @@ object SelfTest {
                     PcMovementPad.styleChangeResetsJoystick(PcMovementControlStyle.JOYSTICK, PcMovementControlStyle.DPAD))
         }
 
+        fun runMoreHubSettingsAoChecks() {
+            // 1. Tabbed Settings: 5 categories, exact titles, each wrapped in a smooth-scrolling JScrollPane.
+            val forms = PcSettingsCategory.entries.associateWith { cat ->
+                PcSettingsCategoryForm(cat).apply {
+                    row(javax.swing.JLabel("Section ${cat.title}"))
+                }
+            }
+            val settingsTabs = buildSettingsCategoryTabs(forms)
+            check(
+                "settings tabs: 5 categories with exact titles and smooth-scrolling JScrollPane wrappers",
+                settingsTabs.tabCount == 5 &&
+                    (0 until 5).map { settingsTabs.getTitleAt(it) } == listOf(
+                        "General & Appearance",
+                        "Graphics & Rendering",
+                        "Avatar & Movement",
+                        "Audio & Chat",
+                        "System & Diagnostics",
+                    ) &&
+                    (0 until 5).all { idx ->
+                        val sp = settingsTabs.getComponentAt(idx) as? javax.swing.JScrollPane
+                        sp != null && sp.verticalScrollBar.unitIncrement >= PcSettingsCategoryForm.SCROLL_UNIT_INCREMENT_PX
+                    },
+            )
+
+            // 2. Categorized More hub (G352-1): profile card, 4 quick tiles, 3 sections, accessible names & testTags,
+            //    secondary utilities in Viewer & System, and dev/preview panels hidden by default.
+            val navigated = mutableListOf<String>()
+            var updatesClicked = 0
+            var bugReportClicked = 0
+            var diagnosticsClicked = 0
+            var devToggleState = false
+            val hub = PcMoreHubPanel(
+                accountLabel = "Test Resident",
+                presenceStatus = PcPresenceStatus.ONLINE,
+                layoutPack = PcLayoutPacks.POLISHED,
+                themeColors = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED),
+                initialShowDeveloperPreviewPanels = false,
+                onNavigatePanel = { navigated.add(it) },
+                onCheckUpdates = { updatesClicked++ },
+                onSendBugReport = { bugReportClicked++ },
+                onOpenDiagnostics = { diagnosticsClicked++ },
+                onDeveloperPreviewChanged = { devToggleState = it },
+                initialUpdateStatusText = "Up to date",
+            )
+            fun collectButtons(root: java.awt.Container): List<javax.swing.AbstractButton> {
+                val out = mutableListOf<javax.swing.AbstractButton>()
+                for (child in root.components) {
+                    if (child is javax.swing.JScrollBar) continue
+                    if (child is javax.swing.AbstractButton) out.add(child)
+                    if (child is java.awt.Container) out.addAll(collectButtons(child))
+                }
+                return out
+            }
+            fun collectNames(root: java.awt.Container): Set<String> {
+                val out = mutableSetOf<String>()
+                root.name?.let(out::add)
+                for (child in root.components) {
+                    if (child is javax.swing.JScrollBar) continue
+                    child.name?.let(out::add)
+                    if (child is java.awt.Container) out.addAll(collectNames(child))
+                }
+                return out
+            }
+            val defaultButtons = collectButtons(hub)
+            val defaultNames = collectNames(hub)
+            check(
+                "more hub: renders profile card, quick tiles, 3 sections, and all controls are focusable with accessible names",
+                PcMoreScreens.PROFILE_TEST_TAG in defaultNames &&
+                    PcMoreScreens.QUICK_TILES_TEST_TAG in defaultNames &&
+                    "more_section_avatar_creation" in defaultNames &&
+                    "more_section_world_social" in defaultNames &&
+                    "more_section_viewer_system" in defaultNames &&
+                    defaultButtons.isNotEmpty() &&
+                    defaultButtons.all { it.isFocusable && !it.accessibleContext.accessibleName.isNullOrBlank() },
+            )
+            check(
+                "more hub: unwired O4 preview panels hidden by default and shown when dev preview toggled ON",
+                "more_item_outfits" !in defaultNames &&
+                    "more_item_offline_grid" !in defaultNames &&
+                    "more_item_grid_console" !in defaultNames &&
+                    run {
+                        hub.showDeveloperPreviewPanels = true
+                        val expandedNames = collectNames(hub)
+                        "more_item_outfits" in expandedNames &&
+                            "more_item_offline_grid" in expandedNames &&
+                            "more_item_grid_console" in expandedNames
+                    },
+            )
+            // Invoke utility buttons and a navigation tile.
+            val expandedButtons = collectButtons(hub)
+            expandedButtons.firstOrNull { it.name == PcMoreScreen.INVENTORY.testTag }?.doClick()
+            expandedButtons.firstOrNull { it.name == "more_action_check_updates" }?.doClick()
+            expandedButtons.firstOrNull { it.name == "more_action_send_bug_report" }?.doClick()
+            expandedButtons.firstOrNull { it.name == "more_action_diagnostics" }?.doClick()
+            check(
+                "more hub: tile and Viewer & System utility callbacks fire cleanly",
+                navigated.contains("inventory") &&
+                    updatesClicked == 1 &&
+                    bugReportClicked == 1 &&
+                    diagnosticsClicked == 1 &&
+                    !devToggleState,
+            )
+
+            // 3. Unified AO panel & coordinator: explicit engine selector enforces mutual exclusion.
+            var clientDisabledCount = 0
+            var firestormDisabledCount = 0
+            val coordinator = PcAoEngineCoordinator(
+                initialMode = PcAoEngineMode.CLIENT_SIDE,
+                disableClientAo = { clientDisabledCount++ },
+                disableFirestormAo = { firestormDisabledCount++ },
+            )
+            val unifiedAo = PcUnifiedAoPanel(
+                clientAoPanel = javax.swing.JPanel(),
+                firestormAoPanel = javax.swing.JPanel(),
+                coordinator = coordinator,
+            )
+            unifiedAo.selectEngine(PcAoEngineMode.FIRESTORM)
+            val afterFirestorm = unifiedAo.selectedEngine == PcAoEngineMode.FIRESTORM && clientDisabledCount == 1
+            unifiedAo.selectEngine(PcAoEngineMode.CLIENT_SIDE)
+            val afterClient = unifiedAo.selectedEngine == PcAoEngineMode.CLIENT_SIDE && firestormDisabledCount == 1
+            check(
+                "unified AO: switching engine parks the inactive engine (mutual exclusion)",
+                afterFirestorm && afterClient,
+            )
+
+            // 4. Docked window: 0-dp legacy strip with quick_prefs/ao_client, 640x520 settings float default,
+            //    ao_client alias -> animation_override, and dev/preview gating in panelLauncherEntries().
+            val dockedBuilders = buildMap<String, () -> javax.swing.JComponent> {
+                put("world_3d") { javax.swing.JPanel() }
+                put("chat") { javax.swing.JPanel() }
+                put("settings") { javax.swing.JPanel() }
+                put("offers") { javax.swing.JPanel() }
+                put("animation_override") { javax.swing.JPanel() }
+                put("quick_prefs") { javax.swing.JPanel() }
+                put("outfits") { javax.swing.JPanel() }
+                put("offline_grid") { javax.swing.JPanel() }
+                put("grid_console") { javax.swing.JPanel() }
+            }
+            val dialogSizes = mutableMapOf<String, Pair<Int, Int>>()
+            val fakeDialogFactory: (java.awt.Window?, String) -> app.linkpoint.pc.layout.swing.DialogHandle = { _, t ->
+                object : app.linkpoint.pc.layout.swing.DialogHandle {
+                    private var _title: String = t
+                    override val title: String get() = _title
+                    override var visible: Boolean = false
+                    override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {
+                        dialogSizes[_title] = width to height
+                    }
+                    override fun setTitle(title: String) { _title = title }
+                    override fun dispose() { visible = false }
+                }
+            }
+            val docked = app.linkpoint.pc.layout.swing.PcDockedSessionWindow(
+                owner = null,
+                initialState = app.linkpoint.pc.layout.LpLayoutModel.defaultState(
+                    packKey = "polished",
+                    viewport = app.linkpoint.pc.layout.LpViewport(1280, 800),
+                ),
+                panelBuilders = dockedBuilders,
+                dialogFactory = fakeDialogFactory,
+            )
+            val geom = app.linkpoint.pc.layout.LpLayoutModel.geometryFor(docked.state.packKey)
+            val legacyStrip = docked.buildLegacyStrip()
+            val defaultLauncherIds = docked.panelLauncherEntries().toSet()
+            docked.showDeveloperPreviewPanels = true
+            val devLauncherIds = docked.panelLauncherEntries().toSet()
+            docked.showDeveloperPreviewPanels = false
+            docked.openFloating("settings")
+            val settingsSize = dialogSizes["SETTINGS"]
+            docked.openFloating("offers")
+            val offersSize = dialogSizes["OFFERS"]
+            docked.raisePanel("ao_client")
+            val aoRouted = docked.state.panels["animation_override"]?.open == true
+            docked.disposeFloatingDialogs()
+            check(
+                "docked window: legacy strip is empty (0 dp) with quick_prefs/ao_client, settings floats 640x520 while offers keeps 480x360, ao_client routes to animation_override, dev previews gated",
+                legacyStrip.tabCount == 0 &&
+                    "outfits" !in defaultLauncherIds &&
+                    "offline_grid" !in defaultLauncherIds &&
+                    "grid_console" !in defaultLauncherIds &&
+                    "outfits" in devLauncherIds &&
+                    "offline_grid" in devLauncherIds &&
+                    "grid_console" in devLauncherIds &&
+                    settingsSize == (app.linkpoint.pc.layout.swing.PcDockedSessionWindow.SETTINGS_FLOAT_DEFAULT_WIDTH_DP to
+                        app.linkpoint.pc.layout.swing.PcDockedSessionWindow.SETTINGS_FLOAT_DEFAULT_HEIGHT_DP) &&
+                    offersSize == (geom.floatingDefaultWidthDp to geom.floatingDefaultHeightDp) &&
+                    aoRouted,
+            )
+        }
+
         fun runMirrorCycle353DesignPackShellsChecks() {
             // ---- Design-pack shells + Root dispatch + CRT riders, R5 piece (Android a60b1d1c → d7557524) ----
             // Android source, pinned at d7557524 (blob SHAs recomputed this cycle via git rev-parse):
@@ -7994,6 +8183,7 @@ object SelfTest {
         runMirrorCycle350AppearancePickerChecks()
         runMirrorCycle351RadarScreenChecks()
         runMirrorCycle352MoreScreensChecks()
+        runMoreHubSettingsAoChecks()
         runMirrorCycle353DesignPackShellsChecks()
         runMirrorCycle354NotecardLocomotionChecks()
         runMirrorCycle355PaletteParityChecks()
