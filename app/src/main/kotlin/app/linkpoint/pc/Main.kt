@@ -1655,6 +1655,7 @@ class SessionWindow(
 
     // Inventory tab: folder tree + item list over session.inventory.
     private var inventoryPanel: InventoryPanel? = null
+    private var outfitsPanelRef: PcOutfitsPanel? = null
 
     // Search / Profile / Area search tabs (U-25 / U-26 / U-51 shell wiring).
     private var searchPanel: SearchPanel? = null
@@ -2458,7 +2459,12 @@ class SessionWindow(
         tabs.addTab("Mute", muteTab)
 
         // ---- Inventory tab ------------------------------------------------------------
-        val inventory = InventoryPanel(session, http) { msg -> statusLabel.text = msg }
+        val inventory = InventoryPanel(
+            session = session,
+            http = http,
+            sessionId = Uuid.parse(loginResult.sessionId),
+            seedCapability = loginResult.seedCapability,
+        ) { msg -> statusLabel.text = msg }
         inventoryPanel = inventory
         tabs.addTab("Inventory", inventory)
 
@@ -2558,7 +2564,6 @@ class SessionWindow(
         // engine for the session (PcAoHost), so the two never fight
         // over AgentAnimation toggles. The WinUI 3 native shell has
         // no AO home yet — this tab is the parity reference for it.
-        val aoAccount = AppConfig.load()
         val aoSlug = languagePreferenceSlug(gridKey, aoAccount.username)
         val clientAoHost = PcAoHost(session, aoSlug) { runtime ->
             view3d?.setAoChipLabel(if (runtime.enabled) "AO · ${runtime.detectedSlot.shortLabel}" else "AO")
@@ -3756,12 +3761,14 @@ class SessionWindow(
                 }
             }
             panel3d.onToolsMenuEntry = { entry ->
-                val registryId = entry.dockedRegistryId ?: return@onToolsMenuEntry
-                val title = entry.tabTitle ?: return@onToolsMenuEntry
-                if (dockedWindow != null) dockedWindow?.raisePanel(registryId)
-                else {
-                    val idx = tabs.indexOfTab(title)
-                    if (idx >= 0) tabs.selectedIndex = idx
+                val registryId = entry.dockedRegistryId
+                val title = entry.tabTitle
+                if (registryId != null && title != null) {
+                    if (dockedWindow != null) dockedWindow?.raisePanel(registryId)
+                    else {
+                        val idx = tabs.indexOfTab(title)
+                        if (idx >= 0) tabs.selectedIndex = idx
+                    }
                 }
             }
             panel3d.hoverHeightMetersProvider = { pcQuickPrefsPanel?.currentHoverHeightMeters() ?: 0f }
@@ -3877,11 +3884,8 @@ class SessionWindow(
         val parcelPanel = PcInfoPanel {
             parcelPanelLines(session.parcel.value, session.region.value?.name ?: "")
         }
-        val outfitsPanel = PcInfoPanel {
-            val inv = session.inventory.value
-            val names = inv.items.values.flatten().associate { it.id to it.name }
-            outfitsPanelLines(session.ownAppearance.wearables.value, inv, names)
-        }
+        val outfitsPanel = PcOutfitsPanel(session) { msg -> statusLabel.text = msg }
+        outfitsPanelRef = outfitsPanel
         val offlineGridPanel = PcInfoPanel {
             offlineGridLines(
                 gridKey,
@@ -4100,6 +4104,7 @@ class SessionWindow(
                 dockedWindow?.disposeFloatingDialogs()
                 view3d?.stop()
                 inventoryPanel?.stop()
+                outfitsPanelRef?.stop()
                 searchPanel?.stop()
                 profilePanel?.stop()
                 areaSearchPanel?.stop()
@@ -4688,6 +4693,7 @@ class SessionWindow(
         dockedWindow?.disposeFloatingDialogs()
         view3d?.stop()
         inventoryPanel?.stop()
+        outfitsPanelRef?.stop()
         searchPanel?.stop()
         profilePanel?.stop()
         areaSearchPanel?.stop()
