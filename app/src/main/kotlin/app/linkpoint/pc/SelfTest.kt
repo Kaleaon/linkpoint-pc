@@ -23171,6 +23171,59 @@ object SelfTest {
                 !L.isReadyForGridUpload(UploadAssetKind.MESH, MeshConversionStage.CONVERTING_COLLADA_TO_GLTF, convertedMesh, minimalCollada, null) &&
                 L.isReadyForGridUpload(UploadAssetKind.MESH, MeshConversionStage.GLTF_READY, convertedMesh, minimalCollada, null))
 
+        // c120-2b: cache-first Collada conversion — cold miss, warm hit, corrupt cache fallback,
+        // option change cache key isolation, and empty-input rejection before cache lookup.
+        val dir120Cache = java.nio.file.Files.createTempDirectory("pc-cache-c120-collada").toFile()
+        try {
+            val gltfCache = PcDiskByteCache(File(dir120Cache, "gltf"), 8L * 1024L * 1024L)
+            val defaultOpts = PcColladaToGltfOptions(convertToYUp = true, applyUnitScale = true)
+
+            val emptyWithCacheRejected = runCatching {
+                L.convertColladaToGltfAndPrepareMesh(ByteArray(0), "empty.dae", defaultOpts, gltfCache)
+            }.exceptionOrNull() is IllegalArgumentException
+            val statsAfterEmpty = gltfCache.statsSnapshot()
+
+            val cold = L.convertColladaToGltfAndPrepareMesh(goldenDae, "crate_mesh.dae", defaultOpts, gltfCache)
+            val statsAfterCold = gltfCache.statsSnapshot()
+
+            val warm = L.convertColladaToGltfAndPrepareMesh(goldenDae, "crate_mesh.dae", defaultOpts, gltfCache)
+            val statsAfterWarm = gltfCache.statsSnapshot()
+
+            // Corrupt cache entry falls back to fresh conversion and overwrites the bad entry.
+            val cacheKey = "gltf_conv_" + PcBackgroundAssetCacheEngine.contentHashKey(
+                goldenDae,
+                salt = defaultOpts.toString(),
+            )
+            gltfCache.put(cacheKey, "corrupt-glb-bytes".toByteArray(Charsets.UTF_8))
+            val recovered = L.convertColladaToGltfAndPrepareMesh(goldenDae, "crate_mesh.dae", defaultOpts, gltfCache)
+            val warmAfterRecovery = L.convertColladaToGltfAndPrepareMesh(goldenDae, "crate_mesh.dae", defaultOpts, gltfCache)
+
+            // Toggling conversion options misses the cache and produces distinct geometry.
+            val altOpts = PcColladaToGltfOptions(convertToYUp = false, applyUnitScale = false)
+            val toggled = L.convertColladaToGltfAndPrepareMesh(goldenDae, "crate_mesh.dae", altOpts, gltfCache)
+
+            c120("collada cache-first: empty rejected pre-lookup; cold populates (conv!=null), warm hits (conv==null, identical LLMesh/GLB), corrupt falls back & repairs, option toggle misses",
+                emptyWithCacheRejected &&
+                    statsAfterEmpty.hits == 0L && statsAfterEmpty.misses == 0L &&
+                    cold.isColladaSource && cold.conversionResult != null && cold.glbBytes != null &&
+                    cold.llMeshBytes.isNotEmpty() && statsAfterCold.misses == 1L && statsAfterCold.hits == 0L &&
+                    warm.isColladaSource && warm.conversionResult == null &&
+                    warm.parsedModel.name == cold.parsedModel.name &&
+                    warm.glbBytes != null && warm.glbBytes.contentEquals(cold.glbBytes) &&
+                    warm.llMeshBytes.contentEquals(cold.llMeshBytes) &&
+                    warm.diagnostics.isHealthy &&
+                    L.isReadyForGridUpload(UploadAssetKind.MESH, MeshConversionStage.GLTF_READY, warm, goldenDae, null) &&
+                    statsAfterWarm.hits == 1L &&
+                    recovered.isColladaSource && recovered.conversionResult != null &&
+                    recovered.llMeshBytes.contentEquals(cold.llMeshBytes) &&
+                    warmAfterRecovery.conversionResult == null &&
+                    warmAfterRecovery.llMeshBytes.contentEquals(cold.llMeshBytes) &&
+                    toggled.conversionResult != null &&
+                    !toggled.glbBytes!!.contentEquals(cold.glbBytes))
+        } finally {
+            dir120Cache.deleteRecursively()
+        }
+
         // c120-3: WAV PCM + BVH header inspection (trunk
         // inspectsWavPcmAndBvhAnimationHeaders).
         val dataSize = 88200 // 1 s mono 44.1 kHz 16-bit PCM
