@@ -41,7 +41,12 @@ import java.awt.FlowLayout
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
+import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
+import java.awt.event.ActionEvent
 import java.awt.event.HierarchyEvent
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent
 import app.linkpoint.base.Uuid
 import app.linkpoint.base.systemLanguage
 import app.linkpoint.core.i18n.LanguagePreference
@@ -1520,7 +1525,12 @@ class SessionWindow(
     // Local chat tab.
     private val localChatPane = JTextPane()
     private val sayField = JTextField()
-    private val sayButton = JButton("Say")
+    private val chatRangeCombo = JComboBox(LocalChatRange.entries.map { it.label }.toTypedArray()).apply {
+        selectedIndex = LocalChatRange.SAY.ordinal
+        accessibleContext.accessibleName = "Local chat range"
+        toolTipText = "Local chat range (Enter = selected, Shift+Enter = Whisper, Ctrl+Enter = Shout)"
+    }
+    private val sayButton = JButton(LocalChatRange.SAY.label)
     // U-65 (mirror cycle 30): the FILTER button (spec §1.1) beside
     // the composer — opens the MESSAGE RULES · OMNIFILTER editor
     // floater. The core has landed, so the button is live whenever
@@ -2122,9 +2132,11 @@ class SessionWindow(
         // Mirror cycle 90 (PR #12): the transcript pane keeps its stable
         // accessible name; announcements ride on its description.
         localChatPane.accessibleContext.accessibleName = "Local chat transcript"
+        attachChatLinks(localChatPane, frame)
         val sayRow = JPanel(BorderLayout())
         sayRow.add(sayField, BorderLayout.CENTER)
         val composerButtons = JPanel()
+        composerButtons.add(chatRangeCombo)
         composerButtons.add(sayButton)
         composerButtons.add(filterButton)
         sayRow.add(composerButtons, BorderLayout.EAST)
@@ -2162,6 +2174,7 @@ class SessionWindow(
             renderImTranscript()
         }
         imTranscript.isEditable = false
+        attachChatLinks(imTranscript, frame)
         val imSendRow = JPanel(BorderLayout())
         imSendRow.add(imField, BorderLayout.CENTER)
         imSendRow.add(imSendButton, BorderLayout.EAST)
@@ -2350,6 +2363,7 @@ class SessionWindow(
             renderNotices()
         }
         groupTranscript.isEditable = false
+        attachChatLinks(groupTranscript, frame)
         val groupButtons = JPanel(FlowLayout(FlowLayout.LEFT))
         groupButtons.add(groupOpenButton)
         groupButtons.add(groupLeaveButton)
@@ -4223,8 +4237,35 @@ class SessionWindow(
     }
 
     private fun wireActions() {
+        chatRangeCombo.addActionListener {
+            sayButton.text = selectedChatRange().label
+        }
         sayButton.addActionListener { say() }
         sayField.addActionListener { say() }
+        sayField.getInputMap(JComponent.WHEN_FOCUSED).put(
+            KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, InputEvent.SHIFT_DOWN_MASK),
+            "linkpoint.chat.whisper",
+        )
+        sayField.actionMap.put(
+            "linkpoint.chat.whisper",
+            object : AbstractAction() {
+                override fun actionPerformed(e: ActionEvent?) {
+                    say(LocalChatRange.WHISPER)
+                }
+            },
+        )
+        sayField.getInputMap(JComponent.WHEN_FOCUSED).put(
+            KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, InputEvent.CTRL_DOWN_MASK),
+            "linkpoint.chat.shout",
+        )
+        sayField.actionMap.put(
+            "linkpoint.chat.shout",
+            object : AbstractAction() {
+                override fun actionPerformed(e: ActionEvent?) {
+                    say(LocalChatRange.SHOUT)
+                }
+            },
+        )
         // Mirror cycle 90 (PR #12 worldTextInputFocus): typing in the
         // composer must never trigger WASD movement keys.
         PcWorldTextInputFocus.attach(sayField) { view3d?.setTextInputFocused(it) }
@@ -4681,6 +4722,7 @@ class SessionWindow(
     private fun logoutToLogin(preselect: PcLoginProfile? = null) {
         logoutButton.isEnabled = false
         sayButton.isEnabled = false
+        chatRangeCombo.isEnabled = false
         statusLabel.text = "Logging out…"
         minimapTimer?.stop()
         gameControlBridge?.stop()
@@ -5099,7 +5141,7 @@ class SessionWindow(
 
     private fun appendLocalLine(text: String, attrs: SimpleAttributeSet) {
         val doc = localChatPane.styledDocument
-        runCatching { doc.insertString(doc.length, text + "\n", attrs) }
+        runCatching { ChatLinkController.appendLineWithLinks(doc, text, attrs) }
         localChatPane.caretPosition = doc.length
     }
 
@@ -5250,7 +5292,7 @@ class SessionWindow(
                     MentionDetector.isMentionFor(entry, loginResult.fullName) -> mentionAttrs()
                     else -> normalAttrs
                 }
-                doc.insertString(doc.length, line + "\n", attrs)
+                ChatLinkController.appendLineWithLinks(doc, line, attrs)
             }
             imTranscript.caretPosition = doc.length
         }
@@ -5276,6 +5318,7 @@ class SessionWindow(
         val pane = JTextPane().apply { isEditable = false }
         val field = JTextField()
         val win = JFrame("Linkpoint — IM with $name")
+        attachChatLinks(pane, win)
         val send = JButton("Send")
         val sendAction = {
             val text = field.text
@@ -5331,7 +5374,7 @@ class SessionWindow(
                         MentionDetector.isMentionFor(entry, loginResult.fullName) -> mentionAttrs()
                         else -> normalAttrs
                     }
-                    doc.insertString(doc.length, line + "\n", attrs)
+                    ChatLinkController.appendLineWithLinks(doc, line, attrs)
                 }
                 pane.caretPosition = doc.length
             }
@@ -6330,51 +6373,112 @@ class SessionWindow(
         presenceButton.toolTipText = "Presence — ${status.label}. Click for presence & saved accounts"
     }
 
-    private fun say() {
-        val text = sayField.text
-        if (text.isBlank()) return
-        // U-59: a chat-bar line starting with the configured prefix
-        // (default /lua) is a macro line, not chat — it runs through the
-        // core's macro engine as CHAT_LINE and its result is shown in
-        // the local chat pane and on the Automation tab. It never goes
-        // on the wire as chat.
-        if (isMacroChatLine(text, session.macroSettings.value.commandPrefix)) {
-            sayField.text = ""
-            // Mirror cycle 347, W9 (Android WorldChatBar
-            // onMessageSent): the line is sent — hand keyboard focus
-            // back to the 3D viewport (see onChatMessageSent).
-            onChatMessageSent()
-            appScope.launch {
-                val result = runCatching { session.runMacroCommand(text, MacroSource.CHAT_LINE) }.getOrNull()
-                SwingUtilities.invokeLater {
-                    if (result == null) {
-                        statusLabel.text = "Could not run macro: not connected"
-                        return@invokeLater
+    private fun selectedChatRange(): LocalChatRange =
+        LocalChatRange.entries.getOrElse(chatRangeCombo.selectedIndex) { LocalChatRange.SAY }
+
+    private fun attachChatLinks(pane: JTextPane, parent: java.awt.Component?) {
+        ChatLinkController.attach(
+            pane = pane,
+            parentComponent = parent,
+            onTeleport = { link ->
+                val dest = link.destination
+                statusLabel.text = "Teleporting to ${dest.toDisplayLabel()}…"
+                appScope.launch {
+                    runCatching {
+                        session.teleport(dest.region, dest.x.toFloat(), dest.y.toFloat(), dest.z.toFloat())
+                    }.onSuccess {
+                        SwingUtilities.invokeLater {
+                            statusLabel.text = "Teleporting to ${dest.toDisplayLabel()}."
+                        }
+                    }.onFailure { e ->
+                        SwingUtilities.invokeLater {
+                            statusLabel.text = "Teleport failed: ${e.message ?: e.javaClass.simpleName}"
+                        }
                     }
-                    appendLocalLine(formatMacroResult(result), systemAttrs())
-                    macroConsolePanel?.appendResult(result)
-                    statusLabel.text = "Macro ${result.outcome.name.lowercase()} — ${result.stepsUsed} step(s)."
+                }
+            },
+            onSetWaypoint = { link ->
+                val minimap = minimapPanel
+                if (minimap == null) {
+                    statusLabel.text = "Minimap is not available."
+                } else {
+                    minimap.setWaypointFromSlurl(ChatLinkController.toMinimapSlurl(link.destination))
+                }
+            },
+            onCopySlurl = { link ->
+                runCatching {
+                    Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(link.rawUrl), null)
+                    statusLabel.text = "Copied SLurl: ${link.rawUrl}"
+                }.onFailure {
+                    statusLabel.text = "Could not copy SLurl to clipboard."
+                }
+            },
+        )
+    }
+
+    private fun say(rangeOverride: LocalChatRange? = null) {
+        if (!sayButton.isEnabled) return
+        val text = sayField.text
+        val effectiveRange = rangeOverride ?: selectedChatRange()
+        val dispatch = LocalChatComposer.parse(
+            rawText = text,
+            range = effectiveRange,
+            macroPrefix = session.macroSettings.value.commandPrefix,
+        )
+        when (dispatch) {
+            LocalChatDispatch.Ignore -> return
+            is LocalChatDispatch.Macro -> {
+                // U-59: a chat-bar line starting with the configured prefix
+                // (default /lua) is a macro line, not chat — it runs through the
+                // core's macro engine as CHAT_LINE and its result is shown in
+                // the local chat pane and on the Automation tab. It never goes
+                // on the wire as chat.
+                sayField.text = ""
+                // Mirror cycle 347, W9 (Android WorldChatBar
+                // onMessageSent): the line is sent — hand keyboard focus
+                // back to the 3D viewport (see onChatMessageSent).
+                onChatMessageSent()
+                appScope.launch {
+                    val result = runCatching { session.runMacroCommand(dispatch.rawText, MacroSource.CHAT_LINE) }.getOrNull()
+                    SwingUtilities.invokeLater {
+                        if (result == null) {
+                            statusLabel.text = "Could not run macro: not connected"
+                            return@invokeLater
+                        }
+                        appendLocalLine(formatMacroResult(result), systemAttrs())
+                        macroConsolePanel?.appendResult(result)
+                        statusLabel.text = "Macro ${result.outcome.name.lowercase()} — ${result.stepsUsed} step(s)."
+                    }
                 }
             }
-            return
-        }
-        // U-65: the line goes through the core's CmdLine interceptor
-        // (sendChatLine) — the composer pipeline's step 5 (spec
-        // §6.1): after the /lua check, the first word is looked up
-        // in the 20-word v1 table; a match is consumed and its report
-        // goes out as a local system line (D65.13), anything else is
-        // sent as chat on channel 0 (D65.15). A word that is not in
-        // the table falls through to chat (D-U65-4). sendChatLine is
-        // suspend, so it runs in appScope like the macro path above.
-        sayField.text = ""
-        // Mirror cycle 347, W9 (Android WorldChatBar onMessageSent):
-        // the line is sent — hand keyboard focus back to the 3D
-        // viewport (see onChatMessageSent).
-        onChatMessageSent()
-        appScope.launch {
-            runCatching { session.sendChatLine(text) }.onFailure { e ->
-                SwingUtilities.invokeLater {
-                    statusLabel.text = "Could not send: ${e.message ?: "not connected"}"
+            is LocalChatDispatch.PlainSay -> {
+                // U-65: plain channel-0 Say goes through the core's CmdLine
+                // interceptor (sendChatLine) — a command word is consumed and
+                // its report goes out as a local system line (D65.13), anything
+                // else is sent as chat on channel 0 (D65.15).
+                sayField.text = ""
+                onChatMessageSent()
+                appScope.launch {
+                    runCatching { session.sendChatLine(dispatch.text) }.onFailure { e ->
+                        SwingUtilities.invokeLater {
+                            statusLabel.text = "Could not send: ${e.message ?: "not connected"}"
+                        }
+                    }
+                }
+            }
+            is LocalChatDispatch.DirectChat -> {
+                // Non-zero channels (/N) and Whisper/Shout ranges bypass CmdLine
+                // and route through the core's channel-and-range sendChat verb.
+                sayField.text = ""
+                onChatMessageSent()
+                appScope.launch {
+                    runCatching {
+                        session.sendChat(dispatch.text, dispatch.range.chatType, dispatch.channel)
+                    }.onFailure { e ->
+                        SwingUtilities.invokeLater {
+                            statusLabel.text = "Could not send: ${e.message ?: "not connected"}"
+                        }
+                    }
                 }
             }
         }
@@ -6577,9 +6681,9 @@ class SessionWindow(
                 return
             }
             for (entry in entries) {
-                doc.insertString(
-                    doc.length,
-                    formatImLine(entry, loginResult.fullName) + "\n",
+                ChatLinkController.appendLineWithLinks(
+                    doc,
+                    formatImLine(entry, loginResult.fullName),
                     when {
                         entry.outgoing -> outgoingAttrs()
                         MentionDetector.isMentionFor(entry, loginResult.fullName) -> mentionAttrs()
