@@ -52,6 +52,7 @@ import javax.swing.text.StyleConstants
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
@@ -1405,6 +1406,10 @@ class SessionWindow(
 ) {
     private val frame = JFrame("Linkpoint — ${loginResult.fullName}")
     private val session = ViewerSession(http, appScope)
+    // Per-session coroutine scope for this window's flow collectors and
+    // periodic loops; cancelled on logout / window close while appScope
+    // remains active for ViewerSession.logout() and subsequent logins.
+    private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     // Object-media playback (design §6, Phase 5, mirror cycle 67): the
     // bridge's impl registry + frame queue over the cycle-63 tracker.
     // The auto-play prefs are the viewer's ParcelMediaAutoPlayEnable /
@@ -4094,22 +4099,7 @@ class SessionWindow(
         frame.defaultCloseOperation = JFrame.DO_NOTHING_ON_CLOSE
         frame.addWindowListener(object : java.awt.event.WindowAdapter() {
             override fun windowClosing(e: java.awt.event.WindowEvent) {
-                minimapTimer?.stop()
-                gameControlBridge?.stop()
-                // O2: floating dialogs die with the frame.
-                dockedWindow?.disposeFloatingDialogs()
-                view3d?.stop()
-                inventoryPanel?.stop()
-                searchPanel?.stop()
-                profilePanel?.stop()
-                areaSearchPanel?.stop()
-                stopAudio()
-                // U-54: save the history archives before logout (see
-                // the logout button — same reason, same order).
-                runCatching {
-                    val account = AppConfig.load()
-                    ChatHistoryArchiveStore.saveAll(session, loginResult.fullName, account.gridKey, account.username)
-                }
+                teardownSession()
                 appScope.launch {
                     runCatching { session.logout() }
                     SwingUtilities.invokeLater { kotlin.system.exitProcess(0) }
@@ -4674,14 +4664,13 @@ class SessionWindow(
     }
 
     /**
-     * Log out to the login form (mirror cycle 343: the alt switcher
-     * passes the profile to preselect there — the user still types
-     * the password, the bridge stores none).
+     * Shared session teardown called by both [logoutToLogin] and
+     * `windowClosing`. Saves durable chat history archives before host
+     * teardown and `session.logout()`, cancels [sessionScope] (leaving
+     * process-global [appScope] active), closes background host executors,
+     * detaches the update status listener, and disposes detached IM frames.
      */
-    private fun logoutToLogin(preselect: PcLoginProfile? = null) {
-        logoutButton.isEnabled = false
-        sayButton.isEnabled = false
-        statusLabel.text = "Logging out…"
+    private fun teardownSession() {
         minimapTimer?.stop()
         gameControlBridge?.stop()
         // O2: floating dialogs die with the frame.
@@ -4695,17 +4684,46 @@ class SessionWindow(
         // U-67 (T17): the session flag is cleared with the session.
         // The store key persists — the next login re-pushes it.
         recordingConsentSession.clear()
-        // U-54: the history archives save BEFORE logout — the
-        // store is cleared by teardown, and the archives are the
-        // durable half. Synchronous: the window-close path exits
-        // the process after logout returns, so a collector save
-        // could race it. A dropped connection (no logout) loses
-        // the in-memory rows — the archive is a cache, the service
-        // re-serves them on the next pass.
+        // U-54: the history archives save BEFORE logout and BEFORE host
+        // teardown — the store is cleared by teardown, and the archives
+        // are the durable half. Synchronous: the window-close path exits
+        // the process after logout returns, so a collector save could
+        // race it. A dropped connection (no logout) loses the in-memory
+        // rows — the archive is a cache, the service re-serves them on
+        // the next pass.
         runCatching {
             val account = AppConfig.load()
             ChatHistoryArchiveStore.saveAll(session, loginResult.fullName, account.gridKey, account.username)
         }
+        sessionScope.cancel()
+        runCatching { pcChatLogHost?.close() }
+        runCatching { pcPresenceHost?.close() }
+        updateController.statusListener = null
+        val disposeDetached = {
+            // Defensive copy because each frame's windowClosed listener mutates tornOffFrames.
+            val detachedFrames = tornOffFrames.values.toList()
+            detachedFrames.forEach { runCatching { it.dispose() } }
+            tornOffFrames.clear()
+            tornOffPanes.clear()
+            tornOffPartners = emptySet()
+        }
+        if (SwingUtilities.isEventDispatchThread()) {
+            disposeDetached()
+        } else {
+            SwingUtilities.invokeLater(disposeDetached)
+        }
+    }
+
+    /**
+     * Log out to the login form (mirror cycle 343: the alt switcher
+     * passes the profile to preselect there — the user still types
+     * the password, the bridge stores none).
+     */
+    private fun logoutToLogin(preselect: PcLoginProfile? = null) {
+        logoutButton.isEnabled = false
+        sayButton.isEnabled = false
+        statusLabel.text = "Logging out…"
+        teardownSession()
         appScope.launch {
             runCatching { session.logout() }
             SwingUtilities.invokeLater {
@@ -4903,16 +4921,16 @@ class SessionWindow(
                 }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.soundEvents.collect { e -> soundScene?.onEvent(e) }
         }
-        appScope.launch {
+        sessionScope.launch {
             while (true) {
                 runCatching { tickSound() }
                 kotlinx.coroutines.delay(120)
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.state.collect { state ->
                 SwingUtilities.invokeLater {
                     statusLabel.text = when (state) {
@@ -4938,7 +4956,7 @@ class SessionWindow(
                 }
             }
         }
-        appScope.launch { session.region.collect { region ->
+        sessionScope.launch { session.region.collect { region ->
             // Object-media playback (design §6, Phase 5, mirror cycle 67):
             // region change clears the tracked media state, the impls and
             // the queued frames — the trunk's `ViewerSession` rule (clear
@@ -4950,8 +4968,8 @@ class SessionWindow(
             BugReports.setContext("region", region?.name ?: "")
             SwingUtilities.invokeLater { updateHeader(); minimapPanel?.updateRegion(region) }
         } }
-        appScope.launch { session.balance.collect { SwingUtilities.invokeLater { updateHeader() } } }
-        appScope.launch {
+        sessionScope.launch { session.balance.collect { SwingUtilities.invokeLater { updateHeader() } } }
+        sessionScope.launch {
             session.chat.collect { entries ->
                 SwingUtilities.invokeLater {
                     appendFreshLocalEntries(entries)
@@ -4974,22 +4992,22 @@ class SessionWindow(
                 }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.conversationStore.conversations.collect {
                 SwingUtilities.invokeLater { rebuildConversations() }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.transactionHistory.entries.collect { entries ->
                 SwingUtilities.invokeLater { rebuildTransactions(entries) }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.muteStore.entries.collect { entries ->
                 SwingUtilities.invokeLater { rebuildMute(entries) }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.friends.collect { friends ->
                 SwingUtilities.invokeLater {
                     rebuildFriends(friends)
@@ -4998,7 +5016,7 @@ class SessionWindow(
                 }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.nearby.collect { nearby ->
                 SwingUtilities.invokeLater {
                     rebuildNearby(nearby)
@@ -5007,12 +5025,12 @@ class SessionWindow(
                 }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.offers.collect { offers ->
                 SwingUtilities.invokeLater { rebuildOffers(offers) }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.groups.collect { groups ->
                 SwingUtilities.invokeLater {
                     val selectedId = groupsList.selectedValue?.id
@@ -5032,21 +5050,21 @@ class SessionWindow(
         }
         // Group notices (U-14, C2): the list reply and the full-notice
         // store both re-render the Notices view for the selected group.
-        appScope.launch {
+        sessionScope.launch {
             session.groupStore.noticeLists.collect { SwingUtilities.invokeLater { renderNotices() } }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.groupStore.notices.collect { SwingUtilities.invokeLater { renderNotices() } }
         }
         // Mirror cycle 82 (PR #5): chat-session invitations re-render the
         // strip and the conversation rows (an invite's group may be
         // unknown to the membership list).
-        appScope.launch {
+        sessionScope.launch {
             session.groupStore.invites.collect {
                 SwingUtilities.invokeLater { updateInvitesStrip(); rebuildGroupRows() }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.notices.collect { notice ->
                 // U-55: a completed teleport pulses the gamepad rumble.
                 if (notice is ViewerNotice.Teleport) gameControlBridge?.rumbleTeleport()
@@ -5064,12 +5082,12 @@ class SessionWindow(
         // U-58: the animesh line on the Nearby tab follows the store and
         // the control-avatar cost map. Either flow changing recomputes
         // the line from both current values.
-        appScope.launch {
+        sessionScope.launch {
             session.animesh.objects.collect {
                 SwingUtilities.invokeLater { updateAnimeshLine() }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.controlAvatarComplexity.collect {
                 SwingUtilities.invokeLater { updateAnimeshLine() }
             }
@@ -5078,17 +5096,17 @@ class SessionWindow(
         // render settings, and the region report. Either flow changing
         // recomputes the line from all current values (the nearby list
         // itself refreshes it via rebuildNearby).
-        appScope.launch {
+        sessionScope.launch {
             session.avatarComplexity.collect {
                 SwingUtilities.invokeLater { updateRenderWarningLine() }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.renderSettings.collect {
                 SwingUtilities.invokeLater { updateRenderWarningLine() }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.renderInfoRegion.collect {
                 SwingUtilities.invokeLater { updateRenderWarningLine() }
             }

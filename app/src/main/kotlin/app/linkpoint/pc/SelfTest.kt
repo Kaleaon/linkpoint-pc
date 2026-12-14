@@ -15978,6 +15978,61 @@ object SelfTest {
         panelScope.cancel()
         check("session scope: cancelling a panel scope leaves the session scope active",
             scope.isActive && !panelScope.isActive)
+        // (5) A per-session window scope cancels its flow collectors and
+        // periodic loops cleanly on logout while leaving appScope active.
+        val windowSessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val collectorJob = windowSessionScope.launch { first.state.collect { } }
+        val tickerJob = windowSessionScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(120)
+            }
+        }
+        windowSessionScope.cancel()
+        kotlinx.coroutines.runBlocking {
+            collectorJob.join()
+            tickerJob.join()
+        }
+        check("session scope: cancelling per-session scope stops collectors and loops while appScope stays active",
+            !windowSessionScope.isActive && collectorJob.isCancelled && tickerJob.isCancelled && scope.isActive)
+        // (6) PcChatLogHost implements Closeable, shuts down its pc-chat-log
+        // executor thread, and safely ignores late noteChatEntries() calls.
+        val chatLogTempDir = java.nio.file.Files.createTempDirectory("lp-chatlog-close-test").toFile()
+        try {
+            val chatLogHost = PcChatLogHost(
+                session = first,
+                accountKey = { "agni_selftest" },
+                accountLabel = { "SelfTest" },
+                store = PcChatLogStore(chatLogTempDir),
+            )
+            chatLogHost.noteChatEntries(emptyList())
+            val chatLogCloseable: java.io.Closeable = chatLogHost
+            chatLogCloseable.close()
+            val chatLogTerminated = chatLogHost.awaitTermination(2000)
+            val chatLogLateSafe = runCatching { chatLogHost.noteChatEntries(emptyList()) }.isSuccess
+            check("session scope: PcChatLogHost close() shuts down executor and ignores late tasks",
+                chatLogHost.isShutdown && chatLogTerminated && chatLogLateSafe)
+        } finally {
+            chatLogTempDir.deleteRecursively()
+        }
+        // (7) PcPresenceHost implements Closeable, shuts down its pc-presence
+        // executor thread, and safely ignores late onDisconnected/noteChatEntries/onLogin calls.
+        val presenceHost = PcPresenceHost(
+            session = first,
+            loadConfig = { PcPresenceConfig() },
+            saveConfig = {},
+            sendAnimations = {},
+        )
+        presenceHost.onLogin()
+        val presenceCloseable: java.io.Closeable = presenceHost
+        presenceCloseable.close()
+        val presenceTerminated = presenceHost.awaitTermination(2000)
+        val presenceLateSafe = runCatching {
+            presenceHost.onDisconnected()
+            presenceHost.noteChatEntries(emptyList())
+            presenceHost.onLogin()
+        }.isSuccess
+        check("session scope: PcPresenceHost close() shuts down executor and ignores late tasks",
+            presenceHost.isShutdown && presenceTerminated && presenceLateSafe)
         scope.cancel()
         check("session scope: scope cancels cleanly at shutdown", !scope.isActive)
     }
