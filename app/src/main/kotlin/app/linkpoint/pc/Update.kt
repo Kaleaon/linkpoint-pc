@@ -52,13 +52,68 @@ const val AUTO_CHECK_INTERVAL_MS = 21_600_000L
 /** One release as the manifest describes it. */
 data class UpdateInfo(val version: String, val downloadUrl: String, val sha256: String)
 
-/** Parse an update.json body; null when any required field is missing or malformed. */
+/** Exact lowercase host allowlist for release archive downloads. */
+val UPDATE_DOWNLOAD_ALLOWED_HOSTS: Set<String> = setOf(
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+)
+
+/** Exact lowercase host allowlist for update metadata endpoints (API + manifest). */
+val UPDATE_METADATA_ALLOWED_HOSTS: Set<String> = setOf(
+    "api.github.com",
+    "raw.githubusercontent.com",
+)
+
+/**
+ * Validate that [url] is an HTTPS URL with no userinfo, no non-default port,
+ * and a host matching an exact lowercase entry in [allowedHosts].
+ */
+fun isAllowedUpdateUrl(url: String, allowedHosts: Set<String>): Boolean {
+    val uri = try {
+        URI(url)
+    } catch (_: Exception) {
+        return false
+    }
+    if (uri.scheme?.equals("https", ignoreCase = true) != true) return false
+    if (uri.rawUserInfo != null) return false
+    if (uri.port != -1 && uri.port != 443) return false
+    val host = uri.host?.lowercase() ?: return false
+    return host in allowedHosts
+}
+
+/**
+ * Resolve a redirect [location] header against [currentUrl] and validate that the
+ * target is allowed by [allowedHosts]. Returns null when [location] is missing,
+ * blank, malformed, or points outside [allowedHosts].
+ */
+fun resolveAllowedRedirectUrl(
+    currentUrl: String,
+    location: String?,
+    allowedHosts: Set<String>,
+): String? {
+    val rawLocation = location?.trim().orEmpty()
+    if (rawLocation.isEmpty()) return null
+    val resolved = try {
+        URI(currentUrl).resolve(rawLocation).toString()
+    } catch (_: Exception) {
+        return null
+    }
+    return resolved.takeIf { isAllowedUpdateUrl(it, allowedHosts) }
+}
+
+/** Parse an update.json body; null when any required field is missing, malformed, or untrusted. */
 fun parseUpdateManifest(jsonText: String): UpdateInfo? = try {
     val obj = Json.parseToJsonElement(jsonText).jsonObject
     val version = obj["version"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
     val url = obj["downloadUrl"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
     val sha = obj["sha256"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
-    if (version.isEmpty() || url.isEmpty() || sha.length != 64 || sha.any { it !in '0'..'9' && it !in 'a'..'f' }) {
+    if (
+        version.isEmpty() ||
+        !isAllowedUpdateUrl(url, UPDATE_DOWNLOAD_ALLOWED_HOSTS) ||
+        sha.length != 64 ||
+        sha.any { it !in '0'..'9' && it !in 'a'..'f' }
+    ) {
         null
     } else {
         UpdateInfo(version, url, sha)
@@ -101,14 +156,20 @@ fun sha256Hex(file: File): String {
 object Updater {
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
+    private const val MAX_REDIRECT_HOPS = 5
+    private val REDIRECT_STATUS_CODES: Set<Int> = setOf(301, 302, 303, 307, 308)
 
     /** GET the manifest; null on any network or parse failure. */
     fun fetchLatest(manifestUrl: String = UPDATE_MANIFEST_URL): UpdateInfo? = try {
-        val conn = openGet(manifestUrl)
-        if (conn.responseCode != 200) {
-            null
-        } else {
-            parseUpdateManifest(conn.inputStream.bufferedReader().use { it.readText() })
+        val conn = openGet(manifestUrl, allowedHosts = UPDATE_METADATA_ALLOWED_HOSTS)
+        try {
+            if (conn.responseCode != 200) {
+                null
+            } else {
+                parseUpdateManifest(conn.inputStream.bufferedReader().use { it.readText() })
+            }
+        } finally {
+            conn.disconnect()
         }
     } catch (e: Exception) {
         AppLog.error("update check: manifest fetch failed", e)
@@ -117,11 +178,19 @@ object Updater {
 
     /** GET the releases API's latest release; null on any network or parse failure. */
     fun fetchLatestRelease(releasesUrl: String = PC_LATEST_RELEASE_URL): PcReleaseInfo? = try {
-        val conn = openGet(releasesUrl, accept = "application/vnd.github+json")
-        if (conn.responseCode != 200) {
-            null
-        } else {
-            parsePcReleaseJson(conn.inputStream.bufferedReader().use { it.readText() })
+        val conn = openGet(
+            releasesUrl,
+            allowedHosts = UPDATE_METADATA_ALLOWED_HOSTS,
+            accept = "application/vnd.github+json",
+        )
+        try {
+            if (conn.responseCode != 200) {
+                null
+            } else {
+                parsePcReleaseJson(conn.inputStream.bufferedReader().use { it.readText() })
+            }
+        } finally {
+            conn.disconnect()
         }
     } catch (e: Exception) {
         AppLog.error("update check: releases API fetch failed", e)
@@ -188,26 +257,30 @@ object Updater {
         onProgress: (Double?) -> Unit,
         onBytes: ((Long, Long) -> Unit)? = null,
     ): Boolean = try {
-        val conn = openGet(url)
-        if (conn.responseCode != 200) {
-            false
-        } else {
-            val total = conn.contentLengthLong
-            conn.inputStream.buffered().use { input ->
-                dest.outputStream().buffered().use { output ->
-                    val buf = ByteArray(64 * 1024)
-                    var done = 0L
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        output.write(buf, 0, n)
-                        done += n
-                        onProgress(if (total > 0) done.toDouble() / total else null)
-                        onBytes?.invoke(done, total)
+        val conn = openGet(url, allowedHosts = UPDATE_DOWNLOAD_ALLOWED_HOSTS)
+        try {
+            if (conn.responseCode != 200) {
+                false
+            } else {
+                val total = conn.contentLengthLong
+                conn.inputStream.buffered().use { input ->
+                    dest.outputStream().buffered().use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        var done = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            output.write(buf, 0, n)
+                            done += n
+                            onProgress(if (total > 0) done.toDouble() / total else null)
+                            onBytes?.invoke(done, total)
+                        }
                     }
                 }
+                true
             }
-            true
+        } finally {
+            conn.disconnect()
         }
     } catch (e: Exception) {
         AppLog.error("update download failed", e)
@@ -340,14 +413,50 @@ object Updater {
         appendLine(":end")
     }
 
-    private fun openGet(url: String, accept: String? = null): HttpURLConnection {
-        val conn = URI(url).toURL().openConnection() as HttpURLConnection
-        conn.connectTimeout = CONNECT_TIMEOUT_MS
-        conn.readTimeout = READ_TIMEOUT_MS
-        conn.instanceFollowRedirects = true
-        conn.setRequestProperty("User-Agent", "LinkpointPC/$LINKPOINT_PC_VERSION")
-        if (accept != null) conn.setRequestProperty("Accept", accept)
-        return conn
+    private fun openGet(
+        url: String,
+        allowedHosts: Set<String>,
+        accept: String? = null,
+    ): HttpURLConnection = openGetWithFactory(url, allowedHosts, accept)
+
+    internal fun openGetWithFactory(
+        url: String,
+        allowedHosts: Set<String>,
+        accept: String? = null,
+        openConnection: (String) -> HttpURLConnection = { target ->
+            URI(target).toURL().openConnection() as HttpURLConnection
+        },
+    ): HttpURLConnection {
+        var currentUrl = url
+        if (!isAllowedUpdateUrl(currentUrl, allowedHosts)) {
+            throw SecurityException("Disallowed update URL: $currentUrl")
+        }
+        var hops = 0
+        while (true) {
+            val conn = openConnection(currentUrl)
+            conn.connectTimeout = CONNECT_TIMEOUT_MS
+            conn.readTimeout = READ_TIMEOUT_MS
+            conn.instanceFollowRedirects = false
+            conn.setRequestProperty("User-Agent", "LinkpointPC/$LINKPOINT_PC_VERSION")
+            if (accept != null) conn.setRequestProperty("Accept", accept)
+            val status = try {
+                conn.responseCode
+            } catch (e: Exception) {
+                conn.disconnect()
+                throw e
+            }
+            if (status !in REDIRECT_STATUS_CODES) {
+                return conn
+            }
+            val location = conn.getHeaderField("Location")
+            conn.disconnect()
+            if (hops >= MAX_REDIRECT_HOPS) {
+                throw java.io.IOException("Too many update redirects (max $MAX_REDIRECT_HOPS)")
+            }
+            currentUrl = resolveAllowedRedirectUrl(currentUrl, location, allowedHosts)
+                ?: throw SecurityException("Disallowed or invalid update redirect target")
+            hops++
+        }
     }
 }
 
