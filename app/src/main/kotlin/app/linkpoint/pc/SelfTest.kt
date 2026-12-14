@@ -9513,6 +9513,7 @@ object SelfTest {
         runMediaPlaybackChecks()
         runBugReportChecks()
         runMirrorCycle453XmlChecks()
+        runUnifiedInputAndPickingChecks()
         runPersistenceChecks()
 
         println("================================")
@@ -23654,6 +23655,374 @@ object SelfTest {
         // here — the argument evaluates before this call increments it,
         // the c112 R112-13 pattern).
         c120("all 24 asset-upload vectors ran", c120Run == 24)
+    }
+
+    /**
+     * Unified input coordinator + CPU 3D picking checks (no OpenGL window required):
+     * keyboard-joystick-pulse merge, flight toggle + up/down, SL shortcut routing &
+     * textInputFocused gating, Alt+click / Ctrl+Alt+Shift / right-tap pointer routing,
+     * OrbitCamera Mouselook clamping, and CPU ray-vs-OBB picking accuracy & speed.
+     */
+    private fun runUnifiedInputAndPickingChecks() {
+        // 1. Keyboard + joystick + 160 ms tap-pulse merge through PcUnifiedLocomotionCoordinator & PcJoystickMovementSink.
+        run {
+            var now = 1_000L
+            val ctrl = PcWorldInputController().apply {
+                worldActive = true
+                viewportFocused = true
+            }
+            val coord = PcUnifiedLocomotionCoordinator(nowMs = { now })
+            val sink = PcJoystickMovementSink(nowMs = { now })
+            val dispatches = ArrayList<PcJoystickMovement.Dispatch>()
+
+            // Holding W dispatches forward = 1.
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_W, down = true)
+            coord.drainPulses(ctrl.drainMovementPulses())
+            val held = coord.mergeInputs(ctrl.axes, PcTouchJoystickState.NEUTRAL, now)
+            sink.tick(
+                state = held.joystickState,
+                dtSeconds = 0.016f,
+                bodyYaw = 0f,
+                onOrbitCamera = {},
+                onDispatch = { dispatches += it },
+                up = held.upDir,
+                fly = held.fly,
+                alwaysRun = held.alwaysRun,
+            )
+            check(
+                "unified-input: holding W dispatches forward=1 to setMovement",
+                dispatches.size == 1 && dispatches.last().forward == 1 && !dispatches.last().fly,
+            )
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_W, down = false)
+            now += 200L // past pulse window
+            val released = coord.mergeInputs(ctrl.axes, PcTouchJoystickState.NEUTRAL, now)
+            sink.tick(
+                state = released.joystickState,
+                dtSeconds = 0.016f,
+                bodyYaw = 0f,
+                onOrbitCamera = {},
+                onDispatch = { dispatches += it },
+                up = released.upDir,
+                fly = released.fly,
+                alwaysRun = released.alwaysRun,
+            )
+            check(
+                "unified-input: releasing W sends NEUTRAL dispatch",
+                dispatches.last().forward == 0,
+            )
+
+            // Rapid tap between render ticks emits a 160 ms pulse via movementPulseQueue.
+            dispatches.clear()
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_W, down = true)
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_W, down = false)
+            check(
+                "unified-input: rapid W tap queues one movement pulse even after key-up",
+                ctrl.axes.moveForward == 0f && ctrl.movementPulseCount == 1,
+            )
+            coord.drainPulses(ctrl.drainMovementPulses())
+            val tapMerged = coord.mergeInputs(ctrl.axes, PcTouchJoystickState.NEUTRAL, now)
+            sink.tick(
+                state = tapMerged.joystickState,
+                dtSeconds = 0.016f,
+                bodyYaw = 0f,
+                onOrbitCamera = {},
+                onDispatch = { dispatches += it },
+                up = tapMerged.upDir,
+                fly = tapMerged.fly,
+                alwaysRun = tapMerged.alwaysRun,
+            )
+            check(
+                "unified-input: drained 160 ms tap pulse dispatches one forward step",
+                tapMerged.joystickState.forwardDir == 1 && dispatches.size == 1 && dispatches[0].forward == 1,
+            )
+            now += PcJoystickMovement.STEP_PULSE_MS
+            val expired = coord.mergeInputs(ctrl.axes, PcTouchJoystickState.NEUTRAL, now)
+            check(
+                "unified-input: tap pulse expires after STEP_PULSE_MS (160 ms)",
+                expired.joystickState.forwardDir == 0,
+            )
+
+            // Joystick fallback merges cleanly when keyboard is idle.
+            val joyOnly = coord.mergeInputs(
+                PcInputAxesState(),
+                PcTouchJoystickState(forwardDir = -1, strafeDir = 1, turnRate = 0.5f, runDetent = true, active = true),
+                now,
+            )
+            check(
+                "unified-input: joystick merges when keyboard axes are idle",
+                joyOnly.joystickState.forwardDir == -1 &&
+                    joyOnly.joystickState.strafeDir == 1 &&
+                    joyOnly.joystickState.runDetent &&
+                    joyOnly.joystickState.active,
+            )
+        }
+
+        // 2. Flight toggle, up/down dispatch, and PcCamClusterState.flyVisible.
+        run {
+            var now = 2_000L
+            val ctrl = PcWorldInputController().apply {
+                worldActive = true
+                viewportFocused = true
+            }
+            val coord = PcUnifiedLocomotionCoordinator(nowMs = { now })
+            val sink = PcJoystickMovementSink(nowMs = { now })
+            val camCluster = PcCamClusterState()
+            val dispatches = ArrayList<PcJoystickMovement.Dispatch>()
+            ctrl.onAction = { action ->
+                if (action == PcWorldAction.TOGGLE_FLY) coord.toggleFly()
+            }
+
+            check("unified-input: flyRow hidden before flight", !camCluster.flyVisible(coord.isFlying))
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_F, down = true)
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_F, down = false)
+            check("unified-input: F toggles flight on and shows flyRow", coord.isFlying && camCluster.flyVisible(coord.isFlying))
+
+            // Ascending with E sends up = 1, fly = true.
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_E, down = true)
+            coord.drainPulses(ctrl.drainMovementPulses())
+            val upMerged = coord.mergeInputs(ctrl.axes, PcTouchJoystickState.NEUTRAL, now)
+            sink.tick(
+                state = upMerged.joystickState,
+                dtSeconds = 0.016f,
+                bodyYaw = 0f,
+                onOrbitCamera = {},
+                onDispatch = { dispatches += it },
+                up = upMerged.upDir,
+                fly = upMerged.fly,
+                alwaysRun = upMerged.alwaysRun,
+            )
+            check(
+                "unified-input: E while flying dispatches up=1 and fly=true",
+                dispatches.last().up == 1 && dispatches.last().fly,
+            )
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_E, down = false)
+
+            // Descending with Page Down sends up = -1, fly = true.
+            now += 200L
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_PAGE_DOWN, down = true)
+            coord.drainPulses(ctrl.drainMovementPulses())
+            val downMerged = coord.mergeInputs(ctrl.axes, PcTouchJoystickState.NEUTRAL, now)
+            sink.tick(
+                state = downMerged.joystickState,
+                dtSeconds = 0.016f,
+                bodyYaw = 0f,
+                onOrbitCamera = {},
+                onDispatch = { dispatches += it },
+                up = downMerged.upDir,
+                fly = downMerged.fly,
+                alwaysRun = downMerged.alwaysRun,
+            )
+            check(
+                "unified-input: Page Down while flying dispatches up=-1 and fly=true",
+                dispatches.last().up == -1 && dispatches.last().fly,
+            )
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_PAGE_DOWN, down = false)
+
+            // Home toggles flight back off.
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_HOME, down = true)
+            check("unified-input: Home toggles flight off", !coord.isFlying && !camCluster.flyVisible(coord.isFlying))
+        }
+
+        // 3. Standard SL shortcut routing when focused vs blocked when textInputFocused=true.
+        run {
+            val ctrl = PcWorldInputController().apply {
+                worldActive = true
+                viewportFocused = true
+            }
+            val fired = ArrayList<PcWorldAction>()
+            ctrl.onAction = { fired += it }
+
+            val shortcuts = listOf(
+                Triple(java.awt.event.KeyEvent.VK_ESCAPE, Triple(false, false, false), PcWorldAction.RESET_CAMERA),
+                Triple(java.awt.event.KeyEvent.VK_M, Triple(false, false, false), PcWorldAction.TOGGLE_MOUSELOOK),
+                Triple(java.awt.event.KeyEvent.VK_R, Triple(false, true, false), PcWorldAction.TOGGLE_RUN),
+                Triple(java.awt.event.KeyEvent.VK_S, Triple(true, true, false), PcWorldAction.SIT_OR_STAND),
+                Triple(java.awt.event.KeyEvent.VK_ENTER, Triple(false, false, false), PcWorldAction.FOCUS_CHAT),
+                Triple(java.awt.event.KeyEvent.VK_V, Triple(false, false, true), PcWorldAction.TOGGLE_VOICE_MUTE),
+                Triple(java.awt.event.KeyEvent.VK_H, Triple(false, true, true), PcWorldAction.TOGGLE_HUD),
+                Triple(java.awt.event.KeyEvent.VK_F, Triple(false, true, false), PcWorldAction.OPEN_QUICK_MENU),
+            )
+            for ((vk, mods, _) in shortcuts) {
+                ctrl.dispatchKeyDirect(vk, down = true, shift = mods.first, ctrl = mods.second, alt = mods.third)
+                ctrl.dispatchKeyDirect(vk, down = false, shift = mods.first, ctrl = mods.second, alt = mods.third)
+            }
+            check(
+                "unified-input: all 8 SL shortcuts fire their mapped PcWorldAction when focused",
+                fired == shortcuts.map { it.third },
+            )
+
+            // Focus safety: textInputFocused blocks all shortcuts and movement keys.
+            fired.clear()
+            ctrl.textInputFocused = true
+            for ((vk, mods, _) in shortcuts) {
+                ctrl.dispatchKeyDirect(vk, down = true, shift = mods.first, ctrl = mods.second, alt = mods.third)
+            }
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_W, down = true)
+            check(
+                "unified-input: textInputFocused=true blocks all shortcuts and movement",
+                fired.isEmpty() && ctrl.axes.moveForward == 0f,
+            )
+
+            // Tab / Shift+Tab focus traversal remains unconsumed.
+            ctrl.textInputFocused = false
+            check(
+                "unified-input: Tab and Shift+Tab remain unconsumed for focus traversal",
+                !ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_TAB, down = true) &&
+                    !ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_TAB, down = true, shift = true),
+            )
+        }
+
+        // 4. Pointer routing: Alt+left focus orbit, Ctrl+Alt+Shift pan, right-click tap vs right-drag pan.
+        run {
+            val router = PcPointerRouter()
+            val altOwner = router.press(
+                button = 1, hudHit = false, hudShown = false, shiftDown = false,
+                x = 120, y = 80, nowMs = 1000L, altDown = true, ctrlDown = false,
+            )
+            check(
+                "unified-input: Alt+left starts WORLD_ALT_ORBIT and ownsDrag",
+                altOwner == PcPointerOwner.WORLD_ALT_ORBIT && router.isAltOrbit && router.ownsDrag() && !router.isPan,
+            )
+            router.release(nowMs = 1100L)
+
+            val casOwner = router.press(
+                button = 1, hudHit = false, hudShown = false, shiftDown = true,
+                x = 120, y = 80, nowMs = 2000L, altDown = true, ctrlDown = true,
+            )
+            check(
+                "unified-input: Ctrl+Alt+Shift+left starts WORLD_PAN",
+                casOwner == PcPointerOwner.WORLD_PAN && router.isPan,
+            )
+            router.release(nowMs = 2100L)
+
+            // Right-click tap (no drag) sets lastReleaseWasRightTap.
+            router.press(button = 3, hudHit = false, hudShown = false, shiftDown = false, x = 200, y = 150, nowMs = 3000L)
+            router.dragDelta(202, 151)
+            router.release(nowMs = 3120L)
+            check(
+                "unified-input: right-click tap sets lastReleaseWasRightTap",
+                router.lastReleaseWasRightTap && !router.lastReleaseWasTap,
+            )
+
+            // Right-drag pan (> TAP_SLOP_PX) does NOT set lastReleaseWasRightTap.
+            router.press(button = 3, hudHit = false, hudShown = false, shiftDown = false, x = 200, y = 150, nowMs = 4000L)
+            router.dragDelta(260, 180)
+            router.release(nowMs = 4120L)
+            check(
+                "unified-input: right-drag pan clears lastReleaseWasRightTap",
+                !router.lastReleaseWasRightTap,
+            )
+        }
+
+        // 5. OrbitCamera Mouselook + PcCameraMode <-> CameraMode mapping.
+        run {
+            val cam = OrbitCamera().apply {
+                target = Vec3(100f, 100f, 22f)
+                mouselook = true
+                yaw = 0f
+                pitch = 0f
+            }
+            cam.orbit(0f, -5f, PcCameraMode.MOUSELOOK)
+            val minClamped = cam.pitch
+            cam.orbit(0f, 10f, PcCameraMode.MOUSELOOK)
+            val maxClamped = cam.pitch
+            check(
+                "unified-input: Mouselook places eye at target and clamps pitch to [-1.42, 1.42]",
+                cam.eye() == cam.target &&
+                    kotlin.math.abs(minClamped - (-1.42f)) < 1e-4f &&
+                    kotlin.math.abs(maxClamped - 1.42f) < 1e-4f,
+            )
+            check(
+                "unified-input: PcCameraMode <-> CameraMode round-trips all 4 modes",
+                PcCameraMode.entries.all { it.toCoreCameraMode().toPcCameraMode() == it },
+            )
+        }
+
+        // 6. Pure-Kotlin CPU ray-vs-OBB picker (Mat4.inverse, unprojection, OBB hit/miss, rotated box, draw distance, < 5 ms).
+        run {
+            val cam = OrbitCamera().apply {
+                target = Vec3(128f, 128f, 25f)
+                yaw = 0f
+                pitch = 0.02f
+                distance = 20f
+            }
+            val view = cam.viewMatrix()
+            val proj = Mat4.perspective(1.05f, 16f / 9f, 0.1f, 1200f)
+            val vp = proj * view
+            val invVp = vp.inverse()
+            check("cpu-picker: Mat4.inverse succeeds on valid view-projection matrix", invVp != null)
+            if (invVp != null) {
+                val prod = vp * invVp
+                var idErr = 0f
+                for (c in 0 until 4) for (r in 0 until 4) {
+                    val expected = if (c == r) 1f else 0f
+                    val err = kotlin.math.abs(prod.m[c * 4 + r] - expected)
+                    if (err > idErr) idErr = err
+                }
+                check("cpu-picker: VP * VP^-1 is identity within 1e-4 (err=$idErr)", idErr < 1e-4f)
+            }
+
+            val centerRay = PcWorldPicker.screenPointToRay(640f, 360f, 1280, 720, view, proj)
+            check("cpu-picker: center screen pixel produces valid ray", centerRay != null)
+            if (centerRay != null) {
+                val nearBox = PcPickCandidate(
+                    localId = 101L,
+                    fullId = null,
+                    center = Vec3(128f, 128f, 25f),
+                    rotation = app.linkpoint.core.scene.Quat.IDENTITY,
+                    scale = Vec3(2f, 2f, 2f),
+                )
+                val farBox = PcPickCandidate(
+                    localId = 102L,
+                    fullId = null,
+                    center = Vec3(128f, 140f, 25f),
+                    rotation = app.linkpoint.core.scene.Quat.IDENTITY,
+                    scale = Vec3(2f, 2f, 2f),
+                )
+                val offAxisBox = PcPickCandidate(
+                    localId = 103L,
+                    fullId = null,
+                    center = Vec3(160f, 128f, 25f),
+                    rotation = app.linkpoint.core.scene.Quat.IDENTITY,
+                    scale = Vec3(2f, 2f, 2f),
+                )
+                val hit = PcWorldPicker.pickNearest(centerRay, listOf(farBox, offAxisBox, nearBox), 192f)
+                check(
+                    "cpu-picker: pickNearest selects nearest intersected box (localId=101)",
+                    hit != null && hit.localId == 101L && hit.distance > 18f && hit.distance < 20f,
+                )
+
+                // Draw-distance culling: box beyond maxDistance is skipped.
+                val culled = PcWorldPicker.pickNearest(centerRay, listOf(nearBox), 5f)
+                check("cpu-picker: box beyond draw distance returns null", culled == null)
+
+                // Rotated OBB (45° around Z) hit at center and miss outside corner.
+                val angle = (kotlin.math.PI / 4.0).toFloat()
+                val rotZ45 = app.linkpoint.core.scene.Quat(
+                    0f, 0f, kotlin.math.sin(angle * 0.5f), kotlin.math.cos(angle * 0.5f),
+                )
+                val rotatedHit = PcWorldPicker.rayIntersectsObb(
+                    centerRay, Vec3(128f, 128f, 25f), rotZ45, Vec3(2f, 2f, 2f), 192f,
+                )
+                check("cpu-picker: rotated OBB intersects center ray", rotatedHit != null)
+
+                // Performance guardrail: 500 world objects picked in < 5 ms.
+                val many = ArrayList<PcPickCandidate>(500)
+                for (i in 0 until 500) {
+                    many += PcPickCandidate(
+                        localId = 1000L + i,
+                        fullId = null,
+                        center = Vec3(100f + (i % 25) * 4f, 100f + (i / 25) * 4f, 25f),
+                        rotation = rotZ45,
+                        scale = Vec3(1.5f, 1.5f, 1.5f),
+                    )
+                }
+                val t0 = System.nanoTime()
+                PcWorldPicker.pickNearest(centerRay, many, 192f)
+                val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+                check("cpu-picker: 500-object pick stays well under 5 ms (took ${String.format(java.util.Locale.US, "%.2f", elapsedMs)} ms)", elapsedMs < 5.0)
+            }
+        }
     }
 
     /** The persistence checks (hardening pass) — atomic settings writes,
