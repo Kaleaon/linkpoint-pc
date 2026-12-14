@@ -15661,12 +15661,160 @@ object SelfTest {
             UPDATE_MANIFEST_URL == "https://raw.githubusercontent.com/Kaleaon/linkpoint-pc/main/update.json")
 
         // c76-10 Status-line text (spec §5.4 — the trunk's UpdateSettingsRow line, bridge-shaped).
+        val fakeInstallDir = java.io.File(System.getProperty("java.io.tmpdir"), "lp-update-status-test")
+        val readyState = PcUpdateState.ReadyToInstall(
+            release = rel606,
+            version = "6.0.6",
+            installDir = fakeInstallDir,
+            stagingDir = java.io.File(fakeInstallDir, "update-staging"),
+            zipFile = java.io.File(fakeInstallDir, "linkpoint-update-6.0.6.zip"),
+            installOnExit = false,
+        )
         check("update c76-10: status text pins",
             pcUpdateStatusText(PcUpdateState.Checking) == "Checking for updates…" &&
                 pcUpdateStatusText(PcUpdateState.UpToDate("6.0.5")) == "You're on the latest version — v6.0.5" &&
                 pcUpdateStatusText(PcUpdateState.Available(rel606, "6.0.5")) == "Linkpoint v6.0.6 available" &&
                 pcUpdateStatusText(PcUpdateState.Downloading(rel606, 25, 200)) == "Downloading v6.0.6 — 12%" &&
+                pcUpdateStatusText(readyState) == "Linkpoint v6.0.6 ready to install" &&
+                pcUpdateStatusText(readyState.copy(installOnExit = true)) == "Linkpoint v6.0.6 will install on exit" &&
                 pcUpdateStatusText(PcUpdateState.Failed("boom", rel606)) == "Update check failed — click to retry")
+
+        // Background staging: download cancellation stops I/O and deletes partial file.
+        run {
+            val tmpDir = java.io.File.createTempFile("lp-update-cancel-", "").also { it.delete(); it.mkdirs() }
+            val dest = java.io.File(tmpDir, "partial.zip")
+            val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+            try {
+                val totalBytes = 1024 * 1024 // 1 MiB
+                server.createContext("/release.zip") { ex ->
+                    ex.sendResponseHeaders(200, totalBytes.toLong())
+                    ex.responseBody.use { out ->
+                        val chunk = ByteArray(16 * 1024) { 0x41 }
+                        var sent = 0
+                        while (sent < totalBytes) {
+                            try {
+                                out.write(chunk)
+                                out.flush()
+                                sent += chunk.size
+                            } catch (_: Exception) {
+                                break
+                            }
+                        }
+                    }
+                }
+                server.start()
+                val url = "http://127.0.0.1:${server.address.port}/release.zip"
+                val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+                var bytesReported = 0L
+                val ok = Updater.download(
+                    url = url,
+                    dest = dest,
+                    onProgress = {},
+                    onBytes = { done, _ ->
+                        bytesReported = done
+                        cancelled.set(true)
+                    },
+                    isCancelled = { cancelled.get() },
+                )
+                check("update staging: cancelling Updater.download stops early and removes partial file",
+                    !ok && bytesReported > 0L && bytesReported < totalBytes && !dest.exists())
+
+                val preCancelCtl = PcUpdateController({ cfg }, { cfg = it })
+                val flag = preCancelCtl.setDownloadingForTest(rel606, 50, 200)
+                val cancelledByCtl = preCancelCtl.cancelDownload()
+                check("update staging: PcUpdateController.cancelDownload sets cancel flag and returns to Idle",
+                    cancelledByCtl && flag.get() && preCancelCtl.state is PcUpdateState.Idle)
+            } finally {
+                server.stop(0)
+                tmpDir.deleteRecursively()
+            }
+        }
+
+        // Background staging: shutdown hook invocation order, bounded timeout, and deferred no-relaunch apply.
+        run {
+            val tmpDir = java.io.File.createTempFile("lp-update-hook-", "").also { it.delete(); it.mkdirs() }
+            try {
+                val stagingDir = java.io.File(tmpDir, "update-staging").apply { mkdirs() }
+                val zipFile = java.io.File(tmpDir, "linkpoint-update-6.0.7.zip").apply { writeText("zip") }
+                val events = mutableListOf<String>()
+                var observedTimeoutMs = -1L
+                var launchedScript = ""
+                val hookCtl = PcUpdateController(
+                    getConfig = { cfg },
+                    saveConfig = { cfg = it },
+                    launchApplyScript = { _, script ->
+                        launchedScript = script
+                        events += "launch-script"
+                        true
+                    },
+                    exitApp = { code -> events += "exit:$code" },
+                )
+                hookCtl.registerSessionShutdownHook { timeoutMs, onComplete ->
+                    observedTimeoutMs = timeoutMs
+                    events += "shutdown-start"
+                    events += "shutdown-done"
+                    onComplete()
+                }
+                hookCtl.setReadyToInstallForTest(
+                    PcUpdateState.ReadyToInstall(rel606, "6.0.7", tmpDir, stagingDir, zipFile),
+                )
+                hookCtl.applyNow(null)
+                check("update staging: Restart now runs shutdown hook before apply script and exitProcess(0)",
+                    events == listOf("shutdown-start", "shutdown-done", "launch-script", "exit:0") &&
+                        observedTimeoutMs in 1L..30_000L &&
+                        launchedScript.contains("LinkpointPC.exe"))
+
+                // Launch failure must never call exitApp.
+                val failEvents = mutableListOf<String>()
+                val failCtl = PcUpdateController(
+                    getConfig = { cfg },
+                    saveConfig = { cfg = it },
+                    launchApplyScript = { _, _ -> failEvents += "launch-failed"; false },
+                    exitApp = { code -> failEvents += "exit:$code" },
+                )
+                failCtl.setReadyToInstallForTest(
+                    PcUpdateState.ReadyToInstall(rel606, "6.0.7", tmpDir, stagingDir, zipFile),
+                )
+                failCtl.applyNow(null)
+                check("update staging: failed apply-script launch does not call exitApp",
+                    failEvents == listOf("launch-failed"))
+
+                // Deferred install on exit uses no-relaunch script and preserves rollback/pending markers.
+                var deferredScript = ""
+                val deferCtl = PcUpdateController(
+                    getConfig = { cfg },
+                    saveConfig = { cfg = it },
+                    launchApplyScript = { _, script -> deferredScript = script; true },
+                    exitApp = {},
+                )
+                deferCtl.setReadyToInstallForTest(
+                    PcUpdateState.ReadyToInstall(rel606, "6.0.7", tmpDir, stagingDir, zipFile),
+                )
+                val beforeDefer = deferCtl.applyDeferredOnExit()
+                val deferred = deferCtl.deferInstallOnExit()
+                val afterDefer = deferCtl.applyDeferredOnExit()
+                check("update staging: Install on exit launches no-relaunch apply script only when deferred",
+                    !beforeDefer && deferred && afterDefer &&
+                        !deferredScript.contains("start \"\" \"LinkpointPC.exe\"") &&
+                        !deferredScript.contains("start \"\" \"LinkpointPC.bat\"") &&
+                        deferredScript.contains("update applied (no relaunch)") &&
+                        deferredScript.contains("robocopy") &&
+                        deferredScript.contains("echo 6.0.7> \"linkpoint-pending-update.txt\""))
+
+                // Dismissing a ReadyToInstall update cleans up staged files and returns to Idle.
+                val dismissCtl = PcUpdateController({ cfg }, { cfg = it })
+                dismissCtl.setReadyToInstallForTest(
+                    PcUpdateState.ReadyToInstall(rel606, "6.0.7", tmpDir, stagingDir, zipFile, installOnExit = true),
+                )
+                dismissCtl.dismiss()
+                check("update staging: dismiss clears ReadyToInstall, pendingInstallOnExit, and staged files",
+                    dismissCtl.state is PcUpdateState.Idle &&
+                        !dismissCtl.pendingInstallOnExit &&
+                        !stagingDir.exists() && !zipFile.exists())
+            } finally {
+                tmpDir.deleteRecursively()
+            }
+        }
     }
 
     private fun runGroupChatSessionChecks() {

@@ -42,6 +42,7 @@ import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
 import java.awt.event.HierarchyEvent
+import java.util.concurrent.atomic.AtomicBoolean
 import app.linkpoint.base.Uuid
 import app.linkpoint.base.systemLanguage
 import app.linkpoint.core.i18n.LanguagePreference
@@ -53,6 +54,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Linkpoint PC — Milestone 1+2 bridge app.
@@ -299,14 +301,16 @@ class LoginWindow(
     // window reopens the login form with this profile selected
     // (name/grid/start filled — never the password, none stored).
     private val preselectProfile: PcLoginProfile? = null,
+    existingUpdateController: PcUpdateController? = null,
 ) {
     private var config = AppConfig.load()
     // Self-update (mirror cycle 76, C4): one controller per login
     // window; the session window shares this instance (passed at
-    // construction). Persists through the config lambdas — the
-    // throttle + skip-tag live in AppConfig, so a re-login inside
-    // six hours does not re-check.
-    private val updateController = PcUpdateController(
+    // construction) and passes it back on logout so a staged update
+    // survives logout without re-downloading. Persists through the
+    // config lambdas — the throttle + skip-tag live in AppConfig, so a
+    // re-login inside six hours does not re-check.
+    private val updateController = existingUpdateController ?: PcUpdateController(
         { config },
         { updated -> config = updated; updated.save() },
     )
@@ -561,6 +565,22 @@ class LoginWindow(
 
         val updateButton = JButton("Check for Updates")
         updateButton.addActionListener { updateController.checkManual(frame) }
+        val loginUpdateStatusLabel = JLabel(" ")
+        val loginUpdateCancelButton = JButton("Cancel")
+        val loginUpdateInstallButton = JButton("Install update")
+        val loginUpdateDismissButton = JButton("Dismiss")
+        loginUpdateCancelButton.addActionListener { updateController.cancelDownload() }
+        loginUpdateInstallButton.addActionListener { updateController.applyNow(frame) }
+        loginUpdateDismissButton.addActionListener { updateController.dismiss() }
+        loginUpdateStatusLabel.addMouseListener(object : java.awt.event.MouseAdapter() {
+            override fun mouseClicked(e: java.awt.event.MouseEvent) {
+                when (updateController.state) {
+                    is PcUpdateState.Failed -> updateController.retry(frame)
+                    is PcUpdateState.ReadyToInstall -> updateController.promptReadyToInstall(frame)
+                    else -> Unit
+                }
+            }
+        })
         // Appearance (design §7, Android parity): Android opens its
         // Appearance sheet from the login screen; this button is the
         // bridge's equivalent entry point. Selection is live and
@@ -594,9 +614,25 @@ class LoginWindow(
         }
         val west = JPanel(FlowLayout(FlowLayout.LEFT))
         west.add(updateButton)
+        west.add(loginUpdateStatusLabel)
+        west.add(loginUpdateCancelButton)
+        west.add(loginUpdateInstallButton)
+        west.add(loginUpdateDismissButton)
         west.add(appearanceButton)
         west.add(crashReportButton)
         west.add(JLabel("v$LINKPOINT_PC_VERSION"))
+        val syncLoginUpdateUi: (PcUpdateState) -> Unit = { state ->
+            loginUpdateStatusLabel.text = pcUpdateStatusText(state)
+            loginUpdateStatusLabel.isVisible = state !is PcUpdateState.Idle
+            loginUpdateCancelButton.isVisible = state is PcUpdateState.Downloading
+            loginUpdateInstallButton.isVisible = state is PcUpdateState.ReadyToInstall
+            loginUpdateDismissButton.isVisible = state is PcUpdateState.ReadyToInstall
+            updateButton.isEnabled = !updateController.busy()
+            west.revalidate()
+            west.repaint()
+        }
+        syncLoginUpdateUi(updateController.state)
+        updateController.statusListener = syncLoginUpdateUi
         val south = JPanel(BorderLayout())
         south.add(west, BorderLayout.WEST)
         south.add(statusLabel, BorderLayout.CENTER)
@@ -751,6 +787,11 @@ class LoginWindow(
             anchor = GridBagConstraints.NORTH
         })
         frame.defaultCloseOperation = JFrame.EXIT_ON_CLOSE
+        frame.addWindowListener(object : java.awt.event.WindowAdapter() {
+            override fun windowClosing(e: java.awt.event.WindowEvent) {
+                updateController.applyDeferredOnExit()
+            }
+        })
         frame.contentPane.layout = BorderLayout()
         frame.isResizable = true
         frame.add(titleBar, BorderLayout.NORTH)
@@ -1437,8 +1478,13 @@ class SessionWindow(
     private val checkUpdatesButton = JButton("Check for Updates")
     // Self-update (mirror cycle 76, C4 — spec §5.4): the inline status
     // line beside the Check for Updates button, mirroring the trunk's
-    // UpdateSettingsRow placement by the version line.
+    // UpdateSettingsRow placement by the version line, plus inline
+    // cancel / install / install-on-exit actions for non-blocking staging.
     private val updateStatusLabel = JLabel(" ")
+    private val updateCancelButton = JButton("Cancel")
+    private val updateInstallButton = JButton("Restart now")
+    private val updateDeferButton = JButton("Install on exit")
+    private val shutdownStarted = AtomicBoolean(false)
     // Bug reporting (mirror cycle 64): the MANUAL "Send bug report
     // now" button in the header action row — the bridge has no
     // Help/About menu, so this is its home. Prompts for an optional
@@ -4018,6 +4064,9 @@ class SessionWindow(
         headerButtons.add(paymentsButton)
         headerButtons.add(checkUpdatesButton)
         headerButtons.add(updateStatusLabel)
+        headerButtons.add(updateCancelButton)
+        headerButtons.add(updateInstallButton)
+        headerButtons.add(updateDeferButton)
         headerButtons.add(sendBugReportButton)
         headerButtons.add(diagnosticsButton)
         // U-66 Director (mirror cycle 33): the DIRECTOR button in the
@@ -4058,18 +4107,38 @@ class SessionWindow(
         header.add(headerLabel, BorderLayout.WEST)
         header.add(headerButtons, BorderLayout.EAST)
         // Self-update (mirror cycle 76, C4 — spec §5.4): wire the
-        // inline status line to the controller. Clicking it retries
-        // when the last check failed; the Check for Updates button
-        // beside it is the manual check.
-        updateStatusLabel.text = pcUpdateStatusText(updateController.state)
-        updateStatusLabel.toolTipText = "Update status — click to retry when a check fails"
+        // inline status line and inline cancel / ready actions to the
+        // controller. Clicking the status label retries on failure or
+        // opens the ready-to-install prompt when an update is staged.
+        updateStatusLabel.toolTipText = "Update status — click to retry on failure or apply when ready"
         updateStatusLabel.addMouseListener(object : java.awt.event.MouseAdapter() {
             override fun mouseClicked(e: java.awt.event.MouseEvent) {
-                if (updateController.state is PcUpdateState.Failed) updateController.retry(frame)
+                when (updateController.state) {
+                    is PcUpdateState.Failed -> updateController.retry(frame)
+                    is PcUpdateState.ReadyToInstall -> updateController.promptReadyToInstall(frame)
+                    else -> Unit
+                }
             }
         })
-        updateController.statusListener = { state ->
+        updateCancelButton.addActionListener { updateController.cancelDownload() }
+        updateInstallButton.addActionListener { updateController.applyNow(frame) }
+        updateDeferButton.addActionListener { updateController.deferInstallOnExit() }
+        val syncUpdateUi: (PcUpdateState) -> Unit = { state ->
             updateStatusLabel.text = pcUpdateStatusText(state)
+            updateCancelButton.isVisible = state is PcUpdateState.Downloading
+            updateInstallButton.isVisible = state is PcUpdateState.ReadyToInstall
+            updateDeferButton.isVisible = state is PcUpdateState.ReadyToInstall && !state.installOnExit
+            checkUpdatesButton.isEnabled = !updateController.busy()
+            headerButtons.revalidate()
+            headerButtons.repaint()
+        }
+        syncUpdateUi(updateController.state)
+        updateController.statusListener = syncUpdateUi
+        updateController.registerSessionShutdownHook { timeoutMs, onComplete ->
+            shutdownSessionGracefully(logoutTimeoutMs = timeoutMs) {
+                frame.dispose()
+                onComplete()
+            }
         }
         val soundStrip = JPanel(FlowLayout(FlowLayout.LEFT))
         soundStrip.add(soundEnabledBox)
@@ -4094,26 +4163,15 @@ class SessionWindow(
         frame.defaultCloseOperation = JFrame.DO_NOTHING_ON_CLOSE
         frame.addWindowListener(object : java.awt.event.WindowAdapter() {
             override fun windowClosing(e: java.awt.event.WindowEvent) {
-                minimapTimer?.stop()
-                gameControlBridge?.stop()
-                // O2: floating dialogs die with the frame.
-                dockedWindow?.disposeFloatingDialogs()
-                view3d?.stop()
-                inventoryPanel?.stop()
-                searchPanel?.stop()
-                profilePanel?.stop()
-                areaSearchPanel?.stop()
-                stopAudio()
-                // U-54: save the history archives before logout (see
-                // the logout button — same reason, same order).
-                runCatching {
-                    val account = AppConfig.load()
-                    ChatHistoryArchiveStore.saveAll(session, loginResult.fullName, account.gridKey, account.username)
+                shutdownSessionGracefully {
+                    frame.dispose()
+                    updateController.applyDeferredOnExit()
+                    kotlin.system.exitProcess(0)
                 }
-                appScope.launch {
-                    runCatching { session.logout() }
-                    SwingUtilities.invokeLater { kotlin.system.exitProcess(0) }
-                }
+            }
+
+            override fun windowClosed(e: java.awt.event.WindowEvent) {
+                updateController.clearSessionShutdownHook()
             }
         })
         frame.contentPane.layout = BorderLayout()
@@ -4674,44 +4732,68 @@ class SessionWindow(
     }
 
     /**
+     * Shared graceful session teardown used by window closing, logout to
+     * login, and immediate update restart. Stops timers, 3D rendering,
+     * panels, and audio, synchronously flushes [ChatHistoryArchiveStore.saveAll],
+     * and awaits [ViewerSession.logout] with a bounded timeout before
+     * invoking [onComplete] on the EDT.
+     */
+    private fun shutdownSessionGracefully(
+        logoutTimeoutMs: Long = UPDATE_LOGOUT_TIMEOUT_MS,
+        onComplete: () -> Unit,
+    ) {
+        if (!shutdownStarted.compareAndSet(false, true)) return
+        val runTeardown = {
+            updateController.clearSessionShutdownHook()
+            updateController.statusListener = null
+            logoutButton.isEnabled = false
+            sayButton.isEnabled = false
+            statusLabel.text = "Logging out…"
+            minimapTimer?.stop()
+            gameControlBridge?.stop()
+            // O2: floating dialogs die with the frame.
+            dockedWindow?.disposeFloatingDialogs()
+            view3d?.stop()
+            inventoryPanel?.stop()
+            searchPanel?.stop()
+            profilePanel?.stop()
+            areaSearchPanel?.stop()
+            stopAudio()
+            // U-67 (T17): the session flag is cleared with the session.
+            // The store key persists — the next login re-pushes it.
+            recordingConsentSession.clear()
+            // U-54: the history archives save BEFORE logout — the
+            // store is cleared by teardown, and the archives are the
+            // durable half. Synchronous: the window-close and update-
+            // restart paths exit the process after logout returns, so a
+            // collector save could race it.
+            runCatching {
+                val account = AppConfig.load()
+                ChatHistoryArchiveStore.saveAll(session, loginResult.fullName, account.gridKey, account.username)
+            }
+            appScope.launch {
+                withTimeoutOrNull(logoutTimeoutMs) {
+                    runCatching { session.logout() }
+                }
+                SwingUtilities.invokeLater { onComplete() }
+            }
+        }
+        if (SwingUtilities.isEventDispatchThread()) {
+            runTeardown()
+        } else {
+            SwingUtilities.invokeLater { runTeardown() }
+        }
+    }
+
+    /**
      * Log out to the login form (mirror cycle 343: the alt switcher
      * passes the profile to preselect there — the user still types
      * the password, the bridge stores none).
      */
     private fun logoutToLogin(preselect: PcLoginProfile? = null) {
-        logoutButton.isEnabled = false
-        sayButton.isEnabled = false
-        statusLabel.text = "Logging out…"
-        minimapTimer?.stop()
-        gameControlBridge?.stop()
-        // O2: floating dialogs die with the frame.
-        dockedWindow?.disposeFloatingDialogs()
-        view3d?.stop()
-        inventoryPanel?.stop()
-        searchPanel?.stop()
-        profilePanel?.stop()
-        areaSearchPanel?.stop()
-        stopAudio()
-        // U-67 (T17): the session flag is cleared with the session.
-        // The store key persists — the next login re-pushes it.
-        recordingConsentSession.clear()
-        // U-54: the history archives save BEFORE logout — the
-        // store is cleared by teardown, and the archives are the
-        // durable half. Synchronous: the window-close path exits
-        // the process after logout returns, so a collector save
-        // could race it. A dropped connection (no logout) loses
-        // the in-memory rows — the archive is a cache, the service
-        // re-serves them on the next pass.
-        runCatching {
-            val account = AppConfig.load()
-            ChatHistoryArchiveStore.saveAll(session, loginResult.fullName, account.gridKey, account.username)
-        }
-        appScope.launch {
-            runCatching { session.logout() }
-            SwingUtilities.invokeLater {
-                frame.dispose()
-                LoginWindow(preselectProfile = preselect).show()
-            }
+        shutdownSessionGracefully {
+            frame.dispose()
+            LoginWindow(preselectProfile = preselect, existingUpdateController = updateController).show()
         }
     }
 
