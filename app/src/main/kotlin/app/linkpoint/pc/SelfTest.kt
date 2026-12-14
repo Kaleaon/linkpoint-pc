@@ -11327,18 +11327,158 @@ object SelfTest {
         } finally {
             dir.deleteRecursively()
         }
-        // ---- The Scenegate menu trim, mapped onto the bridge's tabs (F297.2) ----
-        check("viewer-mode: Simplified hides the Communicate tabs (Messages, Friends, Groups)",
-            viewerModeHiddenTabs(ViewerMode.Simplified) == listOf("Messages", "Friends", "Groups"))
+        // ---- Power-user hidden tabs & docked panel IDs (Simplified vs Extended) ----
+        check("viewer-mode: Simplified hides curated power-user tabs and keeps Messages, Friends, Groups visible",
+            viewerModeHiddenTabs(ViewerMode.Simplified) == SIMPLIFIED_HIDDEN_TABS &&
+                listOf("Messages", "Friends", "Groups").none { it in viewerModeHiddenTabs(ViewerMode.Simplified) } &&
+                listOf("Area search", "Blacklist", "Poser", "Material editor", "Asset Upload", "Automation", "Offline Grid", "Grid Console")
+                    .all { it in viewerModeHiddenTabs(ViewerMode.Simplified) })
+        check("viewer-mode: Simplified hides curated power-user docked panel IDs and allows social panels",
+            viewerModeHiddenPanelIds(ViewerMode.Simplified) == SIMPLIFIED_HIDDEN_PANEL_IDS.toSet() &&
+                listOf("chat", "chat.im", "friends", "groups", "world_3d").all { viewerModeAllowsPanel(ViewerMode.Simplified, it) } &&
+                listOf("area_search", "blacklist", "animation_override", "ao_client", "poser", "photo_tools",
+                    "material_editor", "asset_upload", "automation", "text_mode", "cache", "diagnostics",
+                    "offline_grid", "grid_console").all { !viewerModeAllowsPanel(ViewerMode.Simplified, it) })
         check("viewer-mode: Extended hides nothing",
-            viewerModeHiddenTabs(ViewerMode.Extended).isEmpty())
+            viewerModeHiddenTabs(ViewerMode.Extended).isEmpty() &&
+                viewerModeHiddenPanelIds(ViewerMode.Extended).isEmpty())
+        // ---- Docked window Simplified mode & live transitions (headless) ----
+        run {
+            val vp = LpViewport(1280, 720)
+            val world3dComp = JPanel().apply { name = "world_3d" }
+            val messagesComp = JPanel().apply { name = "chat.im" }
+            val poserComp = JPanel().apply { name = "poser"; putClientProperty("draftPose", "salute") }
+            val allIds = listOf(
+                "world_3d", "chat", "chat.im", "friends", "radar", "map",
+                "offers", "groups", "transactions", "mute_list", "inventory",
+                "search", "profile", "area_search", "blacklist", "animation_override",
+                "ao_client", "poser", "photo_tools", "material_editor", "asset_upload",
+                "settings", "automation", "text_mode", "camera", "voice",
+                "notices", "teleport", "cache", "diagnostics", "objects",
+                "parcel", "outfits", "offline_grid", "grid_console",
+            )
+            val builders: Map<String, () -> javax.swing.JComponent> = allIds.associateWith { id ->
+                when (id) {
+                    "world_3d" -> ({ world3dComp })
+                    "chat.im" -> ({ messagesComp })
+                    "poser" -> ({ poserComp })
+                    else -> ({ JPanel().apply { name = id } })
+                }
+            }
+            var requestedExtended = 0
+            val w = PcDockedSessionWindow(
+                owner = null,
+                initialState = LpLayoutModel.defaultState("polished", vp),
+                panelBuilders = builders,
+                titles = mapOf("chat.im" to "Messages", "poser" to "Poser"),
+                onStateChange = {},
+                dialogFactory = { _, t ->
+                    object : DialogHandle {
+                        override val title: String = t
+                        override var visible: Boolean = false
+                        override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {}
+                        override fun setTitle(title: String) {}
+                        override fun dispose() {}
+                    }
+                },
+                initialViewerMode = ViewerMode.Simplified,
+                onRequestExtendedMode = {
+                    requestedExtended++
+                },
+            )
+            val simplifiedEntries = w.panelLauncherEntries()
+            val chatPanel = w.buildChatPanel()
+            fun hasErrorLabel(c: java.awt.Component): Boolean = when (c) {
+                is JLabel -> c.text.contains("Messages are not available in this build.")
+                is java.awt.Container -> c.components.any { hasErrorLabel(it) }
+                else -> false
+            }
+            check("viewer-mode: docked Simplified builds live Messages (no dead-end error) and keeps friends/groups in launcher",
+                !hasErrorLabel(chatPanel) &&
+                    "friends" in simplifiedEntries &&
+                    "groups" in simplifiedEntries &&
+                    "chat.im" in simplifiedEntries)
+            check("viewer-mode: docked Simplified hides power-user panels from launcher and legacy strip",
+                SIMPLIFIED_HIDDEN_PANEL_IDS.none { it in simplifiedEntries } &&
+                    w.legacyStripTabIndex("ao_client") == -1)
+            val simplifiedMenu = w.buildPanelsLauncherMenu()
+            val footerItem = simplifiedMenu.components
+                .filterIsInstance<javax.swing.JMenuItem>()
+                .lastOrNull()
+            check("viewer-mode: docked Simplified PANELS menu ends with Extended-mode footer action",
+                footerItem != null && footerItem.text.contains("Extended") &&
+                    run {
+                        footerItem.doClick()
+                        requestedExtended == 1
+                    })
+            // Live switch Simplified -> Extended
+            w.setViewerMode(ViewerMode.Extended)
+            val extendedEntries = w.panelLauncherEntries()
+            val extendedMenuItems = w.buildPanelsLauncherMenu().components.filterIsInstance<javax.swing.JMenuItem>()
+            check("viewer-mode: live switch to Extended reveals power-user panels, removes footer, and keeps world_3d intact",
+                listOf("poser", "material_editor", "automation", "asset_upload", "offline_grid", "grid_console")
+                    .all { it in extendedEntries } &&
+                    extendedMenuItems.none { it.text.contains("Switch to Extended") } &&
+                    w.panelComponent("world_3d") === world3dComp &&
+                    world3dComp.parent === w.dockedRoot)
+            // Open Poser in Extended, then live switch back to Simplified
+            w.raisePanel("poser")
+            val poserOpened = w.state.panels["poser"]?.open == true
+            val poserHandle = w.floatingHandle("poser")
+            w.setViewerMode(ViewerMode.Simplified)
+            val poserClosedInSimplified = w.state.panels["poser"]?.open == false &&
+                poserHandle?.visible == false &&
+                "poser" !in w.panelLauncherEntries() &&
+                world3dComp.parent === w.dockedRoot
+            // Switch back to Extended and confirm component state survived undisposed
+            w.setViewerMode(ViewerMode.Extended)
+            check("viewer-mode: live switch Extended -> Simplified -> Extended closes/hides power-user panels without disposing component state",
+                poserOpened && poserClosedInSimplified &&
+                    w.panelComponent("poser") === poserComp &&
+                    poserComp.getClientProperty("draftPose") == "salute")
+        }
+        // ---- Tabbed layout live sync (headless) ----
+        run {
+            val tabbed = JTabbedPane()
+            val world3dTab = JPanel().apply { name = "world_3d" }
+            val poserTab = JPanel().apply { name = "poser"; putClientProperty("draftPose", "wave") }
+            val entries: List<Pair<String, java.awt.Component>> = listOf(
+                "Local chat" to JPanel(),
+                "Messages" to JPanel(),
+                "Friends" to JPanel(),
+                "Groups" to JPanel(),
+                "Area search" to JPanel(),
+                "Poser" to poserTab,
+                "Material editor" to JPanel(),
+                "Asset Upload" to JPanel(),
+                "Settings" to JPanel(),
+                "Automation" to JPanel(),
+                "3D view" to world3dTab,
+            )
+            entries.forEach { (t, c) -> tabbed.addTab(t, c) }
+            syncTabsForViewerMode(tabbed, entries, ViewerMode.Simplified)
+            val simpTitles = (0 until tabbed.tabCount).map { tabbed.getTitleAt(it) }
+            val worldParentAfterSimp = world3dTab.parent
+            syncTabsForViewerMode(tabbed, entries, ViewerMode.Extended)
+            val extTitles = (0 until tabbed.tabCount).map { tabbed.getTitleAt(it) }
+            val poserIdx = tabbed.indexOfTab("Poser")
+            check("viewer-mode: tabbed live sync keeps social tabs in Simplified and inserts/removes power-user tabs in canonical order",
+                simpTitles == listOf("Local chat", "Messages", "Friends", "Groups", "Settings", "3D view") &&
+                    extTitles == entries.map { it.first } &&
+                    worldParentAfterSimp === tabbed &&
+                    world3dTab.parent === tabbed &&
+                    poserIdx >= 0 && tabbed.getComponentAt(poserIdx) === poserTab &&
+                    poserTab.getClientProperty("draftPose") == "wave")
+        }
         // ---- Label helpers ----
         check("viewer-mode: defaults line carries the draw distance and the camera tuning",
             formatViewerModeDefaults(ViewerMode.Simplified).contains("64 m") &&
                 formatViewerModeDefaults(ViewerMode.Simplified).contains("(-2.00, 0.00, -0.40)") &&
                 formatViewerModeDefaults(ViewerMode.Extended).contains("128 m"))
-        check("viewer-mode: first-run line welcomes on a first run and settles after",
+        check("viewer-mode: first-run line welcomes on a first run, describes real Simplified behavior, and settles after",
             formatFirstRunLine(true).startsWith("First run — welcome") &&
+                formatFirstRunLine(true).contains("Messages, Friends, and Groups") &&
+                !formatFirstRunLine(true).contains("hides Messages") &&
                 formatFirstRunLine(false).startsWith("First run done"))
         check("viewer-mode: first-login line keeps the grid flag separate from install first-run (null = not sent)",
             formatFirstLoginLine(true).contains("yes") &&

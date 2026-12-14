@@ -5,7 +5,9 @@ import app.linkpoint.core.mode.CameraOffset
 import app.linkpoint.core.mode.ModeDefaults
 import app.linkpoint.core.mode.ViewerMode
 import app.linkpoint.core.mode.ViewerModeState
+import java.awt.Component
 import java.io.File
+import javax.swing.JTabbedPane
 
 /**
  * Simplified / onboarding mode (design §14 U-56, mirror cycle 61) — the
@@ -80,8 +82,49 @@ import java.io.File
  * WINDOWS until Joe runs it on his PC.
  */
 
-/** The Scenegate Communicate equivalents in this bridge — hidden in Simplified mode, shown in Extended. */
-val U56_COMMUNICATE_TABS: List<String> = listOf("Messages", "Friends", "Groups")
+/**
+ * Curated docked panel IDs hidden in Simplified mode and revealed in
+ * Extended mode. Core social communication (chat, chat.im / Messages,
+ * friends, groups) stays enabled in both modes.
+ */
+val SIMPLIFIED_HIDDEN_PANEL_IDS: List<String> = listOf(
+    "area_search",
+    "blacklist",
+    "animation_override",
+    "ao_client",
+    "poser",
+    "photo_tools",
+    "material_editor",
+    "asset_upload",
+    "automation",
+    "text_mode",
+    "cache",
+    "diagnostics",
+    "offline_grid",
+    "grid_console",
+)
+
+/**
+ * Curated power-user tab titles hidden in Simplified mode and revealed
+ * in Extended mode. Messages, Friends, and Groups stay visible in both
+ * modes.
+ */
+val SIMPLIFIED_HIDDEN_TABS: List<String> = listOf(
+    "Area search",
+    "Blacklist",
+    "Animation override",
+    "AO — client-side",
+    "Poser",
+    "Photo tools",
+    "Material editor",
+    "Asset Upload",
+    "Automation",
+    "Text mode",
+    "Cache",
+    "Diagnostics",
+    "Offline Grid",
+    "Grid Console",
+)
 
 /** The per-account viewer-mode file name (same slug as the other per-account stores). */
 fun viewerModeFileName(gridKey: String, username: String): String =
@@ -113,9 +156,54 @@ object ViewerModeStore {
     }
 }
 
-/** The tabs the mode hides: the Communicate set in Simplified, nothing in Extended. */
+/** The tabs the mode hides: power-user creator and diagnostic tools in Simplified, nothing in Extended. */
 fun viewerModeHiddenTabs(mode: ViewerMode): List<String> =
-    if (mode == ViewerMode.Simplified) U56_COMMUNICATE_TABS else emptyList()
+    if (mode == ViewerMode.Simplified) SIMPLIFIED_HIDDEN_TABS else emptyList()
+
+/** The docked panel IDs the mode hides: power-user creator and diagnostic tools in Simplified, nothing in Extended. */
+fun viewerModeHiddenPanelIds(mode: ViewerMode): Set<String> =
+    if (mode == ViewerMode.Simplified) SIMPLIFIED_HIDDEN_PANEL_IDS.toSet() else emptySet()
+
+/** Whether [panelId] is allowed in the launcher and docked layout for [mode]. */
+fun viewerModeAllowsPanel(mode: ViewerMode, panelId: String): Boolean =
+    panelId !in viewerModeHiddenPanelIds(mode)
+
+/**
+ * Synchronizes a fallback [JTabbedPane] in place for [mode] using the
+ * canonical [entries] list (`title -> component`).
+ *
+ * Only power-user tabs hidden by [viewerModeHiddenTabs] are removed or
+ * inserted; non-hidden tabs (including the 3D view and dynamic-title
+ * tabs like Offers) stay untouched and are never re-parented, and hidden
+ * components are never disposed so their state survives round-trips.
+ */
+fun syncTabsForViewerMode(
+    tabs: JTabbedPane,
+    entries: List<Pair<String, Component>>,
+    mode: ViewerMode,
+) {
+    val hidden = viewerModeHiddenTabs(mode).toSet()
+    val prevSelected = tabs.selectedComponent
+    for ((title, component) in entries) {
+        if (title in hidden) {
+            val idx = tabs.indexOfComponent(component)
+            if (idx >= 0) tabs.removeTabAt(idx)
+        }
+    }
+    var targetIdx = 0
+    for ((title, component) in entries) {
+        if (title in hidden) continue
+        val existingIdx = tabs.indexOfComponent(component)
+        if (existingIdx == -1) {
+            tabs.insertTab(title, null, component, null, targetIdx.coerceAtMost(tabs.tabCount))
+        }
+        targetIdx++
+    }
+    if (prevSelected != null) {
+        val selIdx = tabs.indexOfComponent(prevSelected)
+        if (selIdx >= 0) tabs.selectedIndex = selIdx
+    }
+}
 
 /** The mode's display name for the Settings combo. */
 fun viewerModeLabel(mode: ViewerMode): String = when (mode) {
@@ -147,7 +235,7 @@ fun formatViewerModeDefaults(mode: ViewerMode): String {
 
 /** The first-run line: the onboarding note while it is a first run, the settled line after. */
 fun formatFirstRunLine(firstRun: Boolean): String = if (firstRun) {
-    "First run — welcome. Simplified mode hides Messages, Friends and Groups until you switch to Extended."
+    "First run — welcome. Simplified mode keeps Messages, Friends, and Groups ready and hides advanced creator and diagnostic tools until you switch to Extended."
 } else {
     "First run done — this install has logged in before."
 }
