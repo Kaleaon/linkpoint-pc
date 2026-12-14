@@ -9514,6 +9514,7 @@ object SelfTest {
         runBugReportChecks()
         runMirrorCycle453XmlChecks()
         runPersistenceChecks()
+        runLoginLayoutFormStateModalChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -23726,5 +23727,75 @@ object SelfTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    /** Regression checks for login layout clamping, start-location precedence,
+     *  password retention on failed validation, and serialized/guarded startup modals. */
+    private fun runLoginLayoutFormStateModalChecks() {
+        var n = 0
+        fun loginCheck(name: String, ok: Boolean, detail: String = "") {
+            n++
+            check("login fix $n: $name", ok, detail)
+        }
+
+        // 1. Screen-clamped login dimensions.
+        loginCheck(
+            "clampedLoginWindowSize keeps packed size on spacious screens and clamps to usable bounds on small/high-DPI screens",
+            clampedLoginWindowSize(560, 680, 1920, 1040) == java.awt.Dimension(560, 680) &&
+                clampedLoginWindowSize(560, 740, 1280, 620) == java.awt.Dimension(560, 620) &&
+                clampedLoginWindowSize(640, 740, 500, 480) == java.awt.Dimension(500, 480) &&
+                clampedLoginWindowSize(560, 680, 0, -10) == java.awt.Dimension(560, 680),
+        )
+
+        // 2. Start-location precedence: --slurl > preselectProfile > config.startLocation.
+        val slurl = "secondlife://Ahern/128/128/24"
+        val slurlStart = PcSlurlParser.parseUrl(slurl)?.toStartLocationUri()
+        loginCheck(
+            "initial start-location precedence preserves preselectProfile over config and --slurl over both",
+            slurlStart != null &&
+                resolveInitialLoginStart("last", "home", null) == "home" &&
+                resolveInitialLoginStart("home", "uri:Help&128&128&24", null) == "uri:Help&128&128&24" &&
+                resolveInitialLoginStart("last", "home", slurl) == slurlStart &&
+                resolveInitialLoginStart("home", null, null) == "home" &&
+                resolveInitialLoginStart("last", "home", "not-a-valid-slurl") == "home",
+        )
+
+        // 3. Password retention on failed validation: validation returns Invalid
+        // (so startLogin returns before clearing passwordField) for empty creds,
+        // unaccepted ToS, or invalid custom start; returns Valid only when all pass.
+        loginCheck(
+            "validateLoginSubmission rejects missing credentials, unaccepted ToS, and invalid custom start before password clear",
+            run {
+                val emptyUser = validateLoginSubmission("  ", "secret", Grid.AGNI, true, PcStartMode.LAST, "")
+                val emptyPass = validateLoginSubmission("Resident", "", Grid.AGNI, true, PcStartMode.LAST, "")
+                val noTos = validateLoginSubmission("Resident", "secret", Grid.AGNI, false, PcStartMode.LAST, "")
+                val badStart = validateLoginSubmission("Resident", "secret", Grid.AGNI, true, PcStartMode.CUSTOM, "")
+                val ok = validateLoginSubmission("  Resident  ", "secret", Grid.AGNI, true, PcStartMode.HOME, "")
+                emptyUser is PcLoginValidation.Invalid && !emptyUser.assertive &&
+                    emptyPass is PcLoginValidation.Invalid && !emptyPass.assertive &&
+                    noTos is PcLoginValidation.Invalid && noTos.assertive &&
+                    badStart is PcLoginValidation.Invalid && !badStart.assertive &&
+                    ok == PcLoginValidation.Valid("Resident", Grid.AGNI, "home")
+            },
+        )
+
+        // 4. Serialized startup modal order and guarded async update prompts.
+        loginCheck(
+            "startup modal order runs rollback, then crash prompt, then auto update, and guards async update prompts",
+            LOGIN_STARTUP_MODAL_ORDER == listOf(
+                PcStartupModalStep.ROLLBACK,
+                PcStartupModalStep.CRASH_PROMPT,
+                PcStartupModalStep.AUTO_UPDATE,
+            ) &&
+                canShowLoginUpdatePrompt(loginWorking = false, frameShowing = true) &&
+                !canShowLoginUpdatePrompt(loginWorking = true, frameShowing = true) &&
+                !canShowLoginUpdatePrompt(loginWorking = false, frameShowing = false) &&
+                !canShowLoginUpdatePrompt(loginWorking = true, frameShowing = false) &&
+                shouldShowUpdateGatePrompt(manual = true, canShowPrompt = false) &&
+                shouldShowUpdateGatePrompt(manual = false, canShowPrompt = true) &&
+                !shouldShowUpdateGatePrompt(manual = false, canShowPrompt = false),
+        )
+
+        loginCheck("all 4 login fix vectors ran", n == 4)
     }
 }

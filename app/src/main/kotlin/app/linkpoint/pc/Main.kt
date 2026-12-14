@@ -88,6 +88,83 @@ const val LOGIN_SCREEN_TITLE = "LOGIN · 4010"
 fun loginFormColumnWidth(viewportWidth: Int): Int =
     viewportWidth.coerceIn(0, 480)
 
+/** Clamp a packed login-window size to usable screen bounds so the full form
+ *  displays without clipping on normal screens and stays inside the visible
+ *  work area (with vertical scrolling) on low-res or high-DPI screens. Pure,
+ *  so the selftest can pin the clamping rule without a window. */
+fun clampedLoginWindowSize(
+    packedWidth: Int,
+    packedHeight: Int,
+    usableWidth: Int,
+    usableHeight: Int,
+): Dimension {
+    val w = if (usableWidth > 0) packedWidth.coerceIn(1, usableWidth) else packedWidth.coerceAtLeast(1)
+    val h = if (usableHeight > 0) packedHeight.coerceIn(1, usableHeight) else packedHeight.coerceAtLeast(1)
+    return Dimension(w, h)
+}
+
+/** Resolve the login form's initial start location in precedence order:
+ *  valid external `--slurl` > preselected saved profile > persisted config. */
+fun resolveInitialLoginStart(
+    configStart: String,
+    preselectProfileStart: String?,
+    externalSlurl: String?,
+): String {
+    val external = externalSlurl?.let { PcSlurlParser.parseUrl(it)?.toStartLocationUri() }
+    if (external != null) return external
+    if (!preselectProfileStart.isNullOrBlank()) return preselectProfileStart
+    return configStart
+}
+
+/** Outcome of validating a login submission before clearing the password field
+ *  or starting network login. Pure, so the selftest can verify password
+ *  retention on failed validation without a window. */
+sealed class PcLoginValidation {
+    data class Valid(val username: String, val grid: Grid, val start: String) : PcLoginValidation()
+    data class Invalid(val message: String, val assertive: Boolean) : PcLoginValidation()
+}
+
+fun validateLoginSubmission(
+    usernameRaw: String,
+    password: String,
+    grid: Grid,
+    tosAccepted: Boolean,
+    startMode: PcStartMode,
+    customStartText: String,
+): PcLoginValidation {
+    val username = usernameRaw.trim()
+    if (username.isEmpty() || password.isEmpty()) {
+        return PcLoginValidation.Invalid("Enter your avatar name and password.", assertive = false)
+    }
+    if (!tosAccepted) {
+        return PcLoginValidation.Invalid(
+            "Please read and accept ${grid.label}'s Terms of Service on the login screen before logging in.",
+            assertive = true,
+        )
+    }
+    val start = resolvePcLoginStart(startMode, customStartText)
+        ?: return PcLoginValidation.Invalid(
+            "Enter a valid region name, Region/x/y/z, or SLurl.",
+            assertive = false,
+        )
+    return PcLoginValidation.Valid(username, grid, start)
+}
+
+/** Serialized startup modal order on [LoginWindow.show]: synchronous rollback
+ *  verification first, post-crash dialog second, async auto-update check last. */
+enum class PcStartupModalStep { ROLLBACK, CRASH_PROMPT, AUTO_UPDATE }
+
+val LOGIN_STARTUP_MODAL_ORDER: List<PcStartupModalStep> = listOf(
+    PcStartupModalStep.ROLLBACK,
+    PcStartupModalStep.CRASH_PROMPT,
+    PcStartupModalStep.AUTO_UPDATE,
+)
+
+/** Whether an automatic update gate dialog may open on the login window:
+ *  never while a login is in flight and never after the frame is hidden. */
+fun canShowLoginUpdatePrompt(loginWorking: Boolean, frameShowing: Boolean): Boolean =
+    !loginWorking && frameShowing
+
 /** Upsert a saved login profile by (name, gridKey) — O3 spec §6.
  *  Returns the new list; an existing entry with the same name + grid
  *  is replaced in place, a new one appends. Blank names never save.
@@ -393,6 +470,23 @@ class LoginWindow(
             ?: if (config.gridKey == "custom") CUSTOM_LABEL else Grid.AGNI.label
         customUrlField.text = config.customUrl
         customUrlField.isEnabled = gridCombo.selectedItem == CUSTOM_LABEL
+        // Mirror cycle 74 — start-location control (cycle-1 defect,
+        // fixed): initialize from config.startLocation BEFORE applying
+        // preselectProfile so a saved profile's start location survives
+        // startup (and --slurl still overrides both later).
+        val storedStartMode = startModeForStored(config.startLocation)
+        startCombo.selectedItem = START_MODE_LABELS[storedStartMode.ordinal]
+        customStartField.text = if (storedStartMode == PcStartMode.CUSTOM) {
+            PcSlurlParser.parse(config.startLocation)?.toCoordinatePath()
+                ?: config.startLocation.removePrefix("uri:").replace('&', '/')
+        } else {
+            ""
+        }
+        customStartField.isEnabled = storedStartMode == PcStartMode.CUSTOM
+        startCombo.addActionListener {
+            customStartField.isEnabled =
+                startCombo.selectedItem == START_MODE_LABELS[PcStartMode.CUSTOM.ordinal]
+        }
         gridCombo.addActionListener {
             customUrlField.isEnabled = gridCombo.selectedItem == CUSTOM_LABEL
             // U-64 (T17): changing the selected grid recomputes the
@@ -429,7 +523,14 @@ class LoginWindow(
             loginGeometry.panelGapDp / 2, loginPack.spacingUnit,
             loginGeometry.panelGapDp / 2, loginPack.spacingUnit,
         )
-        val form = JPanel(GridBagLayout())
+        var formColumnWidth = loginFormColumnWidth(480)
+        val form = object : JPanel(GridBagLayout()) {
+            override fun getPreferredSize(): Dimension {
+                val natural = super.getPreferredSize()
+                val w = if (formColumnWidth > 0) formColumnWidth else natural.width
+                return Dimension(w, natural.height)
+            }
+        }
         fun row(y: Int, label: String, field: JComponent): JLabel {
             val c = GridBagConstraints()
             c.insets = rowInsets; c.anchor = GridBagConstraints.WEST
@@ -492,24 +593,6 @@ class LoginWindow(
         })
         row(5, "Grid", gridCombo)
         row(6, "Custom URI", customUrlField)
-        // Mirror cycle 74 — start-location control (cycle-1 defect,
-        // fixed): the stored value selects the mode; a stored custom
-        // start shows as its coordinate path (Region/x/y/z), falling
-        // back to the raw uri: body with & → / when it no longer
-        // parses (a stale stored value never blocks the form).
-        val storedStartMode = startModeForStored(config.startLocation)
-        startCombo.selectedItem = START_MODE_LABELS[storedStartMode.ordinal]
-        customStartField.text = if (storedStartMode == PcStartMode.CUSTOM) {
-            PcSlurlParser.parse(config.startLocation)?.toCoordinatePath()
-                ?: config.startLocation.removePrefix("uri:").replace('&', '/')
-        } else {
-            ""
-        }
-        customStartField.isEnabled = storedStartMode == PcStartMode.CUSTOM
-        startCombo.addActionListener {
-            customStartField.isEnabled =
-                startCombo.selectedItem == START_MODE_LABELS[PcStartMode.CUSTOM.ordinal]
-        }
         row(8, "Start location", startCombo)
         row(9, "Custom start", customStartField)
         textModeBox.isSelected = config.textMode
@@ -552,7 +635,7 @@ class LoginWindow(
             gridx = 0; gridy = 10; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
             insets = rowInsets; anchor = GridBagConstraints.WEST
         })
-        form.add(JLabel("<html>${TpvCompliance.NOT_AFFILIATED_DISCLOSURE}</html>"), GridBagConstraints().apply {
+        form.add(JLabel("<html><body style='width: 340px'>${TpvCompliance.NOT_AFFILIATED_DISCLOSURE}</body></html>"), GridBagConstraints().apply {
             gridx = 0; gridy = 11; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
             insets = rowInsets; anchor = GridBagConstraints.WEST
         })
@@ -597,10 +680,16 @@ class LoginWindow(
         west.add(appearanceButton)
         west.add(crashReportButton)
         west.add(JLabel("v$LINKPOINT_PC_VERSION"))
+        val buttonRow = JPanel(BorderLayout())
+        buttonRow.add(west, BorderLayout.WEST)
+        buttonRow.add(loginButton, BorderLayout.EAST)
+        statusLabel.border = BorderFactory.createEmptyBorder(
+            loginGeometry.panelGapDp / 2, loginPack.spacingUnit,
+            loginGeometry.panelGapDp / 2, loginPack.spacingUnit,
+        )
         val south = JPanel(BorderLayout())
-        south.add(west, BorderLayout.WEST)
-        south.add(statusLabel, BorderLayout.CENTER)
-        south.add(loginButton, BorderLayout.EAST)
+        south.add(statusLabel, BorderLayout.NORTH)
+        south.add(buttonRow, BorderLayout.SOUTH)
 
         // O3 spec §3/§4: the pack's top bar carries the screen's own
         // title — LOGIN · 4010 — in the pack's header treatment. The
@@ -742,31 +831,48 @@ class LoginWindow(
         } ?: form
         // Fullscreen-capable (O3 spec §7): the window is resizable and
         // honours a maximised state; the form lives in a centring
-        // wrapper that caps its column at ~480 px instead of letting
-        // the fields stretch across a maximised screen. The default
-        // open stays the centred 460×430 until Joe answers O-3
-        // (D-O3-3) — capable, not forced.
+        // wrapper inside a borderless vertical JScrollPane so all 12
+        // rows stay reachable on short or high-DPI screens while the
+        // column caps at ~480 px at wider sizes.
         val formScroller = JPanel(GridBagLayout())
         formScroller.add(formHolder, GridBagConstraints().apply {
             anchor = GridBagConstraints.NORTH
+            weighty = 1.0
         })
+        val formScrollPane = JScrollPane(
+            formScroller,
+            JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,
+            JScrollPane.HORIZONTAL_SCROLLBAR_NEVER,
+        ).apply {
+            border = BorderFactory.createEmptyBorder()
+            viewportBorder = BorderFactory.createEmptyBorder()
+            verticalScrollBar.unitIncrement = 16
+        }
         frame.defaultCloseOperation = JFrame.EXIT_ON_CLOSE
         frame.contentPane.layout = BorderLayout()
         frame.isResizable = true
         frame.add(titleBar, BorderLayout.NORTH)
-        frame.add(formScroller, BorderLayout.CENTER)
+        frame.add(formScrollPane, BorderLayout.CENTER)
         frame.add(south, BorderLayout.SOUTH)
         // Mirror cycle 358: the CRT overlay mounts Pip-Boy-only (see
         // below, after the frame is visible); this slot is synced to the
         // layered pane on every resize.
         var crtOverlay: JPanel? = null
+        fun syncFormColumnWidth() {
+            val w = loginFormColumnWidth(formScrollPane.viewport.width - 16)
+            if (w > 0 && formColumnWidth != w) {
+                formColumnWidth = w
+                formScroller.revalidate()
+            }
+        }
+        formScrollPane.viewport.addComponentListener(object : java.awt.event.ComponentAdapter() {
+            override fun componentResized(e: java.awt.event.ComponentEvent) {
+                syncFormColumnWidth()
+            }
+        })
         frame.addComponentListener(object : java.awt.event.ComponentAdapter() {
             override fun componentResized(e: java.awt.event.ComponentEvent) {
-                val w = loginFormColumnWidth(formScroller.width - 16)
-                if (w > 0 && form.preferredSize.width != w) {
-                    form.preferredSize = Dimension(w, form.preferredSize.height)
-                    formScroller.revalidate()
-                }
+                syncFormColumnWidth()
                 crtOverlay?.setBounds(0, 0, frame.layeredPane.width, frame.layeredPane.height)
             }
         })
@@ -779,8 +885,9 @@ class LoginWindow(
         // location (invalid values are reported on the form, never acted
         // on — applyExternalSlurl owns that rule).
         pendingSlurl?.let { applyExternalSlurl(it) }
-        frame.preferredSize = Dimension(460, 430)
         frame.pack()
+        val usableBounds = java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
+        frame.size = clampedLoginWindowSize(frame.width, frame.height, usableBounds.width, usableBounds.height)
         frame.setLocationRelativeTo(null)
         frame.isVisible = true
         AppLog.info("login window open")
@@ -831,21 +938,12 @@ class LoginWindow(
             frame.layeredPane.revalidate()
             frame.layeredPane.repaint()
         }
-        // Self-update (mirror cycle 76, C4 — O-C76-4): one automatic
-        // check at login-window show, on a daemon thread, fully silent
-        // on failure — never blocks login, never runs before the
-        // window exists.
-        updateController.checkAuto(frame)
-        // O6 (pass 2): first-run marker + kept-copy rollback evaluation
-        // — the same login-show point, after the window exists. Writes
-        // this version's marker; offers rollback only when a pending
-        // update never verified and a different version is running.
+        // Serialize startup modals in LOGIN_STARTUP_MODAL_ORDER so dialogs
+        // never stack:
+        // 1. O6 first-run marker + kept-copy rollback evaluation (synchronous).
         runCatching { updateController.handleFirstRunAndRollback(frame) }
-        // Post-crash popup (PR #20, mirror cycle 84, M4): evaluated
-        // ONCE per launch, after the frame is visible — never while a
-        // login is in flight (isLoginWorking is false here by
-        // construction), never re-shown after a failed login. Every
-        // close path acknowledges the crash, so it never re-prompts.
+        // 2. Post-crash popup (PR #20, mirror cycle 84, M4): evaluated ONCE
+        // per launch after rollback finishes, never while a login is in flight.
         val pendingCrash = BugReports.pendingCrashReport()
         if (PcCrashPromptLogic.shouldShowPostCrashPopup(
                 pendingCrash,
@@ -855,6 +953,13 @@ class LoginWindow(
             ) && pendingCrash != null
         ) {
             PcCrashPromptDialog.showCrashDialog(frame, pendingCrash, config)
+        }
+        // 3. Self-update (mirror cycle 76, C4 — O-C76-4): one automatic
+        // check on a daemon thread, started only after synchronous startup
+        // modals finish, and guarded so its prompt never opens while a login
+        // is in flight or after the login frame closes.
+        updateController.checkAuto(frame) {
+            canShowLoginUpdatePrompt(loginWorking = loginWorking, frameShowing = frame.isShowing)
         }
     }
 
@@ -1209,40 +1314,27 @@ class LoginWindow(
     }
 
     private fun startLogin() {
-        val username = usernameField.text.trim()
         val password = String(passwordField.password)
-        passwordField.text = ""
-        if (username.isEmpty() || password.isEmpty()) {
-            statusLabel.text = "Enter your avatar name and password."
-            // Mirror cycle 90 (PR #12): validation feedback is a polite
-            // live-region announcement (SC 4.1.3 / 3.3.1).
-            loginLiveRegion.announceCurrent(assertive = false)
-            return
-        }
-        val grid = gridForSelection(gridCombo.selectedItem as? String, customUrlField.text)
-        // Mirror cycle 110 (TPV): never assert agree_to_tos on the
-        // user's behalf. The login form presents the grid's Terms of
-        // Service and collects explicit acceptance first (Android's
-        // ViewerHost enforces the same rule); without it the login
-        // does not start.
-        if (!config.tosAccepted(grid.key)) {
-            statusLabel.text = "Please read and accept ${grid.label}'s Terms of Service on the login screen before logging in."
-            loginLiveRegion.announceCurrent(assertive = true)
-            return
-        }
-        // Mirror cycle 74 — start location (the cycle-1 defect, fixed):
-        // Last / Home / Custom region or SLurl, validated through
-        // PcSlurlParser before any login is attempted. An invalid custom
-        // value shows the honest line and attempts nothing.
-        val start = resolvePcLoginStart(
-            startModeForSelection(startCombo.selectedItem as? String),
-            customStartField.text,
+        val selectedGrid = gridForSelection(gridCombo.selectedItem as? String, customUrlField.text)
+        // Validate credentials, per-grid ToS acceptance (mirror cycle 110),
+        // and start location (mirror cycle 74) BEFORE clearing passwordField
+        // so a validation error never wipes what the user typed.
+        val validated = validateLoginSubmission(
+            usernameRaw = usernameField.text,
+            password = password,
+            grid = selectedGrid,
+            tosAccepted = config.tosAccepted(selectedGrid.key),
+            startMode = startModeForSelection(startCombo.selectedItem as? String),
+            customStartText = customStartField.text,
         )
-        if (start == null) {
-            statusLabel.text = "Enter a valid region name, Region/x/y/z, or SLurl."
-            loginLiveRegion.announceCurrent(assertive = false)
+        if (validated is PcLoginValidation.Invalid) {
+            statusLabel.text = validated.message
+            // Mirror cycle 90 (PR #12): validation feedback is a live-region announcement.
+            loginLiveRegion.announceCurrent(assertive = validated.assertive)
             return
         }
+        val (username, grid, start) = validated as PcLoginValidation.Valid
+        passwordField.text = ""
         lastStart = start
         setBusy(true, "Contacting the login server…")
         // Step logging for crash evidence: grid and avatar name only —
