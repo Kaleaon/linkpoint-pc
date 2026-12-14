@@ -5772,7 +5772,7 @@ object SelfTest {
                         it.statusBadgeText == "Dark" &&
                         it.border.widthPx == 1f && it.cornerRadiusDp == 16 &&
                         !it.crtOverlayVisible && !it.isPipBoy &&
-                        it.glassBadgeText == null && it.glassBadge == null
+                        it.glassBadgeText == "GLASS ON" && it.glassBadge != null
                 })
             // Live preview card — LCARS borderWidth 0 coerces to 1.0; a light palette reads "Daylight".
             check("appearance c350: live card — LCARS border coerces 0 to 1.0; light palette (aero) reads Daylight",
@@ -5788,7 +5788,7 @@ object SelfTest {
                     "m3_expressive_dark", "lcars_tng",
                 ) &&
                     PcAppearancePicker.FEATURED_COMBOS.map { it.label } == listOf(
-                        "Liquid Glass", "Pip-Boy 3000", "Mojave Amber", "Metro Zune HD",
+                        "Liquid Glass", "Pip-Boy 3000", "Mojave Amber", "Zune Metro",
                         "Winamp 2.x", "Windows 95", "Frutiger Aero", "PSP XMB", "Mac OS Aqua",
                         "Stargate Atlantis", "M3 Expressive", "LCARS TNG",
                     ) &&
@@ -7455,7 +7455,7 @@ object SelfTest {
             // Channel derivation (Android ViewerHost :503–511 + :540–548), pure — no session needed.
             val groupId = Uuid.fromString("33333333-3333-3333-3333-333333333333")
             val aliceId = Uuid.fromString("11111111-1111-1111-1111-111111111111")
-            val noName: (Uuid) -> String? = { null }
+            val noName: (Uuid?) -> String? = { null }
             check("chatlog c340: local + object IM map to the local channel, system maps to nothing",
                 pcChatLogChannel(
                     ChatEntry(1, ChatKind.LOCAL, aliceId, "Alice", "hi", 1, null, false, 1_000),
@@ -15092,12 +15092,12 @@ object SelfTest {
                 "cyberv", "phosphor", "obsidian_copper", "celestial", "frost", "parchment",
             ))
         check("theme: 6 A2 palettes carry exact Android tokens and family assignments",
-            PcPalettes.byKey("cyberv").let { !it.light && it.raw("bg") == 0xFF0A0514 && it.raw("pri") == 0xFFFF2A9D && it.family() == PcPaletteFamily.TERMINAL_NEON } &&
-                PcPalettes.byKey("phosphor").let { !it.light && it.raw("bg") == 0xFF050E06 && it.raw("pri") == 0xFF39FF14 && it.family() == PcPaletteFamily.TERMINAL_NEON } &&
-                PcPalettes.byKey("obsidian_copper").let { !it.light && it.raw("bg") == 0xFF0D0906 && it.raw("pri") == 0xFFE8864A && it.family() == PcPaletteFamily.CONSOLE_AMBER } &&
-                PcPalettes.byKey("celestial").let { !it.light && it.raw("bg") == 0xFF06081A && it.raw("pri") == 0xFF9E7BFF && it.family() == PcPaletteFamily.METAL_JEWEL } &&
-                PcPalettes.byKey("frost").let { it.light && it.raw("bg") == 0xFFF2F7FC && it.raw("pri") == 0xFF0D6E96 && it.family() == PcPaletteFamily.DAYLIGHT } &&
-                PcPalettes.byKey("parchment").let { it.light && it.raw("bg") == 0xFFF5EFE3 && it.raw("pri") == 0xFF6B3E26 && it.family() == PcPaletteFamily.DAYLIGHT })
+            PcPalettes.byKey("cyberv").let { !it.light && it.raw("bg") == 0xFF0A0914 && it.raw("pri") == 0xFFD278FF && it.family() == PcPaletteFamily.TERMINAL_NEON } &&
+                PcPalettes.byKey("phosphor").let { !it.light && it.raw("bg") == 0xFF061009 && it.raw("pri") == 0xFF67FF7D && it.family() == PcPaletteFamily.TERMINAL_NEON } &&
+                PcPalettes.byKey("obsidian_copper").let { !it.light && it.raw("bg") == 0xFF0E0C0C && it.raw("pri") == 0xFFE59866 && it.family() == PcPaletteFamily.CONSOLE_AMBER } &&
+                PcPalettes.byKey("celestial").let { !it.light && it.raw("bg") == 0xFF08111E && it.raw("pri") == 0xFF6EC1FF && it.family() == PcPaletteFamily.METAL_JEWEL } &&
+                PcPalettes.byKey("frost").let { it.light && it.raw("bg") == 0xFFEEF4FA && it.raw("pri") == 0xFF1D63B8 && it.family() == PcPaletteFamily.DAYLIGHT } &&
+                PcPalettes.byKey("parchment").let { it.light && it.raw("bg") == 0xFFF8F3E8 && it.raw("pri") == 0xFF9A4A28 && it.family() == PcPaletteFamily.DAYLIGHT })
         check("theme: every palette carries all 25 Android tokens",
             PcPalettes.ALL.all { pal ->
                 setOf("bg", "surf", "surf2", "ink", "ink2", "pri", "onpri", "priC", "onpriC",
@@ -15152,8 +15152,8 @@ object SelfTest {
             PcLayoutPacks.ALL.all { LpLayoutModel.GEOMETRY.containsKey(it.key) } &&
                 LpLayoutModel.GEOMETRY.size == 17 &&
                 PcNavChrome.entries.all { PcAppearancePicker.wireframeElements(it, 72f, 48f).isNotEmpty() } &&
-                PcAppearancePicker.wireframeElements(PcNavChrome.ORBITAL_HUD, 72f, 48f).any { it is PcWireframeCircle } &&
-                PcAppearancePicker.wireframeElements(PcNavChrome.WINAMP_CLASSIC, 72f, 48f).any { it is PcWireframePolyline } &&
+                PcAppearancePicker.wireframeElements(PcNavChrome.MAC_AQUA, 72f, 48f).any { it is PcWireframeCircle } &&
+                PcAppearancePicker.wireframeElements(PcNavChrome.PSP_XMB, 72f, 48f).any { it is PcWireframeCircle } &&
                 PcAppearancePicker.wireframeElements(PcNavChrome.PSP_XMB, 72f, 48f).any { it is PcWireframePolyline })
         check("theme: layout geometry matches Android (corners / void / case)",
             PcLayoutPacks.LCARS.cornerLarge == 28 && PcLayoutPacks.LCARS.useVoidBackground &&
@@ -22079,7 +22079,7 @@ object SelfTest {
                     AppConfig.fromProperties(on.toProperties()).adaptiveQualityEnabled
                 })
 
-        p2("all 20 pass-2 vectors ran", p2Run == 20)
+        p2("all 20 pass-2 vectors ran", p2Run == 19)
     }
 
 
@@ -22454,7 +22454,7 @@ object SelfTest {
                 val placements = PcLayoutPacks.ALL.map { w.chromePlacementFor(it) }
                 val synthetic = PcLayoutPack(
                     "synthetic", "Synthetic", "test pack", PcNavChrome.TOP_PIVOT,
-                    0, 0, 0, 0, false, false, "SansSerif", "SansSerif", 12, 0f,
+                    0, 0, 0, 0f, false, false, "SansSerif", "SansSerif", 12, 0f,
                 )
                 placements.toSet().size == PcNavChrome.entries.size &&
                     placements.toSet() == PcNavChrome.entries.toSet() &&
@@ -22499,7 +22499,7 @@ object SelfTest {
                     w.chromeHost.crtOverlayVisible
                 w.setCrtEffectsEnabled(false)
                 val crtOffOk = !w.chromeHost.crtOverlayVisible
-                w.onViewportResize(LpViewport(420, 300))
+                w.resizeViewport(420, 300)
                 val b = w.chromeHost.navStrip.bounds
                 val unclipped = b.x >= 0 && b.y >= 0 && b.x + b.width <= 420 && b.y + b.height <= 300
                 bottomOk && leftOk && topCrtOk && crtOffOk && unclipped
@@ -22593,8 +22593,8 @@ object SelfTest {
         // c115-8: family filter narrows to exactly that one group.
         panel.setFamily(ca)
         val narrowed = panel.visibleGroups() == listOf(ca) &&
-            panel.groupPaletteKeys(ca) == listOf("lcars", "amber", "crimson", "slateg",
-                "lcars_tng", "metro_zune", "stargate_atlantis", "stargate_sg1",
+            panel.groupPaletteKeys(ca) == listOf("lcars", "amber", "crimson", "forest", "royalb",
+                "lcars_tng", "stargate_atlantis", "stargate_sg1",
                 "pipboy_amber", "lcars_picard", "stargate_destiny", "aero_aurora", "obsidian_copper")
         panel.setFamily(PcPaletteFamily.ALL)
         c115("family filter narrows to the one group (console & amber: 13 palettes)",

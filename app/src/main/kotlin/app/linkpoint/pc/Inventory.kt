@@ -371,7 +371,7 @@ class InventoryPanel(
     // Http; without it, double-clicking a texture reports so honestly.
     private val unpackHost = PcUnpackHost(panelScope, PcUnpackSessionAdapter(session))
     private val textureFetcher: TextureFetcher? =
-        http?.let { TextureFetcher(it, panelScope) { session.capabilities.value["GetTexture"] } }
+        http?.let { TextureFetcher(it, panelScope, { session.capabilities.value["GetTexture"] }) }
     private val unpackButton = JButton("Unpack Box")
     private val unpackBannerLabel = JLabel(" ")
     private val unpackDismissButton = JButton("Dismiss")
