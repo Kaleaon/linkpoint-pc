@@ -33,6 +33,7 @@ import app.linkpoint.core.voice.VoiceController
 import app.linkpoint.core.voice.VoiceEngine
 import app.linkpoint.pc.layout.LpLayoutModel
 import app.linkpoint.pc.layout.LpViewport
+import app.linkpoint.pc.layout.swing.DebouncedLayoutSaver
 import app.linkpoint.pc.layout.swing.PcDockedSessionWindow
 import java.awt.BorderLayout
 import java.awt.Color
@@ -1881,6 +1882,7 @@ class SessionWindow(
     // in the tabbed window. Built once in show() from the already-built
     // tab components (re-parented, never rebuilt).
     private var dockedWindow: PcDockedSessionWindow? = null
+    private var layoutSaver: DebouncedLayoutSaver? = null
 
     // Mesh LOD settings (design §6, mirror cycle 14): the Settings tab's
     // LOD section — lodFactor slider 0.01–4.00 (the 4.0 cap is a
@@ -3927,6 +3929,7 @@ class SessionWindow(
                 // shows (M5.1), not the adapter's generic placeholder.
                 "world_3d" to { panel3d ?: JLabel("The 3D view could not start on this machine — see linkpoint-pc.log next to the app. Everything else works.") },
                 "chat" to { localTab },
+                "chat_logs" to { chatLogs },
                 "friends" to { friendsTab },
                 "radar" to { nearbyTab },
                 "map" to { minimap },
@@ -3974,7 +3977,8 @@ class SessionWindow(
             }
             val titles = mapOf(
                 "world_3d" to "3D view", "chat" to "Local chat",
-                "chat.im" to "Messages", "friends" to "Friends",
+                "chat.im" to "Messages", "chat_logs" to "Chat Logs",
+                "friends" to "Friends",
                 "radar" to "Nearby", "map" to "Map", "offers" to "Offers",
                 "groups" to "Groups", "transactions" to "Transactions",
                 "mute_list" to "Mute", "inventory" to "Inventory",
@@ -4002,12 +4006,14 @@ class SessionWindow(
                 initialState = LpLayoutModel.closePanel(initialState, "friends")
                     .let { LpLayoutModel.closePanel(it, "groups") }
             }
+            val saver = DebouncedLayoutSaver()
+            layoutSaver = saver
             dockedWindow = PcDockedSessionWindow(
                 owner = frame,
                 initialState = initialState,
                 panelBuilders = builders,
                 titles = titles,
-                onStateChange = { PcDockedSessionWindow.saveLayoutState(it) },
+                onStateChange = { saver.schedule(it) },
                 onRaiseGroups = { dockedWindow?.raisePanel("groups") },
             )
         }
@@ -4096,7 +4102,9 @@ class SessionWindow(
             override fun windowClosing(e: java.awt.event.WindowEvent) {
                 minimapTimer?.stop()
                 gameControlBridge?.stop()
-                // O2: floating dialogs die with the frame.
+                // O2: floating dialogs die with the frame; flush any pending
+                // debounced layout save synchronously before exit.
+                layoutSaver?.flush(shutdown = true)
                 dockedWindow?.disposeFloatingDialogs()
                 view3d?.stop()
                 inventoryPanel?.stop()
@@ -4684,7 +4692,9 @@ class SessionWindow(
         statusLabel.text = "Logging out…"
         minimapTimer?.stop()
         gameControlBridge?.stop()
-        // O2: floating dialogs die with the frame.
+        // O2: floating dialogs die with the frame; flush any pending
+        // debounced layout save before tearing down the session window.
+        layoutSaver?.flush(shutdown = true)
         dockedWindow?.disposeFloatingDialogs()
         view3d?.stop()
         inventoryPanel?.stop()

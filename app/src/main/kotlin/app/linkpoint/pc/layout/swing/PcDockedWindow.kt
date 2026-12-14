@@ -39,8 +39,15 @@ import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Frame
 import java.awt.Window
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
 import java.io.File
 import java.util.Properties
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JDialog
@@ -62,13 +69,21 @@ interface DialogHandle {
     var visible: Boolean
     fun setBoundsDp(x: Int, y: Int, width: Int, height: Int)
     fun setTitle(title: String)
+    fun setOnUserClose(handler: () -> Unit)
     fun dispose()
 }
 
 /** Production [DialogHandle]: an owned, non-modal JDialog. */
 class SwingDialogHandle(owner: Window?, title: String) : DialogHandle {
+    private var onUserClose: (() -> Unit)? = null
+
     private val dialog = JDialog(owner as? Frame, title, false).apply {
-        defaultCloseOperation = JDialog.HIDE_ON_CLOSE
+        defaultCloseOperation = JDialog.DO_NOTHING_ON_CLOSE
+        addWindowListener(object : WindowAdapter() {
+            override fun windowClosing(e: WindowEvent) {
+                onUserClose?.invoke()
+            }
+        })
     }
 
     override val title: String get() = dialog.title
@@ -76,6 +91,7 @@ class SwingDialogHandle(owner: Window?, title: String) : DialogHandle {
         get() = dialog.isVisible
         set(value) {
             dialog.isVisible = value
+            if (value) dialog.toFront()
         }
 
     override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {
@@ -86,12 +102,94 @@ class SwingDialogHandle(owner: Window?, title: String) : DialogHandle {
         dialog.title = title
     }
 
+    override fun setOnUserClose(handler: () -> Unit) {
+        onUserClose = handler
+    }
+
     override fun dispose() {
         dialog.dispose()
     }
 
     /** The wrapped dialog, for the live window to parent content into. */
     fun dialog(): JDialog = dialog
+}
+
+/**
+ * Coalesces rapid [LpLayoutState] updates (such as window-resize drags)
+ * and persists them off the Swing EDT on a dedicated single-thread
+ * background executor after [delayMs] of quiet. Call [flush] during
+ * frame shutdown to ensure the latest state is written before exit.
+ */
+class DebouncedLayoutSaver(
+    private val delayMs: Long = DEFAULT_DELAY_MS,
+    private val saveAction: (LpLayoutState) -> Boolean = { PcDockedSessionWindow.saveLayoutState(it) },
+) {
+    private val lock = Any()
+    private var pending: LpLayoutState? = null
+    private var scheduled: ScheduledFuture<*>? = null
+    private var closed = false
+    private val executor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "linkpoint-layout-saver").apply { isDaemon = true }
+    }
+
+    /** Enqueue [state] for debounced persistence; never blocks or writes on the calling thread. */
+    fun schedule(state: LpLayoutState) {
+        synchronized(lock) {
+            if (closed) return
+            pending = state
+            scheduled?.cancel(false)
+            scheduled = executor.schedule(
+                { writePendingIfAny() },
+                delayMs.coerceAtLeast(0L),
+                TimeUnit.MILLISECONDS,
+            )
+        }
+    }
+
+    /**
+     * Cancel any pending timer and persist the latest queued state on the
+     * background executor, waiting until both any in-flight write and the
+     * flushed write finish. When [shutdown] is true, stops the executor.
+     */
+    fun flush(shutdown: Boolean = false): Boolean {
+        val future: Future<Boolean>?
+        synchronized(lock) {
+            scheduled?.cancel(false)
+            scheduled = null
+            if (closed) return true
+            future = executor.submit<Boolean> { writePendingIfAny() }
+            if (shutdown) {
+                closed = true
+                executor.shutdown()
+            }
+        }
+        return try {
+            val result = future?.get(5, TimeUnit.SECONDS) ?: true
+            if (shutdown) {
+                executor.awaitTermination(5, TimeUnit.SECONDS)
+            }
+            result
+        } catch (t: Throwable) {
+            AppLog.error("layout saver flush failed", t)
+            false
+        }
+    }
+
+    private fun writePendingIfAny(): Boolean {
+        val stateToWrite = synchronized(lock) {
+            val s = pending
+            pending = null
+            s
+        } ?: return true
+        return runCatching { saveAction(stateToWrite) }.getOrElse { t ->
+            AppLog.error("layout save failed asynchronously", t)
+            false
+        }
+    }
+
+    companion object {
+        const val DEFAULT_DELAY_MS: Long = 300L
+    }
 }
 
 /**
@@ -390,7 +488,7 @@ class PcDockedSessionWindow(
         // mode. asset_upload joins via its new registry entry.
         "notices", "teleport", "objects", "parcel", "outfits",
         "cache", "diagnostics", "offline_grid", "grid_console",
-        "asset_upload",
+        "asset_upload", "chat_logs", "ao_client", "quick_prefs",
     )
 
     /**
@@ -620,6 +718,7 @@ class PcDockedSessionWindow(
             ?: LpRect(100, 100, 480, 360)
         val title = titles[id] ?: def.title
         val handle = dialogFactory(owner, title)
+        handle.setOnUserClose { closeFloating(id) }
         handle.setBoundsDp(rect.xDp, rect.yDp, rect.widthDp, rect.heightDp)
         if (handle is SwingDialogHandle) {
             handle.dialog().contentPane.add(component, BorderLayout.CENTER)
