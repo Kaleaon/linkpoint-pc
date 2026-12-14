@@ -69,8 +69,11 @@ fetch jorbis-0.0.17.4.jar com/googlecode/soundlibs/jorbis/0.0.17.4/jorbis-0.0.17
 # extracted by the library's own loader at first use).
 fetch webrtc-java-1.0.2.jar dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2.jar
 fetch webrtc-java-1.0.2-windows-x86_64.jar dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2-windows-x86_64.jar
+# JNA (Windows DPAPI credential store for remembered login passwords).
+fetch jna-5.15.0.jar net/java/dev/jna/jna/5.15.0/jna-5.15.0.jar
+fetch jna-platform-5.15.0.jar net/java/dev/jna/jna-platform/5.15.0/jna-platform-5.15.0.jar
 
-CP="$DEPS_DIR/kotlinx-coroutines-core-jvm-1.10.2.jar:$DEPS_DIR/kotlinx-serialization-core-jvm-1.8.1.jar:$DEPS_DIR/kotlinx-serialization-json-jvm-1.8.1.jar:$DEPS_DIR/atomicfu-jvm-0.29.0.jar:$DEPS_DIR/kotlinx-datetime-jvm-0.6.2.jar:$DEPS_DIR/lwjgl-3.3.6.jar:$DEPS_DIR/lwjgl-opengl-3.3.6.jar:$DEPS_DIR/lwjgl-jawt-3.3.6.jar:$DEPS_DIR/lwjgl3-awt-0.2.1.jar:$DEPS_DIR/jorbis-0.0.17.4.jar:$DEPS_DIR/webrtc-java-1.0.2.jar:$DEPS_DIR/webrtc-java-1.0.2-windows-x86_64.jar"
+CP="$DEPS_DIR/kotlinx-coroutines-core-jvm-1.10.2.jar:$DEPS_DIR/kotlinx-serialization-core-jvm-1.8.1.jar:$DEPS_DIR/kotlinx-serialization-json-jvm-1.8.1.jar:$DEPS_DIR/atomicfu-jvm-0.29.0.jar:$DEPS_DIR/kotlinx-datetime-jvm-0.6.2.jar:$DEPS_DIR/lwjgl-3.3.6.jar:$DEPS_DIR/lwjgl-opengl-3.3.6.jar:$DEPS_DIR/lwjgl-jawt-3.3.6.jar:$DEPS_DIR/lwjgl3-awt-0.2.1.jar:$DEPS_DIR/jorbis-0.0.17.4.jar:$DEPS_DIR/webrtc-java-1.0.2.jar:$DEPS_DIR/webrtc-java-1.0.2-windows-x86_64.jar:$DEPS_DIR/jna-5.15.0.jar:$DEPS_DIR/jna-platform-5.15.0.jar"
 
 # The base gained a javaMain intermediate source set after M5.2 (the
 # JVM/Android-shared actuals: UrlConnectionHttp, JvmUdpSocket, the

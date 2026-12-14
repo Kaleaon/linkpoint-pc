@@ -45,7 +45,9 @@ $deps = @(
     @("lwjgl3-awt-0.2.1.jar", "org/lwjglx/lwjgl3-awt/0.2.1/lwjgl3-awt-0.2.1.jar"),
     @("jorbis-0.0.17.4.jar", "com/googlecode/soundlibs/jorbis/0.0.17.4/jorbis-0.0.17.4.jar"),
     @("webrtc-java-1.0.2.jar", "dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2.jar"),
-    @("webrtc-java-1.0.2-windows-x86_64.jar", "dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2-windows-x86_64.jar")
+    @("webrtc-java-1.0.2-windows-x86_64.jar", "dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2-windows-x86_64.jar"),
+    @("jna-5.15.0.jar", "net/java/dev/jna/jna/5.15.0/jna-5.15.0.jar"),
+    @("jna-platform-5.15.0.jar", "net/java/dev/jna/jna-platform/5.15.0/jna-platform-5.15.0.jar")
 )
 foreach ($d in $deps) {
     $file = Join-Path $DepsDir $d[0]
