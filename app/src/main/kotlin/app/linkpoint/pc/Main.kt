@@ -1660,6 +1660,8 @@ class SessionWindow(
     private var searchPanel: SearchPanel? = null
     private var profilePanel: ProfilePanel? = null
     private var areaSearchPanel: AreaSearchPanel? = null
+    private var teleportNav: TeleportNavigationCoordinator? = null
+    private var teleportPanel: PcTeleportPanel? = null
     private var assetBlacklistPanel: AssetBlacklistPanel? = null
     private var animationOverridePanel: AnimationOverridePanel? = null
     // Client-side AO (mirror cycle 339 — D261 as landed on Android
@@ -2277,10 +2279,63 @@ class SessionWindow(
         // reference. M3 corner overlay, ROTATE, self arrow/wedge, beacon
         // and teleport-to-waypoint are specified-not-built (Minimap.kt).
         val mapAccount = AppConfig.load()
+        val navCoordinator = TeleportNavigationCoordinator(
+            isConnected = { session.state.value == ConnectionState.CONNECTED },
+            currentLocationProvider = {
+                val r = session.region.value ?: return@TeleportNavigationCoordinator null
+                val name = r.name?.trim().orEmpty()
+                if (name.isEmpty()) return@TeleportNavigationCoordinator null
+                val pos = r.position
+                TeleportLocation(
+                    region = name,
+                    x = pos?.getOrNull(0)?.toInt()?.coerceIn(PcSlurlParser.MIN_XY, PcSlurlParser.MAX_XY)
+                        ?: PcSlurlParser.DEFAULT_X,
+                    y = pos?.getOrNull(1)?.toInt()?.coerceIn(PcSlurlParser.MIN_XY, PcSlurlParser.MAX_XY)
+                        ?: PcSlurlParser.DEFAULT_Y,
+                    z = pos?.getOrNull(2)?.toInt()?.coerceIn(PcSlurlParser.MIN_Z, PcSlurlParser.MAX_Z)
+                        ?: PcSlurlParser.DEFAULT_Z,
+                )
+            },
+            dispatchTeleport = { region, x, y, z, onResult ->
+                appScope.launch {
+                    val res = runCatching { session.teleport(region, x, y, z) }
+                    res.onFailure { AppLog.error("teleport to $region ($x,$y,$z) failed", it) }
+                    onResult(res)
+                }
+            },
+            dispatchTeleportHome = { onResult ->
+                appScope.launch {
+                    val res = runCatching { session.teleportHome() }
+                    res.onFailure { AppLog.error("teleport home failed", it) }
+                    onResult(res)
+                }
+            },
+            dispatchTeleportToLandmark = { id, label, onResult ->
+                appScope.launch {
+                    val res = runCatching { session.teleportToLandmark(id) }
+                    res.onFailure { AppLog.error("teleport to landmark $label failed", it) }
+                    onResult(res)
+                }
+            },
+            setHomeHandler = null,
+            initialHistory = TeleportHistoryStore.load(mapAccount.gridKey, mapAccount.username),
+            initialFavorites = TeleportFavoritesStore.load(mapAccount.gridKey, mapAccount.username),
+            onSaveHistory = { hist -> TeleportHistoryStore.save(hist, mapAccount.gridKey, mapAccount.username) },
+            onSaveFavorites = { favs -> TeleportFavoritesStore.save(favs, mapAccount.gridKey, mapAccount.username) },
+        )
+        teleportNav = navCoordinator
         val minimap = MinimapPanel(
             mapAccount.gridKey,
             mapAccount.username,
             WaypointStore.load(mapAccount.gridKey, mapAccount.username),
+            onTeleportWaypoint = { wp ->
+                when (val res = navCoordinator.teleportToWaypoint(wp)) {
+                    is TeleportResolution.Target ->
+                        statusLabel.text = "Teleporting to ${res.location.toDisplayLabel()}…"
+                    is TeleportResolution.Unavailable ->
+                        statusLabel.text = res.reason
+                }
+            },
         ) { msg -> statusLabel.text = msg }
         minimapPanel = minimap
         minimap.cameraYawProvider = { view3d?.camera?.yaw }
@@ -2471,9 +2526,15 @@ class SessionWindow(
             onPayResident = { id ->
                 openPaymentDialog(PcPaymentTarget.Resident(id, session.nameOf(id) ?: id.toString()))
             },
+            onTeleportPick = { detail -> navCoordinator.teleportToPick(detail) },
         )
         profilePanel = profile
-        val search = SearchPanel(session, { msg -> statusLabel.text = msg }) { id ->
+        val search = SearchPanel(
+            session,
+            { msg -> statusLabel.text = msg },
+            onTeleportPlace = { hit -> navCoordinator.teleportToPlace(hit) },
+            onTeleportEvent = { hit -> navCoordinator.teleportToEvent(hit) },
+        ) { id ->
             profile.showProfile(id)
             // O2: in docked mode the Profile panel is raised instead of
             // selecting the (unshown) tab.
@@ -3856,15 +3917,12 @@ class SessionWindow(
             ) + "Render settings: ${formatRenderSettingsSummary(session.renderSettings.value)}"
         }
         val teleportPanelComp = PcTeleportPanel(
+            coordinator = navCoordinator,
             currentRegion = { session.region.value?.name ?: "" },
-            onTeleport = { dest ->
-                appScope.launch {
-                    runCatching { session.teleport(dest) }
-                        .onFailure { AppLog.error("teleport to $dest failed", it) }
-                }
-            },
-            onTeleportHome = { session.teleportHome() },
+            landmarksProvider = { runCatching { session.landmarks() }.getOrNull().orEmpty() },
+            onStatus = { msg -> statusLabel.text = msg },
         )
+        teleportPanel = teleportPanelComp
         val cachePanelComp = JPanel(java.awt.BorderLayout()).also { host ->
             val section = PcCacheSettingsSection(cacheManager) { msg -> statusLabel.text = msg }
             val rows = JPanel()
@@ -4103,6 +4161,7 @@ class SessionWindow(
                 searchPanel?.stop()
                 profilePanel?.stop()
                 areaSearchPanel?.stop()
+                teleportPanel?.stop()
                 stopAudio()
                 // U-54: save the history archives before logout (see
                 // the logout button — same reason, same order).
@@ -4691,6 +4750,7 @@ class SessionWindow(
         searchPanel?.stop()
         profilePanel?.stop()
         areaSearchPanel?.stop()
+        teleportPanel?.stop()
         stopAudio()
         // U-67 (T17): the session flag is cleared with the session.
         // The store key persists — the next login re-pushes it.
@@ -4948,7 +5008,22 @@ class SessionWindow(
             mediaTracker.clearOnRegionChange()
             mediaPlayback.clear()
             BugReports.setContext("region", region?.name ?: "")
+            if (region != null && !region.name.isNullOrBlank()) {
+                val pos = region.position
+                teleportNav?.onRegionArrived(
+                    regionName = region.name,
+                    x = pos?.getOrNull(0)?.toInt()?.coerceIn(PcSlurlParser.MIN_XY, PcSlurlParser.MAX_XY)
+                        ?: PcSlurlParser.DEFAULT_X,
+                    y = pos?.getOrNull(1)?.toInt()?.coerceIn(PcSlurlParser.MIN_XY, PcSlurlParser.MAX_XY)
+                        ?: PcSlurlParser.DEFAULT_Y,
+                    z = pos?.getOrNull(2)?.toInt()?.coerceIn(PcSlurlParser.MIN_Z, PcSlurlParser.MAX_Z)
+                        ?: PcSlurlParser.DEFAULT_Z,
+                )
+            }
             SwingUtilities.invokeLater { updateHeader(); minimapPanel?.updateRegion(region) }
+        } }
+        appScope.launch { session.teleportSession.collect { tpState ->
+            teleportNav?.onCoreTeleportSession(tpState)
         } }
         appScope.launch { session.balance.collect { SwingUtilities.invokeLater { updateHeader() } } }
         appScope.launch {

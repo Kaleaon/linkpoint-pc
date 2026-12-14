@@ -9514,6 +9514,7 @@ object SelfTest {
         runBugReportChecks()
         runMirrorCycle453XmlChecks()
         runPersistenceChecks()
+        runTeleportNavigationChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -23723,6 +23724,274 @@ object SelfTest {
                 AppLog.maxBytes = savedMax
                 LpLog.buffer.clear()
             }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * Unified teleport navigation checks: history cursor navigation,
+     * favorites serialization + atomic persistence, corrupt-file recovery
+     * without deletion, SLurl dispatch, epoch-guarded retry/cancel/dismiss,
+     * waypoint enablement, and directory/pick destination resolution.
+     */
+    private fun runTeleportNavigationChecks() {
+        // 1. History cursor navigation & bounded capacity.
+        val hist = TeleportHistory(maxEntries = 3)
+        check("tpnav: empty history cannot go back or forward",
+            !hist.canGoBack && !hist.canGoForward && hist.current == null && hist.cursor == -1)
+
+        check("tpnav: blank region arrival is ignored",
+            !hist.recordArrival(TeleportLocation("   ")) && hist.entries.isEmpty())
+
+        check("tpnav: first region arrival appends and sets cursor to 0",
+            hist.recordArrival(TeleportLocation("Da Boom", 128, 128, 30, timestampMs = 100L)) &&
+                hist.cursor == 0 && !hist.canGoBack && !hist.canGoForward)
+
+        check("tpnav: same-region position tick does not duplicate history entry",
+            !hist.recordArrival(TeleportLocation("da boom", 140, 150, 32, timestampMs = 110L)) &&
+                hist.entries.size == 1)
+
+        hist.recordArrival(TeleportLocation("Ahern", 64, 64, 25, timestampMs = 200L))
+        hist.recordArrival(TeleportLocation("Morris", 200, 100, 40, timestampMs = 300L))
+        check("tpnav: three arrivals enable Back and disable Forward",
+            hist.entries.size == 3 && hist.cursor == 2 && hist.canGoBack && !hist.canGoForward &&
+                hist.recentEntries().map { it.region } == listOf("Morris", "Ahern", "Da Boom"))
+
+        val back1 = hist.stepBack()
+        check("tpnav: stepBack moves cursor to Ahern and enables both Back and Forward",
+            back1?.region == "Ahern" && hist.cursor == 1 && hist.canGoBack && hist.canGoForward)
+
+        // Arrival in Ahern matching current cursor must preserve forward stack (Morris).
+        check("tpnav: arrival matching active cursor preserves forward history",
+            !hist.recordArrival(TeleportLocation("Ahern", 65, 65, 25, timestampMs = 350L)) &&
+                hist.canGoForward && hist.entries.size == 3)
+
+        val fwd1 = hist.stepForward()
+        check("tpnav: stepForward returns to Morris and disables Forward",
+            fwd1?.region == "Morris" && hist.cursor == 2 && !hist.canGoForward)
+
+        // Back to Ahern, then branch to a new region -> truncates Morris.
+        hist.stepBack()
+        hist.recordArrival(TeleportLocation("Sandbox Cordova", 128, 128, 24, timestampMs = 400L))
+        check("tpnav: new region arrival after Back truncates forward entries",
+            hist.entries.map { it.region } == listOf("Da Boom", "Ahern", "Sandbox Cordova") &&
+                hist.cursor == 2 && !hist.canGoForward)
+
+        // Exceeding maxEntries (3) drops oldest entry from front.
+        hist.recordArrival(TeleportLocation("Help Island", 10, 20, 30, timestampMs = 500L))
+        check("tpnav: bounded capacity drops oldest entry",
+            hist.entries.map { it.region } == listOf("Ahern", "Sandbox Cordova", "Help Island") &&
+                hist.cursor == 2)
+
+        // 2. Atomic per-account persistence & corrupt-file recovery.
+        val dir = kotlin.io.path.createTempDirectory("lp-tpnav").toFile()
+        try {
+            hist.stepBack() // cursor == 1 (Sandbox Cordova)
+            check("tpnav: history save writes atomically",
+                TeleportHistoryStore.save(hist, "agni", "Tester Resident", dir))
+            val reloadedHist = TeleportHistoryStore.load("agni", "Tester Resident", dir, maxEntries = 3)
+            check("tpnav: history round-trip preserves entries and cursor across restart",
+                reloadedHist.entries.map { it.region } == listOf("Ahern", "Sandbox Cordova", "Help Island") &&
+                    reloadedHist.cursor == 1 && reloadedHist.canGoBack && reloadedHist.canGoForward)
+
+            val favs = listOf(
+                TeleportLocation("Da Boom", 128, 128, 30, label = "Origin\tSquare", timestampMs = 1000L),
+                TeleportLocation("Ahern", 300, -5, 9000, label = "Welcome\\Area", timestampMs = 2000L),
+            )
+            check("tpnav: favorites save writes atomically",
+                TeleportFavoritesStore.save(favs, "agni", "Tester Resident", dir))
+            val reloadedFavs = TeleportFavoritesStore.load("agni", "Tester Resident", dir)
+            check("tpnav: favorites round-trip preserves clamped coords and escaped labels",
+                reloadedFavs.size == 2 &&
+                    reloadedFavs[0].region == "Da Boom" && reloadedFavs[0].label == "Origin\tSquare" &&
+                    reloadedFavs[1].region == "Ahern" && reloadedFavs[1].x == 255 &&
+                    reloadedFavs[1].y == 0 && reloadedFavs[1].z == 4095 &&
+                    reloadedFavs[1].label == "Welcome\\Area")
+
+            // Corrupt history file: fail safe to empty WITHOUT deleting file on disk.
+            val corruptHistFile = TeleportHistoryStore.historyFile("agni", "corrupt_user", dir)
+            corruptHistFile.writeText("# bad header\ncursor=99\n")
+            val corruptHistLoaded = TeleportHistoryStore.load("agni", "corrupt_user", dir)
+            check("tpnav: corrupt history file loads empty without deleting the file",
+                corruptHistLoaded.entries.isEmpty() && corruptHistLoaded.cursor == -1 && corruptHistFile.isFile)
+
+            // Out-of-bounds cursor in valid-header history file -> fail safe without deleting.
+            val badCursorFile = TeleportHistoryStore.historyFile("agni", "bad_cursor", dir)
+            badCursorFile.writeText(
+                "${TeleportHistoryStore.FILE_HEADER}\ncursor=5\nentry=128\t128\t30\t0\tAhern\t\n",
+            )
+            val badCursorLoaded = TeleportHistoryStore.load("agni", "bad_cursor", dir)
+            check("tpnav: out-of-range cursor history loads empty without deleting the file",
+                badCursorLoaded.entries.isEmpty() && badCursorFile.isFile)
+
+            // Corrupt favorites file: fail safe to empty list WITHOUT deleting file on disk.
+            val corruptFavFile = TeleportFavoritesStore.favoritesFile("agni", "corrupt_user", dir)
+            corruptFavFile.writeText("${TeleportFavoritesStore.FILE_HEADER}\nfavorite=not-a-number\t1\t2\t3\tAhern\t\n")
+            val corruptFavLoaded = TeleportFavoritesStore.load("agni", "corrupt_user", dir)
+            check("tpnav: corrupt favorites file loads empty list without deleting the file",
+                corruptFavLoaded.isEmpty() && corruptFavFile.isFile)
+
+            // 3. Coordinator SLurl dispatch, epoch-guarded Retry/Cancel/Dismiss, and Favorites.
+            var nowMs = 10_000L
+            var connected = true
+            var currentLoc: TeleportLocation? = TeleportLocation("Da Boom", 128, 128, 30)
+            val dispatched = mutableListOf<Triple<String, Triple<Float, Float, Float>, (Result<Unit>) -> Unit>>()
+            val homeDispatches = mutableListOf<(Result<Unit>) -> Unit>()
+            val coord = TeleportNavigationCoordinator(
+                isConnected = { connected },
+                currentLocationProvider = { currentLoc },
+                dispatchTeleport = { region, x, y, z, cb -> dispatched.add(Triple(region, Triple(x, y, z), cb)) },
+                dispatchTeleportHome = { cb -> homeDispatches.add(cb) },
+                onSaveHistory = { TeleportHistoryStore.save(it, "agni", "coord_user", dir) },
+                onSaveFavorites = { TeleportFavoritesStore.save(it, "agni", "coord_user", dir) },
+                clock = { nowMs },
+            )
+
+            // SLurl inputs: secondlife://, hop://, Region/x/y/z, plain region, invalid.
+            val slRes = coord.teleportToInput("secondlife://Da%20Boom/200/150/45")
+            check("tpnav: secondlife:// SLurl dispatches region and coordinates",
+                slRes is TeleportResolution.Target &&
+                    dispatched.last().first == "Da Boom" &&
+                    dispatched.last().second == Triple(200f, 150f, 45f))
+
+            val hopRes = coord.teleportToInput("hop://osgrid.org/Wright%20Plaza/999/-10/5000")
+            check("tpnav: hop:// SLurl clamps coordinates and dispatches",
+                hopRes is TeleportResolution.Target &&
+                    dispatched.last().first == "Wright Plaza" &&
+                    dispatched.last().second == Triple(255f, 0f, 4095f))
+
+            val pathRes = coord.teleportToInput("Ahern/64/32/28")
+            check("tpnav: Region/x/y/z path dispatches coordinates",
+                pathRes is TeleportResolution.Target &&
+                    dispatched.last().first == "Ahern" &&
+                    dispatched.last().second == Triple(64f, 32f, 28f))
+
+            val plainRes = coord.teleportToInput("Morris")
+            check("tpnav: plain region dispatches default 128/128/30 coordinates",
+                plainRes is TeleportResolution.Target &&
+                    dispatched.last().first == "Morris" &&
+                    dispatched.last().second == Triple(128f, 128f, 30f))
+
+            val badRes = coord.teleportToInput("https://example.com/not-a-slurl")
+            check("tpnav: invalid SLurl returns Unavailable and does not dispatch",
+                badRes is TeleportResolution.Unavailable && dispatched.size == 4)
+
+            // Epoch guard: stale failure from attempt #1 must NOT clobber current attempt #4.
+            val staleCallback = dispatched[0].third
+            val currentCallback = dispatched[3].third
+            staleCallback(Result.failure(RuntimeException("stale timeout")))
+            val viewAfterStale = coord.panelView(nowMs + 2000L)
+            check("tpnav: stale-attempt failure does not overwrite newer attempt",
+                viewAfterStale != null && viewAfterStale.phase == PcTeleportPhase.INITIATING &&
+                    viewAfterStale.cancelEnabled && !viewAfterStale.retryEnabled)
+
+            // Current attempt fails -> Retry enabled, Cancel disabled, Dismiss enabled.
+            currentCallback(Result.failure(RuntimeException("Region offline")))
+            val failedView = coord.panelView(nowMs + 3000L)
+            check("tpnav: current-attempt failure enables Retry and Dismiss and surfaces error",
+                failedView != null && failedView.phase == PcTeleportPhase.FAILED &&
+                    failedView.errorText == "Region offline" &&
+                    failedView.retryEnabled && failedView.dismissEnabled && !failedView.cancelEnabled)
+
+            // Retry launches a new attempt re-parsing Region/x/y/z.
+            coord.retry()
+            check("tpnav: Retry dispatches a fresh attempt for Morris (128,128,30)",
+                dispatched.size == 5 && dispatched.last().first == "Morris" &&
+                    coord.panelView(nowMs + 4000L)?.phase == PcTeleportPhase.INITIATING)
+
+            // Arrival completes the in-flight session and persists history.
+            coord.onRegionArrived("Morris", 128, 128, 30)
+            val completedView = coord.panelView(nowMs + 5000L)
+            check("tpnav: region arrival completes session and records history",
+                completedView != null && completedView.phase == PcTeleportPhase.COMPLETED &&
+                    completedView.dismissEnabled && coord.history.current?.region == "Morris")
+
+            // Dismiss clears terminal state.
+            coord.dismiss()
+            check("tpnav: Dismiss clears terminal teleport view", coord.panelView() == null)
+
+            // Cancel clears in-flight state locally.
+            coord.teleportHome()
+            check("tpnav: teleportHome starts in-flight session",
+                homeDispatches.size == 1 && coord.panelView()?.cancelEnabled == true)
+            coord.cancel()
+            check("tpnav: Cancel clears in-flight session locally", coord.panelView() == null)
+
+            // Disconnected retry fails synchronously without dispatching.
+            coord.teleportToInput("Ahern/10/20/30")
+            dispatched.last().third(Result.failure(RuntimeException("lookup failed")))
+            connected = false
+            val countBeforeRetry = dispatched.size
+            coord.retry()
+            check("tpnav: disconnected Retry fails synchronously without dispatching",
+                dispatched.size == countBeforeRetry &&
+                    coord.panelView()?.phase == PcTeleportPhase.FAILED &&
+                    coord.panelView()?.retryEnabled == false)
+            connected = true
+            coord.dismiss()
+
+            // Favorites add/dedup/remove + Set Home seam.
+            val addedFav = coord.addCurrentLocationToFavorites("My Spot")
+            check("tpnav: Add Current Location saves favorite and deduplicates",
+                addedFav != null && coord.favorites.size == 1 &&
+                    coord.addCurrentLocationToFavorites("Dup") == null &&
+                    !coord.canSetHome && !coord.setHome())
+            check("tpnav: removeFavorite removes entry and persists",
+                coord.removeFavorite(0) && coord.favorites.isEmpty())
+
+            // 4. Minimap waypoint enablement & dispatch.
+            val namedWp = Waypoint("Da Boom", regionHandle(1000, 1000), 200f, 150f, 28f, WaypointSource.MAP_TAP, 0L)
+            val unnamedWp = Waypoint("   ", regionHandle(1000, 1000), 200f, 150f, 28f, WaypointSource.MAP_TAP, 0L)
+            check("tpnav: minimapWaypointTeleportEnabled requires connected and non-blank regionName",
+                minimapWaypointTeleportEnabled(namedWp, connected = true) &&
+                    !minimapWaypointTeleportEnabled(namedWp, connected = false) &&
+                    !minimapWaypointTeleportEnabled(unnamedWp, connected = true) &&
+                    !minimapWaypointTeleportEnabled(null, connected = true))
+
+            val wpRes = coord.teleportToWaypoint(namedWp)
+            check("tpnav: teleportToWaypoint dispatches named waypoint coordinates",
+                wpRes is TeleportResolution.Target &&
+                    dispatched.last().first == "Da Boom" &&
+                    dispatched.last().second == Triple(200f, 150f, 28f))
+
+            // 5. Search PlaceHit/EventHit honest unavailable fallback & ProfilePickDetail resolution.
+            val placeHit = app.linkpoint.core.directory.PlaceHit(
+                Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"), "Sunset Parcel", true, false, 10f,
+            )
+            val eventHit = app.linkpoint.core.directory.EventHit(
+                Uuid.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb1"), "Live Music", 42, "11/30", 1_700_000_000, 0,
+            )
+            val placeRes = coord.teleportToPlace(placeHit)
+            val eventRes = coord.teleportToEvent(eventHit)
+            check("tpnav: PlaceHit and EventHit report honest Unavailable when grid omits coordinates",
+                placeRes is TeleportResolution.Unavailable && placeRes.reason.contains("coordinates") &&
+                    eventRes is TeleportResolution.Unavailable && eventRes.reason.contains("coordinates"))
+
+            val pickDetail = app.linkpoint.core.profile.ProfilePickDetail(
+                pickId = Uuid.fromString("cccccccc-cccc-cccc-cccc-ccccccccccc1"),
+                creatorId = Uuid.fromString("dddddddd-dddd-dddd-dddd-ddddddddddd1"),
+                topPick = false,
+                parcelId = Uuid.ZERO,
+                name = "Favorite Plaza",
+                desc = "Nice hangout",
+                snapshotId = Uuid.ZERO,
+                userName = "Owner",
+                originalName = "Favorite Plaza",
+                simName = "Ahern",
+                posGlobal = app.linkpoint.core.profile.Vec3d(256000.0 + 77.0, 256000.0 + 88.0, 33.0),
+                sortOrder = 0,
+                enabled = true,
+            )
+            val pickRes = coord.teleportToPick(pickDetail)
+            check("tpnav: ProfilePickDetail resolves simName and region-local coords and dispatches",
+                pickRes is TeleportResolution.Target &&
+                    dispatched.last().first == "Ahern" &&
+                    dispatched.last().second == Triple(77f, 88f, 33f))
+
+            val blankPick = pickDetail.copy(simName = "  ")
+            check("tpnav: ProfilePickDetail with blank simName returns Unavailable",
+                coord.teleportToPick(blankPick) is TeleportResolution.Unavailable)
         } finally {
             dir.deleteRecursively()
         }

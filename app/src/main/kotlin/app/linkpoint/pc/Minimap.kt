@@ -596,10 +596,18 @@ object WaypointStore {
 // ---- the Map tab panel (spec §2, bridge form) -----------------------------------
 
 /**
+ * Pure enablement rule for `MinimapPanel`'s Teleport to waypoint button:
+ * enabled whenever the session is connected and the waypoint carries a
+ * non-blank region name.
+ */
+fun minimapWaypointTeleportEnabled(waypoint: Waypoint?, connected: Boolean): Boolean =
+    connected && !waypoint?.regionName.isNullOrBlank()
+
+/**
  * The MAP tab's M2 minimap: a 300×300 live canvas at the top, zoom
  * segmented buttons, the disabled ROTATE toggle with its honest line,
- * the WAYPOINT row (CLEAR live, TELEPORT TO WAYPOINT disabled until
- * the direct-handle verb lands), a SLURL field for the chat-link set
+ * the WAYPOINT row (CLEAR and TELEPORT TO WAYPOINT live when connected
+ * with a named waypoint), a SLURL field for the chat-link set
  * path, and the MARKERS list (the spec §10 text-mode section, as rows).
  *
  * The bridge has no full-map tile canvas, so the full-map-tap set path
@@ -621,6 +629,7 @@ class MinimapPanel(
      *  this to View3DPanel.camera.yaw. Declared before [onStatus] so
      *  the trailing-lambda call site keeps binding to onStatus. */
     var cameraYawProvider: (() -> Float?)? = null,
+    private val onTeleportWaypoint: ((Waypoint) -> Unit)? = null,
     private val onStatus: (String) -> Unit = {},
 ) : JPanel() {
 
@@ -705,10 +714,13 @@ class MinimapPanel(
             onStatus("Waypoint cleared.")
         }
         teleportWaypointButton.addActionListener {
-            // Claim-gated and disabled — this arm is unreachable from
-            // the UI; it exists so a future enable cannot silently
-            // fall through to a synthesised teleport.
-            onStatus(MINIMAP_TELEPORT_UNAVAILABLE_LINE)
+            val current = waypoint
+            val handler = onTeleportWaypoint
+            if (current != null && handler != null && minimapWaypointTeleportEnabled(current, region != null)) {
+                handler(current)
+            } else {
+                onStatus(MINIMAP_TELEPORT_UNAVAILABLE_LINE)
+            }
         }
 
         val slurlRow = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT))
@@ -924,7 +936,16 @@ class MinimapPanel(
             formatWaypointRow(current, self?.first?.toDouble(), self?.second?.toDouble(), currentRegion?.handle)
         }
         clearWaypointButton.isEnabled = current != null
-        teleportWaypointButton.isEnabled = false
+        val canTeleportWaypoint =
+            onTeleportWaypoint != null && minimapWaypointTeleportEnabled(current, currentRegion != null)
+        teleportWaypointButton.isEnabled = canTeleportWaypoint
+        teleportWaypointButton.toolTipText = when {
+            canTeleportWaypoint && current != null ->
+                "Teleport to ${current.regionName} (${current.x.toInt()}, ${current.y.toInt()}, ${current.z.toInt()})"
+            currentRegion == null -> MINIMAP_NOT_CONNECTED_LINE
+            current == null -> MINIMAP_WAYPOINT_EMPTY_LINE
+            else -> MINIMAP_TELEPORT_UNAVAILABLE_LINE
+        }
 
         markersModel.clear()
         if (currentRegion == null || self == null) {

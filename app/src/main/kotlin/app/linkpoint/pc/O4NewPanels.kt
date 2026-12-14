@@ -1,18 +1,33 @@
 package app.linkpoint.pc
 
+import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.model.InventoryState
 import app.linkpoint.core.model.ParcelInfo
 import app.linkpoint.core.net.WearableEntry
 import app.linkpoint.core.scene.PCode
 import app.linkpoint.core.scene.SimObject
 import java.awt.BorderLayout
+import java.awt.Color
+import java.awt.Dimension
 import java.awt.FlowLayout
+import java.awt.Font
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
+import javax.swing.BorderFactory
+import javax.swing.BoxLayout
+import javax.swing.DefaultListModel
 import javax.swing.JButton
 import javax.swing.JLabel
+import javax.swing.JList
 import javax.swing.JPanel
+import javax.swing.JProgressBar
 import javax.swing.JScrollPane
+import javax.swing.JTabbedPane
 import javax.swing.JTextArea
 import javax.swing.JTextField
+import javax.swing.ListSelectionModel
+import javax.swing.SwingUtilities
+import javax.swing.Timer
 
 /**
  * O4 new-code panels (modernization pass 3, 2026-12-04): the eight
@@ -190,42 +205,409 @@ class PcInfoPanel(
 }
 
 /**
- * Teleport panel (1040): a destination field + Teleport / Home
- * buttons over the session's real teleport calls. Progress and
- * failure arrive as session notices in chat/status, as elsewhere in
- * the bridge — the panel invents no progress state of its own.
+ * Teleport panel (1040): unified navigation surface over
+ * [TeleportNavigationCoordinator].
+ *
+ * - Destination bar with Back/Forward history controls, SLurl/coordinate input
+ *   parsed through [TeleportPanel.slurlTeleportTarget] / [PcSlurlParser.parse],
+ *   and Home section (`Teleport home` + honest `Set Home` seam).
+ * - Mounted [TeleportPanel.Controller] live progress card with phase heading,
+ *   destination, status line, progress bar, elapsed timer, Cancel, Dismiss,
+ *   and epoch-guarded Retry.
+ * - Tabbed Recent History, Favorites (Add Current Location, Teleport, Remove),
+ *   and Inventory Landmarks (`session.landmarks()`).
  */
 class PcTeleportPanel(
-    currentRegion: () -> String,
-    private val onTeleport: (String) -> Unit,
-    private val onTeleportHome: () -> Unit,
-) : JPanel(BorderLayout()) {
-    private val regionField = JTextField(24)
-    private val status = JLabel("")
+    private val coordinator: TeleportNavigationCoordinator,
+    private val currentRegion: () -> String,
+    private val landmarksProvider: () -> List<InventoryItem> = { emptyList() },
+    private val onStatus: (String) -> Unit = {},
+) : JPanel(BorderLayout(0, 6)) {
+
+    private val backButton = JButton("Back")
+    private val forwardButton = JButton("Forward")
+    private val regionField = JTextField(24).apply {
+        toolTipText = "Region name, Region/x/y/z, secondlife:// or hop:// SLurl"
+    }
+    private val goButton = JButton("Teleport")
+    private val homeButton = JButton("Teleport home")
+    private val setHomeButton = JButton("Set Home")
+
+    // Mounted TeleportPanel.Controller progress strip
+    private val progressCard = JPanel(BorderLayout(6, 4)).apply {
+        border = BorderFactory.createCompoundBorder(
+            BorderFactory.createTitledBorder("Teleport progress"),
+            BorderFactory.createEmptyBorder(4, 6, 4, 6),
+        )
+        isVisible = false
+    }
+    private val phaseHeadingLabel = JLabel("")
+    private val progressDestinationLabel = JLabel("")
+    private val progressStatusLabel = JLabel("")
+    private val progressErrorLabel = JLabel("").apply { foreground = Color(0xB0, 0x00, 0x20) }
+    private val progressBar = JProgressBar(0, 100).apply { isStringPainted = true }
+    private val elapsedLabel = JLabel("")
+    private val attemptLabel = JLabel("")
+    private val cancelButton = JButton("Cancel")
+    private val retryButton = JButton("Retry")
+    private val dismissButton = JButton("Dismiss")
+
+    // History list
+    private val historyModel = DefaultListModel<String>()
+    private val historyList = JList(historyModel).apply {
+        selectionMode = ListSelectionModel.SINGLE_SELECTION
+    }
+    private val historyTeleportButton = JButton("Teleport")
+    private var displayedHistory: List<TeleportLocation> = emptyList()
+
+    // Favorites list
+    private val favoritesModel = DefaultListModel<String>()
+    private val favoritesList = JList(favoritesModel).apply {
+        selectionMode = ListSelectionModel.SINGLE_SELECTION
+    }
+    private val addFavoriteButton = JButton("Add Current Location")
+    private val favoriteTeleportButton = JButton("Teleport")
+    private val removeFavoriteButton = JButton("Remove")
+    private var displayedFavorites: List<TeleportLocation> = emptyList()
+
+    // Landmarks list
+    private val landmarksModel = DefaultListModel<String>()
+    private val landmarksList = JList(landmarksModel).apply {
+        selectionMode = ListSelectionModel.SINGLE_SELECTION
+    }
+    private val refreshLandmarksButton = JButton("Refresh")
+    private val landmarkTeleportButton = JButton("Teleport")
+    private var displayedLandmarks: List<InventoryItem> = emptyList()
+
+    private val statusLabel = JLabel("")
+
+    private val elapsedTimer = Timer(1000) { refreshProgressView() }.apply {
+        isRepeats = true
+    }
+
+    private val coordinatorListener: () -> Unit = {
+        SwingUtilities.invokeLater { refreshAll() }
+    }
 
     init {
-        val form = JPanel(FlowLayout(FlowLayout.LEFT))
-        form.add(JLabel("Region:"))
-        form.add(regionField)
-        val go = JButton("Teleport")
-        go.addActionListener {
-            val dest = regionField.text.trim()
-            if (dest.isEmpty()) {
-                status.text = "Type a region name first."
-            } else {
-                status.text = "Teleporting to $dest…"
-                onTeleport(dest)
+        border = BorderFactory.createEmptyBorder(6, 6, 6, 6)
+
+        val north = JPanel()
+        north.layout = BoxLayout(north, BoxLayout.Y_AXIS)
+
+        val navRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
+        navRow.alignmentX = LEFT_ALIGNMENT
+        navRow.add(backButton)
+        navRow.add(forwardButton)
+        navRow.add(JLabel("Destination:"))
+        navRow.add(regionField)
+        navRow.add(goButton)
+        north.add(navRow)
+
+        val homeRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
+        homeRow.alignmentX = LEFT_ALIGNMENT
+        homeRow.add(JLabel("Home:"))
+        homeRow.add(homeButton)
+        homeRow.add(setHomeButton)
+        setHomeButton.isEnabled = coordinator.canSetHome
+        setHomeButton.toolTipText = if (coordinator.canSetHome) {
+            "Set your current location as Home"
+        } else {
+            "Set Home is not exported by the core session yet."
+        }
+        north.add(homeRow)
+
+        // Progress card layout
+        val progressHeader = JPanel(FlowLayout(FlowLayout.LEFT, 8, 0))
+        phaseHeadingLabel.font = phaseHeadingLabel.font.deriveFont(Font.BOLD)
+        progressHeader.add(phaseHeadingLabel)
+        progressHeader.add(progressDestinationLabel)
+        progressHeader.add(elapsedLabel)
+        progressHeader.add(attemptLabel)
+        progressCard.add(progressHeader, BorderLayout.NORTH)
+
+        val progressBody = JPanel()
+        progressBody.layout = BoxLayout(progressBody, BoxLayout.Y_AXIS)
+        progressStatusLabel.alignmentX = LEFT_ALIGNMENT
+        progressBar.alignmentX = LEFT_ALIGNMENT
+        progressErrorLabel.alignmentX = LEFT_ALIGNMENT
+        progressBody.add(progressStatusLabel)
+        progressBody.add(progressBar)
+        progressBody.add(progressErrorLabel)
+        progressCard.add(progressBody, BorderLayout.CENTER)
+
+        val progressActions = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0))
+        progressActions.add(cancelButton)
+        progressActions.add(retryButton)
+        progressActions.add(dismissButton)
+        progressCard.add(progressActions, BorderLayout.SOUTH)
+        progressCard.alignmentX = LEFT_ALIGNMENT
+        north.add(progressCard)
+
+        add(north, BorderLayout.NORTH)
+
+        // Center tabs: Recent History / Favorites / Landmarks
+        val tabs = JTabbedPane()
+
+        val historyTab = JPanel(BorderLayout(0, 4))
+        historyTab.add(JScrollPane(historyList), BorderLayout.CENTER)
+        val historyButtons = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
+        historyButtons.add(historyTeleportButton)
+        historyTab.add(historyButtons, BorderLayout.SOUTH)
+        tabs.addTab("Recent History", historyTab)
+
+        val favoritesTab = JPanel(BorderLayout(0, 4))
+        favoritesTab.add(JScrollPane(favoritesList), BorderLayout.CENTER)
+        val favoritesButtons = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
+        favoritesButtons.add(addFavoriteButton)
+        favoritesButtons.add(favoriteTeleportButton)
+        favoritesButtons.add(removeFavoriteButton)
+        favoritesTab.add(favoritesButtons, BorderLayout.SOUTH)
+        tabs.addTab("Favorites", favoritesTab)
+
+        val landmarksTab = JPanel(BorderLayout(0, 4))
+        landmarksTab.add(JScrollPane(landmarksList), BorderLayout.CENTER)
+        val landmarksButtons = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
+        landmarksButtons.add(refreshLandmarksButton)
+        landmarksButtons.add(landmarkTeleportButton)
+        landmarksTab.add(landmarksButtons, BorderLayout.SOUTH)
+        tabs.addTab("Landmarks", landmarksTab)
+
+        tabs.preferredSize = Dimension(520, 220)
+        add(tabs, BorderLayout.CENTER)
+        add(statusLabel, BorderLayout.SOUTH)
+
+        // Actions
+        goButton.addActionListener { submitDestinationInput() }
+        regionField.addActionListener { submitDestinationInput() }
+
+        backButton.addActionListener {
+            val prev = coordinator.navigateBack()
+            if (prev != null) {
+                reportStatus("Teleporting back to ${prev.toDisplayLabel()}…")
             }
         }
-        form.add(go)
-        val home = JButton("Teleport home")
-        home.addActionListener {
-            status.text = "Teleporting home…"
-            onTeleportHome()
+        forwardButton.addActionListener {
+            val next = coordinator.navigateForward()
+            if (next != null) {
+                reportStatus("Teleporting forward to ${next.toDisplayLabel()}…")
+            }
         }
-        form.add(home)
-        add(form, BorderLayout.NORTH)
-        status.text = "Current region: ${currentRegion().ifBlank { "not connected" }}"
-        add(status, BorderLayout.CENTER)
+        homeButton.addActionListener {
+            if (coordinator.teleportHome()) {
+                reportStatus("Teleporting home…")
+            } else {
+                reportStatus("Not connected to Second Life.")
+            }
+        }
+        setHomeButton.addActionListener {
+            if (coordinator.setHome()) {
+                reportStatus("Home location updated.")
+            } else {
+                reportStatus("Set Home is not exported by the core session yet.")
+            }
+        }
+
+        cancelButton.addActionListener {
+            coordinator.cancel()
+            reportStatus("Teleport cancelled locally.")
+        }
+        retryButton.addActionListener {
+            coordinator.retry()
+        }
+        dismissButton.addActionListener {
+            coordinator.dismiss()
+        }
+
+        historyTeleportButton.isEnabled = false
+        historyList.addListSelectionListener { e ->
+            if (!e.valueIsAdjusting) {
+                historyTeleportButton.isEnabled = historyList.selectedIndex in displayedHistory.indices
+            }
+        }
+        historyTeleportButton.addActionListener { teleportSelectedHistory() }
+        historyList.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(e: MouseEvent) {
+                if (e.clickCount == 2) teleportSelectedHistory()
+            }
+        })
+
+        favoriteTeleportButton.isEnabled = false
+        removeFavoriteButton.isEnabled = false
+        favoritesList.addListSelectionListener { e ->
+            if (!e.valueIsAdjusting) {
+                val hasSelection = favoritesList.selectedIndex in displayedFavorites.indices
+                favoriteTeleportButton.isEnabled = hasSelection
+                removeFavoriteButton.isEnabled = hasSelection
+            }
+        }
+        addFavoriteButton.addActionListener {
+            val saved = coordinator.addCurrentLocationToFavorites()
+            if (saved != null) {
+                reportStatus("Saved favorite: ${saved.toDisplayLabel()}")
+            } else {
+                reportStatus("Cannot save favorite — not in a region or already saved.")
+            }
+        }
+        favoriteTeleportButton.addActionListener { teleportSelectedFavorite() }
+        favoritesList.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(e: MouseEvent) {
+                if (e.clickCount == 2) teleportSelectedFavorite()
+            }
+        })
+        removeFavoriteButton.addActionListener {
+            val idx = favoritesList.selectedIndex
+            if (idx in displayedFavorites.indices && coordinator.removeFavorite(idx)) {
+                reportStatus("Favorite removed.")
+            }
+        }
+
+        landmarkTeleportButton.isEnabled = false
+        landmarksList.addListSelectionListener { e ->
+            if (!e.valueIsAdjusting) {
+                landmarkTeleportButton.isEnabled = landmarksList.selectedIndex in displayedLandmarks.indices
+            }
+        }
+        refreshLandmarksButton.addActionListener { refreshLandmarks() }
+        landmarkTeleportButton.addActionListener { teleportSelectedLandmark() }
+        landmarksList.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(e: MouseEvent) {
+                if (e.clickCount == 2) teleportSelectedLandmark()
+            }
+        })
+
+        coordinator.addListener(coordinatorListener)
+        refreshLandmarks()
+        refreshAll()
+    }
+
+    private fun submitDestinationInput() {
+        val raw = regionField.text.trim()
+        if (raw.isEmpty()) {
+            reportStatus("Type a region name, Region/x/y/z, or SLurl first.")
+            return
+        }
+        when (val res = coordinator.teleportToInput(raw)) {
+            is TeleportResolution.Target -> {
+                reportStatus("Teleporting to ${res.location.toDisplayLabel()}…")
+            }
+            is TeleportResolution.Unavailable -> {
+                reportStatus(res.reason)
+            }
+        }
+    }
+
+    private fun teleportSelectedHistory() {
+        val loc = displayedHistory.getOrNull(historyList.selectedIndex) ?: return
+        if (coordinator.teleportTo(loc)) {
+            reportStatus("Teleporting to ${loc.toDisplayLabel()}…")
+        } else {
+            reportStatus("Not connected to Second Life.")
+        }
+    }
+
+    private fun teleportSelectedFavorite() {
+        val loc = displayedFavorites.getOrNull(favoritesList.selectedIndex) ?: return
+        if (coordinator.teleportTo(loc)) {
+            reportStatus("Teleporting to ${loc.toDisplayLabel()}…")
+        } else {
+            reportStatus("Not connected to Second Life.")
+        }
+    }
+
+    private fun teleportSelectedLandmark() {
+        val item = displayedLandmarks.getOrNull(landmarksList.selectedIndex) ?: return
+        val label = item.name.ifBlank { item.id.toString() }
+        val ok = coordinator.teleportToLandmark(item.id, label) { result ->
+            SwingUtilities.invokeLater {
+                result.onFailure { e ->
+                    reportStatus("Landmark teleport failed: ${e.message ?: e.javaClass.simpleName}")
+                }
+            }
+        }
+        if (ok) {
+            reportStatus("Teleporting to landmark \"$label\"…")
+        } else {
+            reportStatus("Not connected to Second Life.")
+        }
+    }
+
+    fun refreshLandmarks() {
+        val items = runCatching { landmarksProvider() }.getOrNull().orEmpty()
+        SwingUtilities.invokeLater {
+            displayedLandmarks = items
+            landmarksModel.clear()
+            items.forEach { item ->
+                landmarksModel.addElement(item.name.ifBlank { item.id.toString() })
+            }
+            landmarkTeleportButton.isEnabled = landmarksList.selectedIndex in displayedLandmarks.indices
+        }
+    }
+
+    fun refreshAll() {
+        backButton.isEnabled = coordinator.history.canGoBack
+        forwardButton.isEnabled = coordinator.history.canGoForward
+
+        displayedHistory = coordinator.history.recentEntries()
+        historyModel.clear()
+        displayedHistory.forEach { historyModel.addElement(it.toDisplayLabel()) }
+        historyTeleportButton.isEnabled = historyList.selectedIndex in displayedHistory.indices
+
+        displayedFavorites = coordinator.favorites
+        favoritesModel.clear()
+        displayedFavorites.forEach { favoritesModel.addElement(it.toDisplayLabel()) }
+        val favSel = favoritesList.selectedIndex in displayedFavorites.indices
+        favoriteTeleportButton.isEnabled = favSel
+        removeFavoriteButton.isEnabled = favSel
+
+        val region = currentRegion().ifBlank { "not connected" }
+        if (statusLabel.text.isBlank() || statusLabel.text.startsWith("Current region:")) {
+            statusLabel.text = "Current region: $region"
+        }
+
+        refreshProgressView()
+    }
+
+    private fun refreshProgressView() {
+        val view = coordinator.panelView()
+        if (view == null) {
+            progressCard.isVisible = false
+            if (elapsedTimer.isRunning) elapsedTimer.stop()
+            revalidate()
+            repaint()
+            return
+        }
+        progressCard.isVisible = true
+        phaseHeadingLabel.text = view.phaseLabel
+        progressDestinationLabel.text = view.destinationText
+        progressStatusLabel.text = view.statusText
+        progressBar.value = view.stepPercent
+        elapsedLabel.text = view.elapsedText
+        attemptLabel.text = view.attemptText ?: ""
+        attemptLabel.isVisible = view.attemptText != null
+        progressErrorLabel.text = view.errorText ?: ""
+        progressErrorLabel.isVisible = !view.errorText.isNullOrBlank()
+        cancelButton.isEnabled = view.cancelEnabled
+        retryButton.isEnabled = view.retryEnabled
+        retryButton.toolTipText = view.retryUnavailableReason ?: "Retry teleport"
+        dismissButton.isEnabled = view.dismissEnabled
+
+        if (TeleportPanel.isInFlight(view.phase)) {
+            if (!elapsedTimer.isRunning) elapsedTimer.start()
+        } else {
+            if (elapsedTimer.isRunning) elapsedTimer.stop()
+        }
+        revalidate()
+        repaint()
+    }
+
+    private fun reportStatus(message: String) {
+        statusLabel.text = message
+        onStatus(message)
+    }
+
+    fun stop() {
+        elapsedTimer.stop()
+        coordinator.removeListener(coordinatorListener)
     }
 }
