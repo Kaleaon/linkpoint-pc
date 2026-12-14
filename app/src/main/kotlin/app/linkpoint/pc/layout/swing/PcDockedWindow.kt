@@ -32,7 +32,6 @@ import app.linkpoint.pc.PcNavChrome
 import app.linkpoint.pc.layout.LpDockSlot
 import app.linkpoint.pc.layout.LpLayoutModel
 import app.linkpoint.pc.layout.LpLayoutState
-import app.linkpoint.pc.layout.LpPanelDef
 import app.linkpoint.pc.layout.LpRect
 import app.linkpoint.pc.layout.LpViewport
 import java.awt.BorderLayout
@@ -48,7 +47,6 @@ import javax.swing.JLabel
 import javax.swing.JLayeredPane
 import javax.swing.JPanel
 import javax.swing.JTabbedPane
-import javax.swing.SwingUtilities
 
 /** A floating panel's OS window, behind a seam so the adapter stays
  *  testable headless (no JDialog construction in the selftest). The

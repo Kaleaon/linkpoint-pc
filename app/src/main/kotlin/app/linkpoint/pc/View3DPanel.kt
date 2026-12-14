@@ -5,7 +5,6 @@ import app.linkpoint.core.image.TextureFetcher
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.scene.CameraState
 import app.linkpoint.core.scene.SculptFetcher
-import app.linkpoint.core.scene.Vec3
 import java.awt.BorderLayout
 import java.awt.FlowLayout
 import java.awt.event.FocusAdapter

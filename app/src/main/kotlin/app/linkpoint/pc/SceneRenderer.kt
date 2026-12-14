@@ -18,7 +18,6 @@ import app.linkpoint.core.scene.Sculpt
 import app.linkpoint.core.scene.SimObject
 import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.terrain.TerrainComposition
-import java.nio.ByteBuffer
 import java.nio.FloatBuffer
 import java.nio.IntBuffer
 import app.linkpoint.base.Uuid
