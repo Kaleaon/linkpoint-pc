@@ -60,7 +60,7 @@ WinUI C++):
 | `Cache/` | Binary buckets | Streaming asset disk cache (`PcDiskByteCache`) | Reusable or safely rebuildable |
 | `bug-reports/` | JSON files | Crash/bug report queue | Preserve queued reports |
 | `linkpoint-pc.log`, `linkpoint-pc.log.1` | UTF-8 text (1 MiB rotation) | Bounded diagnostic log | Preserve rotation cap (1 MiB + `.1`) |
-| `update-apply.log`, `pending-update.txt`, `update-rollback/`, `linkpoint-previous-update.zip` | Updater state | Self-update receipt, pending verification version, rollback backup | **Mandatory updater continuity** |
+| `update-apply.log`, `linkpoint-pending-update.txt`, `update-rollback/`, `linkpoint-previous-update.zip` | Updater state | Self-update receipt, pending verification version, rollback backup | **Mandatory updater continuity** |
 
 ---
 
@@ -113,7 +113,7 @@ non-negotiable:
   - Fallback check: `update.json` on `main`.
   - Swap and rollback: `apply-update.bat` waits on exact PID exit, backs up
     the previous version into `update-rollback/`, copies the staged tree with
-    retries, writes `pending-update.txt`, logs to `update-apply.log`, and
+    retries, writes `linkpoint-pending-update.txt`, logs to `update-apply.log`, and
     supports one-click restoration via `rollback-update.bat`.
 - **Authenticode signing**: every shipped `LinkpointPC.exe`, per-user
   installer executable, and future `LinkpointWinUI.exe` MUST be

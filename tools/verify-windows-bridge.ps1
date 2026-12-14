@@ -105,9 +105,9 @@ exit 0
     if (-not (Test-Path (Join-Path $sandbox "linkpoint-previous-update.zip"))) {
         throw "apply-update.bat did not retain linkpoint-previous-update.zip"
     }
-    $pendingText = (Get-Content (Join-Path $sandbox "pending-update.txt") -Raw).Trim()
+    $pendingText = (Get-Content (Join-Path $sandbox "linkpoint-pending-update.txt") -Raw).Trim()
     if ($pendingText -ne "9.9.9") {
-        throw "apply-update.bat did not write pending-update.txt (got '$pendingText')"
+        throw "apply-update.bat did not write linkpoint-pending-update.txt (got '$pendingText')"
     }
     $propsText = Get-Content (Join-Path $sandbox "linkpoint-pc.properties") -Raw
     if ($propsText -notmatch "deviceId=keep-across-update" -or $propsText -notmatch "mfaHash=keep-mfa-hash") {
@@ -144,8 +144,8 @@ exit 0
     if (Test-Path (Join-Path $sandbox "update-rollback")) {
         throw "rollback-update.bat did not remove update-rollback/ after restore"
     }
-    if (Test-Path (Join-Path $sandbox "pending-update.txt")) {
-        throw "rollback-update.bat did not clear pending-update.txt"
+    if (Test-Path (Join-Path $sandbox "linkpoint-pending-update.txt")) {
+        throw "rollback-update.bat did not clear linkpoint-pending-update.txt"
     }
     $propsAfterRollback = Get-Content (Join-Path $sandbox "linkpoint-pc.properties") -Raw
     if ($propsAfterRollback -notmatch "deviceId=keep-across-update" -or $propsAfterRollback -notmatch "mfaHash=keep-mfa-hash") {

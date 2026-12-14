@@ -57,7 +57,7 @@ with download + installer hand-off") per
 
 - Local staging & rollback swaps (`apply-update.bat` and `rollback-update.bat`,
   including PID wait, `robocopy` backup into `update-rollback/`, `xcopy` swap,
-  `pending-update.txt`, `linkpoint-pc.properties` preservation, and restore)
+  `linkpoint-pending-update.txt`, `linkpoint-pc.properties` preservation, and restore)
   are verified on `windows-latest` in `.github/workflows/ci.yml` via
   `tools/verify-windows-bridge.ps1`. End-to-end downloads of a live GitHub
   Release zip remain operator-verified on a real PC.
