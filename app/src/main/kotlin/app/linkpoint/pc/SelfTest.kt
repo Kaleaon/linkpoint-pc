@@ -7,6 +7,7 @@ import app.linkpoint.pc.layout.LpRect
 import app.linkpoint.pc.layout.LpViewport
 import app.linkpoint.pc.layout.LpViewportClass
 import app.linkpoint.pc.layout.swing.DialogHandle
+import app.linkpoint.pc.layout.swing.PcDockedLayoutSaver
 import app.linkpoint.pc.layout.swing.PcDockedSessionWindow
 import app.linkpoint.pc.layout.swing.SwingDialogHandle
 import app.linkpoint.core.cmdline.CmdLine
@@ -21581,8 +21582,105 @@ object SelfTest {
                 changed && okSize && slotsOk && noop
             })
 
-        // V-O2-13: the whole vector set ran (c84 V20 pattern).
-        o2("all 12 docked-window vectors ran", o2Run == 12)
+        // V-O2-13: debounced background layout saves — 100 rapid resizeViewport
+        // calls update live state immediately without blocking on disk I/O and
+        // coalesce to a single write on the background writer thread.
+        o2("debounced resize burst: 100 rapid resizeViewport calls coalesce to 1 background write without blocking",
+            run {
+                val callerThread = Thread.currentThread().name
+                val saveCount = java.util.concurrent.atomic.AtomicInteger(0)
+                val lastSaved = java.util.concurrent.atomic.AtomicReference<app.linkpoint.pc.layout.LpLayoutState?>(null)
+                val writerThread = java.util.concurrent.atomic.AtomicReference<String?>(null)
+                val savedLatch = java.util.concurrent.CountDownLatch(1)
+                val saver = PcDockedLayoutSaver(
+                    save = { st ->
+                        saveCount.incrementAndGet()
+                        lastSaved.set(st)
+                        writerThread.set(Thread.currentThread().name)
+                        savedLatch.countDown()
+                        true
+                    },
+                )
+                try {
+                    val w = PcDockedSessionWindow(
+                        owner = null,
+                        initialState = model.defaultState("polished", vp),
+                        panelBuilders = o2Builders(),
+                        titles = o2Titles,
+                        onStateChange = { saver.schedule(it) },
+                        dialogFactory = { _, title -> FakeDialogHandle(title) },
+                    )
+                    val t0 = System.nanoTime()
+                    for (i in 1..100) {
+                        w.resizeViewport(900 + i * 8, 600 + i * 4)
+                    }
+                    val burstMs = (System.nanoTime() - t0) / 1_000_000L
+                    val immediateOk = w.state.viewport == LpViewport(1700, 1000) &&
+                        saveCount.get() == 0
+                    val wroteInTime = savedLatch.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                    saver.flushAndShutdown()
+                    val coalescedOk = wroteInTime &&
+                        saveCount.get() == 1 &&
+                        lastSaved.get()?.viewport == LpViewport(1700, 1000) &&
+                        writerThread.get() == "pc-docked-layout-saver" &&
+                        writerThread.get() != callerThread
+                    immediateOk && coalescedOk && burstMs >= 0L
+                } finally {
+                    saver.flushAndShutdown()
+                }
+            })
+
+        // V-O2-14: flush() and flushAndShutdown() persist the final viewport
+        // state to a temporary file immediately after a 100-event resize burst
+        // (pack switch + window close / logout safety).
+        o2("layout saver flush and flushAndShutdown persist final viewport to disk immediately after resize bursts",
+            run {
+                val tmp = java.nio.file.Files.createTempFile("linkpoint-layout-debounce-", ".properties").toFile()
+                val saveCount = java.util.concurrent.atomic.AtomicInteger(0)
+                val saver = PcDockedLayoutSaver(
+                    save = { st ->
+                        saveCount.incrementAndGet()
+                        PcDockedSessionWindow.saveLayoutState(st, tmp)
+                    },
+                )
+                try {
+                    val w = PcDockedSessionWindow(
+                        owner = null,
+                        initialState = model.defaultState("polished", vp),
+                        panelBuilders = o2Builders(),
+                        titles = o2Titles,
+                        onStateChange = { saver.schedule(it) },
+                        dialogFactory = { _, title -> FakeDialogHandle(title) },
+                    )
+                    for (i in 1..100) {
+                        w.resizeViewport(900 + i * 7, 600 + i * 3)
+                    }
+                    saver.flush()
+                    val loadedAfterFlush = PcDockedSessionWindow.loadLayoutState("polished", vp, tmp)
+                    val flushOk = loadedAfterFlush.viewport == LpViewport(1600, 900) &&
+                        saveCount.get() == 1
+
+                    for (i in 1..50) {
+                        w.resizeViewport(1600 + i * 4, 900 + i * 2)
+                    }
+                    saver.flushAndShutdown()
+                    val loadedAfterShutdown = PcDockedSessionWindow.loadLayoutState("polished", vp, tmp)
+                    val shutdownOk = loadedAfterShutdown.viewport == LpViewport(1800, 1000) &&
+                        saveCount.get() == 2
+
+                    // Post-shutdown schedule/flush calls are safe no-ops.
+                    saver.schedule(w.state.copy(viewport = LpViewport(1920, 1080)))
+                    saver.flush()
+                    val closedOk = saveCount.get() == 2
+                    flushOk && shutdownOk && closedOk
+                } finally {
+                    saver.flushAndShutdown()
+                    tmp.delete()
+                }
+            })
+
+        // V-O2-15: the whole vector set ran (c84 V20 pattern).
+        o2("all 14 docked-window vectors ran", o2Run == 14)
     }
 
     // O3 login screen (spec §9 vectors, modernization 2026-12-04):
