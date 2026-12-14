@@ -639,12 +639,22 @@ class LindenPaymentDialog(
     init {
         defaultCloseOperation = DISPOSE_ON_CLOSE
         isResizable = true
-        preferredSize = Dimension(480, 420)
+        val scaleMult = PcUiFontScale.currentScale.multiplier
+        preferredSize = Dimension((480 * scaleMult).toInt(), (420 * scaleMult).toInt())
         (customField.document as PlainDocument).documentFilter = DigitsOnlyFilter()
         contentPane.layout = BorderLayout()
-        contentPane.add(cards, BorderLayout.CENTER)
+        contentPane.add(
+            JScrollPane(cards).apply {
+                border = BorderFactory.createEmptyBorder()
+                verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
+                horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED
+                verticalScrollBar.unitIncrement = 16
+            },
+            BorderLayout.CENTER,
+        )
         rebuildCards()
         pack()
+        PcUiFontScale.clampWindowToScreen(this)
         setLocationRelativeTo(parent)
         addWindowListener(object : WindowAdapter() {
             override fun windowClosed(e: WindowEvent) {

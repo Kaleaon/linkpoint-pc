@@ -264,6 +264,8 @@ fun main(args: Array<String>) {
     runCatching {
         PcUpdateAttempts.stamp(java.io.File(System.getProperty("user.dir") ?: "."), startupConfig)
     }
+    val startupA11y = AccessibilityStore.loadSettings(startupConfig.gridKey, startupConfig.username)
+    PcUiFontScale.currentScale = startupA11y.textScale
     PcTheme.apply(startupConfig.paletteKey, startupConfig.layoutKey)
     // Streaming cache (mirror cycle 75, C3): build the manager from the
     // stored prefs and wrap the HTTP client — every consumer below
@@ -583,7 +585,6 @@ class LoginWindow(
             if (crashCount > 0) "Send bug report ($crashCount saved)" else "Send bug report",
         )
         crashReportButton.minimumSize = Dimension(140, 44)
-        crashReportButton.preferredSize = Dimension(180, 44)
         crashReportButton.addActionListener {
             val pending = BugReports.pendingCrashReport()
             if (pending != null) {
@@ -750,11 +751,17 @@ class LoginWindow(
         formScroller.add(formHolder, GridBagConstraints().apply {
             anchor = GridBagConstraints.NORTH
         })
+        val formScrollPane = JScrollPane(formScroller).apply {
+            border = BorderFactory.createEmptyBorder()
+            verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
+            horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED
+            verticalScrollBar.unitIncrement = 16
+        }
         frame.defaultCloseOperation = JFrame.EXIT_ON_CLOSE
         frame.contentPane.layout = BorderLayout()
         frame.isResizable = true
         frame.add(titleBar, BorderLayout.NORTH)
-        frame.add(formScroller, BorderLayout.CENTER)
+        frame.add(formScrollPane, BorderLayout.CENTER)
         frame.add(south, BorderLayout.SOUTH)
         // Mirror cycle 358: the CRT overlay mounts Pip-Boy-only (see
         // below, after the frame is visible); this slot is synced to the
@@ -762,9 +769,15 @@ class LoginWindow(
         var crtOverlay: JPanel? = null
         frame.addComponentListener(object : java.awt.event.ComponentAdapter() {
             override fun componentResized(e: java.awt.event.ComponentEvent) {
-                val w = loginFormColumnWidth(formScroller.width - 16)
-                if (w > 0 && form.preferredSize.width != w) {
-                    form.preferredSize = Dimension(w, form.preferredSize.height)
+                if (PcUiFontScale.currentScale == TextScale.SYSTEM) {
+                    val w = loginFormColumnWidth(formScrollPane.viewport.width - 16)
+                    if (w > 0 && form.preferredSize.width != w) {
+                        form.preferredSize = null
+                        form.preferredSize = Dimension(w, form.preferredSize.height)
+                        formScroller.revalidate()
+                    }
+                } else if (form.isPreferredSizeSet) {
+                    form.preferredSize = null
                     formScroller.revalidate()
                 }
                 crtOverlay?.setBounds(0, 0, frame.layeredPane.width, frame.layeredPane.height)
@@ -779,8 +792,10 @@ class LoginWindow(
         // location (invalid values are reported on the form, never acted
         // on — applyExternalSlurl owns that rule).
         pendingSlurl?.let { applyExternalSlurl(it) }
-        frame.preferredSize = Dimension(460, 430)
+        val scaleMult = PcUiFontScale.currentScale.multiplier
+        frame.preferredSize = Dimension((460 * scaleMult).toInt(), (430 * scaleMult).toInt())
         frame.pack()
+        PcUiFontScale.clampWindowToScreen(frame)
         frame.setLocationRelativeTo(null)
         frame.isVisible = true
         AppLog.info("login window open")
@@ -3121,7 +3136,6 @@ class SessionWindow(
         comfortFovBox.addItem("Standard (60°)")
         comfortFovBox.selectedIndex = 0
         comfortFovValueLabel.text = comfortFovLine()
-        applyTextScaleToChatPanes()
         val textScaleRow = JPanel(FlowLayout(FlowLayout.LEFT))
         textScaleRow.add(JLabel("Text size:"))
         textScaleRow.add(textScaleBox)
@@ -3588,7 +3602,13 @@ class SessionWindow(
 
         val settingsTab = JPanel(BorderLayout())
         settingsTab.add(settingsForm, BorderLayout.NORTH)
-        tabs.addTab("Settings", settingsTab)
+        val settingsScroll = JScrollPane(settingsTab).apply {
+            border = BorderFactory.createEmptyBorder()
+            verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
+            horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED
+            verticalScrollBar.unitIncrement = 16
+        }
+        tabs.addTab("Settings", settingsScroll)
 
         // ---- Automation tab: the /lua console (U-59) --------------------------------
         // The bridge app's console home. The WinUI 3 shell has no console
@@ -3953,7 +3973,7 @@ class SessionWindow(
                 "photo_tools" to { photoTools },
                 "material_editor" to { materialEditor },
                 "asset_upload" to { assetUpload },
-                "settings" to { settingsTab },
+                "settings" to { settingsScroll },
                 "automation" to { macroConsole },
                 "text_mode" to { textMode },
                 "camera" to { cameraPanel },
@@ -4122,6 +4142,7 @@ class SessionWindow(
         // flag is on; `tabs` stays populated-but-unshown.
         frame.add(dockedWindow?.dockedRoot ?: tabs, BorderLayout.CENTER)
         frame.add(statusLabel, BorderLayout.SOUTH)
+        applyTextScaleToChatPanes()
         frame.preferredSize = Dimension(880, 560)
         frame.pack()
         frame.setLocationRelativeTo(null)
@@ -5296,7 +5317,9 @@ class SessionWindow(
         win.defaultCloseOperation = JFrame.DISPOSE_ON_CLOSE
         win.contentPane.add(JScrollPane(pane), BorderLayout.CENTER)
         win.contentPane.add(south, BorderLayout.SOUTH)
-        win.setSize(420, 480)
+        val imScale = PcUiFontScale.currentScale.multiplier
+        win.setSize((420 * imScale).toInt(), (480 * imScale).toInt())
+        PcUiFontScale.clampWindowToScreen(win)
         win.addWindowListener(object : java.awt.event.WindowAdapter() {
             override fun windowClosed(e: java.awt.event.WindowEvent?) {
                 tornOffPartners = TornOffConversations.reattach(tornOffPartners, partner)
@@ -5479,6 +5502,8 @@ class SessionWindow(
         )
         accessibilitySettings = settings
         AccessibilityStore.saveSettings(settings, account.gridKey, account.username)
+        PcUiFontScale.applyToAllWindows(settings.textScale)
+        PcTheme.apply(account.paletteKey, account.layoutKey)
         applyTextScaleToChatPanes()
         if (comfortFovTouched) {
             comfortFovTouched = false
@@ -5648,20 +5673,21 @@ class SessionWindow(
         return "Active preset ${active.name}: FoV ${"%.1f".format(fovDegrees(active.fovRadians))}°. Standard writes 60° on Apply."
     }
 
-    /** Applies the stored text scale to the chat panes (spec §2.1 — the bridge's live surface for the multiplier). */
+    /** Applies the stored text scale across all open windows, UIManager defaults, and chat panes. */
     private fun applyTextScaleToChatPanes() {
-        // Pass 2: the scale now walks the whole session frame, not
-        // just the chat panes (PcUiFontScale keeps original sizes, so
-        // re-applying never compounds). The chat-pane code below still
-        // runs — it owns the panes' base-size bookkeeping.
-        runCatching { PcUiFontScale.applyToTree(frame, accessibilitySettings.textScale) }
+        val account = AppConfig.load()
+        val scale = accessibilitySettings.textScale
+        val previousScale = PcUiFontScale.currentScale
+        runCatching { PcUiFontScale.applyToAllWindows(scale) }
+        PcTheme.apply(account.paletteKey, account.layoutKey)
+        runCatching { PcUiFontScale.applyToTree(frame, scale, previousScale) }
         val base = chatBaseFontSize ?: run {
-            val size = localChatPane.font.size2D
+            val size = PcUiFontScale.baseSizeOf(localChatPane, assumedCurrentScale = previousScale)
             chatBaseFontSize = size
             size
         }
-        val scaled = accessibilitySettings.textScale.scaled(base)
-        for (pane in listOf(localChatPane, imTranscript, groupTranscript)) {
+        val scaled = scale.scaled(base)
+        for (pane in listOf(localChatPane, imTranscript, groupTranscript) + tornOffPanes.values) {
             pane.font = pane.font.deriveFont(scaled)
         }
     }
