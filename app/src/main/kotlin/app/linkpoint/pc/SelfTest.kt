@@ -21595,15 +21595,29 @@ object SelfTest {
             check("o3 login $o3Run: $name", ok, detail)
         }
 
-        // V-O3-1 (partial, headless half): the title is the canonical
-        // screen code and follows the pack header treatment; geometry
-        // for every bridge pack is a real record (positive gaps).
-        o3("title is LOGIN · 4010 and every pack geometry record is usable",
-            LOGIN_SCREEN_TITLE == "LOGIN · 4010" &&
+        // V-O3-1 (partial, headless half): the title is plain user-facing
+        // copy and follows the pack header treatment; geometry for every
+        // bridge pack is a real record (positive gaps).
+        o3("title is Sign in to Linkpoint and every pack geometry record is usable",
+            LOGIN_SCREEN_TITLE == "Sign in to Linkpoint" &&
                 PcLayoutPacks.ALL.all { pack ->
                     val g = app.linkpoint.pc.layout.LpLayoutModel.geometryFor(pack.key)
                     g.panelGapDp > 0 && pack.spacingUnit > 0
                 })
+
+        // Progressive-disclosure & inline ToS helpers.
+        o3("progressive login helpers: profile row visibility, advanced auto-expand, clamp size, inline ToS button enabled",
+            !shouldShowLoginProfileRow(emptyList()) &&
+                shouldShowLoginProfileRow(listOf(PcLoginProfile("Ruth Resident", "agni"))) &&
+                !shouldAutoExpandLoginAdvanced(PcStartMode.LAST, hasExternalSlurl = false) &&
+                !shouldAutoExpandLoginAdvanced(PcStartMode.HOME, hasExternalSlurl = false) &&
+                shouldAutoExpandLoginAdvanced(PcStartMode.CUSTOM, hasExternalSlurl = false) &&
+                shouldAutoExpandLoginAdvanced(PcStartMode.LAST, hasExternalSlurl = true) &&
+                isLoginButtonEnabled(loginWorking = false) &&
+                !isLoginButtonEnabled(loginWorking = true) &&
+                loginTosGuidanceLine(Grid.AGNI).contains(Grid.AGNI.label) &&
+                clampLoginWindowSize(500, 1200, 1280, 800).let { it.width == 500 && it.height == 720 } &&
+                clampLoginWindowSize(200, 200, 1280, 800).let { it.width == 460 && it.height == 320 })
 
         // V-O3-4: saved profiles round-trip through properties —
         // two profiles, one custom grid, one custom start.
@@ -21662,7 +21676,7 @@ object SelfTest {
                 loginFormColumnWidth(320) == 320 && loginFormColumnWidth(-5) == 0)
 
         // V-O3-meta: the whole vector set ran.
-        o3("all 6 o3 vectors ran", o3Run == 6)
+        o3("all 7 o3 vectors ran", o3Run == 7)
     }
 
     // Modernization 2026-12-04 (chunk d): the Diagnostics surface.
