@@ -57,7 +57,7 @@ object PcMeshUploadEncoder {
             bytes[0] == 0x67.toByte() && bytes[1] == 0x6C.toByte() &&
             bytes[2] == 0x54.toByte() && bytes[3] == 0x46.toByte()
         val lower = fileName.lowercase()
-        val startsWithJson = bytes.firstOrNull { !it.toInt().toChar().isWhitespace() } == '{'.code.toByte()
+        val startsWithJson = bytes.firstOrNull { !Char(it.toInt() and 0xFFFF).isWhitespace() } == '{'.code.toByte()
         return when {
             isGlb || lower.endsWith(".glb") -> parseGlb(bytes, fileName)
             lower.endsWith(".gltf") || startsWithJson -> parseGltfJson(bytes, fileName)

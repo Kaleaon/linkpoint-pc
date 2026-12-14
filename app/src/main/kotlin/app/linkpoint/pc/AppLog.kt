@@ -2,8 +2,6 @@ package app.linkpoint.pc
 
 import app.linkpoint.core.diagnostics.LpLog
 import java.io.File
-import java.io.PrintWriter
-import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 
@@ -90,9 +88,7 @@ object AppLog {
             val text = buildString {
                 append(stamp).append(" [").append(level).append("] ").append(message).append('\n')
                 if (error != null) {
-                    val sw = StringWriter()
-                    error.printStackTrace(PrintWriter(sw))
-                    append(sw.toString())
+                    append(error.stackTraceToString())
                     if (!endsWith("\n")) append('\n')
                 }
             }

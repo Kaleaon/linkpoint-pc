@@ -506,7 +506,7 @@ fun parseSlurlTarget(text: String): SlurlTarget? {
     // instead of silently reading "128" as the region.
     val parts = afterScheme.split("/")
     if (parts.isEmpty() || parts.size > 4) return null
-    val region = runCatching { URLDecoder.decode(parts[0], "UTF-8") }.getOrNull()
+    val region = runCatching { URLDecoder.decode(parts[0], Charsets.UTF_8) }.getOrNull()
         ?.trim()?.takeIf { it.isNotBlank() } ?: return null
     fun coord(index: Int, default: Float): Float? {
         if (parts.size <= index) return default

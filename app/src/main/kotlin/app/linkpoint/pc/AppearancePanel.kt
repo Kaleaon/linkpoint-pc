@@ -69,7 +69,7 @@ class AppearancePanel(
     private val summaryLabel = JLabel()
     private val layoutModel = DefaultListModel<PcLayoutPack>()
     private val layoutList = JList(layoutModel)
-    private val familyCombo = JComboBox(PcPaletteFamily.values())
+    private val familyCombo = JComboBox(PcPaletteFamily.entries.toTypedArray())
 
     private val activeSummarySwatches = SwatchStrip(14, 14)
     private val activeSummaryTitle = JLabel()

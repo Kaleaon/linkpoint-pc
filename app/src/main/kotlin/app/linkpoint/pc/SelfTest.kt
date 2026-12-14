@@ -1902,7 +1902,7 @@ object SelfTest {
         // controls mount in Main.kt when a live session consumer exists.
         run {
             check("teleport-panel: phase labels cover all seven trunk phases, no invented phase",
-                PcTeleportPhase.values().all { TeleportPanel.phaseLabel(it).isNotBlank() } &&
+                PcTeleportPhase.entries.all { TeleportPanel.phaseLabel(it).isNotBlank() } &&
                     TeleportPanel.phaseLabel(PcTeleportPhase.INITIATING) == "Initiating…" &&
                     TeleportPanel.phaseLabel(PcTeleportPhase.CONTACTING) == "Contacting region…" &&
                     TeleportPanel.phaseLabel(PcTeleportPhase.PREPARING) == "Preparing transfer…" &&
@@ -9613,6 +9613,11 @@ object SelfTest {
                 .let { it.submeshes.size == 1 && it.totalTriangles == 1 } &&
                 PcColladaToGltfConverter.convert(minimalCollada.toByteArray(Charsets.UTF_8))
                     .let { it.submeshCount == 1 && it.totalTriangles == 1 })
+        val bomCollada = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) +
+            minimalCollada.toByteArray(Charsets.UTF_8)
+        check("xml453: PcMeshUploadEncoder.parseModel handles leading high-bit bytes (UTF-8 BOM)",
+            PcMeshUploadEncoder.parseModel(bomCollada, "bom.dae")
+                .let { it.submeshes.size == 1 && it.totalTriangles == 1 })
 
         val remapXml = KeyboardRemap.serializeSections(
             KeyboardRemap(bindings = mapOf("a<&>b" to "KeyW")),
@@ -16906,7 +16911,7 @@ object SelfTest {
             val params = parsed.rawQuery.split("&").associate { part ->
                 val idx = part.indexOf('=')
                 part.substring(0, idx) to java.net.URLDecoder.decode(
-                    part.substring(idx + 1).replace("+", "%2B"), Charsets.UTF_8.name(),
+                    part.substring(idx + 1).replace("+", "%2B"), Charsets.UTF_8,
                 )
             }
             val decodedTitle = params["title"].orEmpty()
@@ -16937,7 +16942,7 @@ object SelfTest {
             val truncParams = java.net.URI(truncatedPayload.issueUrl).rawQuery.split("&").associate { part ->
                 val idx = part.indexOf('=')
                 part.substring(0, idx) to java.net.URLDecoder.decode(
-                    part.substring(idx + 1).replace("+", "%2B"), Charsets.UTF_8.name(),
+                    part.substring(idx + 1).replace("+", "%2B"), Charsets.UTF_8,
                 )
             }
             val truncBody = truncParams["body"].orEmpty()
@@ -19559,7 +19564,7 @@ object SelfTest {
         // shows water, the refraction View does not.
         run {
             val pass = PcRefractionPass()
-            val sites = PcWaterRenderLayers.DrawSite.values()
+            val sites = PcWaterRenderLayers.DrawSite.entries
             val waterOk = sites.filter { PcWaterRenderLayers.isWaterDrawSite(it) }
                 .all { PcWaterRenderLayers.layerMaskForDrawSite(it) == 0x02 && !pass.includesDraw(it) }
             val defaultOk = sites.filter { !PcWaterRenderLayers.isWaterDrawSite(it) }
