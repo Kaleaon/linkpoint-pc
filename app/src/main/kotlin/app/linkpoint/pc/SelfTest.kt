@@ -23685,6 +23685,29 @@ object SelfTest {
             check("persist: no temporary files are left behind after success or failure",
                 leftovers.isEmpty())
 
+            // Shared storage helpers: AtomicFiles.appDir, AtomicFiles.readTextOrNull, foldSlug, accountSlug.
+            check("persist: AtomicFiles.appDir resolves user.dir",
+                AtomicFiles.appDir() == File(System.getProperty("user.dir") ?: "."))
+            check("persist: AtomicFiles.readTextOrNull reads UTF-8 text and returns null for missing or directory paths",
+                AtomicFiles.readTextOrNull(fresh) == "café — 日本語" &&
+                    AtomicFiles.readTextOrNull(File(dir, "does-not-exist.txt")) == null &&
+                    AtomicFiles.readTextOrNull(dir) == null)
+            check("persist: foldSlug normalises case, punctuation, repeated dashes, edges, and empty fallback",
+                foldSlug("  Hello, World!!  ", "untitled") == "hello-world" &&
+                    foldSlug("...---...", "untitled") == "untitled" &&
+                    foldSlug("   ", "unknown") == "unknown" &&
+                    foldSlug("Track_1.0-beta", "untitled") == "track_1.0-beta")
+            check("persist: accountSlug matches languagePreferenceSlug and recordingConsentSlug across tested inputs",
+                accountSlug("agni", "Test Resident") == "agni-test-resident" &&
+                    accountSlug("OSGRID", "  Ruth   Resident ") == "osgrid-ruth-resident" &&
+                    accountSlug("agni", "") == "agni-unknown" &&
+                    languagePreferenceSlug("agni", "Test Resident") == accountSlug("agni", "Test Resident") &&
+                    languagePreferenceSlug("OSGRID", "  Ruth   Resident ") == accountSlug("OSGRID", "  Ruth   Resident ") &&
+                    languagePreferenceSlug("agni", "") == accountSlug("agni", "") &&
+                    recordingConsentSlug("agni", "Test Resident") == accountSlug("agni", "Test Resident") &&
+                    recordingConsentSlug("OSGRID", "  Ruth   Resident ") == accountSlug("OSGRID", "  Ruth   Resident ") &&
+                    recordingConsentSlug("agni", "") == accountSlug("agni", ""))
+
             // The app settings file goes through the same path, and an
             // interrupted save must not cost the install its device id.
             val settings = File(dir, "linkpoint-pc.properties")

@@ -158,18 +158,16 @@ object GroupSnooze {
 
     // -- persistence (per account, the waypoint-file pattern) --
 
-    private fun appDir(): File = File(System.getProperty("user.dir") ?: ".")
-
-    fun snoozeFile(gridKey: String, username: String, dir: File = appDir()): File {
+    fun snoozeFile(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File {
         val safe = (gridKey + "-" + username).replace(Regex("[^A-Za-z0-9_.-]"), "_")
         return File(dir, "linkpoint-group-snooze-$safe.properties")
     }
 
-    fun load(gridKey: String, username: String, dir: File = appDir()): Map<Uuid, Long> =
-        runCatching { parse(snoozeFile(gridKey, username, dir).takeIf { it.isFile }?.readText()) }
+    fun load(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): Map<Uuid, Long> =
+        runCatching { parse(AtomicFiles.readTextOrNull(snoozeFile(gridKey, username, dir))) }
             .getOrDefault(emptyMap())
 
-    fun save(snoozes: Map<Uuid, Long>, gridKey: String, username: String, dir: File = appDir()): Boolean =
+    fun save(snoozes: Map<Uuid, Long>, gridKey: String, username: String, dir: File = AtomicFiles.appDir()): Boolean =
         AtomicFiles.writeText(snoozeFile(gridKey, username, dir), serialize(snoozes))
 }
 
