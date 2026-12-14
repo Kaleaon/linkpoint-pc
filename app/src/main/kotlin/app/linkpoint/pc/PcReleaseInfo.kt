@@ -83,7 +83,7 @@ fun pcDigestToSha256(digest: String?): String? {
 fun parsePcReleaseJson(jsonText: String): PcReleaseInfo? = try {
     val obj = Json.parseToJsonElement(jsonText).jsonObject
     val tag = obj["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-    if (tag.isEmpty()) {
+    if (!isValidReleaseVersion(tag.removePrefix("v"))) {
         null
     } else {
         val name = obj["name"]?.jsonPrimitive?.contentOrNull
@@ -137,7 +137,9 @@ fun isPcUpdateAvailable(release: PcReleaseInfo?, currentVersion: String, skipped
 fun PcReleaseInfo.toUpdateInfo(): UpdateInfo? {
     val zip = zip ?: return null
     val sha = zip.sha256 ?: return null
-    return UpdateInfo(version = tag.removePrefix("v"), downloadUrl = zip.downloadUrl, sha256 = sha)
+    val version = tag.removePrefix("v")
+    if (!isValidReleaseVersion(version)) return null
+    return UpdateInfo(version = version, downloadUrl = zip.downloadUrl, sha256 = sha)
 }
 
 /** Download progress as a 0.0–1.0 fraction: 0 when the total is unknown (≤ 0) or nothing has arrived yet. */

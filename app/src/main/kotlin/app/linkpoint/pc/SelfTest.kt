@@ -8246,6 +8246,92 @@ object SelfTest {
                     script.contains("update NOT applied, staging kept"))
             check("update: the running version is the shipped one", LINKPOINT_PC_VERSION == "6.0.6")
 
+            // Strict release version validation + defense-in-depth at script and file-path sinks.
+            val badVersions = listOf(
+                "",
+                "6",
+                "v6.1.0",
+                "6.0.6&calc",
+                "6.0.6%PATH%",
+                "6.0.6^calc",
+                "6.0.6|calc",
+                "6.0.6>out",
+                "6.0.6\ncalc",
+                "6.0.6\r\ncalc",
+                "..\\evil",
+                "../evil",
+            )
+            check("update: isValidReleaseVersion accepts standard dotted versions and rejects metacharacters/traversal",
+                isValidReleaseVersion("6.0.6") &&
+                    isValidReleaseVersion("6.1.0") &&
+                    isValidReleaseVersion("6.1") &&
+                    isValidReleaseVersion("6.0.5.1") &&
+                    badVersions.all { !isValidReleaseVersion(it) })
+            check("update: parseUpdateManifest rejects metacharacters and traversal in version",
+                parseUpdateManifest("""{"version":"6.0.6","downloadUrl":"https://example.invalid/a.zip","sha256":"$digest"}""")?.version == "6.0.6" &&
+                    badVersions.all { bad ->
+                        val escaped = bad.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
+                        parseUpdateManifest("""{"version":"$escaped","downloadUrl":"https://example.invalid/a.zip","sha256":"$digest"}""") == null
+                    })
+            val badTags = listOf(
+                "",
+                "v",
+                "vv6.1.0",
+                "v6.1.0&calc",
+                "v6.1.0%PATH%",
+                "v6.1.0^calc",
+                "v6.1.0|calc",
+                "v6.1.0>out",
+                "v6.1.0\ncalc",
+                "..\\evil",
+                "../evil",
+            )
+            check("update: parsePcReleaseJson accepts v6.1.0/6.0.6 and rejects metacharacters/traversal in tag_name",
+                parsePcReleaseJson("""{"tag_name":"v6.1.0","assets":[{"name":"a.zip","browser_download_url":"https://example.invalid/a.zip","digest":"sha256:$digest"}]}""")?.tag == "v6.1.0" &&
+                    parsePcReleaseJson("""{"tag_name":"6.0.6","assets":[{"name":"a.zip","browser_download_url":"https://example.invalid/a.zip","digest":"sha256:$digest"}]}""")?.tag == "6.0.6" &&
+                    badTags.all { bad ->
+                        val escaped = bad.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
+                        parsePcReleaseJson("""{"tag_name":"$escaped","assets":[{"name":"a.zip","browser_download_url":"https://example.invalid/a.zip","digest":"sha256:$digest"}]}""") == null
+                    })
+            check("update: PcReleaseInfo.toUpdateInfo re-validates version for direct callers",
+                PcReleaseInfo("v6.1.0", null, PcReleaseAsset("a.zip", "https://example.invalid/a.zip", 1, digest)).toUpdateInfo()?.version == "6.1.0" &&
+                    badTags.all { bad ->
+                        PcReleaseInfo(bad, null, PcReleaseAsset("a.zip", "https://example.invalid/a.zip", 1, digest)).toUpdateInfo() == null
+                    })
+            check("update: applyScriptText rejects unsafe newVersion, stagingDirName, and zipName",
+                run {
+                    val badVersionRejected = badVersions.all { bad ->
+                        runCatching { Updater.applyScriptText(4242, "update-staging", "linkpoint-update-6.1.0.zip", bad) }
+                            .exceptionOrNull() is IllegalArgumentException
+                    }
+                    val badNames = listOf("", ".", "..", "../evil", "..\\evil", "a..b", "stage&calc", "stage%PATH%", "stage|id", "stage>out", "stage\ncalc")
+                    val badStageRejected = badNames.all { bad ->
+                        runCatching { Updater.applyScriptText(4242, bad, "linkpoint-update-6.1.0.zip", "6.1.0") }
+                            .exceptionOrNull() is IllegalArgumentException
+                    }
+                    val badZipRejected = badNames.all { bad ->
+                        runCatching { Updater.applyScriptText(4242, "update-staging", bad, "6.1.0") }
+                            .exceptionOrNull() is IllegalArgumentException
+                    }
+                    badVersionRejected && badStageRejected && badZipRejected
+                })
+            check("update: PcFirstRunMarker and PcPendingUpdate reject metacharacters and traversal",
+                run {
+                    val dir = java.io.File.createTempFile("upd-ver-", "").also { it.delete(); it.mkdirs() }
+                    try {
+                        val validMarker = PcFirstRunMarker.markerFile(dir, "6.0.6").parentFile.canonicalFile == dir.canonicalFile
+                        val markerRejectsBad = badVersions.all { bad ->
+                            runCatching { PcFirstRunMarker.markerFile(dir, bad) }
+                                .exceptionOrNull() is IllegalArgumentException
+                        }
+                        val pendingRejectsBad = badVersions.all { bad ->
+                            AtomicFiles.writeText(java.io.File(dir, PcPendingUpdate.FILE_NAME), bad + "\n")
+                            PcPendingUpdate.read(dir) == null
+                        }
+                        validMarker && markerRejectsBad && pendingRejectsBad
+                    } finally { dir.deleteRecursively() }
+                })
+
             // Group-session traffic is not a one-to-one conversation.
             val groupId = Uuid.fromString("44444444-4444-4444-4444-444444444444")
             val dmKey = Uuid.fromString("55555555-5555-5555-5555-555555555555")
