@@ -2558,8 +2558,8 @@ class SessionWindow(
         // engine for the session (PcAoHost), so the two never fight
         // over AgentAnimation toggles. The WinUI 3 native shell has
         // no AO home yet — this tab is the parity reference for it.
-        val aoAccount = AppConfig.load()
-        val aoSlug = languagePreferenceSlug(gridKey, aoAccount.username)
+        val clientAoAccount = AppConfig.load()
+        val aoSlug = languagePreferenceSlug(gridKey, clientAoAccount.username)
         val clientAoHost = PcAoHost(session, aoSlug) { runtime ->
             view3d?.setAoChipLabel(if (runtime.enabled) "AO · ${runtime.detectedSlot.shortLabel}" else "AO")
             pcAoPanel?.refresh()
@@ -3755,7 +3755,7 @@ class SessionWindow(
                     if (idx >= 0) tabs.selectedIndex = idx
                 }
             }
-            panel3d.onToolsMenuEntry = { entry ->
+            panel3d.onToolsMenuEntry = onToolsMenuEntry@{ entry ->
                 val registryId = entry.dockedRegistryId ?: return@onToolsMenuEntry
                 val title = entry.tabTitle ?: return@onToolsMenuEntry
                 if (dockedWindow != null) dockedWindow?.raisePanel(registryId)
