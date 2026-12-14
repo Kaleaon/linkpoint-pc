@@ -52,9 +52,9 @@ if (-not (Test-Path (Join-Path $ImageDir "LinkpointPC.exe"))) { throw "Linkpoint
 $bat = @"
 @echo off
 cd /d "%~dp0"
-if exist "LinkpointPC.exe" (start "" "LinkpointPC.exe" & exit /b 0)
+if exist "LinkpointPC.exe" (start "" "LinkpointPC.exe" %* & exit /b 0)
 if exist "jre\bin\javaw.exe" (
-  start "" "jre\bin\javaw.exe" -cp "app\linkpoint-pc.jar;app\lib\*" app.linkpoint.pc.MainKt
+  start "" "jre\bin\javaw.exe" -cp "app\linkpoint-pc.jar;app\lib\*" app.linkpoint.pc.MainKt %*
   exit /b 0
 )
 echo LinkpointPC.exe not found next to this file.

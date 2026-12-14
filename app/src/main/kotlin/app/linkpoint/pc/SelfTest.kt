@@ -4368,6 +4368,235 @@ object SelfTest {
             )
             check("slurl c74: SLurl destination label is Region (x, y, z)", TeleportPanel.slurlDestinationLabel(sl) == "Welcome Hub (100, 200, 35)")
         }
+        fun runProtocolIpcChecks() {
+            // ---- CLI parsing: --slurl <url>, --slurl=<url>, bare positional URIs, protocol flags ----
+            val pFlagSpace = parseLaunchArgs(arrayOf("--slurl", "secondlife://Ahern/10/20/30"))
+            check("protocol cli: --slurl <url> parses", pFlagSpace.slurl == "secondlife://Ahern/10/20/30")
+            val pFlagEq = parseLaunchArgs(arrayOf("--slurl=sl://Welcome%20Hub/128/128/25"))
+            check("protocol cli: --slurl=<url> parses", pFlagEq.slurl == "sl://Welcome%20Hub/128/128/25")
+            val pPosSl = parseLaunchArgs(arrayOf("secondlife://Ahern/1/2/3"))
+            check("protocol cli: bare positional secondlife:// parses", pPosSl.slurl == "secondlife://Ahern/1/2/3")
+            val pPosShort = parseLaunchArgs(arrayOf("SL://Ahern/1/2/3"))
+            check("protocol cli: bare positional SL:// parses case-insensitively", pPosShort.slurl == "SL://Ahern/1/2/3")
+            val pPosHop = parseLaunchArgs(arrayOf("hop://grid.osgrid.org:8002/Wright%20Plaza/128/128/24"))
+            check("protocol cli: bare positional hop:// parses", pPosHop.slurl == "hop://grid.osgrid.org:8002/Wright%20Plaza/128/128/24")
+            val pPosNonSlurl = parseLaunchArgs(arrayOf("Ahern", "https://example.com/foo"))
+            check("protocol cli: non-SLurl positional args are ignored", pPosNonSlurl.slurl == null)
+            val pReg = parseLaunchArgs(arrayOf("--register-protocols"))
+            check("protocol cli: --register-protocols flag parsed", pReg.registerProtocols && !pReg.unregisterProtocols)
+            val pUnreg = parseLaunchArgs(arrayOf("--unregister-protocols"))
+            check("protocol cli: --unregister-protocols flag parsed", pUnreg.unregisterProtocols && !pUnreg.registerProtocols)
+
+            // ---- Registry command formatting, .reg escaping, ownership & fake backend ----
+            val exePath = """C:\Users\Alice\AppData\Local\LinkpointPC\LinkpointPC.exe"""
+            val expectedCmd = "\"$exePath\" --slurl \"%1\""
+            check("protocol reg: command format matches \"<exe>\" --slurl \"%1\"", PcProtocolRegistrar.formatRegistryCommand(exePath) == expectedCmd)
+            val regFile = PcProtocolRegistrar.buildRegisterRegFile(exePath)
+            check(
+                "protocol reg: .reg script writes HKCU\\Software\\Classes for secondlife, sl, hop with URL Protocol",
+                regFile.contains("Windows Registry Editor Version 5.00") &&
+                    regFile.contains("[HKEY_CURRENT_USER\\Software\\Classes\\secondlife\\shell\\open\\command]") &&
+                    regFile.contains("[HKEY_CURRENT_USER\\Software\\Classes\\sl\\shell\\open\\command]") &&
+                    regFile.contains("[HKEY_CURRENT_USER\\Software\\Classes\\hop\\shell\\open\\command]") &&
+                    regFile.contains("\"URL Protocol\"=\"\"") &&
+                    regFile.contains(PcProtocolRegistrar.escapeRegString(expectedCmd)),
+            )
+            check(
+                "protocol reg: reg query parser extracts REG_SZ value across locales",
+                RegExeRegistryBackend.parseRegQueryDefaultValue(
+                    "HKEY_CURRENT_USER\\Software\\Classes\\secondlife\\shell\\open\\command\n" +
+                        "    (Standard)    REG_SZ    $expectedCmd\n",
+                ) == expectedCmd,
+            )
+            check(
+                "protocol reg: ownership recognizes LinkpointPC.exe and ignores Firestorm",
+                PcProtocolRegistrar.isOwnedByLinkpoint(expectedCmd) &&
+                    PcProtocolRegistrar.isOwnedByLinkpoint("\"D:\\Portable\\LinkpointPC.exe\" --slurl \"%1\"") &&
+                    !PcProtocolRegistrar.isOwnedByLinkpoint("\"C:\\Program Files\\FirestormOS\\FirestormOS-Releasex64.exe\" -url \"%1\""),
+            )
+            // Fake in-memory registry backend to verify registerUnclaimed, moved install, and unregisterOwned.
+            val hkcuStore = linkedMapOf<String, String>()
+            val hkcrStore = linkedMapOf<String, String>()
+            val fakeBackend = object : WindowsRegistryBackend {
+                override val isWindows: Boolean = true
+                override fun queryCommand(root: String, scheme: String): String? = when (root) {
+                    PcProtocolRegistrar.HKCU_CLASSES_ROOT -> hkcuStore[scheme]
+                    PcProtocolRegistrar.HKCR_ROOT -> hkcuStore[scheme] ?: hkcrStore[scheme]
+                    else -> null
+                }
+                override fun importRegFile(regContent: String): Boolean {
+                    val headerRe = Regex("""\[HKEY_CURRENT_USER\\Software\\Classes\\([^\\\]]+)\\shell\\open\\command]""")
+                    val lines = regContent.lines()
+                    var currentScheme: String? = null
+                    for (line in lines) {
+                        val m = headerRe.matchEntire(line.trim())
+                        if (m != null) {
+                            currentScheme = m.groupValues[1]
+                        } else if (currentScheme != null && line.startsWith("@=\"") && line.endsWith("\"")) {
+                            val raw = line.substring(3, line.length - 1)
+                                .replace("\\\"", "\"")
+                                .replace("\\\\", "\\")
+                            hkcuStore[currentScheme] = raw
+                            currentScheme = null
+                        }
+                    }
+                    return true
+                }
+                override fun deleteHkcuScheme(scheme: String): Boolean = hkcuStore.remove(scheme) != null
+            }
+            // Pre-seed secondlife as owned by Firestorm in HKCR; sl and hop are unclaimed.
+            hkcrStore["secondlife"] = "\"C:\\Program Files\\Firestorm\\Firestorm.exe\" -url \"%1\""
+            val unclaimedRes = PcProtocolRegistrar.registerUnclaimed(exePath, fakeBackend)
+            check(
+                "protocol reg: first-run registerUnclaimed skips Firestorm-owned scheme and registers sl + hop",
+                unclaimedRes.ok &&
+                    unclaimedRes.affectedSchemes == listOf("sl", "hop") &&
+                    hkcuStore["secondlife"] == null &&
+                    hkcuStore["sl"] == expectedCmd &&
+                    hkcuStore["hop"] == expectedCmd,
+            )
+            // Explicit registerAll claims all three schemes.
+            val allRes = PcProtocolRegistrar.registerAll(exePath, fakeBackend)
+            val statusCurrent = PcProtocolRegistrar.inspectStatus(exePath, fakeBackend)
+            check(
+                "protocol reg: registerAll sets all three schemes to current exe path",
+                allRes.ok && statusCurrent.schemes.values.all { it == PcSchemeRegistrationState.REGISTERED_CURRENT },
+            )
+            // Moving portable folder detects REGISTERED_MOVED.
+            val movedExe = """D:\Portable\LinkpointPC\LinkpointPC.exe"""
+            val statusMoved = PcProtocolRegistrar.inspectStatus(movedExe, fakeBackend)
+            check(
+                "protocol reg: moved portable install reports REGISTERED_MOVED",
+                statusMoved.schemes.values.all { it == PcSchemeRegistrationState.REGISTERED_MOVED },
+            )
+            // Overwrite secondlife with Firestorm in HKCU, then unregisterOwned must leave Firestorm untouched.
+            hkcuStore["secondlife"] = "\"C:\\Program Files\\Firestorm\\Firestorm.exe\" -url \"%1\""
+            val unregRes = PcProtocolRegistrar.unregisterOwned(fakeBackend)
+            check(
+                "protocol reg: unregisterOwned removes only Linkpoint-owned keys and preserves Firestorm",
+                unregRes.ok &&
+                    unregRes.affectedSchemes == listOf("sl", "hop") &&
+                    hkcuStore["sl"] == null &&
+                    hkcuStore["hop"] == null &&
+                    hkcuStore["secondlife"]?.contains("Firestorm") == true,
+            )
+
+            // ---- Loopback IPC: valid handoff, token validation, malformed URI, >4 KiB cap, stale lockfile ----
+            val ipcDir = java.nio.file.Files.createTempDirectory("linkpoint-ipc-selftest").toFile()
+            val lockFile = java.io.File(ipcDir, PcIpcLockInfo.LOCK_FILE_NAME)
+            try {
+                // 1. Stale lockfile (unreachable closed port) is cleaned up and reported as STALE_CLEANED.
+                val deadPort = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
+                val staleToken = PcIpcLockInfo.generateToken()
+                check("protocol ipc: generated token is 64 hex chars (256-bit)", staleToken.length == 64)
+                AtomicFiles.writeText(lockFile, PcIpcLockInfo(port = deadPort, token = staleToken, pid = 999999L).serialize())
+                val staleRes = PcLoopbackIpcClient.tryForward("secondlife://Ahern/128/128/30", lockFile, timeoutMs = 500)
+                check(
+                    "protocol ipc: stale lockfile is cleaned up on failed connect",
+                    staleRes.status == PcIpcForwardStatus.STALE_CLEANED && !lockFile.exists(),
+                )
+
+                // 2. Corrupt lockfile is also cleaned up.
+                AtomicFiles.writeText(lockFile, "not-valid-lockfile")
+                val corruptRes = PcLoopbackIpcClient.tryForward("secondlife://Ahern/128/128/30", lockFile, timeoutMs = 500)
+                check(
+                    "protocol ipc: corrupt lockfile is cleaned up",
+                    corruptRes.status == PcIpcForwardStatus.STALE_CLEANED && !lockFile.exists(),
+                )
+
+                // 3. Live loopback server round-trip + security rejections.
+                val received = java.util.concurrent.CopyOnWriteArrayList<Pair<String, PcSlurlDestination>>()
+                val rejected = java.util.concurrent.CopyOnWriteArrayList<String>()
+                val server = PcLoopbackIpcServer(
+                    lockFile = lockFile,
+                    onSlurl = { raw, dest -> received.add(raw to dest) },
+                    onRejected = { reason -> rejected.add(reason) },
+                )
+                check("protocol ipc: server starts and writes lockfile", server.start() && lockFile.isFile && server.port > 0)
+                try {
+                    val parsedLock = PcIpcLockInfo.readFile(lockFile)
+                    check("protocol ipc: lockfile parses back port and token", parsedLock != null && parsedLock.port == server.port && parsedLock.token == server.token)
+
+                    // Valid token + valid SLurl -> FORWARDED.
+                    val okFwd = PcLoopbackIpcClient.tryForward("secondlife://Welcome%20Hub/100/200/35", lockFile, timeoutMs = 2000)
+                    check(
+                        "protocol ipc: valid token + SLurl forwards and dispatches parsed destination",
+                        okFwd.status == PcIpcForwardStatus.FORWARDED &&
+                            received.size == 1 &&
+                            received[0].second.region == "Welcome Hub" &&
+                            received[0].second.x == 100 && received[0].second.y == 200 && received[0].second.z == 35,
+                    )
+
+                    // Wrong token -> rejected (unauthorized), callback not invoked.
+                    val badTokenResp = java.net.Socket("127.0.0.1", server.port).use { sock ->
+                        sock.soTimeout = 2000
+                        sock.getOutputStream().write(("0".repeat(64) + "\tsecondlife://Ahern/10/20/30\n").toByteArray(Charsets.UTF_8))
+                        sock.getOutputStream().flush()
+                        sock.getInputStream().bufferedReader().readLine()
+                    }
+                    check(
+                        "protocol ipc: wrong token is rejected without invoking handler",
+                        badTokenResp == "ERR unauthorized" && received.size == 1,
+                    )
+
+                    // Valid token + malformed URI -> rejected (invalid_slurl), callback not invoked.
+                    val badUriFwd = PcLoopbackIpcClient.tryForward("javascript:alert(1)", lockFile, timeoutMs = 2000)
+                    check(
+                        "protocol ipc: malformed URI is rejected safely",
+                        badUriFwd.status == PcIpcForwardStatus.REJECTED_INVALID && received.size == 1,
+                    )
+
+                    // Payload > 4 KiB -> rejected (payload_too_large).
+                    val hugeResp = java.net.Socket("127.0.0.1", server.port).use { sock ->
+                        sock.soTimeout = 2000
+                        val huge = server.token + "\tsecondlife://Ahern/" + "a".repeat(PcLoopbackIpcServer.MAX_PAYLOAD_BYTES + 128) + "\n"
+                        sock.getOutputStream().write(huge.toByteArray(Charsets.UTF_8))
+                        sock.getOutputStream().flush()
+                        sock.getInputStream().bufferedReader().readLine()
+                    }
+                    check(
+                        "protocol ipc: payload exceeding 4 KiB is rejected",
+                        hugeResp == "ERR payload_too_large" && received.size == 1,
+                    )
+                } finally {
+                    server.stop()
+                }
+                check("protocol ipc: server stop deletes its own lockfile", !lockFile.exists())
+            } finally {
+                runCatching { lockFile.delete() }
+                runCatching { ipcDir.delete() }
+            }
+
+            // ---- External teleport confirmation prompt & grid mismatch warning ----
+            val agniDest = PcSlurlParser.parseUrl("secondlife://Ahern/128/128/25")!!
+            val sameGridPrompt = buildExternalTeleportPrompt(agniDest, "agni")
+            check(
+                "protocol prompt: unqualified SLurl has title 'Teleport to SLurl?' and no mismatch warning",
+                sameGridPrompt.title == "Teleport to SLurl?" &&
+                    !sameGridPrompt.hasGridMismatch &&
+                    sameGridPrompt.message.contains("Ahern (128, 128, 25)"),
+            )
+            val osgridDest = PcSlurlParser.parseUrl("hop://grid.osgrid.org:8002/Wright%20Plaza/128/128/24")!!
+            val mismatchPrompt = buildExternalTeleportPrompt(osgridDest, "agni")
+            check(
+                "protocol prompt: cross-grid hop SLurl includes grid mismatch warning",
+                mismatchPrompt.title == "Teleport to SLurl?" &&
+                    mismatchPrompt.hasGridMismatch &&
+                    mismatchPrompt.message.contains("Wright Plaza (128, 128, 24)") &&
+                    mismatchPrompt.message.contains("grid.osgrid.org:8002") &&
+                    mismatchPrompt.message.contains("agni"),
+            )
+            val matchedHopPrompt = buildExternalTeleportPrompt(osgridDest, "osgrid")
+            check("protocol prompt: matching hop grid has no mismatch warning", !matchedHopPrompt.hasGridMismatch)
+
+            // ---- AppConfig protocolAutoRegisterDone persistence ----
+            val cfgDefault = AppConfig.fromProperties(java.util.Properties())
+            val cfgDone = AppConfig.fromProperties(AppConfig(protocolAutoRegisterDone = true).toProperties())
+            check(
+                "protocol config: protocolAutoRegisterDone defaults false and round-trips true",
+                !cfgDefault.protocolAutoRegisterDone && cfgDone.protocolAutoRegisterDone,
+            )
+        }
         fun runMirrorCycle77PaymentChecks() {
             // ---- Confirmed L$ payment modal vs the Android landing (remote main a5a82c21, Merge PR #3) ----
             // Wire numbers (message_template.msg): RequestPayPrice Low 161,
@@ -7978,6 +8207,7 @@ object SelfTest {
                 ).maxAvatarComplexity == 200_000)
         }
         runMirrorCycle74SlurlChecks()
+        runProtocolIpcChecks()
         runMirrorCycle77PaymentChecks()
         runMirrorCycle78WorldInputChecks()
         runMirrorCycle338JoystickChecks()

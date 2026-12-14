@@ -238,14 +238,111 @@ internal fun startupLogLine(): String =
         "os=${System.getProperty("os.name")} ${System.getProperty("os.version")}, " +
         "java=${System.getProperty("java.version")})"
 
+internal fun raiseFrameToFront(frame: JFrame) {
+    if ((frame.extendedState and java.awt.Frame.ICONIFIED) != 0) {
+        frame.extendedState = frame.extendedState and java.awt.Frame.ICONIFIED.inv()
+    }
+    frame.isVisible = true
+    frame.toFront()
+    frame.requestFocus()
+}
+
+/**
+ * Routes external SLURLs received via loopback IPC onto the Swing EDT to
+ * whichever window (`SessionWindow` or `LoginWindow`) is currently active.
+ */
+internal object PcActiveSlurlRouter {
+    private var activeLoginWindow: LoginWindow? = null
+    private var activeSessionWindow: SessionWindow? = null
+    private var queuedSlurl: String? = null
+
+    fun attachLogin(window: LoginWindow) {
+        activeLoginWindow = window
+        activeSessionWindow = null
+        val pending = queuedSlurl
+        queuedSlurl = null
+        if (pending != null) window.receiveExternalSlurl(pending)
+    }
+
+    fun detachLogin(window: LoginWindow) {
+        if (activeLoginWindow === window) activeLoginWindow = null
+    }
+
+    fun attachSession(window: SessionWindow) {
+        activeSessionWindow = window
+        activeLoginWindow = null
+        val pending = queuedSlurl
+        queuedSlurl = null
+        if (pending != null) window.receiveExternalSlurl(pending)
+    }
+
+    fun detachSession(window: SessionWindow) {
+        if (activeSessionWindow === window) activeSessionWindow = null
+    }
+
+    fun dispatchOnEdt(rawUrl: String) {
+        SwingUtilities.invokeLater {
+            if (PcSlurlParser.parseUrl(rawUrl) == null) {
+                AppLog.info("slurl: ignored malformed external URI on EDT")
+                return@invokeLater
+            }
+            val sessionWin = activeSessionWindow
+            val loginWin = activeLoginWindow
+            when {
+                sessionWin != null -> sessionWin.receiveExternalSlurl(rawUrl)
+                loginWin != null -> loginWin.receiveExternalSlurl(rawUrl)
+                else -> queuedSlurl = rawUrl
+            }
+        }
+    }
+}
+
+private var ipcServer: PcLoopbackIpcServer? = null
+
 fun main(args: Array<String>) {
-    if ("--selftest" in args) {
+    val launchArgs = parseLaunchArgs(args)
+    if (launchArgs.selftest) {
         kotlin.system.exitProcess(SelfTest.run())
     }
     // Crash evidence first (M5.1): an uncaught-exception handler plus a
     // plain log file in the app folder, so a failure after the login
     // window closes is written down instead of vanishing with javaw.
-    AppLog.install()    // Bug reporting (mirror cycle 64, Joe's order Dec 1, 2026): the
+    AppLog.install()
+    if (launchArgs.registerProtocols || launchArgs.unregisterProtocols) {
+        val result = if (launchArgs.registerProtocols) {
+            PcProtocolRegistrar.registerAll()
+        } else {
+            PcProtocolRegistrar.unregisterOwned()
+        }
+        AppLog.info("protocol cli: ${result.message}")
+        println(result.message)
+        if (launchArgs.unregisterProtocols && result.ok) {
+            runCatching { AppConfig.load().copy(protocolAutoRegisterDone = true).save() }
+        }
+        kotlin.system.exitProcess(if (result.ok) 0 else 1)
+    }
+    // Single-instance loopback IPC handoff: if launched with a SLurl and a
+    // primary instance is listening on 127.0.0.1, forward the URI with the
+    // shared token and exit cleanly without opening a second window.
+    val slurlArg = launchArgs.slurl
+    if (slurlArg != null) {
+        val fwd = PcLoopbackIpcClient.tryForward(slurlArg)
+        when (fwd.status) {
+            PcIpcForwardStatus.FORWARDED -> {
+                AppLog.info("ipc: forwarded SLurl to running instance")
+                kotlin.system.exitProcess(0)
+            }
+            PcIpcForwardStatus.REJECTED_INVALID -> {
+                AppLog.info("ipc: running instance rejected malformed SLurl (${fwd.detail})")
+                kotlin.system.exitProcess(0)
+            }
+            PcIpcForwardStatus.STALE_CLEANED -> {
+                AppLog.info("ipc: cleaned stale lockfile (${fwd.detail}); starting as primary")
+            }
+            PcIpcForwardStatus.NO_INSTANCE -> Unit
+        }
+    }
+    // Bug reporting (mirror cycle 64, Joe's order Dec 1, 2026): the
     // uncaught handler that captures + queues a report (chaining to
     // AppLog's handler), reloads the on-disk queue, and flushes on a
     // background thread. Until the Vercel endpoint deploys, flushes
@@ -256,13 +353,22 @@ fun main(args: Array<String>) {
     // colour pack × layout pack before any window opens, so the login
     // window itself is themed — Android does the same (its theme wraps
     // the login screen). Defaults: palette "ink", layout "polished".
-    val startupConfig = AppConfig.load()
+    var startupConfig = AppConfig.load()
     // O6 (pass 2): stamp the pending-update attempt counter NOW -
     // before any window exists - so a launch that dies before login
     // still counts toward the rollback offer (audit L6). No-op unless
     // an update is mid-verification.
     runCatching {
         PcUpdateAttempts.stamp(java.io.File(System.getProperty("user.dir") ?: "."), startupConfig)
+    }
+    // First-run per-user HKCU protocol registration (Windows only): claim
+    // unclaimed secondlife://, sl://, and hop:// handlers without admin
+    // rights, never overwriting another viewer's existing registration.
+    if (RegExeRegistryBackend.isWindows && !startupConfig.protocolAutoRegisterDone) {
+        val regResult = runCatching { PcProtocolRegistrar.registerUnclaimed() }.getOrNull()
+        if (regResult != null) AppLog.info("protocol: first-run — ${regResult.message}")
+        startupConfig = startupConfig.copy(protocolAutoRegisterDone = true)
+        runCatching { startupConfig.save() }
     }
     PcTheme.apply(startupConfig.paletteKey, startupConfig.layoutKey)
     // Streaming cache (mirror cycle 75, C3): build the manager from the
@@ -273,12 +379,21 @@ fun main(args: Array<String>) {
     cacheManager = PcAssetCacheManager.fromConfig(startupConfig)
     http = PcCachingHttp(UrlConnectionHttp(), cacheManager.downloads)
     AppLog.info(startupLogLine())
-    // Mirror cycle 74: `--slurl <url>` prefills the login form's start
-    // location from an external SLurl — the bridge's half of Windows URI
-    // activation (the WinUI shell passes its protocol-activation
-    // argument here; see winui/mirror74-windows-followup.md). An invalid
-    // value is reported on the form, never acted on.
-    val slurlArg = args.indexOf("--slurl").takeIf { it >= 0 }?.let { args.getOrNull(it + 1) }
+    // Start the single-instance loopback IPC listener on 127.0.0.1 if no
+    // other live instance currently holds the lockfile.
+    if (!PcLoopbackIpcClient.isLiveOrCleanStale()) {
+        val server = PcLoopbackIpcServer(
+            onSlurl = { rawUrl, _ -> PcActiveSlurlRouter.dispatchOnEdt(rawUrl) },
+        )
+        if (server.start()) {
+            ipcServer = server
+            AppLog.info("ipc: listening on 127.0.0.1:${server.port}")
+            Runtime.getRuntime().addShutdownHook(Thread({ server.stop() }, "linkpoint-ipc-shutdown"))
+        }
+    }
+    // Mirror cycle 74: `--slurl <url>` (or positional `secondlife://`,
+    // `sl://`, `hop://`) prefills the login form's start location from an
+    // external SLurl. An invalid value is reported on the form, never acted on.
     SwingUtilities.invokeLater {
         guarded("login window") { LoginWindow(slurlArg).show() }
             ?: run {
@@ -783,6 +898,7 @@ class LoginWindow(
         frame.pack()
         frame.setLocationRelativeTo(null)
         frame.isVisible = true
+        PcActiveSlurlRouter.attachLogin(this)
         AppLog.info("login window open")
         // Mirror cycle 358: the CRT scanline overlay mounts Pip-Boy-only
         // (Android LoginScreen.kt:1085–1086; the cycle-353 one-rule
@@ -1208,6 +1324,12 @@ class LoginWindow(
         return true
     }
 
+    /** Routes a forwarded external SLurl onto this open login window and brings it to front. */
+    fun receiveExternalSlurl(rawUrl: String) {
+        applyExternalSlurl(rawUrl)
+        raiseFrameToFront(frame)
+    }
+
     private fun startLogin() {
         val username = usernameField.text.trim()
         val password = String(passwordField.password)
@@ -1390,6 +1512,7 @@ class LoginWindow(
             val window = guarded("session window") { SessionWindow(result, grid.key, updateController).apply { show() } }
             if (window != null) {
                 AppLog.info("session window open")
+                PcActiveSlurlRouter.detachLogin(this)
                 frame.dispose()
             } else {
                 setBusy(false, "Logged in, but the session window failed to open — see linkpoint-pc.log next to the app.")
@@ -2088,6 +2211,11 @@ class SessionWindow(
     // at login with nothing to purge; the line still shows the pending
     // state honestly while the flag is set.
     private val languagePurgeLabel = JLabel(LANGUAGE_PURGE_LINE)
+
+    // Per-user Windows HKCU protocol registration controls (Settings tab).
+    private val protocolStatusLabel = JLabel(" ")
+    private val protocolRegisterButton = JButton("Register / Re-register")
+    private val protocolUnregisterButton = JButton("Unregister")
 
     // Text mode tab (U-60): the object/landmark/gesture verb UI —
     // created in show().
@@ -3586,6 +3714,28 @@ class SessionWindow(
         srow(grow++, JLabel("Touch Joystick shows the on-screen pad in the 3D view's toolbar — drag it with the mouse to walk, run (push to the outer ring), and turn or strafe. D-Pad is the default; the bridge has no on-screen D-pad UI yet (the WinUI 3 shell owns it), so D-Pad keeps today's keyboard/camera behaviour. Applies at once and is saved for this account."))
         movementApplyButton.addActionListener { applyMovementSettingsFromUi() }
 
+        // ---- Settings tab: SLurl protocol handlers (HKCU) -------------------
+        refreshProtocolStatus()
+        protocolRegisterButton.addActionListener {
+            val res = PcProtocolRegistrar.registerAll()
+            AppLog.info("protocol ui register: ${res.message}")
+            runCatching { AppConfig.load().copy(protocolAutoRegisterDone = true).save() }
+            refreshProtocolStatus(res.message)
+        }
+        protocolUnregisterButton.addActionListener {
+            val res = PcProtocolRegistrar.unregisterOwned()
+            AppLog.info("protocol ui unregister: ${res.message}")
+            runCatching { AppConfig.load().copy(protocolAutoRegisterDone = true).save() }
+            refreshProtocolStatus(res.message)
+        }
+        val protocolButtonsRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        protocolButtonsRow.add(protocolRegisterButton)
+        protocolButtonsRow.add(protocolUnregisterButton)
+        srow(grow++, JLabel("SLurl protocol handlers (secondlife://, sl://, hop://)"))
+        srow(grow++, protocolStatusLabel)
+        srow(grow++, protocolButtonsRow)
+        srow(grow++, JLabel("Registers secondlife://, sl://, and hop:// under your Windows user account (HKCU\\Software\\Classes) with no administrator rights required. Clicking a browser link forwards it to this window; in-session teleports always ask for confirmation first."))
+
         val settingsTab = JPanel(BorderLayout())
         settingsTab.add(settingsForm, BorderLayout.NORTH)
         tabs.addTab("Settings", settingsTab)
@@ -4094,6 +4244,7 @@ class SessionWindow(
         frame.defaultCloseOperation = JFrame.DO_NOTHING_ON_CLOSE
         frame.addWindowListener(object : java.awt.event.WindowAdapter() {
             override fun windowClosing(e: java.awt.event.WindowEvent) {
+                PcActiveSlurlRouter.detachSession(this@SessionWindow)
                 minimapTimer?.stop()
                 gameControlBridge?.stop()
                 // O2: floating dialogs die with the frame.
@@ -4143,6 +4294,7 @@ class SessionWindow(
             })
         }
         frame.isVisible = true
+        PcActiveSlurlRouter.attachSession(this)
         // The listener fires on layout once visible; push the first
         // real size explicitly so the first paint is already correct.
         if (dockedWindow != null) {
@@ -4678,7 +4830,63 @@ class SessionWindow(
      * passes the profile to preselect there — the user still types
      * the password, the bridge stores none).
      */
+    private fun refreshProtocolStatus(overrideMessage: String? = null) {
+        val report = PcProtocolRegistrar.inspectStatus()
+        protocolStatusLabel.text = if (overrideMessage != null) {
+            "Status: ${report.summaryLine()} ($overrideMessage)"
+        } else {
+            "Status: ${report.summaryLine()}"
+        }
+        protocolRegisterButton.isEnabled = report.supportedOnOs
+        protocolUnregisterButton.isEnabled = report.supportedOnOs
+    }
+
+    /**
+     * Handles an external SLurl forwarded to this active session over loopback
+     * IPC. Raises the window and ALWAYS shows a confirmation dialog before
+     * calling `session.teleport` (`winui/mirror74-windows-followup.md:L92-L105`).
+     */
+    fun receiveExternalSlurl(rawUrl: String) {
+        val dest = PcSlurlParser.parseUrl(rawUrl)
+        if (dest == null) {
+            AppLog.info("slurl: rejected malformed external URI in active session")
+            return
+        }
+        raiseFrameToFront(frame)
+        val prompt = buildExternalTeleportPrompt(dest, gridKey)
+        val choice = JOptionPane.showOptionDialog(
+            frame,
+            prompt.message,
+            prompt.title,
+            JOptionPane.OK_CANCEL_OPTION,
+            if (prompt.hasGridMismatch) JOptionPane.WARNING_MESSAGE else JOptionPane.QUESTION_MESSAGE,
+            null,
+            arrayOf("Teleport", "Cancel"),
+            "Cancel",
+        )
+        if (choice != 0) {
+            AppLog.info("slurl: user cancelled external teleport to ${dest.toDisplayLabel()}")
+            return
+        }
+        BugReports.recordBreadcrumb("slurl", "Confirmed external teleport: ${dest.toDisplayLabel()}")
+        statusLabel.text = "Teleporting to ${dest.toDisplayLabel()}…"
+        appScope.launch {
+            try {
+                session.teleport(dest.region, dest.x.toFloat(), dest.y.toFloat(), dest.z.toFloat())
+                SwingUtilities.invokeLater {
+                    statusLabel.text = "Teleporting to ${dest.toDisplayLabel()}."
+                }
+            } catch (e: Exception) {
+                AppLog.error("slurl teleport to ${dest.toDisplayLabel()} failed", e)
+                SwingUtilities.invokeLater {
+                    statusLabel.text = "Teleport failed: ${e.message ?: e.javaClass.simpleName}"
+                }
+            }
+        }
+    }
+
     private fun logoutToLogin(preselect: PcLoginProfile? = null) {
+        PcActiveSlurlRouter.detachSession(this)
         logoutButton.isEnabled = false
         sayButton.isEnabled = false
         statusLabel.text = "Logging out…"
