@@ -32,8 +32,15 @@ import app.linkpoint.core.tools.Ics
 import app.linkpoint.core.voice.VoiceController
 import app.linkpoint.core.voice.VoiceEngine
 import app.linkpoint.pc.layout.LpLayoutModel
+import app.linkpoint.pc.layout.LpPanelCategory
 import app.linkpoint.pc.layout.LpViewport
+import app.linkpoint.pc.layout.swing.PcCategorizedTabs
+import app.linkpoint.pc.layout.swing.PcCommandPaletteDialog
 import app.linkpoint.pc.layout.swing.PcDockedSessionWindow
+import app.linkpoint.pc.layout.swing.PcExitGuard
+import app.linkpoint.pc.layout.swing.PcSessionMenuBar
+import app.linkpoint.pc.layout.swing.PcSessionShellActions
+import app.linkpoint.pc.layout.swing.PcSessionShortcuts
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Dimension
@@ -1459,7 +1466,10 @@ class SessionWindow(
     // presence settings dialog.
     private val presenceButton = JButton("● Online")
     private val logoutButton = JButton("Log out")
-    private val tabs = JTabbedPane()
+    private val tabs = JTabbedPane(JTabbedPane.TOP, JTabbedPane.SCROLL_TAB_LAYOUT)
+    private var categorizedTabs: PcCategorizedTabs? = null
+    private var sessionMenuBar: PcSessionMenuBar? = null
+    private val confirmSessionExitBox = JCheckBox("Ask for confirmation before closing or logging out while connected")
 
     // Text styles for the chat panes. C1 (Android 1440e2c4 parity, G-T2):
     // these are functions of the CURRENT theme, not fixed values — the old
@@ -2131,7 +2141,6 @@ class SessionWindow(
         val localTab = JPanel(BorderLayout())
         localTab.add(JScrollPane(localChatPane), BorderLayout.CENTER)
         localTab.add(sayRow, BorderLayout.SOUTH)
-        tabs.addTab("Local chat", localTab)
 
         // ---- IM tab ----------------------------------------------------------
         conversationList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -2189,7 +2198,6 @@ class SessionWindow(
         // U-56: the Scenegate Communicate trim — Messages is hidden in
         // Simplified mode, shown in Extended. The panel is still built
         // (same cost as today); only the tab is omitted.
-        if (session.viewerMode.value.mode == ViewerMode.Extended) tabs.addTab("Messages", imTab)
 
         // ---- Friends tab ------------------------------------------------------
         friendsList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -2224,7 +2232,6 @@ class SessionWindow(
         friendsTab.add(JScrollPane(friendsList), BorderLayout.CENTER)
         friendsTab.add(friendsSouth, BorderLayout.SOUTH)
         // U-56: the Scenegate Communicate trim — Friends is hidden in Simplified mode, shown in Extended.
-        if (session.viewerMode.value.mode == ViewerMode.Extended) tabs.addTab("Friends", friendsTab)
 
         // ---- Nearby tab --------------------------------------------------------
         nearbyList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -2268,7 +2275,6 @@ class SessionWindow(
         nearbyTab.add(nearbyNorthStack, BorderLayout.NORTH)
         nearbyTab.add(JScrollPane(nearbyList), BorderLayout.CENTER)
         nearbyTab.add(nearbyActions, BorderLayout.SOUTH)
-        tabs.addTab("Nearby", nearbyTab)
 
         // ---- Map tab (U-79, mirror cycle 44) ------------------------------------
         // The live minimap strip (300×300, D-U79-1) + the one waypoint slot
@@ -2284,7 +2290,6 @@ class SessionWindow(
         ) { msg -> statusLabel.text = msg }
         minimapPanel = minimap
         minimap.cameraYawProvider = { view3d?.camera?.yaw }
-        tabs.addTab("Map", minimap)
 
         // ---- Offers tab ---------------------------------------------------------
         offersList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -2315,8 +2320,6 @@ class SessionWindow(
         val offersTab = JPanel(BorderLayout())
         offersTab.add(offersSplit, BorderLayout.CENTER)
         offersTab.add(offerButtons, BorderLayout.SOUTH)
-        tabs.addTab("Offers", offersTab)
-        offersTabIndex = tabs.indexOfTab("Offers")
 
         // ---- Groups tab -----------------------------------------------------------
         groupsList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -2416,14 +2419,12 @@ class SessionWindow(
         val groupsTab = JPanel(BorderLayout())
         groupsTab.add(groupsSplit, BorderLayout.CENTER)
         // U-56: the Scenegate Communicate trim — Groups is hidden in Simplified mode, shown in Extended.
-        if (session.viewerMode.value.mode == ViewerMode.Extended) tabs.addTab("Groups", groupsTab)
 
         // ---- Transactions tab -------------------------------------------------------
         transactionsList.selectionMode = ListSelectionModel.SINGLE_SELECTION
         val transactionsTab = JPanel(BorderLayout())
         transactionsTab.add(JScrollPane(transactionsList), BorderLayout.CENTER)
         transactionsTab.add(transactionsTotalsLabel, BorderLayout.SOUTH)
-        tabs.addTab("Transactions", transactionsTab)
 
         // ---- Mute tab -----------------------------------------------------------------
         muteList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -2455,12 +2456,10 @@ class SessionWindow(
         val muteTab = JPanel(BorderLayout())
         muteTab.add(JScrollPane(muteList), BorderLayout.CENTER)
         muteTab.add(muteSouth, BorderLayout.SOUTH)
-        tabs.addTab("Mute", muteTab)
 
         // ---- Inventory tab ------------------------------------------------------------
         val inventory = InventoryPanel(session, http) { msg -> statusLabel.text = msg }
         inventoryPanel = inventory
-        tabs.addTab("Inventory", inventory)
 
         // ---- Search / Profile / Area search tabs (U-25 / U-26 / U-51) ------------------
         // Profile is built first: the Search tab's "View profile" hands the
@@ -2477,13 +2476,9 @@ class SessionWindow(
             profile.showProfile(id)
             // O2: in docked mode the Profile panel is raised instead of
             // selecting the (unshown) tab.
-            if (dockedWindow != null) dockedWindow?.raisePanel("profile")
-            else if (profileTabIndex >= 0) tabs.selectedIndex = profileTabIndex
+            selectSessionPanel("profile")
         }
         searchPanel = search
-        tabs.addTab("Search", search)
-        tabs.addTab("Profile", profile)
-        profileTabIndex = tabs.indexOfTab("Profile")
         val areaSearch = AreaSearchPanel(
             session,
             { msg -> statusLabel.text = msg },
@@ -2519,7 +2514,6 @@ class SessionWindow(
             },
         )
         areaSearchPanel = areaSearch
-        tabs.addTab("Area search", areaSearch)
         // ---- Asset Blacklist manager (U-51) -----------------------------------------
         // The permanent half of the hiding pair, per account (the core owns
         // the set + line format; this tab owns the file). The WinUI 3
@@ -2530,7 +2524,6 @@ class SessionWindow(
             session, gridKey, blacklistAccount.username,
         ) { msg -> statusLabel.text = msg }
         assetBlacklistPanel = assetBlacklist
-        tabs.addTab("Blacklist", assetBlacklist)
         // ---- Animation Override manager (U-52) --------------------------------------
         // The bridge side of Firestorm's built-in multi-track AO: the
         // session-surface wiring (enable/select/cycle/reassert) + the
@@ -2544,7 +2537,6 @@ class SessionWindow(
             session, gridKey, aoAccount.username,
         ) { msg -> statusLabel.text = msg }
         animationOverridePanel = animationOverride
-        tabs.addTab("Animation override", animationOverride)
         // ---- Client-side AO tab (mirror cycle 339 — D261 as landed
         // on Android in a60b1d1c) -------------------------------------
         // The bridge side of Android's WorldAoDrawer + ViewerHost AO
@@ -2558,7 +2550,6 @@ class SessionWindow(
         // engine for the session (PcAoHost), so the two never fight
         // over AgentAnimation toggles. The WinUI 3 native shell has
         // no AO home yet — this tab is the parity reference for it.
-        val aoAccount = AppConfig.load()
         val aoSlug = languagePreferenceSlug(gridKey, aoAccount.username)
         val clientAoHost = PcAoHost(session, aoSlug) { runtime ->
             view3d?.setAoChipLabel(if (runtime.enabled) "AO · ${runtime.detectedSlot.shortLabel}" else "AO")
@@ -2584,7 +2575,6 @@ class SessionWindow(
             },
         ) { msg -> statusLabel.text = msg }
         pcAoPanel = clientAo
-        tabs.addTab("AO — client-side", clientAo)
         // ---- Chat logs (mirror cycle 340 — ChatLogStore, a60b1d1c) --------------------
         // The bridge side of Android's PresenceAndLogsUi logs sheet +
         // ViewerHost append wiring: the host records the session's
@@ -2616,7 +2606,6 @@ class SessionWindow(
             onEnabledChanged = { on -> AppConfig.load().copy(chatLogsEnabled = on).save() },
         )
         pcChatLogPanel = chatLogs
-        tabs.addTab("Chat Logs", chatLogs)
         // ---- Presence (mirror cycle 343 — PresenceAndLogsUi, a60b1d1c) --------------------
         // The bridge side of Android's PresenceStatusChip +
         // AltAccountSwitcherDialog + PresenceSettingsDialog: the host
@@ -2688,12 +2677,10 @@ class SessionWindow(
             session, gridKey, poserAccount.username,
         ) { msg -> statusLabel.text = msg }
         poserPanel = poser
-        tabs.addTab("Poser", poser)
         val photoTools = PhotoToolsPanel(
             session, gridKey, poserAccount.username,
         ) { msg -> statusLabel.text = msg }
         photoToolsPanel = photoTools
-        tabs.addTab("Photo tools", photoTools)
 
         // ---- Material editor tab (mirror cycle 60, Phase 4 shell) -----------
         // The bridge side of the trunk's live material editor (LLMaterialEditor):
@@ -2702,7 +2689,6 @@ class SessionWindow(
         // button). The WinUI 3 shell half is a follow-up spec note only
         // (winui/mirror60-windows-followup.md).
         val materialEditor = MaterialEditorPanel(session, appScope) { msg -> statusLabel.text = msg }
-        tabs.addTab("Material editor", materialEditor)
 
         // ---- Asset Upload tab (mirror cycle 121, asset-upload workflow) ----
         // The bridge side of the trunk's Local Asset Upload Studio
@@ -2714,7 +2700,6 @@ class SessionWindow(
         // (initialFolderId null → kind default folders). The WinUI 3 shell
         // half is the M3 follow-up; the live upload leg is Joe-gated.
         val assetUpload = PcAssetUploadPanel(UnavailablePcAssetUploadSession, appScope, cacheManager.gltfAssets) { msg -> statusLabel.text = msg }
-        tabs.addTab("Asset Upload", assetUpload)
 
         // ---- Settings tab: animesh (U-58) ---------------------------------------------
         // The bridge app's first Settings tab section. The login form has
@@ -3548,6 +3533,13 @@ class SessionWindow(
         srow(grow++, dockedLayoutApplyButton)
         srow(grow++, dockedLayoutStatusLabel)
 
+        srow(grow++, JLabel("Session exit guard:"))
+        confirmSessionExitBox.isSelected = AppConfig.load().confirmSessionExit
+        confirmSessionExitBox.addActionListener {
+            setConfirmSessionExit(confirmSessionExitBox.isSelected)
+        }
+        srow(grow++, confirmSessionExitBox)
+
         gamepadApplyButton.addActionListener { applyGamepadSettingsFromUi() }
         textScaleBox.addActionListener { applyAccessibilitySettingsFromUi() }
         colourblindBox.addActionListener { applyAccessibilitySettingsFromUi() }
@@ -3588,7 +3580,6 @@ class SessionWindow(
 
         val settingsTab = JPanel(BorderLayout())
         settingsTab.add(settingsForm, BorderLayout.NORTH)
-        tabs.addTab("Settings", settingsTab)
 
         // ---- Automation tab: the /lua console (U-59) --------------------------------
         // The bridge app's console home. The WinUI 3 shell has no console
@@ -3597,7 +3588,6 @@ class SessionWindow(
         // later; no second console is built here.
         val macroConsole = MacroConsolePanel(session, appScope) { msg -> statusLabel.text = msg }
         macroConsolePanel = macroConsole
-        tabs.addTab("Automation", macroConsole)
 
         // ---- Text mode tab: the U-60 verb UI ------------------------------------
         // The bridge app's text-mode panel (touch/grab, landmarks,
@@ -3606,7 +3596,6 @@ class SessionWindow(
         // this panel is the parity reference, not a second text shell.
         val textMode = TextModePanel(session, appScope) { msg -> statusLabel.text = msg }
         textModePanel = textMode
-        tabs.addTab("Text mode", textMode)
 
         // ---- 3D view tab ------------------------------------------------------------
         // Guarded (M5.1): constructing the panel creates its LWJGL canvas,
@@ -3657,13 +3646,7 @@ class SessionWindow(
             // raises the AO panel (docked: raisePanel; tabbed: select
             // the tab), and the joystick dispatch + 1 s ticker feed
             // the host's locomotion evaluate.
-            panel3d.onAoChipClick = {
-                if (dockedWindow != null) dockedWindow?.raisePanel("ao_client")
-                else {
-                    val idx = tabs.indexOfTab("AO — client-side")
-                    if (idx >= 0) tabs.selectedIndex = idx
-                }
-            }
+            panel3d.onAoChipClick = { selectSessionPanel("ao_client") }
             panel3d.onAoEvaluate = { locomotion -> pcAoHost?.evaluate(locomotion, System.currentTimeMillis()) }
             // Quick-Prefs drawer (mirror cycle 344 — Android's
             // QuickPrefsDrawer, a60b1d1c blob ace465e8): the toolbar
@@ -3734,13 +3717,7 @@ class SessionWindow(
             }
             val quickPrefs = PcQuickPrefsPanel(quickPrefsHost) { msg -> statusLabel.text = msg }
             pcQuickPrefsPanel = quickPrefs
-            panel3d.onQuickPrefsChipClick = {
-                if (dockedWindow != null) dockedWindow?.raisePanel("quick_prefs")
-                else {
-                    val idx = tabs.indexOfTab("Quick-Prefs")
-                    if (idx >= 0) tabs.selectedIndex = idx
-                }
-            }
+            panel3d.onQuickPrefsChipClick = { selectSessionPanel("quick_prefs") }
             // Mirror cycle 347, W5/W8 (WorldScreen chrome): the
             // Voice chip raises the Voice panel and the Tools chip's
             // menu entries raise their tabs — the same docked /
@@ -3748,20 +3725,11 @@ class SessionWindow(
             // through the W8 mount table (PcWorldDrawerMounts /
             // PcWorldToolsMenu). The Cam cluster's hover chip reads
             // the Quick-Prefs hover value through this provider.
-            panel3d.onVoiceChipClick = {
-                if (dockedWindow != null) dockedWindow?.raisePanel("voice")
-                else {
-                    val idx = tabs.indexOfTab("Voice")
-                    if (idx >= 0) tabs.selectedIndex = idx
-                }
-            }
+            panel3d.onVoiceChipClick = { selectSessionPanel("voice") }
             panel3d.onToolsMenuEntry = { entry ->
-                val registryId = entry.dockedRegistryId ?: return@onToolsMenuEntry
-                val title = entry.tabTitle ?: return@onToolsMenuEntry
-                if (dockedWindow != null) dockedWindow?.raisePanel(registryId)
-                else {
-                    val idx = tabs.indexOfTab(title)
-                    if (idx >= 0) tabs.selectedIndex = idx
+                val registryId = entry.dockedRegistryId
+                if (registryId != null) {
+                    selectSessionPanel(registryId)
                 }
             }
             panel3d.hoverHeightMetersProvider = { pcQuickPrefsPanel?.currentHoverHeightMeters() ?: 0f }
@@ -3775,14 +3743,7 @@ class SessionWindow(
                 account.copy(movementControlStyleKey = style.name).save()
                 view3d?.applyMovementSettings(style, account.toJoystickHorizontalMode())
             }
-            tabs.addTab("Quick-Prefs", quickPrefs)
-            tabs.addTab("3D view", panel3d)
             panel3d.start()
-        } else {
-            tabs.addTab(
-                "3D view",
-                JLabel("The 3D view could not start on this machine — see linkpoint-pc.log next to the app. Everything else works."),
-            )
         }
 
         // ---- Camera tab: U-61 preset picker + LEAP read-out -----------------
@@ -3797,7 +3758,6 @@ class SessionWindow(
             session,
             onCameraApplied = { state -> view3d?.applyCameraState(state) },
         ) { msg -> statusLabel.text = msg }
-        tabs.addTab("Camera", cameraPanel)
 
         // ---- Sound (M4 Phase A): the core's SoundScene over the app's backend ---------
         val prefs = AppConfig.load()
@@ -3833,7 +3793,6 @@ class SessionWindow(
             voiceEngine?.applyDeviceChoices()
         }
         voicePanel = voice
-        tabs.addTab("Voice", voice)
 
         // ---- O4 new-code panels (pass 3) ------------------------------------------
         // The eight panels that had no docked presence: built once here
@@ -3908,25 +3867,27 @@ class SessionWindow(
             )
         }
 
-        // ---- Docked session window (O2) ------------------------------------------
-        // When the layout.docked.enabled flag is on, the already-built
-        // tab components are handed to PcDockedSessionWindow as builders
-        // (re-parented, never rebuilt) and its dockedRoot replaces the
-        // tab strip as CENTER. `tabs` stays populated-but-unshown, so
-        // tabs.selectedIndex / setTitleAt / indexOfTab keep operating
-        // (and the dock-aware call sites below raise panels instead).
-        // The flag is read once, here, at session-window build time.
-        // Viewer-mode gating follows the tabbed window: in Basic mode
-        // Messages/Friends/Groups are not offered — chat.im has no
-        // builder (the adapter shows its honest not-available label),
-        // and Friends/Groups are closed in the initial state.
+        val noticesTabPanel = PcInfoPanel {
+            val summaries = (0 until noticesModel.size()).map { noticeSummaryLine(noticesModel.getElementAt(it)) }
+            noticesPanelLines(summaries)
+        }
+
+        // ---- Docked vs Categorized Tabbed session shell ---------------------------
+        val extendedMode = session.viewerMode.value.mode == ViewerMode.Extended
+        val panel3dFallback = {
+            panel3d ?: JLabel("The 3D view could not start on this machine — see linkpoint-pc.log next to the app. Everything else works.")
+        }
+        val quickPrefsFallback = {
+            pcQuickPrefsPanel ?: JLabel("Quick-Prefs unavailable — the 3D view could not start.")
+        }
         if (AppConfig.load().dockedLayoutEnabled) {
             val builders = mutableMapOf<String, () -> javax.swing.JComponent>(
                 // The 3D guard's fallback, verbatim: a null panel3d is
                 // the same "could not start" note the tabbed window
                 // shows (M5.1), not the adapter's generic placeholder.
-                "world_3d" to { panel3d ?: JLabel("The 3D view could not start on this machine — see linkpoint-pc.log next to the app. Everything else works.") },
+                "world_3d" to panel3dFallback,
                 "chat" to { localTab },
+                "chat_logs" to { chatLogs },
                 "friends" to { friendsTab },
                 "radar" to { nearbyTab },
                 "map" to { minimap },
@@ -3941,14 +3902,7 @@ class SessionWindow(
                 "blacklist" to { assetBlacklist },
                 "animation_override" to { animationOverride },
                 "ao_client" to { clientAo },
-                // Mirror cycle 344: the Quick-Prefs drawer. The panel
-                // is built in the 3D-view block above (it needs the
-                // live orbit camera); if the 3D view never started,
-                // the docked entry degrades to a note instead of
-                // crashing the docked window build.
-                "quick_prefs" to {
-                    pcQuickPrefsPanel ?: JLabel("Quick-Prefs unavailable — the 3D view could not start.")
-                },
+                "quick_prefs" to quickPrefsFallback,
                 "poser" to { poser },
                 "photo_tools" to { photoTools },
                 "material_editor" to { materialEditor },
@@ -3969,36 +3923,15 @@ class SessionWindow(
                 "offline_grid" to { offlineGridPanel },
                 "grid_console" to { gridConsolePanel },
             )
-            if (session.viewerMode.value.mode == ViewerMode.Extended) {
+            if (extendedMode) {
                 builders["chat.im"] = { imTab }
             }
-            val titles = mapOf(
-                "world_3d" to "3D view", "chat" to "Local chat",
-                "chat.im" to "Messages", "friends" to "Friends",
-                "radar" to "Nearby", "map" to "Map", "offers" to "Offers",
-                "groups" to "Groups", "transactions" to "Transactions",
-                "mute_list" to "Mute", "inventory" to "Inventory",
-                "search" to "Search", "profile" to "Profile",
-                "area_search" to "Area search", "blacklist" to "Blacklist",
-                "animation_override" to "Animation override", "poser" to "Poser",
-                "ao_client" to "AO — client-side",
-                "quick_prefs" to "Quick-Prefs",
-                "photo_tools" to "Photo tools",
-                "material_editor" to "Material editor",
-                "asset_upload" to "Asset Upload", "settings" to "Settings",
-                "automation" to "Automation", "text_mode" to "Text mode",
-                "camera" to "Camera", "voice" to "Voice",
-                "notices" to "Notices", "teleport" to "Teleport",
-                "cache" to "Cache", "diagnostics" to "Diagnostics",
-                "objects" to "Objects", "parcel" to "Parcel",
-                "outfits" to "Outfits", "offline_grid" to "Offline Grid",
-                "grid_console" to "Grid Console",
-            )
+            val titles = LpLayoutModel.PANEL_CATALOG.associate { it.id to it.title }
             var initialState = PcDockedSessionWindow.loadLayoutState(
                 AppConfig.load().layoutKey,
                 LpViewport(880, 560),
             )
-            if (session.viewerMode.value.mode != ViewerMode.Extended) {
+            if (!extendedMode) {
                 initialState = LpLayoutModel.closePanel(initialState, "friends")
                     .let { LpLayoutModel.closePanel(it, "groups") }
             }
@@ -4009,27 +3942,62 @@ class SessionWindow(
                 titles = titles,
                 onStateChange = { PcDockedSessionWindow.saveLayoutState(it) },
                 onRaiseGroups = { dockedWindow?.raisePanel("groups") },
+                extendedMode = extendedMode,
             )
+        } else {
+            val catTabs = PcCategorizedTabs(tabs)
+            val tabbedComponents = mapOf<String, javax.swing.JComponent>(
+                "world_3d" to panel3dFallback(),
+                "radar" to nearbyTab,
+                "map" to minimap,
+                "teleport" to teleportPanelComp,
+                "parcel" to parcelPanel,
+                "objects" to objectsPanel,
+                "search" to search,
+                "area_search" to areaSearch,
+                "camera" to cameraPanel,
+                "photo_tools" to photoTools,
+                "chat" to localTab,
+                "chat.im" to imTab,
+                "chat_logs" to chatLogs,
+                "voice" to voice,
+                "offers" to offersTab,
+                "notices" to noticesTabPanel,
+                "friends" to friendsTab,
+                "groups" to groupsTab,
+                "profile" to profile,
+                "mute_list" to muteTab,
+                "transactions" to transactionsTab,
+                "inventory" to inventory,
+                "outfits" to outfitsPanel,
+                "animation_override" to animationOverride,
+                "ao_client" to clientAo,
+                "poser" to poser,
+                "quick_prefs" to quickPrefsFallback(),
+                "material_editor" to materialEditor,
+                "asset_upload" to assetUpload,
+                "blacklist" to assetBlacklist,
+                "automation" to macroConsole,
+                "settings" to settingsTab,
+                "cache" to cachePanelComp,
+                "diagnostics" to diagnosticsPanel,
+                "offline_grid" to offlineGridPanel,
+                "grid_console" to gridConsolePanel,
+                "text_mode" to textMode,
+            )
+            for (entry in LpLayoutModel.catalogForMode(extendedMode)) {
+                val comp = tabbedComponents[entry.id] ?: continue
+                catTabs.addPanel(entry.id, comp, entry.title)
+            }
+            categorizedTabs = catTabs
         }
 
         // ---- Frame -----------------------------------------------------------------
         val headerButtons = JPanel(FlowLayout(FlowLayout.RIGHT))
-        headerButtons.add(refreshBalanceButton)
-        headerButtons.add(paymentsButton)
-        headerButtons.add(checkUpdatesButton)
-        headerButtons.add(updateStatusLabel)
-        headerButtons.add(sendBugReportButton)
-        headerButtons.add(diagnosticsButton)
-        // U-66 Director (mirror cycle 33): the DIRECTOR button in the
-        // session window's header action row (spec §1 — beside CAMERA
-        // and LIGHTS in WinUI; the bridge has no CAMERA/LIGHTS header
-        // buttons — Camera is a tab — so DIRECTOR sits here with the
-        // other header actions). Opens the DIRECTOR floater + timeline
-        // strip; live on the session window only.
-        headerButtons.add(directorButton)
-        // O2: the ZEN toggle lives beside DIRECTOR, docked mode only.
+        // O2: the ZEN toggle and layout pack quick-switcher live in docked mode.
         if (dockedWindow != null) {
             val zenButton = JButton("ZEN")
+            zenButton.toolTipText = "Toggle Zen mode (F11)"
             zenButton.addActionListener {
                 dockedWindow?.let { it.toggleZen(); it.applyZenToFrame() }
             }
@@ -4057,6 +4025,53 @@ class SessionWindow(
         val header = JPanel(BorderLayout())
         header.add(headerLabel, BorderLayout.WEST)
         header.add(headerButtons, BorderLayout.EAST)
+
+        val shellActions = PcSessionShellActions(
+            onOpenCommandPalette = { openCommandPalette(extendedMode) },
+            onSelectPanel = { id -> selectSessionPanel(id) },
+            onSelectCategory = { cat -> selectSessionCategory(cat, extendedMode) },
+            onToggleZen = {
+                dockedWindow?.let { it.toggleZen(); it.applyZenToFrame() }
+            },
+            onOpenPayments = { openBalanceDialog() },
+            onRefreshBalance = {
+                runSessionAction("Balance refresh requested") { session.refreshBalance() }
+            },
+            onTeleportHome = { session.teleportHome() },
+            onOpenDirector = {
+                val account = AppConfig.load()
+                openDirectorEditor(frame, session, account.gridKey, account.username) { state ->
+                    view3d?.applyCameraState(state)
+                }
+            },
+            onOpenDiagnostics = { showDiagnosticsDialog() },
+            onSendBugReport = { sendManualBugReport() },
+            onCheckUpdates = { updateController.checkManual(frame) },
+            onShowAbout = {
+                JOptionPane.showMessageDialog(
+                    frame,
+                    "Linkpoint PC $LINKPOINT_PC_VERSION\n\n${TpvCompliance.NOT_AFFILIATED_DISCLOSURE}",
+                    "About Linkpoint PC",
+                    JOptionPane.INFORMATION_MESSAGE,
+                )
+            },
+            onLogout = { logoutToLogin() },
+            onExit = { requestCloseWindow() },
+            onToggleConfirmExit = { enabled -> setConfirmSessionExit(enabled) },
+            onSelectLayoutPack = { packKey ->
+                val idx = PcLayoutPacks.ALL.indexOfFirst { it.key == packKey }
+                if (idx >= 0) layoutCombo.selectedIndex = idx
+            },
+        )
+        val menuBarHost = PcSessionMenuBar(
+            extendedMode = extendedMode,
+            dockedMode = dockedWindow != null,
+            initialConfirmExit = AppConfig.load().confirmSessionExit,
+            actions = shellActions,
+        )
+        sessionMenuBar = menuBarHost
+        frame.jMenuBar = menuBarHost.menuBar
+        PcSessionShortcuts.install(frame.rootPane, shellActions)
         // Self-update (mirror cycle 76, C4 — spec §5.4): wire the
         // inline status line to the controller. Clicking it retries
         // when the last check failed; the Check for Updates button
@@ -4094,26 +4109,7 @@ class SessionWindow(
         frame.defaultCloseOperation = JFrame.DO_NOTHING_ON_CLOSE
         frame.addWindowListener(object : java.awt.event.WindowAdapter() {
             override fun windowClosing(e: java.awt.event.WindowEvent) {
-                minimapTimer?.stop()
-                gameControlBridge?.stop()
-                // O2: floating dialogs die with the frame.
-                dockedWindow?.disposeFloatingDialogs()
-                view3d?.stop()
-                inventoryPanel?.stop()
-                searchPanel?.stop()
-                profilePanel?.stop()
-                areaSearchPanel?.stop()
-                stopAudio()
-                // U-54: save the history archives before logout (see
-                // the logout button — same reason, same order).
-                runCatching {
-                    val account = AppConfig.load()
-                    ChatHistoryArchiveStore.saveAll(session, loginResult.fullName, account.gridKey, account.username)
-                }
-                appScope.launch {
-                    runCatching { session.logout() }
-                    SwingUtilities.invokeLater { kotlin.system.exitProcess(0) }
-                }
+                requestCloseWindow()
             }
         })
         frame.contentPane.layout = BorderLayout()
@@ -4121,7 +4117,10 @@ class SessionWindow(
         // O2: the docked root replaces the tab strip as CENTER when the
         // flag is on; `tabs` stays populated-but-unshown.
         frame.add(dockedWindow?.dockedRoot ?: tabs, BorderLayout.CENTER)
-        frame.add(statusLabel, BorderLayout.SOUTH)
+        val southBar = JPanel(BorderLayout())
+        southBar.add(statusLabel, BorderLayout.CENTER)
+        southBar.add(updateStatusLabel, BorderLayout.EAST)
+        frame.add(southBar, BorderLayout.SOUTH)
         frame.preferredSize = Dimension(880, 560)
         frame.pack()
         frame.setLocationRelativeTo(null)
@@ -4673,12 +4672,88 @@ class SessionWindow(
         logoutButton.addActionListener { logoutToLogin() }
     }
 
+    private fun setConfirmSessionExit(enabled: Boolean) {
+        AppConfig.load().copy(confirmSessionExit = enabled).save()
+        if (confirmSessionExitBox.isSelected != enabled) {
+            confirmSessionExitBox.isSelected = enabled
+        }
+        sessionMenuBar?.confirmExitCheckItem?.let { item ->
+            if (item.isSelected != enabled) item.isSelected = enabled
+        }
+    }
+
+    private fun selectSessionPanel(id: String) {
+        val docked = dockedWindow
+        if (docked != null) {
+            when (id) {
+                "chat" -> docked.showChatMode("chat")
+                "chat.im" -> docked.showChatMode("chat.im")
+                else -> docked.raisePanel(id)
+            }
+        } else {
+            categorizedTabs?.selectPanel(id)
+        }
+    }
+
+    private fun selectSessionCategory(category: LpPanelCategory, extendedMode: Boolean) {
+        val docked = dockedWindow
+        if (docked != null) {
+            val first = LpLayoutModel.catalogByCategory(extendedMode)[category]?.firstOrNull()
+            if (first != null) selectSessionPanel(first.id)
+        } else {
+            categorizedTabs?.selectCategory(category)
+        }
+    }
+
+    private fun openCommandPalette(extendedMode: Boolean) {
+        PcCommandPaletteDialog(frame, extendedMode) { entry ->
+            selectSessionPanel(entry.id)
+        }.isVisible = true
+    }
+
+    private fun requestCloseWindow() {
+        val connected = session.state.value == ConnectionState.CONNECTED
+        if (PcExitGuard.shouldConfirmSessionExit(connected, AppConfig.load().confirmSessionExit)) {
+            val confirmed = PcExitGuard.confirmSessionExit(frame, "exit Linkpoint PC") {
+                setConfirmSessionExit(false)
+            }
+            if (!confirmed) return
+        }
+        minimapTimer?.stop()
+        gameControlBridge?.stop()
+        // O2: floating dialogs die with the frame.
+        dockedWindow?.disposeFloatingDialogs()
+        view3d?.stop()
+        inventoryPanel?.stop()
+        searchPanel?.stop()
+        profilePanel?.stop()
+        areaSearchPanel?.stop()
+        stopAudio()
+        // U-54: save the history archives before logout (see
+        // the logout button — same reason, same order).
+        runCatching {
+            val account = AppConfig.load()
+            ChatHistoryArchiveStore.saveAll(session, loginResult.fullName, account.gridKey, account.username)
+        }
+        appScope.launch {
+            runCatching { session.logout() }
+            SwingUtilities.invokeLater { kotlin.system.exitProcess(0) }
+        }
+    }
+
     /**
      * Log out to the login form (mirror cycle 343: the alt switcher
      * passes the profile to preselect there — the user still types
      * the password, the bridge stores none).
      */
     private fun logoutToLogin(preselect: PcLoginProfile? = null) {
+        val connected = session.state.value == ConnectionState.CONNECTED
+        if (PcExitGuard.shouldConfirmSessionExit(connected, AppConfig.load().confirmSessionExit)) {
+            val confirmed = PcExitGuard.confirmSessionExit(frame, "log out") {
+                setConfirmSessionExit(false)
+            }
+            if (!confirmed) return
+        }
         logoutButton.isEnabled = false
         sayButton.isEnabled = false
         statusLabel.text = "Logging out…"
@@ -5166,8 +5241,7 @@ class SessionWindow(
         rebuildConversations()
         // O2: in docked mode the Messages tab is the Chat panel's IM
         // mode, not a tab selection.
-        if (dockedWindow != null) dockedWindow?.showChatMode("chat.im")
-        else tabs.selectedIndex = tabs.indexOfTab("Messages")
+        selectSessionPanel("chat.im")
         imField.requestFocusInWindow()
     }
 
@@ -6249,13 +6323,10 @@ class SessionWindow(
             val idx = (0 until offersModel.size()).firstOrNull { offersModel.getElementAt(it) == selected }
             if (idx != null) offersList.selectedIndex = idx
         }
-        if (offersTabIndex >= 0) {
-            tabs.setTitleAt(offersTabIndex, if (offers.isEmpty()) "Offers" else "Offers (${offers.size})")
-        }
+        val offersTitle = if (offers.isEmpty()) "Offers" else "Offers (${offers.size})"
+        categorizedTabs?.setPanelTitle("offers", offersTitle)
         // O2: the Offers title also updates its floating dialog.
-        dockedWindow?.floatingHandle("offers")?.setTitle(
-            if (offers.isEmpty()) "Offers" else "Offers (${offers.size})",
-        )
+        dockedWindow?.floatingHandle("offers")?.setTitle(offersTitle)
         updateOfferDetail()
     }
 
