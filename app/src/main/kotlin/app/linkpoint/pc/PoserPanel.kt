@@ -158,28 +158,28 @@ class PoserPanel(
     private val onStatus: (String) -> Unit = {},
 ) : JPanel(BorderLayout()) {
 
-    private val groupCombo = JComboBox<String>()
+    private val groupCombo = PcAccessibleControls.accessibleComboBox<String>("Group")
     private val boneListModel = DefaultListModel<String>()
     private val boneList = JList(boneListModel)
     private val currentLabel = JLabel("Select a bone.")
-    private val rotXSpinner = JSpinner(SpinnerNumberModel(0, -180, 180, 5))
-    private val rotYSpinner = JSpinner(SpinnerNumberModel(0, -180, 180, 5))
-    private val rotZSpinner = JSpinner(SpinnerNumberModel(0, -180, 180, 5))
+    private val rotXSpinner = PcAccessibleControls.accessibleSpinner("Rotation, X", SpinnerNumberModel(0, -180, 180, 5))
+    private val rotYSpinner = PcAccessibleControls.accessibleSpinner("Rotation, Y", SpinnerNumberModel(0, -180, 180, 5))
+    private val rotZSpinner = PcAccessibleControls.accessibleSpinner("Rotation, Z", SpinnerNumberModel(0, -180, 180, 5))
     private val zeroBaseBox = JCheckBox("Zero-base (absolute rotation)")
     private val applyRotButton = JButton("Apply rotation")
-    private val posXField = JTextField(6)
-    private val posYField = JTextField(6)
-    private val posZField = JTextField(6)
+    private val posXField = PcAccessibleControls.accessibleTextField("Position delta, X", columns = 6)
+    private val posYField = PcAccessibleControls.accessibleTextField("Position delta, Y", columns = 6)
+    private val posZField = PcAccessibleControls.accessibleTextField("Position delta, Z", columns = 6)
     private val applyPosButton = JButton("Apply position")
     private val clearPosButton = JButton("Clear position")
-    private val scaleXField = JTextField(6)
-    private val scaleYField = JTextField(6)
-    private val scaleZField = JTextField(6)
+    private val scaleXField = PcAccessibleControls.accessibleTextField("Scale delta, X", columns = 6)
+    private val scaleYField = PcAccessibleControls.accessibleTextField("Scale delta, Y", columns = 6)
+    private val scaleZField = PcAccessibleControls.accessibleTextField("Scale delta, Z", columns = 6)
     private val applyScaleButton = JButton("Apply scale")
     private val clearScaleButton = JButton("Clear scale")
     private val clearJointButton = JButton("Clear joint")
-    private val fromCombo = JComboBox<String>()
-    private val toCombo = JComboBox<String>()
+    private val fromCombo = PcAccessibleControls.accessibleComboBox<String>("From bone")
+    private val toCombo = PcAccessibleControls.accessibleComboBox<String>("To bone")
     private val mirrorButton = JButton("Mirror")
     private val cloneButton = JButton("Clone")
     private val swapButton = JButton("Swap")
@@ -187,13 +187,13 @@ class PoserPanel(
     private val redoButton = JButton("Redo")
     private val tposeButton = JButton("T-pose")
     private val captureButton = JButton("Capture motion states")
-    private val poseNameField = JTextField(18)
+    private val poseNameField = PcAccessibleControls.accessibleTextField("Pose", columns = 18)
     private val savePoseButton = JButton("Save pose")
     private val loadPoseButton = JButton("Load pose")
     private val deletePoseButton = JButton("Delete pose")
     private val presetListModel = DefaultListModel<String>()
     private val presetList = JList(presetListModel)
-    private val legacyField = JTextField(36)
+    private val legacyField = PcAccessibleControls.accessibleTextField("Legacy pose animation UUID", columns = 36)
     private val setLegacyButton = JButton("Set pose animation")
     private val clearLegacyButton = JButton("Clear pose animation")
     private val extentsLabel = JLabel("Log in to see posed extents.")
@@ -211,9 +211,7 @@ class PoserPanel(
         presetList.selectionMode = ListSelectionModel.SINGLE_SELECTION
 
         val left = JPanel(BorderLayout())
-        val groupRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        groupRow.add(JLabel("Group:"))
-        groupRow.add(groupCombo)
+        val groupRow = PcAccessibleControls.accessibleFormRow("Group:", groupCombo)
         left.add(groupRow, BorderLayout.NORTH)
         left.add(JScrollPane(boneList), BorderLayout.CENTER)
         add(left, BorderLayout.WEST)
@@ -223,19 +221,37 @@ class PoserPanel(
         editor.add(currentLabel)
         center.add(editor, BorderLayout.NORTH)
         val forms = JPanel(FlowLayout(FlowLayout.LEFT))
-        forms.add(JLabel("Rotation deg X/Y/Z:"))
+        val rotLabel = JLabel("Rotation deg X/Y/Z:")
+        PcAccessibleControls.applyMultiPartLabels(
+            "Rotation",
+            listOf("X" to rotXSpinner, "Y" to rotYSpinner, "Z" to rotZSpinner),
+            groupLabelComponent = rotLabel,
+        )
+        forms.add(rotLabel)
         forms.add(rotXSpinner)
         forms.add(rotYSpinner)
         forms.add(rotZSpinner)
         forms.add(zeroBaseBox)
         forms.add(applyRotButton)
-        forms.add(JLabel("Position delta m X/Y/Z:"))
+        val posLabel = JLabel("Position delta m X/Y/Z:")
+        PcAccessibleControls.applyMultiPartLabels(
+            "Position delta",
+            listOf("X" to posXField, "Y" to posYField, "Z" to posZField),
+            groupLabelComponent = posLabel,
+        )
+        forms.add(posLabel)
         forms.add(posXField)
         forms.add(posYField)
         forms.add(posZField)
         forms.add(applyPosButton)
         forms.add(clearPosButton)
-        forms.add(JLabel("Scale delta X/Y/Z (saved, NOT rendered):"))
+        val scaleLabel = JLabel("Scale delta X/Y/Z (saved, NOT rendered):")
+        PcAccessibleControls.applyMultiPartLabels(
+            "Scale delta",
+            listOf("X" to scaleXField, "Y" to scaleYField, "Z" to scaleZField),
+            groupLabelComponent = scaleLabel,
+        )
+        forms.add(scaleLabel)
         forms.add(scaleXField)
         forms.add(scaleYField)
         forms.add(scaleZField)
@@ -244,9 +260,9 @@ class PoserPanel(
         forms.add(clearJointButton)
         center.add(forms, BorderLayout.CENTER)
         val ops = JPanel(FlowLayout(FlowLayout.LEFT))
-        ops.add(JLabel("From:"))
+        ops.add(PcAccessibleControls.accessibleLabel("From:", fromCombo, "From bone"))
         ops.add(fromCombo)
-        ops.add(JLabel("To:"))
+        ops.add(PcAccessibleControls.accessibleLabel("To:", toCombo, "To bone"))
         ops.add(toCombo)
         ops.add(mirrorButton)
         ops.add(cloneButton)
@@ -259,19 +275,21 @@ class PoserPanel(
         add(center, BorderLayout.CENTER)
 
         val right = JPanel(BorderLayout())
-        val poseRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        poseRow.add(JLabel("Pose:"))
-        poseRow.add(poseNameField)
-        poseRow.add(savePoseButton)
-        poseRow.add(loadPoseButton)
-        poseRow.add(deletePoseButton)
+        val poseRow = PcAccessibleControls.accessibleFormRow(
+            "Pose:",
+            poseNameField,
+            savePoseButton,
+            loadPoseButton,
+            deletePoseButton,
+        )
         right.add(poseRow, BorderLayout.NORTH)
         right.add(JScrollPane(presetList), BorderLayout.CENTER)
-        val legacyRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        legacyRow.add(JLabel("Legacy pose animation UUID:"))
-        legacyRow.add(legacyField)
-        legacyRow.add(setLegacyButton)
-        legacyRow.add(clearLegacyButton)
+        val legacyRow = PcAccessibleControls.accessibleFormRow(
+            "Legacy pose animation UUID:",
+            legacyField,
+            setLegacyButton,
+            clearLegacyButton,
+        )
         val extentsRow = JPanel(FlowLayout(FlowLayout.LEFT))
         extentsRow.add(extentsLabel)
         extentsRow.add(refreshExtentsButton)

@@ -113,7 +113,15 @@ class PcQuickPrefsPanel(
 
     // Hover height (Android slider -0.50..0.50, snap 0.015, Reset > 0.004) — disabled on base.
     private val hoverValueLabel = JLabel("+0.00 m")
-    private val hoverSlider = JSlider(-50, 50, 0).apply { isEnabled = false }
+    private val hoverSlider = PcAccessibleControls.accessibleSlider(
+        label = "Hover Height",
+        value = 0f,
+        min = -50,
+        max = 50,
+        unit = PcSliderValueUnit.METERS,
+        initialSliderValue = 0,
+        valueTransform = { it / 100f },
+    ).apply { isEnabled = false }
     private val hoverResetButton = JButton("Reset 0.00m").apply { isEnabled = false }
 
     // Camera presets (Android testTags quick_prefs_cam_<preset>).
@@ -151,10 +159,12 @@ class PcQuickPrefsPanel(
 
     // Graphics & Performance (Android sliders + toggles).
     private val drawValueLabel = JLabel()
-    private val drawSlider = JSlider(
-        QUICK_DRAW_DISTANCE_MIN_METERS.toInt(),
-        QUICK_DRAW_DISTANCE_MAX_METERS.toInt(),
-        QUICK_DRAW_DISTANCE_MIN_METERS.toInt(),
+    private val drawSlider = PcAccessibleControls.accessibleSlider(
+        label = "Draw Distance",
+        value = QUICK_DRAW_DISTANCE_MIN_METERS,
+        min = QUICK_DRAW_DISTANCE_MIN_METERS.toInt(),
+        max = QUICK_DRAW_DISTANCE_MAX_METERS.toInt(),
+        unit = PcSliderValueUnit.METERS,
     ).apply {
         addChangeListener {
             if (!refreshing && !valueIsAdjusting) {
@@ -166,10 +176,12 @@ class PcQuickPrefsPanel(
         }
     }
     private val complexityValueLabel = JLabel()
-    private val complexitySlider = JSlider(
-        QUICK_MAX_COMPLEXITY_MIN,
-        QUICK_MAX_COMPLEXITY_MAX,
-        QUICK_MAX_COMPLEXITY_DEFAULT,
+    private val complexitySlider = PcAccessibleControls.accessibleSlider(
+        label = "Max Avatar Complexity",
+        value = QUICK_MAX_COMPLEXITY_DEFAULT.toFloat(),
+        min = QUICK_MAX_COMPLEXITY_MIN,
+        max = QUICK_MAX_COMPLEXITY_MAX,
+        unit = PcSliderValueUnit.INTEGER,
     ).apply {
         addChangeListener {
             if (!refreshing && !valueIsAdjusting) {
@@ -258,7 +270,7 @@ class PcQuickPrefsPanel(
 
     private fun hoverRow(): JPanel =
         JPanel(FlowLayout(FlowLayout.LEFT)).apply {
-            add(JLabel("Hover Height · "))
+            add(PcAccessibleControls.accessibleLabel("Hover Height · ", hoverSlider, "Hover Height"))
             add(hoverValueLabel)
             add(hoverSlider)
             add(hoverResetButton)
@@ -274,11 +286,7 @@ class PcQuickPrefsPanel(
         }
 
     private fun sliderRow(label: String, slider: JSlider, valueLabel: JLabel): JPanel =
-        JPanel(FlowLayout(FlowLayout.LEFT)).apply {
-            add(JLabel(label))
-            add(slider)
-            add(valueLabel)
-        }
+        PcAccessibleControls.accessibleFormRow(label, slider, valueLabel)
 
     /**
      * Re-read the host into every control (login load, or after a

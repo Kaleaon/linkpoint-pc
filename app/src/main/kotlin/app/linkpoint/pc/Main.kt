@@ -311,23 +311,23 @@ class LoginWindow(
         { updated -> config = updated; updated.save() },
     )
     private val frame = JFrame("Linkpoint — Log in")
-    private val usernameField = JTextField(24)
-    private val passwordField = JPasswordField(24)
-    private val gridCombo = JComboBox((PICKER_GRIDS.map { it.label } + CUSTOM_LABEL).toTypedArray())
-    private val customUrlField = JTextField(24)
+    private val usernameField = PcAccessibleControls.accessibleTextField("Avatar name", columns = 24)
+    private val passwordField = PcAccessibleControls.accessiblePasswordField("Password", columns = 24)
+    private val gridCombo = PcAccessibleControls.accessibleComboBox("Grid", (PICKER_GRIDS.map { it.label } + CUSTOM_LABEL).toTypedArray())
+    private val customUrlField = PcAccessibleControls.accessibleTextField("Custom URI", columns = 24)
     // Mirror cycle 74 — the start-location control (the cycle-1 defect,
     // fixed): Last / Home / Custom region or SLurl. The custom field
     // takes a region name, `Region/x/y/z`, or a full SLurl and is
     // validated through PcSlurlParser before any login is attempted.
-    private val startCombo = JComboBox(START_MODE_LABELS)
-    private val customStartField = JTextField(24)
+    private val startCombo = PcAccessibleControls.accessibleComboBox("Start location", START_MODE_LABELS)
+    private val customStartField = PcAccessibleControls.accessibleTextField("Custom start", columns = 24)
     // O3 login screen spec §3: saved profiles — a dropdown above the
     // avatar-name row ("-- Custom Profile --" first, then one entry
     // per saved profile) + SAVE PROFILE + REMOVE. Selecting a profile
     // fills name/grid/start — never the password (there is none
     // stored). SAVE PROFILE stores the form's current name + grid +
     // start; REMOVE deletes the selected profile.
-    private val profileCombo = JComboBox<String>()
+    private val profileCombo = PcAccessibleControls.accessibleComboBox<String>("Saved profile")
     private val saveProfileButton = JButton("Save profile")
     private val removeProfileButton = JButton("Remove")
     // Mirror cycle 345 (a60b1d1c login remainder — Android's chip
@@ -430,17 +430,16 @@ class LoginWindow(
             loginGeometry.panelGapDp / 2, loginPack.spacingUnit,
         )
         val form = JPanel(GridBagLayout())
-        fun row(y: Int, label: String, field: JComponent): JLabel {
-            val c = GridBagConstraints()
-            c.insets = rowInsets; c.anchor = GridBagConstraints.WEST
-            val jLabel = JLabel(PcTheme.headerText(label))
-            c.gridx = 0; c.gridy = y; form.add(jLabel, c)
-            c.gridx = 1; c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1.0; form.add(field, c)
-            // Mirror cycle 90 (PR #12 SC 3.3.2): the label names the
-            // field — one focus stop per control, label + field merged.
-            PcAccessibleControls.applyLabelFor(jLabel, field)
-            return jLabel
-        }
+        fun row(y: Int, label: String, field: JComponent, labelTarget: JComponent = field): JLabel =
+            PcAccessibleControls.accessibleFormRow(
+                container = form,
+                row = y,
+                labelText = label,
+                field = field,
+                insets = rowInsets,
+                labelTarget = labelTarget,
+                displayLabelText = PcTheme.headerText(label),
+            )
         // O3 spec §3: saved profiles sit above the avatar-name row
         // (Login.jsx order). The combo's first entry is the neutral
         // "-- Custom Profile --"; selecting a saved entry fills the
@@ -474,7 +473,7 @@ class LoginWindow(
         syncProfileComboToForm()
         saveProfileButton.addActionListener { saveProfileFromForm() }
         removeProfileButton.addActionListener { removeSelectedProfile() }
-        row(0, "Saved profile", profileRow)
+        row(0, "Saved profile", profileRow, labelTarget = profileCombo)
         row(1, "Avatar name", usernameField)
         row(2, "Password", passwordField)
         // U-64: the LINKS row sits below PASSWORD, above the grid picker
@@ -1519,7 +1518,7 @@ class SessionWindow(
 
     // Local chat tab.
     private val localChatPane = JTextPane()
-    private val sayField = JTextField()
+    private val sayField = PcAccessibleControls.accessibleTextField("Local chat message")
     private val sayButton = JButton("Say")
     // U-65 (mirror cycle 30): the FILTER button (spec §1.1) beside
     // the composer — opens the MESSAGE RULES · OMNIFILTER editor
@@ -1551,9 +1550,9 @@ class SessionWindow(
     private val conversationModel = DefaultListModel<ConversationSummary>()
     private val conversationList = JList(conversationModel)
     private val imTranscript = JTextPane()
-    private val imField = JTextField()
+    private val imField = PcAccessibleControls.accessibleTextField("Instant message")
     private val imSendButton = JButton("Send IM")
-    private val newImField = JTextField()
+    private val newImField = PcAccessibleControls.accessibleTextField("Avatar UUID")
     private val newImButton = JButton("Open")
     private val imTypingLabel = JLabel(" ")
     private var typingSignalled = false
@@ -1568,8 +1567,8 @@ class SessionWindow(
     private val friendTeleportButton = JButton("Offer teleport")
     private val friendPayButton = JButton("Pay L$…")
     private val friendRemoveButton = JButton("Remove friend")
-    private val friendUuidField = JTextField()
-    private val friendMessageField = JTextField("Would you like to be my friend?")
+    private val friendUuidField = PcAccessibleControls.accessibleTextField("Avatar UUID")
+    private val friendMessageField = PcAccessibleControls.accessibleTextField("Message", "Would you like to be my friend?")
     private val friendRequestButton = JButton("Send friend request")
 
     // Nearby tab.
@@ -1596,7 +1595,7 @@ class SessionWindow(
     private val groupsModel = DefaultListModel<GroupInfo>()
     private val groupsList = JList(groupsModel)
     private val groupTranscript = JTextPane()
-    private val groupChatField = JTextField()
+    private val groupChatField = PcAccessibleControls.accessibleTextField("Group chat message")
     private val groupChatSendButton = JButton("Send")
     private val groupOpenButton = JButton("Open chat")
     private val groupLeaveButton = JButton("Leave chat")
@@ -1647,9 +1646,9 @@ class SessionWindow(
     // Mute tab (U-15): the core's mute list, with add/unmute.
     private val muteModel = DefaultListModel<app.linkpoint.core.mute.MuteEntry>()
     private val muteList = JList(muteModel)
-    private val muteUuidField = JTextField()
-    private val muteNameField = JTextField()
-    private val muteTypeCombo = JComboBox(arrayOf("Resident", "Object", "Group", "Name"))
+    private val muteUuidField = PcAccessibleControls.accessibleTextField("UUID")
+    private val muteNameField = PcAccessibleControls.accessibleTextField("Name")
+    private val muteTypeCombo = PcAccessibleControls.accessibleComboBox("Kind", arrayOf("Resident", "Object", "Group", "Name"))
     private val muteAddButton = JButton("Mute")
     private val muteRemoveButton = JButton("Unmute selected")
 
@@ -1693,7 +1692,14 @@ class SessionWindow(
     private var soundScene: SoundScene? = null
     private var soundBackend: JavaSoundBackend? = null
     private val soundEnabledBox = JCheckBox("Sound")
-    private val soundVolumeSlider = JSlider(0, 100, 80)
+    private val soundVolumeSlider = PcAccessibleControls.accessibleSlider(
+        "Master volume",
+        0.8f,
+        0,
+        100,
+        PcSliderValueUnit.PERCENT,
+        initialSliderValue = 80,
+    )
     private val soundStatusLabel = JLabel(" ")
 
     // Animesh settings (U-58): the official viewer's AnimatedObjects*
@@ -1701,8 +1707,8 @@ class SessionWindow(
     // session at login. Defaults are the viewer defaults (left-click off,
     // max offset 3.0 m, max size 64.0 m, debug off).
     private val animeshLeftClickBox = JCheckBox("Allow left-click on animated objects")
-    private val animeshOffsetSpinner = JSpinner(SpinnerNumberModel(3.0, 0.5, 30.0, 0.5))
-    private val animeshSizeSpinner = JSpinner(SpinnerNumberModel(64.0, 1.0, 512.0, 1.0))
+    private val animeshOffsetSpinner = PcAccessibleControls.accessibleSpinner("Max visual offset (m)", SpinnerNumberModel(3.0, 0.5, 30.0, 0.5))
+    private val animeshSizeSpinner = PcAccessibleControls.accessibleSpinner("Max bounding-box size (m)", SpinnerNumberModel(64.0, 1.0, 512.0, 1.0))
     private val animeshDebugBox = JCheckBox("Debug animated objects")
     private val animeshApplyButton = JButton("Apply animesh settings")
     private val animeshDefaultsButton = JButton("Reset to viewer defaults")
@@ -1730,12 +1736,12 @@ class SessionWindow(
     // `accessibilitySettings` is the session window's live copy (the
     // chat cue-split reads it); `chatBaseFontSize` is the chat panes'
     // font size before any scaling, captured once.
-    private val textScaleBox = JComboBox<String>()
-    private val colourblindBox = JComboBox<String>()
+    private val textScaleBox = PcAccessibleControls.accessibleComboBox<String>("Text size")
+    private val colourblindBox = PcAccessibleControls.accessibleComboBox<String>("Colourblind preset")
     private val highContrastBox = JCheckBox("High contrast theme").apply { isEnabled = false }
     private val reduceMotionBox = JCheckBox("Reduce motion (crossfades instead of UI transitions)")
     private val remapButton = JButton("Edit keyboard remapping…")
-    private val comfortFovBox = JComboBox<String>()
+    private val comfortFovBox = PcAccessibleControls.accessibleComboBox<String>("Comfort field of view")
     private val comfortFovValueLabel = JLabel(" ")
     private val accessibilityApplyButton = JButton("Apply accessibility settings")
     private var accessibilitySettings = AccessibilitySettings.DEFAULT
@@ -1750,11 +1756,25 @@ class SessionWindow(
     // The gate line shows the region's GameControlEnabled state; the
     // adapter idles while the gate is closed (see GameControl.kt).
     private val gamepadEnableBox = JCheckBox("Gamepad enabled (XInput controller)")
-    private val gamepadSensitivitySlider = JSlider(5, 20, 10)
-    private val gamepadDeadZoneSlider = JSlider(0, 16384, 2048)
+    private val gamepadSensitivitySlider = PcAccessibleControls.accessibleSlider(
+        "Sensitivity",
+        1.0f,
+        5,
+        20,
+        PcSliderValueUnit.MULTIPLIER,
+        initialSliderValue = 10,
+        valueTransform = { it / 10f },
+    )
+    private val gamepadDeadZoneSlider = PcAccessibleControls.accessibleSlider(
+        "Dead zone (all axes)",
+        2048f,
+        0,
+        16384,
+        PcSliderValueUnit.INTEGER,
+    )
     private val gamepadInvertLeftYBox = JCheckBox("Invert left stick Y")
     private val gamepadInvertRightYBox = JCheckBox("Invert right stick Y")
-    private val gamepadModeBox = JComboBox(arrayOf("Avatar", "Mouselook", "Flycam", "Cursor"))
+    private val gamepadModeBox = PcAccessibleControls.accessibleComboBox("Start mode", arrayOf("Avatar", "Mouselook", "Flycam", "Cursor"))
     private val gamepadSendBox = JCheckBox("Send game-control data to server")
     private val gamepadRumbleTeleportBox = JCheckBox("Rumble on teleport")
     private val gamepadRumbleImBox = JCheckBox("Rumble on instant message")
@@ -1772,8 +1792,8 @@ class SessionWindow(
     // mode picker enables only while JOYSTICK is selected — the
     // mapping means nothing under DPAD, and greying it out says so
     // instead of silently storing a dead value.
-    private val movementStyleBox = JComboBox(arrayOf("D-Pad", "Touch Joystick"))
-    private val joystickModeBox = JComboBox(arrayOf("Turn Left / Right", "Strafe Left / Right"))
+    private val movementStyleBox = PcAccessibleControls.accessibleComboBox("Movement control", arrayOf("D-Pad", "Touch Joystick"))
+    private val joystickModeBox = PcAccessibleControls.accessibleComboBox("Joystick horizontal axis", arrayOf("Turn Left / Right", "Strafe Left / Right"))
     private val movementApplyButton = JButton("Apply movement settings")
     private val movementStatusLabel = JLabel(" ")
 
@@ -1798,7 +1818,7 @@ class SessionWindow(
     // next login (Scenegate: at startup). `modeFirstLoginLabel` shows
     // the grid's first_login flag after connect — a DIFFERENT flag from
     // install first-run, never conflated (D56.3).
-    private val modeBox = JComboBox(arrayOf("Simplified", "Extended"))
+    private val modeBox = PcAccessibleControls.accessibleComboBox("Viewer mode", arrayOf("Simplified", "Extended"))
     private val modeApplyButton = JButton("Apply viewer mode")
     private val modeFirstRunLabel = JLabel(" ")
     private val modeDefaultsLabel = JLabel(" ")
@@ -1826,10 +1846,10 @@ class SessionWindow(
     // bridge's form of the "Not Everyone Is Rendered Fully" bar — one
     // line per avatar that is not rendered fully (complexity +
     // decision + visibility rank), over the cycle-2 animesh line.
-    private val renderOthersBox = JComboBox(RENDER_OTHERS_MODE_LABELS.toTypedArray())
-    private val renderComplexityModeBox = JComboBox(RENDER_COMPLEXITY_MODE_LABELS.toTypedArray())
-    private val renderMaxComplexitySpinner = JSpinner(SpinnerNumberModel(0, 0, 1000000, 1000))
-    private val renderMaxNonImpostorsSpinner = JSpinner(SpinnerNumberModel(12, 0, 66, 1))
+    private val renderOthersBox = PcAccessibleControls.accessibleComboBox("Render others as", RENDER_OTHERS_MODE_LABELS.toTypedArray())
+    private val renderComplexityModeBox = PcAccessibleControls.accessibleComboBox("Complexity mode", RENDER_COMPLEXITY_MODE_LABELS.toTypedArray())
+    private val renderMaxComplexitySpinner = PcAccessibleControls.accessibleSpinner("Max complexity (0 = unlimited)", SpinnerNumberModel(0, 0, 1000000, 1000))
+    private val renderMaxNonImpostorsSpinner = PcAccessibleControls.accessibleSpinner("Non-impostors (0–66, 66 = unlimited)", SpinnerNumberModel(12, 0, 66, 1))
     private val renderFriendsOnlyBox = JCheckBox("Friends only (hide all non-friends)")
     private val renderFriendsAlwaysFullBox = JCheckBox("Friends always render fully")
     private val renderNearbyExceptionsBox = JCheckBox("Nearby avatars are exceptions")
@@ -1852,10 +1872,10 @@ class SessionWindow(
     // LSL channel stays OFF unless the user ticks the box — another
     // resident's object must not drive this viewer without an opt-in.
     private val macroLslBox = JCheckBox("Allow in-world objects to run /lua commands (llOwnerSay)")
-    private val macroPrefixField = JTextField("/lua", 8)
-    private val macroLslPrefixField = JTextField("/lua", 8)
-    private val macroScriptNameField = JTextField("automation.macro", 20)
-    private val macroMaxStepsSpinner = JSpinner(SpinnerNumberModel(1000, 1, 100000, 100))
+    private val macroPrefixField = PcAccessibleControls.accessibleTextField("Chat-bar / console prefix", "/lua", 8)
+    private val macroLslPrefixField = PcAccessibleControls.accessibleTextField("In-world (llOwnerSay) prefix", "/lua", 8)
+    private val macroScriptNameField = PcAccessibleControls.accessibleTextField("Automation file name", "automation.macro", 20)
+    private val macroMaxStepsSpinner = PcAccessibleControls.accessibleSpinner("Max steps per run", SpinnerNumberModel(1000, 1, 100000, 100))
     private val macroApplyButton = JButton("Apply macro settings")
 
     // Automation tab (U-59): the /lua console — created in show().
@@ -1889,11 +1909,33 @@ class SessionWindow(
     // 192), the debug-overlay toggle (default off). Persisted in
     // AppConfig; applied to the live renderer on Apply and at login.
     // The sliders are int-based: lodFactor 1–400 maps to 0.01–4.00.
-    private val lodFactorSlider = JSlider(1, 400, 100)
+    private val lodFactorSlider = PcAccessibleControls.accessibleSlider(
+        "LOD factor",
+        1.0f,
+        1,
+        400,
+        PcSliderValueUnit.MULTIPLIER,
+        initialSliderValue = 100,
+        valueTransform = { it / 100f },
+    )
     private val lodFactorValueLabel = JLabel("1.00")
     private val lodResetButton = JButton("Reset LOD factor to 1.0")
-    private val avatarLodSlider = JSlider(1, 400, 50).apply { isEnabled = false }
-    private val drawDistanceSlider = JSlider(16, 512, 192)
+    private val avatarLodSlider = PcAccessibleControls.accessibleSlider(
+        "Avatar LOD factor",
+        0.5f,
+        1,
+        400,
+        PcSliderValueUnit.MULTIPLIER,
+        initialSliderValue = 50,
+        valueTransform = { it / 100f },
+    ).apply { isEnabled = false }
+    private val drawDistanceSlider = PcAccessibleControls.accessibleSlider(
+        "Draw distance",
+        192f,
+        16,
+        512,
+        PcSliderValueUnit.METERS,
+    )
     private val drawDistanceValueLabel = JLabel("192 m")
     private val showLodDebugBox = JCheckBox("Show LOD debug overlay in the 3D view")
     private val lodApplyButton = JButton("Apply LOD settings")
@@ -1939,9 +1981,15 @@ class SessionWindow(
     // stored value is preserved, never overwritten by the display
     // state. The WinUI 3 Settings · 4030 GRAPHICS section translates
     // this section at M3.
-    private val graphicsPresetCombo = JComboBox(PcGraphicsPreset.entries.map { it.label }.toTypedArray())
+    private val graphicsPresetCombo = PcAccessibleControls.accessibleComboBox("Quality preset", PcGraphicsPreset.entries.map { it.label }.toTypedArray())
     private val graphicsPresetApplyButton = JButton("Apply quality preset")
-    private val maxDrawnObjectsSlider = JSlider(300, 2500, 1000)
+    private val maxDrawnObjectsSlider = PcAccessibleControls.accessibleSlider(
+        "Max drawn objects",
+        1000f,
+        300,
+        2500,
+        PcSliderValueUnit.INTEGER,
+    )
     private val maxDrawnObjectsValueLabel = JLabel("1000 objects")
     private val dynamicResolutionBox = JCheckBox("Dynamic resolution (scale render resolution under GPU load)")
     private val batterySaverBox = JCheckBox("Battery saver (50–72% render scale, 30 FPS cap)")
@@ -1951,9 +1999,9 @@ class SessionWindow(
     private val hapticFeedbackBox = JCheckBox("Haptic feedback (3D viewport, HUD, settings)")
     private val graphicsApplyButton = JButton("Apply graphics settings")
     private val graphicsResetButton = JButton("Reset graphics to Recommended (Mid)")
-    private val savedPresetNameField = JTextField(20)
+    private val savedPresetNameField = PcAccessibleControls.accessibleTextField("Preset name", columns = 20)
     private val savePresetButton = JButton("Save as preset")
-    private val savedPresetCombo = JComboBox<String>()
+    private val savedPresetCombo = PcAccessibleControls.accessibleComboBox<String>("Saved presets")
     private val loadPresetButton = JButton("Load preset")
     private val deletePresetButton = JButton("Delete preset")
     private val graphicsStatusLabel = JLabel("—")
@@ -1968,7 +2016,7 @@ class SessionWindow(
     // sends. The WinUI 3 Settings · 4030 PRIVACY section translates
     // this section at M3.
     private val bugReportsBox = JCheckBox("Send bug reports to Tinker automatically")
-    private val bugReportEndpointField = JTextField(24)
+    private val bugReportEndpointField = PcAccessibleControls.accessibleTextField("Reports endpoint (blank = default)", columns = 24)
     private val bugReportsApplyButton = JButton("Apply bug-report settings")
     private val bugReportManualButton = JButton("Send bug report now")
 
@@ -1994,7 +2042,13 @@ class SessionWindow(
     // slider is int-based: 0–4 maps to None–VeryHigh.
     private val voiceEchoBox = JCheckBox("Echo cancellation (WebRTC audio processing)")
     private val voiceAgcBox = JCheckBox("Automatic gain control")
-    private val voiceNsSlider = JSlider(0, 4, 4)
+    private val voiceNsSlider = PcAccessibleControls.accessibleSlider(
+        "Noise suppression",
+        4f,
+        0,
+        4,
+        PcSliderValueUnit.INTEGER,
+    )
     private val voiceNsValueLabel = JLabel("VeryHigh (4)")
     private val voiceProcessingApplyButton = JButton("Apply voice-processing settings")
 
@@ -2032,9 +2086,9 @@ class SessionWindow(
     // The bridge has no Filament view, so no live tick is wired here.
     private val motionVelocityBox = JCheckBox("VelocityInterpolate (extrapolate object motion from the last update)").apply { isEnabled = false }
     private val motionPingBox = JCheckBox("PingInterpolate (advance a fresh position by ping delay)").apply { isEnabled = false }
-    private val motionInterpolationTimeField = JTextField("3.0", 6).apply { isEnabled = false }
-    private val motionPhaseOutField = JTextField("1.0", 6).apply { isEnabled = false }
-    private val motionRegionCrossingField = JTextField("1.0", 6).apply { isEnabled = false }
+    private val motionInterpolationTimeField = PcAccessibleControls.accessibleTextField("InterpolationTime (seconds)", "3.0", 6).apply { isEnabled = false }
+    private val motionPhaseOutField = PcAccessibleControls.accessibleTextField("InterpolationPhaseOut (seconds)", "1.0", 6).apply { isEnabled = false }
+    private val motionRegionCrossingField = PcAccessibleControls.accessibleTextField("RegionCrossingInterpolationTime (seconds)", "1.0", 6).apply { isEnabled = false }
 
     // Asset streaming (U-69, mirror cycle 28): the streaming +
     // priority half only — Settings · 4030 NETWORK gains no new
@@ -2078,7 +2132,7 @@ class SessionWindow(
     // sets the preference the core and the future WinUI shell use.
     // The public checkbox is the llGetAgentLanguage visibility choice
     // (F335.3): what scripts read, not just a UI choice.
-    private val languagePickerBox = JComboBox<String>()
+    private val languagePickerBox = PcAccessibleControls.accessibleComboBox<String>("Language (interface)")
     private val languagePublicBox = JCheckBox("Share my language with scripts (llGetAgentLanguage)")
     private val languageApplyButton = JButton("Apply language settings")
     // The purge-pending line (U-63, mirror cycle 27, D-LANG-6): shown
@@ -2172,7 +2226,7 @@ class SessionWindow(
         imRight.add(JScrollPane(imTranscript), BorderLayout.CENTER)
         imRight.add(imSouth, BorderLayout.SOUTH)
         val newImRow = JPanel(BorderLayout())
-        newImRow.add(JLabel("Avatar UUID: "), BorderLayout.WEST)
+        newImRow.add(PcAccessibleControls.accessibleLabel("Avatar UUID: ", newImField), BorderLayout.WEST)
         newImRow.add(newImField, BorderLayout.CENTER)
         newImRow.add(newImButton, BorderLayout.EAST)
         val imLeft = JPanel(BorderLayout())
@@ -2209,11 +2263,14 @@ class SessionWindow(
         friendActions.add(friendRemoveButton)
         val friendRequestForm = JPanel(GridBagLayout())
         fun frow(y: Int, label: String, field: JComponent, button: JButton?) {
-            val c = GridBagConstraints()
-            c.insets = Insets(3, 6, 3, 6); c.anchor = GridBagConstraints.WEST
-            c.gridx = 0; c.gridy = y; friendRequestForm.add(JLabel(label), c)
-            c.gridx = 1; c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1.0; friendRequestForm.add(field, c)
-            if (button != null) { c.gridx = 2; c.fill = GridBagConstraints.NONE; c.weightx = 0.0; friendRequestForm.add(button, c) }
+            PcAccessibleControls.accessibleFormRow(
+                friendRequestForm,
+                y,
+                label,
+                field,
+                insets = Insets(3, 6, 3, 6),
+                trailing = button,
+            )
         }
         frow(0, "Avatar UUID", friendUuidField, friendRequestButton)
         frow(1, "Message", friendMessageField, null)
@@ -2437,15 +2494,10 @@ class SessionWindow(
             }
         }
         val muteForm = JPanel(GridBagLayout())
-        fun mrow(y: Int, label: String, field: JComponent) {
-            val c = GridBagConstraints()
-            c.insets = Insets(3, 6, 3, 6); c.anchor = GridBagConstraints.WEST
-            c.gridx = 0; c.gridy = y; muteForm.add(JLabel(label), c)
-            c.gridx = 1; c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1.0; muteForm.add(field, c)
-        }
-        mrow(0, "UUID", muteUuidField)
-        mrow(1, "Name", muteNameField)
-        mrow(2, "Kind", muteTypeCombo)
+        val muteInsets = Insets(3, 6, 3, 6)
+        PcAccessibleControls.accessibleFormRow(muteForm, 0, "UUID", muteUuidField, insets = muteInsets)
+        PcAccessibleControls.accessibleFormRow(muteForm, 1, "Name", muteNameField, insets = muteInsets)
+        PcAccessibleControls.accessibleFormRow(muteForm, 2, "Kind", muteTypeCombo, insets = muteInsets)
         val muteButtons = JPanel(FlowLayout(FlowLayout.LEFT))
         muteButtons.add(muteAddButton)
         muteButtons.add(muteRemoveButton)
@@ -2745,11 +2797,11 @@ class SessionWindow(
         srow(1, JLabel("Viewer defaults: left-click off, max offset 3.0 m, max size 64.0 m."))
         srow(2, animeshLeftClickBox)
         sc.gridx = 0; sc.gridy = 3; sc.gridwidth = 1
-        settingsForm.add(JLabel("Max visual offset (m):"), sc)
+        settingsForm.add(PcAccessibleControls.accessibleLabel("Max visual offset (m):", animeshOffsetSpinner), sc)
         sc.gridx = 1; sc.gridy = 3
         settingsForm.add(animeshOffsetSpinner, sc)
         sc.gridx = 0; sc.gridy = 4
-        settingsForm.add(JLabel("Max bounding-box size (m):"), sc)
+        settingsForm.add(PcAccessibleControls.accessibleLabel("Max bounding-box size (m):", animeshSizeSpinner), sc)
         sc.gridx = 1; sc.gridy = 4
         settingsForm.add(animeshSizeSpinner, sc)
         srow(5, animeshDebugBox)
@@ -2779,19 +2831,19 @@ class SessionWindow(
         srow(9, JLabel("Scripts are one command per line; the automation file runs once after login."))
         srow(10, macroLslBox)
         sc.gridx = 0; sc.gridy = 11; sc.gridwidth = 1
-        settingsForm.add(JLabel("Chat-bar / console prefix:"), sc)
+        settingsForm.add(PcAccessibleControls.accessibleLabel("Chat-bar / console prefix:", macroPrefixField), sc)
         sc.gridx = 1; sc.gridy = 11
         settingsForm.add(macroPrefixField, sc)
         sc.gridx = 0; sc.gridy = 12
-        settingsForm.add(JLabel("In-world (llOwnerSay) prefix:"), sc)
+        settingsForm.add(PcAccessibleControls.accessibleLabel("In-world (llOwnerSay) prefix:", macroLslPrefixField), sc)
         sc.gridx = 1; sc.gridy = 12
         settingsForm.add(macroLslPrefixField, sc)
         sc.gridx = 0; sc.gridy = 13
-        settingsForm.add(JLabel("Automation file name:"), sc)
+        settingsForm.add(PcAccessibleControls.accessibleLabel("Automation file name:", macroScriptNameField), sc)
         sc.gridx = 1; sc.gridy = 13
         settingsForm.add(macroScriptNameField, sc)
         sc.gridx = 0; sc.gridy = 14
-        settingsForm.add(JLabel("Max steps per run:"), sc)
+        settingsForm.add(PcAccessibleControls.accessibleLabel("Max steps per run:", macroMaxStepsSpinner), sc)
         sc.gridx = 1; sc.gridy = 14
         settingsForm.add(macroMaxStepsSpinner, sc)
         srow(15, macroApplyButton)
@@ -2849,23 +2901,28 @@ class SessionWindow(
         lodResetButton.addActionListener { lodFactorSlider.value = 100 }
         srow(23, JLabel("Level of detail (mesh LOD)"))
         srow(24, JLabel("Mesh LOD: how far away objects keep their detail. LOD factor 1.00 is the viewer default."))
-        val lodFactorRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        lodFactorRow.add(JLabel("LOD factor (0.01–4.00):"))
-        lodFactorRow.add(lodFactorSlider)
-        lodFactorRow.add(lodFactorValueLabel)
-        lodFactorRow.add(lodResetButton)
+        val lodFactorRow = PcAccessibleControls.accessibleFormRow(
+            "LOD factor (0.01–4.00):",
+            lodFactorSlider,
+            lodFactorValueLabel,
+            lodResetButton,
+            accessibleName = "LOD factor",
+        )
         srow(25, lodFactorRow)
         srow(26, JLabel("Cap 4.00 is a Linkpoint choice, not viewer parity — the viewer's MAX_LOD_FACTOR is unpinned (O-LOD-UI-1)."))
-        val avatarLodRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        avatarLodRow.add(JLabel("Avatar LOD factor (0.50, viewer default):"))
-        avatarLodRow.add(avatarLodSlider)
-        avatarLodRow.add(JLabel("0.50"))
+        val avatarLodRow = PcAccessibleControls.accessibleFormRow(
+            "Avatar LOD factor (0.50, viewer default):",
+            avatarLodSlider,
+            JLabel("0.50"),
+            accessibleName = "Avatar LOD factor",
+        )
         srow(27, avatarLodRow)
         srow(28, JLabel("Avatar LOD is not modelled yet — no avatar LOD resolver exists, so this control stays off and is never wired to the mesh LOD factor."))
-        val drawDistanceRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        drawDistanceRow.add(JLabel("Draw distance:"))
-        drawDistanceRow.add(drawDistanceSlider)
-        drawDistanceRow.add(drawDistanceValueLabel)
+        val drawDistanceRow = PcAccessibleControls.accessibleFormRow(
+            "Draw distance:",
+            drawDistanceSlider,
+            drawDistanceValueLabel,
+        )
         srow(29, drawDistanceRow)
         srow(30, JLabel("Distance cull only — frustum culling is a later chunk. Draw distance removes objects; LOD factor degrades them."))
         srow(31, showLodDebugBox)
@@ -2895,10 +2952,12 @@ class SessionWindow(
         srow(36, JLabel("Echo cancellation, gain control and noise suppression for voice. Handed to the voice engine at join and on Apply."))
         srow(37, voiceEchoBox)
         srow(38, voiceAgcBox)
-        val voiceNsRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        voiceNsRow.add(JLabel("Noise suppression (0–4):"))
-        voiceNsRow.add(voiceNsSlider)
-        voiceNsRow.add(voiceNsValueLabel)
+        val voiceNsRow = PcAccessibleControls.accessibleFormRow(
+            "Noise suppression (0–4):",
+            voiceNsSlider,
+            voiceNsValueLabel,
+            accessibleName = "Noise suppression",
+        )
         srow(39, voiceNsRow)
         srow(40, JLabel("0 is off, 4 is VeryHigh (the viewer default). The engine applies these; this panel does no audio processing itself."))
         srow(41, voiceProcessingApplyButton)
@@ -2945,15 +3004,15 @@ class SessionWindow(
         srow(50, JLabel(MOTION_TOGGLE_HELP_LINE))
         srow(51, motionPingBox)
         sc.gridx = 0; sc.gridy = 52; sc.gridwidth = 1
-        settingsForm.add(JLabel("InterpolationTime (seconds):"), sc)
+        settingsForm.add(PcAccessibleControls.accessibleLabel("InterpolationTime (seconds):", motionInterpolationTimeField), sc)
         sc.gridx = 1; sc.gridy = 52
         settingsForm.add(motionInterpolationTimeField, sc)
         sc.gridx = 0; sc.gridy = 53
-        settingsForm.add(JLabel("InterpolationPhaseOut (seconds):"), sc)
+        settingsForm.add(PcAccessibleControls.accessibleLabel("InterpolationPhaseOut (seconds):", motionPhaseOutField), sc)
         sc.gridx = 1; sc.gridy = 53
         settingsForm.add(motionPhaseOutField, sc)
         sc.gridx = 0; sc.gridy = 54
-        settingsForm.add(JLabel("RegionCrossingInterpolationTime (seconds):"), sc)
+        settingsForm.add(PcAccessibleControls.accessibleLabel("RegionCrossingInterpolationTime (seconds):", motionRegionCrossingField), sc)
         sc.gridx = 1; sc.gridy = 54
         settingsForm.add(motionRegionCrossingField, sc)
         srow(55, JLabel("Shipped viewer defaults, shown only — nothing here is saved until the 3D view lands (M3). Full strength 0–1 s, tapering 1–3 s, hard stop past 3 s."))
@@ -2977,7 +3036,7 @@ class SessionWindow(
         languageOptions.forEach { languagePickerBox.addItem(it.label) }
         languagePickerBox.selectedIndex = pickerIndexForPreference(languageOptions, storedLanguage)
         languagePublicBox.isSelected = storedLanguage.languageIsPublic
-        srow(57, JLabel("Language (interface)"))
+        srow(57, PcAccessibleControls.accessibleLabel("Language (interface)", languagePickerBox))
         srow(58, JLabel(LANGUAGE_HONEST_LINE))
         srow(59, languagePickerBox)
         srow(60, languagePublicBox)
@@ -3122,15 +3181,9 @@ class SessionWindow(
         comfortFovBox.selectedIndex = 0
         comfortFovValueLabel.text = comfortFovLine()
         applyTextScaleToChatPanes()
-        val textScaleRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        textScaleRow.add(JLabel("Text size:"))
-        textScaleRow.add(textScaleBox)
-        val colourblindRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        colourblindRow.add(JLabel("Colourblind preset:"))
-        colourblindRow.add(colourblindBox)
-        val comfortFovRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        comfortFovRow.add(JLabel("Comfort field of view:"))
-        comfortFovRow.add(comfortFovBox)
+        val textScaleRow = PcAccessibleControls.accessibleFormRow("Text size:", textScaleBox)
+        val colourblindRow = PcAccessibleControls.accessibleFormRow("Colourblind preset:", colourblindBox)
+        val comfortFovRow = PcAccessibleControls.accessibleFormRow("Comfort field of view:", comfortFovBox)
         srow(83, JLabel("Accessibility (U-74)"))
         srow(84, textScaleRow)
         srow(85, colourblindRow)
@@ -3174,15 +3227,9 @@ class SessionWindow(
         gamepadRumbleTeleportBox.isSelected = gamepadStored.rumbleTeleport
         gamepadRumbleImBox.isSelected = gamepadStored.rumbleIm
         gamepadRumbleCollisionBox.isSelected = gamepadStored.rumbleCollision
-        val gamepadSensitivityRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        gamepadSensitivityRow.add(JLabel("Sensitivity:"))
-        gamepadSensitivityRow.add(gamepadSensitivitySlider)
-        val gamepadDeadZoneRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        gamepadDeadZoneRow.add(JLabel("Dead zone (all axes):"))
-        gamepadDeadZoneRow.add(gamepadDeadZoneSlider)
-        val gamepadModeRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        gamepadModeRow.add(JLabel("Start mode:"))
-        gamepadModeRow.add(gamepadModeBox)
+        val gamepadSensitivityRow = PcAccessibleControls.accessibleFormRow("Sensitivity:", gamepadSensitivitySlider)
+        val gamepadDeadZoneRow = PcAccessibleControls.accessibleFormRow("Dead zone (all axes):", gamepadDeadZoneSlider)
+        val gamepadModeRow = PcAccessibleControls.accessibleFormRow("Start mode:", gamepadModeBox)
         srow(97, JLabel("Gamepad (U-55)"))
         srow(98, gamepadEnableBox)
         srow(99, gamepadSensitivityRow)
@@ -3249,10 +3296,7 @@ class SessionWindow(
         modeFirstRunLabel.text = formatFirstRunLine(modeState.firstRun)
         modeDefaultsLabel.text = formatViewerModeDefaults(modeState.mode)
         modeFirstLoginLabel.text = formatFirstLoginLine(session.loginFirstLogin.value)
-        val modeRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        modeRow.add(JLabel("Viewer mode:"))
-        modeRow.add(modeBox)
-        modeRow.add(modeApplyButton)
+        val modeRow = PcAccessibleControls.accessibleFormRow("Viewer mode:", modeBox, modeApplyButton)
         srow(111, JLabel("Simplified / onboarding mode (U-56)"))
         srow(112, modeRow)
         srow(113, modeFirstRunLabel)
@@ -3288,17 +3332,13 @@ class SessionWindow(
         renderSettingsSummaryLabel.text = formatRenderSettingsSummary(renderState)
         renderExceptionsArea.text = session.renderExceptionsText()
         renderExceptionsNoteLabel.text = "One per line: <avatar UUID> <0 normal | 1 never render | 2 always render>. Unknown lines are dropped, never fatal."
-        val renderOthersRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        renderOthersRow.add(JLabel("Render others as:"))
-        renderOthersRow.add(renderOthersBox)
+        val renderOthersRow = PcAccessibleControls.accessibleFormRow("Render others as:", renderOthersBox)
         val renderComplexityRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        renderComplexityRow.add(JLabel("Complexity mode:"))
+        renderComplexityRow.add(PcAccessibleControls.accessibleLabel("Complexity mode:", renderComplexityModeBox))
         renderComplexityRow.add(renderComplexityModeBox)
-        renderComplexityRow.add(JLabel("Max complexity (0 = unlimited):"))
+        renderComplexityRow.add(PcAccessibleControls.accessibleLabel("Max complexity (0 = unlimited):", renderMaxComplexitySpinner))
         renderComplexityRow.add(renderMaxComplexitySpinner)
-        val renderNonImpostorsRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        renderNonImpostorsRow.add(JLabel("Non-impostors (0–66, 66 = unlimited):"))
-        renderNonImpostorsRow.add(renderMaxNonImpostorsSpinner)
+        val renderNonImpostorsRow = PcAccessibleControls.accessibleFormRow("Non-impostors (0–66, 66 = unlimited):", renderMaxNonImpostorsSpinner)
         val renderFriendsRow = JPanel(FlowLayout(FlowLayout.LEFT))
         renderFriendsRow.add(renderFriendsOnlyBox)
         renderFriendsRow.add(renderFriendsAlwaysFullBox)
@@ -3334,9 +3374,7 @@ class SessionWindow(
         val bugReportAccount = AppConfig.load()
         bugReportsBox.isSelected = bugReportAccount.bugReportsOn
         bugReportEndpointField.text = bugReportAccount.bugReportEndpoint
-        val bugReportEndpointRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        bugReportEndpointRow.add(JLabel("Reports endpoint (blank = default):"))
-        bugReportEndpointRow.add(bugReportEndpointField)
+        val bugReportEndpointRow = PcAccessibleControls.accessibleFormRow("Reports endpoint (blank = default):", bugReportEndpointField)
         val bugReportButtons = JPanel(FlowLayout(FlowLayout.LEFT))
         bugReportButtons.add(bugReportsApplyButton)
         bugReportButtons.add(bugReportManualButton)
@@ -3378,9 +3416,15 @@ class SessionWindow(
         // names Android's Prefs uses. The full swatch picker is
         // AppearancePanel; these two rows are its in-tab form.
         val appearanceAccount = AppConfig.load()
-        val paletteCombo = JComboBox(PcPalettes.ALL.map { "${it.name} (${it.key})" }.toTypedArray())
+        val paletteCombo = PcAccessibleControls.accessibleComboBox(
+            "Colour pack",
+            PcPalettes.ALL.map { "${it.name} (${it.key})" }.toTypedArray(),
+        )
         paletteCombo.selectedIndex = PcPalettes.ALL.indexOfFirst { it.key == appearanceAccount.paletteKey }.coerceAtLeast(0)
-        val layoutCombo = JComboBox(PcLayoutPacks.ALL.map { "${it.name} (${it.key})" }.toTypedArray())
+        val layoutCombo = PcAccessibleControls.accessibleComboBox(
+            "Layout pack",
+            PcLayoutPacks.ALL.map { "${it.name} (${it.key})" }.toTypedArray(),
+        )
         layoutCombo.selectedIndex = PcLayoutPacks.ALL.indexOfFirst { it.key == appearanceAccount.layoutKey }.coerceAtLeast(0)
         // O5: the header quick-switcher (built with the header below,
         // docked mode only) shares this handler; this var lets the
@@ -3421,9 +3465,9 @@ class SessionWindow(
         paletteCombo.addActionListener { applyAppearanceFromUi() }
         layoutCombo.addActionListener { applyAppearanceFromUi() }
         srow(139, JLabel(PcTheme.headerText("Appearance — theme & layout")))
-        srow(140, JLabel("Colour pack"))
+        srow(140, PcAccessibleControls.accessibleLabel("Colour pack", paletteCombo))
         srow(141, paletteCombo)
-        srow(142, JLabel("Layout pack"))
+        srow(142, PcAccessibleControls.accessibleLabel("Layout pack", layoutCombo))
         srow(143, layoutCombo)
         srow(144, appearanceNote)
         srow(145, packSubtitleLabel)
@@ -3494,17 +3538,20 @@ class SessionWindow(
         batterySaverBox.addActionListener { syncGraphicsDynResRow() }
         srow(grow++, JLabel("Graphics — quality & speed (Second Life presets)"))
         srow(grow++, JLabel("Quality presets, draw budget, dynamic resolution, battery saver and V-Sync. Presets are the official viewer's 7-step Quality & Speed ladder (Low–Ultra); Recommended is Mid."))
-        val graphicsPresetRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        graphicsPresetRow.add(JLabel("Quality preset:"))
-        graphicsPresetRow.add(graphicsPresetCombo)
-        graphicsPresetRow.add(graphicsPresetApplyButton)
-        graphicsPresetRow.add(graphicsResetButton)
+        val graphicsPresetRow = PcAccessibleControls.accessibleFormRow(
+            "Quality preset:",
+            graphicsPresetCombo,
+            graphicsPresetApplyButton,
+            graphicsResetButton,
+        )
         srow(grow++, graphicsPresetRow)
         srow(grow++, JLabel("A preset sets draw distance, object budget, LOD factor, dynamic resolution, shadow detail and glow together — including the LOD section's sliders above."))
-        val maxObjectsRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        maxObjectsRow.add(JLabel("Max drawn objects (300–2500):"))
-        maxObjectsRow.add(maxDrawnObjectsSlider)
-        maxObjectsRow.add(maxDrawnObjectsValueLabel)
+        val maxObjectsRow = PcAccessibleControls.accessibleFormRow(
+            "Max drawn objects (300–2500):",
+            maxDrawnObjectsSlider,
+            maxDrawnObjectsValueLabel,
+            accessibleName = "Max drawn objects",
+        )
         srow(grow++, maxObjectsRow)
         srow(grow++, JLabel("The object budget caps how many objects draw per frame (farthest first, beyond the draw cap). Default 1000 — the trunk's MID default."))
         srow(grow++, dynamicResolutionBox)
@@ -3520,16 +3567,14 @@ class SessionWindow(
         srow(grow++, JLabel("Predictive preloading is stored and wired to the renderer, but the preloader itself is not built yet — the toggle takes effect when it lands; no mip counts are shown until then."))
         srow(grow++, hapticFeedbackBox)
         srow(grow++, JLabel("Haptic feedback is stored only — no haptics exist on Windows yet, so the toggle changes nothing until the infra lands."))
-        val savePresetRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        savePresetRow.add(JLabel("Preset name:"))
-        savePresetRow.add(savedPresetNameField)
-        savePresetRow.add(savePresetButton)
+        val savePresetRow = PcAccessibleControls.accessibleFormRow("Preset name:", savedPresetNameField, savePresetButton)
         srow(grow++, savePresetRow)
-        val savedPresetRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        savedPresetRow.add(JLabel("Saved presets:"))
-        savedPresetRow.add(savedPresetCombo)
-        savedPresetRow.add(loadPresetButton)
-        savedPresetRow.add(deletePresetButton)
+        val savedPresetRow = PcAccessibleControls.accessibleFormRow(
+            "Saved presets:",
+            savedPresetCombo,
+            loadPresetButton,
+            deletePresetButton,
+        )
         srow(grow++, savedPresetRow)
         srow(grow++, JLabel("Saved presets keep the last 12 (oldest dropped first); names are trimmed to 32 characters. A corrupt presets file loads as an empty list — presets are never recovered from bad JSON."))
         srow(grow++, graphicsApplyButton)
@@ -3572,12 +3617,8 @@ class SessionWindow(
             if (movementAccount.toJoystickHorizontalMode() == PcJoystickHorizontalMode.STRAFE) 1 else 0
         joystickModeBox.isEnabled = movementStyleBox.selectedIndex == 1
         movementStyleBox.addActionListener { joystickModeBox.isEnabled = movementStyleBox.selectedIndex == 1 }
-        val movementStyleRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        movementStyleRow.add(JLabel("Movement control:"))
-        movementStyleRow.add(movementStyleBox)
-        val joystickModeRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        joystickModeRow.add(JLabel("Joystick horizontal axis:"))
-        joystickModeRow.add(joystickModeBox)
+        val movementStyleRow = PcAccessibleControls.accessibleFormRow("Movement control:", movementStyleBox)
+        val joystickModeRow = PcAccessibleControls.accessibleFormRow("Joystick horizontal axis:", joystickModeBox)
         srow(grow++, JLabel("Movement (joystick)"))
         srow(grow++, movementStyleRow)
         srow(grow++, joystickModeRow)
@@ -4043,7 +4084,10 @@ class SessionWindow(
             // D-O5-5); the header combo itself is synced back by that
             // handler, so the two cannot drift. Its tooltip is the
             // selected pack's subtitle (data, not copy).
-            val packCombo = JComboBox(PcLayoutPacks.ALL.map { "${it.name} (${it.key})" }.toTypedArray())
+            val packCombo = PcAccessibleControls.accessibleComboBox(
+                "Layout pack",
+                PcLayoutPacks.ALL.map { "${it.name} (${it.key})" }.toTypedArray(),
+            )
             packCombo.selectedIndex = PcLayoutPacks.ALL.indexOfFirst { it.key == dockedWindow?.state?.packKey }.coerceAtLeast(0)
             packCombo.toolTipText = PcLayoutPacks.byKey(dockedWindow?.state?.packKey).subtitle
             packCombo.addActionListener {
@@ -4073,7 +4117,7 @@ class SessionWindow(
         }
         val soundStrip = JPanel(FlowLayout(FlowLayout.LEFT))
         soundStrip.add(soundEnabledBox)
-        soundStrip.add(JLabel("Volume"))
+        soundStrip.add(PcAccessibleControls.accessibleLabel("Volume", soundVolumeSlider, "Master volume"))
         soundVolumeSlider.preferredSize = Dimension(140, 24)
         soundStrip.add(soundVolumeSlider)
         // Mirror cycle 90 (PR #12 ThemedLabeledSlider): the volume
@@ -4318,12 +4362,16 @@ class SessionWindow(
                     messageArea.isEditable = false
                     messageArea.lineWrap = true
                     messageArea.wrapStyleWord = true
-                    val field = JTextField(30)
+                    val field = PcAccessibleControls.accessibleTextField("Script dialog reply", columns = 30)
                     val panel = JPanel(BorderLayout(0, 6))
                     panel.add(JScrollPane(messageArea), BorderLayout.NORTH)
                     panel.add(field, BorderLayout.CENTER)
                     panel.add(
-                        JLabel("Reply (max ${ScriptDialogs.MAX_REPLY_BYTES} UTF-8 bytes; empty text is not an answer):"),
+                        PcAccessibleControls.accessibleLabel(
+                            "Reply (max ${ScriptDialogs.MAX_REPLY_BYTES} UTF-8 bytes; empty text is not an answer):",
+                            field,
+                            "Script dialog reply",
+                        ),
                         BorderLayout.SOUTH,
                     )
                     val choice = JOptionPane.showOptionDialog(
@@ -4546,13 +4594,18 @@ class SessionWindow(
                 statusLabel.text = "Pick a group first."
                 return@addActionListener
             }
-            val subjectField = JTextField()
+            val subjectField = PcAccessibleControls.accessibleTextField("Subject")
             val bodyArea = JTextArea(6, 40)
             bodyArea.lineWrap = true
             bodyArea.wrapStyleWord = true
             val go = JOptionPane.showConfirmDialog(
                 frame,
-                arrayOf<Any>(JLabel("Subject:"), subjectField, JLabel("Body:"), JScrollPane(bodyArea)),
+                arrayOf<Any>(
+                    PcAccessibleControls.accessibleLabel("Subject:", subjectField),
+                    subjectField,
+                    JLabel("Body:"),
+                    JScrollPane(bodyArea),
+                ),
                 "New group notice", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE,
             )
             if (go != JOptionPane.OK_OPTION) return@addActionListener
@@ -5274,7 +5327,7 @@ class SessionWindow(
         }
         val name = conversationDisplayName(partner, emptyList(), session.friends.value, session.nearby.value)
         val pane = JTextPane().apply { isEditable = false }
-        val field = JTextField()
+        val field = PcAccessibleControls.accessibleTextField("Instant message to $name")
         val win = JFrame("Linkpoint — IM with $name")
         val send = JButton("Send")
         val sendAction = {

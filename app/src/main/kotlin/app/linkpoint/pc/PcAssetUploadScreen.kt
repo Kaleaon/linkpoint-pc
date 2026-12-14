@@ -419,11 +419,14 @@ class PcAssetUploadPanel(
         SwingUtilities.invokeLater { refresh() }
     }
 
-    private val kindBox = JComboBox(UploadAssetKind.entries.map { it.shortLabel }.toTypedArray())
+    private val kindBox = PcAccessibleControls.accessibleComboBox(
+        "Asset category",
+        UploadAssetKind.entries.map { it.shortLabel }.toTypedArray(),
+    )
     private val pickButton = JButton("Pick file…")
     private val fileLabel = JLabel("No file picked.")
-    private val nameField = JTextField(32)
-    private val descField = JTextField(32)
+    private val nameField = PcAccessibleControls.accessibleTextField("Asset name", columns = 32)
+    private val descField = PcAccessibleControls.accessibleTextField("Description", columns = 32)
     private val yUpBox = JCheckBox("Convert Z/X-up to Y-up", true)
     private val unitScaleBox = JCheckBox("Apply Collada unit scale", true)
     private val convertButton = JButton("Convert .dae → glTF 2.0")
@@ -496,11 +499,11 @@ class PcAssetUploadPanel(
             comps.forEach { p.add(it) }
             return p
         }
-        form.add(JLabel("1. Select Asset Category"))
+        form.add(PcAccessibleControls.accessibleLabel("1. Select Asset Category", kindBox, "Asset category"))
         form.add(row(kindBox, pickButton, fileLabel))
         form.add(JLabel("Grid upload is disabled in this bridge build — conversion and local .glb save work offline (O-C120-BASE)."))
-        form.add(row(JLabel("Asset name:"), nameField))
-        form.add(row(JLabel("Description:"), descField))
+        form.add(PcAccessibleControls.accessibleFormRow("Asset name:", nameField))
+        form.add(PcAccessibleControls.accessibleFormRow("Description:", descField))
         form.add(row(yUpBox, unitScaleBox))
         form.add(row(convertButton, saveGlbButton))
         form.add(JLabel("Next-owner permissions (Modify / Copy / Transfer; at least Copy or Transfer stays on):"))

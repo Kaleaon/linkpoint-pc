@@ -80,7 +80,7 @@ class RemapEditorDialog(
         defaultCloseOperation = DISPOSE_ON_CLOSE
         layout = BorderLayout()
 
-        val holdEditor = JComboBox(arrayOf("Hold", "Toggle"))
+        val holdEditor = PcAccessibleControls.accessibleComboBox("Hold or toggle mode", arrayOf("Hold", "Toggle"))
         table.getColumnModel().getColumn(2).cellEditor = DefaultCellEditor(holdEditor)
         table.addMouseListener(object : MouseAdapter() {
             override fun mouseClicked(e: MouseEvent) {

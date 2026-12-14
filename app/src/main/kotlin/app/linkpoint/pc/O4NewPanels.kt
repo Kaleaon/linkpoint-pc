@@ -200,12 +200,12 @@ class PcTeleportPanel(
     private val onTeleport: (String) -> Unit,
     private val onTeleportHome: () -> Unit,
 ) : JPanel(BorderLayout()) {
-    private val regionField = JTextField(24)
+    private val regionField = PcAccessibleControls.accessibleTextField("Region", columns = 24)
     private val status = JLabel("")
 
     init {
         val form = JPanel(FlowLayout(FlowLayout.LEFT))
-        form.add(JLabel("Region:"))
+        form.add(PcAccessibleControls.accessibleLabel("Region:", regionField))
         form.add(regionField)
         val go = JButton("Teleport")
         go.addActionListener {

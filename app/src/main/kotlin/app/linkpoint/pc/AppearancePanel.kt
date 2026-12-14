@@ -69,7 +69,7 @@ class AppearancePanel(
     private val summaryLabel = JLabel()
     private val layoutModel = DefaultListModel<PcLayoutPack>()
     private val layoutList = JList(layoutModel)
-    private val familyCombo = JComboBox(PcPaletteFamily.values())
+    private val familyCombo = PcAccessibleControls.accessibleComboBox("Family", PcPaletteFamily.values())
 
     private val activeSummarySwatches = SwatchStrip(14, 14)
     private val activeSummaryTitle = JLabel()
@@ -110,7 +110,7 @@ class AppearancePanel(
         val header = JPanel(BorderLayout())
         header.add(summaryLabel, BorderLayout.WEST)
         val familyRow = JPanel(FlowLayout(FlowLayout.RIGHT))
-        familyRow.add(JLabel("Family"))
+        familyRow.add(PcAccessibleControls.accessibleLabel("Family", familyCombo))
         familyRow.add(familyCombo)
         header.add(familyRow, BorderLayout.EAST)
         add(header, BorderLayout.NORTH)

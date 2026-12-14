@@ -633,8 +633,8 @@ class LindenPaymentDialog(
     private val ownerLabel = JLabel()
     private val balanceLabel = JLabel()
     private val statusLine = JLabel(" ")
-    private val customField = JTextField(12)
-    private val noteField = JTextField(20)
+    private val customField = PcAccessibleControls.accessibleTextField("Custom L$ amount", columns = 12)
+    private val noteField = PcAccessibleControls.accessibleTextField("Note (optional)", columns = 20)
 
     init {
         defaultCloseOperation = DISPOSE_ON_CLOSE
@@ -815,19 +815,13 @@ class LindenPaymentDialog(
                     body.add(row)
                 }
                 if (PcLindenPayment.isCustomInputVisible(target.isResident, payPrice)) {
-                    val customRow = JPanel(FlowLayout(FlowLayout.LEFT))
-                    customRow.add(JLabel("Custom L$ amount:"))
                     if (customField.text.isEmpty() && !target.isResident) {
                         customField.text = PcLindenPayment.initialCustomInput(target.isResident, payPrice)
                     }
-                    customRow.add(customField)
-                    body.add(customRow)
+                    body.add(PcAccessibleControls.accessibleFormRow("Custom L$ amount:", customField))
                 }
                 if (target.isResident) {
-                    val noteRow = JPanel(FlowLayout(FlowLayout.LEFT))
-                    noteRow.add(JLabel("Note (optional):"))
-                    noteRow.add(noteField)
-                    body.add(noteRow)
+                    body.add(PcAccessibleControls.accessibleFormRow("Note (optional):", noteField))
                 }
             }
         }

@@ -471,17 +471,33 @@ class CameraPanel(
     private val activeLabel = JLabel(" ")
     private val readoutArea = JTextArea(6, 60)
 
-    private val customNameField = JTextField(28)
-    private val customCameraField = JTextField("0, 0, 0", 18)
-    private val customFocusField = JTextField("0, 0, 0", 18)
+    private val customNameField = PcAccessibleControls.accessibleTextField("Custom name", columns = 28)
+    private val customCameraField = PcAccessibleControls.accessibleTextField("Camera offset x, y, z", "0, 0, 0", 18)
+    private val customFocusField = PcAccessibleControls.accessibleTextField("Focus offset x, y, z", "0, 0, 0", 18)
     private val saveCustomButton = JButton("Save custom preset")
     private val customHintLabel = JLabel(" ")
 
     // Floater follow-up (mirror cycle 11): the preset editor + sliders + mode row.
     private val editor = CameraPresetEditor(CameraPreset.REAR)
-    private val zoomSlider = JSlider(0, CameraSliderRange.STEPS)
+    private val zoomSlider = PcAccessibleControls.accessibleSlider(
+        label = "Zoom",
+        value = CameraPresetEditor.zoomFromSlider(CameraSliderRange.STEPS / 2),
+        min = 0,
+        max = CameraSliderRange.STEPS,
+        unit = PcSliderValueUnit.PERCENT,
+        initialSliderValue = CameraSliderRange.STEPS / 2,
+        valueTransform = { CameraPresetEditor.zoomFromSlider(it) },
+    )
     private val zoomValueLabel = JLabel(" ")
-    private val fovSlider = JSlider(0, CameraSliderRange.STEPS)
+    private val fovSlider = PcAccessibleControls.accessibleSlider(
+        label = "FoV",
+        value = Math.toDegrees(CameraPresetEditor.fovRadiansFromSlider(CameraSliderRange.STEPS / 2).toDouble()).toFloat(),
+        min = 0,
+        max = CameraSliderRange.STEPS,
+        unit = PcSliderValueUnit.DEGREES,
+        initialSliderValue = CameraSliderRange.STEPS / 2,
+        valueTransform = { Math.toDegrees(CameraPresetEditor.fovRadiansFromSlider(it).toDouble()).toFloat() },
+    )
     private val fovValueLabel = JLabel(" ")
     private val sliderStatusLabel = JLabel(" ")
     private val modeLabel = JLabel(" ")
@@ -520,11 +536,11 @@ class CameraPanel(
 
         // ---- Custom preset form: name + offsets (FoV + zoom are the sliders below) ----
         val customPane = JPanel(FlowLayout(FlowLayout.LEFT))
-        customPane.add(JLabel("Custom name:"))
+        customPane.add(PcAccessibleControls.accessibleLabel("Custom name:", customNameField))
         customPane.add(customNameField)
-        customPane.add(JLabel("Camera offset x, y, z:"))
+        customPane.add(PcAccessibleControls.accessibleLabel("Camera offset x, y, z:", customCameraField))
         customPane.add(customCameraField)
-        customPane.add(JLabel("Focus offset x, y, z:"))
+        customPane.add(PcAccessibleControls.accessibleLabel("Focus offset x, y, z:", customFocusField))
         customPane.add(customFocusField)
         customPane.add(saveCustomButton)
         add(customPane)
@@ -545,10 +561,10 @@ class CameraPanel(
         // persists them, Esc discards them. The ranges are the single named
         // CameraSliderRange constants, flagged OPEN (O-U61-UI-3).
         val sliderPane = JPanel(FlowLayout(FlowLayout.LEFT))
-        sliderPane.add(JLabel("Zoom:"))
+        sliderPane.add(PcAccessibleControls.accessibleLabel("Zoom:", zoomSlider))
         sliderPane.add(zoomSlider)
         sliderPane.add(zoomValueLabel)
-        sliderPane.add(JLabel("FoV:"))
+        sliderPane.add(PcAccessibleControls.accessibleLabel("FoV:", fovSlider))
         sliderPane.add(fovSlider)
         sliderPane.add(fovValueLabel)
         add(sliderPane)

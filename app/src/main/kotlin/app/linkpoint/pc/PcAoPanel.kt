@@ -65,12 +65,18 @@ class PcAoPanel(
 
     private val subtitleLabel = JLabel("Off · Default AO (0 anims)")
     private val enableBox = JCheckBox("Client-Side AO Enabled")
-    private val setCombo = JComboBox<String>()
+    private val setCombo = PcAccessibleControls.accessibleComboBox<String>("AO Sets")
     private val newSetButton = JButton("New Set")
     private val deleteSetButton = JButton("Delete Set")
     private val nextStandButton = JButton("Next Stand")
     private val shuffleButton = JButton("Shuffle: Off")
-    private val cycleSlider = JSlider(5, 180, 30)
+    private val cycleSlider = PcAccessibleControls.accessibleSlider(
+        "Stand Cycle Interval",
+        30f,
+        5,
+        180,
+        PcSliderValueUnit.INTEGER,
+    )
     private val cycleLabel = JLabel("30s")
     private val overrideSitsBox = JCheckBox("Override Furniture Sits")
     private val slotModel = DefaultListModel<String>()
@@ -97,17 +103,13 @@ class PcAoPanel(
         add(top, BorderLayout.NORTH)
 
         val middle = JPanel(BorderLayout())
-        val setsRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        setsRow.add(JLabel("AO Sets:"))
-        setsRow.add(setCombo)
-        setsRow.add(newSetButton)
-        setsRow.add(deleteSetButton)
+        val setsRow = PcAccessibleControls.accessibleFormRow("AO Sets:", setCombo, newSetButton, deleteSetButton)
         middle.add(setsRow, BorderLayout.NORTH)
 
         val optionsRow = JPanel(FlowLayout(FlowLayout.LEFT))
         optionsRow.add(nextStandButton)
         optionsRow.add(shuffleButton)
-        optionsRow.add(JLabel("Stand Cycle Interval:"))
+        optionsRow.add(PcAccessibleControls.accessibleLabel("Stand Cycle Interval:", cycleSlider))
         optionsRow.add(cycleSlider)
         optionsRow.add(cycleLabel)
         middle.add(optionsRow, BorderLayout.CENTER)
@@ -228,7 +230,7 @@ class PcAoPanel(
     private fun showAnimPicker() {
         val dialog = JDialog(SwingUtilities.getWindowAncestor(this), "Add ${selectedSlot.label} Animation", java.awt.Dialog.ModalityType.APPLICATION_MODAL)
         dialog.layout = BorderLayout()
-        val searchField = JTextField(24)
+        val searchField = PcAccessibleControls.accessibleTextField("Filter animations", columns = 24)
         val listModel = DefaultListModel<String>()
         val pickerList = JList(listModel)
         pickerList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -243,11 +245,8 @@ class PcAoPanel(
         }
         refill()
 
-        val top = JPanel(FlowLayout(FlowLayout.LEFT))
-        top.add(JLabel("Filter animations:"))
-        top.add(searchField)
         val loadButton = JButton("Load Animations Folder")
-        top.add(loadButton)
+        val top = PcAccessibleControls.accessibleFormRow("Filter animations:", searchField, loadButton)
         dialog.add(top, BorderLayout.NORTH)
         dialog.add(JScrollPane(pickerList), BorderLayout.CENTER)
         val bottom = JPanel(FlowLayout(FlowLayout.RIGHT))

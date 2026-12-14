@@ -104,7 +104,7 @@ class AnimationOverridePanel(
 
     private val enableBox = JCheckBox("Animation override enabled")
     private val standsBox = JCheckBox("Override stands")
-    private val setNameField = JTextField(24)
+    private val setNameField = PcAccessibleControls.accessibleTextField("Set", columns = 24)
     private val saveButton = JButton("Save set")
     private val newButton = JButton("New empty set")
     private val nextButton = JButton("Next stand")
@@ -125,11 +125,7 @@ class AnimationOverridePanel(
         add(top, BorderLayout.NORTH)
 
         val middle = JPanel(BorderLayout())
-        val picker = JPanel(FlowLayout(FlowLayout.LEFT))
-        picker.add(JLabel("Set:"))
-        picker.add(setNameField)
-        picker.add(saveButton)
-        picker.add(newButton)
+        val picker = PcAccessibleControls.accessibleFormRow("Set:", setNameField, saveButton, newButton)
         middle.add(picker, BorderLayout.NORTH)
         val actions = JPanel(FlowLayout(FlowLayout.LEFT))
         actions.add(previousButton)

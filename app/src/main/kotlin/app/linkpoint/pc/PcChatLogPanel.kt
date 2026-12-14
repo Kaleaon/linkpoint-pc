@@ -44,8 +44,8 @@ class PcChatLogPanel(
     enabled: Boolean,
     private val onEnabledChanged: (Boolean) -> Unit,
 ) : JPanel(BorderLayout()) {
-    private val searchField = JTextField(20)
-    private val channelBox = JComboBox<String>()
+    private val searchField = PcAccessibleControls.accessibleTextField("Search", columns = 20)
+    private val channelBox = PcAccessibleControls.accessibleComboBox<String>("Channel")
     private val enabledBox = JCheckBox("Save chat logs", enabled)
     private val logArea = JTextArea().apply {
         isEditable = false
@@ -61,9 +61,9 @@ class PcChatLogPanel(
 
     init {
         val top = JPanel(FlowLayout(FlowLayout.LEFT))
-        top.add(JLabel("Search:"))
+        top.add(PcAccessibleControls.accessibleLabel("Search:", searchField))
         top.add(searchField)
-        top.add(JLabel("Channel:"))
+        top.add(PcAccessibleControls.accessibleLabel("Channel:", channelBox))
         top.add(channelBox)
         top.add(enabledBox)
         add(top, BorderLayout.NORTH)

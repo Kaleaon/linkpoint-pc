@@ -391,16 +391,23 @@ class VoicePanel(
     private val participantsModel = DefaultListModel<Uuid>()
     private val participantsList = JList(participantsModel)
     private val peerMuteBox = JCheckBox("Mute them")
-    private val peerVolumeSlider = JSlider(0, 100, 100)
-    private val micCombo = JComboBox<String>()
-    private val speakerCombo = JComboBox<String>()
+    private val peerVolumeSlider = PcAccessibleControls.accessibleSlider(
+        "Participant volume",
+        1f,
+        0,
+        100,
+        PcSliderValueUnit.PERCENT,
+        initialSliderValue = 100,
+    )
+    private val micCombo = PcAccessibleControls.accessibleComboBox<String>("Microphone")
+    private val speakerCombo = PcAccessibleControls.accessibleComboBox<String>("Speakers")
     private val levelBar = JProgressBar(0, 100)
     private val micTestButton = JToggleButton("Test microphone")
     private val micMuteBox = JCheckBox("Mute microphone")
     private val pttModeBox = JCheckBox("Push-to-talk")
     private val pttButton = JButton("Hold to talk")
-    private val channelField = JTextField()
-    private val credentialsField = JTextField()
+    private val channelField = PcAccessibleControls.accessibleTextField("Channel")
+    private val credentialsField = PcAccessibleControls.accessibleTextField("Credentials")
     private val joinCallButton = JButton("Join call")
     private val mic = MicCapture { micCombo.selectedItem?.toString()?.takeIf { it != DEFAULT_DEVICE } }
     @Volatile private var participantsSnapshot: Map<Uuid, VoiceParticipant> = emptyMap()
@@ -532,24 +539,22 @@ class VoicePanel(
         pttButton.text = "Hold to talk / test"
 
         val form = JPanel(GridBagLayout())
-        val c = GridBagConstraints().apply { insets = Insets(4, 6, 4, 6); anchor = GridBagConstraints.WEST }
-        fun row(y: Int, label: String, comp: java.awt.Component) {
-            c.gridx = 0; c.gridy = y; c.fill = GridBagConstraints.NONE; c.weightx = 0.0; form.add(JLabel(label), c)
-            c.gridx = 1; c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1.0; form.add(comp, c)
-            c.weightx = 0.0
+        val rowInsets = Insets(4, 6, 4, 6)
+        fun row(y: Int, label: String, comp: javax.swing.JComponent, labelTarget: javax.swing.JComponent = comp) {
+            PcAccessibleControls.accessibleFormRow(form, y, label, comp, insets = rowInsets, labelTarget = labelTarget)
         }
         val joinRow = JPanel()
         joinRow.add(joinButton)
         joinRow.add(checkButton)
-        row(0, "Voice channel", joinRow)
+        row(0, "Voice channel", joinRow, labelTarget = joinButton)
         val participantsPane = JScrollPane(participantsList).apply { preferredSize = Dimension(600, 96) }
-        row(1, "Participants", participantsPane)
+        row(1, "Participants", participantsPane, labelTarget = participantsList)
         val peerRow = JPanel()
         peerRow.add(peerMuteBox)
-        peerRow.add(JLabel("Volume"))
+        peerRow.add(PcAccessibleControls.accessibleLabel("Volume", peerVolumeSlider, "Participant volume"))
         peerVolumeSlider.preferredSize = Dimension(140, 24)
         peerRow.add(peerVolumeSlider)
-        row(2, "Participant", peerRow)
+        row(2, "Participant", peerRow, labelTarget = peerMuteBox)
         row(3, "Microphone", micCombo)
         row(4, "Speakers", speakerCombo)
         row(5, "Mic level", levelBar)
@@ -558,21 +563,21 @@ class VoicePanel(
         micRow.add(pttModeBox)
         micRow.add(pttButton)
         micRow.add(micTestButton)
-        row(6, "Microphone use", micRow)
+        row(6, "Microphone use", micRow, labelTarget = micMuteBox)
         val callRow = JPanel(BorderLayout(4, 0))
         val callFields = JPanel(GridBagLayout())
         val cc = GridBagConstraints().apply { insets = Insets(0, 2, 0, 2); anchor = GridBagConstraints.WEST }
-        cc.gridx = 0; cc.gridy = 0; callFields.add(JLabel("Channel"), cc)
+        cc.gridx = 0; cc.gridy = 0; callFields.add(PcAccessibleControls.accessibleLabel("Channel", channelField), cc)
         cc.gridx = 1; cc.fill = GridBagConstraints.HORIZONTAL; cc.weightx = 1.0
         channelField.columns = 18
         callFields.add(channelField, cc)
-        cc.gridx = 2; cc.fill = GridBagConstraints.NONE; cc.weightx = 0.0; callFields.add(JLabel("Credentials"), cc)
+        cc.gridx = 2; cc.fill = GridBagConstraints.NONE; cc.weightx = 0.0; callFields.add(PcAccessibleControls.accessibleLabel("Credentials", credentialsField), cc)
         cc.gridx = 3; cc.fill = GridBagConstraints.HORIZONTAL; cc.weightx = 1.0
         credentialsField.columns = 18
         callFields.add(credentialsField, cc)
         callRow.add(callFields, BorderLayout.CENTER)
         callRow.add(joinCallButton, BorderLayout.EAST)
-        row(7, "Group / P2P call", callRow)
+        row(7, "Group / P2P call", callRow, labelTarget = channelField)
 
         add(JScrollPane(statusArea).apply { preferredSize = Dimension(600, 96) }, BorderLayout.NORTH)
         add(form, BorderLayout.CENTER)
