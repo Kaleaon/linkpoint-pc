@@ -7458,7 +7458,7 @@ object SelfTest {
             // Channel derivation (Android ViewerHost :503–511 + :540–548), pure — no session needed.
             val groupId = Uuid.fromString("33333333-3333-3333-3333-333333333333")
             val aliceId = Uuid.fromString("11111111-1111-1111-1111-111111111111")
-            val noName: (Uuid) -> String? = { null }
+            val noName: (Uuid?) -> String? = { null }
             check("chatlog c340: local + object IM map to the local channel, system maps to nothing",
                 pcChatLogChannel(
                     ChatEntry(1, ChatKind.LOCAL, aliceId, "Alice", "hi", 1, null, false, 1_000),
@@ -22441,7 +22441,7 @@ object SelfTest {
                 val placements = PcLayoutPacks.ALL.map { w.chromePlacementFor(it) }
                 val synthetic = PcLayoutPack(
                     "synthetic", "Synthetic", "test pack", PcNavChrome.TOP_PIVOT,
-                    0, 0, 0, 0, false, false, "SansSerif", "SansSerif", 12, 0f,
+                    0, 0, 0, 0f, false, false, "SansSerif", "SansSerif", 12, 0f,
                 )
                 placements.toSet().size == PcNavChrome.entries.size &&
                     placements.toSet() == PcNavChrome.entries.toSet() &&
@@ -23722,6 +23722,84 @@ object SelfTest {
                 AppLog.file = savedFile
                 AppLog.maxBytes = savedMax
                 LpLog.buffer.clear()
+            }
+
+            // Bridge wiring checks: honest streaming diagnostics rows + PcTeleportPanel SLurl/epoch-guard.
+            run {
+                val emptySnap = StreamingSnapshot(
+                    texturesPending = 0,
+                    meshesPending = 0,
+                    materialsPending = 0,
+                    sculptsPending = 0,
+                    bytesDownloadedSession = 0L,
+                    topWaiting = null,
+                    budgetMs = null,
+                    budgetOverrunsSession = 0,
+                    onDemandInFlight = 0,
+                    onDemandCap = onDemandCap(TEXTURE_GATE_SLOTS),
+                    noAssetFetch = false,
+                    hasArrived = false,
+                )
+                val diagLines = streamingDiagnosticsLines(emptySnap, StreamingCapabilities.m2())
+                check("wiring: streamingDiagnosticsLines renders header, dashes before arrival, and m2 capabilities",
+                    diagLines.any { it.contains(STREAMING_CARD_TAG) && it.contains(STREAMING_CARD_TITLE) } &&
+                        diagLines.any { it.contains("Pending textures: —") } &&
+                        diagLines.any { it.contains("Session bytes downloaded: —") } &&
+                        diagLines.any { it.contains(STREAMING_BUDGET_NOT_CONNECTED_LINE) } &&
+                        diagLines.any { it.contains(streamingCapabilitiesJson(StreamingCapabilities.m2())) })
+
+                val gatedLines = streamingDiagnosticsLines(emptySnap.copy(noAssetFetch = true, hasArrived = true))
+                check("wiring: streamingDiagnosticsLines shows U-60 gate line and dashes when noAssetFetch is true",
+                    gatedLines.any { it.contains(STREAMING_GATE_LINE) } &&
+                        gatedLines.any { it.contains("Pending textures: —") })
+
+                val nowMs = 1_000_000L
+                val tracker = TeleportSessionTracker(clock = { nowMs })
+                var connected = true
+                var restartedDest: String? = null
+                var startedTarget: TeleportPanel.SlurlTeleportTarget? = null
+                var startedAttempt = 0L
+                val controller = TeleportPanel.Controller(
+                    tracker = tracker,
+                    isConnected = { connected },
+                    onRestart = { dest -> restartedDest = dest },
+                )
+                val tpPanel = PcTeleportPanel(
+                    currentRegion = { "Ahern" },
+                    tracker = tracker,
+                    controller = controller,
+                    onStartTarget = { target, attemptId ->
+                        startedTarget = target
+                        startedAttempt = attemptId
+                    },
+                    onStartHome = { _ -> },
+                    clock = { nowMs + 5_000L },
+                )
+                check("wiring: PcTeleportPanel rejects blank input without starting an attempt",
+                    !tpPanel.submitDestination("   ") && tracker.current == null)
+                check("wiring: PcTeleportPanel parses SLurl via slurlTeleportTarget and starts epoch-guarded attempt",
+                    tpPanel.submitDestination("secondlife://Morris/128/64/30") &&
+                        startedTarget?.region == "Morris" &&
+                        startedTarget?.x == 128 && startedTarget?.y == 64 && startedTarget?.z == 30 &&
+                        startedAttempt == 1L &&
+                        controller.view(nowMs + 5_000L)?.phase == PcTeleportPhase.INITIATING)
+                val staleAttempt = startedAttempt
+                tpPanel.submitDestination("Ahern/10/20/25")
+                controller.lookupFailed("stale lookup failure", staleAttempt)
+                check("wiring: stale teleport failure does not clobber newer attempt",
+                    controller.view(nowMs + 5_000L)?.phase == PcTeleportPhase.INITIATING &&
+                        controller.view(nowMs + 5_000L)?.errorText == null)
+                controller.lookupFailed("region offline", startedAttempt)
+                check("wiring: current-attempt failure enables retry only when connected",
+                    controller.view(nowMs + 5_000L)?.phase == PcTeleportPhase.FAILED &&
+                        controller.view(nowMs + 5_000L)?.retryEnabled == true)
+                connected = false
+                check("wiring: retry is disabled when disconnected",
+                    controller.view(nowMs + 5_000L)?.retryEnabled == false)
+                connected = true
+                controller.retry()
+                check("wiring: retry restarts with coordinate path and advances attempt epoch",
+                    restartedDest == "Ahern/10/20/25" && tracker.current?.attemptId == 3L)
             }
         } finally {
             dir.deleteRecursively()

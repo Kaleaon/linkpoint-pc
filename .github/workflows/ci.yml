@@ -75,3 +75,6 @@ jobs:
 
       - name: Check update.json against the version constant
         run: python3 linkpoint-pc/tools/check-release-consistency.py
+
+      - name: Check bridge module reachability from Main.kt
+        run: python3 linkpoint-pc/tools/check-module-reachability.py
