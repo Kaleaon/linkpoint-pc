@@ -282,12 +282,43 @@ fun main(args: Array<String>) {
     SwingUtilities.invokeLater {
         guarded("login window") { LoginWindow(slurlArg).show() }
             ?: run {
-                JOptionPane.showMessageDialog(
-                    null,
-                    "Linkpoint could not open the login window.\nDetails are in linkpoint-pc.log, next to the app.",
-                    "Linkpoint",
-                    JOptionPane.ERROR_MESSAGE,
-                )
+                val dir = java.io.File(System.getProperty("user.dir") ?: ".")
+                val pending = PcPendingUpdate.read(dir)
+                val backupDir = java.io.File(dir, PcPendingUpdate.BACKUP_DIR_NAME)
+                if (canOfferPreWindowRollback(dir) && pending != null) {
+                    val choice = JOptionPane.showOptionDialog(
+                        null,
+                        "Linkpoint $pending could not open the login window after updating.\n" +
+                            "Details are in linkpoint-pc.log, next to the app.\n\n" +
+                            "Roll back to the previous version kept in ${PcPendingUpdate.BACKUP_DIR_NAME}?",
+                        "Linkpoint — Update failed to start",
+                        JOptionPane.YES_NO_OPTION,
+                        JOptionPane.ERROR_MESSAGE,
+                        null,
+                        arrayOf("Roll back to previous version", "Close"),
+                        "Roll back to previous version",
+                    )
+                    if (choice == JOptionPane.YES_OPTION) {
+                        if (launchRollbackScript(dir, backupDir)) {
+                            AppLog.info("pre-window crash: rollback to previous version launched; exiting so it can restore the files")
+                            kotlin.system.exitProcess(0)
+                        } else {
+                            JOptionPane.showMessageDialog(
+                                null,
+                                "The rollback script could not be started — nothing was changed.\nDetails are in linkpoint-pc.log.",
+                                "Rollback not applied",
+                                JOptionPane.ERROR_MESSAGE,
+                            )
+                        }
+                    }
+                } else {
+                    JOptionPane.showMessageDialog(
+                        null,
+                        "Linkpoint could not open the login window.\nDetails are in linkpoint-pc.log, next to the app.",
+                        "Linkpoint",
+                        JOptionPane.ERROR_MESSAGE,
+                    )
+                }
                 kotlin.system.exitProcess(1)
             }
     }

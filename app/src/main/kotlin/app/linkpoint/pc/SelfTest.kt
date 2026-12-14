@@ -8238,9 +8238,10 @@ object SelfTest {
             check("update: apply script logs its steps to update-apply.log",
                 script.contains("set LOG=update-apply.log") &&
                     script.contains("update applied and relaunched"))
-            check("update: apply script checks xcopy's errorlevel and retries before failing",
-                script.contains("if not errorlevel 1 goto copied") &&
-                    script.contains("xcopy FAILED after %TRIES% attempts"))
+            check("update: apply script checks robocopy errorlevel >= 8, retries mirror swap, and restores update-rollback on copyfailed",
+                script.contains("if %ERRORLEVEL% GEQ 8 goto copyretry") &&
+                    script.contains("mirror swap FAILED after %TRIES% attempts") &&
+                    script.contains("call :restore_backup"))
             check("update: apply script gives up on a stuck PID wait instead of looping forever",
                 script.contains("if %WAITS% GEQ 120 goto giveup") &&
                     script.contains("update NOT applied, staging kept"))
@@ -21817,27 +21818,52 @@ object SelfTest {
                     before && after && read && PcPendingUpdate.read(dir) == null
                 } finally { dir.deleteRecursively() }
             })
-        o6("apply script: backs up the shipped rows to update-rollback BEFORE the swap and aborts+relaunches the old version if the backup fails; keeps the zip and writes the pending record",
+        o6("apply script: backs up shipped rows to update-rollback BEFORE scoped robocopy /MIR swap, restores on copyfailed, keeps zip, writes pending record, and runs 60s startup watchdog",
             run {
                 val script = Updater.applyScriptText(4242, "update-staging", "linkpoint-update-6.0.6.zip", "6.0.6")
-                val backupAt = script.indexOf("robocopy")
-                val copyAt = script.indexOf("xcopy /E /Y")
-                backupAt >= 0 && copyAt > backupAt &&
-                    script.contains("robocopy \".\" \"update-rollback\" LinkpointPC.exe LinkpointPC.bat README.txt") &&
+                val backupAt = script.indexOf("robocopy \".\" \"update-rollback\"")
+                val swapAt = script.indexOf("robocopy \"update-staging\\app\" \"app\" /MIR")
+                val copyFailedAt = script.indexOf(":copyfailed")
+                val backupFailedAt = script.indexOf(":backupfailed")
+                val copyFailedSection = if (copyFailedAt >= 0 && backupFailedAt > copyFailedAt) {
+                    script.substring(copyFailedAt, backupFailedAt)
+                } else ""
+                backupAt >= 0 && swapAt > backupAt &&
+                    script.contains("robocopy \"update-staging\\app\" \"app\" /MIR") &&
+                    script.contains("robocopy \"update-staging\\runtime\" \"runtime\" /MIR") &&
+                    !script.contains("robocopy \"update-staging\" \".\" /MIR") &&
+                    !script.contains("xcopy /E /Y") &&
+                    script.contains("copy /Y \"update-staging\\LinkpointPC.exe\" \"LinkpointPC.exe\"") &&
+                    script.contains("copy /Y \"update-staging\\LinkpointPC.bat\" \"LinkpointPC.bat\"") &&
+                    script.contains("copy /Y \"update-staging\\README.txt\" \"README.txt\"") &&
                     script.contains("if %ERRORLEVEL% GEQ 8 goto backupfailed") &&
+                    script.contains("if %ERRORLEVEL% GEQ 8 goto copyretry") &&
+                    copyFailedSection.contains("call :restore_backup") &&
+                    copyFailedSection.contains("del /F /Q \"linkpoint-pending-update.txt\"") &&
+                    copyFailedSection.contains("start \"\" \"LinkpointPC.exe\"") &&
                     script.contains("backup FAILED - update NOT applied") &&
                     script.contains("move /Y \"linkpoint-update-6.0.6.zip\" \"linkpoint-previous-update.zip\"") &&
                     script.contains("echo 6.0.6> \"linkpoint-pending-update.txt\"") &&
+                    script.contains("set MARKER=linkpoint-first-run-6.0.6.marker") &&
+                    script.contains("if %WATCH% GEQ 60 goto watch_timeout") &&
+                    script.contains(":watch_crashed") &&
                     !script.contains("del /F /Q \"linkpoint-update-6.0.6.zip\"")
             })
-        o6("rollback script: waits on the exact PID, restores update-rollback with the retry pin, clears the pending record - and has NO backup step and NO zip move (it must never overwrite the good copy)",
+        o6("rollback script: waits on exact PID, mirror-restores app/ and runtime/ with robocopy /MIR plus explicit root copies, clears pending record, and has NO backup step and NO zip move",
             run {
                 val script = rollbackScriptText(4242, "update-rollback")
                 script.contains("PID=4242") &&
-                    script.contains("xcopy /E /Y \"update-rollback\\*\" \".\"") &&
+                    script.contains("robocopy \"update-rollback\\app\" \"app\" /MIR") &&
+                    script.contains("robocopy \"update-rollback\\runtime\" \"runtime\" /MIR") &&
+                    !script.contains("robocopy \"update-rollback\" \".\" /MIR") &&
+                    !script.contains("xcopy /E /Y") &&
+                    script.contains("copy /Y \"update-rollback\\LinkpointPC.exe\" \"LinkpointPC.exe\"") &&
+                    script.contains("copy /Y \"update-rollback\\LinkpointPC.bat\" \"LinkpointPC.bat\"") &&
+                    script.contains("copy /Y \"update-rollback\\README.txt\" \"README.txt\"") &&
+                    script.contains("if %ERRORLEVEL% GEQ 8 goto copyretry") &&
                     script.contains("if %TRIES% GEQ 5 goto copyfailed") &&
                     script.contains("del /F /Q \"linkpoint-pending-update.txt\"") &&
-                    !script.contains("robocopy") && !script.contains("move /Y")
+                    !script.contains("backupfailed") && !script.contains("move /Y")
             })
         o6("attempt counter: stamps only an unverified launch OF the pending version, increments per launch, and leaves other states untouched",
             run {
@@ -21861,7 +21887,75 @@ object SelfTest {
                 !isExeHeader("<html>".toByteArray()) && !isExeHeader(byteArrayOf('M'.code.toByte())) &&
                 payloadStateViolations(listOf("LinkpointPC.exe", "app/linkpoint-pc.jar", "runtime/bin/server/libjvm.so")).isEmpty() &&
                 payloadStateViolations(listOf("linkpoint-pc.properties", "x/linkpoint-pc.log", "chat-history-alice/log.txt")).size == 3)
-        o6("all 7 o6 pass-2 vectors ran", o6Run == 7)
+        o6("extractZip: accepts clean release zip, rejects sibling-prefix zip-slip (forward and backslash) and protected state-row entries",
+            run {
+                val base = java.io.File.createTempFile("o6-zip-", "").also { it.delete(); it.mkdirs() }
+                fun makeZip(name: String, entries: List<Pair<String, String>>): java.io.File {
+                    val f = java.io.File(base, name)
+                    java.util.zip.ZipOutputStream(f.outputStream().buffered()).use { zos ->
+                        for ((entryName, content) in entries) {
+                            zos.putNextEntry(java.util.zip.ZipEntry(entryName))
+                            zos.write(content.toByteArray())
+                            zos.closeEntry()
+                        }
+                    }
+                    return f
+                }
+                try {
+                    val staging = java.io.File(base, "update-staging")
+                    val siblingEvil = java.io.File(base, "update-staging-evil")
+                    val cleanZip = makeZip("clean.zip", listOf(
+                        "LinkpointPC.exe" to "MZ",
+                        "app/linkpoint-pc.jar" to "jar",
+                        "runtime/bin/java.exe" to "MZ",
+                    ))
+                    val cleanOk = Updater.extractZip(cleanZip, staging) &&
+                        java.io.File(staging, "app/linkpoint-pc.jar").isFile
+
+                    val siblingZip = makeZip("sibling-slip.zip", listOf(
+                        "../update-staging-evil/file.txt" to "pwned",
+                    ))
+                    val siblingRejected = !Updater.extractZip(siblingZip, staging) &&
+                        !java.io.File(siblingEvil, "file.txt").exists() &&
+                        !staging.exists()
+
+                    val backslashZip = makeZip("backslash-slip.zip", listOf(
+                        "..\\update-staging-evil\\file2.txt" to "pwned",
+                    ))
+                    val backslashRejected = !Updater.extractZip(backslashZip, staging) &&
+                        !java.io.File(siblingEvil, "file2.txt").exists() &&
+                        !staging.exists()
+
+                    val stateZip = makeZip("state-violation.zip", listOf(
+                        "app/linkpoint-pc.jar" to "jar",
+                        "linkpoint-pc.properties" to "overwritten=true",
+                    ))
+                    val stateRejected = !Updater.extractZip(stateZip, staging) && !staging.exists()
+
+                    val chatHistoryZip = makeZip("chat-violation.zip", listOf(
+                        "chat-history-alice/log.txt" to "wiped",
+                    ))
+                    val chatRejected = !Updater.extractZip(chatHistoryZip, staging) && !staging.exists()
+
+                    cleanOk && siblingRejected && backslashRejected && stateRejected && chatRejected
+                } finally { base.deleteRecursively() }
+            })
+        o6("pre-window rollback predicate: true only when both pending-update record and update-rollback/ directory exist",
+            run {
+                val dir = java.io.File.createTempFile("o6-prewindow-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val neither = !canOfferPreWindowRollback(dir)
+                    AtomicFiles.writeText(java.io.File(dir, PcPendingUpdate.FILE_NAME), "6.0.7\n")
+                    val onlyPending = !canOfferPreWindowRollback(dir)
+                    val backup = java.io.File(dir, PcPendingUpdate.BACKUP_DIR_NAME).apply { mkdirs() }
+                    val both = canOfferPreWindowRollback(dir)
+                    PcPendingUpdate.clear(dir)
+                    val onlyBackup = !canOfferPreWindowRollback(dir)
+                    backup.deleteRecursively()
+                    neither && onlyPending && both && onlyBackup
+                } finally { dir.deleteRecursively() }
+            })
+        o6("all 9 o6 pass-2 vectors ran", o6Run == 9)
     }
 
     private fun runPass2Checks() {

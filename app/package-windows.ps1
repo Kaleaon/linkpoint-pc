@@ -48,10 +48,43 @@ if ($LASTEXITCODE -ne 0) { throw "jpackage failed ($LASTEXITCODE)" }
 if (-not (Test-Path (Join-Path $ImageDir "LinkpointPC.exe"))) { throw "LinkpointPC.exe was not produced" }
 
 # Fallback launcher: prefer the exe; the old jre path stays for
-# installs that predate the exe layout.
+# installs that predate the exe layout. Includes a pre-launch recovery
+# check so manual launches can restore update-rollback/ if an unverified
+# update failed after a reboot.
 $bat = @"
 @echo off
+setlocal
 cd /d "%~dp0"
+if /I "%~1"=="--from-updater" goto launch
+if not exist "linkpoint-pending-update.txt" goto launch
+if not exist "update-rollback" goto launch
+set PENDING=
+set /p PENDING=<"linkpoint-pending-update.txt"
+if not defined PENDING goto launch
+if exist "linkpoint-first-run-%PENDING%.marker" goto launch
+if /I "%~1"=="--rollback" goto do_rollback
+echo Linkpoint %PENDING% has not completed a verified launch.
+choice /C YN /M "Restore the previous version from update-rollback before starting"
+if errorlevel 2 goto launch
+:do_rollback
+echo [%DATE% %TIME%] launcher: restoring update-rollback for unverified %PENDING% >> "update-apply.log"
+ver >nul
+if exist "update-rollback\app" robocopy "update-rollback\app" "app" /MIR /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >> "update-apply.log" 2>&1
+if %ERRORLEVEL% GEQ 8 goto rollback_failed
+if exist "update-rollback\runtime" robocopy "update-rollback\runtime" "runtime" /MIR /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >> "update-apply.log" 2>&1
+if %ERRORLEVEL% GEQ 8 goto rollback_failed
+if exist "update-rollback\LinkpointPC.exe" (copy /Y "update-rollback\LinkpointPC.exe" "LinkpointPC.exe" >> "update-apply.log" 2>&1 || goto rollback_failed)
+if exist "update-rollback\README.txt" (copy /Y "update-rollback\README.txt" "README.txt" >> "update-apply.log" 2>&1 || goto rollback_failed)
+del /F /Q "linkpoint-pending-update.txt" 2>nul
+rmdir /S /Q "update-rollback"
+echo [%DATE% %TIME%] launcher: rollback complete; launching restored version >> "update-apply.log"
+goto launch
+:rollback_failed
+echo [%DATE% %TIME%] launcher: rollback FAILED; update-rollback kept for inspection >> "update-apply.log"
+echo Rollback failed. See update-apply.log for details.
+pause
+exit /b 1
+:launch
 if exist "LinkpointPC.exe" (start "" "LinkpointPC.exe" & exit /b 0)
 if exist "jre\bin\javaw.exe" (
   start "" "jre\bin\javaw.exe" -cp "app\linkpoint-pc.jar;app\lib\*" app.linkpoint.pc.MainKt
