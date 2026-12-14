@@ -98,7 +98,10 @@ class View3DPanel(
      * 3D view then draws every face diffuse-only, exactly as before.
      */
     mediaPlayback: MediaPlaybackSession? = null,
+    private val rlvaEngine: PcRlvaEngine = PcRlvaEngine(),
 ) : JPanel(BorderLayout()) {
+
+    val visionSphereOverlay = PcRlvaVisionSphereOverlay()
 
     private val textureFetcher = TextureFetcher(http, scope, { session.capabilities.value["GetTexture"] })
     // Mesh LOD (design §6, mirror cycle 13): the bridge-side
@@ -527,8 +530,14 @@ class View3DPanel(
         toolbar.add(joystickPadWrap)
         // Mirror cycle 347, W7: the camera cluster strip is the
         // second north row, hidden until the Cam toggle expands it.
-        zoomOutButton.addActionListener { camera.distance = PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = false) }
-        zoomInButton.addActionListener { camera.distance = PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = true) }
+        zoomOutButton.addActionListener {
+            camera.distance = PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = false)
+            syncRlvaCameraAndSphere()
+        }
+        zoomInButton.addActionListener {
+            camera.distance = PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = true)
+            syncRlvaCameraAndSphere()
+        }
         hudScaleDownButton.addActionListener { stepHudScale(up = false) }
         hudScaleUpButton.addActionListener { stepHudScale(up = true) }
         val northBox = JPanel().apply {
@@ -537,7 +546,12 @@ class View3DPanel(
             add(camStrip)
         }
         add(northBox, BorderLayout.NORTH)
-        add(canvas, BorderLayout.CENTER)
+        val viewportLayer = javax.swing.JLayeredPane().apply {
+            layout = javax.swing.OverlayLayout(this)
+            add(visionSphereOverlay, javax.swing.JLayeredPane.PALETTE_LAYER)
+            add(canvas, javax.swing.JLayeredPane.DEFAULT_LAYER)
+        }
+        add(viewportLayer, BorderLayout.CENTER)
         val southStrip = JPanel(BorderLayout())
         southStrip.add(lodDebugLabel, BorderLayout.NORTH)
         southStrip.add(statusLabel, BorderLayout.SOUTH)
@@ -546,8 +560,13 @@ class View3DPanel(
         followButton.addActionListener { centreOnAvatar() }
         resetButton.addActionListener {
             camera.yaw = 0f; camera.pitch = 0.45f; camera.distance = 35f
+            syncRlvaCameraAndSphere()
             centreOnAvatar()
         }
+        rlvaEngine.addChangeListener {
+            SwingUtilities.invokeLater { syncRlvaCameraAndSphere() }
+        }
+        syncRlvaCameraAndSphere()
         installInput()
     }
 
@@ -842,9 +861,23 @@ class View3DPanel(
      * run (it only centres once, at startup). No-op-safe when called
      * before the first frame; the FoV applies on the next frame.
      */
+    fun syncRlvaCameraAndSphere() {
+        camera.applyDistanceLimits(
+            rlvaEngine.minCameraDistanceMeters(),
+            rlvaEngine.maxCameraDistanceMeters(),
+        )
+        visionSphereOverlay.update(rlvaEngine.visionSphereState(), camera.distance)
+    }
+
     fun applyCameraState(state: CameraState) {
-        camera.lookFrom(state.position, state.focus)
-        renderer.fovRadians = state.fovRadians
+        val clamped = rlvaEngine.clampCameraState(state)
+        camera.applyDistanceLimits(
+            rlvaEngine.minCameraDistanceMeters(),
+            rlvaEngine.maxCameraDistanceMeters(),
+        )
+        camera.lookFrom(clamped.position, clamped.focus)
+        renderer.fovRadians = clamped.fovRadians
+        visionSphereOverlay.update(rlvaEngine.visionSphereState(), camera.distance)
     }
 
     private fun installInput() {
@@ -929,7 +962,12 @@ class View3DPanel(
             }
         })
         canvas.addMouseWheelListener { e: MouseWheelEvent ->
+            camera.applyDistanceLimits(
+                rlvaEngine.minCameraDistanceMeters(),
+                rlvaEngine.maxCameraDistanceMeters(),
+            )
             camera.zoomBy(if (e.wheelRotation > 0) 1.12f else 1f / 1.12f)
+            visionSphereOverlay.update(rlvaEngine.visionSphereState(), camera.distance)
         }
         canvas.addKeyListener(object : KeyAdapter() {
             override fun keyPressed(e: KeyEvent) {
@@ -1010,8 +1048,15 @@ class View3DPanel(
                 last = now
                 if (canvas.isDisplayable && canvas.isShowing) {
                     if (!centredOnAvatar) centreOnAvatar()
+                    camera.applyDistanceLimits(
+                        rlvaEngine.minCameraDistanceMeters(),
+                        rlvaEngine.maxCameraDistanceMeters(),
+                    )
                     applyKeys(dt)
                     applyJoystick(dt)
+                    SwingUtilities.invokeLater {
+                        visionSphereOverlay.update(rlvaEngine.visionSphereState(), camera.distance)
+                    }
                     try {
                         canvas.render()
                         glSurfaceCreated = true

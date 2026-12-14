@@ -46,13 +46,29 @@ class PcCachingHttp(
         url: String,
         headers: Map<String, String>,
         timeoutMs: Int,
+    ): HttpResponse = get(url, headers, timeoutMs, PcBoundedHttp.DEFAULT_MAX_RESPONSE_BYTES)
+
+    override suspend fun get(
+        url: String,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+        maxResponseBytes: Int,
     ): HttpResponse {
-        if (!isCacheableGet(url, headers)) return upstream.get(url, headers, timeoutMs)
+        PcBoundedHttp.requireNonNegativeCap(maxResponseBytes.toLong())
+        if (!isCacheableGet(url, headers)) return upstream.get(url, headers, timeoutMs, maxResponseBytes)
         val key = CACHE_KEY_PREFIX + url
-        cache.get(key)?.let { return HttpResponse(200, it) }
-        val response = upstream.get(url, headers, timeoutMs)
-        if (response.ok && response.body.isNotEmpty() &&
-            response.body.size <= PcAssetCacheManager.MAX_CACHEABLE_ENTRY_BYTES
+        cache.get(key)?.let { cached ->
+            val hitCheck = PcBoundedHttp.checkCachedHit(cached.size.toLong(), maxResponseBytes.toLong())
+            if (!hitCheck.ok) throw java.io.IOException(hitCheck.message)
+            return HttpResponse(200, cached)
+        }
+        val response = upstream.get(url, headers, timeoutMs, maxResponseBytes)
+        if (PcBoundedHttp.shouldStoreInCache(
+                cacheable = true,
+                status = response.status,
+                bodySize = response.body.size.toLong(),
+                maxCacheableEntryBytes = PcAssetCacheManager.MAX_CACHEABLE_ENTRY_BYTES.toLong(),
+            )
         ) {
             cache.put(key, response.body)
         }
@@ -65,7 +81,19 @@ class PcCachingHttp(
         contentType: String,
         headers: Map<String, String>,
         timeoutMs: Int,
-    ): HttpResponse = upstream.post(url, body, contentType, headers, timeoutMs)
+    ): HttpResponse = post(url, body, contentType, headers, timeoutMs, PcBoundedHttp.DEFAULT_MAX_RESPONSE_BYTES)
+
+    override suspend fun post(
+        url: String,
+        body: ByteArray,
+        contentType: String,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+        maxResponseBytes: Int,
+    ): HttpResponse {
+        PcBoundedHttp.requireNonNegativeCap(maxResponseBytes.toLong())
+        return upstream.post(url, body, contentType, headers, timeoutMs, maxResponseBytes)
+    }
 
     override suspend fun request(
         method: String,
@@ -74,10 +102,30 @@ class PcCachingHttp(
         contentType: String?,
         headers: Map<String, String>,
         timeoutMs: Int,
-    ): HttpResponse = when (method.uppercase()) {
-        "GET" -> get(url, headers, timeoutMs)
-        "POST" -> post(url, body ?: ByteArray(0), contentType ?: "application/octet-stream", headers, timeoutMs)
-        else -> upstream.request(method, url, body, contentType, headers, timeoutMs)
+    ): HttpResponse = request(method, url, body, contentType, headers, timeoutMs, PcBoundedHttp.DEFAULT_MAX_RESPONSE_BYTES)
+
+    override suspend fun request(
+        method: String,
+        url: String,
+        body: ByteArray?,
+        contentType: String?,
+        headers: Map<String, String>,
+        timeoutMs: Int,
+        maxResponseBytes: Int,
+    ): HttpResponse {
+        PcBoundedHttp.requireNonNegativeCap(maxResponseBytes.toLong())
+        return when (method.uppercase()) {
+            "GET" -> get(url, headers, timeoutMs, maxResponseBytes)
+            "POST" -> post(
+                url,
+                body ?: ByteArray(0),
+                PcBoundedHttp.defaultContentType(contentType),
+                headers,
+                timeoutMs,
+                maxResponseBytes,
+            )
+            else -> upstream.request(method, url, body, contentType, headers, timeoutMs, maxResponseBytes)
+        }
     }
 
     companion object {

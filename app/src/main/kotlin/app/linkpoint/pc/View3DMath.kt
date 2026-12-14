@@ -137,6 +137,27 @@ class OrbitCamera {
     var yaw: Float = 0f
     var pitch: Float = 0.45f
     var distance: Float = 35f
+    var minDistanceLimit: Float? = null
+    var maxDistanceLimit: Float? = null
+
+    fun effectiveMaxDistance(defaultMax: Float = 500f): Float =
+        maxDistanceLimit?.coerceIn(0f, defaultMax) ?: defaultMax
+
+    fun effectiveMinDistance(defaultMin: Float = 1.5f, defaultMax: Float = 500f): Float {
+        val hi = effectiveMaxDistance(defaultMax)
+        val lo = minDistanceLimit?.coerceIn(0f, defaultMax) ?: defaultMin
+        return min(lo, hi)
+    }
+
+    fun clampDistance(defaultMin: Float = 1.5f, defaultMax: Float = 500f) {
+        distance = distance.coerceIn(effectiveMinDistance(defaultMin, defaultMax), effectiveMaxDistance(defaultMax))
+    }
+
+    fun applyDistanceLimits(minMeters: Float?, maxMeters: Float?) {
+        minDistanceLimit = minMeters
+        maxDistanceLimit = maxMeters
+        clampDistance()
+    }
 
     fun eye(): Vec3 {
         val cp = cos(pitch)
@@ -161,7 +182,7 @@ class OrbitCamera {
     }
 
     fun zoomBy(factor: Float) {
-        distance = (distance * factor).coerceIn(1.5f, 500f)
+        distance = (distance * factor).coerceIn(effectiveMinDistance(), effectiveMaxDistance())
     }
 
     /**
@@ -169,17 +190,18 @@ class OrbitCamera {
      * (U-61 live-camera drive): distance / pitch / yaw are derived from
      * the eye–target vector, the inverse of [eye]. The pitch and distance
      * clamps are the same ones [orbit] / [zoomBy] enforce ([0.02, 1.52]
-     * rad, [1.5, 500] m), so a preset whose eye sits level with its focus
-     * (pitch 0, e.g. Front View) lands at the 0.02 floor instead of a
-     * degenerate flat view; a zero-length vector leaves the camera alone.
-     * Pure — the selftest checks the eye()/target round-trip directly.
+     * rad, [1.5, 500] m or active RLVa bounds), so a preset whose eye sits
+     * level with its focus (pitch 0, e.g. Front View) lands at the 0.02
+     * floor instead of a degenerate flat view; a zero-length vector leaves
+     * the camera alone. Pure — the selftest checks the eye()/target
+     * round-trip directly.
      */
     fun lookFrom(eye: Vec3, target: Vec3) {
         val offset = eye - target
         val d = offset.length()
         if (d < 1e-6f) return
         this.target = target
-        distance = d.coerceIn(1.5f, 500f)
+        distance = d.coerceIn(effectiveMinDistance(), effectiveMaxDistance())
         pitch = asin((offset.z / d).coerceIn(-1f, 1f)).coerceIn(0.02f, 1.52f)
         yaw = atan2(offset.x, -offset.y)
     }

@@ -108,7 +108,14 @@ object Updater {
         if (conn.responseCode != 200) {
             null
         } else {
-            parseUpdateManifest(conn.inputStream.bufferedReader().use { it.readText() })
+            val body = conn.inputStream.use { stream ->
+                PcBoundedHttp.readBoundedBytes(
+                    stream,
+                    declaredLength = conn.contentLengthLong,
+                    maxBytes = PcBoundedHttp.MAX_UPDATE_METADATA_BYTES.toLong(),
+                ).decodeToString()
+            }
+            parseUpdateManifest(body)
         }
     } catch (e: Exception) {
         AppLog.error("update check: manifest fetch failed", e)
@@ -121,7 +128,14 @@ object Updater {
         if (conn.responseCode != 200) {
             null
         } else {
-            parsePcReleaseJson(conn.inputStream.bufferedReader().use { it.readText() })
+            val body = conn.inputStream.use { stream ->
+                PcBoundedHttp.readBoundedBytes(
+                    stream,
+                    declaredLength = conn.contentLengthLong,
+                    maxBytes = PcBoundedHttp.MAX_UPDATE_METADATA_BYTES.toLong(),
+                ).decodeToString()
+            }
+            parsePcReleaseJson(body)
         }
     } catch (e: Exception) {
         AppLog.error("update check: releases API fetch failed", e)
