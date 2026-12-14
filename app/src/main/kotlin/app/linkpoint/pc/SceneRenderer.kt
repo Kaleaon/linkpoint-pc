@@ -82,7 +82,9 @@ class SceneRenderer(
     private var terNorm = -1
     private var terComp = -1
     private var whiteTex = 0
-    private val primCache = HashMap<PrimParams, List<GpuFace>>()
+    private val primCache = PrimMeshCache<List<GpuFace>> { faces ->
+        for (face in faces) deleteMesh(face.gpu)
+    }
     private val primDetailCache = HashMap<PrimParams, Int>()
     private val meshCache = HashMap<Pair<Uuid, String>, List<GpuFace>>()
     private val sculptCache = HashMap<String, List<GpuFace>>()
@@ -3506,14 +3508,11 @@ class SceneRenderer(
         return primFaces(o.params)
     }
 
-    private fun primFaces(params: PrimParams): List<GpuFace> {
-        primCache[params]?.let { return it }
-        if (primCache.size > 512) primCache.clear()
-        val mesh = PrimVolume.build(params, 16)
-        val out = mesh.faces.map { GpuFace(it.faceIndex, uploadMesh(it.positions, it.normals, it.uvs, null, it.indices)) }
-        primCache[params] = out
-        return out
-    }
+    private fun primFaces(params: PrimParams): List<GpuFace> =
+        primCache.getOrPut(params) {
+            val mesh = PrimVolume.build(params, 16)
+            mesh.faces.map { GpuFace(it.faceIndex, uploadMesh(it.positions, it.normals, it.uvs, null, it.indices)) }
+        }
 
     private fun drawAvatarMarker(session: ViewerSession, item: Item, visibilityRank: Int = 2) {
         val o = item.obj
