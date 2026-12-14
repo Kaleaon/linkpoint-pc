@@ -28,6 +28,7 @@ import app.linkpoint.core.model.ViewerNotice
 import app.linkpoint.core.mute.MuteFlags
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.UrlConnectionHttp
+import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.tools.Ics
 import app.linkpoint.core.voice.VoiceController
 import app.linkpoint.core.voice.VoiceEngine
@@ -41,7 +42,11 @@ import java.awt.FlowLayout
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
+import java.awt.Point
 import java.awt.event.HierarchyEvent
+import java.awt.event.KeyEvent
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
 import app.linkpoint.base.Uuid
 import app.linkpoint.base.systemLanguage
 import app.linkpoint.core.i18n.LanguagePreference
@@ -1579,6 +1584,9 @@ class SessionWindow(
     private val nearbyFriendButton = JButton("Friend request")
     private val nearbyTeleportButton = JButton("Offer teleport")
     private val nearbyPayButton = JButton("Pay L$…")
+    private var nearbyRangeInitialized = false
+    private var nearbyInChatRange: Map<Uuid, String> = emptyMap()
+    private var lastNearbyRegionHandle: Long? = null
 
     // Offers tab.
     private val offersModel = DefaultListModel<PendingOffer>()
@@ -2233,10 +2241,34 @@ class SessionWindow(
                 list: JList<*>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean,
             ): java.awt.Component {
                 val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
-                (value as? NearbyAvatar)?.let { text = nearbyLine(it) }
+                (value as? NearbyAvatar)?.let { text = nearbyLine(it, selfRegionPosition()?.third) }
                 return c
             }
         }
+        val nearbyPopupListener = object : MouseAdapter() {
+            override fun mousePressed(e: MouseEvent) {
+                if (e.isPopupTrigger) showNearbyContextMenu(e.point)
+            }
+
+            override fun mouseReleased(e: MouseEvent) {
+                if (e.isPopupTrigger) showNearbyContextMenu(e.point)
+            }
+        }
+        nearbyList.addMouseListener(nearbyPopupListener)
+        nearbyList.inputMap.put(
+            KeyStroke.getKeyStroke(KeyEvent.VK_CONTEXT_MENU, 0), "nearby-context-menu",
+        )
+        nearbyList.inputMap.put(
+            KeyStroke.getKeyStroke(KeyEvent.VK_F10, KeyEvent.SHIFT_DOWN_MASK), "nearby-context-menu",
+        )
+        nearbyList.actionMap.put("nearby-context-menu", object : AbstractAction() {
+            override fun actionPerformed(e: java.awt.event.ActionEvent) {
+                val idx = nearbyList.selectedIndex
+                if (idx < 0) return
+                val bounds = nearbyList.getCellBounds(idx, idx) ?: return
+                showNearbyContextMenu(Point(bounds.x + 8, bounds.y + bounds.height / 2))
+            }
+        })
         val nearbyActions = JPanel(FlowLayout(FlowLayout.LEFT))
         nearbyActions.add(nearbyImButton)
         nearbyActions.add(nearbyFriendButton)
@@ -4948,7 +4980,15 @@ class SessionWindow(
             mediaTracker.clearOnRegionChange()
             mediaPlayback.clear()
             BugReports.setContext("region", region?.name ?: "")
-            SwingUtilities.invokeLater { updateHeader(); minimapPanel?.updateRegion(region) }
+            SwingUtilities.invokeLater {
+                if (region?.handle != lastNearbyRegionHandle) {
+                    nearbyRangeInitialized = false
+                    nearbyInChatRange = emptyMap()
+                    lastNearbyRegionHandle = region?.handle
+                }
+                updateHeader()
+                minimapPanel?.updateRegion(region)
+            }
         } }
         appScope.launch { session.balance.collect { SwingUtilities.invokeLater { updateHeader() } } }
         appScope.launch {
@@ -5352,18 +5392,109 @@ class SessionWindow(
 
     private fun rebuildNearby(nearby: List<NearbyAvatar>) {
         val selectedId = nearbyList.selectedValue?.id
+        val selfPos = selfRegionPosition()
+        val sorted = sortNearbyAvatars(nearby, selfPos)
         nearbyModel.clear()
-        nearby.forEach { nearbyModel.addElement(it) }
+        sorted.forEach { nearbyModel.addElement(it) }
         if (selectedId != null) {
             val idx = (0 until nearbyModel.size()).firstOrNull { nearbyModel.getElementAt(it).id == selectedId }
             if (idx != null) nearbyList.selectedIndex = idx
         }
+        val regionHandle = session.region.value?.handle
+        if (regionHandle == null) {
+            nearbyRangeInitialized = false
+            nearbyInChatRange = emptyMap()
+            lastNearbyRegionHandle = null
+        } else {
+            if (regionHandle != lastNearbyRegionHandle) {
+                nearbyRangeInitialized = false
+                nearbyInChatRange = emptyMap()
+                lastNearbyRegionHandle = regionHandle
+            }
+            val diff = diffChatRangeAvatars(nearbyInChatRange, sorted, selfPos, session.selfId)
+            if (!nearbyRangeInitialized) {
+                nearbyRangeInitialized = true
+                nearbyInChatRange = diff.currentInRange
+            } else {
+                nearbyInChatRange = diff.currentInRange
+                val rangeMetres = PcRadarScreen.SAY_RANGE_METERS.toInt()
+                for (change in diff.entered) {
+                    appendLocalLine("* ${change.displayName} entered chat range ($rangeMetres m).", systemAttrs())
+                }
+                for (change in diff.left) {
+                    appendLocalLine("* ${change.displayName} left chat range ($rangeMetres m).", systemAttrs())
+                }
+            }
+        }
         // Mirror cycle 81 (PR #7): the radar summary refreshes with
         // every nearby snapshot, from the same session region position
         // MinimapPanel.selfPosition() uses — never an invented position.
-        nearbySummaryLabel.text = summarizeNearby(nearby, selfRegionPosition())
+        nearbySummaryLabel.text = summarizeNearby(sorted, selfPos)
         updateRecordingConsentPill()
         updateRenderWarningLine()
+    }
+
+    private fun showNearbyContextMenu(point: Point) {
+        val idx = nearbyList.locationToIndex(point)
+        if (idx < 0) return
+        val bounds = nearbyList.getCellBounds(idx, idx)
+        if (bounds != null && !bounds.contains(point)) return
+        nearbyList.selectedIndex = idx
+        val avatar = nearbyModel.getElementAt(idx)
+        val displayName = avatar.name?.takeIf { it.isNotBlank() } ?: avatar.id.toString()
+        val menu = JPopupMenu()
+        menu.add(JMenuItem(displayName).apply { isEnabled = false })
+        menu.addSeparator()
+        menu.add(JMenuItem("Cam").apply {
+            addActionListener {
+                val v3d = view3d
+                if (v3d == null) {
+                    statusLabel.text = "3D view is not open — cannot focus camera on $displayName."
+                } else {
+                    val worldPos = session.scene.findByFullId(avatar.id)
+                        ?.let { session.scene.worldTransform(it)?.first }
+                    v3d.camera.target = worldPos
+                        ?: Vec3(avatar.x.toFloat(), avatar.y.toFloat(), avatar.z.toFloat())
+                    statusLabel.text = "Camera focused on $displayName."
+                }
+            }
+        })
+        menu.add(JMenuItem("Profile").apply {
+            addActionListener {
+                profilePanel?.showProfile(avatar.id)
+                if (dockedWindow != null) dockedWindow?.raisePanel("profile")
+                else if (profileTabIndex >= 0) tabs.selectedIndex = profileTabIndex
+            }
+        })
+        val existingMute = session.muteStore.entries.value.firstOrNull { it.id == avatar.id }
+        if (existingMute != null) {
+            menu.add(JMenuItem("Unmute").apply {
+                addActionListener {
+                    runSessionAction("Unmuted ${existingMute.name}") {
+                        session.removeMute(existingMute.id, existingMute.name)
+                    }
+                }
+            })
+        } else {
+            menu.add(JMenuItem("Mute").apply {
+                addActionListener {
+                    runSessionAction("Muted $displayName") {
+                        session.addMute(app.linkpoint.core.mute.MuteType.RESIDENT, avatar.id, displayName)
+                    }
+                }
+            })
+        }
+        menu.addSeparator()
+        menu.add(JMenuItem("Offer TP").apply {
+            addActionListener { offerTeleportTo(avatar.id) }
+        })
+        menu.add(JMenuItem("Request TP").apply {
+            addActionListener {
+                openConversation(avatar.id)
+                statusLabel.text = "Opened IM with $displayName to request a teleport (direct teleport requests are not supported by core)."
+            }
+        })
+        menu.show(nearbyList, point.x, point.y)
     }
 
     /** The live self position in region metres, or null while disconnected (PR #7 radar summary source). */
