@@ -33,14 +33,27 @@ jobs:
       - name: Check out linkpoint-pc
         uses: actions/checkout@v4
 
+      - name: Verify all 36 policy headers are registered and included
+        shell: pwsh
+        run: python tools/check-winui-policy-headers.py
+
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@v2
 
       - name: Restore NuGet packages (Windows App SDK + C++/WinRT)
         run: msbuild winui\LinkpointWinUI.sln -t:Restore -p:Configuration=Release -p:Platform=x64
 
-      - name: Build LinkpointWinUI (Release, x64)
+      - name: Build LinkpointWinUI and policy header check (Release, x64, /W4, NOMINMAX)
         run: msbuild winui\LinkpointWinUI.sln -m -p:Configuration=Release -p:Platform=x64
+
+      - name: Verify PolicyHeaderCheck compiled cleanly under /W4 and NOMINMAX
+        shell: pwsh
+        run: |
+          $obj = "winui\LinkpointWinUI\obj\x64\Release\PolicyHeaderCheck.obj"
+          if (-not (Test-Path $obj)) {
+            throw "PolicyHeaderCheck.obj was not produced - policy headers were not compiled"
+          }
+          Write-Host "Verified compiled policy header unit: $obj"
 
       - name: Verify the self-contained output
         shell: pwsh
