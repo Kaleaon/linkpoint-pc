@@ -384,8 +384,8 @@ class VoicePanel(
 
     @Volatile
     private var engineUnavailableNote: String? = null
-    private val engineNoteLabel = JLabel("")
-    private val statusArea = JTextArea()
+    private val engineNoteLabel = PcAccessibleControls.accessibleStatusLabel("")
+    private val statusArea = PcAccessibleControls.accessibleStatusArea("Reading this region's voice state…")
     private val joinButton = JButton("Join voice channel")
     private val checkButton = JButton("Check voice availability")
     private val participantsModel = DefaultListModel<Uuid>()
@@ -420,11 +420,6 @@ class VoicePanel(
     }
 
     init {
-        statusArea.isEditable = false
-        statusArea.lineWrap = true
-        statusArea.wrapStyleWord = true
-        statusArea.text = "Reading this region's voice state…"
-
         micCombo.addItem(DEFAULT_DEVICE)
         listCaptureDevices().forEach { micCombo.addItem(it) }
         speakerCombo.addItem(DEFAULT_DEVICE)

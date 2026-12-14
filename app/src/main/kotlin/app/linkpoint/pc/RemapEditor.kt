@@ -60,9 +60,9 @@ class RemapEditorDialog(
     }
     private val table = JTable(model)
     private val bannerPanel = JPanel(FlowLayout(FlowLayout.LEFT))
-    private val bannerLabel = JLabel()
-    private val captureLabel = JLabel("Click a Key cell, then press a key. Escape cancels.")
-    private val pttWarningLabel = JLabel()
+    private val bannerLabel = PcAccessibleControls.accessibleErrorBanner()
+    private val captureLabel = PcAccessibleControls.accessibleStatusLabel("Click a Key cell, then press a key. Escape cancels.")
+    private val pttWarningLabel = PcAccessibleControls.accessibleErrorBanner()
 
     private val dispatcher = java.awt.KeyEventDispatcher { event ->
         val label = capturingLabel ?: return@KeyEventDispatcher false

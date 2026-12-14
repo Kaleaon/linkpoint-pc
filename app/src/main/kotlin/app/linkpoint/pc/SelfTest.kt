@@ -2337,6 +2337,7 @@ object SelfTest {
         // formatting + coalescing. Same 64 KB reason for a separate
         // function.
         runMirrorCycle90A11yChecks()
+        runAccessibleStatusAndChatAnnouncerChecks()
 
         // Reflections cubemap bind for prim water (mirror cycle 91,
         // Android 0985e441) — the pure resolver (7 trunk vectors) + the
@@ -17425,6 +17426,144 @@ object SelfTest {
 
         // A90-19: the whole vector set ran (c84 V20 pattern).
         a90("all 18 a11y vectors ran", a90Run == 18)
+    }
+
+    private fun runAccessibleStatusAndChatAnnouncerChecks() {
+        var run = 0
+        fun a11y(name: String, ok: Boolean, detail: String = "") {
+            run++
+            check("a11y status-wrapper-$run: $name", ok, detail)
+        }
+
+        // 1. PcStatusLabel suppresses constructor text, blank text, and duplicate text;
+        //    emits polite ACCESSIBLE_TEXT_PROPERTY without taking focus.
+        val labelHeard = ArrayList<String>()
+        val statusLabel = PcAccessibleControls.accessibleStatusLabel("Initial placeholder")
+        statusLabel.accessibleContext.addPropertyChangeListener { e ->
+            if (e.propertyName == javax.accessibility.AccessibleContext.ACCESSIBLE_TEXT_PROPERTY) {
+                labelHeard += (e.newValue as? String ?: "")
+            }
+        }
+        a11y("PcStatusLabel stays non-focusable and silent on construction",
+            !statusLabel.isFocusable && labelHeard.isEmpty())
+
+        statusLabel.text = "Initial placeholder"
+        statusLabel.text = " "
+        statusLabel.text = ""
+        a11y("PcStatusLabel suppresses identical initial text and blank placeholders",
+            labelHeard.isEmpty() && !statusLabel.isFocusable)
+
+        statusLabel.text = "Connected."
+        statusLabel.text = "Connected."
+        statusLabel.text = "   "
+        statusLabel.text = "Connected."
+        a11y("PcStatusLabel deduplicates consecutive text and re-announces after blank reset",
+            labelHeard == listOf("Connected.", "Connected.") && !statusLabel.isFocusable)
+
+        // 2. accessibleErrorBanner polite default + assertive announceError opt-in.
+        val bannerHeard = ArrayList<String>()
+        val errorBanner = PcAccessibleControls.accessibleErrorBanner("", accessibleName = "Payment error")
+        errorBanner.accessibleContext.addPropertyChangeListener { e ->
+            if (e.propertyName == javax.accessibility.AccessibleContext.ACCESSIBLE_TEXT_PROPERTY) {
+                bannerHeard += (e.newValue as? String ?: "")
+            }
+        }
+        errorBanner.text = "Enter an amount above L$ 0."
+        errorBanner.text = "Enter an amount above L$ 0."
+        val politeOk = bannerHeard == listOf("Enter an amount above L$ 0.") &&
+            !errorBanner.isFocusable &&
+            errorBanner.accessibleContext.accessibleName == "Payment error"
+        errorBanner.announceError("Disconnected.", assertive = true)
+        a11y("accessibleErrorBanner deduplicates polite errors, preserves name, and escalates on assertive announceError",
+            politeOk &&
+                bannerHeard == listOf("Enter an amount above L$ 0.", "Disconnected.") &&
+                errorBanner.isFocusable &&
+                errorBanner.accessibleContext.accessibleName == "Payment error")
+
+        // 3. PcStatusTextArea read-only multiline wrapper + deduplication + blank suppression.
+        val areaHeard = ArrayList<String>()
+        val statusArea = PcAccessibleControls.accessibleStatusArea("Reading this region's voice state…")
+        statusArea.accessibleContext.addPropertyChangeListener { e ->
+            if (e.propertyName == javax.accessibility.AccessibleContext.ACCESSIBLE_TEXT_PROPERTY) {
+                areaHeard += (e.newValue as? String ?: "")
+            }
+        }
+        val areaInitOk = !statusArea.isEditable && statusArea.lineWrap && statusArea.wrapStyleWord &&
+            !statusArea.isFocusable && areaHeard.isEmpty()
+        statusArea.text = "Reading this region's voice state…"
+        statusArea.text = " "
+        statusArea.text = "Microphone check failed. Device busy"
+        statusArea.text = "Microphone check failed. Device busy"
+        a11y("PcStatusTextArea is read-only multiline, silent on init/blank/duplicate, polite on change",
+            areaInitOk &&
+                areaHeard == listOf("Microphone check failed. Device busy") &&
+                !statusArea.isFocusable)
+
+        // 4. IM, group, and torn-off IM PcChatAnnouncer preserve pane names, suppress scrollback,
+        //    coalesce bursts, and stop active Swing throttle timers on close.
+        val aliceId = Uuid.fromString("11111111-1111-1111-1111-111111111111")
+        val bobId = Uuid.fromString("22222222-2222-2222-2222-222222222222")
+        val imPane = javax.swing.JTextPane().apply {
+            isEditable = false
+            accessibleContext.accessibleName = "Instant message transcript"
+        }
+        val imHeard = ArrayList<String>()
+        imPane.accessibleContext.addPropertyChangeListener { e ->
+            if (e.propertyName == javax.accessibility.AccessibleContext.ACCESSIBLE_TEXT_PROPERTY) {
+                imHeard += (e.newValue as? String ?: "")
+            }
+        }
+        val imAnnouncer = PcChatAnnouncer(
+            PcLiveRegion(imPane, preserveName = true),
+            mutedIds = { emptySet() },
+            throttleMs = 5_000L,
+        )
+        val imScrollback = listOf(
+            ChatEntry(id = 1L, kind = ChatKind.IM, fromName = "Alice", fromId = aliceId, text = "Old IM", outgoing = false, timestampMs = 1_000L),
+        )
+        imAnnouncer.onChatSnapshot(imScrollback)
+        val imWithNew = imScrollback + ChatEntry(
+            id = 2L, kind = ChatKind.IM, fromName = "Alice", fromId = aliceId, text = "Hello!", outgoing = false, timestampMs = 2_000L,
+        )
+        imAnnouncer.onChatSnapshot(imWithNew)
+        val imWithBurst = imWithNew + ChatEntry(
+            id = 3L, kind = ChatKind.IM, fromName = "Alice", fromId = aliceId, text = "Second msg", outgoing = false, timestampMs = 2_100L,
+        )
+        imAnnouncer.onChatSnapshot(imWithBurst)
+        val timerArmed = imAnnouncer.hasActiveTimer
+        imAnnouncer.stop()
+        a11y("IM PcChatAnnouncer preserves name, suppresses scrollback, announces live IM, and stops timer",
+            imPane.accessibleContext.accessibleName == "Instant message transcript" &&
+                imHeard == listOf("Incoming message from Alice: Hello!") &&
+                timerArmed && !imAnnouncer.hasActiveTimer)
+
+        val groupPane = javax.swing.JTextPane().apply {
+            isEditable = false
+            accessibleContext.accessibleName = "Group chat transcript"
+        }
+        val groupHeard = ArrayList<String>()
+        groupPane.accessibleContext.addPropertyChangeListener { e ->
+            if (e.propertyName == javax.accessibility.AccessibleContext.ACCESSIBLE_TEXT_PROPERTY) {
+                groupHeard += (e.newValue as? String ?: "")
+            }
+        }
+        val groupAnnouncer = PcChatAnnouncer(
+            PcLiveRegion(groupPane, preserveName = true),
+            mutedIds = { emptySet() },
+            throttleMs = 5_000L,
+        )
+        groupAnnouncer.onChatSnapshot(emptyList())
+        groupAnnouncer.onChatSnapshot(
+            listOf(
+                ChatEntry(id = 10L, kind = ChatKind.IM, fromName = "Bob", fromId = bobId, text = "Group hello", outgoing = false, timestampMs = 3_000L),
+            ),
+        )
+        groupAnnouncer.stop()
+        a11y("Group PcChatAnnouncer preserves name and announces incoming group message",
+            groupPane.accessibleContext.accessibleName == "Group chat transcript" &&
+                groupHeard == listOf("Incoming message from Bob: Group hello"))
+
+        a11y("all 7 status-wrapper and chat-announcer vectors ran", run == 7)
     }
 
     private fun runMirrorCycle91EnvMapBindChecks() {

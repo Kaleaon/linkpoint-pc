@@ -632,7 +632,7 @@ class LindenPaymentDialog(
     private val recipientLabel = JLabel()
     private val ownerLabel = JLabel()
     private val balanceLabel = JLabel()
-    private val statusLine = JLabel(" ")
+    private val statusLine = PcAccessibleControls.accessibleErrorBanner(" ")
     private val customField = JTextField(12)
     private val noteField = JTextField(20)
 
@@ -836,6 +836,8 @@ class LindenPaymentDialog(
         if (issue != null) {
             statusLine.text = issue
             body.add(statusLine)
+        } else {
+            statusLine.text = " "
         }
         panel.add(body, BorderLayout.CENTER)
         val buttons = JPanel(FlowLayout(FlowLayout.RIGHT))
@@ -880,6 +882,8 @@ class LindenPaymentDialog(
         if (issue != null) {
             statusLine.text = issue
             body.add(statusLine)
+        } else {
+            statusLine.text = " "
         }
         panel.add(body, BorderLayout.CENTER)
         val buttons = JPanel(FlowLayout(FlowLayout.RIGHT))
