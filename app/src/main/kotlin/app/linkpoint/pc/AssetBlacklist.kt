@@ -80,11 +80,11 @@ class AssetBlacklistPanel(
     private val onStatus: (String) -> Unit = {},
 ) : JPanel(BorderLayout()) {
 
-    private val unblacklistButton = JButton("Unblacklist")
-    private val refreshButton = JButton("Refresh")
+    private val unblacklistButton = locButton("pc.ui.unblacklist")
+    private val refreshButton = locButton("pc.ui.refresh")
     private val listModel = DefaultListModel<String>()
     private val assetList = JList(listModel)
-    private val statusLabel = JLabel("Assets hidden everywhere they appear, across relogs.")
+    private val statusLabel = locLabel("pc.ui.assets_hidden_everywhere_they_appear_across_relo")
 
     private var assets: List<Uuid> = emptyList()
 

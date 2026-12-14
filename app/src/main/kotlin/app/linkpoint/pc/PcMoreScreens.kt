@@ -607,7 +607,7 @@ object PcMoreScreens {
     ): PcMoreSettingsCrt = PcMoreSettingsCrt(
         visible = layout.navChrome == PcNavChrome.PIP_BOY && toggleProvided,
         checked = crtEnabled,
-        title = "CRT scanlines & phosphor vignette",
+        title = pcStr("pc.ui.crt_scanlines_phosphor_vignette"),
         summary = "Subtle retro CRT texture over Pip-Boy chrome",
         testTag = "appearance_crt_scanlines_switch",
         border = PcChromeBorder(1f, PcNavChromeGeometry.withAlpha(colors.pri, 0.55f), "primary@0.55"),

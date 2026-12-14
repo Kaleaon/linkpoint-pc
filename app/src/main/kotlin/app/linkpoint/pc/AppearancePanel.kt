@@ -74,7 +74,7 @@ class AppearancePanel(
     private val activeSummarySwatches = SwatchStrip(14, 14)
     private val activeSummaryTitle = JLabel()
     private val activeSummarySubtitle = JLabel()
-    private val expandAllButton = JButton("Expand all")
+    private val expandAllButton = locButton("pc.ui.expand_all")
     private val groupsColumn = JPanel()
 
     private val groupLists = mutableMapOf<PcPaletteFamily, JList<PcPaletteDef>>()
@@ -110,7 +110,7 @@ class AppearancePanel(
         val header = JPanel(BorderLayout())
         header.add(summaryLabel, BorderLayout.WEST)
         val familyRow = JPanel(FlowLayout(FlowLayout.RIGHT))
-        familyRow.add(JLabel("Family"))
+        familyRow.add(locLabel("pc.ui.family"))
         familyRow.add(familyCombo)
         header.add(familyRow, BorderLayout.EAST)
         add(header, BorderLayout.NORTH)
@@ -273,8 +273,8 @@ class AppearancePanel(
         val activeLayout = PcLayoutPacks.byKey(layoutKey)
         val activeGroup = activePalette.family()
         summaryLabel.text = "${activeLayout.name} · ${activePalette.name}"
-        activeSummaryTitle.text = "Active: ${PcTheme.headerText(activePalette.name)}"
-        activeSummarySubtitle.text = "${activeGroup.label} · Tap any preset group below to expand"
+        activeSummaryTitle.text = pcFmt("pc.tpl.active_colon", PcTheme.headerText(activePalette.name))
+        activeSummarySubtitle.text = pcFmt("pc.tpl.active_group_tap", activeGroup.label)
         activeSummarySwatches.colors =
             listOf("bg", "surf", "pri", "sec", "sec2").map { activePalette.color(it) }
         visibleGroups().forEach { refreshGroup(it) }
@@ -449,7 +449,7 @@ fun showAppearanceDialog(owner: Component?, config: AppConfig, onApplied: (AppCo
         onApplied(current)
     }
     dialog.contentPane.add(panel)
-    val close = javax.swing.JButton("Close")
+    val close = locButton("pc.ui.close_2")
     close.addActionListener { dialog.dispose() }
     val south = JPanel(FlowLayout(FlowLayout.RIGHT))
     south.add(close)

@@ -100,9 +100,9 @@ class OmnifilterEditorDialog(
     private var populating: Boolean = false
 
     private val statusLabel = JLabel()
-    private val masterToggle = JCheckBox("OMNIFILTER").apply {
+    private val masterToggle = locCheckBox("pc.ui.omnifilter").apply {
         isSelected = doc.enabled
-        toolTipText = "Shipped OFF — OFF means the matcher never runs: every message is delivered unfiltered."
+        locToolTip("pc.ui.shipped_off_off_means_the_matcher_never_runs_eve")
     }
     private val setCombo = JComboBox<String>()
     private val ruleListModel = DefaultListModel<String>()
@@ -112,13 +112,13 @@ class OmnifilterEditorDialog(
     private val errorLabel = JLabel()
     private val warningLabel = JLabel()
     private val nameField = JTextField(24)
-    private val enabledBox = JCheckBox("Enabled")
+    private val enabledBox = locCheckBox("pc.ui.enabled")
     private val senderField = JTextField(24)
     private val senderMatchCombo = JComboBox(arrayOf("Exact", "Substring", "Regex"))
-    private val senderAaBox = JCheckBox("Aa (case sensitive)")
+    private val senderAaBox = locCheckBox("pc.ui.aa_case_sensitive")
     private val contentField = JTextField(24)
     private val contentMatchCombo = JComboBox(arrayOf("Exact", "Substring", "Regex"))
-    private val contentAaBox = JCheckBox("Aa (case sensitive)")
+    private val contentAaBox = locCheckBox("pc.ui.aa_case_sensitive")
     private val regionField = JTextField(24)
     private val ownerField = JTextField(24)
     private val sourceBoxes: Map<MessageSourceType, JCheckBox> =
@@ -152,8 +152,8 @@ class OmnifilterEditorDialog(
         add(header, BorderLayout.NORTH)
 
         val tabs = JTabbedPane()
-        tabs.addTab("Rules", rulesPanel())
-        tabs.addTab("Filter log", logPanel())
+        tabs.addLocTab("pc.ui.rules", rulesPanel())
+        tabs.addLocTab("pc.ui.filter_log", logPanel())
         add(tabs, BorderLayout.CENTER)
 
         masterToggle.addActionListener {
@@ -229,15 +229,15 @@ class OmnifilterEditorDialog(
         val panel = JPanel(BorderLayout())
 
         val setRow = JPanel()
-        setRow.add(JLabel("Rule set:"))
+        setRow.add(locLabel("pc.ui.rule_set"))
         setRow.add(setCombo)
-        val addSetButton = JButton("ADD SET").apply {
+        val addSetButton = locButton("pc.ui.add_set").apply {
             addActionListener { addRuleSet() }
         }
-        val renameSetButton = JButton("RENAME SET").apply {
+        val renameSetButton = locButton("pc.ui.rename_set").apply {
             addActionListener { renameRuleSet() }
         }
-        val deleteSetButton = JButton("DELETE SET").apply {
+        val deleteSetButton = locButton("pc.ui.delete_set").apply {
             addActionListener { deleteRuleSet() }
         }
         setRow.add(addSetButton)
@@ -248,10 +248,10 @@ class OmnifilterEditorDialog(
         val listPanel = JPanel(BorderLayout())
         listPanel.add(JScrollPane(ruleList), BorderLayout.CENTER)
         val listButtons = JPanel()
-        val upButton = JButton("UP").apply { addActionListener { moveRule(-1) } }
-        val downButton = JButton("DOWN").apply { addActionListener { moveRule(1) } }
-        val addRuleButton = JButton("ADD RULE").apply { addActionListener { addRule() } }
-        val deleteRuleButton = JButton("DELETE RULE").apply { addActionListener { deleteRule() } }
+        val upButton = locButton("pc.ui.up").apply { addActionListener { moveRule(-1) } }
+        val downButton = locButton("pc.ui.down").apply { addActionListener { moveRule(1) } }
+        val addRuleButton = locButton("pc.ui.add_rule").apply { addActionListener { addRule() } }
+        val deleteRuleButton = locButton("pc.ui.delete_rule").apply { addActionListener { deleteRule() } }
         listButtons.add(upButton)
         listButtons.add(downButton)
         listButtons.add(addRuleButton)
@@ -267,9 +267,9 @@ class OmnifilterEditorDialog(
         panel.add(split, BorderLayout.CENTER)
 
         val footer = JPanel()
-        val importButton = JButton("IMPORT").apply { addActionListener { importRuleSet() } }
-        val exportButton = JButton("EXPORT").apply { addActionListener { exportRuleSet() } }
-        val closeButton = JButton("CLOSE").apply { addActionListener { dispose() } }
+        val importButton = locButton("pc.ui.import").apply { addActionListener { importRuleSet() } }
+        val exportButton = locButton("pc.ui.export").apply { addActionListener { exportRuleSet() } }
+        val closeButton = locButton("pc.ui.close").apply { addActionListener { dispose() } }
         footer.add(importButton)
         footer.add(exportButton)
         footer.add(closeButton)
@@ -294,23 +294,23 @@ class OmnifilterEditorDialog(
         }
         panel.add(row("Name:", nameField))
         panel.add(enabledBox)
-        panel.add(JLabel("Sender:"))
+        panel.add(locLabel("pc.ui.sender"))
         panel.add(matchRow(senderField, senderMatchCombo, senderAaBox))
         panel.add(JLabel(OMNIFILTER_SENDER_REGEX_HINT))
-        panel.add(JLabel("Content:"))
+        panel.add(locLabel("pc.ui.content"))
         panel.add(matchRow(contentField, contentMatchCombo, contentAaBox))
         panel.add(JLabel(OMNIFILTER_CONTENT_REGEX_HINT))
         panel.add(row("Region (exact, empty = any):", regionField))
         panel.add(row("Owner UUID (exact, empty = any):", ownerField))
         val sources = JPanel(GridLayout(0, 3))
         for ((_, box) in sourceBoxes) sources.add(box)
-        panel.add(JLabel("Source types (at least one):"))
+        panel.add(locLabel("pc.ui.source_types_at_least_one"))
         panel.add(sources)
         panel.add(row("Action:", actionCombo))
         panel.add(row("Value:", actionValueField))
         panel.add(actionHintLabel)
         val delayRow = JPanel()
-        delayRow.add(JLabel("Reply Delay:"))
+        delayRow.add(locLabel("pc.ui.reply_delay"))
         delayRow.add(delaySlider)
         delayRow.add(delayLabel)
         panel.add(delayRow)
@@ -324,7 +324,7 @@ class OmnifilterEditorDialog(
         panel.add(JScrollPane(logArea), BorderLayout.CENTER)
         val footer = JPanel(BorderLayout())
         footer.add(logNoteLabel, BorderLayout.CENTER)
-        val clearButton = JButton("CLEAR LOG").apply {
+        val clearButton = locButton("pc.ui.clear_log").apply {
             addActionListener {
                 session.clearFilterLog()
                 refreshLog()
@@ -536,11 +536,11 @@ class OmnifilterEditorDialog(
     }
 
     private fun addRuleSet() {
-        val name = JOptionPane.showInputDialog(this, "Rule set name:", "Add rule set", JOptionPane.PLAIN_MESSAGE)
+        val name = JOptionPane.showInputDialog(this, "Rule set name:", pcStr("pc.ui.add_rule_set"), JOptionPane.PLAIN_MESSAGE)
             ?.trim().orEmpty()
         if (name.isEmpty()) return
         if (doc.ruleSets.any { it.name == name }) {
-            JOptionPane.showMessageDialog(this, "A rule set named '$name' already exists.", "Add rule set", JOptionPane.WARNING_MESSAGE)
+            JOptionPane.showMessageDialog(this, "A rule set named '$name' already exists.", pcStr("pc.ui.add_rule_set"), JOptionPane.WARNING_MESSAGE)
             return
         }
         doc = doc.withRuleSet(OmnifilterRuleSet(name, emptyList())).copy(selectedRuleSet = name)
@@ -553,11 +553,11 @@ class OmnifilterEditorDialog(
 
     private fun renameRuleSet() {
         val old = doc.selectedRuleSet
-        val name = JOptionPane.showInputDialog(this, "Rename rule set '$old' to:", "Rename rule set", JOptionPane.PLAIN_MESSAGE)
+        val name = JOptionPane.showInputDialog(this, "Rename rule set '$old' to:", pcStr("pc.ui.rename_rule_set"), JOptionPane.PLAIN_MESSAGE)
             ?.trim().orEmpty()
         if (name.isEmpty() || name == old) return
         if (doc.ruleSets.any { it.name == name }) {
-            JOptionPane.showMessageDialog(this, "A rule set named '$name' already exists.", "Rename rule set", JOptionPane.WARNING_MESSAGE)
+            JOptionPane.showMessageDialog(this, "A rule set named '$name' already exists.", pcStr("pc.ui.rename_rule_set"), JOptionPane.WARNING_MESSAGE)
             return
         }
         doc = renameOmnifilterRuleSet(doc, old, name)
@@ -569,13 +569,12 @@ class OmnifilterEditorDialog(
     private fun deleteRuleSet() {
         val name = doc.selectedRuleSet
         if (!canDeleteRuleSet(name)) {
-            JOptionPane.showMessageDialog(this, "\"Default\" cannot be removed.", "Delete rule set", JOptionPane.WARNING_MESSAGE)
+            JOptionPane.showMessageDialog(this, "\"Default\" cannot be removed.", pcStr("pc.ui.delete_rule_set"), JOptionPane.WARNING_MESSAGE)
             return
         }
         val answer = JOptionPane.showConfirmDialog(
             this,
-            "Delete rule set '$name'?",
-            "Delete rule set",
+            "Delete rule set '$name'?",pcStr("pc.ui.delete_rule_set"),
             JOptionPane.YES_NO_OPTION,
         )
         if (answer != JOptionPane.YES_OPTION) return
@@ -599,7 +598,7 @@ class OmnifilterEditorDialog(
         val body = area.text
         val parsed = OmnifilterNotecard.parse(body)
         if (parsed == null) {
-            JOptionPane.showMessageDialog(this, "Not an Omnifilter notecard (bad header or version).", "Import", JOptionPane.WARNING_MESSAGE)
+            JOptionPane.showMessageDialog(this, "Not an Omnifilter notecard (bad header or version).", pcStr("pc.ui.import_2"), JOptionPane.WARNING_MESSAGE)
             return
         }
         // The import quirk is NOT reproduced (K-U65-6): the core
@@ -613,7 +612,7 @@ class OmnifilterEditorDialog(
                 markDirty()
             }
             is OmnifilterImportResult.Rejected -> {
-                JOptionPane.showMessageDialog(this, result.reason, "Import", JOptionPane.WARNING_MESSAGE)
+                JOptionPane.showMessageDialog(this, result.reason, pcStr("pc.ui.import_2"), JOptionPane.WARNING_MESSAGE)
             }
         }
     }
@@ -622,7 +621,7 @@ class OmnifilterEditorDialog(
         val name = doc.selectedRuleSet
         val body = session.exportOmnifilterRuleSet(name)
         if (body == null) {
-            JOptionPane.showMessageDialog(this, "No rule set named '$name'.", "Export", JOptionPane.WARNING_MESSAGE)
+            JOptionPane.showMessageDialog(this, "No rule set named '$name'.", pcStr("pc.ui.export_2"), JOptionPane.WARNING_MESSAGE)
             return
         }
         val area = JTextArea(body, 12, 60).apply { isEditable = false }

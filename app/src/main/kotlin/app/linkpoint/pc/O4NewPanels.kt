@@ -176,7 +176,7 @@ class PcInfoPanel(
         area.wrapStyleWord = true
         add(JScrollPane(area), BorderLayout.CENTER)
         val bar = JPanel(FlowLayout(FlowLayout.RIGHT))
-        val refreshButton = JButton("Refresh")
+        val refreshButton = locButton("pc.ui.refresh")
         refreshButton.addActionListener { refresh() }
         bar.add(refreshButton)
         add(bar, BorderLayout.SOUTH)
@@ -205,22 +205,22 @@ class PcTeleportPanel(
 
     init {
         val form = JPanel(FlowLayout(FlowLayout.LEFT))
-        form.add(JLabel("Region:"))
+        form.add(locLabel("pc.ui.region"))
         form.add(regionField)
-        val go = JButton("Teleport")
+        val go = locButton("pc.ui.teleport")
         go.addActionListener {
             val dest = regionField.text.trim()
             if (dest.isEmpty()) {
-                status.text = "Type a region name first."
+                status.text = pcStr("pc.ui.type_a_region_name_first")
             } else {
-                status.text = "Teleporting to $dest…"
+                status.text = pcFmt("pc.tpl.teleporting_to", dest)
                 onTeleport(dest)
             }
         }
         form.add(go)
-        val home = JButton("Teleport home")
+        val home = locButton("pc.ui.teleport_home")
         home.addActionListener {
-            status.text = "Teleporting home…"
+            status.text = pcStr("pc.ui.teleporting_home")
             onTeleportHome()
         }
         form.add(home)

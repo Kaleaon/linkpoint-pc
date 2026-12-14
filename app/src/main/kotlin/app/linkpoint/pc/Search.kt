@@ -206,12 +206,12 @@ class SearchPanel(
 
     private val kindCombo = JComboBox(arrayOf("People", "Places", "Events"))
     private val queryField = JTextField()
-    private val searchButton = JButton("Search")
-    private val nextPageButton = JButton("Next page")
-    private val profileButton = JButton("View profile")
+    private val searchButton = locButton("pc.ui.search")
+    private val nextPageButton = locButton("pc.ui.next_page")
+    private val profileButton = locButton("pc.ui.view_profile")
     private val resultModel = DefaultListModel<String>()
     private val resultList = JList(resultModel)
-    private val statusLabel = JLabel("Search the grid directory.")
+    private val statusLabel = locLabel("pc.ui.search_the_grid_directory")
 
     private var peopleHits: List<PeopleHit> = emptyList()
     private var queryStart = 0
@@ -261,7 +261,7 @@ class SearchPanel(
         val kind = kindCombo.selectedItem as String
         val text = queryField.text.trim()
         if (kind != "Places" && text.isEmpty()) {
-            statusLabel.text = "Type a name to search."
+            statusLabel.text = pcStr("pc.ui.type_a_name_to_search")
             return
         }
         queryStart = if (nextPage) queryStart + app.linkpoint.core.directory.DirectoryStore.PAGE_SIZE else 0
@@ -269,7 +269,7 @@ class SearchPanel(
         searchButton.isEnabled = false
         nextPageButton.isEnabled = false
         profileButton.isEnabled = false
-        statusLabel.text = "Searching…"
+        statusLabel.text = pcStr("pc.ui.searching")
         val start = queryStart
         panelScope.launch {
             try {
@@ -331,7 +331,7 @@ class SearchPanel(
                 }
             } catch (e: Exception) {
                 SwingUtilities.invokeLater {
-                    statusLabel.text = "Search failed: ${e.message ?: e.javaClass.simpleName}"
+                    statusLabel.text = pcFmt("pc.tpl.search_failed", e.message ?: e.javaClass.simpleName)
                 }
             } finally {
                 SwingUtilities.invokeLater {
@@ -346,7 +346,7 @@ class SearchPanel(
         resultModel.clear()
         peopleHits = emptyList()
         nextPageButton.isEnabled = false
-        statusLabel.text = "The grid did not answer the $kind search — search may be unavailable on this grid."
+        statusLabel.text = pcFmt("pc.tpl.search_no_answer", kind)
         onStatus("Directory search unanswered by this grid")
     }
 
@@ -372,13 +372,13 @@ class ProfilePanel(
     private val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val uuidField = JTextField()
-    private val loadButton = JButton("Load profile")
+    private val loadButton = locButton("pc.ui.load_profile")
     private val payButton = JButton("Pay L$…")
     private val profileArea = JTextArea()
     private val pickModel = DefaultListModel<String>()
     private val pickList = JList(pickModel)
     private val pickDetailArea = JTextArea()
-    private val statusLabel = JLabel("Enter an avatar UUID, or pick a resident in Search.")
+    private val statusLabel = locLabel("pc.ui.enter_an_avatar_uuid_or_pick_a_resident_in_searc")
 
     private var currentAvatar: Uuid? = null
     private var picks: List<ProfilePick> = emptyList()
@@ -386,7 +386,7 @@ class ProfilePanel(
 
     init {
         val form = JPanel(BorderLayout(6, 0))
-        form.add(JLabel("Avatar UUID:"), BorderLayout.WEST)
+        form.add(locLabel("pc.ui.avatar_uuid"), BorderLayout.WEST)
         form.add(uuidField, BorderLayout.CENTER)
         val formEast = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0))
         formEast.add(loadButton)
@@ -413,7 +413,7 @@ class ProfilePanel(
         loadButton.addActionListener {
             val id = runCatching { Uuid.fromString(uuidField.text.trim()) }.getOrNull()
             if (id == null) {
-                statusLabel.text = "That is not an avatar UUID."
+                statusLabel.text = pcStr("pc.ui.that_is_not_an_avatar_uuid")
             } else {
                 showProfile(id)
             }
@@ -441,7 +441,7 @@ class ProfilePanel(
         currentAvatar = id
         loading = true
         loadButton.isEnabled = false
-        statusLabel.text = "Loading profile…"
+        statusLabel.text = pcStr("pc.ui.loading_profile")
         profileArea.text = ""
         pickDetailArea.text = ""
         pickModel.clear()
@@ -453,24 +453,24 @@ class ProfilePanel(
                 val notes = runCatching { session.requestNotes(id) }.getOrNull()
                 SwingUtilities.invokeLater {
                     if (profile == null) {
-                        statusLabel.text = "The grid did not send a profile for this resident."
+                        statusLabel.text = pcStr("pc.ui.the_grid_did_not_send_a_profile_for_this_residen")
                     } else {
                         val name = session.nameOf(id) ?: id.toString()
                         profileArea.text = profileText(name, profile, notes)
                         profileArea.caretPosition = 0
-                        statusLabel.text = "Profile loaded."
+                        statusLabel.text = pcStr("pc.ui.profile_loaded")
                     }
                     if (fetchedPicks != null) {
                         picks = fetchedPicks
                         fetchedPicks.forEach { pickModel.addElement(pickLine(it)) }
                         if (profile != null) {
-                            statusLabel.text = "Profile loaded — ${fetchedPicks.size} pick(s)."
+                            statusLabel.text = pcFmt("pc.tpl.profile_loaded_picks", fetchedPicks.size)
                         }
                     }
                 }
             } catch (e: Exception) {
                 SwingUtilities.invokeLater {
-                    statusLabel.text = "Profile failed: ${e.message ?: e.javaClass.simpleName}"
+                    statusLabel.text = pcFmt("pc.tpl.profile_failed", e.message ?: e.javaClass.simpleName)
                 }
             } finally {
                 SwingUtilities.invokeLater {
@@ -483,7 +483,7 @@ class ProfilePanel(
     }
 
     private fun loadPickDetail(creatorId: Uuid, pick: ProfilePick) {
-        pickDetailArea.text = "Loading pick…"
+        pickDetailArea.text = pcStr("pc.ui.loading_pick")
         panelScope.launch {
             try {
                 val detail = session.requestPickDetail(creatorId, pick.id)
@@ -494,7 +494,7 @@ class ProfilePanel(
                 }
             } catch (e: Exception) {
                 SwingUtilities.invokeLater {
-                    pickDetailArea.text = "Pick failed: ${e.message ?: e.javaClass.simpleName}"
+                    pickDetailArea.text = pcFmt("pc.tpl.pick_failed", e.message ?: e.javaClass.simpleName)
                 }
             }
         }
@@ -535,16 +535,16 @@ class AreaSearchPanel(
     private val ownerField = JTextField()
     private val descField = JTextField()
     private val withinField = JTextField()
-    private val searchButton = JButton("Search area")
-    private val loadNamesButton = JButton("Load names")
-    private val derenderButton = JButton("Derender")
-    private val restoreButton = JButton("Restore")
-    private val blacklistButton = JButton("Blacklist asset")
-    private val teleportButton = JButton("Teleport to")
+    private val searchButton = locButton("pc.ui.search_area")
+    private val loadNamesButton = locButton("pc.ui.load_names")
+    private val derenderButton = locButton("pc.ui.derender")
+    private val restoreButton = locButton("pc.ui.restore")
+    private val blacklistButton = locButton("pc.ui.blacklist_asset")
+    private val teleportButton = locButton("pc.ui.teleport_to")
     private val payButton = JButton("Pay L$…")
     private val resultModel = DefaultListModel<String>()
     private val resultList = JList(resultModel)
-    private val statusLabel = JLabel("Search the objects in this region.")
+    private val statusLabel = locLabel("pc.ui.search_the_objects_in_this_region")
 
     private var hits: List<AreaHit> = emptyList()
     private var lastQuery: AreaQuery? = null
@@ -607,14 +607,14 @@ class AreaSearchPanel(
             val hit = selectedHit() ?: return@addActionListener
             val assetId = firstBlacklistCandidate(hit.obj)
             if (assetId == null) {
-                statusLabel.text = "This object has no black-listable assets."
+                statusLabel.text = pcStr("pc.ui.this_object_has_no_black_listable_assets")
                 return@addActionListener
             }
             session.blacklistAsset(assetId)
             AssetBlacklistStore.save(session, gridKey, username)
             renderHits()
             onBlacklistChanged()
-            statusLabel.text = "Blacklisted asset $assetId — objects made of it stay hidden."
+            statusLabel.text = pcFmt("pc.tpl.blacklisted_asset", assetId)
             onStatus("Blacklisted asset $assetId")
         }
         teleportButton.addActionListener {
@@ -622,24 +622,24 @@ class AreaSearchPanel(
             val region = session.region.value?.name
             val pos = session.scene.worldTransform(hit.obj)?.first
             if (region == null) {
-                statusLabel.text = "No region yet — teleport is unavailable."
+                statusLabel.text = pcStr("pc.ui.no_region_yet_teleport_is_unavailable")
                 return@addActionListener
             }
             if (pos == null) {
-                statusLabel.text = "This object's position is unknown — cannot teleport to it."
+                statusLabel.text = pcStr("pc.ui.this_object_s_position_is_unknown_cannot_telepor")
                 return@addActionListener
             }
             teleportButton.isEnabled = false
-            statusLabel.text = "Teleporting to ${region} (${pos.x.toInt()}, ${pos.y.toInt()}, ${pos.z.toInt()})…"
+            statusLabel.text = pcFmt("pc.tpl.teleporting_coords_ellipsis", region, pos.x.toInt(), pos.y.toInt(), pos.z.toInt())
             panelScope.launch {
                 try {
                     session.teleport(region, pos.x, pos.y, pos.z)
                     SwingUtilities.invokeLater {
-                        statusLabel.text = "Teleporting to ${region} (${pos.x.toInt()}, ${pos.y.toInt()}, ${pos.z.toInt()})."
+                        statusLabel.text = pcFmt("pc.tpl.teleporting_coords_dot", region, pos.x.toInt(), pos.y.toInt(), pos.z.toInt())
                     }
                 } catch (e: Exception) {
                     SwingUtilities.invokeLater {
-                        statusLabel.text = "Teleport failed: ${e.message ?: e.javaClass.simpleName}"
+                        statusLabel.text = pcFmt("pc.tpl.teleport_failed", e.message ?: e.javaClass.simpleName)
                         teleportButton.isEnabled = true
                     }
                 }
@@ -681,7 +681,7 @@ class AreaSearchPanel(
         lastQuery = query
         searching = true
         searchButton.isEnabled = false
-        statusLabel.text = "Searching the region…"
+        statusLabel.text = pcStr("pc.ui.searching_the_region")
         panelScope.launch {
             try {
                 val found = session.searchArea(query)
@@ -691,12 +691,12 @@ class AreaSearchPanel(
                     loadNamesButton.isEnabled = hits.any { it.properties == null && it.obj.fullId != null }
                     statusLabel.text = when {
                         hits.isEmpty() -> "No objects match in this region."
-                        else -> "${hits.size} object(s) found."
+                        else -> pcFmt("pc.tpl.objects_found", hits.size)
                     }
                 }
             } catch (e: Exception) {
                 SwingUtilities.invokeLater {
-                    statusLabel.text = "Area search failed: ${e.message ?: e.javaClass.simpleName}"
+                    statusLabel.text = pcFmt("pc.tpl.area_search_failed", e.message ?: e.javaClass.simpleName)
                 }
             } finally {
                 SwingUtilities.invokeLater {
@@ -713,7 +713,7 @@ class AreaSearchPanel(
         val ids = hits.mapNotNull { if (it.properties == null) it.obj.fullId else null }
         if (ids.isEmpty()) return
         loadNamesButton.isEnabled = false
-        statusLabel.text = "Loading object names…"
+        statusLabel.text = pcStr("pc.ui.loading_object_names")
         panelScope.launch {
             try {
                 session.requestObjectProperties(ids)
@@ -722,11 +722,11 @@ class AreaSearchPanel(
                     hits = sortedAreaHits(found)
                     renderHits()
                     loadNamesButton.isEnabled = hits.any { it.properties == null && it.obj.fullId != null }
-                    statusLabel.text = "${hits.size} object(s) found."
+                    statusLabel.text = pcFmt("pc.tpl.objects_found", hits.size)
                 }
             } catch (e: Exception) {
                 SwingUtilities.invokeLater {
-                    statusLabel.text = "Name load failed: ${e.message ?: e.javaClass.simpleName}"
+                    statusLabel.text = pcFmt("pc.tpl.name_load_failed", e.message ?: e.javaClass.simpleName)
                 }
             }
         }

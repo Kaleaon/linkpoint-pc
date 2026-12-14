@@ -61,7 +61,7 @@ class RemapEditorDialog(
     private val table = JTable(model)
     private val bannerPanel = JPanel(FlowLayout(FlowLayout.LEFT))
     private val bannerLabel = JLabel()
-    private val captureLabel = JLabel("Click a Key cell, then press a key. Escape cancels.")
+    private val captureLabel = locLabel("pc.ui.click_a_key_cell_then_press_a_key_escape_cancels")
     private val pttWarningLabel = JLabel()
 
     private val dispatcher = java.awt.KeyEventDispatcher { event ->
@@ -99,13 +99,13 @@ class RemapEditorDialog(
         }
         add(JScrollPane(table), BorderLayout.CENTER)
 
-        val swapButton = JButton("Swap").apply {
+        val swapButton = locButton("pc.ui.swap").apply {
             addActionListener { resolvePending(RemapConflictResolution.SWAP) }
         }
-        val replaceButton = JButton("Replace").apply {
+        val replaceButton = locButton("pc.ui.replace").apply {
             addActionListener { resolvePending(RemapConflictResolution.REPLACE) }
         }
-        val cancelButton = JButton("Cancel").apply {
+        val cancelButton = locButton("pc.ui.cancel").apply {
             addActionListener { resolvePending(RemapConflictResolution.CANCEL) }
         }
         bannerPanel.add(bannerLabel)
@@ -121,7 +121,7 @@ class RemapEditorDialog(
         bottom.add(statusPanel, BorderLayout.NORTH)
         bottom.add(bannerPanel, BorderLayout.CENTER)
         val buttons = JPanel(FlowLayout(FlowLayout.RIGHT))
-        val unbindButton = JButton("Unbind selected").apply {
+        val unbindButton = locButton("pc.ui.unbind_selected").apply {
             addActionListener {
                 val row = table.selectedRow
                 if (row < 0) return@addActionListener
@@ -129,21 +129,21 @@ class RemapEditorDialog(
                 refreshTable()
             }
         }
-        val resetButton = JButton("Reset to defaults").apply {
+        val resetButton = locButton("pc.ui.reset_to_defaults").apply {
             addActionListener {
                 remap = KeyboardRemap.DEFAULT
                 refreshTable()
                 refreshPttWarning()
             }
         }
-        val saveButton = JButton("Save").apply {
+        val saveButton = locButton("pc.ui.save_2").apply {
             addActionListener {
                 stopCapture()
                 onSave(remap)
                 dispose()
             }
         }
-        val closeButton = JButton("Cancel").apply {
+        val closeButton = locButton("pc.ui.cancel").apply {
             addActionListener {
                 stopCapture()
                 dispose()
@@ -184,14 +184,14 @@ class RemapEditorDialog(
         pendingConflict = null
         bannerPanel.isVisible = false
         capturingLabel = label
-        captureLabel.text = "Press a key for $label — Esc cancels."
+        captureLabel.text = pcFmt("pc.tpl.press_key_for", label)
         KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(dispatcher)
     }
 
     private fun stopCapture() {
         if (capturingLabel != null) {
             capturingLabel = null
-            captureLabel.text = "Click a Key cell, then press a key. Escape cancels."
+            captureLabel.text = pcStr("pc.ui.click_a_key_cell_then_press_a_key_escape_cancels")
             KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(dispatcher)
         }
     }
@@ -206,7 +206,7 @@ class RemapEditorDialog(
             return
         }
         pendingConflict = label to key
-        bannerLabel.text = "“$key” is already bound to $other. Swap, Replace (unbinds $other), or Cancel:"
+        bannerLabel.text = pcFmt("pc.tpl.key_already_bound", key, other)
         bannerPanel.isVisible = true
         pack()
     }

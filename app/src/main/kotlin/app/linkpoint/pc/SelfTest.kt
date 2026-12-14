@@ -7458,7 +7458,7 @@ object SelfTest {
             // Channel derivation (Android ViewerHost :503–511 + :540–548), pure — no session needed.
             val groupId = Uuid.fromString("33333333-3333-3333-3333-333333333333")
             val aliceId = Uuid.fromString("11111111-1111-1111-1111-111111111111")
-            val noName: (Uuid) -> String? = { null }
+            val noName: (Uuid?) -> String? = { null }
             check("chatlog c340: local + object IM map to the local channel, system maps to nothing",
                 pcChatLogChannel(
                     ChatEntry(1, ChatKind.LOCAL, aliceId, "Alice", "hi", 1, null, false, 1_000),
@@ -9456,10 +9456,14 @@ object SelfTest {
         check("u63: the .resw catalogue position is winui/Strings/<lang>/Resources.resw, generated never hand-edited",
             RESW_DIR == "winui/Strings" && RESW_FILE_NAME == "Resources.resw" &&
                 RESW_GENERATOR == "winui/generate_resw.py")
-        check("u63: the honest line is verbatim — the bridge window stays in English",
-            LANGUAGE_HONEST_LINE ==
-                "Sets the interface language for the core and the future WinUI shell. " +
-                "This bridge window stays in English — its own labels are not retranslated yet.")
+        check("u63: the language description uses plain localized copy without English-only bridge jargon",
+            LANGUAGE_HONEST_LINE == pcStr("pc.language.honest_line", "en") &&
+                !LANGUAGE_HONEST_LINE.contains("stays in English", ignoreCase = true) &&
+                !LANGUAGE_HONEST_LINE.contains("bridge window", ignoreCase = true) &&
+                !LANGUAGE_SCOPE_LINE.contains("stays in English", ignoreCase = true) &&
+                languageHonestLine("fr") != LANGUAGE_HONEST_LINE &&
+                languageHonestLine("ja") != LANGUAGE_HONEST_LINE)
+        runI18nCatalogAndSwingAuditChecks()
         // Mirror cycle 27 (WinUI 3 LANGUAGE section spec): the re-POST
         // decision, the purge line, and the status grid line (T10–T12).
         check("u63: a public-only flip needs the shell re-POST (D-U63-C4) — the core alone would not POST",
@@ -22441,7 +22445,7 @@ object SelfTest {
                 val placements = PcLayoutPacks.ALL.map { w.chromePlacementFor(it) }
                 val synthetic = PcLayoutPack(
                     "synthetic", "Synthetic", "test pack", PcNavChrome.TOP_PIVOT,
-                    0, 0, 0, 0, false, false, "SansSerif", "SansSerif", 12, 0f,
+                    0, 0, 0, 0f, false, false, "SansSerif", "SansSerif", 12, 0f,
                 )
                 placements.toSet().size == PcNavChrome.entries.size &&
                     placements.toSet() == PcNavChrome.entries.toSet() &&
@@ -23725,6 +23729,92 @@ object SelfTest {
             }
         } finally {
             dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * Desktop Swing localization catalogue parity, live locale switching,
+     * and regression guard against hardcoded English Swing UI strings.
+     */
+    private fun runI18nCatalogAndSwingAuditChecks() {
+        check("i18n: PcStringsCatalog has non-empty English catalogue", PcStringsCatalog.EN.size >= 700, "count=${PcStringsCatalog.EN.size}")
+        for (lang in listOf("fr", "ja")) {
+            val missing = PcStringsCatalog.missing(lang)
+            val extra = PcStringsCatalog.extra(lang)
+            val badPlaceholders = PcStringsCatalog.placeholderMismatches(lang)
+            check("i18n: PcStringsCatalog[$lang] has 0 missing keys", missing.isEmpty(), "missing=${missing.take(5)}")
+            check("i18n: PcStringsCatalog[$lang] has 0 extra keys", extra.isEmpty(), "extra=${extra.take(5)}")
+            check("i18n: PcStringsCatalog[$lang] has 0 placeholder mismatches", badPlaceholders.isEmpty(), "mismatches=${badPlaceholders.take(5)}")
+        }
+
+        // Live locale switching across Swing widgets and JTabbedPane
+        val prevLang = PcLocale.currentLanguage
+        var listenerCalls = 0
+        val listener: () -> Unit = { listenerCalls++ }
+        PcLocale.addListener(listener)
+        try {
+            PcLocale.setLanguage("en", "en-US")
+            val lbl = locLabel("pc.language.honest_line")
+            val btn = locButton("pc.ui.apply_language_settings")
+            val cb = locCheckBox("pc.ui.share_my_language_with_scripts_llgetagentlanguag")
+            val tabs = JTabbedPane()
+            tabs.addLocTab("pc.ui.offers", JPanel())
+            tabs.addLocTab("pc.ui.settings", JPanel())
+
+            val enLbl = lbl.text
+            val enBtn = btn.text
+            val enTab = tabs.getTitleAt(0)
+
+            PcLocale.setLanguage("fr", "en-US")
+            val frOk = lbl.text == pcStr("pc.language.honest_line", "fr") &&
+                lbl.text != enLbl &&
+                btn.text == pcStr("pc.ui.apply_language_settings", "fr") &&
+                btn.text != enBtn &&
+                cb.text == pcStr("pc.ui.share_my_language_with_scripts_llgetagentlanguag", "fr") &&
+                tabs.getTitleAt(0) == pcStr("pc.ui.offers", "fr") &&
+                tabs.indexOfLocTab("Offers") == 0 &&
+                tabs.indexOfLocTab("pc.ui.offers") == 0
+            check("i18n: PcLocale.setLanguage('fr') updates bound Swing widgets and tabs live", frOk)
+
+            PcLocale.setLanguage("ja", "en-US")
+            val jaOk = lbl.text == pcStr("pc.language.honest_line", "ja") &&
+                lbl.text != enLbl &&
+                btn.text == pcStr("pc.ui.apply_language_settings", "ja") &&
+                tabs.getTitleAt(0) == pcStr("pc.ui.offers", "ja") &&
+                tabs.getTitleAt(0) != enTab &&
+                tabs.indexOfLocTab("Offers") == 0
+            check("i18n: PcLocale.setLanguage('ja') updates bound Swing widgets and tabs live", jaOk)
+            check("i18n: PcLocale.addListener notified on live locale switches", listenerCalls >= 3, "calls=$listenerCalls")
+        } finally {
+            PcLocale.removeListener(listener)
+            PcLocale.setLanguage(prevLang, "en-US")
+        }
+
+        // Static source audit: fail if any production Swing file introduces a new
+        // hardcoded plain English literal in a Swing widget constructor or addTab.
+        val srcRoot = listOf(
+            File("app/src/main/kotlin/app/linkpoint/pc"),
+            File("src/main/kotlin/app/linkpoint/pc"),
+        ).firstOrNull { it.isDirectory }
+        if (srcRoot != null) {
+            val excluded = setOf("SelfTest.kt", "PcI18n.kt", "PcStringsCatalog.kt", "LanguagePicker.kt")
+            val exempt = setOf("IM", "AO", "192 m", "0.0 s", "30s", "+0.00 m", "1x", "2x", "4x", "%.3f", "%.1f°", "%.1f")
+            val ctorRe = Regex("""\b(?:JLabel|JButton|JCheckBox|JRadioButton|JToggleButton|JMenu|JMenuItem|JCheckBoxMenuItem|JRadioButtonMenuItem|BorderFactory\.createTitledBorder|addTab)\s*\(\s*"([^"\\$]+)"\s*[,)]""")
+            val offenders = mutableListOf<String>()
+            srcRoot.walkTopDown().filter { it.isFile && it.extension == "kt" && it.name !in excluded }.forEach { file ->
+                file.readLines().forEachIndexed { idx, line ->
+                    val trimmed = line.trimStart()
+                    if (trimmed.startsWith("//") || trimmed.startsWith("*")) return@forEachIndexed
+                    for (m in ctorRe.findAll(line)) {
+                        val lit = m.groupValues[1].trim()
+                        if (lit.length >= 2 && lit.any { it.isLetter() } && lit !in exempt) {
+                            offenders.add("${file.name}:${idx + 1}: \"$lit\"")
+                        }
+                    }
+                }
+            }
+            check("i18n: zero hardcoded plain English Swing widget literals in production sources",
+                offenders.isEmpty(), "offenders=${offenders.take(10)}")
         }
     }
 }

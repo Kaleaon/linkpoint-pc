@@ -20,6 +20,7 @@ package app.linkpoint.pc.layout
 
 import app.linkpoint.pc.PcLayoutPacks
 import app.linkpoint.pc.PcPalettes
+import app.linkpoint.pc.pcStr
 
 /** Dock slots (spec §3.1). BASE is the 3D world only; HIDDEN is a real slot. */
 enum class LpDockSlot {
@@ -156,7 +157,7 @@ object LpLayoutModel {
      *  NEARBY is an alias view of RADAR, not a panel (spec §4.3). */
     val REGISTRY: List<LpPanelDef> = listOf(
         LpPanelDef(
-            id = "world_3d", code = "1010", title = "3D VIEW",
+            id = "world_3d", code = "1010", title = pcStr("pc.ui.s_3d_view"),
             defaultSlot = LpDockSlot.BASE, allowedSlots = setOf(LpDockSlot.BASE),
             defaultOpen = true, minWidthDp = 0, minHeightDp = 0,
             canFloat = false, canClose = false, canMinimise = false,
@@ -168,7 +169,7 @@ object LpLayoutModel {
         sideDef("parcel", "1050", "PARCEL", LpDockSlot.FLOATING, false),
         sideDef("objects", "1060", "OBJECTS", LpDockSlot.RIGHT, false),
         LpPanelDef(
-            id = "chat", code = "2010", title = "CHAT",
+            id = "chat", code = "2010", title = pcStr("pc.ui.chat"),
             defaultSlot = LpDockSlot.BOTTOM,
             allowedSlots = setOf(
                 LpDockSlot.BOTTOM, LpDockSlot.LEFT, LpDockSlot.RIGHT,

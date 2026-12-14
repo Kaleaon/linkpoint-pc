@@ -759,11 +759,11 @@ class LindenPaymentDialog(
         p.add(who)
         if (!target.isResident) {
             val owner = ownerName() ?: "—"
-            p.add(JLabel("Owner: $owner"))
+            p.add(locLabel("pc.tpl.owner_colon", owner))
         }
         refreshBalanceLabel()
         p.add(balanceLabel)
-        val refresh = JButton("Refresh balance")
+        val refresh = locButton("pc.ui.refresh_balance")
         refresh.addActionListener {
             runCatching { session.refreshBalance() }
             refreshBalanceLabel()
@@ -783,13 +783,13 @@ class LindenPaymentDialog(
         body.border = BorderFactory.createEmptyBorder(4, 10, 4, 10)
         when {
             !target.isResident && loadingPayPrice -> {
-                body.add(JLabel("Loading this object's pay price…"))
+                body.add(locLabel("pc.ui.loading_this_object_s_pay_price"))
             }
             !target.isResident && payPrice == null -> {
-                body.add(JLabel("This object's pay price is unavailable."))
-                body.add(JLabel("The grid's PayPriceReply (Low 162) has no base decoder yet —"))
-                body.add(JLabel("a base follow-up (U-20 remainder) — so no preset buttons or"))
-                body.add(JLabel("custom amount can be shown. Close and try again once it lands."))
+                body.add(locLabel("pc.ui.this_object_s_pay_price_is_unavailable"))
+                body.add(locLabel("pc.ui.the_grid_s_paypricereply_low_162_has_no_base_dec"))
+                body.add(locLabel("pc.ui.a_base_follow_up_u_20_remainder_so_no_preset_but"))
+                body.add(locLabel("pc.ui.custom_amount_can_be_shown_close_and_try_again_o"))
             }
             !target.isResident && payPrice?.isPayable == false -> {
                 body.add(JLabel("This object has hidden all L$ payment buttons and custom input."))
@@ -825,7 +825,7 @@ class LindenPaymentDialog(
                 }
                 if (target.isResident) {
                     val noteRow = JPanel(FlowLayout(FlowLayout.LEFT))
-                    noteRow.add(JLabel("Note (optional):"))
+                    noteRow.add(locLabel("pc.ui.note_optional"))
                     noteRow.add(noteField)
                     body.add(noteRow)
                 }
@@ -839,7 +839,7 @@ class LindenPaymentDialog(
         }
         panel.add(body, BorderLayout.CENTER)
         val buttons = JPanel(FlowLayout(FlowLayout.RIGHT))
-        val cancel = JButton("Cancel")
+        val cancel = locButton("pc.ui.cancel")
         cancel.addActionListener { dispose() }
         buttons.add(cancel)
         val validAmt = (draft.validation as? PcPaymentValidationResult.Valid)?.amount
@@ -866,15 +866,15 @@ class LindenPaymentDialog(
         body.border = BorderFactory.createEmptyBorder(4, 10, 4, 10)
         val draft = currentDraft()
         val amount = draft.effectiveAmount ?: 0
-        body.add(JLabel("Please confirm the exact payment details."))
-        body.add(JLabel("Recipient: ${recipientName()}"))
-        ownerName()?.let { body.add(JLabel("Owner: $it")) }
-        body.add(JLabel("Exact amount: L$ $amount"))
+        body.add(locLabel("pc.ui.please_confirm_the_exact_payment_details"))
+        body.add(locLabel("pc.tpl.recipient_colon", recipientName()))
+        ownerName()?.let { body.add(locLabel("pc.tpl.owner_colon", it)) }
+        body.add(locLabel("pc.tpl.exact_amount", amount))
         val bal = session.balance.value
         body.add(JLabel(if (bal == null) "Balance after: L$ —" else "Balance after: L$ ${bal - amount}"))
         if (target.isResident) {
             val clean = PcPaymentValidator.sanitizeDescription(noteField.text ?: "")
-            if (clean.isNotEmpty()) body.add(JLabel("Note: $clean"))
+            if (clean.isNotEmpty()) body.add(locLabel("pc.tpl.note_colon", clean))
         }
         val issue = submitError ?: PcLindenPayment.validationMessage(draft.validation)
         if (issue != null) {
@@ -883,7 +883,7 @@ class LindenPaymentDialog(
         }
         panel.add(body, BorderLayout.CENTER)
         val buttons = JPanel(FlowLayout(FlowLayout.RIGHT))
-        val back = JButton("Back")
+        val back = locButton("pc.ui.back")
         back.addActionListener {
             submitError = null
             step = PcPaymentStep.ENTRY
@@ -893,7 +893,7 @@ class LindenPaymentDialog(
         // Fresh button per rebuild: a shared instance would accumulate
         // one ActionListener per rebuildCards() call, and Confirm would
         // then transmit once per listener.
-        val confirmButton = JButton("Confirm Pay L$ $amount")
+        val confirmButton = locButton("pc.tpl.confirm_pay_l", amount)
         confirmButton.isEnabled = PcLindenPayment.canTransmitMoneyTransfer(step, draft.validation)
         confirmButton.addActionListener {
             val result = submitPcPayment(
@@ -953,7 +953,7 @@ class BalanceAndPaymentsDialog(
         val top = JPanel(FlowLayout(FlowLayout.LEFT))
         refreshBalanceLabel()
         top.add(balanceLabel)
-        val refresh = JButton("Refresh")
+        val refresh = locButton("pc.ui.refresh")
         refresh.addActionListener {
             runCatching { session.refreshBalance() }
             refreshBalanceLabel()
@@ -976,15 +976,15 @@ class BalanceAndPaymentsDialog(
             }
         })
         val sentPane = JPanel(BorderLayout())
-        sentPane.add(JLabel("Payments sent this session (double-click to pay again):"), BorderLayout.NORTH)
+        sentPane.add(locLabel("pc.ui.payments_sent_this_session_double_click_to_pay_a"), BorderLayout.NORTH)
         sentPane.add(JScrollPane(sentList), BorderLayout.CENTER)
         lists.add(sentPane)
         val historyPane = JPanel(BorderLayout())
-        historyPane.add(JLabel("Transaction history (as the grid reported it):"), BorderLayout.NORTH)
+        historyPane.add(locLabel("pc.ui.transaction_history_as_the_grid_reported_it"), BorderLayout.NORTH)
         historyPane.add(JScrollPane(JList(historyModel)), BorderLayout.CENTER)
         lists.add(historyPane)
         root.add(lists, BorderLayout.CENTER)
-        val close = JButton("Close")
+        val close = locButton("pc.ui.close_2")
         close.addActionListener { dispose() }
         val bottom = JPanel(FlowLayout(FlowLayout.RIGHT))
         bottom.add(close)

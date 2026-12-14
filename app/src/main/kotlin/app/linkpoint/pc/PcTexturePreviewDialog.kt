@@ -48,16 +48,16 @@ class PcTexturePreviewDialog(
 
     private val zoom = PcTextureZoom()
     private val canvas = TexturePreviewCanvas()
-    private val statusLabel = JLabel("Decoding J2K texture…")
+    private val statusLabel = locLabel("pc.ui.decoding_j2k_texture")
     private val infoLabel = JLabel(" ")
     private val uuidLabel = JLabel(item.assetId?.toString() ?: "No asset UUID.")
-    private val copyButton = JButton("Copy UUID")
-    private val retryButton = JButton("Retry").apply { isVisible = false }
-    private val closeButton = JButton("Close")
+    private val copyButton = locButton("pc.ui.copy_uuid")
+    private val retryButton = locButton("pc.ui.retry").apply { isVisible = false }
+    private val closeButton = locButton("pc.ui.close_2")
     private val zoom1Button = JButton("1x")
     private val zoom2Button = JButton("2x")
     private val zoom4Button = JButton("4x")
-    private val alphaButton = JToggleButton("Alpha", true)
+    private val alphaButton = locToggleButton("pc.ui.alpha", true)
 
     private var pollTimer: Timer? = null
     private var waitedMs = 0
@@ -100,7 +100,7 @@ class PcTexturePreviewDialog(
         copyButton.addActionListener {
             val id = item.assetId?.toString() ?: return@addActionListener
             Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(id), null)
-            copyButton.text = "Copied"
+            copyButton.text = pcStr("pc.ui.copied")
         }
         retryButton.addActionListener { startLoad() }
         closeButton.addActionListener { dispose() }
@@ -142,16 +142,16 @@ class PcTexturePreviewDialog(
     private fun startLoad() {
         val assetId = item.assetId
         if (assetId == null) {
-            statusLabel.text = "This texture item has no asset UUID."
+            statusLabel.text = pcStr("pc.ui.this_texture_item_has_no_asset_uuid")
             retryButton.isVisible = false
             return
         }
         if (fetcher == null) {
-            statusLabel.text = "No texture fetcher is wired in this build."
+            statusLabel.text = pcStr("pc.ui.no_texture_fetcher_is_wired_in_this_build")
             retryButton.isVisible = false
             return
         }
-        statusLabel.text = "Decoding J2K texture…"
+        statusLabel.text = pcStr("pc.ui.decoding_j2k_texture")
         infoLabel.text = " "
         canvas.setImage(null)
         retryButton.isVisible = false

@@ -2,7 +2,9 @@
  "source": "Android PR #115 feature 188999315f0a0a76770556d2035a2c4719290bd8 + HEAD delta 6030ffad5dff400e1e24774ceda0dbaec5b20fd0 (27a1c8a8 touched no strings_*.xml)",
  "sourceLanguage": "en",
  "localesInFeature": [
-  "en"
+  "en",
+  "fr",
+  "ja"
  ],
  "pseudoLocaleDebugOnly": "en-rXA (Android) -> en-XA scheme pseudolanguage (iOS)",
  "counts": {
@@ -21,25 +23,33 @@
    "key": "chat_action_back_cd",
    "domain": "social",
    "kind": "string",
-   "en": "Back"
+   "en": "Back",
+   "fr": "Retour",
+   "ja": "戻る"
   },
   {
    "key": "chat_action_block",
    "domain": "social",
    "kind": "string",
-   "en": "Block"
+   "en": "Block",
+   "fr": "Bloquer",
+   "ja": "ブロック"
   },
   {
    "key": "chat_action_unblock",
    "domain": "social",
    "kind": "string",
-   "en": "Unblock"
+   "en": "Unblock",
+   "fr": "Débloquer",
+   "ja": "ブロック解除"
   },
   {
    "key": "chat_group_empty",
    "domain": "social",
    "kind": "string",
-   "en": "No groups yet. Join a group or wait for the grid to send your group list."
+   "en": "No groups yet. Join a group or wait for the grid to send your group list.",
+   "fr": "Aucun groupe pour le moment. Rejoignez un groupe ou attendez que la grille envoie votre liste de groupes.",
+   "ja": "まだグループがありません。グループに参加するか、グリッドからグループ一覧が届くまでお待ちください。"
   },
   {
    "key": "chat_group_notice_count",
@@ -48,6 +58,14 @@
    "variants": {
     "one": "%1$d notice",
     "other": "%1$d notices"
+   },
+   "fr": {
+    "one": "%1$d avis",
+    "other": "%1$d avis"
+   },
+   "ja": {
+    "one": "%1$d 件の通知",
+    "other": "%1$d 件の通知"
    }
   },
   {
@@ -57,511 +75,687 @@
    "variants": {
     "one": "Notices (%1$d)",
     "other": "Notices (%1$d)"
+   },
+   "fr": {
+    "one": "Avis (%1$d)",
+    "other": "Avis (%1$d)"
+   },
+   "ja": {
+    "one": "通知 (%1$d)",
+    "other": "通知 (%1$d)"
    }
   },
   {
    "key": "chat_group_session_active",
    "domain": "social",
    "kind": "string",
-   "en": "Group session active"
+   "en": "Group session active",
+   "fr": "Session de groupe active",
+   "ja": "グループセッション接続中"
   },
   {
    "key": "chat_group_session_active_preview",
    "domain": "social",
    "kind": "string",
-   "en": "Session active — tap to send a message"
+   "en": "Session active — tap to send a message",
+   "fr": "Session active — appuyez pour envoyer un message",
+   "ja": "セッション接続中 — タップしてメッセージを送信"
   },
   {
    "key": "chat_group_session_starting",
    "domain": "social",
    "kind": "string",
-   "en": "Starting group session…"
+   "en": "Starting group session…",
+   "fr": "Démarrage de la session de groupe…",
+   "ja": "グループセッションを開始中…"
   },
   {
    "key": "chat_group_tap_to_join_preview",
    "domain": "social",
    "kind": "string",
-   "en": "Tap to join group chat on demand"
+   "en": "Tap to join group chat on demand",
+   "fr": "Appuyez pour rejoindre le chat de groupe à la demande",
+   "ja": "タップしてグループチャットに参加"
   },
   {
    "key": "chat_message_hint",
    "domain": "social",
    "kind": "string",
-   "en": "Message %1$s"
+   "en": "Message %1$s",
+   "fr": "Message à %1$s",
+   "ja": "%1$s にメッセージ"
   },
   {
    "key": "chat_open_profile_cd",
    "domain": "social",
    "kind": "string",
-   "en": "Open profile"
+   "en": "Open profile",
+   "fr": "Ouvrir le profil",
+   "ja": "プロフィールを開く"
   },
   {
    "key": "commerce_asset_upload_preview_c_convert_dae_gltf_2_0",
    "domain": "commerce",
    "kind": "string",
-   "en": "Convert .dae → glTF 2.0"
+   "en": "Convert .dae → glTF 2.0",
+   "fr": "Convertir .dae → glTF 2.0",
+   "ja": ".dae → glTF 2.0 に変換"
   },
   {
    "key": "commerce_asset_upload_preview_c_converting_collada_xml_geometries_normal",
    "domain": "commerce",
    "kind": "string",
-   "en": "Converting Collada XML geometries, normals, UVs, and materials to binary glTF 2.0 (.glb)…"
+   "en": "Converting Collada XML geometries, normals, UVs, and materials to binary glTF 2.0 (.glb)…",
+   "fr": "Conversion des géométries XML Collada, normales, UV et matériaux en glTF 2.0 binaire (.glb)…",
+   "ja": "Collada XML のジオメトリ、法線、UV、マテリアルをバイナリ glTF 2.0 (.glb) に変換中…"
   },
   {
    "key": "commerce_asset_upload_preview_c_mesh_ready_tris",
    "domain": "commerce",
    "kind": "string",
-   "en": "Mesh ready (%1$s tris)"
+   "en": "Mesh ready (%1$s tris)",
+   "fr": "Maillage prêt (%1$s triangles)",
+   "ja": "メッシュ準備完了 (%1$s ポリゴン)"
   },
   {
    "key": "commerce_asset_upload_preview_c_re_convert_to_gltf",
    "domain": "commerce",
    "kind": "string",
-   "en": "Re-convert to glTF"
+   "en": "Re-convert to glTF",
+   "fr": "Reconvertir en glTF",
+   "ja": "glTF に再変換"
   },
   {
    "key": "commerce_asset_upload_preview_c_save_glb",
    "domain": "commerce",
    "kind": "string",
-   "en": "Save .glb"
+   "en": "Save .glb",
+   "fr": "Enregistrer .glb",
+   "ja": ".glb を保存"
   },
   {
    "key": "commerce_grid_search_activate_tag",
    "domain": "commerce",
    "kind": "string",
-   "en": "Activate Tag"
+   "en": "Activate Tag",
+   "fr": "Activer le titre",
+   "ja": "タグを有効化"
   },
   {
    "key": "commerce_grid_search_cancel",
    "domain": "commerce",
    "kind": "string",
-   "en": "Cancel"
+   "en": "Cancel",
+   "fr": "Annuler",
+   "ja": "キャンセル"
   },
   {
    "key": "commerce_grid_search_confirm_join_l",
    "domain": "commerce",
    "kind": "string",
-   "en": "Confirm Join (L$%1$s)"
+   "en": "Confirm Join (L$%1$s)",
+   "fr": "Confirmer l\\'adhésion (L$%1$s)",
+   "ja": "参加を確定 (L$%1$s)"
   },
   {
    "key": "commerce_grid_search_creator_profile",
    "domain": "commerce",
    "kind": "string",
-   "en": "Creator Profile"
+   "en": "Creator Profile",
+   "fr": "Profil du créateur",
+   "ja": "作成者のプロフィール"
   },
   {
    "key": "commerce_grid_search_find",
    "domain": "commerce",
    "kind": "string",
-   "en": "Find"
+   "en": "Find",
+   "fr": "Rechercher",
+   "ja": "検索"
   },
   {
    "key": "commerce_grid_search_group_chat",
    "domain": "commerce",
    "kind": "string",
-   "en": "Group Chat"
+   "en": "Group Chat",
+   "fr": "Chat de groupe",
+   "ja": "グループチャット"
   },
   {
    "key": "commerce_grid_search_host_profile",
    "domain": "commerce",
    "kind": "string",
-   "en": "Host Profile"
+   "en": "Host Profile",
+   "fr": "Profil de l\\'hôte",
+   "ja": "主催者のプロフィール"
   },
   {
    "key": "commerce_grid_search_invite_only",
    "domain": "commerce",
    "kind": "string",
-   "en": "Invite Only"
+   "en": "Invite Only",
+   "fr": "Sur invitation uniquement",
+   "ja": "招待制のみ"
   },
   {
    "key": "commerce_grid_search_joining_has_a_membership_fee",
    "domain": "commerce",
    "kind": "string",
-   "en": "Joining %1$s has a membership fee of L$%2$s. Tap Confirm Join to proceed."
+   "en": "Joining %1$s has a membership fee of L$%2$s. Tap Confirm Join to proceed.",
+   "fr": "Rejoindre %1$s coûte L$%2$s de frais d\\'adhésion. Appuyez sur Confirmer l\\'adhésion pour continuer.",
+   "ja": "%1$s への参加には L$%2$s の参加費が必要です。続行するには「参加を確定」を押してください。"
   },
   {
    "key": "commerce_grid_search_owner_profile",
    "domain": "commerce",
    "kind": "string",
-   "en": "Owner Profile"
+   "en": "Owner Profile",
+   "fr": "Profil du propriétaire",
+   "ja": "所有者のプロフィール"
   },
   {
    "key": "commerce_grid_search_search",
    "domain": "commerce",
    "kind": "string",
-   "en": "Search %1$s"
+   "en": "Search %1$s",
+   "fr": "Rechercher %1$s",
+   "ja": "%1$s を検索"
   },
   {
    "key": "commerce_grid_search_teleport",
    "domain": "commerce",
    "kind": "string",
-   "en": "Teleport"
+   "en": "Teleport",
+   "fr": "Téléporter",
+   "ja": "テレポート"
   },
   {
    "key": "commerce_inventory_shopping_too_bytes_utf_8",
    "domain": "commerce",
    "kind": "string",
-   "en": "%1$s bytes UTF-8"
+   "en": "%1$s bytes UTF-8",
+   "fr": "%1$s octets UTF-8",
+   "ja": "%1$s バイト UTF-8"
   },
   {
    "key": "commerce_inventory_shopping_too_close",
    "domain": "commerce",
    "kind": "string",
-   "en": "Close"
+   "en": "Close",
+   "fr": "Fermer",
+   "ja": "閉じる"
   },
   {
    "key": "commerce_inventory_shopping_too_notecard_body_utf_8",
    "domain": "commerce",
    "kind": "string",
-   "en": "Notecard body (UTF-8)"
+   "en": "Notecard body (UTF-8)",
+   "fr": "Contenu de la notecard (UTF-8)",
+   "ja": "ノートカード本文 (UTF-8)"
   },
   {
    "key": "commerce_inventory_shopping_too_notecard_title",
    "domain": "commerce",
    "kind": "string",
-   "en": "Notecard title"
+   "en": "Notecard title",
+   "fr": "Titre de la notecard",
+   "ja": "ノートカードのタイトル"
   },
   {
    "key": "commerce_inventory_shopping_too_retry",
    "domain": "commerce",
    "kind": "string",
-   "en": "Retry"
+   "en": "Retry",
+   "fr": "Réessayer",
+   "ja": "再試行"
   },
   {
    "key": "commerce_inventory_shopping_too_saving",
    "domain": "commerce",
    "kind": "string",
-   "en": "Saving…"
+   "en": "Saving…",
+   "fr": "Enregistrement…",
+   "ja": "保存中…"
   },
   {
    "key": "commerce_linden_payment_modal_back",
    "domain": "commerce",
    "kind": "string",
-   "en": "Back"
+   "en": "Back",
+   "fr": "Retour",
+   "ja": "戻る"
   },
   {
    "key": "commerce_linden_payment_modal_confirm_pay_l",
    "domain": "commerce",
    "kind": "string",
-   "en": "Confirm Pay L$ %1$s"
+   "en": "Confirm Pay L$ %1$s",
+   "fr": "Confirmer le paiement de L$ %1$s",
+   "ja": "L$ %1$s の支払いを確定"
   },
   {
    "key": "commerce_linden_payment_modal_current_balance",
    "domain": "commerce",
    "kind": "string",
-   "en": "Current Balance"
+   "en": "Current Balance",
+   "fr": "Solde actuel",
+   "ja": "現在の残高"
   },
   {
    "key": "commerce_linden_payment_modal_custom_l_amount",
    "domain": "commerce",
    "kind": "string",
-   "en": "Custom L$ Amount"
+   "en": "Custom L$ Amount",
+   "fr": "Montant L$ personnalisé",
+   "ja": "カスタム L$ 金額"
   },
   {
    "key": "commerce_linden_payment_modal_enter_positive_l_integer",
    "domain": "commerce",
    "kind": "string",
-   "en": "Enter positive L$ integer"
+   "en": "Enter positive L$ integer",
+   "fr": "Saisissez un entier L$ positif",
+   "ja": "正の整数で L$ 金額を入力してください"
   },
   {
    "key": "commerce_linden_payment_modal_owner",
    "domain": "commerce",
    "kind": "string",
-   "en": "Owner"
+   "en": "Owner",
+   "fr": "Propriétaire",
+   "ja": "所有者"
   },
   {
    "key": "commerce_linden_payment_modal_payment_note_optional",
    "domain": "commerce",
    "kind": "string",
-   "en": "Payment note (optional)"
+   "en": "Payment note (optional)",
+   "fr": "Note de paiement (facultatif)",
+   "ja": "支払いメモ (任意)"
   },
   {
    "key": "commerce_linden_payment_modal_please_confirm_exact_payment_details",
    "domain": "commerce",
    "kind": "string",
-   "en": "Please confirm exact payment details"
+   "en": "Please confirm exact payment details",
+   "fr": "Veuillez confirmer les détails exacts du paiement",
+   "ja": "支払いの詳細を確認してください"
   },
   {
    "key": "commerce_linden_payment_modal_refresh",
    "domain": "commerce",
    "kind": "string",
-   "en": "Refresh"
+   "en": "Refresh",
+   "fr": "Actualiser",
+   "ja": "更新"
   },
   {
    "key": "commerce_linden_payment_modal_this_object_has_hidden_all",
    "domain": "commerce",
    "kind": "string",
-   "en": "This object has hidden all L$ payment buttons and custom input."
+   "en": "This object has hidden all L$ payment buttons and custom input.",
+   "fr": "Cet objet a masqué tous les boutons de paiement L$ et la saisie personnalisée.",
+   "ja": "このオブジェクトはすべての L$ 支払いボタンとカスタム入力を非表示にしています。"
   },
   {
    "key": "commerce_linden_payment_modal_your_balance",
    "domain": "commerce",
    "kind": "string",
-   "en": "Your Balance"
+   "en": "Your Balance",
+   "fr": "Votre solde",
+   "ja": "あなたの残高"
   },
   {
    "key": "commerce_mesh_upload_description",
    "domain": "commerce",
    "kind": "string",
-   "en": "Description"
+   "en": "Description",
+   "fr": "Description",
+   "ja": "説明"
   },
   {
    "key": "commerce_mesh_upload_files_tga_j2k",
    "domain": "commerce",
    "kind": "string",
-   "en": "Files (.tga/.j2k)"
+   "en": "Files (.tga/.j2k)",
+   "fr": "Fichiers (.tga/.j2k)",
+   "ja": "ファイル (.tga/.j2k)"
   },
   {
    "key": "commerce_mesh_upload_inventory_item_name",
    "domain": "commerce",
    "kind": "string",
-   "en": "Inventory Item Name"
+   "en": "Inventory Item Name",
+   "fr": "Nom de l\\'élément d\\'inventaire",
+   "ja": "インベントリアイテム名"
   },
   {
    "key": "commerce_mesh_upload_next_owner_permissions",
    "domain": "commerce",
    "kind": "string",
-   "en": "Next-Owner Permissions"
+   "en": "Next-Owner Permissions",
+   "fr": "Permissions du prochain propriétaire",
+   "ja": "次の所有者の権限"
   },
   {
    "key": "commerce_mesh_upload_photo_picker",
    "domain": "commerce",
    "kind": "string",
-   "en": "Photo Picker"
+   "en": "Photo Picker",
+   "fr": "Sélecteur de photos",
+   "ja": "写真ピッカー"
   },
   {
    "key": "more_area_search_label",
    "domain": "shell",
    "kind": "string",
-   "en": "Area search"
+   "en": "Area search",
+   "fr": "Recherche de zone",
+   "ja": "エリア検索"
   },
   {
    "key": "more_area_search_subtitle",
    "domain": "shell",
    "kind": "string",
-   "en": "Find objects across the region"
+   "en": "Find objects across the region",
+   "fr": "Trouver des objets dans la région",
+   "ja": "リージョン内のオブジェクトを検索"
   },
   {
    "key": "more_asset_upload_label",
    "domain": "shell",
    "kind": "string",
-   "en": "Upload local assets"
+   "en": "Upload local assets",
+   "fr": "Envoyer des actifs locaux",
+   "ja": "ローカルアセットをアップロード"
   },
   {
    "key": "more_asset_upload_subtitle",
    "domain": "shell",
    "kind": "string",
-   "en": "Import textures, sounds & animations"
+   "en": "Import textures, sounds & animations",
+   "fr": "Importer textures, sons et animations",
+   "ja": "テクスチャ・サウンド・アニメーションを取り込み"
   },
   {
    "key": "more_blocked_label",
    "domain": "shell",
    "kind": "string",
-   "en": "Blocked & muted"
+   "en": "Blocked & muted",
+   "fr": "Bloqués et mis en sourdine",
+   "ja": "ブロック・ミュート"
   },
   {
    "key": "more_blocked_subtitle",
    "domain": "shell",
    "kind": "string",
-   "en": "Manage muted residents & objects"
+   "en": "Manage muted residents & objects",
+   "fr": "Gérer les résidents et objets ignorés",
+   "ja": "ミュート済みの住人・オブジェクトを管理"
   },
   {
    "key": "more_calendar_label",
    "domain": "shell",
    "kind": "string",
-   "en": "Calendar event (.ics)"
+   "en": "Calendar event (.ics)",
+   "fr": "Événement calendrier (.ics)",
+   "ja": "カレンダーイベント (.ics)"
   },
   {
    "key": "more_calendar_subtitle",
    "domain": "shell",
    "kind": "string",
-   "en": "Create & export in-world invites"
+   "en": "Create & export in-world invites",
+   "fr": "Créer et exporter des invitations en monde",
+   "ja": "インワールド招待を作成・エクスポート"
   },
   {
    "key": "more_contacts_label",
    "domain": "shell",
    "kind": "string",
-   "en": "Contacts"
+   "en": "Contacts",
+   "fr": "Contacts",
+   "ja": "連絡先"
   },
   {
    "key": "more_contacts_subtitle",
    "domain": "shell",
    "kind": "string",
-   "en": "Saved resident notes & links"
+   "en": "Saved resident notes & links",
+   "fr": "Notes et liens de résidents enregistrés",
+   "ja": "保存した住人のメモとリンク"
   },
   {
    "key": "more_controls_label",
    "domain": "shell",
    "kind": "string",
-   "en": "Controls & keybindings"
+   "en": "Controls & keybindings",
+   "fr": "Commandes et raccourcis",
+   "ja": "操作とキー割り当て"
   },
   {
    "key": "more_controls_subtitle",
    "domain": "shell",
    "kind": "string",
-   "en": "Movement pad, camera & shortcuts"
+   "en": "Movement pad, camera & shortcuts",
+   "fr": "Pavé de déplacement, caméra et raccourcis",
+   "ja": "移動パッド、カメラ、ショートカット"
   },
   {
    "key": "more_developer_settings_label",
    "domain": "shell",
    "kind": "string",
-   "en": "Developer settings"
+   "en": "Developer settings",
+   "fr": "Paramètres développeur",
+   "ja": "開発者設定"
   },
   {
    "key": "more_diagnostics_label",
    "domain": "shell",
    "kind": "string",
-   "en": "Diagnostics & bug reports"
+   "en": "Diagnostics & bug reports",
+   "fr": "Diagnostics et rapports de bogue",
+   "ja": "診断とバグレポート"
   },
   {
    "key": "more_diagnostics_subtitle",
    "domain": "shell",
    "kind": "string",
-   "en": "Connection health, logs & reports"
+   "en": "Connection health, logs & reports",
+   "fr": "État de la connexion, journaux et rapports",
+   "ja": "接続状態、ログ、レポート"
   },
   {
    "key": "more_empty_subtitle",
    "domain": "shell",
    "kind": "string",
-   "en": ""
+   "en": "",
+   "fr": "",
+   "ja": ""
   },
   {
    "key": "more_gestures_label",
    "domain": "shell",
    "kind": "string",
-   "en": "Gestures"
+   "en": "Gestures",
+   "fr": "Gestes",
+   "ja": "ジェスチャー"
   },
   {
    "key": "more_gestures_subtitle",
    "domain": "shell",
    "kind": "string",
-   "en": "Trigger animations, sounds & text"
+   "en": "Trigger animations, sounds & text",
+   "fr": "Déclencher animations, sons et texte",
+   "ja": "アニメーション、サウンド、テキストを再生"
   },
   {
    "key": "more_grid_search_label",
    "domain": "shell",
    "kind": "string",
-   "en": "Grid search"
+   "en": "Grid search",
+   "fr": "Recherche sur la grille",
+   "ja": "グリッド検索"
   },
   {
    "key": "more_grid_search_short",
    "domain": "shell",
    "kind": "string",
-   "en": "Grid Search"
+   "en": "Grid Search",
+   "fr": "Recherche",
+   "ja": "グリッド検索"
   },
   {
    "key": "more_grid_search_subtitle",
    "domain": "shell",
    "kind": "string",
-   "en": "Places, people & events"
+   "en": "Places, people & events",
+   "fr": "Lieux, personnes et événements",
+   "ja": "場所、人、イベント"
   },
   {
    "key": "more_groups_label",
    "domain": "shell",
    "kind": "string",
-   "en": "Groups"
+   "en": "Groups",
+   "fr": "Groupes",
+   "ja": "グループ"
   },
   {
    "key": "more_groups_subtitle",
    "domain": "shell",
    "kind": "string",
-   "en": "Notices, roles & tags"
+   "en": "Notices, roles & tags",
+   "fr": "Avis, rôles et titres",
+   "ja": "通知、役割、タグ"
   },
   {
    "key": "more_inventory_label",
    "domain": "shell",
    "kind": "string",
-   "en": "Inventory"
+   "en": "Inventory",
+   "fr": "Inventaire",
+   "ja": "インベントリ"
   },
   {
    "key": "more_inventory_subtitle",
    "domain": "shell",
    "kind": "string",
-   "en": "Folders, wearables & items"
+   "en": "Folders, wearables & items",
+   "fr": "Dossiers, vêtements et éléments",
+   "ja": "フォルダ、ウェアラブル、アイテム"
   },
   {
    "key": "more_mcp_agent_label",
    "domain": "shell",
    "kind": "string",
-   "en": "MCP Agent Server"
+   "en": "MCP Agent Server",
+   "fr": "Serveur d\\'agent MCP",
+   "ja": "MCP エージェントサーバー"
   },
   {
    "key": "more_mcp_agent_subtitle",
    "domain": "shell",
    "kind": "string",
-   "en": "Local AI bridge, permissions & kill switch"
+   "en": "Local AI bridge, permissions & kill switch",
+   "fr": "Pont IA local, permissions et arrêt d\\'urgence",
+   "ja": "ローカル AI ブリッジ、権限、キルスイッチ"
   },
   {
    "key": "more_outfits_label",
    "domain": "shell",
    "kind": "string",
-   "en": "Outfits, wear & shape"
+   "en": "Outfits, wear & shape",
+   "fr": "Tenues, vêtements et silhouette",
+   "ja": "アウトフィット・着用・シェイプ"
   },
   {
    "key": "more_outfits_short",
    "domain": "shell",
    "kind": "string",
-   "en": "Outfits"
+   "en": "Outfits",
+   "fr": "Tenues",
+   "ja": "アウトフィット"
   },
   {
    "key": "more_outfits_subtitle",
    "domain": "shell",
    "kind": "string",
-   "en": "Looks, attachments & shape"
+   "en": "Looks, attachments & shape",
+   "fr": "Looks, accessoires et silhouette",
+   "ja": "スタイル、アタッチメント、シェイプ"
   },
   {
    "key": "more_parcel_label",
    "domain": "shell",
    "kind": "string",
-   "en": "Land & parcel admin"
+   "en": "Land & parcel admin",
+   "fr": "Administration terrain et parcelle",
+   "ja": "土地・区画管理"
   },
   {
    "key": "more_parcel_subtitle",
    "domain": "shell",
    "kind": "string",
-   "en": "Parcel info, media & access tools"
+   "en": "Parcel info, media & access tools",
+   "fr": "Infos parcelle, média et outils d\\'accès",
+   "ja": "区画情報、メディア、アクセス管理"
   },
   {
    "key": "more_section_avatar_creation",
    "domain": "shell",
    "kind": "string",
-   "en": "Avatar & Creation"
+   "en": "Avatar & Creation",
+   "fr": "Avatar et création",
+   "ja": "アバターと作成"
   },
   {
    "key": "more_section_viewer_system",
    "domain": "shell",
    "kind": "string",
-   "en": "Viewer & System"
+   "en": "Viewer & System",
+   "fr": "Client et système",
+   "ja": "ビューアとシステム"
   },
   {
    "key": "more_section_world_social",
    "domain": "shell",
    "kind": "string",
-   "en": "World & Social"
+   "en": "World & Social",
+   "fr": "Monde et social",
+   "ja": "ワールドとソーシャル"
   },
   {
    "key": "more_settings_label",
    "domain": "shell",
    "kind": "string",
-   "en": "Settings & appearance"
+   "en": "Settings & appearance",
+   "fr": "Paramètres et apparence",
+   "ja": "設定と外観"
   },
   {
    "key": "more_settings_subtitle",
    "domain": "shell",
    "kind": "string",
-   "en": "Themes, layout packs & graphics"
+   "en": "Themes, layout packs & graphics",
+   "fr": "Thèmes, dispositions et graphismes",
+   "ja": "テーマ、レイアウトパック、グラフィック"
   },
   {
    "key": "more_sound_label",
    "domain": "shell",
    "kind": "string",
-   "en": "Sound, voice & media"
+   "en": "Sound, voice & media",
+   "fr": "Son, voix et média",
+   "ja": "サウンド・ボイス・メディア"
   },
   {
    "key": "more_sound_subtitle",
    "domain": "shell",
    "kind": "string",
-   "en": "Audio mix, parcel stream & WebRTC"
+   "en": "Audio mix, parcel stream & WebRTC",
+   "fr": "Mixage audio, flux de parcelle et WebRTC",
+   "ja": "オーディオミキサー、区画ストリーム、WebRTC"
   },
   {
    "key": "radar_nearby_count_header",
@@ -570,2930 +764,3912 @@
    "variants": {
     "one": "%1$d nearby (this region) · 20m say / 96m shout rings",
     "other": "%1$d nearby (this region) · 20m say / 96m shout rings"
+   },
+   "fr": {
+    "one": "%1$d à proximité (cette région) · cercles 20 m parler / 96 m crier",
+    "other": "%1$d à proximité (cette région) · cercles 20 m parler / 96 m crier"
+   },
+   "ja": {
+    "one": "周辺 %1$d 人 (このリージョン) · 会話 20m / 叫ぶ 96m",
+    "other": "周辺 %1$d 人 (このリージョン) · 会話 20m / 叫ぶ 96m"
    }
   },
   {
    "key": "render_engine_filament_name",
    "domain": "settings",
    "kind": "string",
-   "en": "Filament (PBR)"
+   "en": "Filament (PBR)",
+   "fr": "Filament (PBR)",
+   "ja": "Filament (PBR)"
   },
   {
    "key": "render_engine_filament_subtitle",
    "domain": "settings",
    "kind": "string",
-   "en": "Physically based PBR materials, sky IBL, cascaded sun shadows, and bloom"
+   "en": "Physically based PBR materials, sky IBL, cascaded sun shadows, and bloom",
+   "fr": "Matériaux PBR physiques, éclairage IBL du ciel, ombres solaires en cascade et bloom",
+   "ja": "物理ベース PBR マテリアル、スカイ IBL、カスケード太陽光シャドウ、ブルーム"
   },
   {
    "key": "render_engine_gles_name",
    "domain": "settings",
    "kind": "string",
-   "en": "OpenGL ES (Lumiya)"
+   "en": "OpenGL ES (Lumiya)",
+   "fr": "OpenGL ES (Lumiya)",
+   "ja": "OpenGL ES (Lumiya)"
   },
   {
    "key": "render_engine_gles_subtitle",
    "domain": "settings",
    "kind": "string",
-   "en": "Lightweight GLES 3.0 (with ES 2.0 fallback) shader & draw-list engine modeled on Lumiya"
+   "en": "Lightweight GLES 3.0 (with ES 2.0 fallback) shader & draw-list engine modeled on Lumiya",
+   "fr": "Moteur léger de shaders et listes d\\'affichage GLES 3.0 (avec repli ES 2.0) inspiré de Lumiya",
+   "ja": "Lumiya に着想を得た軽量な GLES 3.0 (ES 2.0 フォールバック対応) シェーダー・描画エンジン"
   },
   {
    "key": "render_fallback_filament_init_failed",
    "domain": "world",
    "kind": "string",
-   "en": "Filament could not initialize on this GPU (%1$s). Linkpoint automatically switched to the OpenGL ES engine."
+   "en": "Filament could not initialize on this GPU (%1$s). Linkpoint automatically switched to the OpenGL ES engine.",
+   "fr": "Filament n\\'a pas pu s\\'initialiser sur ce GPU (%1$s). Linkpoint a automatiquement basculé sur le moteur OpenGL ES.",
+   "ja": "この GPU では Filament を初期化できませんでした (%1$s)。Linkpoint は自動的に OpenGL ES エンジンへ切り替えました。"
   },
   {
    "key": "render_fallback_gles_too_low",
    "domain": "world",
    "kind": "string",
-   "en": "This device reports OpenGL ES %1$d.%2$d, while Filament requires OpenGL ES 3.0+. Linkpoint automatically switched to the OpenGL ES engine."
+   "en": "This device reports OpenGL ES %1$d.%2$d, while Filament requires OpenGL ES 3.0+. Linkpoint automatically switched to the OpenGL ES engine.",
+   "fr": "Cet appareil signale OpenGL ES %1$d.%2$d, alors que Filament nécessite OpenGL ES 3.0+. Linkpoint a automatiquement basculé sur le moteur OpenGL ES.",
+   "ja": "この端末は OpenGL ES %1$d.%2$d を報告していますが、Filament には OpenGL ES 3.0+ が必要です。Linkpoint は自動的に OpenGL ES エンジンへ切り替えました。"
   },
   {
    "key": "render_fallback_running_gles",
    "domain": "world",
    "kind": "string",
-   "en": "Running on OpenGL ES (%1$s)."
+   "en": "Running on OpenGL ES (%1$s).",
+   "fr": "Fonctionnement sur OpenGL ES (%1$s).",
+   "ja": "OpenGL ES (%1$s) で動作中。"
   },
   {
    "key": "settings_appearance_picker_active",
    "domain": "settings",
    "kind": "string",
-   "en": "Active: %1$s"
+   "en": "Active: %1$s",
+   "fr": "Actif : %1$s",
+   "ja": "有効: %1$s"
   },
   {
    "key": "settings_appearance_picker_structural_geometry_framing_typography_a",
    "domain": "settings",
    "kind": "string",
-   "en": "Structural geometry, framing, typography and navigation chrome — pairs independently with any of the %1$s colour presets."
+   "en": "Structural geometry, framing, typography and navigation chrome — pairs independently with any of the %1$s colour presets.",
+   "fr": "Géométrie structurelle, cadrage, typographie et habillage de navigation — s\\'associe librement avec n\\'importe laquelle des %1$s palettes de couleurs.",
+   "ja": "構造ジオメトリ、フレーミング、タイポグラフィ、ナビゲーション装飾 — %1$s 種類のカラープリセットのいずれとも自由に組み合わせられます。"
   },
   {
    "key": "settings_appearance_picker_tap_any_preset_group_below",
    "domain": "settings",
    "kind": "string",
-   "en": "%1$s · Tap any preset group below to expand"
+   "en": "%1$s · Tap any preset group below to expand",
+   "fr": "%1$s · Appuyez sur un groupe de préréglages ci-dessous pour le développer",
+   "ja": "%1$s · 下のプリセットグループをタップして展開"
   },
   {
    "key": "settings_cache_settings_apply",
    "domain": "settings",
    "kind": "string",
-   "en": "Apply"
+   "en": "Apply",
+   "fr": "Appliquer",
+   "ja": "適用"
   },
   {
    "key": "settings_cache_settings_auto_purged_older_asset_s",
    "domain": "settings",
    "kind": "string",
-   "en": "Auto-purged %1$s older asset(s) (%2$s) this session."
+   "en": "Auto-purged %1$s older asset(s) (%2$s) this session.",
+   "fr": "%1$s ancien(s) actif(s) purgé(s) automatiquement (%2$s) cette session.",
+   "ja": "このセッションで古いアセット %1$s 件 (%2$s) を自動削除しました。"
   },
   {
    "key": "settings_cache_settings_automatic_disk_space_purging",
    "domain": "settings",
    "kind": "string",
-   "en": "Automatic Disk-Space Purging"
+   "en": "Automatic Disk-Space Purging",
+   "fr": "Purge automatique de l\\'espace disque",
+   "ja": "ディスク容量の自動パージ"
   },
   {
    "key": "settings_cache_settings_automatically_evicts_older_cached_files",
    "domain": "settings",
    "kind": "string",
    "en": "Automatically evicts older cached files when free storage drops below threshold or cache reaches 90%, keeping recent avatar glTF & textures longer.",
-   "formatted": false
+   "formatted": false,
+   "fr": "Évince automatiquement les anciens fichiers en cache lorsque l\\'espace libre passe sous le seuil ou que le cache atteint 90%, en conservant plus longtemps les avatars glTF et textures récents.",
+   "ja": "空き容量がしきい値を下回るかキャッシュが 90% に達すると古いキャッシュファイルを自動的に削除し、最近のアバター glTF やテクスチャを長く保持します。"
   },
   {
    "key": "settings_cache_settings_cancel",
    "domain": "settings",
    "kind": "string",
-   "en": "Cancel"
+   "en": "Cancel",
+   "fr": "Annuler",
+   "ja": "キャンセル"
   },
   {
    "key": "settings_cache_settings_clear",
    "domain": "settings",
    "kind": "string",
-   "en": "Clear"
+   "en": "Clear",
+   "fr": "Effacer",
+   "ja": "クリア"
   },
   {
    "key": "settings_cache_settings_clear_all",
    "domain": "settings",
    "kind": "string",
-   "en": "Clear All"
+   "en": "Clear All",
+   "fr": "Tout effacer",
+   "ja": "すべてクリア"
   },
   {
    "key": "settings_cache_settings_clear_all_caches",
    "domain": "settings",
    "kind": "string",
-   "en": "Clear All Caches"
+   "en": "Clear All Caches",
+   "fr": "Vider tous les caches",
+   "ja": "すべてのキャッシュをクリア"
   },
   {
    "key": "settings_cache_settings_clear_all_caches_2",
    "domain": "settings",
    "kind": "string",
-   "en": "Clear all caches?"
+   "en": "Clear all caches?",
+   "fr": "Vider tous les caches ?",
+   "ja": "すべてのキャッシュをクリアしますか？"
   },
   {
    "key": "settings_cache_settings_clear_all_saved_passwords",
    "domain": "settings",
    "kind": "string",
-   "en": "Clear All Saved Passwords (%1$s)"
+   "en": "Clear All Saved Passwords (%1$s)",
+   "fr": "Effacer tous les mots de passe enregistrés (%1$s)",
+   "ja": "保存済みパスワードをすべて削除 (%1$s)"
   },
   {
    "key": "settings_cache_settings_clear_saved_passwords",
    "domain": "settings",
    "kind": "string",
-   "en": "Clear saved passwords?"
+   "en": "Clear saved passwords?",
+   "fr": "Effacer les mots de passe enregistrés ?",
+   "ja": "保存済みパスワードを削除しますか？"
   },
   {
    "key": "settings_cache_settings_free_space",
    "domain": "settings",
    "kind": "string",
-   "en": "Free space: %1$s"
+   "en": "Free space: %1$s",
+   "fr": "Espace libre : %1$s",
+   "ja": "空き容量: %1$s"
   },
   {
    "key": "settings_cache_settings_max_total_limit",
    "domain": "settings",
    "kind": "string",
-   "en": "Max Total Limit: %1$s"
+   "en": "Max Total Limit: %1$s",
+   "fr": "Limite totale maximale : %1$s",
+   "ja": "最大合計上限: %1$s"
   },
   {
    "key": "settings_cache_settings_minimum_free_disk_space_headroom",
    "domain": "settings",
    "kind": "string",
-   "en": "Minimum Free Disk Space Headroom: %1$s"
+   "en": "Minimum Free Disk Space Headroom: %1$s",
+   "fr": "Marge minimale d\\'espace disque libre : %1$s",
+   "ja": "最小空きディスク容量マージン: %1$s"
   },
   {
    "key": "settings_cache_settings_note_configured_cap_exceeds_current",
    "domain": "settings",
    "kind": "string",
-   "en": "Note: Configured cap exceeds current free space — LRU eviction trims caches automatically to keep space safe."
+   "en": "Note: Configured cap exceeds current free space — LRU eviction trims caches automatically to keep space safe.",
+   "fr": "Remarque : la limite configurée dépasse l\\'espace libre actuel — l\\'éviction LRU réduit automatiquement les caches pour préserver l\\'espace.",
+   "ja": "注: 設定された上限が現在の空き容量を超えています — LRU によりキャッシュが自動的に削減されます。"
   },
   {
    "key": "settings_cache_settings_purge_older_assets_now",
    "domain": "settings",
    "kind": "string",
-   "en": "Purge Older Assets Now"
+   "en": "Purge Older Assets Now",
+   "fr": "Purger les anciens actifs maintenant",
+   "ja": "古いアセットを今すぐ削除"
   },
   {
    "key": "settings_cache_settings_remove_passwords",
    "domain": "settings",
    "kind": "string",
-   "en": "Remove Passwords"
+   "en": "Remove Passwords",
+   "fr": "Supprimer les mots de passe",
+   "ja": "パスワードを削除"
   },
   {
    "key": "settings_cache_settings_removes_all_saved_encrypted_passwords",
    "domain": "settings",
    "kind": "string",
-   "en": "Removes all saved encrypted passwords from this device. You will need to re-enter your password next time you sign in."
+   "en": "Removes all saved encrypted passwords from this device. You will need to re-enter your password next time you sign in.",
+   "fr": "Supprime tous les mots de passe chiffrés enregistrés sur cet appareil. Vous devrez ressaisir votre mot de passe lors de la prochaine connexion.",
+   "ja": "この端末に保存されている暗号化パスワードをすべて削除します。次回サインイン時に再入力が必要です。"
   },
   {
    "key": "settings_cache_settings_saved_login_passwords_aes_gcm",
    "domain": "settings",
    "kind": "string",
-   "en": "Saved Login Passwords (AES-GCM Keystore)"
+   "en": "Saved Login Passwords (AES-GCM Keystore)",
+   "fr": "Mots de passe de connexion enregistrés (Keystore AES-GCM)",
+   "ja": "保存済みログインパスワード (AES-GCM キーストア)"
   },
   {
    "key": "settings_cache_settings_store_caches_in_app_private",
    "domain": "settings",
    "kind": "string",
-   "en": "Store Caches in App-Private External Storage"
+   "en": "Store Caches in App-Private External Storage",
+   "fr": "Stocker les caches dans le stockage externe privé de l\\'application",
+   "ja": "アプリ専用外部ストレージにキャッシュを保存"
   },
   {
    "key": "settings_cache_settings_this_deletes_cached_local_sounds",
    "domain": "settings",
    "kind": "string",
-   "en": "This deletes cached local sounds, streaming segments, textures, meshes, glTF PBR assets, animations, and downloads (%1$s)."
+   "en": "This deletes cached local sounds, streaming segments, textures, meshes, glTF PBR assets, animations, and downloads (%1$s).",
+   "fr": "Ceci supprime les sons locaux en cache, segments en continu, textures, maillages, actifs glTF PBR, animations et téléchargements (%1$s).",
+   "ja": "キャッシュ済みのローカルサウンド、ストリーミングセグメント、テクスチャ、メッシュ、glTF PBR アセット、アニメーション、ダウンロード (%1$s) を削除します。"
   },
   {
    "key": "settings_controller_mapping_dia_actions",
    "domain": "settings",
    "kind": "string",
-   "en": "ACTIONS"
+   "en": "ACTIONS",
+   "fr": "ACTIONS",
+   "ja": "アクション"
   },
   {
    "key": "settings_controller_mapping_dia_all",
    "domain": "settings",
    "kind": "string",
-   "en": "All"
+   "en": "All",
+   "fr": "Tout",
+   "ja": "すべて"
   },
   {
    "key": "settings_controller_mapping_dia_bind",
    "domain": "settings",
    "kind": "string",
-   "en": "Bind %1$s"
+   "en": "Bind %1$s",
+   "fr": "Assigner %1$s",
+   "ja": "%1$s を割り当て"
   },
   {
    "key": "settings_controller_mapping_dia_clear_pad",
    "domain": "settings",
    "kind": "string",
-   "en": "Clear Pad"
+   "en": "Clear Pad",
+   "fr": "Effacer la manette",
+   "ja": "パッドをクリア"
   },
   {
    "key": "settings_controller_mapping_dia_d_pad",
    "domain": "settings",
    "kind": "string",
-   "en": "D-PAD"
+   "en": "D-PAD",
+   "fr": "CROIX DIR.",
+   "ja": "十字キー"
   },
   {
    "key": "settings_controller_mapping_dia_left_stick_horizontal_axis",
    "domain": "settings",
    "kind": "string",
-   "en": "Left Stick Horizontal Axis"
+   "en": "Left Stick Horizontal Axis",
+   "fr": "Axe horizontal du stick gauche",
+   "ja": "左スティック水平軸"
   },
   {
    "key": "settings_controller_mapping_dia_or_tap_a_physical_controller",
    "domain": "settings",
    "kind": "string",
-   "en": "Or tap a physical controller button visually:"
+   "en": "Or tap a physical controller button visually:",
+   "fr": "Ou appuyez visuellement sur un bouton de manette physique :",
+   "ja": "または物理コントローラーのボタンをタップして選択:"
   },
   {
    "key": "settings_controller_mapping_dia_sl_default",
    "domain": "settings",
    "kind": "string",
-   "en": "SL Default"
+   "en": "SL Default",
+   "fr": "Défaut SL",
+   "ja": "SL 既定"
   },
   {
    "key": "settings_controller_mapping_dia_sl_default_current",
    "domain": "settings",
    "kind": "string",
-   "en": "SL Default: %1$s · Current: %2$s"
+   "en": "SL Default: %1$s · Current: %2$s",
+   "fr": "Défaut SL : %1$s · Actuel : %2$s",
+   "ja": "SL 既定: %1$s · 現在: %2$s"
   },
   {
    "key": "settings_controller_mapping_dia_unbind",
    "domain": "settings",
    "kind": "string",
-   "en": "Unbind"
+   "en": "Unbind",
+   "fr": "Dissocier",
+   "ja": "割り当て解除"
   },
   {
    "key": "settings_controls_settings_bind_esc",
    "domain": "settings",
    "kind": "string",
-   "en": "Bind Esc"
+   "en": "Bind Esc",
+   "fr": "Assigner Échap",
+   "ja": "Esc を割り当て"
   },
   {
    "key": "settings_controls_settings_bind_tab",
    "domain": "settings",
    "kind": "string",
-   "en": "Bind Tab"
+   "en": "Bind Tab",
+   "fr": "Assigner Tab",
+   "ja": "Tab を割り当て"
   },
   {
    "key": "settings_controls_settings_binding_conflict",
    "domain": "settings",
    "kind": "string",
-   "en": "Binding Conflict"
+   "en": "Binding Conflict",
+   "fr": "Conflit de raccourci",
+   "ja": "割り当ての競合"
   },
   {
    "key": "settings_controls_settings_camera_look_sensitivity",
    "domain": "settings",
    "kind": "string",
-   "en": "Camera Look Sensitivity: %1$s"
+   "en": "Camera Look Sensitivity: %1$s",
+   "fr": "Sensibilité du regard caméra : %1$s",
+   "ja": "カメラ視点感度: %1$s"
   },
   {
    "key": "settings_controls_settings_clear_binding",
    "domain": "settings",
    "kind": "string",
-   "en": "Clear Binding"
+   "en": "Clear Binding",
+   "fr": "Effacer l\\'assignation",
+   "ja": "割り当てをクリア"
   },
   {
    "key": "settings_controls_settings_game_controller_second_life_twin",
    "domain": "settings",
    "kind": "string",
-   "en": "Game Controller (Second Life Twin-Stick)"
+   "en": "Game Controller (Second Life Twin-Stick)",
+   "fr": "Manette de jeu (Double stick Second Life)",
+   "ja": "ゲームコントローラー (Second Life ツインスティック)"
   },
   {
    "key": "settings_controls_settings_hardware_keyboard_sl_standard",
    "domain": "settings",
    "kind": "string",
-   "en": "Hardware Keyboard (SL Standard)"
+   "en": "Hardware Keyboard (SL Standard)",
+   "fr": "Clavier matériel (Standard SL)",
+   "ja": "ハードウェアキーボード (SL 標準)"
   },
   {
    "key": "settings_controls_settings_invert_look_x_yaw",
    "domain": "settings",
    "kind": "string",
-   "en": "Invert Look X (Yaw)"
+   "en": "Invert Look X (Yaw)",
+   "fr": "Inverser regard X (Lacet)",
+   "ja": "視点 X 反転 (ヨー)"
   },
   {
    "key": "settings_controls_settings_invert_look_y_pitch",
    "domain": "settings",
    "kind": "string",
-   "en": "Invert Look Y (Pitch)"
+   "en": "Invert Look Y (Pitch)",
+   "fr": "Inverser regard Y (Tangage)",
+   "ja": "視点 Y 反転 (ピッチ)"
   },
   {
    "key": "settings_controls_settings_is_already_assigned_to_reassign",
    "domain": "settings",
    "kind": "string",
-   "en": "%1$s is already assigned to “%2$s”. Reassign it?"
+   "en": "%1$s is already assigned to “%2$s”. Reassign it?",
+   "fr": "%1$s est déjà assigné à « %2$s ». Le réassigner ?",
+   "ja": "%1$s はすでに「%2$s」に割り当てられています。再割り当てしますか？"
   },
   {
    "key": "settings_controls_settings_keyboard_stick_turn_speed",
    "domain": "settings",
    "kind": "string",
-   "en": "Keyboard / Stick Turn Speed: %1$s"
+   "en": "Keyboard / Stick Turn Speed: %1$s",
+   "fr": "Vitesse de rotation clavier / stick : %1$s",
+   "ja": "キーボード / スティック旋回速度: %1$s"
   },
   {
    "key": "settings_controls_settings_left_stick_moves_right_stick",
    "domain": "settings",
    "kind": "string",
-   "en": "Left stick moves, Right stick rotates camera, A jump, B crouch, Y fly, LT/RT zoom"
+   "en": "Left stick moves, Right stick rotates camera, A jump, B crouch, Y fly, LT/RT zoom",
+   "fr": "Stick gauche déplace, stick droit tourne la caméra, A sauter, B s\\'accroupir, Y voler, LT/RT zoom",
+   "ja": "左スティックで移動、右スティックでカメラ回転、A ジャンプ、B しゃがむ、Y 飛行、LT/RT ズーム"
   },
   {
    "key": "settings_controls_settings_listening_for_hardware_input",
    "domain": "settings",
    "kind": "string",
-   "en": "Listening for hardware input…"
+   "en": "Listening for hardware input…",
+   "fr": "En attente d\\'une entrée matérielle…",
+   "ja": "ハードウェア入力を待機中…"
   },
   {
    "key": "settings_controls_settings_overwrite",
    "domain": "settings",
    "kind": "string",
-   "en": "Overwrite"
+   "en": "Overwrite",
+   "fr": "Écraser",
+   "ja": "上書き"
   },
   {
    "key": "settings_controls_settings_rebind",
    "domain": "settings",
    "kind": "string",
-   "en": "Rebind %1$s"
+   "en": "Rebind %1$s",
+   "fr": "Réassigner %1$s",
+   "ja": "%1$s を再割り当て"
   },
   {
    "key": "settings_controls_settings_reset_sl_defaults",
    "domain": "settings",
    "kind": "string",
-   "en": "Reset SL Defaults"
+   "en": "Reset SL Defaults",
+   "fr": "Rétablir les défauts SL",
+   "ja": "SL 既定値に戻す"
   },
   {
    "key": "settings_controls_settings_stick_deadzone",
    "domain": "settings",
    "kind": "string",
-   "en": "Stick Deadzone: %1$s%%"
+   "en": "Stick Deadzone: %1$s%%",
+   "fr": "Zone morte du stick : %1$s%%",
+   "ja": "スティックデッドゾーン: %1$s%%"
   },
   {
    "key": "settings_controls_settings_tap_any_key_or_controller",
    "domain": "settings",
    "kind": "string",
-   "en": "Tap any key or controller button chip to rebind"
+   "en": "Tap any key or controller button chip to rebind",
+   "fr": "Appuyez sur une touche ou un bouton de manette pour réassigner",
+   "ja": "キーまたはコントローラーボタンをタップして再割り当て"
   },
   {
    "key": "settings_controls_settings_wasd_arrows_move_shift_a",
    "domain": "settings",
    "kind": "string",
-   "en": "WASD / Arrows move, Shift+A/D strafe, E/C jump/crouch, F fly, M mouselook"
+   "en": "WASD / Arrows move, Shift+A/D strafe, E/C jump/crouch, F fly, M mouselook",
+   "fr": "WASD / Flèches déplacer, Maj+A/D pas latéral, E/C sauter/s\\'accroupir, F voler, M vue subjective",
+   "ja": "WASD / 矢印で移動、Shift+A/D 平行移動、E/C ジャンプ・しゃがむ、F 飛行、M マウスルック"
   },
   {
    "key": "settings_developer_settings_changes_apply_immediately_across_the",
    "domain": "settings",
    "kind": "string",
-   "en": "Changes apply immediately across the 3D World view and persist between sessions. All exported logs automatically strip passwords, auth tokens, session IDs, capability URLs, and public IPs."
+   "en": "Changes apply immediately across the 3D World view and persist between sessions. All exported logs automatically strip passwords, auth tokens, session IDs, capability URLs, and public IPs.",
+   "fr": "Les modifications s\\'appliquent immédiatement dans la vue Monde 3D et persistent entre les sessions. Tous les journaux exportés retirent automatiquement mots de passe, jetons d\\'authentification, identifiants de session, URL de capacités et adresses IP publiques.",
+   "ja": "変更は 3D ワールドビューに即座に反映され、セッション間で保持されます。エクスポートされるすべてのログからは、パスワード、認証トークン、セッション ID、ケイパビリティ URL、パブリック IP が自動的に除去されます。"
   },
   {
    "key": "settings_developer_settings_configured_render_profile",
    "domain": "settings",
    "kind": "string",
-   "en": "Configured Render Profile"
+   "en": "Configured Render Profile",
+   "fr": "Profil de rendu configuré",
+   "ja": "設定済みレンダープロファイル"
   },
   {
    "key": "settings_developer_settings_dynres_eco_preload_queued_ready",
    "domain": "settings",
    "kind": "string",
-   "en": "DynRes=%1$s · Eco=%2$s · Preload=%3$s queued / %4$s ready / %5$s full"
+   "en": "DynRes=%1$s · Eco=%2$s · Preload=%3$s queued / %4$s ready / %5$s full",
+   "fr": "DynRes=%1$s · Éco=%2$s · Précharg.=%3$s en file / %4$s prêts / %5$s complets",
+   "ja": "DynRes=%1$s · エコ=%2$s · プリロード=%3$s 待機 / %4$s 準備完了 / %5$s 完了"
   },
   {
    "key": "settings_developer_settings_export_all_bug_reports_to",
    "domain": "settings",
    "kind": "string",
-   "en": "Export All Bug Reports to Downloads (%1$s)"
+   "en": "Export All Bug Reports to Downloads (%1$s)",
+   "fr": "Exporter tous les rapports de bogue vers Téléchargements (%1$s)",
+   "ja": "すべてのバグレポートをダウンロードにエクスポート (%1$s)"
   },
   {
    "key": "settings_developer_settings_export_session_telemetry_log_to",
    "domain": "settings",
    "kind": "string",
-   "en": "Export Session & Telemetry Log to Downloads"
+   "en": "Export Session & Telemetry Log to Downloads",
+   "fr": "Exporter le journal de session et télémétrie vers Téléchargements",
+   "ja": "セッション・テレメトリログをダウンロードにエクスポート"
   },
   {
    "key": "settings_developer_settings_open_full_bug_reports_filamat",
    "domain": "settings",
    "kind": "string",
-   "en": "Open Full Bug Reports & .filamat Diagnostics"
+   "en": "Open Full Bug Reports & .filamat Diagnostics",
+   "fr": "Ouvrir les rapports de bogue complets et diagnostics .filamat",
+   "ja": "完全なバグレポートと .filamat 診断を開く"
   },
   {
    "key": "settings_developer_settings_tip_while_in_the_3d",
    "domain": "settings",
    "kind": "string",
-   "en": "Tip: While in the 3D World view, you can close the Performance Monitor Overlay directly from its header or re-enable it anytime here."
+   "en": "Tip: While in the 3D World view, you can close the Performance Monitor Overlay directly from its header or re-enable it anytime here.",
+   "fr": "Astuce : dans la vue Monde 3D, vous pouvez fermer la superposition du moniteur de performances depuis son en-tête ou la réactiver ici à tout moment.",
+   "ja": "ヒント: 3D ワールドビューでは、パフォーマンスモニターオーバーレイをヘッダーから閉じたり、ここからいつでも再表示したりできます。"
   },
   {
    "key": "settings_developer_settings_v_sync_draw_m_objs",
    "domain": "settings",
    "kind": "string",
-   "en": "V-Sync: %1$s · Draw: %2$sm / %3$s objs · VRAM cap: %4$sMB"
+   "en": "V-Sync: %1$s · Draw: %2$sm / %3$s objs · VRAM cap: %4$sMB",
+   "fr": "V-Sync : %1$s · Distance : %2$sm / %3$s objs · Plafond VRAM : %4$s Mo",
+   "ja": "V-Sync: %1$s · 描画: %2$sm / %3$s 個 · VRAM 上限: %4$sMB"
   },
   {
    "key": "settings_estate_tools_broadcast",
    "domain": "settings",
    "kind": "string",
-   "en": "Broadcast"
+   "en": "Broadcast",
+   "fr": "Diffuser",
+   "ja": "一斉送信"
   },
   {
    "key": "settings_estate_tools_broadcast_region_notice_message",
    "domain": "settings",
    "kind": "string",
-   "en": "Broadcast Region Notice Message"
+   "en": "Broadcast Region Notice Message",
+   "fr": "Diffuser un avis de région",
+   "ja": "リージョン通知メッセージを一斉送信"
   },
   {
    "key": "settings_estate_tools_buy_land",
    "domain": "settings",
    "kind": "string",
-   "en": "Buy Land"
+   "en": "Buy Land",
+   "fr": "Acheter le terrain",
+   "ja": "土地を購入"
   },
   {
    "key": "settings_estate_tools_cancel_restart",
    "domain": "settings",
    "kind": "string",
-   "en": "Cancel Restart"
+   "en": "Cancel Restart",
+   "fr": "Annuler le redémarrage",
+   "ja": "再起動をキャンセル"
   },
   {
    "key": "settings_estate_tools_confirm",
    "domain": "settings",
    "kind": "string",
-   "en": "Confirm"
+   "en": "Confirm",
+   "fr": "Confirmer",
+   "ja": "確定"
   },
   {
    "key": "settings_estate_tools_covenant_notecard_uuid",
    "domain": "settings",
    "kind": "string",
-   "en": "Covenant Notecard UUID: %1$s"
+   "en": "Covenant Notecard UUID: %1$s",
+   "fr": "UUID de la notecard de convention : %1$s",
+   "ja": "規約ノートカード UUID: %1$s"
   },
   {
    "key": "settings_estate_tools_covenant_updated",
    "domain": "settings",
    "kind": "string",
-   "en": "Covenant Updated: %1$s"
+   "en": "Covenant Updated: %1$s",
+   "fr": "Convention mise à jour : %1$s",
+   "ja": "規約更新日時: %1$s"
   },
   {
    "key": "settings_estate_tools_deed_group",
    "domain": "settings",
    "kind": "string",
-   "en": "Deed Group: %1$s"
+   "en": "Deed Group: %1$s",
+   "fr": "Groupe bénéficiaire : %1$s",
+   "ja": "譲渡先グループ: %1$s"
   },
   {
    "key": "settings_estate_tools_deed_parcel_to_group",
    "domain": "settings",
    "kind": "string",
-   "en": "Deed Parcel to Group"
+   "en": "Deed Parcel to Group",
+   "fr": "Céder la parcelle au groupe",
+   "ja": "区画をグループに譲渡"
   },
   {
    "key": "settings_estate_tools_estate",
    "domain": "settings",
    "kind": "string",
-   "en": "Estate: %1$s"
+   "en": "Estate: %1$s",
+   "fr": "Domaine : %1$s",
+   "ja": "エステート: %1$s"
   },
   {
    "key": "settings_estate_tools_estate_owner",
    "domain": "settings",
    "kind": "string",
-   "en": "Estate Owner: %1$s"
+   "en": "Estate Owner: %1$s",
+   "fr": "Propriétaire du domaine : %1$s",
+   "ja": "エステート所有者: %1$s"
   },
   {
    "key": "settings_estate_tools_fetching_estate_covenant",
    "domain": "settings",
    "kind": "string",
-   "en": "Fetching estate covenant…"
+   "en": "Fetching estate covenant…",
+   "fr": "Récupération de la convention du domaine…",
+   "ja": "エステート規約を取得中…"
   },
   {
    "key": "settings_estate_tools_reclaim",
    "domain": "settings",
    "kind": "string",
-   "en": "Reclaim"
+   "en": "Reclaim",
+   "fr": "Réclamer",
+   "ja": "回収"
   },
   {
    "key": "settings_estate_tools_refresh_estate_covenant",
    "domain": "settings",
    "kind": "string",
-   "en": "Refresh Estate Covenant"
+   "en": "Refresh Estate Covenant",
+   "fr": "Actualiser la convention du domaine",
+   "ja": "エステート規約を更新"
   },
   {
    "key": "settings_estate_tools_restart_2m",
    "domain": "settings",
    "kind": "string",
-   "en": "Restart (2m)"
+   "en": "Restart (2m)",
+   "fr": "Redémarrer (2 min)",
+   "ja": "再起動 (2分後)"
   },
   {
    "key": "settings_estate_tools_top_scripts",
    "domain": "settings",
    "kind": "string",
-   "en": "Top Scripts"
+   "en": "Top Scripts",
+   "fr": "Scripts principaux",
+   "ja": "負荷の高いスクリプト"
   },
   {
    "key": "settings_graphics_settings_live_target",
    "domain": "settings",
    "kind": "string",
-   "en": "%1$s. Live target: %2$s (%3$s)."
+   "en": "%1$s. Live target: %2$s (%3$s).",
+   "fr": "%1$s. Cible en direct : %2$s (%3$s).",
+   "ja": "%1$s。現在のターゲット: %2$s (%3$s)。"
   },
   {
    "key": "settings_graphics_settings_preset_name_e_g_clubbing",
    "domain": "settings",
    "kind": "string",
-   "en": "Preset name (e.g. Clubbing, Photo)"
+   "en": "Preset name (e.g. Clubbing, Photo)",
+   "fr": "Nom du préréglage (ex. Club, Photo)",
+   "ja": "プリセット名 (例: クラブ、撮影)"
   },
   {
    "key": "settings_graphics_settings_reset_graphics_to_recommended",
    "domain": "settings",
    "kind": "string",
-   "en": "Reset Graphics to Recommended (%1$s)"
+   "en": "Reset Graphics to Recommended (%1$s)",
+   "fr": "Réinitialiser les graphismes aux valeurs recommandées (%1$s)",
+   "ja": "グラフィックを推奨設定にリセット (%1$s)"
   },
   {
    "key": "settings_graphics_settings_save",
    "domain": "settings",
    "kind": "string",
-   "en": "Save"
+   "en": "Save",
+   "fr": "Enregistrer",
+   "ja": "保存"
   },
   {
    "key": "settings_graphics_settings_save_custom_graphics_profiles_e",
    "domain": "settings",
    "kind": "string",
-   "en": "Save custom graphics profiles (e.g. Clubbing, Sailing, Photography) to switch in one tap."
+   "en": "Save custom graphics profiles (e.g. Clubbing, Sailing, Photography) to switch in one tap.",
+   "fr": "Enregistrez des profils graphiques personnalisés (ex. Club, Navigation, Photographie) pour basculer en un clic.",
+   "ja": "カスタムグラフィックプロファイル (例: クラブ、セーリング、撮影) を保存してワンタップで切り替えられます。"
   },
   {
    "key": "settings_graphics_settings_save_graphics_preset",
    "domain": "settings",
    "kind": "string",
-   "en": "Save Graphics Preset"
+   "en": "Save Graphics Preset",
+   "fr": "Enregistrer le préréglage graphique",
+   "ja": "グラフィックプリセットを保存"
   },
   {
    "key": "settings_graphics_settings_store_your_current_draw_distance",
    "domain": "settings",
    "kind": "string",
-   "en": "Store your current Draw Distance, LOD, Shadows, Glow, Sky, VRAM, and ARC as a reusable preset."
+   "en": "Store your current Draw Distance, LOD, Shadows, Glow, Sky, VRAM, and ARC as a reusable preset.",
+   "fr": "Enregistrez votre distance d\\'affichage, LOD, ombres, lueur, ciel, VRAM et ARC actuels comme préréglage réutilisable.",
+   "ja": "現在の描画距離、LOD、影、グロー、空、VRAM、ARC を再利用可能なプリセットとして保存します。"
   },
   {
    "key": "settings_graphics_settings_switch_between_filament_pbr_and",
    "domain": "settings",
    "kind": "string",
-   "en": "Switch between Filament PBR and Linkpoint\\'s Lumiya-inspired OpenGL ES 3.0 engine (with automatic ES 2.0 fallback)."
+   "en": "Switch between Filament PBR and Linkpoint\\'s Lumiya-inspired OpenGL ES 3.0 engine (with automatic ES 2.0 fallback).",
+   "fr": "Basculez entre Filament PBR et le moteur OpenGL ES 3.0 inspiré de Lumiya de Linkpoint (avec repli automatique ES 2.0).",
+   "ja": "Filament PBR と Lumiya に着想を得た Linkpoint の OpenGL ES 3.0 エンジン (ES 2.0 自動フォールバック対応) を切り替えます。"
   },
   {
    "key": "settings_lovense_discover",
    "domain": "settings",
    "kind": "string",
-   "en": "Discover Toys"
+   "en": "Discover Toys",
+   "fr": "Détecter les appareils",
+   "ja": "デバイスを検索"
   },
   {
    "key": "settings_lovense_test_pulse",
    "domain": "settings",
    "kind": "string",
-   "en": "Test Pulse"
+   "en": "Test Pulse",
+   "fr": "Impulsion de test",
+   "ja": "テストパルス"
   },
   {
    "key": "settings_mcp_control_center_apply_public_url",
    "domain": "settings",
    "kind": "string",
-   "en": "Apply Public URL"
+   "en": "Apply Public URL",
+   "fr": "Appliquer l\\'URL publique",
+   "ja": "公開 URL を適用"
   },
   {
    "key": "settings_mcp_control_center_apply_relay_url",
    "domain": "settings",
    "kind": "string",
-   "en": "Apply Relay URL"
+   "en": "Apply Relay URL",
+   "fr": "Appliquer l\\'URL relais",
+   "ja": "リレー URL を適用"
   },
   {
    "key": "settings_mcp_control_center_bearer_token_android_keystore",
    "domain": "settings",
    "kind": "string",
-   "en": "Bearer Token (Android Keystore)"
+   "en": "Bearer Token (Android Keystore)",
+   "fr": "Jeton Bearer (Keystore Android)",
+   "ja": "Bearer トークン (Android キーストア)"
   },
   {
    "key": "settings_mcp_control_center_copy_client_config",
    "domain": "settings",
    "kind": "string",
-   "en": "Copy Client Config"
+   "en": "Copy Client Config",
+   "fr": "Copier la config client",
+   "ja": "クライアント設定をコピー"
   },
   {
    "key": "settings_mcp_control_center_copy_token",
    "domain": "settings",
    "kind": "string",
-   "en": "Copy Token"
+   "en": "Copy Token",
+   "fr": "Copier le jeton",
+   "ja": "トークンをコピー"
   },
   {
    "key": "settings_mcp_control_center_copy_url",
    "domain": "settings",
    "kind": "string",
-   "en": "Copy URL"
+   "en": "Copy URL",
+   "fr": "Copier l\\'URL",
+   "ja": "URL をコピー"
   },
   {
    "key": "settings_mcp_control_center_emergency_kill_switch",
    "domain": "settings",
    "kind": "string",
-   "en": "Emergency Kill Switch"
+   "en": "Emergency Kill Switch",
+   "fr": "Arrêt d\\'urgence",
+   "ja": "緊急キルスイッチ"
   },
   {
    "key": "settings_mcp_control_center_encrypted_relay_websocket_url_wss",
    "domain": "settings",
    "kind": "string",
-   "en": "Encrypted Relay WebSocket URL (wss://)"
+   "en": "Encrypted Relay WebSocket URL (wss://)",
+   "fr": "URL WebSocket relais chiffrée (wss://)",
+   "ja": "暗号化リレー WebSocket URL (wss://)"
   },
   {
    "key": "settings_mcp_control_center_https_linkpoint_mcp_example_com",
    "domain": "settings",
    "kind": "string",
-   "en": "https://linkpoint-mcp.example.com/mcp"
+   "en": "https://linkpoint-mcp.example.com/mcp",
+   "fr": "https://linkpoint-mcp.example.com/mcp",
+   "ja": "https://linkpoint-mcp.example.com/mcp"
   },
   {
    "key": "settings_mcp_control_center_internet_security_active_tls_https",
    "domain": "settings",
    "kind": "string",
-   "en": "Internet security active: TLS (https:// or wss://), Keystore Bearer token, Host allowlist, and per-IP brute-force rate limiting (HTTP 429) are enforced."
+   "en": "Internet security active: TLS (https:// or wss://), Keystore Bearer token, Host allowlist, and per-IP brute-force rate limiting (HTTP 429) are enforced.",
+   "fr": "Sécurité Internet active : TLS (https:// ou wss://), jeton Bearer Keystore, liste blanche d\\'hôtes et limitation de débit anti-force brute par IP (HTTP 429) sont appliqués.",
+   "ja": "インターネットセキュリティ有効: TLS (https:// または wss://)、キーストア Bearer トークン、ホスト許可リスト、IP 単位のブルートフォース制限 (HTTP 429) が適用されています。"
   },
   {
    "key": "settings_mcp_control_center_local_loopback",
    "domain": "settings",
    "kind": "string",
-   "en": "Local loopback: %1$s"
+   "en": "Local loopback: %1$s",
+   "fr": "Boucle locale : %1$s",
+   "ja": "ローカルループバック: %1$s"
   },
   {
    "key": "settings_mcp_control_center_mcp_server_internet_bridge",
    "domain": "settings",
    "kind": "string",
-   "en": "MCP Server & Internet Bridge"
+   "en": "MCP Server & Internet Bridge",
+   "fr": "Serveur MCP et pont Internet",
+   "ja": "MCP サーバー & インターネットブリッジ"
   },
   {
    "key": "settings_mcp_control_center_network_access_scope",
    "domain": "settings",
    "kind": "string",
-   "en": "Network Access Scope"
+   "en": "Network Access Scope",
+   "fr": "Portée d\\'accès réseau",
+   "ja": "ネットワークアクセス範囲"
   },
   {
    "key": "settings_mcp_control_center_no_agent_tool_calls_recorded",
    "domain": "settings",
    "kind": "string",
-   "en": "No agent tool calls recorded yet. Once an external MCP client connects locally or via the internet, every read, prompt, and tool call appears here."
+   "en": "No agent tool calls recorded yet. Once an external MCP client connects locally or via the internet, every read, prompt, and tool call appears here.",
+   "fr": "Aucun appel d\\'outil d\\'agent enregistré pour l\\'instant. Dès qu\\'un client MCP externe se connecte en local ou par Internet, chaque lecture, invite et appel d\\'outil apparaît ici.",
+   "ja": "エージェントのツール呼び出しはまだ記録されていません。外部 MCP クライアントがローカルまたはインターネット経由で接続すると、すべての読み取り・プロンプト・ツール呼び出しがここに表示されます。"
   },
   {
    "key": "settings_mcp_control_center_public_https_url_tunnel_reverse",
    "domain": "settings",
    "kind": "string",
-   "en": "Public HTTPS URL (Tunnel / Reverse Proxy)"
+   "en": "Public HTTPS URL (Tunnel / Reverse Proxy)",
+   "fr": "URL HTTPS publique (Tunnel / Proxy inverse)",
+   "ja": "公開 HTTPS URL (トンネル / リバースプロキシ)"
   },
   {
    "key": "settings_mcp_control_center_quick_permission_profiles",
    "domain": "settings",
    "kind": "string",
-   "en": "Quick Permission Profiles"
+   "en": "Quick Permission Profiles",
+   "fr": "Profils d\\'autorisations rapides",
+   "ja": "クイック権限プロファイル"
   },
   {
    "key": "settings_mcp_control_center_re_arm_mcp_server",
    "domain": "settings",
    "kind": "string",
-   "en": "Re-Arm MCP Server"
+   "en": "Re-Arm MCP Server",
+   "fr": "Réarmer le serveur MCP",
+   "ja": "MCP サーバーを再有効化"
   },
   {
    "key": "settings_mcp_control_center_rotate_token",
    "domain": "settings",
    "kind": "string",
-   "en": "Rotate Token"
+   "en": "Rotate Token",
+   "fr": "Renouveler le jeton",
+   "ja": "トークンを更新"
   },
   {
    "key": "settings_mcp_control_center_safety_floor_world_building_tools",
    "domain": "settings",
    "kind": "string",
-   "en": "Safety floor: World Building tools always require explicit confirmation when enabled."
+   "en": "Safety floor: World Building tools always require explicit confirmation when enabled.",
+   "fr": "Garde-fou : les outils de construction du monde exigent toujours une confirmation explicite lorsqu\\'ils sont activés.",
+   "ja": "安全基準: ワールド構築ツールを有効にした場合、常に明示的な確認が必要です。"
   },
   {
    "key": "settings_mcp_control_center_switch_quickly_between_locked_down",
    "domain": "settings",
    "kind": "string",
-   "en": "Switch quickly between locked-down read-only governance and unattended Full App Control & E2E Testing (World Building always stays Ask)."
+   "en": "Switch quickly between locked-down read-only governance and unattended Full App Control & E2E Testing (World Building always stays Ask).",
+   "fr": "Basculez rapidement entre une gouvernance verrouillée en lecture seule et le contrôle complet sans surveillance / tests E2E (la construction reste toujours sur Demander).",
+   "ja": "厳格な読み取り専用ガバナンスと無人フルアプリ制御・E2E テストを素早く切り替えられます (ワールド構築は常に「確認」のままです)。"
   },
   {
    "key": "settings_mcp_control_center_wss_relay_example_com_mcp",
    "domain": "settings",
    "kind": "string",
-   "en": "wss://relay.example.com/mcp-relay"
+   "en": "wss://relay.example.com/mcp-relay",
+   "fr": "wss://relay.example.com/mcp-relay",
+   "ja": "wss://relay.example.com/mcp-relay"
   },
   {
    "key": "settings_mcp_hud_agent_action_request",
    "domain": "settings",
    "kind": "string",
-   "en": "Agent Action Request"
+   "en": "Agent Action Request",
+   "fr": "Demande d\\'action d\\'agent",
+   "ja": "エージェント操作リクエスト"
   },
   {
    "key": "settings_mcp_hud_allow_for_session",
    "domain": "settings",
    "kind": "string",
-   "en": "Allow For Session"
+   "en": "Allow For Session",
+   "fr": "Autoriser pour la session",
+   "ja": "このセッションで許可"
   },
   {
    "key": "settings_mcp_hud_approve",
    "domain": "settings",
    "kind": "string",
-   "en": "Approve"
+   "en": "Approve",
+   "fr": "Approuver",
+   "ja": "承認"
   },
   {
    "key": "settings_mcp_hud_deny",
    "domain": "settings",
    "kind": "string",
-   "en": "Deny"
+   "en": "Deny",
+   "fr": "Refuser",
+   "ja": "拒否"
   },
   {
    "key": "settings_mcp_hud_kill_switch",
    "domain": "settings",
    "kind": "string",
-   "en": "Kill Switch"
+   "en": "Kill Switch",
+   "fr": "Arrêt d\\'urgence",
+   "ja": "キルスイッチ"
   },
   {
    "key": "settings_mcp_hud_wants_to_run",
    "domain": "settings",
    "kind": "string",
-   "en": "%1$s wants to run %2$s (%3$s)"
+   "en": "%1$s wants to run %2$s (%3$s)",
+   "fr": "%1$s souhaite exécuter %2$s (%3$s)",
+   "ja": "%1$s が %2$s (%3$s) の実行を要求しています"
   },
   {
    "key": "settings_outfit_bom_dialogs_links_all_currently_worn_body",
    "domain": "settings",
    "kind": "string",
-   "en": "Links all currently worn body parts, wearables, BoM layers, and attachments into a new folder in My Outfits."
+   "en": "Links all currently worn body parts, wearables, BoM layers, and attachments into a new folder in My Outfits.",
+   "fr": "Lie toutes les parties du corps, vêtements, calques BoM et accessoires portés dans un nouveau dossier de Mes tenues.",
+   "ja": "現在着用中のすべてのボディパーツ、ウェアラブル、BoM レイヤー、アタッチメントを「マイアウトフィット」内の新しいフォルダにリンクします。"
   },
   {
    "key": "settings_outfit_bom_dialogs_outfit_name",
    "domain": "settings",
    "kind": "string",
-   "en": "Outfit Name"
+   "en": "Outfit Name",
+   "fr": "Nom de la tenue",
+   "ja": "アウトフィット名"
   },
   {
    "key": "settings_outfit_bom_dialogs_rebake",
    "domain": "settings",
    "kind": "string",
-   "en": "Rebake"
+   "en": "Rebake",
+   "fr": "Recalculer",
+   "ja": "リベイク"
   },
   {
    "key": "settings_outfit_bom_dialogs_rename",
    "domain": "settings",
    "kind": "string",
-   "en": "Rename"
+   "en": "Rename",
+   "fr": "Renommer",
+   "ja": "名前を変更"
   },
   {
    "key": "settings_outfit_bom_dialogs_rename_outfit",
    "domain": "settings",
    "kind": "string",
-   "en": "Rename Outfit"
+   "en": "Rename Outfit",
+   "fr": "Renommer la tenue",
+   "ja": "アウトフィット名を変更"
   },
   {
    "key": "settings_outfit_bom_dialogs_save_current_outfit",
    "domain": "settings",
    "kind": "string",
-   "en": "Save Current Outfit"
+   "en": "Save Current Outfit",
+   "fr": "Enregistrer la tenue actuelle",
+   "ja": "現在のアウトフィットを保存"
   },
   {
    "key": "settings_outfit_bom_dialogs_save_outfit",
    "domain": "settings",
    "kind": "string",
-   "en": "Save Outfit"
+   "en": "Save Outfit",
+   "fr": "Enregistrer la tenue",
+   "ja": "アウトフィットを保存"
   },
   {
    "key": "settings_outfit_bom_dialogs_wearables_bakes_on_mesh",
    "domain": "settings",
    "kind": "string",
-   "en": "Wearables & Bakes on Mesh"
+   "en": "Wearables & Bakes on Mesh",
+   "fr": "Vêtements et Bakes on Mesh",
+   "ja": "ウェアラブル & Bakes on Mesh"
   },
   {
    "key": "settings_outfit_bom_dialogs_wearables_bom_layers_classic_slot",
    "domain": "settings",
    "kind": "string",
-   "en": "%1$s wearables (%2$s BoM layers) · %3$s classic slot(s) BoM-active"
+   "en": "%1$s wearables (%2$s BoM layers) · %3$s classic slot(s) BoM-active",
+   "fr": "%1$s vêtements (%2$s calques BoM) · %3$s emplacement(s) classique(s) actif(s) BoM",
+   "ja": "%1$s 個のウェアラブル (%2$s BoM レイヤー) · %3$s 個のクラシックスロットで BoM 有効"
   },
   {
    "key": "settings_outfits_appearance_attachment",
    "domain": "settings",
    "kind": "string",
-   "en": "Attachment"
+   "en": "Attachment",
+   "fr": "Accessoire",
+   "ja": "アタッチメント"
   },
   {
    "key": "settings_outfits_appearance_body_shape",
    "domain": "settings",
    "kind": "string",
-   "en": "Body Shape"
+   "en": "Body Shape",
+   "fr": "Silhouette",
+   "ja": "シェイプ"
   },
   {
    "key": "settings_outfits_appearance_delete",
    "domain": "settings",
    "kind": "string",
-   "en": "Delete \\\"%1$s\\\"?"
+   "en": "Delete \\\"%1$s\\\"?",
+   "fr": "Supprimer « %1$s » ?",
+   "ja": "「%1$s」を削除しますか？"
   },
   {
    "key": "settings_outfits_appearance_delete_2",
    "domain": "settings",
    "kind": "string",
-   "en": "Delete"
+   "en": "Delete",
+   "fr": "Supprimer",
+   "ja": "削除"
   },
   {
    "key": "settings_outfits_appearance_outfits",
    "domain": "settings",
    "kind": "string",
-   "en": "Outfits"
+   "en": "Outfits",
+   "fr": "Tenues",
+   "ja": "アウトフィット"
   },
   {
    "key": "settings_outfits_appearance_removes_this_outfit_folder_and",
    "domain": "settings",
    "kind": "string",
-   "en": "Removes this outfit folder and its links from My Outfits."
+   "en": "Removes this outfit folder and its links from My Outfits.",
+   "fr": "Supprime ce dossier de tenue et ses liens de Mes tenues.",
+   "ja": "このアウトフィットフォルダとそのリンクを「マイアウトフィット」から削除します。"
   },
   {
    "key": "settings_outfits_appearance_reset_neutral",
    "domain": "settings",
    "kind": "string",
-   "en": "Reset Neutral"
+   "en": "Reset Neutral",
+   "fr": "Réinitialiser neutre",
+   "ja": "ニュートラルに戻す"
   },
   {
    "key": "settings_outfits_appearance_sync_to_grid",
    "domain": "settings",
    "kind": "string",
-   "en": "Sync to Grid"
+   "en": "Sync to Grid",
+   "fr": "Synchroniser sur la grille",
+   "ja": "グリッドと同期"
   },
   {
    "key": "settings_outfits_appearance_syncing_outfit_folders",
    "domain": "settings",
    "kind": "string",
-   "en": "Syncing outfit folders…"
+   "en": "Syncing outfit folders…",
+   "fr": "Synchronisation des dossiers de tenues…",
+   "ja": "アウトフィットフォルダを同期中…"
   },
   {
    "key": "settings_parcel_admin_add_allowed",
    "domain": "settings",
    "kind": "string",
-   "en": "Add Allowed"
+   "en": "Add Allowed",
+   "fr": "Ajouter aux autorisés",
+   "ja": "許可リストに追加"
   },
   {
    "key": "settings_parcel_admin_allowed",
    "domain": "settings",
    "kind": "string",
-   "en": "Allowed (%1$s)"
+   "en": "Allowed (%1$s)",
+   "fr": "Autorisés (%1$s)",
+   "ja": "許可 (%1$s)"
   },
   {
    "key": "settings_parcel_admin_applies_a_second_life_modifyland",
    "domain": "settings",
    "kind": "string",
-   "en": "Applies a Second Life ModifyLand terrain brush centered on your avatar\\'s current parcel coordinates."
+   "en": "Applies a Second Life ModifyLand terrain brush centered on your avatar\\'s current parcel coordinates.",
+   "fr": "Applique un pinceau de terrain ModifyLand Second Life centré sur les coordonnées actuelles de votre avatar.",
+   "ja": "アバターの現在座標を中心に Second Life の ModifyLand 地形ブラシを適用します。"
   },
   {
    "key": "settings_parcel_admin_apply_brush_here",
    "domain": "settings",
    "kind": "string",
-   "en": "Apply %1$s Brush Here"
+   "en": "Apply %1$s Brush Here",
+   "fr": "Appliquer le pinceau %1$s ici",
+   "ja": "ここに %1$s ブラシを適用"
   },
   {
    "key": "settings_parcel_admin_apply_permissions",
    "domain": "settings",
    "kind": "string",
-   "en": "Apply Permissions"
+   "en": "Apply Permissions",
+   "fr": "Appliquer les permissions",
+   "ja": "権限を適用"
   },
   {
    "key": "settings_parcel_admin_ban_resident",
    "domain": "settings",
    "kind": "string",
-   "en": "Ban Resident"
+   "en": "Ban Resident",
+   "fr": "Bannir le résident",
+   "ja": "住人を禁止"
   },
   {
    "key": "settings_parcel_admin_banned",
    "domain": "settings",
    "kind": "string",
-   "en": "Banned (%1$s)"
+   "en": "Banned (%1$s)",
+   "fr": "Bannis (%1$s)",
+   "ja": "禁止 (%1$s)"
   },
   {
    "key": "settings_parcel_admin_brush_size",
    "domain": "settings",
    "kind": "string",
-   "en": "Brush Size: %1$s"
+   "en": "Brush Size: %1$s",
+   "fr": "Taille du pinceau : %1$s",
+   "ja": "ブラシサイズ: %1$s"
   },
   {
    "key": "settings_parcel_admin_description",
    "domain": "settings",
    "kind": "string",
-   "en": "Description"
+   "en": "Description",
+   "fr": "Description",
+   "ja": "説明"
   },
   {
    "key": "settings_parcel_admin_owner_uuid",
    "domain": "settings",
    "kind": "string",
-   "en": "Owner: %1$s"
+   "en": "Owner: %1$s",
+   "fr": "Propriétaire : %1$s",
+   "ja": "所有者: %1$s"
   },
   {
    "key": "settings_parcel_admin_parcel_media_url",
    "domain": "settings",
    "kind": "string",
-   "en": "Parcel Media URL"
+   "en": "Parcel Media URL",
+   "fr": "URL média de la parcelle",
+   "ja": "区画メディア URL"
   },
   {
    "key": "settings_parcel_admin_parcel_music_stream_url",
    "domain": "settings",
    "kind": "string",
-   "en": "Parcel Music Stream URL"
+   "en": "Parcel Music Stream URL",
+   "fr": "URL du flux musical de la parcelle",
+   "ja": "区画音楽ストリーム URL"
   },
   {
    "key": "settings_parcel_admin_parcel_name",
    "domain": "settings",
    "kind": "string",
-   "en": "Parcel Name"
+   "en": "Parcel Name",
+   "fr": "Nom de la parcelle",
+   "ja": "区画名"
   },
   {
    "key": "settings_parcel_admin_resident_uuid_to_add",
    "domain": "settings",
    "kind": "string",
-   "en": "Search resident name or paste UUID"
+   "en": "Search resident name or paste UUID",
+   "fr": "Rechercher un nom de résident ou coller un UUID",
+   "ja": "住人名を検索または UUID を貼り付け"
   },
   {
    "key": "settings_parcel_admin_return_group",
    "domain": "settings",
    "kind": "string",
-   "en": "Return Group"
+   "en": "Return Group",
+   "fr": "Renvoyer (groupe)",
+   "ja": "グループ所有物を返却"
   },
   {
    "key": "settings_parcel_admin_return_others",
    "domain": "settings",
    "kind": "string",
-   "en": "Return Others"
+   "en": "Return Others",
+   "fr": "Renvoyer (autres)",
+   "ja": "他人の所有物を返却"
   },
   {
    "key": "settings_parcel_admin_save_parcel_changes",
    "domain": "settings",
    "kind": "string",
-   "en": "Save Parcel Changes"
+   "en": "Save Parcel Changes",
+   "fr": "Enregistrer les modifications de la parcelle",
+   "ja": "区画の変更を保存"
   },
   {
    "key": "settings_parcel_admin_waiting_for_parcel_data_from",
    "domain": "settings",
    "kind": "string",
-   "en": "Waiting for parcel data from the region…"
+   "en": "Waiting for parcel data from the region…",
+   "fr": "En attente des données de parcelle de la région…",
+   "ja": "リージョンからの区画データを待機中…"
   },
   {
    "key": "settings_settings_theme_style_linkpoint_is_an_open_source",
    "domain": "settings",
    "kind": "string",
-   "en": "Linkpoint is an open-source third-party viewer. It is not made by, affiliated with, or endorsed by Linden Lab. Second Life is a trademark of Linden Lab."
+   "en": "Linkpoint is an open-source third-party viewer. It is not made by, affiliated with, or endorsed by Linden Lab. Second Life is a trademark of Linden Lab.",
+   "fr": "Linkpoint est un client tiers open source. Il n\\'est ni créé par, ni affilié à, ni approuvé par Linden Lab. Second Life est une marque déposée de Linden Lab.",
+   "ja": "Linkpoint はオープンソースのサードパーティビューアです。Linden Lab による制作、提携、推奨を受けたものではありません。Second Life は Linden Lab の商標です。"
   },
   {
    "key": "settings_settings_theme_style_v",
    "domain": "settings",
    "kind": "string",
-   "en": "%1$s · v%2$s"
+   "en": "%1$s · v%2$s",
+   "fr": "%1$s · v%2$s",
+   "ja": "%1$s · v%2$s"
   },
   {
    "key": "shell_bug_report_a_sanitized_crash_report_is",
    "domain": "shell",
    "kind": "string",
-   "en": "A sanitized crash report is ready. Send it to the reporting endpoint, GitHub Issues, Downloads, or inspect details."
+   "en": "A sanitized crash report is ready. Send it to the reporting endpoint, GitHub Issues, Downloads, or inspect details.",
+   "fr": "Un rapport de plantage nettoyé est prêt. Envoyez-le au serveur de rapports, sur GitHub Issues, dans Téléchargements, ou consultez les détails.",
+   "ja": "個人情報除去済みのクラッシュレポートが準備できました。送信先エンドポイント、GitHub Issues、ダウンロードへ保存、または詳細を確認できます。"
   },
   {
    "key": "shell_bug_report_bug_collector_https_endpoint",
    "domain": "shell",
    "kind": "string",
-   "en": "Bug Collector HTTPS Endpoint"
+   "en": "Bug Collector HTTPS Endpoint",
+   "fr": "Point de terminaison HTTPS du collecteur de bogues",
+   "ja": "バグ収集 HTTPS エンドポイント"
   },
   {
    "key": "shell_bug_report_capabilities",
    "domain": "shell",
    "kind": "string",
-   "en": "Capabilities (%1$s): %2$s"
+   "en": "Capabilities (%1$s): %2$s",
+   "fr": "Capacités (%1$s) : %2$s",
+   "ja": "ケイパビリティ (%1$s): %2$s"
   },
   {
    "key": "shell_bug_report_circuit",
    "domain": "shell",
    "kind": "string",
-   "en": "Circuit: %1$s"
+   "en": "Circuit: %1$s",
+   "fr": "Circuit : %1$s",
+   "ja": "サーキット: %1$s"
   },
   {
    "key": "shell_bug_report_clear",
    "domain": "shell",
    "kind": "string",
-   "en": "Clear"
+   "en": "Clear",
+   "fr": "Effacer",
+   "ja": "クリア"
   },
   {
    "key": "shell_bug_report_clear_all",
    "domain": "shell",
    "kind": "string",
-   "en": "Clear All"
+   "en": "Clear All",
+   "fr": "Tout effacer",
+   "ja": "すべてクリア"
   },
   {
    "key": "shell_bug_report_clear_mobile_filamat_shader_cache",
    "domain": "shell",
    "kind": "string",
-   "en": "Clear Mobile .filamat Shader Cache"
+   "en": "Clear Mobile .filamat Shader Cache",
+   "fr": "Vider le cache de shaders mobile .filamat",
+   "ja": "モバイル .filamat シェーダーキャッシュをクリア"
   },
   {
    "key": "shell_bug_report_copy_markdown",
    "domain": "shell",
    "kind": "string",
-   "en": "Copy Markdown"
+   "en": "Copy Markdown",
+   "fr": "Copier le Markdown",
+   "ja": "Markdown をコピー"
   },
   {
    "key": "shell_bug_report_copy_report",
    "domain": "shell",
    "kind": "string",
-   "en": "Copy Report"
+   "en": "Copy Report",
+   "fr": "Copier le rapport",
+   "ja": "レポートをコピー"
   },
   {
    "key": "shell_bug_report_custom_mat_shaders_compile_natively",
    "domain": "shell",
    "kind": "string",
-   "en": "Custom .mat shaders compile natively on-device into mobile OpenGL ES .filamat binaries and persist in cache."
+   "en": "Custom .mat shaders compile natively on-device into mobile OpenGL ES .filamat binaries and persist in cache.",
+   "fr": "Les shaders .mat personnalisés sont compilés nativement sur l\\'appareil en binaires OpenGL ES .filamat et conservés en cache.",
+   "ja": "カスタム .mat シェーダーは端末上でモバイル OpenGL ES 用 .filamat バイナリにネイティブコンパイルされ、キャッシュに保持されます。"
   },
   {
    "key": "shell_bug_report_details",
    "domain": "shell",
    "kind": "string",
-   "en": "Details"
+   "en": "Details",
+   "fr": "Détails",
+   "ja": "詳細"
   },
   {
    "key": "shell_bug_report_downloads",
    "domain": "shell",
    "kind": "string",
-   "en": "Downloads: %1$s"
+   "en": "Downloads: %1$s",
+   "fr": "Téléchargements : %1$s",
+   "ja": "ダウンロード: %1$s"
   },
   {
    "key": "shell_bug_report_endpoint_must_be_a_valid",
    "domain": "shell",
    "kind": "string",
-   "en": "Endpoint must be a valid https:// URL (or http://localhost for local testing)."
+   "en": "Endpoint must be a valid https:// URL (or http://localhost for local testing).",
+   "fr": "Le point de terminaison doit être une URL https:// valide (ou http://localhost pour les tests locaux).",
+   "ja": "エンドポイントは有効な https:// URL (またはローカルテスト用の http://localhost) である必要があります。"
   },
   {
    "key": "shell_bug_report_enter_the_3d_world_tab",
    "domain": "shell",
    "kind": "string",
-   "en": "Enter the 3D World tab to initialize Filament and populate live material metrics."
+   "en": "Enter the 3D World tab to initialize Filament and populate live material metrics.",
+   "fr": "Ouvrez l\\'onglet Monde 3D pour initialiser Filament et afficher les métriques de matériaux en direct.",
+   "ja": "Filament を初期化してライブマテリアル指標を表示するには、3D ワールドタブを開いてください。"
   },
   {
    "key": "shell_bug_report_full_3d_scene_report_scene",
    "domain": "shell",
    "kind": "string",
-   "en": "Full 3D Scene Report (%1$s scene objs · %2$s drawn):"
+   "en": "Full 3D Scene Report (%1$s scene objs · %2$s drawn):",
+   "fr": "Rapport complet de la scène 3D (%1$s objets · %2$s dessinés) :",
+   "ja": "3D シーン完全レポート (シーン内 %1$s 個 · 描画 %2$s 個):"
   },
   {
    "key": "shell_bug_report_included_diagnostics",
    "domain": "shell",
    "kind": "string",
-   "en": "Included diagnostics: %1$s"
+   "en": "Included diagnostics: %1$s",
+   "fr": "Diagnostics inclus : %1$s",
+   "ja": "含まれる診断情報: %1$s"
   },
   {
    "key": "shell_bug_report_includes",
    "domain": "shell",
    "kind": "string",
-   "en": "Includes: %1$s"
+   "en": "Includes: %1$s",
+   "fr": "Inclut : %1$s",
+   "ja": "内容: %1$s"
   },
   {
    "key": "shell_bug_report_last_upload_error",
    "domain": "shell",
    "kind": "string",
-   "en": "Last upload error: %1$s"
+   "en": "Last upload error: %1$s",
+   "fr": "Dernière erreur d\\'envoi : %1$s",
+   "ja": "前回の送信エラー: %1$s"
   },
   {
    "key": "shell_bug_report_linkpoint_crashed_during_your_previous",
    "domain": "shell",
    "kind": "string",
-   "en": "Linkpoint crashed during your previous session. Passwords, auth tokens, session IDs, capability URLs, and public IPs were redacted automatically."
+   "en": "Linkpoint crashed during your previous session. Passwords, auth tokens, session IDs, capability URLs, and public IPs were redacted automatically.",
+   "fr": "Linkpoint a planté lors de votre session précédente. Les mots de passe, jetons d\\'authentification, identifiants de session, URL de capacités et adresses IP publiques ont été masqués automatiquement.",
+   "ja": "前回のセッション中に Linkpoint がクラッシュしました。パスワード、認証トークン、セッション ID、ケイパビリティ URL、パブリック IP は自動的に伏せられました。"
   },
   {
    "key": "shell_bug_report_lod_face_s_v_t",
    "domain": "shell",
    "kind": "string",
-   "en": "%1$s · LOD %2$s · %3$s face(s) · %4$sv / %5$st"
+   "en": "%1$s · LOD %2$s · %3$s face(s) · %4$sv / %5$st",
+   "fr": "%1$s · LOD %2$s · %3$s face(s) · %4$sv / %5$st",
+   "ja": "%1$s · LOD %2$s · %3$s 面 · %4$sv / %5$st"
   },
   {
    "key": "shell_bug_report_long_stack_trace_will_be",
    "domain": "shell",
    "kind": "string",
-   "en": "Long stack trace will be trimmed to fit GitHub URL limits; the full sanitized report will also be copied to your clipboard automatically."
+   "en": "Long stack trace will be trimmed to fit GitHub URL limits; the full sanitized report will also be copied to your clipboard automatically.",
+   "fr": "Les traces de pile longues seront tronquées pour respecter la limite d\\'URL GitHub ; le rapport nettoyé complet sera également copié automatiquement dans le presse-papiers.",
+   "ja": "長いスタックトレースは GitHub URL の上限に合わせて省略されます。個人情報除去済みの完全なレポートも自動的にクリップボードへコピーされます。"
   },
   {
    "key": "shell_bug_report_no_3d_assets_matched_the",
    "domain": "shell",
    "kind": "string",
-   "en": "No 3D assets matched the active filter (%1$s)."
+   "en": "No 3D assets matched the active filter (%1$s).",
+   "fr": "Aucun actif 3D ne correspond au filtre actif (%1$s).",
+   "ja": "有効なフィルター (%1$s) に一致する 3D アセットはありません。"
   },
   {
    "key": "shell_bug_report_no_bug_reports_captured_yet",
    "domain": "shell",
    "kind": "string",
-   "en": "No bug reports captured yet. Any crash, ANR, shader error, or network failure will appear here automatically."
+   "en": "No bug reports captured yet. Any crash, ANR, shader error, or network failure will appear here automatically.",
+   "fr": "Aucun rapport de bogue enregistré pour le moment. Tout plantage, blocage, erreur de shader ou échec réseau apparaîtra ici automatiquement.",
+   "ja": "まだバグレポートは記録されていません。クラッシュ、ANR、シェーダーエラー、ネットワーク障害が発生すると自動的にここへ表示されます。"
   },
   {
    "key": "shell_bug_report_not_now",
    "domain": "shell",
    "kind": "string",
-   "en": "Not now"
+   "en": "Not now",
+   "fr": "Pas maintenant",
+   "ja": "今はしない"
   },
   {
    "key": "shell_bug_report_notes",
    "domain": "shell",
    "kind": "string",
-   "en": "Notes: %1$s"
+   "en": "Notes: %1$s",
+   "fr": "Notes : %1$s",
+   "ja": "メモ: %1$s"
   },
   {
    "key": "shell_bug_report_region_handle",
    "domain": "shell",
    "kind": "string",
-   "en": "Region: %1$s (handle %2$s)"
+   "en": "Region: %1$s (handle %2$s)",
+   "fr": "Région : %1$s (identifiant %2$s)",
+   "ja": "リージョン: %1$s (ハンドル %2$s)"
   },
   {
    "key": "shell_bug_report_reporting",
    "domain": "shell",
    "kind": "string",
-   "en": "Reporting: %1$s"
+   "en": "Reporting: %1$s",
+   "fr": "Signalement : %1$s",
+   "ja": "報告先: %1$s"
   },
   {
    "key": "shell_bug_report_save",
    "domain": "shell",
    "kind": "string",
-   "en": "Save"
+   "en": "Save",
+   "fr": "Enregistrer",
+   "ja": "保存"
   },
   {
    "key": "shell_bug_report_save_all",
    "domain": "shell",
    "kind": "string",
-   "en": "Save All"
+   "en": "Save All",
+   "fr": "Tout enregistrer",
+   "ja": "すべて保存"
   },
   {
    "key": "shell_bug_report_save_endpoint",
    "domain": "shell",
    "kind": "string",
-   "en": "Save Endpoint"
+   "en": "Save Endpoint",
+   "fr": "Enregistrer le point de terminaison",
+   "ja": "エンドポイントを保存"
   },
   {
    "key": "shell_bug_report_save_snapshot",
    "domain": "shell",
    "kind": "string",
-   "en": "Save Snapshot"
+   "en": "Save Snapshot",
+   "fr": "Enregistrer l\\'instantané",
+   "ja": "スナップショットを保存"
   },
   {
    "key": "shell_bug_report_save_to_downloads",
    "domain": "shell",
    "kind": "string",
-   "en": "Save to Downloads"
+   "en": "Save to Downloads",
+   "fr": "Enregistrer dans Téléchargements",
+   "ja": "ダウンロードに保存"
   },
   {
    "key": "shell_bug_report_scans_loaded_3d_meshes_sculpt",
    "domain": "shell",
    "kind": "string",
-   "en": "Scans loaded 3D meshes, sculpt maps, procedural prims, and rig bind-shape matrices for reversed normals/winding, inverted UV coordinates, and negative scaling."
+   "en": "Scans loaded 3D meshes, sculpt maps, procedural prims, and rig bind-shape matrices for reversed normals/winding, inverted UV coordinates, and negative scaling.",
+   "fr": "Analyse les maillages 3D chargés, cartes sculpt, prims procéduraux et matrices d\\'armature pour détecter normales inversées, UV inversés et échelles négatives.",
+   "ja": "読み込み済みの 3D メッシュ、スカルプトマップ、プロシージャルプリム、リグバインド行列をスキャンし、法線・面反転、UV 反転、負のスケールを検出します。"
   },
   {
    "key": "shell_bug_report_send_bug_report",
    "domain": "shell",
    "kind": "string",
-   "en": "Send bug report"
+   "en": "Send bug report",
+   "fr": "Envoyer le rapport de bogue",
+   "ja": "バグレポートを送信"
   },
   {
    "key": "shell_bug_report_send_bug_report_2",
    "domain": "shell",
    "kind": "string",
-   "en": "Send Bug Report"
+   "en": "Send Bug Report",
+   "fr": "Envoyer le rapport de bogue",
+   "ja": "バグレポートを送信"
   },
   {
    "key": "shell_bug_report_share",
    "domain": "shell",
    "kind": "string",
-   "en": "Share"
+   "en": "Share",
+   "fr": "Partager",
+   "ja": "共有"
   },
   {
    "key": "shell_bug_report_short_summary",
    "domain": "shell",
    "kind": "string",
-   "en": "Short summary"
+   "en": "Short summary",
+   "fr": "Résumé court",
+   "ja": "短い要約"
   },
   {
    "key": "shell_bug_report_steps_to_reproduce_what_happened",
    "domain": "shell",
    "kind": "string",
-   "en": "Steps to reproduce & what happened"
+   "en": "Steps to reproduce & what happened",
+   "fr": "Étapes pour reproduire et ce qui s\\'est passé",
+   "ja": "再現手順と発生した現象"
   },
   {
    "key": "shell_bug_report_test_capture",
    "domain": "shell",
    "kind": "string",
-   "en": "Test Capture"
+   "en": "Test Capture",
+   "fr": "Capture de test",
+   "ja": "テストキャプチャ"
   },
   {
    "key": "shell_bug_report_total_scanned_healthy_flagged",
    "domain": "shell",
    "kind": "string",
-   "en": "Total Scanned: %1$s   ·   Healthy: %2$s   ·   Flagged: %3$s"
+   "en": "Total Scanned: %1$s   ·   Healthy: %2$s   ·   Flagged: %3$s",
+   "fr": "Total analysé : %1$s   ·   Sains : %2$s   ·   Signalés : %3$s",
+   "ja": "スキャン合計: %1$s   ·   正常: %2$s   ·   問題あり: %3$s"
   },
   {
    "key": "shell_bug_report_viewer",
    "domain": "shell",
    "kind": "string",
-   "en": "Viewer: %1$s %2$s (%3$s)"
+   "en": "Viewer: %1$s %2$s (%3$s)",
+   "fr": "Client : %1$s %2$s (%3$s)",
+   "ja": "ビューア: %1$s %2$s (%3$s)"
   },
   {
    "key": "shell_bug_report_what_were_you_doing_optional",
    "domain": "shell",
    "kind": "string",
-   "en": "What were you doing? (optional)"
+   "en": "What were you doing? (optional)",
+   "fr": "Que faisiez-vous ? (facultatif)",
+   "ja": "直前に何をしていたか (任意)"
   },
   {
    "key": "shell_classic_app_file_view_world_help",
    "domain": "shell",
    "kind": "string",
-   "en": "File  View  World  Help"
+   "en": "File  View  World  Help",
+   "fr": "Fichier  Affichage  Monde  Aide",
+   "ja": "ファイル  表示  ワールド  ヘルプ"
   },
   {
    "key": "shell_classic_app_linkpoint",
    "domain": "shell",
    "kind": "string",
-   "en": "Linkpoint — %1$s"
+   "en": "Linkpoint — %1$s",
+   "fr": "Linkpoint — %1$s",
+   "ja": "Linkpoint — %1$s"
   },
   {
    "key": "shell_classic_app_linkpoint_winamp",
    "domain": "shell",
    "kind": "string",
-   "en": "LINKPOINT // WINAMP"
+   "en": "LINKPOINT // WINAMP",
+   "fr": "LINKPOINT // WINAMP",
+   "ja": "LINKPOINT // WINAMP"
   },
   {
    "key": "shell_classic_app_playlist",
    "domain": "shell",
    "kind": "string",
-   "en": "PLAYLIST"
+   "en": "PLAYLIST",
+   "fr": "LISTE DE LECTURE",
+   "ja": "プレイリスト"
   },
   {
    "key": "shell_design_pack_chevron",
    "domain": "shell",
    "kind": "string",
-   "en": "CHEVRON %1$s · %2$s"
+   "en": "CHEVRON %1$s · %2$s",
+   "fr": "CHEVRON %1$s · %2$s",
+   "ja": "シェブロン %1$s · %2$s"
   },
   {
    "key": "shell_design_pack_chv_0_locked",
    "domain": "shell",
    "kind": "string",
-   "en": "CHV-0%1$s // LOCKED"
+   "en": "CHV-0%1$s // LOCKED",
+   "fr": "CHV-0%1$s // VERROUILLÉ",
+   "ja": "CHV-0%1$s // ロック"
   },
   {
    "key": "shell_design_pack_link",
    "domain": "shell",
    "kind": "string",
-   "en": "LINK"
+   "en": "LINK",
+   "fr": "LIEN",
+   "ja": "リンク"
   },
   {
    "key": "shell_design_pack_pip_os",
    "domain": "shell",
    "kind": "string",
-   "en": "[ PIP-OS ]"
+   "en": "[ PIP-OS ]",
+   "fr": "[ PIP-OS ]",
+   "ja": "[ PIP-OS ]"
   },
   {
    "key": "shell_design_pack_sgc",
    "domain": "shell",
    "kind": "string",
-   "en": "SGC"
+   "en": "SGC",
+   "fr": "SGC",
+   "ja": "SGC"
   },
   {
    "key": "shell_error_recovery_connection_recovery",
    "domain": "shell",
    "kind": "string",
-   "en": "Connection Recovery"
+   "en": "Connection Recovery",
+   "fr": "Reprise de connexion",
+   "ja": "接続の復旧"
   },
   {
    "key": "shell_error_recovery_issue",
    "domain": "shell",
    "kind": "string",
-   "en": "Issue: %1$s (%2$s)"
+   "en": "Issue: %1$s (%2$s)",
+   "fr": "Problème : %1$s (%2$s)",
+   "ja": "問題: %1$s (%2$s)"
   },
   {
    "key": "shell_error_recovery_retry",
    "domain": "shell",
    "kind": "string",
-   "en": "Retry"
+   "en": "Retry",
+   "fr": "Réessayer",
+   "ja": "再試行"
   },
   {
    "key": "shell_error_recovery_return_to_login",
    "domain": "shell",
    "kind": "string",
-   "en": "Return to Login"
+   "en": "Return to Login",
+   "fr": "Retour à la connexion",
+   "ja": "ログイン画面に戻る"
   },
   {
    "key": "shell_error_recovery_safe_home",
    "domain": "shell",
    "kind": "string",
-   "en": "Safe Home"
+   "en": "Safe Home",
+   "fr": "Domicile sûr",
+   "ja": "安全なホームへ"
   },
   {
    "key": "shell_error_recovery_share_bug_report",
    "domain": "shell",
    "kind": "string",
-   "en": "Share Bug Report"
+   "en": "Share Bug Report",
+   "fr": "Partager le rapport de bogue",
+   "ja": "バグレポートを共有"
   },
   {
    "key": "shell_error_recovery_tried_of_3_times",
    "domain": "shell",
    "kind": "string",
-   "en": "Tried %1$s of 3 times"
+   "en": "Tried %1$s of 3 times",
+   "fr": "Tentative %1$s sur 3",
+   "ja": "3 回中 %1$s 回目"
   },
   {
    "key": "shell_error_recovery_view_chat",
    "domain": "shell",
    "kind": "string",
-   "en": "View Chat"
+   "en": "View Chat",
+   "fr": "Voir le chat",
+   "ja": "チャットを見る"
   },
   {
    "key": "shell_grid_splash_no_destinations_guide_url_is",
    "domain": "shell",
    "kind": "string",
-   "en": "No Destinations Guide URL is configured for %1$s."
+   "en": "No Destinations Guide URL is configured for %1$s.",
+   "fr": "Aucune URL de guide des destinations n\\'est configurée pour %1$s.",
+   "ja": "%1$s にはデスティネーションガイド URL が設定されていません。"
   },
   {
    "key": "shell_grid_splash_note",
    "domain": "shell",
    "kind": "string",
-   "en": "Note: %1$s"
+   "en": "Note: %1$s",
+   "fr": "Remarque : %1$s",
+   "ja": "注記: %1$s"
   },
   {
    "key": "shell_grid_splash_open_in_browser",
    "domain": "shell",
    "kind": "string",
-   "en": "Open in Browser"
+   "en": "Open in Browser",
+   "fr": "Ouvrir dans le navigateur",
+   "ja": "ブラウザで開く"
   },
   {
    "key": "shell_grid_splash_querying_live_grid_status",
    "domain": "shell",
    "kind": "string",
-   "en": "Querying live grid status…"
+   "en": "Querying live grid status…",
+   "fr": "Interrogation de l\\'état en direct de la grille…",
+   "ja": "グリッドのライブ状態を確認中…"
   },
   {
    "key": "shell_grid_splash_refresh_live_grid_info",
    "domain": "shell",
    "kind": "string",
-   "en": "Refresh Live Grid Info"
+   "en": "Refresh Live Grid Info",
+   "fr": "Actualiser les infos de la grille",
+   "ja": "ライブグリッド情報を更新"
   },
   {
    "key": "shell_grid_splash_reload",
    "domain": "shell",
    "kind": "string",
-   "en": "Reload"
+   "en": "Reload",
+   "fr": "Recharger",
+   "ja": "再読み込み"
   },
   {
    "key": "shell_grid_splash_start_destination_selected",
    "domain": "shell",
    "kind": "string",
-   "en": "Start destination selected"
+   "en": "Start destination selected",
+   "fr": "Destination de départ sélectionnée",
+   "ja": "開始地点を選択しました"
   },
   {
    "key": "shell_grid_splash_status",
    "domain": "shell",
    "kind": "string",
-   "en": "Status: %1$s"
+   "en": "Status: %1$s",
+   "fr": "État : %1$s",
+   "ja": "状態: %1$s"
   },
   {
    "key": "shell_grid_splash_tap_any_destination_or_slurl",
    "domain": "shell",
    "kind": "string",
-   "en": "Tap any destination or SLurl link below to set your login region."
+   "en": "Tap any destination or SLurl link below to set your login region.",
+   "fr": "Appuyez sur une destination ou un lien SLurl ci-dessous pour définir votre région de connexion.",
+   "ja": "下の目的地または SLurl リンクをタップしてログイン先リージョンを設定します。"
   },
   {
    "key": "shell_grid_splash_tap_visit_this_location_or",
    "domain": "shell",
    "kind": "string",
-   "en": "Tap \\\"Visit this location\\\" or any secondlife:// / hop:// link to start there on login."
+   "en": "Tap \\\"Visit this location\\\" or any secondlife:// / hop:// link to start there on login.",
+   "fr": "Appuyez sur « Visiter ce lieu » ou sur tout lien secondlife:// / hop:// pour démarrer là à la connexion.",
+   "ja": "「この場所を訪問」または secondlife:// / hop:// リンクをタップすると、ログイン時にそこから開始します。"
   },
   {
    "key": "shell_grid_splash_this_grid_does_not_publish",
    "domain": "shell",
    "kind": "string",
-   "en": "This grid does not publish a web splash page. Check the Grid Info tab for live grid endpoints."
+   "en": "This grid does not publish a web splash page. Check the Grid Info tab for live grid endpoints.",
+   "fr": "Cette grille ne publie pas de page d\\'accueil web. Consultez l\\'onglet Infos grille pour les points d\\'accès en direct.",
+   "ja": "このグリッドは Web スプラッシュページを公開していません。ライブエンドポイントは「グリッド情報」タブで確認してください。"
   },
   {
    "key": "shell_login_128kbps",
    "domain": "shell",
    "kind": "string",
-   "en": "128KBPS"
+   "en": "128KBPS",
+   "fr": "128KBPS",
+   "ja": "128KBPS"
   },
   {
    "key": "shell_login_6_digit_code_from_authenticator",
    "domain": "shell",
    "kind": "string",
-   "en": "6-digit code from authenticator app"
+   "en": "6-digit code from authenticator app",
+   "fr": "Code à 6 chiffres de votre application d\\'authentification",
+   "ja": "認証アプリの 6 桁コード"
   },
   {
    "key": "shell_login_add_custom_grid",
    "domain": "shell",
    "kind": "string",
-   "en": "Add custom grid"
+   "en": "Add custom grid",
+   "fr": "Ajouter une grille personnalisée",
+   "ja": "カスタムグリッドを追加"
   },
   {
    "key": "shell_login_add_custom_grid_2",
    "domain": "shell",
    "kind": "string",
-   "en": "Add Custom Grid"
+   "en": "Add Custom Grid",
+   "fr": "Ajouter une grille personnalisée",
+   "ja": "カスタムグリッドを追加"
   },
   {
    "key": "shell_login_add_grid",
    "domain": "shell",
    "kind": "string",
-   "en": "Add Grid"
+   "en": "Add Grid",
+   "fr": "Ajouter la grille",
+   "ja": "グリッドを追加"
   },
   {
    "key": "shell_login_aero_glass_grid_access",
    "domain": "shell",
    "kind": "string",
-   "en": "Aero Glass · Grid Access"
+   "en": "Aero Glass · Grid Access",
+   "fr": "Aero Glass · Accès grille",
+   "ja": "Aero Glass · グリッド接続"
   },
   {
    "key": "shell_login_ahern_128_128_30_or",
    "domain": "shell",
    "kind": "string",
-   "en": "Ahern/128/128/30 or secondlife://…"
+   "en": "Ahern/128/128/30 or secondlife://…",
+   "fr": "Ahern/128/128/30 ou secondlife://…",
+   "ja": "Ahern/128/128/30 または secondlife://…"
   },
   {
    "key": "shell_login_avatar_name",
    "domain": "shell",
    "kind": "string",
-   "en": "Avatar name"
+   "en": "Avatar name",
+   "fr": "Nom d\\'avatar",
+   "ja": "アバター名"
   },
   {
    "key": "shell_login_before_logging_in_read_the",
    "domain": "shell",
    "kind": "string",
-   "en": "Before logging in, read the Terms of Service published by %1$s on its website."
+   "en": "Before logging in, read the Terms of Service published by %1$s on its website.",
+   "fr": "Avant de vous connecter, lisez les Conditions d\\'utilisation publiées par %1$s sur son site web.",
+   "ja": "ログインする前に、%1$s がウェブサイトで公開している利用規約をお読みください。"
   },
   {
    "key": "shell_login_cancel",
    "domain": "shell",
    "kind": "string",
-   "en": "Cancel"
+   "en": "Cancel",
+   "fr": "Annuler",
+   "ja": "キャンセル"
   },
   {
    "key": "shell_login_checking_grid_info",
    "domain": "shell",
    "kind": "string",
-   "en": "Checking grid info…"
+   "en": "Checking grid info…",
+   "fr": "Vérification des informations de la grille…",
+   "ja": "グリッド情報を確認中…"
   },
   {
    "key": "shell_login_clear_saved",
    "domain": "shell",
    "kind": "string",
-   "en": "Clear saved"
+   "en": "Clear saved",
+   "fr": "Effacer les données enregistrées",
+   "ja": "保存済みをクリア"
   },
   {
    "key": "shell_login_custom_region_or_slurl",
    "domain": "shell",
    "kind": "string",
-   "en": "Custom region or SLurl…"
+   "en": "Custom region or SLurl…",
+   "fr": "Région personnalisée ou SLurl…",
+   "ja": "カスタムリージョンまたは SLurl…"
   },
   {
    "key": "shell_login_destination",
    "domain": "shell",
    "kind": "string",
-   "en": "Destination: %1$s"
+   "en": "Destination: %1$s",
+   "fr": "Destination : %1$s",
+   "ja": "目的地: %1$s"
   },
   {
    "key": "shell_login_enter_a_valid_region_name",
    "domain": "shell",
    "kind": "string",
-   "en": "Enter a valid region name, Region/x/y/z, or SLurl"
+   "en": "Enter a valid region name, Region/x/y/z, or SLurl",
+   "fr": "Saisissez un nom de région valide, Région/x/y/z ou une SLurl",
+   "ja": "有効なリージョン名、Region/x/y/z、または SLurl を入力してください"
   },
   {
    "key": "shell_login_enter_an_opensim_login_uri",
    "domain": "shell",
    "kind": "string",
-   "en": "Enter an OpenSim login URI. Linkpoint checks /get_grid_info automatically and falls back to the login URI if unavailable."
+   "en": "Enter an OpenSim login URI. Linkpoint checks /get_grid_info automatically and falls back to the login URI if unavailable.",
+   "fr": "Saisissez un URI de connexion OpenSim. Linkpoint vérifie automatiquement /get_grid_info et revient à l\\'URI de connexion si indisponible.",
+   "ja": "OpenSim のログイン URI を入力してください。Linkpoint は /get_grid_info を自動確認し、利用できない場合はログイン URI にフォールバックします。"
   },
   {
    "key": "shell_login_expressive_viewer",
    "domain": "shell",
    "kind": "string",
-   "en": "EXPRESSIVE VIEWER"
+   "en": "EXPRESSIVE VIEWER",
+   "fr": "CLIENT EXPRESSIF",
+   "ja": "エクスプレッシブビューア"
   },
   {
    "key": "shell_login_grid",
    "domain": "shell",
    "kind": "string",
-   "en": "Grid"
+   "en": "Grid",
+   "fr": "Grille",
+   "ja": "グリッド"
   },
   {
    "key": "shell_login_grid_authentication_terminal",
    "domain": "shell",
    "kind": "string",
-   "en": "// GRID AUTHENTICATION TERMINAL"
+   "en": "// GRID AUTHENTICATION TERMINAL",
+   "fr": "// TERMINAL D\\'AUTHENTIFICATION GRILLE",
+   "ja": "// グリッド認証ターミナル"
   },
   {
    "key": "shell_login_grid_label_optional",
    "domain": "shell",
    "kind": "string",
-   "en": "Grid label (optional)"
+   "en": "Grid label (optional)",
+   "fr": "Libellé de grille (facultatif)",
+   "ja": "グリッド表示名 (任意)"
   },
   {
    "key": "shell_login_home",
    "domain": "shell",
    "kind": "string",
-   "en": "Home"
+   "en": "Home",
+   "fr": "Domicile",
+   "ja": "ホーム"
   },
   {
    "key": "shell_login_http_grid_example_org_8002",
    "domain": "shell",
    "kind": "string",
-   "en": "http://grid.example.org:8002/"
+   "en": "http://grid.example.org:8002/",
+   "fr": "http://grid.example.org:8002/",
+   "ja": "http://grid.example.org:8002/"
   },
   {
    "key": "shell_login_last_location",
    "domain": "shell",
    "kind": "string",
-   "en": "Last location"
+   "en": "Last location",
+   "fr": "Dernier emplacement",
+   "ja": "前回の場所"
   },
   {
    "key": "shell_login_linkpoint_95_grid_sign_in",
    "domain": "shell",
    "kind": "string",
-   "en": "Linkpoint 95 — Grid Sign-In"
+   "en": "Linkpoint 95 — Grid Sign-In",
+   "fr": "Linkpoint 95 — Connexion à la grille",
+   "ja": "Linkpoint 95 — グリッドサインイン"
   },
   {
    "key": "shell_login_linkpoint_aqua_sign_in",
    "domain": "shell",
    "kind": "string",
-   "en": "Linkpoint Aqua — Sign In"
+   "en": "Linkpoint Aqua — Sign In",
+   "fr": "Linkpoint Aqua — Connexion",
+   "ja": "Linkpoint Aqua — サインイン"
   },
   {
    "key": "shell_login_linkpoint_is_an_open_source",
    "domain": "shell",
    "kind": "string",
-   "en": "Linkpoint is an open-source third-party viewer. It is not made by, affiliated with, or endorsed by Linden Lab. Second Life is a trademark of Linden Lab."
+   "en": "Linkpoint is an open-source third-party viewer. It is not made by, affiliated with, or endorsed by Linden Lab. Second Life is a trademark of Linden Lab.",
+   "fr": "Linkpoint est un client tiers open source. Il n\\'est ni créé par, ni affilié à, ni approuvé par Linden Lab. Second Life est une marque déposée de Linden Lab.",
+   "ja": "Linkpoint はオープンソースのサードパーティビューアです。Linden Lab による制作、提携、推奨を受けたものではありません。Second Life は Linden Lab の商標です。"
   },
   {
    "key": "shell_login_linkpoint_os_sign_in",
    "domain": "shell",
    "kind": "string",
-   "en": "[ LINKPOINT OS // SIGN IN ]"
+   "en": "[ LINKPOINT OS // SIGN IN ]",
+   "fr": "[ LINKPOINT OS // CONNEXION ]",
+   "ja": "[ LINKPOINT OS // サインイン ]"
   },
   {
    "key": "shell_login_liquid_glass_grid_access",
    "domain": "shell",
    "kind": "string",
-   "en": "Liquid Glass · Grid Access"
+   "en": "Liquid Glass · Grid Access",
+   "fr": "Liquid Glass · Accès grille",
+   "ja": "Liquid Glass · グリッド接続"
   },
   {
    "key": "shell_login_login_uri",
    "domain": "shell",
    "kind": "string",
-   "en": "Login URI"
+   "en": "Login URI",
+   "fr": "URI de connexion",
+   "ja": "ログイン URI"
   },
   {
    "key": "shell_login_orbital_cockpit_link",
    "domain": "shell",
    "kind": "string",
-   "en": "ORBITAL COCKPIT LINK"
+   "en": "ORBITAL COCKPIT LINK",
+   "fr": "LIAISON COCKPIT ORBITAL",
+   "ja": "軌道コックピットリンク"
   },
   {
    "key": "shell_login_password",
    "domain": "shell",
    "kind": "string",
-   "en": "Password"
+   "en": "Password",
+   "fr": "Mot de passe",
+   "ja": "パスワード"
   },
   {
    "key": "shell_login_read_the_terms_of_service",
    "domain": "shell",
    "kind": "string",
-   "en": "Read the %1$s Terms of Service"
+   "en": "Read the %1$s Terms of Service",
+   "fr": "Lire les Conditions d\\'utilisation de %1$s",
+   "ja": "%1$s の利用規約を読む"
   },
   {
    "key": "shell_login_region_region_x_y_z",
    "domain": "shell",
    "kind": "string",
-   "en": "Region, Region/x/y/z, or SLurl"
+   "en": "Region, Region/x/y/z, or SLurl",
+   "fr": "Région, Région/x/y/z ou SLurl",
+   "ja": "リージョン、Region/x/y/z、または SLurl"
   },
   {
    "key": "shell_login_saved_accounts",
    "domain": "shell",
    "kind": "string",
-   "en": "Saved Accounts"
+   "en": "Saved Accounts",
+   "fr": "Comptes enregistrés",
+   "ja": "保存済みアカウント"
   },
   {
    "key": "shell_login_settings",
    "domain": "shell",
    "kind": "string",
-   "en": "Settings"
+   "en": "Settings",
+   "fr": "Paramètres",
+   "ja": "設定"
   },
   {
    "key": "shell_login_sgc_dialing_console_grid_link",
    "domain": "shell",
    "kind": "string",
-   "en": "SGC DIALING CONSOLE // GRID LINK"
+   "en": "SGC DIALING CONSOLE // GRID LINK",
+   "fr": "CONSOLE DE COMPOS. SGC // LIEN GRILLE",
+   "ja": "SGC ダイヤルコンソール // グリッドリンク"
   },
   {
    "key": "shell_login_start_at",
    "domain": "shell",
    "kind": "string",
-   "en": "Start at"
+   "en": "Start at",
+   "fr": "Démarrer à",
+   "ja": "開始地点"
   },
   {
    "key": "shell_login_winamp_linkpoint_deck",
    "domain": "shell",
    "kind": "string",
-   "en": "WINAMP // LINKPOINT DECK"
+   "en": "WINAMP // LINKPOINT DECK",
+   "fr": "WINAMP // PLATINE LINKPOINT",
+   "ja": "WINAMP // LINKPOINT デッキ"
   },
   {
    "key": "shell_login_xmb_cross_media_grid_access",
    "domain": "shell",
    "kind": "string",
-   "en": "XMB™ Cross Media · Grid Access"
+   "en": "XMB™ Cross Media · Grid Access",
+   "fr": "XMB™ Cross Media · Accès grille",
+   "ja": "XMB™ Cross Media · グリッド接続"
   },
   {
    "key": "shell_more_a_compact_single_region_opensim",
    "domain": "shell",
    "kind": "string",
-   "en": "A compact, single-region OpenSim-compatible sandbox with terrain, objects, local chat and a starter inventory. Resident names and inventory identities are saved on this device. After starting it, choose On-device Local Region on the login screen. Public-internet hosting, scripts and physics are not available in this first runtime."
+   "en": "A compact, single-region OpenSim-compatible sandbox with terrain, objects, local chat and a starter inventory. Resident names and inventory identities are saved on this device. After starting it, choose On-device Local Region on the login screen. Public-internet hosting, scripts and physics are not available in this first runtime.",
+   "fr": "Un bac à sable compact compatible OpenSim à une seule région avec terrain, objets, chat local et inventaire de départ. Les noms de résidents et identités d\\'inventaire sont enregistrés sur cet appareil. Après le démarrage, choisissez Région locale sur l\\'appareil sur l\\'écran de connexion. L\\'hébergement sur Internet public, les scripts et la physique ne sont pas disponibles dans cette première version.",
+   "ja": "地形、オブジェクト、ローカルチャット、初期インベントリを備えたコンパクトな単一リージョン OpenSim 互換サンドボックスです。住人名とインベントリ ID はこの端末に保存されます。起動後、ログイン画面で「端末内ローカルリージョン」を選択してください。この初期ランタイムではパブリック公開、スクリプト、物理演算は利用できません。"
   },
   {
    "key": "shell_more_access",
    "domain": "shell",
    "kind": "string",
-   "en": "Access"
+   "en": "Access",
+   "fr": "Accès",
+   "ja": "アクセス"
   },
   {
    "key": "shell_more_add_block",
    "domain": "shell",
    "kind": "string",
-   "en": "Add block"
+   "en": "Add block",
+   "fr": "Ajouter un blocage",
+   "ja": "ブロックを追加"
   },
   {
    "key": "shell_more_add_link",
    "domain": "shell",
    "kind": "string",
-   "en": "Add link"
+   "en": "Add link",
+   "fr": "Ajouter un lien",
+   "ja": "リンクを追加"
   },
   {
    "key": "shell_more_add_this_login_url_as",
    "domain": "shell",
    "kind": "string",
-   "en": "Add this login URL as a custom grid on the visiting Linkpoint, then use the invite code as its password. Anyone with the shared code can choose a resident name. Use trusted Wi-Fi only; traffic is not encrypted."
+   "en": "Add this login URL as a custom grid on the visiting Linkpoint, then use the invite code as its password. Anyone with the shared code can choose a resident name. Use trusted Wi-Fi only; traffic is not encrypted.",
+   "fr": "Ajoutez cette URL de connexion comme grille personnalisée sur le Linkpoint visiteur, puis utilisez le code d\\'invitation comme mot de passe. Toute personne disposant du code partagé peut choisir un nom de résident. Utilisez uniquement un Wi-Fi de confiance ; le trafic n\\'est pas chiffré.",
+   "ja": "このログイン URL を訪問側の Linkpoint にカスタムグリッドとして追加し、招待コードをパスワードとして使用してください。共有コードを知る人は誰でも住人名を選べます。通信は暗号化されないため、信頼できる Wi-Fi のみを使用してください。"
   },
   {
    "key": "shell_more_add_to_block_list",
    "domain": "shell",
    "kind": "string",
-   "en": "Add to block list"
+   "en": "Add to block list",
+   "fr": "Ajouter à la liste des bloqués",
+   "ja": "ブロックリストに追加"
   },
   {
    "key": "shell_more_block",
    "domain": "shell",
    "kind": "string",
-   "en": "Block"
+   "en": "Block",
+   "fr": "Bloquer",
+   "ja": "ブロック"
   },
   {
    "key": "shell_more_controller_l_stick_move_r",
    "domain": "shell",
    "kind": "string",
-   "en": "Controller: L-Stick Move · R-Stick Camera · Jump %1$s · Fly %2$s"
+   "en": "Controller: L-Stick Move · R-Stick Camera · Jump %1$s · Fly %2$s",
+   "fr": "Manette : Stick G Déplacer · Stick D Caméra · Saut %1$s · Vol %2$s",
+   "ja": "コントローラー: 左スティック移動 · 右スティックカメラ · ジャンプ %1$s · 飛行 %2$s"
   },
   {
    "key": "shell_more_copy",
    "domain": "shell",
    "kind": "string",
-   "en": "Copy"
+   "en": "Copy",
+   "fr": "Copier",
+   "ja": "コピー"
   },
   {
    "key": "shell_more_create_and_share_ics",
    "domain": "shell",
    "kind": "string",
-   "en": "Create and share .ics"
+   "en": "Create and share .ics",
+   "fr": "Créer et partager .ics",
+   "ja": ".ics を作成して共有"
   },
   {
    "key": "shell_more_developer_settings_3d_hud_log",
    "domain": "shell",
    "kind": "string",
-   "en": "Developer Settings (3D HUD: %1$s · Log Export: %2$s · Perf: %3$s)"
+   "en": "Developer Settings (3D HUD: %1$s · Log Export: %2$s · Perf: %3$s)",
+   "fr": "Paramètres développeur (HUD 3D : %1$s · Export journal : %2$s · Perf : %3$s)",
+   "ja": "開発者設定 (3D HUD: %1$s · ログ出力: %2$s · 性能: %3$s)"
   },
   {
    "key": "shell_more_filter_blocked_residents_objects",
    "domain": "shell",
    "kind": "string",
-   "en": "Filter blocked residents & objects"
+   "en": "Filter blocked residents & objects",
+   "fr": "Filtrer les résidents et objets bloqués",
+   "ja": "ブロック済みの住人・オブジェクトを絞り込み"
   },
   {
    "key": "shell_more_invite_code",
    "domain": "shell",
    "kind": "string",
-   "en": "Invite code: %1$s"
+   "en": "Invite code: %1$s",
+   "fr": "Code d\\'invitation : %1$s",
+   "ja": "招待コード: %1$s"
   },
   {
    "key": "shell_more_length_in_minutes",
    "domain": "shell",
    "kind": "string",
-   "en": "Length in minutes"
+   "en": "Length in minutes",
+   "fr": "Durée en minutes",
+   "ja": "長さ (分)"
   },
   {
    "key": "shell_more_links",
    "domain": "shell",
    "kind": "string",
-   "en": "Links"
+   "en": "Links",
+   "fr": "Liens",
+   "ja": "リンク"
   },
   {
    "key": "shell_more_my_profile_bio_picks_classifieds",
    "domain": "shell",
    "kind": "string",
-   "en": "My profile · Bio, picks, classifieds & notes"
+   "en": "My profile · Bio, picks, classifieds & notes",
+   "fr": "Mon profil · Bio, favoris, petites annonces et notes",
+   "ja": "マイプロフィール · 自己紹介、ピック、クラシファイド、メモ"
   },
   {
    "key": "shell_more_note",
    "domain": "shell",
    "kind": "string",
-   "en": "Note"
+   "en": "Note",
+   "fr": "Note",
+   "ja": "メモ"
   },
   {
    "key": "shell_more_remove",
    "domain": "shell",
    "kind": "string",
-   "en": "Remove"
+   "en": "Remove",
+   "fr": "Retirer",
+   "ja": "削除"
   },
   {
    "key": "shell_more_start_local_e_g_2026",
    "domain": "shell",
    "kind": "string",
-   "en": "Start (local, e.g. 2026-11-05 19:30)"
+   "en": "Start (local, e.g. 2026-11-05 19:30)",
+   "fr": "Début (heure locale, ex. 2026-11-05 19:30)",
+   "ja": "開始日時 (ローカル時刻、例: 2026-11-05 19:30)"
   },
   {
    "key": "shell_more_the_share_address_appears_after",
    "domain": "shell",
    "kind": "string",
-   "en": "The share address appears after the server starts. Visitors enter it as a custom grid login URL."
+   "en": "The share address appears after the server starts. Visitors enter it as a custom grid login URL.",
+   "fr": "L\\'adresse de partage apparaît après le démarrage du serveur. Les visiteurs la saisissent comme URL de connexion de grille personnalisée.",
+   "ja": "共有アドレスはサーバー起動後に表示されます。訪問者はカスタムグリッドのログイン URL として入力します。"
   },
   {
    "key": "shell_more_title",
    "domain": "shell",
    "kind": "string",
-   "en": "Title"
+   "en": "Title",
+   "fr": "Titre",
+   "ja": "タイトル"
   },
   {
    "key": "shell_more_turn_an_event_you_read",
    "domain": "shell",
    "kind": "string",
-   "en": "Turn an event you read in a group notice into a calendar file for any calendar app."
+   "en": "Turn an event you read in a group notice into a calendar file for any calendar app.",
+   "fr": "Transformez un événement lu dans un avis de groupe en fichier calendrier compatible avec toute application d\\'agenda.",
+   "ja": "グループ通知で見つけたイベントを、任意のカレンダーアプリで開けるカレンダーファイルに変換します。"
   },
   {
    "key": "shell_more_unblock",
    "domain": "shell",
    "kind": "string",
-   "en": "Unblock"
+   "en": "Unblock",
+   "fr": "Débloquer",
+   "ja": "ブロック解除"
   },
   {
    "key": "shell_more_username_id_or_address",
    "domain": "shell",
    "kind": "string",
-   "en": "Username, id or address"
+   "en": "Username, id or address",
+   "fr": "Nom d\\'utilisateur, ID ou adresse",
+   "ja": "ユーザー名、ID、またはアドレス"
   },
   {
    "key": "shell_more_visual_game_controller_key_mapping",
    "domain": "shell",
    "kind": "string",
-   "en": "Visual Game Controller & Key Mapping (SL Defaults)"
+   "en": "Visual Game Controller & Key Mapping (SL Defaults)",
+   "fr": "Assignation visuelle manette et touches (défauts SL)",
+   "ja": "ビジュアルコントローラー＆キー割り当て (SL 既定)"
   },
   {
    "key": "shell_more_where_region_slurl",
    "domain": "shell",
    "kind": "string",
-   "en": "Where (region / SLurl)"
+   "en": "Where (region / SLurl)",
+   "fr": "Lieu (région / SLurl)",
+   "ja": "場所 (リージョン / SLurl)"
   },
   {
    "key": "shell_notification_center_accept",
    "domain": "shell",
    "kind": "string",
-   "en": "Accept"
+   "en": "Accept",
+   "fr": "Accepter",
+   "ja": "承諾"
   },
   {
    "key": "shell_notification_center_blocked_unsafe_link",
    "domain": "shell",
    "kind": "string",
-   "en": "Blocked unsafe link: %1$s"
+   "en": "Blocked unsafe link: %1$s",
+   "fr": "Lien non sécurisé bloqué : %1$s",
+   "ja": "安全でないリンクをブロックしました: %1$s"
   },
   {
    "key": "shell_notification_center_clear_read",
    "domain": "shell",
    "kind": "string",
-   "en": "Clear Read"
+   "en": "Clear Read",
+   "fr": "Effacer les lus",
+   "ja": "既読をクリア"
   },
   {
    "key": "shell_notification_center_decline",
    "domain": "shell",
    "kind": "string",
-   "en": "Decline"
+   "en": "Decline",
+   "fr": "Refuser",
+   "ja": "辞退"
   },
   {
    "key": "shell_notification_center_deny",
    "domain": "shell",
    "kind": "string",
-   "en": "Deny"
+   "en": "Deny",
+   "fr": "Refuser",
+   "ja": "拒否"
   },
   {
    "key": "shell_notification_center_destination_host",
    "domain": "shell",
    "kind": "string",
-   "en": "Destination host: %1$s"
+   "en": "Destination host: %1$s",
+   "fr": "Hôte de destination : %1$s",
+   "ja": "移動先ホスト: %1$s"
   },
   {
    "key": "shell_notification_center_dismiss",
    "domain": "shell",
    "kind": "string",
-   "en": "Dismiss"
+   "en": "Dismiss",
+   "fr": "Ignorer",
+   "ja": "閉じる"
   },
   {
    "key": "shell_notification_center_do_not_disturb",
    "domain": "shell",
    "kind": "string",
-   "en": "Do Not Disturb"
+   "en": "Do Not Disturb",
+   "fr": "Ne pas déranger",
+   "ja": "応答不可"
   },
   {
    "key": "shell_notification_center_from",
    "domain": "shell",
    "kind": "string",
-   "en": "From: %1$s"
+   "en": "From: %1$s",
+   "fr": "De : %1$s",
+   "ja": "差出人: %1$s"
   },
   {
    "key": "shell_notification_center_grant",
    "domain": "shell",
    "kind": "string",
-   "en": "Grant"
+   "en": "Grant",
+   "fr": "Autoriser",
+   "ja": "許可"
   },
   {
    "key": "shell_notification_center_no_notifications_in",
    "domain": "shell",
    "kind": "string",
-   "en": "No notifications in %1$s"
+   "en": "No notifications in %1$s",
+   "fr": "Aucune notification dans %1$s",
+   "ja": "%1$s に通知はありません"
   },
   {
    "key": "shell_notification_center_notifications",
    "domain": "shell",
    "kind": "string",
-   "en": "Notifications"
+   "en": "Notifications",
+   "fr": "Notifications",
+   "ja": "通知"
   },
   {
    "key": "shell_notification_center_open_external_web_link",
    "domain": "shell",
    "kind": "string",
-   "en": "Open External Web Link?"
+   "en": "Open External Web Link?",
+   "fr": "Ouvrir un lien web externe ?",
+   "ja": "外部 Web リンクを開きますか？"
   },
   {
    "key": "shell_notification_center_open_link",
    "domain": "shell",
    "kind": "string",
-   "en": "Open Link"
+   "en": "Open Link",
+   "fr": "Ouvrir le lien",
+   "ja": "リンクを開く"
   },
   {
    "key": "shell_notification_center_owner",
    "domain": "shell",
    "kind": "string",
-   "en": "%1$s · Owner: %2$s"
+   "en": "%1$s · Owner: %2$s",
+   "fr": "%1$s · Propriétaire : %2$s",
+   "ja": "%1$s · 所有者: %2$s"
   },
   {
    "key": "shell_notification_center_requested",
    "domain": "shell",
    "kind": "string",
-   "en": "Requested: %1$s"
+   "en": "Requested: %1$s",
+   "fr": "Demandé : %1$s",
+   "ja": "要求: %1$s"
   },
   {
    "key": "shell_notification_center_response",
    "domain": "shell",
    "kind": "string",
-   "en": "Response"
+   "en": "Response",
+   "fr": "Réponse",
+   "ja": "返信"
   },
   {
    "key": "shell_notification_center_submit",
    "domain": "shell",
    "kind": "string",
-   "en": "Submit"
+   "en": "Submit",
+   "fr": "Envoyer",
+   "ja": "送信"
   },
   {
    "key": "shell_notification_center_this_link_will_open_in",
    "domain": "shell",
    "kind": "string",
-   "en": "This link will open in your device browser outside Linkpoint. Verify the host before continuing."
+   "en": "This link will open in your device browser outside Linkpoint. Verify the host before continuing.",
+   "fr": "Ce lien s\\'ouvrira dans le navigateur de votre appareil hors de Linkpoint. Vérifiez l\\'hôte avant de continuer.",
+   "ja": "このリンクは Linkpoint 外のブラウザで開きます。続行する前にホスト名を確認してください。"
   },
   {
    "key": "shell_root_1_of",
    "domain": "shell",
    "kind": "string",
-   "en": "1 of %1$s"
+   "en": "1 of %1$s",
+   "fr": "1 sur %1$s",
+   "ja": "1 / %1$s"
   },
   {
    "key": "shell_root_47_ok",
    "domain": "shell",
    "kind": "string",
-   "en": "47-OK"
+   "en": "47-OK",
+   "fr": "47-OK",
+   "ja": "47-OK"
   },
   {
    "key": "shell_root_an_external_link_requested_an",
    "domain": "shell",
    "kind": "string",
-   "en": "An external link requested an in-world teleport to this region and coordinates. Confirm to teleport now."
+   "en": "An external link requested an in-world teleport to this region and coordinates. Confirm to teleport now.",
+   "fr": "Un lien externe a demandé une téléportation en monde vers cette région et ces coordonnées. Confirmez pour vous téléporter maintenant.",
+   "ja": "外部リンクからこのリージョンと座標へのテレポートが要求されました。今すぐテレポートするには確定してください。"
   },
   {
    "key": "shell_root_auto_reply",
    "domain": "shell",
    "kind": "string",
-   "en": "Auto-Reply"
+   "en": "Auto-Reply",
+   "fr": "Réponse auto",
+   "ja": "自動返信"
   },
   {
    "key": "shell_root_by",
    "domain": "shell",
    "kind": "string",
-   "en": "by %1$s"
+   "en": "by %1$s",
+   "fr": "par %1$s",
+   "ja": "作成: %1$s"
   },
   {
    "key": "shell_root_contents",
    "domain": "shell",
    "kind": "string",
-   "en": "CONTENTS"
+   "en": "CONTENTS",
+   "fr": "CONTENU",
+   "ja": "内容"
   },
   {
    "key": "shell_root_grid_host",
    "domain": "shell",
    "kind": "string",
-   "en": "Grid host: %1$s"
+   "en": "Grid host: %1$s",
+   "fr": "Hôte de la grille : %1$s",
+   "ja": "グリッドホスト: %1$s"
   },
   {
    "key": "shell_root_ignore",
    "domain": "shell",
    "kind": "string",
-   "en": "Ignore"
+   "en": "Ignore",
+   "fr": "Ignorer",
+   "ja": "無視"
   },
   {
    "key": "shell_root_lcars_47",
    "domain": "shell",
    "kind": "string",
-   "en": "LCARS-47"
+   "en": "LCARS-47",
+   "fr": "LCARS-47",
+   "ja": "LCARS-47"
   },
   {
    "key": "shell_root_linkpoint",
    "domain": "shell",
    "kind": "string",
-   "en": "LINKPOINT · %1$s"
+   "en": "LINKPOINT · %1$s",
+   "fr": "LINKPOINT · %1$s",
+   "ja": "LINKPOINT · %1$s"
   },
   {
    "key": "shell_root_log_out",
    "domain": "shell",
    "kind": "string",
-   "en": "Log Out"
+   "en": "Log Out",
+   "fr": "Déconnexion",
+   "ja": "ログアウト"
   },
   {
    "key": "shell_root_my_profile",
    "domain": "shell",
    "kind": "string",
-   "en": "My Profile"
+   "en": "My Profile",
+   "fr": "Mon profil",
+   "ja": "マイプロフィール"
   },
   {
    "key": "shell_root_nav",
    "domain": "shell",
    "kind": "string",
-   "en": "// NAV"
+   "en": "// NAV",
+   "fr": "// NAV",
+   "ja": "// ナビ"
   },
   {
    "key": "shell_root_switch_alt_account",
    "domain": "shell",
    "kind": "string",
-   "en": "Switch Alt Account"
+   "en": "Switch Alt Account",
+   "fr": "Changer de compte",
+   "ja": "別アカウントに切替"
   },
   {
    "key": "shell_root_teleport",
    "domain": "shell",
    "kind": "string",
-   "en": "Teleport"
+   "en": "Teleport",
+   "fr": "Téléporter",
+   "ja": "テレポート"
   },
   {
    "key": "shell_root_tp_back",
    "domain": "shell",
    "kind": "string",
-   "en": "TP Back"
+   "en": "TP Back",
+   "fr": "TP précédent",
+   "ja": "前の場所へ"
   },
   {
    "key": "shell_root_tp_forward",
    "domain": "shell",
    "kind": "string",
-   "en": "TP Forward"
+   "en": "TP Forward",
+   "fr": "TP suivant",
+   "ja": "次の場所へ"
   },
   {
    "key": "shell_root_uid",
    "domain": "shell",
    "kind": "string",
-   "en": "UID: %1$s"
+   "en": "UID: %1$s",
+   "fr": "UID : %1$s",
+   "ja": "UID: %1$s"
   },
   {
    "key": "shell_teleport_history_dropd_no_locations_match",
    "domain": "shell",
    "kind": "string",
-   "en": "No locations match \\\"%1$s\\\""
+   "en": "No locations match \\\"%1$s\\\"",
+   "fr": "Aucun lieu ne correspond à « %1$s »",
+   "ja": "「%1$s」に一致する場所はありません"
   },
   {
    "key": "shell_teleport_history_dropd_no_recent_teleport_locations_yet",
    "domain": "shell",
    "kind": "string",
-   "en": "No recent teleport locations yet"
+   "en": "No recent teleport locations yet",
+   "fr": "Aucun lieu de téléportation récent",
+   "ja": "最近のテレポート先はまだありません"
   },
   {
    "key": "shell_teleport_history_dropd_recent_teleports",
    "domain": "shell",
    "kind": "string",
-   "en": "Recent Teleports"
+   "en": "Recent Teleports",
+   "fr": "Téléportations récentes",
+   "ja": "最近のテレポート"
   },
   {
    "key": "shell_teleport_history_dropd_regions_you_teleport_from_or",
    "domain": "shell",
    "kind": "string",
-   "en": "Regions you teleport from or arrive in appear here."
+   "en": "Regions you teleport from or arrive in appear here.",
+   "fr": "Les régions d\\'où vous partez ou dans lesquelles vous arrivez apparaissent ici.",
+   "ja": "テレポート元や到着先のリージョンがここに表示されます。"
   },
   {
    "key": "shell_teleport_history_dropd_search_region_or_coords",
    "domain": "shell",
    "kind": "string",
-   "en": "Search region or coords…"
+   "en": "Search region or coords…",
+   "fr": "Rechercher une région ou des coordonnées…",
+   "ja": "リージョンや座標を検索…"
   },
   {
    "key": "shell_teleport_history_dropd_show_all",
    "domain": "shell",
    "kind": "string",
-   "en": "Show all (%1$s)"
+   "en": "Show all (%1$s)",
+   "fr": "Tout afficher (%1$s)",
+   "ja": "すべて表示 (%1$s)"
   },
   {
    "key": "social_chat_groups",
    "domain": "social",
    "kind": "string",
-   "en": "Groups"
+   "en": "Groups",
+   "fr": "Groupes",
+   "ja": "グループ"
   },
   {
    "key": "social_chat_is_typing",
    "domain": "social",
    "kind": "string",
-   "en": "%1$s is typing…"
+   "en": "%1$s is typing…",
+   "fr": "%1$s écrit…",
+   "ja": "%1$s が入力中…"
   },
   {
    "key": "social_chat_leave",
    "domain": "social",
    "kind": "string",
-   "en": "Leave"
+   "en": "Leave",
+   "fr": "Quitter",
+   "ja": "退出"
   },
   {
    "key": "social_chat_live",
    "domain": "social",
    "kind": "string",
-   "en": "Live"
+   "en": "Live",
+   "fr": "En direct",
+   "ja": "ライブ"
   },
   {
    "key": "social_chat_local",
    "domain": "social",
    "kind": "string",
-   "en": "Local"
+   "en": "Local",
+   "fr": "Local",
+   "ja": "ローカル"
   },
   {
    "key": "social_chat_messages",
    "domain": "social",
    "kind": "string",
-   "en": "Messages"
+   "en": "Messages",
+   "fr": "Messages",
+   "ja": "メッセージ"
   },
   {
    "key": "social_chat_no_notices_received_in_during",
    "domain": "social",
    "kind": "string",
-   "en": "No notices received in %1$s during this session."
+   "en": "No notices received in %1$s during this session.",
+   "fr": "Aucun avis reçu dans %1$s au cours de cette session.",
+   "ja": "このセッション中に %1$s で受信した通知はありません。"
   },
   {
    "key": "social_info_1_of",
    "domain": "social",
    "kind": "string",
-   "en": "1 of %1$s"
+   "en": "1 of %1$s",
+   "fr": "1 sur %1$s",
+   "ja": "1 / %1$s"
   },
   {
    "key": "social_info_activate_gesture",
    "domain": "social",
    "kind": "string",
-   "en": "Activate Gesture"
+   "en": "Activate Gesture",
+   "fr": "Activer le geste",
+   "ja": "ジェスチャーを有効化"
   },
   {
    "key": "social_info_add_event_ics",
    "domain": "social",
    "kind": "string",
-   "en": "Add Event (.ics)"
+   "en": "Add Event (.ics)",
+   "fr": "Ajouter un événement (.ics)",
+   "ja": "イベントを追加 (.ics)"
   },
   {
    "key": "social_info_add_to_client_side_ao",
    "domain": "social",
    "kind": "string",
-   "en": "Add to Client-Side AO…"
+   "en": "Add to Client-Side AO…",
+   "fr": "Ajouter à l\\'AO client…",
+   "ja": "クライアント側 AO に追加…"
   },
   {
    "key": "social_info_all",
    "domain": "social",
    "kind": "string",
-   "en": "All"
+   "en": "All",
+   "fr": "Tout",
+   "ja": "すべて"
   },
   {
    "key": "social_info_assign_to_stand_walk_run",
    "domain": "social",
    "kind": "string",
-   "en": "Assign to Stand, Walk, Run, Fly, Sit, or other AO slot"
+   "en": "Assign to Stand, Walk, Run, Fly, Sit, or other AO slot",
+   "fr": "Assigner à Debout, Marcher, Courir, Voler, Assis ou un autre emplacement AO",
+   "ja": "立ち、歩き、走り、飛行、座り、その他の AO スロットに割り当て"
   },
   {
    "key": "social_info_attach_wear_clothing_body_parts",
    "domain": "social",
    "kind": "string",
-   "en": "Attach & wear clothing, body parts, and objects in this folder"
+   "en": "Attach & wear clothing, body parts, and objects in this folder",
+   "fr": "Attacher et porter les vêtements, parties du corps et objets de ce dossier",
+   "ja": "このフォルダ内の服、ボディパーツ、オブジェクトを装着・着用"
   },
   {
    "key": "social_info_block",
    "domain": "social",
    "kind": "string",
-   "en": "Block"
+   "en": "Block",
+   "fr": "Bloquer",
+   "ja": "ブロック"
   },
   {
    "key": "social_info_cancel",
    "domain": "social",
    "kind": "string",
-   "en": "Cancel"
+   "en": "Cancel",
+   "fr": "Annuler",
+   "ja": "キャンセル"
   },
   {
    "key": "social_info_chat",
    "domain": "social",
    "kind": "string",
-   "en": "Chat"
+   "en": "Chat",
+   "fr": "Chat",
+   "ja": "チャット"
   },
   {
    "key": "social_info_close",
    "domain": "social",
    "kind": "string",
-   "en": "Close"
+   "en": "Close",
+   "fr": "Fermer",
+   "ja": "閉じる"
   },
   {
    "key": "social_info_confirm_to_start_teleporting_to",
    "domain": "social",
    "kind": "string",
-   "en": "Confirm to start teleporting to this landmark."
+   "en": "Confirm to start teleporting to this landmark.",
+   "fr": "Confirmez pour démarrer la téléportation vers ce repère.",
+   "ja": "このランドマークへのテレポートを開始するには確定してください。"
   },
   {
    "key": "social_info_create",
    "domain": "social",
    "kind": "string",
-   "en": "Create"
+   "en": "Create",
+   "fr": "Créer",
+   "ja": "作成"
   },
   {
    "key": "social_info_decline",
    "domain": "social",
    "kind": "string",
-   "en": "Decline"
+   "en": "Decline",
+   "fr": "Refuser",
+   "ja": "辞退"
   },
   {
    "key": "social_info_declined",
    "domain": "social",
    "kind": "string",
-   "en": "Declined"
+   "en": "Declined",
+   "fr": "Refusé",
+   "ja": "辞退済み"
   },
   {
    "key": "social_info_delete_permanently",
    "domain": "social",
    "kind": "string",
-   "en": "Delete Permanently?"
+   "en": "Delete Permanently?",
+   "fr": "Supprimer définitivement ?",
+   "ja": "完全に削除しますか？"
   },
   {
    "key": "social_info_delete_permanently_2",
    "domain": "social",
    "kind": "string",
-   "en": "Delete Permanently"
+   "en": "Delete Permanently",
+   "fr": "Supprimer définitivement",
+   "ja": "完全に削除"
   },
   {
    "key": "social_info_delete_permanently_3",
    "domain": "social",
    "kind": "string",
-   "en": "Delete Permanently…"
+   "en": "Delete Permanently…",
+   "fr": "Supprimer définitivement…",
+   "ja": "完全に削除…"
   },
   {
    "key": "social_info_dismiss",
    "domain": "social",
    "kind": "string",
-   "en": "Dismiss"
+   "en": "Dismiss",
+   "fr": "Ignorer",
+   "ja": "閉じる"
   },
   {
    "key": "social_info_edit",
    "domain": "social",
    "kind": "string",
-   "en": "Edit"
+   "en": "Edit",
+   "fr": "Modifier",
+   "ja": "編集"
   },
   {
    "key": "social_info_edit_notecard",
    "domain": "social",
    "kind": "string",
-   "en": "Edit Notecard"
+   "en": "Edit Notecard",
+   "fr": "Modifier la notecard",
+   "ja": "ノートカードを編集"
   },
   {
    "key": "social_info_empty_trash",
    "domain": "social",
    "kind": "string",
-   "en": "Empty Trash?"
+   "en": "Empty Trash?",
+   "fr": "Vider la corbeille ?",
+   "ja": "ゴミ箱を空にしますか？"
   },
   {
    "key": "social_info_empty_trash_2",
    "domain": "social",
    "kind": "string",
-   "en": "Empty Trash"
+   "en": "Empty Trash",
+   "fr": "Vider la corbeille",
+   "ja": "ゴミ箱を空にする"
   },
   {
    "key": "social_info_empty_trash_3",
    "domain": "social",
    "kind": "string",
-   "en": "Empty Trash…"
+   "en": "Empty Trash…",
+   "fr": "Vider la corbeille…",
+   "ja": "ゴミ箱を空にする…"
   },
   {
    "key": "social_info_export_ics",
    "domain": "social",
    "kind": "string",
-   "en": "Export .ics"
+   "en": "Export .ics",
+   "fr": "Exporter .ics",
+   "ja": ".ics をエクスポート"
   },
   {
    "key": "social_info_filter_destination_folders",
    "domain": "social",
    "kind": "string",
-   "en": "Filter destination folders"
+   "en": "Filter destination folders",
+   "fr": "Filtrer les dossiers de destination",
+   "ja": "移動先フォルダを絞り込み"
   },
   {
    "key": "social_info_filter_destination_folders_2",
    "domain": "social",
    "kind": "string",
-   "en": "Filter destination folders…"
+   "en": "Filter destination folders…",
+   "fr": "Filtrer les dossiers de destination…",
+   "ja": "移動先フォルダを絞り込み…"
   },
   {
    "key": "social_info_folder_name",
    "domain": "social",
    "kind": "string",
-   "en": "Folder name"
+   "en": "Folder name",
+   "fr": "Nom du dossier",
+   "ja": "フォルダ名"
   },
   {
    "key": "social_info_from",
    "domain": "social",
    "kind": "string",
-   "en": "From %1$s"
+   "en": "From %1$s",
+   "fr": "De %1$s",
+   "ja": "%1$s より"
   },
   {
    "key": "social_info_from_2",
    "domain": "social",
    "kind": "string",
-   "en": "From: %1$s"
+   "en": "From: %1$s",
+   "fr": "De : %1$s",
+   "ja": "差出人: %1$s"
   },
   {
    "key": "social_info_group_notices",
    "domain": "social",
    "kind": "string",
-   "en": "Group Notices (%1$s)"
+   "en": "Group Notices (%1$s)",
+   "fr": "Avis de groupe (%1$s)",
+   "ja": "グループ通知 (%1$s)"
   },
   {
    "key": "social_info_inside",
    "domain": "social",
    "kind": "string",
-   "en": "Inside: %1$s"
+   "en": "Inside: %1$s",
+   "fr": "Dans : %1$s",
+   "ja": "保存先: %1$s"
   },
   {
    "key": "social_info_invited_by",
    "domain": "social",
    "kind": "string",
-   "en": "Invited by %1$s"
+   "en": "Invited by %1$s",
+   "fr": "Invité par %1$s",
+   "ja": "%1$s からの招待"
   },
   {
    "key": "social_info_leave",
    "domain": "social",
    "kind": "string",
-   "en": "Leave %1$s?"
+   "en": "Leave %1$s?",
+   "fr": "Quitter %1$s ?",
+   "ja": "%1$s から退出しますか？"
   },
   {
    "key": "social_info_move",
    "domain": "social",
    "kind": "string",
-   "en": "Move \\\"%1$s\\\""
+   "en": "Move \\\"%1$s\\\"",
+   "fr": "Déplacer « %1$s »",
+   "ja": "「%1$s」を移動"
   },
   {
    "key": "social_info_move_to_folder",
    "domain": "social",
    "kind": "string",
-   "en": "Move to Folder…"
+   "en": "Move to Folder…",
+   "fr": "Déplacer vers un dossier…",
+   "ja": "フォルダに移動…"
   },
   {
    "key": "social_info_move_to_trash",
    "domain": "social",
    "kind": "string",
-   "en": "Move to Trash"
+   "en": "Move to Trash",
+   "fr": "Mettre à la corbeille",
+   "ja": "ゴミ箱へ移動"
   },
   {
    "key": "social_info_new_folder",
    "domain": "social",
    "kind": "string",
-   "en": "New Folder"
+   "en": "New Folder",
+   "fr": "Nouveau dossier",
+   "ja": "新規フォルダ"
   },
   {
    "key": "social_info_new_name",
    "domain": "social",
    "kind": "string",
-   "en": "New name"
+   "en": "New name",
+   "fr": "Nouveau nom",
+   "ja": "新しい名前"
   },
   {
    "key": "social_info_new_notecard_here",
    "domain": "social",
    "kind": "string",
-   "en": "New Notecard Here"
+   "en": "New Notecard Here",
+   "fr": "Nouvelle notecard ici",
+   "ja": "ここに新規ノートカードを作成"
   },
   {
    "key": "social_info_no_archived_notices_returned_by",
    "domain": "social",
    "kind": "string",
-   "en": "No archived notices returned by simulator."
+   "en": "No archived notices returned by simulator.",
+   "fr": "Aucun avis archivé renvoyé par le simulateur.",
+   "ja": "シミュレーターからアーカイブされた通知は返されませんでした。"
   },
   {
    "key": "social_info_no_group_notices_received_during",
    "domain": "social",
    "kind": "string",
-   "en": "No group notices received during this session."
+   "en": "No group notices received during this session.",
+   "fr": "Aucun avis de groupe reçu au cours de cette session.",
+   "ja": "このセッション中に受信したグループ通知はありません。"
   },
   {
    "key": "social_info_no_matching_destination_folders",
    "domain": "social",
    "kind": "string",
-   "en": "No matching destination folders."
+   "en": "No matching destination folders.",
+   "fr": "Aucun dossier de destination correspondant.",
+   "ja": "一致する移動先フォルダがありません。"
   },
   {
    "key": "social_info_outfit_items_in_folder",
    "domain": "social",
    "kind": "string",
-   "en": "Outfit items in folder"
+   "en": "Outfit items in folder",
+   "fr": "Éléments de tenue dans le dossier",
+   "ja": "フォルダ内のアウトフィットアイテム"
   },
   {
    "key": "social_info_permanently_delete_all_folders_and",
    "domain": "social",
    "kind": "string",
-   "en": "Permanently delete all folders and items inside your Trash folder?"
+   "en": "Permanently delete all folders and items inside your Trash folder?",
+   "fr": "Supprimer définitivement tous les dossiers et éléments de votre Corbeille ?",
+   "ja": "ゴミ箱内のすべてのフォルダとアイテムを完全に削除しますか？"
   },
   {
    "key": "social_info_permanently_delete_this_cannot_be",
    "domain": "social",
    "kind": "string",
-   "en": "Permanently delete \\\"%1$s\\\"? This cannot be undone."
+   "en": "Permanently delete \\\"%1$s\\\"? This cannot be undone.",
+   "fr": "Supprimer définitivement « %1$s » ? Cette action est irréversible.",
+   "ja": "「%1$s」を完全に削除しますか？この操作は取り消せません。"
   },
   {
    "key": "social_info_play_gesture",
    "domain": "social",
    "kind": "string",
-   "en": "Play Gesture"
+   "en": "Play Gesture",
+   "fr": "Jouer le geste",
+   "ja": "ジェスチャーを再生"
   },
   {
    "key": "social_info_preview_texture",
    "domain": "social",
    "kind": "string",
-   "en": "Preview Texture"
+   "en": "Preview Texture",
+   "fr": "Aperçu de la texture",
+   "ja": "テクスチャをプレビュー"
   },
   {
    "key": "social_info_protected_system_folders_cannot_be",
    "domain": "social",
    "kind": "string",
-   "en": "Protected system folders cannot be renamed, moved, or deleted."
+   "en": "Protected system folders cannot be renamed, moved, or deleted.",
+   "fr": "Les dossiers système protégés ne peuvent pas être renommés, déplacés ou supprimés.",
+   "ja": "保護されたシステムフォルダは名前変更、移動、削除できません。"
   },
   {
    "key": "social_info_read",
    "domain": "social",
    "kind": "string",
-   "en": "Read"
+   "en": "Read",
+   "fr": "Lire",
+   "ja": "読む"
   },
   {
    "key": "social_info_read_notecard",
    "domain": "social",
    "kind": "string",
-   "en": "Read Notecard"
+   "en": "Read Notecard",
+   "fr": "Lire la notecard",
+   "ja": "ノートカードを読む"
   },
   {
    "key": "social_info_remove_from",
    "domain": "social",
    "kind": "string",
-   "en": "Remove from %1$s"
+   "en": "Remove from %1$s",
+   "fr": "Retirer de %1$s",
+   "ja": "%1$s から外す"
   },
   {
    "key": "social_info_rename",
    "domain": "social",
    "kind": "string",
-   "en": "Rename"
+   "en": "Rename",
+   "fr": "Renommer",
+   "ja": "名前を変更"
   },
   {
    "key": "social_info_required_body_part_cannot_be",
    "domain": "social",
    "kind": "string",
-   "en": "Required body part cannot be removed without a replacement"
+   "en": "Required body part cannot be removed without a replacement",
+   "fr": "Une partie du corps obligatoire ne peut pas être retirée sans remplacement",
+   "ja": "必須のボディパーツは代わりを装着せずに外せません"
   },
   {
    "key": "social_info_retry",
    "domain": "social",
    "kind": "string",
-   "en": "Retry"
+   "en": "Retry",
+   "fr": "Réessayer",
+   "ja": "再試行"
   },
   {
    "key": "social_info_rezzes_box_copies_contents_into",
    "domain": "social",
    "kind": "string",
-   "en": "Rezzes box, copies contents into a folder, then cleans up"
+   "en": "Rezzes box, copies contents into a folder, then cleans up",
+   "fr": "Rez la boîte, copie le contenu dans un dossier, puis nettoie",
+   "ja": "ボックスを Rez し、中身をフォルダにコピーして片付けます"
   },
   {
    "key": "social_info_save",
    "domain": "social",
    "kind": "string",
-   "en": "Save"
+   "en": "Save",
+   "fr": "Enregistrer",
+   "ja": "保存"
   },
   {
    "key": "social_info_save_attachment",
    "domain": "social",
    "kind": "string",
-   "en": "Save Attachment"
+   "en": "Save Attachment",
+   "fr": "Enregistrer la pièce jointe",
+   "ja": "添付を保存"
   },
   {
    "key": "social_info_saved_to_inventory",
    "domain": "social",
    "kind": "string",
-   "en": "Saved to Inventory"
+   "en": "Saved to Inventory",
+   "fr": "Enregistré dans l\\'inventaire",
+   "ja": "インベントリに保存しました"
   },
   {
    "key": "social_info_search_loaded_folders_items",
    "domain": "social",
    "kind": "string",
-   "en": "Search loaded folders & items…"
+   "en": "Search loaded folders & items…",
+   "fr": "Rechercher dans les dossiers et éléments chargés…",
+   "ja": "読み込み済みフォルダ・アイテムを検索…"
   },
   {
    "key": "social_info_take_off",
    "domain": "social",
    "kind": "string",
-   "en": "Take Off"
+   "en": "Take Off",
+   "fr": "Retirer",
+   "ja": "脱ぐ"
   },
   {
    "key": "social_info_teleport",
    "domain": "social",
    "kind": "string",
-   "en": "Teleport"
+   "en": "Teleport",
+   "fr": "Téléporter",
+   "ja": "テレポート"
   },
   {
    "key": "social_info_teleport_to_landmark",
    "domain": "social",
    "kind": "string",
-   "en": "Teleport to Landmark?"
+   "en": "Teleport to Landmark?",
+   "fr": "Téléporter vers le repère ?",
+   "ja": "ランドマークへテレポートしますか？"
   },
   {
    "key": "social_info_teleport_to_landmark_2",
    "domain": "social",
    "kind": "string",
-   "en": "Teleport to Landmark…"
+   "en": "Teleport to Landmark…",
+   "fr": "Téléporter vers le repère…",
+   "ja": "ランドマークへテレポート…"
   },
   {
    "key": "social_info_this_landmark_has_no_destination",
    "domain": "social",
    "kind": "string",
-   "en": "This landmark has no destination asset ID."
+   "en": "This landmark has no destination asset ID.",
+   "fr": "Ce repère ne possède aucun identifiant d\\'actif de destination.",
+   "ja": "このランドマークには移動先アセット ID がありません。"
   },
   {
    "key": "social_info_unpack_box_rez_copy_contents",
    "domain": "social",
    "kind": "string",
-   "en": "Unpack Box (Rez & Copy Contents)"
+   "en": "Unpack Box (Rez & Copy Contents)",
+   "fr": "Déballer la boîte (Rez et copier le contenu)",
+   "ja": "ボックスを展開 (Rez して中身をコピー)"
   },
   {
    "key": "social_info_wear",
    "domain": "social",
    "kind": "string",
-   "en": "Wear"
+   "en": "Wear",
+   "fr": "Porter",
+   "ja": "着用"
   },
   {
    "key": "social_info_wear_add_outfit_items",
    "domain": "social",
    "kind": "string",
-   "en": "Wear / Add Outfit Items"
+   "en": "Wear / Add Outfit Items",
+   "fr": "Porter / Ajouter les éléments de tenue",
+   "ja": "アウトフィットを着用 / 追加"
   },
   {
    "key": "social_info_wear_attach",
    "domain": "social",
    "kind": "string",
-   "en": "Wear / Attach"
+   "en": "Wear / Attach",
+   "fr": "Porter / Attacher",
+   "ja": "着用 / 装着"
   },
   {
    "key": "social_info_you_will_forfeit_your_group",
    "domain": "social",
    "kind": "string",
-   "en": "You will forfeit your group role and title unless re-invited."
+   "en": "You will forfeit your group role and title unless re-invited.",
+   "fr": "Vous perdrez votre rôle et votre titre de groupe sauf nouvelle invitation.",
+   "ja": "再招待されない限り、グループの役割とタイトルを失います。"
   },
   {
    "key": "social_people_look_at",
    "domain": "social",
    "kind": "string",
-   "en": "Look At"
+   "en": "Look At",
+   "fr": "Regarder",
+   "ja": "注目"
   },
   {
    "key": "social_people_map_backdrop",
    "domain": "social",
    "kind": "string",
-   "en": "Map Backdrop"
+   "en": "Map Backdrop",
+   "fr": "Fond de carte",
+   "ja": "地図の背景"
   },
   {
    "key": "social_people_map_location",
    "domain": "social",
    "kind": "string",
-   "en": "Map Location"
+   "en": "Map Location",
+   "fr": "Localiser sur la carte",
+   "ja": "地図で位置を確認"
   },
   {
    "key": "social_people_modify_objects",
    "domain": "social",
    "kind": "string",
-   "en": "Modify Objects"
+   "en": "Modify Objects",
+   "fr": "Modifier les objets",
+   "ja": "オブジェクトを編集"
   },
   {
    "key": "social_people_my_profile",
    "domain": "social",
    "kind": "string",
-   "en": "My Profile"
+   "en": "My Profile",
+   "fr": "Mon profil",
+   "ja": "マイプロフィール"
   },
   {
    "key": "social_people_offer",
    "domain": "social",
    "kind": "string",
-   "en": "Offer"
+   "en": "Offer",
+   "fr": "Offrir",
+   "ja": "オファー"
   },
   {
    "key": "social_people_pay_l",
    "domain": "social",
    "kind": "string",
-   "en": "Pay L$"
+   "en": "Pay L$",
+   "fr": "Payer L$",
+   "ja": "L$ を支払う"
   },
   {
    "key": "social_people_permissions",
    "domain": "social",
    "kind": "string",
-   "en": "Permissions:"
+   "en": "Permissions:",
+   "fr": "Permissions :",
+   "ja": "権限:"
   },
   {
    "key": "social_people_profile",
    "domain": "social",
    "kind": "string",
-   "en": "Profile"
+   "en": "Profile",
+   "fr": "Profil",
+   "ja": "プロフィール"
   },
   {
    "key": "social_people_remove",
    "domain": "social",
    "kind": "string",
-   "en": "Remove"
+   "en": "Remove",
+   "fr": "Retirer",
+   "ja": "削除"
   },
   {
    "key": "social_people_remove_friend",
    "domain": "social",
    "kind": "string",
-   "en": "Remove Friend"
+   "en": "Remove Friend",
+   "fr": "Retirer des amis",
+   "ja": "フレンドを削除"
   },
   {
    "key": "social_people_remove_from_your_friends_list",
    "domain": "social",
    "kind": "string",
-   "en": "Remove %1$s from your Friends list?"
+   "en": "Remove %1$s from your Friends list?",
+   "fr": "Retirer %1$s de votre liste d\\'amis ?",
+   "ja": "%1$s をフレンドリストから削除しますか？"
   },
   {
    "key": "social_people_request",
    "domain": "social",
    "kind": "string",
-   "en": "Request"
+   "en": "Request",
+   "fr": "Demander",
+   "ja": "リクエスト"
   },
   {
    "key": "social_people_see_online",
    "domain": "social",
    "kind": "string",
-   "en": "See Online"
+   "en": "See Online",
+   "fr": "Voir en ligne",
+   "ja": "オンライン状態を表示"
   },
   {
    "key": "social_people_stop",
    "domain": "social",
    "kind": "string",
-   "en": "Stop"
+   "en": "Stop",
+   "fr": "Arrêter",
+   "ja": "停止"
   },
   {
    "key": "social_people_walk_to",
    "domain": "social",
    "kind": "string",
-   "en": "Walk To"
+   "en": "Walk To",
+   "fr": "Marcher vers",
+   "ja": "歩いて移動"
   },
   {
    "key": "social_presence_and_logs_auto_reply",
    "domain": "social",
    "kind": "string",
-   "en": "Auto-Reply"
+   "en": "Auto-Reply",
+   "fr": "Réponse auto",
+   "ja": "自動返信"
   },
   {
    "key": "social_presence_and_logs_away_and_busy_trigger_simulator",
    "domain": "social",
    "kind": "string",
-   "en": "Away and Busy trigger simulator presence animations and auto-reply at most once every 10 minutes per resident."
+   "en": "Away and Busy trigger simulator presence animations and auto-reply at most once every 10 minutes per resident.",
+   "fr": "Absent et Occupé déclenchent les animations de présence du simulateur et une réponse automatique au plus une fois toutes les 10 minutes par résident.",
+   "ja": "離席・取り込み中はシミュレーターのプレゼンスアニメーションを起動し、同じ住人への自動返信は 10 分に 1 回までに制限されます。"
   },
   {
    "key": "social_presence_and_logs_away_auto_reply",
    "domain": "social",
    "kind": "string",
-   "en": "Away auto-reply"
+   "en": "Away auto-reply",
+   "fr": "Réponse auto (Absent)",
+   "ja": "離席時の自動返信"
   },
   {
    "key": "social_presence_and_logs_busy_auto_reply",
    "domain": "social",
    "kind": "string",
-   "en": "Busy auto-reply"
+   "en": "Busy auto-reply",
+   "fr": "Réponse auto (Occupé)",
+   "ja": "取り込み中の自動返信"
   },
   {
    "key": "social_presence_and_logs_chat_im_logs",
    "domain": "social",
    "kind": "string",
-   "en": "Chat & IM Logs"
+   "en": "Chat & IM Logs",
+   "fr": "Journaux Chat et IM",
+   "ja": "チャット・IM ログ"
   },
   {
    "key": "social_presence_and_logs_clear",
    "domain": "social",
    "kind": "string",
-   "en": "Clear"
+   "en": "Clear",
+   "fr": "Effacer",
+   "ja": "クリア"
   },
   {
    "key": "social_presence_and_logs_clear_chat_logs",
    "domain": "social",
    "kind": "string",
-   "en": "Clear Chat Logs?"
+   "en": "Clear Chat Logs?",
+   "fr": "Effacer les journaux de chat ?",
+   "ja": "チャットログを消去しますか？"
   },
   {
    "key": "social_presence_and_logs_delete_all_stored_local_chat",
    "domain": "social",
    "kind": "string",
-   "en": "Delete all stored local chat, IM, and group transcripts for %1$s? This cannot be undone."
+   "en": "Delete all stored local chat, IM, and group transcripts for %1$s? This cannot be undone.",
+   "fr": "Supprimer toutes les transcriptions locales, IM et de groupe enregistrées pour %1$s ? Cette action est irréversible.",
+   "ja": "%1$s の保存済みローカルチャット・IM・グループチャット履歴をすべて削除しますか？この操作は取り消せません。"
   },
   {
    "key": "social_presence_and_logs_filter_by_resident_channel_or",
    "domain": "social",
    "kind": "string",
-   "en": "Filter by resident, channel, or keyword…"
+   "en": "Filter by resident, channel, or keyword…",
+   "fr": "Filtrer par résident, canal ou mot-clé…",
+   "ja": "住人・チャンネル・キーワードで絞り込み…"
   },
   {
    "key": "social_presence_and_logs_presence_auto_response",
    "domain": "social",
    "kind": "string",
-   "en": "Presence & Auto-Response"
+   "en": "Presence & Auto-Response",
+   "fr": "Présence et réponse automatique",
+   "ja": "プレゼンスと自動返信"
   },
   {
    "key": "social_presence_and_logs_presence_switch_alt",
    "domain": "social",
    "kind": "string",
-   "en": "Presence & Switch Alt"
+   "en": "Presence & Switch Alt",
+   "fr": "Présence et changement de compte",
+   "ja": "プレゼンスとアカウント切替"
   },
   {
    "key": "social_presence_and_logs_search_transcripts",
    "domain": "social",
    "kind": "string",
-   "en": "Search transcripts"
+   "en": "Search transcripts",
+   "fr": "Rechercher dans les transcriptions",
+   "ja": "チャット履歴を検索"
   },
   {
    "key": "social_presence_and_logs_sign_in_with_remember_checked",
    "domain": "social",
    "kind": "string",
-   "en": "Sign in with Remember checked to add accounts here for quick switching."
+   "en": "Sign in with Remember checked to add accounts here for quick switching.",
+   "fr": "Connectez-vous avec Mémoriser coché pour ajouter des comptes ici et basculer rapidement.",
+   "ja": "「記憶する」をオンにしてサインインすると、ここにアカウントが追加され素早く切り替えられます。"
   },
   {
    "key": "social_presence_and_logs_stored_lines",
    "domain": "social",
    "kind": "string",
-   "en": "%1$s · %2$s stored lines"
+   "en": "%1$s · %2$s stored lines",
+   "fr": "%1$s · %2$s lignes enregistrées",
+   "ja": "%1$s · 保存済み %2$s 行"
   },
   {
    "key": "social_presence_and_logs_switch",
    "domain": "social",
    "kind": "string",
-   "en": "Switch"
+   "en": "Switch",
+   "fr": "Basculer",
+   "ja": "切替"
   },
   {
    "key": "social_profile_extras_about_bio_second_life_511",
    "domain": "social",
    "kind": "string",
-   "en": "About Bio (Second Life · %1$s/511)"
+   "en": "About Bio (Second Life · %1$s/511)",
+   "fr": "Bio (Second Life · %1$s/511)",
+   "ja": "自己紹介 (Second Life · %1$s/511)"
   },
   {
    "key": "social_profile_extras_add_friend",
    "domain": "social",
    "kind": "string",
-   "en": "Add Friend"
+   "en": "Add Friend",
+   "fr": "Ajouter un ami",
+   "ja": "フレンド追加"
   },
   {
    "key": "social_profile_extras_born",
    "domain": "social",
    "kind": "string",
-   "en": "Born: %1$s"
+   "en": "Born: %1$s",
+   "fr": "Né le : %1$s",
+   "ja": "登録日: %1$s"
   },
   {
    "key": "social_profile_extras_copy_uuid",
    "domain": "social",
    "kind": "string",
-   "en": "Copy UUID"
+   "en": "Copy UUID",
+   "fr": "Copier l\\'UUID",
+   "ja": "UUID をコピー"
   },
   {
    "key": "social_profile_extras_description",
    "domain": "social",
    "kind": "string",
-   "en": "Description"
+   "en": "Description",
+   "fr": "Description",
+   "ja": "説明"
   },
   {
    "key": "social_profile_extras_edit_own_profile",
    "domain": "social",
    "kind": "string",
-   "en": "Edit Own Profile"
+   "en": "Edit Own Profile",
+   "fr": "Modifier mon profil",
+   "ja": "自分のプロフィールを編集"
   },
   {
    "key": "social_profile_extras_first_life_bio_254",
    "domain": "social",
    "kind": "string",
-   "en": "First Life Bio (%1$s/254)"
+   "en": "First Life Bio (%1$s/254)",
+   "fr": "Bio Première Vie (%1$s/254)",
+   "ja": "リアルライフ自己紹介 (%1$s/254)"
   },
   {
    "key": "social_profile_extras_first_life_photo_uuid_optional",
    "domain": "social",
    "kind": "string",
-   "en": "First Life Photo UUID (optional)"
+   "en": "First Life Photo UUID (optional)",
+   "fr": "UUID photo Première Vie (facultatif)",
+   "ja": "リアルライフ写真 UUID (任意)"
   },
   {
    "key": "social_profile_extras_listing_title",
    "domain": "social",
    "kind": "string",
-   "en": "Listing Title"
+   "en": "Listing Title",
+   "fr": "Titre de l\\'annonce",
+   "ja": "クラシファイドのタイトル"
   },
   {
    "key": "social_profile_extras_no_classifieds_listed",
    "domain": "social",
    "kind": "string",
-   "en": "No classifieds listed."
+   "en": "No classifieds listed.",
+   "fr": "Aucune petite annonce.",
+   "ja": "クラシファイドはありません。"
   },
   {
    "key": "social_profile_extras_no_picks_listed",
    "domain": "social",
    "kind": "string",
-   "en": "No picks listed."
+   "en": "No picks listed.",
+   "fr": "Aucun lieu favori.",
+   "ja": "ピックはありません。"
   },
   {
    "key": "social_profile_extras_offer_tp",
    "domain": "social",
    "kind": "string",
-   "en": "Offer TP"
+   "en": "Offer TP",
+   "fr": "Proposer TP",
+   "ja": "TP をオファー"
   },
   {
    "key": "social_profile_extras_partner",
    "domain": "social",
    "kind": "string",
-   "en": "Partner: %1$s"
+   "en": "Partner: %1$s",
+   "fr": "Partenaire : %1$s",
+   "ja": "パートナー: %1$s"
   },
   {
    "key": "social_profile_extras_pick_title",
    "domain": "social",
    "kind": "string",
-   "en": "Pick Title"
+   "en": "Pick Title",
+   "fr": "Titre du favori",
+   "ja": "ピックのタイトル"
   },
   {
    "key": "social_profile_extras_private_grid_notes_1023",
    "domain": "social",
    "kind": "string",
-   "en": "Private Grid Notes (%1$s/1023)"
+   "en": "Private Grid Notes (%1$s/1023)",
+   "fr": "Notes privées sur la grille (%1$s/1023)",
+   "ja": "非公開グリッドメモ (%1$s/1023)"
   },
   {
    "key": "social_profile_extras_save_notes",
    "domain": "social",
    "kind": "string",
-   "en": "Save Notes"
+   "en": "Save Notes",
+   "fr": "Enregistrer les notes",
+   "ja": "メモを保存"
   },
   {
    "key": "social_profile_extras_save_profile",
    "domain": "social",
    "kind": "string",
-   "en": "Save Profile"
+   "en": "Save Profile",
+   "fr": "Enregistrer le profil",
+   "ja": "プロフィールを保存"
   },
   {
    "key": "social_profile_extras_second_life_portrait_uuid_optional",
    "domain": "social",
    "kind": "string",
-   "en": "Second Life Portrait UUID (optional)"
+   "en": "Second Life Portrait UUID (optional)",
+   "fr": "UUID portrait Second Life (facultatif)",
+   "ja": "Second Life プロフィール画像 UUID (任意)"
   },
   {
    "key": "social_profile_extras_teleport_to_listing",
    "domain": "social",
    "kind": "string",
-   "en": "Teleport to Listing"
+   "en": "Teleport to Listing",
+   "fr": "Téléporter vers l\\'annonce",
+   "ja": "クラシファイドへテレポート"
   },
   {
    "key": "social_profile_extras_teleport_to_pick",
    "domain": "social",
    "kind": "string",
-   "en": "Teleport to Pick"
+   "en": "Teleport to Pick",
+   "fr": "Téléporter vers le favori",
+   "ja": "ピックへテレポート"
   },
   {
    "key": "social_profile_extras_web",
    "domain": "social",
    "kind": "string",
-   "en": "Web: %1$s"
+   "en": "Web: %1$s",
+   "fr": "Web : %1$s",
+   "ja": "Web: %1$s"
   },
   {
    "key": "social_profile_extras_web_url",
    "domain": "social",
    "kind": "string",
-   "en": "Web URL"
+   "en": "Web URL",
+   "fr": "URL Web",
+   "ja": "Web URL"
   },
   {
    "key": "social_profile_extras_weekly_listing_fee_l",
    "domain": "social",
    "kind": "string",
-   "en": "Weekly Listing Fee (L$)"
+   "en": "Weekly Listing Fee (L$)",
+   "fr": "Frais hebdomadaires d\\'annonce (L$)",
+   "ja": "週間掲載料 (L$)"
   },
   {
    "key": "social_social_and_rlva_active_rlva_3_4_guards",
    "domain": "social",
    "kind": "string",
-   "en": "Active RLVa 3.4+ guards: %1$s"
+   "en": "Active RLVa 3.4+ guards: %1$s",
+   "fr": "Garde-fous RLVa 3.4+ actifs : %1$s",
+   "ja": "有効な RLVa 3.4+ ガード: %1$s"
   },
   {
    "key": "social_social_and_rlva_deny",
    "domain": "social",
    "kind": "string",
-   "en": "Deny"
+   "en": "Deny",
+   "fr": "Refuser",
+   "ja": "拒否"
   },
   {
    "key": "social_social_and_rlva_grant",
    "domain": "social",
    "kind": "string",
-   "en": "Grant"
+   "en": "Grant",
+   "fr": "Autoriser",
+   "ja": "許可"
   },
   {
    "key": "social_social_and_rlva_requests",
    "domain": "social",
    "kind": "string",
-   "en": "Requests: %1$s"
+   "en": "Requests: %1$s",
+   "fr": "Demandes : %1$s",
+   "ja": "リクエスト: %1$s"
   },
   {
    "key": "social_social_and_rlva_restrainedlove_api_rlva_is_disabled",
    "domain": "social",
    "kind": "string",
-   "en": "RestrainedLove API (RLVa) is disabled by default. Enable it in Settings → Advanced & Safety if you use RLVa-enabled attachments."
+   "en": "RestrainedLove API (RLVa) is disabled by default. Enable it in Settings → Advanced & Safety if you use RLVa-enabled attachments.",
+   "fr": "RestrainedLove API (RLVa) est désactivé par défaut. Activez-le dans Paramètres → Avancé et sécurité si vous utilisez des accessoires compatibles RLVa.",
+   "ja": "RestrainedLove API (RLVa) は既定で無効です。RLVa 対応アタッチメントを使用する場合は「設定 → 詳細と安全」で有効にしてください。"
   },
   {
    "key": "social_social_and_rlva_rlva_is_active_no_objects",
    "domain": "social",
    "kind": "string",
-   "en": "RLVa is active. No objects are currently imposing restrictions on your viewer."
+   "en": "RLVa is active. No objects are currently imposing restrictions on your viewer.",
+   "fr": "RLVa est actif. Aucun objet n\\'impose actuellement de restrictions à votre client.",
+   "ja": "RLVa は有効です。現在、ビューアに制限を課しているオブジェクトはありません。"
   },
   {
    "key": "social_voice_noise_suppression",
    "domain": "social",
    "kind": "string",
-   "en": "Noise Suppression"
+   "en": "Noise Suppression",
+   "fr": "Suppression du bruit",
+   "ja": "ノイズ抑制"
   },
   {
    "key": "tab_chat",
    "domain": "shell",
    "kind": "string",
-   "en": "Chat"
+   "en": "Chat",
+   "fr": "Chat",
+   "ja": "チャット"
   },
   {
    "key": "tab_map",
    "domain": "shell",
    "kind": "string",
-   "en": "Map"
+   "en": "Map",
+   "fr": "Carte",
+   "ja": "地図"
   },
   {
    "key": "tab_more",
    "domain": "shell",
    "kind": "string",
-   "en": "More"
+   "en": "More",
+   "fr": "Plus",
+   "ja": "その他"
   },
   {
    "key": "tab_people",
    "domain": "shell",
    "kind": "string",
-   "en": "People"
+   "en": "People",
+   "fr": "Personnes",
+   "ja": "人々"
   },
   {
    "key": "tab_radar",
    "domain": "shell",
    "kind": "string",
-   "en": "Radar"
+   "en": "Radar",
+   "fr": "Radar",
+   "ja": "レーダー"
   },
   {
    "key": "tab_world",
    "domain": "shell",
    "kind": "string",
-   "en": "World"
+   "en": "World",
+   "fr": "Monde",
+   "ja": "ワールド"
   },
   {
    "key": "upload_btn_convert_first",
    "domain": "commerce",
    "kind": "string",
-   "en": "Convert .dae to glTF Before Upload"
+   "en": "Convert .dae to glTF Before Upload",
+   "fr": "Convertir .dae en glTF avant l\\'envoi",
+   "ja": "アップロード前に .dae を glTF に変換"
   },
   {
    "key": "upload_btn_converted_mesh",
    "domain": "commerce",
    "kind": "string",
-   "en": "Upload Converted Mesh to Grid (%1$s)"
+   "en": "Upload Converted Mesh to Grid (%1$s)",
+   "fr": "Envoyer le maillage converti sur la grille (%1$s)",
+   "ja": "変換済みメッシュをグリッドにアップロード (%1$s)"
   },
   {
    "key": "upload_btn_converting",
    "domain": "commerce",
    "kind": "string",
-   "en": "Converting Collada → glTF 2.0…"
+   "en": "Converting Collada → glTF 2.0…",
+   "fr": "Conversion Collada → glTF 2.0…",
+   "ja": "Collada → glTF 2.0 に変換中…"
   },
   {
    "key": "upload_btn_generic",
    "domain": "commerce",
    "kind": "string",
-   "en": "Upload %1$s to Grid (%2$s)"
+   "en": "Upload %1$s to Grid (%2$s)",
+   "fr": "Envoyer %1$s sur la grille (%2$s)",
+   "ja": "%1$s をグリッドにアップロード (%2$s)"
   },
   {
    "key": "upload_choose_file",
    "domain": "commerce",
    "kind": "string",
-   "en": "Choose %1$s File…"
+   "en": "Choose %1$s File…",
+   "fr": "Choisir un fichier %1$s…",
+   "ja": "%1$s ファイルを選択…"
   },
   {
    "key": "upload_cost_free",
    "domain": "commerce",
    "kind": "string",
-   "en": "Free"
+   "en": "Free",
+   "fr": "Gratuit",
+   "ja": "無料"
   },
   {
    "key": "upload_cost_linden",
@@ -3502,343 +4678,463 @@
    "variants": {
     "one": "L$%1$d",
     "other": "L$%1$d"
+   },
+   "fr": {
+    "one": "L$%1$d",
+    "other": "L$%1$d"
+   },
+   "ja": {
+    "one": "L$%1$d",
+    "other": "L$%1$d"
    }
   },
   {
    "key": "upload_folder_current",
    "domain": "commerce",
    "kind": "string",
-   "en": "Current Folder"
+   "en": "Current Folder",
+   "fr": "Dossier actuel",
+   "ja": "現在のフォルダ"
   },
   {
    "key": "upload_folder_default",
    "domain": "commerce",
    "kind": "string",
-   "en": "Default (%1$s)"
+   "en": "Default (%1$s)",
+   "fr": "Par défaut (%1$s)",
+   "ja": "デフォルト (%1$s)"
   },
   {
    "key": "upload_grid_no_cap",
    "domain": "commerce",
    "kind": "string",
-   "en": "Grid asset upload unavailable in this region"
+   "en": "Grid asset upload unavailable in this region",
+   "fr": "Envoi d\\'actifs indisponible dans cette région",
+   "ja": "このリージョンではアセットのアップロードが利用できません"
   },
   {
    "key": "upload_grid_offline",
    "domain": "commerce",
    "kind": "string",
-   "en": "Not connected to a grid — you can still convert .dae → glTF 2.0 and save .glb locally."
+   "en": "Not connected to a grid — you can still convert .dae → glTF 2.0 and save .glb locally.",
+   "fr": "Non connecté à une grille — vous pouvez toujours convertir .dae → glTF 2.0 et enregistrer .glb localement.",
+   "ja": "グリッド未接続 — .dae → glTF 2.0 の変換と .glb のローカル保存は引き続き利用できます。"
   },
   {
    "key": "upload_grid_ready",
    "domain": "commerce",
    "kind": "string",
-   "en": "Grid Ready · Upload active · Target: %1$s"
+   "en": "Grid Ready · Upload active · Target: %1$s",
+   "fr": "Grille prête · Envoi actif · Cible : %1$s",
+   "ja": "グリッド準備完了 · アップロード有効 · 保存先: %1$s"
   },
   {
    "key": "upload_panel_subtitle",
    "domain": "commerce",
    "kind": "string",
-   "en": "Meshes (.dae → glTF 2.0), Images, Animations, Sounds, Materials & Scripts"
+   "en": "Meshes (.dae → glTF 2.0), Images, Animations, Sounds, Materials & Scripts",
+   "fr": "Maillages (.dae → glTF 2.0), images, animations, sons, matériaux et scripts",
+   "ja": "メッシュ (.dae → glTF 2.0)、画像、アニメーション、サウンド、マテリアル、スクリプト"
   },
   {
    "key": "upload_panel_title",
    "domain": "commerce",
    "kind": "string",
-   "en": "Local Asset Upload Studio"
+   "en": "Local Asset Upload Studio",
+   "fr": "Studio d\\'envoi d\\'actifs locaux",
+   "ja": "ローカルアセットアップロードスタジオ"
   },
   {
    "key": "upload_perm_copy",
    "domain": "commerce",
    "kind": "string",
-   "en": "Copy"
+   "en": "Copy",
+   "fr": "Copier",
+   "ja": "コピー"
   },
   {
    "key": "upload_perm_modify",
    "domain": "commerce",
    "kind": "string",
-   "en": "Modify"
+   "en": "Modify",
+   "fr": "Modifier",
+   "ja": "修正"
   },
   {
    "key": "upload_perm_transfer",
    "domain": "commerce",
    "kind": "string",
-   "en": "Transfer"
+   "en": "Transfer",
+   "fr": "Transférer",
+   "ja": "譲渡"
   },
   {
    "key": "upload_progress_label",
    "domain": "commerce",
    "kind": "string",
-   "en": "Uploading %1$s to grid…"
+   "en": "Uploading %1$s to grid…",
+   "fr": "Envoi de %1$s vers la grille…",
+   "ja": "%1$s をグリッドにアップロード中…"
   },
   {
    "key": "upload_section_details",
    "domain": "commerce",
    "kind": "string",
-   "en": "3. Inventory Details & Permissions"
+   "en": "3. Inventory Details & Permissions",
+   "fr": "3. Détails d\\'inventaire et permissions",
+   "ja": "3. インベントリ詳細と権限"
   },
   {
    "key": "upload_selected_file",
    "domain": "commerce",
    "kind": "string",
-   "en": "Selected: %1$s"
+   "en": "Selected: %1$s",
+   "fr": "Sélectionné : %1$s",
+   "ja": "選択済み: %1$s"
   },
   {
    "key": "world_area_search_avatars",
    "domain": "world",
    "kind": "string",
-   "en": "Avatars"
+   "en": "Avatars",
+   "fr": "Avatars",
+   "ja": "アバター"
   },
   {
    "key": "world_area_search_hover_text",
    "domain": "world",
    "kind": "string",
-   "en": "Hover Text"
+   "en": "Hover Text",
+   "fr": "Texte flottant",
+   "ja": "ホバーテキスト"
   },
   {
    "key": "world_area_search_lights",
    "domain": "world",
    "kind": "string",
-   "en": "Lights"
+   "en": "Lights",
+   "fr": "Lumières",
+   "ja": "ライト"
   },
   {
    "key": "world_area_search_no_matching_objects_or_residents",
    "domain": "world",
    "kind": "string",
-   "en": "No matching objects or residents nearby."
+   "en": "No matching objects or residents nearby.",
+   "fr": "Aucun objet ou résident correspondant à proximité.",
+   "ja": "周辺に一致するオブジェクトや住人はありません。"
   },
   {
    "key": "world_area_search_objects",
    "domain": "world",
    "kind": "string",
-   "en": "Objects"
+   "en": "Objects",
+   "fr": "Objets",
+   "ja": "オブジェクト"
   },
   {
    "key": "world_area_search_scripted",
    "domain": "world",
    "kind": "string",
-   "en": "Scripted"
+   "en": "Scripted",
+   "fr": "Scriptés",
+   "ja": "スクリプト付き"
   },
   {
    "key": "world_area_search_search_name_hover_text_owner",
    "domain": "world",
    "kind": "string",
-   "en": "Search name, hover text, owner, UUID…"
+   "en": "Search name, hover text, owner, UUID…",
+   "fr": "Rechercher nom, texte flottant, propriétaire, UUID…",
+   "ja": "名前、ホバーテキスト、所有者、UUID を検索…"
   },
   {
    "key": "world_area_search_search_nearby_objects_avatars",
    "domain": "world",
    "kind": "string",
-   "en": "Search nearby objects & avatars"
+   "en": "Search nearby objects & avatars",
+   "fr": "Rechercher les objets et avatars à proximité",
+   "ja": "周辺のオブジェクトとアバターを検索"
   },
   {
    "key": "world_build_studio_all_faces",
    "domain": "world",
    "kind": "string",
-   "en": "All Faces"
+   "en": "All Faces",
+   "fr": "Toutes les faces",
+   "ja": "すべての面"
   },
   {
    "key": "world_build_studio_apply_position_size",
    "domain": "world",
    "kind": "string",
-   "en": "Apply Position & Size"
+   "en": "Apply Position & Size",
+   "fr": "Appliquer position et taille",
+   "ja": "位置とサイズを適用"
   },
   {
    "key": "world_build_studio_apply_shape_parameters",
    "domain": "world",
    "kind": "string",
-   "en": "Apply Shape Parameters"
+   "en": "Apply Shape Parameters",
+   "fr": "Appliquer les paramètres de forme",
+   "ja": "形状パラメーターを適用"
   },
   {
    "key": "world_build_studio_apply_texture_color",
    "domain": "world",
    "kind": "string",
-   "en": "Apply Texture & Color"
+   "en": "Apply Texture & Color",
+   "fr": "Appliquer texture et couleur",
+   "ja": "テクスチャと色を適用"
   },
   {
    "key": "world_build_studio_blank",
    "domain": "world",
    "kind": "string",
-   "en": "Blank"
+   "en": "Blank",
+   "fr": "Vierge",
+   "ja": "無地"
   },
   {
    "key": "world_build_studio_close",
    "domain": "world",
    "kind": "string",
-   "en": "Close"
+   "en": "Close",
+   "fr": "Fermer",
+   "ja": "閉じる"
   },
   {
    "key": "world_build_studio_description",
    "domain": "world",
    "kind": "string",
-   "en": "Description"
+   "en": "Description",
+   "fr": "Description",
+   "ja": "説明"
   },
   {
    "key": "world_build_studio_edit",
    "domain": "world",
    "kind": "string",
-   "en": "Edit"
+   "en": "Edit",
+   "fr": "Modifier",
+   "ja": "編集"
   },
   {
    "key": "world_build_studio_f",
    "domain": "world",
    "kind": "string",
-   "en": "F%1$s"
+   "en": "F%1$s",
+   "fr": "F%1$s",
+   "ja": "面%1$s"
   },
   {
    "key": "world_build_studio_loading_object_contents_from_simulator",
    "domain": "world",
    "kind": "string",
-   "en": "Loading object contents from simulator…"
+   "en": "Loading object contents from simulator…",
+   "fr": "Chargement du contenu de l\\'objet depuis le simulateur…",
+   "ja": "シミュレーターからオブジェクトの内容を読み込み中…"
   },
   {
    "key": "world_build_studio_name",
    "domain": "world",
    "kind": "string",
-   "en": "Name"
+   "en": "Name",
+   "fr": "Nom",
+   "ja": "名前"
   },
   {
    "key": "world_build_studio_object_contains_no_items",
    "domain": "world",
    "kind": "string",
-   "en": "Object contains no items."
+   "en": "Object contains no items.",
+   "fr": "L\\'objet ne contient aucun élément.",
+   "ja": "オブジェクトにアイテムは入っていません。"
   },
   {
    "key": "world_build_studio_price_l",
    "domain": "world",
    "kind": "string",
-   "en": "Price (L$)"
+   "en": "Price (L$)",
+   "fr": "Prix (L$)",
+   "ja": "価格 (L$)"
   },
   {
    "key": "world_build_studio_read",
    "domain": "world",
    "kind": "string",
-   "en": "Read"
+   "en": "Read",
+   "fr": "Lire",
+   "ja": "読む"
   },
   {
    "key": "world_build_studio_repeat_u",
    "domain": "world",
    "kind": "string",
-   "en": "Repeat U"
+   "en": "Repeat U",
+   "fr": "Répétition U",
+   "ja": "リピート U"
   },
   {
    "key": "world_build_studio_repeat_v",
    "domain": "world",
    "kind": "string",
-   "en": "Repeat V"
+   "en": "Repeat V",
+   "fr": "Répétition V",
+   "ja": "リピート V"
   },
   {
    "key": "world_build_studio_set_sale",
    "domain": "world",
    "kind": "string",
-   "en": "Set Sale"
+   "en": "Set Sale",
+   "fr": "Définir la vente",
+   "ja": "販売を設定"
   },
   {
    "key": "world_build_studio_size_x",
    "domain": "world",
    "kind": "string",
-   "en": "Size X"
+   "en": "Size X",
+   "fr": "Taille X",
+   "ja": "サイズ X"
   },
   {
    "key": "world_build_studio_size_y",
    "domain": "world",
    "kind": "string",
-   "en": "Size Y"
+   "en": "Size Y",
+   "fr": "Taille Y",
+   "ja": "サイズ Y"
   },
   {
    "key": "world_build_studio_size_z",
    "domain": "world",
    "kind": "string",
-   "en": "Size Z"
+   "en": "Size Z",
+   "fr": "Taille Z",
+   "ja": "サイズ Z"
   },
   {
    "key": "world_build_studio_texture_uuid",
    "domain": "world",
    "kind": "string",
-   "en": "Texture UUID"
+   "en": "Texture UUID",
+   "fr": "UUID de texture",
+   "ja": "テクスチャ UUID"
   },
   {
    "key": "world_build_studio_update_name_description",
    "domain": "world",
    "kind": "string",
-   "en": "Update Name & Description"
+   "en": "Update Name & Description",
+   "fr": "Mettre à jour nom et description",
+   "ja": "名前と説明を更新"
   },
   {
    "key": "world_eep_editor_4_phase_day_cycle",
    "domain": "world",
    "kind": "string",
-   "en": "4-Phase Day Cycle"
+   "en": "4-Phase Day Cycle",
+   "fr": "Cycle diurne 4 phases",
+   "ja": "4 段階デイサイクル"
   },
   {
    "key": "world_eep_editor_eep_environment_studio",
    "domain": "world",
    "kind": "string",
-   "en": "EEP Environment Studio"
+   "en": "EEP Environment Studio",
+   "fr": "Studio d\\'environnement EEP",
+   "ja": "EEP 環境スタジオ"
   },
   {
    "key": "world_eep_editor_fixed_sky_water",
    "domain": "world",
    "kind": "string",
-   "en": "Fixed Sky + Water"
+   "en": "Fixed Sky + Water",
+   "fr": "Ciel + eau fixes",
+   "ja": "固定の空＋水"
   },
   {
    "key": "world_eep_editor_revert",
    "domain": "world",
    "kind": "string",
-   "en": "Revert"
+   "en": "Revert",
+   "fr": "Rétablir",
+   "ja": "元に戻す"
   },
   {
    "key": "world_eep_editor_save_to_inventory_settings_folder",
    "domain": "world",
    "kind": "string",
-   "en": "Save to Inventory Settings Folder"
+   "en": "Save to Inventory Settings Folder",
+   "fr": "Enregistrer dans le dossier Paramètres de l\\'inventaire",
+   "ja": "インベントリの「設定」フォルダに保存"
   },
   {
    "key": "world_eep_editor_settings_asset_name",
    "domain": "world",
    "kind": "string",
-   "en": "Settings Asset Name"
+   "en": "Settings Asset Name",
+   "fr": "Nom de l\\'actif de paramètres",
+   "ja": "設定アセット名"
   },
   {
    "key": "world_gesture_activate_cd",
    "domain": "world",
    "kind": "string",
-   "en": "Activate %1$s"
+   "en": "Activate %1$s",
+   "fr": "Activer %1$s",
+   "ja": "%1$s を有効化"
   },
   {
    "key": "world_gesture_deactivate_cd",
    "domain": "world",
    "kind": "string",
-   "en": "Deactivate %1$s"
+   "en": "Deactivate %1$s",
+   "fr": "Désactiver %1$s",
+   "ja": "%1$s を無効化"
   },
   {
    "key": "world_gesture_fallback_name",
    "domain": "world",
    "kind": "string",
-   "en": "Gesture %1$s"
+   "en": "Gesture %1$s",
+   "fr": "Geste %1$s",
+   "ja": "ジェスチャー %1$s"
   },
   {
    "key": "world_gesture_loading_asset",
    "domain": "world",
    "kind": "string",
-   "en": "loading asset…"
+   "en": "loading asset…",
+   "fr": "chargement de l\\'actif…",
+   "ja": "アセットを読み込み中…"
   },
   {
    "key": "world_gesture_play_cd",
    "domain": "world",
    "kind": "string",
-   "en": "Play %1$s"
+   "en": "Play %1$s",
+   "fr": "Jouer %1$s",
+   "ja": "%1$s を再生"
   },
   {
    "key": "world_gesture_status_active",
    "domain": "world",
    "kind": "string",
-   "en": "Active"
+   "en": "Active",
+   "fr": "Actif",
+   "ja": "有効"
   },
   {
    "key": "world_gesture_status_inactive",
    "domain": "world",
    "kind": "string",
-   "en": "Inactive gesture"
+   "en": "Inactive gesture",
+   "fr": "Geste inactif",
+   "ja": "無効なジェスチャー"
   },
   {
    "key": "world_gesture_step_count",
@@ -3847,13 +5143,23 @@
    "variants": {
     "one": "%1$d step",
     "other": "%1$d steps"
+   },
+   "fr": {
+    "one": "%1$d étape",
+    "other": "%1$d étapes"
+   },
+   "ja": {
+    "one": "%1$d ステップ",
+    "other": "%1$d ステップ"
    }
   },
   {
    "key": "world_gesture_trigger_prefix",
    "domain": "world",
    "kind": "string",
-   "en": "Trigger: %1$s"
+   "en": "Trigger: %1$s",
+   "fr": "Déclencheur : %1$s",
+   "ja": "トリガー: %1$s"
   },
   {
    "key": "world_gestures_active_section",
@@ -3862,6 +5168,14 @@
    "variants": {
     "one": "Active Gestures (%1$d)",
     "other": "Active Gestures (%1$d)"
+   },
+   "fr": {
+    "one": "Gestes actifs (%1$d)",
+    "other": "Gestes actifs (%1$d)"
+   },
+   "ja": {
+    "one": "有効なジェスチャー (%1$d)",
+    "other": "有効なジェスチャー (%1$d)"
    }
   },
   {
@@ -3871,19 +5185,31 @@
    "variants": {
     "one": "%1$d active · tap play to use a gesture in-world",
     "other": "%1$d active · tap play to use a gesture in-world"
+   },
+   "fr": {
+    "one": "%1$d actif · appuyez sur Lire pour utiliser un geste en monde",
+    "other": "%1$d actifs · appuyez sur Lire pour utiliser un geste en monde"
+   },
+   "ja": {
+    "one": "%1$d 件有効 · 再生をタップしてワールド内で使用",
+    "other": "%1$d 件有効 · 再生をタップしてワールド内で使用"
    }
   },
   {
    "key": "world_gestures_empty_active",
    "domain": "world",
    "kind": "string",
-   "en": "No active gestures yet. Activate one from your inventory below."
+   "en": "No active gestures yet. Activate one from your inventory below.",
+   "fr": "Aucun geste actif pour le moment. Activez-en un depuis votre inventaire ci-dessous.",
+   "ja": "有効なジェスチャーはまだありません。下のインベントリから有効化してください。"
   },
   {
    "key": "world_gestures_empty_inventory",
    "domain": "world",
    "kind": "string",
-   "en": "Open your Gestures folder in Inventory if your gestures have not loaded yet."
+   "en": "Open your Gestures folder in Inventory if your gestures have not loaded yet.",
+   "fr": "Ouvrez votre dossier Gestes dans l\\'inventaire si vos gestes ne sont pas encore chargés.",
+   "ja": "ジェスチャーがまだ読み込まれていない場合は、インベントリの「ジェスチャー」フォルダを開いてください。"
   },
   {
    "key": "world_gestures_inventory_section",
@@ -3892,631 +5218,847 @@
    "variants": {
     "one": "Inventory Gestures (%1$d)",
     "other": "Inventory Gestures (%1$d)"
+   },
+   "fr": {
+    "one": "Gestes de l\\'inventaire (%1$d)",
+    "other": "Gestes de l\\'inventaire (%1$d)"
+   },
+   "ja": {
+    "one": "インベントリのジェスチャー (%1$d)",
+    "other": "インベントリのジェスチャー (%1$d)"
    }
   },
   {
    "key": "world_gestures_no_active_gestures_yet_activate",
    "domain": "world",
    "kind": "string",
-   "en": "No active gestures yet. Activate a gesture from your inventory below."
+   "en": "No active gestures yet. Activate a gesture from your inventory below.",
+   "fr": "Aucun geste actif pour le moment. Activez un geste depuis votre inventaire ci-dessous.",
+   "ja": "有効なジェスチャーはまだありません。下のインベントリからジェスチャーを有効化してください。"
   },
   {
    "key": "world_gestures_open_your_gestures_folder_in",
    "domain": "world",
    "kind": "string",
-   "en": "Open your Gestures folder in Inventory if your gestures have not loaded yet."
+   "en": "Open your Gestures folder in Inventory if your gestures have not loaded yet.",
+   "fr": "Ouvrez votre dossier Gestes dans l\\'inventaire si vos gestes ne sont pas encore chargés.",
+   "ja": "ジェスチャーがまだ読み込まれていない場合は、インベントリの「ジェスチャー」フォルダを開いてください。"
   },
   {
    "key": "world_gestures_title",
    "domain": "world",
    "kind": "string",
-   "en": "Gestures"
+   "en": "Gestures",
+   "fr": "Gestes",
+   "ja": "ジェスチャー"
   },
   {
    "key": "world_lsl_script_editor_reset",
    "domain": "world",
    "kind": "string",
-   "en": "Reset"
+   "en": "Reset",
+   "fr": "Réinitialiser",
+   "ja": "リセット"
   },
   {
    "key": "world_map_back",
    "domain": "world",
    "kind": "string",
-   "en": "Back"
+   "en": "Back",
+   "fr": "Préc.",
+   "ja": "戻る"
   },
   {
    "key": "world_map_bookmark",
    "domain": "world",
    "kind": "string",
-   "en": "Bookmark"
+   "en": "Bookmark",
+   "fr": "Favori",
+   "ja": "ブックマーク"
   },
   {
    "key": "world_map_fwd",
    "domain": "world",
    "kind": "string",
-   "en": "Fwd"
+   "en": "Fwd",
+   "fr": "Suiv.",
+   "ja": "進む"
   },
   {
    "key": "world_map_go",
    "domain": "world",
    "kind": "string",
-   "en": "Go"
+   "en": "Go",
+   "fr": "Aller",
+   "ja": "移動"
   },
   {
    "key": "world_map_offline_water",
    "domain": "world",
    "kind": "string",
-   "en": "Offline / Water"
+   "en": "Offline / Water",
+   "fr": "Hors ligne / Eau",
+   "ja": "オフライン / 水域"
   },
   {
    "key": "world_map_region_128_128_30_or",
    "domain": "world",
    "kind": "string",
-   "en": "Region/128/128/30 or secondlife://…"
+   "en": "Region/128/128/30 or secondlife://…",
+   "fr": "Région/128/128/30 ou secondlife://…",
+   "ja": "Region/128/128/30 または secondlife://…"
   },
   {
    "key": "world_map_set_home",
    "domain": "world",
    "kind": "string",
-   "en": "Set Home"
+   "en": "Set Home",
+   "fr": "Définir domicile",
+   "ja": "ホームに設定"
   },
   {
    "key": "world_map_teleport_home",
    "domain": "world",
    "kind": "string",
-   "en": "Teleport Home"
+   "en": "Teleport Home",
+   "fr": "Téléporter au domicile",
+   "ja": "ホームへテレポート"
   },
   {
    "key": "world_map_teleport_to",
    "domain": "world",
    "kind": "string",
-   "en": "Teleport to %1$s"
+   "en": "Teleport to %1$s",
+   "fr": "Téléporter vers %1$s",
+   "ja": "%1$s へテレポート"
   },
   {
    "key": "world_map_teleport_to_region_or_slurl",
    "domain": "world",
    "kind": "string",
-   "en": "Teleport to region or SLurl"
+   "en": "Teleport to region or SLurl",
+   "fr": "Téléporter vers une région ou SLurl",
+   "ja": "リージョンまたは SLurl へテレポート"
   },
   {
    "key": "world_phototools_force_sky_aurora_preview",
    "domain": "world",
    "kind": "string",
-   "en": "Force Sky Aurora Preview"
+   "en": "Force Sky Aurora Preview",
+   "fr": "Forcer l\\'aperçu d\\'aurore céleste",
+   "ja": "空のオーロラプレビューを強制"
   },
   {
    "key": "world_phototools_gles_notice",
    "domain": "world",
    "kind": "string",
-   "en": "OpenGL ES active: Filament PBR bokeh, bloom, and advanced color grading are reduced or unavailable."
+   "en": "OpenGL ES active: Filament PBR bokeh, bloom, and advanced color grading are reduced or unavailable.",
+   "fr": "OpenGL ES actif : le bokeh PBR Filament, le bloom et l\\'étalonnage colorimétrique avancé sont réduits ou indisponibles.",
+   "ja": "OpenGL ES が有効です: Filament PBR のボケ、ブルーム、高度なカラーグレーディングは制限されるか利用できません。"
   },
   {
    "key": "world_phototools_tone",
    "domain": "world",
    "kind": "string",
-   "en": "Tone: %1$s"
+   "en": "Tone: %1$s",
+   "fr": "Ton : %1$s",
+   "ja": "トーン: %1$s"
   },
   {
    "key": "world_poser_save",
    "domain": "world",
    "kind": "string",
-   "en": "Save"
+   "en": "Save",
+   "fr": "Enregistrer",
+   "ja": "保存"
   },
   {
    "key": "world_poser_save_pose_name",
    "domain": "world",
    "kind": "string",
-   "en": "Save Pose Name"
+   "en": "Save Pose Name",
+   "fr": "Nom de la pose à enregistrer",
+   "ja": "保存するポーズ名"
   },
   {
    "key": "world_quick_prefs_hover_height",
    "domain": "world",
    "kind": "string",
-   "en": "Hover Height · %1$s"
+   "en": "Hover Height · %1$s",
+   "fr": "Hauteur de flottement · %1$s",
+   "ja": "ホバー高さ · %1$s"
   },
   {
    "key": "world_quick_prefs_reset_0_00m",
    "domain": "world",
    "kind": "string",
-   "en": "Reset 0.00m"
+   "en": "Reset 0.00m",
+   "fr": "Réinit. 0,00 m",
+   "ja": "0.00m にリセット"
   },
   {
    "key": "world_sound_active_nearby_sound_sources",
    "domain": "world",
    "kind": "string",
-   "en": "Active Nearby Sound Sources"
+   "en": "Active Nearby Sound Sources",
+   "fr": "Sources sonores actives à proximité",
+   "ja": "周辺のアクティブな音源"
   },
   {
    "key": "world_sound_clear_sounds",
    "domain": "world",
    "kind": "string",
-   "en": "Clear Sounds"
+   "en": "Clear Sounds",
+   "fr": "Effacer les sons",
+   "ja": "サウンドをクリア"
   },
   {
    "key": "world_sound_clear_streams",
    "domain": "world",
    "kind": "string",
-   "en": "Clear Streams"
+   "en": "Clear Streams",
+   "fr": "Effacer les flux",
+   "ja": "ストリームをクリア"
   },
   {
    "key": "world_sound_close_player",
    "domain": "world",
    "kind": "string",
-   "en": "Close Player"
+   "en": "Close Player",
+   "fr": "Fermer le lecteur",
+   "ja": "プレイヤーを閉じる"
   },
   {
    "key": "world_sound_custom_stream_url_override_optional",
    "domain": "world",
    "kind": "string",
-   "en": "Custom stream URL override (optional)"
+   "en": "Custom stream URL override (optional)",
+   "fr": "Remplacement d\\'URL de flux personnalisée (facultatif)",
+   "ja": "カスタムストリーム URL 上書き (任意)"
   },
   {
    "key": "world_sound_enter_an_http_or_https",
    "domain": "world",
    "kind": "string",
-   "en": "Enter an http:// or https:// stream URL."
+   "en": "Enter an http:// or https:// stream URL.",
+   "fr": "Saisissez une URL de flux http:// ou https://.",
+   "ja": "http:// または https:// のストリーム URL を入力してください。"
   },
   {
    "key": "world_sound_https_stream_example_com_listen",
    "domain": "world",
    "kind": "string",
-   "en": "https://stream.example.com/listen.pls"
+   "en": "https://stream.example.com/listen.pls",
+   "fr": "https://stream.example.com/listen.pls",
+   "ja": "https://stream.example.com/listen.pls"
   },
   {
    "key": "world_sound_local_sounds",
    "domain": "world",
    "kind": "string",
-   "en": "Local Sounds: %1$s / %2$s"
+   "en": "Local Sounds: %1$s / %2$s",
+   "fr": "Sons locaux : %1$s / %2$s",
+   "ja": "ローカルサウンド: %1$s / %2$s"
   },
   {
    "key": "world_sound_open_externally",
    "domain": "world",
    "kind": "string",
-   "en": "Open Externally"
+   "en": "Open Externally",
+   "fr": "Ouvrir en externe",
+   "ja": "外部アプリで開く"
   },
   {
    "key": "world_sound_play_stream",
    "domain": "world",
    "kind": "string",
-   "en": "Play Stream"
+   "en": "Play Stream",
+   "fr": "Lire le flux",
+   "ja": "ストリームを再生"
   },
   {
    "key": "world_sound_stream_status",
    "domain": "world",
    "kind": "string",
-   "en": "Stream status: %1$s"
+   "en": "Stream status: %1$s",
+   "fr": "État du flux : %1$s",
+   "ja": "ストリーム状態: %1$s"
   },
   {
    "key": "world_sound_streaming_media",
    "domain": "world",
    "kind": "string",
-   "en": "Streaming Media: %1$s / %2$s"
+   "en": "Streaming Media: %1$s / %2$s",
+   "fr": "Média en continu : %1$s / %2$s",
+   "ja": "ストリーミングメディア: %1$s / %2$s"
   },
   {
    "key": "world_sound_this_parcel_has_no_media",
    "domain": "world",
    "kind": "string",
-   "en": "This parcel has no media stream."
+   "en": "This parcel has no media stream.",
+   "fr": "Cette parcelle n\\'a aucun flux média.",
+   "ja": "この区画にはメディアストリームがありません。"
   },
   {
    "key": "world_sound_use_parcel_stream",
    "domain": "world",
    "kind": "string",
-   "en": "Use Parcel Stream"
+   "en": "Use Parcel Stream",
+   "fr": "Utiliser le flux de la parcelle",
+   "ja": "区画のストリームを使用"
   },
   {
    "key": "world_sound_watch_in_app",
    "domain": "world",
    "kind": "string",
-   "en": "Watch In-App"
+   "en": "Watch In-App",
+   "fr": "Regarder dans l\\'app",
+   "ja": "アプリ内で視聴"
   },
   {
    "key": "world_world_action_beacon",
    "domain": "world",
    "kind": "string",
-   "en": "Beacon"
+   "en": "Beacon",
+   "fr": "Balise",
+   "ja": "ビーコン"
   },
   {
    "key": "world_world_action_creator_profile",
    "domain": "world",
    "kind": "string",
-   "en": "Creator Profile"
+   "en": "Creator Profile",
+   "fr": "Profil du créateur",
+   "ja": "作成者のプロフィール"
   },
   {
    "key": "world_world_action_object_name",
    "domain": "world",
    "kind": "string",
-   "en": "Object Name"
+   "en": "Object Name",
+   "fr": "Nom de l\\'objet",
+   "ja": "オブジェクト名"
   },
   {
    "key": "world_world_action_owner_profile",
    "domain": "world",
    "kind": "string",
-   "en": "Owner Profile"
+   "en": "Owner Profile",
+   "fr": "Profil du propriétaire",
+   "ja": "所有者のプロフィール"
   },
   {
    "key": "world_world_action_save_info",
    "domain": "world",
    "kind": "string",
-   "en": "Save Info"
+   "en": "Save Info",
+   "fr": "Enregistrer les infos",
+   "ja": "情報を保存"
   },
   {
    "key": "world_world_action_stand",
    "domain": "world",
    "kind": "string",
-   "en": "Stand"
+   "en": "Stand",
+   "fr": "Se lever",
+   "ja": "立つ"
   },
   {
    "key": "world_world_action_uuid",
    "domain": "world",
    "kind": "string",
-   "en": "UUID: %1$s"
+   "en": "UUID: %1$s",
+   "fr": "UUID : %1$s",
+   "ja": "UUID: %1$s"
   },
   {
    "key": "world_world_adjust_hud",
    "domain": "world",
    "kind": "string",
-   "en": "Adjust HUD"
+   "en": "Adjust HUD",
+   "fr": "Ajuster le HUD",
+   "ja": "HUD を調整"
   },
   {
    "key": "world_world_adjusting",
    "domain": "world",
    "kind": "string",
-   "en": "Adjusting %1$s"
+   "en": "Adjusting %1$s",
+   "fr": "Ajustement de %1$s",
+   "ja": "%1$s を調整中"
   },
   {
    "key": "world_world_ao_add_animation",
    "domain": "world",
    "kind": "string",
-   "en": "Add %1$s Animation"
+   "en": "Add %1$s Animation",
+   "fr": "Ajouter une animation %1$s",
+   "ja": "%1$s アニメーションを追加"
   },
   {
    "key": "world_world_ao_add_to",
    "domain": "world",
    "kind": "string",
-   "en": "Add to %1$s"
+   "en": "Add to %1$s",
+   "fr": "Ajouter à %1$s",
+   "ja": "%1$s に追加"
   },
   {
    "key": "world_world_ao_add_to_client_side_ao",
    "domain": "world",
    "kind": "string",
-   "en": "Add to Client-Side AO"
+   "en": "Add to Client-Side AO",
+   "fr": "Ajouter à l\\'AO client",
+   "ja": "クライアント側 AO に追加"
   },
   {
    "key": "world_world_ao_cancel",
    "domain": "world",
    "kind": "string",
-   "en": "Cancel"
+   "en": "Cancel",
+   "fr": "Annuler",
+   "ja": "キャンセル"
   },
   {
    "key": "world_world_ao_choose_which_locomotion_slot_this",
    "domain": "world",
    "kind": "string",
-   "en": "Choose which locomotion slot this animation overrides:"
+   "en": "Choose which locomotion slot this animation overrides:",
+   "fr": "Choisissez quel emplacement de locomotion cette animation remplace :",
+   "ja": "このアニメーションを割り当てる移動スロットを選択してください:"
   },
   {
    "key": "world_world_ao_create",
    "domain": "world",
    "kind": "string",
-   "en": "Create"
+   "en": "Create",
+   "fr": "Créer",
+   "ja": "作成"
   },
   {
    "key": "world_world_ao_done",
    "domain": "world",
    "kind": "string",
-   "en": "Done"
+   "en": "Done",
+   "fr": "Terminé",
+   "ja": "完了"
   },
   {
    "key": "world_world_ao_e_g_formal_club_casual",
    "domain": "world",
    "kind": "string",
-   "en": "e.g. Formal, Club, Casual"
+   "en": "e.g. Formal, Club, Casual",
+   "fr": "ex. Formel, Club, Décontracté",
+   "ja": "例: フォーマル、クラブ、カジュアル"
   },
   {
    "key": "world_world_ao_filter_animations",
    "domain": "world",
    "kind": "string",
-   "en": "Filter animations"
+   "en": "Filter animations",
+   "fr": "Filtrer les animations",
+   "ja": "アニメーションを絞り込み"
   },
   {
    "key": "world_world_ao_load_animations_folder",
    "domain": "world",
    "kind": "string",
-   "en": "Load Animations Folder"
+   "en": "Load Animations Folder",
+   "fr": "Charger le dossier Animations",
+   "ja": "アニメーションフォルダを読み込む"
   },
   {
    "key": "world_world_ao_loading_animations_folder",
    "domain": "world",
    "kind": "string",
-   "en": "Loading Animations folder…"
+   "en": "Loading Animations folder…",
+   "fr": "Chargement du dossier Animations…",
+   "ja": "アニメーションフォルダを読み込み中…"
   },
   {
    "key": "world_world_ao_new_ao_set",
    "domain": "world",
    "kind": "string",
-   "en": "New AO Set"
+   "en": "New AO Set",
+   "fr": "Nouveau jeu d\\'AO",
+   "ja": "新規 AO セット"
   },
   {
    "key": "world_world_ao_no_animation_assigned_yet_tap",
    "domain": "world",
    "kind": "string",
-   "en": "No %1$s animation assigned yet. Tap \\\"Add Animation\\\" or pick any Animation in Inventory."
+   "en": "No %1$s animation assigned yet. Tap \\\"Add Animation\\\" or pick any Animation in Inventory.",
+   "fr": "Aucune animation %1$s assignée. Appuyez sur « Ajouter une animation » ou choisissez une animation dans l\\'inventaire.",
+   "ja": "%1$s アニメーションがまだ割り当てられていません。「アニメーションを追加」を押すか、インベントリから選んでください。"
   },
   {
    "key": "world_world_ao_no_loaded_animations_found_browse",
    "domain": "world",
    "kind": "string",
-   "en": "No loaded animations found. Browse your Animations folder in Inventory or load it now."
+   "en": "No loaded animations found. Browse your Animations folder in Inventory or load it now.",
+   "fr": "Aucune animation chargée trouvée. Parcourez votre dossier Animations dans l\\'inventaire ou chargez-le maintenant.",
+   "ja": "読み込み済みのアニメーションが見つかりません。インベントリの「アニメーション」フォルダを開くか今すぐ読み込んでください。"
   },
   {
    "key": "world_world_ao_playing_now",
    "domain": "world",
    "kind": "string",
-   "en": "Playing now"
+   "en": "Playing now",
+   "fr": "En lecture",
+   "ja": "再生中"
   },
   {
    "key": "world_world_ao_set_name",
    "domain": "world",
    "kind": "string",
-   "en": "Set name"
+   "en": "Set name",
+   "fr": "Nom du jeu",
+   "ja": "セット名"
   },
   {
    "key": "world_world_avatars_particles",
    "domain": "world",
    "kind": "string",
-   "en": "%1$s avatars%2$s%3$s%4$s · %5$s%6$s"
+   "en": "%1$s avatars%2$s%3$s%4$s · %5$s%6$s",
+   "fr": "%1$s avatars%2$s%3$s%4$s · %5$s%6$s",
+   "ja": "%1$s アバター%2$s%3$s%4$s · %5$s%6$s"
   },
   {
    "key": "world_world_cam",
    "domain": "world",
    "kind": "string",
-   "en": "Cam"
+   "en": "Cam",
+   "fr": "Cam",
+   "ja": "カメラ"
   },
   {
    "key": "world_world_capturing_360_panorama",
    "domain": "world",
    "kind": "string",
-   "en": "Capturing 360° Panorama"
+   "en": "Capturing 360° Panorama",
+   "fr": "Capture du panorama 360°",
+   "ja": "360° パノラマを撮影中"
   },
   {
    "key": "world_world_chat_bar_full_chat",
    "domain": "world",
    "kind": "string",
-   "en": "Full Chat"
+   "en": "Full Chat",
+   "fr": "Chat complet",
+   "ja": "フルチャット"
   },
   {
    "key": "world_world_chat_bar_local_chat",
    "domain": "world",
    "kind": "string",
-   "en": "Local Chat"
+   "en": "Local Chat",
+   "fr": "Chat local",
+   "ja": "ローカルチャット"
   },
   {
    "key": "world_world_chat_bar_no_nearby_chat_yet",
    "domain": "world",
    "kind": "string",
-   "en": "No nearby chat yet."
+   "en": "No nearby chat yet.",
+   "fr": "Aucun chat à proximité pour le moment.",
+   "ja": "周辺のチャットはまだありません。"
   },
   {
    "key": "world_world_diagnostics_attachment_owner",
    "domain": "world",
    "kind": "string",
-   "en": "Attachment: %1$s · Owner: %2$s (#%3$s)"
+   "en": "Attachment: %1$s · Owner: %2$s (#%3$s)",
+   "fr": "Accessoire : %1$s · Propriétaire : %2$s (#%3$s)",
+   "ja": "アタッチメント: %1$s · 所有者: %2$s (#%3$s)"
   },
   {
    "key": "world_world_diagnostics_copy",
    "domain": "world",
    "kind": "string",
-   "en": "Copy"
+   "en": "Copy",
+   "fr": "Copier",
+   "ja": "コピー"
   },
   {
    "key": "world_world_diagnostics_distance_fill_camera_inside",
    "domain": "world",
    "kind": "string",
-   "en": "Distance: %1$s · Fill: %2$s · Camera Inside: %3$s"
+   "en": "Distance: %1$s · Fill: %2$s · Camera Inside: %3$s",
+   "fr": "Distance : %1$s · Rempl. : %2$s · Caméra dedans : %3$s",
+   "ja": "距離: %1$s · 占有率: %2$s · カメラ内部: %3$s"
   },
   {
    "key": "world_world_diagnostics_focus",
    "domain": "world",
    "kind": "string",
-   "en": "Focus"
+   "en": "Focus",
+   "fr": "Focaliser",
+   "ja": "フォーカス"
   },
   {
    "key": "world_world_diagnostics_full_3d_scene",
    "domain": "world",
    "kind": "string",
-   "en": "Full 3D Scene"
+   "en": "Full 3D Scene",
+   "fr": "Scène 3D complète",
+   "ja": "3D シーン全体"
   },
   {
    "key": "world_world_diagnostics_geometry_lod_skinning_asset",
    "domain": "world",
    "kind": "string",
-   "en": "Geometry: %1$s · LOD: %2$s · Skinning: %3$s · Asset: %4$s"
+   "en": "Geometry: %1$s · LOD: %2$s · Skinning: %3$s · Asset: %4$s",
+   "fr": "Géométrie : %1$s · LOD : %2$s · Skinning : %3$s · Actif : %4$s",
+   "ja": "ジオメトリ: %1$s · LOD: %2$s · スキニング: %3$s · アセット: %4$s"
   },
   {
    "key": "world_world_diagnostics_github",
    "domain": "world",
    "kind": "string",
-   "en": "GitHub"
+   "en": "GitHub",
+   "fr": "GitHub",
+   "ja": "GitHub"
   },
   {
    "key": "world_world_diagnostics_hover_text",
    "domain": "world",
    "kind": "string",
-   "en": "Hover Text: %1$s"
+   "en": "Hover Text: %1$s",
+   "fr": "Texte flottant : %1$s",
+   "ja": "ホバーテキスト: %1$s"
   },
   {
    "key": "world_world_diagnostics_inspect",
    "domain": "world",
    "kind": "string",
-   "en": "Inspect"
+   "en": "Inspect",
+   "fr": "Inspecter",
+   "ja": "検査"
   },
   {
    "key": "world_world_diagnostics_issue_summary_notes_optional",
    "domain": "world",
    "kind": "string",
-   "en": "Issue summary & notes (optional)"
+   "en": "Issue summary & notes (optional)",
+   "fr": "Résumé du problème et notes (facultatif)",
+   "ja": "問題の要約とメモ (任意)"
   },
   {
    "key": "world_world_diagnostics_live_snapshot",
    "domain": "world",
    "kind": "string",
-   "en": "Live Snapshot"
+   "en": "Live Snapshot",
+   "fr": "Instantané en direct",
+   "ja": "ライブスナップショット"
   },
   {
    "key": "world_world_diagnostics_localid_fullid",
    "domain": "world",
    "kind": "string",
-   "en": "localId=%1$s · fullId=%2$s · %3$s · %4$s"
+   "en": "localId=%1$s · fullId=%2$s · %3$s · %4$s",
+   "fr": "localId=%1$s · fullId=%2$s · %3$s · %4$s",
+   "ja": "localId=%1$s · fullId=%2$s · %3$s · %4$s"
   },
   {
    "key": "world_world_diagnostics_mesh_warning",
    "domain": "world",
    "kind": "string",
-   "en": "Mesh Warning: %1$s"
+   "en": "Mesh Warning: %1$s",
+   "fr": "Avertissement maillage : %1$s",
+   "ja": "メッシュ警告: %1$s"
   },
   {
    "key": "world_world_diagnostics_pipeline",
    "domain": "world",
    "kind": "string",
-   "en": "Pipeline · %1$s"
+   "en": "Pipeline · %1$s",
+   "fr": "Pipeline · %1$s",
+   "ja": "パイプライン · %1$s"
   },
   {
    "key": "world_world_diagnostics_pos_scale_radius",
    "domain": "world",
    "kind": "string",
-   "en": "Pos: (%1$s) · Scale: (%2$s) · Radius: %3$s"
+   "en": "Pos: (%1$s) · Scale: (%2$s) · Radius: %3$s",
+   "fr": "Pos : (%1$s) · Échelle : (%2$s) · Rayon : %3$s",
+   "ja": "位置: (%1$s) · スケール: (%2$s) · 半径: %3$s"
   },
   {
    "key": "world_world_diagnostics_rgba_fb_glow_bom",
    "domain": "world",
    "kind": "string",
-   "en": "RGBA (%1$s) · FB=%2$s · Glow=%3$s · BoM=%4$s"
+   "en": "RGBA (%1$s) · FB=%2$s · Glow=%3$s · BoM=%4$s",
+   "fr": "RGBA (%1$s) · FB=%2$s · Lueur=%3$s · BoM=%4$s",
+   "ja": "RGBA (%1$s) · FB=%2$s · グロー=%3$s · BoM=%4$s"
   },
   {
    "key": "world_world_diagnostics_save_md_jpg",
    "domain": "world",
    "kind": "string",
-   "en": "Save (.md + .jpg)"
+   "en": "Save (.md + .jpg)",
+   "fr": "Enregistrer (.md + .jpg)",
+   "ja": "保存 (.md + .jpg)"
   },
   {
    "key": "world_world_diagnostics_search_objects_shaders_labels",
    "domain": "world",
    "kind": "string",
-   "en": "Search objects, shaders, labels"
+   "en": "Search objects, shaders, labels",
+   "fr": "Rechercher objets, shaders, libellés",
+   "ja": "オブジェクト・シェーダー・ラベルを検索"
   },
   {
    "key": "world_world_diagnostics_send_3d_scene_snapshot_bug",
    "domain": "world",
    "kind": "string",
-   "en": "Send 3D Scene & Snapshot Bug Report"
+   "en": "Send 3D Scene & Snapshot Bug Report",
+   "fr": "Envoyer le rapport de scène 3D et d\\'instantané",
+   "ja": "3D シーン＆スナップショットのバグレポートを送信"
   },
   {
    "key": "world_world_diagnostics_sort",
    "domain": "world",
    "kind": "string",
-   "en": "Sort: %1$s"
+   "en": "Sort: %1$s",
+   "fr": "Trier : %1$s",
+   "ja": "並び替え: %1$s"
   },
   {
    "key": "world_world_diagnostics_tap_an_object_on_screen",
    "domain": "world",
    "kind": "string",
-   "en": "Tap an object on screen in Tap-to-Inspect mode, or choose Inspect on any object in the Objects tab."
+   "en": "Tap an object on screen in Tap-to-Inspect mode, or choose Inspect on any object in the Objects tab.",
+   "fr": "Appuyez sur un objet à l\\'écran en mode Toucher pour inspecter, ou choisissez Inspecter sur un objet dans l\\'onglet Objets.",
+   "ja": "タップ検査モードで画面上のオブジェクトをタップするか、「オブジェクト」タブで任意のオブジェクトの「検査」を選んでください。"
   },
   {
    "key": "world_world_diagnostics_tex_pbr_alpha",
    "domain": "world",
    "kind": "string",
-   "en": "Tex: %1$s (%2$s) · PBR Alpha=%3$s"
+   "en": "Tex: %1$s (%2$s) · PBR Alpha=%3$s",
+   "fr": "Tex : %1$s (%2$s) · Alpha PBR=%3$s",
+   "ja": "テクスチャ: %1$s (%2$s) · PBR アルファ=%3$s"
   },
   {
    "key": "world_world_down",
    "domain": "world",
    "kind": "string",
-   "en": "Down"
+   "en": "Down",
+   "fr": "Bas",
+   "ja": "下降"
   },
   {
    "key": "world_world_fly",
    "domain": "world",
    "kind": "string",
-   "en": "Fly"
+   "en": "Fly",
+   "fr": "Voler",
+   "ja": "飛行"
   },
   {
    "key": "world_world_holding_steady_display_while_6",
    "domain": "world",
    "kind": "string",
-   "en": "Holding steady display while 6 cubemap views are rendered…"
+   "en": "Holding steady display while 6 cubemap views are rendered…",
+   "fr": "Affichage figé pendant le rendu des 6 vues de cubemap…",
+   "ja": "6 面のキューブマップをレンダリング中、表示を固定しています…"
   },
   {
    "key": "world_world_loading_meshes_textures",
    "domain": "world",
    "kind": "string",
-   "en": "loading: %1$s meshes, %2$s textures"
+   "en": "loading: %1$s meshes, %2$s textures",
+   "fr": "chargement : %1$s maillages, %2$s textures",
+   "ja": "読み込み中: メッシュ %1$s、テクスチャ %2$s"
   },
   {
    "key": "world_world_menu",
    "domain": "world",
    "kind": "string",
-   "en": "Menu"
+   "en": "Menu",
+   "fr": "Menu",
+   "ja": "メニュー"
   },
   {
    "key": "world_world_minimap_tap_walk_hold_tp",
    "domain": "world",
    "kind": "string",
-   "en": "Tap: Walk · Hold: TP"
+   "en": "Tap: Walk · Hold: TP",
+   "fr": "Toucher : Marcher · Maintenir : TP",
+   "ja": "タップ: 歩く · 長押し: TP"
   },
   {
    "key": "world_world_none",
    "domain": "world",
    "kind": "string",
-   "en": "None"
+   "en": "None",
+   "fr": "Aucun",
+   "ja": "なし"
   },
   {
    "key": "world_world_objs_fps_mb",
    "domain": "world",
    "kind": "string",
-   "en": "[%1$s] %2$s/%3$s objs%4$s · %5$s fps%6$s · %7$sMB"
+   "en": "[%1$s] %2$s/%3$s objs%4$s · %5$s fps%6$s · %7$sMB",
+   "fr": "[%1$s] %2$s/%3$s objs%4$s · %5$s ips%6$s · %7$s Mo",
+   "ja": "[%1$s] %2$s/%3$s 個%4$s · %5$s fps%6$s · %7$sMB"
   },
   {
    "key": "world_world_performance_avatars_att_gpu_skin_jelly",
    "domain": "world",
    "kind": "string",
-   "en": "Avatars: %1$s · Att: %2$s · GPU-Skin: %3$s · Jelly: %4$s"
+   "en": "Avatars: %1$s · Att: %2$s · GPU-Skin: %3$s · Jelly: %4$s",
+   "fr": "Avatars : %1$s · Acc : %2$s · GPU-Skin : %3$s · Jelly : %4$s",
+   "ja": "アバター: %1$s · 装着: %2$s · GPU-Skin: %3$s · Jelly: %4$s"
   },
   {
    "key": "world_world_performance_perf_fps",
    "domain": "world",
    "kind": "string",
-   "en": "PERF [%1$s] · %2$s/%3$s FPS · %4$s"
+   "en": "PERF [%1$s] · %2$s/%3$s FPS · %4$s",
+   "fr": "PERF [%1$s] · %2$s/%3$s IPS · %4$s",
+   "ja": "PERF [%1$s] · %2$s/%3$s FPS · %4$s"
   },
   {
    "key": "world_world_performance_queue_m_t_fail_ptcl",
    "domain": "world",
    "kind": "string",
-   "en": "Queue: %1$sm/%2$st (%3$s fail) · Ptcl: %4$s · Preload: %5$s/%6$s · 3D HUD=%7$s"
+   "en": "Queue: %1$sm/%2$st (%3$s fail) · Ptcl: %4$s · Preload: %5$s/%6$s · 3D HUD=%7$s",
+   "fr": "File : %1$sm/%2$st (%3$s échec) · Part : %4$s · Préch : %5$s/%6$s · HUD 3D=%7$s",
+   "ja": "キュー: %1$sm/%2$st (%3$s 失敗) · パーティクル: %4$s · プリロード: %5$s/%6$s · 3D HUD=%7$s"
   },
   {
    "key": "world_world_performance_scene_drawn_culled_lights_water",
    "domain": "world",
    "kind": "string",
-   "en": "Scene: %1$s/%2$s drawn (%3$s culled) · %4$s lights · %5$s water"
+   "en": "Scene: %1$s/%2$s drawn (%3$s culled) · %4$s lights · %5$s water",
+   "fr": "Scène : %1$s/%2$s dessinés (%3$s écartés) · %4$s lumières · %5$s eau",
+   "ja": "シーン: %1$s/%2$s 描画 (%3$s カリング) · ライト %4$s · 水 %5$s"
   },
   {
    "key": "world_world_performance_vram_mb_sync_csm_ibl",
    "domain": "world",
    "kind": "string",
-   "en": "VRAM: %1$s/%2$sMB · Sync: %3$s · CSM=%4$s · IBL=%5$s"
+   "en": "VRAM: %1$s/%2$sMB · Sync: %3$s · CSM=%4$s · IBL=%5$s",
+   "fr": "VRAM : %1$s/%2$s Mo · Sync : %3$s · CSM=%4$s · IBL=%5$s",
+   "ja": "VRAM: %1$s/%2$sMB · Sync: %3$s · CSM=%4$s · IBL=%5$s"
   },
   {
    "key": "world_world_tap_any_3d_object_or",
    "domain": "world",
    "kind": "string",
-   "en": "Tap any 3D object or attachment to inspect"
+   "en": "Tap any 3D object or attachment to inspect",
+   "fr": "Appuyez sur n\\'importe quel objet 3D ou accessoire pour l\\'inspecter",
+   "ja": "任意の 3D オブジェクトまたはアタッチメントをタップして検査"
   },
   {
    "key": "world_world_up",
    "domain": "world",
    "kind": "string",
-   "en": "Up"
+   "en": "Up",
+   "fr": "Haut",
+   "ja": "上昇"
   }
  ],
  "windowsMapping": {

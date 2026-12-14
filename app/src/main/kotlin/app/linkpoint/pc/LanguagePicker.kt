@@ -97,12 +97,15 @@ import java.io.File
  */
 
 /** The picker rows, in display order: System default first, then the shipped catalogues. */
-fun languagePickerOptions(systemLang: String = systemLanguage()): List<LanguagePickerOption> {
+fun languagePickerOptions(
+    systemLang: String = systemLanguage(),
+    uiLang: String = PcLocale.currentLanguage,
+): List<LanguagePickerOption> {
     val resolved = LanguageResolver.resolve(LanguagePreference.DEFAULT_CODE, systemLang)
     val rows = ArrayList<LanguagePickerOption>(LanguageResolver.SUPPORTED.size + 1)
     rows += LanguagePickerOption(
         LanguagePreference.DEFAULT_CODE,
-        "System default (${LanguageResolver.nativeName(resolved)})",
+        pcFmt("pc.language.system_default", LanguageResolver.nativeName(resolved), lang = uiLang),
     )
     for (code in LanguageResolver.SUPPORTED) {
         rows += LanguagePickerOption(code, LanguageResolver.nativeName(code))
@@ -185,19 +188,31 @@ fun languageApplyNeedsRepost(
  * pre-login there is no session to tell, so the grid is told when
  * you connect. Pure; covered by --selftest (T11/T12).
  */
-fun languageStatusGridLine(inSession: Boolean): String =
-    if (inSession) "The grid is told now." else "The grid is told when you connect."
+fun languageStatusGridLine(inSession: Boolean, lang: String = PcLocale.currentLanguage): String =
+    pcStr(if (inSession) "pc.language.grid_now" else "pc.language.grid_on_connect", lang)
 
 /** The purge-pending line (spec §3, D-LANG-6): shown only while the purge flag reads 1, never claiming a purge happened. */
 const val LANGUAGE_PURGE_LINE = "Names will re-translate on next start."
 
-/** The Settings section's honest line (verbatim in the selftest): the bridge chrome stays English; the preference is what this sets. */
-const val LANGUAGE_HONEST_LINE =
-    "Sets the interface language for the core and the future WinUI shell. This bridge window stays in English — its own labels are not retranslated yet."
+/** Localized purge-pending line. */
+fun languagePurgeLine(lang: String = PcLocale.currentLanguage): String =
+    pcStr("pc.language.purge_line", lang)
 
-/** The Settings section's scope line: what the preference does and where it is saved. */
+/** The Settings section's plain-language description (English default). */
+const val LANGUAGE_HONEST_LINE =
+    "Choose the display language for Linkpoint. Changes take effect immediately."
+
+/** Localized Settings section description. */
+fun languageHonestLine(lang: String = PcLocale.currentLanguage): String =
+    pcStr("pc.language.honest_line", lang)
+
+/** The Settings section's plain-language scope line (English default). */
 const val LANGUAGE_SCOPE_LINE =
-    "Saved for this account; sent to the grid when you connect (UpdateAgentLanguage). The grid keeps your last language if the region does not offer it."
+    "Saved for this account and shared with the grid when you connect."
+
+/** Localized Settings section scope line. */
+fun languageScopeLine(lang: String = PcLocale.currentLanguage): String =
+    pcStr("pc.language.scope_line", lang)
 
 /** The WinUI .resw catalogue home, relative to the repo root. */
 const val RESW_DIR = "winui/Strings"

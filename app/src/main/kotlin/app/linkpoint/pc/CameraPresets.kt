@@ -474,7 +474,7 @@ class CameraPanel(
     private val customNameField = JTextField(28)
     private val customCameraField = JTextField("0, 0, 0", 18)
     private val customFocusField = JTextField("0, 0, 0", 18)
-    private val saveCustomButton = JButton("Save custom preset")
+    private val saveCustomButton = locButton("pc.ui.save_custom_preset")
     private val customHintLabel = JLabel(" ")
 
     // Floater follow-up (mirror cycle 11): the preset editor + sliders + mode row.
@@ -497,15 +497,15 @@ class CameraPanel(
             if (!event.valueIsAdjusting) onPresetSelected()
         }
         val pickerButtons = JPanel(FlowLayout(FlowLayout.LEFT))
-        val applyButton = JButton("Apply preset")
-        val deleteButton = JButton("Delete custom")
-        val resetButton = JButton("Reset to defaults")
-        val refreshButton = JButton("Refresh")
+        val applyButton = locButton("pc.ui.apply_preset")
+        val deleteButton = locButton("pc.ui.delete_custom")
+        val resetButton = locButton("pc.ui.reset_to_defaults")
+        val refreshButton = locButton("pc.ui.refresh")
         pickerButtons.add(applyButton)
         pickerButtons.add(deleteButton)
         pickerButtons.add(resetButton)
         pickerButtons.add(refreshButton)
-        pickerPane.add(JLabel("Camera presets (official viewer values + Penny Patton over-the-shoulder):"), BorderLayout.NORTH)
+        pickerPane.add(locLabel("pc.ui.camera_presets_official_viewer_values_penny_patt"), BorderLayout.NORTH)
         pickerPane.add(JScrollPane(presetList), BorderLayout.CENTER)
         val pickerSouth = JPanel(BorderLayout())
         pickerSouth.add(pickerButtons, BorderLayout.NORTH)
@@ -520,11 +520,11 @@ class CameraPanel(
 
         // ---- Custom preset form: name + offsets (FoV + zoom are the sliders below) ----
         val customPane = JPanel(FlowLayout(FlowLayout.LEFT))
-        customPane.add(JLabel("Custom name:"))
+        customPane.add(locLabel("pc.ui.custom_name"))
         customPane.add(customNameField)
-        customPane.add(JLabel("Camera offset x, y, z:"))
+        customPane.add(locLabel("pc.ui.camera_offset_x_y_z"))
         customPane.add(customCameraField)
-        customPane.add(JLabel("Focus offset x, y, z:"))
+        customPane.add(locLabel("pc.ui.focus_offset_x_y_z"))
         customPane.add(customFocusField)
         customPane.add(saveCustomButton)
         add(customPane)
@@ -545,10 +545,10 @@ class CameraPanel(
         // persists them, Esc discards them. The ranges are the single named
         // CameraSliderRange constants, flagged OPEN (O-U61-UI-3).
         val sliderPane = JPanel(FlowLayout(FlowLayout.LEFT))
-        sliderPane.add(JLabel("Zoom:"))
+        sliderPane.add(locLabel("pc.ui.zoom_3"))
         sliderPane.add(zoomSlider)
         sliderPane.add(zoomValueLabel)
-        sliderPane.add(JLabel("FoV:"))
+        sliderPane.add(locLabel("pc.ui.fov"))
         sliderPane.add(fovSlider)
         sliderPane.add(fovValueLabel)
         add(sliderPane)
@@ -579,15 +579,15 @@ class CameraPanel(
         // ---- Mode row: the live mode, read-only (switching is M3) ----
         val modePane = JPanel(FlowLayout(FlowLayout.LEFT))
         modePane.add(modeLabel)
-        val mouselookButton = JButton("Mouselook")
+        val mouselookButton = locButton("pc.ui.mouselook")
         mouselookButton.isEnabled = false
-        mouselookButton.toolTipText = "MOUSELOOK NEEDS THE 3D VIEW"
-        val flycamButton = JButton("Flycam")
+        mouselookButton.locToolTip("pc.ui.mouselook_needs_the_3d_view")
+        val flycamButton = locButton("pc.ui.flycam")
         flycamButton.isEnabled = false
-        flycamButton.toolTipText = "FLYCAM NEEDS THE 3D VIEW"
-        val orbitButton = JButton("Orbit")
+        flycamButton.locToolTip("pc.ui.flycam_needs_the_3d_view")
+        val orbitButton = locButton("pc.ui.orbit")
         orbitButton.isEnabled = false
-        orbitButton.toolTipText = "ORBIT IS U-66"
+        orbitButton.locToolTip("pc.ui.orbit_is_u_66")
         modePane.add(mouselookButton)
         modePane.add(flycamButton)
         modePane.add(orbitButton)
@@ -595,11 +595,11 @@ class CameraPanel(
 
         // ---- LEAP getCamera read-out (read-only) ----
         val leapPane = JPanel(BorderLayout())
-        leapPane.add(JLabel("Live camera — LEAP getCamera read-out (read-only):"), BorderLayout.NORTH)
+        leapPane.add(locLabel("pc.ui.live_camera_leap_getcamera_read_out_read_only"), BorderLayout.NORTH)
         readoutArea.isEditable = false
         leapPane.add(JScrollPane(readoutArea), BorderLayout.CENTER)
         val leapButtons = JPanel(FlowLayout(FlowLayout.LEFT))
-        val refreshReadoutButton = JButton("Refresh read-out")
+        val refreshReadoutButton = locButton("pc.ui.refresh_read_out")
         leapButtons.add(refreshReadoutButton)
         leapPane.add(leapButtons, BorderLayout.SOUTH)
         add(leapPane)

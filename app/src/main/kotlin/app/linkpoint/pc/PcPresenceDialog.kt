@@ -56,14 +56,14 @@ class PcPresenceDialog(
 ) : JDialog(SwingUtilities.getWindowAncestor(parent) as? JFrame, "Presence & Auto-Response", true) {
     private val awayField = JTextField(host.config.awayMessage, 40)
     private val busyField = JTextField(host.config.busyMessage, 40)
-    private val declineBox = JCheckBox("Auto-decline teleports when Busy", host.config.busyAutoDeclineTp)
+    private val declineBox = locCheckBox("pc.ui.auto_decline_teleports_when_busy", host.config.busyAutoDeclineTp)
 
     init {
         layout = BorderLayout(8, 8)
         val body = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
         body.border = BorderFactory.createEmptyBorder(12, 12, 12, 12)
 
-        body.add(JLabel("Current Status"))
+        body.add(locLabel("pc.ui.current_status"))
         val statusRow = JPanel(FlowLayout(FlowLayout.LEFT))
         val group = ButtonGroup()
         for (status in PcPresenceStatus.entries) {
@@ -80,9 +80,9 @@ class PcPresenceDialog(
             ),
         )
 
-        body.add(JLabel("Away auto-reply"))
+        body.add(locLabel("pc.ui.away_auto_reply"))
         body.add(awayField)
-        body.add(JLabel("Busy auto-reply"))
+        body.add(locLabel("pc.ui.busy_auto_reply"))
         body.add(busyField)
         body.add(declineBox)
         body.add(
@@ -94,7 +94,7 @@ class PcPresenceDialog(
         )
 
         val buttons = JPanel(FlowLayout(FlowLayout.RIGHT))
-        val saveButton = JButton("Save")
+        val saveButton = locButton("pc.ui.save_2")
         saveButton.addActionListener {
             host.updatePresenceSettings(
                 awayMessage = awayField.text ?: "",
@@ -103,7 +103,7 @@ class PcPresenceDialog(
             )
             dispose()
         }
-        val closeButton = JButton("Close")
+        val closeButton = locButton("pc.ui.close_2")
         closeButton.addActionListener { dispose() }
         buttons.add(saveButton)
         buttons.add(closeButton)
@@ -143,7 +143,7 @@ class PcAltSwitcherDialog(
         }
 
         val presenceRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        presenceRow.add(JLabel("Presence Status"))
+        presenceRow.add(locLabel("pc.ui.presence_status"))
         for (status in PcPresenceStatus.entries) {
             val button = JButton(status.shortLabel)
             button.isEnabled = status != host.status
@@ -162,16 +162,16 @@ class PcAltSwitcherDialog(
             }
             presenceRow.add(button)
         }
-        val editButton = JButton("Auto-Reply…")
+        val editButton = locButton("pc.ui.auto_reply")
         editButton.addActionListener { onEditAutoReply() }
         presenceRow.add(editButton)
         body.add(presenceRow)
-        body.add(JLabel("Saved Accounts"))
+        body.add(locLabel("pc.ui.saved_accounts"))
         body.add(JScrollPane(listPanel))
         rebuildList()
 
         val buttons = JPanel(FlowLayout(FlowLayout.RIGHT))
-        val closeButton = JButton("Close")
+        val closeButton = locButton("pc.ui.close_2")
         closeButton.addActionListener { dispose() }
         buttons.add(closeButton)
 
@@ -185,7 +185,7 @@ class PcAltSwitcherDialog(
         listPanel.removeAll()
         val accounts = loadAccounts()
         if (accounts.isEmpty()) {
-            listPanel.add(JLabel("No saved profiles yet — a successful login saves its account here."))
+            listPanel.add(locLabel("pc.ui.no_saved_profiles_yet_a_successful_login_saves_i"))
         } else {
             for (profile in accounts) {
                 listPanel.add(accountRow(profile))
@@ -204,15 +204,15 @@ class PcAltSwitcherDialog(
         )
         row.add(nameLabel)
         if (!isActive) {
-            val switchButton = JButton("Switch")
-            switchButton.toolTipText = "Log out to the login form with this profile selected (password still required)"
+            val switchButton = locButton("pc.ui.switch")
+            switchButton.locToolTip("pc.ui.log_out_to_the_login_form_with_this_profile_sele")
             switchButton.addActionListener {
                 dispose()
                 onSwitchAccount(profile)
             }
             row.add(switchButton)
         }
-        val removeButton = JButton("Remove")
+        val removeButton = locButton("pc.ui.remove")
         removeButton.addActionListener {
             val answer = JOptionPane.showConfirmDialog(
                 this,

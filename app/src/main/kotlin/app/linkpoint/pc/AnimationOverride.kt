@@ -102,19 +102,19 @@ class AnimationOverridePanel(
     private val onStatus: (String) -> Unit = {},
 ) : JPanel(BorderLayout()) {
 
-    private val enableBox = JCheckBox("Animation override enabled")
-    private val standsBox = JCheckBox("Override stands")
+    private val enableBox = locCheckBox("pc.ui.animation_override_enabled")
+    private val standsBox = locCheckBox("pc.ui.override_stands")
     private val setNameField = JTextField(24)
-    private val saveButton = JButton("Save set")
-    private val newButton = JButton("New empty set")
-    private val nextButton = JButton("Next stand")
-    private val previousButton = JButton("Previous stand")
-    private val reassertButton = JButton("Reassert Always")
-    private val refreshButton = JButton("Refresh")
+    private val saveButton = locButton("pc.ui.save_set")
+    private val newButton = locButton("pc.ui.new_empty_set")
+    private val nextButton = locButton("pc.ui.next_stand_2")
+    private val previousButton = locButton("pc.ui.previous_stand")
+    private val reassertButton = locButton("pc.ui.reassert_always")
+    private val refreshButton = locButton("pc.ui.refresh")
     private val listModel = DefaultListModel<String>()
     private val stateList = JList(listModel)
-    private val detailLabel = JLabel("No set loaded.")
-    private val statusLabel = JLabel("Animation override is off — load or create a set, then enable it.")
+    private val detailLabel = locLabel("pc.ui.no_set_loaded")
+    private val statusLabel = locLabel("pc.ui.animation_override_is_off_load_or_create_a_set_t")
 
     private var states: List<AoState> = AoState.entries
 
@@ -126,7 +126,7 @@ class AnimationOverridePanel(
 
         val middle = JPanel(BorderLayout())
         val picker = JPanel(FlowLayout(FlowLayout.LEFT))
-        picker.add(JLabel("Set:"))
+        picker.add(locLabel("pc.ui.set"))
         picker.add(setNameField)
         picker.add(saveButton)
         picker.add(newButton)
@@ -229,7 +229,7 @@ class AnimationOverridePanel(
 
     private fun updateDetail() {
         val state = states.getOrNull(stateList.selectedIndex) ?: run {
-            detailLabel.text = "Select a state to see its steps and tracks."
+            detailLabel.text = pcStr("pc.ui.select_a_state_to_see_its_steps_and_tracks")
             return
         }
         val cfg = session.animationOverride.currentSet?.states?.get(state)

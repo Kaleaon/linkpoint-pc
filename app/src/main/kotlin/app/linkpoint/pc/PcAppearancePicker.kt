@@ -488,6 +488,10 @@ object PcAppearancePicker {
                 ops += PcWireframeRect(PcWireframeRole.MUTED, 2f, h - 7f, w - 4f, 5f, 0.5f)
                 ops += PcWireframeRoundRect(PcWireframeRole.ACCENT, w * 0.16f, h - 6f, w * 0.28f, 3.5f, 4f)
             }
+            else -> {
+                ops += PcWireframeRoundRect(PcWireframeRole.SURFACE, 3f, 3f, w - 6f, h - 13f, 4f)
+                ops += PcWireframeRoundRect(PcWireframeRole.ACCENT, 6f, h - 8f, w - 12f, 5f, 4f)
+            }
         }
         return ops
     }
@@ -649,7 +653,7 @@ object PcAppearancePicker {
     ): PcAppearanceLayoutPackSection {
         val isPipBoy = layout.navChrome == PcNavChrome.PIP_BOY
         val switch = if (!isPipBoy) null else PcCrtSwitchRow(
-            title = "CRT scanlines & phosphor vignette",
+            title = pcStr("pc.ui.crt_scanlines_phosphor_vignette"),
             summary = "Subtle retro CRT texture over Pip-Boy chrome",
             testTag = "appearance_crt_scanlines_switch",
             surface = PcNavChromeGeometry.surfaceContainerLow(colors),
@@ -658,7 +662,7 @@ object PcAppearancePicker {
         )
         val glassCapable = layout.navChrome.supportsGlassEffects()
         val glassSwitch = if (!glassCapable) null else PcGlassSwitchRow(
-            title = "Refractive glass & specular blur",
+            title = pcStr("pc.ui.refractive_glass_specular_blur"),
             summary = "Translucent glass chrome on glass-capable packs — WinUI treatment, never an AGSL shader",
             testTag = "appearance_glass_effects_switch",
             surface = PcNavChromeGeometry.surfaceContainerLow(colors),
@@ -666,7 +670,7 @@ object PcAppearancePicker {
             checked = glassEffectsEnabled,
         )
         return PcAppearanceLayoutPackSection(
-            title = "Layout Pack (${PcLayoutPacks.ALL.size})",
+            title = pcFmt("pc.tpl.layout_pack_count", PcLayoutPacks.ALL.size),
             subtitle = "Structural geometry, framing, typography and navigation chrome — " +
                 "pairs independently with any of the ${PcPalettes.ALL.size} colour presets.",
             crtSwitchVisible = isPipBoy,

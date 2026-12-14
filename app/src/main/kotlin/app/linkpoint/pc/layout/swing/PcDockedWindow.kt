@@ -29,6 +29,9 @@ import app.linkpoint.pc.AppLog
 import app.linkpoint.pc.AtomicFiles
 import app.linkpoint.pc.PcLayoutPack
 import app.linkpoint.pc.PcNavChrome
+import app.linkpoint.pc.locButton
+import app.linkpoint.pc.locLabel
+import app.linkpoint.pc.locToolTip
 import app.linkpoint.pc.layout.LpDockSlot
 import app.linkpoint.pc.layout.LpLayoutModel
 import app.linkpoint.pc.layout.LpLayoutState
@@ -182,7 +185,7 @@ class PcDockedSessionWindow(
         val title = titles[id] ?: def?.title ?: id
         val component = try {
             panelBuilders[id]?.invoke()
-                ?: JLabel("The $title panel is not available in this build.")
+                ?: locLabel("pc.tpl.panel_not_available", title)
         } catch (t: Throwable) {
             AppLog.error("docked layout: panel $id failed to build; showing a placeholder", t)
             JLabel(
@@ -308,14 +311,14 @@ class PcDockedSessionWindow(
         val panel = JPanel(BorderLayout())
         val local = panelComponent("chat")
         val im = try {
-            panelBuilders["chat.im"]?.invoke() ?: JLabel("Messages are not available in this build.")
+            panelBuilders["chat.im"]?.invoke() ?: locLabel("pc.ui.messages_are_not_available_in_this_build")
         } catch (t: Throwable) {
             AppLog.error("docked layout: IM panel failed to build; showing a placeholder", t)
-            JLabel("The Messages panel could not start — see linkpoint-pc.log next to the app.")
+            locLabel("pc.ui.the_messages_panel_could_not_start_see_linkpoint")
         }
         val group = JPanel(BorderLayout()).apply {
-            add(JLabel("Group chat lives in the Groups panel — pick a group there."), BorderLayout.CENTER)
-            val raise = JButton("GROUPS")
+            add(locLabel("pc.ui.group_chat_lives_in_the_groups_panel_pick_a_grou"), BorderLayout.CENTER)
+            val raise = locButton("pc.ui.groups")
             raise.addActionListener { onRaiseGroups() }
             add(raise, BorderLayout.EAST)
         }
@@ -325,11 +328,11 @@ class PcDockedSessionWindow(
             add(group, "GROUP")
         }
         val switcher = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT)).apply {
-            val localBtn = JButton("LOCAL")
+            val localBtn = locButton("pc.ui.local")
             localBtn.addActionListener { cards.show(cardsPanel, "LOCAL") }
             val imBtn = JButton("IM")
             imBtn.addActionListener { cards.show(cardsPanel, "IM") }
-            val groupBtn = JButton("GROUP")
+            val groupBtn = locButton("pc.ui.group")
             groupBtn.addActionListener { cards.show(cardsPanel, "GROUP") }
             add(localBtn)
             add(imBtn)
@@ -410,8 +413,8 @@ class PcDockedSessionWindow(
      *  opens every migrated panel, so a panel that leaves the legacy
      *  strip is always reachable (pass 2). */
     private fun renderPanelsLauncher(vp: LpViewport) {
-        val button = JButton("PANELS ▾")
-        button.toolTipText = "Open or close panels"
+        val button = locButton("pc.ui.panels")
+        button.locToolTip("pc.ui.open_or_close_panels")
         button.addActionListener {
             val menu = javax.swing.JPopupMenu()
             for (id in panelLauncherEntries()) {

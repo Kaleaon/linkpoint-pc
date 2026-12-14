@@ -111,7 +111,7 @@ class View3DPanel(
 
     val camera = OrbitCamera()
 
-    private val statusLabel = JLabel("3D view — waiting for the region…")
+    private val statusLabel = locLabel("pc.ui.s_3d_view_waiting_for_the_region")
     /**
      * MESH LOD debug overlay (design §6, mirror cycle 14): the histogram
      * strip + the "No selection" line, polled from the renderer's
@@ -125,8 +125,8 @@ class View3DPanel(
     private val lodDebugLabel = JLabel().apply { isVisible = false }
     @Volatile private var showLodDebug = false
     private var lastLodPollMs = 0L
-    private val followButton = JButton("Go to my avatar")
-    private val resetButton = JButton("Reset view")
+    private val followButton = locButton("pc.ui.go_to_my_avatar")
+    private val resetButton = locButton("pc.ui.reset_view")
 
     /**
      * Client-side Animation Overrider chip (mirror cycle 339 — D261
@@ -146,7 +146,7 @@ class View3DPanel(
      * [onVoiceChipClick]); a toolbar button, not a drawer — the
      * Voice panel is a tab (Main), like the AO and Quick chips.
      */
-    private val voiceChipButton = JButton("Voice")
+    private val voiceChipButton = locButton("pc.ui.voice")
     var onVoiceChipClick: (() -> Unit)? = null
 
     /**
@@ -158,7 +158,7 @@ class View3DPanel(
      * [onToolsMenuEntry] (Main). Disabled entries are shown with
      * their reason, never hidden silently.
      */
-    private val toolsChipButton = JButton("Tools")
+    private val toolsChipButton = locButton("pc.ui.tools")
     var onToolsMenuEntry: ((PcToolsMenuEntry) -> Unit)? = null
 
     /**
@@ -169,7 +169,7 @@ class View3DPanel(
      * [PcCamClusterState], not here). The toggle lives in the
      * essentials row; the strip is the bridge's bottom-end cluster.
      */
-    private val camToggleButton = JButton("Cam")
+    private val camToggleButton = locButton("pc.ui.cam")
     private var camState = PcCamClusterState()
 
     /**
@@ -182,7 +182,7 @@ class View3DPanel(
      * the CURRENT style, so the toggle reads as what the pad is,
      * not what it will become.
      */
-    private val movementStyleToggleButton = JButton("Pad: D-Pad")
+    private val movementStyleToggleButton = locButton("pc.ui.pad_d_pad")
     var onMovementStyleToggle: ((PcMovementControlStyle) -> Unit)? = null
     private var currentMovementStyle: PcMovementControlStyle = PcMovementControlStyle.DPAD
 
@@ -196,7 +196,7 @@ class View3DPanel(
      * has no drawer model; the Quick-Prefs panel is a tab (Main)
      * and this chip is its entry point.
      */
-    private val quickPrefsChipButton = JButton("Quick")
+    private val quickPrefsChipButton = locButton("pc.ui.quick")
     var onQuickPrefsChipClick: (() -> Unit)? = null
 
     /**
@@ -295,32 +295,32 @@ class View3DPanel(
      * (no setLocalHoverHeight in base f251ca87) and shows the
      * Quick-Prefs hover value through [hoverHeightMetersProvider].
      */
-    private val zoomOutButton = JButton("Zoom −")
-    private val zoomInButton = JButton("Zoom +")
-    private val hoverChipButton = JButton("Hover +0.00 m").apply {
+    private val zoomOutButton = locButton("pc.ui.zoom_2")
+    private val zoomInButton = locButton("pc.ui.zoom")
+    private val hoverChipButton = locButton("pc.ui.hover_0_00_m").apply {
         isEnabled = false
-        toolTipText = "Hover height is not applied — linkpoint-base has no setLocalHoverHeight yet (cycles 343–344)."
+        locToolTip("pc.ui.hover_height_is_not_applied_linkpoint_base_has_n")
     }
-    private val hudScaleDownButton = JButton("HUD −")
-    private val hudScaleUpButton = JButton("HUD +")
-    private val hudScaleLabel = JLabel("HUD 1.00×")
+    private val hudScaleDownButton = locButton("pc.ui.hud_2")
+    private val hudScaleUpButton = locButton("pc.ui.hud")
+    private val hudScaleLabel = locLabel("pc.ui.hud_1_00")
     private val hudScaleRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
-        add(JLabel("HUD scale:"))
+        add(locLabel("pc.ui.hud_scale"))
         add(hudScaleDownButton)
         add(hudScaleLabel)
         add(hudScaleUpButton)
     }
-    private val flyChipButton = JButton("Fly").apply {
+    private val flyChipButton = locButton("pc.ui.fly").apply {
         isEnabled = false
-        toolTipText = "Flight has no bridge surface — TOGGLE_FLY is not wired (Main.kt)."
+        locToolTip("pc.ui.flight_has_no_bridge_surface_toggle_fly_is_not_w")
     }
-    private val flyUpButton = JButton("Up").apply {
+    private val flyUpButton = locButton("pc.ui.up_2").apply {
         isEnabled = false
-        toolTipText = "Flight has no bridge surface."
+        locToolTip("pc.ui.flight_has_no_bridge_surface")
     }
-    private val flyDownButton = JButton("Down").apply {
+    private val flyDownButton = locButton("pc.ui.down_2").apply {
         isEnabled = false
-        toolTipText = "Flight has no bridge surface."
+        locToolTip("pc.ui.flight_has_no_bridge_surface")
     }
     private val flyRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
         add(flyChipButton)
@@ -483,7 +483,7 @@ class View3DPanel(
         val toolbar = JPanel(FlowLayout(FlowLayout.LEFT))
         toolbar.add(followButton)
         toolbar.add(resetButton)
-        toolbar.add(JLabel("Drag: orbit · Right-drag: pan · Wheel: zoom · WASD: move (click view for keys)"))
+        toolbar.add(locLabel("pc.ui.drag_orbit_right_drag_pan_wheel_zoom_wasd_move_c"))
         // Mirror cycle 338: the touch joystick rides in the toolbar
         // in its 12 px pad wrap (hidden until the stored style is
         // JOYSTICK — see applyMovementSettings, called from the
@@ -610,7 +610,7 @@ class View3DPanel(
         joystickPanel.horizontalMode = mode
         joystickPanel.refreshPalette()
         SwingUtilities.invokeLater {
-            movementStyleToggleButton.text = "Pad: ${style.shortLabel}"
+            movementStyleToggleButton.text = pcFmt("pc.tpl.pad_label", style.shortLabel)
             joystickPanel.isVisible = showJoystick
             joystickPadWrap.isVisible = showJoystick
             joystickPanel.parent?.revalidate()
@@ -667,7 +667,7 @@ class View3DPanel(
     fun refreshCamCluster() {
         if (!camState.camExpanded) return
         val hover = hoverHeightMetersProvider?.invoke() ?: 0f
-        hoverChipButton.text = "Hover ${pcFormatHoverHeight(hover)}"
+        hoverChipButton.text = pcFmt("pc.tpl.hover_value", pcFormatHoverHeight(hover))
         val hudWorn = renderer.hudDisplay.selectedRootLocalId != null
         hudScaleRow.isVisible = camState.hudScaleVisible(hudWorn)
         hudScaleLabel.text = "HUD ${String.format(java.util.Locale.US, "%.2f", renderer.hudDisplay.scale)}×"

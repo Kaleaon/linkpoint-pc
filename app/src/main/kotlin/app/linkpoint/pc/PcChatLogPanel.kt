@@ -46,7 +46,7 @@ class PcChatLogPanel(
 ) : JPanel(BorderLayout()) {
     private val searchField = JTextField(20)
     private val channelBox = JComboBox<String>()
-    private val enabledBox = JCheckBox("Save chat logs", enabled)
+    private val enabledBox = locCheckBox("pc.ui.save_chat_logs", enabled)
     private val logArea = JTextArea().apply {
         isEditable = false
         lineWrap = true
@@ -61,18 +61,18 @@ class PcChatLogPanel(
 
     init {
         val top = JPanel(FlowLayout(FlowLayout.LEFT))
-        top.add(JLabel("Search:"))
+        top.add(locLabel("pc.ui.search_2"))
         top.add(searchField)
-        top.add(JLabel("Channel:"))
+        top.add(locLabel("pc.ui.channel_2"))
         top.add(channelBox)
         top.add(enabledBox)
         add(top, BorderLayout.NORTH)
         add(JScrollPane(logArea), BorderLayout.CENTER)
 
         val bottom = JPanel(FlowLayout(FlowLayout.LEFT))
-        val refreshButton = JButton("Refresh")
-        val exportButton = JButton("Export…")
-        val clearButton = JButton("Clear logs…")
+        val refreshButton = locButton("pc.ui.refresh")
+        val exportButton = locButton("pc.ui.export_3")
+        val clearButton = locButton("pc.ui.clear_logs")
         bottom.add(refreshButton)
         bottom.add(exportButton)
         bottom.add(clearButton)
@@ -138,7 +138,7 @@ class PcChatLogPanel(
         }
         logArea.text = sb.toString()
         logArea.caretPosition = 0
-        countLabel.text = "Showing ${filtered.size} of ${allRecords.size} lines"
+        countLabel.text = pcFmt("pc.tpl.chatlog_showing", filtered.size, allRecords.size)
     }
 
     /** Saves the current filter as a plain-text transcript (oldest-first, the export order). */
