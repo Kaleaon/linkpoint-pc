@@ -34,6 +34,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           path: linkpoint-pc
+          fetch-depth: 0
 
       - name: Check out linkpoint-base (the core the app compiles against)
         uses: actions/checkout@v5
@@ -75,3 +76,12 @@ jobs:
 
       - name: Check update.json against the version constant
         run: python3 linkpoint-pc/tools/check-release-consistency.py
+
+      - name: Check WinUI policy headers are included, triaged, and gated
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            python3 linkpoint-pc/tools/check-winui-policy-headers.py --base-ref "${{ github.event.pull_request.base.sha }}"
+          else
+            python3 linkpoint-pc/tools/check-winui-policy-headers.py
+          fi

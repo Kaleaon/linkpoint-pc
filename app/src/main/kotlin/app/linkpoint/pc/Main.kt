@@ -474,9 +474,15 @@ class LoginWindow(
         syncProfileComboToForm()
         saveProfileButton.addActionListener { saveProfileFromForm() }
         removeProfileButton.addActionListener { removeSelectedProfile() }
+        val loginLang = PcLocalization.resolveLanguage(
+            LanguagePreferenceStore.loadPreference(config.gridKey, config.username),
+        )
+        frame.title = PcLocalization.loginWindowTitle(loginLang)
+        saveProfileButton.text = PcLocalization.saveProfileLabel(loginLang)
+        removeProfileButton.text = PcLocalization.removeProfileLabel(loginLang)
         row(0, "Saved profile", profileRow)
-        row(1, "Avatar name", usernameField)
-        row(2, "Password", passwordField)
+        row(1, PcLocalization.avatarNameLabel(loginLang).removeSuffix(":"), usernameField)
+        row(2, PcLocalization.passwordLabel(loginLang).removeSuffix(":"), passwordField)
         // U-64: the LINKS row sits below PASSWORD, above the grid picker
         // (the official `links` panel's position: under the credentials,
         // over the login button). The buttons themselves carry the
@@ -1259,7 +1265,7 @@ class LoginWindow(
                     password = password,
                     start = start,
                     mfaToken = mfaToken,
-                    mfaHash = if (mfaToken.isEmpty()) config.mfaHash else "",
+                    mfaHash = if (mfaToken.isEmpty()) PcLoginMfa.normalizeMfaHash(config.mfaHash).orEmpty() else "",
                     deviceId = config.deviceId,
                     platformVersion = platformVersion(),
                     // Mirror cycle 110 (TPV): the wire half is base-blocked —
@@ -1283,8 +1289,14 @@ class LoginWindow(
                     // this grid may honestly assert read_critical once base
                     // exposes the field.
                     if (e.code == "critical_message") criticalMessageSeenGridKey = grid.key
-                    if (e.mfaRequired && attempts <= 3) {
-                        val token = promptForMfa(e.message)
+                    val rejectedMfa = PcLoginMfa.isRejectedMfaCode(e.code, e.reason, mfaToken)
+                    if ((e.mfaRequired || rejectedMfa) && attempts <= 3) {
+                        val promptMessage = if (rejectedMfa && mfaToken.isNotEmpty()) {
+                            "Multi-factor code was rejected. Enter a fresh code:\n${e.message}"
+                        } else {
+                            e.message
+                        }
+                        val token = promptForMfa(promptMessage)
                         if (token == null) {
                             SwingUtilities.invokeLater {
                                 setBusy(false, "Login cancelled.")
@@ -1331,9 +1343,10 @@ class LoginWindow(
         val answer = arrayOfNulls<String>(1)
         val latch = java.util.concurrent.CountDownLatch(1)
         SwingUtilities.invokeLater {
-            answer[0] = JOptionPane.showInputDialog(
+            val raw = JOptionPane.showInputDialog(
                 frame, message, "Multi-factor authentication", JOptionPane.PLAIN_MESSAGE,
-            )?.trim()?.ifEmpty { null }
+            )
+            answer[0] = raw?.let { PcLoginMfa.sanitizeMfaToken(it).ifEmpty { null } }
             latch.countDown()
         }
         latch.await()
@@ -1348,7 +1361,8 @@ class LoginWindow(
             // Mirror cycle 74: persist the start location this login sent,
             // so the form reopens on the same choice next time.
             startLocation = lastStart,
-            mfaHash = result.mfaHash ?: config.mfaHash,
+            mfaHash = PcLoginMfa.normalizeMfaHash(result.mfaHash)
+                ?: PcLoginMfa.normalizeMfaHash(config.mfaHash).orEmpty(),
             textMode = textModeBox.isSelected,
         )
         // Mirror cycle 341 (SavedAccountProfiles, a60b1d1c — Android
@@ -2558,7 +2572,6 @@ class SessionWindow(
         // engine for the session (PcAoHost), so the two never fight
         // over AgentAnimation toggles. The WinUI 3 native shell has
         // no AO home yet — this tab is the parity reference for it.
-        val aoAccount = AppConfig.load()
         val aoSlug = languagePreferenceSlug(gridKey, aoAccount.username)
         val clientAoHost = PcAoHost(session, aoSlug) { runtime ->
             view3d?.setAoChipLabel(if (runtime.enabled) "AO · ${runtime.detectedSlot.shortLabel}" else "AO")
@@ -3755,7 +3768,7 @@ class SessionWindow(
                     if (idx >= 0) tabs.selectedIndex = idx
                 }
             }
-            panel3d.onToolsMenuEntry = { entry ->
+            panel3d.onToolsMenuEntry = onToolsMenuEntry@{ entry ->
                 val registryId = entry.dockedRegistryId ?: return@onToolsMenuEntry
                 val title = entry.tabTitle ?: return@onToolsMenuEntry
                 if (dockedWindow != null) dockedWindow?.raisePanel(registryId)
@@ -6216,7 +6229,8 @@ class SessionWindow(
         languagePurgeLabel.isVisible = session.languagePreference.value.purgeCacheOnNextStartup
         val resolved = LanguageResolver.resolve(code, systemLanguage())
         statusLabel.text = "Interface language saved for this account — ${LanguageResolver.nativeName(resolved)} " +
-            "($resolved). ${languageStatusGridLine(session.selfId != null)} this bridge window stays in English."
+            "($resolved). ${languageStatusGridLine(session.selfId != null)} " +
+            PcLocalization.activeLanguageSummary(resolved)
     }
 
     /**

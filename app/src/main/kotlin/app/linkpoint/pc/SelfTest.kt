@@ -7458,7 +7458,7 @@ object SelfTest {
             // Channel derivation (Android ViewerHost :503–511 + :540–548), pure — no session needed.
             val groupId = Uuid.fromString("33333333-3333-3333-3333-333333333333")
             val aliceId = Uuid.fromString("11111111-1111-1111-1111-111111111111")
-            val noName: (Uuid) -> String? = { null }
+            val noName: (Uuid?) -> String? = { null }
             check("chatlog c340: local + object IM map to the local channel, system maps to nothing",
                 pcChatLogChannel(
                     ChatEntry(1, ChatKind.LOCAL, aliceId, "Alice", "hi", 1, null, false, 1_000),
@@ -9513,6 +9513,7 @@ object SelfTest {
         runMediaPlaybackChecks()
         runBugReportChecks()
         runMirrorCycle453XmlChecks()
+        runWave1ParityChecks()
         runPersistenceChecks()
 
         println("================================")
@@ -22441,7 +22442,7 @@ object SelfTest {
                 val placements = PcLayoutPacks.ALL.map { w.chromePlacementFor(it) }
                 val synthetic = PcLayoutPack(
                     "synthetic", "Synthetic", "test pack", PcNavChrome.TOP_PIVOT,
-                    0, 0, 0, 0, false, false, "SansSerif", "SansSerif", 12, 0f,
+                    0, 0, 0, 0f, false, false, "SansSerif", "SansSerif", 12, 0f,
                 )
                 placements.toSet().size == PcNavChrome.entries.size &&
                     placements.toSet() == PcNavChrome.entries.toSet() &&
@@ -23726,5 +23727,123 @@ object SelfTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    /**
+     * Wave 1 bridge-first parity checks: MFA hardening (PcLoginMfa,
+     * ported from LoginMfaPolicy.h), bridge localization string wiring
+     * (PcLocalization, wired to StringsTable + LocalizationCatalogPolicy.h),
+     * and RLVa desktop UI presentation gates (PcRlvaUiGates, thin adapter
+     * while RlvaEngine stays in linkpoint-base).
+     */
+    private fun runWave1ParityChecks() {
+        // ---- PcLoginMfa (LoginMfaPolicy.h parity) ----
+        check("mfa: sanitizeMfaToken strips ASCII and Unicode spaces and dashes",
+            PcLoginMfa.sanitizeMfaToken(" 123 456 ") == "123456" &&
+                PcLoginMfa.sanitizeMfaToken("123\u00A0456\u2007789\u202F0") == "1234567890" &&
+                PcLoginMfa.sanitizeMfaToken("123-456") == "123456" &&
+                PcLoginMfa.sanitizeMfaToken("1\u20102\u20113\u20124\u20135\u20146\u20157\u22128") == "12345678" &&
+                PcLoginMfa.sanitizeMfaToken("\t12\n34\r") == "1234" &&
+                PcLoginMfa.sanitizeMfaToken("7".repeat(40)).length == 32 &&
+                PcLoginMfa.sanitizeMfaToken("").isEmpty() &&
+                PcLoginMfa.sanitizeMfaToken(" - \u00A0 ").isEmpty())
+        val knownReasons = listOf("key", "presence")
+        check("mfa: resolveFailureReason prefers known reason, falls back to errorCode",
+            PcLoginMfa.resolveFailureReason("mfa_failure", "other", knownReasons) == "mfa_failure" &&
+                PcLoginMfa.resolveFailureReason("key", "mfa_failure", knownReasons) == "key" &&
+                PcLoginMfa.resolveFailureReason("mystery", "presence", knownReasons) == "presence" &&
+                PcLoginMfa.resolveFailureReason("mystery", "alsomystery", knownReasons) == "alsomystery" &&
+                PcLoginMfa.resolveFailureReason("", "presence", knownReasons) == "presence" &&
+                PcLoginMfa.resolveFailureReason("mystery", "", knownReasons) == "mystery")
+        check("mfa: normalizeMfaHash trims whitespace and collapses blanks to null",
+            PcLoginMfa.normalizeMfaHash(null) == null &&
+                PcLoginMfa.normalizeMfaHash("  \u00A0 ") == null &&
+                PcLoginMfa.normalizeMfaHash(" abc ") == "abc")
+        check("mfa: isRejectedMfaCode detects mfa_failed, mfa_failure, or non-empty submitted token",
+            PcLoginMfa.isRejectedMfaCode("mfa_failed", "", "") &&
+                PcLoginMfa.isRejectedMfaCode("", "mfa_failure", "") &&
+                PcLoginMfa.isRejectedMfaCode("key", "key", "123 456") &&
+                !PcLoginMfa.isRejectedMfaCode("key", "key", "") &&
+                !PcLoginMfa.isRejectedMfaCode("key", "key", " - "))
+        check("mfa: resolveStoredMfaHash clears when remember=false and normalizes when remember=true",
+            PcLoginMfa.resolveStoredMfaHash(false, "h") == null &&
+                PcLoginMfa.resolveStoredMfaHash(true, " h ") == "h" &&
+                PcLoginMfa.resolveStoredMfaHash(true, null) == null)
+        check("mfa: showMfaField and filterMfaInput match LoginMfaPolicy contract",
+            PcLoginMfa.showMfaField(PcLoginPhase.NEEDS_MFA, "osgrid", "") &&
+                PcLoginMfa.showMfaField(PcLoginPhase.IDLE, "agni", "") &&
+                PcLoginMfa.showMfaField(PcLoginPhase.IDLE, "aditi", "") &&
+                !PcLoginMfa.showMfaField(PcLoginPhase.IDLE, "osgrid", "") &&
+                PcLoginMfa.showMfaField(PcLoginPhase.IDLE, "osgrid", "1") &&
+                PcLoginMfa.filterMfaInput("12a!@# 34-56") == "12a 34-56" &&
+                PcLoginMfa.filterMfaInput("1".repeat(40)).length == 32)
+        val okSubmit = PcLoginSubmitInputs(
+            name = "Test Resident",
+            password = "secret",
+            tosAccepted = true,
+        )
+        check("mfa: canSubmit enforces working, credentials, ToS, customStart, and MFA token gates",
+            PcLoginMfa.canSubmit(okSubmit) &&
+                !PcLoginMfa.canSubmit(okSubmit.copy(phase = PcLoginPhase.WORKING)) &&
+                !PcLoginMfa.canSubmit(okSubmit.copy(name = "   ")) &&
+                !PcLoginMfa.canSubmit(okSubmit.copy(password = "")) &&
+                !PcLoginMfa.canSubmit(okSubmit.copy(tosAccepted = false)) &&
+                !PcLoginMfa.canSubmit(okSubmit.copy(customStart = true, startDestination = "")) &&
+                PcLoginMfa.canSubmit(okSubmit.copy(customStart = true, startDestination = "Home")) &&
+                !PcLoginMfa.canSubmit(okSubmit.copy(phase = PcLoginPhase.NEEDS_MFA, mfaInput = " - ")) &&
+                PcLoginMfa.canSubmit(okSubmit.copy(phase = PcLoginPhase.NEEDS_MFA, mfaInput = "123 456")))
+        val clearedMfa = PcLoginMfa.onAccountOrGridChange(
+            PcMfaUiState("123456", PcLoginPhase.NEEDS_MFA, false),
+            rejectedCode = true,
+        )
+        check("mfa: onAccountOrGridChange resets NEEDS_MFA/FAILED to IDLE, preserves WORKING, and sets label",
+            clearedMfa.input.isEmpty() &&
+                clearedMfa.phase == PcLoginPhase.IDLE &&
+                clearedMfa.error &&
+                PcLoginMfa.onAccountOrGridChange(PcMfaUiState("1", PcLoginPhase.WORKING, false), false).phase == PcLoginPhase.WORKING &&
+                PcLoginMfa.submitLabel(PcLoginPhase.NEEDS_MFA) == "Verify & Log in" &&
+                PcLoginMfa.submitLabel(PcLoginPhase.IDLE) == "Log in")
+
+        // ---- PcLocalization (StringsTable + LocalizationCatalogPolicy.h) ----
+        check("i18n-bridge: resolves login strings in en, fr, and ja via StringsTable",
+            PcLocalization.t(app.linkpoint.core.i18n.StringKeys.SCREEN_LOGIN, "en").isNotBlank() &&
+                PcLocalization.t(app.linkpoint.core.i18n.StringKeys.SCREEN_LOGIN, "fr") !=
+                PcLocalization.t(app.linkpoint.core.i18n.StringKeys.SCREEN_LOGIN, "en") &&
+                PcLocalization.t(app.linkpoint.core.i18n.StringKeys.SCREEN_LOGIN, "ja") !=
+                PcLocalization.t(app.linkpoint.core.i18n.StringKeys.SCREEN_LOGIN, "en") &&
+                PcLocalization.loginWindowTitle("fr").startsWith("Linkpoint — ") &&
+                PcLocalization.activeLanguageSummary("ja").contains("日本語"))
+        check("i18n-bridge: formatPositional and CLDR plural rules match LocalizationCatalogPolicy",
+            PcLocalization.formatPositional("{0} ({1})", "Agni", 42) == "Agni (42)" &&
+                PcLocalization.selectPluralCategory(1, "en") == PcPluralCategory.ONE &&
+                PcLocalization.selectPluralCategory(0, "en") == PcPluralCategory.OTHER &&
+                PcLocalization.selectPluralCategory(0, "fr") == PcPluralCategory.ONE &&
+                PcLocalization.selectPluralCategory(2, "fr") == PcPluralCategory.OTHER &&
+                PcLocalization.selectPluralCategory(1, "ja") == PcPluralCategory.OTHER &&
+                PcLocalization.plural("{0} item", "{0} items", 1, "en") == "1 item" &&
+                PcLocalization.plural("{0} item", "{0} items", 3, "en") == "3 items")
+
+        // ---- PcRlvaUiGates (desktop UI gates without duplicating RlvaEngine) ----
+        check("rlva-ui: name/location masking and lure lock labels match RlvaPolicy",
+            PcRlvaUiGates.displayResidentName("Alice", true) == "Alice" &&
+                PcRlvaUiGates.displayResidentName("Alice", false) == "A resident" &&
+                PcRlvaUiGates.displayLocationTitle("Sandbox", false) == "Location hidden (RLVa)" &&
+                PcRlvaUiGates.displayLocationCoords("(128, 128, 25)", false) == "(—, —, —)" &&
+                PcRlvaUiGates.lureAcceptLabel(false) == "Locked" &&
+                PcRlvaUiGates.lureAcceptLabel(true) == "Accept")
+        check("rlva-ui: fartouch distance pre-check exempts HUD points 31..38 and self-attachments",
+            PcRlvaUiGates.checkTouchDistance(5.0f, 1.5f).allowed == false &&
+                PcRlvaUiGates.checkTouchDistance(1.5f, 1.5f).allowed &&
+                PcRlvaUiGates.checkTouchDistance(5.0f, 1.5f, attachmentPoint = 31).allowed &&
+                PcRlvaUiGates.checkTouchDistance(5.0f, 1.5f, isSelfAttached = true).allowed &&
+                PcRlvaUiGates.checkTouchDistance(null, 1.5f).allowed)
+        val sphere = PcRlvaVisionSphereState(active = true, distMinMeters = 1f, distMaxMeters = 5f, valueMin = 0f, valueMax = 1f)
+        val overlay = PcRlvaUiGates.sphereOverlay(sphere, cameraDistanceMeters = 3f, widthPx = 1280f, heightPx = 720f)
+        check("rlva-ui: camera clamp and vision-sphere overlay math match RlvaPolicy",
+            PcRlvaUiGates.clampCameraDistance(10f, 2f, 5f) == 5f &&
+                PcRlvaUiGates.clampCameraDistance(0.5f, 2f, 5f) == 2f &&
+                kotlin.math.abs(sphere.computeOverlayAlpha(3f) - 0.5f) < 1e-4f &&
+                kotlin.math.abs(overlay.radiusPx - 960f) < 1e-3f &&
+                overlay.edgeAlpha in 0.25f..0.94f)
     }
 }

@@ -36,6 +36,17 @@ jobs:
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@v2
 
+      - name: Build WinUI policy header tests (Release, x64)
+        run: msbuild winui\PolicyTests\PolicyTests.vcxproj -m -p:Configuration=Release -p:Platform=x64
+
+      - name: Run WinUI policy header self-tests
+        shell: pwsh
+        run: |
+          $exe = "winui\PolicyTests\bin\x64\Release\PolicyTests.exe"
+          if (-not (Test-Path $exe)) { throw "missing policy test binary: $exe" }
+          & $exe
+          if ($LASTEXITCODE -ne 0) { throw "WinUI PolicyTests failed ($LASTEXITCODE)" }
+
       - name: Restore NuGet packages (Windows App SDK + C++/WinRT)
         run: msbuild winui\LinkpointWinUI.sln -t:Restore -p:Configuration=Release -p:Platform=x64
 

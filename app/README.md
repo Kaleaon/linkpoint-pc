@@ -6,11 +6,15 @@ the same grid-verified core the Android app uses). It exists to prove real
 grid login on Windows today, packaged plug-and-play with a bundled JRE on
 the base-tester pattern.
 
-**This is a functional bridge, not the destination.** The Windows shell
-this repo is pinned to — C++ (MSVC) + WinUI 3 via C++/WinRT, Filament on
-Vulkan, calling the base DLL through its C ABI — replaces it milestone by
-milestone (see the roadmap in the repo README). Nothing here pretends to
-be that shell.
+**This is a functional bridge, not the destination** — and until the
+native WinUI 3 shell reaches feature parity, **`app/` (plus shared
+`linkpoint-base` `commonMain`) is the required Windows delivery target
+for all Android mirror cycles** (see
+[`docs/WINUI-POLICY-TRIAGE.md`](../docs/WINUI-POLICY-TRIAGE.md)). The
+Windows shell this repo is pinned to — C++ (MSVC) + WinUI 3 via
+C++/WinRT, Filament on Vulkan, calling the base DLL through its C ABI —
+replaces it milestone by milestone (see the roadmap in the repo README).
+Nothing here pretends to be that shell.
 
 ## What it does
 

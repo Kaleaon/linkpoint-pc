@@ -488,6 +488,15 @@ object PcAppearancePicker {
                 ops += PcWireframeRect(PcWireframeRole.MUTED, 2f, h - 7f, w - 4f, 5f, 0.5f)
                 ops += PcWireframeRoundRect(PcWireframeRole.ACCENT, w * 0.16f, h - 6f, w * 0.28f, 3.5f, 4f)
             }
+            PcNavChrome.WINAMP_CLASSIC,
+            PcNavChrome.WIN95_CLASSIC,
+            PcNavChrome.FRUTIGER_AERO,
+            PcNavChrome.PSP_XMB,
+            PcNavChrome.MAC_AQUA -> {
+                ops += PcWireframeRect(PcWireframeRole.MUTED, 2f, 2f, w - 4f, 5f)
+                ops += PcWireframeRect(PcWireframeRole.SURFACE, 2f, 9f, w - 4f, h - 18f)
+                ops += PcWireframeRect(PcWireframeRole.ACCENT, 2f, h - 7f, w - 4f, 5f)
+            }
         }
         return ops
     }
