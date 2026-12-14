@@ -102,19 +102,19 @@ class AnimationOverridePanel(
     private val onStatus: (String) -> Unit = {},
 ) : JPanel(BorderLayout()) {
 
-    private val enableBox = JCheckBox("Animation override enabled")
-    private val standsBox = JCheckBox("Override stands")
+    private val enableBox = JCheckBox(PcStrings.desktop("Animation override enabled"))
+    private val standsBox = JCheckBox(PcStrings.desktop("Override stands"))
     private val setNameField = JTextField(24)
-    private val saveButton = JButton("Save set")
-    private val newButton = JButton("New empty set")
-    private val nextButton = JButton("Next stand")
-    private val previousButton = JButton("Previous stand")
-    private val reassertButton = JButton("Reassert Always")
-    private val refreshButton = JButton("Refresh")
+    private val saveButton = JButton(PcStrings.desktop("Save set"))
+    private val newButton = JButton(PcStrings.desktop("New empty set"))
+    private val nextButton = JButton(PcStrings.desktop("Next stand"))
+    private val previousButton = JButton(PcStrings.desktop("Previous stand"))
+    private val reassertButton = JButton(PcStrings.desktop("Reassert Always"))
+    private val refreshButton = JButton(PcStrings.shell("commerce_linden_payment_modal_refresh"))
     private val listModel = DefaultListModel<String>()
     private val stateList = JList(listModel)
-    private val detailLabel = JLabel("No set loaded.")
-    private val statusLabel = JLabel("Animation override is off — load or create a set, then enable it.")
+    private val detailLabel = JLabel(PcStrings.desktop("No set loaded."))
+    private val statusLabel = JLabel(PcStrings.desktop("Animation override is off — load or create a set, then enable it."))
 
     private var states: List<AoState> = AoState.entries
 
@@ -126,7 +126,7 @@ class AnimationOverridePanel(
 
         val middle = JPanel(BorderLayout())
         val picker = JPanel(FlowLayout(FlowLayout.LEFT))
-        picker.add(JLabel("Set:"))
+        picker.add(JLabel(PcStrings.desktop("Set:")))
         picker.add(setNameField)
         picker.add(saveButton)
         picker.add(newButton)

@@ -206,12 +206,12 @@ class SearchPanel(
 
     private val kindCombo = JComboBox(arrayOf("People", "Places", "Events"))
     private val queryField = JTextField()
-    private val searchButton = JButton("Search")
-    private val nextPageButton = JButton("Next page")
-    private val profileButton = JButton("View profile")
+    private val searchButton = JButton(PcStrings.base("common.search"))
+    private val nextPageButton = JButton(PcStrings.desktop("Next page"))
+    private val profileButton = JButton(PcStrings.desktop("View profile"))
     private val resultModel = DefaultListModel<String>()
     private val resultList = JList(resultModel)
-    private val statusLabel = JLabel("Search the grid directory.")
+    private val statusLabel = JLabel(PcStrings.desktop("Search the grid directory."))
 
     private var peopleHits: List<PeopleHit> = emptyList()
     private var queryStart = 0
@@ -372,13 +372,13 @@ class ProfilePanel(
     private val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val uuidField = JTextField()
-    private val loadButton = JButton("Load profile")
-    private val payButton = JButton("Pay L$…")
+    private val loadButton = JButton(PcStrings.desktop("Load profile"))
+    private val payButton = JButton(PcStrings.desktop("Pay L$…"))
     private val profileArea = JTextArea()
     private val pickModel = DefaultListModel<String>()
     private val pickList = JList(pickModel)
     private val pickDetailArea = JTextArea()
-    private val statusLabel = JLabel("Enter an avatar UUID, or pick a resident in Search.")
+    private val statusLabel = JLabel(PcStrings.desktop("Enter an avatar UUID, or pick a resident in Search."))
 
     private var currentAvatar: Uuid? = null
     private var picks: List<ProfilePick> = emptyList()
@@ -386,7 +386,7 @@ class ProfilePanel(
 
     init {
         val form = JPanel(BorderLayout(6, 0))
-        form.add(JLabel("Avatar UUID:"), BorderLayout.WEST)
+        form.add(JLabel(PcStrings.desktop("Avatar UUID:")), BorderLayout.WEST)
         form.add(uuidField, BorderLayout.CENTER)
         val formEast = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0))
         formEast.add(loadButton)
@@ -535,16 +535,16 @@ class AreaSearchPanel(
     private val ownerField = JTextField()
     private val descField = JTextField()
     private val withinField = JTextField()
-    private val searchButton = JButton("Search area")
-    private val loadNamesButton = JButton("Load names")
-    private val derenderButton = JButton("Derender")
-    private val restoreButton = JButton("Restore")
-    private val blacklistButton = JButton("Blacklist asset")
-    private val teleportButton = JButton("Teleport to")
-    private val payButton = JButton("Pay L$…")
+    private val searchButton = JButton(PcStrings.desktop("Search area"))
+    private val loadNamesButton = JButton(PcStrings.desktop("Load names"))
+    private val derenderButton = JButton(PcStrings.desktop("Derender"))
+    private val restoreButton = JButton(PcStrings.desktop("Restore"))
+    private val blacklistButton = JButton(PcStrings.desktop("Blacklist asset"))
+    private val teleportButton = JButton(PcStrings.desktop("Teleport to"))
+    private val payButton = JButton(PcStrings.desktop("Pay L$…"))
     private val resultModel = DefaultListModel<String>()
     private val resultList = JList(resultModel)
-    private val statusLabel = JLabel("Search the objects in this region.")
+    private val statusLabel = JLabel(PcStrings.desktop("Search the objects in this region."))
 
     private var hits: List<AreaHit> = emptyList()
     private var lastQuery: AreaQuery? = null

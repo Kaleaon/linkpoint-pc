@@ -9456,10 +9456,127 @@ object SelfTest {
         check("u63: the .resw catalogue position is winui/Strings/<lang>/Resources.resw, generated never hand-edited",
             RESW_DIR == "winui/Strings" && RESW_FILE_NAME == "Resources.resw" &&
                 RESW_GENERATOR == "winui/generate_resw.py")
-        check("u63: the honest line is verbatim — the bridge window stays in English",
+        check("u63: the language settings line reflects live desktop + WinUI localization (no English-only disclaimer)",
             LANGUAGE_HONEST_LINE ==
-                "Sets the interface language for the core and the future WinUI shell. " +
-                "This bridge window stays in English — its own labels are not retranslated yet.")
+                "Sets the interface language for this desktop app, the core, and the WinUI shell. " +
+                "Visible labels update immediately when you click Apply." &&
+                !LANGUAGE_HONEST_LINE.contains("stays in English"))
+
+        // Unified localization catalog + PcStrings resolver + Swing coverage guardrail.
+        run {
+            val savedLang = PcStrings.currentLanguage
+            try {
+                // Bundle parity: 759 shell entries (738 strings + 16 plural variants + 5 Windows-shell) per locale.
+                check("i18n: PcShellStringsBundle has 759 entries for en, fr, and ja",
+                    PcShellStringsBundle.ENTRY_COUNT == 759 &&
+                        PcShellStringsBundle.EN.size == 759 &&
+                        PcShellStringsBundle.FR.size == 759 &&
+                        PcShellStringsBundle.JA.size == 759 &&
+                        PcShellStringsBundle.EN.keys == PcShellStringsBundle.FR.keys &&
+                        PcShellStringsBundle.EN.keys == PcShellStringsBundle.JA.keys)
+
+                // U-63 dotted base key resolution + {name} named placeholder substitution.
+                check("i18n: PcStrings.base resolves U-63 dotted keys in en/fr/ja with {name} substitution",
+                    PcStrings.base("friends.is_online", mapOf("name" to "Ada"), language = "en") == "Ada is online." &&
+                        PcStrings.base("friends.is_online", mapOf("name" to "Ada"), language = "fr") == "Ada est en ligne." &&
+                        PcStrings.base("friends.is_online", mapOf("name" to "Ada"), language = "ja").contains("Ada"))
+
+                // App-shell snake_case key resolution + {0} positional placeholder substitution.
+                check("i18n: PcStrings.shell resolves app-shell keys in en/fr/ja with {0} substitution",
+                    PcStrings.shell("chat_message_hint", "Ada", language = "en") == "Message Ada" &&
+                        PcStrings.shell("chat_message_hint", "Ada", language = "fr") == "Message à Ada" &&
+                        PcStrings.shell("chat_message_hint", "Ada", language = "ja") == "Ada にメッセージ")
+
+                // Plurals: CLDR rules for en (1 vs 2), fr (0/1 vs 2), ja (always other).
+                check("i18n: PcStrings.plural applies CLDR rules across en/fr/ja",
+                    PcStrings.plural("world_gesture_step_count", 1, language = "en") == "1 step" &&
+                        PcStrings.plural("world_gesture_step_count", 3, language = "en") == "3 steps" &&
+                        PcStrings.plural("world_gesture_step_count", 0, language = "fr") == "0 étape" &&
+                        PcStrings.plural("world_gesture_step_count", 2, language = "fr") == "2 étapes" &&
+                        PcStrings.plural("world_gesture_step_count", 1, language = "ja") == "1 ステップ")
+
+                // English fallback for unsupported locale and missing key.
+                check("i18n: PcStrings falls back per-key to English for unknown locales and missing keys",
+                    PcStrings.shell("tab_chat", language = "de") == "Chat" &&
+                        PcStrings.shell("nonexistent_test_key", language = "fr", fallbackEn = "Fallback Label") == "Fallback Label" &&
+                        PcStrings.desktop("Untranslated Desktop Control", language = "ja") == "Untranslated Desktop Control")
+
+                // Live language switch + listener notification.
+                var listenerSaw: String? = null
+                val listener: (String) -> Unit = { listenerSaw = it }
+                PcStrings.addLanguageListener(listener)
+                try {
+                    PcStrings.setLanguage("en", systemLang = "en-US")
+                    val switched = PcStrings.setLanguage("fr-CA", systemLang = "en-US")
+                    check("i18n: PcStrings.setLanguage resolves locale and notifies listeners",
+                        switched == "fr" && PcStrings.currentLanguage == "fr" && listenerSaw == "fr" &&
+                            PcStrings.desktop("Apply language settings") == "Appliquer les paramètres de langue")
+                    PcStrings.setLanguage("ja-JP", systemLang = "en-US")
+                    check("i18n: PcStrings switches live to ja",
+                        PcStrings.currentLanguage == "ja" &&
+                            PcStrings.desktop("Apply language settings") == "言語設定を適用")
+                } finally {
+                    PcStrings.removeLanguageListener(listener)
+                }
+
+                // Swing localization coverage scanner (>= 95% threshold when source tree is present).
+                val exemptTokens = setOf(
+                    "L$", "FPS", "HUD", "GLES", "PBR", "UUID", "SLURL", "MCP", "AO", "RLVa",
+                    "EEP", "BOM", "LSL", "LOD", "VRAM", "RGB", "XYZ", "X", "Y", "Z", "W",
+                    "2D", "3D", "360°", "UI", "IM", "ID", "IP", "URL", "HTTP", "HTTPS",
+                    "UDP", "TCP", "DNS", "API", "JSON", "GLSL", "GLB", "DAE", "PNG", "JPEG",
+                    "J2K", "WAV", "OGG", "BVH", "ANIM", "COLLADA", "glTF", "MFA", "TOTP",
+                    "1x", "2x", "4x", "MS", "KB", "MB", "GB", "Hz", "dB", "m", "km", "s",
+                    "A", "B", "C", "D", "L1", "L2", "R1", "R2", "LB", "RB", "LT", "RT",
+                    "D-Pad", "L3", "R3", "Start", "Select", "Linkpoint", "OpenGL", "WebRTC",
+                    "SL", "OK", "UTC", "FOV", "DOF", "HDR", "HSV",
+                )
+                val exemptUnits = setOf("m", "s", "ms", "px", "dp", "KB", "MB", "GB", "FPS", "Hz", "dB", "x", "X", "Y", "Z", "L", "deg")
+                val interpRe = Regex("""\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*""")
+                val wordRe = Regex("[A-Za-z]+")
+                fun isNonExempt(raw: String): Boolean {
+                    val hasInterp = interpRe.containsMatchIn(raw)
+                    val trimmed = interpRe.replace(raw, " ").trim()
+                    if (trimmed.isEmpty() || trimmed in exemptTokens) return false
+                    val words = wordRe.findAll(trimmed).map { it.value }.toList()
+                    if (words.isEmpty()) return false
+                    if (hasInterp && words.all { it in exemptUnits }) return false
+                    return true
+                }
+                check("i18n: coverage exemptions keep L$, FPS, HUD, UUID, RLVa exempt",
+                    !isNonExempt("L$") && !isNonExempt("FPS") && !isNonExempt("HUD") &&
+                        !isNonExempt("UUID") && !isNonExempt("RLVa") && isNonExempt("Log in"))
+
+                val candidates = listOf(
+                    java.io.File("app/src/main/kotlin/app/linkpoint/pc"),
+                    java.io.File("linkpoint-pc/app/src/main/kotlin/app/linkpoint/pc"),
+                )
+                val srcDir = candidates.firstOrNull { it.isDirectory }
+                if (srcDir != null) {
+                    val locRe = Regex("""\b(?:PcStrings\.(?:base|shell|plural|desktop|desktopFmt|resolve)|StringsTable\.text)\s*\(""")
+                    val litRe = Regex("""(?:\b(?:JLabel|JButton|JCheckBox|JRadioButton|JToggleButton|JMenu|JMenuItem|JCheckBoxMenuItem|JRadioButtonMenuItem|TitledBorder|createTitledBorder|addTab|setTitle|setText|setToolTipText)\s*\(\s*"((?:\\.|[^"\\])*)"|\btoolTipText\s*=\s*"((?:\\.|[^"\\])*)")""")
+                    var localized = 0
+                    var hardcoded = 0
+                    srcDir.walkTopDown().filter { it.isFile && it.extension == "kt" }.forEach { f ->
+                        if (f.name in setOf("SelfTest.kt", "PcStrings.kt", "PcShellStringsBundle.kt", "PcDesktopStrings.kt")) return@forEach
+                        val txt = f.readText()
+                        if (!txt.contains("javax.swing")) return@forEach
+                        val noLineComments = txt.lines().filterNot { it.trimStart().startsWith("//") || it.trimStart().startsWith("*") }.joinToString("\n")
+                        localized += locRe.findAll(noLineComments).count()
+                        litRe.findAll(noLineComments).forEach { m ->
+                            val lit = m.groupValues[1].ifEmpty { m.groupValues[2] }
+                            if (isNonExempt(lit)) hardcoded++
+                        }
+                    }
+                    val total = localized + hardcoded
+                    val ratio = if (total > 0) localized.toDouble() / total.toDouble() else 0.0
+                    check("i18n: Swing UI localization coverage is >= 95% (got ${(ratio * 100).toInt()}%, $localized/$total)",
+                        total > 0 && ratio >= 0.95)
+                }
+            } finally {
+                PcStrings.setLanguage(savedLang)
+            }
+        }
         // Mirror cycle 27 (WinUI 3 LANGUAGE section spec): the re-POST
         // decision, the purge line, and the status grid line (T10–T12).
         check("u63: a public-only flip needs the shell re-POST (D-U63-C4) — the core alone would not POST",

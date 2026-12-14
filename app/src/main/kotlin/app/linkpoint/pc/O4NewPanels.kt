@@ -176,7 +176,7 @@ class PcInfoPanel(
         area.wrapStyleWord = true
         add(JScrollPane(area), BorderLayout.CENTER)
         val bar = JPanel(FlowLayout(FlowLayout.RIGHT))
-        val refreshButton = JButton("Refresh")
+        val refreshButton = JButton(PcStrings.shell("commerce_linden_payment_modal_refresh"))
         refreshButton.addActionListener { refresh() }
         bar.add(refreshButton)
         add(bar, BorderLayout.SOUTH)
@@ -205,9 +205,9 @@ class PcTeleportPanel(
 
     init {
         val form = JPanel(FlowLayout(FlowLayout.LEFT))
-        form.add(JLabel("Region:"))
+        form.add(JLabel(PcStrings.desktop("Region:")))
         form.add(regionField)
-        val go = JButton("Teleport")
+        val go = JButton(PcStrings.base("screen.teleport"))
         go.addActionListener {
             val dest = regionField.text.trim()
             if (dest.isEmpty()) {
@@ -218,7 +218,7 @@ class PcTeleportPanel(
             }
         }
         form.add(go)
-        val home = JButton("Teleport home")
+        val home = JButton(PcStrings.base("teleport.teleport_home"))
         home.addActionListener {
             status.text = "Teleporting home…"
             onTeleportHome()

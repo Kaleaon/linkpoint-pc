@@ -102,19 +102,19 @@ class PcQuickPrefsPanel(
         }
     }
 
-    private val alwaysRunBox = JCheckBox("Always Run").apply {
+    private val alwaysRunBox = JCheckBox(PcStrings.desktop("Always Run")).apply {
         isEnabled = false
         toolTipText = PcQuickPrefsAvailability.ALWAYS_RUN_BLOCKED_REASON
     }
-    private val flyBox = JCheckBox("Flight Mode").apply {
+    private val flyBox = JCheckBox(PcStrings.desktop("Flight Mode")).apply {
         isEnabled = false
         toolTipText = PcQuickPrefsAvailability.FLY_BLOCKED_REASON
     }
 
     // Hover height (Android slider -0.50..0.50, snap 0.015, Reset > 0.004) — disabled on base.
-    private val hoverValueLabel = JLabel("+0.00 m")
+    private val hoverValueLabel = JLabel(PcStrings.desktop("+0.00 m"))
     private val hoverSlider = JSlider(-50, 50, 0).apply { isEnabled = false }
-    private val hoverResetButton = JButton("Reset 0.00m").apply { isEnabled = false }
+    private val hoverResetButton = JButton(PcStrings.shell("world_quick_prefs_reset_0_00m")).apply { isEnabled = false }
 
     // Camera presets (Android testTags quick_prefs_cam_<preset>).
     private val cameraButtons = PcQuickCameraPreset.entries.associateWith { preset ->
@@ -132,7 +132,7 @@ class PcQuickPrefsPanel(
             }
         }
     }
-    private val cameraResetButton = JButton("Reset").apply {
+    private val cameraResetButton = JButton(PcStrings.shell("world_lsl_script_editor_reset")).apply {
         addActionListener {
             activeCameraPreset = PcQuickCameraPreset.REAR
             host.resetCamera()
@@ -180,13 +180,13 @@ class PcQuickPrefsPanel(
             }
         }
     }
-    private val glowBox = JCheckBox("Glow / Bloom").apply {
+    private val glowBox = JCheckBox(PcStrings.desktop("Glow / Bloom")).apply {
         addActionListener {
             host.setGlowOn(isSelected)
             onStatus("Glow / bloom ${if (isSelected) "on" else "off"}.")
         }
     }
-    private val batteryBox = JCheckBox("Battery Saver (30 FPS)").apply {
+    private val batteryBox = JCheckBox(PcStrings.desktop("Battery Saver (30 FPS)")).apply {
         addActionListener {
             host.setBatterySaverEnabled(isSelected)
             onStatus("Battery saver ${if (isSelected) "on — 50–72% scale, 30 FPS cap" else "off"}.")
@@ -258,7 +258,7 @@ class PcQuickPrefsPanel(
 
     private fun hoverRow(): JPanel =
         JPanel(FlowLayout(FlowLayout.LEFT)).apply {
-            add(JLabel("Hover Height · "))
+            add(JLabel(PcStrings.desktop("Hover Height · ")))
             add(hoverValueLabel)
             add(hoverSlider)
             add(hoverResetButton)

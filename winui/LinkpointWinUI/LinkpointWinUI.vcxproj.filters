@@ -160,6 +160,12 @@
     <PRIResource Include="..\Strings\en\Resources.resw">
       <Filter>Resource Files</Filter>
     </PRIResource>
+    <PRIResource Include="..\Strings\fr\Resources.resw">
+      <Filter>Resource Files</Filter>
+    </PRIResource>
+    <PRIResource Include="..\Strings\ja\Resources.resw">
+      <Filter>Resource Files</Filter>
+    </PRIResource>
     <Midl Include="App.idl">
       <Filter>Source Files</Filter>
     </Midl>

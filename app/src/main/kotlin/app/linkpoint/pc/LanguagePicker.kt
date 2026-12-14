@@ -191,9 +191,9 @@ fun languageStatusGridLine(inSession: Boolean): String =
 /** The purge-pending line (spec §3, D-LANG-6): shown only while the purge flag reads 1, never claiming a purge happened. */
 const val LANGUAGE_PURGE_LINE = "Names will re-translate on next start."
 
-/** The Settings section's honest line (verbatim in the selftest): the bridge chrome stays English; the preference is what this sets. */
+/** The Settings section's interface-language description line: the desktop app, core, and WinUI shell all localize in en/fr/ja. */
 const val LANGUAGE_HONEST_LINE =
-    "Sets the interface language for the core and the future WinUI shell. This bridge window stays in English — its own labels are not retranslated yet."
+    "Sets the interface language for this desktop app, the core, and the WinUI shell. Visible labels update immediately when you click Apply."
 
 /** The Settings section's scope line: what the preference does and where it is saved. */
 const val LANGUAGE_SCOPE_LINE =

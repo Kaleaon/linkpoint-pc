@@ -122,7 +122,7 @@ object PcCrashPromptDialog {
         })
         refreshPayloadPreview()
 
-        val inspectBox = JCheckBox("Inspect Sanitized Stack Trace")
+        val inspectBox = JCheckBox(PcStrings.desktop("Inspect Sanitized Stack Trace"))
         inspectBox.addActionListener {
             stackScroll.isVisible = inspectBox.isSelected
             dialog.pack()
@@ -147,11 +147,11 @@ object PcCrashPromptDialog {
         body.add(lower, BorderLayout.SOUTH)
 
         val buttons = JPanel(FlowLayout(FlowLayout.RIGHT))
-        val sendButton = min44(JButton("Send bug report"))
-        val shareButton = min44(JButton("Share"))
-        val uploadButton = min44(JButton("Upload"))
-        val copyButton = min44(JButton("Copy Markdown"))
-        val notNowButton = min44(JButton("Not now"))
+        val sendButton = min44(JButton(PcStrings.shell("shell_bug_report_send_bug_report")))
+        val shareButton = min44(JButton(PcStrings.shell("shell_bug_report_share")))
+        val uploadButton = min44(JButton(PcStrings.desktop("Upload")))
+        val copyButton = min44(JButton(PcStrings.shell("shell_bug_report_copy_markdown")))
+        val notNowButton = min44(JButton(PcStrings.shell("shell_bug_report_not_now")))
         buttons.add(sendButton)
         buttons.add(shareButton)
         buttons.add(uploadButton)
@@ -230,8 +230,8 @@ object PcCrashPromptDialog {
         val urlArea = JTextArea(issueUrl, 4, 60)
         urlArea.isEditable = false
         urlArea.lineWrap = true
-        val copyButton = min44(JButton("Copy URL"))
-        val closeButton = min44(JButton("Close"))
+        val copyButton = min44(JButton(PcStrings.shell("settings_mcp_control_center_copy_url")))
+        val closeButton = min44(JButton(PcStrings.base("common.close")))
         copyButton.addActionListener {
             BugReports.copyToClipboard(issueUrl)
             copyButton.text = "Copied"
@@ -273,8 +273,8 @@ object PcCrashPromptDialog {
         form.add(fields, BorderLayout.CENTER)
         form.add(JLabel("<html><body style='width: 420px'>$REDACTION_LINE</body></html>"), BorderLayout.SOUTH)
 
-        val sendButton = min44(JButton("Send bug report"))
-        val cancelButton = min44(JButton("Cancel"))
+        val sendButton = min44(JButton(PcStrings.shell("shell_bug_report_send_bug_report")))
+        val cancelButton = min44(JButton(PcStrings.base("chrome.cancel_radial")))
         sendButton.addActionListener {
             val result = BugReports.createAndSendManualBugReportToGitHub(
                 titleField.text.trim(), notesArea.text.take(NOTES_MAX_CHARS), themeLabel,
