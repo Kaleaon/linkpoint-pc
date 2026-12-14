@@ -134,32 +134,15 @@ class PcChatLogStore(
         fun sanitizeKey(raw: String): String =
             raw.trim().lowercase(Locale.US).replace(Regex("[^a-z0-9._-]"), "_").ifBlank { "default" }
 
-        private fun esc(s: String): String =
-            s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "")
-
-        private fun unesc(s: String): String {
-            val sb = StringBuilder(s.length)
-            var i = 0
-            while (i < s.length) {
-                val ch = s[i]
-                if (ch == '\\' && i + 1 < s.length) {
-                    when (s[i + 1]) {
-                        '\\' -> sb.append('\\')
-                        't' -> sb.append('\t')
-                        'n' -> sb.append('\n')
-                        else -> sb.append(s[i + 1])
-                    }
-                    i += 2
-                } else {
-                    sb.append(ch)
-                    i++
-                }
-            }
-            return sb.toString()
-        }
+        private val wire = PcDelimitedEscape(
+            delimiter = '\t',
+            delimiterEscape = 't',
+            escapeNewline = true,
+            stripCarriageReturn = true,
+        )
 
         fun encodeRecord(r: PcChatLogRecord): String =
-            "${r.timestampMs}\t${esc(r.channelKey)}\t${esc(r.channelLabel)}\t${esc(r.senderName)}\t${if (r.outgoing) "1" else "0"}\t${esc(r.message)}"
+            "${r.timestampMs}\t${wire.escape(r.channelKey)}\t${wire.escape(r.channelLabel)}\t${wire.escape(r.senderName)}\t${if (r.outgoing) "1" else "0"}\t${wire.escape(r.message)}"
 
         fun decodeRecord(line: String): PcChatLogRecord? {
             if (line.isBlank()) return null
@@ -168,11 +151,11 @@ class PcChatLogStore(
             val ts = parts[0].toLongOrNull() ?: return null
             return PcChatLogRecord(
                 timestampMs = ts,
-                channelKey = unesc(parts[1]),
-                channelLabel = unesc(parts[2]),
-                senderName = unesc(parts[3]),
+                channelKey = wire.unescape(parts[1]),
+                channelLabel = wire.unescape(parts[2]),
+                senderName = wire.unescape(parts[3]),
                 outgoing = parts[4] == "1",
-                message = unesc(parts[5]),
+                message = wire.unescape(parts[5]),
             )
         }
 

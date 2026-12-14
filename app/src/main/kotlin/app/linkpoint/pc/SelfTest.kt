@@ -7061,6 +7061,16 @@ object SelfTest {
                 PcAoCodec.decode(null) == PcAoProfile() && PcAoCodec.decode("garbage\nnope") == PcAoProfile() &&
                     PcAoCodec.decode("v=1\nset|x|X|3|false|false\nset|y|Y|999|false|false\n").sets
                         .let { it.first { s -> s.id == "x" }.standCycleSeconds == 5 && it.first { s -> s.id == "y" }.standCycleSeconds == 600 })
+            check("ao c339: codec preserves trailing lone backslash, drops backslash on unknown escapes, and strips CR",
+                run {
+                    val boundary = PcAoCodec.decode("v=1\nactive=a\\\nset|a\\|Name\\q\\nLine\\|30|false|false\n")
+                    val encodedCr = PcAoCodec.encode(PcAoProfile(enabled = false, activeSetId = "s", sets = listOf(PcAoSet(id = "s", name = "A\r\nB"))))
+                    boundary.activeSetId == "a\\" &&
+                        boundary.sets.first().id == "a\\" &&
+                        boundary.sets.first().name == "Nameq\nLine\\" &&
+                        encodedCr.contains("set|s|A\\nB|30|false|false") &&
+                        PcAoCodec.decode(encodedCr).sets.first().name == "A\nB"
+                })
             // AppConfig persistence: per-account `ao_profile_<slug>` keys, exact Android stem.
             check("ao c339: prefs persist under ao_profile_<slug> and round-trip through properties",
                 run {
@@ -7361,7 +7371,10 @@ object SelfTest {
                     PcChatLogStore.decodeRecord("   ") == null &&
                     PcChatLogStore.decodeRecord("1\tlocal\tLocal Chat\tAlice\t0") == null &&
                     PcChatLogStore.decodeRecord("not-a-number\tlocal\tLocal Chat\tAlice\t0\thi") == null &&
-                    PcChatLogStore.decodeRecord("1\tlocal\tLocal Chat\tAlice\t0\thi\\qthere")?.message == "hiqthere")
+                    PcChatLogStore.decodeRecord("1\tlocal\tLocal Chat\tAlice\t0\thi\\qthere")?.message == "hiqthere" &&
+                    PcChatLogStore.decodeRecord("1\tlocal\tLocal Chat\tAlice\\\t0\ttrail\\")?.let {
+                        it.senderName == "Alice\\" && it.message == "trail\\"
+                    } == true)
             // Channels: "All" first, distinct, blank label falls back to the key.
             val chanRecs = listOf(
                 rec1,
@@ -7527,6 +7540,17 @@ object SelfTest {
                     decoded[2].lastLoginMs == 0L && decoded[2].gridLabel == "Kitely" &&
                     PcSavedAccountCodec.decode(null).isEmpty() &&
                     PcSavedAccountCodec.decode("  ").isEmpty())
+            check("savedacct c341: codec preserves trailing backslash, drops unknown escapes, decodes \\n as literal n, and leaves CR untouched",
+                run {
+                    val boundary = PcSavedAccountCodec.decode("agni|Grid\\nLabel\\q\\|Jane\\nDoe\\|home\\|7").single()
+                    val crEncoded = PcSavedAccountCodec.encode(
+                        listOf(PcSavedAccountProfile("agni", "Second\rLife", "Jane\nDoe", "home", 7L)),
+                    )
+                    boundary.gridLabel == "GridnLabelq\\" &&
+                        boundary.residentName == "JanenDoe\\" &&
+                        boundary.startLocation == "home\\" &&
+                        crEncoded == "agni|Second\rLife|JaneDoe|home|7"
+                })
             // Identity + chip label: Android's normalizedIdentity and "name · Grid label" chip.
             check("savedacct c341: normalized identity lowercases/trims; chip label is name · grid label",
                 prof.normalizedIdentity() == "agni|jane doe" &&
