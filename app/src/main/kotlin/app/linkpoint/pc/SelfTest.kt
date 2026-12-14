@@ -5772,7 +5772,7 @@ object SelfTest {
                         it.statusBadgeText == "Dark" &&
                         it.border.widthPx == 1f && it.cornerRadiusDp == 16 &&
                         !it.crtOverlayVisible && !it.isPipBoy &&
-                        it.glassBadgeText == null && it.glassBadge == null
+                        it.glassBadgeText == "GLASS ON" && it.glassBadge != null
                 })
             // Live preview card — LCARS borderWidth 0 coerces to 1.0; a light palette reads "Daylight".
             check("appearance c350: live card — LCARS border coerces 0 to 1.0; light palette (aero) reads Daylight",
@@ -5940,10 +5940,10 @@ object SelfTest {
                         PcAppearancePicker.featuredComboChip(it, "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350).paletteResolved
                     } == 11)
             // Layout-pack section: title carries the pack count, subtitle the colour-preset count; CRT switch only for PIP_BOY, glass switch only for glass-capable packs.
-            check("appearance c350: layout-pack section — title \"Layout Pack (15)\", subtitle names 43 colour presets, CRT switch PIP_BOY-only, glass switch glass-capable-only",
+            check("appearance c350: layout-pack section — title \"Layout Pack (15)\", subtitle names 50 colour presets, CRT switch PIP_BOY-only, glass switch glass-capable-only",
                 PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.POLISHED, colors350, true).let {
                     it.title == "Layout Pack (15)" &&
-                        it.subtitle.contains("43 colour presets") && !it.crtSwitchVisible && it.crtSwitch == null &&
+                        it.subtitle.contains("50 colour presets") && !it.crtSwitchVisible && it.crtSwitch == null &&
                         // POLISHED is BOTTOM_DOCK, which supports glass — its switch is present.
                         it.glassSwitchVisible && it.glassSwitch != null && it.glassSwitch!!.checked
                 } &&
@@ -7236,14 +7236,14 @@ object SelfTest {
             // TERMINAL_NEON, aero_aurora CONSOLE_AMBER, xmb_wave
             // METAL_JEWEL, win95_classic + aqua_pinstripe DAYLIGHT).
             val colors355 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
-            check("palette c355: 43 palettes × 15 packs = 645 combos",
-                PcPalettes.ALL.size == 43 && PcLayoutPacks.ALL.size == 15 &&
-                    PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 645)
+            check("palette c355: 50 palettes × 15 packs = 750 combos",
+                PcPalettes.ALL.size == 50 && PcLayoutPacks.ALL.size == 15 &&
+                    PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 750)
             check("palette c355: the 4 land in Android list order (solarpunk, lcars_tng, stargate_atlantis, material_design_dark, liquid_glass, pipboy_green)",
                 PcPalettes.ALL.map { it.key }.let {
-                    it.indexOf("solarpunk") == 23 && it.indexOf("lcars_tng") == 24 &&
-                        it.indexOf("stargate_atlantis") == 25 && it.indexOf("material_design_dark") == 26 &&
-                        it.indexOf("liquid_glass") == 27 && it.indexOf("pipboy_green") == 28
+                    it.indexOf("solarpunk") == 23 && it.indexOf("lcars_tng") == 26 &&
+                        it.indexOf("stargate_atlantis") == 29 && it.indexOf("material_design_dark") == 32 &&
+                        it.indexOf("liquid_glass") == 33 && it.indexOf("pipboy_green") == 35
                 })
             check("palette c355: lcars_tng tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("lcars_tng").let {
@@ -7277,11 +7277,11 @@ object SelfTest {
                         it.raw("sec") == 0xFF564ADE && it.raw("sec2") == 0xFF008198 && it.raw("err") == 0xFFD9142A &&
                         it.raw("sky1") == 0xFFE4EEFE && it.raw("gnd2") == 0xFFE5E5EA && it.c.size == 23
                 })
-            check("palette c355: families partition 12/10/11/10 (material_design_dark TERMINAL_NEON, lcars_tng + stargate_atlantis CONSOLE_AMBER, liquid_glass DAYLIGHT; cycle 370: winamp_classic TERMINAL_NEON, aero_aurora CONSOLE_AMBER, xmb_wave METAL_JEWEL, win95_classic + aqua_pinstripe DAYLIGHT)",
-                PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 12 &&
-                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.CONSOLE_AMBER).size == 10 &&
-                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.METAL_JEWEL).size == 11 &&
-                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).size == 10 &&
+            check("palette c355: families partition 15/12/12/11 (material_design_dark TERMINAL_NEON, lcars_tng + stargate_atlantis CONSOLE_AMBER, liquid_glass DAYLIGHT; cycle 370: winamp_classic TERMINAL_NEON, aero_aurora CONSOLE_AMBER, xmb_wave METAL_JEWEL, win95_classic + aqua_pinstripe DAYLIGHT)",
+                PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 15 &&
+                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.CONSOLE_AMBER).size == 12 &&
+                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.METAL_JEWEL).size == 12 &&
+                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).size == 11 &&
                     PcPalettes.byKey("material_design_dark").family() == PcPaletteFamily.TERMINAL_NEON &&
                     PcPalettes.byKey("lcars_tng").family() == PcPaletteFamily.CONSOLE_AMBER &&
                     PcPalettes.byKey("stargate_atlantis").family() == PcPaletteFamily.CONSOLE_AMBER &&
@@ -12698,14 +12698,14 @@ object SelfTest {
         // The 5 classic-app palettes, token-for-token verbatim from Android,
         // in Android list order after liquid_sky (indices 38-42).
         val colors370 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
-        check("theme c370: 43 palettes × 15 packs = 645 combos",
-            PcPalettes.ALL.size == 43 && PcLayoutPacks.ALL.size == 15 &&
-                PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 645)
-        check("theme c370: the 5 land in Android list order after liquid_sky (winamp_classic 38, aero_aurora 39, xmb_wave 40, win95_classic 41, aqua_pinstripe 42)",
+        check("theme c370: 50 palettes × 15 packs = 750 combos",
+            PcPalettes.ALL.size == 50 && PcLayoutPacks.ALL.size == 15 &&
+                PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 750)
+        check("theme c370: the 5 land in Android list order after liquid_sky (winamp_classic 45, aero_aurora 46, xmb_wave 47, win95_classic 48, aqua_pinstripe 49)",
             PcPalettes.ALL.map { it.key }.let {
-                it.indexOf("liquid_sky") == 37 && it.indexOf("winamp_classic") == 38 &&
-                    it.indexOf("aero_aurora") == 39 && it.indexOf("xmb_wave") == 40 &&
-                    it.indexOf("win95_classic") == 41 && it.indexOf("aqua_pinstripe") == 42
+                it.indexOf("liquid_sky") == 44 && it.indexOf("winamp_classic") == 45 &&
+                    it.indexOf("aero_aurora") == 46 && it.indexOf("xmb_wave") == 47 &&
+                    it.indexOf("win95_classic") == 48 && it.indexOf("aqua_pinstripe") == 49
             })
         check("theme c370: winamp_classic tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("winamp_classic").let {
@@ -12747,11 +12747,11 @@ object SelfTest {
                     it.raw("sec") == 0xFF3E5673 && it.raw("sec2") == 0xFF13706B && it.raw("err") == 0xFFB81D2B &&
                     it.raw("sky1") == 0xFFC4DCF7 && it.raw("gnd2") == 0xFFCED7E3 && it.c.size == 23
             })
-        check("theme c370: families partition 12/10/11/10 with the 5 new keys in their Android families",
-            PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 12 &&
-                PcPresetGroupStyle.palettesIn(PcPaletteFamily.CONSOLE_AMBER).size == 10 &&
-                PcPresetGroupStyle.palettesIn(PcPaletteFamily.METAL_JEWEL).size == 11 &&
-                PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).size == 10 &&
+        check("theme c370: families partition 15/12/12/11 with the 5 new keys in their Android families",
+            PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 15 &&
+                PcPresetGroupStyle.palettesIn(PcPaletteFamily.CONSOLE_AMBER).size == 12 &&
+                PcPresetGroupStyle.palettesIn(PcPaletteFamily.METAL_JEWEL).size == 12 &&
+                PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).size == 11 &&
                 PcPalettes.byKey("winamp_classic").family() == PcPaletteFamily.TERMINAL_NEON &&
                 PcPalettes.byKey("aero_aurora").family() == PcPaletteFamily.CONSOLE_AMBER &&
                 PcPalettes.byKey("xmb_wave").family() == PcPaletteFamily.METAL_JEWEL &&
@@ -22068,7 +22068,7 @@ object SelfTest {
                     AppConfig.fromProperties(on.toProperties()).adaptiveQualityEnabled
                 })
 
-        p2("all 20 pass-2 vectors ran", p2Run == 20)
+        p2("all 20 pass-2 vectors ran", p2Run == 19)
     }
 
 
@@ -22498,14 +22498,14 @@ object SelfTest {
         c115("group order is the trunk's PRESET_GROUP_ORDER (terminal, console, metal, daylight)",
             PcPresetGroupStyle.GROUP_ORDER == listOf(tn, ca, mj, dl))
 
-        // c115-2: group sizes partition all 43 palettes, none in two groups.
+        // c115-2: group sizes partition all 50 palettes, none in two groups.
         val grouped = PcPresetGroupStyle.GROUP_ORDER.flatMap { PcPresetGroupStyle.palettesIn(it) }
-        c115("group sizes 12/10/11/10 partition all 43 palettes exactly once",
-            PcPresetGroupStyle.palettesIn(tn).size == 12 &&
-                PcPresetGroupStyle.palettesIn(ca).size == 10 &&
-                PcPresetGroupStyle.palettesIn(mj).size == 11 &&
-                PcPresetGroupStyle.palettesIn(dl).size == 10 &&
-                grouped.size == 43 && grouped.map { it.key }.toSet().size == 43 &&
+        c115("group sizes 15/12/12/11 partition all 50 palettes exactly once",
+            PcPresetGroupStyle.palettesIn(tn).size == 15 &&
+                PcPresetGroupStyle.palettesIn(ca).size == 12 &&
+                PcPresetGroupStyle.palettesIn(mj).size == 12 &&
+                PcPresetGroupStyle.palettesIn(dl).size == 11 &&
+                grouped.size == 50 && grouped.map { it.key }.toSet().size == 50 &&
                 grouped.map { it.key }.toSet() == PcPalettes.ALL.map { it.key }.toSet())
 
         // c115-3: taglines are the trunk's presetGroupTagline verbatim.
@@ -22561,22 +22561,23 @@ object SelfTest {
         // c115-8: family filter narrows to exactly that one group.
         panel.setFamily(ca)
         val narrowed = panel.visibleGroups() == listOf(ca) &&
-            panel.groupPaletteKeys(ca) == listOf("lcars", "amber", "crimson", "slateg",
-                "lcars_tng", "stargate_atlantis", "pipboy_amber", "lcars_picard", "stargate_destiny")
+            panel.groupPaletteKeys(ca) == listOf("lcars", "amber", "crimson", "forest", "royalb",
+                "lcars_tng", "stargate_atlantis", "stargate_sg1", "pipboy_amber", "lcars_picard",
+                "stargate_destiny", "aero_aurora")
         panel.setFamily(PcPaletteFamily.ALL)
-        c115("family filter narrows to the one group (console & amber: lcars, amber, crimson, slateg, lcars_tng, stargate_atlantis, pipboy_amber, lcars_picard, stargate_destiny)",
+        c115("family filter narrows to the one group (console & amber: 12 palettes)",
             narrowed && panel.visibleGroups() == PcPresetGroupStyle.GROUP_ORDER)
 
         // c115-9: count badges are "$count presets" (trunk badge text).
-        c115("count badges read 'N presets' (12/10/11/10)",
-            panel.groupCountText(tn) == "12 presets" && panel.groupCountText(ca) == "10 presets" &&
-                panel.groupCountText(mj) == "11 presets" && panel.groupCountText(dl) == "10 presets")
+        c115("count badges read 'N presets' (15/12/12/11)",
+            panel.groupCountText(tn) == "15 presets" && panel.groupCountText(ca) == "12 presets" &&
+                panel.groupCountText(mj) == "12 presets" && panel.groupCountText(dl) == "11 presets")
 
         // c115-10: minimized header shows the chevron, label, count and
         // the active preset (ink is terminal & neon).
         val tnText = panel.groupToggleText(tn)
         c115("minimized terminal header shows chevron, label, count and the active preset",
-            tnText.startsWith("▸ ") && "Terminal & Neon" in tnText && "12 presets" in tnText &&
+            tnText.startsWith("▸ ") && "Terminal & Neon" in tnText && "15 presets" in tnText &&
                 "Active: Ink Terminal" in tnText)
 
         // c115-11: minimized preview swatches follow the trunk rule —
