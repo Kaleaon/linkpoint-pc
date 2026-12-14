@@ -620,7 +620,7 @@ object PcAppearancePicker {
             label = formatTitle(combo.label, currentLayout),
             labelBold = selected,
             labelColor = if (selected) colors.onPriC else colors.ink,
-            swatches = listOf("bg", "pri", "sec").map { palette.color(it) },
+            swatches = palette.threeSwatches(),
             paletteResolved = resolved,
             palette = palette,
             layout = PcLayoutPacks.byKey(combo.layoutKey),
