@@ -1541,7 +1541,7 @@ object PcControlsStore {
     const val FILE_PREFIX = "controls-"
     const val FILE_SUFFIX = ".txt"
 
-    private fun appDir(): File = File(System.getProperty("user.dir"))
+    private fun appDir(): File = AppDataPaths.dataDir()
 
     fun settingsFile(gridKey: String, username: String, dir: File = appDir()): File =
         File(dir, FILE_PREFIX + languagePreferenceSlug(gridKey, username) + FILE_SUFFIX)

@@ -35,9 +35,15 @@ import java.util.Date
  * become an app problem.
  */
 object AppLog {
-    /** The log file. Tests point this at a temp file; the app uses the default. */
     @Volatile
-    var file: File = File(System.getProperty("user.dir") ?: ".", "linkpoint-pc.log")
+    private var customFile: File? = null
+
+    /** The log file. Tests point this at a temp file; the app uses [AppDataPaths]. */
+    var file: File
+        get() = customFile ?: AppDataPaths.file("linkpoint-pc.log")
+        set(value) {
+            customFile = if (value == AppDataPaths.file("linkpoint-pc.log")) null else value
+        }
 
     private val lock = Any()
 

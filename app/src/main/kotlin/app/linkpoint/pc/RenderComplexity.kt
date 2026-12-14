@@ -399,7 +399,7 @@ fun parseRenderSettings(text: String?): RenderSettings {
 }
 
 object RenderComplexityStore {
-    private fun appDir(): File = File(System.getProperty("user.dir"))
+    private fun appDir(): File = AppDataPaths.dataDir()
 
     fun renderSettingsFile(gridKey: String, username: String, dir: File = appDir()): File =
         File(dir, renderSettingsFileName(gridKey, username))

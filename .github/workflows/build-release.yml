@@ -84,6 +84,13 @@ jobs:
         run: |
           & linkpoint-pc\app\package-windows.ps1 -Version "${{ steps.ver.outputs.version }}"
 
+      - name: Audit the release zip payload
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          python linkpoint-pc\tools\audit-release-zip.py "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
+          if ($LASTEXITCODE -ne 0) { throw "Release zip payload audit failed ($LASTEXITCODE)" }
+
       - name: Publish the GitHub Release
         shell: pwsh
         env:

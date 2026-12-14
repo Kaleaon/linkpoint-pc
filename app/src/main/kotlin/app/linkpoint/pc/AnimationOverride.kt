@@ -49,7 +49,7 @@ fun animationOverrideFileName(gridKey: String, username: String): String =
     "animation-override-" + languagePreferenceSlug(gridKey, username) + ".xml"
 
 object AnimationOverrideStore {
-    private fun appDir(): File = File(System.getProperty("user.dir"))
+    private fun appDir(): File = AppDataPaths.dataDir()
 
     fun aoFile(gridKey: String, username: String, dir: File = appDir()): File =
         File(dir, animationOverrideFileName(gridKey, username))

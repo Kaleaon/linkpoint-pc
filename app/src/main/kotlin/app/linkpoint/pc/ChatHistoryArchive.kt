@@ -102,7 +102,7 @@ object ChatHistoryArchiveStore {
     const val INDEX_FILE = "chat_service_index.csv"
     const val STATE_FILE = "chat_service_state.xml"
 
-    private fun appDir(): File = File(System.getProperty("user.dir"))
+    private fun appDir(): File = AppDataPaths.dataDir()
 
     fun archiveDir(gridKey: String, username: String, dir: File = appDir()): File =
         File(dir, DIR_PREFIX + languagePreferenceSlug(gridKey, username))
@@ -265,7 +265,7 @@ object ChatHistoryConsentStore {
     const val CONSENT_KEY = "transcript_consent"
     const val CONSENT_DEFAULT = true
 
-    private fun appDir(): File = File(System.getProperty("user.dir"))
+    private fun appDir(): File = AppDataPaths.dataDir()
 
     fun settingsFile(gridKey: String, username: String, dir: File = appDir()): File =
         File(dir, FILE_PREFIX + languagePreferenceSlug(gridKey, username) + FILE_SUFFIX)

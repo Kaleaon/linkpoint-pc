@@ -557,7 +557,7 @@ class PcUpdateController(
      *   version, which is the VERIFY arm).
      */
     fun handleFirstRunAndRollback(owner: java.awt.Component?) {
-        val dir = File(System.getProperty("user.dir") ?: ".")
+        val dir = AppDataPaths.installDir()
         val pending = PcPendingUpdate.read(dir)
         if (pending == null) {
             PcFirstRunMarker.write(dir, LINKPOINT_PC_VERSION)
@@ -658,7 +658,7 @@ class PcUpdateController(
             showUpdateFailedDialog(owner, message, release)
             return
         }
-        val installDir = File(System.getProperty("user.dir"))
+        val installDir = AppDataPaths.installDir()
         setState(PcUpdateState.Downloading(release, 0, release.zip?.sizeBytes ?: -1))
         downloadAndApply(
             owner, installDir, info,
@@ -928,21 +928,52 @@ fun isExeHeader(bytes: ByteArray): Boolean =
     bytes.size >= 2 && bytes[0] == 'M'.code.toByte() && bytes[1] == 'Z'.code.toByte()
 
 /**
- * V-O6-8 (spec S7, R-O6-1): the state rows a release payload must
- * NEVER contain. The audit is a pure function over the payload's file
- * list so the selftest can pin it today; binding it to the real zip
- * listing from the release runner is the Windows-gated half (W2).
+ * V-O6-8 (spec S7, R-O6-1): allowlist of shipped binary roots permitted
+ * inside a release zip payload (`LinkpointPC.exe`, `LinkpointPC.bat`,
+ * `README.txt`, `app/`, `runtime/`). Any entry outside this allowlist —
+ * including all 30 user-state stores, `linkpoint-pc.log.1`, updater
+ * scripts/rollback dirs, or path-traversal segments — is flagged as a
+ * violation.
  */
-val UPDATE_STATE_NEVER_ROWS: List<String> = listOf(
-    "linkpoint-pc.properties",
-    "linkpoint-layout.properties",
-    "linkpoint-pc.log",
-    "update-apply.log",
+val UPDATE_ALLOWED_ROOT_FILES: Set<String> = setOf(
+    "linkpointpc.exe",
+    "linkpointpc.bat",
+    "readme.txt",
 )
 
-fun payloadStateViolations(payloadNames: Collection<String>): List<String> =
-    payloadNames.filter { name ->
-        val segments = name.lowercase().split('/', '\\')
-        segments.any { it in UPDATE_STATE_NEVER_ROWS } ||
-            segments.any { it.startsWith("chat-history-") }
+val UPDATE_ALLOWED_ROOT_DIRS: Set<String> = setOf(
+    "app",
+    "runtime",
+)
+
+fun isAllowedPayloadEntry(name: String): Boolean {
+    var normalized = name.replace('\\', '/')
+    while (normalized.startsWith("/")) normalized = normalized.removePrefix("/")
+    while (normalized.startsWith("./")) normalized = normalized.removePrefix("./")
+    val isDirEntry = normalized.endsWith("/")
+    val segments = normalized.split('/').filter { it.isNotEmpty() }
+    if (segments.isEmpty()) return false
+    if (segments.any { it == "." || it == ".." }) return false
+    val root = segments[0].lowercase()
+    if (segments.size == 1) {
+        return if (isDirEntry) root in UPDATE_ALLOWED_ROOT_DIRS else root in UPDATE_ALLOWED_ROOT_FILES
     }
+    return root in UPDATE_ALLOWED_ROOT_DIRS
+}
+
+fun payloadStateViolations(payloadNames: Collection<String>): List<String> =
+    payloadNames.filterNot { isAllowedPayloadEntry(it) }
+
+/**
+ * Inspects a real release `.zip` archive on disk and returns every
+ * disallowed entry name (or a sentinel error if the archive is missing,
+ * unreadable, or empty). Never throws.
+ */
+fun payloadStateViolationsInZip(zipFile: File): List<String> = runCatching {
+    if (!zipFile.isFile) return listOf("<missing-zip: ${zipFile.name}>")
+    java.util.zip.ZipFile(zipFile).use { zf ->
+        val names = zf.entries().asSequence().map { it.name }.toList()
+        if (names.isEmpty()) return listOf("<empty-zip: ${zipFile.name}>")
+        payloadStateViolations(names)
+    }
+}.getOrElse { listOf("<unreadable-zip: ${zipFile.name}>") }

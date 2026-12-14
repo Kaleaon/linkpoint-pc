@@ -166,7 +166,7 @@ fun selfModeratorMutedLine(muted: Boolean): String = if (muted) {
 object VoiceProcessingStore {
     const val SETTINGS_FILE_NAME = "linkpoint-voice-processing-settings.txt"
 
-    private fun appDir(): File = File(System.getProperty("user.dir"))
+    private fun appDir(): File = AppDataPaths.dataDir()
 
     fun settingsFile(dir: File = appDir()): File = File(dir, SETTINGS_FILE_NAME)
 

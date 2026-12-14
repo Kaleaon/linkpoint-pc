@@ -242,10 +242,24 @@ fun main(args: Array<String>) {
     if ("--selftest" in args) {
         kotlin.system.exitProcess(SelfTest.run())
     }
+    // User-state root & one-time legacy migration: resolve %LOCALAPPDATA%\Linkpoint
+    // (or portable override) and copy any pre-existing install-root state before
+    // AppLog, BugReports, or AppConfig open any files. Non-throwing by design.
+    AppDataPaths.configure(args)
+    val migrationResult = AppDataMigration.migrateIfNeeded()
     // Crash evidence first (M5.1): an uncaught-exception handler plus a
-    // plain log file in the app folder, so a failure after the login
+    // plain log file in the data folder, so a failure after the login
     // window closes is written down instead of vanishing with javaw.
-    AppLog.install()    // Bug reporting (mirror cycle 64, Joe's order Dec 1, 2026): the
+    AppLog.install()
+    if (migrationResult.migratedCount > 0 || migrationResult.failedCount > 0) {
+        AppLog.info(
+            "data migration: status=${migrationResult.status}, " +
+                "migrated=${migrationResult.migratedCount}, " +
+                "skipped=${migrationResult.skippedExistingCount}, " +
+                "failed=${migrationResult.failedCount}",
+        )
+    }
+    // Bug reporting (mirror cycle 64, Joe's order Dec 1, 2026): the
     // uncaught handler that captures + queues a report (chaining to
     // AppLog's handler), reloads the on-disk queue, and flushes on a
     // background thread. Until the Vercel endpoint deploys, flushes
@@ -262,7 +276,7 @@ fun main(args: Array<String>) {
     // still counts toward the rollback offer (audit L6). No-op unless
     // an update is mid-verification.
     runCatching {
-        PcUpdateAttempts.stamp(java.io.File(System.getProperty("user.dir") ?: "."), startupConfig)
+        PcUpdateAttempts.stamp(AppDataPaths.installDir(), startupConfig)
     }
     PcTheme.apply(startupConfig.paletteKey, startupConfig.layoutKey)
     // Streaming cache (mirror cycle 75, C3): build the manager from the

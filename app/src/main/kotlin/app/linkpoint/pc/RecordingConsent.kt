@@ -174,7 +174,7 @@ object RecordingConsentStore {
     const val FILE_SUFFIX = ".txt"
     const val FORMAT_HEADER = "# linkpoint-recording-consent v1"
 
-    private fun appDir(): File = File(System.getProperty("user.dir"))
+    private fun appDir(): File = AppDataPaths.dataDir()
 
     fun settingsFile(gridKey: String, username: String, dir: File = appDir()): File =
         File(dir, FILE_PREFIX + recordingConsentSlug(gridKey, username) + FILE_SUFFIX)

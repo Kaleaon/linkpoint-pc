@@ -25,6 +25,7 @@
 // at the LpRect -> bounds conversion; the model stays density-agnostic.
 package app.linkpoint.pc.layout.swing
 
+import app.linkpoint.pc.AppDataPaths
 import app.linkpoint.pc.AppLog
 import app.linkpoint.pc.AtomicFiles
 import app.linkpoint.pc.PcLayoutPack
@@ -688,7 +689,8 @@ class PcDockedSessionWindow(
          *  separate from linkpoint-pc.properties on purpose:
          *  AppConfig.save() writes only its known keys and would drop
          *  the layout keys on every save. */
-        val LAYOUT_FILE: File = File(System.getProperty("user.dir"), "linkpoint-layout.properties")
+        val LAYOUT_FILE: File
+            get() = AppDataPaths.file("linkpoint-layout.properties")
 
         /** Load the persisted layout state FOR THE NAMED PACK, or
          *  that pack's defaults when no file (or a corrupt one) exists

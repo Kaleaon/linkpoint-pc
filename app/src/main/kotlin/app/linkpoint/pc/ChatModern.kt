@@ -158,7 +158,7 @@ object GroupSnooze {
 
     // -- persistence (per account, the waypoint-file pattern) --
 
-    private fun appDir(): File = File(System.getProperty("user.dir") ?: ".")
+    private fun appDir(): File = AppDataPaths.dataDir()
 
     fun snoozeFile(gridKey: String, username: String, dir: File = appDir()): File {
         val safe = (gridKey + "-" + username).replace(Regex("[^A-Za-z0-9_.-]"), "_")

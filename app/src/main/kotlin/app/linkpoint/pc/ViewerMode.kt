@@ -88,7 +88,7 @@ fun viewerModeFileName(gridKey: String, username: String): String =
     "viewer-mode-" + languagePreferenceSlug(gridKey, username) + ".txt"
 
 object ViewerModeStore {
-    private fun appDir(): File = File(System.getProperty("user.dir"))
+    private fun appDir(): File = AppDataPaths.dataDir()
 
     fun viewerModeFile(gridKey: String, username: String, dir: File = appDir()): File =
         File(dir, viewerModeFileName(gridKey, username))

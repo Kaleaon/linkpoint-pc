@@ -260,7 +260,7 @@ object DirectorTrackStore {
     const val DIR_PREFIX = "director-"
     const val FILE_SUFFIX = ".llsd"
 
-    private fun appDir(): File = File(System.getProperty("user.dir"))
+    private fun appDir(): File = AppDataPaths.dataDir()
 
     fun tracksDir(gridKey: String, username: String, dir: File = appDir()): File =
         File(dir, DIR_PREFIX + languagePreferenceSlug(gridKey, username))

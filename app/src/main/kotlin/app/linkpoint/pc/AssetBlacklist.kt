@@ -45,7 +45,7 @@ fun blacklistFileName(gridKey: String, username: String): String =
 fun firstBlacklistCandidate(obj: SimObject): Uuid? = candidateAssets(obj).firstOrNull()
 
 object AssetBlacklistStore {
-    private fun appDir(): File = File(System.getProperty("user.dir"))
+    private fun appDir(): File = AppDataPaths.dataDir()
 
     fun blacklistFile(gridKey: String, username: String, dir: File = appDir()): File =
         File(dir, blacklistFileName(gridKey, username))

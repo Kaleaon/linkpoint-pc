@@ -95,7 +95,7 @@ fun sanitisePresetName(name: String): String {
 }
 
 object PoseStore {
-    private fun appDir(): File = File(System.getProperty("user.dir"))
+    private fun appDir(): File = AppDataPaths.dataDir()
 
     fun poseFile(gridKey: String, username: String, presetName: String, dir: File = appDir()): File =
         File(dir, poseFileName(gridKey, username, presetName))

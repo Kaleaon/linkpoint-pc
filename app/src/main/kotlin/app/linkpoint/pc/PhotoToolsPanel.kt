@@ -76,7 +76,7 @@ fun photoSettingsFileName(gridKey: String, username: String): String =
     "photo-settings-" + languagePreferenceSlug(gridKey, username) + ".properties"
 
 object PhotoSettingsStore {
-    private fun appDir(): File = File(System.getProperty("user.dir"))
+    private fun appDir(): File = AppDataPaths.dataDir()
 
     fun settingsFile(gridKey: String, username: String, dir: File = appDir()): File =
         File(dir, photoSettingsFileName(gridKey, username))
