@@ -81,11 +81,7 @@ class PcChatLogPanel(
 
         val reRender: () -> Unit = { render() }
         searchField.addActionListener { reRender() }
-        searchField.document.addDocumentListener(object : javax.swing.event.DocumentListener {
-            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = reRender()
-            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = reRender()
-            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = reRender()
-        })
+        searchField.onDocumentChange { reRender() }
         channelBox.addActionListener { reRender() }
         enabledBox.addActionListener {
             val on = enabledBox.isSelected

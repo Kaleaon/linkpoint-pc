@@ -277,18 +277,11 @@ class TextModePanel(
         createLandmarkButton.addActionListener { createLandmark() }
         // The Create button follows the typed name live — an empty
         // name disables it with the honest line, without a click.
-        val nameDocListener = object : javax.swing.event.DocumentListener {
-            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = updateLandmarkCreateState(
-                runCatching { session.landmarksFolderId() }.getOrNull() != null,
-            )
-            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = updateLandmarkCreateState(
-                runCatching { session.landmarksFolderId() }.getOrNull() != null,
-            )
-            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = updateLandmarkCreateState(
+        landmarkNameField.onDocumentChange {
+            updateLandmarkCreateState(
                 runCatching { session.landmarksFolderId() }.getOrNull() != null,
             )
         }
-        landmarkNameField.document.addDocumentListener(nameDocListener)
         refreshLandmarksButton.addActionListener { refreshLandmarks() }
         teleportLandmarkButton.addActionListener {
             landmarkList.selectedValue?.let { item ->
