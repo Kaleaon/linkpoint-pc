@@ -197,15 +197,17 @@ private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 /**
  * Streaming cache (mirror cycle 75, C3): the asset cache manager is built
  * in [main] from `AppConfig` (total limit + bucket enables) BEFORE any
- * window opens, and [http] is then the caching wrapper around the raw
- * client — so the session, the 3D panel and the fetchers all read through
- * the cache from day one. `BugReports.install` runs before this on the
- * raw client on purpose: reports are POSTs (never cached) and must not
- * depend on the cache store existing. `http` is a `var`, not a `val`,
- * for exactly this one reassignment.
+ * window opens. The base [http] client stays uncached (`UrlConnectionHttp`)
+ * so `LoginClient`, `ViewerSession`, `MediaPlaybackSession`, capability
+ * fetchers, and `BugReports` never persist session-scoped capability
+ * payloads or authenticated responses to the shared `Cache/downloads/`
+ * store. [publicCachingHttp] wraps [http] with [PcCachingHttp] for
+ * explicitly public, unauthenticated callers (map tiles, playlists,
+ * public web images) only.
  */
 private lateinit var cacheManager: PcAssetCacheManager
-private var http: Http = UrlConnectionHttp()
+private val http: Http = UrlConnectionHttp()
+internal lateinit var publicCachingHttp: Http
 
 /**
  * Install a voice media engine on the core's voice controller, the
@@ -266,12 +268,12 @@ fun main(args: Array<String>) {
     }
     PcTheme.apply(startupConfig.paletteKey, startupConfig.layoutKey)
     // Streaming cache (mirror cycle 75, C3): build the manager from the
-    // stored prefs and wrap the HTTP client — every consumer below
-    // (session, 3D panel, fetchers) takes this wrapped client. Map tiles
-    // and playlist fetches cache from day one; the fetcher disk hooks
-    // wait on the base commonMain cache port (O-C75-BASE).
+    // stored prefs and expose an opt-in caching wrapper for explicitly
+    // public, unauthenticated callers (map tiles, playlists, public web
+    // images) only. Keep `http` uncached so login, session capabilities,
+    // media playback, and bug reports never write to Cache/downloads/.
     cacheManager = PcAssetCacheManager.fromConfig(startupConfig)
-    http = PcCachingHttp(UrlConnectionHttp(), cacheManager.downloads)
+    publicCachingHttp = PcCachingHttp(http, cacheManager.downloads)
     AppLog.info(startupLogLine())
     // Mirror cycle 74: `--slurl <url>` prefills the login form's start
     // location from an external SLurl — the bridge's half of Windows URI

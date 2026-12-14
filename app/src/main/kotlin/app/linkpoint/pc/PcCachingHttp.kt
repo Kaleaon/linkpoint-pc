@@ -2,28 +2,32 @@ package app.linkpoint.pc
 
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpResponse
+import java.net.URI
 
 /**
  * Bridge-local port of the Android trunk's `core/cache/CachingHttp`
  * (Android 5de41303, mirror cycle 75) — the HTTP-layer cache, bridge-owned
  * half (C3). Wraps the base [Http] interface; GET-only, backed by the
- * manager's `downloads` bucket. Map tiles (`map.secondlife.com`) and
- * playlist fetches flow through it from day one, because the bridge's
- * session + fetchers all take the wrapped client from `Main.kt`.
+ * manager's `downloads` bucket. Used opt-in via `publicCachingHttp` for
+ * explicitly public, unauthenticated callers (map tiles, playlists, public
+ * web images) only; session, login, media, and bug-report traffic uses the
+ * uncached base `UrlConnectionHttp`.
  *
- * Rules, adopted from Android 5de41303:
+ * Rules, adopted from Android 5de41303 and hardened for shared-desktop safety:
  * - A GET is cached only when the scheme is http/https, the URL is not on
- *   the bypass list, the response is `ok` with a non-empty body, and the
- *   body is at most [PcAssetCacheManager.MAX_CACHEABLE_ENTRY_BYTES]
- *   (32 MiB). Cache key `"http_get:" + url`. A hit returns
- *   `HttpResponse(200, cached)`.
+ *   the bypass list, no authentication/session request headers
+ *   (`Authorization`, `Proxy-Authorization`, `Cookie`) are present, the
+ *   response is `ok` with a non-empty body, and the body is at most
+ *   [PcAssetCacheManager.MAX_CACHEABLE_ENTRY_BYTES] (32 MiB). Cache key
+ *   `"http_get:" + url`. A hit returns `HttpResponse(200, cached)`.
  * - POST always bypasses (never cached, never read). Other verbs go
  *   straight to the upstream client.
- * - Bypass list (Android's, verbatim): `eventqueue`, `extenvironment`,
+ * - Bypass list (Android's, plus defense-in-depth cap-path guard): any URL
+ *   path containing `/cap/` or `/caps/`, `eventqueue`, `extenvironment`,
  *   `parcel_id=` + `environment`, `get_grid_info`, `voice` +
  *   (`provision` | `signal` | `moderation`). Login / EventQueue / voice
- *   caps never touch the disk — that is what keeps credentials, MFA
- *   hashes, session keys and capability URLs out of every bucket.
+ *   and all capability URLs never touch the disk — keeping credentials, MFA
+ *   hashes, session keys, and capability responses out of every bucket.
  *
  * HONEST DIVERGENCE (seam limitation, not a shortcut): Android also
  * refuses to cache a GET whose *response* carries `Cache-Control:
@@ -83,13 +87,23 @@ class PcCachingHttp(
     companion object {
         const val CACHE_KEY_PREFIX: String = "http_get:"
 
-        /** Android's bypass list, verbatim (see the class KDoc). Matching is
-         * case-insensitive: cap names like `ExtEnvironment` are mixed-case
-         * in the core, and a bypass that only fires on lowercase would
-         * silently cache the event queue on a real grid. */
+        private val SENSITIVE_REQUEST_HEADERS: Set<String> = setOf(
+            "authorization",
+            "proxy-authorization",
+            "cookie",
+        )
+
+        /** Android's bypass list plus defense-in-depth `/cap/` and `/caps/`
+         * path checks (see the class KDoc). Matching is case-insensitive:
+         * cap names like `ExtEnvironment` and OpenSim `/CAPS/` paths are
+         * mixed-case in the core, and a bypass that only fires on lowercase
+         * would silently cache capability traffic on a real grid. */
         fun isBypassedUrl(url: String): Boolean {
             val lower = url.lowercase()
+            val lowerPath = runCatching { URI(url).path }.getOrNull()?.lowercase() ?: lower
             return when {
+                "/cap/" in lowerPath -> true
+                "/caps/" in lowerPath -> true
                 "eventqueue" in lower -> true
                 "extenvironment" in lower -> true
                 "parcel_id=" in lower && "environment" in lower -> true
@@ -99,14 +113,18 @@ class PcCachingHttp(
             }
         }
 
-        /** GET-cacheable? Scheme + bypass list + request-side no-store. */
+        /** GET-cacheable? Scheme + bypass list + no auth/cookie headers + request-side no-store. */
         fun isCacheableGet(url: String, headers: Map<String, String> = emptyMap()): Boolean {
             val lower = url.lowercase()
             if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
             if (isBypassedUrl(url)) return false
-            val cacheControl = headers.entries
-                .firstOrNull { it.key.equals("Cache-Control", ignoreCase = true) }?.value ?: ""
-            if ("no-store" in cacheControl.lowercase()) return false
+            if (headers.keys.any { it.trim().lowercase() in SENSITIVE_REQUEST_HEADERS }) return false
+            if (headers.entries.any {
+                    it.key.equals("Cache-Control", ignoreCase = true) && "no-store" in it.value.lowercase()
+                }
+            ) {
+                return false
+            }
             return true
         }
     }
