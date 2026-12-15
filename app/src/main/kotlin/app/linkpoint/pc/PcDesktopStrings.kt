@@ -192,6 +192,15 @@ internal object PcDesktopStrings {
         "Depth of field" to "Profondeur de champ",
         "Lens flare" to "Reflet d'objectif",
         "Vignette" to "Vignette",
+        "Timed out waiting for this object's pay price from the simulator." to
+            "Délai d'attente dépassé pour le prix de paiement de cet objet depuis le simulateur.",
+        "Preset buttons and custom input stay hidden until PayPriceReply arrives." to
+            "Les boutons prédéfinis et la saisie personnalisée restent masqués jusqu'à réception de PayPriceReply.",
+        "Transaction ledger (local archive + current session):" to
+            "Grand livre des transactions (archive locale + session en cours) :",
+        "Direction:" to "Direction :",
+        "Status:" to "Statut :",
+        "Export CSV" to "Exporter en CSV",
     )
 
     private fun buildJa(): Map<String, String> = mapOf(
@@ -368,5 +377,14 @@ internal object PcDesktopStrings {
         "Depth of field" to "被写界深度",
         "Lens flare" to "レンズフレア",
         "Vignette" to "ビネット",
+        "Timed out waiting for this object's pay price from the simulator." to
+            "シミュレーターからのオブジェクト支払い価格の待機がタイムアウトしました。",
+        "Preset buttons and custom input stay hidden until PayPriceReply arrives." to
+            "PayPriceReply が届くまでプリセットボタンとカスタム入力は非表示のままになります。",
+        "Transaction ledger (local archive + current session):" to
+            "取引台帳（ローカルアーカイブ＋現在のセッション）：",
+        "Direction:" to "方向：",
+        "Status:" to "ステータス：",
+        "Export CSV" to "CSV エクスポート",
     )
 }
