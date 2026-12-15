@@ -740,52 +740,27 @@ class LindenPaymentDialog(
         }
         scope.launch {
             try {
-                coroutineScope {
-                    val propsDeferred = async {
-                        runCatching { session.requestObjectProperties(listOf(objTarget.id)) }.getOrNull()
+                // linkpoint-base does not yet expose ViewerSession.requestObjectPayPrice /
+                // PayPriceReply (Low 162) delivery; fetch authoritative object properties
+                // now and fall back to the unavailable state when no initialPayPrice was provided.
+                val props = runCatching { session.requestObjectProperties(listOf(objTarget.id)) }.getOrNull()
+                val p = props?.get(objTarget.id)
+                SwingUtilities.invokeLater {
+                    if (p != null) {
+                        recipientLabel.text = p.name.ifBlank { objTarget.initialName }
+                        objectGroupId = p.groupId.takeIf { it != Uuid.ZERO }
+                        ownerLabel.text = PcObjectOwnerName.ownerLineText(
+                            p.ownerId,
+                            p.groupId,
+                            session::nameOf,
+                        ) { gid -> session.groups.value.firstOrNull { it.id == gid }?.name }
                     }
-                    val priceDeferred = if (needPayPrice) {
-                        async {
-                            runCatching { session.requestObjectPayPrice(objTarget.id, forceRefresh = forceRefresh) }
-                        }
-                    } else {
-                        null
+                    propertiesLoaded = true
+                    if (needPayPrice && payPrice == null) {
+                        payPriceTimedOut = true
                     }
-                    val props = propsDeferred.await()
-                    val p = props?.get(objTarget.id)
-                    val priceResult = priceDeferred?.await()
-                    SwingUtilities.invokeLater {
-                        if (p != null) {
-                            recipientLabel.text = p.name.ifBlank { objTarget.initialName }
-                            objectGroupId = p.groupId.takeIf { it != Uuid.ZERO }
-                            ownerLabel.text = PcObjectOwnerName.ownerLineText(
-                                p.ownerId,
-                                p.groupId,
-                                session::nameOf,
-                            ) { gid -> session.groups.value.firstOrNull { it.id == gid }?.name }
-                        }
-                        propertiesLoaded = true
-                        if (priceResult != null) {
-                            val fetched = priceResult.getOrNull()
-                            if (fetched != null) {
-                                payPrice = PcObjectPayPrice(
-                                    objectId = fetched.objectId,
-                                    defaultPayPrice = fetched.defaultPayPrice,
-                                    rawButtons = fetched.rawButtons,
-                                )
-                                payPriceTimedOut = false
-                                submitError = null
-                            } else {
-                                payPriceTimedOut = true
-                                val err = priceResult.exceptionOrNull()
-                                if (err != null) {
-                                    submitError = "Could not load this object's pay price: ${err.message ?: err.javaClass.simpleName}"
-                                }
-                            }
-                        }
-                        loadingPayPrice = false
-                        rebuildCards()
-                    }
+                    loadingPayPrice = false
+                    rebuildCards()
                 }
             } catch (e: Exception) {
                 SwingUtilities.invokeLater {
