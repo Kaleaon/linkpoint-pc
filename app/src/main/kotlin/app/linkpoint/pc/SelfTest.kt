@@ -4393,24 +4393,24 @@ object SelfTest {
             // The base has no requestPayPrice builder yet — this pins the
             // shape the base follow-up must produce.
             val payObj = Uuid(1111L, 1L)
-            val payPriceReq = Messages.requestPayPrice(payObj)
+            val payPriceReq = PcPayPriceWire.buildRequestPayPrice(payObj)
             check("payment c77: RequestPayPrice builder is Low 161, reliable, 16-byte ObjectID",
                 payPriceReq.id == Msg.RequestPayPrice && payPriceReq.reliable &&
                     payPriceReq.body.size == 16 &&
                     WireReader(payPriceReq.body).uuid() == payObj)
-            // PayPriceReply (Low 162) now decodes in linkpoint-base.
+            // PayPriceReply (Low 162) decodes via PcPayPriceWire.
             val replyBody = WireWriter().uuid(payObj).s32(PcObjectPayPrice.PAY_HIDE)
                 .u8(4).s32(50).s32(100).s32(PcObjectPayPrice.PAY_HIDE).s32(PcObjectPayPrice.PAY_DEFAULT)
                 .toByteArray()
-            val decodedReply = Messages.parse(Msg.PayPriceReply, replyBody) as? Incoming.PayPriceReply
+            val decodedReply = PcPayPriceWire.parsePayPriceReply(replyBody)
             check("payment c77: PayPriceReply decodes ObjectID, DefaultPayPrice, and 4 button slots",
                 decodedReply != null &&
                     decodedReply.objectId == payObj &&
                     decodedReply.defaultPayPrice == PcObjectPayPrice.PAY_HIDE &&
-                    decodedReply.buttons == listOf(50, 100, PcObjectPayPrice.PAY_HIDE, PcObjectPayPrice.PAY_DEFAULT))
+                    decodedReply.rawButtons == listOf(50, 100, PcObjectPayPrice.PAY_HIDE, PcObjectPayPrice.PAY_DEFAULT))
             val truncatedReply = WireWriter().uuid(payObj).s32(25).u8(2).s32(10).toByteArray()
-            check("payment c77: truncated PayPriceReply falls back to Incoming.Unhandled",
-                Messages.parse(Msg.PayPriceReply, truncatedReply) is Incoming.Unhandled)
+            check("payment c77: truncated PayPriceReply returns null",
+                PcPayPriceWire.parsePayPriceReply(truncatedReply) == null)
             // Buy L$ URL resolution & headless fallback (no credentials in-app).
             check("payment buy-linden: agni resolves to LindeX HTTPS URL",
                 PcBuyLinden.resolve("agni") == PcBuyLindenResolution.OpenUrl(PcBuyLinden.AGNI_BUY_LINDEN_URL) &&
