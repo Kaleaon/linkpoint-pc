@@ -11,7 +11,7 @@
 3565b6d4d789bf70683c45566944287fc1d8dc75c23d98bd87d01059cc76f2b3  kotlinx-serialization-core-jvm-1.8.1.jar  org/jetbrains/kotlinx/kotlinx-serialization-core-jvm/1.8.1/kotlinx-serialization-core-jvm-1.8.1.jar
 8769e5647557e3700919c32d508f5c5dad53c5d8234cd10846354fbcff14aa24  kotlinx-serialization-json-jvm-1.8.1.jar  org/jetbrains/kotlinx/kotlinx-serialization-json-jvm/1.8.1/kotlinx-serialization-json-jvm-1.8.1.jar
 97cd462f8e8ab92571ab8805070e4450c52cb1ad63c224208f71a10943a01e46  atomicfu-jvm-0.29.0.jar  org/jetbrains/kotlinx/atomicfu-jvm/0.29.0/atomicfu-jvm-0.29.0.jar
-102764921129e1e44a74f408b7a0b8dac6d1892c6042e0e48f8bdbbbf78c6d2e  kotlinx-datetime-jvm-0.6.2.jar  org/jetbrains/kotlinx/kotlinx-datetime-jvm/0.6.2/kotlinx-datetime-jvm-0.6.2.jar
+ee44b51f8977c2f51d575299a4fc6782ab3700eba4cfc7fad548cced1543936a  kotlinx-datetime-jvm-0.8.0.jar  org/jetbrains/kotlinx/kotlinx-datetime-jvm/0.8.0/kotlinx-datetime-jvm-0.8.0.jar
 
 # LWJGL 3 + AWT bridge (with Windows natives for packaged app)
 b00e2781b74cc829db9d39fb68746b25bb7b94ce61d46293457dbccddabd999c  lwjgl-3.3.6.jar  org/lwjgl/lwjgl/3.3.6/lwjgl-3.3.6.jar
