@@ -850,6 +850,13 @@ object PcStringsCatalog {
         "pc.ui.zoom" to "Zoom +",
         "pc.ui.zoom_2" to "Zoom −",
         "pc.ui.zoom_3" to "Zoom:",
+        "pc.ui.buy_l" to "Buy L\$",
+        "pc.ui.direction" to "Direction:",
+        "pc.ui.export_csv" to "Export CSV",
+        "pc.ui.preset_buttons_and_custom_input_stay_hidden" to "Preset buttons and custom input stay hidden until PayPriceReply arrives.",
+        "pc.ui.status_colon" to "Status:",
+        "pc.ui.timed_out_waiting_for_this_object_s_pay_price" to "Timed out waiting for this object's pay price from the simulator.",
+        "pc.ui.transaction_ledger_local_archive_current_session" to "Transaction ledger (local archive + current session):",
     )
 
     val FR: Map<String, String> = mapOf(
@@ -1690,6 +1697,13 @@ object PcStringsCatalog {
         "pc.ui.zoom" to "Zoom +",
         "pc.ui.zoom_2" to "Zoom −",
         "pc.ui.zoom_3" to "Zoom :",
+        "pc.ui.buy_l" to "Acheter des L\$",
+        "pc.ui.direction" to "Direction :",
+        "pc.ui.export_csv" to "Exporter en CSV",
+        "pc.ui.preset_buttons_and_custom_input_stay_hidden" to "Les boutons prédéfinis et la saisie personnalisée restent masqués jusqu'à la réception de PayPriceReply.",
+        "pc.ui.status_colon" to "Statut :",
+        "pc.ui.timed_out_waiting_for_this_object_s_pay_price" to "Délai dépassé en attendant le prix de paiement de cet objet depuis le simulateur.",
+        "pc.ui.transaction_ledger_local_archive_current_session" to "Journal des transactions (archive locale + session en cours) :",
     )
 
     val JA: Map<String, String> = mapOf(
@@ -2530,6 +2544,13 @@ object PcStringsCatalog {
         "pc.ui.zoom" to "ズーム +",
         "pc.ui.zoom_2" to "ズーム −",
         "pc.ui.zoom_3" to "ズーム:",
+        "pc.ui.buy_l" to "L\$ を購入",
+        "pc.ui.direction" to "方向:",
+        "pc.ui.export_csv" to "CSV をエクスポート",
+        "pc.ui.preset_buttons_and_custom_input_stay_hidden" to "PayPriceReply が届くまで、プリセットボタンとカスタム入力は非表示のままです。",
+        "pc.ui.status_colon" to "ステータス:",
+        "pc.ui.timed_out_waiting_for_this_object_s_pay_price" to "シミュレーターからこのオブジェクトの支払額を取得できませんでした（タイムアウト）。",
+        "pc.ui.transaction_ledger_local_archive_current_session" to "取引台帳（ローカルアーカイブ + 現在のセッション）:",
     )
 
     val ALL_KEYS: Set<String> get() = EN.keys
