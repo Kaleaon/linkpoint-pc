@@ -1640,10 +1640,16 @@ class SessionWindow(
     private val noticeAnswers = HashMap<Uuid, Boolean>()
     private val noticeExportIcsButton = JButton("Export .ics")
 
-    // Transactions tab (U-21): the session's money ledger from the core.
+    // Transactions tab (U-21 + local persistent CSV archive): merged multi-session ledger.
     private val transactionsModel = DefaultListModel<String>()
     private val transactionsList = JList(transactionsModel)
     private val transactionsTotalsLabel = JLabel(" ")
+    private val transactionsSearchField = JTextField(16)
+    private val transactionsDirectionCombo = JComboBox(PcLedgerDirectionFilter.entries.toTypedArray())
+    private val transactionsStatusCombo = JComboBox(PcLedgerStatusFilter.entries.toTypedArray())
+    private val transactionsExportCsvButton = JButton("Export CSV")
+    private var transactionsFilteredRecords: List<PcLedgerRecord> = emptyList()
+    private var pcTransactionLedgerHost: PcTransactionLedgerHost? = null
 
     // Mute tab (U-15): the core's mute list, with add/unmute.
     private val muteModel = DefaultListModel<app.linkpoint.core.mute.MuteEntry>()
@@ -2421,11 +2427,57 @@ class SessionWindow(
         if (session.viewerMode.value.mode == ViewerMode.Extended) tabs.addTab("Groups", groupsTab)
 
         // ---- Transactions tab -------------------------------------------------------
+        val ledgerHost = PcTransactionLedgerHost(
+            session = session,
+            accountKey = {
+                pcChatLogAccountKey(
+                    gridKey,
+                    loginResult.fullName.ifBlank { AppConfig.load().username.ifBlank { "resident" } },
+                )
+            },
+        )
+        pcTransactionLedgerHost = ledgerHost
         transactionsList.selectionMode = ListSelectionModel.SINGLE_SELECTION
+        val transactionsFilterBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 4))
+        transactionsFilterBar.add(JLabel("Search:"))
+        transactionsFilterBar.add(transactionsSearchField)
+        transactionsFilterBar.add(JLabel("Direction:"))
+        transactionsFilterBar.add(transactionsDirectionCombo)
+        transactionsFilterBar.add(JLabel("Status:"))
+        transactionsFilterBar.add(transactionsStatusCombo)
+        transactionsFilterBar.add(transactionsExportCsvButton)
+        val rerenderTransactions: () -> Unit = {
+            rebuildTransactions(session.transactionHistory.entries.value)
+        }
+        transactionsSearchField.document.addDocumentListener(object : javax.swing.event.DocumentListener {
+            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = rerenderTransactions()
+            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = rerenderTransactions()
+            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = rerenderTransactions()
+        })
+        transactionsDirectionCombo.addActionListener { rerenderTransactions() }
+        transactionsStatusCombo.addActionListener { rerenderTransactions() }
+        transactionsExportCsvButton.addActionListener {
+            val chooser = JFileChooser()
+            val safeKey = PcChatLogStore.sanitizeKey(ledgerHost.accountKeyNow())
+            chooser.selectedFile = java.io.File("linkpoint-transactions-$safeKey.csv")
+            if (chooser.showSaveDialog(frame) == JFileChooser.APPROVE_OPTION) {
+                val file = chooser.selectedFile
+                if (file != null) {
+                    val ok = ledgerHost.exportCsv(transactionsFilteredRecords, file)
+                    statusLabel.text = if (ok) {
+                        "Exported ${transactionsFilteredRecords.size} transaction(s) to ${file.name}."
+                    } else {
+                        "Could not write CSV file ${file.name}."
+                    }
+                }
+            }
+        }
         val transactionsTab = JPanel(BorderLayout())
+        transactionsTab.add(transactionsFilterBar, BorderLayout.NORTH)
         transactionsTab.add(JScrollPane(transactionsList), BorderLayout.CENTER)
         transactionsTab.add(transactionsTotalsLabel, BorderLayout.SOUTH)
         tabs.addTab("Transactions", transactionsTab)
+        rebuildTransactions(session.transactionHistory.entries.value)
 
         // ---- Mute tab -----------------------------------------------------------------
         muteList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -2560,7 +2612,6 @@ class SessionWindow(
         // engine for the session (PcAoHost), so the two never fight
         // over AgentAnimation toggles. The WinUI 3 native shell has
         // no AO home yet — this tab is the parity reference for it.
-        val aoAccount = AppConfig.load()
         val aoSlug = languagePreferenceSlug(gridKey, aoAccount.username)
         val clientAoHost = PcAoHost(session, aoSlug) { runtime ->
             view3d?.setAoChipLabel(if (runtime.enabled) "AO · ${runtime.detectedSlot.shortLabel}" else "AO")
@@ -3761,12 +3812,14 @@ class SessionWindow(
                 }
             }
             panel3d.onToolsMenuEntry = { entry ->
-                val registryId = entry.dockedRegistryId ?: return@onToolsMenuEntry
-                val title = entry.tabTitle ?: return@onToolsMenuEntry
-                if (dockedWindow != null) dockedWindow?.raisePanel(registryId)
-                else {
-                    val idx = tabs.indexOfTab(title)
-                    if (idx >= 0) tabs.selectedIndex = idx
+                val registryId = entry.dockedRegistryId
+                val title = entry.tabTitle
+                if (registryId != null && title != null) {
+                    if (dockedWindow != null) dockedWindow?.raisePanel(registryId)
+                    else {
+                        val idx = tabs.indexOfTab(title)
+                        if (idx >= 0) tabs.selectedIndex = idx
+                    }
                 }
             }
             panel3d.hoverHeightMetersProvider = { pcQuickPrefsPanel?.currentHoverHeightMeters() ?: 0f }
@@ -6307,13 +6360,25 @@ class SessionWindow(
     // tap — ENTRY can only advance to CONFIRM, and only CONFIRM's
     // button transmits (see LindenPayment.kt).
     private fun openPaymentDialog(target: PcPaymentTarget) {
-        LindenPaymentDialog(frame, session, target, noticeLog = paymentNoticeLog) { msg ->
+        LindenPaymentDialog(
+            frame,
+            session,
+            target,
+            noticeLog = paymentNoticeLog,
+            gridKey = gridKey,
+        ) { msg ->
             statusLabel.text = msg
         }.isVisible = true
     }
 
     private fun openBalanceDialog() {
-        BalanceAndPaymentsDialog(frame, session, paymentNoticeLog) { target ->
+        BalanceAndPaymentsDialog(
+            frame,
+            session,
+            paymentNoticeLog,
+            gridKey = gridKey,
+            ledgerHost = pcTransactionLedgerHost,
+        ) { target ->
             openPaymentDialog(target)
         }.isVisible = true
     }
@@ -6601,12 +6666,34 @@ class SessionWindow(
     }
 
     private fun rebuildTransactions(entries: List<app.linkpoint.core.money.TransactionHistoryEntry>) {
+        val ledgerHost = pcTransactionLedgerHost
+        val allRecords = if (ledgerHost != null) {
+            ledgerHost.syncFromSession(entries)
+        } else {
+            entries.map { e ->
+                PcTransactionLedgerStore.fromHistoryEntry(e, session.nameOf(e.counterpartId))
+            }
+        }
+        val dir = (transactionsDirectionCombo.selectedItem as? PcLedgerDirectionFilter) ?: PcLedgerDirectionFilter.ALL
+        val status = (transactionsStatusCombo.selectedItem as? PcLedgerStatusFilter) ?: PcLedgerStatusFilter.ALL
+        val filtered = PcTransactionLedgerStore.filter(allRecords, transactionsSearchField.text ?: "", dir, status)
+        transactionsFilteredRecords = filtered
         transactionsModel.clear()
-        entries.forEach { transactionsModel.addElement(transactionLine(it)) }
-        val totals = session.transactionHistory.totals()
+        if (filtered.isEmpty()) {
+            transactionsModel.addElement(
+                if (allRecords.isEmpty()) "(No recorded transactions yet.)"
+                else "(No transactions match the current filter.)",
+            )
+        } else {
+            filtered.forEach { transactionsModel.addElement(PcTransactionLedgerStore.formatDisplayLine(it)) }
+        }
+        val sessionTotals = session.transactionHistory.totals()
+        val storedTotals = PcTransactionLedgerStore.totals(allRecords)
+        val filteredTotals = PcTransactionLedgerStore.totals(filtered)
         transactionsTotalsLabel.text =
-            "This session: earned L\$${totals.earned}, spent L\$${totals.spent}, ${totals.count} settled transaction(s). " +
-                "History covers this session only — the protocol has no older ledger to fetch."
+            "This session: earned L\$${sessionTotals.earned}, spent L\$${sessionTotals.spent} (${sessionTotals.count} settled)  |  " +
+                "Local archive: earned L\$${storedTotals.earned}, spent L\$${storedTotals.spent} (${storedTotals.count} settled, ${allRecords.size} total)  |  " +
+                "Showing ${filtered.size} (earned L\$${filteredTotals.earned}, spent L\$${filteredTotals.spent})."
     }
 
     private fun rebuildMute(entries: List<app.linkpoint.core.mute.MuteEntry>) {
