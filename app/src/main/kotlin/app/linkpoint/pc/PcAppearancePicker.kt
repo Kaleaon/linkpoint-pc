@@ -489,7 +489,8 @@ object PcAppearancePicker {
                 ops += PcWireframeRoundRect(PcWireframeRole.ACCENT, w * 0.16f, h - 6f, w * 0.28f, 3.5f, 4f)
             }
             else -> {
-                ops += PcWireframeRect(PcWireframeRole.SURFACE, 2f, 2f, w - 4f, h - 4f)
+                ops += PcWireframeRect(PcWireframeRole.SURFACE, 3f, 3f, w - 6f, h - 13f)
+                ops += PcWireframeRect(PcWireframeRole.ACCENT, 3f, h - 8f, w - 6f, 5f)
             }
         }
         return ops
