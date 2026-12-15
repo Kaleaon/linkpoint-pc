@@ -4392,18 +4392,113 @@ object SelfTest {
             // The base has no requestPayPrice builder yet — this pins the
             // shape the base follow-up must produce.
             val payObj = Uuid(1111L, 1L)
-            check("payment c77: a PayPrice request body is one UUID, 16 bytes",
-                WireWriter().uuid(payObj).toByteArray().size == 16 &&
-                    WireReader(WireWriter().uuid(payObj).toByteArray()).uuid() == payObj)
-            // BASE GAP, pinned honestly: the base has no PayPriceReply
-            // decode, so a real reply body parses as Unhandled today.
-            // The mapping below is implemented + verified; the wire
-            // delivery is the U-20 base follow-up (see LindenPayment.kt).
+            val payPriceReq = Messages.requestPayPrice(payObj)
+            check("payment c77: RequestPayPrice builder is Low 161, reliable, 16-byte ObjectID",
+                payPriceReq.id == Msg.RequestPayPrice && payPriceReq.reliable &&
+                    payPriceReq.body.size == 16 &&
+                    WireReader(payPriceReq.body).uuid() == payObj)
+            // PayPriceReply (Low 162) now decodes in linkpoint-base.
             val replyBody = WireWriter().uuid(payObj).s32(PcObjectPayPrice.PAY_HIDE)
                 .u8(4).s32(50).s32(100).s32(PcObjectPayPrice.PAY_HIDE).s32(PcObjectPayPrice.PAY_DEFAULT)
                 .toByteArray()
-            check("payment c77: a PayPriceReply body has NO base decode yet — it parses as Unhandled (base follow-up)",
-                Messages.parse(Msg.PayPriceReply, replyBody) is Incoming.Unhandled)
+            val decodedReply = Messages.parse(Msg.PayPriceReply, replyBody) as? Incoming.PayPriceReply
+            check("payment c77: PayPriceReply decodes ObjectID, DefaultPayPrice, and 4 button slots",
+                decodedReply != null &&
+                    decodedReply.objectId == payObj &&
+                    decodedReply.defaultPayPrice == PcObjectPayPrice.PAY_HIDE &&
+                    decodedReply.buttons == listOf(50, 100, PcObjectPayPrice.PAY_HIDE, PcObjectPayPrice.PAY_DEFAULT))
+            val truncatedReply = WireWriter().uuid(payObj).s32(25).u8(2).s32(10).toByteArray()
+            check("payment c77: truncated PayPriceReply falls back to Incoming.Unhandled",
+                Messages.parse(Msg.PayPriceReply, truncatedReply) is Incoming.Unhandled)
+            // Buy L$ URL resolution & headless fallback (no credentials in-app).
+            check("payment buy-linden: agni resolves to LindeX HTTPS URL",
+                PcBuyLinden.resolve("agni") == PcBuyLindenResolution.OpenUrl(PcBuyLinden.AGNI_BUY_LINDEN_URL) &&
+                    PcBuyLinden.resolve("AGNI") == PcBuyLindenResolution.OpenUrl(PcBuyLinden.AGNI_BUY_LINDEN_URL))
+            check("payment buy-linden: aditi returns test-grid notice, opensim/custom returns unsupported notice",
+                (PcBuyLinden.resolve("aditi") as? PcBuyLindenResolution.Notice)?.message?.contains("test", ignoreCase = true) == true &&
+                    (PcBuyLinden.resolve("osgrid") as? PcBuyLindenResolution.Notice)?.message?.contains("not available", ignoreCase = true) == true &&
+                    (PcBuyLinden.resolve("custom") as? PcBuyLindenResolution.Notice)?.message?.contains("not available", ignoreCase = true) == true)
+            var openedUrl: String? = null
+            val okLaunch = PcBuyLinden.launch("agni") { url -> openedUrl = url; true }
+            val headlessLaunch = PcBuyLinden.launch("agni") { false }
+            check("payment buy-linden: launch invokes browser opener on agni and handles headless failure safely",
+                okLaunch.opened && openedUrl == PcBuyLinden.AGNI_BUY_LINDEN_URL &&
+                    !headlessLaunch.opened && headlessLaunch.statusMessage.isNotBlank())
+            // Persistent per-account transaction ledger: round-trip, <grid>_<name> layout, dedup, filter, totals, CSV.
+            val ledgerDir = java.nio.file.Files.createTempDirectory("lp-ledger-test").toFile()
+            try {
+                val store1 = PcTransactionLedgerStore(ledgerDir)
+                val acctKey = pcChatLogAccountKey("agni", "Jane Doe")
+                val expectedFile = store1.fileForAccount(acctKey)
+                val r1 = PcLedgerRecord(
+                    timestampMs = 1_700_000_000_000L,
+                    transactionId = Uuid(10L, 1L).toString(),
+                    incoming = false,
+                    amountLinden = 75,
+                    counterpartyId = Uuid(20L, 1L).toString(),
+                    counterpartyName = "=SUM(A1:A2), \"Vendor\"",
+                    type = "PAY_OBJECT",
+                    success = true,
+                    description = "+promo\nline2",
+                    balanceAfter = 425,
+                )
+                val r2 = PcLedgerRecord(
+                    timestampMs = 1_700_000_060_000L,
+                    transactionId = Uuid(10L, 2L).toString(),
+                    incoming = true,
+                    amountLinden = 200,
+                    counterpartyId = Uuid(20L, 2L).toString(),
+                    counterpartyName = "Alice Resident",
+                    type = "GIFT",
+                    success = true,
+                    description = "@tip jar",
+                    balanceAfter = 625,
+                )
+                val r3 = PcLedgerRecord(
+                    timestampMs = 1_700_000_120_000L,
+                    transactionId = Uuid(10L, 3L).toString(),
+                    incoming = false,
+                    amountLinden = 9999,
+                    counterpartyId = Uuid(20L, 3L).toString(),
+                    counterpartyName = "-Bob",
+                    type = "GIFT",
+                    success = false,
+                    description = "insufficient funds",
+                    balanceAfter = 625,
+                )
+                store1.mergeAndSave(acctKey, listOf(r1, r2))
+                // Simulate restart with a fresh store instance and overlapping entry r2 + new entry r3.
+                val store2 = PcTransactionLedgerStore(ledgerDir)
+                val reloaded = store2.mergeAndSave(acctKey, listOf(r2, r3))
+                check("payment ledger: persists under <grid>_<name>/transactions.tsv and deduplicates across restarts",
+                    expectedFile.exists() && expectedFile.parentFile.name == PcChatLogStore.sanitizeKey(acctKey) &&
+                        reloaded.size == 3 && reloaded[0].transactionId == r3.transactionId &&
+                        reloaded[1].transactionId == r2.transactionId && reloaded[2].transactionId == r1.transactionId)
+                // Filtering by search, direction, and status + settled-only totals.
+                val onlyIncoming = PcTransactionLedgerStore.filter(reloaded, "", PcLedgerDirectionFilter.INCOMING, PcLedgerStatusFilter.ALL)
+                val onlyRefused = PcTransactionLedgerStore.filter(reloaded, "", PcLedgerDirectionFilter.ALL, PcLedgerStatusFilter.REFUSED)
+                val searchAlice = PcTransactionLedgerStore.filter(reloaded, "alice", PcLedgerDirectionFilter.ALL, PcLedgerStatusFilter.SETTLED)
+                val allTotals = PcTransactionLedgerStore.totals(reloaded)
+                check("payment ledger: filters by search, direction, and status and excludes refused from totals",
+                    onlyIncoming.size == 1 && onlyIncoming[0].transactionId == r2.transactionId &&
+                        onlyRefused.size == 1 && onlyRefused[0].transactionId == r3.transactionId &&
+                        searchAlice.size == 1 && searchAlice[0].transactionId == r2.transactionId &&
+                        allTotals.earned == 200 && allTotals.spent == 75 && allTotals.count == 2)
+                // Retention cap at MAX_RECORDS (test with explicit cap of 2).
+                val capped = PcTransactionLedgerStore.mergeRecords(emptyList(), listOf(r1, r2, r3), maxRecords = 2)
+                check("payment ledger: retention cap keeps newest entries",
+                    capped.size == 2 && capped[0].transactionId == r3.transactionId && capped[1].transactionId == r2.transactionId)
+                // RFC 4180 CSV escaping + formula neutralization (=, +, -, @).
+                val csv = PcTransactionLedgerStore.formatCsv(listOf(r1, r2, r3))
+                check("payment ledger: CSV has exact RFC 4180 header, quoting, and formula neutralization",
+                    csv.startsWith(PcTransactionLedgerStore.CSV_HEADER + "\r\n") &&
+                        csv.contains("\"'=SUM(A1:A2), \"\"Vendor\"\"\"") &&
+                        csv.contains("\"'+promo\nline2\"") &&
+                        csv.contains("'@tip jar") &&
+                        csv.contains("'-Bob"))
+            } finally {
+                ledgerDir.deleteRecursively()
+            }
             // Trunk LindenPaymentTest: vendor llSetPayPrice(PAY_HIDE,
             // [50, 100, PAY_HIDE, PAY_DEFAULT]) -> [50, 100, 20].
             val vendor = PcObjectPayPrice(payObj, PcObjectPayPrice.PAY_HIDE, listOf(50, 100, PcObjectPayPrice.PAY_HIDE, PcObjectPayPrice.PAY_DEFAULT))
