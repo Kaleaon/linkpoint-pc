@@ -6,7 +6,7 @@ import app.linkpoint.core.model.GroupNoticeSummary
 import app.linkpoint.core.tools.Ics
 import app.linkpoint.core.tools.IcsEvent
 import java.time.Instant
-import kotlinx.datetime.Instant as KInstant
+import kotlin.time.Instant as KInstant
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.LocalTime
