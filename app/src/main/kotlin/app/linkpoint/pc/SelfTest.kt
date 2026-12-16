@@ -16929,6 +16929,13 @@ object SelfTest {
                 closeTo(TextScale.EXTRA_LARGE.scaled(16f), 24.0f) &&
                     closeTo(TextScale.EXTRA_LARGE.scaled(14f), 21.0f) &&
                     closeTo(TextScale.EXTRA_LARGE.scaled(12f), 18.0f))
+            check("accessibility: text scale Double is 2.0x / 200% (16pt -> 32.0, 14pt -> 28.0, 12pt -> 24.0)",
+                TextScale.DOUBLE.key == "double" &&
+                    TextScale.DOUBLE.label == "200%" &&
+                    closeTo(TextScale.DOUBLE.multiplier, 2.0f) &&
+                    closeTo(TextScale.DOUBLE.scaled(16f), 32.0f) &&
+                    closeTo(TextScale.DOUBLE.scaled(14f), 28.0f) &&
+                    closeTo(TextScale.DOUBLE.scaled(12f), 24.0f))
             check("accessibility: text scale System is 1.0x (identity)",
                 closeTo(TextScale.SYSTEM.scaled(16f), 16f))
 
@@ -16950,6 +16957,11 @@ object SelfTest {
             )
             check("accessibility: serialise -> parse round-trips (T14)",
                 AccessibilitySettings.parse(stored.serialize()) == stored)
+            val storedDouble = AccessibilitySettings(textScale = TextScale.DOUBLE)
+            check("accessibility: text_scale=double serialises and parses round-trip",
+                storedDouble.serialize().contains("text_scale=double") &&
+                    AccessibilitySettings.parse(storedDouble.serialize()) == storedDouble &&
+                    TextScale.fromKey("double") == TextScale.DOUBLE)
             AccessibilityStore.saveSettings(stored, "agni", "Selftest Resident", tmpDir)
             check("accessibility: store round-trips through the per-account file (T14)",
                 AccessibilityStore.loadSettings("agni", "Selftest Resident", tmpDir) == stored)
@@ -22664,23 +22676,83 @@ object SelfTest {
                     PcInventoryFavourites.parse("not a uuid\n") == emptySet<Uuid>()
             })
 
-        // Whole-UI font scaling.
-        p2("font scale: scaledSize follows TextScale; applyToTree scales a tree and SYSTEM restores originals exactly (no compounding)",
+        // Whole-UI font scaling (including 200% / TextScale.DOUBLE and PcTheme integration).
+        p2("font scale: scaledSize follows TextScale; applyToTree scales a tree up to 200% and SYSTEM restores originals exactly (no compounding)",
             run {
-                PcUiFontScale.scaledSize(12f, TextScale.LARGE) == 15f &&
-                    PcUiFontScale.scaledSize(12f, TextScale.SYSTEM) == 12f &&
-                    run {
-                        val panel = JPanel()
-                        val label = JLabel("x")
-                        label.font = label.font.deriveFont(12f)
-                        panel.add(label)
-                        PcUiFontScale.applyToTree(panel, TextScale.EXTRA_LARGE)
-                        val big = kotlin.math.abs(label.font.size2D - 18f) < 0.01f
-                        PcUiFontScale.applyToTree(panel, TextScale.EXTRA_LARGE)
-                        val noCompound = kotlin.math.abs(label.font.size2D - 18f) < 0.01f
-                        PcUiFontScale.applyToTree(panel, TextScale.SYSTEM)
-                        big && noCompound && kotlin.math.abs(label.font.size2D - 12f) < 0.01f
+                val prevScale = PcUiFontScale.currentScale
+                try {
+                    PcUiFontScale.currentScale = TextScale.SYSTEM
+                    PcUiFontScale.scaledSize(12f, TextScale.LARGE) == 15f &&
+                        PcUiFontScale.scaledSize(12f, TextScale.DOUBLE) == 24f &&
+                        PcUiFontScale.scaledSize(12f, TextScale.SYSTEM) == 12f &&
+                        run {
+                            val panel = JPanel()
+                            val label = JLabel("x")
+                            label.font = label.font.deriveFont(12f)
+                            panel.add(label)
+                            PcUiFontScale.applyToTree(panel, TextScale.EXTRA_LARGE)
+                            val big = kotlin.math.abs(label.font.size2D - 18f) < 0.01f
+                            PcUiFontScale.applyToTree(panel, TextScale.EXTRA_LARGE)
+                            val noCompound = kotlin.math.abs(label.font.size2D - 18f) < 0.01f
+                            PcUiFontScale.applyToTree(panel, TextScale.DOUBLE)
+                            val doubled = kotlin.math.abs(label.font.size2D - 24f) < 0.01f
+                            PcUiFontScale.applyToTree(panel, TextScale.DOUBLE)
+                            val noDoubleCompound = kotlin.math.abs(label.font.size2D - 24f) < 0.01f
+                            PcUiFontScale.applyToTree(panel, TextScale.SYSTEM)
+                            big && noCompound && doubled && noDoubleCompound &&
+                                kotlin.math.abs(label.font.size2D - 12f) < 0.01f
+                        }
+                } finally {
+                    PcUiFontScale.currentScale = prevScale
+                }
+            })
+        p2("font scale + PcTheme: UIManager defaults scale to 26pt at 200% and PcTheme.applyTo preserves 200% with zero compounding across theme switches",
+            run {
+                val prevScale = PcUiFontScale.currentScale
+                val prevPalette = PcTheme.palette.key
+                val prevLayout = PcTheme.layout.key
+                try {
+                    PcUiFontScale.currentScale = TextScale.DOUBLE
+                    PcTheme.apply("ink", "polished")
+                    val uiKeys = listOf(
+                        "Label.font", "Button.font", "CheckBox.font", "RadioButton.font",
+                        "ComboBox.font", "TextField.font", "PasswordField.font", "TextArea.font",
+                        "TextPane.font", "List.font", "Table.font", "Tree.font", "TabbedPane.font",
+                        "OptionPane.messageFont", "OptionPane.buttonFont", "Menu.font",
+                        "MenuItem.font", "ToolTip.font", "TitledBorder.font",
+                    )
+                    val allUi26 = uiKeys.all { key ->
+                        val f = javax.swing.UIManager.getFont(key)
+                        f != null && kotlin.math.abs(f.size2D - 26f) < 0.01f
                     }
+                    val panel = JPanel()
+                    val btn = javax.swing.JButton("Apply")
+                    val lbl = JLabel("Status")
+                    val tf = javax.swing.JTextField("hello")
+                    val rb = javax.swing.JRadioButton("Option")
+                    val tp = javax.swing.JTextPane()
+                    panel.add(btn); panel.add(lbl); panel.add(tf); panel.add(rb); panel.add(tp)
+                    // Switch themes repeatedly while at 200% — must stay 26pt with zero compounding.
+                    PcTheme.apply("lcars_tng", "lcars")
+                    PcTheme.applyTo(panel)
+                    PcTheme.apply("pipboy", "terminal")
+                    PcTheme.applyTo(panel)
+                    val still26 = listOf(btn, lbl, tf, rb, tp).all {
+                        kotlin.math.abs(it.font.size2D - 26f) < 0.01f
+                    }
+                    // Switch back to SYSTEM and verify restoration to 13pt.
+                    PcUiFontScale.currentScale = TextScale.SYSTEM
+                    PcUiFontScale.applyToTree(panel, TextScale.SYSTEM, TextScale.DOUBLE)
+                    PcTheme.apply("ink", "polished")
+                    PcTheme.applyTo(panel)
+                    val restored13 = listOf(btn, lbl, tf, rb, tp).all {
+                        kotlin.math.abs(it.font.size2D - 13f) < 0.01f
+                    }
+                    allUi26 && still26 && restored13
+                } finally {
+                    PcUiFontScale.currentScale = prevScale
+                    PcTheme.apply(prevPalette, prevLayout)
+                }
             })
 
         // O4 launcher migrations.
