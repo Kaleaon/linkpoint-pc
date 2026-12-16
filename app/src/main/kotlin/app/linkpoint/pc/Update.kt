@@ -239,29 +239,87 @@ object Updater {
         }
     }
 
-    /** Extract [zip] under [destDir] (created fresh). Entries escaping the directory are refused. */
-    fun extractZip(zip: File, destDir: File): Boolean = try {
-        if (destDir.exists()) destDir.deleteRecursively()
-        destDir.mkdirs()
-        val root = destDir.canonicalFile
-        ZipInputStream(zip.inputStream().buffered()).use { zin ->
-            while (true) {
-                val entry = zin.nextEntry ?: break
-                val target = File(destDir, entry.name).canonicalFile
-                if (!target.path.startsWith(root.path)) return false
-                if (entry.isDirectory) {
-                    target.mkdirs()
-                } else {
-                    target.parentFile?.mkdirs()
-                    target.outputStream().buffered().use { zin.copyTo(it) }
-                }
-                zin.closeEntry()
-            }
+    const val MAX_ZIP_ENTRIES = 5_000
+    const val MAX_ZIP_UNCOMPRESSED_BYTES = 1L * 1024 * 1024 * 1024
+
+    /**
+     * Extract [zip] under [destDir] (created fresh). Entries escaping the
+     * canonical destination directory or exceeding [maxEntries] /
+     * [maxTotalBytes] are refused and any partial extraction is removed.
+     */
+    fun extractZip(
+        zip: File,
+        destDir: File,
+        maxEntries: Int = MAX_ZIP_ENTRIES,
+        maxTotalBytes: Long = MAX_ZIP_UNCOMPRESSED_BYTES,
+    ): Boolean {
+        fun abort(reason: String): Boolean {
+            AppLog.info("update extract refused: $reason")
+            destDir.deleteRecursively()
+            return false
         }
-        true
-    } catch (e: Exception) {
-        AppLog.error("update extract failed", e)
-        false
+        return try {
+            if (destDir.exists()) destDir.deleteRecursively()
+            if (!destDir.mkdirs() && !destDir.isDirectory) {
+                return abort("could not create staging directory ${destDir.path}")
+            }
+            val rootPath = destDir.canonicalFile.toPath()
+            var entryCount = 0
+            var totalBytes = 0L
+            val buf = ByteArray(64 * 1024)
+            var failureReason: String? = null
+            ZipInputStream(zip.inputStream().buffered()).use { zin ->
+                while (true) {
+                    val entry = zin.nextEntry ?: break
+                    entryCount++
+                    if (entryCount > maxEntries) {
+                        failureReason = "archive exceeds maximum entry count ($maxEntries)"
+                        break
+                    }
+                    val targetPath = rootPath.resolve(entry.name).normalize().toAbsolutePath()
+                    val canonicalTarget = targetPath.toFile().canonicalFile.toPath()
+                    if (!targetPath.startsWith(rootPath) || !canonicalTarget.startsWith(rootPath)) {
+                        failureReason = "entry escapes staging directory: ${entry.name}"
+                        break
+                    }
+                    if (!entry.isDirectory && canonicalTarget == rootPath) {
+                        failureReason = "file entry resolves to staging root: ${entry.name}"
+                        break
+                    }
+                    val target = canonicalTarget.toFile()
+                    if (entry.isDirectory) {
+                        if (canonicalTarget != rootPath) {
+                            target.mkdirs()
+                        }
+                    } else {
+                        target.parentFile?.mkdirs()
+                        target.outputStream().buffered().use { out ->
+                            while (true) {
+                                val n = zin.read(buf)
+                                if (n < 0) break
+                                totalBytes += n
+                                if (totalBytes > maxTotalBytes) {
+                                    failureReason = "archive exceeds maximum decompressed size ($maxTotalBytes bytes)"
+                                    break
+                                }
+                                out.write(buf, 0, n)
+                            }
+                        }
+                        if (failureReason != null) break
+                    }
+                    zin.closeEntry()
+                }
+            }
+            if (failureReason != null) {
+                abort(failureReason!!)
+            } else {
+                true
+            }
+        } catch (e: Exception) {
+            AppLog.error("update extract failed", e)
+            destDir.deleteRecursively()
+            false
+        }
     }
 
     /**
