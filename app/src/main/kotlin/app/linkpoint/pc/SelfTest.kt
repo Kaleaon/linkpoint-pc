@@ -4393,18 +4393,113 @@ object SelfTest {
             // The base has no requestPayPrice builder yet — this pins the
             // shape the base follow-up must produce.
             val payObj = Uuid(1111L, 1L)
-            check("payment c77: a PayPrice request body is one UUID, 16 bytes",
-                WireWriter().uuid(payObj).toByteArray().size == 16 &&
-                    WireReader(WireWriter().uuid(payObj).toByteArray()).uuid() == payObj)
-            // BASE GAP, pinned honestly: the base has no PayPriceReply
-            // decode, so a real reply body parses as Unhandled today.
-            // The mapping below is implemented + verified; the wire
-            // delivery is the U-20 base follow-up (see LindenPayment.kt).
+            val payPriceReq = Messages.requestPayPrice(payObj)
+            check("payment c77: RequestPayPrice builder is Low 161, reliable, 16-byte ObjectID",
+                payPriceReq.id == Msg.RequestPayPrice && payPriceReq.reliable &&
+                    payPriceReq.body.size == 16 &&
+                    WireReader(payPriceReq.body).uuid() == payObj)
+            // PayPriceReply (Low 162) now decodes in linkpoint-base.
             val replyBody = WireWriter().uuid(payObj).s32(PcObjectPayPrice.PAY_HIDE)
                 .u8(4).s32(50).s32(100).s32(PcObjectPayPrice.PAY_HIDE).s32(PcObjectPayPrice.PAY_DEFAULT)
                 .toByteArray()
-            check("payment c77: a PayPriceReply body has NO base decode yet — it parses as Unhandled (base follow-up)",
-                Messages.parse(Msg.PayPriceReply, replyBody) is Incoming.Unhandled)
+            val decodedReply = Messages.parse(Msg.PayPriceReply, replyBody) as? Incoming.PayPriceReply
+            check("payment c77: PayPriceReply decodes ObjectID, DefaultPayPrice, and 4 button slots",
+                decodedReply != null &&
+                    decodedReply.objectId == payObj &&
+                    decodedReply.defaultPayPrice == PcObjectPayPrice.PAY_HIDE &&
+                    decodedReply.buttons == listOf(50, 100, PcObjectPayPrice.PAY_HIDE, PcObjectPayPrice.PAY_DEFAULT))
+            val truncatedReply = WireWriter().uuid(payObj).s32(25).u8(2).s32(10).toByteArray()
+            check("payment c77: truncated PayPriceReply falls back to Incoming.Unhandled",
+                Messages.parse(Msg.PayPriceReply, truncatedReply) is Incoming.Unhandled)
+            // Buy L$ URL resolution & headless fallback (no credentials in-app).
+            check("payment buy-linden: agni resolves to LindeX HTTPS URL",
+                PcBuyLinden.resolve("agni") == PcBuyLindenResolution.OpenUrl(PcBuyLinden.AGNI_BUY_LINDEN_URL) &&
+                    PcBuyLinden.resolve("AGNI") == PcBuyLindenResolution.OpenUrl(PcBuyLinden.AGNI_BUY_LINDEN_URL))
+            check("payment buy-linden: aditi returns test-grid notice, opensim/custom returns unsupported notice",
+                (PcBuyLinden.resolve("aditi") as? PcBuyLindenResolution.Notice)?.message?.contains("test", ignoreCase = true) == true &&
+                    (PcBuyLinden.resolve("osgrid") as? PcBuyLindenResolution.Notice)?.message?.contains("not available", ignoreCase = true) == true &&
+                    (PcBuyLinden.resolve("custom") as? PcBuyLindenResolution.Notice)?.message?.contains("not available", ignoreCase = true) == true)
+            var openedUrl: String? = null
+            val okLaunch = PcBuyLinden.launch("agni") { url -> openedUrl = url; true }
+            val headlessLaunch = PcBuyLinden.launch("agni") { false }
+            check("payment buy-linden: launch invokes browser opener on agni and handles headless failure safely",
+                okLaunch.opened && openedUrl == PcBuyLinden.AGNI_BUY_LINDEN_URL &&
+                    !headlessLaunch.opened && headlessLaunch.statusMessage.isNotBlank())
+            // Persistent per-account transaction ledger: round-trip, <grid>_<name> layout, dedup, filter, totals, CSV.
+            val ledgerDir = java.nio.file.Files.createTempDirectory("lp-ledger-test").toFile()
+            try {
+                val store1 = PcTransactionLedgerStore(ledgerDir)
+                val acctKey = pcChatLogAccountKey("agni", "Jane Doe")
+                val expectedFile = store1.fileForAccount(acctKey)
+                val r1 = PcLedgerRecord(
+                    timestampMs = 1_700_000_000_000L,
+                    transactionId = Uuid(10L, 1L).toString(),
+                    incoming = false,
+                    amountLinden = 75,
+                    counterpartyId = Uuid(20L, 1L).toString(),
+                    counterpartyName = "=SUM(A1:A2), \"Vendor\"",
+                    type = "PAY_OBJECT",
+                    success = true,
+                    description = "+promo\nline2",
+                    balanceAfter = 425,
+                )
+                val r2 = PcLedgerRecord(
+                    timestampMs = 1_700_000_060_000L,
+                    transactionId = Uuid(10L, 2L).toString(),
+                    incoming = true,
+                    amountLinden = 200,
+                    counterpartyId = Uuid(20L, 2L).toString(),
+                    counterpartyName = "Alice Resident",
+                    type = "GIFT",
+                    success = true,
+                    description = "@tip jar",
+                    balanceAfter = 625,
+                )
+                val r3 = PcLedgerRecord(
+                    timestampMs = 1_700_000_120_000L,
+                    transactionId = Uuid(10L, 3L).toString(),
+                    incoming = false,
+                    amountLinden = 9999,
+                    counterpartyId = Uuid(20L, 3L).toString(),
+                    counterpartyName = "-Bob",
+                    type = "GIFT",
+                    success = false,
+                    description = "insufficient funds",
+                    balanceAfter = 625,
+                )
+                store1.mergeAndSave(acctKey, listOf(r1, r2))
+                // Simulate restart with a fresh store instance and overlapping entry r2 + new entry r3.
+                val store2 = PcTransactionLedgerStore(ledgerDir)
+                val reloaded = store2.mergeAndSave(acctKey, listOf(r2, r3))
+                check("payment ledger: persists under <grid>_<name>/transactions.tsv and deduplicates across restarts",
+                    expectedFile.exists() && expectedFile.parentFile.name == PcChatLogStore.sanitizeKey(acctKey) &&
+                        reloaded.size == 3 && reloaded[0].transactionId == r3.transactionId &&
+                        reloaded[1].transactionId == r2.transactionId && reloaded[2].transactionId == r1.transactionId)
+                // Filtering by search, direction, and status + settled-only totals.
+                val onlyIncoming = PcTransactionLedgerStore.filter(reloaded, "", PcLedgerDirectionFilter.INCOMING, PcLedgerStatusFilter.ALL)
+                val onlyRefused = PcTransactionLedgerStore.filter(reloaded, "", PcLedgerDirectionFilter.ALL, PcLedgerStatusFilter.REFUSED)
+                val searchAlice = PcTransactionLedgerStore.filter(reloaded, "alice", PcLedgerDirectionFilter.ALL, PcLedgerStatusFilter.SETTLED)
+                val allTotals = PcTransactionLedgerStore.totals(reloaded)
+                check("payment ledger: filters by search, direction, and status and excludes refused from totals",
+                    onlyIncoming.size == 1 && onlyIncoming[0].transactionId == r2.transactionId &&
+                        onlyRefused.size == 1 && onlyRefused[0].transactionId == r3.transactionId &&
+                        searchAlice.size == 1 && searchAlice[0].transactionId == r2.transactionId &&
+                        allTotals.earned == 200 && allTotals.spent == 75 && allTotals.count == 2)
+                // Retention cap at MAX_RECORDS (test with explicit cap of 2).
+                val capped = PcTransactionLedgerStore.mergeRecords(emptyList(), listOf(r1, r2, r3), maxRecords = 2)
+                check("payment ledger: retention cap keeps newest entries",
+                    capped.size == 2 && capped[0].transactionId == r3.transactionId && capped[1].transactionId == r2.transactionId)
+                // RFC 4180 CSV escaping + formula neutralization (=, +, -, @).
+                val csv = PcTransactionLedgerStore.formatCsv(listOf(r1, r2, r3))
+                check("payment ledger: CSV has exact RFC 4180 header, quoting, and formula neutralization",
+                    csv.startsWith(PcTransactionLedgerStore.CSV_HEADER + "\r\n") &&
+                        csv.contains("\"'=SUM(A1:A2), \"\"Vendor\"\"\"") &&
+                        csv.contains("\"'+promo\nline2\"") &&
+                        csv.contains("'@tip jar") &&
+                        csv.contains("'-Bob"))
+            } finally {
+                ledgerDir.deleteRecursively()
+            }
             // Trunk LindenPaymentTest: vendor llSetPayPrice(PAY_HIDE,
             // [50, 100, PAY_HIDE, PAY_DEFAULT]) -> [50, 100, 20].
             val vendor = PcObjectPayPrice(payObj, PcObjectPayPrice.PAY_HIDE, listOf(50, 100, PcObjectPayPrice.PAY_HIDE, PcObjectPayPrice.PAY_DEFAULT))
@@ -7459,7 +7554,7 @@ object SelfTest {
             // Channel derivation (Android ViewerHost :503–511 + :540–548), pure — no session needed.
             val groupId = Uuid.fromString("33333333-3333-3333-3333-333333333333")
             val aliceId = Uuid.fromString("11111111-1111-1111-1111-111111111111")
-            val noName: (Uuid) -> String? = { null }
+            val noName: (Uuid?) -> String? = { null }
             check("chatlog c340: local + object IM map to the local channel, system maps to nothing",
                 pcChatLogChannel(
                     ChatEntry(1, ChatKind.LOCAL, aliceId, "Alice", "hi", 1, null, false, 1_000),
@@ -8247,6 +8342,122 @@ object SelfTest {
                     script.contains("update NOT applied, staging kept"))
             check("update: the running version is the shipped one", LINKPOINT_PC_VERSION == "6.0.6")
 
+            // Updater.extractZip: path containment (including sibling-prefix escape) and extraction limits.
+            run {
+                val zipTmp = java.nio.file.Files.createTempDirectory("linkpoint-update-zip-selftest").toFile()
+                try {
+                    fun writeZip(file: File, entries: List<Pair<String, ByteArray?>>) {
+                        java.util.zip.ZipOutputStream(file.outputStream().buffered()).use { zout ->
+                            for ((name, data) in entries) {
+                                zout.putNextEntry(java.util.zip.ZipEntry(name))
+                                if (data != null) zout.write(data)
+                                zout.closeEntry()
+                            }
+                        }
+                    }
+
+                    // 1. Valid archive with root dir entry, nested directories, and files.
+                    val validZip = File(zipTmp, "valid.zip")
+                    val validDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        validZip,
+                        listOf(
+                            "./" to null,
+                            "nested/" to null,
+                            "nested/hello.txt" to "hello linkpoint".encodeToByteArray(),
+                            "root.txt" to "top".encodeToByteArray(),
+                        ),
+                    )
+                    val validOk = Updater.extractZip(validZip, validDest)
+                    check(
+                        "update extractZip: extracts valid archive with root dir and nested files",
+                        validOk &&
+                            File(validDest, "nested/hello.txt").readText() == "hello linkpoint" &&
+                            File(validDest, "root.txt").readText() == "top",
+                    )
+
+                    // 2. Standard ../ path traversal is refused and partial destDir is cleaned up.
+                    val dotDotZip = File(zipTmp, "dotdot.zip")
+                    val dotDotDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        dotDotZip,
+                        listOf(
+                            "before.txt" to "partial".encodeToByteArray(),
+                            "../escaped.txt" to "pwned".encodeToByteArray(),
+                        ),
+                    )
+                    val dotDotOk = Updater.extractZip(dotDotZip, dotDotDest)
+                    check(
+                        "update extractZip: rejects standard ../ traversal and cleans up staging",
+                        !dotDotOk &&
+                            !File(zipTmp, "escaped.txt").exists() &&
+                            !dotDotDest.exists(),
+                    )
+
+                    // 3. Sibling-prefix traversal (../update-staging-escape/marker.txt) is refused.
+                    val siblingZip = File(zipTmp, "sibling.zip")
+                    val siblingDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        siblingZip,
+                        listOf(
+                            "before.txt" to "partial".encodeToByteArray(),
+                            "../update-staging-escape/marker.txt" to "escaped".encodeToByteArray(),
+                        ),
+                    )
+                    val siblingOk = Updater.extractZip(siblingZip, siblingDest)
+                    check(
+                        "update extractZip: rejects sibling-prefix traversal and cleans up staging",
+                        !siblingOk &&
+                            !File(zipTmp, "update-staging-escape/marker.txt").exists() &&
+                            !siblingDest.exists(),
+                    )
+
+                    // 4. Non-directory entry resolving to rootPath itself is refused.
+                    val rootFileZip = File(zipTmp, "rootfile.zip")
+                    val rootFileDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        rootFileZip,
+                        listOf("." to "bad".encodeToByteArray()),
+                    )
+                    val rootFileOk = Updater.extractZip(rootFileZip, rootFileDest)
+                    check(
+                        "update extractZip: rejects file entry resolving to staging root",
+                        !rootFileOk && !rootFileDest.exists(),
+                    )
+
+                    // 5. Oversized decompressed stream exceeding maxTotalBytes is refused and cleaned up.
+                    val bigZip = File(zipTmp, "big.zip")
+                    val bigDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        bigZip,
+                        listOf(
+                            "ok.txt" to ByteArray(256) { 0x41 },
+                            "bomb.bin" to ByteArray(4096) { 0x00 },
+                        ),
+                    )
+                    val bigOk = Updater.extractZip(bigZip, bigDest, maxTotalBytes = 1024L)
+                    check(
+                        "update extractZip: rejects archive exceeding decompressed byte cap",
+                        !bigOk && !bigDest.exists(),
+                    )
+
+                    // 6. Archive exceeding maxEntries is refused and cleaned up.
+                    val manyZip = File(zipTmp, "many.zip")
+                    val manyDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        manyZip,
+                        (1..5).map { i -> "file-$i.txt" to "x".encodeToByteArray() },
+                    )
+                    val manyOk = Updater.extractZip(manyZip, manyDest, maxEntries = 3)
+                    check(
+                        "update extractZip: rejects archive exceeding entry count cap",
+                        !manyOk && !manyDest.exists(),
+                    )
+                } finally {
+                    zipTmp.deleteRecursively()
+                }
+            }
+
             // Group-session traffic is not a one-to-one conversation.
             val groupId = Uuid.fromString("44444444-4444-4444-4444-444444444444")
             val dmKey = Uuid.fromString("55555555-5555-5555-5555-555555555555")
@@ -8351,6 +8562,45 @@ object SelfTest {
             check("inventory filter: flat item filter matches case-insensitively",
                 filterInventoryItems(listOf(iRedShirt, iBlueShirt, iChair), "SHIRT").map { it.name } ==
                     listOf("Red Shirt", "Blue Shirt"))
+            // Single-pass filter equivalence across all tabs, queries, and favourites.
+            val iNotecard = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777776"), invObjectsId, "Readme Notecard",
+                7, 7, "", null,
+            )
+            val iScript = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777777"), invObjectsId, "Chair Script",
+                10, 10, "", null,
+            )
+            val richTree = buildInventoryTree(
+                listOf(fObjects, fShirts, fRoot, fClothing),
+                listOf(iRedShirt, iBlueShirt, iChair, iNotecard, iScript),
+                invRootId,
+            )
+            val testQueries = listOf("", "   ", "shirt", "OBJECTS", "chair", "Clothing", "readme", "nonexistent-xyz")
+            val testFavSets = listOf(emptySet(), setOf(iRedShirt.id), setOf(iChair.id, iNotecard.id))
+            var allEquivalent = true
+            for (tab in PcInventoryFilterTab.entries) {
+                for (q in testQueries) {
+                    for (favs in testFavSets) {
+                        val expected = filterInventoryTreeByTab(filterInventoryTree(richTree, q), tab, favs)
+                        val actual = filterInventoryTree(richTree, q, tab, favs)
+                        if (actual != expected) {
+                            allEquivalent = false
+                        }
+                    }
+                }
+            }
+            check("inventory filter: single-pass matches two-pass across all tabs, queries, and favourites",
+                allEquivalent)
+            check("inventory filter: single-pass fast-paths blank query on ALL without reallocating",
+                filterInventoryTree(richTree, "   ", PcInventoryFilterTab.ALL, emptySet()) === richTree)
+            check("inventory filter: folder match with zero tab-matching items drops folder on non-ALL tab",
+                filterInventoryTree(richTree, "Shirts", PcInventoryFilterTab.OBJECTS, emptySet()).isEmpty() &&
+                    filterInventoryTree(richTree, "Shirts", PcInventoryFilterTab.FAVOURITES, setOf(iChair.id)).isEmpty())
+            check("inventory filter: OTHER tab excludes known families and includes notecards",
+                inventoryItemMatchesTab(iNotecard, PcInventoryFilterTab.OTHER) &&
+                    !inventoryItemMatchesTab(iChair, PcInventoryFilterTab.OTHER) &&
+                    !inventoryItemMatchesTab(iScript, PcInventoryFilterTab.OTHER))
 
             // Inventory item and folder line formatting.
             check("inventory line: full-perm item shows name, type and M/C/T",
@@ -22315,7 +22565,76 @@ object SelfTest {
                 allItems(filterInventoryTreeByTab(tree, PcInventoryFilterTab.TEXTURES, emptySet())) == listOf(tex) &&
                     allItems(filterInventoryTreeByTab(tree, PcInventoryFilterTab.SCRIPTS, emptySet())) == listOf(script) &&
                     allItems(filterInventoryTreeByTab(tree, PcInventoryFilterTab.FAVOURITES, setOf(obj.id))) == listOf(obj) &&
-                    filterInventoryTreeByTab(tree, PcInventoryFilterTab.ALL, emptySet()).size == tree.size
+                    filterInventoryTreeByTab(tree, PcInventoryFilterTab.ALL, emptySet()).size == tree.size &&
+                    PcInventoryFilterTab.entries.all { tab ->
+                        listOf("", "obj", "wood", "door", "none").all { q ->
+                            filterInventoryTree(tree, q, tab, setOf(obj.id)) ==
+                                filterInventoryTreeByTab(filterInventoryTree(tree, q), tab, setOf(obj.id))
+                        }
+                    }
+            })
+        p2("inventory benchmark: 500 folders / 5,000 items across 10 keystrokes — cached single-pass matches uncached two-pass",
+            run {
+                val benchRootId = Uuid(0L, 10_000L)
+                val folders = LinkedHashMap<Uuid, InventoryFolder>(500)
+                val itemsByFolder = LinkedHashMap<Uuid, MutableList<InventoryItem>>(500)
+                folders[benchRootId] = InventoryFolder(benchRootId, null, "My Inventory", 8, 1)
+                val folderIds = ArrayList<Uuid>(500)
+                folderIds += benchRootId
+                for (f in 1 until 500) {
+                    val fid = Uuid(0L, 10_000L + f)
+                    val parentId = if (f <= 25) benchRootId else folderIds[(f % 25) + 1]
+                    folders[fid] = InventoryFolder(fid, parentId, "Folder $f Category ${f % 17}", -1, 1)
+                    folderIds += fid
+                }
+                val assetTypes = intArrayOf(0, 1, 5, 6, 7, 10, 13, 20, 49, 57)
+                val favs = HashSet<Uuid>()
+                for (i in 0 until 5_000) {
+                    val iid = Uuid(1L, 100_000L + i)
+                    val fid = folderIds[i % folderIds.size]
+                    val assetType = assetTypes[i % assetTypes.size]
+                    val item = InventoryItem(iid, fid, "Item $i Widget ${i % 97} Alpha", assetType, assetType, "", null)
+                    itemsByFolder.getOrPut(fid) { ArrayList() }.add(item)
+                    if (i % 10 == 0) favs += iid
+                }
+                val benchState = app.linkpoint.core.model.InventoryState(
+                    rootId = benchRootId,
+                    folders = folders,
+                    items = itemsByFolder,
+                    loaded = folderIds.toSet(),
+                )
+                val keystrokes = listOf("w", "wi", "wid", "widg", "widge", "widget", "widget ", "widget 4", "widget 42", "widget 42 ")
+                val benchTab = PcInventoryFilterTab.OTHER
+
+                // Warm up JIT once.
+                val warmBase = buildInventoryTree(benchState)
+                filterInventoryTreeByTab(filterInventoryTree(warmBase, "widget"), benchTab, favs)
+                filterInventoryTree(warmBase, "widget", benchTab, favs)
+
+                val beforeResults = ArrayList<List<InventoryTreeNode>>(keystrokes.size)
+                val beforeStart = System.nanoTime()
+                for (q in keystrokes) {
+                    beforeResults += filterInventoryTreeByTab(
+                        filterInventoryTree(buildInventoryTree(benchState), q),
+                        benchTab,
+                        favs,
+                    )
+                }
+                val beforeMs = (System.nanoTime() - beforeStart) / 1_000_000.0
+
+                val afterResults = ArrayList<List<InventoryTreeNode>>(keystrokes.size)
+                val afterStart = System.nanoTime()
+                val cachedBase = buildInventoryTree(benchState)
+                for (q in keystrokes) {
+                    afterResults += filterInventoryTree(cachedBase, q, benchTab, favs)
+                }
+                val afterMs = (System.nanoTime() - afterStart) / 1_000_000.0
+
+                println(
+                    "BENCH inventory (500 folders, 5000 items, 10 keystrokes): " +
+                        "before=${"%.2f".format(beforeMs)}ms, after=${"%.2f".format(afterMs)}ms",
+                )
+                beforeResults == afterResults && beforeMs >= 0.0 && afterMs >= 0.0
             })
         p2("inventory favourites: toggle adds/removes; serialize/parse round-trips and junk lines are skipped",
             run {
@@ -22764,7 +23083,7 @@ object SelfTest {
                 val placements = PcLayoutPacks.ALL.map { w.chromePlacementFor(it) }
                 val synthetic = PcLayoutPack(
                     "synthetic", "Synthetic", "test pack", PcNavChrome.TOP_PIVOT,
-                    0, 0, 0, 0, false, false, "SansSerif", "SansSerif", 12, 0f,
+                    0, 0, 0, 0f, false, false, "SansSerif", "SansSerif", 12, 0f,
                 )
                 placements.toSet().size == PcNavChrome.entries.size &&
                     placements.toSet() == PcNavChrome.entries.toSet() &&
