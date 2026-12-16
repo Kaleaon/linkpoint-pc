@@ -5,7 +5,6 @@ import app.linkpoint.core.image.TextureFetcher
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.scene.CameraState
 import app.linkpoint.core.scene.SculptFetcher
-import app.linkpoint.core.scene.Vec3
 import java.awt.BorderLayout
 import java.awt.FlowLayout
 import java.awt.event.FocusAdapter
@@ -383,7 +382,7 @@ class View3DPanel(
         textureRequest = { textureFetcher.request(it) },
         texturePeek = { textureFetcher.peek(it) },
         textureUploaded = { textureFetcher.release(it) },
-        meshRequest = { meshFetcher.request(it) },
+        meshRequest = { id, lod -> meshFetcher.request(id, lod) },
         meshPeek = { id, lod -> meshFetcher.peek(id, lod) },
         sculptRequest = { sculptFetcher.request(it) },
         sculptPeek = { sculptFetcher.peek(it) },

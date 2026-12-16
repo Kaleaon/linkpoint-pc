@@ -57,6 +57,13 @@ import java.awt.Graphics2D
 import java.awt.Window
 import java.io.File
 import java.util.Properties
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import javax.swing.BorderFactory
 import javax.swing.BoxLayout
 import javax.swing.JButton
@@ -66,7 +73,6 @@ import javax.swing.JLabel
 import javax.swing.JLayeredPane
 import javax.swing.JPanel
 import javax.swing.JTabbedPane
-import javax.swing.SwingUtilities
 
 /** A floating panel's OS window, behind a seam so the adapter stays
  *  testable headless (no JDialog construction in the selftest). The
@@ -499,9 +505,9 @@ class PcDockedSessionWindow(
             // other way round.
             renderSideDock(LpDockSlot.LEFT, vp)
             renderSideDock(LpDockSlot.RIGHT, vp)
-            renderBottomDock(vp)
+            renderBottomDock()
             renderMinimapCorner(vp, geometry.minimapSizeDp, geometry.chatBarHeightDp)
-            renderPanelsLauncher(vp)
+            renderPanelsLauncher()
             renderChromeHost(vp, geometry)
         }
         dockedRoot.revalidate()
@@ -579,7 +585,7 @@ class PcDockedSessionWindow(
         dockedRoot.add(stack, JLayeredPane.PALETTE_LAYER)
     }
 
-    private fun renderBottomDock(vp: LpViewport) {
+    private fun renderBottomDock() {
         val s = state
         val chatState = s.panels["chat"] ?: return
         if (!chatState.open) return
@@ -700,7 +706,7 @@ class PcDockedSessionWindow(
      *  docked root, above the BASE layer — the one affordance that
      *  opens every migrated panel, so a panel that leaves the legacy
      *  strip is always reachable (pass 2). */
-    private fun renderPanelsLauncher(vp: LpViewport) {
+    private fun renderPanelsLauncher() {
         val button = JButton("PANELS ▾")
         button.toolTipText = "Open or close panels"
         button.addActionListener {
@@ -910,7 +916,7 @@ class PcDockedSessionWindow(
         floating[id]?.let { handle ->
             if (handle is SwingDialogHandle) {
                 handle.dialog().contentPane.removeAll()
-                handle.dialog().contentPane.add(component, BorderLayout.CENTER)
+                handle.dialog().contentPane.add(wrapFloatingContent(component), BorderLayout.CENTER)
             }
             handle.visible = true
             return handle
@@ -922,12 +928,21 @@ class PcDockedSessionWindow(
         val handle = dialogFactory(owner, title)
         handle.setBoundsDp(rect.xDp, rect.yDp, rect.widthDp, rect.heightDp)
         if (handle is SwingDialogHandle) {
-            handle.dialog().contentPane.add(component, BorderLayout.CENTER)
+            handle.dialog().contentPane.add(wrapFloatingContent(component), BorderLayout.CENTER)
         }
         handle.visible = true
         floating[id] = handle
         return handle
     }
+
+    private fun wrapFloatingContent(component: JComponent): JComponent =
+        if (component is javax.swing.JScrollPane) component
+        else javax.swing.JScrollPane(component).apply {
+            border = javax.swing.BorderFactory.createEmptyBorder()
+            verticalScrollBarPolicy = javax.swing.JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
+            horizontalScrollBarPolicy = javax.swing.JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED
+            verticalScrollBar.unitIncrement = 16
+        }
 
     /** Close a floating dialog to HIDDEN (never disposes the panel —
      *  the handle stays in the map, hidden, for reopening). */
@@ -1058,5 +1073,116 @@ class PcDockedSessionWindow(
             if (!ok) AppLog.info("layout save failed: ${file.absolutePath}")
             return ok
         }
+    }
+}
+
+/**
+ * Debounced single-thread background writer for docked layout state.
+ *
+ * Keeps live layout rendering immediate on the Swing EDT while coalescing
+ * rapid gestures (such as window resize bursts) into a single disk write on
+ * a dedicated daemon thread after [debounceMs] of quiet. Call [flush] before
+ * reading persisted pack state (e.g. [PcDockedSessionWindow.switchPack]) and
+ * [flushAndShutdown] during session teardown (window close / logout) so no
+ * pending layout change is lost.
+ */
+class PcDockedLayoutSaver(
+    private val debounceMs: Long = DEFAULT_DEBOUNCE_MS,
+    private val save: (LpLayoutState) -> Boolean = { PcDockedSessionWindow.saveLayoutState(it) },
+) {
+    private val writer: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "pc-docked-layout-saver").apply { isDaemon = true }
+    }
+    private val pending = AtomicReference<LpLayoutState?>(null)
+    private val lock = Any()
+    private var scheduledTask: ScheduledFuture<*>? = null
+    private var closed = false
+
+    /** Store [state] as the latest pending layout and reset the debounce timer. */
+    fun schedule(state: LpLayoutState) {
+        synchronized(lock) {
+            if (closed) return
+            pending.set(state)
+            scheduledTask?.cancel(false)
+            scheduledTask = try {
+                writer.schedule(
+                    { persistPending() },
+                    debounceMs.coerceAtLeast(0L),
+                    TimeUnit.MILLISECONDS,
+                )
+            } catch (_: RejectedExecutionException) {
+                null
+            }
+        }
+    }
+
+    /** Cancel any pending timer, drain active writes, and synchronously persist remaining state. */
+    fun flush() {
+        val drainFuture: Future<*>? = synchronized(lock) {
+            if (closed) return
+            scheduledTask?.cancel(false)
+            scheduledTask = null
+            try {
+                writer.submit { persistPending() }
+            } catch (_: RejectedExecutionException) {
+                null
+            }
+        }
+        if (drainFuture != null) {
+            try {
+                drainFuture.get()
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                persistPending()
+            } catch (_: Exception) {
+                // persistPending handles and logs save failures.
+            }
+        } else {
+            persistPending()
+        }
+    }
+
+    /** Flush any pending/active writes and shut down the background writer thread. */
+    fun flushAndShutdown() {
+        val drainFuture: Future<*>? = synchronized(lock) {
+            if (closed) return
+            closed = true
+            scheduledTask?.cancel(false)
+            scheduledTask = null
+            try {
+                writer.submit { persistPending() }
+            } catch (_: RejectedExecutionException) {
+                null
+            }
+        }
+        if (drainFuture != null) {
+            try {
+                drainFuture.get()
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } catch (_: Exception) {
+                // persistPending handles and logs save failures.
+            }
+        }
+        writer.shutdown()
+        try {
+            writer.awaitTermination(5, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        persistPending()
+    }
+
+    private fun persistPending() {
+        val state = pending.getAndSet(null) ?: return
+        try {
+            save(state)
+        } catch (t: Throwable) {
+            AppLog.info("layout save failed: ${t.message ?: t.javaClass.simpleName}")
+        }
+    }
+
+    companion object {
+        const val DEFAULT_DEBOUNCE_MS: Long = 250L
     }
 }
