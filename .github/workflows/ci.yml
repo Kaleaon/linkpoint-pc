@@ -78,3 +78,6 @@ jobs:
 
       - name: Check update.json against the version constant
         run: python3 linkpoint-pc/tools/check-release-consistency.py
+
+      - name: Run WinUI C++ policy tests, manifest audit, and localization scan
+        run: python3 linkpoint-pc/winui/verify_winui.py
