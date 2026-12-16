@@ -65,6 +65,18 @@ class ConnectionRecoveryController {
                     state.copy(reconnectEnabled = false, reconnecting = false)
                 }
             }
+            ConnectionState.RECOVERING -> {
+                if (loggingOut) {
+                    ConnectionBannerState(visible = false, message = "", reconnectEnabled = false, reconnecting = false)
+                } else {
+                    ConnectionBannerState(
+                        visible = true,
+                        message = "Reconnecting to the region…",
+                        reconnectEnabled = false,
+                        reconnecting = true,
+                    )
+                }
+            }
             ConnectionState.LOGGING_OUT -> {
                 loggingOut = true
                 hasExplicitFailure = false
@@ -113,7 +125,10 @@ class ConnectionRecoveryController {
     @Synchronized
     fun tryBeginReconnect(currentState: ConnectionState): Boolean {
         if (loggingOut) return false
-        if (currentState == ConnectionState.CONNECTING || state.reconnecting) return false
+        if (currentState == ConnectionState.CONNECTING ||
+            currentState == ConnectionState.RECOVERING ||
+            state.reconnecting
+        ) return false
         hasExplicitFailure = false
         state = ConnectionBannerState(
             visible = true,

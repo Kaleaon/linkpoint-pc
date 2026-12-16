@@ -4927,6 +4927,7 @@ class SessionWindow(
                     statusLabel.text = when (state) {
                         ConnectionState.CONNECTED -> "Connected."
                         ConnectionState.CONNECTING -> "Connecting to the region…"
+                        ConnectionState.RECOVERING -> "Reconnecting to the region…"
                         ConnectionState.LOGGING_OUT -> "Logging out…"
                         ConnectionState.DISCONNECTED -> "Disconnected."
                     }

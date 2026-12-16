@@ -24070,6 +24070,10 @@ object SelfTest {
         val dropped = conn.onConnectionState(ConnectionState.DISCONNECTED)
         check("recovery: mid-session DISCONNECTED shows banner with plain copy",
             dropped.visible && dropped.reconnectEnabled && dropped.message.contains("Disconnected"))
+        val recovering = conn.onConnectionState(ConnectionState.RECOVERING)
+        check("recovery: RECOVERING shows banner and blocks duplicate reconnect",
+            recovering.visible && recovering.reconnecting && !recovering.reconnectEnabled &&
+                !conn.tryBeginReconnect(ConnectionState.RECOVERING))
         val loggingOut = conn.onLoggingOut()
         check("recovery: intentional logout hides banner and suppresses subsequent DISCONNECTED",
             !loggingOut.visible && !conn.onConnectionState(ConnectionState.DISCONNECTED).visible)
