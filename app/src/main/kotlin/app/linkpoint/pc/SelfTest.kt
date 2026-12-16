@@ -24675,6 +24675,218 @@ object SelfTest {
                 multi.totalVertices == 3 && multi.totalTriangles == 1 &&
                 multiDecoded.faces.size == 1 && multiDecoded.faces[0].indices.size == 3)
 
+        // glTF accessor bounds regression checks: oversized counts, integer
+        // overflow in count * components, negative offsets/strides, truncated
+        // buffers, narrower bufferView.byteLength, count == 0, invalid
+        // componentType, and valid interleaved vertex buffers.
+        fun parseMalformedGltf(json: String): PcMeshUploadEncoder.ParsedModel =
+            PcMeshUploadEncoder.parseModel(json.trimIndent().toByteArray(Charsets.UTF_8), "malformed.gltf")
+
+        val oversizedPos = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size} }],
+              "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 65536, "type": "VEC3" }],
+              "meshes": [{ "name": "TooManyVerts", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+            }
+            """,
+        )
+        val overflowPos = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size} }],
+              "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 715827883, "type": "VEC3" }],
+              "meshes": [{ "name": "OverflowVerts", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+            }
+            """,
+        )
+        val negOffsetPos = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": -4, "byteLength": ${posBuf.size} }],
+              "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+              "meshes": [{ "name": "NegViewOffset", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+            }
+            """,
+        )
+        val negAccOffsetPos = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size} }],
+              "accessors": [{ "bufferView": 0, "byteOffset": -12, "componentType": 5126, "count": 3, "type": "VEC3" }],
+              "meshes": [{ "name": "NegAccOffset", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+            }
+            """,
+        )
+        val negStridePos = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size}, "byteStride": -12 }],
+              "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+              "meshes": [{ "name": "NegStride", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+            }
+            """,
+        )
+        val smallStridePos = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size}, "byteStride": 8 }],
+              "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+              "meshes": [{ "name": "SmallStride", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+            }
+            """,
+        )
+        val truncatedPos = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size} }],
+              "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3" }],
+              "meshes": [{ "name": "TruncatedBuf", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+            }
+            """,
+        )
+        val narrowViewPos = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size - 4} }],
+              "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+              "meshes": [{ "name": "NarrowView", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+            }
+            """,
+        )
+        val zeroCountPos = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size} }],
+              "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 0, "type": "VEC3" }],
+              "meshes": [{ "name": "ZeroCount", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+            }
+            """,
+        )
+        val badCompTypePos = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size} }],
+              "accessors": [{ "bufferView": 0, "componentType": 5123, "count": 3, "type": "VEC3" }],
+              "meshes": [{ "name": "BadCompType", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+            }
+            """,
+        )
+        val oversizedIdx = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [
+                { "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} },
+                { "uri": "data:application/octet-stream;base64,$idxB64", "byteLength": ${idxBuf.size} }
+              ],
+              "bufferViews": [
+                { "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size} },
+                { "buffer": 1, "byteOffset": 0, "byteLength": ${idxBuf.size} }
+              ],
+              "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
+                { "bufferView": 1, "componentType": 5123, "count": 200000000, "type": "SCALAR" }
+              ],
+              "meshes": [{ "name": "OversizedIdx", "primitives": [{ "attributes": { "POSITION": 0 }, "indices": 1 }] }]
+            }
+            """,
+        )
+        val truncatedIdx = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [
+                { "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} },
+                { "uri": "data:application/octet-stream;base64,$idxB64", "byteLength": ${idxBuf.size} }
+              ],
+              "bufferViews": [
+                { "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size} },
+                { "buffer": 1, "byteOffset": 0, "byteLength": ${idxBuf.size} }
+              ],
+              "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
+                { "bufferView": 1, "componentType": 5125, "count": 3, "type": "SCALAR" }
+              ],
+              "meshes": [{ "name": "TruncatedIdx", "primitives": [{ "attributes": { "POSITION": 0 }, "indices": 1 }] }]
+            }
+            """,
+        )
+        val badIdxCompType = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [
+                { "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} },
+                { "uri": "data:application/octet-stream;base64,$idxB64", "byteLength": ${idxBuf.size} }
+              ],
+              "bufferViews": [
+                { "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size} },
+                { "buffer": 1, "byteOffset": 0, "byteLength": ${idxBuf.size} }
+              ],
+              "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
+                { "bufferView": 1, "componentType": 5126, "count": 3, "type": "SCALAR" }
+              ],
+              "meshes": [{ "name": "BadIdxComp", "primitives": [{ "attributes": { "POSITION": 0 }, "indices": 1 }] }]
+            }
+            """,
+        )
+        check("gltf accessor bounds: oversized/overflowing counts, negative offsets/strides, truncated/narrow views, count==0, and bad componentType are rejected before allocation",
+            oversizedPos.submeshes.isEmpty() && overflowPos.submeshes.isEmpty() &&
+                negOffsetPos.submeshes.isEmpty() && negAccOffsetPos.submeshes.isEmpty() &&
+                negStridePos.submeshes.isEmpty() && smallStridePos.submeshes.isEmpty() &&
+                truncatedPos.submeshes.isEmpty() && narrowViewPos.submeshes.isEmpty() &&
+                zeroCountPos.submeshes.isEmpty() && badCompTypePos.submeshes.isEmpty() &&
+                oversizedIdx.submeshes.isEmpty() && truncatedIdx.submeshes.isEmpty() &&
+                badIdxCompType.submeshes.isEmpty())
+
+        // Interleaved vertex buffer (POSITION @ offset 0, TEXCOORD_0 @ offset 12,
+        // byteStride = 20, total byteLength = 60): last UV ends at 12 + 2*20 + 8 = 60.
+        val interleavedBuf = ByteBuffer.allocate(3 * 20).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putFloat(0f); putFloat(0f); putFloat(0f); putFloat(0.1f); putFloat(0.2f)
+            putFloat(1f); putFloat(0f); putFloat(0f); putFloat(0.5f); putFloat(0.6f)
+            putFloat(0f); putFloat(1f); putFloat(0f); putFloat(0.9f); putFloat(1.0f)
+        }.array()
+        val interleavedB64 = java.util.Base64.getEncoder().encodeToString(interleavedBuf)
+        val interleavedGltf = """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$interleavedB64", "byteLength": ${interleavedBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": ${interleavedBuf.size}, "byteStride": 20 }],
+              "accessors": [
+                { "bufferView": 0, "byteOffset": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
+                { "bufferView": 0, "byteOffset": 12, "componentType": 5126, "count": 3, "type": "VEC2" }
+              ],
+              "meshes": [{ "name": "InterleavedTri", "primitives": [{ "attributes": { "POSITION": 0, "TEXCOORD_0": 1 } }] }]
+            }
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val interleaved = PcMeshUploadEncoder.parseModel(interleavedGltf, "interleaved.gltf")
+        check("gltf accessor bounds: valid interleaved vertex buffer (byteStride > components*4) parses positions and UVs accurately",
+            interleaved.submeshes.size == 1 && interleaved.totalVertices == 3 &&
+                abs(interleaved.submeshes[0].uvs[4] - 0.9f) < 1e-5f &&
+                abs(interleaved.submeshes[0].uvs[5] - 1.0f) < 1e-5f)
+
         // c120-19: direct cache ops — putImmediate / evict / purgeOlderThan.
         val dir19 = java.nio.file.Files.createTempDirectory("pc-cache-c120-19").toFile()
         try {
