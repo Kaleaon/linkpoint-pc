@@ -33,6 +33,7 @@ import app.linkpoint.core.voice.VoiceController
 import app.linkpoint.core.voice.VoiceEngine
 import app.linkpoint.pc.layout.LpLayoutModel
 import app.linkpoint.pc.layout.LpViewport
+import app.linkpoint.pc.layout.swing.PcDockedLayoutSaver
 import app.linkpoint.pc.layout.swing.PcDockedSessionWindow
 import java.awt.BorderLayout
 import java.awt.Color
@@ -1916,6 +1917,7 @@ class SessionWindow(
     // in the tabbed window. Built once in show() from the already-built
     // tab components (re-parented, never rebuilt).
     private var dockedWindow: PcDockedSessionWindow? = null
+    private var dockedLayoutSaver: PcDockedLayoutSaver? = null
 
     // Mesh LOD settings (design §6, mirror cycle 14): the Settings tab's
     // LOD section — lodFactor slider 0.01–4.00 (the 4.0 cap is a
@@ -3480,7 +3482,10 @@ class SessionWindow(
             // (spec §3.2); a palette-only change no-ops the switch
             // because the key is unchanged.
             val docked = dockedWindow
-            if (docked != null && lay.key != docked.state.packKey) docked.switchPack(lay.key, pal.key)
+            if (docked != null && lay.key != docked.state.packKey) {
+                dockedLayoutSaver?.flush()
+                docked.switchPack(lay.key, pal.key)
+            }
             PcTheme.apply(pal.key, lay.key)
             PcTheme.applyTo(frame)
             packSubtitleLabel.text = lay.subtitle
@@ -4089,12 +4094,14 @@ class SessionWindow(
                 initialState = LpLayoutModel.closePanel(initialState, "friends")
                     .let { LpLayoutModel.closePanel(it, "groups") }
             }
+            val layoutSaver = PcDockedLayoutSaver()
+            dockedLayoutSaver = layoutSaver
             dockedWindow = PcDockedSessionWindow(
                 owner = frame,
                 initialState = initialState,
                 panelBuilders = builders,
                 titles = titles,
-                onStateChange = { PcDockedSessionWindow.saveLayoutState(it) },
+                onStateChange = { layoutSaver.schedule(it) },
                 onRaiseGroups = { dockedWindow?.raisePanel("groups") },
             )
         }
@@ -4185,6 +4192,7 @@ class SessionWindow(
                 gameControlBridge?.stop()
                 // O2: floating dialogs die with the frame.
                 dockedWindow?.disposeFloatingDialogs()
+                dockedLayoutSaver?.flushAndShutdown()
                 view3d?.stop()
                 inventoryPanel?.stop()
                 searchPanel?.stop()
@@ -4777,6 +4785,7 @@ class SessionWindow(
         gameControlBridge?.stop()
         // O2: floating dialogs die with the frame.
         dockedWindow?.disposeFloatingDialogs()
+        dockedLayoutSaver?.flushAndShutdown()
         view3d?.stop()
         inventoryPanel?.stop()
         searchPanel?.stop()
