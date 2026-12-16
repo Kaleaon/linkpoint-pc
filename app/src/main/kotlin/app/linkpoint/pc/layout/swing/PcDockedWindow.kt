@@ -233,9 +233,9 @@ class PcDockedSessionWindow(
             // other way round.
             renderSideDock(LpDockSlot.LEFT, vp)
             renderSideDock(LpDockSlot.RIGHT, vp)
-            renderBottomDock(vp)
+            renderBottomDock()
             renderMinimapCorner(vp, geometry.minimapSizeDp, geometry.chatBarHeightDp)
-            renderPanelsLauncher(vp)
+            renderPanelsLauncher()
         }
         dockedRoot.revalidate()
         dockedRoot.repaint()
@@ -293,7 +293,7 @@ class PcDockedSessionWindow(
         dockedRoot.add(stack, JLayeredPane.PALETTE_LAYER)
     }
 
-    private fun renderBottomDock(vp: LpViewport) {
+    private fun renderBottomDock() {
         val s = state
         val chatState = s.panels["chat"] ?: return
         if (!chatState.open) return
@@ -414,7 +414,7 @@ class PcDockedSessionWindow(
      *  docked root, above the BASE layer — the one affordance that
      *  opens every migrated panel, so a panel that leaves the legacy
      *  strip is always reachable (pass 2). */
-    private fun renderPanelsLauncher(vp: LpViewport) {
+    private fun renderPanelsLauncher() {
         val button = JButton("PANELS ▾")
         button.toolTipText = "Open or close panels"
         button.addActionListener {
