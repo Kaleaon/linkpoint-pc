@@ -204,9 +204,13 @@ import app.linkpoint.base.Uuid
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.acos
@@ -8412,6 +8416,122 @@ object SelfTest {
                     script.contains("update NOT applied, staging kept"))
             check("update: the running version is the shipped one", LINKPOINT_PC_VERSION == "6.0.6")
 
+            // Updater.extractZip: path containment (including sibling-prefix escape) and extraction limits.
+            run {
+                val zipTmp = java.nio.file.Files.createTempDirectory("linkpoint-update-zip-selftest").toFile()
+                try {
+                    fun writeZip(file: File, entries: List<Pair<String, ByteArray?>>) {
+                        java.util.zip.ZipOutputStream(file.outputStream().buffered()).use { zout ->
+                            for ((name, data) in entries) {
+                                zout.putNextEntry(java.util.zip.ZipEntry(name))
+                                if (data != null) zout.write(data)
+                                zout.closeEntry()
+                            }
+                        }
+                    }
+
+                    // 1. Valid archive with root dir entry, nested directories, and files.
+                    val validZip = File(zipTmp, "valid.zip")
+                    val validDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        validZip,
+                        listOf(
+                            "./" to null,
+                            "nested/" to null,
+                            "nested/hello.txt" to "hello linkpoint".encodeToByteArray(),
+                            "root.txt" to "top".encodeToByteArray(),
+                        ),
+                    )
+                    val validOk = Updater.extractZip(validZip, validDest)
+                    check(
+                        "update extractZip: extracts valid archive with root dir and nested files",
+                        validOk &&
+                            File(validDest, "nested/hello.txt").readText() == "hello linkpoint" &&
+                            File(validDest, "root.txt").readText() == "top",
+                    )
+
+                    // 2. Standard ../ path traversal is refused and partial destDir is cleaned up.
+                    val dotDotZip = File(zipTmp, "dotdot.zip")
+                    val dotDotDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        dotDotZip,
+                        listOf(
+                            "before.txt" to "partial".encodeToByteArray(),
+                            "../escaped.txt" to "pwned".encodeToByteArray(),
+                        ),
+                    )
+                    val dotDotOk = Updater.extractZip(dotDotZip, dotDotDest)
+                    check(
+                        "update extractZip: rejects standard ../ traversal and cleans up staging",
+                        !dotDotOk &&
+                            !File(zipTmp, "escaped.txt").exists() &&
+                            !dotDotDest.exists(),
+                    )
+
+                    // 3. Sibling-prefix traversal (../update-staging-escape/marker.txt) is refused.
+                    val siblingZip = File(zipTmp, "sibling.zip")
+                    val siblingDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        siblingZip,
+                        listOf(
+                            "before.txt" to "partial".encodeToByteArray(),
+                            "../update-staging-escape/marker.txt" to "escaped".encodeToByteArray(),
+                        ),
+                    )
+                    val siblingOk = Updater.extractZip(siblingZip, siblingDest)
+                    check(
+                        "update extractZip: rejects sibling-prefix traversal and cleans up staging",
+                        !siblingOk &&
+                            !File(zipTmp, "update-staging-escape/marker.txt").exists() &&
+                            !siblingDest.exists(),
+                    )
+
+                    // 4. Non-directory entry resolving to rootPath itself is refused.
+                    val rootFileZip = File(zipTmp, "rootfile.zip")
+                    val rootFileDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        rootFileZip,
+                        listOf("." to "bad".encodeToByteArray()),
+                    )
+                    val rootFileOk = Updater.extractZip(rootFileZip, rootFileDest)
+                    check(
+                        "update extractZip: rejects file entry resolving to staging root",
+                        !rootFileOk && !rootFileDest.exists(),
+                    )
+
+                    // 5. Oversized decompressed stream exceeding maxTotalBytes is refused and cleaned up.
+                    val bigZip = File(zipTmp, "big.zip")
+                    val bigDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        bigZip,
+                        listOf(
+                            "ok.txt" to ByteArray(256) { 0x41 },
+                            "bomb.bin" to ByteArray(4096) { 0x00 },
+                        ),
+                    )
+                    val bigOk = Updater.extractZip(bigZip, bigDest, maxTotalBytes = 1024L)
+                    check(
+                        "update extractZip: rejects archive exceeding decompressed byte cap",
+                        !bigOk && !bigDest.exists(),
+                    )
+
+                    // 6. Archive exceeding maxEntries is refused and cleaned up.
+                    val manyZip = File(zipTmp, "many.zip")
+                    val manyDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        manyZip,
+                        (1..5).map { i -> "file-$i.txt" to "x".encodeToByteArray() },
+                    )
+                    val manyOk = Updater.extractZip(manyZip, manyDest, maxEntries = 3)
+                    check(
+                        "update extractZip: rejects archive exceeding entry count cap",
+                        !manyOk && !manyDest.exists(),
+                    )
+                } finally {
+                    zipTmp.deleteRecursively()
+                }
+            }
+
             // Group-session traffic is not a one-to-one conversation.
             val groupId = Uuid.fromString("44444444-4444-4444-4444-444444444444")
             val dmKey = Uuid.fromString("55555555-5555-5555-5555-555555555555")
@@ -8516,6 +8636,45 @@ object SelfTest {
             check("inventory filter: flat item filter matches case-insensitively",
                 filterInventoryItems(listOf(iRedShirt, iBlueShirt, iChair), "SHIRT").map { it.name } ==
                     listOf("Red Shirt", "Blue Shirt"))
+            // Single-pass filter equivalence across all tabs, queries, and favourites.
+            val iNotecard = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777776"), invObjectsId, "Readme Notecard",
+                7, 7, "", null,
+            )
+            val iScript = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777777"), invObjectsId, "Chair Script",
+                10, 10, "", null,
+            )
+            val richTree = buildInventoryTree(
+                listOf(fObjects, fShirts, fRoot, fClothing),
+                listOf(iRedShirt, iBlueShirt, iChair, iNotecard, iScript),
+                invRootId,
+            )
+            val testQueries = listOf("", "   ", "shirt", "OBJECTS", "chair", "Clothing", "readme", "nonexistent-xyz")
+            val testFavSets = listOf(emptySet(), setOf(iRedShirt.id), setOf(iChair.id, iNotecard.id))
+            var allEquivalent = true
+            for (tab in PcInventoryFilterTab.entries) {
+                for (q in testQueries) {
+                    for (favs in testFavSets) {
+                        val expected = filterInventoryTreeByTab(filterInventoryTree(richTree, q), tab, favs)
+                        val actual = filterInventoryTree(richTree, q, tab, favs)
+                        if (actual != expected) {
+                            allEquivalent = false
+                        }
+                    }
+                }
+            }
+            check("inventory filter: single-pass matches two-pass across all tabs, queries, and favourites",
+                allEquivalent)
+            check("inventory filter: single-pass fast-paths blank query on ALL without reallocating",
+                filterInventoryTree(richTree, "   ", PcInventoryFilterTab.ALL, emptySet()) === richTree)
+            check("inventory filter: folder match with zero tab-matching items drops folder on non-ALL tab",
+                filterInventoryTree(richTree, "Shirts", PcInventoryFilterTab.OBJECTS, emptySet()).isEmpty() &&
+                    filterInventoryTree(richTree, "Shirts", PcInventoryFilterTab.FAVOURITES, setOf(iChair.id)).isEmpty())
+            check("inventory filter: OTHER tab excludes known families and includes notecards",
+                inventoryItemMatchesTab(iNotecard, PcInventoryFilterTab.OTHER) &&
+                    !inventoryItemMatchesTab(iChair, PcInventoryFilterTab.OTHER) &&
+                    !inventoryItemMatchesTab(iScript, PcInventoryFilterTab.OTHER))
 
             // Inventory item and folder line formatting.
             check("inventory line: full-perm item shows name, type and M/C/T",
@@ -15684,6 +15843,136 @@ object SelfTest {
         check("cache c75-6: plain texture GET is cacheable, non-http(s) is not",
             PcCachingHttp.isCacheableGet("https://asset.test/texture") &&
                 !PcCachingHttp.isCacheableGet("ftp://asset.test/texture"))
+
+        // c75-7 Concurrency regression: 8 concurrent 4 MiB PcCachingHttp.get calls
+        // must not block reads or statsSnapshot() behind active disk writes.
+        val dir7 = java.nio.file.Files.createTempDirectory("pc-cache-c75-7").toFile()
+        try {
+            val cache7 = PcDiskByteCache(java.io.File(dir7, "downloads"), 128L * 1024L * 1024L)
+            val preseededUrl = "https://asset.test/preseeded"
+            val preseededBody = ByteArray(64 * 1024) { 0x5A }
+            cache7.put(PcCachingHttp.CACHE_KEY_PREFIX + preseededUrl, preseededBody)
+            val payloadSize = 4 * 1024 * 1024
+            val payloads = (0 until 8).map { idx ->
+                ByteArray(payloadSize) { pos -> ((idx * 31 + pos) and 0xFF).toByte() }
+            }
+            val fake7 = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+                    val idx = url.substringAfterLast("-").toInt()
+                    return HttpResponse(200, payloads[idx])
+                }
+
+                override suspend fun post(
+                    url: String, body: ByteArray, contentType: String,
+                    headers: Map<String, String>, timeoutMs: Int,
+                ): HttpResponse = HttpResponse(200, ByteArray(0))
+            }
+            val caching7 = PcCachingHttp(fake7, cache7)
+            val stopProbe = java.util.concurrent.atomic.AtomicBoolean(false)
+            val snapshotLatenciesUs = java.util.Collections.synchronizedList(mutableListOf<Long>())
+            var readHitOk = true
+            val probeThread = Thread {
+                while (!stopProbe.get()) {
+                    val t0 = System.nanoTime()
+                    cache7.statsSnapshot()
+                    snapshotLatenciesUs.add((System.nanoTime() - t0) / 1_000L)
+                    val got = cache7.get(PcCachingHttp.CACHE_KEY_PREFIX + preseededUrl)
+                    if (got == null || got.size != preseededBody.size) readHitOk = false
+                    Thread.sleep(1)
+                }
+            }
+            probeThread.start()
+            val resultsOk = kotlinx.coroutines.runBlocking {
+                val responses = (0 until 8).map { idx ->
+                    async(Dispatchers.Default) {
+                        idx to caching7.get("https://asset.test/concurrent-$idx")
+                    }
+                }.awaitAll()
+                responses.all { (idx, resp) ->
+                    resp.ok && resp.body.size == payloadSize &&
+                        resp.body[0] == payloads[idx][0] &&
+                        resp.body[payloadSize - 1] == payloads[idx][payloadSize - 1]
+                }
+            }
+            stopProbe.set(true)
+            probeThread.join()
+            val sortedUs = snapshotLatenciesUs.sorted()
+            val p95Ms = if (sortedUs.isEmpty()) 0.0 else sortedUs[((sortedUs.size - 1) * 0.95).toInt()] / 1000.0
+            val finalStats = cache7.statsSnapshot()
+            check("cache c75-7: 8 concurrent 4 MiB PcCachingHttp.get calls succeed without stalling statsSnapshot() (p95=${"%.2f".format(p95Ms)} ms)",
+                resultsOk && readHitOk && finalStats.entryCount == 9 && p95Ms < 10.0)
+        } finally {
+            dir7.deleteRecursively()
+        }
+
+        // c75-8 Dispatcher verification: PcCachingHttp.get runs cache.get and cache.put
+        // on the injected ioDispatcher, not on the caller's Dispatchers.Default thread.
+        val dir8 = java.nio.file.Files.createTempDirectory("pc-cache-c75-8").toFile()
+        val ioExec8 = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "pc-cache-io-verify").apply { isDaemon = true }
+        }
+        try {
+            val ioDispatcher8 = ioExec8.asCoroutineDispatcher()
+            val cache8 = PcDiskByteCache(java.io.File(dir8, "downloads"), 16L * 1024L * 1024L)
+            val getThreads = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val putThreads = java.util.Collections.synchronizedList(mutableListOf<String>())
+            cache8.pendingReader = {
+                getThreads.add(Thread.currentThread().name)
+                null
+            }
+            cache8.onBytesWritten = {
+                putThreads.add(Thread.currentThread().name)
+            }
+            val fake8 = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    HttpResponse(200, "dispatcher-body".encodeToByteArray())
+
+                override suspend fun post(
+                    url: String, body: ByteArray, contentType: String,
+                    headers: Map<String, String>, timeoutMs: Int,
+                ): HttpResponse = HttpResponse(200, ByteArray(0))
+            }
+            val caching8 = PcCachingHttp(fake8, cache8, ioDispatcher = ioDispatcher8)
+            var callerThread = ""
+            kotlinx.coroutines.runBlocking {
+                withContext(Dispatchers.Default) {
+                    callerThread = Thread.currentThread().name
+                    caching8.get("https://asset.test/dispatch-check")
+                    caching8.get("https://asset.test/dispatch-check")
+                }
+            }
+            check("cache c75-8: PcCachingHttp runs cache.get and cache.put on injected ioDispatcher, not caller's Default thread",
+                callerThread != "pc-cache-io-verify" &&
+                    getThreads.size == 2 && getThreads.all { it == "pc-cache-io-verify" } &&
+                    putThreads.size == 1 && putThreads.all { it == "pc-cache-io-verify" })
+        } finally {
+            ioExec8.shutdownNow()
+            dir8.deleteRecursively()
+        }
+
+        // c75-9 Stray .tmp cleanup on startup + concurrent same-key writes never corrupt .dat.
+        val dir9 = java.nio.file.Files.createTempDirectory("pc-cache-c75-9").toFile()
+        try {
+            val strayTmp = java.io.File(dir9, "deadbeef.00000000-0000-0000-0000-000000000000.tmp")
+            strayTmp.writeBytes(byteArrayOf(1, 2, 3))
+            val cache9 = PcDiskByteCache(dir9, 16L * 1024L * 1024L)
+            val strayCleaned = !strayTmp.exists()
+            val sameKeyPayloads = (1..4).map { v -> ByteArray(256 * 1024) { v.toByte() } }
+            kotlinx.coroutines.runBlocking {
+                sameKeyPayloads.map { data ->
+                    async(Dispatchers.IO) {
+                        cache9.put("shared-key", data)
+                    }
+                }.awaitAll()
+            }
+            val finalBytes = cache9.get("shared-key")
+            val intact = finalBytes != null && sameKeyPayloads.any { it.contentEquals(finalBytes) }
+            val noTmpLeft = dir9.listFiles()?.none { it.name.endsWith(".tmp") } == true
+            check("cache c75-9: stray .tmp cleaned on startup and concurrent same-key writes stay uncorrupted",
+                strayCleaned && intact && noTmpLeft)
+        } finally {
+            dir9.deleteRecursively()
+        }
     }
 
     private fun runMirrorCycle76UpdateChecks() {
@@ -22158,7 +22447,76 @@ object SelfTest {
                 allItems(filterInventoryTreeByTab(tree, PcInventoryFilterTab.TEXTURES, emptySet())) == listOf(tex) &&
                     allItems(filterInventoryTreeByTab(tree, PcInventoryFilterTab.SCRIPTS, emptySet())) == listOf(script) &&
                     allItems(filterInventoryTreeByTab(tree, PcInventoryFilterTab.FAVOURITES, setOf(obj.id))) == listOf(obj) &&
-                    filterInventoryTreeByTab(tree, PcInventoryFilterTab.ALL, emptySet()).size == tree.size
+                    filterInventoryTreeByTab(tree, PcInventoryFilterTab.ALL, emptySet()).size == tree.size &&
+                    PcInventoryFilterTab.entries.all { tab ->
+                        listOf("", "obj", "wood", "door", "none").all { q ->
+                            filterInventoryTree(tree, q, tab, setOf(obj.id)) ==
+                                filterInventoryTreeByTab(filterInventoryTree(tree, q), tab, setOf(obj.id))
+                        }
+                    }
+            })
+        p2("inventory benchmark: 500 folders / 5,000 items across 10 keystrokes — cached single-pass matches uncached two-pass",
+            run {
+                val benchRootId = Uuid(0L, 10_000L)
+                val folders = LinkedHashMap<Uuid, InventoryFolder>(500)
+                val itemsByFolder = LinkedHashMap<Uuid, MutableList<InventoryItem>>(500)
+                folders[benchRootId] = InventoryFolder(benchRootId, null, "My Inventory", 8, 1)
+                val folderIds = ArrayList<Uuid>(500)
+                folderIds += benchRootId
+                for (f in 1 until 500) {
+                    val fid = Uuid(0L, 10_000L + f)
+                    val parentId = if (f <= 25) benchRootId else folderIds[(f % 25) + 1]
+                    folders[fid] = InventoryFolder(fid, parentId, "Folder $f Category ${f % 17}", -1, 1)
+                    folderIds += fid
+                }
+                val assetTypes = intArrayOf(0, 1, 5, 6, 7, 10, 13, 20, 49, 57)
+                val favs = HashSet<Uuid>()
+                for (i in 0 until 5_000) {
+                    val iid = Uuid(1L, 100_000L + i)
+                    val fid = folderIds[i % folderIds.size]
+                    val assetType = assetTypes[i % assetTypes.size]
+                    val item = InventoryItem(iid, fid, "Item $i Widget ${i % 97} Alpha", assetType, assetType, "", null)
+                    itemsByFolder.getOrPut(fid) { ArrayList() }.add(item)
+                    if (i % 10 == 0) favs += iid
+                }
+                val benchState = app.linkpoint.core.model.InventoryState(
+                    rootId = benchRootId,
+                    folders = folders,
+                    items = itemsByFolder,
+                    loaded = folderIds.toSet(),
+                )
+                val keystrokes = listOf("w", "wi", "wid", "widg", "widge", "widget", "widget ", "widget 4", "widget 42", "widget 42 ")
+                val benchTab = PcInventoryFilterTab.OTHER
+
+                // Warm up JIT once.
+                val warmBase = buildInventoryTree(benchState)
+                filterInventoryTreeByTab(filterInventoryTree(warmBase, "widget"), benchTab, favs)
+                filterInventoryTree(warmBase, "widget", benchTab, favs)
+
+                val beforeResults = ArrayList<List<InventoryTreeNode>>(keystrokes.size)
+                val beforeStart = System.nanoTime()
+                for (q in keystrokes) {
+                    beforeResults += filterInventoryTreeByTab(
+                        filterInventoryTree(buildInventoryTree(benchState), q),
+                        benchTab,
+                        favs,
+                    )
+                }
+                val beforeMs = (System.nanoTime() - beforeStart) / 1_000_000.0
+
+                val afterResults = ArrayList<List<InventoryTreeNode>>(keystrokes.size)
+                val afterStart = System.nanoTime()
+                val cachedBase = buildInventoryTree(benchState)
+                for (q in keystrokes) {
+                    afterResults += filterInventoryTree(cachedBase, q, benchTab, favs)
+                }
+                val afterMs = (System.nanoTime() - afterStart) / 1_000_000.0
+
+                println(
+                    "BENCH inventory (500 folders, 5000 items, 10 keystrokes): " +
+                        "before=${"%.2f".format(beforeMs)}ms, after=${"%.2f".format(afterMs)}ms",
+                )
+                beforeResults == afterResults && beforeMs >= 0.0 && afterMs >= 0.0
             })
         p2("inventory favourites: toggle adds/removes; serialize/parse round-trips and junk lines are skipped",
             run {
