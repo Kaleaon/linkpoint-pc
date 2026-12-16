@@ -2,7 +2,6 @@ package app.linkpoint.pc
 
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.macro.MacroCallback
-import app.linkpoint.core.macro.MacroCallbackKind
 import app.linkpoint.core.macro.MacroCommand
 import app.linkpoint.core.macro.MacroError
 import app.linkpoint.core.macro.MacroOutcome

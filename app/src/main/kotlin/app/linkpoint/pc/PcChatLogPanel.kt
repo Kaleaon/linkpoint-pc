@@ -15,7 +15,6 @@ import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JTextArea
 import javax.swing.JTextField
-import javax.swing.SwingUtilities
 
 /**
  * The chat-logs panel (mirror cycle 340 — Android

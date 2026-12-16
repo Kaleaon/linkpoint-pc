@@ -3,7 +3,6 @@ package app.linkpoint.pc
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.model.ConnectionState
-import app.linkpoint.core.money.MoneyTransactionType
 import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Dimension
