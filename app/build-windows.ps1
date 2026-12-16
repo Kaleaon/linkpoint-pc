@@ -29,29 +29,39 @@ $DepsDir = Join-Path $AppDir ".deps"
 $OutDir = Join-Path $AppDir "build"
 New-Item -ItemType Directory -Force $DepsDir, $OutDir | Out-Null
 
-# Dependency jars: the exact versions linkpoint-base declares
-# (keep in step with build.sh).
-$deps = @(
-    @("kotlinx-coroutines-core-jvm-1.10.2.jar", "org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.10.2/kotlinx-coroutines-core-jvm-1.10.2.jar"),
-    @("kotlinx-serialization-core-jvm-1.8.1.jar", "org/jetbrains/kotlinx/kotlinx-serialization-core-jvm/1.8.1/kotlinx-serialization-core-jvm-1.8.1.jar"),
-    @("kotlinx-serialization-json-jvm-1.8.1.jar", "org/jetbrains/kotlinx/kotlinx-serialization-json-jvm/1.8.1/kotlinx-serialization-json-jvm-1.8.1.jar"),
-    @("atomicfu-jvm-0.29.0.jar", "org/jetbrains/kotlinx/atomicfu-jvm/0.29.0/atomicfu-jvm-0.29.0.jar"),
-    @("kotlinx-datetime-jvm-0.6.2.jar", "org/jetbrains/kotlinx/kotlinx-datetime-jvm/0.6.2/kotlinx-datetime-jvm-0.6.2.jar"),
-    @("lwjgl-3.3.6.jar", "org/lwjgl/lwjgl/3.3.6/lwjgl-3.3.6.jar"),
-    @("lwjgl-3.3.6-natives-windows.jar", "org/lwjgl/lwjgl/3.3.6/lwjgl-3.3.6-natives-windows.jar"),
-    @("lwjgl-opengl-3.3.6.jar", "org/lwjgl/lwjgl-opengl/3.3.6/lwjgl-opengl-3.3.6.jar"),
-    @("lwjgl-opengl-3.3.6-natives-windows.jar", "org/lwjgl/lwjgl-opengl/3.3.6/lwjgl-opengl-3.3.6-natives-windows.jar"),
-    @("lwjgl-jawt-3.3.6.jar", "org/lwjgl/lwjgl-jawt/3.3.6/lwjgl-jawt-3.3.6.jar"),
-    @("lwjgl3-awt-0.2.1.jar", "org/lwjglx/lwjgl3-awt/0.2.1/lwjgl3-awt-0.2.1.jar"),
-    @("jorbis-0.0.17.4.jar", "com/googlecode/soundlibs/jorbis/0.0.17.4/jorbis-0.0.17.4.jar"),
-    @("webrtc-java-1.0.2.jar", "dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2.jar"),
-    @("webrtc-java-1.0.2-windows-x86_64.jar", "dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2-windows-x86_64.jar")
-)
+# Dependency jars: verified against app/deps.sha256 (both fresh downloads and
+# pre-existing cached files in app/.deps).
+$ManifestPath = Join-Path $AppDir "deps.sha256"
+if (-not (Test-Path $ManifestPath)) { throw "Checksum manifest not found: $ManifestPath" }
+
+$deps = @()
+foreach ($rawLine in (Get-Content -Path $ManifestPath)) {
+    $line = $rawLine.Trim()
+    if (-not $line -or $line.StartsWith("#")) { continue }
+    $parts = $line -split '\s+'
+    if ($parts.Count -ne 3) { throw "Malformed line in deps.sha256: $rawLine" }
+    $expectedSha = $parts[0].ToLowerInvariant()
+    $name = $parts[1]
+    $source = $parts[2]
+    if ($expectedSha -notmatch '^[0-9a-f]{64}$') { throw "Invalid SHA-256 digest for ${name} in deps.sha256: $expectedSha" }
+    if (-not $name.EndsWith(".jar")) { continue }
+    $deps += ,@($name, $source, $expectedSha)
+}
+if ($deps.Count -eq 0) { throw "No JAR dependencies found in $ManifestPath" }
+
 foreach ($d in $deps) {
-    $file = Join-Path $DepsDir $d[0]
+    $name = $d[0]
+    $mavenPath = $d[1]
+    $expectedSha = $d[2]
+    $file = Join-Path $DepsDir $name
     if (-not (Test-Path $file)) {
-        Write-Host "fetch $($d[0])"
-        Invoke-WebRequest "https://repo1.maven.org/maven2/$($d[1])" -OutFile $file
+        Write-Host "fetch $name"
+        Invoke-WebRequest "https://repo1.maven.org/maven2/$mavenPath" -OutFile $file
+    }
+    $actualSha = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualSha -ne $expectedSha) {
+        Remove-Item -Force -ErrorAction SilentlyContinue $file
+        throw "SHA-256 mismatch for ${name}: expected $expectedSha, got $actualSha"
     }
 }
 $cp = ($deps | ForEach-Object { Join-Path $DepsDir $_[0] }) -join ";"

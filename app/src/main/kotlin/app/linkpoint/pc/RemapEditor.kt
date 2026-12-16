@@ -186,7 +186,10 @@ class RemapEditorDialog(
 
         refreshTable()
         refreshPttWarning()
-        setSize(680, 480)
+        val scaleMult = PcUiFontScale.currentScale.multiplier
+        table.rowHeight = kotlin.math.max(table.rowHeight, (table.font.size2D * 1.4f).toInt())
+        setSize((680 * scaleMult).toInt(), (480 * scaleMult).toInt())
+        PcUiFontScale.clampWindowToScreen(this)
         setLocationRelativeTo(owner)
     }
 

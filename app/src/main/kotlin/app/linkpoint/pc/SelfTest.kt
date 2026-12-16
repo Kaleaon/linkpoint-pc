@@ -204,9 +204,13 @@ import app.linkpoint.base.Uuid
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.acos
@@ -401,13 +405,88 @@ object SelfTest {
 
         // Config round-trip (pure functions; nothing is written to disk here).
         val cfg = AppConfig(gridKey = "custom", customUrl = "http://example.org:9000/", username = "Some One",
-            deviceId = "device-123", mfaHash = "hash-abc")
+            deviceId = "device-123")
         val back = AppConfig.fromProperties(cfg.toProperties())
         check("config round-trips", back == cfg)
         val sw = java.io.StringWriter()
         cfg.toProperties().store(sw, "")
         val serialized = sw.toString()
         check("config never contains a password field", !serialized.contains("password", ignoreCase = true))
+        check("config never contains an mfaHash field", !serialized.contains("mfaHash", ignoreCase = true))
+
+        // Legacy plaintext mfaHash properties are ignored on load and scrubbed on save.
+        val legacyProps = cfg.toProperties().apply { setProperty("mfaHash", "legacy-plaintext-token") }
+        val legacyLoaded = AppConfig.fromProperties(legacyProps)
+        val legacyOut = java.io.StringWriter()
+        legacyLoaded.toProperties().store(legacyOut, "")
+        check("legacy mfaHash is ignored and scrubbed on re-serialization",
+            legacyLoaded == cfg && !legacyOut.toString().contains("mfaHash", ignoreCase = true) &&
+                !legacyOut.toString().contains("legacy-plaintext-token"))
+
+        // Scoped MFA token store: tokens are isolated by (gridKey, loginUrl, username),
+        // never leak across grids or accounts, enforce 0600 on POSIX, and fail closed
+        // when OS encryption fails.
+        run {
+            val mfaDir = java.nio.file.Files.createTempDirectory("linkpoint-mfa-test").toFile()
+            try {
+                val plainFile = java.io.File(mfaDir, "mfa-plain.dat")
+                val fileStore = PcMfaTokenStore(storeFile = plainFile, requireEncryption = false, protector = null)
+                check("mfa store saves token for agni account",
+                    fileStore.saveToken("agni", Grid.AGNI.loginUrl, "Alice Resident", "agni-secret-1"))
+                check("mfa store returns token for exact normalized (grid, url, username)",
+                    fileStore.loadToken("AGNI", "HTTPS://LOGIN.AGNI.LINDENLAB.COM:443/cgi-bin/login.cgi/", "  alice   resident ") == "agni-secret-1")
+                check("mfa store never returns agni token for osgrid",
+                    fileStore.loadToken("osgrid", Grid.OSGRID.loginUrl, "Alice Resident").isEmpty())
+                check("mfa store never returns agni token for custom grid",
+                    fileStore.loadToken("custom", "https://custom.example/login", "Alice Resident").isEmpty())
+                check("mfa store never returns agni token for custom grid even with agni URL",
+                    fileStore.loadToken("custom", Grid.AGNI.loginUrl, "Alice Resident").isEmpty())
+                check("mfa store never returns agni token for a different username",
+                    fileStore.loadToken("agni", Grid.AGNI.loginUrl, "Bob Resident").isEmpty())
+                check("mfa store rejects blank scope or blank token",
+                    !fileStore.saveToken("", Grid.AGNI.loginUrl, "Alice Resident", "tok") &&
+                        !fileStore.saveToken("agni", "", "Alice Resident", "tok") &&
+                        !fileStore.saveToken("agni", Grid.AGNI.loginUrl, "   ", "tok") &&
+                        !fileStore.saveToken("agni", Grid.AGNI.loginUrl, "Alice Resident", "   "))
+
+                // Verify owner-only 0600 permissions on POSIX filesystems.
+                if (!PcMfaTokenStore.isWindowsOs()) {
+                    val perms = java.nio.file.Files.getPosixFilePermissions(plainFile.toPath())
+                    check("mfa token file uses owner-only 0600 permissions on POSIX",
+                        perms == java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"))
+                }
+
+                // Encrypted mode: binds ciphertext to scope entropy, never writes plaintext, and fails closed.
+                val encFile = java.io.File(mfaDir, "mfa-enc.dat")
+                val xorProtector = object : PcMfaSecretProtector {
+                    override fun protect(plaintext: ByteArray, entropy: ByteArray): ByteArray =
+                        ByteArray(plaintext.size) { i -> (plaintext[i].toInt() xor entropy[i % entropy.size].toInt()).toByte() }
+                    override fun unprotect(ciphertext: ByteArray, entropy: ByteArray): ByteArray =
+                        protect(ciphertext, entropy)
+                }
+                val encStore = PcMfaTokenStore(storeFile = encFile, requireEncryption = true, protector = xorProtector)
+                check("encrypted mfa store round-trips scoped token",
+                    encStore.saveToken("agni", Grid.AGNI.loginUrl, "Alice Resident", "enc-secret-42") &&
+                        encStore.loadToken("agni", Grid.AGNI.loginUrl, "Alice Resident") == "enc-secret-42")
+                check("encrypted mfa store never writes plaintext token to disk",
+                    !encFile.readText().contains("enc-secret-42"))
+
+                val failingProtector = object : PcMfaSecretProtector {
+                    override fun protect(plaintext: ByteArray, entropy: ByteArray): ByteArray? = null
+                    override fun unprotect(ciphertext: ByteArray, entropy: ByteArray): ByteArray? = null
+                }
+                val failFile = java.io.File(mfaDir, "mfa-fail.dat")
+                val failStore = PcMfaTokenStore(storeFile = failFile, requireEncryption = true, protector = failingProtector)
+                check("encrypted mfa store fails closed on save when protector fails",
+                    !failStore.saveToken("agni", Grid.AGNI.loginUrl, "Alice Resident", "never-write-plain") &&
+                        !failFile.exists())
+                val failReadStore = PcMfaTokenStore(storeFile = encFile, requireEncryption = true, protector = failingProtector)
+                check("encrypted mfa store fails closed on load when protector fails",
+                    failReadStore.loadToken("agni", Grid.AGNI.loginUrl, "Alice Resident").isEmpty())
+            } finally {
+                mfaDir.deleteRecursively()
+            }
+        }
 
         // A fresh config always has a device id (the core hashes it, never sends it raw).
         val fresh = AppConfig.fromProperties(Properties())
@@ -856,7 +935,7 @@ object SelfTest {
             })
         // Constructing the renderer is GL-free (init() does the GL work),
         // so the shader-string pins run here without a context.
-        val e3renderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val e3renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         check("E-3: lit shader declares the punctual uniforms",
             e3renderer.litShaderHasPunctualUniforms())
         check("E-3: cutoff reaches no shader uniform (it has no renderer caller)",
@@ -1134,7 +1213,7 @@ object SelfTest {
                 e3specOnly.teardown() == 1 && e3specOnly.lightCount == 0)
         // Renderer wiring: construction is GL-free, the sync starts
         // empty, and clearLights leaves it empty (no live feed yet).
-        val e3renderer2 = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val e3renderer2 = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         e3renderer2.clearLights()
         check("E-3 remainder: the renderer starts with zero Filament lights and clearLights keeps it there",
             e3renderer2.filamentLightCount == 0 && e3renderer2.punctualLightCount == 0)
@@ -1309,7 +1388,7 @@ object SelfTest {
             AppConfig.fromProperties(shNeg).shadowDetail == 0)
         // Renderer wiring: construction is GL-free; the level defaults
         // to 2 and is settable; no winners before the first sync.
-        val ssRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val ssRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         check("spot shadows: the renderer defaults to shadow detail 2 with no winners before the first sync",
             ssRenderer.shadowDetail == SHADOW_DETAIL_DEFAULT &&
                 ssRenderer.lastSpotShadowWinners.isEmpty())
@@ -1520,7 +1599,7 @@ object SelfTest {
         // Renderer wiring: construction is GL-free; no projector
         // textures before the first sync, and clearLights leaves the
         // set empty (no live feed yet).
-        val pjRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val pjRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         check("spot projector: the renderer starts with no resident projector textures and clearLights keeps it there",
             pjRenderer.lastProjectorTextures.isEmpty() &&
                 pjRenderer.filamentLightCount == 0)
@@ -4393,18 +4472,113 @@ object SelfTest {
             // The base has no requestPayPrice builder yet — this pins the
             // shape the base follow-up must produce.
             val payObj = Uuid(1111L, 1L)
-            check("payment c77: a PayPrice request body is one UUID, 16 bytes",
-                WireWriter().uuid(payObj).toByteArray().size == 16 &&
-                    WireReader(WireWriter().uuid(payObj).toByteArray()).uuid() == payObj)
-            // BASE GAP, pinned honestly: the base has no PayPriceReply
-            // decode, so a real reply body parses as Unhandled today.
-            // The mapping below is implemented + verified; the wire
-            // delivery is the U-20 base follow-up (see LindenPayment.kt).
+            val payPriceReq = Messages.requestPayPrice(payObj)
+            check("payment c77: RequestPayPrice builder is Low 161, reliable, 16-byte ObjectID",
+                payPriceReq.id == Msg.RequestPayPrice && payPriceReq.reliable &&
+                    payPriceReq.body.size == 16 &&
+                    WireReader(payPriceReq.body).uuid() == payObj)
+            // PayPriceReply (Low 162) now decodes in linkpoint-base.
             val replyBody = WireWriter().uuid(payObj).s32(PcObjectPayPrice.PAY_HIDE)
                 .u8(4).s32(50).s32(100).s32(PcObjectPayPrice.PAY_HIDE).s32(PcObjectPayPrice.PAY_DEFAULT)
                 .toByteArray()
-            check("payment c77: a PayPriceReply body has NO base decode yet — it parses as Unhandled (base follow-up)",
-                Messages.parse(Msg.PayPriceReply, replyBody) is Incoming.Unhandled)
+            val decodedReply = Messages.parse(Msg.PayPriceReply, replyBody) as? Incoming.PayPriceReply
+            check("payment c77: PayPriceReply decodes ObjectID, DefaultPayPrice, and 4 button slots",
+                decodedReply != null &&
+                    decodedReply.objectId == payObj &&
+                    decodedReply.defaultPayPrice == PcObjectPayPrice.PAY_HIDE &&
+                    decodedReply.buttons == listOf(50, 100, PcObjectPayPrice.PAY_HIDE, PcObjectPayPrice.PAY_DEFAULT))
+            val truncatedReply = WireWriter().uuid(payObj).s32(25).u8(2).s32(10).toByteArray()
+            check("payment c77: truncated PayPriceReply falls back to Incoming.Unhandled",
+                Messages.parse(Msg.PayPriceReply, truncatedReply) is Incoming.Unhandled)
+            // Buy L$ URL resolution & headless fallback (no credentials in-app).
+            check("payment buy-linden: agni resolves to LindeX HTTPS URL",
+                PcBuyLinden.resolve("agni") == PcBuyLindenResolution.OpenUrl(PcBuyLinden.AGNI_BUY_LINDEN_URL) &&
+                    PcBuyLinden.resolve("AGNI") == PcBuyLindenResolution.OpenUrl(PcBuyLinden.AGNI_BUY_LINDEN_URL))
+            check("payment buy-linden: aditi returns test-grid notice, opensim/custom returns unsupported notice",
+                (PcBuyLinden.resolve("aditi") as? PcBuyLindenResolution.Notice)?.message?.contains("test", ignoreCase = true) == true &&
+                    (PcBuyLinden.resolve("osgrid") as? PcBuyLindenResolution.Notice)?.message?.contains("not available", ignoreCase = true) == true &&
+                    (PcBuyLinden.resolve("custom") as? PcBuyLindenResolution.Notice)?.message?.contains("not available", ignoreCase = true) == true)
+            var openedUrl: String? = null
+            val okLaunch = PcBuyLinden.launch("agni") { url -> openedUrl = url; true }
+            val headlessLaunch = PcBuyLinden.launch("agni") { false }
+            check("payment buy-linden: launch invokes browser opener on agni and handles headless failure safely",
+                okLaunch.opened && openedUrl == PcBuyLinden.AGNI_BUY_LINDEN_URL &&
+                    !headlessLaunch.opened && headlessLaunch.statusMessage.isNotBlank())
+            // Persistent per-account transaction ledger: round-trip, <grid>_<name> layout, dedup, filter, totals, CSV.
+            val ledgerDir = java.nio.file.Files.createTempDirectory("lp-ledger-test").toFile()
+            try {
+                val store1 = PcTransactionLedgerStore(ledgerDir)
+                val acctKey = pcChatLogAccountKey("agni", "Jane Doe")
+                val expectedFile = store1.fileForAccount(acctKey)
+                val r1 = PcLedgerRecord(
+                    timestampMs = 1_700_000_000_000L,
+                    transactionId = Uuid(10L, 1L).toString(),
+                    incoming = false,
+                    amountLinden = 75,
+                    counterpartyId = Uuid(20L, 1L).toString(),
+                    counterpartyName = "=SUM(A1:A2), \"Vendor\"",
+                    type = "PAY_OBJECT",
+                    success = true,
+                    description = "+promo\nline2",
+                    balanceAfter = 425,
+                )
+                val r2 = PcLedgerRecord(
+                    timestampMs = 1_700_000_060_000L,
+                    transactionId = Uuid(10L, 2L).toString(),
+                    incoming = true,
+                    amountLinden = 200,
+                    counterpartyId = Uuid(20L, 2L).toString(),
+                    counterpartyName = "Alice Resident",
+                    type = "GIFT",
+                    success = true,
+                    description = "@tip jar",
+                    balanceAfter = 625,
+                )
+                val r3 = PcLedgerRecord(
+                    timestampMs = 1_700_000_120_000L,
+                    transactionId = Uuid(10L, 3L).toString(),
+                    incoming = false,
+                    amountLinden = 9999,
+                    counterpartyId = Uuid(20L, 3L).toString(),
+                    counterpartyName = "-Bob",
+                    type = "GIFT",
+                    success = false,
+                    description = "insufficient funds",
+                    balanceAfter = 625,
+                )
+                store1.mergeAndSave(acctKey, listOf(r1, r2))
+                // Simulate restart with a fresh store instance and overlapping entry r2 + new entry r3.
+                val store2 = PcTransactionLedgerStore(ledgerDir)
+                val reloaded = store2.mergeAndSave(acctKey, listOf(r2, r3))
+                check("payment ledger: persists under <grid>_<name>/transactions.tsv and deduplicates across restarts",
+                    expectedFile.exists() && expectedFile.parentFile.name == PcChatLogStore.sanitizeKey(acctKey) &&
+                        reloaded.size == 3 && reloaded[0].transactionId == r3.transactionId &&
+                        reloaded[1].transactionId == r2.transactionId && reloaded[2].transactionId == r1.transactionId)
+                // Filtering by search, direction, and status + settled-only totals.
+                val onlyIncoming = PcTransactionLedgerStore.filter(reloaded, "", PcLedgerDirectionFilter.INCOMING, PcLedgerStatusFilter.ALL)
+                val onlyRefused = PcTransactionLedgerStore.filter(reloaded, "", PcLedgerDirectionFilter.ALL, PcLedgerStatusFilter.REFUSED)
+                val searchAlice = PcTransactionLedgerStore.filter(reloaded, "alice", PcLedgerDirectionFilter.ALL, PcLedgerStatusFilter.SETTLED)
+                val allTotals = PcTransactionLedgerStore.totals(reloaded)
+                check("payment ledger: filters by search, direction, and status and excludes refused from totals",
+                    onlyIncoming.size == 1 && onlyIncoming[0].transactionId == r2.transactionId &&
+                        onlyRefused.size == 1 && onlyRefused[0].transactionId == r3.transactionId &&
+                        searchAlice.size == 1 && searchAlice[0].transactionId == r2.transactionId &&
+                        allTotals.earned == 200 && allTotals.spent == 75 && allTotals.count == 2)
+                // Retention cap at MAX_RECORDS (test with explicit cap of 2).
+                val capped = PcTransactionLedgerStore.mergeRecords(emptyList(), listOf(r1, r2, r3), maxRecords = 2)
+                check("payment ledger: retention cap keeps newest entries",
+                    capped.size == 2 && capped[0].transactionId == r3.transactionId && capped[1].transactionId == r2.transactionId)
+                // RFC 4180 CSV escaping + formula neutralization (=, +, -, @).
+                val csv = PcTransactionLedgerStore.formatCsv(listOf(r1, r2, r3))
+                check("payment ledger: CSV has exact RFC 4180 header, quoting, and formula neutralization",
+                    csv.startsWith(PcTransactionLedgerStore.CSV_HEADER + "\r\n") &&
+                        csv.contains("\"'=SUM(A1:A2), \"\"Vendor\"\"\"") &&
+                        csv.contains("\"'+promo\nline2\"") &&
+                        csv.contains("'@tip jar") &&
+                        csv.contains("'-Bob"))
+            } finally {
+                ledgerDir.deleteRecursively()
+            }
             // Trunk LindenPaymentTest: vendor llSetPayPrice(PAY_HIDE,
             // [50, 100, PAY_HIDE, PAY_DEFAULT]) -> [50, 100, 20].
             val vendor = PcObjectPayPrice(payObj, PcObjectPayPrice.PAY_HIDE, listOf(50, 100, PcObjectPayPrice.PAY_HIDE, PcObjectPayPrice.PAY_DEFAULT))
@@ -7459,7 +7633,7 @@ object SelfTest {
             // Channel derivation (Android ViewerHost :503–511 + :540–548), pure — no session needed.
             val groupId = Uuid.fromString("33333333-3333-3333-3333-333333333333")
             val aliceId = Uuid.fromString("11111111-1111-1111-1111-111111111111")
-            val noName: (Uuid) -> String? = { null }
+            val noName: (Uuid?) -> String? = { null }
             check("chatlog c340: local + object IM map to the local channel, system maps to nothing",
                 pcChatLogChannel(
                     ChatEntry(1, ChatKind.LOCAL, aliceId, "Alice", "hi", 1, null, false, 1_000),
@@ -8206,16 +8380,139 @@ object SelfTest {
         run {
             // Update manifest parsing, version comparison, digest, apply script.
             val digest = "a".repeat(64)
+            val validDownloadUrl = "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/linkpoint-pc-app-6.1.0.zip"
             val parsed = parseUpdateManifest(
-                """{"version":"6.1.0","downloadUrl":"https://example.invalid/linkpoint.zip","sha256":"$digest"}""",
+                """{"version":"6.1.0","downloadUrl":"$validDownloadUrl","sha256":"$digest"}""",
             )
             check("update: manifest parses", parsed?.version == "6.1.0" && parsed?.sha256 == digest &&
-                parsed?.downloadUrl == "https://example.invalid/linkpoint.zip")
+                parsed?.downloadUrl == validDownloadUrl)
             check("update: garbage manifest refused", parseUpdateManifest("not json") == null)
             check("update: missing field refused",
                 parseUpdateManifest("""{"version":"6.1.0","sha256":"$digest"}""") == null)
             check("update: short digest refused",
-                parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"https://x.invalid/","sha256":"abc"}""") == null)
+                parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"$validDownloadUrl","sha256":"abc"}""") == null)
+
+            // HTTPS + GitHub host allowlist enforcement (manifest, release downloads, metadata, redirects).
+            check("update allowlist: accepts allowlisted GitHub release download hosts",
+                isAllowedUpdateUrl(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    isAllowedUpdateUrl("https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    isAllowedUpdateUrl("https://release-assets.githubusercontent.com/github-production-release-asset/1/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    isAllowedUpdateUrl("HTTPS://GitHub.com:443/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS))
+            check("update allowlist: accepts allowlisted metadata hosts",
+                isAllowedUpdateUrl(UPDATE_MANIFEST_URL, UPDATE_METADATA_ALLOWED_HOSTS) &&
+                    isAllowedUpdateUrl(PC_LATEST_RELEASE_URL, UPDATE_METADATA_ALLOWED_HOSTS))
+            check("update allowlist: rejects http:// downgrade",
+                !isAllowedUpdateUrl("http://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"http://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip","sha256":"$digest"}""") == null)
+            check("update allowlist: rejects loopback and internal hosts",
+                !isAllowedUpdateUrl("https://127.0.0.1/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://localhost/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://169.254.169.254/latest/meta-data/", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://[::1]/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"https://127.0.0.1/linkpoint.zip","sha256":"$digest"}""") == null)
+            check("update allowlist: rejects non-GitHub and suffix-spoofed hosts",
+                !isAllowedUpdateUrl("https://example.invalid/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://evil-github.com/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://github.com.evil.test/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://api.github.com/repos/Kaleaon/linkpoint-pc/releases/latest", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"https://example.invalid/linkpoint.zip","sha256":"$digest"}""") == null)
+            check("update allowlist: rejects userinfo and non-default ports",
+                !isAllowedUpdateUrl("https://user:pass@github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://@github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://github.com:8443/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"https://user@github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip","sha256":"$digest"}""") == null)
+            check("update allowlist: redirect resolver accepts valid GitHub hops and rejects untrusted/blank targets",
+                resolveAllowedRedirectUrl(validDownloadUrl, "https://objects.githubusercontent.com/asset.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == "https://objects.githubusercontent.com/asset.zip" &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, "/Kaleaon/linkpoint-pc/releases/download/v6.1.0/other.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/other.zip" &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, "http://objects.githubusercontent.com/asset.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, "//evil.test/asset.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, "https://127.0.0.1/asset.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, "", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, null, UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null)
+
+            // Verify Updater.openGetWithFactory disables automatic redirects, validates each hop, disconnects intermediates, and enforces hop limit.
+            class StubHttpConn(
+                url: String,
+                private val status: Int,
+                private val locationHeader: String? = null,
+            ) : java.net.HttpURLConnection(java.net.URI(url).toURL()) {
+                var disconnected = false
+                override fun connect() {}
+                override fun disconnect() { disconnected = true }
+                override fun usingProxy(): Boolean = false
+                override fun getResponseCode(): Int = status
+                override fun getHeaderField(name: String?): String? =
+                    if (name.equals("Location", ignoreCase = true)) locationHeader else null
+            }
+
+            val hopConns = mutableListOf<StubHttpConn>()
+            val okConn = Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                val conn = when (target) {
+                    validDownloadUrl -> StubHttpConn(target, 302, "https://objects.githubusercontent.com/step1.zip")
+                    "https://objects.githubusercontent.com/step1.zip" -> StubHttpConn(target, 307, "https://release-assets.githubusercontent.com/final.zip")
+                    else -> StubHttpConn(target, 200)
+                }
+                hopConns += conn
+                conn
+            }
+            check("update redirects: follows allowlisted GitHub hops with auto-redirects off and disconnects intermediates",
+                hopConns.size == 3 &&
+                    hopConns.all { !it.instanceFollowRedirects } &&
+                    hopConns[0].disconnected &&
+                    hopConns[1].disconnected &&
+                    !hopConns[2].disconnected &&
+                    okConn === hopConns[2])
+
+            val badRedirectConns = mutableListOf<StubHttpConn>()
+            val badRedirectBlocked = runCatching {
+                Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                    StubHttpConn(target, 302, "https://evil.test/payload.zip").also { badRedirectConns += it }
+                }
+            }.isFailure
+            check("update redirects: blocks redirect to disallowed host and disconnects",
+                badRedirectBlocked && badRedirectConns.size == 1 && badRedirectConns[0].disconnected)
+
+            val downgradeBlocked = runCatching {
+                Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                    StubHttpConn(target, 301, "http://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip")
+                }
+            }.isFailure
+            check("update redirects: blocks HTTP downgrade redirect", downgradeBlocked)
+
+            val missingLocationBlocked = runCatching {
+                Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                    StubHttpConn(target, 302, null)
+                }
+            }.isFailure
+            check("update redirects: blocks redirect with missing Location header", missingLocationBlocked)
+
+            var loopCount = 0
+            val tooManyHopsBlocked = runCatching {
+                Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                    loopCount++
+                    StubHttpConn(target, 308, "https://objects.githubusercontent.com/hop-$loopCount.zip")
+                }
+            }.isFailure
+            check("update redirects: enforces maximum of 5 redirect hops",
+                tooManyHopsBlocked && loopCount == 6)
+
+            var initialCalled = false
+            val badInitialBlocked = runCatching {
+                Updater.openGetWithFactory("http://127.0.0.1/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                    initialCalled = true
+                    StubHttpConn(target, 200)
+                }
+            }.isFailure
+            check("update redirects: rejects disallowed initial URL before opening connection",
+                badInitialBlocked && !initialCalled)
+
+            val tempDownloadDest = java.io.File.createTempFile("linkpoint-update-reject", ".zip")
+            try {
+                check("update download: fails closed on disallowed URL",
+                    !Updater.download("http://127.0.0.1/linkpoint.zip", tempDownloadDest, {}))
+            } finally {
+                tempDownloadDest.delete()
+            }
             check("update: newer patch counts as newer", isNewerVersion("6.0.1", "6.0.0"))
             check("update: same version is not newer", !isNewerVersion("6.0.0", "6.0.0"))
             check("update: older is not newer", !isNewerVersion("5.9.9", "6.0.0"))
@@ -8246,6 +8543,122 @@ object SelfTest {
                 script.contains("if %WAITS% GEQ 120 goto giveup") &&
                     script.contains("update NOT applied, staging kept"))
             check("update: the running version is the shipped one", LINKPOINT_PC_VERSION == "6.0.6")
+
+            // Updater.extractZip: path containment (including sibling-prefix escape) and extraction limits.
+            run {
+                val zipTmp = java.nio.file.Files.createTempDirectory("linkpoint-update-zip-selftest").toFile()
+                try {
+                    fun writeZip(file: File, entries: List<Pair<String, ByteArray?>>) {
+                        java.util.zip.ZipOutputStream(file.outputStream().buffered()).use { zout ->
+                            for ((name, data) in entries) {
+                                zout.putNextEntry(java.util.zip.ZipEntry(name))
+                                if (data != null) zout.write(data)
+                                zout.closeEntry()
+                            }
+                        }
+                    }
+
+                    // 1. Valid archive with root dir entry, nested directories, and files.
+                    val validZip = File(zipTmp, "valid.zip")
+                    val validDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        validZip,
+                        listOf(
+                            "./" to null,
+                            "nested/" to null,
+                            "nested/hello.txt" to "hello linkpoint".encodeToByteArray(),
+                            "root.txt" to "top".encodeToByteArray(),
+                        ),
+                    )
+                    val validOk = Updater.extractZip(validZip, validDest)
+                    check(
+                        "update extractZip: extracts valid archive with root dir and nested files",
+                        validOk &&
+                            File(validDest, "nested/hello.txt").readText() == "hello linkpoint" &&
+                            File(validDest, "root.txt").readText() == "top",
+                    )
+
+                    // 2. Standard ../ path traversal is refused and partial destDir is cleaned up.
+                    val dotDotZip = File(zipTmp, "dotdot.zip")
+                    val dotDotDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        dotDotZip,
+                        listOf(
+                            "before.txt" to "partial".encodeToByteArray(),
+                            "../escaped.txt" to "pwned".encodeToByteArray(),
+                        ),
+                    )
+                    val dotDotOk = Updater.extractZip(dotDotZip, dotDotDest)
+                    check(
+                        "update extractZip: rejects standard ../ traversal and cleans up staging",
+                        !dotDotOk &&
+                            !File(zipTmp, "escaped.txt").exists() &&
+                            !dotDotDest.exists(),
+                    )
+
+                    // 3. Sibling-prefix traversal (../update-staging-escape/marker.txt) is refused.
+                    val siblingZip = File(zipTmp, "sibling.zip")
+                    val siblingDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        siblingZip,
+                        listOf(
+                            "before.txt" to "partial".encodeToByteArray(),
+                            "../update-staging-escape/marker.txt" to "escaped".encodeToByteArray(),
+                        ),
+                    )
+                    val siblingOk = Updater.extractZip(siblingZip, siblingDest)
+                    check(
+                        "update extractZip: rejects sibling-prefix traversal and cleans up staging",
+                        !siblingOk &&
+                            !File(zipTmp, "update-staging-escape/marker.txt").exists() &&
+                            !siblingDest.exists(),
+                    )
+
+                    // 4. Non-directory entry resolving to rootPath itself is refused.
+                    val rootFileZip = File(zipTmp, "rootfile.zip")
+                    val rootFileDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        rootFileZip,
+                        listOf("." to "bad".encodeToByteArray()),
+                    )
+                    val rootFileOk = Updater.extractZip(rootFileZip, rootFileDest)
+                    check(
+                        "update extractZip: rejects file entry resolving to staging root",
+                        !rootFileOk && !rootFileDest.exists(),
+                    )
+
+                    // 5. Oversized decompressed stream exceeding maxTotalBytes is refused and cleaned up.
+                    val bigZip = File(zipTmp, "big.zip")
+                    val bigDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        bigZip,
+                        listOf(
+                            "ok.txt" to ByteArray(256) { 0x41 },
+                            "bomb.bin" to ByteArray(4096) { 0x00 },
+                        ),
+                    )
+                    val bigOk = Updater.extractZip(bigZip, bigDest, maxTotalBytes = 1024L)
+                    check(
+                        "update extractZip: rejects archive exceeding decompressed byte cap",
+                        !bigOk && !bigDest.exists(),
+                    )
+
+                    // 6. Archive exceeding maxEntries is refused and cleaned up.
+                    val manyZip = File(zipTmp, "many.zip")
+                    val manyDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        manyZip,
+                        (1..5).map { i -> "file-$i.txt" to "x".encodeToByteArray() },
+                    )
+                    val manyOk = Updater.extractZip(manyZip, manyDest, maxEntries = 3)
+                    check(
+                        "update extractZip: rejects archive exceeding entry count cap",
+                        !manyOk && !manyDest.exists(),
+                    )
+                } finally {
+                    zipTmp.deleteRecursively()
+                }
+            }
 
             // Group-session traffic is not a one-to-one conversation.
             val groupId = Uuid.fromString("44444444-4444-4444-4444-444444444444")
@@ -8351,6 +8764,45 @@ object SelfTest {
             check("inventory filter: flat item filter matches case-insensitively",
                 filterInventoryItems(listOf(iRedShirt, iBlueShirt, iChair), "SHIRT").map { it.name } ==
                     listOf("Red Shirt", "Blue Shirt"))
+            // Single-pass filter equivalence across all tabs, queries, and favourites.
+            val iNotecard = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777776"), invObjectsId, "Readme Notecard",
+                7, 7, "", null,
+            )
+            val iScript = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777777"), invObjectsId, "Chair Script",
+                10, 10, "", null,
+            )
+            val richTree = buildInventoryTree(
+                listOf(fObjects, fShirts, fRoot, fClothing),
+                listOf(iRedShirt, iBlueShirt, iChair, iNotecard, iScript),
+                invRootId,
+            )
+            val testQueries = listOf("", "   ", "shirt", "OBJECTS", "chair", "Clothing", "readme", "nonexistent-xyz")
+            val testFavSets = listOf(emptySet(), setOf(iRedShirt.id), setOf(iChair.id, iNotecard.id))
+            var allEquivalent = true
+            for (tab in PcInventoryFilterTab.entries) {
+                for (q in testQueries) {
+                    for (favs in testFavSets) {
+                        val expected = filterInventoryTreeByTab(filterInventoryTree(richTree, q), tab, favs)
+                        val actual = filterInventoryTree(richTree, q, tab, favs)
+                        if (actual != expected) {
+                            allEquivalent = false
+                        }
+                    }
+                }
+            }
+            check("inventory filter: single-pass matches two-pass across all tabs, queries, and favourites",
+                allEquivalent)
+            check("inventory filter: single-pass fast-paths blank query on ALL without reallocating",
+                filterInventoryTree(richTree, "   ", PcInventoryFilterTab.ALL, emptySet()) === richTree)
+            check("inventory filter: folder match with zero tab-matching items drops folder on non-ALL tab",
+                filterInventoryTree(richTree, "Shirts", PcInventoryFilterTab.OBJECTS, emptySet()).isEmpty() &&
+                    filterInventoryTree(richTree, "Shirts", PcInventoryFilterTab.FAVOURITES, setOf(iChair.id)).isEmpty())
+            check("inventory filter: OTHER tab excludes known families and includes notecards",
+                inventoryItemMatchesTab(iNotecard, PcInventoryFilterTab.OTHER) &&
+                    !inventoryItemMatchesTab(iChair, PcInventoryFilterTab.OTHER) &&
+                    !inventoryItemMatchesTab(iScript, PcInventoryFilterTab.OTHER))
 
             // Inventory item and folder line formatting.
             check("inventory line: full-perm item shows name, type and M/C/T",
@@ -9514,6 +9966,7 @@ object SelfTest {
         runMediaPlaybackChecks()
         runBugReportChecks()
         runMirrorCycle453XmlChecks()
+        runSwingSafeTextChecks()
         runPersistenceChecks()
 
         println("================================")
@@ -10975,7 +11428,7 @@ object SelfTest {
                 Amblit.resolveBind(golden.ambientColor, goldenSky.cloudShadow, 1.0).grey, 1e-9))
         // ---- Wiring (mirror cycle 59): the uniforms + term in LIT_FRAGMENT,
         // the iblIntensity consequence, the -0.0 trap, the projector term. ----
-        val amblitRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val amblitRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         check("amblit: the lit shader declares the three amblit uniforms (uAmblitGrey / uAmblitLightDir / uAmblitWeight — the precomputed 1−s, never uAmblitProbeScale)",
             amblitRenderer.litShaderHasAmblitUniforms())
         check("amblit: the term accumulates after the projector term and before the water fog (projector → amblit → water fog → haze), linearised-col additive, never emissive / ambientOcclusion",
@@ -13238,7 +13691,7 @@ object SelfTest {
                 telemetryMd.contains("highlightClamp=`4.00`") &&
                 telemetryMd.contains("**Filament View Fog:** enabled=`false`, iblColor=`false`") &&
                 telemetryMd.contains("godRays=`true` (strength=`0.150`)"))
-        val renderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         val liveTelemetry = renderer.renderPipelineTelemetry
         check("c369: the renderer starts with the default filter, no aurora frame, and honest-zero telemetry",
             renderer.renderDebugFilter == PcRenderDebugFilter() &&
@@ -13293,7 +13746,7 @@ object SelfTest {
         check("glow-face: the draw pass is decided by alpha alone — glow never moves a face between passes",
             glowFaceDrawPass(isTransparent = false) == GlowFaceDrawPass.OPAQUE &&
                 glowFaceDrawPass(isTransparent = true) == GlowFaceDrawPass.ALPHA)
-        val glowRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val glowRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         check("glow-face: the lit shader carries the uGlow additive after the BRDF (both-passes shape)",
             glowRenderer.litShaderHasGlowAdditive())
     }
@@ -13597,7 +14050,7 @@ object SelfTest {
                 LightParams(1f, 1f, 1f, 0.5f, 10f, 0.75f, 0f), 0f,
                 LightImageParams(pjTex, (PI / 2).toFloat(), 2f, 0.25f)),
         )).single()
-        val pjRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val pjRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         val ssCam = Vec3.ZERO
         val ssCamAt = Vec3(0f, 0f, -1f)
         fun ssSpot(
@@ -13781,7 +14234,7 @@ object SelfTest {
         check("water fog: the transparent pass underwater takes the term with the modified density",
             underParams.useWaterFog == 1f && underParams.density == 2.0.pow(0.25).toFloat() &&
                 underParams.ks == (1.0 / 0.85).toFloat() && underParams.waterHeight == 20f)
-        val fogRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val fogRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         check("water fog: the lit shader declares the fog uniforms",
             fogRenderer.litShaderHasWaterFogUniforms())
         check("water fog: the lit shader carries the fog term (gate, plane return, D/L math, 2.2 pair, one srgbToLinear on the fog colour)",
@@ -14575,7 +15028,7 @@ object SelfTest {
             doubleArrayOf(0.0, 0.0, 1.0), doubleArrayOf(0.0, 0.0, 1.0), doubleArrayOf(0.0, 0.0, 1.0))
         check("water glint: the 8/255 roughness floor applies (roughness 0.0 == roughness 8/255)",
             floored.spec.contentEquals(atFloor.spec))
-        val glintRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val glintRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         check("water glint: the lit shader declares the glint / underwater-variant uniforms",
             glintRenderer.litShaderHasWaterGlintUniforms())
         check("water glint: the lit shader carries the GGX term (one definition, one gated call, punctual clamped to 10; no Blinn-Phong pow-220)",
@@ -15020,7 +15473,7 @@ object SelfTest {
             pickedH7.size == 4 &&
                 pickedH7.map { (it.rect[2] - it.rect[0]) * (it.rect[3] - it.rect[1]) } ==
                 listOf(36f, 25f, 16f, 9f))
-        val cutRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val cutRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         check("water prim H8: the lit shader declares the displacer uniforms (uTime, uDisplacerCount, 4 rects, 4 wakes)",
             cutRenderer.litShaderHasDisplacerCutUniforms())
         check("water prim H9: the lit shader carries the cut term (helper, 1 m wake band, k/10 slope to 0.15, 4 gated discards before the normal, wake on the one normal, no Z range)",
@@ -15519,6 +15972,136 @@ object SelfTest {
         check("cache c75-6: plain texture GET is cacheable, non-http(s) is not",
             PcCachingHttp.isCacheableGet("https://asset.test/texture") &&
                 !PcCachingHttp.isCacheableGet("ftp://asset.test/texture"))
+
+        // c75-7 Concurrency regression: 8 concurrent 4 MiB PcCachingHttp.get calls
+        // must not block reads or statsSnapshot() behind active disk writes.
+        val dir7 = java.nio.file.Files.createTempDirectory("pc-cache-c75-7").toFile()
+        try {
+            val cache7 = PcDiskByteCache(java.io.File(dir7, "downloads"), 128L * 1024L * 1024L)
+            val preseededUrl = "https://asset.test/preseeded"
+            val preseededBody = ByteArray(64 * 1024) { 0x5A }
+            cache7.put(PcCachingHttp.CACHE_KEY_PREFIX + preseededUrl, preseededBody)
+            val payloadSize = 4 * 1024 * 1024
+            val payloads = (0 until 8).map { idx ->
+                ByteArray(payloadSize) { pos -> ((idx * 31 + pos) and 0xFF).toByte() }
+            }
+            val fake7 = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+                    val idx = url.substringAfterLast("-").toInt()
+                    return HttpResponse(200, payloads[idx])
+                }
+
+                override suspend fun post(
+                    url: String, body: ByteArray, contentType: String,
+                    headers: Map<String, String>, timeoutMs: Int,
+                ): HttpResponse = HttpResponse(200, ByteArray(0))
+            }
+            val caching7 = PcCachingHttp(fake7, cache7)
+            val stopProbe = java.util.concurrent.atomic.AtomicBoolean(false)
+            val snapshotLatenciesUs = java.util.Collections.synchronizedList(mutableListOf<Long>())
+            var readHitOk = true
+            val probeThread = Thread {
+                while (!stopProbe.get()) {
+                    val t0 = System.nanoTime()
+                    cache7.statsSnapshot()
+                    snapshotLatenciesUs.add((System.nanoTime() - t0) / 1_000L)
+                    val got = cache7.get(PcCachingHttp.CACHE_KEY_PREFIX + preseededUrl)
+                    if (got == null || got.size != preseededBody.size) readHitOk = false
+                    Thread.sleep(1)
+                }
+            }
+            probeThread.start()
+            val resultsOk = kotlinx.coroutines.runBlocking {
+                val responses = (0 until 8).map { idx ->
+                    async(Dispatchers.Default) {
+                        idx to caching7.get("https://asset.test/concurrent-$idx")
+                    }
+                }.awaitAll()
+                responses.all { (idx, resp) ->
+                    resp.ok && resp.body.size == payloadSize &&
+                        resp.body[0] == payloads[idx][0] &&
+                        resp.body[payloadSize - 1] == payloads[idx][payloadSize - 1]
+                }
+            }
+            stopProbe.set(true)
+            probeThread.join()
+            val sortedUs = snapshotLatenciesUs.sorted()
+            val p95Ms = if (sortedUs.isEmpty()) 0.0 else sortedUs[((sortedUs.size - 1) * 0.95).toInt()] / 1000.0
+            val finalStats = cache7.statsSnapshot()
+            check("cache c75-7: 8 concurrent 4 MiB PcCachingHttp.get calls succeed without stalling statsSnapshot() (p95=${"%.2f".format(p95Ms)} ms)",
+                resultsOk && readHitOk && finalStats.entryCount == 9 && p95Ms < 10.0)
+        } finally {
+            dir7.deleteRecursively()
+        }
+
+        // c75-8 Dispatcher verification: PcCachingHttp.get runs cache.get and cache.put
+        // on the injected ioDispatcher, not on the caller's Dispatchers.Default thread.
+        val dir8 = java.nio.file.Files.createTempDirectory("pc-cache-c75-8").toFile()
+        val ioExec8 = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "pc-cache-io-verify").apply { isDaemon = true }
+        }
+        try {
+            val ioDispatcher8 = ioExec8.asCoroutineDispatcher()
+            val cache8 = PcDiskByteCache(java.io.File(dir8, "downloads"), 16L * 1024L * 1024L)
+            val getThreads = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val putThreads = java.util.Collections.synchronizedList(mutableListOf<String>())
+            cache8.pendingReader = {
+                getThreads.add(Thread.currentThread().name)
+                null
+            }
+            cache8.onBytesWritten = {
+                putThreads.add(Thread.currentThread().name)
+            }
+            val fake8 = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    HttpResponse(200, "dispatcher-body".encodeToByteArray())
+
+                override suspend fun post(
+                    url: String, body: ByteArray, contentType: String,
+                    headers: Map<String, String>, timeoutMs: Int,
+                ): HttpResponse = HttpResponse(200, ByteArray(0))
+            }
+            val caching8 = PcCachingHttp(fake8, cache8, ioDispatcher = ioDispatcher8)
+            var callerThread = ""
+            kotlinx.coroutines.runBlocking {
+                withContext(Dispatchers.Default) {
+                    callerThread = Thread.currentThread().name
+                    caching8.get("https://asset.test/dispatch-check")
+                    caching8.get("https://asset.test/dispatch-check")
+                }
+            }
+            check("cache c75-8: PcCachingHttp runs cache.get and cache.put on injected ioDispatcher, not caller's Default thread",
+                callerThread != "pc-cache-io-verify" &&
+                    getThreads.size == 2 && getThreads.all { it == "pc-cache-io-verify" } &&
+                    putThreads.size == 1 && putThreads.all { it == "pc-cache-io-verify" })
+        } finally {
+            ioExec8.shutdownNow()
+            dir8.deleteRecursively()
+        }
+
+        // c75-9 Stray .tmp cleanup on startup + concurrent same-key writes never corrupt .dat.
+        val dir9 = java.nio.file.Files.createTempDirectory("pc-cache-c75-9").toFile()
+        try {
+            val strayTmp = java.io.File(dir9, "deadbeef.00000000-0000-0000-0000-000000000000.tmp")
+            strayTmp.writeBytes(byteArrayOf(1, 2, 3))
+            val cache9 = PcDiskByteCache(dir9, 16L * 1024L * 1024L)
+            val strayCleaned = !strayTmp.exists()
+            val sameKeyPayloads = (1..4).map { v -> ByteArray(256 * 1024) { v.toByte() } }
+            kotlinx.coroutines.runBlocking {
+                sameKeyPayloads.map { data ->
+                    async(Dispatchers.IO) {
+                        cache9.put("shared-key", data)
+                    }
+                }.awaitAll()
+            }
+            val finalBytes = cache9.get("shared-key")
+            val intact = finalBytes != null && sameKeyPayloads.any { it.contentEquals(finalBytes) }
+            val noTmpLeft = dir9.listFiles()?.none { it.name.endsWith(".tmp") } == true
+            check("cache c75-9: stray .tmp cleaned on startup and concurrent same-key writes stay uncorrupted",
+                strayCleaned && intact && noTmpLeft)
+        } finally {
+            dir9.deleteRecursively()
+        }
     }
 
     private fun runMirrorCycle76UpdateChecks() {
@@ -15617,11 +16200,20 @@ object SelfTest {
         check("update c76-6: a short sha256 hex → null sha", pcDigestToSha256("sha256:abcd") == null)
         check("update c76-6: a missing size → −1, a zero size stays 0",
             parsePcReleaseJson(
-                """{"tag_name":"v6.0.6","assets":[{"name":"a.zip","browser_download_url":"https://example.invalid/a.zip"}]}""",
+                """{"tag_name":"v6.0.6","assets":[{"name":"a.zip","browser_download_url":"https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.6/a.zip"}]}""",
             )?.zip?.sizeBytes == -1L &&
                 parsePcReleaseJson(
-                    """{"tag_name":"v6.0.6","assets":[{"name":"a.zip","browser_download_url":"https://example.invalid/a.zip","size":0}]}""",
+                    """{"tag_name":"v6.0.6","assets":[{"name":"a.zip","browser_download_url":"https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.6/a.zip","size":0}]}""",
                 )?.zip?.sizeBytes == 0L)
+        check("update c76-6: assets with untrusted browser_download_url are skipped",
+            parsePcReleaseJson(
+                """{"tag_name":"v6.0.6","assets":[
+                    {"name":"bad1.zip","browser_download_url":"http://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.6/bad1.zip"},
+                    {"name":"bad2.zip","browser_download_url":"https://example.invalid/bad2.zip"},
+                    {"name":"bad3.zip","browser_download_url":"https://127.0.0.1/bad3.zip"},
+                    {"name":"bad4.zip","browser_download_url":"https://user@github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.6/bad4.zip"}
+                ]}""",
+            )?.zip == null)
 
         // c76-7 Throttle + skip persistence (bridge-pinned, no Android test).
         var cfg = AppConfig()
@@ -16163,7 +16755,7 @@ object SelfTest {
         // Renderer wiring: construction is GL-free; no sun-shadow
         // options and no caster before the first sync; the level
         // defaults to 2 and is settable (Settings writes it).
-        val sunRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val sunRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         check("sun shadows: the renderer starts with no sun-shadow options and no caster",
             sunRenderer.lastSunShadowOptions == null && !sunRenderer.lastSunShadowCaster &&
                 sunRenderer.shadowDetail == SHADOW_DETAIL_DEFAULT)
@@ -16278,13 +16870,17 @@ object SelfTest {
             check("lod fetcher: request decodes highest by default, one download",
                 d.lod == "high_lod" && d.faces.single().indices.size / 3 == 2 &&
                     f.peek(lodId) === d && gets[0] == 1)
-            val low = f.peek(lodId, "lowest_lod")
-            check("lod fetcher: peek decodes the requested LOD from the same download",
-                low != null && low.lod == "lowest_lod" &&
+            val immediateLow = f.peek(lodId, "lowest_lod")
+            check("lod fetcher: peek on uncached LOD of downloaded asset returns null without blocking",
+                immediateLow == null && gets[0] == 1)
+            val low = kotlinx.coroutines.runBlocking { f.request(lodId, "lowest_lod")!!.await().getOrThrow() }
+            check("lod fetcher: request decodes the requested LOD asynchronously from the same download",
+                low.lod == "lowest_lod" &&
                     low.faces.single().indices.size / 3 == 1 &&
                     f.peek(lodId, "lowest_lod") === low && gets[0] == 1)
+            val fallback = kotlinx.coroutines.runBlocking { f.request(lodId, "medium_lod")!!.await().getOrThrow() }
             check("lod fetcher: a missing LOD falls back to the highest available",
-                f.peek(lodId, "medium_lod")?.lod == "high_lod" && gets[0] == 1)
+                fallback.lod == "high_lod" && f.peek(lodId, "medium_lod") === fallback && gets[0] == 1)
         } finally { scope.cancel() }
     }
     run {
@@ -16302,6 +16898,54 @@ object SelfTest {
             val failed = kotlinx.coroutines.runBlocking { f.request(lodId)!!.await().isFailure }
             check("lod fetcher: failed download reports failure",
                 failed && f.peek(lodId) == null && f.failure(lodId) != null)
+        } finally { scope.cancel() }
+    }
+    // Verification benchmark: caller-thread time across 1,000 LOD transitions
+    // before (synchronous LlMesh.decode on peek) vs after (non-blocking peek).
+    run {
+        val transitions = 1000
+        val asset = lodTwoLodAsset()
+        val ids = Array(transitions) { i -> Uuid(1L, i.toLong() + 1L) }
+        val gets = intArrayOf(0)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val f = MeshLodFetcher(lodHttp(asset, gets), scope, { "http://sim.test/GetMesh2" })
+            kotlinx.coroutines.runBlocking {
+                val jobs = ids.map { id -> f.request(id)!! }
+                jobs.forEach { it.await().getOrThrow() }
+            }
+            val syncStartNs = System.nanoTime()
+            var syncDecoded = 0
+            for (i in 0 until transitions) {
+                if (app.linkpoint.core.scene.LlMesh.decode(asset, "lowest_lod").lod == "lowest_lod") syncDecoded++
+            }
+            val syncElapsedNs = System.nanoTime() - syncStartNs
+
+            val asyncStartNs = System.nanoTime()
+            var asyncImmediateHits = 0
+            for (i in 0 until transitions) {
+                if (f.peek(ids[i], "lowest_lod") != null) asyncImmediateHits++
+            }
+            val asyncElapsedNs = System.nanoTime() - asyncStartNs
+
+            val asyncDecoded = kotlinx.coroutines.runBlocking {
+                ids.count { id -> f.request(id, "lowest_lod")!!.await().getOrNull()?.lod == "lowest_lod" }
+            }
+            println(
+                "  [bench] mesh LOD peek ($transitions transitions): " +
+                    "sync=%.2f ms, async-peek=%.2f ms (%.1fx faster on caller thread)"
+                        .format(
+                            syncElapsedNs / 1_000_000.0,
+                            asyncElapsedNs / 1_000_000.0,
+                            if (asyncElapsedNs > 0L) syncElapsedNs.toDouble() / asyncElapsedNs else 0.0,
+                        ),
+            )
+            check("lod fetcher: 1000 LOD transitions decode off caller thread with no extra downloads",
+                syncDecoded == transitions &&
+                    asyncImmediateHits == 0 &&
+                    asyncDecoded == transitions &&
+                    gets[0] == transitions &&
+                    asyncElapsedNs < syncElapsedNs)
         } finally { scope.cancel() }
     }
     }
@@ -16338,6 +16982,13 @@ object SelfTest {
                 closeTo(TextScale.EXTRA_LARGE.scaled(16f), 24.0f) &&
                     closeTo(TextScale.EXTRA_LARGE.scaled(14f), 21.0f) &&
                     closeTo(TextScale.EXTRA_LARGE.scaled(12f), 18.0f))
+            check("accessibility: text scale Double is 2.0x / 200% (16pt -> 32.0, 14pt -> 28.0, 12pt -> 24.0)",
+                TextScale.DOUBLE.key == "double" &&
+                    TextScale.DOUBLE.label == "200%" &&
+                    closeTo(TextScale.DOUBLE.multiplier, 2.0f) &&
+                    closeTo(TextScale.DOUBLE.scaled(16f), 32.0f) &&
+                    closeTo(TextScale.DOUBLE.scaled(14f), 28.0f) &&
+                    closeTo(TextScale.DOUBLE.scaled(12f), 24.0f))
             check("accessibility: text scale System is 1.0x (identity)",
                 closeTo(TextScale.SYSTEM.scaled(16f), 16f))
 
@@ -16359,6 +17010,11 @@ object SelfTest {
             )
             check("accessibility: serialise -> parse round-trips (T14)",
                 AccessibilitySettings.parse(stored.serialize()) == stored)
+            val storedDouble = AccessibilitySettings(textScale = TextScale.DOUBLE)
+            check("accessibility: text_scale=double serialises and parses round-trip",
+                storedDouble.serialize().contains("text_scale=double") &&
+                    AccessibilitySettings.parse(storedDouble.serialize()) == storedDouble &&
+                    TextScale.fromKey("double") == TextScale.DOUBLE)
             AccessibilityStore.saveSettings(stored, "agni", "Selftest Resident", tmpDir)
             check("accessibility: store round-trips through the per-account file (T14)",
                 AccessibilityStore.loadSettings("agni", "Selftest Resident", tmpDir) == stored)
@@ -18414,7 +19070,7 @@ object SelfTest {
         // C95-5: analytic fallback untouched (trunk consumer vector).
         run {
             c95("analytic fallback untouched: gate off keeps the flat normal + wake slope, displacer hook still pins the shape",
-                SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+                SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
                     .litShaderHasDisplacerCutTerm())
         }
 
@@ -18471,12 +19127,12 @@ object SelfTest {
 
         // C95-10: shader declarations (the lit program hook pins the whole scroll).
         c95("lit shader declares the scroll uniforms and carries the three trunk scroll lines, gated, in order",
-            SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+            SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
                 .litShaderHasWaterPrimNormalMapScroll())
 
         // C95-11: single-map deviation (D95-2 — the trunk's blend-0 collapse).
         c95("single map only: one normal-map sampler, no second map, no blend uniform, sampled exactly 3 times",
-            SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+            SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
                 .litShaderHasSingleNormalMap())
 
         // C95-12: the whole vector set ran (c84 V20 pattern).
@@ -18504,7 +19160,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         val w1 = floatArrayOf(1f, 2f, 3f)
         val w2 = floatArrayOf(0.5f, 0.25f, 0.125f)
         val w3 = floatArrayOf(2f, 1f, 0.5f)
@@ -18625,7 +19281,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         // The worked fragment: world (10, 20), 25 m from the eye,
         // looking straight down (viewDir.z = 1), S-scaled time 2.5.
         val px = PcWaterAnalytic.pixelAngle(1.05f, 720)
@@ -18784,7 +19440,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         // The worked fragment (C97): world (10, 20), 25 m from the eye,
         // looking straight down (viewDir.z = 1), S-scaled time 2.5; the
         // scroll directions are the resolved (1, 0.3) / (0.4, 0.75).
@@ -19064,7 +19720,7 @@ object SelfTest {
         // returns null (plan on a later sync, never the parametric
         // fallback).
         run {
-            val renderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+            val renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
             val avatarObj = boxObj(pcode = PCode.AVATAR)
             val treeObj = boxObj(pcode = PCode.TREE)
             val parametric = renderer.cpuFacesForPick(boxObj(), 10f)
@@ -19082,7 +19738,7 @@ object SelfTest {
         // radius 0.5·√21, factor 1.0).
         run {
             var capturedLod: String? = null
-            val renderer = SceneRenderer({ }, { null }, { }, { }, { _, lod -> capturedLod = lod; null }, { }, { null }, { })
+            val renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, lod -> capturedLod = lod; null }, { }, { null }, { })
             renderer.cpuFacesForPick(meshObj, 10f)
             val lod10 = capturedLod
             renderer.cpuFacesForPick(meshObj, 100f)
@@ -19142,7 +19798,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
 
         // C109-1: the caustics hook — the five trunk tests as one
         // shader contract (uniform declared + in the lookup list, the
@@ -19266,7 +19922,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
 
         // V111-1: the volumetric hook — the five trunk tests as one
         // shader contract (uniform declared + in the lookup list, the
@@ -19385,7 +20041,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
 
         // EEP defaults (eep.ts / Env.DEFAULT_WATER): scaleAbove 0.0299,
         // scaleBelow 0.2.
@@ -19556,7 +20212,7 @@ object SelfTest {
         // target, shader consumer gated — rewritten in cycle 118, when
         // the consumer landed), c117-18 the count check.
         // Same 64 KB reason for a separate function.
-        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
 
         // c117-1: water layer is bit 1 (trunk: waterLayerIsBitOne).
         c117("water layer is bit 1: WATER_LAYER 1, WATER_LAYER_MASK 0x02",
@@ -19766,7 +20422,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
 
         // EEP defaults (eep.ts / Env.DEFAULT_WATER): scaleAbove 0.0299,
         // scaleBelow 0.2.
@@ -20046,7 +20702,7 @@ object SelfTest {
         // pure state machine (PcStereoRefractionBind, the trunk
         // `lastStereoApplied` + `bindWaterRefractionMap` rules).
         // Same 64 KB reason for a separate function.
-        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
 
         // c119-1: eye-viewport split (trunk: surfaceChanged resizes
         // left to width/2, right to width-width/2; the pass halves
@@ -20249,7 +20905,7 @@ object SelfTest {
         // tone-mapping mode as c132-2 + c132-3, the half-res target
         // handling as c132-4. Same 64 KB reason for a separate
         // function.
-        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
 
         // c132-1: the refraction pass runs post-processing OFF (trunk:
         // `refractionPassDisablesPostProcessing` — the source-text pin
@@ -22136,7 +22792,76 @@ object SelfTest {
                 allItems(filterInventoryTreeByTab(tree, PcInventoryFilterTab.TEXTURES, emptySet())) == listOf(tex) &&
                     allItems(filterInventoryTreeByTab(tree, PcInventoryFilterTab.SCRIPTS, emptySet())) == listOf(script) &&
                     allItems(filterInventoryTreeByTab(tree, PcInventoryFilterTab.FAVOURITES, setOf(obj.id))) == listOf(obj) &&
-                    filterInventoryTreeByTab(tree, PcInventoryFilterTab.ALL, emptySet()).size == tree.size
+                    filterInventoryTreeByTab(tree, PcInventoryFilterTab.ALL, emptySet()).size == tree.size &&
+                    PcInventoryFilterTab.entries.all { tab ->
+                        listOf("", "obj", "wood", "door", "none").all { q ->
+                            filterInventoryTree(tree, q, tab, setOf(obj.id)) ==
+                                filterInventoryTreeByTab(filterInventoryTree(tree, q), tab, setOf(obj.id))
+                        }
+                    }
+            })
+        p2("inventory benchmark: 500 folders / 5,000 items across 10 keystrokes — cached single-pass matches uncached two-pass",
+            run {
+                val benchRootId = Uuid(0L, 10_000L)
+                val folders = LinkedHashMap<Uuid, InventoryFolder>(500)
+                val itemsByFolder = LinkedHashMap<Uuid, MutableList<InventoryItem>>(500)
+                folders[benchRootId] = InventoryFolder(benchRootId, null, "My Inventory", 8, 1)
+                val folderIds = ArrayList<Uuid>(500)
+                folderIds += benchRootId
+                for (f in 1 until 500) {
+                    val fid = Uuid(0L, 10_000L + f)
+                    val parentId = if (f <= 25) benchRootId else folderIds[(f % 25) + 1]
+                    folders[fid] = InventoryFolder(fid, parentId, "Folder $f Category ${f % 17}", -1, 1)
+                    folderIds += fid
+                }
+                val assetTypes = intArrayOf(0, 1, 5, 6, 7, 10, 13, 20, 49, 57)
+                val favs = HashSet<Uuid>()
+                for (i in 0 until 5_000) {
+                    val iid = Uuid(1L, 100_000L + i)
+                    val fid = folderIds[i % folderIds.size]
+                    val assetType = assetTypes[i % assetTypes.size]
+                    val item = InventoryItem(iid, fid, "Item $i Widget ${i % 97} Alpha", assetType, assetType, "", null)
+                    itemsByFolder.getOrPut(fid) { ArrayList() }.add(item)
+                    if (i % 10 == 0) favs += iid
+                }
+                val benchState = app.linkpoint.core.model.InventoryState(
+                    rootId = benchRootId,
+                    folders = folders,
+                    items = itemsByFolder,
+                    loaded = folderIds.toSet(),
+                )
+                val keystrokes = listOf("w", "wi", "wid", "widg", "widge", "widget", "widget ", "widget 4", "widget 42", "widget 42 ")
+                val benchTab = PcInventoryFilterTab.OTHER
+
+                // Warm up JIT once.
+                val warmBase = buildInventoryTree(benchState)
+                filterInventoryTreeByTab(filterInventoryTree(warmBase, "widget"), benchTab, favs)
+                filterInventoryTree(warmBase, "widget", benchTab, favs)
+
+                val beforeResults = ArrayList<List<InventoryTreeNode>>(keystrokes.size)
+                val beforeStart = System.nanoTime()
+                for (q in keystrokes) {
+                    beforeResults += filterInventoryTreeByTab(
+                        filterInventoryTree(buildInventoryTree(benchState), q),
+                        benchTab,
+                        favs,
+                    )
+                }
+                val beforeMs = (System.nanoTime() - beforeStart) / 1_000_000.0
+
+                val afterResults = ArrayList<List<InventoryTreeNode>>(keystrokes.size)
+                val afterStart = System.nanoTime()
+                val cachedBase = buildInventoryTree(benchState)
+                for (q in keystrokes) {
+                    afterResults += filterInventoryTree(cachedBase, q, benchTab, favs)
+                }
+                val afterMs = (System.nanoTime() - afterStart) / 1_000_000.0
+
+                println(
+                    "BENCH inventory (500 folders, 5000 items, 10 keystrokes): " +
+                        "before=${"%.2f".format(beforeMs)}ms, after=${"%.2f".format(afterMs)}ms",
+                )
+                beforeResults == afterResults && beforeMs >= 0.0 && afterMs >= 0.0
             })
         p2("inventory favourites: toggle adds/removes; serialize/parse round-trips and junk lines are skipped",
             run {
@@ -22147,23 +22872,83 @@ object SelfTest {
                     PcInventoryFavourites.parse("not a uuid\n") == emptySet<Uuid>()
             })
 
-        // Whole-UI font scaling.
-        p2("font scale: scaledSize follows TextScale; applyToTree scales a tree and SYSTEM restores originals exactly (no compounding)",
+        // Whole-UI font scaling (including 200% / TextScale.DOUBLE and PcTheme integration).
+        p2("font scale: scaledSize follows TextScale; applyToTree scales a tree up to 200% and SYSTEM restores originals exactly (no compounding)",
             run {
-                PcUiFontScale.scaledSize(12f, TextScale.LARGE) == 15f &&
-                    PcUiFontScale.scaledSize(12f, TextScale.SYSTEM) == 12f &&
-                    run {
-                        val panel = JPanel()
-                        val label = JLabel("x")
-                        label.font = label.font.deriveFont(12f)
-                        panel.add(label)
-                        PcUiFontScale.applyToTree(panel, TextScale.EXTRA_LARGE)
-                        val big = kotlin.math.abs(label.font.size2D - 18f) < 0.01f
-                        PcUiFontScale.applyToTree(panel, TextScale.EXTRA_LARGE)
-                        val noCompound = kotlin.math.abs(label.font.size2D - 18f) < 0.01f
-                        PcUiFontScale.applyToTree(panel, TextScale.SYSTEM)
-                        big && noCompound && kotlin.math.abs(label.font.size2D - 12f) < 0.01f
+                val prevScale = PcUiFontScale.currentScale
+                try {
+                    PcUiFontScale.currentScale = TextScale.SYSTEM
+                    PcUiFontScale.scaledSize(12f, TextScale.LARGE) == 15f &&
+                        PcUiFontScale.scaledSize(12f, TextScale.DOUBLE) == 24f &&
+                        PcUiFontScale.scaledSize(12f, TextScale.SYSTEM) == 12f &&
+                        run {
+                            val panel = JPanel()
+                            val label = JLabel("x")
+                            label.font = label.font.deriveFont(12f)
+                            panel.add(label)
+                            PcUiFontScale.applyToTree(panel, TextScale.EXTRA_LARGE)
+                            val big = kotlin.math.abs(label.font.size2D - 18f) < 0.01f
+                            PcUiFontScale.applyToTree(panel, TextScale.EXTRA_LARGE)
+                            val noCompound = kotlin.math.abs(label.font.size2D - 18f) < 0.01f
+                            PcUiFontScale.applyToTree(panel, TextScale.DOUBLE)
+                            val doubled = kotlin.math.abs(label.font.size2D - 24f) < 0.01f
+                            PcUiFontScale.applyToTree(panel, TextScale.DOUBLE)
+                            val noDoubleCompound = kotlin.math.abs(label.font.size2D - 24f) < 0.01f
+                            PcUiFontScale.applyToTree(panel, TextScale.SYSTEM)
+                            big && noCompound && doubled && noDoubleCompound &&
+                                kotlin.math.abs(label.font.size2D - 12f) < 0.01f
+                        }
+                } finally {
+                    PcUiFontScale.currentScale = prevScale
+                }
+            })
+        p2("font scale + PcTheme: UIManager defaults scale to 26pt at 200% and PcTheme.applyTo preserves 200% with zero compounding across theme switches",
+            run {
+                val prevScale = PcUiFontScale.currentScale
+                val prevPalette = PcTheme.palette.key
+                val prevLayout = PcTheme.layout.key
+                try {
+                    PcUiFontScale.currentScale = TextScale.DOUBLE
+                    PcTheme.apply("ink", "polished")
+                    val uiKeys = listOf(
+                        "Label.font", "Button.font", "CheckBox.font", "RadioButton.font",
+                        "ComboBox.font", "TextField.font", "PasswordField.font", "TextArea.font",
+                        "TextPane.font", "List.font", "Table.font", "Tree.font", "TabbedPane.font",
+                        "OptionPane.messageFont", "OptionPane.buttonFont", "Menu.font",
+                        "MenuItem.font", "ToolTip.font", "TitledBorder.font",
+                    )
+                    val allUi26 = uiKeys.all { key ->
+                        val f = javax.swing.UIManager.getFont(key)
+                        f != null && kotlin.math.abs(f.size2D - 26f) < 0.01f
                     }
+                    val panel = JPanel()
+                    val btn = javax.swing.JButton("Apply")
+                    val lbl = JLabel("Status")
+                    val tf = javax.swing.JTextField("hello")
+                    val rb = javax.swing.JRadioButton("Option")
+                    val tp = javax.swing.JTextPane()
+                    panel.add(btn); panel.add(lbl); panel.add(tf); panel.add(rb); panel.add(tp)
+                    // Switch themes repeatedly while at 200% — must stay 26pt with zero compounding.
+                    PcTheme.apply("lcars_tng", "lcars")
+                    PcTheme.applyTo(panel)
+                    PcTheme.apply("pipboy", "terminal")
+                    PcTheme.applyTo(panel)
+                    val still26 = listOf(btn, lbl, tf, rb, tp).all {
+                        kotlin.math.abs(it.font.size2D - 26f) < 0.01f
+                    }
+                    // Switch back to SYSTEM and verify restoration to 13pt.
+                    PcUiFontScale.currentScale = TextScale.SYSTEM
+                    PcUiFontScale.applyToTree(panel, TextScale.SYSTEM, TextScale.DOUBLE)
+                    PcTheme.apply("ink", "polished")
+                    PcTheme.applyTo(panel)
+                    val restored13 = listOf(btn, lbl, tf, rb, tp).all {
+                        kotlin.math.abs(it.font.size2D - 13f) < 0.01f
+                    }
+                    allUi26 && still26 && restored13
+                } finally {
+                    PcUiFontScale.currentScale = prevScale
+                    PcTheme.apply(prevPalette, prevLayout)
+                }
             })
 
         // O4 launcher migrations.
@@ -22585,7 +23370,7 @@ object SelfTest {
                 val placements = PcLayoutPacks.ALL.map { w.chromePlacementFor(it) }
                 val synthetic = PcLayoutPack(
                     "synthetic", "Synthetic", "test pack", PcNavChrome.TOP_PIVOT,
-                    0, 0, 0, 0, false, false, "SansSerif", "SansSerif", 12, 0f,
+                    0, 0, 0, 0f, false, false, "SansSerif", "SansSerif", 12, 0f,
                 )
                 placements.toSet().size == PcNavChrome.entries.size &&
                     placements.toSet() == PcNavChrome.entries.toSet() &&
@@ -23148,7 +23933,7 @@ object SelfTest {
         // c116-21: renderer wiring — applyRenderSettings clamps +
         // normalises on a headless renderer; no vsync decision exists
         // before the first frame (no measurement claimed before one).
-        val c116renderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val c116renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         c116renderer.applyRenderSettings(
             PcRenderOptimization.PcRenderSettings(
                 maxDrawnObjects = 9999, dynamicResolutionEnabled = false,
@@ -23838,9 +24623,77 @@ object SelfTest {
             check("persist: AppConfig round-trip keeps the device id, user name and volume",
                 reloaded.deviceId == "device-id-under-test" &&
                     reloaded.username == "Tester Resident" && reloaded.soundVolume == 35)
+            val cachedHit = AppConfig.load(settings)
+            val normalizedHit = AppConfig.load(File(dir, "./linkpoint-pc.properties"))
+            check("persist: AppConfig.load caches unchanged reads across equivalent paths",
+                cachedHit === reloaded && normalizedHit === reloaded)
+            val updated = AppConfig(
+                deviceId = "device-id-under-test",
+                username = "Updated Resident",
+                soundVolume = 42,
+                maxAvatarComplexity = 999_999,
+            )
+            check("persist: AppConfig.save invalidates cache and preserves clamped round-trip",
+                updated.save(settings) && run {
+                    val afterSave = AppConfig.load(settings)
+                    afterSave !== reloaded &&
+                        afterSave.username == "Updated Resident" &&
+                        afterSave.soundVolume == 42 &&
+                        afterSave.maxAvatarComplexity == 350_000
+                })
+            settings.writeText("username=External Edit\nsoundVolume=17\n")
+            val externallyEdited = AppConfig.load(settings)
+            check("persist: direct writeText invalidates the AppConfig cache",
+                externallyEdited.username == "External Edit" && externallyEdited.soundVolume == 17)
             settings.writeText("")
             check("persist: an emptied settings file loads as defaults instead of throwing",
                 AppConfig.load(settings).soundVolume == AppConfig().soundVolume)
+            check("persist: deleting settings clears cache and returns defaults",
+                settings.delete() && run {
+                    val afterDelete = AppConfig.load(settings)
+                    val secondMissing = AppConfig.load(settings)
+                    afterDelete.username.isEmpty() &&
+                        afterDelete.soundVolume == AppConfig().soundVolume &&
+                        afterDelete !== secondMissing
+                })
+
+            // Benchmark: repeated cached AppConfig.load calls vs uncached parsing.
+            val benchConfig = AppConfig(
+                deviceId = "bench-device-id",
+                username = "Benchmark Resident",
+                soundVolume = 65,
+                drawDistance = 256,
+                maxAvatarComplexity = 180_000,
+                loginProfiles = (0 until 4).map { i ->
+                    PcLoginProfile("Resident$i", "agni", "", "last", 1_700_000_000_000L + i)
+                },
+                tosAcceptedGrids = setOf("agni", "aditi"),
+            )
+            check("persist: cached AppConfig.load outperforms uncached parsing on a populated file",
+                benchConfig.save(settings) && run {
+                    val parseUncached: () -> AppConfig = {
+                        val p = java.util.Properties()
+                        settings.inputStream().use { p.load(it) }
+                        AppConfig.fromProperties(p)
+                    }
+                    // Warm up both paths before timing.
+                    repeat(50) {
+                        parseUncached()
+                        AppConfig.load(settings)
+                    }
+                    val iterations = 1_000
+                    val uncachedStart = System.nanoTime()
+                    var uncachedLast = AppConfig()
+                    repeat(iterations) { uncachedLast = parseUncached() }
+                    val uncachedNs = System.nanoTime() - uncachedStart
+
+                    val cachedStart = System.nanoTime()
+                    var cachedLast = AppConfig()
+                    repeat(iterations) { cachedLast = AppConfig.load(settings) }
+                    val cachedNs = System.nanoTime() - cachedStart
+
+                    cachedLast == uncachedLast && cachedNs < uncachedNs
+                })
 
             // Log rotation: one bounded window plus a single backup.
             val savedFile = AppLog.file
@@ -23870,5 +24723,112 @@ object SelfTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    /** Plain-text Swing dialog and label helpers: verify that untrusted remote
+     *  strings (script dialog messages/buttons, MFA prompts, login status
+     *  lines) never trigger BasicHTML rendering or outbound requests, while
+     *  preserving exact raw strings, button order, focus, wireIndex mapping,
+     *  and intentional static HTML labels. */
+    private fun runSwingSafeTextChecks() {
+        val htmlPayload = "<html><b>MARKER</b></html>"
+
+        // 1. Plain-text JLabel (e.g. LoginWindow.statusLabel).
+        val label = SwingSafeText.plainLabel(htmlPayload)
+        check("swing-safe: plainLabel sets html.disable=true, leaves BasicHTML null, and keeps literal text",
+            label.getClientProperty(SwingSafeText.HTML_DISABLE_KEY) == true &&
+                label.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) == null &&
+                label.text == htmlPayload)
+
+        // Updating text later (simulating LoginFailure.message flowing to statusLabel).
+        val statusLabel = SwingSafeText.plainLabel(" ")
+        statusLabel.text = htmlPayload
+        check("swing-safe: updating plainLabel.text with HTML keeps BasicHTML null and literal text",
+            statusLabel.getClientProperty(SwingSafeText.HTML_DISABLE_KEY) == true &&
+                statusLabel.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) == null &&
+                statusLabel.text == htmlPayload)
+
+        // 2. Plain-text JButton (e.g. script dialog option buttons).
+        val button = SwingSafeText.plainButton(htmlPayload)
+        check("swing-safe: plainButton sets html.disable=true, leaves BasicHTML null, and keeps raw label",
+            button.getClientProperty(SwingSafeText.HTML_DISABLE_KEY) == true &&
+                button.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) == null &&
+                button.text == htmlPayload)
+
+        // 3. Plain-text JTextArea (e.g. MFA prompt and script dialog message body).
+        val area = SwingSafeText.plainMessageArea(htmlPayload)
+        check("swing-safe: plainMessageArea is non-editable, word-wrapped, keeps literal text, and has no BasicHTML view",
+            !area.isEditable && area.lineWrap && area.wrapStyleWord &&
+                area.text == htmlPayload &&
+                area.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) == null)
+
+        // 4. Plain-text option pane for script dialogs: ordering, focus, click -> index, wireIndex mapping.
+        val rawButtons = listOf("<html><b>FIRST</b></html>", ScriptDialogs.TEXT_BOX_MARKER, htmlPayload, "Cancel")
+        val visible = ScriptDialogs.visibleButtons(rawButtons)
+        val optionPane = SwingSafeText.createPlainOptionPane(htmlPayload, visible)
+        val allButtonsSafe = optionPane.buttons.size == visible.size &&
+            optionPane.buttons.indices.all { i ->
+                val b = optionPane.buttons[i]
+                b.text == visible[i] &&
+                    b.getClientProperty(SwingSafeText.HTML_DISABLE_KEY) == true &&
+                    b.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) == null
+            }
+        check("swing-safe: createPlainOptionPane builds plain message + safe buttons in exact order with first-button focus",
+            optionPane.pane.message === optionPane.messageArea &&
+                optionPane.messageArea.text == htmlPayload &&
+                allButtonsSafe &&
+                optionPane.pane.initialValue === optionPane.buttons.first())
+
+        optionPane.buttons[1].doClick()
+        val chosenIndex = optionPane.pane.value as? Int ?: -1
+        val wireIndex = ScriptDialogs.wireIndex(rawButtons, chosenIndex)
+        check("swing-safe: clicking option button selects its visible index and preserves ScriptDialogs.wireIndex and raw text",
+            chosenIndex == 1 && wireIndex == 2 && rawButtons[wireIndex] == htmlPayload)
+
+        // 5. Zero outbound HTTP requests when displaying <html><img src=...></html>.
+        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())
+        val requested = java.util.concurrent.atomic.AtomicBoolean(false)
+        val acceptThread = Thread {
+            try {
+                server.soTimeout = 300
+                server.accept().use { requested.set(true) }
+            } catch (_: java.net.SocketTimeoutException) {
+                // Expected: no outbound connection was attempted.
+            } catch (_: java.io.IOException) {
+                // Closed after check.
+            }
+        }
+        acceptThread.isDaemon = true
+        acceptThread.start()
+        try {
+            val imgPayload = "<html><img src=\"http://127.0.0.1:${server.localPort}/probe\">MARKER</html>"
+            val imgLabel = SwingSafeText.plainLabel(imgPayload)
+            val imgButton = SwingSafeText.plainButton(imgPayload)
+            val imgPane = SwingSafeText.createPlainOptionPane(imgPayload, listOf(imgPayload))
+            // Force preferredSize computation to ensure no lazy image load happens during layout.
+            imgLabel.preferredSize
+            imgButton.preferredSize
+            imgPane.messageArea.preferredSize
+            acceptThread.join(400)
+            check("swing-safe: zero outbound HTTP requests emitted for <img> HTML payloads",
+                !requested.get() &&
+                    imgLabel.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) == null &&
+                    imgButton.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) == null)
+        } finally {
+            runCatching { server.close() }
+        }
+
+        // 6. ToS fallback HTML escapes grid.label with quotes.
+        val escapedTos = SwingSafeText.formatTosFallbackHtml("""Evil <img src="http://x"> & 'Grid'""")
+        check("swing-safe: formatTosFallbackHtml XML-escapes grid.label including quotes",
+            escapedTos.startsWith("<html>") && escapedTos.endsWith("</html>") &&
+                !escapedTos.contains("<img") &&
+                escapedTos.contains("&lt;img src=&quot;http://x&quot;&gt; &amp; &apos;Grid&apos;"))
+
+        // 7. Intentional static HTML labels (e.g. TPV disclosure) still render HTML.
+        val staticHtmlLabel = JLabel("<html>${TpvCompliance.NOT_AFFILIATED_DISCLOSURE}</html>")
+        check("swing-safe: intentional static HTML disclosure label still instantiates BasicHTML",
+            staticHtmlLabel.getClientProperty(SwingSafeText.HTML_DISABLE_KEY) == null &&
+                staticHtmlLabel.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) != null)
     }
 }

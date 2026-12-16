@@ -75,7 +75,6 @@ object PcCrashPromptDialog {
 
     private fun min44(button: JButton): JButton {
         button.minimumSize = Dimension(140, MIN_BUTTON_HEIGHT)
-        button.preferredSize = Dimension(140, MIN_BUTTON_HEIGHT)
         return button
     }
 
