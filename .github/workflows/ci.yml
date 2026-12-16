@@ -85,3 +85,6 @@ jobs:
           else
             python3 linkpoint-pc/tools/check-winui-policy-headers.py
           fi
+
+      - name: Run WinUI C++ policy tests, manifest audit, and localization scan
+        run: python3 linkpoint-pc/winui/verify_winui.py

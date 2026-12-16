@@ -8,6 +8,13 @@ import javax.swing.JLabel
 import javax.swing.JOptionPane
 import javax.swing.JPanel
 import javax.swing.JTextField
+import javax.swing.SwingUtilities
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The Settings tab's cache section (mirror cycle 75, C3) — the Swing form
@@ -39,11 +46,15 @@ import javax.swing.JTextField
  */
 class PcCacheSettingsSection(
     private val manager: PcAssetCacheManager,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val onStatus: (String) -> Unit,
 ) {
     private val limitField = JTextField(8)
     private val bucketBoxes: Map<PcCacheBucket, JCheckBox> =
         PcCacheBucket.entries.associateWith { JCheckBox(it.label) }
+    private val bucketClearButtons: Map<PcCacheBucket, JButton> =
+        PcCacheBucket.entries.associateWith { JButton("Clear") }
     private val bucketUsedLabels: Map<PcCacheBucket, JLabel> =
         PcCacheBucket.entries.associateWith { JLabel() }
     private val summaryLabel = JLabel()
@@ -55,28 +66,36 @@ class PcCacheSettingsSection(
     private val refreshButton = JButton("Refresh")
     private val clearAllButton = JButton("Clear all caches")
 
+    /** Confirmation prompt hook for Clear All (overridable in headless tests). */
+    internal var confirmClearAll: (String) -> Boolean = { total ->
+        JOptionPane.showConfirmDialog(
+            applyButton,
+            "Clear all caches? This deletes $total of cached files. They re-download on demand.",
+            "Clear all caches",
+            JOptionPane.YES_NO_OPTION,
+        ) == JOptionPane.YES_OPTION
+    }
+
     init {
         applyButton.addActionListener { applyFromUi() }
         refreshButton.addActionListener { refreshOverview() }
         clearAllButton.addActionListener { clearAllFromUi() }
+        for (bucket in PcCacheBucket.entries) {
+            bucketClearButtons.getValue(bucket).addActionListener { clearBucketFromUi(bucket) }
+        }
         // Bucket checkboxes stage until Apply, like the other sections —
         // no listener needed until the Apply button is pressed.
     }
 
-    /** Load the stored prefs into the controls, then refresh the overview. */
-    fun refreshFromConfig() {
-        val account = AppConfig.load()
-        limitField.text = account.cacheTotalLimitMb.toString()
-        for (bucket in PcCacheBucket.entries) {
-            bucketBoxes.getValue(bucket).isSelected =
-                account.cacheBucketEnabled[bucket.dirName] ?: true
+    private fun setMutatingButtonsEnabled(enabled: Boolean) {
+        applyButton.isEnabled = enabled
+        clearAllButton.isEnabled = enabled
+        for (button in bucketClearButtons.values) {
+            button.isEnabled = enabled
         }
-        refreshOverview()
     }
 
-    /** Re-read the live manager state into the summary + per-bucket lines. */
-    fun refreshOverview() {
-        val overview = manager.overview()
+    private fun applyOverviewToUi(overview: PcCacheOverview) {
         summaryLabel.text = "Used ${PcAssetCacheManager.formatBytes(overview.totalBytesUsed)}" +
             " of ${PcAssetCacheManager.formatMbBudget((overview.totalLimitBytes / (1024L * 1024L)).toInt())}" +
             " total · ${overview.buckets.sumOf { it.entryCount }} entries"
@@ -98,41 +117,143 @@ class PcCacheSettingsSection(
         }
     }
 
-    private fun applyFromUi() {
-        val account = AppConfig.load()
-        val limitMb = limitField.text.trim().toIntOrNull()?.coerceIn(
-            PcAssetCacheManager.MIN_TOTAL_LIMIT_MB,
-            PcAssetCacheManager.MAX_TOTAL_LIMIT_MB,
-        ) ?: account.cacheTotalLimitMb
+    /** Load the stored prefs into the controls, then refresh the overview. */
+    fun refreshFromConfig() {
+        scope.launch {
+            val (account, overview) = withContext(ioDispatcher) {
+                AppConfig.load() to manager.overview()
+            }
+            SwingUtilities.invokeLater {
+                limitField.text = account.cacheTotalLimitMb.toString()
+                for (bucket in PcCacheBucket.entries) {
+                    bucketBoxes.getValue(bucket).isSelected =
+                        account.cacheBucketEnabled[bucket.dirName] ?: true
+                }
+                applyOverviewToUi(overview)
+            }
+        }
+    }
+
+    /** Re-read the live manager state into the summary + per-bucket lines. */
+    fun refreshOverview() {
+        scope.launch {
+            val overview = withContext(ioDispatcher) { manager.overview() }
+            SwingUtilities.invokeLater {
+                applyOverviewToUi(overview)
+            }
+        }
+    }
+
+    internal fun applyFromUi() {
+        val rawLimitText = limitField.text.trim()
         val enabled = PcCacheBucket.entries.associate { bucket ->
             bucket.dirName to (bucketBoxes.getValue(bucket).isSelected)
         }
-        val saved = account.copy(
-            cacheTotalLimitMb = limitMb,
-            cacheBucketEnabled = enabled,
-        )
-        saved.save()
-        manager.setTotalLimitMb(limitMb)
-        for (bucket in PcCacheBucket.entries) {
-            manager.setBucketEnabled(bucket, enabled.getValue(bucket.dirName))
+        setMutatingButtonsEnabled(false)
+        scope.launch {
+            var appliedLimitMb: Int? = null
+            var overview: PcCacheOverview? = null
+            try {
+                withContext(ioDispatcher) {
+                    val account = AppConfig.load()
+                    val limitMb = rawLimitText.toIntOrNull()?.coerceIn(
+                        PcAssetCacheManager.MIN_TOTAL_LIMIT_MB,
+                        PcAssetCacheManager.MAX_TOTAL_LIMIT_MB,
+                    ) ?: account.cacheTotalLimitMb
+                    val saved = account.copy(
+                        cacheTotalLimitMb = limitMb,
+                        cacheBucketEnabled = enabled,
+                    )
+                    saved.save()
+                    manager.setTotalLimitMb(limitMb)
+                    for (bucket in PcCacheBucket.entries) {
+                        manager.setBucketEnabled(bucket, enabled.getValue(bucket.dirName))
+                    }
+                    appliedLimitMb = limitMb
+                    overview = manager.overview()
+                }
+            } finally {
+                val finalLimitMb = appliedLimitMb
+                val finalOverview = overview
+                SwingUtilities.invokeLater {
+                    if (finalLimitMb != null) {
+                        limitField.text = finalLimitMb.toString()
+                    }
+                    if (finalOverview != null) {
+                        applyOverviewToUi(finalOverview)
+                    }
+                    setMutatingButtonsEnabled(true)
+                    if (finalLimitMb != null) {
+                        onStatus("Cache settings saved — total limit ${PcAssetCacheManager.formatMbBudget(finalLimitMb)}.")
+                    }
+                }
+            }
         }
-        limitField.text = limitMb.toString()
-        refreshOverview()
-        onStatus("Cache settings saved — total limit ${PcAssetCacheManager.formatMbBudget(limitMb)}.")
     }
 
-    private fun clearAllFromUi() {
-        val total = PcAssetCacheManager.formatBytes(manager.overview().totalBytesUsed)
-        val answer = JOptionPane.showConfirmDialog(
-            applyButton,
-            "Clear all caches? This deletes $total of cached files. They re-download on demand.",
-            "Clear all caches",
-            JOptionPane.YES_NO_OPTION,
-        )
-        if (answer != JOptionPane.YES_OPTION) return
-        manager.clearAll()
-        refreshOverview()
-        onStatus("All caches cleared ($total deleted).")
+    internal fun clearAllFromUi() {
+        setMutatingButtonsEnabled(false)
+        scope.launch {
+            val total = try {
+                withContext(ioDispatcher) {
+                    PcAssetCacheManager.formatBytes(manager.overview().totalBytesUsed)
+                }
+            } catch (t: Throwable) {
+                SwingUtilities.invokeLater { setMutatingButtonsEnabled(true) }
+                throw t
+            }
+            SwingUtilities.invokeLater {
+                val confirmed = confirmClearAll(total)
+                if (!confirmed) {
+                    setMutatingButtonsEnabled(true)
+                    return@invokeLater
+                }
+                scope.launch {
+                    var overview: PcCacheOverview? = null
+                    try {
+                        overview = withContext(ioDispatcher) {
+                            manager.clearAll()
+                            manager.overview()
+                        }
+                    } finally {
+                        val finalOverview = overview
+                        SwingUtilities.invokeLater {
+                            if (finalOverview != null) {
+                                applyOverviewToUi(finalOverview)
+                            }
+                            setMutatingButtonsEnabled(true)
+                            if (finalOverview != null) {
+                                onStatus("All caches cleared ($total deleted).")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun clearBucketFromUi(bucket: PcCacheBucket) {
+        setMutatingButtonsEnabled(false)
+        scope.launch {
+            var overview: PcCacheOverview? = null
+            try {
+                overview = withContext(ioDispatcher) {
+                    manager.clearBucket(bucket)
+                    manager.overview()
+                }
+            } finally {
+                val finalOverview = overview
+                SwingUtilities.invokeLater {
+                    if (finalOverview != null) {
+                        applyOverviewToUi(finalOverview)
+                    }
+                    setMutatingButtonsEnabled(true)
+                    if (finalOverview != null) {
+                        onStatus("${bucket.label} cache cleared.")
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -157,13 +278,7 @@ class PcCacheSettingsSection(
         for (bucket in PcCacheBucket.entries) {
             val bucketRow = JPanel(FlowLayout(FlowLayout.LEFT))
             bucketRow.add(bucketBoxes.getValue(bucket))
-            val clearButton = JButton("Clear")
-            clearButton.addActionListener {
-                manager.clearBucket(bucket)
-                refreshOverview()
-                onStatus("${bucket.label} cache cleared.")
-            }
-            bucketRow.add(clearButton)
+            bucketRow.add(bucketClearButtons.getValue(bucket))
             bucketRow.add(bucketUsedLabels.getValue(bucket))
             if (bucket == PcCacheBucket.STREAMING) {
                 bucketRow.add(JLabel("No media engine yet — the streaming store is reserved, nothing writes here."))
