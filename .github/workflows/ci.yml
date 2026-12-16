@@ -82,6 +82,9 @@ jobs:
       - name: Audit UNVERIFIED-ON-WINDOWS marker counts
         run: python3 linkpoint-pc/tools/audit-unverified-windows.py
 
+      - name: Run WinUI C++ policy tests, manifest audit, and localization scan
+        run: python3 linkpoint-pc/winui/verify_winui.py
+
   build-and-selftest-windows:
     runs-on: windows-latest
     timeout-minutes: 45
