@@ -2818,6 +2818,55 @@ object SelfTest {
         check("display name prefers a nearby name over the UUID",
             conversationDisplayName(bob, emptyList(), emptyList(), listOf(NearbyAvatar(bob, "Bob Nearby", 1, 2, 3, 4.0))) == "Bob Nearby")
 
+        // Indexed lookup parity: timestamp ties, first-match blank-name semantics, and grouped reuse.
+        val imTieA = entry(10, ChatKind.IM, alice, "Alice A", "tie-first", at = 9_000)
+        val imTieB = entry(11, ChatKind.IM, alice, "Alice A", "tie-second", at = 9_000)
+        val groupedTies = groupImConversations(listOf(imTieB, imTieA))
+        check("IM grouping breaks timestamp ties by ascending entry id",
+            groupedTies[alice]?.map { it.id } == listOf(10L, 11L))
+        val dupFriends = listOf(
+            Friend(bob, "   ", true, 0, 0),
+            Friend(bob, "Second Bob", true, 0, 0),
+        )
+        val nearbyBob = listOf(NearbyAvatar(bob, "Bob Nearby", 1, 2, 3, 4.0))
+        check("indexed friend name preserves first-match blank fallback to nearby",
+            conversationSummaries(listOf(imBob), dupFriends, nearbyBob).first().title ==
+                conversationDisplayName(bob, listOf(imBob), dupFriends, nearbyBob) &&
+                conversationSummaries(listOf(imBob), dupFriends, nearbyBob).first().title == "Bob Nearby")
+        check("conversationSummariesFromGrouped matches conversationSummaries",
+            conversationSummariesFromGrouped(
+                groupImConversations(listOf(imIn1, imOut, imIn2, imBob)),
+                indexFriendNames(friends),
+                indexNearbyNames(nearbyBob),
+            ) == conversationSummaries(listOf(imIn1, imOut, imIn2, imBob), friends, nearbyBob))
+
+        // Incremental transcript update planner: no-op on unchanged, append on trailing, rewrite on prefix/key/empty-state change.
+        val transcriptState = IncrementalTranscriptState<Uuid?>()
+        val u1 = transcriptState.plan(alice, null, listOf(imIn1))
+        check("incremental transcript first render rewrites",
+            u1 is TranscriptUpdate.Rewrite && u1.entries == listOf(imIn1))
+        check("incremental transcript identical state is a no-op",
+            transcriptState.plan(alice, null, listOf(imIn1)) === TranscriptUpdate.NoOp)
+        val u2 = transcriptState.plan(alice, null, listOf(imIn1, imIn2))
+        check("incremental transcript appends only new trailing entries",
+            u2 is TranscriptUpdate.Append && u2.entries == listOf(imIn2))
+        val historyOlder = imIn1.copy(id = 0L, text = "older history", timestampMs = 500L, history = true)
+        val u3 = transcriptState.plan(alice, null, listOf(historyOlder, imIn1, imIn2))
+        check("incremental transcript rewrites when history is stitched before live entries",
+            u3 is TranscriptUpdate.Rewrite && u3.entries == listOf(historyOlder, imIn1, imIn2))
+        val u4 = transcriptState.plan(bob, null, listOf(imBob))
+        check("incremental transcript rewrites when selected partner changes",
+            u4 is TranscriptUpdate.Rewrite && u4.entries == listOf(imBob))
+        val u5 = transcriptState.plan(bob, "Chat history is off — transcript consent is disabled for this account.", emptyList())
+        check("incremental transcript rewrites when consent/empty state changes",
+            u5 is TranscriptUpdate.Rewrite && u5.emptyMessage != null && u5.entries.isEmpty())
+        check("incremental transcript identical empty state is a no-op",
+            transcriptState.plan(bob, "Chat history is off — transcript consent is disabled for this account.", emptyList()) === TranscriptUpdate.NoOp)
+        transcriptState.reset()
+        val u6 = transcriptState.plan(bob, "Chat history is off — transcript consent is disabled for this account.", emptyList())
+        check("incremental transcript reset forces rewrite",
+            u6 is TranscriptUpdate.Rewrite)
+
         // Line formatting.
         check("chat time formats as HH:mm:ss", Regex("\\d{2}:\\d{2}:\\d{2}").matches(formatChatTime(0L)))
         check("local line carries time, name and text",
@@ -16327,6 +16376,101 @@ object SelfTest {
         check("group-chat c82g-13: invite line names the inviter and the kind, voice included",
             groupInviteLine(invites[0]).contains("Dee") && groupInviteLine(invites[0]).contains("chat invitation") &&
                 groupInviteLine(GroupChatInvite(groupC, otherId, "Dee", "", voice = true)).contains("voice chat invitation"))
+
+        // Regression checks for indexed mergeGroupConversations and HashMap-backed dedupedGroupChatEntries.
+        val tieEntries = listOf(
+            ChatEntry(20, ChatKind.IM, otherId, "Ada", "tie-hi", sessionId = groupA, timestampMs = 5_000),
+            ChatEntry(19, ChatKind.IM, otherId, "Bo", "tie-lo", sessionId = groupA, timestampMs = 5_000),
+        )
+        val tieRows = mergeGroupConversations(groups, tieEntries, setOf(groupA), notices, invites)
+        check("group-chat c82g-14: mergeGroupConversations breaks timestamp ties by highest entry id",
+            tieRows[0].preview == "Ada: tie-hi" && tieRows[0].lastTimestampMs == 5_000L)
+
+        val boundaryEntries = listOf(
+            ChatEntry(100, ChatKind.IM, selfId, "Me", "ping", sessionId = groupA, outgoing = true, timestampMs = 10_000),
+            // Exact 0 ms delta: dropped.
+            ChatEntry(101, ChatKind.IM, selfId, "Me", "ping", sessionId = groupA, timestampMs = 10_000),
+            // Exact 10,000 ms boundary: dropped.
+            ChatEntry(102, ChatKind.IM, selfId, "Me", "ping", sessionId = groupA, timestampMs = 20_000),
+            // 10,001 ms (1 ms past boundary): kept.
+            ChatEntry(103, ChatKind.IM, selfId, "Me", "ping", sessionId = groupA, timestampMs = 20_001),
+            // Second outgoing of same text refreshes latest timestamp to 30,000.
+            ChatEntry(104, ChatKind.IM, selfId, "Me", "ping", sessionId = groupA, outgoing = true, timestampMs = 30_000),
+            // Echo 10,000 ms after second send: dropped.
+            ChatEntry(105, ChatKind.IM, selfId, "Me", "ping", sessionId = groupA, timestampMs = 40_000),
+            // 10,001 ms after second send: kept.
+            ChatEntry(106, ChatKind.IM, selfId, "Me", "ping", sessionId = groupA, timestampMs = 40_001),
+        )
+        check("group-chat c82g-15: echo dedup honours exact 0 ms / 10,000 ms / 10,001 ms boundaries and repeated sends",
+            dedupedGroupChatEntries(boundaryEntries, groupA, selfId).map { it.id } == listOf(100L, 103L, 104L, 106L))
+
+        // Fixed-dataset benchmark: 2,000 chat entries, 200 avatars, 30 groups, 100 nearby ticks.
+        val benchAvatars = List(200) { i -> Uuid.fromString(String.format("22220000-0000-4000-8000-%012x", i + 1)) }
+        val benchFriends = List(100) { i -> Friend(benchAvatars[i], "Friend $i", online = i % 2 == 0, 0, 0) }
+        val benchNearby = List(200) { i -> NearbyAvatar(benchAvatars[i], "Nearby $i", i, i, 20, i.toDouble()) }
+        val benchGroups = List(30) { i -> GroupInfo(Uuid.fromString(String.format("33330000-0000-4000-8000-%012x", i + 1)), "Group $i", acceptNotices = true) }
+        val benchGroupIds = benchGroups.mapTo(HashSet(30)) { it.id }
+        val benchOpenGroups = benchGroups.take(10).mapTo(HashSet(10)) { it.id }
+        val benchNotices = (0 until 60).associate { i ->
+            val nid = Uuid.fromString(String.format("44440000-0000-4000-8000-%012x", i + 1))
+            nid to GroupNotice(nid, benchGroups[i % 30].id, "Sender $i", "Subj $i", "Body $i", 1_700_000_000L + i, null)
+        }
+        val benchInvites = List(5) { i ->
+            GroupChatInvite(Uuid.fromString(String.format("55550000-0000-4000-8000-%012x", i + 1)), benchAvatars[i], "Inv $i", "Join")
+        }
+        val benchEntries = ArrayList<ChatEntry>(2000)
+        for (i in 0 until 2000) {
+            when (i % 4) {
+                0 -> benchEntries += ChatEntry(i.toLong(), ChatKind.LOCAL, benchAvatars[i % 200], "Nearby ${i % 200}", "local $i", timestampMs = 1_000_000L + i * 100L)
+                1, 2 -> benchEntries += ChatEntry(
+                    id = i.toLong(),
+                    kind = ChatKind.IM,
+                    fromId = benchAvatars[i % 200],
+                    fromName = "Avatar ${i % 200}",
+                    text = "im $i",
+                    sessionId = Uuid.fromString(String.format("66660000-0000-4000-8000-%012x", i % 200)),
+                    outgoing = i % 5 == 0,
+                    timestampMs = 1_000_000L + i * 100L,
+                )
+                else -> {
+                    val outgoing = i % 8 == 3
+                    val echo = !outgoing && (i % 16 == 7)
+                    benchEntries += ChatEntry(
+                        id = i.toLong(),
+                        kind = ChatKind.IM,
+                        fromId = if (outgoing || echo) selfId else benchAvatars[i % 200],
+                        fromName = if (outgoing || echo) "Me" else "Avatar ${i % 200}",
+                        text = if (echo) "group ${i - 4}" else "group $i",
+                        sessionId = benchGroups[i % 30].id,
+                        outgoing = outgoing,
+                        timestampMs = 1_000_000L + i * 100L,
+                    )
+                }
+            }
+        }
+        val benchOneToOne = benchEntries.filterNot { isGroupSessionEntry(it, benchGroupIds) }
+        val benchGrouped = groupImConversations(benchOneToOne)
+        val benchSummaries = conversationSummariesFromGrouped(benchGrouped, indexFriendNames(benchFriends), indexNearbyNames(benchNearby))
+        val benchRows = mergeGroupConversations(benchGroups, benchEntries, benchOpenGroups, benchNotices, benchInvites)
+        val benchState = IncrementalTranscriptState<Uuid?>()
+        val selectedPartner = benchSummaries.first().partnerId
+        val selectedEntries = benchGrouped[selectedPartner].orEmpty()
+        var rewrites = 0
+        var noOps = 0
+        if (benchState.plan(selectedPartner, null, selectedEntries) is TranscriptUpdate.Rewrite) rewrites++
+        // Simulate 100 nearby ticks: only title index refresh + incremental transcript check (zero rewrites).
+        repeat(100) {
+            val fNames = indexFriendNames(benchFriends)
+            val nNames = indexNearbyNames(benchNearby)
+            val refreshed = benchSummaries.map { s ->
+                val title = fNames[s.partnerId] ?: nNames[s.partnerId] ?: s.title
+                if (title != s.title) s.copy(title = title) else s
+            }
+            if (refreshed.size != benchSummaries.size) rewrites++
+            if (benchState.plan(selectedPartner, null, selectedEntries) === TranscriptUpdate.NoOp) noOps++
+        }
+        check("group-chat c82g-16: fixed-dataset 100 nearby ticks produce 0 transcript rewrites and preserve all group rows",
+            rewrites == 1 && noOps == 100 && benchRows.size == 35 && benchSummaries.isNotEmpty())
     }
 
     private fun runOfferCardsChecks() {
