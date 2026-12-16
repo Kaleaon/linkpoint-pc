@@ -1706,6 +1706,77 @@ object SelfTest {
             evictStore3.evictFor(900) == listOf(evictId(2)))
         check("eviction: store frame counter advances once per beginFrame",
             evictStore3.frameCount == 2L)
+        // Regression checks for GpuTextureStore.evictFor:
+        // 1) seq tie-breaking across same-frame textures after get/width updates.
+        val tieDeleted = ArrayList<Int>()
+        val tieStore = GpuTextureStore(budgetBytes = 1000L) { tieDeleted += it }
+        tieStore.beginFrame()
+        tieStore.record(evictId(1), 11, 300, width = 64)
+        tieStore.record(evictId(2), 22, 300, width = 128)
+        tieStore.record(evictId(3), 33, 300, width = 256)
+        tieStore.beginFrame()
+        // Touch id(2) via get, then id(1) via width: both share frame 2,
+        // while admission seq remains id(1) < id(2); id(3) stays on frame 1.
+        tieStore.get(evictId(2))
+        tieStore.width(evictId(1))
+        tieStore.beginFrame()
+        check("eviction: store breaks same-frame ties by admission seq after get/width updates",
+            tieStore.evictFor(500) == listOf(evictId(3), evictId(1)) &&
+                tieDeleted == listOf(33, 11) &&
+                tieStore.textureCount == 1 &&
+                tieStore.textureBytesUsed == 300L &&
+                tieStore.width(evictId(2)) == 128 &&
+                tieStore.width(evictId(1)) == null)
+        // 2) Exact-budget admission evicts nothing.
+        val exactDeleted = ArrayList<Int>()
+        val exactStore = GpuTextureStore(budgetBytes = 1000L) { exactDeleted += it }
+        exactStore.beginFrame()
+        exactStore.record(evictId(1), 11, 600)
+        exactStore.beginFrame()
+        val exactVictims = exactStore.evictFor(400)
+        exactStore.record(evictId(2), 22, 400)
+        check("eviction: store exact-budget admission evicts nothing",
+            exactVictims.isEmpty() && exactDeleted.isEmpty() &&
+                exactStore.textureCount == 2 && exactStore.textureBytesUsed == 1000L)
+        // 3) Oversize admission with usedThisFrame protection, followed by next-frame eviction.
+        val overDeleted = ArrayList<Int>()
+        val overStore = GpuTextureStore(budgetBytes = 1000L) { overDeleted += it }
+        overStore.beginFrame()
+        overStore.record(evictId(1), 11, 400)
+        overStore.record(evictId(2), 22, 400)
+        overStore.beginFrame()
+        overStore.get(evictId(1))
+        val overVictims1 = overStore.evictFor(1500)
+        overStore.record(evictId(3), 33, 1500)
+        overStore.beginFrame()
+        val overVictims2 = overStore.evictFor(100)
+        check("eviction: store oversize admission keeps usedThisFrame and evicts on next upload",
+            overVictims1 == listOf(evictId(2)) &&
+                overVictims2 == listOf(evictId(1), evictId(3)) &&
+                overDeleted == listOf(22, 11, 33) &&
+                overStore.textureCount == 0 && overStore.textureBytesUsed == 0L)
+        // 4) Repeated eviction after re-admission with record.
+        val readmitDeleted = ArrayList<Int>()
+        val readmitStore = GpuTextureStore(budgetBytes = 1000L) { readmitDeleted += it }
+        readmitStore.beginFrame()
+        readmitStore.record(evictId(1), 11, 500, width = 32)
+        readmitStore.record(evictId(2), 22, 500, width = 64)
+        readmitStore.beginFrame()
+        val readmitVictims1 = readmitStore.evictFor(500)
+        // Re-admit evicted id(1) in frame 2 with a new handle, then touch id(2) in frame 2
+        // so both share lastUsed=2 while id(1) now has a higher seq than id(2).
+        readmitStore.record(evictId(1), 111, 500, width = 128)
+        readmitStore.get(evictId(2))
+        readmitStore.beginFrame()
+        val readmitVictims2 = readmitStore.evictFor(400)
+        val readmitVictims3 = readmitStore.evictFor(600)
+        check("eviction: store supports repeated eviction after re-admission with record",
+            readmitVictims1 == listOf(evictId(1)) &&
+                readmitVictims2 == listOf(evictId(2)) &&
+                readmitVictims3 == listOf(evictId(1)) &&
+                readmitDeleted == listOf(11, 22, 111) &&
+                readmitStore.textureCount == 0 && readmitStore.textureBytesUsed == 0L &&
+                readmitStore.width(evictId(1)) == null)
         check("eviction: Filament spec budget matches the bridge budget",
             FilamentTextureEvictionSpec.BUDGET_BYTES == TextureEviction.DEFAULT_BUDGET_BYTES)
 
