@@ -36,7 +36,7 @@ $deps = @(
     @("kotlinx-serialization-core-jvm-1.8.1.jar", "org/jetbrains/kotlinx/kotlinx-serialization-core-jvm/1.8.1/kotlinx-serialization-core-jvm-1.8.1.jar"),
     @("kotlinx-serialization-json-jvm-1.8.1.jar", "org/jetbrains/kotlinx/kotlinx-serialization-json-jvm/1.8.1/kotlinx-serialization-json-jvm-1.8.1.jar"),
     @("atomicfu-jvm-0.29.0.jar", "org/jetbrains/kotlinx/atomicfu-jvm/0.29.0/atomicfu-jvm-0.29.0.jar"),
-    @("kotlinx-datetime-jvm-0.6.2.jar", "org/jetbrains/kotlinx/kotlinx-datetime-jvm/0.6.2/kotlinx-datetime-jvm-0.6.2.jar"),
+    @("kotlinx-datetime-jvm-0.8.0.jar", "org/jetbrains/kotlinx/kotlinx-datetime-jvm/0.8.0/kotlinx-datetime-jvm-0.8.0.jar"),
     @("lwjgl-3.3.6.jar", "org/lwjgl/lwjgl/3.3.6/lwjgl-3.3.6.jar"),
     @("lwjgl-3.3.6-natives-windows.jar", "org/lwjgl/lwjgl/3.3.6/lwjgl-3.3.6-natives-windows.jar"),
     @("lwjgl-opengl-3.3.6.jar", "org/lwjgl/lwjgl-opengl/3.3.6/lwjgl-opengl-3.3.6.jar"),

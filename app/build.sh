@@ -47,8 +47,8 @@ fetch kotlinx-serialization-json-jvm-1.8.1.jar \
 # kotlinx-datetime (seam #7), the exact versions linkpoint-base declares.
 fetch atomicfu-jvm-0.29.0.jar \
   org/jetbrains/kotlinx/atomicfu-jvm/0.29.0/atomicfu-jvm-0.29.0.jar
-fetch kotlinx-datetime-jvm-0.6.2.jar \
-  org/jetbrains/kotlinx/kotlinx-datetime-jvm/0.6.2/kotlinx-datetime-jvm-0.6.2.jar
+fetch kotlinx-datetime-jvm-0.8.0.jar \
+  org/jetbrains/kotlinx/kotlinx-datetime-jvm/0.8.0/kotlinx-datetime-jvm-0.8.0.jar
 # LWJGL 3 for the Milestone-3 OpenGL view (core + OpenGL + the AWT canvas
 # bridge), with the Windows natives the packaged app ships.
 fetch lwjgl-3.3.6.jar org/lwjgl/lwjgl/3.3.6/lwjgl-3.3.6.jar
@@ -70,7 +70,7 @@ fetch jorbis-0.0.17.4.jar com/googlecode/soundlibs/jorbis/0.0.17.4/jorbis-0.0.17
 fetch webrtc-java-1.0.2.jar dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2.jar
 fetch webrtc-java-1.0.2-windows-x86_64.jar dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2-windows-x86_64.jar
 
-CP="$DEPS_DIR/kotlinx-coroutines-core-jvm-1.10.2.jar:$DEPS_DIR/kotlinx-serialization-core-jvm-1.8.1.jar:$DEPS_DIR/kotlinx-serialization-json-jvm-1.8.1.jar:$DEPS_DIR/atomicfu-jvm-0.29.0.jar:$DEPS_DIR/kotlinx-datetime-jvm-0.6.2.jar:$DEPS_DIR/lwjgl-3.3.6.jar:$DEPS_DIR/lwjgl-opengl-3.3.6.jar:$DEPS_DIR/lwjgl-jawt-3.3.6.jar:$DEPS_DIR/lwjgl3-awt-0.2.1.jar:$DEPS_DIR/jorbis-0.0.17.4.jar:$DEPS_DIR/webrtc-java-1.0.2.jar:$DEPS_DIR/webrtc-java-1.0.2-windows-x86_64.jar"
+CP="$DEPS_DIR/kotlinx-coroutines-core-jvm-1.10.2.jar:$DEPS_DIR/kotlinx-serialization-core-jvm-1.8.1.jar:$DEPS_DIR/kotlinx-serialization-json-jvm-1.8.1.jar:$DEPS_DIR/atomicfu-jvm-0.29.0.jar:$DEPS_DIR/kotlinx-datetime-jvm-0.8.0.jar:$DEPS_DIR/lwjgl-3.3.6.jar:$DEPS_DIR/lwjgl-opengl-3.3.6.jar:$DEPS_DIR/lwjgl-jawt-3.3.6.jar:$DEPS_DIR/lwjgl3-awt-0.2.1.jar:$DEPS_DIR/jorbis-0.0.17.4.jar:$DEPS_DIR/webrtc-java-1.0.2.jar:$DEPS_DIR/webrtc-java-1.0.2-windows-x86_64.jar"
 
 # The base gained a javaMain intermediate source set after M5.2 (the
 # JVM/Android-shared actuals: UrlConnectionHttp, JvmUdpSocket, the
