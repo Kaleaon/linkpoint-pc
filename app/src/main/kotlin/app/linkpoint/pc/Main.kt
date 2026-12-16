@@ -1248,6 +1248,7 @@ class LoginWindow(
         // the password is never logged, here or anywhere.
         AppLog.info("login submitted (grid=${grid.key}, user=$username)")
         appScope.launch {
+            val storedMfaHash = PcMfaTokenStore.loadToken(grid.key, grid.loginUrl, username)
             var mfaToken = ""
             var attempts = 0
             while (true) {
@@ -1258,7 +1259,7 @@ class LoginWindow(
                     password = password,
                     start = start,
                     mfaToken = mfaToken,
-                    mfaHash = if (mfaToken.isEmpty()) config.mfaHash else "",
+                    mfaHash = if (mfaToken.isEmpty()) storedMfaHash else "",
                     deviceId = config.deviceId,
                     platformVersion = platformVersion(),
                     // Mirror cycle 110 (TPV): the wire half is base-blocked —
@@ -1347,9 +1348,13 @@ class LoginWindow(
             // Mirror cycle 74: persist the start location this login sent,
             // so the form reopens on the same choice next time.
             startLocation = lastStart,
-            mfaHash = result.mfaHash ?: config.mfaHash,
             textMode = textModeBox.isSelected,
         )
+        result.mfaHash?.trim()?.takeIf { it.isNotEmpty() }?.let { token ->
+            if (!PcMfaTokenStore.saveToken(grid.key, grid.loginUrl, username, token)) {
+                AppLog.info("mfa token store: failed to persist scoped MFA bypass token (grid=${grid.key})")
+            }
+        }
         // Mirror cycle 341 (SavedAccountProfiles, a60b1d1c — Android
         // ViewerHost upserts the logged-in account when remember is
         // on): record this account in the saved profiles with

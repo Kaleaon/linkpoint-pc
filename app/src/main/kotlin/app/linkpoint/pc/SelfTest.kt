@@ -405,13 +405,88 @@ object SelfTest {
 
         // Config round-trip (pure functions; nothing is written to disk here).
         val cfg = AppConfig(gridKey = "custom", customUrl = "http://example.org:9000/", username = "Some One",
-            deviceId = "device-123", mfaHash = "hash-abc")
+            deviceId = "device-123")
         val back = AppConfig.fromProperties(cfg.toProperties())
         check("config round-trips", back == cfg)
         val sw = java.io.StringWriter()
         cfg.toProperties().store(sw, "")
         val serialized = sw.toString()
         check("config never contains a password field", !serialized.contains("password", ignoreCase = true))
+        check("config never contains an mfaHash field", !serialized.contains("mfaHash", ignoreCase = true))
+
+        // Legacy plaintext mfaHash properties are ignored on load and scrubbed on save.
+        val legacyProps = cfg.toProperties().apply { setProperty("mfaHash", "legacy-plaintext-token") }
+        val legacyLoaded = AppConfig.fromProperties(legacyProps)
+        val legacyOut = java.io.StringWriter()
+        legacyLoaded.toProperties().store(legacyOut, "")
+        check("legacy mfaHash is ignored and scrubbed on re-serialization",
+            legacyLoaded == cfg && !legacyOut.toString().contains("mfaHash", ignoreCase = true) &&
+                !legacyOut.toString().contains("legacy-plaintext-token"))
+
+        // Scoped MFA token store: tokens are isolated by (gridKey, loginUrl, username),
+        // never leak across grids or accounts, enforce 0600 on POSIX, and fail closed
+        // when OS encryption fails.
+        run {
+            val mfaDir = java.nio.file.Files.createTempDirectory("linkpoint-mfa-test").toFile()
+            try {
+                val plainFile = java.io.File(mfaDir, "mfa-plain.dat")
+                val fileStore = PcMfaTokenStore(storeFile = plainFile, requireEncryption = false, protector = null)
+                check("mfa store saves token for agni account",
+                    fileStore.saveToken("agni", Grid.AGNI.loginUrl, "Alice Resident", "agni-secret-1"))
+                check("mfa store returns token for exact normalized (grid, url, username)",
+                    fileStore.loadToken("AGNI", "HTTPS://LOGIN.AGNI.LINDENLAB.COM:443/cgi-bin/login.cgi/", "  alice   resident ") == "agni-secret-1")
+                check("mfa store never returns agni token for osgrid",
+                    fileStore.loadToken("osgrid", Grid.OSGRID.loginUrl, "Alice Resident").isEmpty())
+                check("mfa store never returns agni token for custom grid",
+                    fileStore.loadToken("custom", "https://custom.example/login", "Alice Resident").isEmpty())
+                check("mfa store never returns agni token for custom grid even with agni URL",
+                    fileStore.loadToken("custom", Grid.AGNI.loginUrl, "Alice Resident").isEmpty())
+                check("mfa store never returns agni token for a different username",
+                    fileStore.loadToken("agni", Grid.AGNI.loginUrl, "Bob Resident").isEmpty())
+                check("mfa store rejects blank scope or blank token",
+                    !fileStore.saveToken("", Grid.AGNI.loginUrl, "Alice Resident", "tok") &&
+                        !fileStore.saveToken("agni", "", "Alice Resident", "tok") &&
+                        !fileStore.saveToken("agni", Grid.AGNI.loginUrl, "   ", "tok") &&
+                        !fileStore.saveToken("agni", Grid.AGNI.loginUrl, "Alice Resident", "   "))
+
+                // Verify owner-only 0600 permissions on POSIX filesystems.
+                if (!PcMfaTokenStore.isWindowsOs()) {
+                    val perms = java.nio.file.Files.getPosixFilePermissions(plainFile.toPath())
+                    check("mfa token file uses owner-only 0600 permissions on POSIX",
+                        perms == java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"))
+                }
+
+                // Encrypted mode: binds ciphertext to scope entropy, never writes plaintext, and fails closed.
+                val encFile = java.io.File(mfaDir, "mfa-enc.dat")
+                val xorProtector = object : PcMfaSecretProtector {
+                    override fun protect(plaintext: ByteArray, entropy: ByteArray): ByteArray =
+                        ByteArray(plaintext.size) { i -> (plaintext[i].toInt() xor entropy[i % entropy.size].toInt()).toByte() }
+                    override fun unprotect(ciphertext: ByteArray, entropy: ByteArray): ByteArray =
+                        protect(ciphertext, entropy)
+                }
+                val encStore = PcMfaTokenStore(storeFile = encFile, requireEncryption = true, protector = xorProtector)
+                check("encrypted mfa store round-trips scoped token",
+                    encStore.saveToken("agni", Grid.AGNI.loginUrl, "Alice Resident", "enc-secret-42") &&
+                        encStore.loadToken("agni", Grid.AGNI.loginUrl, "Alice Resident") == "enc-secret-42")
+                check("encrypted mfa store never writes plaintext token to disk",
+                    !encFile.readText().contains("enc-secret-42"))
+
+                val failingProtector = object : PcMfaSecretProtector {
+                    override fun protect(plaintext: ByteArray, entropy: ByteArray): ByteArray? = null
+                    override fun unprotect(ciphertext: ByteArray, entropy: ByteArray): ByteArray? = null
+                }
+                val failFile = java.io.File(mfaDir, "mfa-fail.dat")
+                val failStore = PcMfaTokenStore(storeFile = failFile, requireEncryption = true, protector = failingProtector)
+                check("encrypted mfa store fails closed on save when protector fails",
+                    !failStore.saveToken("agni", Grid.AGNI.loginUrl, "Alice Resident", "never-write-plain") &&
+                        !failFile.exists())
+                val failReadStore = PcMfaTokenStore(storeFile = encFile, requireEncryption = true, protector = failingProtector)
+                check("encrypted mfa store fails closed on load when protector fails",
+                    failReadStore.loadToken("agni", Grid.AGNI.loginUrl, "Alice Resident").isEmpty())
+            } finally {
+                mfaDir.deleteRecursively()
+            }
+        }
 
         // A fresh config always has a device id (the core hashes it, never sends it raw).
         val fresh = AppConfig.fromProperties(Properties())
