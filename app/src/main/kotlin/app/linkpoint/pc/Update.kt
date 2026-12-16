@@ -214,57 +214,100 @@ object Updater {
         false
     }
 
-    /** Extract [zip] under [destDir] (created fresh). Entries escaping the directory or naming user state files are refused. */
-    fun extractZip(zip: File, destDir: File): Boolean {
-        var ok = false
-        try {
+    const val MAX_ZIP_ENTRIES = 5_000
+    const val MAX_ZIP_UNCOMPRESSED_BYTES = 1L * 1024 * 1024 * 1024
+
+    /**
+     * Extract [zip] under [destDir] (created fresh). Entries escaping the
+     * canonical destination directory, naming protected user state files, or
+     * exceeding [maxEntries] / [maxTotalBytes] are refused and any partial
+     * extraction is removed.
+     */
+    fun extractZip(
+        zip: File,
+        destDir: File,
+        maxEntries: Int = MAX_ZIP_ENTRIES,
+        maxTotalBytes: Long = MAX_ZIP_UNCOMPRESSED_BYTES,
+    ): Boolean {
+        fun abort(reason: String): Boolean {
+            AppLog.info("update extract refused: $reason")
+            runCatching { destDir.deleteRecursively() }
+            return false
+        }
+        return try {
             if (destDir.exists()) destDir.deleteRecursively()
-            destDir.mkdirs()
+            if (!destDir.mkdirs() && !destDir.isDirectory) {
+                return abort("could not create staging directory ${destDir.path}")
+            }
             val rootPath = destDir.canonicalFile.toPath().normalize()
+            var entryCount = 0
+            var totalBytes = 0L
+            val buf = ByteArray(64 * 1024)
+            var failureReason: String? = null
             ZipInputStream(zip.inputStream().buffered()).use { zin ->
                 while (true) {
                     val entry = zin.nextEntry ?: break
+                    entryCount++
+                    if (entryCount > maxEntries) {
+                        failureReason = "archive exceeds maximum entry count ($maxEntries)"
+                        break
+                    }
                     val rawName = entry.name
                     val normalizedName = rawName.replace('\\', '/')
                     if (normalizedName.startsWith("/") ||
                         (normalizedName.length >= 2 && normalizedName[0].isLetter() && normalizedName[1] == ':')
                     ) {
-                        AppLog.info("update extract refused absolute zip entry: $rawName")
-                        return false
+                        failureReason = "absolute zip entry: $rawName"
+                        break
                     }
-                    val targetPath = rootPath.resolve(normalizedName).normalize()
-                    if (!targetPath.startsWith(rootPath)) {
-                        AppLog.info("update extract refused zip-slip entry: $rawName")
-                        return false
+                    val targetPath = rootPath.resolve(normalizedName).normalize().toAbsolutePath()
+                    val canonicalTarget = targetPath.toFile().canonicalFile.toPath()
+                    if (!targetPath.startsWith(rootPath) || !canonicalTarget.startsWith(rootPath)) {
+                        failureReason = "entry escapes staging directory: $rawName"
+                        break
                     }
-                    val relPath = rootPath.relativize(targetPath).toString().replace('\\', '/')
-                    if (!entry.isDirectory && targetPath == rootPath) {
-                        AppLog.info("update extract refused root-overwrite entry: $rawName")
-                        return false
+                    if (!entry.isDirectory && canonicalTarget == rootPath) {
+                        failureReason = "file entry resolves to staging root: $rawName"
+                        break
                     }
+                    val relPath = rootPath.relativize(canonicalTarget).toString().replace('\\', '/')
                     if (payloadStateViolations(listOf(rawName, normalizedName, relPath)).isNotEmpty()) {
-                        AppLog.info("update extract refused protected state entry: $rawName")
-                        return false
+                        failureReason = "protected state entry: $rawName"
+                        break
                     }
-                    val target = targetPath.toFile()
+                    val target = canonicalTarget.toFile()
                     if (entry.isDirectory) {
-                        target.mkdirs()
+                        if (canonicalTarget != rootPath) {
+                            target.mkdirs()
+                        }
                     } else {
                         target.parentFile?.mkdirs()
-                        target.outputStream().buffered().use { zin.copyTo(it) }
+                        target.outputStream().buffered().use { out ->
+                            while (true) {
+                                val n = zin.read(buf)
+                                if (n < 0) break
+                                totalBytes += n
+                                if (totalBytes > maxTotalBytes) {
+                                    failureReason = "archive exceeds maximum decompressed size ($maxTotalBytes bytes)"
+                                    break
+                                }
+                                out.write(buf, 0, n)
+                            }
+                        }
+                        if (failureReason != null) break
                     }
                     zin.closeEntry()
                 }
             }
-            ok = true
-            return true
+            if (failureReason != null) {
+                abort(failureReason!!)
+            } else {
+                true
+            }
         } catch (e: Exception) {
             AppLog.error("update extract failed", e)
-            return false
-        } finally {
-            if (!ok && destDir.exists()) {
-                runCatching { destDir.deleteRecursively() }
-            }
+            runCatching { destDir.deleteRecursively() }
+            false
         }
     }
 

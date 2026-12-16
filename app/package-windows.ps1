@@ -17,7 +17,9 @@
 # of app/), so linkpoint-pc.properties / linkpoint-pc.log / the updater
 # keep living exactly where the .bat layout put them.
 param(
-    [Parameter(Mandatory = $true)][string]$Version
+    [Parameter(Mandatory = $true)]
+    [ValidatePattern('^\d+\.\d+\.\d+$')]
+    [string]$Version
 )
 $ErrorActionPreference = "Stop"
 
