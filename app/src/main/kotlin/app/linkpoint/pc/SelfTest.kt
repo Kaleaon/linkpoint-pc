@@ -2962,6 +2962,15 @@ object SelfTest {
             nearbyLine(NearbyAvatar(alice, "Alice A", 10, 20, 30, 42.7)).contains("42 m away"))
         check("nearby line handles unknown distance",
             nearbyLine(NearbyAvatar(alice, "Alice A", 10, 20, 30, null)).contains("distance unknown"))
+        check("nearby line appends positive altitude delta when selfZ is below",
+            nearbyLine(NearbyAvatar(alice, "Alice A", 10, 20, 40, 15.0), selfZ = 25f).endsWith("(+15 m above)"))
+        check("nearby line appends negative altitude delta when selfZ is above",
+            nearbyLine(NearbyAvatar(alice, "Alice A", 10, 20, 15, 10.0), selfZ = 25f).endsWith("(-10 m below)"))
+        check("nearby line marks same level when altitude delta rounds to zero",
+            nearbyLine(NearbyAvatar(alice, "Alice A", 10, 20, 25, 8.0), selfZ = 25.2f).endsWith("(same level)"))
+        check("nearby line omits altitude delta when selfZ is null or non-finite",
+            !nearbyLine(NearbyAvatar(alice, "Alice A", 10, 20, 30, 12.0), selfZ = null).contains("above") &&
+                !nearbyLine(NearbyAvatar(alice, "Alice A", 10, 20, 30, 12.0), selfZ = Float.NaN).contains("above"))
         check("offer titles name the kind and sender",
             offerTitle(PendingOffer.Friend(bob, alice, "Alice A", "be friends")) == "Friend request from Alice A" &&
                 offerTitle(PendingOffer.Lure(bob, alice, "Alice A", "join me")) == "Teleport offer from Alice A")
@@ -16913,6 +16922,58 @@ object SelfTest {
             summarizeNearby(three, null) == "Region radar: 3 avatars nearby, nearest 12 meters" &&
                 summarizeNearby(listOf(NearbyAvatar(idA, "Ada", 128, 127, 25, null)), null) ==
                 "Region radar: 1 avatar nearby")
+
+        // Nearby radar sorting, unknown-distance tie-breaking, and 20 m chat-range diffs.
+        val idD = Uuid.fromString("44444444-4444-4444-4444-444444444444")
+        val idE = Uuid.fromString("55555555-5555-5555-5555-555555555555")
+        check("nearby radar: radarEffectiveDistance uses reported distance and falls back to 3D self position",
+            radarEffectiveDistance(NearbyAvatar(idA, "Ada", 200, 128, 25, 18.5), self) == 18.5 &&
+                radarEffectiveDistance(NearbyAvatar(idB, "Bo", 131, 132, 25, null), self) == 5.0 &&
+                radarEffectiveDistance(NearbyAvatar(idC, "Cy", 131, 132, 25, null), null) == null)
+        val unsorted = listOf(
+            NearbyAvatar(idD, "Zed", 200, 128, 25, null),
+            NearbyAvatar(idA, "Ada", 200, 128, 25, 72.0),
+            NearbyAvatar(idC, "Cy", 128, 148, 25, 20.0),
+            NearbyAvatar(idB, "Bo", 140, 140, 25, 12.1),
+            NearbyAvatar(idE, "Amy", 128, 148, 25, 20.0),
+        )
+        check("nearby radar: sortNearbyAvatars orders ascending by distance, unknown last, ties by name",
+            sortNearbyAvatars(unsorted, null).map { it.id } == listOf(idB, idE, idC, idA, idD))
+        val unknownTie = listOf(
+            NearbyAvatar(idC, "Same", 0, 0, 0, null),
+            NearbyAvatar(idB, "Alpha", 0, 0, 0, null),
+            NearbyAvatar(idA, "Same", 0, 0, 0, null),
+        )
+        check("nearby radar: sortNearbyAvatars breaks unknown-distance ties by display name then UUID",
+            sortNearbyAvatars(unknownTie, null).map { it.id } == listOf(idB, idA, idC))
+        val firstRangeDiff = diffChatRangeAvatars(
+            previousInRange = emptyMap(),
+            currentNearby = listOf(
+                NearbyAvatar(idA, "Self", 128, 128, 25, 0.0),
+                NearbyAvatar(idB, "Bo", 140, 140, 25, 12.1),
+                NearbyAvatar(idC, "Cy", 128, 148, 25, 20.0),
+                NearbyAvatar(idD, "Dan", 128, 149, 25, 20.1),
+            ),
+            selfPosition = self,
+            selfId = idA,
+        )
+        check("nearby radar: 20 m diff excludes self, includes exact 20 m boundary, excludes >20 m",
+            firstRangeDiff.entered.map { it.id } == listOf(idB, idC) &&
+                firstRangeDiff.left.isEmpty() &&
+                firstRangeDiff.currentInRange.keys == setOf(idB, idC))
+        val secondRangeDiff = diffChatRangeAvatars(
+            previousInRange = firstRangeDiff.currentInRange,
+            currentNearby = listOf(
+                NearbyAvatar(idC, "Cy", 128, 155, 25, 27.0),
+                NearbyAvatar(idD, "Dan", 128, 140, 25, 12.0),
+            ),
+            selfPosition = self,
+            selfId = idA,
+        )
+        check("nearby radar: 20 m diff reports entered and left transitions including departed avatars",
+            secondRangeDiff.entered.map { it.id } == listOf(idD) &&
+                secondRangeDiff.left.map { it.id } == listOf(idB, idC) &&
+                secondRangeDiff.currentInRange.keys == setOf(idD))
 
         // Logo lockup vectors (PR #7 §5).
         val (titleSp, subtitleSp) = lockupFontSizesSp(240f)
