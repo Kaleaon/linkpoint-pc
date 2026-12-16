@@ -7679,7 +7679,11 @@ object SelfTest {
                     PcChatLogStore.filter(chanRecs, "alice").size == 1 &&
                     PcChatLogStore.filter(chanRecs, "", "im_123").size == 2 &&
                     PcChatLogStore.filter(chanRecs, "see", "local").isEmpty())
-            // Export: header + per-line shape (no exact wall time — SimpleDateFormat uses the local zone).
+            // Export: header + per-line shape (no exact wall time — DateTimeFormatter uses the local zone).
+            val formattedLine = PcChatLogStore.formatLogLine(chanRecs[0])
+            check("chatlog c340: formatLogLine formats timestamp as yyyy-MM-dd HH:mm:ss",
+                Regex("""^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] \[Local Chat\] Alice: Meet at the sandbox!$""")
+                    .matches(formattedLine))
             val export = PcChatLogStore.formatPlainTextExport(chanRecs.take(2), accountLabel = "Jane Doe")
             check("chatlog c340: formatPlainTextExport header + You/sender lines match Android",
                 export.startsWith("# Linkpoint Chat Log — Jane Doe (All Channels)\n# Entries: 2\n\n") &&
@@ -8310,6 +8314,11 @@ object SelfTest {
                 AppLog.error("selftest error marker", IllegalStateException("probe failure"))
                 val logText = logFile.readText()
                 check("applog: step lines land in the log file", logText.contains("[INFO] selftest step marker"))
+                check(
+                    "applog: step lines carry yyyy-MM-dd HH:mm:ss timestamp",
+                    Regex("""(?m)^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[INFO\] selftest step marker$""")
+                        .containsMatchIn(logText),
+                )
                 check(
                     "applog: errors land in the log file with their stack trace",
                     logText.contains("selftest error marker") && logText.contains("IllegalStateException: probe failure"),
