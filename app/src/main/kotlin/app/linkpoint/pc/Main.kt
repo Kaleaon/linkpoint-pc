@@ -264,6 +264,8 @@ fun main(args: Array<String>) {
     runCatching {
         PcUpdateAttempts.stamp(java.io.File(System.getProperty("user.dir") ?: "."), startupConfig)
     }
+    val startupA11y = AccessibilityStore.loadSettings(startupConfig.gridKey, startupConfig.username)
+    PcUiFontScale.currentScale = startupA11y.textScale
     PcTheme.apply(startupConfig.paletteKey, startupConfig.layoutKey)
     // Streaming cache (mirror cycle 75, C3): build the manager from the
     // stored prefs and wrap the HTTP client — every consumer below
@@ -343,7 +345,7 @@ class LoginWindow(
     // The start string the last login attempt sent ("last" / "home" /
     // "uri:Region&x&y&z") — persisted to config on a successful login.
     private var lastStart: String = "last"
-    private val statusLabel = JLabel(" ")
+    private val statusLabel = SwingSafeText.plainLabel(" ")
     // Mirror cycle 90 (PR #12 live regions): the login status line is
     // the login live region — polite for progress/validation, assertive
     // for failures that block progress (see startLogin).
@@ -583,7 +585,6 @@ class LoginWindow(
             if (crashCount > 0) "Send bug report ($crashCount saved)" else "Send bug report",
         )
         crashReportButton.minimumSize = Dimension(140, 44)
-        crashReportButton.preferredSize = Dimension(180, 44)
         crashReportButton.addActionListener {
             val pending = BugReports.pendingCrashReport()
             if (pending != null) {
@@ -750,11 +751,17 @@ class LoginWindow(
         formScroller.add(formHolder, GridBagConstraints().apply {
             anchor = GridBagConstraints.NORTH
         })
+        val formScrollPane = JScrollPane(formScroller).apply {
+            border = BorderFactory.createEmptyBorder()
+            verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
+            horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED
+            verticalScrollBar.unitIncrement = 16
+        }
         frame.defaultCloseOperation = JFrame.EXIT_ON_CLOSE
         frame.contentPane.layout = BorderLayout()
         frame.isResizable = true
         frame.add(titleBar, BorderLayout.NORTH)
-        frame.add(formScroller, BorderLayout.CENTER)
+        frame.add(formScrollPane, BorderLayout.CENTER)
         frame.add(south, BorderLayout.SOUTH)
         // Mirror cycle 358: the CRT overlay mounts Pip-Boy-only (see
         // below, after the frame is visible); this slot is synced to the
@@ -762,9 +769,15 @@ class LoginWindow(
         var crtOverlay: JPanel? = null
         frame.addComponentListener(object : java.awt.event.ComponentAdapter() {
             override fun componentResized(e: java.awt.event.ComponentEvent) {
-                val w = loginFormColumnWidth(formScroller.width - 16)
-                if (w > 0 && form.preferredSize.width != w) {
-                    form.preferredSize = Dimension(w, form.preferredSize.height)
+                if (PcUiFontScale.currentScale == TextScale.SYSTEM) {
+                    val w = loginFormColumnWidth(formScrollPane.viewport.width - 16)
+                    if (w > 0 && form.preferredSize.width != w) {
+                        form.preferredSize = null
+                        form.preferredSize = Dimension(w, form.preferredSize.height)
+                        formScroller.revalidate()
+                    }
+                } else if (form.isPreferredSizeSet) {
+                    form.preferredSize = null
                     formScroller.revalidate()
                 }
                 crtOverlay?.setBounds(0, 0, frame.layeredPane.width, frame.layeredPane.height)
@@ -779,8 +792,10 @@ class LoginWindow(
         // location (invalid values are reported on the form, never acted
         // on — applyExternalSlurl owns that rule).
         pendingSlurl?.let { applyExternalSlurl(it) }
-        frame.preferredSize = Dimension(460, 430)
+        val scaleMult = PcUiFontScale.currentScale.multiplier
+        frame.preferredSize = Dimension((460 * scaleMult).toInt(), (430 * scaleMult).toInt())
         frame.pack()
+        PcUiFontScale.clampWindowToScreen(frame)
         frame.setLocationRelativeTo(null)
         frame.isVisible = true
         AppLog.info("login window open")
@@ -1035,8 +1050,7 @@ class LoginWindow(
         tosLinkButton.isVisible = url.isNotBlank()
         tosFallbackLabel.isVisible = url.isBlank()
         if (url.isBlank()) {
-            tosFallbackLabel.text =
-                "<html>Before logging in, read the Terms of Service published by ${grid.label} on its website.</html>"
+            tosFallbackLabel.text = SwingSafeText.formatTosFallbackHtml(grid.label)
         }
     }
 
@@ -1249,6 +1263,7 @@ class LoginWindow(
         // the password is never logged, here or anywhere.
         AppLog.info("login submitted (grid=${grid.key}, user=$username)")
         appScope.launch {
+            val storedMfaHash = PcMfaTokenStore.loadToken(grid.key, grid.loginUrl, username)
             var mfaToken = ""
             var attempts = 0
             while (true) {
@@ -1259,7 +1274,7 @@ class LoginWindow(
                     password = password,
                     start = start,
                     mfaToken = mfaToken,
-                    mfaHash = if (mfaToken.isEmpty()) config.mfaHash else "",
+                    mfaHash = if (mfaToken.isEmpty()) storedMfaHash else "",
                     deviceId = config.deviceId,
                     platformVersion = platformVersion(),
                     // Mirror cycle 110 (TPV): the wire half is base-blocked —
@@ -1331,7 +1346,7 @@ class LoginWindow(
         val answer = arrayOfNulls<String>(1)
         val latch = java.util.concurrent.CountDownLatch(1)
         SwingUtilities.invokeLater {
-            answer[0] = JOptionPane.showInputDialog(
+            answer[0] = SwingSafeText.showPlainInputDialog(
                 frame, message, "Multi-factor authentication", JOptionPane.PLAIN_MESSAGE,
             )?.trim()?.ifEmpty { null }
             latch.countDown()
@@ -1348,9 +1363,13 @@ class LoginWindow(
             // Mirror cycle 74: persist the start location this login sent,
             // so the form reopens on the same choice next time.
             startLocation = lastStart,
-            mfaHash = result.mfaHash ?: config.mfaHash,
             textMode = textModeBox.isSelected,
         )
+        result.mfaHash?.trim()?.takeIf { it.isNotEmpty() }?.let { token ->
+            if (!PcMfaTokenStore.saveToken(grid.key, grid.loginUrl, username, token)) {
+                AppLog.info("mfa token store: failed to persist scoped MFA bypass token (grid=${grid.key})")
+            }
+        }
         // Mirror cycle 341 (SavedAccountProfiles, a60b1d1c — Android
         // ViewerHost upserts the logged-in account when remember is
         // on): record this account in the saved profiles with
@@ -1426,7 +1445,7 @@ class SessionWindow(
         navigateCap = { session.capabilities.value["ObjectMediaNavigate"] },
     )
     private val headerLabel = JLabel("Connecting…")
-    private val statusLabel = JLabel(" ")
+    private val statusLabel = SwingSafeText.plainLabel(" ")
     private val refreshBalanceButton = JButton("Refresh L$")
     // L$ payments (mirror cycle 77): the tappable balance pill — opens
     // the L$ Balance & Payments dialog (live balance, sent payments,
@@ -1639,10 +1658,16 @@ class SessionWindow(
     private val noticeAnswers = HashMap<Uuid, Boolean>()
     private val noticeExportIcsButton = JButton("Export .ics")
 
-    // Transactions tab (U-21): the session's money ledger from the core.
+    // Transactions tab (U-21 + local persistent CSV archive): merged multi-session ledger.
     private val transactionsModel = DefaultListModel<String>()
     private val transactionsList = JList(transactionsModel)
     private val transactionsTotalsLabel = JLabel(" ")
+    private val transactionsSearchField = JTextField(16)
+    private val transactionsDirectionCombo = JComboBox(PcLedgerDirectionFilter.entries.toTypedArray())
+    private val transactionsStatusCombo = JComboBox(PcLedgerStatusFilter.entries.toTypedArray())
+    private val transactionsExportCsvButton = JButton("Export CSV")
+    private var transactionsFilteredRecords: List<PcLedgerRecord> = emptyList()
+    private var pcTransactionLedgerHost: PcTransactionLedgerHost? = null
 
     // Mute tab (U-15): the core's mute list, with add/unmute.
     private val muteModel = DefaultListModel<app.linkpoint.core.mute.MuteEntry>()
@@ -2419,11 +2444,57 @@ class SessionWindow(
         if (session.viewerMode.value.mode == ViewerMode.Extended) tabs.addTab("Groups", groupsTab)
 
         // ---- Transactions tab -------------------------------------------------------
+        val ledgerHost = PcTransactionLedgerHost(
+            session = session,
+            accountKey = {
+                pcChatLogAccountKey(
+                    gridKey,
+                    loginResult.fullName.ifBlank { AppConfig.load().username.ifBlank { "resident" } },
+                )
+            },
+        )
+        pcTransactionLedgerHost = ledgerHost
         transactionsList.selectionMode = ListSelectionModel.SINGLE_SELECTION
+        val transactionsFilterBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 4))
+        transactionsFilterBar.add(JLabel("Search:"))
+        transactionsFilterBar.add(transactionsSearchField)
+        transactionsFilterBar.add(JLabel("Direction:"))
+        transactionsFilterBar.add(transactionsDirectionCombo)
+        transactionsFilterBar.add(JLabel("Status:"))
+        transactionsFilterBar.add(transactionsStatusCombo)
+        transactionsFilterBar.add(transactionsExportCsvButton)
+        val rerenderTransactions: () -> Unit = {
+            rebuildTransactions(session.transactionHistory.entries.value)
+        }
+        transactionsSearchField.document.addDocumentListener(object : javax.swing.event.DocumentListener {
+            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = rerenderTransactions()
+            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = rerenderTransactions()
+            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = rerenderTransactions()
+        })
+        transactionsDirectionCombo.addActionListener { rerenderTransactions() }
+        transactionsStatusCombo.addActionListener { rerenderTransactions() }
+        transactionsExportCsvButton.addActionListener {
+            val chooser = JFileChooser()
+            val safeKey = PcChatLogStore.sanitizeKey(ledgerHost.accountKeyNow())
+            chooser.selectedFile = java.io.File("linkpoint-transactions-$safeKey.csv")
+            if (chooser.showSaveDialog(frame) == JFileChooser.APPROVE_OPTION) {
+                val file = chooser.selectedFile
+                if (file != null) {
+                    val ok = ledgerHost.exportCsv(transactionsFilteredRecords, file)
+                    statusLabel.text = if (ok) {
+                        "Exported ${transactionsFilteredRecords.size} transaction(s) to ${file.name}."
+                    } else {
+                        "Could not write CSV file ${file.name}."
+                    }
+                }
+            }
+        }
         val transactionsTab = JPanel(BorderLayout())
+        transactionsTab.add(transactionsFilterBar, BorderLayout.NORTH)
         transactionsTab.add(JScrollPane(transactionsList), BorderLayout.CENTER)
         transactionsTab.add(transactionsTotalsLabel, BorderLayout.SOUTH)
         tabs.addTab("Transactions", transactionsTab)
+        rebuildTransactions(session.transactionHistory.entries.value)
 
         // ---- Mute tab -----------------------------------------------------------------
         muteList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -2558,7 +2629,6 @@ class SessionWindow(
         // engine for the session (PcAoHost), so the two never fight
         // over AgentAnimation toggles. The WinUI 3 native shell has
         // no AO home yet — this tab is the parity reference for it.
-        val aoAccount = AppConfig.load()
         val aoSlug = languagePreferenceSlug(gridKey, aoAccount.username)
         val clientAoHost = PcAoHost(session, aoSlug) { runtime ->
             view3d?.setAoChipLabel(if (runtime.enabled) "AO · ${runtime.detectedSlot.shortLabel}" else "AO")
@@ -3121,7 +3191,6 @@ class SessionWindow(
         comfortFovBox.addItem("Standard (60°)")
         comfortFovBox.selectedIndex = 0
         comfortFovValueLabel.text = comfortFovLine()
-        applyTextScaleToChatPanes()
         val textScaleRow = JPanel(FlowLayout(FlowLayout.LEFT))
         textScaleRow.add(JLabel("Text size:"))
         textScaleRow.add(textScaleBox)
@@ -3441,7 +3510,7 @@ class SessionWindow(
         // commonMain cache port (O-C75-BASE) — their rows are not faked
         // live here. The WinUI 3 Settings · 4030 Cache section
         // translates this section at M3.
-        val cacheSection = PcCacheSettingsSection(cacheManager) { msg -> statusLabel.text = msg }
+        val cacheSection = PcCacheSettingsSection(cacheManager, scope = appScope) { msg -> statusLabel.text = msg }
         val graphicsFirstRow = cacheSection.addRows(::srow, 146)
 
         // ---- Settings tab: graphics / render settings (design §6, mirror cycle 116) ---------------------
@@ -3588,7 +3657,13 @@ class SessionWindow(
 
         val settingsTab = JPanel(BorderLayout())
         settingsTab.add(settingsForm, BorderLayout.NORTH)
-        tabs.addTab("Settings", settingsTab)
+        val settingsScroll = JScrollPane(settingsTab).apply {
+            border = BorderFactory.createEmptyBorder()
+            verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
+            horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED
+            verticalScrollBar.unitIncrement = 16
+        }
+        tabs.addTab("Settings", settingsScroll)
 
         // ---- Automation tab: the /lua console (U-59) --------------------------------
         // The bridge app's console home. The WinUI 3 shell has no console
@@ -3756,12 +3831,14 @@ class SessionWindow(
                 }
             }
             panel3d.onToolsMenuEntry = { entry ->
-                val registryId = entry.dockedRegistryId ?: return@onToolsMenuEntry
-                val title = entry.tabTitle ?: return@onToolsMenuEntry
-                if (dockedWindow != null) dockedWindow?.raisePanel(registryId)
-                else {
-                    val idx = tabs.indexOfTab(title)
-                    if (idx >= 0) tabs.selectedIndex = idx
+                val registryId = entry.dockedRegistryId
+                val title = entry.tabTitle
+                if (registryId != null && title != null) {
+                    if (dockedWindow != null) dockedWindow?.raisePanel(registryId)
+                    else {
+                        val idx = tabs.indexOfTab(title)
+                        if (idx >= 0) tabs.selectedIndex = idx
+                    }
                 }
             }
             panel3d.hoverHeightMetersProvider = { pcQuickPrefsPanel?.currentHoverHeightMeters() ?: 0f }
@@ -3866,7 +3943,7 @@ class SessionWindow(
             onTeleportHome = { session.teleportHome() },
         )
         val cachePanelComp = JPanel(java.awt.BorderLayout()).also { host ->
-            val section = PcCacheSettingsSection(cacheManager) { msg -> statusLabel.text = msg }
+            val section = PcCacheSettingsSection(cacheManager, scope = appScope) { msg -> statusLabel.text = msg }
             val rows = JPanel()
             rows.layout = javax.swing.BoxLayout(rows, javax.swing.BoxLayout.Y_AXIS)
             section.addRows({ _, comp -> rows.add(comp) }, 0)
@@ -3953,7 +4030,7 @@ class SessionWindow(
                 "photo_tools" to { photoTools },
                 "material_editor" to { materialEditor },
                 "asset_upload" to { assetUpload },
-                "settings" to { settingsTab },
+                "settings" to { settingsScroll },
                 "automation" to { macroConsole },
                 "text_mode" to { textMode },
                 "camera" to { cameraPanel },
@@ -4122,6 +4199,7 @@ class SessionWindow(
         // flag is on; `tabs` stays populated-but-unshown.
         frame.add(dockedWindow?.dockedRoot ?: tabs, BorderLayout.CENTER)
         frame.add(statusLabel, BorderLayout.SOUTH)
+        applyTextScaleToChatPanes()
         frame.preferredSize = Dimension(880, 560)
         frame.pack()
         frame.setLocationRelativeTo(null)
@@ -4346,10 +4424,9 @@ class SessionWindow(
                     // place; Decline dismisses it without answering.
                 } else {
                     val visible = ScriptDialogs.visibleButtons(offer.buttons)
-                    val choice = JOptionPane.showOptionDialog(
+                    val choice = SwingSafeText.showPlainOptionDialog(
                         frame, offer.text, "Dialog from ${offer.fromName}",
-                        JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null,
-                        visible.toTypedArray(), null,
+                        visible, JOptionPane.PLAIN_MESSAGE,
                     )
                     if (choice >= 0) {
                         val wireIndex = ScriptDialogs.wireIndex(offer.buttons, choice)
@@ -5296,7 +5373,9 @@ class SessionWindow(
         win.defaultCloseOperation = JFrame.DISPOSE_ON_CLOSE
         win.contentPane.add(JScrollPane(pane), BorderLayout.CENTER)
         win.contentPane.add(south, BorderLayout.SOUTH)
-        win.setSize(420, 480)
+        val imScale = PcUiFontScale.currentScale.multiplier
+        win.setSize((420 * imScale).toInt(), (480 * imScale).toInt())
+        PcUiFontScale.clampWindowToScreen(win)
         win.addWindowListener(object : java.awt.event.WindowAdapter() {
             override fun windowClosed(e: java.awt.event.WindowEvent?) {
                 tornOffPartners = TornOffConversations.reattach(tornOffPartners, partner)
@@ -5479,6 +5558,8 @@ class SessionWindow(
         )
         accessibilitySettings = settings
         AccessibilityStore.saveSettings(settings, account.gridKey, account.username)
+        PcUiFontScale.applyToAllWindows(settings.textScale)
+        PcTheme.apply(account.paletteKey, account.layoutKey)
         applyTextScaleToChatPanes()
         if (comfortFovTouched) {
             comfortFovTouched = false
@@ -5648,20 +5729,21 @@ class SessionWindow(
         return "Active preset ${active.name}: FoV ${"%.1f".format(fovDegrees(active.fovRadians))}°. Standard writes 60° on Apply."
     }
 
-    /** Applies the stored text scale to the chat panes (spec §2.1 — the bridge's live surface for the multiplier). */
+    /** Applies the stored text scale across all open windows, UIManager defaults, and chat panes. */
     private fun applyTextScaleToChatPanes() {
-        // Pass 2: the scale now walks the whole session frame, not
-        // just the chat panes (PcUiFontScale keeps original sizes, so
-        // re-applying never compounds). The chat-pane code below still
-        // runs — it owns the panes' base-size bookkeeping.
-        runCatching { PcUiFontScale.applyToTree(frame, accessibilitySettings.textScale) }
+        val account = AppConfig.load()
+        val scale = accessibilitySettings.textScale
+        val previousScale = PcUiFontScale.currentScale
+        runCatching { PcUiFontScale.applyToAllWindows(scale) }
+        PcTheme.apply(account.paletteKey, account.layoutKey)
+        runCatching { PcUiFontScale.applyToTree(frame, scale, previousScale) }
         val base = chatBaseFontSize ?: run {
-            val size = localChatPane.font.size2D
+            val size = PcUiFontScale.baseSizeOf(localChatPane, assumedCurrentScale = previousScale)
             chatBaseFontSize = size
             size
         }
-        val scaled = accessibilitySettings.textScale.scaled(base)
-        for (pane in listOf(localChatPane, imTranscript, groupTranscript)) {
+        val scaled = scale.scaled(base)
+        for (pane in listOf(localChatPane, imTranscript, groupTranscript) + tornOffPanes.values) {
             pane.font = pane.font.deriveFont(scaled)
         }
     }
@@ -6298,13 +6380,25 @@ class SessionWindow(
     // tap — ENTRY can only advance to CONFIRM, and only CONFIRM's
     // button transmits (see LindenPayment.kt).
     private fun openPaymentDialog(target: PcPaymentTarget) {
-        LindenPaymentDialog(frame, session, target, noticeLog = paymentNoticeLog) { msg ->
+        LindenPaymentDialog(
+            frame,
+            session,
+            target,
+            noticeLog = paymentNoticeLog,
+            gridKey = gridKey,
+        ) { msg ->
             statusLabel.text = msg
         }.isVisible = true
     }
 
     private fun openBalanceDialog() {
-        BalanceAndPaymentsDialog(frame, session, paymentNoticeLog) { target ->
+        BalanceAndPaymentsDialog(
+            frame,
+            session,
+            paymentNoticeLog,
+            gridKey = gridKey,
+            ledgerHost = pcTransactionLedgerHost,
+        ) { target ->
             openPaymentDialog(target)
         }.isVisible = true
     }
@@ -6592,12 +6686,34 @@ class SessionWindow(
     }
 
     private fun rebuildTransactions(entries: List<app.linkpoint.core.money.TransactionHistoryEntry>) {
+        val ledgerHost = pcTransactionLedgerHost
+        val allRecords = if (ledgerHost != null) {
+            ledgerHost.syncFromSession(entries)
+        } else {
+            entries.map { e ->
+                PcTransactionLedgerStore.fromHistoryEntry(e, session.nameOf(e.counterpartId))
+            }
+        }
+        val dir = (transactionsDirectionCombo.selectedItem as? PcLedgerDirectionFilter) ?: PcLedgerDirectionFilter.ALL
+        val status = (transactionsStatusCombo.selectedItem as? PcLedgerStatusFilter) ?: PcLedgerStatusFilter.ALL
+        val filtered = PcTransactionLedgerStore.filter(allRecords, transactionsSearchField.text ?: "", dir, status)
+        transactionsFilteredRecords = filtered
         transactionsModel.clear()
-        entries.forEach { transactionsModel.addElement(transactionLine(it)) }
-        val totals = session.transactionHistory.totals()
+        if (filtered.isEmpty()) {
+            transactionsModel.addElement(
+                if (allRecords.isEmpty()) "(No recorded transactions yet.)"
+                else "(No transactions match the current filter.)",
+            )
+        } else {
+            filtered.forEach { transactionsModel.addElement(PcTransactionLedgerStore.formatDisplayLine(it)) }
+        }
+        val sessionTotals = session.transactionHistory.totals()
+        val storedTotals = PcTransactionLedgerStore.totals(allRecords)
+        val filteredTotals = PcTransactionLedgerStore.totals(filtered)
         transactionsTotalsLabel.text =
-            "This session: earned L\$${totals.earned}, spent L\$${totals.spent}, ${totals.count} settled transaction(s). " +
-                "History covers this session only — the protocol has no older ledger to fetch."
+            "This session: earned L\$${sessionTotals.earned}, spent L\$${sessionTotals.spent} (${sessionTotals.count} settled)  |  " +
+                "Local archive: earned L\$${storedTotals.earned}, spent L\$${storedTotals.spent} (${storedTotals.count} settled, ${allRecords.size} total)  |  " +
+                "Showing ${filtered.size} (earned L\$${filteredTotals.earned}, spent L\$${filteredTotals.spent})."
     }
 
     private fun rebuildMute(entries: List<app.linkpoint.core.mute.MuteEntry>) {

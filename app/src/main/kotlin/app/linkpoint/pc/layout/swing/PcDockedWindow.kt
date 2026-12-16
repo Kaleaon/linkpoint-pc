@@ -610,7 +610,7 @@ class PcDockedSessionWindow(
         floating[id]?.let { handle ->
             if (handle is SwingDialogHandle) {
                 handle.dialog().contentPane.removeAll()
-                handle.dialog().contentPane.add(component, BorderLayout.CENTER)
+                handle.dialog().contentPane.add(wrapFloatingContent(component), BorderLayout.CENTER)
             }
             handle.visible = true
             return handle
@@ -622,12 +622,21 @@ class PcDockedSessionWindow(
         val handle = dialogFactory(owner, title)
         handle.setBoundsDp(rect.xDp, rect.yDp, rect.widthDp, rect.heightDp)
         if (handle is SwingDialogHandle) {
-            handle.dialog().contentPane.add(component, BorderLayout.CENTER)
+            handle.dialog().contentPane.add(wrapFloatingContent(component), BorderLayout.CENTER)
         }
         handle.visible = true
         floating[id] = handle
         return handle
     }
+
+    private fun wrapFloatingContent(component: JComponent): JComponent =
+        if (component is javax.swing.JScrollPane) component
+        else javax.swing.JScrollPane(component).apply {
+            border = javax.swing.BorderFactory.createEmptyBorder()
+            verticalScrollBarPolicy = javax.swing.JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
+            horizontalScrollBarPolicy = javax.swing.JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED
+            verticalScrollBar.unitIncrement = 16
+        }
 
     /** Close a floating dialog to HIDDEN (never disposes the panel —
      *  the handle stays in the map, hidden, for reopening). */
