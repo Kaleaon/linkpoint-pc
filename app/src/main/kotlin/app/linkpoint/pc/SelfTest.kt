@@ -16248,10 +16248,8 @@ object SelfTest {
                     return HttpResponse(200, ByteArray(0))
                 }
             }
-            val caching = PcCachingHttp(
-                fake,
-                PcDiskByteCache(java.io.File(dir4, "downloads"), 64L * 1024L * 1024L),
-            )
+            val diskCache = PcDiskByteCache(java.io.File(dir4, "downloads"), 64L * 1024L * 1024L)
+            val caching = PcCachingHttp(fake, diskCache)
             kotlinx.coroutines.runBlocking {
                 val tile = "https://map.secondlife.com/map-1-1000-1000-objects.jpg"
                 val first = caching.get(tile)
@@ -16275,6 +16273,33 @@ object SelfTest {
                 caching.get("https://sim.test/big-asset")
                 check("cache c75-4: 40 MiB body over the 32 MiB cap is never stored",
                     upstreamCalls == 9)
+                val capUuid = "https://sim.example.com:12043/cap/00000000-0000-0000-0000-000000000001"
+                caching.get(capUuid)
+                caching.get(capUuid)
+                check("cache c75-4: /cap/<uuid> GET bypasses cache and never writes to disk",
+                    upstreamCalls == 11 && diskCache.get(PcCachingHttp.CACHE_KEY_PREFIX + capUuid) == null)
+                val capsUuid = "https://sim.example.com:12043/caps/00000000-0000-0000-0000-000000000001"
+                caching.get(capsUuid)
+                caching.get(capsUuid)
+                check("cache c75-4: /caps/<uuid> GET bypasses cache and never writes to disk",
+                    upstreamCalls == 13 && diskCache.get(PcCachingHttp.CACHE_KEY_PREFIX + capsUuid) == null)
+                val authUrl = "https://asset.test/item-auth"
+                caching.get(authUrl, mapOf("Authorization" to "Bearer MARKER"))
+                caching.get(authUrl, mapOf("authorization" to "Bearer MARKER"))
+                check("cache c75-4: Authorization GET bypasses cache and never writes to disk",
+                    upstreamCalls == 15 && diskCache.get(PcCachingHttp.CACHE_KEY_PREFIX + authUrl) == null)
+                val proxyAuthUrl = "https://asset.test/item-proxy-auth"
+                caching.get(proxyAuthUrl, mapOf("Proxy-Authorization" to "Basic MARKER"))
+                caching.get(proxyAuthUrl, mapOf("proxy-authorization" to "Basic MARKER"))
+                check("cache c75-4: Proxy-Authorization GET bypasses cache and never writes to disk",
+                    upstreamCalls == 17 && diskCache.get(PcCachingHttp.CACHE_KEY_PREFIX + proxyAuthUrl) == null)
+                val cookieUrl = "https://asset.test/item-cookie"
+                caching.get(cookieUrl, mapOf("Cookie" to "sid=MARKER"))
+                caching.get(cookieUrl, mapOf("cookie" to "sid=MARKER"))
+                check("cache c75-4: Cookie GET bypasses cache and never writes to disk",
+                    upstreamCalls == 19 && diskCache.get(PcCachingHttp.CACHE_KEY_PREFIX + cookieUrl) == null)
+                check("cache c75-4: only the public map tile was written to PcDiskByteCache",
+                    diskCache.entryCount == 1)
             }
         } finally {
             dir4.deleteRecursively()
@@ -16305,9 +16330,19 @@ object SelfTest {
             "https://sim.test/voice/provision",
             "https://sim.test/voice/signal",
             "https://sim.test/voice/moderation",
+            "https://sim.example.com:12043/cap/00000000-0000-0000-0000-000000000001",
+            "https://sim.example.com:12043/caps/00000000-0000-0000-0000-000000000001",
+            "https://sim.example.com:12043/CAPS/00000000-0000-0000-0000-000000000001",
         )
         check("cache c75-6: bypass-list URLs are not cacheable",
             bypasses.all { !PcCachingHttp.isCacheableGet(it) })
+        check("cache c75-6: Authorization, Proxy-Authorization, and Cookie headers are never cacheable",
+            !PcCachingHttp.isCacheableGet("https://asset.test/item", mapOf("Authorization" to "Bearer MARKER")) &&
+                !PcCachingHttp.isCacheableGet("https://asset.test/item", mapOf("authorization" to "Bearer MARKER")) &&
+                !PcCachingHttp.isCacheableGet("https://asset.test/item", mapOf("Proxy-Authorization" to "Basic MARKER")) &&
+                !PcCachingHttp.isCacheableGet("https://asset.test/item", mapOf("proxy-authorization" to "Basic MARKER")) &&
+                !PcCachingHttp.isCacheableGet("https://asset.test/item", mapOf("Cookie" to "sid=MARKER")) &&
+                !PcCachingHttp.isCacheableGet("https://asset.test/item", mapOf("cookie" to "sid=MARKER")))
         check("cache c75-6: plain texture GET is cacheable, non-http(s) is not",
             PcCachingHttp.isCacheableGet("https://asset.test/texture") &&
                 !PcCachingHttp.isCacheableGet("ftp://asset.test/texture"))
