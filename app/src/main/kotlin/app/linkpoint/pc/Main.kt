@@ -347,7 +347,7 @@ class LoginWindow(
     // The start string the last login attempt sent ("last" / "home" /
     // "uri:Region&x&y&z") — persisted to config on a successful login.
     private var lastStart: String = "last"
-    private val statusLabel = JLabel(" ")
+    private val statusLabel = SwingSafeText.plainLabel(" ")
     // Mirror cycle 90 (PR #12 live regions): the login status line is
     // the login live region — polite for progress/validation, assertive
     // for failures that block progress (see startLogin).
@@ -1120,8 +1120,7 @@ class LoginWindow(
         tosLinkButton.isVisible = url.isNotBlank()
         tosFallbackLabel.isVisible = url.isBlank()
         if (url.isBlank()) {
-            tosFallbackLabel.text =
-                "<html>Before logging in, read the Terms of Service published by ${grid.label} on its website.</html>"
+            tosFallbackLabel.text = SwingSafeText.formatTosFallbackHtml(grid.label)
         }
     }
 
@@ -1338,6 +1337,7 @@ class LoginWindow(
         AppLog.info("login submitted (grid=${grid.key}, user=$username)")
         appScope.launch {
             try {
+                val storedMfaHash = PcMfaTokenStore.loadToken(grid.key, grid.loginUrl, username)
                 var mfaToken = ""
                 var attempts = 0
                 while (true) {
@@ -1348,7 +1348,7 @@ class LoginWindow(
                         password = String(passwordChars),
                         start = start,
                         mfaToken = mfaToken,
-                        mfaHash = if (mfaToken.isEmpty()) config.mfaHash else "",
+                        mfaHash = if (mfaToken.isEmpty()) storedMfaHash else "",
                         deviceId = config.deviceId,
                         platformVersion = platformVersion(),
                         // Mirror cycle 110 (TPV): the wire half is base-blocked —
@@ -1423,7 +1423,7 @@ class LoginWindow(
         val answer = arrayOfNulls<String>(1)
         val latch = java.util.concurrent.CountDownLatch(1)
         SwingUtilities.invokeLater {
-            answer[0] = JOptionPane.showInputDialog(
+            answer[0] = SwingSafeText.showPlainInputDialog(
                 frame, message, "Multi-factor authentication", JOptionPane.PLAIN_MESSAGE,
             )?.trim()?.ifEmpty { null }
             latch.countDown()
@@ -1446,9 +1446,13 @@ class LoginWindow(
             // Mirror cycle 74: persist the start location this login sent,
             // so the form reopens on the same choice next time.
             startLocation = lastStart,
-            mfaHash = result.mfaHash ?: config.mfaHash,
             textMode = textModeBox.isSelected,
         )
+        result.mfaHash?.trim()?.takeIf { it.isNotEmpty() }?.let { token ->
+            if (!PcMfaTokenStore.saveToken(grid.key, grid.loginUrl, username, token)) {
+                AppLog.info("mfa token store: failed to persist scoped MFA bypass token (grid=${grid.key})")
+            }
+        }
         config = config.copy(
             loginProfiles = upsertLoginProfile(
                 config.loginProfiles,
@@ -1527,7 +1531,7 @@ class SessionWindow(
         navigateCap = { session.capabilities.value["ObjectMediaNavigate"] },
     )
     private val headerLabel = JLabel("Connecting…")
-    private val statusLabel = JLabel(" ")
+    private val statusLabel = SwingSafeText.plainLabel(" ")
     private val refreshBalanceButton = JButton("Refresh L$")
     // L$ payments (mirror cycle 77): the tappable balance pill — opens
     // the L$ Balance & Payments dialog (live balance, sent payments,
@@ -3594,7 +3598,7 @@ class SessionWindow(
         // commonMain cache port (O-C75-BASE) — their rows are not faked
         // live here. The WinUI 3 Settings · 4030 Cache section
         // translates this section at M3.
-        val cacheSection = PcCacheSettingsSection(cacheManager) { msg -> statusLabel.text = msg }
+        val cacheSection = PcCacheSettingsSection(cacheManager, scope = appScope) { msg -> statusLabel.text = msg }
         val graphicsFirstRow = cacheSection.addRows(::srow, 146)
 
         // ---- Settings tab: graphics / render settings (design §6, mirror cycle 116) ---------------------
@@ -4021,7 +4025,7 @@ class SessionWindow(
             onTeleportHome = { session.teleportHome() },
         )
         val cachePanelComp = JPanel(java.awt.BorderLayout()).also { host ->
-            val section = PcCacheSettingsSection(cacheManager) { msg -> statusLabel.text = msg }
+            val section = PcCacheSettingsSection(cacheManager, scope = appScope) { msg -> statusLabel.text = msg }
             val rows = JPanel()
             rows.layout = javax.swing.BoxLayout(rows, javax.swing.BoxLayout.Y_AXIS)
             section.addRows({ _, comp -> rows.add(comp) }, 0)
@@ -4501,10 +4505,9 @@ class SessionWindow(
                     // place; Decline dismisses it without answering.
                 } else {
                     val visible = ScriptDialogs.visibleButtons(offer.buttons)
-                    val choice = JOptionPane.showOptionDialog(
+                    val choice = SwingSafeText.showPlainOptionDialog(
                         frame, offer.text, "Dialog from ${offer.fromName}",
-                        JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null,
-                        visible.toTypedArray(), null,
+                        visible, JOptionPane.PLAIN_MESSAGE,
                     )
                     if (choice >= 0) {
                         val wireIndex = ScriptDialogs.wireIndex(offer.buttons, choice)

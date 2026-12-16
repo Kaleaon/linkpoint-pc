@@ -27,6 +27,11 @@
 #include <windows.h>
 #include <jni.h>
 #include <stdint.h>
+#include <string.h>
+
+#ifndef LOAD_LIBRARY_SEARCH_SYSTEM32
+#define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
+#endif
 
 typedef DWORD (WINAPI *XInputGetState_t)(DWORD, void *);
 typedef DWORD (WINAPI *XInputSetState_t)(DWORD, void *);
@@ -58,7 +63,37 @@ static HMODULE g_xinput = NULL;
 static XInputGetState_t g_getState = NULL;
 static XInputSetState_t g_setState = NULL;
 
-/* Loads the newest XInput DLL present; once per process. */
+/* Loads an XInput DLL exclusively from System32 to prevent DLL search-order
+ * hijacking from the application or working directory. */
+static HMODULE load_system_xinput(const char *name) {
+    HMODULE mod = LoadLibraryExA(name, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (mod != NULL) {
+        return mod;
+    }
+    if (GetLastError() != ERROR_INVALID_PARAMETER) {
+        return NULL;
+    }
+    /* Fallback for unpatched legacy Windows hosts without KB2533623 where
+     * LOAD_LIBRARY_SEARCH_SYSTEM32 is rejected with ERROR_INVALID_PARAMETER. */
+    char fullPath[MAX_PATH];
+    UINT sysLen = GetSystemDirectoryA(fullPath, (UINT)sizeof(fullPath));
+    if (sysLen == 0 || sysLen >= (UINT)sizeof(fullPath)) {
+        return NULL;
+    }
+    size_t nameLen = strlen(name);
+    int needsSep = (fullPath[sysLen - 1] != '\\' && fullPath[sysLen - 1] != '/');
+    size_t totalLen = (size_t)sysLen + (size_t)needsSep + nameLen;
+    if (totalLen >= sizeof(fullPath)) {
+        return NULL;
+    }
+    if (needsSep) {
+        fullPath[sysLen++] = '\\';
+    }
+    memcpy(fullPath + sysLen, name, nameLen + 1);
+    return LoadLibraryExA(fullPath, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+}
+
+/* Loads the newest XInput DLL present from System32; once per process. */
 static int ensure_xinput(void) {
     static int tried = 0;
     if (tried) return g_getState != NULL;
@@ -67,7 +102,7 @@ static int ensure_xinput(void) {
         "xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll", NULL
     };
     for (int i = 0; names[i] != NULL; i++) {
-        g_xinput = LoadLibraryA(names[i]);
+        g_xinput = load_system_xinput(names[i]);
         if (g_xinput == NULL) continue;
         g_getState = (XInputGetState_t)(void *)GetProcAddress(g_xinput, "XInputGetState");
         g_setState = (XInputSetState_t)(void *)GetProcAddress(g_xinput, "XInputSetState");
