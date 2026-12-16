@@ -13,6 +13,7 @@ import java.awt.Component
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.event.ActionEvent
+import java.awt.event.HierarchyEvent
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
@@ -31,6 +32,7 @@ import javax.swing.JTree
 import javax.swing.KeyStroke
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
+import javax.swing.Timer
 import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
 import javax.swing.tree.DefaultMutableTreeNode
@@ -268,6 +270,8 @@ enum class PcInventoryFilterTab(val label: String) {
     OTHER("Other"),
 }
 
+private val KNOWN_TAB_ASSET_TYPES: Set<Int> = setOf(0, 57, 6, 49, 5, 13, 1, 20, 21, 10)
+
 /** True when [item] belongs to [tab]'s family (ALL always true; FAVOURITES handled by [filterInventoryTreeByTab]). */
 fun inventoryItemMatchesTab(item: InventoryItem, tab: PcInventoryFilterTab): Boolean = when (tab) {
     PcInventoryFilterTab.ALL, PcInventoryFilterTab.FAVOURITES -> true
@@ -276,7 +280,7 @@ fun inventoryItemMatchesTab(item: InventoryItem, tab: PcInventoryFilterTab): Boo
     PcInventoryFilterTab.WEARABLES -> item.assetType == 5 || item.assetType == 13
     PcInventoryFilterTab.MEDIA -> item.assetType == 1 || item.assetType == 20 || item.assetType == 21
     PcInventoryFilterTab.SCRIPTS -> item.assetType == 10
-    PcInventoryFilterTab.OTHER -> item.assetType !in setOf(0, 57, 6, 49, 5, 13, 1, 20, 21, 10)
+    PcInventoryFilterTab.OTHER -> item.assetType !in KNOWN_TAB_ASSET_TYPES
 }
 
 /** Keep only items matching [tab] (and, for FAVOURITES, only [favouriteIds]); folders survive only on a kept item's path. */
@@ -290,6 +294,37 @@ fun filterInventoryTreeByTab(
         inventoryItemMatchesTab(item, tab) && (tab != PcInventoryFilterTab.FAVOURITES || item.id in favouriteIds)
     fun filterNode(node: InventoryTreeNode): InventoryTreeNode? {
         val keptItems = node.items.filter { keep(it) }
+        val keptChildren = node.children.mapNotNull { filterNode(it) }
+        if (keptItems.isEmpty() && keptChildren.isEmpty()) return null
+        return InventoryTreeNode(node.folder, keptChildren, keptItems)
+    }
+    return roots.mapNotNull { filterNode(it) }
+}
+
+/**
+ * Single-pass combined filter matching
+ * `filterInventoryTreeByTab(filterInventoryTree(roots, query), tab, favouriteIds)`
+ * while allocating at most one filtered tree and fast-pathing blank queries on [PcInventoryFilterTab.ALL].
+ */
+fun filterInventoryTree(
+    roots: List<InventoryTreeNode>,
+    query: String,
+    tab: PcInventoryFilterTab,
+    favouriteIds: Set<Uuid>,
+): List<InventoryTreeNode> {
+    val needle = query.trim()
+    if (needle.isEmpty() && tab == PcInventoryFilterTab.ALL) return roots
+    if (needle.isEmpty()) return filterInventoryTreeByTab(roots, tab, favouriteIds)
+    if (tab == PcInventoryFilterTab.ALL) return filterInventoryTree(roots, needle)
+    fun keepTab(item: InventoryItem): Boolean =
+        inventoryItemMatchesTab(item, tab) && (tab != PcInventoryFilterTab.FAVOURITES || item.id in favouriteIds)
+    fun filterNode(node: InventoryTreeNode): InventoryTreeNode? {
+        val folderMatches = node.folder.name.contains(needle, ignoreCase = true)
+        val keptItems = if (folderMatches) {
+            node.items.filter { keepTab(it) }
+        } else {
+            node.items.filter { keepTab(it) && it.name.contains(needle, ignoreCase = true) }
+        }
         val keptChildren = node.children.mapNotNull { filterNode(it) }
         if (keptItems.isEmpty() && keptChildren.isEmpty()) return null
         return InventoryTreeNode(node.folder, keptChildren, keptItems)
@@ -387,13 +422,21 @@ class InventoryPanel(
     }
 
     private var currentState: InventoryState = session.inventory.value
+    private var cachedTreeState: InventoryState? = null
+    private var cachedBaseTree: List<InventoryTreeNode> = emptyList()
     private var filterTab: PcInventoryFilterTab = PcInventoryFilterTab.ALL
     private var favouriteIds: Set<Uuid> = PcInventoryFavourites.load()
     private val favouriteButton = JButton("★ Favourite")
     private var displayedItemsByFolder: Map<Uuid, List<InventoryItem>> = emptyMap()
     private var selectedFolderId: Uuid? = null
     private var rebuildingTree = false
+    private var treeDirty = false
+    @Volatile
+    private var stopped = false
     private val inFlightFetches = HashSet<Uuid>()
+
+    private val filterDebounceTimer = Timer(150) { rebuildTreeOrDefer() }.apply { isRepeats = false }
+    private val stateCoalesceTimer = Timer(75) { rebuildTreeOrDefer() }.apply { isRepeats = false }
 
     init {
         val filterRow = JPanel(BorderLayout(6, 0))
@@ -516,7 +559,9 @@ class InventoryPanel(
                 isSelected = tab == PcInventoryFilterTab.ALL
                 addActionListener {
                     filterTab = tab
-                    rebuildTree()
+                    filterDebounceTimer.stop()
+                    stateCoalesceTimer.stop()
+                    rebuildTreeOrDefer()
                 }
             }
             tabGroup.add(toggle)
@@ -530,6 +575,13 @@ class InventoryPanel(
         add(south, BorderLayout.SOUTH)
 
         wireControls()
+        addHierarchyListener { e ->
+            if ((e.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong()) != 0L && isShowing && treeDirty && !stopped) {
+                filterDebounceTimer.stop()
+                stateCoalesceTimer.stop()
+                rebuildTree()
+            }
+        }
         applyState(currentState)
         collectInventory()
         // Mirror cycle 342: the unpack banner follows the host state
@@ -541,12 +593,15 @@ class InventoryPanel(
 
     private fun wireControls() {
         filterField.document.addDocumentListener(object : DocumentListener {
-            override fun insertUpdate(e: DocumentEvent) = rebuildTree()
-            override fun removeUpdate(e: DocumentEvent) = rebuildTree()
-            override fun changedUpdate(e: DocumentEvent) = rebuildTree()
+            override fun insertUpdate(e: DocumentEvent) = scheduleFilterRebuild()
+            override fun removeUpdate(e: DocumentEvent) = scheduleFilterRebuild()
+            override fun changedUpdate(e: DocumentEvent) = scheduleFilterRebuild()
         })
         clearFilterButton.addActionListener {
             filterField.text = ""
+            filterDebounceTimer.stop()
+            stateCoalesceTimer.stop()
+            rebuildTreeOrDefer()
             filterField.requestFocusInWindow()
         }
         fetchFolderButton.addActionListener {
@@ -589,7 +644,38 @@ class InventoryPanel(
     }
 
     private fun applyState(state: InventoryState) {
+        if (stopped) return
         currentState = state
+        scheduleStateRebuild()
+    }
+
+    private fun baseTree(): List<InventoryTreeNode> {
+        val state = currentState
+        if (cachedTreeState !== state) {
+            cachedBaseTree = buildInventoryTree(state)
+            cachedTreeState = state
+        }
+        return cachedBaseTree
+    }
+
+    private fun scheduleFilterRebuild() {
+        if (stopped) return
+        treeDirty = true
+        if (isShowing) filterDebounceTimer.restart()
+    }
+
+    private fun scheduleStateRebuild() {
+        if (stopped) return
+        treeDirty = true
+        if (isShowing) stateCoalesceTimer.restart()
+    }
+
+    private fun rebuildTreeOrDefer() {
+        if (stopped) return
+        if (!isShowing) {
+            treeDirty = true
+            return
+        }
         rebuildTree()
     }
 
@@ -604,6 +690,9 @@ class InventoryPanel(
     }
 
     private fun rebuildTree() {
+        filterDebounceTimer.stop()
+        stateCoalesceTimer.stop()
+        treeDirty = false
         val expandedIds = HashSet<Uuid>()
         for (row in 0 until folderTree.rowCount) {
             if (folderTree.isExpanded(row)) {
@@ -613,10 +702,7 @@ class InventoryPanel(
             }
         }
         val query = filterField.text
-        val filteredRoots = filterInventoryTreeByTab(
-            filterInventoryTree(buildInventoryTree(currentState), query),
-            filterTab, favouriteIds,
-        )
+        val filteredRoots = filterInventoryTree(baseTree(), query, filterTab, favouriteIds)
         val itemsIndex = HashMap<Uuid, List<InventoryItem>>()
         val nodeMap = HashMap<Uuid, DefaultMutableTreeNode>()
 
@@ -644,7 +730,6 @@ class InventoryPanel(
         rebuildingTree = true
         try {
             treeModel.setRoot(swingRoot)
-            treeModel.reload()
             val filtering = query.isNotBlank()
             if (filtering) {
                 for (node in nodeMap.values) {
@@ -894,7 +979,7 @@ class InventoryPanel(
     }
 
     private fun pickDestinationFolder(title: String, prompt: String, excludeFolderId: Uuid? = null): FolderChoice? {
-        val allChoices = flattenFolderChoices(buildInventoryTree(currentState))
+        val allChoices = flattenFolderChoices(baseTree())
         val choices = if (excludeFolderId != null) {
             allChoices.filterNot { isFolderDescendantOrSelf(currentState.folders, excludeFolderId, it.id) }
         } else {
@@ -1008,8 +1093,11 @@ class InventoryPanel(
         onStatus(message)
     }
 
-    /** Cancel background coroutines when the session window closes or logs out. */
+    /** Cancel background coroutines and timers when the session window closes or logs out. */
     fun stop() {
+        stopped = true
+        filterDebounceTimer.stop()
+        stateCoalesceTimer.stop()
         panelScope.cancel()
     }
 }
