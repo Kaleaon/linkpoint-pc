@@ -222,6 +222,7 @@ object AppDataMigration {
     private val EXACT_USER_STATE_DIRS: Set<String> = setOf(
         "bug-reports",
         "chat_logs",
+        "transaction_logs",
         "cache",
     )
 
