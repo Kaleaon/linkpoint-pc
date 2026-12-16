@@ -9838,6 +9838,7 @@ object SelfTest {
         runMediaPlaybackChecks()
         runBugReportChecks()
         runMirrorCycle453XmlChecks()
+        runSwingSafeTextChecks()
         runPersistenceChecks()
 
         println("================================")
@@ -24250,5 +24251,112 @@ object SelfTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    /** Plain-text Swing dialog and label helpers: verify that untrusted remote
+     *  strings (script dialog messages/buttons, MFA prompts, login status
+     *  lines) never trigger BasicHTML rendering or outbound requests, while
+     *  preserving exact raw strings, button order, focus, wireIndex mapping,
+     *  and intentional static HTML labels. */
+    private fun runSwingSafeTextChecks() {
+        val htmlPayload = "<html><b>MARKER</b></html>"
+
+        // 1. Plain-text JLabel (e.g. LoginWindow.statusLabel).
+        val label = SwingSafeText.plainLabel(htmlPayload)
+        check("swing-safe: plainLabel sets html.disable=true, leaves BasicHTML null, and keeps literal text",
+            label.getClientProperty(SwingSafeText.HTML_DISABLE_KEY) == true &&
+                label.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) == null &&
+                label.text == htmlPayload)
+
+        // Updating text later (simulating LoginFailure.message flowing to statusLabel).
+        val statusLabel = SwingSafeText.plainLabel(" ")
+        statusLabel.text = htmlPayload
+        check("swing-safe: updating plainLabel.text with HTML keeps BasicHTML null and literal text",
+            statusLabel.getClientProperty(SwingSafeText.HTML_DISABLE_KEY) == true &&
+                statusLabel.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) == null &&
+                statusLabel.text == htmlPayload)
+
+        // 2. Plain-text JButton (e.g. script dialog option buttons).
+        val button = SwingSafeText.plainButton(htmlPayload)
+        check("swing-safe: plainButton sets html.disable=true, leaves BasicHTML null, and keeps raw label",
+            button.getClientProperty(SwingSafeText.HTML_DISABLE_KEY) == true &&
+                button.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) == null &&
+                button.text == htmlPayload)
+
+        // 3. Plain-text JTextArea (e.g. MFA prompt and script dialog message body).
+        val area = SwingSafeText.plainMessageArea(htmlPayload)
+        check("swing-safe: plainMessageArea is non-editable, word-wrapped, keeps literal text, and has no BasicHTML view",
+            !area.isEditable && area.lineWrap && area.wrapStyleWord &&
+                area.text == htmlPayload &&
+                area.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) == null)
+
+        // 4. Plain-text option pane for script dialogs: ordering, focus, click -> index, wireIndex mapping.
+        val rawButtons = listOf("<html><b>FIRST</b></html>", ScriptDialogs.TEXT_BOX_MARKER, htmlPayload, "Cancel")
+        val visible = ScriptDialogs.visibleButtons(rawButtons)
+        val optionPane = SwingSafeText.createPlainOptionPane(htmlPayload, visible)
+        val allButtonsSafe = optionPane.buttons.size == visible.size &&
+            optionPane.buttons.indices.all { i ->
+                val b = optionPane.buttons[i]
+                b.text == visible[i] &&
+                    b.getClientProperty(SwingSafeText.HTML_DISABLE_KEY) == true &&
+                    b.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) == null
+            }
+        check("swing-safe: createPlainOptionPane builds plain message + safe buttons in exact order with first-button focus",
+            optionPane.pane.message === optionPane.messageArea &&
+                optionPane.messageArea.text == htmlPayload &&
+                allButtonsSafe &&
+                optionPane.pane.initialValue === optionPane.buttons.first())
+
+        optionPane.buttons[1].doClick()
+        val chosenIndex = optionPane.pane.value as? Int ?: -1
+        val wireIndex = ScriptDialogs.wireIndex(rawButtons, chosenIndex)
+        check("swing-safe: clicking option button selects its visible index and preserves ScriptDialogs.wireIndex and raw text",
+            chosenIndex == 1 && wireIndex == 2 && rawButtons[wireIndex] == htmlPayload)
+
+        // 5. Zero outbound HTTP requests when displaying <html><img src=...></html>.
+        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())
+        val requested = java.util.concurrent.atomic.AtomicBoolean(false)
+        val acceptThread = Thread {
+            try {
+                server.soTimeout = 300
+                server.accept().use { requested.set(true) }
+            } catch (_: java.net.SocketTimeoutException) {
+                // Expected: no outbound connection was attempted.
+            } catch (_: java.io.IOException) {
+                // Closed after check.
+            }
+        }
+        acceptThread.isDaemon = true
+        acceptThread.start()
+        try {
+            val imgPayload = "<html><img src=\"http://127.0.0.1:${server.localPort}/probe\">MARKER</html>"
+            val imgLabel = SwingSafeText.plainLabel(imgPayload)
+            val imgButton = SwingSafeText.plainButton(imgPayload)
+            val imgPane = SwingSafeText.createPlainOptionPane(imgPayload, listOf(imgPayload))
+            // Force preferredSize computation to ensure no lazy image load happens during layout.
+            imgLabel.preferredSize
+            imgButton.preferredSize
+            imgPane.messageArea.preferredSize
+            acceptThread.join(400)
+            check("swing-safe: zero outbound HTTP requests emitted for <img> HTML payloads",
+                !requested.get() &&
+                    imgLabel.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) == null &&
+                    imgButton.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) == null)
+        } finally {
+            runCatching { server.close() }
+        }
+
+        // 6. ToS fallback HTML escapes grid.label with quotes.
+        val escapedTos = SwingSafeText.formatTosFallbackHtml("""Evil <img src="http://x"> & 'Grid'""")
+        check("swing-safe: formatTosFallbackHtml XML-escapes grid.label including quotes",
+            escapedTos.startsWith("<html>") && escapedTos.endsWith("</html>") &&
+                !escapedTos.contains("<img") &&
+                escapedTos.contains("&lt;img src=&quot;http://x&quot;&gt; &amp; &apos;Grid&apos;"))
+
+        // 7. Intentional static HTML labels (e.g. TPV disclosure) still render HTML.
+        val staticHtmlLabel = JLabel("<html>${TpvCompliance.NOT_AFFILIATED_DISCLOSURE}</html>")
+        check("swing-safe: intentional static HTML disclosure label still instantiates BasicHTML",
+            staticHtmlLabel.getClientProperty(SwingSafeText.HTML_DISABLE_KEY) == null &&
+                staticHtmlLabel.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) != null)
     }
 }
