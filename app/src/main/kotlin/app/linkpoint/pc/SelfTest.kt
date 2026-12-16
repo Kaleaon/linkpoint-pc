@@ -24355,9 +24355,77 @@ object SelfTest {
             check("persist: AppConfig round-trip keeps the device id, user name and volume",
                 reloaded.deviceId == "device-id-under-test" &&
                     reloaded.username == "Tester Resident" && reloaded.soundVolume == 35)
+            val cachedHit = AppConfig.load(settings)
+            val normalizedHit = AppConfig.load(File(dir, "./linkpoint-pc.properties"))
+            check("persist: AppConfig.load caches unchanged reads across equivalent paths",
+                cachedHit === reloaded && normalizedHit === reloaded)
+            val updated = AppConfig(
+                deviceId = "device-id-under-test",
+                username = "Updated Resident",
+                soundVolume = 42,
+                maxAvatarComplexity = 999_999,
+            )
+            check("persist: AppConfig.save invalidates cache and preserves clamped round-trip",
+                updated.save(settings) && run {
+                    val afterSave = AppConfig.load(settings)
+                    afterSave !== reloaded &&
+                        afterSave.username == "Updated Resident" &&
+                        afterSave.soundVolume == 42 &&
+                        afterSave.maxAvatarComplexity == 350_000
+                })
+            settings.writeText("username=External Edit\nsoundVolume=17\n")
+            val externallyEdited = AppConfig.load(settings)
+            check("persist: direct writeText invalidates the AppConfig cache",
+                externallyEdited.username == "External Edit" && externallyEdited.soundVolume == 17)
             settings.writeText("")
             check("persist: an emptied settings file loads as defaults instead of throwing",
                 AppConfig.load(settings).soundVolume == AppConfig().soundVolume)
+            check("persist: deleting settings clears cache and returns defaults",
+                settings.delete() && run {
+                    val afterDelete = AppConfig.load(settings)
+                    val secondMissing = AppConfig.load(settings)
+                    afterDelete.username.isEmpty() &&
+                        afterDelete.soundVolume == AppConfig().soundVolume &&
+                        afterDelete !== secondMissing
+                })
+
+            // Benchmark: repeated cached AppConfig.load calls vs uncached parsing.
+            val benchConfig = AppConfig(
+                deviceId = "bench-device-id",
+                username = "Benchmark Resident",
+                soundVolume = 65,
+                drawDistance = 256,
+                maxAvatarComplexity = 180_000,
+                loginProfiles = (0 until 4).map { i ->
+                    PcLoginProfile("Resident$i", "agni", "", "last", 1_700_000_000_000L + i)
+                },
+                tosAcceptedGrids = setOf("agni", "aditi"),
+            )
+            check("persist: cached AppConfig.load outperforms uncached parsing on a populated file",
+                benchConfig.save(settings) && run {
+                    val parseUncached: () -> AppConfig = {
+                        val p = java.util.Properties()
+                        settings.inputStream().use { p.load(it) }
+                        AppConfig.fromProperties(p)
+                    }
+                    // Warm up both paths before timing.
+                    repeat(50) {
+                        parseUncached()
+                        AppConfig.load(settings)
+                    }
+                    val iterations = 1_000
+                    val uncachedStart = System.nanoTime()
+                    var uncachedLast = AppConfig()
+                    repeat(iterations) { uncachedLast = parseUncached() }
+                    val uncachedNs = System.nanoTime() - uncachedStart
+
+                    val cachedStart = System.nanoTime()
+                    var cachedLast = AppConfig()
+                    repeat(iterations) { cachedLast = AppConfig.load(settings) }
+                    val cachedNs = System.nanoTime() - cachedStart
+
+                    cachedLast == uncachedLast && cachedNs < uncachedNs
+                })
 
             // Log rotation: one bounded window plus a single backup.
             val savedFile = AppLog.file
