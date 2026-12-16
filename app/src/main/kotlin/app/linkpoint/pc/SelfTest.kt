@@ -10307,6 +10307,7 @@ object SelfTest {
         runMirrorCycle453XmlChecks()
         runSwingSafeTextChecks()
         runPersistenceChecks()
+        runPrimMeshCacheChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -25487,6 +25488,111 @@ object SelfTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    /** Bounded LRU prim-mesh cache regression checks and 10-frame two-pass
+     *  JVM benchmark (replaces the old 512-entry clear-all primCache). */
+    private fun runPrimMeshCacheChecks() {
+        check("prim cache: default capacity is 3072 and exceeds MAX_DRAWN_OBJECTS",
+            PrimMeshCache.DEFAULT_CAPACITY == 3072 &&
+                PrimMeshCache.DEFAULT_CAPACITY > PcRenderOptimization.MAX_DRAWN_OBJECTS)
+
+        // 1. Two passes (opaque + transparent) of 2,500 unique PrimParams must
+        //    build each shape once and trigger zero evictions at default capacity.
+        val maxDrawn = PcRenderOptimization.MAX_DRAWN_OBJECTS
+        val shapes2500 = List(maxDrawn) { i ->
+            PrimParams(
+                twist = (i % 250) * 0.004f,
+                taperX = (i / 250) * 0.05f,
+            )
+        }
+        val evicted2500 = ArrayList<Int>()
+        val cache2500 = PrimMeshCache<Int> { evicted2500 += it }
+        var builds2500 = 0
+        for (pass in 0 until 2) {
+            for (params in shapes2500) {
+                cache2500.getOrPut(params) { ++builds2500 }
+            }
+        }
+        check("prim cache: two passes of 2,500 unique PrimParams build once each with zero evictions",
+            builds2500 == maxDrawn && cache2500.size == maxDrawn && evicted2500.isEmpty())
+
+        // 2. Single-entry LRU eviction with onEvict and access-order promotion.
+        val a = PrimParams(twist = 0.1f)
+        val b = PrimParams(twist = 0.2f)
+        val c = PrimParams(twist = 0.3f)
+        val d = PrimParams(twist = 0.4f)
+        val e = PrimParams(twist = 0.5f)
+        val evictedLru = ArrayList<Int>()
+        val lru = PrimMeshCache<Int>(maxEntries = 3) { evictedLru += it }
+        lru[a] = 1
+        lru[b] = 2
+        lru[c] = 3
+        // Touch 'a' so it becomes most-recently-used; 'b' is now the eldest.
+        val hitA = lru[a]
+        lru[d] = 4
+        check("prim cache: inserting past capacity evicts only the single LRU entry via onEvict",
+            hitA == 1 && lru.size == 3 && evictedLru == listOf(2) &&
+                lru[b] == null && lru[a] == 1 && lru[c] == 3 && lru[d] == 4)
+        // After reading a, c, d in that order, 'a' is now eldest.
+        lru[e] = 5
+        check("prim cache: subsequent eviction drops only the new LRU entry",
+            lru.size == 3 && evictedLru == listOf(2, 1) &&
+                lru[a] == null && lru[c] == 3 && lru[d] == 4 && lru[e] == 5)
+
+        // 3. Silent clear() drops all entries without invoking onEvict (context rebuild).
+        val evictedBeforeClear = evictedLru.size
+        lru.clear()
+        check("prim cache: silent clear() empties the cache without calling onEvict",
+            lru.size == 0 && lru[c] == null && lru[d] == null && lru[e] == null &&
+                evictedLru.size == evictedBeforeClear)
+
+        // 4. destroy() invokes onEvict for all live entries and empties the cache.
+        val destroyed = ArrayList<Int>()
+        val destroyCache = PrimMeshCache<Int>(maxEntries = 4) { destroyed += it }
+        destroyCache[a] = 10
+        destroyCache[b] = 20
+        destroyCache.destroy()
+        check("prim cache: destroy() frees all live entries via onEvict",
+            destroyCache.size == 0 && destroyed == listOf(10, 20))
+
+        // 5. JVM benchmark: 10 two-pass frames of 1,000 unique PrimParams.
+        val benchCount = PcRenderOptimization.DEFAULT_DRAWN_OBJECTS
+        val benchFrames = 10
+        val benchParams = List(benchCount) { i ->
+            PrimParams(
+                twist = (i % 100) * 0.01f,
+                profileHollow = (i / 100) * 0.05f,
+            )
+        }
+        var benchBuilds = 0
+        var benchAllocated = 0
+        var benchFreed = 0
+        val benchCache = PrimMeshCache<Int> { freedFaces -> benchFreed += freedFaces }
+        val startNs = System.nanoTime()
+        for (frame in 0 until benchFrames) {
+            for (pass in 0 until 2) {
+                for (params in benchParams) {
+                    benchCache.getOrPut(params) {
+                        benchBuilds++
+                        val mesh = PrimVolume.build(params, 16)
+                        val faceCount = mesh.faces.size
+                        benchAllocated += faceCount
+                        faceCount
+                    }
+                }
+            }
+        }
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+        benchCache.destroy()
+        val leakedEntries = benchAllocated - benchFreed
+        println(
+            "  [BENCH] PrimMeshCache 10x2-pass x $benchCount prims: " +
+                "builds=$benchBuilds allocatedFaces=$benchAllocated freedFaces=$benchFreed " +
+                "leaked=$leakedEntries elapsed=${"%.1f".format(elapsedMs)}ms",
+        )
+        check("prim cache benchmark: 10 two-pass frames of 1,000 prims build each shape once with zero leaked entries",
+            benchBuilds == benchCount && benchAllocated > 0 && leakedEntries == 0)
     }
 
     /** Plain-text Swing dialog and label helpers: verify that untrusted remote
