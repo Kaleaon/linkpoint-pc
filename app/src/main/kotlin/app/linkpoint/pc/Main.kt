@@ -3497,7 +3497,7 @@ class SessionWindow(
         // commonMain cache port (O-C75-BASE) — their rows are not faked
         // live here. The WinUI 3 Settings · 4030 Cache section
         // translates this section at M3.
-        val cacheSection = PcCacheSettingsSection(cacheManager) { msg -> statusLabel.text = msg }
+        val cacheSection = PcCacheSettingsSection(cacheManager, scope = appScope) { msg -> statusLabel.text = msg }
         val graphicsFirstRow = cacheSection.addRows(::srow, 146)
 
         // ---- Settings tab: graphics / render settings (design §6, mirror cycle 116) ---------------------
@@ -3924,7 +3924,7 @@ class SessionWindow(
             onTeleportHome = { session.teleportHome() },
         )
         val cachePanelComp = JPanel(java.awt.BorderLayout()).also { host ->
-            val section = PcCacheSettingsSection(cacheManager) { msg -> statusLabel.text = msg }
+            val section = PcCacheSettingsSection(cacheManager, scope = appScope) { msg -> statusLabel.text = msg }
             val rows = JPanel()
             rows.layout = javax.swing.BoxLayout(rows, javax.swing.BoxLayout.Y_AXIS)
             section.addRows({ _, comp -> rows.add(comp) }, 0)
