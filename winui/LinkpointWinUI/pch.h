@@ -26,3 +26,9 @@
 #include <winrt/Microsoft.UI.Xaml.Shapes.h>
 #include <winrt/Microsoft.UI.Dispatching.h>
 #include <winrt/Windows.UI.Core.h>
+
+// Undefine legacy 16-bit <minwindef.h> pointer-modifier macros (`#define near`,
+// `#define far`) pulled in by <windows.h>; they expand to empty tokens and
+// break C++ identifiers (e.g., local `near` helpers in policy headers).
+#undef near
+#undef far
