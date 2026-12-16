@@ -204,9 +204,13 @@ import app.linkpoint.base.Uuid
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.acos
@@ -15768,6 +15772,136 @@ object SelfTest {
         check("cache c75-6: plain texture GET is cacheable, non-http(s) is not",
             PcCachingHttp.isCacheableGet("https://asset.test/texture") &&
                 !PcCachingHttp.isCacheableGet("ftp://asset.test/texture"))
+
+        // c75-7 Concurrency regression: 8 concurrent 4 MiB PcCachingHttp.get calls
+        // must not block reads or statsSnapshot() behind active disk writes.
+        val dir7 = java.nio.file.Files.createTempDirectory("pc-cache-c75-7").toFile()
+        try {
+            val cache7 = PcDiskByteCache(java.io.File(dir7, "downloads"), 128L * 1024L * 1024L)
+            val preseededUrl = "https://asset.test/preseeded"
+            val preseededBody = ByteArray(64 * 1024) { 0x5A }
+            cache7.put(PcCachingHttp.CACHE_KEY_PREFIX + preseededUrl, preseededBody)
+            val payloadSize = 4 * 1024 * 1024
+            val payloads = (0 until 8).map { idx ->
+                ByteArray(payloadSize) { pos -> ((idx * 31 + pos) and 0xFF).toByte() }
+            }
+            val fake7 = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+                    val idx = url.substringAfterLast("-").toInt()
+                    return HttpResponse(200, payloads[idx])
+                }
+
+                override suspend fun post(
+                    url: String, body: ByteArray, contentType: String,
+                    headers: Map<String, String>, timeoutMs: Int,
+                ): HttpResponse = HttpResponse(200, ByteArray(0))
+            }
+            val caching7 = PcCachingHttp(fake7, cache7)
+            val stopProbe = java.util.concurrent.atomic.AtomicBoolean(false)
+            val snapshotLatenciesUs = java.util.Collections.synchronizedList(mutableListOf<Long>())
+            var readHitOk = true
+            val probeThread = Thread {
+                while (!stopProbe.get()) {
+                    val t0 = System.nanoTime()
+                    cache7.statsSnapshot()
+                    snapshotLatenciesUs.add((System.nanoTime() - t0) / 1_000L)
+                    val got = cache7.get(PcCachingHttp.CACHE_KEY_PREFIX + preseededUrl)
+                    if (got == null || got.size != preseededBody.size) readHitOk = false
+                    Thread.sleep(1)
+                }
+            }
+            probeThread.start()
+            val resultsOk = kotlinx.coroutines.runBlocking {
+                val responses = (0 until 8).map { idx ->
+                    async(Dispatchers.Default) {
+                        idx to caching7.get("https://asset.test/concurrent-$idx")
+                    }
+                }.awaitAll()
+                responses.all { (idx, resp) ->
+                    resp.ok && resp.body.size == payloadSize &&
+                        resp.body[0] == payloads[idx][0] &&
+                        resp.body[payloadSize - 1] == payloads[idx][payloadSize - 1]
+                }
+            }
+            stopProbe.set(true)
+            probeThread.join()
+            val sortedUs = snapshotLatenciesUs.sorted()
+            val p95Ms = if (sortedUs.isEmpty()) 0.0 else sortedUs[((sortedUs.size - 1) * 0.95).toInt()] / 1000.0
+            val finalStats = cache7.statsSnapshot()
+            check("cache c75-7: 8 concurrent 4 MiB PcCachingHttp.get calls succeed without stalling statsSnapshot() (p95=${"%.2f".format(p95Ms)} ms)",
+                resultsOk && readHitOk && finalStats.entryCount == 9 && p95Ms < 10.0)
+        } finally {
+            dir7.deleteRecursively()
+        }
+
+        // c75-8 Dispatcher verification: PcCachingHttp.get runs cache.get and cache.put
+        // on the injected ioDispatcher, not on the caller's Dispatchers.Default thread.
+        val dir8 = java.nio.file.Files.createTempDirectory("pc-cache-c75-8").toFile()
+        val ioExec8 = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "pc-cache-io-verify").apply { isDaemon = true }
+        }
+        try {
+            val ioDispatcher8 = ioExec8.asCoroutineDispatcher()
+            val cache8 = PcDiskByteCache(java.io.File(dir8, "downloads"), 16L * 1024L * 1024L)
+            val getThreads = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val putThreads = java.util.Collections.synchronizedList(mutableListOf<String>())
+            cache8.pendingReader = {
+                getThreads.add(Thread.currentThread().name)
+                null
+            }
+            cache8.onBytesWritten = {
+                putThreads.add(Thread.currentThread().name)
+            }
+            val fake8 = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    HttpResponse(200, "dispatcher-body".encodeToByteArray())
+
+                override suspend fun post(
+                    url: String, body: ByteArray, contentType: String,
+                    headers: Map<String, String>, timeoutMs: Int,
+                ): HttpResponse = HttpResponse(200, ByteArray(0))
+            }
+            val caching8 = PcCachingHttp(fake8, cache8, ioDispatcher = ioDispatcher8)
+            var callerThread = ""
+            kotlinx.coroutines.runBlocking {
+                withContext(Dispatchers.Default) {
+                    callerThread = Thread.currentThread().name
+                    caching8.get("https://asset.test/dispatch-check")
+                    caching8.get("https://asset.test/dispatch-check")
+                }
+            }
+            check("cache c75-8: PcCachingHttp runs cache.get and cache.put on injected ioDispatcher, not caller's Default thread",
+                callerThread != "pc-cache-io-verify" &&
+                    getThreads.size == 2 && getThreads.all { it == "pc-cache-io-verify" } &&
+                    putThreads.size == 1 && putThreads.all { it == "pc-cache-io-verify" })
+        } finally {
+            ioExec8.shutdownNow()
+            dir8.deleteRecursively()
+        }
+
+        // c75-9 Stray .tmp cleanup on startup + concurrent same-key writes never corrupt .dat.
+        val dir9 = java.nio.file.Files.createTempDirectory("pc-cache-c75-9").toFile()
+        try {
+            val strayTmp = java.io.File(dir9, "deadbeef.00000000-0000-0000-0000-000000000000.tmp")
+            strayTmp.writeBytes(byteArrayOf(1, 2, 3))
+            val cache9 = PcDiskByteCache(dir9, 16L * 1024L * 1024L)
+            val strayCleaned = !strayTmp.exists()
+            val sameKeyPayloads = (1..4).map { v -> ByteArray(256 * 1024) { v.toByte() } }
+            kotlinx.coroutines.runBlocking {
+                sameKeyPayloads.map { data ->
+                    async(Dispatchers.IO) {
+                        cache9.put("shared-key", data)
+                    }
+                }.awaitAll()
+            }
+            val finalBytes = cache9.get("shared-key")
+            val intact = finalBytes != null && sameKeyPayloads.any { it.contentEquals(finalBytes) }
+            val noTmpLeft = dir9.listFiles()?.none { it.name.endsWith(".tmp") } == true
+            check("cache c75-9: stray .tmp cleaned on startup and concurrent same-key writes stay uncorrupted",
+                strayCleaned && intact && noTmpLeft)
+        } finally {
+            dir9.deleteRecursively()
+        }
     }
 
     private fun runMirrorCycle76UpdateChecks() {
