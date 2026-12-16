@@ -201,18 +201,16 @@ object BridgeCameraPresets {
 object CameraPresetStore {
     const val SETTINGS_FILE_NAME = "linkpoint-camera-presets.txt"
 
-    private fun appDir(): File = File(System.getProperty("user.dir"))
-
-    fun settingsFile(dir: File = appDir()): File = File(dir, SETTINGS_FILE_NAME)
+    fun settingsFile(dir: File = AtomicFiles.appDir()): File = File(dir, SETTINGS_FILE_NAME)
 
     /** Missing or unreadable settings fail safe to the core defaults (Rear View, no customs). */
-    fun loadSettings(dir: File = appDir()): CameraPresetSettings {
-        val text = runCatching { settingsFile(dir).readText() }.getOrNull() ?: return CameraPresetSettings.DEFAULT
+    fun loadSettings(dir: File = AtomicFiles.appDir()): CameraPresetSettings {
+        val text = AtomicFiles.readTextOrNull(settingsFile(dir)) ?: return CameraPresetSettings.DEFAULT
         return CameraPresetSettings.parse(text)
     }
 
-    fun saveSettings(settings: CameraPresetSettings, dir: File = appDir()) {
-        runCatching { AtomicFiles.writeText(settingsFile(dir), settings.serialize()) }
+    fun saveSettings(settings: CameraPresetSettings, dir: File = AtomicFiles.appDir()) {
+        AtomicFiles.writeText(settingsFile(dir), settings.serialize())
     }
 }
 

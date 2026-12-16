@@ -266,6 +266,60 @@ object LpLayoutModel {
             panelGapDp = 8, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
             sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
         ),
+        "pipboy" to LpPackGeometry(
+            packKey = "pipboy", dockRailWidthDp = 300, dockBarHeightDp = 48,
+            chatBarHeightDp = 120, toolbarHeightDp = 48, minimapSizeDp = 192,
+            panelGapDp = 6, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
+            sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
+        ),
+        "stargate" to LpPackGeometry(
+            packKey = "stargate", dockRailWidthDp = 300, dockBarHeightDp = 56,
+            chatBarHeightDp = 120, toolbarHeightDp = 56, minimapSizeDp = 192,
+            panelGapDp = 6, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
+            sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
+        ),
+        "liquid_glass" to LpPackGeometry(
+            packKey = "liquid_glass", dockRailWidthDp = 320, dockBarHeightDp = 56,
+            chatBarHeightDp = 120, toolbarHeightDp = 56, minimapSizeDp = 192,
+            panelGapDp = 8, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
+            sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
+        ),
+        "m3_expressive" to LpPackGeometry(
+            packKey = "m3_expressive", dockRailWidthDp = 320, dockBarHeightDp = 56,
+            chatBarHeightDp = 120, toolbarHeightDp = 56, minimapSizeDp = 192,
+            panelGapDp = 8, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
+            sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
+        ),
+        "winamp" to LpPackGeometry(
+            packKey = "winamp", dockRailWidthDp = 300, dockBarHeightDp = 48,
+            chatBarHeightDp = 120, toolbarHeightDp = 48, minimapSizeDp = 192,
+            panelGapDp = 6, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
+            sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
+        ),
+        "win95" to LpPackGeometry(
+            packKey = "win95", dockRailWidthDp = 300, dockBarHeightDp = 48,
+            chatBarHeightDp = 120, toolbarHeightDp = 48, minimapSizeDp = 192,
+            panelGapDp = 6, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
+            sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
+        ),
+        "frutiger_aero" to LpPackGeometry(
+            packKey = "frutiger_aero", dockRailWidthDp = 320, dockBarHeightDp = 56,
+            chatBarHeightDp = 120, toolbarHeightDp = 56, minimapSizeDp = 192,
+            panelGapDp = 8, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
+            sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
+        ),
+        "psp_xmb" to LpPackGeometry(
+            packKey = "psp_xmb", dockRailWidthDp = 320, dockBarHeightDp = 56,
+            chatBarHeightDp = 120, toolbarHeightDp = 56, minimapSizeDp = 192,
+            panelGapDp = 8, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
+            sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
+        ),
+        "mac_aqua" to LpPackGeometry(
+            packKey = "mac_aqua", dockRailWidthDp = 320, dockBarHeightDp = 56,
+            chatBarHeightDp = 120, toolbarHeightDp = 56, minimapSizeDp = 192,
+            panelGapDp = 8, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
+            sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
+        ),
     )
 
     /** Geometry for a pack key; unknown keys resolve to the polished
