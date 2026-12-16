@@ -30,47 +30,72 @@ OUT_DIR="$APP_DIR/build"
 PLUGIN="$(dirname "$(dirname "$KOTLINC")")/lib/kotlinx-serialization-compiler-plugin.jar"
 
 mkdir -p "$DEPS_DIR" "$OUT_DIR"
-# Dependency jars: the exact versions linkpoint-base declares.
-fetch() { # name maven-path
-  local file="$DEPS_DIR/$1"
-  if [ ! -f "$file" ]; then
-    curl -fsSL -o "$file" "https://repo1.maven.org/maven2/$2"
+# Dependency jars: verified against app/deps.sha256 (both fresh downloads and
+# pre-existing cached files in DEPS_DIR).
+MANIFEST="$APP_DIR/deps.sha256"
+if [ ! -f "$MANIFEST" ]; then
+  echo "ERROR: checksum manifest not found: $MANIFEST" >&2
+  exit 1
+fi
+
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print tolower($1)}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print tolower($1)}'
+  else
+    echo "ERROR: neither sha256sum nor shasum found on PATH" >&2
+    exit 1
   fi
 }
-fetch kotlinx-coroutines-core-jvm-1.10.2.jar \
-  org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.10.2/kotlinx-coroutines-core-jvm-1.10.2.jar
-fetch kotlinx-serialization-core-jvm-1.8.1.jar \
-  org/jetbrains/kotlinx/kotlinx-serialization-core-jvm/1.8.1/kotlinx-serialization-core-jvm-1.8.1.jar
-fetch kotlinx-serialization-json-jvm-1.8.1.jar \
-  org/jetbrains/kotlinx/kotlinx-serialization-json-jvm/1.8.1/kotlinx-serialization-json-jvm-1.8.1.jar
-# Base deps added after M5.2: atomicfu (seam #8 concurrency) and
-# kotlinx-datetime (seam #7), the exact versions linkpoint-base declares.
-fetch atomicfu-jvm-0.29.0.jar \
-  org/jetbrains/kotlinx/atomicfu-jvm/0.29.0/atomicfu-jvm-0.29.0.jar
-fetch kotlinx-datetime-jvm-0.6.2.jar \
-  org/jetbrains/kotlinx/kotlinx-datetime-jvm/0.6.2/kotlinx-datetime-jvm-0.6.2.jar
-# LWJGL 3 for the Milestone-3 OpenGL view (core + OpenGL + the AWT canvas
-# bridge), with the Windows natives the packaged app ships.
-fetch lwjgl-3.3.6.jar org/lwjgl/lwjgl/3.3.6/lwjgl-3.3.6.jar
-fetch lwjgl-3.3.6-natives-windows.jar org/lwjgl/lwjgl/3.3.6/lwjgl-3.3.6-natives-windows.jar
-fetch lwjgl-opengl-3.3.6.jar org/lwjgl/lwjgl-opengl/3.3.6/lwjgl-opengl-3.3.6.jar
-fetch lwjgl-opengl-3.3.6-natives-windows.jar org/lwjgl/lwjgl-opengl/3.3.6/lwjgl-opengl-3.3.6-natives-windows.jar
-# lwjgl-jawt: a compile dependency of lwjgl3-awt (its canvas classes link
-# org.lwjgl.system.jawt.JAWT during class initialisation). It ships no
-# natives artifact — the bindings resolve the JDK's own jawt library
-# (jawt.dll in the bundled JRE's bin) at runtime. Missing from the M5.1
-# package, where its absence killed the 3D view on a real PC (M5.2 fix).
-fetch lwjgl-jawt-3.3.6.jar org/lwjgl/lwjgl-jawt/3.3.6/lwjgl-jawt-3.3.6.jar
-fetch lwjgl3-awt-0.2.1.jar org/lwjglx/lwjgl3-awt/0.2.1/lwjgl3-awt-0.2.1.jar
-# JOrbis (pure-Java Vorbis decoder) for the Milestone-4 sound playback.
-fetch jorbis-0.0.17.4.jar com/googlecode/soundlibs/jorbis/0.0.17.4/jorbis-0.0.17.4.jar
-# webrtc-java (Milestone 5): the voice media engine — API jar plus the
-# Windows x86_64 natives jar (the native DLL rides inside it and is
-# extracted by the library's own loader at first use).
-fetch webrtc-java-1.0.2.jar dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2.jar
-fetch webrtc-java-1.0.2-windows-x86_64.jar dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2-windows-x86_64.jar
+fetch_and_verify() { # expected-sha256 name maven-path
+  local expected="$1"
+  local name="$2"
+  local maven_path="$3"
+  local file="$DEPS_DIR/$name"
+  if [ ! -f "$file" ]; then
+    curl -fsSL -o "$file" "https://repo1.maven.org/maven2/$maven_path"
+  fi
+  local actual
+  actual="$(sha256_file "$file")"
+  if [ "$actual" != "$expected" ]; then
+    rm -f "$file"
+    echo "ERROR: SHA-256 mismatch for $name: expected $expected, got $actual" >&2
+    exit 1
+  fi
+}
 
-CP="$DEPS_DIR/kotlinx-coroutines-core-jvm-1.10.2.jar:$DEPS_DIR/kotlinx-serialization-core-jvm-1.8.1.jar:$DEPS_DIR/kotlinx-serialization-json-jvm-1.8.1.jar:$DEPS_DIR/atomicfu-jvm-0.29.0.jar:$DEPS_DIR/kotlinx-datetime-jvm-0.6.2.jar:$DEPS_DIR/lwjgl-3.3.6.jar:$DEPS_DIR/lwjgl-opengl-3.3.6.jar:$DEPS_DIR/lwjgl-jawt-3.3.6.jar:$DEPS_DIR/lwjgl3-awt-0.2.1.jar:$DEPS_DIR/jorbis-0.0.17.4.jar:$DEPS_DIR/webrtc-java-1.0.2.jar:$DEPS_DIR/webrtc-java-1.0.2-windows-x86_64.jar"
+jar_count=0
+while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+  line="${raw_line%$'\r'}"
+  # Skip blank lines and comments.
+  case "$line" in
+    ""|\#*) continue ;;
+  esac
+  read -r expected_sha name source extra <<< "$line"
+  if [ -z "${expected_sha:-}" ] || [ -z "${name:-}" ] || [ -z "${source:-}" ] || [ -n "${extra:-}" ]; then
+    echo "ERROR: malformed line in $MANIFEST: $line" >&2
+    exit 1
+  fi
+  expected_sha="$(printf '%s' "$expected_sha" | tr '[:upper:]' '[:lower:]')"
+  if [[ ! "$expected_sha" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "ERROR: invalid SHA-256 digest for $name in $MANIFEST: $expected_sha" >&2
+    exit 1
+  fi
+  case "$name" in
+    *.jar)
+      fetch_and_verify "$expected_sha" "$name" "$source"
+      jar_count=$((jar_count + 1))
+      ;;
+  esac
+done < "$MANIFEST"
+
+if [ "$jar_count" -eq 0 ]; then
+  echo "ERROR: no JAR entries found in $MANIFEST" >&2
+  exit 1
+fi
+
+CP="$DEPS_DIR/kotlinx-coroutines-core-jvm-1.10.2.jar:$DEPS_DIR/kotlinx-serialization-core-jvm-1.8.1.jar:$DEPS_DIR/kotlinx-serialization-json-jvm-1.8.1.jar:$DEPS_DIR/atomicfu-jvm-0.29.0.jar:$DEPS_DIR/kotlinx-datetime-jvm-0.8.0.jar:$DEPS_DIR/lwjgl-3.3.6.jar:$DEPS_DIR/lwjgl-opengl-3.3.6.jar:$DEPS_DIR/lwjgl-jawt-3.3.6.jar:$DEPS_DIR/lwjgl3-awt-0.2.1.jar:$DEPS_DIR/jorbis-0.0.17.4.jar:$DEPS_DIR/webrtc-java-1.0.2.jar:$DEPS_DIR/webrtc-java-1.0.2-windows-x86_64.jar"
 
 # The base gained a javaMain intermediate source set after M5.2 (the
 # JVM/Android-shared actuals: UrlConnectionHttp, JvmUdpSocket, the

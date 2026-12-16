@@ -2,6 +2,9 @@ package app.linkpoint.pc
 
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpResponse
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Bridge-local port of the Android trunk's `core/cache/CachingHttp`
@@ -40,6 +43,7 @@ import app.linkpoint.core.net.HttpResponse
 class PcCachingHttp(
     private val upstream: Http,
     private val cache: PcDiskByteCache,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : Http {
 
     override suspend fun get(
@@ -49,12 +53,12 @@ class PcCachingHttp(
     ): HttpResponse {
         if (!isCacheableGet(url, headers)) return upstream.get(url, headers, timeoutMs)
         val key = CACHE_KEY_PREFIX + url
-        cache.get(key)?.let { return HttpResponse(200, it) }
+        withContext(ioDispatcher) { cache.get(key) }?.let { return HttpResponse(200, it) }
         val response = upstream.get(url, headers, timeoutMs)
         if (response.ok && response.body.isNotEmpty() &&
             response.body.size <= PcAssetCacheManager.MAX_CACHEABLE_ENTRY_BYTES
         ) {
-            cache.put(key, response.body)
+            withContext(ioDispatcher) { cache.put(key, response.body) }
         }
         return response
     }

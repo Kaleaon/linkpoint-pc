@@ -3,7 +3,6 @@ package app.linkpoint.pc
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.model.ChatEntry
 import java.io.File
-import java.util.Properties
 
 /**
  * Chat modernisation (modernization programme pass 2, 2026-12-04) —
