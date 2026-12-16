@@ -8341,6 +8341,122 @@ object SelfTest {
                     script.contains("update NOT applied, staging kept"))
             check("update: the running version is the shipped one", LINKPOINT_PC_VERSION == "6.0.6")
 
+            // Updater.extractZip: path containment (including sibling-prefix escape) and extraction limits.
+            run {
+                val zipTmp = java.nio.file.Files.createTempDirectory("linkpoint-update-zip-selftest").toFile()
+                try {
+                    fun writeZip(file: File, entries: List<Pair<String, ByteArray?>>) {
+                        java.util.zip.ZipOutputStream(file.outputStream().buffered()).use { zout ->
+                            for ((name, data) in entries) {
+                                zout.putNextEntry(java.util.zip.ZipEntry(name))
+                                if (data != null) zout.write(data)
+                                zout.closeEntry()
+                            }
+                        }
+                    }
+
+                    // 1. Valid archive with root dir entry, nested directories, and files.
+                    val validZip = File(zipTmp, "valid.zip")
+                    val validDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        validZip,
+                        listOf(
+                            "./" to null,
+                            "nested/" to null,
+                            "nested/hello.txt" to "hello linkpoint".encodeToByteArray(),
+                            "root.txt" to "top".encodeToByteArray(),
+                        ),
+                    )
+                    val validOk = Updater.extractZip(validZip, validDest)
+                    check(
+                        "update extractZip: extracts valid archive with root dir and nested files",
+                        validOk &&
+                            File(validDest, "nested/hello.txt").readText() == "hello linkpoint" &&
+                            File(validDest, "root.txt").readText() == "top",
+                    )
+
+                    // 2. Standard ../ path traversal is refused and partial destDir is cleaned up.
+                    val dotDotZip = File(zipTmp, "dotdot.zip")
+                    val dotDotDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        dotDotZip,
+                        listOf(
+                            "before.txt" to "partial".encodeToByteArray(),
+                            "../escaped.txt" to "pwned".encodeToByteArray(),
+                        ),
+                    )
+                    val dotDotOk = Updater.extractZip(dotDotZip, dotDotDest)
+                    check(
+                        "update extractZip: rejects standard ../ traversal and cleans up staging",
+                        !dotDotOk &&
+                            !File(zipTmp, "escaped.txt").exists() &&
+                            !dotDotDest.exists(),
+                    )
+
+                    // 3. Sibling-prefix traversal (../update-staging-escape/marker.txt) is refused.
+                    val siblingZip = File(zipTmp, "sibling.zip")
+                    val siblingDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        siblingZip,
+                        listOf(
+                            "before.txt" to "partial".encodeToByteArray(),
+                            "../update-staging-escape/marker.txt" to "escaped".encodeToByteArray(),
+                        ),
+                    )
+                    val siblingOk = Updater.extractZip(siblingZip, siblingDest)
+                    check(
+                        "update extractZip: rejects sibling-prefix traversal and cleans up staging",
+                        !siblingOk &&
+                            !File(zipTmp, "update-staging-escape/marker.txt").exists() &&
+                            !siblingDest.exists(),
+                    )
+
+                    // 4. Non-directory entry resolving to rootPath itself is refused.
+                    val rootFileZip = File(zipTmp, "rootfile.zip")
+                    val rootFileDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        rootFileZip,
+                        listOf("." to "bad".encodeToByteArray()),
+                    )
+                    val rootFileOk = Updater.extractZip(rootFileZip, rootFileDest)
+                    check(
+                        "update extractZip: rejects file entry resolving to staging root",
+                        !rootFileOk && !rootFileDest.exists(),
+                    )
+
+                    // 5. Oversized decompressed stream exceeding maxTotalBytes is refused and cleaned up.
+                    val bigZip = File(zipTmp, "big.zip")
+                    val bigDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        bigZip,
+                        listOf(
+                            "ok.txt" to ByteArray(256) { 0x41 },
+                            "bomb.bin" to ByteArray(4096) { 0x00 },
+                        ),
+                    )
+                    val bigOk = Updater.extractZip(bigZip, bigDest, maxTotalBytes = 1024L)
+                    check(
+                        "update extractZip: rejects archive exceeding decompressed byte cap",
+                        !bigOk && !bigDest.exists(),
+                    )
+
+                    // 6. Archive exceeding maxEntries is refused and cleaned up.
+                    val manyZip = File(zipTmp, "many.zip")
+                    val manyDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        manyZip,
+                        (1..5).map { i -> "file-$i.txt" to "x".encodeToByteArray() },
+                    )
+                    val manyOk = Updater.extractZip(manyZip, manyDest, maxEntries = 3)
+                    check(
+                        "update extractZip: rejects archive exceeding entry count cap",
+                        !manyOk && !manyDest.exists(),
+                    )
+                } finally {
+                    zipTmp.deleteRecursively()
+                }
+            }
+
             // Group-session traffic is not a one-to-one conversation.
             val groupId = Uuid.fromString("44444444-4444-4444-4444-444444444444")
             val dmKey = Uuid.fromString("55555555-5555-5555-5555-555555555555")
