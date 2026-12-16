@@ -204,9 +204,13 @@ import app.linkpoint.base.Uuid
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.acos
@@ -401,13 +405,88 @@ object SelfTest {
 
         // Config round-trip (pure functions; nothing is written to disk here).
         val cfg = AppConfig(gridKey = "custom", customUrl = "http://example.org:9000/", username = "Some One",
-            deviceId = "device-123", mfaHash = "hash-abc")
+            deviceId = "device-123")
         val back = AppConfig.fromProperties(cfg.toProperties())
         check("config round-trips", back == cfg)
         val sw = java.io.StringWriter()
         cfg.toProperties().store(sw, "")
         val serialized = sw.toString()
         check("config never contains a password field", !serialized.contains("password", ignoreCase = true))
+        check("config never contains an mfaHash field", !serialized.contains("mfaHash", ignoreCase = true))
+
+        // Legacy plaintext mfaHash properties are ignored on load and scrubbed on save.
+        val legacyProps = cfg.toProperties().apply { setProperty("mfaHash", "legacy-plaintext-token") }
+        val legacyLoaded = AppConfig.fromProperties(legacyProps)
+        val legacyOut = java.io.StringWriter()
+        legacyLoaded.toProperties().store(legacyOut, "")
+        check("legacy mfaHash is ignored and scrubbed on re-serialization",
+            legacyLoaded == cfg && !legacyOut.toString().contains("mfaHash", ignoreCase = true) &&
+                !legacyOut.toString().contains("legacy-plaintext-token"))
+
+        // Scoped MFA token store: tokens are isolated by (gridKey, loginUrl, username),
+        // never leak across grids or accounts, enforce 0600 on POSIX, and fail closed
+        // when OS encryption fails.
+        run {
+            val mfaDir = java.nio.file.Files.createTempDirectory("linkpoint-mfa-test").toFile()
+            try {
+                val plainFile = java.io.File(mfaDir, "mfa-plain.dat")
+                val fileStore = PcMfaTokenStore(storeFile = plainFile, requireEncryption = false, protector = null)
+                check("mfa store saves token for agni account",
+                    fileStore.saveToken("agni", Grid.AGNI.loginUrl, "Alice Resident", "agni-secret-1"))
+                check("mfa store returns token for exact normalized (grid, url, username)",
+                    fileStore.loadToken("AGNI", "HTTPS://LOGIN.AGNI.LINDENLAB.COM:443/cgi-bin/login.cgi/", "  alice   resident ") == "agni-secret-1")
+                check("mfa store never returns agni token for osgrid",
+                    fileStore.loadToken("osgrid", Grid.OSGRID.loginUrl, "Alice Resident").isEmpty())
+                check("mfa store never returns agni token for custom grid",
+                    fileStore.loadToken("custom", "https://custom.example/login", "Alice Resident").isEmpty())
+                check("mfa store never returns agni token for custom grid even with agni URL",
+                    fileStore.loadToken("custom", Grid.AGNI.loginUrl, "Alice Resident").isEmpty())
+                check("mfa store never returns agni token for a different username",
+                    fileStore.loadToken("agni", Grid.AGNI.loginUrl, "Bob Resident").isEmpty())
+                check("mfa store rejects blank scope or blank token",
+                    !fileStore.saveToken("", Grid.AGNI.loginUrl, "Alice Resident", "tok") &&
+                        !fileStore.saveToken("agni", "", "Alice Resident", "tok") &&
+                        !fileStore.saveToken("agni", Grid.AGNI.loginUrl, "   ", "tok") &&
+                        !fileStore.saveToken("agni", Grid.AGNI.loginUrl, "Alice Resident", "   "))
+
+                // Verify owner-only 0600 permissions on POSIX filesystems.
+                if (!PcMfaTokenStore.isWindowsOs()) {
+                    val perms = java.nio.file.Files.getPosixFilePermissions(plainFile.toPath())
+                    check("mfa token file uses owner-only 0600 permissions on POSIX",
+                        perms == java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"))
+                }
+
+                // Encrypted mode: binds ciphertext to scope entropy, never writes plaintext, and fails closed.
+                val encFile = java.io.File(mfaDir, "mfa-enc.dat")
+                val xorProtector = object : PcMfaSecretProtector {
+                    override fun protect(plaintext: ByteArray, entropy: ByteArray): ByteArray =
+                        ByteArray(plaintext.size) { i -> (plaintext[i].toInt() xor entropy[i % entropy.size].toInt()).toByte() }
+                    override fun unprotect(ciphertext: ByteArray, entropy: ByteArray): ByteArray =
+                        protect(ciphertext, entropy)
+                }
+                val encStore = PcMfaTokenStore(storeFile = encFile, requireEncryption = true, protector = xorProtector)
+                check("encrypted mfa store round-trips scoped token",
+                    encStore.saveToken("agni", Grid.AGNI.loginUrl, "Alice Resident", "enc-secret-42") &&
+                        encStore.loadToken("agni", Grid.AGNI.loginUrl, "Alice Resident") == "enc-secret-42")
+                check("encrypted mfa store never writes plaintext token to disk",
+                    !encFile.readText().contains("enc-secret-42"))
+
+                val failingProtector = object : PcMfaSecretProtector {
+                    override fun protect(plaintext: ByteArray, entropy: ByteArray): ByteArray? = null
+                    override fun unprotect(ciphertext: ByteArray, entropy: ByteArray): ByteArray? = null
+                }
+                val failFile = java.io.File(mfaDir, "mfa-fail.dat")
+                val failStore = PcMfaTokenStore(storeFile = failFile, requireEncryption = true, protector = failingProtector)
+                check("encrypted mfa store fails closed on save when protector fails",
+                    !failStore.saveToken("agni", Grid.AGNI.loginUrl, "Alice Resident", "never-write-plain") &&
+                        !failFile.exists())
+                val failReadStore = PcMfaTokenStore(storeFile = encFile, requireEncryption = true, protector = failingProtector)
+                check("encrypted mfa store fails closed on load when protector fails",
+                    failReadStore.loadToken("agni", Grid.AGNI.loginUrl, "Alice Resident").isEmpty())
+            } finally {
+                mfaDir.deleteRecursively()
+            }
+        }
 
         // A fresh config always has a device id (the core hashes it, never sends it raw).
         val fresh = AppConfig.fromProperties(Properties())
@@ -4512,18 +4591,113 @@ object SelfTest {
             // The base has no requestPayPrice builder yet — this pins the
             // shape the base follow-up must produce.
             val payObj = Uuid(1111L, 1L)
-            check("payment c77: a PayPrice request body is one UUID, 16 bytes",
-                WireWriter().uuid(payObj).toByteArray().size == 16 &&
-                    WireReader(WireWriter().uuid(payObj).toByteArray()).uuid() == payObj)
-            // BASE GAP, pinned honestly: the base has no PayPriceReply
-            // decode, so a real reply body parses as Unhandled today.
-            // The mapping below is implemented + verified; the wire
-            // delivery is the U-20 base follow-up (see LindenPayment.kt).
+            val payPriceReq = Messages.requestPayPrice(payObj)
+            check("payment c77: RequestPayPrice builder is Low 161, reliable, 16-byte ObjectID",
+                payPriceReq.id == Msg.RequestPayPrice && payPriceReq.reliable &&
+                    payPriceReq.body.size == 16 &&
+                    WireReader(payPriceReq.body).uuid() == payObj)
+            // PayPriceReply (Low 162) now decodes in linkpoint-base.
             val replyBody = WireWriter().uuid(payObj).s32(PcObjectPayPrice.PAY_HIDE)
                 .u8(4).s32(50).s32(100).s32(PcObjectPayPrice.PAY_HIDE).s32(PcObjectPayPrice.PAY_DEFAULT)
                 .toByteArray()
-            check("payment c77: a PayPriceReply body has NO base decode yet — it parses as Unhandled (base follow-up)",
-                Messages.parse(Msg.PayPriceReply, replyBody) is Incoming.Unhandled)
+            val decodedReply = Messages.parse(Msg.PayPriceReply, replyBody) as? Incoming.PayPriceReply
+            check("payment c77: PayPriceReply decodes ObjectID, DefaultPayPrice, and 4 button slots",
+                decodedReply != null &&
+                    decodedReply.objectId == payObj &&
+                    decodedReply.defaultPayPrice == PcObjectPayPrice.PAY_HIDE &&
+                    decodedReply.buttons == listOf(50, 100, PcObjectPayPrice.PAY_HIDE, PcObjectPayPrice.PAY_DEFAULT))
+            val truncatedReply = WireWriter().uuid(payObj).s32(25).u8(2).s32(10).toByteArray()
+            check("payment c77: truncated PayPriceReply falls back to Incoming.Unhandled",
+                Messages.parse(Msg.PayPriceReply, truncatedReply) is Incoming.Unhandled)
+            // Buy L$ URL resolution & headless fallback (no credentials in-app).
+            check("payment buy-linden: agni resolves to LindeX HTTPS URL",
+                PcBuyLinden.resolve("agni") == PcBuyLindenResolution.OpenUrl(PcBuyLinden.AGNI_BUY_LINDEN_URL) &&
+                    PcBuyLinden.resolve("AGNI") == PcBuyLindenResolution.OpenUrl(PcBuyLinden.AGNI_BUY_LINDEN_URL))
+            check("payment buy-linden: aditi returns test-grid notice, opensim/custom returns unsupported notice",
+                (PcBuyLinden.resolve("aditi") as? PcBuyLindenResolution.Notice)?.message?.contains("test", ignoreCase = true) == true &&
+                    (PcBuyLinden.resolve("osgrid") as? PcBuyLindenResolution.Notice)?.message?.contains("not available", ignoreCase = true) == true &&
+                    (PcBuyLinden.resolve("custom") as? PcBuyLindenResolution.Notice)?.message?.contains("not available", ignoreCase = true) == true)
+            var openedUrl: String? = null
+            val okLaunch = PcBuyLinden.launch("agni") { url -> openedUrl = url; true }
+            val headlessLaunch = PcBuyLinden.launch("agni") { false }
+            check("payment buy-linden: launch invokes browser opener on agni and handles headless failure safely",
+                okLaunch.opened && openedUrl == PcBuyLinden.AGNI_BUY_LINDEN_URL &&
+                    !headlessLaunch.opened && headlessLaunch.statusMessage.isNotBlank())
+            // Persistent per-account transaction ledger: round-trip, <grid>_<name> layout, dedup, filter, totals, CSV.
+            val ledgerDir = java.nio.file.Files.createTempDirectory("lp-ledger-test").toFile()
+            try {
+                val store1 = PcTransactionLedgerStore(ledgerDir)
+                val acctKey = pcChatLogAccountKey("agni", "Jane Doe")
+                val expectedFile = store1.fileForAccount(acctKey)
+                val r1 = PcLedgerRecord(
+                    timestampMs = 1_700_000_000_000L,
+                    transactionId = Uuid(10L, 1L).toString(),
+                    incoming = false,
+                    amountLinden = 75,
+                    counterpartyId = Uuid(20L, 1L).toString(),
+                    counterpartyName = "=SUM(A1:A2), \"Vendor\"",
+                    type = "PAY_OBJECT",
+                    success = true,
+                    description = "+promo\nline2",
+                    balanceAfter = 425,
+                )
+                val r2 = PcLedgerRecord(
+                    timestampMs = 1_700_000_060_000L,
+                    transactionId = Uuid(10L, 2L).toString(),
+                    incoming = true,
+                    amountLinden = 200,
+                    counterpartyId = Uuid(20L, 2L).toString(),
+                    counterpartyName = "Alice Resident",
+                    type = "GIFT",
+                    success = true,
+                    description = "@tip jar",
+                    balanceAfter = 625,
+                )
+                val r3 = PcLedgerRecord(
+                    timestampMs = 1_700_000_120_000L,
+                    transactionId = Uuid(10L, 3L).toString(),
+                    incoming = false,
+                    amountLinden = 9999,
+                    counterpartyId = Uuid(20L, 3L).toString(),
+                    counterpartyName = "-Bob",
+                    type = "GIFT",
+                    success = false,
+                    description = "insufficient funds",
+                    balanceAfter = 625,
+                )
+                store1.mergeAndSave(acctKey, listOf(r1, r2))
+                // Simulate restart with a fresh store instance and overlapping entry r2 + new entry r3.
+                val store2 = PcTransactionLedgerStore(ledgerDir)
+                val reloaded = store2.mergeAndSave(acctKey, listOf(r2, r3))
+                check("payment ledger: persists under <grid>_<name>/transactions.tsv and deduplicates across restarts",
+                    expectedFile.exists() && expectedFile.parentFile.name == PcChatLogStore.sanitizeKey(acctKey) &&
+                        reloaded.size == 3 && reloaded[0].transactionId == r3.transactionId &&
+                        reloaded[1].transactionId == r2.transactionId && reloaded[2].transactionId == r1.transactionId)
+                // Filtering by search, direction, and status + settled-only totals.
+                val onlyIncoming = PcTransactionLedgerStore.filter(reloaded, "", PcLedgerDirectionFilter.INCOMING, PcLedgerStatusFilter.ALL)
+                val onlyRefused = PcTransactionLedgerStore.filter(reloaded, "", PcLedgerDirectionFilter.ALL, PcLedgerStatusFilter.REFUSED)
+                val searchAlice = PcTransactionLedgerStore.filter(reloaded, "alice", PcLedgerDirectionFilter.ALL, PcLedgerStatusFilter.SETTLED)
+                val allTotals = PcTransactionLedgerStore.totals(reloaded)
+                check("payment ledger: filters by search, direction, and status and excludes refused from totals",
+                    onlyIncoming.size == 1 && onlyIncoming[0].transactionId == r2.transactionId &&
+                        onlyRefused.size == 1 && onlyRefused[0].transactionId == r3.transactionId &&
+                        searchAlice.size == 1 && searchAlice[0].transactionId == r2.transactionId &&
+                        allTotals.earned == 200 && allTotals.spent == 75 && allTotals.count == 2)
+                // Retention cap at MAX_RECORDS (test with explicit cap of 2).
+                val capped = PcTransactionLedgerStore.mergeRecords(emptyList(), listOf(r1, r2, r3), maxRecords = 2)
+                check("payment ledger: retention cap keeps newest entries",
+                    capped.size == 2 && capped[0].transactionId == r3.transactionId && capped[1].transactionId == r2.transactionId)
+                // RFC 4180 CSV escaping + formula neutralization (=, +, -, @).
+                val csv = PcTransactionLedgerStore.formatCsv(listOf(r1, r2, r3))
+                check("payment ledger: CSV has exact RFC 4180 header, quoting, and formula neutralization",
+                    csv.startsWith(PcTransactionLedgerStore.CSV_HEADER + "\r\n") &&
+                        csv.contains("\"'=SUM(A1:A2), \"\"Vendor\"\"\"") &&
+                        csv.contains("\"'+promo\nline2\"") &&
+                        csv.contains("'@tip jar") &&
+                        csv.contains("'-Bob"))
+            } finally {
+                ledgerDir.deleteRecursively()
+            }
             // Trunk LindenPaymentTest: vendor llSetPayPrice(PAY_HIDE,
             // [50, 100, PAY_HIDE, PAY_DEFAULT]) -> [50, 100, 20].
             val vendor = PcObjectPayPrice(payObj, PcObjectPayPrice.PAY_HIDE, listOf(50, 100, PcObjectPayPrice.PAY_HIDE, PcObjectPayPrice.PAY_DEFAULT))
@@ -7578,7 +7752,7 @@ object SelfTest {
             // Channel derivation (Android ViewerHost :503–511 + :540–548), pure — no session needed.
             val groupId = Uuid.fromString("33333333-3333-3333-3333-333333333333")
             val aliceId = Uuid.fromString("11111111-1111-1111-1111-111111111111")
-            val noName: (Uuid) -> String? = { null }
+            val noName: (Uuid?) -> String? = { null }
             check("chatlog c340: local + object IM map to the local channel, system maps to nothing",
                 pcChatLogChannel(
                     ChatEntry(1, ChatKind.LOCAL, aliceId, "Alice", "hi", 1, null, false, 1_000),
@@ -8326,16 +8500,139 @@ object SelfTest {
         run {
             // Update manifest parsing, version comparison, digest, apply script.
             val digest = "a".repeat(64)
+            val validDownloadUrl = "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/linkpoint-pc-app-6.1.0.zip"
             val parsed = parseUpdateManifest(
-                """{"version":"6.1.0","downloadUrl":"https://example.invalid/linkpoint.zip","sha256":"$digest"}""",
+                """{"version":"6.1.0","downloadUrl":"$validDownloadUrl","sha256":"$digest"}""",
             )
             check("update: manifest parses", parsed?.version == "6.1.0" && parsed?.sha256 == digest &&
-                parsed?.downloadUrl == "https://example.invalid/linkpoint.zip")
+                parsed?.downloadUrl == validDownloadUrl)
             check("update: garbage manifest refused", parseUpdateManifest("not json") == null)
             check("update: missing field refused",
                 parseUpdateManifest("""{"version":"6.1.0","sha256":"$digest"}""") == null)
             check("update: short digest refused",
-                parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"https://x.invalid/","sha256":"abc"}""") == null)
+                parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"$validDownloadUrl","sha256":"abc"}""") == null)
+
+            // HTTPS + GitHub host allowlist enforcement (manifest, release downloads, metadata, redirects).
+            check("update allowlist: accepts allowlisted GitHub release download hosts",
+                isAllowedUpdateUrl(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    isAllowedUpdateUrl("https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    isAllowedUpdateUrl("https://release-assets.githubusercontent.com/github-production-release-asset/1/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    isAllowedUpdateUrl("HTTPS://GitHub.com:443/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS))
+            check("update allowlist: accepts allowlisted metadata hosts",
+                isAllowedUpdateUrl(UPDATE_MANIFEST_URL, UPDATE_METADATA_ALLOWED_HOSTS) &&
+                    isAllowedUpdateUrl(PC_LATEST_RELEASE_URL, UPDATE_METADATA_ALLOWED_HOSTS))
+            check("update allowlist: rejects http:// downgrade",
+                !isAllowedUpdateUrl("http://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"http://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip","sha256":"$digest"}""") == null)
+            check("update allowlist: rejects loopback and internal hosts",
+                !isAllowedUpdateUrl("https://127.0.0.1/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://localhost/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://169.254.169.254/latest/meta-data/", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://[::1]/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"https://127.0.0.1/linkpoint.zip","sha256":"$digest"}""") == null)
+            check("update allowlist: rejects non-GitHub and suffix-spoofed hosts",
+                !isAllowedUpdateUrl("https://example.invalid/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://evil-github.com/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://github.com.evil.test/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://api.github.com/repos/Kaleaon/linkpoint-pc/releases/latest", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"https://example.invalid/linkpoint.zip","sha256":"$digest"}""") == null)
+            check("update allowlist: rejects userinfo and non-default ports",
+                !isAllowedUpdateUrl("https://user:pass@github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://@github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://github.com:8443/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"https://user@github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip","sha256":"$digest"}""") == null)
+            check("update allowlist: redirect resolver accepts valid GitHub hops and rejects untrusted/blank targets",
+                resolveAllowedRedirectUrl(validDownloadUrl, "https://objects.githubusercontent.com/asset.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == "https://objects.githubusercontent.com/asset.zip" &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, "/Kaleaon/linkpoint-pc/releases/download/v6.1.0/other.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/other.zip" &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, "http://objects.githubusercontent.com/asset.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, "//evil.test/asset.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, "https://127.0.0.1/asset.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, "", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, null, UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null)
+
+            // Verify Updater.openGetWithFactory disables automatic redirects, validates each hop, disconnects intermediates, and enforces hop limit.
+            class StubHttpConn(
+                url: String,
+                private val status: Int,
+                private val locationHeader: String? = null,
+            ) : java.net.HttpURLConnection(java.net.URI(url).toURL()) {
+                var disconnected = false
+                override fun connect() {}
+                override fun disconnect() { disconnected = true }
+                override fun usingProxy(): Boolean = false
+                override fun getResponseCode(): Int = status
+                override fun getHeaderField(name: String?): String? =
+                    if (name.equals("Location", ignoreCase = true)) locationHeader else null
+            }
+
+            val hopConns = mutableListOf<StubHttpConn>()
+            val okConn = Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                val conn = when (target) {
+                    validDownloadUrl -> StubHttpConn(target, 302, "https://objects.githubusercontent.com/step1.zip")
+                    "https://objects.githubusercontent.com/step1.zip" -> StubHttpConn(target, 307, "https://release-assets.githubusercontent.com/final.zip")
+                    else -> StubHttpConn(target, 200)
+                }
+                hopConns += conn
+                conn
+            }
+            check("update redirects: follows allowlisted GitHub hops with auto-redirects off and disconnects intermediates",
+                hopConns.size == 3 &&
+                    hopConns.all { !it.instanceFollowRedirects } &&
+                    hopConns[0].disconnected &&
+                    hopConns[1].disconnected &&
+                    !hopConns[2].disconnected &&
+                    okConn === hopConns[2])
+
+            val badRedirectConns = mutableListOf<StubHttpConn>()
+            val badRedirectBlocked = runCatching {
+                Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                    StubHttpConn(target, 302, "https://evil.test/payload.zip").also { badRedirectConns += it }
+                }
+            }.isFailure
+            check("update redirects: blocks redirect to disallowed host and disconnects",
+                badRedirectBlocked && badRedirectConns.size == 1 && badRedirectConns[0].disconnected)
+
+            val downgradeBlocked = runCatching {
+                Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                    StubHttpConn(target, 301, "http://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip")
+                }
+            }.isFailure
+            check("update redirects: blocks HTTP downgrade redirect", downgradeBlocked)
+
+            val missingLocationBlocked = runCatching {
+                Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                    StubHttpConn(target, 302, null)
+                }
+            }.isFailure
+            check("update redirects: blocks redirect with missing Location header", missingLocationBlocked)
+
+            var loopCount = 0
+            val tooManyHopsBlocked = runCatching {
+                Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                    loopCount++
+                    StubHttpConn(target, 308, "https://objects.githubusercontent.com/hop-$loopCount.zip")
+                }
+            }.isFailure
+            check("update redirects: enforces maximum of 5 redirect hops",
+                tooManyHopsBlocked && loopCount == 6)
+
+            var initialCalled = false
+            val badInitialBlocked = runCatching {
+                Updater.openGetWithFactory("http://127.0.0.1/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                    initialCalled = true
+                    StubHttpConn(target, 200)
+                }
+            }.isFailure
+            check("update redirects: rejects disallowed initial URL before opening connection",
+                badInitialBlocked && !initialCalled)
+
+            val tempDownloadDest = java.io.File.createTempFile("linkpoint-update-reject", ".zip")
+            try {
+                check("update download: fails closed on disallowed URL",
+                    !Updater.download("http://127.0.0.1/linkpoint.zip", tempDownloadDest, {}))
+            } finally {
+                tempDownloadDest.delete()
+            }
             check("update: newer patch counts as newer", isNewerVersion("6.0.1", "6.0.0"))
             check("update: same version is not newer", !isNewerVersion("6.0.0", "6.0.0"))
             check("update: older is not newer", !isNewerVersion("5.9.9", "6.0.0"))
@@ -8366,6 +8663,122 @@ object SelfTest {
                 script.contains("if %WAITS% GEQ 120 goto giveup") &&
                     script.contains("update NOT applied, staging kept"))
             check("update: the running version is the shipped one", LINKPOINT_PC_VERSION == "6.0.6")
+
+            // Updater.extractZip: path containment (including sibling-prefix escape) and extraction limits.
+            run {
+                val zipTmp = java.nio.file.Files.createTempDirectory("linkpoint-update-zip-selftest").toFile()
+                try {
+                    fun writeZip(file: File, entries: List<Pair<String, ByteArray?>>) {
+                        java.util.zip.ZipOutputStream(file.outputStream().buffered()).use { zout ->
+                            for ((name, data) in entries) {
+                                zout.putNextEntry(java.util.zip.ZipEntry(name))
+                                if (data != null) zout.write(data)
+                                zout.closeEntry()
+                            }
+                        }
+                    }
+
+                    // 1. Valid archive with root dir entry, nested directories, and files.
+                    val validZip = File(zipTmp, "valid.zip")
+                    val validDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        validZip,
+                        listOf(
+                            "./" to null,
+                            "nested/" to null,
+                            "nested/hello.txt" to "hello linkpoint".encodeToByteArray(),
+                            "root.txt" to "top".encodeToByteArray(),
+                        ),
+                    )
+                    val validOk = Updater.extractZip(validZip, validDest)
+                    check(
+                        "update extractZip: extracts valid archive with root dir and nested files",
+                        validOk &&
+                            File(validDest, "nested/hello.txt").readText() == "hello linkpoint" &&
+                            File(validDest, "root.txt").readText() == "top",
+                    )
+
+                    // 2. Standard ../ path traversal is refused and partial destDir is cleaned up.
+                    val dotDotZip = File(zipTmp, "dotdot.zip")
+                    val dotDotDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        dotDotZip,
+                        listOf(
+                            "before.txt" to "partial".encodeToByteArray(),
+                            "../escaped.txt" to "pwned".encodeToByteArray(),
+                        ),
+                    )
+                    val dotDotOk = Updater.extractZip(dotDotZip, dotDotDest)
+                    check(
+                        "update extractZip: rejects standard ../ traversal and cleans up staging",
+                        !dotDotOk &&
+                            !File(zipTmp, "escaped.txt").exists() &&
+                            !dotDotDest.exists(),
+                    )
+
+                    // 3. Sibling-prefix traversal (../update-staging-escape/marker.txt) is refused.
+                    val siblingZip = File(zipTmp, "sibling.zip")
+                    val siblingDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        siblingZip,
+                        listOf(
+                            "before.txt" to "partial".encodeToByteArray(),
+                            "../update-staging-escape/marker.txt" to "escaped".encodeToByteArray(),
+                        ),
+                    )
+                    val siblingOk = Updater.extractZip(siblingZip, siblingDest)
+                    check(
+                        "update extractZip: rejects sibling-prefix traversal and cleans up staging",
+                        !siblingOk &&
+                            !File(zipTmp, "update-staging-escape/marker.txt").exists() &&
+                            !siblingDest.exists(),
+                    )
+
+                    // 4. Non-directory entry resolving to rootPath itself is refused.
+                    val rootFileZip = File(zipTmp, "rootfile.zip")
+                    val rootFileDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        rootFileZip,
+                        listOf("." to "bad".encodeToByteArray()),
+                    )
+                    val rootFileOk = Updater.extractZip(rootFileZip, rootFileDest)
+                    check(
+                        "update extractZip: rejects file entry resolving to staging root",
+                        !rootFileOk && !rootFileDest.exists(),
+                    )
+
+                    // 5. Oversized decompressed stream exceeding maxTotalBytes is refused and cleaned up.
+                    val bigZip = File(zipTmp, "big.zip")
+                    val bigDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        bigZip,
+                        listOf(
+                            "ok.txt" to ByteArray(256) { 0x41 },
+                            "bomb.bin" to ByteArray(4096) { 0x00 },
+                        ),
+                    )
+                    val bigOk = Updater.extractZip(bigZip, bigDest, maxTotalBytes = 1024L)
+                    check(
+                        "update extractZip: rejects archive exceeding decompressed byte cap",
+                        !bigOk && !bigDest.exists(),
+                    )
+
+                    // 6. Archive exceeding maxEntries is refused and cleaned up.
+                    val manyZip = File(zipTmp, "many.zip")
+                    val manyDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        manyZip,
+                        (1..5).map { i -> "file-$i.txt" to "x".encodeToByteArray() },
+                    )
+                    val manyOk = Updater.extractZip(manyZip, manyDest, maxEntries = 3)
+                    check(
+                        "update extractZip: rejects archive exceeding entry count cap",
+                        !manyOk && !manyDest.exists(),
+                    )
+                } finally {
+                    zipTmp.deleteRecursively()
+                }
+            }
 
             // Group-session traffic is not a one-to-one conversation.
             val groupId = Uuid.fromString("44444444-4444-4444-4444-444444444444")
@@ -8471,6 +8884,45 @@ object SelfTest {
             check("inventory filter: flat item filter matches case-insensitively",
                 filterInventoryItems(listOf(iRedShirt, iBlueShirt, iChair), "SHIRT").map { it.name } ==
                     listOf("Red Shirt", "Blue Shirt"))
+            // Single-pass filter equivalence across all tabs, queries, and favourites.
+            val iNotecard = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777776"), invObjectsId, "Readme Notecard",
+                7, 7, "", null,
+            )
+            val iScript = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777777"), invObjectsId, "Chair Script",
+                10, 10, "", null,
+            )
+            val richTree = buildInventoryTree(
+                listOf(fObjects, fShirts, fRoot, fClothing),
+                listOf(iRedShirt, iBlueShirt, iChair, iNotecard, iScript),
+                invRootId,
+            )
+            val testQueries = listOf("", "   ", "shirt", "OBJECTS", "chair", "Clothing", "readme", "nonexistent-xyz")
+            val testFavSets = listOf(emptySet(), setOf(iRedShirt.id), setOf(iChair.id, iNotecard.id))
+            var allEquivalent = true
+            for (tab in PcInventoryFilterTab.entries) {
+                for (q in testQueries) {
+                    for (favs in testFavSets) {
+                        val expected = filterInventoryTreeByTab(filterInventoryTree(richTree, q), tab, favs)
+                        val actual = filterInventoryTree(richTree, q, tab, favs)
+                        if (actual != expected) {
+                            allEquivalent = false
+                        }
+                    }
+                }
+            }
+            check("inventory filter: single-pass matches two-pass across all tabs, queries, and favourites",
+                allEquivalent)
+            check("inventory filter: single-pass fast-paths blank query on ALL without reallocating",
+                filterInventoryTree(richTree, "   ", PcInventoryFilterTab.ALL, emptySet()) === richTree)
+            check("inventory filter: folder match with zero tab-matching items drops folder on non-ALL tab",
+                filterInventoryTree(richTree, "Shirts", PcInventoryFilterTab.OBJECTS, emptySet()).isEmpty() &&
+                    filterInventoryTree(richTree, "Shirts", PcInventoryFilterTab.FAVOURITES, setOf(iChair.id)).isEmpty())
+            check("inventory filter: OTHER tab excludes known families and includes notecards",
+                inventoryItemMatchesTab(iNotecard, PcInventoryFilterTab.OTHER) &&
+                    !inventoryItemMatchesTab(iChair, PcInventoryFilterTab.OTHER) &&
+                    !inventoryItemMatchesTab(iScript, PcInventoryFilterTab.OTHER))
 
             // Inventory item and folder line formatting.
             check("inventory line: full-perm item shows name, type and M/C/T",
@@ -9634,6 +10086,7 @@ object SelfTest {
         runMediaPlaybackChecks()
         runBugReportChecks()
         runMirrorCycle453XmlChecks()
+        runSwingSafeTextChecks()
         runPersistenceChecks()
 
         println("================================")
@@ -15639,6 +16092,136 @@ object SelfTest {
         check("cache c75-6: plain texture GET is cacheable, non-http(s) is not",
             PcCachingHttp.isCacheableGet("https://asset.test/texture") &&
                 !PcCachingHttp.isCacheableGet("ftp://asset.test/texture"))
+
+        // c75-7 Concurrency regression: 8 concurrent 4 MiB PcCachingHttp.get calls
+        // must not block reads or statsSnapshot() behind active disk writes.
+        val dir7 = java.nio.file.Files.createTempDirectory("pc-cache-c75-7").toFile()
+        try {
+            val cache7 = PcDiskByteCache(java.io.File(dir7, "downloads"), 128L * 1024L * 1024L)
+            val preseededUrl = "https://asset.test/preseeded"
+            val preseededBody = ByteArray(64 * 1024) { 0x5A }
+            cache7.put(PcCachingHttp.CACHE_KEY_PREFIX + preseededUrl, preseededBody)
+            val payloadSize = 4 * 1024 * 1024
+            val payloads = (0 until 8).map { idx ->
+                ByteArray(payloadSize) { pos -> ((idx * 31 + pos) and 0xFF).toByte() }
+            }
+            val fake7 = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+                    val idx = url.substringAfterLast("-").toInt()
+                    return HttpResponse(200, payloads[idx])
+                }
+
+                override suspend fun post(
+                    url: String, body: ByteArray, contentType: String,
+                    headers: Map<String, String>, timeoutMs: Int,
+                ): HttpResponse = HttpResponse(200, ByteArray(0))
+            }
+            val caching7 = PcCachingHttp(fake7, cache7)
+            val stopProbe = java.util.concurrent.atomic.AtomicBoolean(false)
+            val snapshotLatenciesUs = java.util.Collections.synchronizedList(mutableListOf<Long>())
+            var readHitOk = true
+            val probeThread = Thread {
+                while (!stopProbe.get()) {
+                    val t0 = System.nanoTime()
+                    cache7.statsSnapshot()
+                    snapshotLatenciesUs.add((System.nanoTime() - t0) / 1_000L)
+                    val got = cache7.get(PcCachingHttp.CACHE_KEY_PREFIX + preseededUrl)
+                    if (got == null || got.size != preseededBody.size) readHitOk = false
+                    Thread.sleep(1)
+                }
+            }
+            probeThread.start()
+            val resultsOk = kotlinx.coroutines.runBlocking {
+                val responses = (0 until 8).map { idx ->
+                    async(Dispatchers.Default) {
+                        idx to caching7.get("https://asset.test/concurrent-$idx")
+                    }
+                }.awaitAll()
+                responses.all { (idx, resp) ->
+                    resp.ok && resp.body.size == payloadSize &&
+                        resp.body[0] == payloads[idx][0] &&
+                        resp.body[payloadSize - 1] == payloads[idx][payloadSize - 1]
+                }
+            }
+            stopProbe.set(true)
+            probeThread.join()
+            val sortedUs = snapshotLatenciesUs.sorted()
+            val p95Ms = if (sortedUs.isEmpty()) 0.0 else sortedUs[((sortedUs.size - 1) * 0.95).toInt()] / 1000.0
+            val finalStats = cache7.statsSnapshot()
+            check("cache c75-7: 8 concurrent 4 MiB PcCachingHttp.get calls succeed without stalling statsSnapshot() (p95=${"%.2f".format(p95Ms)} ms)",
+                resultsOk && readHitOk && finalStats.entryCount == 9 && p95Ms < 10.0)
+        } finally {
+            dir7.deleteRecursively()
+        }
+
+        // c75-8 Dispatcher verification: PcCachingHttp.get runs cache.get and cache.put
+        // on the injected ioDispatcher, not on the caller's Dispatchers.Default thread.
+        val dir8 = java.nio.file.Files.createTempDirectory("pc-cache-c75-8").toFile()
+        val ioExec8 = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "pc-cache-io-verify").apply { isDaemon = true }
+        }
+        try {
+            val ioDispatcher8 = ioExec8.asCoroutineDispatcher()
+            val cache8 = PcDiskByteCache(java.io.File(dir8, "downloads"), 16L * 1024L * 1024L)
+            val getThreads = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val putThreads = java.util.Collections.synchronizedList(mutableListOf<String>())
+            cache8.pendingReader = {
+                getThreads.add(Thread.currentThread().name)
+                null
+            }
+            cache8.onBytesWritten = {
+                putThreads.add(Thread.currentThread().name)
+            }
+            val fake8 = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    HttpResponse(200, "dispatcher-body".encodeToByteArray())
+
+                override suspend fun post(
+                    url: String, body: ByteArray, contentType: String,
+                    headers: Map<String, String>, timeoutMs: Int,
+                ): HttpResponse = HttpResponse(200, ByteArray(0))
+            }
+            val caching8 = PcCachingHttp(fake8, cache8, ioDispatcher = ioDispatcher8)
+            var callerThread = ""
+            kotlinx.coroutines.runBlocking {
+                withContext(Dispatchers.Default) {
+                    callerThread = Thread.currentThread().name
+                    caching8.get("https://asset.test/dispatch-check")
+                    caching8.get("https://asset.test/dispatch-check")
+                }
+            }
+            check("cache c75-8: PcCachingHttp runs cache.get and cache.put on injected ioDispatcher, not caller's Default thread",
+                callerThread != "pc-cache-io-verify" &&
+                    getThreads.size == 2 && getThreads.all { it == "pc-cache-io-verify" } &&
+                    putThreads.size == 1 && putThreads.all { it == "pc-cache-io-verify" })
+        } finally {
+            ioExec8.shutdownNow()
+            dir8.deleteRecursively()
+        }
+
+        // c75-9 Stray .tmp cleanup on startup + concurrent same-key writes never corrupt .dat.
+        val dir9 = java.nio.file.Files.createTempDirectory("pc-cache-c75-9").toFile()
+        try {
+            val strayTmp = java.io.File(dir9, "deadbeef.00000000-0000-0000-0000-000000000000.tmp")
+            strayTmp.writeBytes(byteArrayOf(1, 2, 3))
+            val cache9 = PcDiskByteCache(dir9, 16L * 1024L * 1024L)
+            val strayCleaned = !strayTmp.exists()
+            val sameKeyPayloads = (1..4).map { v -> ByteArray(256 * 1024) { v.toByte() } }
+            kotlinx.coroutines.runBlocking {
+                sameKeyPayloads.map { data ->
+                    async(Dispatchers.IO) {
+                        cache9.put("shared-key", data)
+                    }
+                }.awaitAll()
+            }
+            val finalBytes = cache9.get("shared-key")
+            val intact = finalBytes != null && sameKeyPayloads.any { it.contentEquals(finalBytes) }
+            val noTmpLeft = dir9.listFiles()?.none { it.name.endsWith(".tmp") } == true
+            check("cache c75-9: stray .tmp cleaned on startup and concurrent same-key writes stay uncorrupted",
+                strayCleaned && intact && noTmpLeft)
+        } finally {
+            dir9.deleteRecursively()
+        }
     }
 
     private fun runMirrorCycle76UpdateChecks() {
@@ -15737,11 +16320,20 @@ object SelfTest {
         check("update c76-6: a short sha256 hex → null sha", pcDigestToSha256("sha256:abcd") == null)
         check("update c76-6: a missing size → −1, a zero size stays 0",
             parsePcReleaseJson(
-                """{"tag_name":"v6.0.6","assets":[{"name":"a.zip","browser_download_url":"https://example.invalid/a.zip"}]}""",
+                """{"tag_name":"v6.0.6","assets":[{"name":"a.zip","browser_download_url":"https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.6/a.zip"}]}""",
             )?.zip?.sizeBytes == -1L &&
                 parsePcReleaseJson(
-                    """{"tag_name":"v6.0.6","assets":[{"name":"a.zip","browser_download_url":"https://example.invalid/a.zip","size":0}]}""",
+                    """{"tag_name":"v6.0.6","assets":[{"name":"a.zip","browser_download_url":"https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.6/a.zip","size":0}]}""",
                 )?.zip?.sizeBytes == 0L)
+        check("update c76-6: assets with untrusted browser_download_url are skipped",
+            parsePcReleaseJson(
+                """{"tag_name":"v6.0.6","assets":[
+                    {"name":"bad1.zip","browser_download_url":"http://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.6/bad1.zip"},
+                    {"name":"bad2.zip","browser_download_url":"https://example.invalid/bad2.zip"},
+                    {"name":"bad3.zip","browser_download_url":"https://127.0.0.1/bad3.zip"},
+                    {"name":"bad4.zip","browser_download_url":"https://user@github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.6/bad4.zip"}
+                ]}""",
+            )?.zip == null)
 
         // c76-7 Throttle + skip persistence (bridge-pinned, no Android test).
         var cfg = AppConfig()
@@ -22113,7 +22705,76 @@ object SelfTest {
                 allItems(filterInventoryTreeByTab(tree, PcInventoryFilterTab.TEXTURES, emptySet())) == listOf(tex) &&
                     allItems(filterInventoryTreeByTab(tree, PcInventoryFilterTab.SCRIPTS, emptySet())) == listOf(script) &&
                     allItems(filterInventoryTreeByTab(tree, PcInventoryFilterTab.FAVOURITES, setOf(obj.id))) == listOf(obj) &&
-                    filterInventoryTreeByTab(tree, PcInventoryFilterTab.ALL, emptySet()).size == tree.size
+                    filterInventoryTreeByTab(tree, PcInventoryFilterTab.ALL, emptySet()).size == tree.size &&
+                    PcInventoryFilterTab.entries.all { tab ->
+                        listOf("", "obj", "wood", "door", "none").all { q ->
+                            filterInventoryTree(tree, q, tab, setOf(obj.id)) ==
+                                filterInventoryTreeByTab(filterInventoryTree(tree, q), tab, setOf(obj.id))
+                        }
+                    }
+            })
+        p2("inventory benchmark: 500 folders / 5,000 items across 10 keystrokes — cached single-pass matches uncached two-pass",
+            run {
+                val benchRootId = Uuid(0L, 10_000L)
+                val folders = LinkedHashMap<Uuid, InventoryFolder>(500)
+                val itemsByFolder = LinkedHashMap<Uuid, MutableList<InventoryItem>>(500)
+                folders[benchRootId] = InventoryFolder(benchRootId, null, "My Inventory", 8, 1)
+                val folderIds = ArrayList<Uuid>(500)
+                folderIds += benchRootId
+                for (f in 1 until 500) {
+                    val fid = Uuid(0L, 10_000L + f)
+                    val parentId = if (f <= 25) benchRootId else folderIds[(f % 25) + 1]
+                    folders[fid] = InventoryFolder(fid, parentId, "Folder $f Category ${f % 17}", -1, 1)
+                    folderIds += fid
+                }
+                val assetTypes = intArrayOf(0, 1, 5, 6, 7, 10, 13, 20, 49, 57)
+                val favs = HashSet<Uuid>()
+                for (i in 0 until 5_000) {
+                    val iid = Uuid(1L, 100_000L + i)
+                    val fid = folderIds[i % folderIds.size]
+                    val assetType = assetTypes[i % assetTypes.size]
+                    val item = InventoryItem(iid, fid, "Item $i Widget ${i % 97} Alpha", assetType, assetType, "", null)
+                    itemsByFolder.getOrPut(fid) { ArrayList() }.add(item)
+                    if (i % 10 == 0) favs += iid
+                }
+                val benchState = app.linkpoint.core.model.InventoryState(
+                    rootId = benchRootId,
+                    folders = folders,
+                    items = itemsByFolder,
+                    loaded = folderIds.toSet(),
+                )
+                val keystrokes = listOf("w", "wi", "wid", "widg", "widge", "widget", "widget ", "widget 4", "widget 42", "widget 42 ")
+                val benchTab = PcInventoryFilterTab.OTHER
+
+                // Warm up JIT once.
+                val warmBase = buildInventoryTree(benchState)
+                filterInventoryTreeByTab(filterInventoryTree(warmBase, "widget"), benchTab, favs)
+                filterInventoryTree(warmBase, "widget", benchTab, favs)
+
+                val beforeResults = ArrayList<List<InventoryTreeNode>>(keystrokes.size)
+                val beforeStart = System.nanoTime()
+                for (q in keystrokes) {
+                    beforeResults += filterInventoryTreeByTab(
+                        filterInventoryTree(buildInventoryTree(benchState), q),
+                        benchTab,
+                        favs,
+                    )
+                }
+                val beforeMs = (System.nanoTime() - beforeStart) / 1_000_000.0
+
+                val afterResults = ArrayList<List<InventoryTreeNode>>(keystrokes.size)
+                val afterStart = System.nanoTime()
+                val cachedBase = buildInventoryTree(benchState)
+                for (q in keystrokes) {
+                    afterResults += filterInventoryTree(cachedBase, q, benchTab, favs)
+                }
+                val afterMs = (System.nanoTime() - afterStart) / 1_000_000.0
+
+                println(
+                    "BENCH inventory (500 folders, 5000 items, 10 keystrokes): " +
+                        "before=${"%.2f".format(beforeMs)}ms, after=${"%.2f".format(afterMs)}ms",
+                )
+                beforeResults == afterResults && beforeMs >= 0.0 && afterMs >= 0.0
             })
         p2("inventory favourites: toggle adds/removes; serialize/parse round-trips and junk lines are skipped",
             run {
@@ -22562,7 +23223,7 @@ object SelfTest {
                 val placements = PcLayoutPacks.ALL.map { w.chromePlacementFor(it) }
                 val synthetic = PcLayoutPack(
                     "synthetic", "Synthetic", "test pack", PcNavChrome.TOP_PIVOT,
-                    0, 0, 0, 0, false, false, "SansSerif", "SansSerif", 12, 0f,
+                    0, 0, 0, 0f, false, false, "SansSerif", "SansSerif", 12, 0f,
                 )
                 placements.toSet().size == PcNavChrome.entries.size &&
                     placements.toSet() == PcNavChrome.entries.toSet() &&
@@ -23847,5 +24508,112 @@ object SelfTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    /** Plain-text Swing dialog and label helpers: verify that untrusted remote
+     *  strings (script dialog messages/buttons, MFA prompts, login status
+     *  lines) never trigger BasicHTML rendering or outbound requests, while
+     *  preserving exact raw strings, button order, focus, wireIndex mapping,
+     *  and intentional static HTML labels. */
+    private fun runSwingSafeTextChecks() {
+        val htmlPayload = "<html><b>MARKER</b></html>"
+
+        // 1. Plain-text JLabel (e.g. LoginWindow.statusLabel).
+        val label = SwingSafeText.plainLabel(htmlPayload)
+        check("swing-safe: plainLabel sets html.disable=true, leaves BasicHTML null, and keeps literal text",
+            label.getClientProperty(SwingSafeText.HTML_DISABLE_KEY) == true &&
+                label.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) == null &&
+                label.text == htmlPayload)
+
+        // Updating text later (simulating LoginFailure.message flowing to statusLabel).
+        val statusLabel = SwingSafeText.plainLabel(" ")
+        statusLabel.text = htmlPayload
+        check("swing-safe: updating plainLabel.text with HTML keeps BasicHTML null and literal text",
+            statusLabel.getClientProperty(SwingSafeText.HTML_DISABLE_KEY) == true &&
+                statusLabel.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) == null &&
+                statusLabel.text == htmlPayload)
+
+        // 2. Plain-text JButton (e.g. script dialog option buttons).
+        val button = SwingSafeText.plainButton(htmlPayload)
+        check("swing-safe: plainButton sets html.disable=true, leaves BasicHTML null, and keeps raw label",
+            button.getClientProperty(SwingSafeText.HTML_DISABLE_KEY) == true &&
+                button.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) == null &&
+                button.text == htmlPayload)
+
+        // 3. Plain-text JTextArea (e.g. MFA prompt and script dialog message body).
+        val area = SwingSafeText.plainMessageArea(htmlPayload)
+        check("swing-safe: plainMessageArea is non-editable, word-wrapped, keeps literal text, and has no BasicHTML view",
+            !area.isEditable && area.lineWrap && area.wrapStyleWord &&
+                area.text == htmlPayload &&
+                area.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) == null)
+
+        // 4. Plain-text option pane for script dialogs: ordering, focus, click -> index, wireIndex mapping.
+        val rawButtons = listOf("<html><b>FIRST</b></html>", ScriptDialogs.TEXT_BOX_MARKER, htmlPayload, "Cancel")
+        val visible = ScriptDialogs.visibleButtons(rawButtons)
+        val optionPane = SwingSafeText.createPlainOptionPane(htmlPayload, visible)
+        val allButtonsSafe = optionPane.buttons.size == visible.size &&
+            optionPane.buttons.indices.all { i ->
+                val b = optionPane.buttons[i]
+                b.text == visible[i] &&
+                    b.getClientProperty(SwingSafeText.HTML_DISABLE_KEY) == true &&
+                    b.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) == null
+            }
+        check("swing-safe: createPlainOptionPane builds plain message + safe buttons in exact order with first-button focus",
+            optionPane.pane.message === optionPane.messageArea &&
+                optionPane.messageArea.text == htmlPayload &&
+                allButtonsSafe &&
+                optionPane.pane.initialValue === optionPane.buttons.first())
+
+        optionPane.buttons[1].doClick()
+        val chosenIndex = optionPane.pane.value as? Int ?: -1
+        val wireIndex = ScriptDialogs.wireIndex(rawButtons, chosenIndex)
+        check("swing-safe: clicking option button selects its visible index and preserves ScriptDialogs.wireIndex and raw text",
+            chosenIndex == 1 && wireIndex == 2 && rawButtons[wireIndex] == htmlPayload)
+
+        // 5. Zero outbound HTTP requests when displaying <html><img src=...></html>.
+        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())
+        val requested = java.util.concurrent.atomic.AtomicBoolean(false)
+        val acceptThread = Thread {
+            try {
+                server.soTimeout = 300
+                server.accept().use { requested.set(true) }
+            } catch (_: java.net.SocketTimeoutException) {
+                // Expected: no outbound connection was attempted.
+            } catch (_: java.io.IOException) {
+                // Closed after check.
+            }
+        }
+        acceptThread.isDaemon = true
+        acceptThread.start()
+        try {
+            val imgPayload = "<html><img src=\"http://127.0.0.1:${server.localPort}/probe\">MARKER</html>"
+            val imgLabel = SwingSafeText.plainLabel(imgPayload)
+            val imgButton = SwingSafeText.plainButton(imgPayload)
+            val imgPane = SwingSafeText.createPlainOptionPane(imgPayload, listOf(imgPayload))
+            // Force preferredSize computation to ensure no lazy image load happens during layout.
+            imgLabel.preferredSize
+            imgButton.preferredSize
+            imgPane.messageArea.preferredSize
+            acceptThread.join(400)
+            check("swing-safe: zero outbound HTTP requests emitted for <img> HTML payloads",
+                !requested.get() &&
+                    imgLabel.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) == null &&
+                    imgButton.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) == null)
+        } finally {
+            runCatching { server.close() }
+        }
+
+        // 6. ToS fallback HTML escapes grid.label with quotes.
+        val escapedTos = SwingSafeText.formatTosFallbackHtml("""Evil <img src="http://x"> & 'Grid'""")
+        check("swing-safe: formatTosFallbackHtml XML-escapes grid.label including quotes",
+            escapedTos.startsWith("<html>") && escapedTos.endsWith("</html>") &&
+                !escapedTos.contains("<img") &&
+                escapedTos.contains("&lt;img src=&quot;http://x&quot;&gt; &amp; &apos;Grid&apos;"))
+
+        // 7. Intentional static HTML labels (e.g. TPV disclosure) still render HTML.
+        val staticHtmlLabel = JLabel("<html>${TpvCompliance.NOT_AFFILIATED_DISCLOSURE}</html>")
+        check("swing-safe: intentional static HTML disclosure label still instantiates BasicHTML",
+            staticHtmlLabel.getClientProperty(SwingSafeText.HTML_DISABLE_KEY) == null &&
+                staticHtmlLabel.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) != null)
     }
 }
