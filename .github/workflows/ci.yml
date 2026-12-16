@@ -78,3 +78,6 @@ jobs:
 
       - name: Check bridge module reachability from Main.kt
         run: python3 linkpoint-pc/tools/check-module-reachability.py
+
+      - name: Run WinUI C++ policy tests, manifest audit, and localization scan
+        run: python3 linkpoint-pc/winui/verify_winui.py
