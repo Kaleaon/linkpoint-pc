@@ -10,10 +10,10 @@ import app.linkpoint.core.scene.AnimeshSettings
 /**
  * Local settings for the bridge app, kept in a plain properties file next to the
  * app (the launcher runs from the app folder). Holds the last grid, the last
- * user name, this install's random device id, and — after an MFA login — the
- * grid-issued MFA hash so this device is not challenged again (the same thing
- * the official viewer keeps). The account password is NEVER stored here or
- * anywhere else; it exists only in memory while a login is running.
+ * user name, and this install's random device id. The account password is NEVER
+ * stored here or anywhere else; it exists only in memory while a login is
+ * running. MFA bypass tokens are stored separately in [PcMfaTokenStore],
+ * scoped per `(gridKey, loginUrl, username)` and protected at rest.
  */
 /**
  * One saved login profile (O3 login screen spec §6): avatar name +
@@ -62,7 +62,6 @@ data class AppConfig(
     // stored value falls back to "last" on load, never throws.
     val startLocation: String = "last",
     val deviceId: String = Uuid.random().toString(),
-    val mfaHash: String = "",
     val soundEnabled: Boolean = true,
     val soundVolume: Int = 80,
     // Chat logs (mirror cycle 340): Android's `chat_logs_enabled`
@@ -517,7 +516,6 @@ data class AppConfig(
         p.setProperty("username", username)
         p.setProperty("startLocation", startLocation)
         p.setProperty("deviceId", deviceId)
-        p.setProperty("mfaHash", mfaHash)
         p.setProperty("soundEnabled", soundEnabled.toString())
         p.setProperty("soundVolume", soundVolume.toString())
         p.setProperty("chatLogsEnabled", chatLogsEnabled.toString())
@@ -625,7 +623,9 @@ data class AppConfig(
                 LoginClient.normalizeStart(p.getProperty("startLocation", "last"))
             }.getOrDefault("last"),
             deviceId = p.getProperty("deviceId")?.takeIf { it.isNotBlank() } ?: Uuid.random().toString(),
-            mfaHash = p.getProperty("mfaHash", ""),
+            // Legacy plaintext `mfaHash` properties are intentionally ignored
+            // here and omitted by toProperties() so they are scrubbed on the
+            // next save; MFA bypass tokens live in PcMfaTokenStore instead.
             soundEnabled = p.getProperty("soundEnabled", "true") != "false",
             soundVolume = p.getProperty("soundVolume", "80")?.toIntOrNull()?.coerceIn(0, 100) ?: 80,
             chatLogsEnabled = p.getProperty("chatLogsEnabled", "true") != "false",
@@ -774,9 +774,9 @@ data class AppConfig(
 
     /**
      * Persist to [file]. Written through [AtomicFiles]: the settings file
-     * carries this install's device id and the MFA device hash, so a
-     * truncate-then-crash here would cost the user a fresh MFA challenge
-     * and every stored preference. Returns false instead of throwing.
+     * carries this install's device id and stored preferences, so a
+     * truncate-then-crash here would lose preferences and reset the device id.
+     * Returns false instead of throwing.
      */
     fun save(file: File = FILE): Boolean =
         AtomicFiles.write(file) {
