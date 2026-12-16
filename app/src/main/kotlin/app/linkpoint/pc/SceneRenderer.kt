@@ -48,7 +48,7 @@ class SceneRenderer(
     private val textureRequest: (Uuid) -> Unit,
     private val texturePeek: (Uuid) -> TextureData?,
     private val textureUploaded: (Uuid) -> Unit,
-    private val meshRequest: (Uuid) -> Unit,
+    private val meshRequest: (Uuid, String) -> Unit,
     private val meshPeek: (Uuid, String) -> LlMesh.Decoded?,
     private val sculptRequest: (Uuid) -> Unit,
     private val sculptPeek: (Uuid) -> J2kImage?,
@@ -3449,7 +3449,7 @@ class SceneRenderer(
                 return built
             }
             val lod = meshLodFor(distance, o.scale, lodFactor)
-            meshRequest(s.assetId)
+            meshRequest(s.assetId, lod)
             return meshPeek(s.assetId, lod)?.faces
         }
         return PrimVolume.build(o.params, WATER_PRIM_PLAN_MESH_DETAIL).faces
@@ -3470,7 +3470,6 @@ class SceneRenderer(
         if (sculpt != null) {
             when (sculpt.kind) {
                 app.linkpoint.core.scene.SculptKind.MESH -> {
-                    meshRequest(sculpt.assetId)
                     // The detail is resolved once here and carried both
                     // ways: as the mesh-cache key (cycle 13) and as this
                     // frame's histogram count (cycle 14, O-LOD-UI-3).
@@ -3482,6 +3481,7 @@ class SceneRenderer(
                     val lod = MeshLod.lodName(detail)
                     val key = sculpt.assetId to lod
                     meshCache[key]?.let { return it }
+                    meshRequest(sculpt.assetId, lod)
                     val decoded = meshPeek(sculpt.assetId, lod)
                     if (decoded != null) {
                         return meshCache.getOrPut(key) {

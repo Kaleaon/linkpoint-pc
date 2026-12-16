@@ -21,11 +21,14 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.int
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import org.w3c.dom.Element
 
 /**
@@ -34,6 +37,9 @@ import org.w3c.dom.Element
  * and previewed/decoded identically via [LlMesh].
  */
 object PcMeshUploadEncoder {
+
+    private const val MAX_GLTF_VERTEX_COUNT = 65535
+    private const val MAX_GLTF_INDEX_COUNT = 1_000_000
 
     data class SubmeshInput(
         val name: String,
@@ -340,21 +346,50 @@ object PcMeshUploadEncoder {
         val meshes = root["meshes"]?.jsonArray.orEmpty()
         val submeshes = ArrayList<SubmeshInput>()
 
+        fun JsonObject.optionalNonNegativeLong(key: String, default: Long): Long? {
+            val elem = this[key] ?: return default
+            val value = (elem as? JsonPrimitive)?.longOrNull ?: return null
+            return if (value >= 0L) value else null
+        }
+
         fun readFloats(accessorIdx: Int, components: Int): FloatArray? {
+            if (components <= 0) return null
             val acc = accessors.getOrNull(accessorIdx)?.jsonObject ?: return null
-            val bvIdx = acc["bufferView"]?.jsonPrimitive?.intOrNull ?: return null
+            if (acc.containsKey("componentType")) {
+                val compType = (acc["componentType"] as? JsonPrimitive)?.intOrNull ?: return null
+                if (compType != 5126) return null
+            }
+            val bvIdx = (acc["bufferView"] as? JsonPrimitive)?.intOrNull ?: return null
             val bv = bufferViews.getOrNull(bvIdx)?.jsonObject ?: return null
-            val bufIdx = bv["buffer"]?.jsonPrimitive?.intOrNull ?: 0
+            val bufIdx = if (bv.containsKey("buffer")) {
+                (bv["buffer"] as? JsonPrimitive)?.intOrNull ?: return null
+            } else {
+                0
+            }
             val bin = buffers.getOrNull(bufIdx) ?: return null
-            val viewOffset = bv["byteOffset"]?.jsonPrimitive?.intOrNull ?: 0
-            val accOffset = acc["byteOffset"]?.jsonPrimitive?.intOrNull ?: 0
-            val byteStride = bv["byteStride"]?.jsonPrimitive?.intOrNull ?: (components * 4)
-            val count = acc["count"]?.jsonPrimitive?.int ?: return null
+            val binLen = bin.size.toLong()
+            val elemBytes = components.toLong() * 4L
+            val viewOffset = bv.optionalNonNegativeLong("byteOffset", 0L) ?: return null
+            val accOffset = acc.optionalNonNegativeLong("byteOffset", 0L) ?: return null
+            val byteStride = bv.optionalNonNegativeLong("byteStride", elemBytes) ?: return null
+            val viewLength = if (bv.containsKey("byteLength")) {
+                bv.optionalNonNegativeLong("byteLength", -1L) ?: return null
+            } else {
+                null
+            }
+            val count = (acc["count"] as? JsonPrimitive)?.intOrNull ?: return null
+            if (count !in 1..MAX_GLTF_VERTEX_COUNT) return null
+            if (byteStride < elemBytes) return null
+            if (viewOffset > binLen || accOffset > binLen) return null
+            if (count > 1 && byteStride > binLen) return null
+            val accEndInView = accOffset + (count - 1).toLong() * byteStride + elemBytes
+            if (viewLength != null && accEndInView > viewLength) return null
+            val accEndInBin = viewOffset + accEndInView
+            if (accEndInBin > binLen) return null
             val out = FloatArray(count * components)
             val bBuf = ByteBuffer.wrap(bin).order(ByteOrder.LITTLE_ENDIAN)
             for (i in 0 until count) {
-                val base = viewOffset + accOffset + i * byteStride
-                if (base + components * 4 > bin.size) break
+                val base = (viewOffset + accOffset + i.toLong() * byteStride).toInt()
                 for (c in 0 until components) {
                     out[i * components + c] = bBuf.getFloat(base + c * 4)
                 }
@@ -364,27 +399,44 @@ object PcMeshUploadEncoder {
 
         fun readIndices(accessorIdx: Int): IntArray? {
             val acc = accessors.getOrNull(accessorIdx)?.jsonObject ?: return null
-            val bvIdx = acc["bufferView"]?.jsonPrimitive?.intOrNull ?: return null
+            val bvIdx = (acc["bufferView"] as? JsonPrimitive)?.intOrNull ?: return null
             val bv = bufferViews.getOrNull(bvIdx)?.jsonObject ?: return null
-            val bufIdx = bv["buffer"]?.jsonPrimitive?.intOrNull ?: 0
+            val bufIdx = if (bv.containsKey("buffer")) {
+                (bv["buffer"] as? JsonPrimitive)?.intOrNull ?: return null
+            } else {
+                0
+            }
             val bin = buffers.getOrNull(bufIdx) ?: return null
-            val viewOffset = bv["byteOffset"]?.jsonPrimitive?.intOrNull ?: 0
-            val accOffset = acc["byteOffset"]?.jsonPrimitive?.intOrNull ?: 0
-            val count = acc["count"]?.jsonPrimitive?.int ?: return null
-            val compType = acc["componentType"]?.jsonPrimitive?.int ?: return null
+            val binLen = bin.size.toLong()
+            val viewOffset = bv.optionalNonNegativeLong("byteOffset", 0L) ?: return null
+            val accOffset = acc.optionalNonNegativeLong("byteOffset", 0L) ?: return null
+            val viewLength = if (bv.containsKey("byteLength")) {
+                bv.optionalNonNegativeLong("byteLength", -1L) ?: return null
+            } else {
+                null
+            }
+            val count = (acc["count"] as? JsonPrimitive)?.intOrNull ?: return null
+            if (count !in 1..MAX_GLTF_INDEX_COUNT) return null
+            val compType = (acc["componentType"] as? JsonPrimitive)?.intOrNull ?: return null
+            val elemBytes = when (compType) {
+                5121 -> 1L
+                5123 -> 2L
+                5125 -> 4L
+                else -> return null
+            }
+            if (viewOffset > binLen || accOffset > binLen) return null
+            val accEndInView = accOffset + count.toLong() * elemBytes
+            if (viewLength != null && accEndInView > viewLength) return null
+            val accEndInBin = viewOffset + accEndInView
+            if (accEndInBin > binLen) return null
             val out = IntArray(count)
             val bBuf = ByteBuffer.wrap(bin).order(ByteOrder.LITTLE_ENDIAN)
+            val base = (viewOffset + accOffset).toInt()
             for (i in 0 until count) {
                 when (compType) {
-                    5121 -> out[i] = bin.getOrElse(viewOffset + accOffset + i) { 0 }.toInt() and 0xFF
-                    5123 -> {
-                        val pos = viewOffset + accOffset + i * 2
-                        if (pos + 2 <= bin.size) out[i] = bBuf.getShort(pos).toInt() and 0xFFFF
-                    }
-                    5125 -> {
-                        val pos = viewOffset + accOffset + i * 4
-                        if (pos + 4 <= bin.size) out[i] = bBuf.getInt(pos)
-                    }
+                    5121 -> out[i] = bin[base + i].toInt() and 0xFF
+                    5123 -> out[i] = bBuf.getShort(base + i * 2).toInt() and 0xFFFF
+                    5125 -> out[i] = bBuf.getInt(base + i * 4)
                 }
             }
             return out
@@ -400,8 +452,13 @@ object PcMeshUploadEncoder {
                 val posIdx = attrs["POSITION"]?.jsonPrimitive?.intOrNull ?: continue
                 val positions = readFloats(posIdx, 3) ?: continue
                 val vertCount = positions.size / 3
-                val indices = pObj["indices"]?.jsonPrimitive?.intOrNull?.let(::readIndices)
-                    ?: IntArray(vertCount) { it }
+                val indicesElem = pObj["indices"]?.takeIf { it !is JsonNull }
+                val indices = if (indicesElem != null) {
+                    val idxAcc = (indicesElem as? JsonPrimitive)?.intOrNull ?: continue
+                    readIndices(idxAcc) ?: continue
+                } else {
+                    IntArray(vertCount) { it }
+                }
                 val normals = attrs["NORMAL"]?.jsonPrimitive?.intOrNull?.let { readFloats(it, 3) }
                     ?: computeNormals(positions, indices)
                 val uvs = attrs["TEXCOORD_0"]?.jsonPrimitive?.intOrNull?.let { readFloats(it, 2) }
