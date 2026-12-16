@@ -63,18 +63,16 @@ import kotlinx.coroutines.launch
 object TextModeStore {
     const val SETTINGS_FILE_NAME = "linkpoint-text-mode-settings.txt"
 
-    private fun appDir(): File = File(System.getProperty("user.dir"))
-
-    fun settingsFile(dir: File = appDir()): File = File(dir, SETTINGS_FILE_NAME)
+    fun settingsFile(dir: File = AtomicFiles.appDir()): File = File(dir, SETTINGS_FILE_NAME)
 
     /** Missing or unreadable settings fail safe to the core defaults (assets fetch). */
-    fun loadSettings(dir: File = appDir()): TextModeSettings {
-        val text = runCatching { settingsFile(dir).readText() }.getOrNull() ?: return TextModeSettings.DEFAULT
+    fun loadSettings(dir: File = AtomicFiles.appDir()): TextModeSettings {
+        val text = AtomicFiles.readTextOrNull(settingsFile(dir)) ?: return TextModeSettings.DEFAULT
         return TextModeSettings.parse(text)
     }
 
-    fun saveSettings(settings: TextModeSettings, dir: File = appDir()) {
-        runCatching { AtomicFiles.writeText(settingsFile(dir), settings.serialize()) }
+    fun saveSettings(settings: TextModeSettings, dir: File = AtomicFiles.appDir()) {
+        AtomicFiles.writeText(settingsFile(dir), settings.serialize())
     }
 }
 

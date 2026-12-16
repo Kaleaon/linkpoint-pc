@@ -536,10 +536,8 @@ object WaypointStore {
     private const val FILE_PREFIX: String = "waypoint-"
     private const val FILE_SUFFIX: String = ".txt"
 
-    private fun appDir(): File = File(System.getProperty("user.dir"))
-
-    fun waypointFile(gridKey: String, username: String, dir: File = appDir()): File =
-        File(dir, FILE_PREFIX + languagePreferenceSlug(gridKey, username) + FILE_SUFFIX)
+    fun waypointFile(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
+        File(dir, FILE_PREFIX + accountSlug(gridKey, username) + FILE_SUFFIX)
 
     fun serialize(waypoint: Waypoint): String = buildString {
         appendLine(FILE_HEADER)
@@ -574,22 +572,21 @@ object WaypointStore {
         return Waypoint(name, handle, x, y, z, source, created)
     }
 
-    fun load(gridKey: String, username: String, dir: File = appDir()): Waypoint? {
-        val file = waypointFile(gridKey, username, dir)
-        if (!file.isFile) return null
-        return runCatching { parse(file.readText()) }.getOrNull()
+    fun load(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): Waypoint? {
+        val text = AtomicFiles.readTextOrNull(waypointFile(gridKey, username, dir)) ?: return null
+        return runCatching { parse(text) }.getOrNull()
     }
 
     /** Save on set; a null waypoint deletes the file (clear). A corrupt
      * file is left on disk, never deleted, never silently repaired —
      * a later set overwrites it deliberately. */
-    fun save(waypoint: Waypoint?, gridKey: String, username: String, dir: File = appDir()) {
+    fun save(waypoint: Waypoint?, gridKey: String, username: String, dir: File = AtomicFiles.appDir()) {
         val file = waypointFile(gridKey, username, dir)
         if (waypoint == null) {
             runCatching { if (file.isFile) file.delete() }
             return
         }
-        runCatching { AtomicFiles.writeText(file, serialize(waypoint)) }
+        AtomicFiles.writeText(file, serialize(waypoint))
     }
 }
 
