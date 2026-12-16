@@ -8935,6 +8935,183 @@ object SelfTest {
                 pickDetailText(pickDetail).contains("Blake Sea (44, 188, 25)") &&
                     pickDetailText(pickDetail).contains("A quiet spot."))
 
+            // Parallel profile bundle fetch (U-26 concurrency, error, and cancellation checks).
+            run {
+                val active = java.util.concurrent.atomic.AtomicInteger(0)
+                val peak = java.util.concurrent.atomic.AtomicInteger(0)
+                fun recordOverlap(): Int {
+                    val now = active.incrementAndGet()
+                    peak.accumulateAndGet(now, ::maxOf)
+                    return now
+                }
+                val parallelStartNs = System.nanoTime()
+                val bundle = kotlinx.coroutines.runBlocking {
+                    fetchProfileBundle(
+                        requestProfile = {
+                            recordOverlap()
+                            try {
+                                kotlinx.coroutines.delay(100)
+                                profFull
+                            } finally {
+                                active.decrementAndGet()
+                            }
+                        },
+                        requestPicks = {
+                            recordOverlap()
+                            try {
+                                kotlinx.coroutines.delay(100)
+                                listOf(pick)
+                            } finally {
+                                active.decrementAndGet()
+                            }
+                        },
+                        requestNotes = {
+                            recordOverlap()
+                            try {
+                                kotlinx.coroutines.delay(100)
+                                "met at the fair"
+                            } finally {
+                                active.decrementAndGet()
+                            }
+                        },
+                    )
+                }
+                val parallelElapsedMs = (System.nanoTime() - parallelStartNs) / 1_000_000L
+                check(
+                    "profile bundle: fetches profile, picks, and notes in parallel under 200 ms",
+                    bundle.profile == profFull &&
+                        bundle.picks == listOf(pick) &&
+                        bundle.notes == "met at the fair" &&
+                        peak.get() == 3 &&
+                        parallelElapsedMs < 200L,
+                    "peak=${peak.get()}, elapsedMs=$parallelElapsedMs",
+                )
+
+                val notesFailureResult = kotlinx.coroutines.runBlocking {
+                    fetchProfileBundle(
+                        requestProfile = { profFull },
+                        requestPicks = { listOf(pick) },
+                        requestNotes = { throw IllegalStateException("notes unavailable") },
+                    )
+                }
+                check(
+                    "profile bundle: non-cancellation notes failure falls back to null without cancelling siblings",
+                    notesFailureResult.profile == profFull &&
+                        notesFailureResult.picks == listOf(pick) &&
+                        notesFailureResult.notes == null,
+                )
+
+                var picksCancelledOnProfileFail = false
+                val profileFailThrew = try {
+                    kotlinx.coroutines.runBlocking {
+                        fetchProfileBundle(
+                            requestProfile = {
+                                kotlinx.coroutines.delay(20)
+                                throw IllegalStateException("profile boom")
+                            },
+                            requestPicks = {
+                                try {
+                                    kotlinx.coroutines.delay(5_000)
+                                    listOf(pick)
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    picksCancelledOnProfileFail = true
+                                    throw e
+                                }
+                            },
+                            requestNotes = { "note" },
+                        )
+                    }
+                    false
+                } catch (e: IllegalStateException) {
+                    e.message == "profile boom"
+                }
+                check(
+                    "profile bundle: requestProfile failure propagates and cancels siblings",
+                    profileFailThrew && picksCancelledOnProfileFail,
+                )
+
+                var profileCancelledOnPicksFail = false
+                val picksFailThrew = try {
+                    kotlinx.coroutines.runBlocking {
+                        fetchProfileBundle(
+                            requestProfile = {
+                                try {
+                                    kotlinx.coroutines.delay(5_000)
+                                    profFull
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    profileCancelledOnPicksFail = true
+                                    throw e
+                                }
+                            },
+                            requestPicks = {
+                                kotlinx.coroutines.delay(20)
+                                throw IllegalArgumentException("picks boom")
+                            },
+                            requestNotes = { "note" },
+                        )
+                    }
+                    false
+                } catch (e: IllegalArgumentException) {
+                    e.message == "picks boom"
+                }
+                check(
+                    "profile bundle: requestPicks failure propagates and cancels siblings",
+                    picksFailThrew && profileCancelledOnPicksFail,
+                )
+
+                val notesCancellationPropagated = try {
+                    kotlinx.coroutines.runBlocking {
+                        fetchProfileBundle(
+                            requestProfile = { profFull },
+                            requestPicks = { listOf(pick) },
+                            requestNotes = { throw kotlinx.coroutines.CancellationException("notes cancelled") },
+                        )
+                    }
+                    false
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    true
+                }
+                check(
+                    "profile bundle: CancellationException in requestNotes propagates instead of returning null",
+                    notesCancellationPropagated,
+                )
+
+                val parentCancelPropagated = kotlinx.coroutines.runBlocking {
+                    val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+                    var caughtCancel = false
+                    val job = launch {
+                        try {
+                            fetchProfileBundle(
+                                requestProfile = {
+                                    started.complete(Unit)
+                                    kotlinx.coroutines.delay(5_000)
+                                    profFull
+                                },
+                                requestPicks = {
+                                    kotlinx.coroutines.delay(5_000)
+                                    listOf(pick)
+                                },
+                                requestNotes = {
+                                    kotlinx.coroutines.delay(5_000)
+                                    "note"
+                                },
+                            )
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            caughtCancel = true
+                            throw e
+                        }
+                    }
+                    started.await()
+                    job.cancel()
+                    job.join()
+                    caughtCancel && job.isCancelled
+                }
+                check(
+                    "profile bundle: parent cancellation propagates cleanly",
+                    parentCancelPropagated,
+                )
+            }
+
             // Area search lines + ordering (U-51 shell wiring, pure formatting).
             val chairId = Uuid.fromString("cccccccc-cccc-cccc-cccc-ccccccccccc1")
             val chairProps = app.linkpoint.core.scene.ObjectProperties(
