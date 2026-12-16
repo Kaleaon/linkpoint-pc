@@ -8445,6 +8445,45 @@ object SelfTest {
             check("inventory filter: flat item filter matches case-insensitively",
                 filterInventoryItems(listOf(iRedShirt, iBlueShirt, iChair), "SHIRT").map { it.name } ==
                     listOf("Red Shirt", "Blue Shirt"))
+            // Single-pass filter equivalence across all tabs, queries, and favourites.
+            val iNotecard = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777776"), invObjectsId, "Readme Notecard",
+                7, 7, "", null,
+            )
+            val iScript = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777777"), invObjectsId, "Chair Script",
+                10, 10, "", null,
+            )
+            val richTree = buildInventoryTree(
+                listOf(fObjects, fShirts, fRoot, fClothing),
+                listOf(iRedShirt, iBlueShirt, iChair, iNotecard, iScript),
+                invRootId,
+            )
+            val testQueries = listOf("", "   ", "shirt", "OBJECTS", "chair", "Clothing", "readme", "nonexistent-xyz")
+            val testFavSets = listOf(emptySet(), setOf(iRedShirt.id), setOf(iChair.id, iNotecard.id))
+            var allEquivalent = true
+            for (tab in PcInventoryFilterTab.entries) {
+                for (q in testQueries) {
+                    for (favs in testFavSets) {
+                        val expected = filterInventoryTreeByTab(filterInventoryTree(richTree, q), tab, favs)
+                        val actual = filterInventoryTree(richTree, q, tab, favs)
+                        if (actual != expected) {
+                            allEquivalent = false
+                        }
+                    }
+                }
+            }
+            check("inventory filter: single-pass matches two-pass across all tabs, queries, and favourites",
+                allEquivalent)
+            check("inventory filter: single-pass fast-paths blank query on ALL without reallocating",
+                filterInventoryTree(richTree, "   ", PcInventoryFilterTab.ALL, emptySet()) === richTree)
+            check("inventory filter: folder match with zero tab-matching items drops folder on non-ALL tab",
+                filterInventoryTree(richTree, "Shirts", PcInventoryFilterTab.OBJECTS, emptySet()).isEmpty() &&
+                    filterInventoryTree(richTree, "Shirts", PcInventoryFilterTab.FAVOURITES, setOf(iChair.id)).isEmpty())
+            check("inventory filter: OTHER tab excludes known families and includes notecards",
+                inventoryItemMatchesTab(iNotecard, PcInventoryFilterTab.OTHER) &&
+                    !inventoryItemMatchesTab(iChair, PcInventoryFilterTab.OTHER) &&
+                    !inventoryItemMatchesTab(iScript, PcInventoryFilterTab.OTHER))
 
             // Inventory item and folder line formatting.
             check("inventory line: full-perm item shows name, type and M/C/T",
@@ -22087,7 +22126,76 @@ object SelfTest {
                 allItems(filterInventoryTreeByTab(tree, PcInventoryFilterTab.TEXTURES, emptySet())) == listOf(tex) &&
                     allItems(filterInventoryTreeByTab(tree, PcInventoryFilterTab.SCRIPTS, emptySet())) == listOf(script) &&
                     allItems(filterInventoryTreeByTab(tree, PcInventoryFilterTab.FAVOURITES, setOf(obj.id))) == listOf(obj) &&
-                    filterInventoryTreeByTab(tree, PcInventoryFilterTab.ALL, emptySet()).size == tree.size
+                    filterInventoryTreeByTab(tree, PcInventoryFilterTab.ALL, emptySet()).size == tree.size &&
+                    PcInventoryFilterTab.entries.all { tab ->
+                        listOf("", "obj", "wood", "door", "none").all { q ->
+                            filterInventoryTree(tree, q, tab, setOf(obj.id)) ==
+                                filterInventoryTreeByTab(filterInventoryTree(tree, q), tab, setOf(obj.id))
+                        }
+                    }
+            })
+        p2("inventory benchmark: 500 folders / 5,000 items across 10 keystrokes — cached single-pass matches uncached two-pass",
+            run {
+                val benchRootId = Uuid(0L, 10_000L)
+                val folders = LinkedHashMap<Uuid, InventoryFolder>(500)
+                val itemsByFolder = LinkedHashMap<Uuid, MutableList<InventoryItem>>(500)
+                folders[benchRootId] = InventoryFolder(benchRootId, null, "My Inventory", 8, 1)
+                val folderIds = ArrayList<Uuid>(500)
+                folderIds += benchRootId
+                for (f in 1 until 500) {
+                    val fid = Uuid(0L, 10_000L + f)
+                    val parentId = if (f <= 25) benchRootId else folderIds[(f % 25) + 1]
+                    folders[fid] = InventoryFolder(fid, parentId, "Folder $f Category ${f % 17}", -1, 1)
+                    folderIds += fid
+                }
+                val assetTypes = intArrayOf(0, 1, 5, 6, 7, 10, 13, 20, 49, 57)
+                val favs = HashSet<Uuid>()
+                for (i in 0 until 5_000) {
+                    val iid = Uuid(1L, 100_000L + i)
+                    val fid = folderIds[i % folderIds.size]
+                    val assetType = assetTypes[i % assetTypes.size]
+                    val item = InventoryItem(iid, fid, "Item $i Widget ${i % 97} Alpha", assetType, assetType, "", null)
+                    itemsByFolder.getOrPut(fid) { ArrayList() }.add(item)
+                    if (i % 10 == 0) favs += iid
+                }
+                val benchState = app.linkpoint.core.model.InventoryState(
+                    rootId = benchRootId,
+                    folders = folders,
+                    items = itemsByFolder,
+                    loaded = folderIds.toSet(),
+                )
+                val keystrokes = listOf("w", "wi", "wid", "widg", "widge", "widget", "widget ", "widget 4", "widget 42", "widget 42 ")
+                val benchTab = PcInventoryFilterTab.OTHER
+
+                // Warm up JIT once.
+                val warmBase = buildInventoryTree(benchState)
+                filterInventoryTreeByTab(filterInventoryTree(warmBase, "widget"), benchTab, favs)
+                filterInventoryTree(warmBase, "widget", benchTab, favs)
+
+                val beforeResults = ArrayList<List<InventoryTreeNode>>(keystrokes.size)
+                val beforeStart = System.nanoTime()
+                for (q in keystrokes) {
+                    beforeResults += filterInventoryTreeByTab(
+                        filterInventoryTree(buildInventoryTree(benchState), q),
+                        benchTab,
+                        favs,
+                    )
+                }
+                val beforeMs = (System.nanoTime() - beforeStart) / 1_000_000.0
+
+                val afterResults = ArrayList<List<InventoryTreeNode>>(keystrokes.size)
+                val afterStart = System.nanoTime()
+                val cachedBase = buildInventoryTree(benchState)
+                for (q in keystrokes) {
+                    afterResults += filterInventoryTree(cachedBase, q, benchTab, favs)
+                }
+                val afterMs = (System.nanoTime() - afterStart) / 1_000_000.0
+
+                println(
+                    "BENCH inventory (500 folders, 5000 items, 10 keystrokes): " +
+                        "before=${"%.2f".format(beforeMs)}ms, after=${"%.2f".format(afterMs)}ms",
+                )
+                beforeResults == afterResults && beforeMs >= 0.0 && afterMs >= 0.0
             })
         p2("inventory favourites: toggle adds/removes; serialize/parse round-trips and junk lines are skipped",
             run {
