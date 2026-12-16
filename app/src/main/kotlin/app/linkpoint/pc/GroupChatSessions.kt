@@ -64,31 +64,60 @@ fun mergeGroupConversations(
     notices: Map<Uuid, GroupNotice>,
     invites: List<GroupChatInvite>,
 ): List<PcGroupConversation> {
-    val byId = LinkedHashMap<Uuid, GroupInfo>()
-    groups.forEach { byId[it.id] = it }
+    val byId = LinkedHashMap<Uuid, GroupInfo>(groups.size + openGroups.size + invites.size)
+    for (group in groups) {
+        byId[group.id] = group
+    }
     // Only ids the base can vouch for as groups count as extra
     // conversations: an open session, a pushed notice's group, or a chat
     // invitation's session. A chat entry's session id alone cannot — a
     // 1-to-1 IM session id is an XOR of two agent ids, and nothing in the
     // entry says it is a group.
-    val extraIds = (openGroups + notices.values.map { it.groupId } +
-        invites.map { it.sessionId }).filter { it !in byId }
-    extraIds.forEach { id ->
-        byId[id] = GroupInfo(id, "—", acceptNotices = true)
+    for (id in openGroups) {
+        if (id !in byId) {
+            byId[id] = GroupInfo(id, "—", acceptNotices = true)
+        }
+    }
+    val noticeCounts = HashMap<Uuid, Int>()
+    for (notice in notices.values) {
+        val gid = notice.groupId
+        noticeCounts[gid] = (noticeCounts[gid] ?: 0) + 1
+        if (gid !in byId) {
+            byId[gid] = GroupInfo(gid, "—", acceptNotices = true)
+        }
+    }
+    for (invite in invites) {
+        val sid = invite.sessionId
+        if (sid !in byId) {
+            byId[sid] = GroupInfo(sid, "—", acceptNotices = true)
+        }
+    }
+    // One pass over chat entries to find the last line per group in the
+    // same (timestampMs, id) order `groupChatEntries` renders in — the
+    // trunk takes the last arrival, not the first of a timestamp tie.
+    val lastByGroup = HashMap<Uuid, ChatEntry>()
+    for (entry in entries) {
+        if (entry.kind != ChatKind.IM) continue
+        val sid = entry.sessionId ?: continue
+        if (sid !in byId) continue
+        val prev = lastByGroup[sid]
+        if (prev == null ||
+            entry.timestampMs > prev.timestampMs ||
+            (entry.timestampMs == prev.timestampMs && entry.id >= prev.id)
+        ) {
+            lastByGroup[sid] = entry
+        }
     }
     return byId.values.map { g ->
-        // Last line in the same (timestamp, id) order `groupChatEntries`
-        // renders in — the trunk takes the last arrival, not the first of a
-        // timestamp tie.
-        val last = entries.filter { it.kind == ChatKind.IM && it.sessionId == g.id }
-            .sortedWith(compareBy({ it.timestampMs }, { it.id })).lastOrNull()
+        val last = lastByGroup[g.id]
+        val active = g.id in openGroups
         PcGroupConversation(
             groupId = g.id,
             name = g.name.ifBlank { "—" },
-            preview = groupConversationPreview(last, g.id in openGroups),
+            preview = groupConversationPreview(last, active),
             lastTimestampMs = last?.timestampMs ?: 0L,
-            isActive = g.id in openGroups,
-            noticeCount = notices.values.count { it.groupId == g.id },
+            isActive = active,
+            noticeCount = noticeCounts[g.id] ?: 0,
         )
     }
 }
