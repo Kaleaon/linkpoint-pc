@@ -8379,16 +8379,139 @@ object SelfTest {
         run {
             // Update manifest parsing, version comparison, digest, apply script.
             val digest = "a".repeat(64)
+            val validDownloadUrl = "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/linkpoint-pc-app-6.1.0.zip"
             val parsed = parseUpdateManifest(
-                """{"version":"6.1.0","downloadUrl":"https://example.invalid/linkpoint.zip","sha256":"$digest"}""",
+                """{"version":"6.1.0","downloadUrl":"$validDownloadUrl","sha256":"$digest"}""",
             )
             check("update: manifest parses", parsed?.version == "6.1.0" && parsed?.sha256 == digest &&
-                parsed?.downloadUrl == "https://example.invalid/linkpoint.zip")
+                parsed?.downloadUrl == validDownloadUrl)
             check("update: garbage manifest refused", parseUpdateManifest("not json") == null)
             check("update: missing field refused",
                 parseUpdateManifest("""{"version":"6.1.0","sha256":"$digest"}""") == null)
             check("update: short digest refused",
-                parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"https://x.invalid/","sha256":"abc"}""") == null)
+                parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"$validDownloadUrl","sha256":"abc"}""") == null)
+
+            // HTTPS + GitHub host allowlist enforcement (manifest, release downloads, metadata, redirects).
+            check("update allowlist: accepts allowlisted GitHub release download hosts",
+                isAllowedUpdateUrl(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    isAllowedUpdateUrl("https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    isAllowedUpdateUrl("https://release-assets.githubusercontent.com/github-production-release-asset/1/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    isAllowedUpdateUrl("HTTPS://GitHub.com:443/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS))
+            check("update allowlist: accepts allowlisted metadata hosts",
+                isAllowedUpdateUrl(UPDATE_MANIFEST_URL, UPDATE_METADATA_ALLOWED_HOSTS) &&
+                    isAllowedUpdateUrl(PC_LATEST_RELEASE_URL, UPDATE_METADATA_ALLOWED_HOSTS))
+            check("update allowlist: rejects http:// downgrade",
+                !isAllowedUpdateUrl("http://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"http://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip","sha256":"$digest"}""") == null)
+            check("update allowlist: rejects loopback and internal hosts",
+                !isAllowedUpdateUrl("https://127.0.0.1/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://localhost/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://169.254.169.254/latest/meta-data/", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://[::1]/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"https://127.0.0.1/linkpoint.zip","sha256":"$digest"}""") == null)
+            check("update allowlist: rejects non-GitHub and suffix-spoofed hosts",
+                !isAllowedUpdateUrl("https://example.invalid/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://evil-github.com/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://github.com.evil.test/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://api.github.com/repos/Kaleaon/linkpoint-pc/releases/latest", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"https://example.invalid/linkpoint.zip","sha256":"$digest"}""") == null)
+            check("update allowlist: rejects userinfo and non-default ports",
+                !isAllowedUpdateUrl("https://user:pass@github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://@github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://github.com:8443/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"https://user@github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip","sha256":"$digest"}""") == null)
+            check("update allowlist: redirect resolver accepts valid GitHub hops and rejects untrusted/blank targets",
+                resolveAllowedRedirectUrl(validDownloadUrl, "https://objects.githubusercontent.com/asset.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == "https://objects.githubusercontent.com/asset.zip" &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, "/Kaleaon/linkpoint-pc/releases/download/v6.1.0/other.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/other.zip" &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, "http://objects.githubusercontent.com/asset.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, "//evil.test/asset.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, "https://127.0.0.1/asset.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, "", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, null, UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null)
+
+            // Verify Updater.openGetWithFactory disables automatic redirects, validates each hop, disconnects intermediates, and enforces hop limit.
+            class StubHttpConn(
+                url: String,
+                private val status: Int,
+                private val locationHeader: String? = null,
+            ) : java.net.HttpURLConnection(java.net.URI(url).toURL()) {
+                var disconnected = false
+                override fun connect() {}
+                override fun disconnect() { disconnected = true }
+                override fun usingProxy(): Boolean = false
+                override fun getResponseCode(): Int = status
+                override fun getHeaderField(name: String?): String? =
+                    if (name.equals("Location", ignoreCase = true)) locationHeader else null
+            }
+
+            val hopConns = mutableListOf<StubHttpConn>()
+            val okConn = Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                val conn = when (target) {
+                    validDownloadUrl -> StubHttpConn(target, 302, "https://objects.githubusercontent.com/step1.zip")
+                    "https://objects.githubusercontent.com/step1.zip" -> StubHttpConn(target, 307, "https://release-assets.githubusercontent.com/final.zip")
+                    else -> StubHttpConn(target, 200)
+                }
+                hopConns += conn
+                conn
+            }
+            check("update redirects: follows allowlisted GitHub hops with auto-redirects off and disconnects intermediates",
+                hopConns.size == 3 &&
+                    hopConns.all { !it.instanceFollowRedirects } &&
+                    hopConns[0].disconnected &&
+                    hopConns[1].disconnected &&
+                    !hopConns[2].disconnected &&
+                    okConn === hopConns[2])
+
+            val badRedirectConns = mutableListOf<StubHttpConn>()
+            val badRedirectBlocked = runCatching {
+                Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                    StubHttpConn(target, 302, "https://evil.test/payload.zip").also { badRedirectConns += it }
+                }
+            }.isFailure
+            check("update redirects: blocks redirect to disallowed host and disconnects",
+                badRedirectBlocked && badRedirectConns.size == 1 && badRedirectConns[0].disconnected)
+
+            val downgradeBlocked = runCatching {
+                Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                    StubHttpConn(target, 301, "http://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip")
+                }
+            }.isFailure
+            check("update redirects: blocks HTTP downgrade redirect", downgradeBlocked)
+
+            val missingLocationBlocked = runCatching {
+                Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                    StubHttpConn(target, 302, null)
+                }
+            }.isFailure
+            check("update redirects: blocks redirect with missing Location header", missingLocationBlocked)
+
+            var loopCount = 0
+            val tooManyHopsBlocked = runCatching {
+                Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                    loopCount++
+                    StubHttpConn(target, 308, "https://objects.githubusercontent.com/hop-$loopCount.zip")
+                }
+            }.isFailure
+            check("update redirects: enforces maximum of 5 redirect hops",
+                tooManyHopsBlocked && loopCount == 6)
+
+            var initialCalled = false
+            val badInitialBlocked = runCatching {
+                Updater.openGetWithFactory("http://127.0.0.1/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                    initialCalled = true
+                    StubHttpConn(target, 200)
+                }
+            }.isFailure
+            check("update redirects: rejects disallowed initial URL before opening connection",
+                badInitialBlocked && !initialCalled)
+
+            val tempDownloadDest = java.io.File.createTempFile("linkpoint-update-reject", ".zip")
+            try {
+                check("update download: fails closed on disallowed URL",
+                    !Updater.download("http://127.0.0.1/linkpoint.zip", tempDownloadDest, {}))
+            } finally {
+                tempDownloadDest.delete()
+            }
             check("update: newer patch counts as newer", isNewerVersion("6.0.1", "6.0.0"))
             check("update: same version is not newer", !isNewerVersion("6.0.0", "6.0.0"))
             check("update: older is not newer", !isNewerVersion("5.9.9", "6.0.0"))
@@ -16076,11 +16199,20 @@ object SelfTest {
         check("update c76-6: a short sha256 hex → null sha", pcDigestToSha256("sha256:abcd") == null)
         check("update c76-6: a missing size → −1, a zero size stays 0",
             parsePcReleaseJson(
-                """{"tag_name":"v6.0.6","assets":[{"name":"a.zip","browser_download_url":"https://example.invalid/a.zip"}]}""",
+                """{"tag_name":"v6.0.6","assets":[{"name":"a.zip","browser_download_url":"https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.6/a.zip"}]}""",
             )?.zip?.sizeBytes == -1L &&
                 parsePcReleaseJson(
-                    """{"tag_name":"v6.0.6","assets":[{"name":"a.zip","browser_download_url":"https://example.invalid/a.zip","size":0}]}""",
+                    """{"tag_name":"v6.0.6","assets":[{"name":"a.zip","browser_download_url":"https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.6/a.zip","size":0}]}""",
                 )?.zip?.sizeBytes == 0L)
+        check("update c76-6: assets with untrusted browser_download_url are skipped",
+            parsePcReleaseJson(
+                """{"tag_name":"v6.0.6","assets":[
+                    {"name":"bad1.zip","browser_download_url":"http://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.6/bad1.zip"},
+                    {"name":"bad2.zip","browser_download_url":"https://example.invalid/bad2.zip"},
+                    {"name":"bad3.zip","browser_download_url":"https://127.0.0.1/bad3.zip"},
+                    {"name":"bad4.zip","browser_download_url":"https://user@github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.6/bad4.zip"}
+                ]}""",
+            )?.zip == null)
 
         // c76-7 Throttle + skip persistence (bridge-pinned, no Android test).
         var cfg = AppConfig()
