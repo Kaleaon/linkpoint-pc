@@ -10,10 +10,14 @@ import javax.swing.JComboBox
 import javax.swing.JLabel
 import javax.swing.JList
 import javax.swing.JPanel
+import javax.swing.JPasswordField
+import javax.swing.JRadioButton
 import javax.swing.JTabbedPane
+import javax.swing.JTable
 import javax.swing.JTextArea
 import javax.swing.JTextField
-import javax.swing.JPasswordField
+import javax.swing.JTextPane
+import javax.swing.JTree
 import javax.swing.UIManager
 import kotlin.math.max
 import kotlin.math.min
@@ -718,9 +722,11 @@ object PcTheme {
 
     fun displayFont(size: Int = 13, bold: Boolean = false): Font =
         Font(layout.displayFontFamily, if (bold) Font.BOLD else Font.PLAIN, size)
+            .deriveFont(PcUiFontScale.scaledSize(size.toFloat()))
 
     fun bodyFont(size: Int = 13, bold: Boolean = false): Font =
         Font(layout.bodyFontFamily, if (bold) Font.BOLD else Font.PLAIN, size)
+            .deriveFont(PcUiFontScale.scaledSize(size.toFloat()))
 
     /** Header text in the pack's case (Android: uppercaseHeaders). */
     fun headerText(text: String): String = if (layout.uppercaseHeaders) text.uppercase() else text
@@ -756,27 +762,34 @@ object PcTheme {
         UIManager.put("Button.background", c.surf2)
         UIManager.put("Button.foreground", c.ink)
         UIManager.put("Button.font", display)
+        UIManager.put("ToggleButton.font", display)
         UIManager.put("CheckBox.background", c.surf)
         UIManager.put("CheckBox.foreground", c.ink)
         UIManager.put("CheckBox.font", body)
         UIManager.put("RadioButton.background", c.surf)
         UIManager.put("RadioButton.foreground", c.ink)
+        UIManager.put("RadioButton.font", body)
         UIManager.put("ComboBox.background", c.surf2)
         UIManager.put("ComboBox.foreground", c.ink)
         UIManager.put("ComboBox.font", body)
+        UIManager.put("Spinner.font", body)
         UIManager.put("TextField.background", c.bg)
         UIManager.put("TextField.foreground", c.ink)
         UIManager.put("TextField.caretForeground", c.ink)
         UIManager.put("TextField.font", body)
+        UIManager.put("FormattedTextField.font", body)
         UIManager.put("PasswordField.background", c.bg)
         UIManager.put("PasswordField.foreground", c.ink)
         UIManager.put("PasswordField.caretForeground", c.ink)
+        UIManager.put("PasswordField.font", body)
         UIManager.put("TextArea.background", c.bg)
         UIManager.put("TextArea.foreground", c.ink)
         UIManager.put("TextArea.caretForeground", c.ink)
         UIManager.put("TextArea.font", body)
         UIManager.put("TextPane.background", c.bg)
         UIManager.put("TextPane.foreground", c.ink)
+        UIManager.put("TextPane.font", body)
+        UIManager.put("EditorPane.font", body)
         UIManager.put("List.background", c.bg)
         UIManager.put("List.foreground", c.ink)
         UIManager.put("List.selectionBackground", c.priC)
@@ -785,8 +798,11 @@ object PcTheme {
         UIManager.put("Table.background", c.bg)
         UIManager.put("Table.foreground", c.ink)
         UIManager.put("Table.gridColor", c.outv)
+        UIManager.put("Table.font", body)
+        UIManager.put("TableHeader.font", display)
         UIManager.put("Tree.background", c.bg)
         UIManager.put("Tree.foreground", c.ink)
+        UIManager.put("Tree.font", body)
         UIManager.put("TabbedPane.background", c.surf2)
         UIManager.put("TabbedPane.foreground", c.ink)
         UIManager.put("TabbedPane.selected", c.surf)
@@ -795,37 +811,60 @@ object PcTheme {
         UIManager.put("Viewport.background", c.surf)
         UIManager.put("OptionPane.background", c.surf)
         UIManager.put("OptionPane.foreground", c.ink)
+        UIManager.put("OptionPane.messageForeground", c.ink)
+        UIManager.put("OptionPane.messageFont", body)
+        UIManager.put("OptionPane.buttonFont", display)
         UIManager.put("Menu.background", c.surf)
         UIManager.put("Menu.foreground", c.ink)
+        UIManager.put("Menu.font", display)
         UIManager.put("MenuItem.background", c.surf)
         UIManager.put("MenuItem.foreground", c.ink)
+        UIManager.put("MenuItem.font", body)
         UIManager.put("ToolTip.background", c.surf2)
         UIManager.put("ToolTip.foreground", c.ink)
+        UIManager.put("ToolTip.font", body)
         UIManager.put("Separator.foreground", c.outv)
         UIManager.put("TitledBorder.titleColor", c.pri)
+        UIManager.put("TitledBorder.font", display)
         return c
     }
 
-    /** Recolour an already-open window tree in place (live switch). */
+    /** Recolour an already-open window tree in place (live switch) while preserving active text scale. */
     fun applyTo(root: Component) {
         val c = colors
+        fun scaledThemeFont(comp: Component, family: String): Font {
+            val basePt = PcUiFontScale.baseSizeOf(comp)
+            val style = comp.font?.style ?: Font.PLAIN
+            val targetPt = PcUiFontScale.scaledSize(basePt)
+            return Font(family, style, 13).deriveFont(targetPt)
+        }
         fun walk(comp: Component) {
             when (comp) {
-                is JTabbedPane -> { comp.background = c.surf2; comp.foreground = c.ink; comp.font = displayFont() }
-                is JButton -> { comp.background = c.surf2; comp.foreground = c.ink; comp.font = displayFont() }
-                is JCheckBox -> { comp.background = c.surf; comp.foreground = c.ink; comp.font = bodyFont() }
-                is JComboBox<*> -> { comp.background = c.surf2; comp.foreground = c.ink; comp.font = bodyFont() }
-                is JTextField, is JPasswordField, is JTextArea -> {
-                    comp.background = c.bg; comp.foreground = c.ink; comp.font = bodyFont()
+                is JTabbedPane -> { comp.background = c.surf2; comp.foreground = c.ink; comp.font = scaledThemeFont(comp, layout.displayFontFamily) }
+                is JButton -> { comp.background = c.surf2; comp.foreground = c.ink; comp.font = scaledThemeFont(comp, layout.displayFontFamily) }
+                is JCheckBox -> { comp.background = c.surf; comp.foreground = c.ink; comp.font = scaledThemeFont(comp, layout.bodyFontFamily) }
+                is JRadioButton -> { comp.background = c.surf; comp.foreground = c.ink; comp.font = scaledThemeFont(comp, layout.bodyFontFamily) }
+                is JComboBox<*> -> { comp.background = c.surf2; comp.foreground = c.ink; comp.font = scaledThemeFont(comp, layout.bodyFontFamily) }
+                is JTextField, is JPasswordField, is JTextArea, is JTextPane -> {
+                    comp.background = c.bg; comp.foreground = c.ink; comp.font = scaledThemeFont(comp, layout.bodyFontFamily)
                 }
                 is JList<*> -> {
                     comp.background = c.bg; comp.foreground = c.ink
-                    comp.selectionBackground = c.priC; comp.selectionForeground = c.onPriC; comp.font = bodyFont()
+                    comp.selectionBackground = c.priC; comp.selectionForeground = c.onPriC
+                    comp.font = scaledThemeFont(comp, layout.bodyFontFamily)
+                }
+                is JTable -> {
+                    comp.background = c.bg; comp.foreground = c.ink; comp.gridColor = c.outv
+                    comp.font = scaledThemeFont(comp, layout.bodyFontFamily)
+                }
+                is JTree -> {
+                    comp.background = c.bg; comp.foreground = c.ink
+                    comp.font = scaledThemeFont(comp, layout.bodyFontFamily)
                 }
                 is JLabel -> {
                     val isSecondary = comp.getClientProperty(SECONDARY_TEXT_PROPERTY) == true
                     comp.foreground = if (isSecondary) cachedUiPalette.secondaryText else c.ink
-                    if (comp.font != null) comp.font = bodyFont(comp.font.size)
+                    if (comp.font != null) comp.font = scaledThemeFont(comp, layout.bodyFontFamily)
                 }
                 is JPanel -> { comp.background = c.surf; comp.foreground = c.ink }
                 else -> { runCatching { comp.background = c.surf; comp.foreground = c.ink } }
@@ -833,6 +872,9 @@ object PcTheme {
             if (comp is Container) comp.components.forEach(::walk)
         }
         walk(root)
-        if (root is Container) root.repaint()
+        if (root is Container) {
+            root.revalidate()
+            root.repaint()
+        }
     }
 }

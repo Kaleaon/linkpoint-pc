@@ -25,6 +25,9 @@ on:
 permissions:
   contents: write
 
+env:
+  LINKPOINT_BASE_SHA: f9daa79233e24170bab1e42f5ded162a552152f5
+
 jobs:
   build:
     runs-on: windows-latest
@@ -32,36 +35,43 @@ jobs:
       - name: Resolve version
         id: ver
         shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          $v = "${{ inputs.version }}"
-          if (-not $v) { $v = "${{ github.ref_name }}".TrimStart("v") }
+          $v = $env:INPUT_VERSION
+          if (-not $v -and $env:REF_NAME) { $v = $env:REF_NAME.TrimStart("v") }
           if (-not $v) { throw "no version given" }
+          if ($v -notmatch '^\d+\.\d+\.\d+$' -or $v -match '[\r\n]') { throw "invalid version format: '$v' (expected X.Y.Z)" }
           "version=$v" >> $env:GITHUB_OUTPUT
           Write-Host "Building Linkpoint PC $v"
 
       - name: Check out linkpoint-pc
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: linkpoint-pc
 
       - name: Check out linkpoint-base (the shared core the app compiles against)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: Kaleaon/linkpoint-base
+          ref: ${{ env.LINKPOINT_BASE_SHA }}
           path: linkpoint-base
 
       - name: Check the release version against the app version constant
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
         run: |
           $kt = Get-Content "linkpoint-pc\app\src\main\kotlin\app\linkpoint\pc\Update.kt" -Raw
           if ($kt -notmatch 'LINKPOINT_PC_VERSION\s*=\s*"([^"]+)"') { throw "LINKPOINT_PC_VERSION not found in Update.kt" }
           $appVersion = $Matches[1]
-          $relVersion = "${{ steps.ver.outputs.version }}"
+          $relVersion = $env:RELEASE_VERSION
           if ($appVersion -ne $relVersion) { throw "release version $relVersion does not match LINKPOINT_PC_VERSION $appVersion - bump the constant (and the SelfTest shipped-one literal + README line) in the release-prep commit" }
           Write-Host "Version gate OK: releasing $relVersion, app reports $appVersion"
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "21"
@@ -69,8 +79,18 @@ jobs:
       - name: Install Kotlin compiler 2.4.21
         shell: pwsh
         run: |
-          $url = "https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-compiler-2.4.21.zip"
+          $manifest = "linkpoint-pc\app\deps.sha256"
+          $entry = Get-Content $manifest | Where-Object { $_ -match '^\s*[0-9a-fA-F]{64}\s+kotlin-compiler-2\.4\.21\.zip\s+' } | Select-Object -First 1
+          if (-not $entry) { throw "kotlin-compiler-2.4.21.zip entry not found in $manifest" }
+          $parts = $entry.Trim() -split '\s+'
+          $expectedSha = $parts[0].ToLowerInvariant()
+          $url = $parts[2]
           Invoke-WebRequest $url -OutFile kotlin.zip
+          $actualSha = (Get-FileHash -Path kotlin.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualSha -ne $expectedSha) {
+            Remove-Item -Force -ErrorAction SilentlyContinue kotlin.zip
+            throw "SHA-256 mismatch for kotlin-compiler-2.4.21.zip: expected $expectedSha, got $actualSha"
+          }
           Expand-Archive kotlin.zip -DestinationPath . -Force
           "KOTLINC=$PWD\kotlinc\bin\kotlinc.bat" >> $env:GITHUB_ENV
 
@@ -81,30 +101,38 @@ jobs:
 
       - name: Package the .exe and the release zip
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          & linkpoint-pc\app\package-windows.ps1 -Version "${{ steps.ver.outputs.version }}"
+          & linkpoint-pc\app\package-windows.ps1 -Version $env:RELEASE_VERSION
 
       - name: Publish the GitHub Release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          GITHUB_REPO: ${{ github.repository }}
         run: |
-          $v = "${{ steps.ver.outputs.version }}"
+          $v = $env:RELEASE_VERSION
           $zip = "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
           $assets = @($zip)
           $installer = Get-ChildItem "linkpoint-pc\dist" -Filter "LinkpointPC-*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($installer) { $assets += $installer.FullName }
-          gh release create "v$v" $assets --repo "${{ github.repository }}" --title "Linkpoint PC $v" --notes "Built on GitHub Actions (windows-latest). First install: download the LinkpointPC installer .exe and run it (per-user install, no admin needed). Manual path: download the zip, unzip, run LinkpointPC.exe. Installed copies can also use Check for Updates." --target main
+          gh release create "v$v" $assets --repo $env:GITHUB_REPO --title "Linkpoint PC $v" --notes "Built on GitHub Actions (windows-latest). First install: download the LinkpointPC installer .exe and run it (per-user install, no admin needed). Manual path: download the zip, unzip, run LinkpointPC.exe. Installed copies can also use Check for Updates." --target main
 
       - name: Point update.json at the new release
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          GITHUB_REPO: ${{ github.repository }}
         run: |
-          $v = "${{ steps.ver.outputs.version }}"
+          $v = $env:RELEASE_VERSION
+          $repo = $env:GITHUB_REPO
           $zip = "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
           $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           $manifest = [ordered]@{
             version     = $v
-            downloadUrl = "https://github.com/${{ github.repository }}/releases/download/v$v/linkpoint-pc-app-$v.zip"
+            downloadUrl = "https://github.com/$repo/releases/download/v$v/linkpoint-pc-app-$v.zip"
             sha256      = $sha
           } | ConvertTo-Json
           Set-Content -Path linkpoint-pc\update.json -Value $manifest -Encoding Ascii
