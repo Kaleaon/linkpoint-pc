@@ -343,7 +343,7 @@ class LoginWindow(
     // The start string the last login attempt sent ("last" / "home" /
     // "uri:Region&x&y&z") — persisted to config on a successful login.
     private var lastStart: String = "last"
-    private val statusLabel = JLabel(" ")
+    private val statusLabel = SwingSafeText.plainLabel(" ")
     // Mirror cycle 90 (PR #12 live regions): the login status line is
     // the login live region — polite for progress/validation, assertive
     // for failures that block progress (see startLogin).
@@ -1035,8 +1035,7 @@ class LoginWindow(
         tosLinkButton.isVisible = url.isNotBlank()
         tosFallbackLabel.isVisible = url.isBlank()
         if (url.isBlank()) {
-            tosFallbackLabel.text =
-                "<html>Before logging in, read the Terms of Service published by ${grid.label} on its website.</html>"
+            tosFallbackLabel.text = SwingSafeText.formatTosFallbackHtml(grid.label)
         }
     }
 
@@ -1331,7 +1330,7 @@ class LoginWindow(
         val answer = arrayOfNulls<String>(1)
         val latch = java.util.concurrent.CountDownLatch(1)
         SwingUtilities.invokeLater {
-            answer[0] = JOptionPane.showInputDialog(
+            answer[0] = SwingSafeText.showPlainInputDialog(
                 frame, message, "Multi-factor authentication", JOptionPane.PLAIN_MESSAGE,
             )?.trim()?.ifEmpty { null }
             latch.countDown()
@@ -1426,7 +1425,7 @@ class SessionWindow(
         navigateCap = { session.capabilities.value["ObjectMediaNavigate"] },
     )
     private val headerLabel = JLabel("Connecting…")
-    private val statusLabel = JLabel(" ")
+    private val statusLabel = SwingSafeText.plainLabel(" ")
     private val refreshBalanceButton = JButton("Refresh L$")
     // L$ payments (mirror cycle 77): the tappable balance pill — opens
     // the L$ Balance & Payments dialog (live balance, sent payments,
@@ -4399,10 +4398,9 @@ class SessionWindow(
                     // place; Decline dismisses it without answering.
                 } else {
                     val visible = ScriptDialogs.visibleButtons(offer.buttons)
-                    val choice = JOptionPane.showOptionDialog(
+                    val choice = SwingSafeText.showPlainOptionDialog(
                         frame, offer.text, "Dialog from ${offer.fromName}",
-                        JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null,
-                        visible.toTypedArray(), null,
+                        visible, JOptionPane.PLAIN_MESSAGE,
                     )
                     if (choice >= 0) {
                         val wireIndex = ScriptDialogs.wireIndex(offer.buttons, choice)
