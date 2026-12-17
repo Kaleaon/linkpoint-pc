@@ -217,6 +217,32 @@ internal object PcDesktopStrings {
         "Buy L$" to "Acheter des L$",
         "Hold Space, press Enter to toggle, or press with mouse to transmit. Focus loss mutes." to
             "Maintenez Espace, appuyez sur Entrée pour basculer, ou cliquez pour transmettre. La perte de focus coupe le micro.",
+        // Login password & advanced options (PR #48) and Session shell / exit guard (PR #64)
+        "Show" to "Afficher",
+        "Hide" to "Masquer",
+        "Show password" to "Afficher le mot de passe",
+        "Hide password" to "Masquer le mot de passe",
+        "Remember password" to "Mémoriser le mot de passe",
+        "Remembering passwords requires Windows DPAPI" to "La mémorisation des mots de passe nécessite Windows DPAPI",
+        "▸ Advanced options" to "▸ Options avancées",
+        "Session exit guard:" to "Confirmation de sortie de session :",
+        "Ask for confirmation before closing or logging out while connected" to
+            "Demander confirmation avant de fermer ou de se déconnecter en ligne",
+        "Toggle Zen mode (F11)" to "Basculer le mode Zen (F11)",
+        "Jump to panel — Enter to open, Esc to close" to "Aller au panneau — Entrée pour ouvrir, Échap pour fermer",
+        "Confirm before exit / log out" to "Confirmer avant de quitter / se déconnecter",
+        "Panels" to "Panneaux",
+        "Session" to "Session",
+        "World" to "Monde",
+        "View" to "Affichage",
+        "Zen mode is available in docked layout" to "Le mode Zen est disponible en disposition ancrée",
+        "Switch Category" to "Changer de catégorie",
+        "Layout Pack" to "Pack de disposition",
+        "Help" to "Aide",
+        "You are currently connected. Are you sure you want to {0}?" to
+            "Vous êtes actuellement connecté. Voulez-vous vraiment {0} ?",
+        "Don't ask me again" to "Ne plus me demander",
+        "Switch to Extended mode (show all tools)" to "Passer en mode Étendu (afficher tous les outils)",
     )
 
     private fun buildJa(): Map<String, String> = mapOf(
@@ -418,5 +444,31 @@ internal object PcDesktopStrings {
         "Buy L$" to "L$ を購入",
         "Hold Space, press Enter to toggle, or press with mouse to transmit. Focus loss mutes." to
             "Space キー長押し、Enter キーで切替、またはマウス押下で送信。フォーカスが外れるとミュートされます。",
+        // Login password & advanced options (PR #48) and Session shell / exit guard (PR #64)
+        "Show" to "表示",
+        "Hide" to "非表示",
+        "Show password" to "パスワードを表示",
+        "Hide password" to "パスワードを隠す",
+        "Remember password" to "パスワードを記憶する",
+        "Remembering passwords requires Windows DPAPI" to "パスワードの記憶には Windows DPAPI が必要です",
+        "▸ Advanced options" to "▸ 詳細オプション",
+        "Session exit guard:" to "セッション終了確認：",
+        "Ask for confirmation before closing or logging out while connected" to
+            "接続中に閉じる・ログアウトする前に確認する",
+        "Toggle Zen mode (F11)" to "Zen モード切替 (F11)",
+        "Jump to panel — Enter to open, Esc to close" to "パネルへ移動 — Enter で開く、Esc で閉じる",
+        "Confirm before exit / log out" to "終了／ログアウト前に確認する",
+        "Panels" to "パネル",
+        "Session" to "セッション",
+        "World" to "ワールド",
+        "View" to "表示",
+        "Zen mode is available in docked layout" to "Zen モードはドッキングレイアウトで利用できます",
+        "Switch Category" to "カテゴリ切替",
+        "Layout Pack" to "レイアウトパック",
+        "Help" to "ヘルプ",
+        "You are currently connected. Are you sure you want to {0}?" to
+            "現在接続中です。本当に{0}しますか？",
+        "Don't ask me again" to "次回から表示しない",
+        "Switch to Extended mode (show all tools)" to "拡張モードに切替（すべてのツールを表示）",
     )
 }
