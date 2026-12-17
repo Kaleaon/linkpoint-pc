@@ -479,9 +479,15 @@ class LoginWindow(
         syncProfileComboToForm()
         saveProfileButton.addActionListener { saveProfileFromForm() }
         removeProfileButton.addActionListener { removeSelectedProfile() }
+        val loginLang = PcLocalization.resolveLanguage(
+            LanguagePreferenceStore.loadPreference(config.gridKey, config.username),
+        )
+        frame.title = PcLocalization.loginWindowTitle(loginLang)
+        saveProfileButton.text = PcLocalization.saveProfileLabel(loginLang)
+        removeProfileButton.text = PcLocalization.removeProfileLabel(loginLang)
         row(0, "Saved profile", profileRow)
-        row(1, "Avatar name", usernameField)
-        row(2, "Password", passwordField)
+        row(1, PcLocalization.avatarNameLabel(loginLang).removeSuffix(":"), usernameField)
+        row(2, PcLocalization.passwordLabel(loginLang).removeSuffix(":"), passwordField)
         // U-64: the LINKS row sits below PASSWORD, above the grid picker
         // (the official `links` panel's position: under the credentials,
         // over the login button). The buttons themselves carry the
@@ -1214,7 +1220,7 @@ class LoginWindow(
                     password = password,
                     start = start,
                     mfaToken = mfaToken,
-                    mfaHash = if (mfaToken.isEmpty()) storedMfaHash else "",
+                    mfaHash = if (mfaToken.isEmpty()) PcLoginMfa.normalizeMfaHash(storedMfaHash).orEmpty() else "",
                     deviceId = config.deviceId,
                     platformVersion = platformVersion(),
                     // Mirror cycle 110 (TPV): the wire half is base-blocked —
@@ -1238,8 +1244,14 @@ class LoginWindow(
                     // this grid may honestly assert read_critical once base
                     // exposes the field.
                     if (e.code == "critical_message") criticalMessageSeenGridKey = grid.key
-                    if (e.mfaRequired && attempts <= 3) {
-                        val token = promptForMfa(e.message)
+                    val rejectedMfa = PcLoginMfa.isRejectedMfaCode(e.code, e.reason, mfaToken)
+                    if ((e.mfaRequired || rejectedMfa) && attempts <= 3) {
+                        val promptMessage = if (rejectedMfa && mfaToken.isNotEmpty()) {
+                            "Multi-factor code was rejected. Enter a fresh code:\n${e.message}"
+                        } else {
+                            e.message
+                        }
+                        val token = promptForMfa(promptMessage)
                         if (token == null) {
                             SwingUtilities.invokeLater {
                                 setBusy(false, "Login cancelled.")
@@ -1286,9 +1298,10 @@ class LoginWindow(
         val answer = arrayOfNulls<String>(1)
         val latch = java.util.concurrent.CountDownLatch(1)
         SwingUtilities.invokeLater {
-            answer[0] = SwingSafeText.showPlainInputDialog(
+            val raw = SwingSafeText.showPlainInputDialog(
                 frame, message, "Multi-factor authentication", JOptionPane.PLAIN_MESSAGE,
-            )?.trim()?.ifEmpty { null }
+            )
+            answer[0] = raw?.let { PcLoginMfa.sanitizeMfaToken(it).ifEmpty { null } }
             latch.countDown()
         }
         latch.await()
@@ -1305,7 +1318,7 @@ class LoginWindow(
             startLocation = lastStart,
             textMode = textModeBox.isSelected,
         )
-        result.mfaHash?.trim()?.takeIf { it.isNotEmpty() }?.let { token ->
+        PcLoginMfa.normalizeMfaHash(result.mfaHash)?.let { token ->
             if (!PcMfaTokenStore.saveToken(grid.key, grid.loginUrl, username, token)) {
                 AppLog.info("mfa token store: failed to persist scoped MFA bypass token (grid=${grid.key})")
             }
@@ -6558,7 +6571,8 @@ class SessionWindow(
         languagePurgeLabel.isVisible = session.languagePreference.value.purgeCacheOnNextStartup
         val resolved = LanguageResolver.resolve(code, systemLanguage())
         statusLabel.text = "Interface language saved for this account — ${LanguageResolver.nativeName(resolved)} " +
-            "($resolved). ${languageStatusGridLine(session.selfId != null)} this bridge window stays in English."
+            "($resolved). ${languageStatusGridLine(session.selfId != null)} " +
+            PcLocalization.activeLanguageSummary(resolved)
     }
 
     /**
