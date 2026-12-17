@@ -3,7 +3,6 @@ package app.linkpoint.pc
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.model.ConnectionState
-import app.linkpoint.core.money.MoneyTransactionType
 import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Dimension
@@ -709,12 +708,22 @@ class LindenPaymentDialog(
     init {
         defaultCloseOperation = DISPOSE_ON_CLOSE
         isResizable = true
-        preferredSize = Dimension(500, 440)
+        val scaleMult = PcUiFontScale.currentScale.multiplier
+        preferredSize = Dimension((500 * scaleMult).toInt(), (440 * scaleMult).toInt())
         (customField.document as PlainDocument).documentFilter = DigitsOnlyFilter()
         contentPane.layout = BorderLayout()
-        contentPane.add(cards, BorderLayout.CENTER)
+        contentPane.add(
+            JScrollPane(cards).apply {
+                border = BorderFactory.createEmptyBorder()
+                verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
+                horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED
+                verticalScrollBar.unitIncrement = 16
+            },
+            BorderLayout.CENTER,
+        )
         rebuildCards()
         pack()
+        PcUiFontScale.clampWindowToScreen(this)
         setLocationRelativeTo(parent)
         addWindowListener(object : WindowAdapter() {
             override fun windowClosed(e: WindowEvent) {

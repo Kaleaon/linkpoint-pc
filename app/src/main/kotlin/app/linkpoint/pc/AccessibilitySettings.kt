@@ -67,9 +67,9 @@ enum class TextScale(val key: String, val label: String, val multiplier: Float) 
     SYSTEM("system", "System", 1.0f),
     LARGE("large", "Large", 1.25f),
     EXTRA_LARGE("extra_large", "Extra Large", 1.50f),
-    MAXIMUM("maximum", "200% (Maximum)", 2.0f);
+    DOUBLE("double", "200%", 2.0f);
 
-    /** Scaled size in points (spec §10 T2/T3: 16 pt → 20.0 / 24.0 / 32.0; 14 pt → 17.5 / 21.0 / 28.0; 12 pt → 15.0 / 18.0 / 24.0). */
+    /** Scaled size in points (spec §10 T2/T3 + WCAG 2.2 SC 1.4.4: 16 pt → 20.0 / 24.0 / 32.0; 14 pt → 17.5 / 21.0 / 28.0; 12 pt → 15.0 / 18.0 / 24.0). */
     fun scaled(basePt: Float): Float = basePt * multiplier
 
     companion object {
@@ -239,22 +239,20 @@ object AccessibilityStore {
     const val FILE_PREFIX = "accessibility-"
     const val FILE_SUFFIX = ".txt"
 
-    private fun appDir(): File = File(System.getProperty("user.dir"))
+    fun settingsFile(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
+        File(dir, FILE_PREFIX + accountSlug(gridKey, username) + FILE_SUFFIX)
 
-    fun settingsFile(gridKey: String, username: String, dir: File = appDir()): File =
-        File(dir, FILE_PREFIX + languagePreferenceSlug(gridKey, username) + FILE_SUFFIX)
-
-    fun readText(gridKey: String, username: String, dir: File = appDir()): String? =
-        runCatching { settingsFile(gridKey, username, dir).readText() }.getOrNull()
+    fun readText(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): String? =
+        AtomicFiles.readTextOrNull(settingsFile(gridKey, username, dir))
 
     /** Missing or unreadable settings fail safe to the defaults. No file is created by a load (T1). */
-    fun loadSettings(gridKey: String, username: String, dir: File = appDir()): AccessibilitySettings {
+    fun loadSettings(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): AccessibilitySettings {
         val text = readText(gridKey, username, dir) ?: return AccessibilitySettings.DEFAULT
         return AccessibilitySettings.parse(text)
     }
 
-    fun saveSettings(settings: AccessibilitySettings, gridKey: String, username: String, dir: File = appDir()) {
-        runCatching { AtomicFiles.writeText(settingsFile(gridKey, username, dir), settings.serialize()) }
+    fun saveSettings(settings: AccessibilitySettings, gridKey: String, username: String, dir: File = AtomicFiles.appDir()) {
+        AtomicFiles.writeText(settingsFile(gridKey, username, dir), settings.serialize())
     }
 }
 
@@ -321,58 +319,72 @@ const val SCREEN_READER_INFO_LINE: String =
 
 object PcUiFontScale {
     private const val BASE_SIZE_KEY = "linkpoint.baseFontSize"
-
-    /** Active UI text scale applied to all open and newly opened JFrames and JDialogs. */
-    @Volatile
-    var currentScale: TextScale = TextScale.SYSTEM
-        private set
-
-    /** The scale already baked into `UIManager` `FontUIResource` defaults by [PcTheme.applyFontDefaults]. */
-    @Volatile
-    internal var uiManagerScale: TextScale = TextScale.SYSTEM
-
-    private val globalListenerInstalled = java.util.concurrent.atomic.AtomicBoolean(false)
-
-    /** Update [currentScale] without walking windows (used before the first window opens). */
-    fun setCurrentScale(scale: TextScale) {
-        currentScale = scale
-    }
-
-    /** The scaled size for [basePt] under [scale] (pure; selftest-pinned). */
-    fun scaledSize(basePt: Float, scale: TextScale): Float = scale.scaled(basePt)
+    private const val BASE_ROW_HEIGHT_KEY = "linkpoint.baseRowHeight"
 
     /**
-     * Record the component's unscaled 1.0x base font size in `linkpoint.baseFontSize`
-     * if not already stored, un-scaling `UIResource` fonts when `UIManager` already
-     * carries a scaled default so repeated scale or theme switches never compound.
+     * Active UI text scale shared with [PcTheme] so `UIManager` defaults,
+     * newly constructed dialogs/`JOptionPane`s, and live theme switches all
+     * stay on one scale with zero font compounding.
      */
-    fun ensureBaseSizeRecorded(c: java.awt.Component): Float? {
-        val font = c.font ?: return null
-        val jc = c as? javax.swing.JComponent
-        val existing = jc?.getClientProperty(BASE_SIZE_KEY) as? Float
-        if (existing != null) return existing
-        val base = if (font is javax.swing.plaf.UIResource && uiManagerScale.multiplier > 0f) {
-            font.size2D / uiManagerScale.multiplier
+    @Volatile
+    var currentScale: TextScale = TextScale.SYSTEM
+
+    /** The scaled size for [basePt] under [scale] (pure; selftest-pinned). */
+    fun scaledSize(basePt: Float, scale: TextScale = currentScale): Float = scale.scaled(basePt)
+
+    /**
+     * Returns the unscaled base font size (in points) for [comp], recording it
+     * in a client property on first sight when [comp] is a [javax.swing.JComponent].
+     *
+     * If [comp] has not been walked yet and was constructed while
+     * [assumedCurrentScale] was active (e.g. from scaled `UIManager` defaults),
+     * dividing by `assumedCurrentScale.multiplier` recovers the original base
+     * size so repeated scale or theme switches never compound.
+     */
+    fun baseSizeOf(
+        comp: java.awt.Component,
+        fallbackBasePt: Float = 13f,
+        assumedCurrentScale: TextScale = currentScale,
+    ): Float {
+        val jc = comp as? javax.swing.JComponent
+        val stored = jc?.getClientProperty(BASE_SIZE_KEY) as? Float
+        if (stored != null && stored > 0f) return stored
+        val currentSize = comp.font?.size2D
+        val derived = if (currentSize != null && currentSize > 0f) {
+            currentSize / assumedCurrentScale.multiplier
         } else {
-            font.size2D
+            fallbackBasePt
         }
-        if (jc != null) jc.putClientProperty(BASE_SIZE_KEY, base)
-        return base
+        jc?.putClientProperty(BASE_SIZE_KEY, derived)
+        return derived
     }
 
     /**
      * Apply [scale] to every font in the tree rooted at [root].
-     * Returns the number of components whose font was (re)set.
+     * Returns the number of components whose font was visited.
      */
-    fun applyToTree(root: java.awt.Component, scale: TextScale): Int {
+    fun applyToTree(
+        root: java.awt.Component,
+        scale: TextScale,
+        assumedCurrentScale: TextScale = currentScale,
+    ): Int {
         var count = 0
         fun walk(c: java.awt.Component) {
             val font = c.font
             if (font != null) {
-                val base = ensureBaseSizeRecorded(c) ?: font.size2D
+                val base = baseSizeOf(c, font.size2D, assumedCurrentScale)
                 val target = scaledSize(base, scale)
                 if (kotlin.math.abs(target - font.size2D) > 0.01f) {
                     c.font = font.deriveFont(target)
+                }
+                if (c is javax.swing.JTable) {
+                    val baseRowH = (c.getClientProperty(BASE_ROW_HEIGHT_KEY) as? Int)
+                        ?: c.rowHeight.also { c.putClientProperty(BASE_ROW_HEIGHT_KEY, it) }
+                    val scaledRowH = kotlin.math.max(
+                        kotlin.math.round(baseRowH * scale.multiplier).toInt(),
+                        kotlin.math.ceil(target * 1.35f).toInt(),
+                    )
+                    if (c.rowHeight != scaledRowH) c.rowHeight = scaledRowH
                 }
                 count++
             }
@@ -383,41 +395,65 @@ object PcUiFontScale {
     }
 
     /**
-     * Install a process-wide AWT `WINDOW_OPENED` listener (idempotent) so every
-     * `JFrame` and `JDialog` opened anywhere in the app automatically applies
-     * [currentScale] and records its base font sizes.
+     * Update [currentScale] and apply [scale] across every displayable
+     * top-level [java.awt.Window] (frames, dialogs, torn-off IM windows, and
+     * floating docked panels), revalidating, repainting, and repacking
+     * non-maximized dialogs clamped to usable screen bounds.
      */
-    fun installGlobalListener() {
-        if (!globalListenerInstalled.compareAndSet(false, true)) return
-        runCatching {
-            java.awt.Toolkit.getDefaultToolkit().addAWTEventListener({ event ->
-                val we = event as? java.awt.event.WindowEvent ?: return@addAWTEventListener
-                if (we.id == java.awt.event.WindowEvent.WINDOW_OPENED) {
-                    val win = we.window
-                    if (win is javax.swing.JFrame || win is javax.swing.JDialog) {
-                        applyToTree(win, currentScale)
-                    }
-                }
-            }, java.awt.AWTEvent.WINDOW_EVENT_MASK)
+    fun applyToAllWindows(scale: TextScale): Int {
+        val previousScale = currentScale
+        currentScale = scale
+        var total = 0
+        for (window in java.awt.Window.getWindows()) {
+            if (!window.isDisplayable) continue
+            total += applyToTree(window, scale, previousScale)
+            relayoutWindow(window)
+        }
+        return total
+    }
+
+    /** Revalidate, repaint, and repack non-maximized showing dialogs clamped to screen bounds. */
+    fun relayoutWindow(window: java.awt.Window) {
+        if (window is javax.swing.RootPaneContainer) {
+            window.rootPane.revalidate()
+            window.rootPane.repaint()
+        } else {
+            window.revalidate()
+            window.repaint()
+        }
+        if (window is java.awt.Dialog && window.isShowing) {
+            repackClampedToScreen(window)
         }
     }
 
-    /**
-     * Set [currentScale], update `UIManager` font defaults via [PcTheme.applyFontDefaults],
-     * and re-apply [scale] across every top-level `JFrame` and `JDialog` in `Window.getWindows()`.
-     * Returns the total number of components scaled.
-     */
-    fun applyToAllWindows(scale: TextScale): Int {
-        currentScale = scale
-        PcTheme.applyFontDefaults(scale)
-        var total = 0
-        for (window in java.awt.Window.getWindows()) {
-            if (window is javax.swing.JFrame || window is javax.swing.JDialog) {
-                total += applyToTree(window, scale)
-                window.revalidate()
-                window.repaint()
-            }
+    /** Repack a non-maximized window and clamp its bounds to the usable screen area. */
+    fun repackClampedToScreen(window: java.awt.Window) {
+        val isMaximizedFrame = window is java.awt.Frame &&
+            (window.extendedState and java.awt.Frame.MAXIMIZED_BOTH) != 0
+        if (isMaximizedFrame) return
+        window.pack()
+        clampWindowToScreen(window)
+    }
+
+    /** Clamp [window] to the usable screen bounds of its graphics configuration. */
+    fun clampWindowToScreen(window: java.awt.Window) {
+        val gc = window.graphicsConfiguration ?: return
+        val bounds = gc.bounds
+        val insets = runCatching {
+            java.awt.Toolkit.getDefaultToolkit().getScreenInsets(gc)
+        }.getOrElse { java.awt.Insets(0, 0, 0, 0) }
+        val maxW = (bounds.width - insets.left - insets.right).coerceAtLeast(320)
+        val maxH = (bounds.height - insets.top - insets.bottom).coerceAtLeast(240)
+        val w = window.width.coerceAtMost(maxW)
+        val h = window.height.coerceAtMost(maxH)
+        val minX = bounds.x + insets.left
+        val minY = bounds.y + insets.top
+        val maxX = (minX + maxW - w).coerceAtLeast(minX)
+        val maxY = (minY + maxH - h).coerceAtLeast(minY)
+        val x = window.x.coerceIn(minX, maxX)
+        val y = window.y.coerceIn(minY, maxY)
+        if (w != window.width || h != window.height || x != window.x || y != window.y) {
+            window.setBounds(x, y, w, h)
         }
-        return total
     }
 }

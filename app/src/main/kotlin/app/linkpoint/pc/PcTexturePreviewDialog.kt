@@ -26,7 +26,6 @@ import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.JToggleButton
 import javax.swing.KeyStroke
-import javax.swing.SwingUtilities
 import javax.swing.Timer
 import javax.swing.WindowConstants
 

@@ -145,32 +145,16 @@ fun matchingSavedProfile(
  * and sorts most-recent-first by lastLoginMs.
  */
 object PcSavedAccountCodec {
-    private fun esc(s: String): String =
-        s.replace("\\", "\\\\").replace("|", "\\p").replace("\n", "")
-
-    private fun unesc(s: String): String {
-        val sb = StringBuilder(s.length)
-        var i = 0
-        while (i < s.length) {
-            val ch = s[i]
-            if (ch == '\\' && i + 1 < s.length) {
-                when (s[i + 1]) {
-                    '\\' -> sb.append('\\')
-                    'p' -> sb.append('|')
-                    else -> sb.append(s[i + 1])
-                }
-                i += 2
-            } else {
-                sb.append(ch)
-                i++
-            }
-        }
-        return sb.toString()
-    }
+    private val wire = PcDelimitedEscape(
+        delimiter = '|',
+        delimiterEscape = 'p',
+        escapeNewline = false,
+        stripCarriageReturn = false,
+    )
 
     fun encode(profiles: List<PcSavedAccountProfile>): String =
         profiles.joinToString("\n") { p ->
-            "${esc(p.gridKey)}|${esc(p.gridLabel)}|${esc(p.residentName)}|${esc(p.startLocation)}|${p.lastLoginMs}"
+            "${wire.escape(p.gridKey)}|${wire.escape(p.gridLabel)}|${wire.escape(p.residentName)}|${wire.escape(p.startLocation)}|${p.lastLoginMs}"
         }
 
     fun decode(raw: String?): List<PcSavedAccountProfile> {
@@ -181,10 +165,10 @@ object PcSavedAccountCodec {
             if (line.isBlank()) continue
             val parts = line.split('|')
             if (parts.size < 5) continue
-            val gridKey = unesc(parts[0]).trim()
-            val gridLabel = unesc(parts[1]).trim()
-            val name = unesc(parts[2]).trim()
-            val start = unesc(parts[3]).trim().ifBlank { "last" }
+            val gridKey = wire.unescape(parts[0]).trim()
+            val gridLabel = wire.unescape(parts[1]).trim()
+            val name = wire.unescape(parts[2]).trim()
+            val start = wire.unescape(parts[3]).trim().ifBlank { "last" }
             val lastMs = parts[4].toLongOrNull() ?: 0L
             if (gridKey.isBlank() || name.isBlank()) continue
             val profile = PcSavedAccountProfile(gridKey, gridLabel.ifBlank { gridKey }, name, start, lastMs)
