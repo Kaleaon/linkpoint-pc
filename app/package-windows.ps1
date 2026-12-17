@@ -93,27 +93,135 @@ $RepoDir = Split-Path -Parent $AppDir
 $DistDir = Join-Path $RepoDir "dist"
 $ImageDir = Join-Path $DistDir "LinkpointPC"
 $InputDir = Join-Path $DistDir "jpackage-input"
+$RuntimeDir = Join-Path $DistDir "jlink-runtime"
+$CdsWorkDir = Join-Path $DistDir "appcds-work"
 
 if (Test-Path $DistDir) { Remove-Item -Recurse -Force $DistDir }
-New-Item -ItemType Directory -Force $InputDir | Out-Null
+New-Item -ItemType Directory -Force $InputDir, $CdsWorkDir | Out-Null
 
 # jpackage input: the app jar plus every dependency jar, flat.
 Copy-Item (Join-Path $AppDir "build\linkpoint-pc.jar") $InputDir
 Get-ChildItem (Join-Path $AppDir ".deps\*.jar") | Copy-Item -Destination $InputDir
+
+# Build a minimal JDK 21 runtime image via jlink containing only the modules
+# needed by Swing/AWT (jawt.dll), LWJGL (jdk.unsupported), webrtc-java
+# (java.net.http), JNA (java.logging), Windlight/LLSD XML (java.xml),
+# HTTPS/TLS (jdk.crypto.ec + jdk.crypto.mscapi), charsets, and zipfs.
+$JlinkModules = [System.Collections.Generic.List[string]]@(
+    "java.base",
+    "java.desktop",
+    "java.instrument",
+    "java.logging",
+    "java.net.http",
+    "java.xml",
+    "jdk.charsets",
+    "jdk.crypto.ec",
+    "jdk.unsupported",
+    "jdk.zipfs"
+)
+$availableModules = & java --list-modules 2>$null
+if ($LASTEXITCODE -eq 0 -and ($availableModules -match '^jdk\.crypto\.mscapi(@|$)')) {
+    $JlinkModules.Add("jdk.crypto.mscapi")
+}
+$jlinkModuleList = $JlinkModules -join ","
+Write-Host "Building trimmed JDK 21 runtime via jlink ($jlinkModuleList)..."
+& jlink `
+    --add-modules $jlinkModuleList `
+    --strip-debug `
+    --no-header-files `
+    --no-man-pages `
+    --compress=zip-6 `
+    --output $RuntimeDir
+if ($LASTEXITCODE -ne 0) { throw "jlink failed ($LASTEXITCODE)" }
+
+# Verify critical native library and modules are present in the trimmed runtime.
+$jawtDll = Join-Path $RuntimeDir "bin\jawt.dll"
+if (-not (Test-Path $jawtDll)) {
+    throw "Trimmed jlink runtime is missing bin\jawt.dll required for 3D OpenGL rendering"
+}
+$releaseFile = Join-Path $RuntimeDir "release"
+if (-not (Test-Path $releaseFile)) {
+    throw "Trimmed jlink runtime is missing release metadata file"
+}
+$releaseContent = Get-Content -Path $releaseFile -Raw
+foreach ($requiredMod in @("java.desktop", "jdk.crypto.ec", "java.xml", "java.net.http", "jdk.unsupported")) {
+    if ($releaseContent -notmatch [regex]::Escape($requiredMod)) {
+        throw "Trimmed jlink runtime release metadata is missing required module: $requiredMod"
+    }
+}
 
 & jpackage `
     --type app-image `
     --name LinkpointPC `
     --dest $DistDir `
     --input $InputDir `
+    --runtime-image $RuntimeDir `
     --main-jar linkpoint-pc.jar `
     --main-class app.linkpoint.pc.MainKt `
     --java-options "-Duser.dir=`$APPDIR\.." `
+    --java-options "-Xshare:auto" `
+    --java-options "-XX:SharedArchiveFile=`$APPDIR\linkpoint-pc.jsa" `
     --vendor "Linkpoint" `
     --description "Linkpoint Viewer for Windows"
 if ($LASTEXITCODE -ne 0) { throw "jpackage failed ($LASTEXITCODE)" }
 $appExe = Join-Path $ImageDir "LinkpointPC.exe"
 if (-not (Test-Path $appExe)) { throw "LinkpointPC.exe was not produced" }
+
+# Generate a deterministic, install-path-portable static AppCDS archive
+# (app\linkpoint-pc.jsa) using the packaged trimmed runtime so cold launches
+# map pre-verified JDK/Swing/XML/TLS classes regardless of install directory.
+$packagedJava = Join-Path $ImageDir "runtime\bin\java.exe"
+if (-not (Test-Path $packagedJava)) { throw "Packaged runtime\bin\java.exe not found" }
+$packagedAppDir = Join-Path $ImageDir "app"
+$cdsClasspath = (Get-ChildItem $packagedAppDir -Filter "*.jar" | Sort-Object Name | ForEach-Object { $_.FullName }) -join ";"
+$rawClassList = Join-Path $CdsWorkDir "classes-raw.lst"
+$filteredClassList = Join-Path $CdsWorkDir "classes.lst"
+$cdsArchivePath = Join-Path $packagedAppDir "linkpoint-pc.jsa"
+
+Write-Host "Generating deterministic AppCDS archive ($cdsArchivePath)..."
+Push-Location $CdsWorkDir
+try {
+    & $packagedJava `
+        -Xshare:off `
+        "-XX:DumpLoadedClassList=$rawClassList" `
+        -Djava.awt.headless=true `
+        -cp $cdsClasspath `
+        app.linkpoint.pc.MainKt --appcds-warmup
+    if ($LASTEXITCODE -ne 0) {
+        throw "AppCDS warmup class-list generation failed ($LASTEXITCODE)"
+    }
+} finally {
+    Pop-Location
+}
+if (-not (Test-Path $rawClassList)) {
+    throw "AppCDS warmup did not produce class list: $rawClassList"
+}
+
+# Keep only portable JDK/platform classes sorted deterministically so the
+# resulting archive maps cleanly at any user install path and working directory.
+$portableClasses = Get-Content -Path $rawClassList |
+    Where-Object { $_ -match '^(java|javax|jdk|sun|com/sun|org/w3c|org/xml)/' } |
+    Sort-Object -Unique
+if (-not $portableClasses -or $portableClasses.Count -eq 0) {
+    throw "AppCDS filtered class list is empty"
+}
+[System.IO.File]::WriteAllLines($filteredClassList, [string[]]$portableClasses, [System.Text.Encoding]::ASCII)
+
+& $packagedJava `
+    -Xshare:dump `
+    "-XX:SharedClassListFile=$filteredClassList" `
+    "-XX:SharedArchiveFile=$cdsArchivePath"
+if ($LASTEXITCODE -ne 0) {
+    throw "AppCDS archive dump failed ($LASTEXITCODE)"
+}
+if (-not (Test-Path $cdsArchivePath) -or (Get-Item $cdsArchivePath).Length -le 0) {
+    throw "AppCDS archive was not created or is empty: $cdsArchivePath"
+}
+& $packagedJava -Xshare:on "-XX:SharedArchiveFile=$cdsArchivePath" -version
+if ($LASTEXITCODE -ne 0) {
+    throw "AppCDS archive verification failed ($LASTEXITCODE)"
+}
+Write-Host "AppCDS archive ready: $cdsArchivePath ($([math]::Round((Get-Item $cdsArchivePath).Length / 1MB, 2)) MB, $($portableClasses.Count) classes)"
 
 # Sign LinkpointPC.exe before packaging the zip and per-user installer so
 # both distribution channels carry the signed application binary.

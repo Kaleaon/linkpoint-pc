@@ -375,12 +375,34 @@ internal fun startupLogLine(): String =
         "os=${System.getProperty("os.name")} ${System.getProperty("os.version")}, " +
         "java=${System.getProperty("java.version")})"
 
+/**
+ * Deterministic, headless-safe, zero-disk-write warmup path used during
+ * Windows packaging (`app/package-windows.ps1`) to record the JDK/platform
+ * class list for AppCDS (`-XX:DumpLoadedClassList`). Never opens a window
+ * or writes user state files.
+ */
+internal fun runAppCdsWarmup(): Int {
+    val cfg = AppConfig()
+    AppConfig.fromProperties(cfg.toProperties())
+    PcPalettes.ALL.size
+    PcLayoutPacks.ALL.size
+    runCatching { javax.xml.parsers.DocumentBuilderFactory.newInstance() }
+    runCatching { javax.net.ssl.SSLContext.getDefault() }
+    runCatching { java.net.http.HttpClient.newBuilder() }
+    runCatching { javax.imageio.ImageIO.getReaderFormatNames() }
+    runCatching { javax.swing.UIManager.getLookAndFeelDefaults() }
+    return 0
+}
+
 fun main(args: Array<String>) {
     if ("--selftest" in args) {
         kotlin.system.exitProcess(SelfTest.run())
     }
     if ("--benchmark" in args) {
         kotlin.system.exitProcess(Benchmark.run(args))
+    }
+    if ("--appcds-warmup" in args) {
+        kotlin.system.exitProcess(runAppCdsWarmup())
     }
     // User-state root & one-time legacy migration: resolve %LOCALAPPDATA%\Linkpoint
     // (or portable override) and copy any pre-existing install-root state before
@@ -399,18 +421,20 @@ fun main(args: Array<String>) {
                 "failed=${migrationResult.failedCount}",
         )
     }
+    // Read startup configuration once and reuse the snapshot across
+    // BugReports, update attempt tracking, appearance, and cache setup.
+    val startupConfig = AppConfig.load()
     // Bug reporting (mirror cycle 64, Joe's order Dec 1, 2026): the
     // uncaught handler that captures + queues a report (chaining to
     // AppLog's handler), reloads the on-disk queue, and flushes on a
     // background thread. Until the Vercel endpoint deploys, flushes
     // fail and reports stay queued in bug-reports/ — capture and
     // queue work from day one.
-    BugReports.install(http, AppConfig.load())
+    BugReports.install(http, startupConfig)
     // Appearance (design §7, Android parity): apply the persisted
     // colour pack × layout pack before any window opens, so the login
     // window itself is themed — Android does the same (its theme wraps
     // the login screen). Defaults: palette "ink", layout "polished".
-    val startupConfig = AppConfig.load()
     // O6 (pass 2): stamp the pending-update attempt counter NOW -
     // before any window exists - so a launch that dies before login
     // still counts toward the rollback offer (audit L6). No-op unless
@@ -457,6 +481,7 @@ fun main(args: Array<String>) {
                     if (choice == JOptionPane.YES_OPTION) {
                         if (launchRollbackScript(dir, backupDir)) {
                             AppLog.info("pre-window crash: rollback to previous version launched; exiting so it can restore the files")
+                            AppConfig.flush()
                             kotlin.system.exitProcess(0)
                         } else {
                             JOptionPane.showMessageDialog(
@@ -488,7 +513,10 @@ class LoginWindow(
     private val autoLogin: Boolean = false,
     private val credentialStore: PcCredentialStore = PcCredentialStore.shared,
 ) {
-    private var config = AppConfig.load()
+    private var config = AppConfig.load().also { cfg ->
+        val pref = LanguagePreferenceStore.loadPreference(cfg.gridKey, cfg.username)
+        PcStrings.setLanguage(pref.language)
+    }
     // Self-update (mirror cycle 76, C4): one controller per login
     // window; the session window shares this instance (passed at
     // construction). Persists through the config lambdas — the
@@ -502,8 +530,8 @@ class LoginWindow(
     private val usernameField = JTextField(24)
     private val passwordField = JPasswordField(24)
     private val defaultPasswordEchoChar: Char = passwordField.echoChar.takeIf { it != 0.toChar() } ?: '\u2022'
-    private val togglePasswordButton = JToggleButton("Show")
-    private val rememberPasswordBox = JCheckBox("Remember password")
+    private val togglePasswordButton = JToggleButton(PcStrings.desktop("Show"))
+    private val rememberPasswordBox = JCheckBox(PcStrings.desktop("Remember password"))
     private val gridCombo = JComboBox((PICKER_GRIDS.map { it.label } + CUSTOM_LABEL).toTypedArray())
     private val customUrlField = JTextField(24)
     // Mirror cycle 74 — the start-location control (the cycle-1 defect,
@@ -519,16 +547,16 @@ class LoginWindow(
     // stored). SAVE PROFILE stores the form's current name + grid +
     // start; REMOVE deletes the selected profile.
     private val profileCombo = JComboBox<String>()
-    private val saveProfileButton = JButton("Save profile")
-    private val removeProfileButton = JButton("Remove")
+    private val saveProfileButton = JButton(PcStrings.desktop("Save profile"))
+    private val removeProfileButton = JButton(PcStrings.shell("shell_more_remove"))
     private val profileRow = JPanel(BorderLayout(4, 0))
     private lateinit var profileLabel: JLabel
     private lateinit var customUrlLabel: JLabel
     private lateinit var customStartLabel: JLabel
     private val linksRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 0))
-    private val advancedToggleButton = JButton("▸ Advanced options")
+    private val advancedToggleButton = JButton(PcStrings.desktop("▸ Advanced options"))
     private val advancedPanel = JPanel(GridBagLayout())
-    private val advancedSaveProfileButton = JButton("Save profile")
+    private val advancedSaveProfileButton = JButton(PcStrings.desktop("Save profile"))
     private var advancedExpanded = false
     private var formPanel: JPanel? = null
     private var formScrollPane: JScrollPane? = null
@@ -551,26 +579,26 @@ class LoginWindow(
     // the login live region — polite for progress/validation, assertive
     // for failures that block progress (see startLogin).
     private val loginLiveRegion = PcLiveRegion(statusLabel)
-    private val loginButton = JButton("Log in")
+    private val loginButton = JButton(PcStrings.desktop("Log in"))
     // U-64: the LINKS row's CREATE ACCOUNT button (u64-account-creation-
     // spec.md §2). Visible ONLY on Linden system grids (hidden, never
     // greyed); disabled while busy. The bridge has no WebView2, so the
     // button opens the JoinURL in the system browser — the WinUI 3
     // modal (WebView2 child Window, 1024×768, 0.8 dim) is spec-only for
     // the native shell.
-    private val createAccountButton = JButton("Create account")
+    private val createAccountButton = JButton(PcStrings.desktop("Create account"))
     // U-64 (mirror cycle 26): FORGOT PASSWORD? — same LINKS row, same
     // system-grid gate. The URL is now pinned by core
     // (JoinFlow.FORGOT_PASSWORD_URL, http as shipped in the official
     // viewer's panel_login.xml — G-U64-1 CLOSED) and opens in the
     // EXTERNAL browser, never in a floater.
-    private val forgotPasswordButton = JButton("Forgot password?")
+    private val forgotPasswordButton = JButton(PcStrings.desktop("Forgot password?"))
     // U-60: the login window's text-mode checkbox (the secondary
     // entry point, spec §3) — checked from the same persisted value
     // the Settings tab writes; it applies to the session about to
     // start, so a user who wants text mode never has to log in to
     // 3D first to turn 3D off.
-    private val textModeBox = JCheckBox("Text mode (no 3D view)")
+    private val textModeBox = JCheckBox(PcStrings.desktop("Text mode (no 3D view)"))
     // TPV compliance (mirror cycle 110 — Android 41e8d244): the login
     // form's Terms of Service row — a link to this grid's ToS plus the
     // explicit-acceptance checkbox. Login stays blocked until the user
@@ -579,8 +607,8 @@ class LoginWindow(
     // The WinUI 3 shell owns the checkbox's native presentation; this
     // is the bridge's working gate until then.
     private val tosPanel = JPanel()
-    private val tosCheckBox = JCheckBox("I agree to the Terms of Service of the grid I'm logging into")
-    private val tosLinkButton = JButton("Read the Terms of Service")
+    private val tosCheckBox = JCheckBox(PcStrings.desktop("I agree to the Terms of Service of the grid I'm logging into"))
+    private val tosLinkButton = JButton(PcStrings.desktop("Read the Terms of Service"))
     private val tosFallbackLabel = JLabel(" ")
     // Grid key whose critical login message has actually been shown to
     // the user this session (a `critical_message` refusal surfaces it
@@ -655,13 +683,13 @@ class LoginWindow(
         profileButtons.add(saveProfileButton)
         profileButtons.add(removeProfileButton)
         profileRow.add(profileButtons, BorderLayout.EAST)
-        togglePasswordButton.toolTipText = "Show password"
-        togglePasswordButton.accessibleContext.accessibleName = "Show password"
+        togglePasswordButton.toolTipText = PcStrings.desktop("Show password")
+        togglePasswordButton.accessibleContext.accessibleName = PcStrings.desktop("Show password")
         togglePasswordButton.addActionListener {
             val reveal = togglePasswordButton.isSelected
             passwordField.echoChar = if (reveal) 0.toChar() else defaultPasswordEchoChar
-            togglePasswordButton.text = if (reveal) "Hide" else "Show"
-            val tip = if (reveal) "Hide password" else "Show password"
+            togglePasswordButton.text = if (reveal) PcStrings.desktop("Hide") else PcStrings.desktop("Show")
+            val tip = if (reveal) PcStrings.desktop("Hide password") else PcStrings.desktop("Show password")
             togglePasswordButton.toolTipText = tip
             togglePasswordButton.accessibleContext.accessibleName = tip
         }
@@ -673,7 +701,7 @@ class LoginWindow(
         rememberPasswordBox.isEnabled = credentialStore.isAvailable
         if (!credentialStore.isAvailable) {
             rememberPasswordBox.isSelected = false
-            rememberPasswordBox.toolTipText = "Remembering passwords requires Windows DPAPI"
+            rememberPasswordBox.toolTipText = PcStrings.desktop("Remembering passwords requires Windows DPAPI")
         }
         refreshProfileCombo()
         // Mirror cycle 343 (alt switcher): preselect the profile the
@@ -813,7 +841,7 @@ class LoginWindow(
         // menu in the header bar so the footer is dedicated to status + Log in.
         val crashCount = BugReports.pendingCrashCount()
         val utilityMenu = JPopupMenu()
-        val updateMenuItem = JMenuItem("Check for Updates")
+        val updateMenuItem = JMenuItem(PcStrings.desktop("Check for Updates"))
         updateMenuItem.addActionListener { updateController.checkManual(frame) }
         val appearanceMenuItem = JMenuItem(PcTheme.headerText("Appearance"))
         appearanceMenuItem.addActionListener {
@@ -1839,16 +1867,16 @@ class SessionWindow(
         scope = appScope,
         navigateCap = { session.capabilities.value["ObjectMediaNavigate"] },
     )
-    private val headerLabel = JLabel("Connecting…")
+    private val headerLabel = JLabel(PcStrings.desktop("Connecting…"))
     private val statusLabel = SwingSafeText.disableHtml(PcAccessibleControls.accessibleStatusLabel(" "))
-    private val refreshBalanceButton = JButton("Refresh L$")
+    private val refreshBalanceButton = JButton(PcStrings.desktop("Refresh L$"))
     // L$ payments (mirror cycle 77): the tappable balance pill — opens
     // the L$ Balance & Payments dialog (live balance, sent payments,
     // transaction history). The per-tab Pay buttons open the confirmed
     // payment modal for the selected resident / nearby avatar.
-    private val paymentsButton = JButton("L$ Payments")
+    private val paymentsButton = JButton(PcStrings.desktop("L$ Payments"))
     private val paymentNoticeLog = PcPaymentNoticeLog()
-    private val checkUpdatesButton = JButton("Check for Updates")
+    private val checkUpdatesButton = JButton(PcStrings.desktop("Check for Updates"))
     // Self-update (mirror cycle 76, C4 — spec §5.4): the inline status
     // line beside the Check for Updates button, mirroring the trunk's
     // UpdateSettingsRow placement by the version line.
@@ -1858,27 +1886,27 @@ class SessionWindow(
     // Help/About menu, so this is its home. Prompts for an optional
     // note, captures a MANUAL report, and sends it even when
     // automatic sending is off (the user asked for this one).
-    private val sendBugReportButton = JButton("Send bug report")
+    private val sendBugReportButton = JButton(PcStrings.shell("shell_bug_report_send_bug_report"))
     // Diagnostics (modernization 2026-12-04, G-D1): a header button
     // in BOTH window shapes — the registry's Diagnostics panel stays
     // HIDDEN in the docked model until its O4 migration, so this
     // dialog is the reachable surface today.
-    private val diagnosticsButton = JButton("Diagnostics")
-    private val directorButton = JButton("DIRECTOR")
+    private val diagnosticsButton = JButton(PcStrings.base("screen.diagnostics"))
+    private val directorButton = JButton(PcStrings.desktop("DIRECTOR"))
     // Mirror cycle 343 (PresenceAndLogsUi, a60b1d1c — Android's
     // PresenceStatusChip in the ChatScreen header + the account hub
     // in Root.kt): the header presence button. The dot + label show
     // the live status; clicking opens the alt switcher (presence
     // quick-picker + saved accounts), whose Edit button opens the
     // presence settings dialog.
-    private val presenceButton = JButton("● Online")
-    private val logoutButton = JButton("Log out")
+    private val presenceButton = JButton(PcStrings.desktop("● Online"))
+    private val logoutButton = JButton(PcStrings.desktop("Log out"))
     private val disconnectDialogGate = DisconnectDialogGate()
     private val tabs = JTabbedPane(JTabbedPane.TOP, JTabbedPane.SCROLL_TAB_LAYOUT)
     private var categorizedTabs: PcCategorizedTabs? = null
     private var sessionMenuBar: PcSessionMenuBar? = null
     private var tabbedPanelComponents: Map<String, JComponent> = emptyMap()
-    private val confirmSessionExitBox = JCheckBox("Ask for confirmation before closing or logging out while connected")
+    private val confirmSessionExitBox = JCheckBox(PcStrings.desktop("Ask for confirmation before closing or logging out while connected"))
 
     // Text styles for the chat panes. C1 (Android 1440e2c4 parity, G-T2):
     // these are functions of the CURRENT theme, not fixed values — the old
@@ -1923,8 +1951,8 @@ class SessionWindow(
     // the stored consent after login; a user toggle saves + applies
     // immediately and re-renders the open transcript. setSelected
     // fires no ActionEvent, so the post-login push cannot trip this.
-    private val transcriptConsentCheck = JCheckBox("Keep conversation transcripts").apply {
-        toolTipText = "Cross-device chat history (U-54): when off, service history is never shown or synced."
+    private val transcriptConsentCheck = JCheckBox(PcStrings.desktop("Keep conversation transcripts")).apply {
+        toolTipText = PcStrings.desktop("Cross-device chat history (U-54): when off, service history is never shown or synced.")
         addActionListener {
             val consent = isSelected
             runCatching {
@@ -1955,8 +1983,8 @@ class SessionWindow(
     // a live session exists (rules are stored and apply at the next
     // login when there is none). It carries no badge, no count:
     // the filter log is the evidence, not a header number.
-    private val filterButton = JButton("FILTER").apply {
-        toolTipText = "Message rules (Omnifilter)"
+    private val filterButton = JButton(PcStrings.desktop("FILTER")).apply {
+        toolTipText = PcStrings.desktop("Message rules (Omnifilter)")
     }
     private var shownLocalIds = HashSet<Long>()
 
@@ -1983,9 +2011,9 @@ class SessionWindow(
     private var imAnnouncerPartner: Uuid? = null
     private var imChatAnnouncer: PcChatAnnouncer? = null
     private val imField = JTextField()
-    private val imSendButton = JButton("Send IM")
+    private val imSendButton = JButton(PcStrings.base("profile.send_im"))
     private val newImField = JTextField()
-    private val newImButton = JButton("Open")
+    private val newImButton = JButton(PcStrings.desktop("Open"))
     private val imTypingLabel = PcAccessibleControls.accessibleStatusLabel(" ")
     private var typingSignalled = false
     private var selectedPartner: Uuid? = null
@@ -2000,20 +2028,20 @@ class SessionWindow(
     private val friendsModel = DefaultListModel<Friend>()
     private val friendsList = JList(friendsModel)
     private val friendImButton = JButton("IM")
-    private val friendTeleportButton = JButton("Offer teleport")
-    private val friendPayButton = JButton("Pay L$…")
-    private val friendRemoveButton = JButton("Remove friend")
+    private val friendTeleportButton = JButton(PcStrings.desktop("Offer teleport"))
+    private val friendPayButton = JButton(PcStrings.desktop("Pay L$…"))
+    private val friendRemoveButton = JButton(PcStrings.desktop("Remove friend"))
     private val friendUuidField = JTextField()
     private val friendMessageField = JTextField("Would you like to be my friend?")
-    private val friendRequestButton = JButton("Send friend request")
+    private val friendRequestButton = JButton(PcStrings.desktop("Send friend request"))
 
     // Nearby tab.
     private val nearbyModel = DefaultListModel<NearbyAvatar>()
     private val nearbyList = JList(nearbyModel)
     private val nearbyImButton = JButton("IM")
-    private val nearbyFriendButton = JButton("Friend request")
-    private val nearbyTeleportButton = JButton("Offer teleport")
-    private val nearbyPayButton = JButton("Pay L$…")
+    private val nearbyFriendButton = JButton(PcStrings.desktop("Friend request"))
+    private val nearbyTeleportButton = JButton(PcStrings.desktop("Offer teleport"))
+    private val nearbyPayButton = JButton(PcStrings.desktop("Pay L$…"))
     private var nearbyRangeInitialized = false
     private var nearbyInChatRange: Map<Uuid, String> = emptyMap()
     private var lastNearbyRegionHandle: Long? = null
@@ -2022,11 +2050,11 @@ class SessionWindow(
     private val offersModel = DefaultListModel<PendingOffer>()
     private val offersList = JList(offersModel)
     private val offerDetailArea = JTextArea()
-    private val acceptOfferButton = JButton("Accept")
-    private val declineOfferButton = JButton("Decline")
+    private val acceptOfferButton = JButton(PcStrings.base("common.accept"))
+    private val declineOfferButton = JButton(PcStrings.base("common.decline"))
     // Mirror cycle 82 (PR #5 offer cards): Block declines + mutes the
     // sender, and the counter shows which offer of N is selected.
-    private val offerBlockButton = JButton("Block")
+    private val offerBlockButton = JButton(PcStrings.shell("chat_action_block"))
     private val offerCounterLabel = JLabel("")
     private var offersTabIndex = -1
     private var offersTabComponent: java.awt.Component? = null
@@ -2041,23 +2069,23 @@ class SessionWindow(
     private var groupAnnouncerGroup: Uuid? = null
     private var groupChatAnnouncer: PcChatAnnouncer? = null
     private val groupChatField = JTextField()
-    private val groupChatSendButton = JButton("Send")
-    private val groupOpenButton = JButton("Open chat")
-    private val groupLeaveButton = JButton("Leave chat")
+    private val groupChatSendButton = JButton(PcStrings.base("common.send"))
+    private val groupOpenButton = JButton(PcStrings.desktop("Open chat"))
+    private val groupLeaveButton = JButton(PcStrings.desktop("Leave chat"))
     private var selectedGroup: Uuid? = null
     private val openGroups = HashSet<Uuid>()
     // Modernization pass 2 (ChatModern.kt): per-group snooze state,
     // persisted per account; torn-off IM windows; adaptive quality.
     private var groupSnoozes: Map<Uuid, Long> = GroupSnooze.load(gridKey, loginResult.fullName)
-    private val groupSnoozeButton = JButton("Snooze group")
+    private val groupSnoozeButton = JButton(PcStrings.desktop("Snooze group"))
     private var tornOffPartners: Set<Uuid> = emptySet()
     private val tornOffFrames = mutableMapOf<Uuid, JFrame>()
     private val tornOffPanes = mutableMapOf<Uuid, JTextPane>()
     private val tornOffAnnouncers = mutableMapOf<Uuid, PcChatAnnouncer>()
     private val tornOffTranscriptStates = mutableMapOf<Uuid, IncrementalTranscriptState<Uuid>>()
-    private val imDetachButton = JButton("Detach conversation")
+    private val imDetachButton = JButton(PcStrings.desktop("Detach conversation"))
     private var adaptiveQuality: PcAdaptiveQualityController? = null
-    private val adaptiveQualityBox = JCheckBox("Adaptive quality (auto-lower preset on sustained low FPS, restore on headroom)")
+    private val adaptiveQualityBox = JCheckBox(PcStrings.desktop("Adaptive quality (auto-lower preset on sustained low FPS, restore on headroom)"))
     // Mirror cycle 82 (PR #5): the conversation rows behind the groups
     // list's preview/Live/notice rendering, rebuilt on every flow tick.
     private var groupRowsById: Map<Uuid, PcGroupConversation> = emptyMap()
@@ -2066,18 +2094,18 @@ class SessionWindow(
     // Mirror cycle 82 (PR #5): pending chat-session invitations from the
     // group store — the first one, with Accept / Dismiss.
     private val inviteLabel = JLabel("")
-    private val inviteAcceptButton = JButton("Accept invite")
-    private val inviteDismissButton = JButton("Dismiss")
+    private val inviteAcceptButton = JButton(PcStrings.desktop("Accept invite"))
+    private val inviteDismissButton = JButton(PcStrings.base("common.dismiss"))
 
     // Group notices (U-14, C2): the selected group's notice list + detail.
     private val noticesModel = DefaultListModel<GroupNoticeSummary>()
     private val noticesList = JList(noticesModel)
     private val noticeDetailArea = JTextArea()
-    private val noticeRefreshButton = JButton("Refresh notices")
-    private val noticeNewButton = JButton("New notice…")
-    private val noticeAcceptAttachmentButton = JButton("Accept attachment")
-    private val noticeDeclineAttachmentButton = JButton("Decline attachment")
-    private val noticesOnBox = JCheckBox("Group notices on")
+    private val noticeRefreshButton = JButton(PcStrings.desktop("Refresh notices"))
+    private val noticeNewButton = JButton(PcStrings.desktop("New notice…"))
+    private val noticeAcceptAttachmentButton = JButton(PcStrings.desktop("Accept attachment"))
+    private val noticeDeclineAttachmentButton = JButton(PcStrings.desktop("Decline attachment"))
+    private val noticesOnBox = JCheckBox(PcStrings.desktop("Group notices on"))
     private var selectedNoticeId: Uuid? = null
     private val noticesRequested = HashSet<Uuid>()
     private val noticeDetailRequested = HashSet<Uuid>()
@@ -2085,7 +2113,7 @@ class SessionWindow(
     // base's GroupNotice carries no attachment state, B5) and the .ics
     // export for event-like notices.
     private val noticeAnswers = HashMap<Uuid, Boolean>()
-    private val noticeExportIcsButton = JButton("Export .ics")
+    private val noticeExportIcsButton = JButton(PcStrings.shell("social_info_export_ics"))
 
     // Transactions tab (U-21 + local persistent CSV archive): merged multi-session ledger.
     private val transactionsModel = DefaultListModel<String>()
@@ -2094,7 +2122,7 @@ class SessionWindow(
     private val transactionsSearchField = JTextField(16)
     private val transactionsDirectionCombo = JComboBox(PcLedgerDirectionFilter.entries.toTypedArray())
     private val transactionsStatusCombo = JComboBox(PcLedgerStatusFilter.entries.toTypedArray())
-    private val transactionsExportCsvButton = JButton("Export CSV")
+    private val transactionsExportCsvButton = JButton(PcStrings.desktop("Export CSV"))
     private var transactionsFilteredRecords: List<PcLedgerRecord> = emptyList()
     private var pcTransactionLedgerHost: PcTransactionLedgerHost? = null
 
@@ -2104,8 +2132,8 @@ class SessionWindow(
     private val muteUuidField = JTextField()
     private val muteNameField = JTextField()
     private val muteTypeCombo = JComboBox(arrayOf("Resident", "Object", "Group", "Name"))
-    private val muteAddButton = JButton("Mute")
-    private val muteRemoveButton = JButton("Unmute selected")
+    private val muteAddButton = JButton(PcStrings.desktop("Mute"))
+    private val muteRemoveButton = JButton(PcStrings.desktop("Unmute selected"))
 
     // Inventory tab: folder tree + item list over session.inventory.
     private var inventoryPanel: InventoryPanel? = null
@@ -2145,10 +2173,10 @@ class SessionWindow(
     // 3D view tab (Milestone 3): created in show(), stopped on logout/close.
     private var view3d: View3DPanel? = null
 
-    // Sound (Milestone 4 Phase A): the core's SoundScene over the app's Java Sound backend.
+    // Sound (Milestone 4 Phase A): the core's SoundScene over the app's OpenAL Soft backend.
     private var soundScene: SoundScene? = null
-    private var soundBackend: JavaSoundBackend? = null
-    private val soundEnabledBox = JCheckBox("Sound")
+    private var soundBackend: OpenAlSoundBackend? = null
+    private val soundEnabledBox = JCheckBox(PcStrings.desktop("Sound"))
     private val soundVolumeSlider = JSlider(0, 100, 80)
     private val soundStatusLabel = PcAccessibleControls.accessibleStatusLabel(" ")
 
@@ -2156,18 +2184,18 @@ class SessionWindow(
     // settings, persisted per account in AppConfig and applied to the
     // session at login. Defaults are the viewer defaults (left-click off,
     // max offset 3.0 m, max size 64.0 m, debug off).
-    private val animeshLeftClickBox = JCheckBox("Allow left-click on animated objects")
+    private val animeshLeftClickBox = JCheckBox(PcStrings.desktop("Allow left-click on animated objects"))
     private val animeshOffsetSpinner = JSpinner(SpinnerNumberModel(3.0, 0.5, 30.0, 0.5))
     private val animeshSizeSpinner = JSpinner(SpinnerNumberModel(64.0, 1.0, 512.0, 1.0))
-    private val animeshDebugBox = JCheckBox("Debug animated objects")
-    private val animeshApplyButton = JButton("Apply animesh settings")
-    private val animeshDefaultsButton = JButton("Reset to viewer defaults")
+    private val animeshDebugBox = JCheckBox(PcStrings.desktop("Debug animated objects"))
+    private val animeshApplyButton = JButton(PcStrings.desktop("Apply animesh settings"))
+    private val animeshDefaultsButton = JButton(PcStrings.desktop("Reset to viewer defaults"))
 
     // HUD attachments (HUD contract §7): the viewer's "Show HUD
     // Attachments" master switch, persisted per account in AppConfig
     // (default ON) and applied to the live 3D view immediately — OFF
     // runs no HUD overlay pass and no HUD hit-testing.
-    private val showHudBox = JCheckBox("Show HUD Attachments")
+    private val showHudBox = JCheckBox(PcStrings.desktop("Show HUD Attachments"))
 
     // Accessibility (U-74, mirror cycle 43): the Settings · 4030
     // ACCESSIBILITY pill (spec §2). Text size + colourblind preset +
@@ -2188,12 +2216,12 @@ class SessionWindow(
     // font size before any scaling, captured once.
     private val textScaleBox = JComboBox<String>()
     private val colourblindBox = JComboBox<String>()
-    private val highContrastBox = JCheckBox("High contrast theme").apply { isEnabled = false }
-    private val reduceMotionBox = JCheckBox("Reduce motion (crossfades instead of UI transitions)")
-    private val remapButton = JButton("Edit keyboard remapping…")
+    private val highContrastBox = JCheckBox(PcStrings.desktop("High contrast theme")).apply { isEnabled = false }
+    private val reduceMotionBox = JCheckBox(PcStrings.desktop("Reduce motion (crossfades instead of UI transitions)"))
+    private val remapButton = JButton(PcStrings.desktop("Edit keyboard remapping…"))
     private val comfortFovBox = JComboBox<String>()
     private val comfortFovValueLabel = JLabel(" ")
-    private val accessibilityApplyButton = JButton("Apply accessibility settings")
+    private val accessibilityApplyButton = JButton(PcStrings.desktop("Apply accessibility settings"))
     private var accessibilitySettings = AccessibilitySettings.DEFAULT
     private var chatBaseFontSize: Float? = null
     private var comfortFovTouched = false
@@ -2205,18 +2233,18 @@ class SessionWindow(
     // AppConfig and applied to the live bridge on Apply and at login.
     // The gate line shows the region's GameControlEnabled state; the
     // adapter idles while the gate is closed (see GameControl.kt).
-    private val gamepadEnableBox = JCheckBox("Gamepad enabled (XInput controller)")
+    private val gamepadEnableBox = JCheckBox(PcStrings.desktop("Gamepad enabled (XInput controller)"))
     private val gamepadSensitivitySlider = JSlider(5, 20, 10)
     private val gamepadDeadZoneSlider = JSlider(0, 16384, 2048)
-    private val gamepadInvertLeftYBox = JCheckBox("Invert left stick Y")
-    private val gamepadInvertRightYBox = JCheckBox("Invert right stick Y")
+    private val gamepadInvertLeftYBox = JCheckBox(PcStrings.desktop("Invert left stick Y"))
+    private val gamepadInvertRightYBox = JCheckBox(PcStrings.desktop("Invert right stick Y"))
     private val gamepadModeBox = JComboBox(arrayOf("Avatar", "Mouselook", "Flycam", "Cursor"))
-    private val gamepadSendBox = JCheckBox("Send game-control data to server")
-    private val gamepadRumbleTeleportBox = JCheckBox("Rumble on teleport")
-    private val gamepadRumbleImBox = JCheckBox("Rumble on instant message")
-    private val gamepadRumbleCollisionBox = JCheckBox("Rumble on collision")
-    private val gamepadApplyButton = JButton("Apply gamepad settings")
-    private val gamepadGateLabel = JLabel("Gamepad: region gate not checked yet — it is read at login.")
+    private val gamepadSendBox = JCheckBox(PcStrings.desktop("Send game-control data to server"))
+    private val gamepadRumbleTeleportBox = JCheckBox(PcStrings.desktop("Rumble on teleport"))
+    private val gamepadRumbleImBox = JCheckBox(PcStrings.desktop("Rumble on instant message"))
+    private val gamepadRumbleCollisionBox = JCheckBox(PcStrings.desktop("Rumble on collision"))
+    private val gamepadApplyButton = JButton(PcStrings.desktop("Apply gamepad settings"))
+    private val gamepadGateLabel = JLabel(PcStrings.desktop("Gamepad: region gate not checked yet — it is read at login."))
     private var gameControlBridge: GameControlBridge? = null
 
     // Movement preferences + virtual touch joystick (mirror cycle
@@ -2230,7 +2258,7 @@ class SessionWindow(
     // instead of silently storing a dead value.
     private val movementStyleBox = JComboBox(arrayOf("D-Pad", "Touch Joystick"))
     private val joystickModeBox = JComboBox(arrayOf("Turn Left / Right", "Strafe Left / Right"))
-    private val movementApplyButton = JButton("Apply movement settings")
+    private val movementApplyButton = JButton(PcStrings.desktop("Apply movement settings"))
     private val movementStatusLabel = JLabel(" ")
 
     // Gamepad mapping visualizer (design §14 U-55, mirror cycle 126
@@ -2255,7 +2283,7 @@ class SessionWindow(
     // the grid's first_login flag after connect — a DIFFERENT flag from
     // install first-run, never conflated (D56.3).
     private val modeBox = JComboBox(arrayOf("Simplified", "Extended"))
-    private val modeApplyButton = JButton("Apply viewer mode")
+    private val modeApplyButton = JButton(PcStrings.desktop("Apply viewer mode"))
     private val modeFirstRunLabel = JLabel(" ")
     private val modeDefaultsLabel = JLabel(" ")
     private val modeFirstLoginLabel = JLabel(" ")
@@ -2267,13 +2295,13 @@ class SessionWindow(
     // this region and what they cost as control avatars. The bridge app
     // has no warning bar yet; this is the honest list-only half until
     // the M3 renderer draws control avatars and culls by animesh bounds.
-    private val animeshLineLabel = JLabel("No animated objects in this region yet.")
+    private val animeshLineLabel = JLabel(PcStrings.desktop("No animated objects in this region yet."))
 
     // Radar summary on the Nearby tab (mirror cycle 81, PR #7): the
     // count + nearest line from summarizeNearby (Minimap.kt) — the spoken
     // announcement string, refreshed with every nearby snapshot in
     // rebuildNearby. The row format (nearbyLine) is not this line's home.
-    private val nearbySummaryLabel = JLabel("Region radar: 0 other avatars nearby")
+    private val nearbySummaryLabel = JLabel(PcStrings.desktop("Region radar: 0 other avatars nearby"))
 
     // Avatar rendering (design §14 U-57, mirror cycle 62): the Settings
     // section's render-mode controls + the Nearby tab's warning-bar
@@ -2288,16 +2316,16 @@ class SessionWindow(
     private val renderComplexityModeBox = JComboBox(RENDER_COMPLEXITY_MODE_LABELS.toTypedArray())
     private val renderMaxComplexitySpinner = JSpinner(SpinnerNumberModel(0, 0, 1000000, 1000))
     private val renderMaxNonImpostorsSpinner = JSpinner(SpinnerNumberModel(12, 0, 66, 1))
-    private val renderFriendsOnlyBox = JCheckBox("Friends only (hide all non-friends)")
-    private val renderFriendsAlwaysFullBox = JCheckBox("Friends always render fully")
-    private val renderNearbyExceptionsBox = JCheckBox("Nearby avatars are exceptions")
-    private val renderColorizeJellyBox = JCheckBox("Colourise jellydolls by avatar (unofficial)")
-    private val renderSettingsApplyButton = JButton("Apply render settings")
+    private val renderFriendsOnlyBox = JCheckBox(PcStrings.desktop("Friends only (hide all non-friends)"))
+    private val renderFriendsAlwaysFullBox = JCheckBox(PcStrings.desktop("Friends always render fully"))
+    private val renderNearbyExceptionsBox = JCheckBox(PcStrings.desktop("Nearby avatars are exceptions"))
+    private val renderColorizeJellyBox = JCheckBox(PcStrings.desktop("Colourise jellydolls by avatar (unofficial)"))
+    private val renderSettingsApplyButton = JButton(PcStrings.desktop("Apply render settings"))
     private val renderSettingsSummaryLabel = JLabel(" ")
     private val renderExceptionsArea = JTextArea(6, 40)
-    private val renderExceptionsApplyButton = JButton("Apply render exceptions")
+    private val renderExceptionsApplyButton = JButton(PcStrings.desktop("Apply render exceptions"))
     private val renderExceptionsNoteLabel = JLabel(" ")
-    private val renderWarningLineLabel = JLabel("No avatars nearby yet.")
+    private val renderWarningLineLabel = JLabel(PcStrings.desktop("No avatars nearby yet."))
 
     // U-79 (mirror cycle 44): the Map tab's live minimap + waypoint slot
     // (MinimapPanel). Created in show(); the 1 s timer drives waypoint
@@ -2309,12 +2337,12 @@ class SessionWindow(
     // account in MacroStore and applied to the session at login. The
     // LSL channel stays OFF unless the user ticks the box — another
     // resident's object must not drive this viewer without an opt-in.
-    private val macroLslBox = JCheckBox("Allow in-world objects to run /lua commands (llOwnerSay)")
+    private val macroLslBox = JCheckBox(PcStrings.desktop("Allow in-world objects to run /lua commands (llOwnerSay)"))
     private val macroPrefixField = JTextField("/lua", 8)
     private val macroLslPrefixField = JTextField("/lua", 8)
     private val macroScriptNameField = JTextField("automation.macro", 20)
     private val macroMaxStepsSpinner = JSpinner(SpinnerNumberModel(1000, 1, 100000, 100))
-    private val macroApplyButton = JButton("Apply macro settings")
+    private val macroApplyButton = JButton(PcStrings.desktop("Apply macro settings"))
 
     // Automation tab (U-59): the /lua console — created in show().
     private var macroConsolePanel: MacroConsolePanel? = null
@@ -2323,16 +2351,16 @@ class SessionWindow(
     // in AppConfig, applies at the next login) and the no-asset-fetch
     // gate (persisted in the TextModeStore file, live on the next
     // fetch). Defaults: text mode off, assets fetch.
-    private val textModeBox = JCheckBox("Run the session window as a text client (no 3D view)")
-    private val noAssetFetchBox = JCheckBox("Skip asset downloads (no textures, meshes, sounds or gesture assets)")
-    private val textModeApplyButton = JButton("Apply text-mode settings")
+    private val textModeBox = JCheckBox(PcStrings.desktop("Run the session window as a text client (no 3D view)"))
+    private val noAssetFetchBox = JCheckBox(PcStrings.desktop("Skip asset downloads (no textures, meshes, sounds or gesture assets)"))
+    private val textModeApplyButton = JButton(PcStrings.desktop("Apply text-mode settings"))
 
     // Docked-layout settings (O2): the experimental docked session
     // window (spec hidden_files/o2-session-window-migration-spec.md).
     // Persisted in AppConfig, read once at session-window build time;
     // takes effect at the next login.
-    private val dockedLayoutBox = JCheckBox("Docked layout (world-first) — takes effect at next login")
-    private val dockedLayoutApplyButton = JButton("Apply docked-layout settings")
+    private val dockedLayoutBox = JCheckBox(PcStrings.desktop("Docked layout (world-first) — takes effect at next login"))
+    private val dockedLayoutApplyButton = JButton(PcStrings.desktop("Apply docked-layout settings"))
     private val dockedLayoutStatusLabel = JLabel("")
 
     // The live docked session window (O2), when the flag is on; null
@@ -2350,13 +2378,13 @@ class SessionWindow(
     // The sliders are int-based: lodFactor 1–400 maps to 0.01–4.00.
     private val lodFactorSlider = JSlider(1, 400, 100)
     private val lodFactorValueLabel = JLabel("1.00")
-    private val lodResetButton = JButton("Reset LOD factor to 1.0")
+    private val lodResetButton = JButton(PcStrings.desktop("Reset LOD factor to 1.0"))
     private val avatarLodSlider = JSlider(1, 400, 50).apply { isEnabled = false }
     private val drawDistanceSlider = JSlider(16, 512, 192)
-    private val drawDistanceValueLabel = JLabel("192 m")
-    private val showLodDebugBox = JCheckBox("Show LOD debug overlay in the 3D view")
+    private val drawDistanceValueLabel = JLabel(PcStrings.desktop("192 m"))
+    private val showLodDebugBox = JCheckBox(PcStrings.desktop("Show LOD debug overlay in the 3D view"))
     private val showRenderStatsBox = JCheckBox(PC_DEVELOPER_SETTINGS_RENDER_STATS_LABEL)
-    private val lodApplyButton = JButton("Apply LOD settings")
+    private val lodApplyButton = JButton(PcStrings.desktop("Apply LOD settings"))
 
     // Shadow detail (design §6, E-3 spot shadows, mirror cycle 25):
     // the viewer's RenderShadowDetail — 0 None, 1 Sun/Moon, 2
@@ -2369,7 +2397,7 @@ class SessionWindow(
     // GRAPHICS section translates this section at M3.
     private val shadowDetailGroup = ButtonGroup()
     private val shadowDetailButtons = ArrayList<JRadioButton>()
-    private val shadowDetailApplyButton = JButton("Apply shadow-detail setting")
+    private val shadowDetailApplyButton = JButton(PcStrings.desktop("Apply shadow-detail setting"))
 
     // Glow / bloom (design §6, E-5, mirror cycle 45): the viewer's
     // RenderGlow — Filament's built-in bloom (strength 0.325,
@@ -2380,8 +2408,8 @@ class SessionWindow(
     // — the flag gates the resolved options + post-processing state
     // only (K-M45-1). The WinUI 3 Settings · 4030 GRAPHICS section
     // translates this section at M3.
-    private val glowOnBox = JCheckBox("Glow / bloom (RenderGlow)")
-    private val glowApplyButton = JButton("Apply glow setting")
+    private val glowOnBox = JCheckBox(PcStrings.desktop("Glow / bloom (RenderGlow)"))
+    private val glowApplyButton = JButton(PcStrings.desktop("Apply glow setting"))
 
     // Graphics / render settings (design §6, mirror cycle 116 —
     // Android 6bb511b5): the trunk's GraphicsSettingsSection, translated
@@ -2400,22 +2428,22 @@ class SessionWindow(
     // state. The WinUI 3 Settings · 4030 GRAPHICS section translates
     // this section at M3.
     private val graphicsPresetCombo = JComboBox(PcGraphicsPreset.entries.map { it.label }.toTypedArray())
-    private val graphicsPresetApplyButton = JButton("Apply quality preset")
+    private val graphicsPresetApplyButton = JButton(PcStrings.desktop("Apply quality preset"))
     private val maxDrawnObjectsSlider = JSlider(300, 2500, 1000)
-    private val maxDrawnObjectsValueLabel = JLabel("1000 objects")
-    private val dynamicResolutionBox = JCheckBox("Dynamic resolution (scale render resolution under GPU load)")
-    private val batterySaverBox = JCheckBox("Battery saver (50–72% render scale, 30 FPS cap)")
+    private val maxDrawnObjectsValueLabel = JLabel(PcStrings.desktop("1000 objects"))
+    private val dynamicResolutionBox = JCheckBox(PcStrings.desktop("Dynamic resolution (scale render resolution under GPU load)"))
+    private val batterySaverBox = JCheckBox(PcStrings.desktop("Battery saver (50–72% render scale, 30 FPS cap)"))
     private val vsyncGroup = ButtonGroup()
     private val vsyncButtons = ArrayList<JRadioButton>()
-    private val predictivePreloadingBox = JCheckBox("Predictive texture preloading (preload low-res mipmaps before objects enter view)")
-    private val hapticFeedbackBox = JCheckBox("Haptic feedback (3D viewport, HUD, settings)")
-    private val graphicsApplyButton = JButton("Apply graphics settings")
-    private val graphicsResetButton = JButton("Reset graphics to Recommended (Mid)")
+    private val predictivePreloadingBox = JCheckBox(PcStrings.desktop("Predictive texture preloading (preload low-res mipmaps before objects enter view)"))
+    private val hapticFeedbackBox = JCheckBox(PcStrings.desktop("Haptic feedback (3D viewport, HUD, settings)"))
+    private val graphicsApplyButton = JButton(PcStrings.desktop("Apply graphics settings"))
+    private val graphicsResetButton = JButton(PcStrings.desktop("Reset graphics to Recommended (Mid)"))
     private val savedPresetNameField = JTextField(20)
-    private val savePresetButton = JButton("Save as preset")
+    private val savePresetButton = JButton(PcStrings.desktop("Save as preset"))
     private val savedPresetCombo = JComboBox<String>()
-    private val loadPresetButton = JButton("Load preset")
-    private val deletePresetButton = JButton("Delete preset")
+    private val loadPresetButton = JButton(PcStrings.desktop("Load preset"))
+    private val deletePresetButton = JButton(PcStrings.desktop("Delete preset"))
     private val graphicsStatusLabel = JLabel("—")
 
     // Bug reporting (mirror cycle 64, Joe's order Dec 1, 2026): the
@@ -2427,10 +2455,10 @@ class SessionWindow(
     // automatic send; the MANUAL "Send bug report now" button still
     // sends. The WinUI 3 Settings · 4030 PRIVACY section translates
     // this section at M3.
-    private val bugReportsBox = JCheckBox("Send bug reports to Tinker automatically")
+    private val bugReportsBox = JCheckBox(PcStrings.desktop("Send bug reports to Tinker automatically"))
     private val bugReportEndpointField = JTextField(24)
-    private val bugReportsApplyButton = JButton("Apply bug-report settings")
-    private val bugReportManualButton = JButton("Send bug report now")
+    private val bugReportsApplyButton = JButton(PcStrings.desktop("Apply bug-report settings"))
+    private val bugReportManualButton = JButton(PcStrings.desktop("Send bug report now"))
 
     // Object-media auto-play (design §6, Phase 5 playback, mirror cycle
     // 67): the viewer's ParcelMediaAutoPlayEnable / MediaTentativeAutoPlay
@@ -2439,9 +2467,9 @@ class SessionWindow(
     // bridge: Apply writes the store and the session reads the new
     // values on the next entry arrival. The WinUI 3 Settings · 4030
     // PRIVACY section translates this section at M3.
-    private val mediaAutoPlayBox = JCheckBox("Auto-play object media (parcel setting)")
-    private val mediaTentativeBox = JCheckBox("Tentative auto-play (media on first view)")
-    private val mediaApplyButton = JButton("Apply media settings")
+    private val mediaAutoPlayBox = JCheckBox(PcStrings.desktop("Auto-play object media (parcel setting)"))
+    private val mediaTentativeBox = JCheckBox(PcStrings.desktop("Tentative auto-play (media on first view)"))
+    private val mediaApplyButton = JButton(PcStrings.desktop("Apply media settings"))
 
     // Voice-processing settings (U-62, mirror cycle 18): the core's
     // VoiceProcessingSettings — echo cancellation + AGC on/off (viewer
@@ -2452,11 +2480,11 @@ class SessionWindow(
     // update). The DSP itself is the engine's (U-32's half) — these
     // controls hand it values, they never fake processing. The
     // slider is int-based: 0–4 maps to None–VeryHigh.
-    private val voiceEchoBox = JCheckBox("Echo cancellation (WebRTC audio processing)")
-    private val voiceAgcBox = JCheckBox("Automatic gain control")
+    private val voiceEchoBox = JCheckBox(PcStrings.desktop("Echo cancellation (WebRTC audio processing)"))
+    private val voiceAgcBox = JCheckBox(PcStrings.desktop("Automatic gain control"))
     private val voiceNsSlider = JSlider(0, 4, 4)
-    private val voiceNsValueLabel = JLabel("VeryHigh (4)")
-    private val voiceProcessingApplyButton = JButton("Apply voice-processing settings")
+    private val voiceNsValueLabel = JLabel(PcStrings.desktop("VeryHigh (4)"))
+    private val voiceProcessingApplyButton = JButton(PcStrings.desktop("Apply voice-processing settings"))
 
     // Recording consent (U-67, mirror cycle 22): the "Don't include me
     // in other people's recordings" toggle — Settings · 4030 PRIVACY
@@ -2470,7 +2498,7 @@ class SessionWindow(
     // hidden until a recorder arms (spec §4 D-U67-10) — the bridge
     // has no recorder yet (U-73), so recordingArmed is false and the
     // pill shows nothing today.
-    private val recordingConsentBox = JCheckBox("Don't include me in other people's recordings")
+    private val recordingConsentBox = JCheckBox(PcStrings.desktop("Don't include me in other people's recordings"))
     private val recordingConsentPillLabel = JLabel(" ").apply { isVisible = false }
     private val recordingConsentSession = RecordingConsentSession()
     private var recordingArmed = false
@@ -2490,8 +2518,8 @@ class SessionWindow(
     // M3, below the six renderer rows, with the frame contract (one
     // lp_motion_tick() per rendered frame — MotionFrameContract, §5).
     // The bridge has no Filament view, so no live tick is wired here.
-    private val motionVelocityBox = JCheckBox("VelocityInterpolate (extrapolate object motion from the last update)").apply { isEnabled = false }
-    private val motionPingBox = JCheckBox("PingInterpolate (advance a fresh position by ping delay)").apply { isEnabled = false }
+    private val motionVelocityBox = JCheckBox(PcStrings.desktop("VelocityInterpolate (extrapolate object motion from the last update)")).apply { isEnabled = false }
+    private val motionPingBox = JCheckBox(PcStrings.desktop("PingInterpolate (advance a fresh position by ping delay)")).apply { isEnabled = false }
     private val motionInterpolationTimeField = JTextField("3.0", 6).apply { isEnabled = false }
     private val motionPhaseOutField = JTextField("1.0", 6).apply { isEnabled = false }
     private val motionRegionCrossingField = JTextField("1.0", 6).apply { isEnabled = false }
@@ -2526,8 +2554,8 @@ class SessionWindow(
     // carries both lines so the M2 position and the bridge-live
     // position are never confused. Omnifilter ships OFF (D-U65-2);
     // CmdLine ships ON (survey).
-    private val omnifilterBox = JCheckBox("Message rules (Omnifilter)")
-    private val cmdLineBox = JCheckBox("Chat commands (CmdLine)")
+    private val omnifilterBox = JCheckBox(PcStrings.desktop("Message rules (Omnifilter)"))
+    private val cmdLineBox = JCheckBox(PcStrings.desktop("Chat commands (CmdLine)"))
 
     // Interface language (U-63, mirror cycle 24): the language picker
     // — Settings · 4030 LANGUAGE. The picker is LIVE in the bridge:
@@ -2539,15 +2567,24 @@ class SessionWindow(
     // The public checkbox is the llGetAgentLanguage visibility choice
     // (F335.3): what scripts read, not just a UI choice.
     private val languagePickerBox = JComboBox<String>()
-    private val languagePublicBox = JCheckBox("Share my language with scripts (llGetAgentLanguage)")
-    private val languageApplyButton = JButton("Apply language settings")
+    private val languageSectionLabel = JLabel(PcStrings.desktop("Language (interface)"))
+    private val languageHonestLabel = JLabel(PcStrings.desktop(LANGUAGE_HONEST_LINE))
+    private val languageScopeLabel = JLabel(PcStrings.desktop(LANGUAGE_SCOPE_LINE))
+    private val languagePublicBox = JCheckBox(PcStrings.desktop("Share my language with scripts (llGetAgentLanguage)"))
+    private val languageApplyButton = JButton(PcStrings.desktop("Apply language settings"))
     // The purge-pending line (U-63, mirror cycle 27, D-LANG-6): shown
     // only while the cache-purge flag reads 1 — "Names will
     // re-translate on next start." — never claiming a purge happened.
     // The bridge holds no inventory-name cache, so the flag is cleared
     // at login with nothing to purge; the line still shows the pending
     // state honestly while the flag is set.
-    private val languagePurgeLabel = JLabel(LANGUAGE_PURGE_LINE)
+    private val languagePurgeLabel = JLabel(PcStrings.desktop(LANGUAGE_PURGE_LINE))
+    private val localizedTabKeys = mutableMapOf<java.awt.Component, () -> String>()
+
+    private fun addLocalizedTab(titleFn: () -> String, component: java.awt.Component) {
+        localizedTabKeys[component] = titleFn
+        tabs.addTab(titleFn(), component)
+    }
 
     // Text mode tab (U-60): the object/landmark/gesture verb UI —
     // created in show().
@@ -2635,7 +2672,7 @@ class SessionWindow(
         imRight.add(JScrollPane(imTranscript), BorderLayout.CENTER)
         imRight.add(imSouth, BorderLayout.SOUTH)
         val newImRow = JPanel(BorderLayout())
-        newImRow.add(JLabel("Avatar UUID: "), BorderLayout.WEST)
+        newImRow.add(JLabel(PcStrings.desktop("Avatar UUID: ")), BorderLayout.WEST)
         newImRow.add(newImField, BorderLayout.CENTER)
         newImRow.add(newImButton, BorderLayout.EAST)
         val imLeft = JPanel(BorderLayout())
@@ -2929,7 +2966,7 @@ class SessionWindow(
         noticeDetailArea.lineWrap = true
         noticeDetailArea.wrapStyleWord = true
         val noticesHeader = JPanel(FlowLayout(FlowLayout.LEFT))
-        noticesHeader.add(JLabel("Notices"))
+        noticesHeader.add(JLabel(PcStrings.base("screen.notices")))
         noticesHeader.add(noticeRefreshButton)
         noticesHeader.add(noticeNewButton)
         noticesHeader.add(noticesOnBox)
@@ -2964,11 +3001,11 @@ class SessionWindow(
         pcTransactionLedgerHost = ledgerHost
         transactionsList.selectionMode = ListSelectionModel.SINGLE_SELECTION
         val transactionsFilterBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 4))
-        transactionsFilterBar.add(JLabel("Search:"))
+        transactionsFilterBar.add(JLabel(PcStrings.desktop("Search:")))
         transactionsFilterBar.add(transactionsSearchField)
-        transactionsFilterBar.add(JLabel("Direction:"))
+        transactionsFilterBar.add(JLabel(PcStrings.desktop("Direction:")))
         transactionsFilterBar.add(transactionsDirectionCombo)
-        transactionsFilterBar.add(JLabel("Status:"))
+        transactionsFilterBar.add(JLabel(PcStrings.desktop("Status:")))
         transactionsFilterBar.add(transactionsStatusCombo)
         transactionsFilterBar.add(transactionsExportCsvButton)
         val rerenderTransactions: () -> Unit = {
@@ -3227,7 +3264,7 @@ class SessionWindow(
             },
         )
         pcPresenceHost = presenceHost
-        presenceButton.toolTipText = "Presence — Online. Click for presence & saved accounts"
+        presenceButton.toolTipText = PcStrings.desktop("Presence — Online. Click for presence & saved accounts")
         presenceButton.addActionListener {
             PcAltSwitcherDialog(
                 parent = frame,
@@ -3310,15 +3347,15 @@ class SessionWindow(
             sc.gridx = 0; sc.gridy = y; sc.gridwidth = 2
             settingsForm.add(comp, sc)
         }
-        srow(0, JLabel("Animated objects (animesh)"))
-        srow(1, JLabel("Viewer defaults: left-click off, max offset 3.0 m, max size 64.0 m."))
+        srow(0, JLabel(PcStrings.desktop("Animated objects (animesh)")))
+        srow(1, JLabel(PcStrings.desktop("Viewer defaults: left-click off, max offset 3.0 m, max size 64.0 m.")))
         srow(2, animeshLeftClickBox)
         sc.gridx = 0; sc.gridy = 3; sc.gridwidth = 1
-        settingsForm.add(JLabel("Max visual offset (m):"), sc)
+        settingsForm.add(JLabel(PcStrings.desktop("Max visual offset (m):")), sc)
         sc.gridx = 1; sc.gridy = 3
         settingsForm.add(animeshOffsetSpinner, sc)
         sc.gridx = 0; sc.gridy = 4
-        settingsForm.add(JLabel("Max bounding-box size (m):"), sc)
+        settingsForm.add(JLabel(PcStrings.desktop("Max bounding-box size (m):")), sc)
         sc.gridx = 1; sc.gridy = 4
         settingsForm.add(animeshSizeSpinner, sc)
         srow(5, animeshDebugBox)
@@ -3326,7 +3363,7 @@ class SessionWindow(
         animeshButtons.add(animeshApplyButton)
         animeshButtons.add(animeshDefaultsButton)
         srow(6, animeshButtons)
-        srow(7, JLabel("Applies to this session immediately and is saved for this account."))
+        srow(7, JLabel(PcStrings.desktop("Applies to this session immediately and is saved for this account.")))
 
         // ---- Settings tab: macros (U-59) ------------------------------------------
         // The second Settings tab section. The LSL channel is OFF by
@@ -3344,27 +3381,27 @@ class SessionWindow(
         macroLslPrefixField.text = macroPrefs.lslCommandPrefix
         macroScriptNameField.text = macroPrefs.automationScriptName
         macroMaxStepsSpinner.value = macroPrefs.maxStepsPerRun
-        srow(8, JLabel("Automation scripts (macros)"))
-        srow(9, JLabel("Scripts are one command per line; the automation file runs once after login."))
+        srow(8, JLabel(PcStrings.desktop("Automation scripts (macros)")))
+        srow(9, JLabel(PcStrings.desktop("Scripts are one command per line; the automation file runs once after login.")))
         srow(10, macroLslBox)
         sc.gridx = 0; sc.gridy = 11; sc.gridwidth = 1
-        settingsForm.add(JLabel("Chat-bar / console prefix:"), sc)
+        settingsForm.add(JLabel(PcStrings.desktop("Chat-bar / console prefix:")), sc)
         sc.gridx = 1; sc.gridy = 11
         settingsForm.add(macroPrefixField, sc)
         sc.gridx = 0; sc.gridy = 12
-        settingsForm.add(JLabel("In-world (llOwnerSay) prefix:"), sc)
+        settingsForm.add(JLabel(PcStrings.desktop("In-world (llOwnerSay) prefix:")), sc)
         sc.gridx = 1; sc.gridy = 12
         settingsForm.add(macroLslPrefixField, sc)
         sc.gridx = 0; sc.gridy = 13
-        settingsForm.add(JLabel("Automation file name:"), sc)
+        settingsForm.add(JLabel(PcStrings.desktop("Automation file name:")), sc)
         sc.gridx = 1; sc.gridy = 13
         settingsForm.add(macroScriptNameField, sc)
         sc.gridx = 0; sc.gridy = 14
-        settingsForm.add(JLabel("Max steps per run:"), sc)
+        settingsForm.add(JLabel(PcStrings.desktop("Max steps per run:")), sc)
         sc.gridx = 1; sc.gridy = 14
         settingsForm.add(macroMaxStepsSpinner, sc)
         srow(15, macroApplyButton)
-        srow(16, JLabel("Saved for this account; the LSL channel stays OFF unless you tick the box."))
+        srow(16, JLabel(PcStrings.desktop("Saved for this account; the LSL channel stays OFF unless you tick the box.")))
 
         // ---- Settings tab: text-only client mode (U-60) ------------------------------
         // The third Settings tab section. The mode toggle is the window
@@ -3380,12 +3417,12 @@ class SessionWindow(
         val textPrefs = AppConfig.load()
         textModeBox.isSelected = textPrefs.textMode
         noAssetFetchBox.isSelected = TextModeStore.loadSettings().noAssetFetch
-        srow(17, JLabel("Text-only client mode"))
-        srow(18, JLabel("Chat, IM, friends, groups, inventory, search and the object verbs — without the 3D view."))
+        srow(17, JLabel(PcStrings.desktop("Text-only client mode")))
+        srow(18, JLabel(PcStrings.desktop("Chat, IM, friends, groups, inventory, search and the object verbs — without the 3D view.")))
         srow(19, textModeBox)
         srow(20, noAssetFetchBox)
         srow(21, textModeApplyButton)
-        srow(22, JLabel("Text mode applies at your next login. The asset gate takes effect on the next fetch; the nearby list keeps flowing."))
+        srow(22, JLabel(PcStrings.desktop("Text mode applies at your next login. The asset gate takes effect on the next fetch; the nearby list keeps flowing.")))
 
         // ---- Settings tab: mesh LOD (design §6, mirror cycle 14) ------------------------
         // The fourth Settings tab section. lodFactor is the viewer's
@@ -3418,36 +3455,36 @@ class SessionWindow(
             drawDistanceValueLabel.text = "${drawDistanceSlider.value} m"
         }
         lodResetButton.addActionListener { lodFactorSlider.value = 100 }
-        srow(23, JLabel("Level of detail (mesh LOD)"))
-        srow(24, JLabel("Mesh LOD: how far away objects keep their detail. LOD factor 1.00 is the viewer default."))
+        srow(23, JLabel(PcStrings.desktop("Level of detail (mesh LOD)")))
+        srow(24, JLabel(PcStrings.desktop("Mesh LOD: how far away objects keep their detail. LOD factor 1.00 is the viewer default.")))
         val lodFactorRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        lodFactorRow.add(JLabel("LOD factor (0.01–4.00):"))
+        lodFactorRow.add(JLabel(PcStrings.desktop("LOD factor (0.01–4.00):")))
         lodFactorRow.add(lodFactorSlider)
         lodFactorRow.add(lodFactorValueLabel)
         lodFactorRow.add(lodResetButton)
         srow(25, lodFactorRow)
-        srow(26, JLabel("Cap 4.00 is a Linkpoint choice, not viewer parity — the viewer's MAX_LOD_FACTOR is unpinned (O-LOD-UI-1)."))
+        srow(26, JLabel(PcStrings.desktop("Cap 4.00 is a Linkpoint choice, not viewer parity — the viewer's MAX_LOD_FACTOR is unpinned (O-LOD-UI-1).")))
         val avatarLodRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        avatarLodRow.add(JLabel("Avatar LOD factor (0.50, viewer default):"))
+        avatarLodRow.add(JLabel(PcStrings.desktop("Avatar LOD factor (0.50, viewer default):")))
         avatarLodRow.add(avatarLodSlider)
         avatarLodRow.add(JLabel("0.50"))
         srow(27, avatarLodRow)
-        srow(28, JLabel("Avatar LOD is not modelled yet — no avatar LOD resolver exists, so this control stays off and is never wired to the mesh LOD factor."))
+        srow(28, JLabel(PcStrings.desktop("Avatar LOD is not modelled yet — no avatar LOD resolver exists, so this control stays off and is never wired to the mesh LOD factor.")))
         val drawDistanceRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        drawDistanceRow.add(JLabel("Draw distance:"))
+        drawDistanceRow.add(JLabel(PcStrings.desktop("Draw distance:")))
         drawDistanceRow.add(drawDistanceSlider)
         drawDistanceRow.add(drawDistanceValueLabel)
         srow(29, drawDistanceRow)
-        srow(30, JLabel("Distance cull only — frustum culling is a later chunk. Draw distance removes objects; LOD factor degrades them."))
+        srow(30, JLabel(PcStrings.desktop("Distance cull only — frustum culling is a later chunk. Draw distance removes objects; LOD factor degrades them.")))
         val lodOverlayToggles = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
             add(showLodDebugBox)
             add(showRenderStatsBox)
         }
         srow(31, lodOverlayToggles)
-        srow(32, JLabel("The overlay is off by default and never turns on with telemetry verbosity — the two toggles are independent."))
+        srow(32, JLabel(PcStrings.desktop("The overlay is off by default and never turns on with telemetry verbosity — the two toggles are independent.")))
         srow(33, lodApplyButton)
-        srow(34, JLabel("Applies to the 3D view on the next frame and is saved for this account."))
+        srow(34, JLabel(PcStrings.desktop("Applies to the 3D view on the next frame and is saved for this account.")))
 
         // ---- Settings tab: voice processing (U-62, mirror cycle 18) ------------------------
         // The fifth Settings tab section. The three values are the
@@ -3467,18 +3504,18 @@ class SessionWindow(
         voiceNsSlider.addChangeListener {
             voiceNsValueLabel.text = noiseSuppressionLabel(voiceNsSlider.value)
         }
-        srow(35, JLabel("Voice processing (noise suppression)"))
-        srow(36, JLabel("Echo cancellation, gain control and noise suppression for voice. Handed to the voice engine at join and on Apply."))
+        srow(35, JLabel(PcStrings.desktop("Voice processing (noise suppression)")))
+        srow(36, JLabel(PcStrings.desktop("Echo cancellation, gain control and noise suppression for voice. Handed to the voice engine at join and on Apply.")))
         srow(37, voiceEchoBox)
         srow(38, voiceAgcBox)
         val voiceNsRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        voiceNsRow.add(JLabel("Noise suppression (0–4):"))
+        voiceNsRow.add(JLabel(PcStrings.desktop("Noise suppression (0–4):")))
         voiceNsRow.add(voiceNsSlider)
         voiceNsRow.add(voiceNsValueLabel)
         srow(39, voiceNsRow)
-        srow(40, JLabel("0 is off, 4 is VeryHigh (the viewer default). The engine applies these; this panel does no audio processing itself."))
+        srow(40, JLabel(PcStrings.desktop("0 is off, 4 is VeryHigh (the viewer default). The engine applies these; this panel does no audio processing itself.")))
         srow(41, voiceProcessingApplyButton)
-        srow(42, JLabel("Applies to the voice engine on the next join (and mid-session where the engine allows) and is saved for this account."))
+        srow(42, JLabel(PcStrings.desktop("Applies to the voice engine on the next join (and mid-session where the engine allows) and is saved for this account.")))
 
         // ---- Settings tab: recording consent (U-67, mirror cycle 22) ------------------------
         // The sixth Settings tab section — the new PRIVACY category
@@ -3491,10 +3528,10 @@ class SessionWindow(
         recordingConsentBox.isSelected = toggleFromConsent(
             RecordingConsentStore.loadConsent(recordingPrefs.gridKey, recordingPrefs.username),
         )
-        srow(43, JLabel("Privacy (recording consent)"))
+        srow(43, JLabel(PcStrings.desktop("Privacy (recording consent)")))
         srow(44, JLabel(RECORDING_CONSENT_SCOPE_LINE))
         srow(45, recordingConsentBox)
-        srow(46, JLabel("Saved for this account; pushed to the session at login. Other viewers can't see it yet — no distribution channel exists."))
+        srow(46, JLabel(PcStrings.desktop("Saved for this account; pushed to the session at login. Other viewers can't see it yet — no distribution channel exists.")))
 
         // ---- Settings tab: motion smoothing (U-68, mirror cycle 23) ------------------------
         // The seventh Settings tab section — Settings · 4030 GRAPHICS,
@@ -3515,24 +3552,24 @@ class SessionWindow(
         motionInterpolationTimeField.text = motionDefaults.interpolationTime.toString()
         motionPhaseOutField.text = motionDefaults.phaseOut.toString()
         motionRegionCrossingField.text = motionDefaults.regionCrossingTime.toString()
-        srow(47, JLabel("Motion smoothing (interpolation)"))
+        srow(47, JLabel(PcStrings.desktop("Motion smoothing (interpolation)")))
         srow(48, JLabel(MOTION_HONEST_LINE))
         srow(49, motionVelocityBox)
         srow(50, JLabel(MOTION_TOGGLE_HELP_LINE))
         srow(51, motionPingBox)
         sc.gridx = 0; sc.gridy = 52; sc.gridwidth = 1
-        settingsForm.add(JLabel("InterpolationTime (seconds):"), sc)
+        settingsForm.add(JLabel(PcStrings.desktop("InterpolationTime (seconds):")), sc)
         sc.gridx = 1; sc.gridy = 52
         settingsForm.add(motionInterpolationTimeField, sc)
         sc.gridx = 0; sc.gridy = 53
-        settingsForm.add(JLabel("InterpolationPhaseOut (seconds):"), sc)
+        settingsForm.add(JLabel(PcStrings.desktop("InterpolationPhaseOut (seconds):")), sc)
         sc.gridx = 1; sc.gridy = 53
         settingsForm.add(motionPhaseOutField, sc)
         sc.gridx = 0; sc.gridy = 54
-        settingsForm.add(JLabel("RegionCrossingInterpolationTime (seconds):"), sc)
+        settingsForm.add(JLabel(PcStrings.desktop("RegionCrossingInterpolationTime (seconds):")), sc)
         sc.gridx = 1; sc.gridy = 54
         settingsForm.add(motionRegionCrossingField, sc)
-        srow(55, JLabel("Shipped viewer defaults, shown only — nothing here is saved until the 3D view lands (M3). Full strength 0–1 s, tapering 1–3 s, hard stop past 3 s."))
+        srow(55, JLabel(PcStrings.desktop("Shipped viewer defaults, shown only — nothing here is saved until the 3D view lands (M3). Full strength 0–1 s, tapering 1–3 s, hard stop past 3 s.")))
         srow(56, JLabel(MotionFrameContract.contractLine()))
 
         // ---- Settings tab: interface language (U-63, mirror cycle 24) ------------------------
@@ -3549,12 +3586,13 @@ class SessionWindow(
         val languageAccount = AppConfig.load()
         val languageOptions = languagePickerOptions()
         val storedLanguage = LanguagePreferenceStore.loadPreference(languageAccount.gridKey, languageAccount.username)
+        PcStrings.setLanguage(storedLanguage.language)
         languagePickerBox.removeAllItems()
         languageOptions.forEach { languagePickerBox.addItem(it.label) }
         languagePickerBox.selectedIndex = pickerIndexForPreference(languageOptions, storedLanguage)
         languagePublicBox.isSelected = storedLanguage.languageIsPublic
-        srow(57, JLabel("Language (interface)"))
-        srow(58, JLabel(LANGUAGE_HONEST_LINE))
+        srow(57, languageSectionLabel)
+        srow(58, languageHonestLabel)
         srow(59, languagePickerBox)
         srow(60, languagePublicBox)
         srow(61, languageApplyButton)
@@ -3565,7 +3603,7 @@ class SessionWindow(
         // decides its initial state.
         val languageScopePanel = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
-            add(JLabel(LANGUAGE_SCOPE_LINE))
+            add(languageScopeLabel)
             add(languagePurgeLabel)
         }
         languagePurgeLabel.isVisible = storedLanguage.purgeCacheOnNextStartup
@@ -3591,8 +3629,8 @@ class SessionWindow(
             shadowDetailButtons.add(b)
             shadowRow.add(b)
         }
-        srow(63, JLabel("Shadow detail"))
-        srow(64, JLabel("Spot lights cast shadows at level 2 (the viewer default). Level 1 carries the sun shadows (4-split CSM, E-7)."))
+        srow(63, JLabel(PcStrings.desktop("Shadow detail")))
+        srow(64, JLabel(PcStrings.desktop("Spot lights cast shadows at level 2 (the viewer default). Level 1 carries the sun shadows (4-split CSM, E-7).")))
         srow(65, shadowRow)
         srow(66, shadowDetailApplyButton)
         // Row 67 carries the shadow honest line and, underneath it, the
@@ -3605,7 +3643,7 @@ class SessionWindow(
         // never "fixed" — see Glow.kt).
         val shadowHonestPanel = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
-            add(JLabel("Applies to the 3D view on the next light sync and is saved for this account. The bridge renders no shadow maps — this gates the sun-shadow options + spot winner selection only."))
+            add(JLabel(PcStrings.desktop("Applies to the 3D view on the next light sync and is saved for this account. The bridge renders no shadow maps — this gates the sun-shadow options + spot winner selection only.")))
             glowOnBox.isSelected = shadowPrefs.glowOn
             glowOnBox.toolTipText = "Filament built-in bloom (strength 0.325, resolution 512, 4 levels, ADD, 1.0 threshold). $GLOW_MISMATCH_LINE"
             add(glowOnBox)
@@ -3623,12 +3661,12 @@ class SessionWindow(
         // tab, so this section carries the spec's honest lines
         // verbatim instead of a second card. No file is written, no
         // priority is computed here, no rate or ETA is shown anywhere.
-        srow(68, JLabel("Asset streaming (U-69)"))
+        srow(68, JLabel(PcStrings.desktop("Asset streaming (U-69)")))
         srow(69, JLabel(STREAMING_ON_DEMAND_HONEST_LIMIT))
-        srow(70, JLabel("Diagnostics · 5020 shows the queue: counts live in the WinUI shell, the frame-budget and on-demand rows stay NOT CONNECTED until the U-69 base claims land. No rate, no ETA, no percentage anywhere."))
+        srow(70, JLabel(PcStrings.desktop("Diagnostics · 5020 shows the queue: counts live in the WinUI shell, the frame-budget and on-demand rows stay NOT CONNECTED until the U-69 base claims land. No rate, no ETA, no percentage anywhere.")))
         srow(71, JLabel(STREAMING_NETWORK_POINTER_LINE))
-        srow(72, JLabel("On-demand fetch (drag-drop / double-click) is contract-only in M2 — no drag handle, no fetch button. The M3 streaming pill reads \"STREAMING n pending\" and opens Diagnostics."))
-        srow(73, JLabel("No file is written, no priority is computed here — the card displays the base's numbers; where the base has none yet, it says so."))
+        srow(72, JLabel(PcStrings.desktop("On-demand fetch (drag-drop / double-click) is contract-only in M2 — no drag handle, no fetch button. The M3 streaming pill reads \"STREAMING n pending\" and opens Diagnostics.")))
+        srow(73, JLabel(PcStrings.desktop("No file is written, no priority is computed here — the card displays the base's numbers; where the base has none yet, it says so.")))
 
         // ---- Settings tab: message rules + chat commands (U-65, mirror cycle 30) ------------------------
         // The eleventh Settings tab section — Settings · 4030
@@ -3650,12 +3688,12 @@ class SessionWindow(
         val u65Account = AppConfig.load()
         omnifilterBox.isSelected = OmnifilterStore.loadSettings(u65Account.gridKey, u65Account.username).enabled
         cmdLineBox.isSelected = CmdLineStore.loadSettings(u65Account.gridKey, u65Account.username).enabled
-        srow(74, JLabel("Message rules + chat commands (U-65)"))
+        srow(74, JLabel(PcStrings.desktop("Message rules + chat commands (U-65)")))
         srow(75, JLabel(OMNIFILTER_BRIDGE_LIVE_LINE))
         srow(76, omnifilterBox)
         srow(77, cmdLineBox)
         srow(78, JLabel("In M2 the WinUI shell shows these rows visible-but-disabled: \"$OMNIFILTER_M2_HONEST_LINE\" / \"$CMDLINE_M2_HONEST_LINE\""))
-        srow(79, JLabel("Rules are edited in the MESSAGE RULES floater (FILTER beside the composer); the filter log is its tab. CmdLine words are the 20 v1 words — deferred words (rezplat, /media, /music, /zoffset, trkpos, take/package) fall through to chat."))
+        srow(79, JLabel(PcStrings.desktop("Rules are edited in the MESSAGE RULES floater (FILTER beside the composer); the filter log is its tab. CmdLine words are the 20 v1 words — deferred words (rezplat, /media, /music, /zoffset, trkpos, take/package) fall through to chat.")))
 
         // ---- Settings tab: HUD attachments (HUD contract §7) -------------------
         // The "Show HUD Attachments" master switch (viewer default ON).
@@ -3665,9 +3703,9 @@ class SessionWindow(
         // overlay pass and no HUD hit-testing.
         showHudBox.isSelected = AppConfig.load().showHudAttachments
         showHudBox.addActionListener { applyShowHudFromUi() }
-        srow(80, JLabel("HUD attachments"))
+        srow(80, JLabel(PcStrings.desktop("HUD attachments")))
         srow(81, showHudBox)
-        srow(82, JLabel("Worn HUDs draw over the 3D view and take clicks before the camera does. Off: no HUD overlay, clicks pass to the world."))
+        srow(82, JLabel(PcStrings.desktop("Worn HUDs draw over the 3D view and take clicks before the camera does. Off: no HUD overlay, clicks pass to the world.")))
 
         // ---- Settings tab: accessibility (U-74, mirror cycle 43) ------------------------
         // The twelfth Settings tab section — Settings · 4030 ACCESSIBILITY
@@ -3698,15 +3736,15 @@ class SessionWindow(
         comfortFovBox.selectedIndex = 0
         comfortFovValueLabel.text = comfortFovLine()
         val textScaleRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        textScaleRow.add(JLabel("Text size:"))
+        textScaleRow.add(JLabel(PcStrings.desktop("Text size:")))
         textScaleRow.add(textScaleBox)
         val colourblindRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        colourblindRow.add(JLabel("Colourblind preset:"))
+        colourblindRow.add(JLabel(PcStrings.desktop("Colourblind preset:")))
         colourblindRow.add(colourblindBox)
         val comfortFovRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        comfortFovRow.add(JLabel("Comfort field of view:"))
+        comfortFovRow.add(JLabel(PcStrings.desktop("Comfort field of view:")))
         comfortFovRow.add(comfortFovBox)
-        srow(83, JLabel("Accessibility (U-74)"))
+        srow(83, JLabel(PcStrings.desktop("Accessibility (U-74)")))
         srow(84, textScaleRow)
         srow(85, colourblindRow)
         srow(86, highContrastBox)
@@ -3719,7 +3757,7 @@ class SessionWindow(
         srow(93, JLabel(LIVE_CAPTIONS_UNAVAILABLE_LINE))
         srow(94, JLabel(SCREEN_READER_INFO_LINE))
         srow(95, accessibilityApplyButton)
-        srow(96, JLabel("Saved for this account; the file is the record until the U-74 base half lands — nothing is pushed to a session yet."))
+        srow(96, JLabel(PcStrings.desktop("Saved for this account; the file is the record until the U-74 base half lands — nothing is pushed to a session yet.")))
         // ---- Settings tab: gamepad (design §14 U-55, mirror cycle 56) ------------
         // The XInput adapter's section (GameControl.kt): enable, sensitivity
         // (0.5–2.0), one dead zone for all six axes (0–16384, viewer
@@ -3750,15 +3788,15 @@ class SessionWindow(
         gamepadRumbleImBox.isSelected = gamepadStored.rumbleIm
         gamepadRumbleCollisionBox.isSelected = gamepadStored.rumbleCollision
         val gamepadSensitivityRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        gamepadSensitivityRow.add(JLabel("Sensitivity:"))
+        gamepadSensitivityRow.add(JLabel(PcStrings.desktop("Sensitivity:")))
         gamepadSensitivityRow.add(gamepadSensitivitySlider)
         val gamepadDeadZoneRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        gamepadDeadZoneRow.add(JLabel("Dead zone (all axes):"))
+        gamepadDeadZoneRow.add(JLabel(PcStrings.desktop("Dead zone (all axes):")))
         gamepadDeadZoneRow.add(gamepadDeadZoneSlider)
         val gamepadModeRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        gamepadModeRow.add(JLabel("Start mode:"))
+        gamepadModeRow.add(JLabel(PcStrings.desktop("Start mode:")))
         gamepadModeRow.add(gamepadModeBox)
-        srow(97, JLabel("Gamepad (U-55)"))
+        srow(97, JLabel(PcStrings.desktop("Gamepad (U-55)")))
         srow(98, gamepadEnableBox)
         srow(99, gamepadSensitivityRow)
         srow(100, gamepadDeadZoneRow)
@@ -3799,7 +3837,7 @@ class SessionWindow(
         gamepadMappingPanel = gamepadMappingPanelLocal
         val gamepadMappingRow = JPanel(BorderLayout())
         gamepadMappingRow.add(gamepadMappingPanelLocal, BorderLayout.CENTER)
-        gamepadMappingRow.add(JLabel("XInput only: build app/src/main/native/xinput-bridge.c on Windows for the linkpoint-xinput.dll — until then no controller is found. Collision rumble has no trigger yet (no collision event in the session)."), BorderLayout.SOUTH)
+        gamepadMappingRow.add(JLabel(PcStrings.desktop("XInput only: build app/src/main/native/xinput-bridge.c on Windows for the linkpoint-xinput.dll — until then no controller is found. Collision rumble has no trigger yet (no collision event in the session).")), BorderLayout.SOUTH)
         srow(110, gamepadMappingRow)
 
         // ---- Settings tab: simplified / onboarding mode (U-56, mirror cycle 61) ----
@@ -3825,15 +3863,15 @@ class SessionWindow(
         modeDefaultsLabel.text = formatViewerModeDefaults(modeState.mode)
         modeFirstLoginLabel.text = formatFirstLoginLine(session.loginFirstLogin.value)
         val modeRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        modeRow.add(JLabel("Viewer mode:"))
+        modeRow.add(JLabel(PcStrings.desktop("Viewer mode:")))
         modeRow.add(modeBox)
         modeRow.add(modeApplyButton)
-        srow(111, JLabel("Viewer mode (Simplified / Extended)"))
+        srow(111, JLabel(PcStrings.desktop("Viewer mode (Simplified / Extended)")))
         srow(112, modeRow)
         srow(113, modeFirstRunLabel)
         srow(114, modeDefaultsLabel)
         srow(115, modeFirstLoginLabel)
-        srow(116, JLabel("Simplified keeps chat, Messages, Friends, Groups, and core world tools visible while hiding advanced creator and diagnostic panels. Switching modes updates panels, tabs, and draw distance immediately without relogging."))
+        srow(116, JLabel(PcStrings.desktop("Simplified keeps chat, Messages, Friends, Groups, and core world tools visible while hiding advanced creator and diagnostic panels. Switching modes updates panels, tabs, and draw distance immediately without relogging.")))
         modeApplyButton.addActionListener { applyViewerModeFromUi() }
 
         // ---- Settings tab: avatar rendering (U-57, mirror cycle 62) ----
@@ -3864,15 +3902,15 @@ class SessionWindow(
         renderExceptionsArea.text = session.renderExceptionsText()
         renderExceptionsNoteLabel.text = "One per line: <avatar UUID> <0 normal | 1 never render | 2 always render>. Unknown lines are dropped, never fatal."
         val renderOthersRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        renderOthersRow.add(JLabel("Render others as:"))
+        renderOthersRow.add(JLabel(PcStrings.desktop("Render others as:")))
         renderOthersRow.add(renderOthersBox)
         val renderComplexityRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        renderComplexityRow.add(JLabel("Complexity mode:"))
+        renderComplexityRow.add(JLabel(PcStrings.desktop("Complexity mode:")))
         renderComplexityRow.add(renderComplexityModeBox)
-        renderComplexityRow.add(JLabel("Max complexity (0 = unlimited):"))
+        renderComplexityRow.add(JLabel(PcStrings.desktop("Max complexity (0 = unlimited):")))
         renderComplexityRow.add(renderMaxComplexitySpinner)
         val renderNonImpostorsRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        renderNonImpostorsRow.add(JLabel("Non-impostors (0–66, 66 = unlimited):"))
+        renderNonImpostorsRow.add(JLabel(PcStrings.desktop("Non-impostors (0–66, 66 = unlimited):")))
         renderNonImpostorsRow.add(renderMaxNonImpostorsSpinner)
         val renderFriendsRow = JPanel(FlowLayout(FlowLayout.LEFT))
         renderFriendsRow.add(renderFriendsOnlyBox)
@@ -3880,7 +3918,7 @@ class SessionWindow(
         val renderNearbyRow = JPanel(FlowLayout(FlowLayout.LEFT))
         renderNearbyRow.add(renderNearbyExceptionsBox)
         renderNearbyRow.add(renderColorizeJellyBox)
-        srow(117, JLabel("Avatar rendering (U-57)"))
+        srow(117, JLabel(PcStrings.desktop("Avatar rendering (U-57)")))
         srow(118, renderOthersRow)
         srow(119, renderComplexityRow)
         srow(120, renderNonImpostorsRow)
@@ -3888,7 +3926,7 @@ class SessionWindow(
         srow(122, renderNearbyRow)
         srow(123, renderSettingsSummaryLabel)
         srow(124, renderSettingsApplyButton)
-        srow(125, JLabel("Render exceptions (per avatar)"))
+        srow(125, JLabel(PcStrings.desktop("Render exceptions (per avatar)")))
         srow(126, JScrollPane(renderExceptionsArea))
         srow(127, renderExceptionsNoteLabel)
         srow(128, renderExceptionsApplyButton)
@@ -3910,15 +3948,15 @@ class SessionWindow(
         bugReportsBox.isSelected = bugReportAccount.bugReportsOn
         bugReportEndpointField.text = bugReportAccount.bugReportEndpoint
         val bugReportEndpointRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        bugReportEndpointRow.add(JLabel("Reports endpoint (blank = default):"))
+        bugReportEndpointRow.add(JLabel(PcStrings.desktop("Reports endpoint (blank = default):")))
         bugReportEndpointRow.add(bugReportEndpointField)
         val bugReportButtons = JPanel(FlowLayout(FlowLayout.LEFT))
         bugReportButtons.add(bugReportsApplyButton)
         bugReportButtons.add(bugReportManualButton)
-        srow(129, JLabel("Bug reports (crash + error reporting)"))
+        srow(129, JLabel(PcStrings.desktop("Bug reports (crash + error reporting)")))
         srow(130, bugReportsBox)
         srow(131, bugReportEndpointRow)
-        srow(132, JLabel("Reports go to Tinker. The reports endpoint is not deployed yet — until it is, reports queue on-device in bug-reports/ and send at launch or login."))
+        srow(132, JLabel(PcStrings.desktop("Reports go to Tinker. The reports endpoint is not deployed yet — until it is, reports queue on-device in bug-reports/ and send at launch or login.")))
         srow(133, bugReportButtons)
         bugReportsApplyButton.addActionListener { applyBugReportsSettingsFromUi() }
         bugReportManualButton.addActionListener { sendManualBugReport() }
@@ -3936,10 +3974,10 @@ class SessionWindow(
         val mediaAccount = AppConfig.load()
         mediaAutoPlayBox.isSelected = mediaAccount.mediaAutoPlayEnable
         mediaTentativeBox.isSelected = mediaAccount.mediaTentativeAutoPlay
-        srow(134, JLabel("Object media (MoaP) playback"))
+        srow(134, JLabel(PcStrings.desktop("Object media (MoaP) playback")))
         srow(135, mediaAutoPlayBox)
         srow(136, mediaTentativeBox)
-        srow(137, JLabel("No video decoder yet — frames arrive through the playback queue; a media face keeps its diffuse texture until its first frame lands."))
+        srow(137, JLabel(PcStrings.desktop("No video decoder yet — frames arrive through the playback queue; a media face keeps its diffuse texture until its first frame lands.")))
         srow(138, mediaApplyButton)
         mediaApplyButton.addActionListener { applyMediaSettingsFromUi() }
 
@@ -3963,7 +4001,7 @@ class SessionWindow(
         // header is built — the Settings combo works alone before then.
         var headerPackCombo: JComboBox<String>? = null
         val packSubtitleLabel = JLabel(PcLayoutPacks.byKey(appearanceAccount.layoutKey).subtitle)
-        val appearanceNote = JLabel("Theme applies live. In the docked window, the layout pack also re-geometries the panels — open panels stay open, each pack remembers its own layout. The 3D view and chat name colours keep their own colours.")
+        val appearanceNote = JLabel(PcStrings.desktop("Theme applies live. In the docked window, the layout pack also re-geometries the panels — open panels stay open, each pack remembers its own layout. The 3D view and chat name colours keep their own colours."))
         fun applyAppearanceFromUi() {
             val pal = PcPalettes.ALL.getOrNull(paletteCombo.selectedIndex) ?: PcPalettes.ALL.first()
             val lay = PcLayoutPacks.ALL.getOrNull(layoutCombo.selectedIndex) ?: PcLayoutPacks.DEFAULT
@@ -4025,9 +4063,9 @@ class SessionWindow(
             }
         }
         srow(139, JLabel(PcTheme.headerText("Appearance — theme & layout")))
-        srow(140, JLabel("Colour pack"))
+        srow(140, JLabel(PcStrings.base("settings.colour_pack")))
         srow(141, paletteCombo)
-        srow(142, JLabel("Layout pack"))
+        srow(142, JLabel(PcStrings.base("settings.layout_pack")))
         srow(143, layoutCombo)
         srow(144, openAppearanceStudioButton)
         srow(145, appearanceNote)
@@ -4097,63 +4135,63 @@ class SessionWindow(
         refreshSavedPresetCombo()
         refreshGraphicsStatusLine()
         batterySaverBox.addActionListener { syncGraphicsDynResRow() }
-        srow(grow++, JLabel("Graphics — quality & speed (Second Life presets)"))
-        srow(grow++, JLabel("Quality presets, draw budget, dynamic resolution, battery saver and V-Sync. Presets are the official viewer's 7-step Quality & Speed ladder (Low–Ultra); Recommended is Mid."))
+        srow(grow++, JLabel(PcStrings.desktop("Graphics — quality & speed (Second Life presets)")))
+        srow(grow++, JLabel(PcStrings.desktop("Quality presets, draw budget, dynamic resolution, battery saver and V-Sync. Presets are the official viewer's 7-step Quality & Speed ladder (Low–Ultra); Recommended is Mid.")))
         val graphicsPresetRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        graphicsPresetRow.add(JLabel("Quality preset:"))
+        graphicsPresetRow.add(JLabel(PcStrings.desktop("Quality preset:")))
         graphicsPresetRow.add(graphicsPresetCombo)
         graphicsPresetRow.add(graphicsPresetApplyButton)
         graphicsPresetRow.add(graphicsResetButton)
         srow(grow++, graphicsPresetRow)
-        srow(grow++, JLabel("A preset sets draw distance, object budget, LOD factor, dynamic resolution, shadow detail and glow together — including the LOD section's sliders above."))
+        srow(grow++, JLabel(PcStrings.desktop("A preset sets draw distance, object budget, LOD factor, dynamic resolution, shadow detail and glow together — including the LOD section's sliders above.")))
         val maxObjectsRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        maxObjectsRow.add(JLabel("Max drawn objects (300–2500):"))
+        maxObjectsRow.add(JLabel(PcStrings.desktop("Max drawn objects (300–2500):")))
         maxObjectsRow.add(maxDrawnObjectsSlider)
         maxObjectsRow.add(maxDrawnObjectsValueLabel)
         srow(grow++, maxObjectsRow)
-        srow(grow++, JLabel("The object budget caps how many objects draw per frame (farthest first, beyond the draw cap). Default 1000 — the trunk's MID default."))
+        srow(grow++, JLabel(PcStrings.desktop("The object budget caps how many objects draw per frame (farthest first, beyond the draw cap). Default 1000 — the trunk's MID default.")))
         srow(grow++, dynamicResolutionBox)
         srow(grow++, batterySaverBox)
         srow(grow++, adaptiveQualityBox)
-        srow(grow++, JLabel("Battery saver forces 50–72% render scale and a 30 FPS cap in every V-Sync mode, even with dynamic resolution off. While it is on, dynamic resolution shows checked-but-disabled and your stored toggle is kept."))
+        srow(grow++, JLabel(PcStrings.desktop("Battery saver forces 50–72% render scale and a 30 FPS cap in every V-Sync mode, even with dynamic resolution off. While it is on, dynamic resolution shows checked-but-disabled and your stored toggle is kept.")))
         val vsyncRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        vsyncRow.add(JLabel("V-Sync:"))
+        vsyncRow.add(JLabel(PcStrings.desktop("V-Sync:")))
         for (b in vsyncButtons) vsyncRow.add(b)
         srow(grow++, vsyncRow)
-        srow(grow++, JLabel("Adaptive balances latency and tearing from refresh rate, power and GPU load; Strict locks every frame to V-Sync; Low Latency minimises frame queuing. Unknown stored modes fall back to Adaptive."))
+        srow(grow++, JLabel(PcStrings.desktop("Adaptive balances latency and tearing from refresh rate, power and GPU load; Strict locks every frame to V-Sync; Low Latency minimises frame queuing. Unknown stored modes fall back to Adaptive.")))
         srow(grow++, predictivePreloadingBox)
-        srow(grow++, JLabel("Predictive preloading is stored and wired to the renderer, but the preloader itself is not built yet — the toggle takes effect when it lands; no mip counts are shown until then."))
+        srow(grow++, JLabel(PcStrings.desktop("Predictive preloading is stored and wired to the renderer, but the preloader itself is not built yet — the toggle takes effect when it lands; no mip counts are shown until then.")))
         srow(grow++, hapticFeedbackBox)
-        srow(grow++, JLabel("Haptic feedback is stored only — no haptics exist on Windows yet, so the toggle changes nothing until the infra lands."))
+        srow(grow++, JLabel(PcStrings.desktop("Haptic feedback is stored only — no haptics exist on Windows yet, so the toggle changes nothing until the infra lands.")))
         val savePresetRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        savePresetRow.add(JLabel("Preset name:"))
+        savePresetRow.add(JLabel(PcStrings.desktop("Preset name:")))
         savePresetRow.add(savedPresetNameField)
         savePresetRow.add(savePresetButton)
         srow(grow++, savePresetRow)
         val savedPresetRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        savedPresetRow.add(JLabel("Saved presets:"))
+        savedPresetRow.add(JLabel(PcStrings.desktop("Saved presets:")))
         savedPresetRow.add(savedPresetCombo)
         savedPresetRow.add(loadPresetButton)
         savedPresetRow.add(deletePresetButton)
         srow(grow++, savedPresetRow)
-        srow(grow++, JLabel("Saved presets keep the last 12 (oldest dropped first); names are trimmed to 32 characters. A corrupt presets file loads as an empty list — presets are never recovered from bad JSON."))
+        srow(grow++, JLabel(PcStrings.desktop("Saved presets keep the last 12 (oldest dropped first); names are trimmed to 32 characters. A corrupt presets file loads as an empty list — presets are never recovered from bad JSON.")))
         srow(grow++, graphicsApplyButton)
         srow(grow++, graphicsStatusLabel)
-        srow(grow++, JLabel("Applies to the 3D view on the next frame and is saved for this account."))
+        srow(grow++, JLabel(PcStrings.desktop("Applies to the 3D view on the next frame and is saved for this account.")))
 
         // ---- Docked layout (O2, experimental) -------------------------------------
         // The docked session window (spec o2-session-window-migration-spec.md):
         // docked panels around the 3D view instead of the tab strip.
         // Read once at session-window build time; takes effect at the
         // next login.
-        srow(grow++, JLabel("Docked layout:"))
+        srow(grow++, JLabel(PcStrings.desktop("Docked layout:")))
         dockedLayoutBox.isSelected = AppConfig.load().dockedLayoutEnabled
         srow(grow++, dockedLayoutBox)
-        srow(grow++, JLabel("Replaces the session window's tab strip with docked panels around the 3D view — Chat at the bottom, Friends left, Nearby right, minimap corner, floating dialogs for Offers, Settings, Camera and Voice. Panels that have not migrated yet stay in a MORE · LEGACY strip. On by default since the 2026-12-04 modernization; uncheck to return to the tabbed window at next login."))
+        srow(grow++, JLabel(PcStrings.desktop("Replaces the session window's tab strip with docked panels around the 3D view — Chat at the bottom, Friends left, Nearby right, minimap corner, floating dialogs for Offers, Settings, Camera and Voice. Panels that have not migrated yet stay in a MORE · LEGACY strip. On by default since the 2026-12-04 modernization; uncheck to return to the tabbed window at next login.")))
         srow(grow++, dockedLayoutApplyButton)
         srow(grow++, dockedLayoutStatusLabel)
 
-        srow(grow++, JLabel("Session exit guard:"))
+        srow(grow++, JLabel(PcStrings.desktop("Session exit guard:")))
         confirmSessionExitBox.isSelected = AppConfig.load().confirmSessionExit
         confirmSessionExitBox.addActionListener {
             setConfirmSessionExit(confirmSessionExitBox.isSelected)
@@ -4185,17 +4223,17 @@ class SessionWindow(
         joystickModeBox.isEnabled = movementStyleBox.selectedIndex == 1
         movementStyleBox.addActionListener { joystickModeBox.isEnabled = movementStyleBox.selectedIndex == 1 }
         val movementStyleRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        movementStyleRow.add(JLabel("Movement control:"))
+        movementStyleRow.add(JLabel(PcStrings.desktop("Movement control:")))
         movementStyleRow.add(movementStyleBox)
         val joystickModeRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        joystickModeRow.add(JLabel("Joystick horizontal axis:"))
+        joystickModeRow.add(JLabel(PcStrings.desktop("Joystick horizontal axis:")))
         joystickModeRow.add(joystickModeBox)
-        srow(grow++, JLabel("Movement (joystick)"))
+        srow(grow++, JLabel(PcStrings.desktop("Movement (joystick)")))
         srow(grow++, movementStyleRow)
         srow(grow++, joystickModeRow)
         srow(grow++, movementApplyButton)
         srow(grow++, movementStatusLabel)
-        srow(grow++, JLabel("Touch Joystick shows the on-screen pad in the 3D view's toolbar — drag it with the mouse to walk, run (push to the outer ring), and turn or strafe. D-Pad is the default; the bridge has no on-screen D-pad UI yet (the WinUI 3 shell owns it), so D-Pad keeps today's keyboard/camera behaviour. Applies at once and is saved for this account."))
+        srow(grow++, JLabel(PcStrings.desktop("Touch Joystick shows the on-screen pad in the 3D view's toolbar — drag it with the mouse to walk, run (push to the outer ring), and turn or strafe. D-Pad is the default; the bridge has no on-screen D-pad UI yet (the WinUI 3 shell owns it), so D-Pad keeps today's keyboard/camera behaviour. Applies at once and is saved for this account.")))
         movementApplyButton.addActionListener { applyMovementSettingsFromUi() }
 
         val settingsTab = createSettingsTab(settingsForm)
@@ -4225,41 +4263,41 @@ class SessionWindow(
         // the failure escaping show() and taking the whole login with it.
         val panel3d = guarded("3D view") { View3DPanel(session, http, appScope, mediaPlayback = mediaPlayback) }
         if (panel3d != null) {
+            val panel3dConfig = AppConfig.load()
             view3d = panel3d
             panel3d.onFpsSample = { fps -> onAdaptiveFpsSample(fps) }
-            armAdaptiveQuality(AppConfig.load())
+            armAdaptiveQuality(panel3dConfig)
             // Mesh LOD (design §6, mirror cycle 14): the stored LOD
             // values apply to the fresh renderer before the first
             // frame, so a returning user's factor/distance/overlay
             // state is live from login, not only after Apply.
-            panel3d.applyLodSettings(AppConfig.load().toLodSettings())
+            panel3d.applyLodSettings(panel3dConfig.toLodSettings())
             // Shadow detail (design §6, E-3 spot shadows, mirror
             // cycle 25): the stored level applies to the fresh
             // renderer before the first frame, so a returning user's
             // level is live from login, not only after Apply.
-            panel3d.applyShadowDetail(AppConfig.load().shadowDetail)
+            panel3d.applyShadowDetail(panel3dConfig.shadowDetail)
             // Glow / bloom (design §6, E-5, mirror cycle 45): the
             // stored flag applies to the fresh renderer before the
             // first frame, so a returning user's glow state is live
             // from login, not only after Apply.
-            panel3d.applyGlowOn(AppConfig.load().glowOn)
+            panel3d.applyGlowOn(panel3dConfig.glowOn)
             // Render settings (design §6, mirror cycle 116): the stored
             // graphics values apply to the fresh renderer before the
             // first frame, so a returning user's object budget, vsync
             // mode and battery-saver state are live from login, not
             // only after Apply.
-            panel3d.applyRenderSettings(AppConfig.load().toRenderSettings())
+            panel3d.applyRenderSettings(panel3dConfig.toRenderSettings())
             // HUD attachments (HUD contract §7): the stored switch
             // applies to the fresh renderer before the first frame.
-            panel3d.applyShowHudAttachments(AppConfig.load().showHudAttachments)
+            panel3d.applyShowHudAttachments(panel3dConfig.showHudAttachments)
             // Movement preferences (mirror cycle 338): the stored
             // style/mode apply to the fresh 3D view before the first
             // frame, so a returning user's joystick shows from login,
             // not only after Apply.
-            val movementAccountAtLogin = AppConfig.load()
             panel3d.applyMovementSettings(
-                movementAccountAtLogin.toMovementControlStyle(),
-                movementAccountAtLogin.toJoystickHorizontalMode(),
+                panel3dConfig.toMovementControlStyle(),
+                panel3dConfig.toJoystickHorizontalMode(),
             )
             // Client-side AO (mirror cycle 339): the toolbar chip
             // raises the AO panel (docked: raisePanel; tabbed: select
@@ -4352,7 +4390,7 @@ class SessionWindow(
                 }
             }
             panel3d.onToggleRenderStats = { toggleRenderStatsFromUi() }
-            panel3d.applyRenderStatsOverlay(AppConfig.load().showRenderStats, perfMonitor = false)
+            panel3d.applyRenderStatsOverlay(panel3dConfig.showRenderStats, perfMonitor = false)
             panel3d.hoverHeightMetersProvider = { pcQuickPrefsPanel?.currentHoverHeightMeters() ?: 0f }
             // Mirror cycle 347, W6: the pad style toggle swaps DPAD
             // ↔ JOYSTICK — the same save + apply path as the
@@ -4401,7 +4439,10 @@ class SessionWindow(
         // ---- Sound (M4 Phase A): the core's SoundScene over the app's backend ---------
         val prefs = AppConfig.load()
         val soundFetcher = SoundFetcher(http, appScope, { session.capabilities.value["ViewerAsset"] })
-        val backend = JavaSoundBackend(soundFetcher, outputDevice = { AppConfig.load().outputDevice.takeIf { it.isNotBlank() } })
+        val backend = OpenAlSoundBackend(
+            soundFetcher,
+            initialOutputDevice = prefs.outputDevice.takeIf { it.isNotBlank() },
+        )
         val scene = SoundScene(backend, soundFetcher)
         backend.onFinished = { ch -> scene.onChannelFinished(ch) }
         scene.masterVolume = prefs.soundVolume / 100f
@@ -4429,6 +4470,7 @@ class SessionWindow(
             prefs.outputDevice.takeIf { it.isNotBlank() },
         ) { input, output ->
             AppConfig.load().copy(inputDevice = input ?: "", outputDevice = output ?: "").save()
+            soundBackend?.setOutputDevice(output?.takeIf { it.isNotBlank() })
             voiceEngine?.applyDeviceChoices()
         }
         voicePanel = voice
@@ -4532,12 +4574,13 @@ class SessionWindow(
         // power-user creator and diagnostic panels and supports live switching.
         val initialMode = session.viewerMode.value.mode
         val panel3dFallback = {
-            panel3d ?: JLabel("The 3D view could not start on this machine — see linkpoint-pc.log next to the app. Everything else works.")
+            panel3d ?: JLabel(PcStrings.desktop("The 3D view could not start on this machine — see linkpoint-pc.log next to the app. Everything else works."))
         }
         val quickPrefsFallback = {
-            pcQuickPrefsPanel ?: JLabel("Quick-Prefs unavailable — the 3D view could not start.")
+            pcQuickPrefsPanel ?: JLabel(PcStrings.desktop("Quick-Prefs unavailable — the 3D view could not start."))
         }
-        if (AppConfig.load().dockedLayoutEnabled) {
+        val layoutConfig = AppConfig.load()
+        if (layoutConfig.dockedLayoutEnabled) {
             val builders = mutableMapOf<String, () -> javax.swing.JComponent>(
                 // The 3D guard's fallback, verbatim: a null panel3d is
                 // the same "could not start" note the tabbed window
@@ -4560,6 +4603,11 @@ class SessionWindow(
                 "blacklist" to { assetBlacklist },
                 "animation_override" to { animationOverride },
                 "ao_client" to { clientAo },
+                // Mirror cycle 344: the Quick-Prefs drawer. The panel
+                // is built in the 3D-view block above (it needs the
+                // live orbit camera); if the 3D view never started,
+                // the docked entry degrades to a note instead of
+                // crashing the docked window build.
                 "quick_prefs" to quickPrefsFallback,
                 "poser" to { poser },
                 "photo_tools" to { photoTools },
@@ -4583,7 +4631,7 @@ class SessionWindow(
             )
             val titles = LpLayoutModel.PANEL_CATALOG.associate { it.id to it.title }
             var initialState = PcDockedSessionWindow.loadLayoutState(
-                AppConfig.load().layoutKey,
+                layoutConfig.layoutKey,
                 LpViewport(880, 560),
             )
             for (hiddenId in viewerModeHiddenPanelIds(initialMode)) {
@@ -4602,7 +4650,7 @@ class SessionWindow(
                 onRaiseGroups = { dockedWindow?.raisePanel("groups") },
                 initialViewerMode = initialMode,
                 onRequestExtendedMode = { applyViewerMode(ViewerMode.Extended) },
-            ).also { it.setCrtEffectsEnabled(AppConfig.load().crtEffectsEnabled) }
+            ).also { it.setCrtEffectsEnabled(layoutConfig.crtEffectsEnabled) }
         } else {
             val catTabs = PcCategorizedTabs(tabs)
             val tabbedComponents = mapOf<String, javax.swing.JComponent>(
@@ -4661,8 +4709,8 @@ class SessionWindow(
         retryUpdateButton.isEnabled = updateController.state is PcUpdateState.Failed
         // O2: the ZEN toggle and layout pack quick-switcher live in docked mode.
         if (dockedWindow != null) {
-            val zenButton = JButton("ZEN")
-            zenButton.toolTipText = "Toggle Zen mode (F11)"
+            val zenButton = JButton(PcStrings.desktop("ZEN"))
+            zenButton.toolTipText = PcStrings.desktop("Toggle Zen mode (F11)")
             zenButton.addActionListener {
                 dockedWindow?.let { it.toggleZen(); it.applyZenToFrame() }
             }
@@ -4754,7 +4802,7 @@ class SessionWindow(
         // and a focusable Retry update button when a check fails.
         val updateStatusLiveRegion = PcLiveRegion(updateStatusLabel)
         updateStatusLabel.text = pcUpdateStatusText(updateController.state)
-        updateStatusLabel.toolTipText = "Update status"
+        updateStatusLabel.toolTipText = PcStrings.desktop("Update status")
         updateController.statusListener = { state ->
             val statusText = pcUpdateStatusText(state)
             updateStatusLabel.text = statusText
@@ -4767,7 +4815,7 @@ class SessionWindow(
         }
         val soundStrip = JPanel(FlowLayout(FlowLayout.LEFT))
         soundStrip.add(soundEnabledBox)
-        soundStrip.add(JLabel("Volume"))
+        soundStrip.add(JLabel(PcStrings.desktop("Volume")))
         soundVolumeSlider.preferredSize = Dimension(140, 24)
         soundStrip.add(soundVolumeSlider)
         // Mirror cycle 90 (PR #12 ThemedLabeledSlider): the volume
@@ -4848,7 +4896,8 @@ class SessionWindow(
             onStatus = { msg -> SwingUtilities.invokeLater { statusLabel.text = msg } },
             onGateStatus = { msg -> SwingUtilities.invokeLater { gamepadGateLabel.text = msg } },
         )
-        gameControlBridge?.applySettings(AppConfig.load().toGameControlSettings())
+        val gameControlConfig = AppConfig.load()
+        gameControlBridge?.applySettings(gameControlConfig.toGameControlSettings())
         // Mirror cycle 126, §§1+4: the stored gamepad mapping is the
         // bridge's active mapping from login; the hooks below feed
         // the mapper session (§1 — live diagram state while the
@@ -4856,7 +4905,7 @@ class SessionWindow(
         // the 3D camera (§4 — hold actions), and dispatch
         // trigger-bound one-shot actions to their session verbs (§4).
         // All three run on the poll timer's event thread.
-        gameControlBridge?.mappingConfig = AppConfig.load().toGamepadMappingConfig()
+        gameControlBridge?.mappingConfig = gameControlConfig.toGamepadMappingConfig()
         gameControlBridge?.onFrame = { frame ->
             if (gamepadMapperSession.noteFrame(frame)) {
                 SwingUtilities.invokeLater {
@@ -5264,7 +5313,7 @@ class SessionWindow(
             bodyArea.wrapStyleWord = true
             val go = JOptionPane.showConfirmDialog(
                 frame,
-                arrayOf<Any>(JLabel("Subject:"), subjectField, JLabel("Body:"), JScrollPane(bodyArea)),
+                arrayOf<Any>(JLabel(PcStrings.desktop("Subject:")), subjectField, JLabel(PcStrings.desktop("Body:")), JScrollPane(bodyArea)),
                 "New group notice", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE,
             )
             if (go != JOptionPane.OK_OPTION) return@addActionListener
@@ -5430,6 +5479,7 @@ class SessionWindow(
         teardownSession()
         appScope.launch {
             runCatching { session.logout() }
+            AppConfig.flush()
             SwingUtilities.invokeLater { kotlin.system.exitProcess(0) }
         }
     }
@@ -5562,18 +5612,18 @@ class SessionWindow(
     }
 
     private fun collectSession() {
+        val sessionConfig = AppConfig.load()
         // Object-media auto-play (design §6, Phase 5 playback, mirror cycle 67):
         // loaded before connect, per-account, surviving disconnect — the
         // same pattern as the animesh settings below. The session reads
         // these values on the next entry arrival.
-        val mediaAccount = AppConfig.load()
-        mediaAutoPlayEnable = mediaAccount.mediaAutoPlayEnable
-        mediaTentativeAutoPlay = mediaAccount.mediaTentativeAutoPlay
+        mediaAutoPlayEnable = sessionConfig.mediaAutoPlayEnable
+        mediaTentativeAutoPlay = sessionConfig.mediaTentativeAutoPlay
         // U-58: apply this account's stored animesh settings before the
         // session connects. The settings are per-account and are not
         // cleared on connect/disconnect; the core owns the shape and the
         // defaults — the shell only hands over what it persisted.
-        session.setAnimeshSettings(AppConfig.load().toAnimeshSettings())
+        session.setAnimeshSettings(sessionConfig.toAnimeshSettings())
         // U-59: the same pattern for macro settings — applied before
         // connect, per-account, surviving disconnect. The automation
         // file runs once, after a successful connect, as LOCAL_FILE;
@@ -5606,9 +5656,8 @@ class SessionWindow(
         // pc-seed), so the flag is cleared with nothing to purge. The
         // WinUI shell performs the real purge when it lands its own
         // cache.
-        val languageAccount = AppConfig.load()
         session.loadLanguagePreference(
-            LanguagePreferenceStore.readText(languageAccount.gridKey, languageAccount.username),
+            LanguagePreferenceStore.readText(sessionConfig.gridKey, sessionConfig.username),
         )
         if (session.languagePreference.value.purgeCacheOnNextStartup) {
             session.markLanguageCachePurged()
@@ -5620,9 +5669,8 @@ class SessionWindow(
         // file fails safe to the defaults: Omnifilter OFF, CmdLine
         // ON). The corrupt file is left on disk, never deleted,
         // never silently repaired (spec §8).
-        val u65Account = AppConfig.load()
-        session.loadOmnifilterSettings(OmnifilterStore.readText(u65Account.gridKey, u65Account.username))
-        session.loadCmdLineSettings(CmdLineStore.readText(u65Account.gridKey, u65Account.username))
+        session.loadOmnifilterSettings(OmnifilterStore.readText(sessionConfig.gridKey, sessionConfig.username))
+        session.loadCmdLineSettings(CmdLineStore.readText(sessionConfig.gridKey, sessionConfig.username))
         // U-67: the same pattern for recording consent — pushed once
         // at login from the stored value, always, even when it is the
         // default true (spec §2.2). The push target today is the
@@ -5631,9 +5679,8 @@ class SessionWindow(
         // lp_set_recording_consent to call — the core push is pending,
         // not faked. The Settings toggle was initialised from the same
         // store in show(), so the two agree.
-        val recordingAccount = AppConfig.load()
         recordingConsentSession.apply(
-            RecordingConsentStore.loadConsent(recordingAccount.gridKey, recordingAccount.username),
+            RecordingConsentStore.loadConsent(sessionConfig.gridKey, sessionConfig.username),
         )
         updateRecordingConsentPill()
         appScope.launch {
@@ -5647,8 +5694,8 @@ class SessionWindow(
                 // session.loginFirstLogin by the same call — refresh
                 // the mode section's line so the two flags are visible
                 // side by side, never conflated.
-                val modeAccount = AppConfig.load()
-                ViewerModeStore.save(session, gridKey, modeAccount.username)
+                val postConnectAccount = AppConfig.load()
+                ViewerModeStore.save(session, gridKey, postConnectAccount.username)
                 SwingUtilities.invokeLater {
                     modeFirstRunLabel.text = formatFirstRunLine(session.viewerMode.value.firstRun)
                     modeFirstLoginLabel.text = formatFirstLoginLine(session.loginFirstLogin.value)
@@ -5658,14 +5705,13 @@ class SessionWindow(
                 // properties store + derender store, never the blacklist
                 // — the core's rule; the shell owns the file). A missing
                 // file is the normal first-run state: an empty set.
-                val blacklistAccount = AppConfig.load()
-                AssetBlacklistStore.loadInto(session, gridKey, blacklistAccount.username)
+                AssetBlacklistStore.loadInto(session, gridKey, postConnectAccount.username)
                 SwingUtilities.invokeLater { assetBlacklistPanel?.refresh() }
                 // U-52: the per-account AO set loads AFTER login, from the
                 // shell's per-account file (same pattern as the blacklist:
                 // a missing or unparsable file is the normal first-run
                 // state — no set selected, never a login failure).
-                AnimationOverrideStore.loadInto(session, gridKey, blacklistAccount.username)
+                AnimationOverrideStore.loadInto(session, gridKey, postConnectAccount.username)
                 SwingUtilities.invokeLater { animationOverridePanel?.refresh() }
                 // Mirror cycle 339: the client-side AO profile loads
                 // AFTER login, from AppConfig's per-account
@@ -5691,7 +5737,7 @@ class SessionWindow(
                 // effect to its default — never a login failure). The pose
                 // files stay on disk until the user loads one: no live pose
                 // is applied at login, and the in-session presets start empty.
-                PhotoSettingsStore.loadInto(session, gridKey, blacklistAccount.username)
+                PhotoSettingsStore.loadInto(session, gridKey, postConnectAccount.username)
                 SwingUtilities.invokeLater { photoToolsPanel?.refresh(); poserPanel?.refresh() }
                 // U-54: cross-device chat history — the shell-owned gates
                 // + archives load AFTER login, from the shell's
@@ -5702,9 +5748,9 @@ class SessionWindow(
                 // state loads before the archives so rows at or below
                 // the deletion cutoff are suppressed at load; the
                 // consent toggle follows the stored value.
-                ChatHistoryConsentStore.applyTo(session, gridKey, blacklistAccount.username)
-                ChatHistoryArchiveStore.loadStateInto(session, gridKey, blacklistAccount.username)
-                ChatHistoryArchiveStore.loadInto(session, gridKey, blacklistAccount.username)
+                ChatHistoryConsentStore.applyTo(session, gridKey, postConnectAccount.username)
+                ChatHistoryArchiveStore.loadStateInto(session, gridKey, postConnectAccount.username)
+                ChatHistoryArchiveStore.loadInto(session, gridKey, postConnectAccount.username)
                 SwingUtilities.invokeLater {
                     transcriptConsentCheck.isSelected = session.chatHistoryStore.transcriptConsent
                 }
@@ -6272,7 +6318,7 @@ class SessionWindow(
         val field = JTextField()
         val win = JFrame("Linkpoint — IM with $name")
         attachChatLinks(pane, win)
-        val send = JButton("Send")
+        val send = JButton(PcStrings.base("common.send"))
         val sendAction = {
             val text = field.text
             if (text.isNotBlank()) {
@@ -6409,7 +6455,7 @@ class SessionWindow(
         val menu = JPopupMenu()
         menu.add(JMenuItem(displayName).apply { isEnabled = false })
         menu.addSeparator()
-        menu.add(JMenuItem("Cam").apply {
+        menu.add(JMenuItem(PcStrings.desktop("Cam")).apply {
             addActionListener {
                 val v3d = view3d
                 if (v3d == null) {
@@ -6423,7 +6469,7 @@ class SessionWindow(
                 }
             }
         })
-        menu.add(JMenuItem("Profile").apply {
+        menu.add(JMenuItem(PcStrings.desktop("Profile")).apply {
             addActionListener {
                 profilePanel?.showProfile(avatar.id)
                 selectSessionPanel("profile")
@@ -6431,7 +6477,7 @@ class SessionWindow(
         })
         val existingMute = session.muteStore.entries.value.firstOrNull { it.id == avatar.id }
         if (existingMute != null) {
-            menu.add(JMenuItem("Unmute").apply {
+            menu.add(JMenuItem(PcStrings.desktop("Unmute")).apply {
                 addActionListener {
                     runSessionAction("Unmuted ${existingMute.name}") {
                         session.removeMute(existingMute.id, existingMute.name)
@@ -6439,7 +6485,7 @@ class SessionWindow(
                 }
             })
         } else {
-            menu.add(JMenuItem("Mute").apply {
+            menu.add(JMenuItem(PcStrings.desktop("Mute")).apply {
                 addActionListener {
                     runSessionAction("Muted $displayName") {
                         session.addMute(app.linkpoint.core.mute.MuteType.RESIDENT, avatar.id, displayName)
@@ -6448,10 +6494,10 @@ class SessionWindow(
             })
         }
         menu.addSeparator()
-        menu.add(JMenuItem("Offer TP").apply {
+        menu.add(JMenuItem(PcStrings.desktop("Offer TP")).apply {
             addActionListener { offerTeleportTo(avatar.id) }
         })
-        menu.add(JMenuItem("Request TP").apply {
+        menu.add(JMenuItem(PcStrings.desktop("Request TP")).apply {
             addActionListener {
                 openConversation(avatar.id)
                 statusLabel.text = "Opened IM with $displayName to request a teleport (direct teleport requests are not supported by core)."
@@ -7250,8 +7296,8 @@ class SessionWindow(
             wrapStyleWord = true
             border = BorderFactory.createEmptyBorder(8, 8, 8, 8)
         }
-        val relogButton = JButton("Relog")
-        val dismissButton = JButton("Dismiss")
+        val relogButton = JButton(PcStrings.desktop("Relog"))
+        val dismissButton = JButton(PcStrings.desktop("Dismiss"))
         relogButton.addActionListener {
             dialog.dispose()
             logoutToLogin()
@@ -7310,10 +7356,10 @@ class SessionWindow(
         }
         val dialogStatusLabel = JLabel(" ")
 
-        val copyButton = JButton("Copy")
-        val openLogsButton = JButton("Open Logs")
-        val clearCacheButton = JButton("Clear Cache")
-        val closeButton = JButton("Close")
+        val copyButton = JButton(PcStrings.desktop("Copy"))
+        val openLogsButton = JButton(PcStrings.desktop("Open Logs"))
+        val clearCacheButton = JButton(PcStrings.desktop("Clear Cache"))
+        val closeButton = JButton(PcStrings.base("common.close"))
 
         copyButton.addActionListener {
             BugReports.copyToClipboard(textArea.text)
@@ -7472,10 +7518,44 @@ class SessionWindow(
             appScope.launch { session.updateAgentLanguage() }
         }
         languagePurgeLabel.isVisible = session.languagePreference.value.purgeCacheOnNextStartup
-        val resolved = LanguageResolver.resolve(code, systemLanguage())
-        statusLabel.text = "Interface language saved for this account — ${LanguageResolver.nativeName(resolved)} " +
-            "($resolved). ${languageStatusGridLine(session.selfId != null)} " +
-            PcLocalization.activeLanguageSummary(resolved)
+        val resolved = PcStrings.setLanguage(code, systemLanguage())
+        refreshLocalizedUi()
+        statusLabel.text = PcStrings.desktopFmt(
+            "Interface language saved for this account — {0} ({1}). {2}",
+            LanguageResolver.nativeName(resolved),
+            resolved,
+            PcStrings.desktop(languageStatusGridLine(session.selfId != null)),
+        )
+    }
+
+    /**
+     * Refresh top-level Swing chrome (header buttons, tabs, Settings language
+     * controls, and layout bounds) immediately after [PcStrings.setLanguage]
+     * so French and Japanese labels update without restarting the app.
+     */
+    private fun refreshLocalizedUi() {
+        refreshBalanceButton.text = PcStrings.desktop("Refresh L$")
+        paymentsButton.text = PcStrings.desktop("L$ Payments")
+        checkUpdatesButton.text = PcStrings.desktop("Check for Updates")
+        sendBugReportButton.text = PcStrings.desktop("Send bug report")
+        diagnosticsButton.text = PcStrings.desktop("Diagnostics")
+        directorButton.text = PcStrings.desktop("DIRECTOR")
+        logoutButton.text = PcStrings.desktop("Log out")
+        languageSectionLabel.text = PcStrings.desktop("Language (interface)")
+        languageHonestLabel.text = PcStrings.desktop(LANGUAGE_HONEST_LINE)
+        languageScopeLabel.text = PcStrings.desktop(LANGUAGE_SCOPE_LINE)
+        languagePublicBox.text = PcStrings.desktop("Share my language with scripts (llGetAgentLanguage)")
+        languageApplyButton.text = PcStrings.desktop("Apply language settings")
+        languagePurgeLabel.text = PcStrings.desktop(LANGUAGE_PURGE_LINE)
+        for (i in 0 until tabs.tabCount) {
+            val comp = tabs.getComponentAt(i)
+            val titleFn = localizedTabKeys[comp]
+            if (titleFn != null) {
+                tabs.setTitleAt(i, titleFn())
+            }
+        }
+        frame.rootPane?.revalidate()
+        frame.rootPane?.repaint()
     }
 
     /**
