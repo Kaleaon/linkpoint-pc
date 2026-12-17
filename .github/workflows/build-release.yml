@@ -80,6 +80,11 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - name: Set up MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
       - name: Install Kotlin compiler 2.4.21
         shell: pwsh
         run: |

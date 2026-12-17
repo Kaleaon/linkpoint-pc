@@ -95,9 +95,14 @@ $InputDir = Join-Path $DistDir "jpackage-input"
 if (Test-Path $DistDir) { Remove-Item -Recurse -Force $DistDir }
 New-Item -ItemType Directory -Force $InputDir | Out-Null
 
-# jpackage input: the app jar plus every dependency jar, flat.
+# jpackage input: the app jar, every dependency jar, and the native XInput DLL, flat.
 Copy-Item (Join-Path $AppDir "build\linkpoint-pc.jar") $InputDir
 Get-ChildItem (Join-Path $AppDir ".deps\*.jar") | Copy-Item -Destination $InputDir
+$xinputDll = Join-Path $AppDir "build\linkpoint-xinput.dll"
+if (-not (Test-Path $xinputDll)) {
+    throw "Native XInput library not found at $xinputDll - run app/build-windows.ps1 first"
+}
+Copy-Item $xinputDll $InputDir
 
 & jpackage `
     --type app-image `

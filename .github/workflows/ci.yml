@@ -131,6 +131,11 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - name: Set up MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
       - name: Cache the Kotlin compiler
         id: kotlinc-cache
         uses: actions/cache@v4

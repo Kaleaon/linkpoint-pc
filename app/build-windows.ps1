@@ -97,8 +97,31 @@ if ($LASTEXITCODE -ne 0) { throw "jar manifest update failed ($LASTEXITCODE)" }
 & $jarExe uf $jarPath -C (Join-Path $BaseSeed "src\commonMain\resources") .
 if ($LASTEXITCODE -ne 0) { throw "jar resources update failed ($LASTEXITCODE)" }
 
-Write-Host "Built $jarPath"
+# Compile the native XInput JNI bridge (static CRT /MT so clean Windows hosts
+# without the VC++ redistributable can load linkpoint-xinput.dll).
+$xinputSrc = Join-Path $AppDir "src\main\native\xinput-bridge.c"
+$xinputDll = Join-Path $OutDir "linkpoint-xinput.dll"
+$jniInclude = Join-Path $env:JAVA_HOME "include"
+$jniWinInclude = Join-Path $jniInclude "win32"
+if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
+    throw "cl.exe not found on PATH - initialize the x64 MSVC developer environment before running build-windows.ps1"
+}
+if (-not (Test-Path $xinputSrc)) {
+    throw "Native XInput source not found: $xinputSrc"
+}
+Push-Location $OutDir
+try {
+    & cl.exe /nologo /LD /O2 /MT /I $jniInclude /I $jniWinInclude $xinputSrc /Fe:linkpoint-xinput.dll
+    if ($LASTEXITCODE -ne 0) { throw "cl.exe failed compiling xinput-bridge.c ($LASTEXITCODE)" }
+} finally {
+    Pop-Location
+}
+if (-not (Test-Path $xinputDll)) {
+    throw "Native XInput library was not produced: $xinputDll"
+}
+
+Write-Host "Built $jarPath and $xinputDll"
 Write-Host "Running selftest (no network)..."
-java -cp "$jarPath;$cp" app.linkpoint.pc.MainKt --selftest
+java "-Djava.library.path=$OutDir" -cp "$jarPath;$cp" app.linkpoint.pc.MainKt --selftest
 if ($LASTEXITCODE -ne 0) { throw "selftest failed ($LASTEXITCODE)" }
 Write-Host "Selftest passed."
