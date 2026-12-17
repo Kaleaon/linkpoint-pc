@@ -1915,6 +1915,7 @@ class SessionWindow(
     private val drawDistanceSlider = JSlider(16, 512, 192)
     private val drawDistanceValueLabel = JLabel("192 m")
     private val showLodDebugBox = JCheckBox("Show LOD debug overlay in the 3D view")
+    private val showRenderStatsBox = JCheckBox(PC_DEVELOPER_SETTINGS_RENDER_STATS_LABEL)
     private val lodApplyButton = JButton("Apply LOD settings")
 
     // Shadow detail (design §6, E-3 spot shadows, mirror cycle 25):
@@ -2928,6 +2929,8 @@ class SessionWindow(
         drawDistanceSlider.value = lodPrefs.drawDistance.coerceIn(16, 512)
         drawDistanceValueLabel.text = "${lodPrefs.drawDistance} m"
         showLodDebugBox.isSelected = lodPrefs.showLodDebug
+        showRenderStatsBox.isSelected = lodPrefs.showRenderStats
+        showRenderStatsBox.addActionListener { toggleRenderStatsFromUi() }
         lodFactorSlider.addChangeListener {
             lodFactorValueLabel.text = LodUi.formatLodFactor(lodFactorSlider.value / 100f)
         }
@@ -2956,7 +2959,12 @@ class SessionWindow(
         drawDistanceRow.add(drawDistanceValueLabel)
         srow(29, drawDistanceRow)
         srow(30, JLabel("Distance cull only — frustum culling is a later chunk. Draw distance removes objects; LOD factor degrades them."))
-        srow(31, showLodDebugBox)
+        val lodOverlayToggles = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            add(showLodDebugBox)
+            add(showRenderStatsBox)
+        }
+        srow(31, lodOverlayToggles)
         srow(32, JLabel("The overlay is off by default and never turns on with telemetry verbosity — the two toggles are independent."))
         srow(33, lodApplyButton)
         srow(34, JLabel("Applies to the 3D view on the next frame and is saved for this account."))
@@ -3882,6 +3890,8 @@ class SessionWindow(
                     }
                 }
             }
+            panel3d.onToggleRenderStats = { toggleRenderStatsFromUi() }
+            panel3d.applyRenderStatsOverlay(AppConfig.load().showRenderStats, perfMonitor = false)
             panel3d.hoverHeightMetersProvider = { pcQuickPrefsPanel?.currentHoverHeightMeters() ?: 0f }
             // Mirror cycle 347, W6: the pad style toggle swaps DPAD
             // ↔ JOYSTICK — the same save + apply path as the
@@ -3962,6 +3972,20 @@ class SessionWindow(
         // PcInfoPanel/PcTeleportPanel over live session surfaces.
         val diagnosticsPanel = PcInfoPanel {
             val cfg = AppConfig.load()
+            val streamingSnapshot = StreamingSnapshot(
+                texturesPending = 0,
+                meshesPending = 0,
+                materialsPending = 0,
+                sculptsPending = 0,
+                bytesDownloadedSession = 0L,
+                topWaiting = null,
+                budgetMs = null,
+                budgetOverrunsSession = 0,
+                onDemandInFlight = 0,
+                onDemandCap = onDemandCap(TEXTURE_GATE_SLOTS),
+                noAssetFetch = cfg.textMode,
+                hasArrived = false,
+            )
             diagnosticsSummaryLines(
                 version = LINKPOINT_PC_VERSION,
                 gridKey = gridKey,
@@ -3971,18 +3995,88 @@ class SessionWindow(
                 cacheLimitMb = cfg.cacheTotalLimitMb,
                 logFileName = AppLog.file.name,
                 logBytes = runCatching { AppLog.file.length() }.getOrDefault(0L),
-            ) + "Render settings: ${formatRenderSettingsSummary(session.renderSettings.value)}"
+            ) +
+                "Render settings: ${formatRenderSettingsSummary(session.renderSettings.value)}" +
+                streamingDiagnosticsLines(streamingSnapshot, StreamingCapabilities.m2())
         }
-        val teleportPanelComp = PcTeleportPanel(
-            currentRegion = { session.region.value?.name ?: "" },
-            onTeleport = { dest ->
-                appScope.launch {
-                    runCatching { session.teleport(dest) }
-                        .onFailure { AppLog.error("teleport to $dest failed", it) }
+        val teleportTracker = TeleportSessionTracker()
+        lateinit var teleportController: TeleportPanel.Controller
+        lateinit var teleportPanelComp: PcTeleportPanel
+        fun launchTeleportTarget(target: TeleportPanel.SlurlTeleportTarget, attemptId: Long) {
+            appScope.launch {
+                runCatching {
+                    session.teleport(
+                        target.region,
+                        target.x.toFloat(),
+                        target.y.toFloat(),
+                        target.z.toFloat(),
+                    )
+                }.onFailure { err ->
+                    AppLog.error("teleport to ${target.toDisplayLabel()} failed", err)
+                    teleportController.lookupFailed(err.message ?: "Teleport failed", attemptId)
+                    teleportPanelComp.refreshView()
+                }
+            }
+        }
+        fun launchTeleportHome(attemptId: Long) {
+            runCatching { session.teleportHome() }.onFailure { err ->
+                AppLog.error("teleport home failed", err)
+                teleportController.lookupFailed(err.message ?: "Teleport home failed", attemptId)
+                teleportPanelComp.refreshView()
+            }
+        }
+        teleportController = TeleportPanel.Controller(
+            tracker = teleportTracker,
+            isConnected = { session.state.value == app.linkpoint.core.model.ConnectionState.CONNECTED },
+            onRestart = { dest ->
+                val attemptId = teleportTracker.current?.attemptId ?: 0L
+                if (dest.equals("Home", ignoreCase = true)) {
+                    launchTeleportHome(attemptId)
+                } else {
+                    val target = TeleportPanel.slurlTeleportTarget(dest)
+                    if (target == null) {
+                        teleportController.lookupFailed("Invalid destination: $dest", attemptId)
+                        teleportPanelComp.refreshView()
+                    } else {
+                        launchTeleportTarget(target, attemptId)
+                    }
                 }
             },
-            onTeleportHome = { session.teleportHome() },
         )
+        teleportPanelComp = PcTeleportPanel(
+            currentRegion = { session.region.value?.name ?: "" },
+            tracker = teleportTracker,
+            controller = teleportController,
+            onStartTarget = { target, attemptId -> launchTeleportTarget(target, attemptId) },
+            onStartHome = { attemptId -> launchTeleportHome(attemptId) },
+        )
+        appScope.launch {
+            session.teleportSession.collect { coreState ->
+                if (coreState != null) {
+                    val mappedPhase = when (coreState.phase) {
+                        app.linkpoint.core.model.TeleportPhase.INITIATING -> PcTeleportPhase.INITIATING
+                        app.linkpoint.core.model.TeleportPhase.CONTACTING -> PcTeleportPhase.CONTACTING
+                        app.linkpoint.core.model.TeleportPhase.PREPARING -> PcTeleportPhase.PREPARING
+                        app.linkpoint.core.model.TeleportPhase.ARRIVING -> PcTeleportPhase.ARRIVING
+                        app.linkpoint.core.model.TeleportPhase.COMPLETED -> PcTeleportPhase.COMPLETED
+                        app.linkpoint.core.model.TeleportPhase.FAILED -> PcTeleportPhase.FAILED
+                        app.linkpoint.core.model.TeleportPhase.CANCELLED -> PcTeleportPhase.CANCELLED
+                    }
+                    when (mappedPhase) {
+                        PcTeleportPhase.COMPLETED -> teleportTracker.completeTeleportSession(coreState.regionName)
+                        PcTeleportPhase.FAILED -> teleportTracker.failTeleportSession(coreState.error ?: coreState.statusText.ifBlank { "Teleport failed" })
+                        PcTeleportPhase.CANCELLED -> teleportTracker.cancelTeleportSession()
+                        else -> teleportTracker.updateTeleportProgress(
+                            phase = mappedPhase,
+                            stepPercent = coreState.stepPercent,
+                            statusText = coreState.statusText,
+                            regionName = coreState.regionName,
+                        )
+                    }
+                    teleportPanelComp.refreshView()
+                }
+            }
+        }
         val cachePanelComp = JPanel(java.awt.BorderLayout()).also { host ->
             val section = PcCacheSettingsSection(cacheManager, scope = appScope) { msg -> statusLabel.text = msg }
             val rows = JPanel()
@@ -6133,6 +6227,26 @@ class SessionWindow(
         saved.save()
         view3d?.applyLodSettings(settings)
         statusLabel.text = "LOD settings applied and saved for this account. The avatar LOD factor stays off — no avatar LOD resolver exists yet."
+    }
+
+    /**
+     * Toggle the compact render-stats HUD overlay (PcRenderStatsHud.kt) from
+     * either Settings or the World Tools Stats menu item, persisting
+     * `show_render_stats` in [AppConfig] and updating the live 3D view on the EDT.
+     */
+    private fun toggleRenderStatsFromUi() {
+        val current = AppConfig.load()
+        val toggled = togglePcRenderStats(current.showRenderStats)
+        current.copy(showRenderStats = toggled.showRenderStats).save()
+        SwingUtilities.invokeLater {
+            showRenderStatsBox.isSelected = toggled.showRenderStats
+        }
+        view3d?.applyRenderStatsOverlay(toggled.showRenderStats, toggled.perfMonitorVisible)
+        statusLabel.text = if (toggled.showRenderStats) {
+            "Compact render stats overlay enabled and saved."
+        } else {
+            "Compact render stats overlay disabled and saved."
+        }
     }
 
     /**
