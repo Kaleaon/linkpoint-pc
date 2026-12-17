@@ -73,12 +73,10 @@ import javax.swing.SwingUtilities
 
 /** The per-account photo-settings file name (same slug as the other per-account stores). */
 fun photoSettingsFileName(gridKey: String, username: String): String =
-    "photo-settings-" + languagePreferenceSlug(gridKey, username) + ".properties"
+    "photo-settings-" + accountSlug(gridKey, username) + ".properties"
 
 object PhotoSettingsStore {
-    private fun appDir(): File = AppDataPaths.dataDir()
-
-    fun settingsFile(gridKey: String, username: String, dir: File = appDir()): File =
+    fun settingsFile(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
         File(dir, photoSettingsFileName(gridKey, username))
 
     private fun boolProp(p: Properties, name: String): Boolean? =
@@ -102,7 +100,7 @@ object PhotoSettingsStore {
      * DEFAULT (the data-class `require` guards decide validity — the
      * store never re-implements the ranges).
      */
-    fun load(gridKey: String, username: String, dir: File = appDir()): PhotoSettings {
+    fun load(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): PhotoSettings {
         val props = Properties()
         val file = settingsFile(gridKey, username, dir)
         if (!file.isFile) return PhotoSettings.DEFAULT
@@ -161,7 +159,7 @@ object PhotoSettingsStore {
     }
 
     /** Write [settings] to the per-account file. False when the write fails. */
-    fun save(settings: PhotoSettings, gridKey: String, username: String, dir: File = appDir()): Boolean {
+    fun save(settings: PhotoSettings, gridKey: String, username: String, dir: File = AtomicFiles.appDir()): Boolean {
         val props = Properties()
         fun put(name: String, value: Any?) {
             if (value != null) props.setProperty(name, value.toString())
@@ -202,7 +200,7 @@ object PhotoSettingsStore {
     }
 
     /** Load the per-account file into the session (after login). Returns the loaded settings. */
-    fun loadInto(session: ViewerSession, gridKey: String, username: String, dir: File = appDir()): PhotoSettings {
+    fun loadInto(session: ViewerSession, gridKey: String, username: String, dir: File = AtomicFiles.appDir()): PhotoSettings {
         val settings = load(gridKey, username, dir)
         session.setPhotoSettings(settings)
         return settings

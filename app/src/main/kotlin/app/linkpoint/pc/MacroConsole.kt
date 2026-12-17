@@ -2,7 +2,6 @@ package app.linkpoint.pc
 
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.macro.MacroCallback
-import app.linkpoint.core.macro.MacroCallbackKind
 import app.linkpoint.core.macro.MacroCommand
 import app.linkpoint.core.macro.MacroError
 import app.linkpoint.core.macro.MacroOutcome
@@ -57,39 +56,34 @@ import kotlinx.coroutines.launch
 object MacroStore {
     const val SETTINGS_FILE_NAME = "linkpoint-macro-settings.txt"
 
-    private fun appDir(): File = AppDataPaths.dataDir()
-
-    fun settingsFile(dir: File = appDir()): File = File(dir, SETTINGS_FILE_NAME)
+    fun settingsFile(dir: File = AtomicFiles.appDir()): File = File(dir, SETTINGS_FILE_NAME)
 
     /**
      * The automation script's file. The name is reduced to its file
      * name, so a stored name can never escape the app dir (`../` and
      * absolute paths are dropped, not followed).
      */
-    fun scriptFile(settings: MacroSettings, dir: File = appDir()): File {
+    fun scriptFile(settings: MacroSettings, dir: File = AtomicFiles.appDir()): File {
         val name = settings.automationScriptName.ifBlank { MacroSettings.DEFAULT.automationScriptName }
         return File(dir, File(name).name)
     }
 
     /** Missing or unreadable settings fail safe to the core defaults (LSL channel OFF). */
-    fun loadSettings(dir: File = appDir()): MacroSettings {
-        val text = runCatching { settingsFile(dir).readText() }.getOrNull() ?: return MacroSettings.DEFAULT
+    fun loadSettings(dir: File = AtomicFiles.appDir()): MacroSettings {
+        val text = AtomicFiles.readTextOrNull(settingsFile(dir)) ?: return MacroSettings.DEFAULT
         return MacroSettings.parse(text)
     }
 
-    fun saveSettings(settings: MacroSettings, dir: File = appDir()) {
-        runCatching { AtomicFiles.writeText(settingsFile(dir), settings.serialize()) }
+    fun saveSettings(settings: MacroSettings, dir: File = AtomicFiles.appDir()) {
+        AtomicFiles.writeText(settingsFile(dir), settings.serialize())
     }
 
     /** Null when no automation file exists yet — that is the normal first-run state, not an error. */
-    fun loadScript(settings: MacroSettings, dir: File = appDir()): String? {
-        val file = scriptFile(settings, dir)
-        if (!file.isFile) return null
-        return runCatching { file.readText() }.getOrNull()
-    }
+    fun loadScript(settings: MacroSettings, dir: File = AtomicFiles.appDir()): String? =
+        AtomicFiles.readTextOrNull(scriptFile(settings, dir))
 
-    fun saveScript(settings: MacroSettings, text: String, dir: File = appDir()) {
-        runCatching { AtomicFiles.writeText(scriptFile(settings, dir), text) }
+    fun saveScript(settings: MacroSettings, text: String, dir: File = AtomicFiles.appDir()) {
+        AtomicFiles.writeText(scriptFile(settings, dir), text)
     }
 }
 

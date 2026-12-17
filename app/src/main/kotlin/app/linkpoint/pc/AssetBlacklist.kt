@@ -39,30 +39,28 @@ import javax.swing.SwingUtilities
 
 /** The per-account blacklist file name (same slug as the other per-account stores). */
 fun blacklistFileName(gridKey: String, username: String): String =
-    "asset-blacklist-" + languagePreferenceSlug(gridKey, username) + ".txt"
+    "asset-blacklist-" + accountSlug(gridKey, username) + ".txt"
 
 /** The shell's default pick when the user blacklists from an Area Search hit: the core's candidate order — sculpt/mesh first, then textures, then PBR materials; a sound asset is never a candidate (blacklisting hides, it does not mute). Null when the object has no black-listable asset. */
 fun firstBlacklistCandidate(obj: SimObject): Uuid? = candidateAssets(obj).firstOrNull()
 
 object AssetBlacklistStore {
-    private fun appDir(): File = AppDataPaths.dataDir()
-
-    fun blacklistFile(gridKey: String, username: String, dir: File = appDir()): File =
+    fun blacklistFile(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
         File(dir, blacklistFileName(gridKey, username))
 
     /** The raw file text (null when missing/unreadable — the normal first-run state, an empty set). */
-    fun readText(gridKey: String, username: String, dir: File = appDir()): String? =
-        runCatching { blacklistFile(gridKey, username, dir).readText() }.getOrNull()
+    fun readText(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): String? =
+        AtomicFiles.readTextOrNull(blacklistFile(gridKey, username, dir))
 
     /** Load the per-account file into the session (after login). A missing file leaves the session's set untouched — it starts empty. */
-    fun loadInto(session: ViewerSession, gridKey: String, username: String, dir: File = appDir()) {
+    fun loadInto(session: ViewerSession, gridKey: String, username: String, dir: File = AtomicFiles.appDir()) {
         val text = readText(gridKey, username, dir) ?: return
         session.loadAssetBlacklist(text)
     }
 
     /** Save the session's current set to the per-account file (whenever the set changes). */
-    fun save(session: ViewerSession, gridKey: String, username: String, dir: File = appDir()) {
-        runCatching { AtomicFiles.writeText(blacklistFile(gridKey, username, dir), session.assetBlacklistText()) }
+    fun save(session: ViewerSession, gridKey: String, username: String, dir: File = AtomicFiles.appDir()) {
+        AtomicFiles.writeText(blacklistFile(gridKey, username, dir), session.assetBlacklistText())
     }
 }
 

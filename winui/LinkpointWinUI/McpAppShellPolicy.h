@@ -35,6 +35,7 @@
 #include <utility>
 #include <vector>
 
+#include "AsciiStringUtils.h"
 #include "McpRelayPolicy.h"
 
 namespace linkpoint::mcp_app_shell {
@@ -70,9 +71,6 @@ inline std::string joinComma(const std::vector<std::string>& parts) {
         out += parts[i];
     }
     return out;
-}
-inline bool equalsIgnoreCase(const std::string& a, const std::string& b) {
-    return mcp_relay::lowerAscii(a) == mcp_relay::lowerAscii(b);
 }
 
 // ---- McpOkHttpRelayClient (+194) ----
@@ -371,7 +369,7 @@ inline ServiceBindPlan planServiceBind(AccessScope scope,
     ServiceBindPlan p;
     const std::string loopback = mcp_relay::kDefaultLoopbackHost;
     if (scope == AccessScope::RemotePublic &&
-        !mcp_relay::trim(rawPublicUrl).empty()) {
+        !ascii::trim(rawPublicUrl).empty()) {
         const mcp_relay::UrlValidation check =
             mcp_relay::validatePublicEndpointUrl(rawPublicUrl);
         if (!check.valid) {
@@ -424,7 +422,7 @@ inline bool shouldUpdateRelayNotification(bool serverExists) {
 // Active relay URL reported in Running is the raw value trimmed,
 // not the validated/normalized one (exact Android behaviour).
 inline std::string reportedRelayUrl(const std::string& rawRelayUrl) {
-    return mcp_relay::trim(rawRelayUrl);
+    return ascii::trim(rawRelayUrl);
 }
 inline std::string localLoopbackUrl(const std::string& advertisedHost,
                                      int port) {
@@ -553,8 +551,8 @@ struct NavigationRequest {
 inline void requestAppNavigation(AppNavigationState& s,
                                  std::int64_t stamp,
                                  const NavigationRequest& req) {
-    if (!mcp_relay::trim(req.tab).empty()) {
-        s.activeTab = upperAscii(mcp_relay::trim(req.tab));
+    if (!ascii::trim(req.tab).empty()) {
+        s.activeTab = upperAscii(ascii::trim(req.tab));
         s.pendingTabId = stamp;
         s.pendingTab = s.activeTab;
     }
@@ -563,14 +561,14 @@ inline void requestAppNavigation(AppNavigationState& s,
         s.pendingMoreId = stamp;
         s.hasPendingMore = true;
         s.pendingMore.clear();
-    } else if (!mcp_relay::trim(req.moreScreen).empty()) {
-        s.activeMoreScreen = upperAscii(mcp_relay::trim(req.moreScreen));
+    } else if (!ascii::trim(req.moreScreen).empty()) {
+        s.activeMoreScreen = upperAscii(ascii::trim(req.moreScreen));
         s.pendingMoreId = stamp;
         s.hasPendingMore = true;
         s.pendingMore = s.activeMoreScreen;
     }
-    if (!mcp_relay::trim(req.worldTool).empty()) {
-        s.activeWorldTool = upperAscii(mcp_relay::trim(req.worldTool));
+    if (!ascii::trim(req.worldTool).empty()) {
+        s.activeWorldTool = upperAscii(ascii::trim(req.worldTool));
         s.pendingWorldToolId = stamp;
         s.pendingWorldTool = s.activeWorldTool;
     }
@@ -580,9 +578,9 @@ inline void requestAppNavigation(AppNavigationState& s,
         s.hasPendingZen = true;
         s.pendingZen = req.zenMode;
     }
-    if (!mcp_relay::trim(req.startupOverlay).empty()) {
+    if (!ascii::trim(req.startupOverlay).empty()) {
         s.activeStartupOverlay =
-            upperAscii(mcp_relay::trim(req.startupOverlay));
+            upperAscii(ascii::trim(req.startupOverlay));
         s.pendingOverlayId = stamp;
         s.pendingOverlay = s.activeStartupOverlay;
     }
@@ -679,7 +677,7 @@ inline TestSuiteReport summarizeTestReport(
 // runs zero cases and therefore reports allPassed (exact quirk).
 inline std::string normalizeSuiteKey(const std::string& suite) {
     const std::string key =
-        mcp_relay::lowerAscii(mcp_relay::trim(suite));
+        ascii::lowerAscii(ascii::trim(suite));
     return key.empty() ? "all" : key;
 }
 struct PlannedCase { const char* suite; const char* name; };
@@ -826,8 +824,8 @@ inline TestStatus networkingVerdict(bool hasRecoveryError) {
     return hasRecoveryError ? TestStatus::Fail : TestStatus::Pass;
 }
 inline TestStatus gridProbeVerdict(const std::string& error) {
-    return mcp_relay::trim(error).empty() ? TestStatus::Pass
-                                          : TestStatus::Fail;
+    return ascii::trim(error).empty() ? TestStatus::Pass
+                                      : TestStatus::Fail;
 }
 
 // ---- McpSessionBridgeImpl residual (+801/-4) ----
@@ -861,7 +859,7 @@ inline TestSuiteArgs resolveTestSuiteArgs(const std::string& suite,
                                           bool hasRestore,
                                           bool restore) {
     TestSuiteArgs a;
-    const std::string trimmed = mcp_relay::trim(suite);
+    const std::string trimmed = ascii::trim(suite);
     a.suite = trimmed.empty() ? "all" : trimmed;
     if (hasProbe) a.includeNetworkProbe = probe;
     if (hasRestore) a.restoreOriginalRoute = restore;
@@ -899,10 +897,10 @@ inline NavigateDecision decideNavigateApp(const std::string& tab,
                                           bool hasZen, bool zen,
                                           const std::string& overlay) {
     NavigateDecision d;
-    const std::string rawTab = upperAscii(mcp_relay::trim(tab));
-    const std::string rawMore = upperAscii(mcp_relay::trim(moreScreen));
-    const std::string rawTool = upperAscii(mcp_relay::trim(worldTool));
-    const std::string rawOverlay = upperAscii(mcp_relay::trim(overlay));
+    const std::string rawTab = upperAscii(ascii::trim(tab));
+    const std::string rawMore = upperAscii(ascii::trim(moreScreen));
+    const std::string rawTool = upperAscii(ascii::trim(worldTool));
+    const std::string rawOverlay = upperAscii(ascii::trim(overlay));
     const auto known = [](const std::vector<const char*>& set,
                           const std::string& v) {
         for (const char* s : set)
@@ -960,8 +958,8 @@ inline bool savedAccountMatches(const std::string& wantName,
                                 const std::string& wantGrid,
                                 const std::string& accName,
                                 const std::string& accGrid) {
-    return (wantName.empty() || equalsIgnoreCase(accName, wantName)) &&
-           (wantGrid.empty() || equalsIgnoreCase(accGrid, wantGrid));
+    return (wantName.empty() || ascii::equalsIgnoreCase(accName, wantName)) &&
+           (wantGrid.empty() || ascii::equalsIgnoreCase(accGrid, wantGrid));
 }
 struct LoginPlan {
     bool ok = false;
@@ -1019,7 +1017,7 @@ inline LoginPlan planLoginCredentials(bool disconnected,
             "switch_alt.";
         return p;
     }
-    if (mcp_relay::trim(residentName).empty()) {
+    if (ascii::trim(residentName).empty()) {
         p.error = "Missing 'residentName'.";
         return p;
     }
@@ -1063,7 +1061,7 @@ inline std::vector<const char*> viewerSettingFields() {
 enum class RenderBackendChoice { Filament, OpenGlEs, Unknown };
 inline RenderBackendChoice resolveRenderBackend(
     const std::string& raw) {
-    const std::string key = mcp_relay::lowerAscii(mcp_relay::trim(raw));
+    const std::string key = ascii::lowerAscii(ascii::trim(raw));
     if (key == "filament" || key == "pbr")
         return RenderBackendChoice::Filament;
     if (key == "gles" || key == "opengl_es" || key == "opengles" ||
@@ -1141,36 +1139,36 @@ inline std::vector<std::string> assertAppStateFailures(
     const AssertExpectations& exp, const AssertActual& act) {
     std::vector<std::string> failures;
     const auto wanted = [](const std::string& v) {
-        return !mcp_relay::trim(v).empty();
+        return !ascii::trim(v).empty();
     };
     if (wanted(exp.connectionState) &&
-        !equalsIgnoreCase(act.connectionState,
-                          mcp_relay::trim(exp.connectionState)))
+        !ascii::equalsIgnoreCase(act.connectionState,
+                                 ascii::trim(exp.connectionState)))
         failures.push_back("Expected connectionState=" +
-                           mcp_relay::trim(exp.connectionState) +
+                           ascii::trim(exp.connectionState) +
                            " but was " + act.connectionState);
     if (wanted(exp.tab) &&
-        !equalsIgnoreCase(act.tab, mcp_relay::trim(exp.tab)))
+        !ascii::equalsIgnoreCase(act.tab, ascii::trim(exp.tab)))
         failures.push_back("Expected activeTab=" +
-                           mcp_relay::trim(exp.tab) + " but was " +
+                           ascii::trim(exp.tab) + " but was " +
                            act.tab);
     if (wanted(exp.moreScreen) &&
-        !equalsIgnoreCase(act.moreScreen,
-                          mcp_relay::trim(exp.moreScreen)))
+        !ascii::equalsIgnoreCase(act.moreScreen,
+                                 ascii::trim(exp.moreScreen)))
         failures.push_back("Expected activeMoreScreen=" +
-                           mcp_relay::trim(exp.moreScreen) +
+                           ascii::trim(exp.moreScreen) +
                            " but was " + act.moreScreen);
     if (wanted(exp.regionContains) &&
-        !mcp_relay::containsIgnoreCase(
-            act.regionName, mcp_relay::trim(exp.regionContains)))
+        !ascii::containsIgnoreCase(
+            act.regionName, ascii::trim(exp.regionContains)))
         failures.push_back("Expected regionName containing '" +
-                           mcp_relay::trim(exp.regionContains) +
+                           ascii::trim(exp.regionContains) +
                            "' but was '" + act.regionName + "'");
     if (wanted(exp.renderBackend)) {
-        const std::string e = mcp_relay::trim(exp.renderBackend);
-        if (!equalsIgnoreCase(act.renderBackendKey, e) &&
-            !equalsIgnoreCase(act.renderBackendLabel, e) &&
-            !equalsIgnoreCase(act.renderBackendName, e))
+        const std::string e = ascii::trim(exp.renderBackend);
+        if (!ascii::equalsIgnoreCase(act.renderBackendKey, e) &&
+            !ascii::equalsIgnoreCase(act.renderBackendLabel, e) &&
+            !ascii::equalsIgnoreCase(act.renderBackendName, e))
             failures.push_back("Expected renderBackend=" + e +
                                " but was " + act.renderBackendLabel);
     }
@@ -1212,7 +1210,7 @@ inline MovementVector resolveMovement(const std::string& actionRaw,
     MovementVector m;
     m.fly = flyRequested;
     const std::string action =
-        mcp_relay::lowerAscii(mcp_relay::trim(actionRaw));
+        ascii::lowerAscii(ascii::trim(actionRaw));
     if (action == "forward") m.forward = 1;
     else if (action == "back" || action == "backward") m.forward = -1;
     else if (action == "left" || action == "strafe_left") m.strafe = 1;
@@ -1283,7 +1281,7 @@ inline std::string socialUnsupported(const std::string& mode) {
 }
 inline constexpr std::size_t kSocialMessageMaxChars = 1024;
 inline std::string prepareSocialMessage(const std::string& raw) {
-    const std::string trimmed = mcp_relay::trim(raw);
+    const std::string trimmed = ascii::trim(raw);
     return trimmed.size() <= kSocialMessageMaxChars
                ? trimmed
                : trimmed.substr(0, kSocialMessageMaxChars);

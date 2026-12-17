@@ -111,6 +111,8 @@
 #include <utility>
 #include <vector>
 
+#include "AsciiStringUtils.h"
+
 namespace linkpoint::map_search_teleport {
 
 struct SelfTestResult {
@@ -137,23 +139,6 @@ inline int clampInt(int v, int lo, int hi) {
 }
 inline float clampFloat(float v, float lo, float hi) {
     return std::max(lo, std::min(hi, v));
-}
-inline bool isBlank(const std::string& s) {
-    return s.find_first_not_of(" \t\r\n") == std::string::npos;
-}
-inline std::string trim(const std::string& s) {
-    const auto b = s.find_first_not_of(" \t\r\n");
-    if (b == std::string::npos) return "";
-    const auto e = s.find_last_not_of(" \t\r\n");
-    return s.substr(b, e - b + 1);
-}
-inline std::string lowerAscii(std::string s) {
-    for (char& c : s)
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    return s;
-}
-inline bool equalsIgnoreCase(const std::string& a, const std::string& b) {
-    return lowerAscii(a) == lowerAscii(b);
 }
 
 // --- Coordinates ----------------------------------------------------
@@ -212,7 +197,7 @@ struct MapBlock {
     bool mapImageIsNull = true;
 };
 inline bool isBlockOnline(const std::optional<MapBlock>& block) {
-    return block && !isBlank(block->name) && block->access != 254 &&
+    return block && !ascii::isBlank(block->name) && block->access != 254 &&
            block->access != 255;
 }
 
@@ -220,19 +205,19 @@ inline bool isBlockOnline(const std::optional<MapBlock>& block) {
 inline std::optional<std::string> sanitizeMapServerBase(
     const std::optional<std::string>& raw) {
     if (!raw) return std::nullopt;
-    std::string t = trim(*raw);
+    std::string t = ascii::trim(*raw);
     while (!t.empty() && t.back() == '/') t.pop_back();
     if (t.empty()) return std::nullopt;
     const auto schemeEnd = t.find("://");
     if (schemeEnd == std::string::npos) return std::nullopt;
-    const std::string scheme = lowerAscii(t.substr(0, schemeEnd));
+    const std::string scheme = ascii::lowerAscii(t.substr(0, schemeEnd));
     if (scheme != "http" && scheme != "https") return std::nullopt;
     const std::string rest = t.substr(schemeEnd + 3);
     const std::string authority = rest.substr(0, rest.find('/'));
     if (authority.empty() || authority.find('@') != std::string::npos)
         return std::nullopt;
     const std::string host = authority.substr(0, authority.find(':'));
-    if (isBlank(host)) return std::nullopt;
+    if (ascii::isBlank(host)) return std::nullopt;
     if (t.find_first_of(" \t\r\n") != std::string::npos)
         return std::nullopt;
     return t;
@@ -301,9 +286,9 @@ inline bool nameLookupWaiterCompletes(
     if (!hasWaiter) return false;
     if (!target) return true;
     for (const auto& b : blocks)
-        if (equalsIgnoreCase(b.name, *target)) return true;
+        if (ascii::equalsIgnoreCase(b.name, *target)) return true;
     for (const auto& b : blocks)
-        if (b.x == 0 && b.y == 0 && isBlank(b.name)) return true;
+        if (b.x == 0 && b.y == 0 && ascii::isBlank(b.name)) return true;
     return blocks.empty() && nowMs >= mapBlockActiveUntilMs;
 }
 struct SeedDecision {
@@ -316,7 +301,7 @@ inline SeedDecision seedCurrentRegionBlock(
     std::optional<int> access, std::optional<float> waterHeight,
     int nearbyCount, const std::optional<MapBlock>& existing) {
     SeedDecision d;
-    if (handle == 0 || !regionName || isBlank(*regionName)) return d;
+    if (handle == 0 || !regionName || ascii::isBlank(*regionName)) return d;
     if (existing && existing->name == *regionName) return d;
     d.seed = true;
     d.block.x = gridX;
@@ -421,9 +406,9 @@ inline TapResult resolveTap(float worldX, float worldY,
         (worldX - static_cast<float>(r.gridX)) * 256.0f, 1, 254);
     r.localY = clampFloat(
         (worldY - static_cast<float>(r.gridY)) * 256.0f, 1, 254);
-    if (block && !isBlank(block->name))
+    if (block && !ascii::isBlank(block->name))
         r.regionName = block->name;
-    else if (isCurrent && curName && !isBlank(*curName))
+    else if (isCurrent && curName && !ascii::isBlank(*curName))
         r.regionName = *curName;
     else
         r.regionName = "Region " + std::to_string(r.gridX) + ", " +
@@ -447,7 +432,7 @@ inline SlashTeleportAction slashTeleportAction(
     const std::string& destination) {
     if (!connected) return SlashTeleportAction::NotHandled;
     if (hasScope) return SlashTeleportAction::AsyncTeleport;
-    if (currentRegion && equalsIgnoreCase(*currentRegion, destination))
+    if (currentRegion && ascii::equalsIgnoreCase(*currentRegion, destination))
         return SlashTeleportAction::LocalTeleport;
     return SlashTeleportAction::CouldNotStart;
 }
@@ -455,7 +440,7 @@ inline std::string slashTeleportFailureLine(
     const std::string& regionName,
     const std::optional<std::string>& reason) {
     const std::string r =
-        (reason && !isBlank(*reason)) ? *reason : "Region lookup failed";
+        (reason && !ascii::isBlank(*reason)) ? *reason : "Region lookup failed";
     return "Teleport to \"" + regionName + "\" failed: " + r;
 }
 inline std::string slashTeleportCouldNotStartLine(
@@ -464,7 +449,7 @@ inline std::string slashTeleportCouldNotStartLine(
 }
 inline std::optional<std::string> appendSystemMessage(
     const std::string& text) {
-    const std::string clean = trim(text);
+    const std::string clean = ascii::trim(text);
     if (clean.empty()) return std::nullopt;
     return clean;
 }

@@ -230,7 +230,7 @@ fun summarizeNearby(nearby: List<NearbyAvatar>, selfPosition: Triple<Float, Floa
 }
 
 /** The distance the radar summary's nearest pick uses (PR #7 rule). */
-private fun radarEffectiveDistance(avatar: NearbyAvatar, self: Triple<Float, Float, Float>?): Double? {
+fun radarEffectiveDistance(avatar: NearbyAvatar, self: Triple<Float, Float, Float>?): Double? {
     val reported = avatar.distance
     if (reported != null && reported.isFinite() && reported >= 0) return reported
     if (self == null) return null
@@ -238,6 +238,108 @@ private fun radarEffectiveDistance(avatar: NearbyAvatar, self: Triple<Float, Flo
     val dy = (avatar.y - self.second).toDouble()
     val dz = (avatar.z - self.third).toDouble()
     return sqrt(dx * dx + dy * dy + dz * dz)
+}
+
+/**
+ * Sort nearby avatars by ascending effective distance from [selfPosition].
+ * Unknown distances sort last; ties break by display name (case-insensitive,
+ * falling back to UUID) and then canonical UUID string.
+ */
+fun sortNearbyAvatars(
+    nearby: List<NearbyAvatar>,
+    selfPosition: Triple<Float, Float, Float>?,
+): List<NearbyAvatar> = nearby.sortedWith(
+    compareBy<NearbyAvatar>(
+        { radarEffectiveDistance(it, selfPosition) == null },
+        { radarEffectiveDistance(it, selfPosition) ?: Double.POSITIVE_INFINITY },
+        { (it.name?.takeIf { n -> n.isNotBlank() } ?: it.id.toString()).lowercase() },
+        { it.id.toString() },
+    ),
+)
+
+/** One resident crossing the 20 m chat-range boundary. */
+data class NearbyRangeChange(val id: Uuid, val displayName: String)
+
+/** Enter/leave transitions across [PcRadarScreen.SAY_RANGE_METERS] between snapshots. */
+data class NearbyChatRangeDiff(
+    val entered: List<NearbyRangeChange>,
+    val left: List<NearbyRangeChange>,
+    val currentInRange: Map<Uuid, String>,
+)
+
+/**
+ * Compare the previous set of avatars inside [rangeMeters] (defaulting to
+ * [PcRadarScreen.SAY_RANGE_METERS] = 20 m) against [currentNearby].
+ * Excludes [selfId] so the local resident never triggers range alerts.
+ */
+fun diffChatRangeAvatars(
+    previousInRange: Map<Uuid, String>,
+    currentNearby: List<NearbyAvatar>,
+    selfPosition: Triple<Float, Float, Float>?,
+    selfId: Uuid? = null,
+    rangeMeters: Double = PcRadarScreen.SAY_RANGE_METERS.toDouble(),
+): NearbyChatRangeDiff {
+    val currentMap = LinkedHashMap<Uuid, String>()
+    val entered = mutableListOf<NearbyRangeChange>()
+    for (avatar in currentNearby) {
+        if (selfId != null && avatar.id == selfId) continue
+        val d = radarEffectiveDistance(avatar, selfPosition) ?: continue
+        if (d <= rangeMeters) {
+            val name = avatar.name?.takeIf { it.isNotBlank() } ?: avatar.id.toString()
+            currentMap[avatar.id] = name
+            if (avatar.id !in previousInRange) {
+                entered += NearbyRangeChange(avatar.id, name)
+            }
+        }
+    }
+    val left = previousInRange.entries
+        .filter { (id, _) -> id !in currentMap && (selfId == null || id != selfId) }
+        .sortedWith(compareBy({ it.value.lowercase() }, { it.key.toString() }))
+        .map { (id, name) -> NearbyRangeChange(id, name) }
+    return NearbyChatRangeDiff(entered = entered, left = left, currentInRange = currentMap)
+}
+
+/** Paint one pure [PcRadarScopeOp] onto a Swing [Graphics2D] canvas. */
+fun paintRadarScopeOp(g2: Graphics2D, op: PcRadarScopeOp) {
+    g2.color = op.color
+    when (op) {
+        is PcRadarScopeCircle -> {
+            val x = (op.centerX - op.radiusPx).roundToInt()
+            val y = (op.centerY - op.radiusPx).roundToInt()
+            val d = (op.radiusPx * 2f).roundToInt()
+            if (op.strokeWidthPx == null) {
+                g2.fillOval(x, y, d, d)
+            } else {
+                g2.stroke = BasicStroke(op.strokeWidthPx)
+                g2.drawOval(x, y, d, d)
+            }
+        }
+        is PcRadarScopeLine -> {
+            g2.stroke = BasicStroke(op.strokeWidthPx)
+            g2.drawLine(
+                op.x1.roundToInt(), op.y1.roundToInt(),
+                op.x2.roundToInt(), op.y2.roundToInt(),
+            )
+        }
+    }
+}
+
+/** Build the AWT [BasicStroke] matching a [PcRadarRingStyle] (solid or dashed). */
+fun radarRingStroke(style: PcRadarRingStyle): BasicStroke {
+    val dashOn = style.dashOnPx
+    val dashOff = style.dashOffPx
+    return if (dashOn != null && dashOff != null) {
+        BasicStroke(
+            style.strokeWidthPx,
+            BasicStroke.CAP_BUTT,
+            BasicStroke.JOIN_MITER,
+            10f,
+            floatArrayOf(dashOn, dashOff),
+            0f,
+        )
+    } else {
+        BasicStroke(style.strokeWidthPx)
+    }
 }
 
 /** Altitude mark for a height difference in metres (spec §4.5). */
@@ -536,10 +638,8 @@ object WaypointStore {
     private const val FILE_PREFIX: String = "waypoint-"
     private const val FILE_SUFFIX: String = ".txt"
 
-    private fun appDir(): File = AppDataPaths.dataDir()
-
-    fun waypointFile(gridKey: String, username: String, dir: File = appDir()): File =
-        File(dir, FILE_PREFIX + languagePreferenceSlug(gridKey, username) + FILE_SUFFIX)
+    fun waypointFile(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
+        File(dir, FILE_PREFIX + accountSlug(gridKey, username) + FILE_SUFFIX)
 
     fun serialize(waypoint: Waypoint): String = buildString {
         appendLine(FILE_HEADER)
@@ -574,22 +674,21 @@ object WaypointStore {
         return Waypoint(name, handle, x, y, z, source, created)
     }
 
-    fun load(gridKey: String, username: String, dir: File = appDir()): Waypoint? {
-        val file = waypointFile(gridKey, username, dir)
-        if (!file.isFile) return null
-        return runCatching { parse(file.readText()) }.getOrNull()
+    fun load(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): Waypoint? {
+        val text = AtomicFiles.readTextOrNull(waypointFile(gridKey, username, dir)) ?: return null
+        return runCatching { parse(text) }.getOrNull()
     }
 
     /** Save on set; a null waypoint deletes the file (clear). A corrupt
      * file is left on disk, never deleted, never silently repaired —
      * a later set overwrites it deliberately. */
-    fun save(waypoint: Waypoint?, gridKey: String, username: String, dir: File = appDir()) {
+    fun save(waypoint: Waypoint?, gridKey: String, username: String, dir: File = AtomicFiles.appDir()) {
         val file = waypointFile(gridKey, username, dir)
         if (waypoint == null) {
             runCatching { if (file.isFile) file.delete() }
             return
         }
-        runCatching { AtomicFiles.writeText(file, serialize(waypoint)) }
+        AtomicFiles.writeText(file, serialize(waypoint))
     }
 }
 
@@ -975,18 +1074,56 @@ class MinimapPanel(
             g2.color = Color.WHITE
             g2.drawString(currentRegion.name ?: "Unknown region", 8, 16)
             val centre = size / 2.0
+            val navChrome = PcTheme.layout.navChrome
+            val themeColors = PcTheme.colors
+            val crtEnabled = PcRadarScreen.CRT_LOCAL_DEFAULT
+            val savedStroke = g2.stroke
+            // PcRadarScreen scope frame, quadrant crosshairs, and per-pack reticle ops.
+            g2.color = PcRadarScreen.frameColor(navChrome, themeColors)
+            g2.stroke = BasicStroke(PcRadarScreen.frameStrokeWidthPx(navChrome))
+            g2.drawRect(0, 0, size - 1, size - 1)
+            g2.color = PcRadarScreen.crosshairColor(navChrome, themeColors, crtEnabled)
+            g2.stroke = BasicStroke(1f)
+            g2.drawLine(centre.toInt(), 0, centre.toInt(), size)
+            g2.drawLine(0, centre.toInt(), size, centre.toInt())
+            for (op in PcRadarScreen.scopeReticleOps(navChrome, size.toFloat(), size.toFloat(), themeColors, crtEnabled)) {
+                paintRadarScopeOp(g2, op)
+            }
             // Edge circle (spec §5.5).
+            g2.color = Color.WHITE
+            g2.stroke = BasicStroke(1f)
             g2.drawOval(0, 0, size, size)
-            // Range rings (pass 2): whisper/chat/shout around SELF.
+            // Range rings (pass 2): whisper/chat/shout around SELF, styled via PcRadarScreen.
             if (showRangeRings) {
-                g2.color = Color(255, 255, 255, 110)
-                g2.stroke = BasicStroke(1f)
+                val sayStyle = PcRadarScreen.sayRingStyle(navChrome, themeColors)
+                val shoutStyle = PcRadarScreen.shoutRingStyle(navChrome, themeColors)
                 for (ring in visibleRangeRings(zoom.spanMetres, size)) {
                     val r = minimapRingRadiusPx(ring.rangeMetres, zoom.spanMetres, size)
+                    when (ring.label) {
+                        "Chat" -> {
+                            for (op in PcRadarScreen.sayRingExtraOps(
+                                navChrome, centre.toFloat(), centre.toFloat(), r.toFloat(), themeColors,
+                            )) {
+                                paintRadarScopeOp(g2, op)
+                            }
+                            g2.color = sayStyle.color
+                            g2.stroke = radarRingStroke(sayStyle)
+                        }
+                        "Shout" -> {
+                            g2.color = shoutStyle.color
+                            g2.stroke = radarRingStroke(shoutStyle)
+                        }
+                        else -> {
+                            g2.color = Color(255, 255, 255, 110)
+                            g2.stroke = BasicStroke(1f)
+                        }
+                    }
                     g2.drawOval((centre - r).toInt(), (centre - r).toInt(), (r * 2).toInt(), (r * 2).toInt())
+                    g2.stroke = BasicStroke(1f)
                     g2.drawString(ring.label, (centre + 3).toInt(), (centre - r + 11).toInt())
                 }
             }
+            g2.stroke = savedStroke
             // Camera-direction wedge (pass 2): where the 3D camera
             // looks, from its real yaw — absent provider, no wedge.
             val yawNow = cameraYawProvider?.invoke()

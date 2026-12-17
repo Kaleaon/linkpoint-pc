@@ -74,7 +74,7 @@ import javax.swing.SwingUtilities
 
 /** The per-account pose-file name (same slug as the other per-account stores). */
 fun poseFileName(gridKey: String, username: String, presetName: String): String =
-    "pose-" + languagePreferenceSlug(gridKey, username) + "-" + sanitisePresetName(presetName) + ".xml"
+    "pose-" + accountSlug(gridKey, username) + "-" + sanitisePresetName(presetName) + ".xml"
 
 /**
  * A preset name made filesystem-safe. Lowercased first (Windows
@@ -95,18 +95,16 @@ fun sanitisePresetName(name: String): String {
 }
 
 object PoseStore {
-    private fun appDir(): File = AppDataPaths.dataDir()
-
-    fun poseFile(gridKey: String, username: String, presetName: String, dir: File = appDir()): File =
+    fun poseFile(gridKey: String, username: String, presetName: String, dir: File = AtomicFiles.appDir()): File =
         File(dir, poseFileName(gridKey, username, presetName))
 
     /** The raw file text (null when missing/unreadable — the normal first-run state). */
-    fun readText(gridKey: String, username: String, presetName: String, dir: File = appDir()): String? =
-        runCatching { poseFile(gridKey, username, presetName, dir).readText() }.getOrNull()
+    fun readText(gridKey: String, username: String, presetName: String, dir: File = AtomicFiles.appDir()): String? =
+        AtomicFiles.readTextOrNull(poseFile(gridKey, username, presetName, dir))
 
     /** The preset names with a file for this account, sorted. */
-    fun listNames(gridKey: String, username: String, dir: File = appDir()): List<String> {
-        val prefix = "pose-" + languagePreferenceSlug(gridKey, username) + "-"
+    fun listNames(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): List<String> {
+        val prefix = "pose-" + accountSlug(gridKey, username) + "-"
         val files = runCatching { dir.listFiles() }.getOrNull() ?: return emptyList()
         return files.filter { it.isFile && it.name.startsWith(prefix) && it.name.endsWith(".xml") }
             .map { it.name.removePrefix(prefix).removeSuffix(".xml") }
@@ -119,7 +117,7 @@ object PoseStore {
      * shell-invented fields), and the in-session preset of the same name
      * is registered too. False when the name is blank or the write fails.
      */
-    fun save(session: ViewerSession, gridKey: String, username: String, presetName: String, dir: File = appDir()): Boolean {
+    fun save(session: ViewerSession, gridKey: String, username: String, presetName: String, dir: File = AtomicFiles.appDir()): Boolean {
         if (presetName.isBlank()) return false
         val xml = session.savePose()
         val wrote = AtomicFiles.writeText(poseFile(gridKey, username, presetName, dir), xml)
@@ -133,13 +131,13 @@ object PoseStore {
      * the file is not a pose record — and then nothing is applied (the
      * core's `loadPose` contract).
      */
-    fun load(session: ViewerSession, gridKey: String, username: String, presetName: String, dir: File = appDir()): Boolean {
+    fun load(session: ViewerSession, gridKey: String, username: String, presetName: String, dir: File = AtomicFiles.appDir()): Boolean {
         val text = readText(gridKey, username, presetName, dir) ?: return false
         return session.loadPose(xml = text)
     }
 
     /** Delete the pose file + the in-session preset of the same name. False when there was no file. */
-    fun delete(session: ViewerSession, gridKey: String, username: String, presetName: String, dir: File = appDir()): Boolean {
+    fun delete(session: ViewerSession, gridKey: String, username: String, presetName: String, dir: File = AtomicFiles.appDir()): Boolean {
         val removed = runCatching { poseFile(gridKey, username, presetName, dir).delete() }.getOrDefault(false)
         session.deletePoserPreset(presetName)
         return removed

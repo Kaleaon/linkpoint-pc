@@ -102,18 +102,16 @@ object ChatHistoryArchiveStore {
     const val INDEX_FILE = "chat_service_index.csv"
     const val STATE_FILE = "chat_service_state.xml"
 
-    private fun appDir(): File = AppDataPaths.dataDir()
+    fun archiveDir(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
+        File(dir, DIR_PREFIX + accountSlug(gridKey, username))
 
-    fun archiveDir(gridKey: String, username: String, dir: File = appDir()): File =
-        File(dir, DIR_PREFIX + languagePreferenceSlug(gridKey, username))
-
-    fun archiveFile(residentId: Uuid, gridKey: String, username: String, dir: File = appDir()): File =
+    fun archiveFile(residentId: Uuid, gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
         File(archiveDir(gridKey, username, dir), chatServiceFileName(residentId))
 
-    fun indexFile(gridKey: String, username: String, dir: File = appDir()): File =
+    fun indexFile(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
         File(archiveDir(gridKey, username, dir), INDEX_FILE)
 
-    fun stateFile(gridKey: String, username: String, dir: File = appDir()): File =
+    fun stateFile(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
         File(archiveDir(gridKey, username, dir), STATE_FILE)
 
     /**
@@ -130,9 +128,9 @@ object ChatHistoryArchiveStore {
         cutoffTicks: ULong = 0UL,
         gridKey: String,
         username: String,
-        dir: File = appDir(),
+        dir: File = AtomicFiles.appDir(),
     ): List<ServiceChatRow> {
-        val text = runCatching { archiveFile(residentId, gridKey, username, dir).readText() }.getOrNull()
+        val text = AtomicFiles.readTextOrNull(archiveFile(residentId, gridKey, username, dir))
             ?: return emptyList()
         val parsed = ChatHistoryCsv.parseCsvRecords(text)
         val rows = ArrayList<ServiceChatRow>()
@@ -152,13 +150,9 @@ object ChatHistoryArchiveStore {
         rows: List<ServiceChatRow>,
         gridKey: String,
         username: String,
-        dir: File = appDir(),
+        dir: File = AtomicFiles.appDir(),
     ) {
-        runCatching {
-            val accountDir = archiveDir(gridKey, username, dir)
-            accountDir.mkdirs()
-            AtomicFiles.writeText(archiveFile(residentId, gridKey, username, dir), archiveText(rows))
-        }
+        AtomicFiles.writeText(archiveFile(residentId, gridKey, username, dir), archiveText(rows))
     }
 
     /**
@@ -175,7 +169,7 @@ object ChatHistoryArchiveStore {
         agentName: String,
         gridKey: String,
         username: String,
-        dir: File = appDir(),
+        dir: File = AtomicFiles.appDir(),
     ): Int {
         val selfId = session.selfId ?: return 0
         val histories = session.chatHistoryStore.histories.value
@@ -191,11 +185,10 @@ object ChatHistoryArchiveStore {
                 ?: ""
             indexEntries += history.residentId to displayName
         }
-        runCatching {
-            AtomicFiles.writeText(indexFile(gridKey, username, dir),
-                indexText(selfId, agentName, indexEntries.sortedBy { it.first.toString() }),
-            )
-        }
+        AtomicFiles.writeText(
+            indexFile(gridKey, username, dir),
+            indexText(selfId, agentName, indexEntries.sortedBy { it.first.toString() }),
+        )
         return withRows.size
     }
 
@@ -210,7 +203,7 @@ object ChatHistoryArchiveStore {
      * from the store (set by [loadStateInto] first); callers must load
      * the state before the archives.
      */
-    fun loadInto(session: ViewerSession, gridKey: String, username: String, dir: File = appDir()) {
+    fun loadInto(session: ViewerSession, gridKey: String, username: String, dir: File = AtomicFiles.appDir()) {
         val selfId = session.selfId ?: return
         val accountDir = archiveDir(gridKey, username, dir)
         val files = runCatching { accountDir.listFiles() }.getOrNull() ?: return
@@ -230,22 +223,19 @@ object ChatHistoryArchiveStore {
     }
 
     /** The deletion cutoff the state file holds (0 when the file is missing or malformed). */
-    fun readStateCutoff(gridKey: String, username: String, dir: File = appDir()): ULong {
-        val text = runCatching { stateFile(gridKey, username, dir).readText() }.getOrNull()
+    fun readStateCutoff(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): ULong {
+        val text = AtomicFiles.readTextOrNull(stateFile(gridKey, username, dir))
             ?: return 0UL
         return parseStateCutoff(text)
     }
 
     /** Writes the deletion cutoff to the state file. Creates the account directory. */
-    fun writeStateCutoff(ticks: ULong, gridKey: String, username: String, dir: File = appDir()) {
-        runCatching {
-            archiveDir(gridKey, username, dir).mkdirs()
-            AtomicFiles.writeText(stateFile(gridKey, username, dir), stateXml(ticks))
-        }
+    fun writeStateCutoff(ticks: ULong, gridKey: String, username: String, dir: File = AtomicFiles.appDir()) {
+        AtomicFiles.writeText(stateFile(gridKey, username, dir), stateXml(ticks))
     }
 
     /** Applies the stored deletion cutoff to the session's history store (after login, before [loadInto]). */
-    fun loadStateInto(session: ViewerSession, gridKey: String, username: String, dir: File = appDir()) {
+    fun loadStateInto(session: ViewerSession, gridKey: String, username: String, dir: File = AtomicFiles.appDir()) {
         session.chatHistoryStore.deletedBeforeTicks = readStateCutoff(gridKey, username, dir)
     }
 }
@@ -265,10 +255,8 @@ object ChatHistoryConsentStore {
     const val CONSENT_KEY = "transcript_consent"
     const val CONSENT_DEFAULT = true
 
-    private fun appDir(): File = AppDataPaths.dataDir()
-
-    fun settingsFile(gridKey: String, username: String, dir: File = appDir()): File =
-        File(dir, FILE_PREFIX + languagePreferenceSlug(gridKey, username) + FILE_SUFFIX)
+    fun settingsFile(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
+        File(dir, FILE_PREFIX + accountSlug(gridKey, username) + FILE_SUFFIX)
 
     /** Parses one settings-file text into the stored consent; a missing key or an unreadable value reads as the default TRUE. Pure; covered by --selftest. */
     fun parseConsent(text: String): Boolean {
@@ -288,22 +276,21 @@ object ChatHistoryConsentStore {
     }
 
     /** Missing or unreadable settings fail safe to the default (consent TRUE). No file is created by a load. */
-    fun loadConsent(gridKey: String, username: String, dir: File = appDir()): Boolean {
-        val text = runCatching { settingsFile(gridKey, username, dir).readText() }.getOrNull()
+    fun loadConsent(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): Boolean {
+        val text = AtomicFiles.readTextOrNull(settingsFile(gridKey, username, dir))
             ?: return CONSENT_DEFAULT
         return parseConsent(text)
     }
 
-    fun saveConsent(consent: Boolean, gridKey: String, username: String, dir: File = appDir()) {
-        runCatching {
-            AtomicFiles.writeText(settingsFile(gridKey, username, dir),
-                "$FORMAT_HEADER\n$CONSENT_KEY=$consent\n",
-            )
-        }
+    fun saveConsent(consent: Boolean, gridKey: String, username: String, dir: File = AtomicFiles.appDir()) {
+        AtomicFiles.writeText(
+            settingsFile(gridKey, username, dir),
+            "$FORMAT_HEADER\n$CONSENT_KEY=$consent\n",
+        )
     }
 
     /** Applies the stored consent to the session's history store (after login). */
-    fun applyTo(session: ViewerSession, gridKey: String, username: String, dir: File = appDir()) {
+    fun applyTo(session: ViewerSession, gridKey: String, username: String, dir: File = AtomicFiles.appDir()) {
         session.chatHistoryStore.transcriptConsent = loadConsent(gridKey, username, dir)
     }
 }

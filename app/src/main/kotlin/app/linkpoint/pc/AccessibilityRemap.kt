@@ -479,15 +479,13 @@ object ControllerMappingsStore {
     const val FILE_PREFIX = "controller-"
     const val FILE_SUFFIX = ".xml"
 
-    private fun appDir(): File = AppDataPaths.dataDir()
-
-    fun settingsFile(gridKey: String, username: String, dir: File = appDir()): File =
-        File(dir, FILE_PREFIX + languagePreferenceSlug(gridKey, username) + FILE_SUFFIX)
+    fun settingsFile(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
+        File(dir, FILE_PREFIX + accountSlug(gridKey, username) + FILE_SUFFIX)
 
     /** Missing or unreadable file → the defaults (WASD + QE, all HOLD). No file is created by a load. */
-    fun loadRemap(gridKey: String, username: String, dir: File = appDir()): KeyboardRemap {
+    fun loadRemap(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): KeyboardRemap {
         val file = settingsFile(gridKey, username, dir)
-        val text = runCatching { file.readText() }.getOrNull() ?: return KeyboardRemap.DEFAULT
+        val text = AtomicFiles.readTextOrNull(file) ?: return KeyboardRemap.DEFAULT
         return runCatching {
             val (remap, dropped) = KeyboardRemap.parseSections(text)
             dropped.forEach { AppLog.info("U-74 remap: dropped $it") }
@@ -502,9 +500,7 @@ object ControllerMappingsStore {
         }
     }
 
-    fun saveRemap(remap: KeyboardRemap, gridKey: String, username: String, dir: File = appDir()) {
-        runCatching {
-            AtomicFiles.writeText(settingsFile(gridKey, username, dir), KeyboardRemap.serializeSections(remap))
-        }
+    fun saveRemap(remap: KeyboardRemap, gridKey: String, username: String, dir: File = AtomicFiles.appDir()) {
+        AtomicFiles.writeText(settingsFile(gridKey, username, dir), KeyboardRemap.serializeSections(remap))
     }
 }

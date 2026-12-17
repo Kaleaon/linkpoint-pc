@@ -116,11 +116,11 @@ import java.io.File
 
 /** The per-account render-settings file name (same slug as the other per-account stores). */
 fun renderSettingsFileName(gridKey: String, username: String): String =
-    "render-settings-" + languagePreferenceSlug(gridKey, username) + ".txt"
+    "render-settings-" + accountSlug(gridKey, username) + ".txt"
 
 /** The per-account render-exceptions file name (same slug; the core's `linkpoint-render-exceptions v1` text inside). */
 fun renderExceptionsFileName(gridKey: String, username: String): String =
-    "render-exceptions-" + languagePreferenceSlug(gridKey, username) + ".txt"
+    "render-exceptions-" + accountSlug(gridKey, username) + ".txt"
 
 /** The bridge's render-settings file format (the core defines no settings text format — see the file header). */
 const val RENDER_SETTINGS_FORMAT_HEADER: String = "# linkpoint-render-settings v1"
@@ -399,21 +399,19 @@ fun parseRenderSettings(text: String?): RenderSettings {
 }
 
 object RenderComplexityStore {
-    private fun appDir(): File = AppDataPaths.dataDir()
-
-    fun renderSettingsFile(gridKey: String, username: String, dir: File = appDir()): File =
+    fun renderSettingsFile(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
         File(dir, renderSettingsFileName(gridKey, username))
 
-    fun renderExceptionsFile(gridKey: String, username: String, dir: File = appDir()): File =
+    fun renderExceptionsFile(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
         File(dir, renderExceptionsFileName(gridKey, username))
 
     /** The raw settings text (null when missing/unreadable — the normal fresh-install state, official defaults). */
-    fun readSettingsText(gridKey: String, username: String, dir: File = appDir()): String? =
-        runCatching { renderSettingsFile(gridKey, username, dir).readText() }.getOrNull()
+    fun readSettingsText(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): String? =
+        AtomicFiles.readTextOrNull(renderSettingsFile(gridKey, username, dir))
 
     /** The raw exceptions text (null when missing/unreadable — no exceptions yet). */
-    fun readExceptionsText(gridKey: String, username: String, dir: File = appDir()): String? =
-        runCatching { renderExceptionsFile(gridKey, username, dir).readText() }.getOrNull()
+    fun readExceptionsText(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): String? =
+        AtomicFiles.readTextOrNull(renderExceptionsFile(gridKey, username, dir))
 
     /**
      * Loads the per-account files into the session (before connect).
@@ -423,14 +421,14 @@ object RenderComplexityStore {
      * the core's `RenderExceptions.parse` (fail-open per line).
      * Never a login failure.
      */
-    fun loadInto(session: ViewerSession, gridKey: String, username: String, dir: File = appDir()) {
+    fun loadInto(session: ViewerSession, gridKey: String, username: String, dir: File = AtomicFiles.appDir()) {
         session.setRenderSettings(parseRenderSettings(readSettingsText(gridKey, username, dir)))
         session.loadRenderExceptions(readExceptionsText(gridKey, username, dir))
     }
 
     /** Saves the session's current render settings + exceptions to the per-account files (whenever they change). */
-    fun save(session: ViewerSession, gridKey: String, username: String, dir: File = appDir()) {
-        runCatching { AtomicFiles.writeText(renderSettingsFile(gridKey, username, dir), serializeRenderSettings(session.renderSettings.value)) }
-        runCatching { AtomicFiles.writeText(renderExceptionsFile(gridKey, username, dir), session.renderExceptionsText()) }
+    fun save(session: ViewerSession, gridKey: String, username: String, dir: File = AtomicFiles.appDir()) {
+        AtomicFiles.writeText(renderSettingsFile(gridKey, username, dir), serializeRenderSettings(session.renderSettings.value))
+        AtomicFiles.writeText(renderExceptionsFile(gridKey, username, dir), session.renderExceptionsText())
     }
 }

@@ -260,25 +260,17 @@ object DirectorTrackStore {
     const val DIR_PREFIX = "director-"
     const val FILE_SUFFIX = ".llsd"
 
-    private fun appDir(): File = AppDataPaths.dataDir()
+    fun tracksDir(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
+        File(dir, DIR_PREFIX + accountSlug(gridKey, username))
 
-    fun tracksDir(gridKey: String, username: String, dir: File = appDir()): File =
-        File(dir, DIR_PREFIX + languagePreferenceSlug(gridKey, username))
+    /** The file name for a track name (the slug rule is [foldSlug], without the grid prefix). */
+    fun trackSlug(name: String): String = foldSlug(name, "untitled")
 
-    /** The file name for a track name (the slug rule is [languagePreferenceSlug]'s folding, without the grid prefix). */
-    fun trackSlug(name: String): String {
-        val raw = name.trim().lowercase()
-        val folded = raw.map { c -> if (c in 'a'..'z' || c in '0'..'9' || c == '.' || c == '_' || c == '-') c else '-' }
-            .joinToString("")
-        val collapsed = folded.replace(Regex("-+"), "-").trim('-', '.')
-        return collapsed.ifEmpty { "untitled" }
-    }
-
-    fun trackFile(trackName: String, gridKey: String, username: String, dir: File = appDir()): File =
+    fun trackFile(trackName: String, gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
         File(tracksDir(gridKey, username, dir), trackSlug(trackName) + FILE_SUFFIX)
 
     /** Lists the loadable tracks for this account (sorted by name); corrupt files are skipped, never listed. */
-    fun listTracks(gridKey: String, username: String, dir: File = appDir()): List<String> {
+    fun listTracks(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): List<String> {
         val d = tracksDir(gridKey, username, dir)
         if (!d.isDirectory) return emptyList()
         return d.listFiles { f -> f.isFile && f.name.endsWith(FILE_SUFFIX) }
@@ -290,17 +282,17 @@ object DirectorTrackStore {
 
     /** Loads one track file; null when missing, unreadable, or corrupt (the caller keeps its own track). */
     fun loadTrackFile(file: File): DirectorTrack? {
-        val text = runCatching { file.readText() }.getOrNull() ?: return null
+        val text = AtomicFiles.readTextOrNull(file) ?: return null
         val record = runCatching { Llsd.parseXml(text) as? Map<String, Any?> }.getOrNull() ?: return null
         return record?.let { DirectorPersistence.loadTrack(it) }
     }
 
     /** Loads the named track for this account; null when missing or corrupt. */
-    fun loadTrack(trackName: String, gridKey: String, username: String, dir: File = appDir()): DirectorTrack? =
+    fun loadTrack(trackName: String, gridKey: String, username: String, dir: File = AtomicFiles.appDir()): DirectorTrack? =
         loadTrackFile(trackFile(trackName, gridKey, username, dir))
 
     /** Saves the track (refused when the name is blank or the track is invalid — nothing is written). Returns false on refusal / write failure. */
-    fun saveTrack(track: DirectorTrack, gridKey: String, username: String, dir: File = appDir()): Boolean {
+    fun saveTrack(track: DirectorTrack, gridKey: String, username: String, dir: File = AtomicFiles.appDir()): Boolean {
         if (track.name.isBlank() || !track.isValid()) return false
         val d = tracksDir(gridKey, username, dir)
         if (!d.isDirectory && !d.mkdirs()) return false
@@ -309,6 +301,6 @@ object DirectorTrackStore {
     }
 
     /** Deletes the named track's file; false when there was no file. */
-    fun deleteTrack(trackName: String, gridKey: String, username: String, dir: File = appDir()): Boolean =
+    fun deleteTrack(trackName: String, gridKey: String, username: String, dir: File = AtomicFiles.appDir()): Boolean =
         runCatching { trackFile(trackName, gridKey, username, dir).delete() }.getOrDefault(false)
 }

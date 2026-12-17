@@ -464,23 +464,21 @@ object OmnifilterStore {
     const val FILE_PREFIX = "omnifilter-"
     const val FILE_SUFFIX = ".xml"
 
-    private fun appDir(): File = AppDataPaths.dataDir()
-
-    fun settingsFile(gridKey: String, username: String, dir: File = appDir()): File =
-        File(dir, FILE_PREFIX + languagePreferenceSlug(gridKey, username) + FILE_SUFFIX)
+    fun settingsFile(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
+        File(dir, FILE_PREFIX + accountSlug(gridKey, username) + FILE_SUFFIX)
 
     /** The raw file text for `session.loadOmnifilterSettings` (null when missing/unreadable — the core then loads defaults, OFF). */
-    fun readText(gridKey: String, username: String, dir: File = appDir()): String? =
-        runCatching { settingsFile(gridKey, username, dir).readText() }.getOrNull()
+    fun readText(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): String? =
+        AtomicFiles.readTextOrNull(settingsFile(gridKey, username, dir))
 
     /** Missing or unreadable settings fail safe to the core default (OFF, "Default", zero rules). No file is created by a load. */
-    fun loadSettings(gridKey: String, username: String, dir: File = appDir()): OmnifilterSettings {
+    fun loadSettings(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): OmnifilterSettings {
         val text = readText(gridKey, username, dir) ?: return OmnifilterSettings.DEFAULT
         return OmnifilterSettings.parse(text)
     }
 
-    fun saveSettings(settings: OmnifilterSettings, gridKey: String, username: String, dir: File = appDir()) {
-        runCatching { AtomicFiles.writeText(settingsFile(gridKey, username, dir), settings.serialize()) }
+    fun saveSettings(settings: OmnifilterSettings, gridKey: String, username: String, dir: File = AtomicFiles.appDir()) {
+        AtomicFiles.writeText(settingsFile(gridKey, username, dir), settings.serialize())
     }
 }
 
@@ -489,22 +487,20 @@ object CmdLineStore {
     const val FILE_PREFIX = "cmdline-"
     const val FILE_SUFFIX = ".txt"
 
-    private fun appDir(): File = AppDataPaths.dataDir()
-
-    fun settingsFile(gridKey: String, username: String, dir: File = appDir()): File =
-        File(dir, FILE_PREFIX + languagePreferenceSlug(gridKey, username) + FILE_SUFFIX)
+    fun settingsFile(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
+        File(dir, FILE_PREFIX + accountSlug(gridKey, username) + FILE_SUFFIX)
 
     /** The raw file text for `session.loadCmdLineSettings` (null when missing/unreadable — the core then loads defaults, ON). */
-    fun readText(gridKey: String, username: String, dir: File = appDir()): String? =
-        runCatching { settingsFile(gridKey, username, dir).readText() }.getOrNull()
+    fun readText(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): String? =
+        AtomicFiles.readTextOrNull(settingsFile(gridKey, username, dir))
 
     /** Missing or unreadable settings fail safe to the core default (ON, the 20 shipped words). No file is created by a load. */
-    fun loadSettings(gridKey: String, username: String, dir: File = appDir()): app.linkpoint.core.cmdline.CmdLineSettings {
+    fun loadSettings(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): app.linkpoint.core.cmdline.CmdLineSettings {
         val text = readText(gridKey, username, dir) ?: return app.linkpoint.core.cmdline.CmdLineSettings.DEFAULT
         return app.linkpoint.core.cmdline.CmdLineSettings.parse(text)
     }
 
-    fun saveSettings(settings: app.linkpoint.core.cmdline.CmdLineSettings, gridKey: String, username: String, dir: File = appDir()) {
-        runCatching { AtomicFiles.writeText(settingsFile(gridKey, username, dir), settings.serialize()) }
+    fun saveSettings(settings: app.linkpoint.core.cmdline.CmdLineSettings, gridKey: String, username: String, dir: File = AtomicFiles.appDir()) {
+        AtomicFiles.writeText(settingsFile(gridKey, username, dir), settings.serialize())
     }
 }

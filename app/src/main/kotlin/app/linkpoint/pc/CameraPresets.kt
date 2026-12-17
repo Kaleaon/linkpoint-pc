@@ -201,18 +201,16 @@ object BridgeCameraPresets {
 object CameraPresetStore {
     const val SETTINGS_FILE_NAME = "linkpoint-camera-presets.txt"
 
-    private fun appDir(): File = AppDataPaths.dataDir()
-
-    fun settingsFile(dir: File = appDir()): File = File(dir, SETTINGS_FILE_NAME)
+    fun settingsFile(dir: File = AtomicFiles.appDir()): File = File(dir, SETTINGS_FILE_NAME)
 
     /** Missing or unreadable settings fail safe to the core defaults (Rear View, no customs). */
-    fun loadSettings(dir: File = appDir()): CameraPresetSettings {
-        val text = runCatching { settingsFile(dir).readText() }.getOrNull() ?: return CameraPresetSettings.DEFAULT
+    fun loadSettings(dir: File = AtomicFiles.appDir()): CameraPresetSettings {
+        val text = AtomicFiles.readTextOrNull(settingsFile(dir)) ?: return CameraPresetSettings.DEFAULT
         return CameraPresetSettings.parse(text)
     }
 
-    fun saveSettings(settings: CameraPresetSettings, dir: File = appDir()) {
-        runCatching { AtomicFiles.writeText(settingsFile(dir), settings.serialize()) }
+    fun saveSettings(settings: CameraPresetSettings, dir: File = AtomicFiles.appDir()) {
+        AtomicFiles.writeText(settingsFile(dir), settings.serialize())
     }
 }
 
@@ -531,14 +529,9 @@ class CameraPanel(
         add(customHintLabel)
 
         saveCustomButton.addActionListener { saveCustom() }
-        val formDocListener = object : javax.swing.event.DocumentListener {
-            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = updateSaveState()
-            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = updateSaveState()
-            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = updateSaveState()
-        }
-        customNameField.document.addDocumentListener(formDocListener)
-        customCameraField.document.addDocumentListener(formDocListener)
-        customFocusField.document.addDocumentListener(formDocListener)
+        customNameField.onDocumentChange { updateSaveState() }
+        customCameraField.onDocumentChange { updateSaveState() }
+        customFocusField.onDocumentChange { updateSaveState() }
 
         // ---- Zoom + FoV sliders: editors for the SELECTED preset (mirror cycle 11) ----
         // They edit the selected preset's saved values in memory only; SAVE

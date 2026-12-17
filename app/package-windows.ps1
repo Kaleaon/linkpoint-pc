@@ -19,9 +19,72 @@
 param(
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^\d+\.\d+\.\d+$')]
-    [string]$Version
+    [string]$Version,
+    [string]$SignCertPfxPath = $env:WINDOWS_SIGN_CERT_PFX_PATH,
+    [string]$SignCertPassword = $env:WINDOWS_SIGN_CERT_PASSWORD,
+    [string]$TimestampUrl = $(if ($env:WINDOWS_SIGN_TIMESTAMP_URL) { $env:WINDOWS_SIGN_TIMESTAMP_URL } else { "http://timestamp.digicert.com" }),
+    [switch]$RequireSigning,
+    [switch]$AllowUntrustedRoot
 )
 $ErrorActionPreference = "Stop"
+
+function Find-SignTool {
+    $cmd = Get-Command signtool.exe -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    $kitsRoot = "C:\Program Files (x86)\Windows Kits\10\bin"
+    if (Test-Path $kitsRoot) {
+        $found = Get-ChildItem $kitsRoot -Recurse -Filter "signtool.exe" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match "\\x64\\signtool\.exe$" } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+        if ($found) { return $found.FullName }
+    }
+    throw "signtool.exe not found in PATH or Windows Kits 10"
+}
+
+function Invoke-AuthenticodeSign {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath
+    )
+    if (-not $SignCertPfxPath) {
+        if ($RequireSigning) {
+            throw "Authenticode signing is required (-RequireSigning) but no SignCertPfxPath was provided"
+        }
+        Write-Host "SKIP signing $FilePath (no certificate configured)"
+        return
+    }
+    if (-not (Test-Path $SignCertPfxPath)) {
+        throw "Signing certificate file not found: $SignCertPfxPath"
+    }
+    $signtool = Find-SignTool
+    $signArgs = @("sign", "/fd", "SHA256", "/td", "SHA256", "/tr", $TimestampUrl, "/f", $SignCertPfxPath)
+    if ($SignCertPassword) {
+        $signArgs += @("/p", $SignCertPassword)
+    }
+    $signArgs += $FilePath
+
+    Write-Host "Signing $FilePath with timestamp server $TimestampUrl ..."
+    & $signtool @signArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "signtool.exe failed ($LASTEXITCODE) while signing $FilePath"
+    }
+
+    $sig = Get-AuthenticodeSignature -FilePath $FilePath
+    if (-not $sig.SignerCertificate) {
+        throw "Authenticode verification failed for ${FilePath}: missing SignerCertificate"
+    }
+    if (-not $sig.TimeStamperCertificate) {
+        throw "Authenticode verification failed for ${FilePath}: missing TimeStamperCertificate"
+    }
+    if ($sig.Status -ne "Valid") {
+        if ($AllowUntrustedRoot -and $sig.Status -eq "UnknownError") {
+            Write-Warning "Signed $FilePath with untrusted root allowed (-AllowUntrustedRoot): $($sig.StatusMessage)"
+        } else {
+            throw "Authenticode signature for $FilePath is not Valid (Status=$($sig.Status): $($sig.StatusMessage))"
+        }
+    }
+    Write-Host "SIGNED OK: $FilePath (Subject=$($sig.SignerCertificate.Subject), Timestamp=$($sig.TimeStamperCertificate.Subject))"
+}
 
 $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoDir = Split-Path -Parent $AppDir
@@ -47,7 +110,12 @@ Get-ChildItem (Join-Path $AppDir ".deps\*.jar") | Copy-Item -Destination $InputD
     --vendor "Linkpoint" `
     --description "Linkpoint Viewer for Windows"
 if ($LASTEXITCODE -ne 0) { throw "jpackage failed ($LASTEXITCODE)" }
-if (-not (Test-Path (Join-Path $ImageDir "LinkpointPC.exe"))) { throw "LinkpointPC.exe was not produced" }
+$appExe = Join-Path $ImageDir "LinkpointPC.exe"
+if (-not (Test-Path $appExe)) { throw "LinkpointPC.exe was not produced" }
+
+# Sign LinkpointPC.exe before packaging the zip and per-user installer so
+# both distribution channels carry the signed application binary.
+Invoke-AuthenticodeSign -FilePath $appExe
 
 # Fallback launcher: prefer the exe; the old jre path stays for
 # installs that predate the exe layout.
@@ -66,21 +134,21 @@ Set-Content -Path (Join-Path $ImageDir "LinkpointPC.bat") -Value $bat -Encoding 
 Copy-Item (Join-Path $AppDir "README.md") (Join-Path $ImageDir "README.txt")
 
 # First-install path (O6 P1, pass 2): a jpackage installer .exe
-# alongside the app-image. --win-per-user-install installs under
+# alongside the app-image. --app-image reuses the already-signed
+# LinkpointPC.exe above, --win-per-user-install installs under
 # %LOCALAPPDATA% without elevation, and a fixed --win-upgrade-uuid
 # ensures Windows Installer upgrades the prior per-user installation in
 # place across releases while user state stays safe in
-# %LOCALAPPDATA%\Linkpoint. Soft-fail by design: if the installer step
-# ever breaks on a future JDK, the release still ships the zip.
+# %LOCALAPPDATA%\Linkpoint. The zip remains the updater + manual-install
+# artifact; the installer is for first installs only. Soft-fail by
+# design: if the installer step ever breaks on a future JDK, the release
+# still ships the zip.
 $WinUpgradeUuid = "8e4c9f72-6a1d-4b5e-9c3a-7f2e1d0b8a45"
 & jpackage `
     --type exe `
     --name LinkpointPC `
     --dest $DistDir `
-    --input $InputDir `
-    --main-jar linkpoint-pc.jar `
-    --main-class app.linkpoint.pc.MainKt `
-    --java-options "-Duser.dir=`$APPDIR\.." `
+    --app-image $ImageDir `
     --vendor "Linkpoint" `
     --description "Linkpoint Viewer for Windows" `
     --app-version $Version `
@@ -91,7 +159,10 @@ if ($LASTEXITCODE -ne 0) {
     Write-Warning "jpackage installer step failed ($LASTEXITCODE) - shipping the zip only"
 } else {
     $installer = Get-ChildItem $DistDir -Filter "LinkpointPC-*.exe" | Select-Object -First 1
-    if ($installer) { Write-Host "INSTALLER=$($installer.FullName)" }
+    if ($installer) {
+        Invoke-AuthenticodeSign -FilePath $installer.FullName
+        Write-Host "INSTALLER=$($installer.FullName)"
+    }
 }
 
 $zip = Join-Path $DistDir "linkpoint-pc-app-$Version.zip"

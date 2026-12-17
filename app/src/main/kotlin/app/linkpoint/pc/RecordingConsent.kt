@@ -128,14 +128,8 @@ fun toggleFromConsent(consent: Boolean): Boolean = !consent
  * identity-bound preference is never silently shared per-machine.
  * Pure; covered by --selftest.
  */
-fun recordingConsentSlug(gridKey: String, username: String): String {
-    val name = username.trim().ifEmpty { "unknown" }
-    val raw = "${gridKey.trim()}-$name".lowercase()
-    val folded = raw.map { c -> if (c in 'a'..'z' || c in '0'..'9' || c == '.' || c == '_' || c == '-') c else '-' }
-        .joinToString("")
-    val collapsed = folded.replace(Regex("-+"), "-").trim('-', '.')
-    return collapsed.ifEmpty { "unknown" }
-}
+fun recordingConsentSlug(gridKey: String, username: String): String =
+    accountSlug(gridKey, username)
 
 /**
  * Parse one settings-file text into the stored consent. The key is
@@ -174,24 +168,21 @@ object RecordingConsentStore {
     const val FILE_SUFFIX = ".txt"
     const val FORMAT_HEADER = "# linkpoint-recording-consent v1"
 
-    private fun appDir(): File = AppDataPaths.dataDir()
-
-    fun settingsFile(gridKey: String, username: String, dir: File = appDir()): File =
+    fun settingsFile(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
         File(dir, FILE_PREFIX + recordingConsentSlug(gridKey, username) + FILE_SUFFIX)
 
     /** Missing or unreadable settings fail safe to the default (consent TRUE). No file is created by a load (T1). */
-    fun loadConsent(gridKey: String, username: String, dir: File = appDir()): Boolean {
-        val text = runCatching { settingsFile(gridKey, username, dir).readText() }.getOrNull()
+    fun loadConsent(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): Boolean {
+        val text = AtomicFiles.readTextOrNull(settingsFile(gridKey, username, dir))
             ?: return RECORDING_CONSENT_DEFAULT
         return parseRecordingConsent(text)
     }
 
-    fun saveConsent(consent: Boolean, gridKey: String, username: String, dir: File = appDir()) {
-        runCatching {
-            AtomicFiles.writeText(settingsFile(gridKey, username, dir),
-                "$FORMAT_HEADER\n$RECORDING_CONSENT_KEY=$consent\n",
-            )
-        }
+    fun saveConsent(consent: Boolean, gridKey: String, username: String, dir: File = AtomicFiles.appDir()) {
+        AtomicFiles.writeText(
+            settingsFile(gridKey, username, dir),
+            "$FORMAT_HEADER\n$RECORDING_CONSENT_KEY=$consent\n",
+        )
     }
 }
 

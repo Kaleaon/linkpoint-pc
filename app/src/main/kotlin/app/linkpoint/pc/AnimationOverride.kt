@@ -46,17 +46,15 @@ import javax.swing.SwingUtilities
 
 /** The per-account AO set file name (same slug as the other per-account stores). */
 fun animationOverrideFileName(gridKey: String, username: String): String =
-    "animation-override-" + languagePreferenceSlug(gridKey, username) + ".xml"
+    "animation-override-" + accountSlug(gridKey, username) + ".xml"
 
 object AnimationOverrideStore {
-    private fun appDir(): File = AppDataPaths.dataDir()
-
-    fun aoFile(gridKey: String, username: String, dir: File = appDir()): File =
+    fun aoFile(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
         File(dir, animationOverrideFileName(gridKey, username))
 
     /** The raw file text (null when missing/unreadable — the normal first-run state). */
-    fun readText(gridKey: String, username: String, dir: File = appDir()): String? =
-        runCatching { aoFile(gridKey, username, dir).readText() }.getOrNull()
+    fun readText(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): String? =
+        AtomicFiles.readTextOrNull(aoFile(gridKey, username, dir))
 
     /**
      * Parse the file text into a set. Null when the text is not a
@@ -73,7 +71,7 @@ object AnimationOverrideStore {
      * missing or unparsable file leaves the session's set untouched
      * (null — no set selected). Returns the loaded set, or null.
      */
-    fun loadInto(session: ViewerSession, gridKey: String, username: String, dir: File = appDir()): AoSet? {
+    fun loadInto(session: ViewerSession, gridKey: String, username: String, dir: File = AtomicFiles.appDir()): AoSet? {
         val text = readText(gridKey, username, dir) ?: return null
         val set = parseSet(text) ?: return null
         session.selectAoSet(set)
@@ -81,7 +79,7 @@ object AnimationOverrideStore {
     }
 
     /** Save the session's current set to the per-account file. False when no set is selected or the write fails. */
-    fun save(session: ViewerSession, gridKey: String, username: String, dir: File = appDir()): Boolean {
+    fun save(session: ViewerSession, gridKey: String, username: String, dir: File = AtomicFiles.appDir()): Boolean {
         val set = session.animationOverride.currentSet ?: return false
         return AtomicFiles.writeText(aoFile(gridKey, username, dir), set.toLlsdXml())
     }
