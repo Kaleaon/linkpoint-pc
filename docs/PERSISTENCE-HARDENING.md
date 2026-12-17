@@ -89,9 +89,13 @@ the current file, so rotation costs it nothing it needed.
   `.github/workflows/ci.yml` (`app/build-windows.ps1` +
   `tools/verify-windows-bridge.ps1`); power-loss testing on physical
   consumer drives remains outside CI.
-- The `apply-update.bat` path still copies files over the install
-  directly (that swap is intentional: the app is already exiting, and a
-  half-copied install is repaired by re-running the updater or rolling
-  back from `update-rollback/`).
+- The `apply-update.bat` path now backs up shipped files to
+  `update-rollback/`, mirrors only `app/` and `runtime/` with
+  `robocopy /MIR` (plus explicit copies for `LinkpointPC.exe`,
+  `LinkpointPC.bat`, and `README.txt` — never `/MIR` on the install
+  root, so user state files stay untouched), restores `update-rollback/`
+  automatically on copy failure, and runs a 60-second post-launch
+  watchdog to roll back pre-login crashes. Live NTFS execution of that
+  path remains Windows-verified (see `docs/SELF-UPDATE.md`).
 - `linkpoint-pc.log.1` is not read by the bug reporter — only the
   current file's tail is attached.

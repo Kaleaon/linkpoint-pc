@@ -100,7 +100,7 @@ class PcChatLogHost(
     private val accountLabel: () -> String,
     private val enabled: () -> Boolean = { true },
     private val store: PcChatLogStore = PcChatLogStore(
-        File(File(System.getProperty("user.dir")), "chat_logs"),
+        AppDataPaths.file("chat_logs"),
     ),
 ) : Closeable {
     private val writer = Executors.newSingleThreadExecutor { r ->
