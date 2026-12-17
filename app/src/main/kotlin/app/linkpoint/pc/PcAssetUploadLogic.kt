@@ -234,8 +234,12 @@ object PcAssetUploadLogic {
 
     /**
      * Execute the full Collada (`.dae`) -> glTF 2.0 (`.glb`) -> `LLMesh` preparation pipeline.
-     * Round-trips the generated `.glb` through [PcMeshUploadEncoder.parseGlb] before encoding `LLMesh`
-     * so we guarantee the converted glTF 2.0 payload is structurally valid prior to grid upload.
+     *
+     * Checks [gltfCache] before invoking [PcColladaToGltfConverter.convert] so repeat loads skip
+     * Collada XML parsing and GLB packing. If cached `.glb` bytes are corrupt or fail to decode,
+     * falls back to fresh conversion and overwrites the bad cache entry. On cache misses (or when
+     * [gltfCache] is null), encodes [PcColladaConversionResult.parsedModel] directly into `LLMesh`
+     * without re-parsing the freshly packed `.glb`.
      */
     fun convertColladaToGltfAndPrepareMesh(
         daeBytes: ByteArray,
@@ -243,7 +247,7 @@ object PcAssetUploadLogic {
         options: PcColladaToGltfOptions = PcColladaToGltfOptions(),
         gltfCache: PcDiskByteCache? = null,
     ): AssetInspection.Mesh {
-        val converted = PcColladaToGltfConverter.convert(daeBytes, fileName, options)
+        require(daeBytes.isNotEmpty()) { "Collada (.dae) payload is empty" }
         val cacheKey = if (gltfCache != null) {
             "gltf_conv_" + PcBackgroundAssetCacheEngine.contentHashKey(
                 daeBytes,
@@ -252,19 +256,37 @@ object PcAssetUploadLogic {
         } else {
             null
         }
-        val glbBytes = if (cacheKey != null) {
-            gltfCache?.get(cacheKey) ?: converted.glbBytes.also { gltfCache?.put(cacheKey, it) }
-        } else {
-            converted.glbBytes
+        val cachedGlb = if (cacheKey != null) gltfCache?.get(cacheKey) else null
+        if (cachedGlb != null) {
+            val modelName = fileName.substringAfterLast('/').substringBeforeLast('.').ifBlank { "ColladaMesh" }
+            val cachedPrepared = runCatching {
+                val parsed = PcMeshUploadEncoder.parseGlb(cachedGlb, "$modelName.glb")
+                val llMesh = PcMeshUploadEncoder.encodeToLlMesh(parsed)
+                parsed to llMesh
+            }.getOrNull()
+            if (cachedPrepared != null) {
+                val (parsed, llMesh) = cachedPrepared
+                return AssetInspection.Mesh(
+                    isColladaSource = true,
+                    conversionResult = null,
+                    parsedModel = parsed,
+                    glbBytes = cachedGlb,
+                    llMeshBytes = llMesh,
+                    diagnostics = analyzeParsedModel(parsed, fileName),
+                )
+            }
         }
-        // Verify the generated .glb round-trips cleanly through the glTF parser.
-        val verifiedModel = PcMeshUploadEncoder.parseGlb(glbBytes, "${converted.modelName}.glb")
-        val llMesh = PcMeshUploadEncoder.encodeToLlMesh(verifiedModel)
+
+        val converted = PcColladaToGltfConverter.convert(daeBytes, fileName, options)
+        if (cacheKey != null) {
+            gltfCache?.put(cacheKey, converted.glbBytes)
+        }
+        val llMesh = PcMeshUploadEncoder.encodeToLlMesh(converted.parsedModel)
         return AssetInspection.Mesh(
             isColladaSource = true,
             conversionResult = converted,
-            parsedModel = verifiedModel,
-            glbBytes = glbBytes,
+            parsedModel = converted.parsedModel,
+            glbBytes = converted.glbBytes,
             llMeshBytes = llMesh,
             diagnostics = converted.diagnostics,
         )
@@ -277,22 +299,7 @@ object PcAssetUploadLogic {
     ): AssetInspection.Mesh {
         val parsed = PcMeshUploadEncoder.parseModel(bytes, fileName)
         val llMesh = PcMeshUploadEncoder.encodeToLlMesh(parsed)
-        val diagFaces = parsed.submeshes.mapIndexed { idx, sm ->
-            MeshFace(
-                faceIndex = idx,
-                positions = sm.positions,
-                normals = sm.normals,
-                uvs = sm.uvs,
-                indices = sm.indices,
-            )
-        }
-        val diagnostics = PcMeshAssetDiagnostics.analyzeAsset(
-            assetId = "local:$fileName",
-            name = parsed.name,
-            sourceKind = PcMeshAssetSourceKind.LLMESH,
-            lod = "HIGH",
-            faces = diagFaces,
-        )
+        val diagnostics = analyzeParsedModel(parsed, fileName)
         val isGlb = bytes.size >= 4 &&
             bytes[0] == 0x67.toByte() && bytes[1] == 0x6C.toByte() &&
             bytes[2] == 0x54.toByte() && bytes[3] == 0x46.toByte()
@@ -303,6 +310,28 @@ object PcAssetUploadLogic {
             glbBytes = if (isGlb) bytes else null,
             llMeshBytes = llMesh,
             diagnostics = diagnostics,
+        )
+    }
+
+    private fun analyzeParsedModel(
+        parsed: PcMeshUploadEncoder.ParsedModel,
+        fileName: String,
+    ): PcMeshAssetDiagnosticReport {
+        val diagFaces = parsed.submeshes.mapIndexed { idx, sm ->
+            MeshFace(
+                faceIndex = idx,
+                positions = sm.positions,
+                normals = sm.normals,
+                uvs = sm.uvs,
+                indices = sm.indices,
+            )
+        }
+        return PcMeshAssetDiagnostics.analyzeAsset(
+            assetId = "local:$fileName",
+            name = parsed.name,
+            sourceKind = PcMeshAssetSourceKind.LLMESH,
+            lod = "HIGH",
+            faces = diagFaces,
         )
     }
 

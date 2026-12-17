@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Verify that WinUI *Policy.h headers are compiled, triaged, and gated.
+"""Verify that WinUI *Policy.h headers are registered, compiled, triaged, and gated.
 
 Policy enforced (see docs/WINUI-POLICY-TRIAGE.md):
-1. Every *Policy.h header (and CinematicLook.h) under winui/LinkpointWinUI/
+1. Every *Policy.h header under winui/LinkpointWinUI/ must be registered in
+   winui/LinkpointWinUI/LinkpointWinUI.vcxproj (with no stale entries), compiled
+   by PolicyHeaderCheck.cpp (registered as ClCompile) under /W4 and NOMINMAX,
+   and classified in docs/WINUI-POLICY-TRIAGE.md.
+2. Every *Policy.h header (and CinematicLook.h) under winui/LinkpointWinUI/
    must be #include'd by at least one live .cpp file in winui/LinkpointWinUI/
    or by the WinUI test target winui/PolicyTests/PolicyTests.cpp.
-2. Every *Policy.h header under winui/LinkpointWinUI/ must be registered in
-   winui/LinkpointWinUI/LinkpointWinUI.vcxproj and classified in
-   docs/WINUI-POLICY-TRIAGE.md.
-3. On pull requests (--base-sha <sha> or --base-ref <ref>), any newly added
+3. On pull requests (--base-ref <ref>), any newly added
    winui/LinkpointWinUI/*Policy.h header is rejected unless:
    - it is included by a live .cpp or winui/PolicyTests/PolicyTests.cpp, AND
    - the PR also includes a wired Kotlin change under app/src/main/kotlin/
@@ -24,16 +25,18 @@ import argparse
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 WINUI_DIR = ROOT / "winui" / "LinkpointWinUI"
 VCXPROJ = WINUI_DIR / "LinkpointWinUI.vcxproj"
+CHECK_CPP = WINUI_DIR / "PolicyHeaderCheck.cpp"
 POLICY_TESTS_CPP = ROOT / "winui" / "PolicyTests" / "PolicyTests.cpp"
 TRIAGE_DOC = ROOT / "docs" / "WINUI-POLICY-TRIAGE.md"
 
+MSBUILD_NS = {"ms": "http://schemas.microsoft.com/developer/msbuild/2003"}
 INCLUDE_RE = re.compile(r'^\s*#\s*include\s*"(?:[^"]*/)?([^"/]+\.h)"', re.MULTILINE)
-CLINCLUDE_RE = re.compile(r'<ClInclude\s+Include="([^"]+)"')
 TRIAGE_HEADER_RE = re.compile(r"`([A-Za-z0-9_]+Policy\.h)`")
 
 
@@ -97,8 +100,12 @@ def main(argv: list[str] | None = None) -> int:
 
     problems: list[str] = []
 
-    policy_headers = sorted(p.name for p in WINUI_DIR.glob("*Policy.h"))
-    required_included = list(policy_headers)
+    disk_headers = sorted(p.name for p in WINUI_DIR.glob("*Policy.h"))
+    if not disk_headers:
+        print("FAIL: no *Policy.h files found in winui/LinkpointWinUI/")
+        return 1
+
+    required_included = list(disk_headers)
     if (WINUI_DIR / "CinematicLook.h").is_file():
         required_included.append("CinematicLook.h")
 
@@ -110,22 +117,66 @@ def main(argv: list[str] | None = None) -> int:
                 f"by any .cpp in winui/LinkpointWinUI/ or by winui/PolicyTests/PolicyTests.cpp"
             )
 
-    if VCXPROJ.is_file():
-        vcxproj_headers = set(CLINCLUDE_RE.findall(VCXPROJ.read_text(encoding="utf-8")))
-        for hdr in policy_headers:
-            if hdr not in vcxproj_headers:
-                problems.append(
-                    f"unregistered header: winui/LinkpointWinUI/{hdr} is missing from "
-                    f"winui/LinkpointWinUI/LinkpointWinUI.vcxproj"
-                )
-    else:
+    if not VCXPROJ.is_file():
         problems.append("missing winui/LinkpointWinUI/LinkpointWinUI.vcxproj")
+    else:
+        tree = ET.parse(VCXPROJ)
+        root = tree.getroot()
+
+        vcxproj_includes = sorted(
+            el.attrib["Include"]
+            for el in root.findall(".//ms:ClInclude", MSBUILD_NS)
+            if el.attrib.get("Include", "").endswith("Policy.h")
+        )
+        vcxproj_compiles = {
+            el.attrib.get("Include", "")
+            for el in root.findall(".//ms:ClCompile", MSBUILD_NS)
+        }
+
+        missing_in_vcxproj = sorted(set(disk_headers) - set(vcxproj_includes))
+        extra_in_vcxproj = sorted(set(vcxproj_includes) - set(disk_headers))
+        if missing_in_vcxproj:
+            problems.append(f"*Policy.h missing from LinkpointWinUI.vcxproj: {missing_in_vcxproj}")
+        if extra_in_vcxproj:
+            problems.append(f"*Policy.h listed in LinkpointWinUI.vcxproj but missing on disk: {extra_in_vcxproj}")
+
+        if not CHECK_CPP.is_file():
+            problems.append(f"missing {CHECK_CPP.relative_to(ROOT)}")
+        else:
+            cpp_text = CHECK_CPP.read_text(encoding="utf-8")
+            cpp_includes = sorted(
+                h for h in INCLUDE_RE.findall(cpp_text) if h.endswith("Policy.h")
+            )
+            missing_in_cpp = sorted(set(disk_headers) - set(cpp_includes))
+            extra_in_cpp = sorted(set(cpp_includes) - set(disk_headers))
+            if missing_in_cpp:
+                problems.append(f"*Policy.h missing from PolicyHeaderCheck.cpp: {missing_in_cpp}")
+            if extra_in_cpp:
+                problems.append(f"*Policy.h included in PolicyHeaderCheck.cpp but missing on disk: {extra_in_cpp}")
+
+        if "PolicyHeaderCheck.cpp" not in vcxproj_compiles:
+            problems.append("PolicyHeaderCheck.cpp is not registered as a ClCompile item in LinkpointWinUI.vcxproj")
+
+        # Verify /W4 (WarningLevel=Level4) and NOMINMAX are configured in LinkpointWinUI.vcxproj.
+        warning_levels = [
+            (el.text or "").strip()
+            for el in root.findall(".//ms:ClCompile/ms:WarningLevel", MSBUILD_NS)
+        ]
+        if "Level4" not in warning_levels:
+            problems.append("LinkpointWinUI.vcxproj does not set <WarningLevel>Level4</WarningLevel>")
+
+        preproc_defs = " ".join(
+            (el.text or "")
+            for el in root.findall(".//ms:ClCompile/ms:PreprocessorDefinitions", MSBUILD_NS)
+        )
+        if "NOMINMAX" not in preproc_defs:
+            problems.append("LinkpointWinUI.vcxproj does not define NOMINMAX in PreprocessorDefinitions")
 
     triaged, winui_only = parse_triage_buckets()
     if not TRIAGE_DOC.is_file():
         problems.append("missing docs/WINUI-POLICY-TRIAGE.md triage ledger")
     else:
-        for hdr in policy_headers:
+        for hdr in disk_headers:
             if hdr not in triaged:
                 problems.append(
                     f"untriaged header: {hdr} is not classified in docs/WINUI-POLICY-TRIAGE.md"
@@ -170,8 +221,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     print(
-        f"OK: {len(policy_headers)} *Policy.h headers (+ CinematicLook.h) are included, "
-        f"registered in LinkpointWinUI.vcxproj, and triaged in docs/WINUI-POLICY-TRIAGE.md"
+        f"OK: all {len(disk_headers)} *Policy.h headers (+ CinematicLook.h) are registered in "
+        f"LinkpointWinUI.vcxproj, compiled by PolicyHeaderCheck.cpp with /W4 and NOMINMAX, "
+        f"and triaged in docs/WINUI-POLICY-TRIAGE.md"
     )
     return 0
 

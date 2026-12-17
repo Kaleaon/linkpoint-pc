@@ -212,7 +212,8 @@ Nothing here pretends to be that shell.
   rotates at 1 MiB into a single `linkpoint-pc.log.1` backup, so a
   long-running install no longer grows its log without bound. Thirty
   call sites across nineteen files, plus the two `Properties` stores;
-  see `docs/PERSISTENCE-HARDENING.md`. UNVERIFIED-ON-WINDOWS.
+  see `docs/PERSISTENCE-HARDENING.md` (verified on `windows-latest` NTFS
+  in `.github/workflows/ci.yml`).
 - `--selftest`: 1535 non-network checks (grid selection, name parsing,
   password hashing, login-request construction through the real core,
   MFA failure mapping, config round-trip, the M2 helpers, plus the M3
