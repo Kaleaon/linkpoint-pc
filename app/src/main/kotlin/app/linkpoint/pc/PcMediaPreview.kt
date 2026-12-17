@@ -11,6 +11,9 @@ import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.util.concurrent.atomic.AtomicLong
 import javax.sound.sampled.AudioFormat
+import javax.sound.sampled.AudioSystem
+import javax.sound.sampled.DataLine
+import javax.sound.sampled.SourceDataLine
 import javax.swing.BorderFactory
 import javax.swing.BoxLayout
 import javax.swing.JButton
@@ -35,12 +38,44 @@ import kotlin.math.min
  * Local-only inventory sound preview controller + non-modal media preview
  * dialog (sound audition, animation preview, and gesture playback).
  *
- * [PcSoundPreviewController] decodes Ogg Vorbis bytes via [JorbisDecoder]
+ * [PcSoundPreviewController] decodes Ogg Vorbis bytes via [StbVorbisDecoder]
  * and streams PCM over a dedicated non-spatial Java Sound [PcmLine]
  * decoupled from [app.linkpoint.core.audio.SoundScene]. It emits ZERO
  * Second Life simulator packets and stops cleanly when muted, closed, or
  * superseded by another preview request.
  */
+interface PcmLine {
+    fun write(bytes: ByteArray, off: Int, len: Int): Int
+    fun drain()
+    fun stop()
+    fun close()
+}
+
+fun interface LineFactory {
+    fun create(format: AudioFormat, outputDevice: String?): PcmLine
+}
+
+/** Dedicated non-spatial Java Sound PCM line for local inventory sound previews. */
+class JavaSoundLineFactory : LineFactory {
+    override fun create(format: AudioFormat, outputDevice: String?): PcmLine {
+        val named = outputDevice?.takeIf { it.isNotBlank() }
+        val mixerInfo = named?.let { name -> AudioSystem.getMixerInfo().firstOrNull { it.name == name } }
+        val line = if (mixerInfo != null) {
+            AudioSystem.getMixer(mixerInfo).getLine(DataLine.Info(SourceDataLine::class.java, format)) as SourceDataLine
+        } else {
+            AudioSystem.getSourceDataLine(format)
+        }
+        line.open(format, 16_384)
+        line.start()
+        return object : PcmLine {
+            override fun write(bytes: ByteArray, off: Int, len: Int): Int = line.write(bytes, off, len)
+            override fun drain() = line.drain()
+            override fun stop() { runCatching { line.stop(); line.flush() } }
+            override fun close() { runCatching { line.close() } }
+        }
+    }
+}
+
 sealed class PcSoundPreviewState {
     data object Idle : PcSoundPreviewState()
     data class Loading(val assetId: Uuid) : PcSoundPreviewState()
@@ -56,14 +91,14 @@ fun interface PcSoundByteProvider {
 class PcSoundPreviewController(
     private val scope: CoroutineScope,
     private val byteProvider: PcSoundByteProvider,
-    private val decoder: VorbisDecoder = JorbisDecoder(),
+    private val decoder: VorbisDecoder = StbVorbisDecoder(),
     private val lineFactory: LineFactory = JavaSoundLineFactory(),
     private val outputDevice: () -> String? = { null },
 ) {
     constructor(
         scope: CoroutineScope,
         fetcher: SoundFetcher,
-        decoder: VorbisDecoder = JorbisDecoder(),
+        decoder: VorbisDecoder = StbVorbisDecoder(),
         lineFactory: LineFactory = JavaSoundLineFactory(),
         outputDevice: () -> String? = { null },
     ) : this(
