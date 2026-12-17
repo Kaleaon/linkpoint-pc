@@ -3,7 +3,6 @@ package app.linkpoint.pc
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.model.ConnectionState
-import app.linkpoint.core.money.MoneyTransactionType
 import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.Dimension
@@ -705,12 +704,22 @@ class LindenPaymentDialog(
     init {
         defaultCloseOperation = DISPOSE_ON_CLOSE
         isResizable = true
-        preferredSize = Dimension(500, 440)
+        val scaleMult = PcUiFontScale.currentScale.multiplier
+        preferredSize = Dimension((500 * scaleMult).toInt(), (440 * scaleMult).toInt())
         (customField.document as PlainDocument).documentFilter = DigitsOnlyFilter()
         contentPane.layout = BorderLayout()
-        contentPane.add(cards, BorderLayout.CENTER)
+        contentPane.add(
+            JScrollPane(cards).apply {
+                border = BorderFactory.createEmptyBorder()
+                verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
+                horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED
+                verticalScrollBar.unitIncrement = 16
+            },
+            BorderLayout.CENTER,
+        )
         rebuildCards()
         pack()
+        PcUiFontScale.clampWindowToScreen(this)
         setLocationRelativeTo(parent)
         addWindowListener(object : WindowAdapter() {
             override fun windowClosed(e: WindowEvent) {
@@ -948,7 +957,7 @@ class LindenPaymentDialog(
         }
         if (draft.validation is PcPaymentValidationResult.InsufficientBalance) {
             val buyRow = JPanel(FlowLayout(FlowLayout.LEFT, 0, 4))
-            val buyButton = JButton("Buy L$")
+            val buyButton = JButton(PcStrings.desktop("Buy L$"))
             buyButton.addActionListener { triggerBuyLinden() }
             buyRow.add(buyButton)
             body.add(buyRow)
@@ -1002,7 +1011,7 @@ class LindenPaymentDialog(
         }
         if (draft.validation is PcPaymentValidationResult.InsufficientBalance) {
             val buyRow = JPanel(FlowLayout(FlowLayout.LEFT, 0, 4))
-            val buyButton = JButton("Buy L$")
+            val buyButton = JButton(PcStrings.desktop("Buy L$"))
             buyButton.addActionListener { triggerBuyLinden() }
             buyRow.add(buyButton)
             body.add(buyRow)
@@ -1099,7 +1108,7 @@ class BalanceAndPaymentsDialog(
             refreshLists()
         }
         top.add(refresh)
-        val buyButton = JButton("Buy L$")
+        val buyButton = JButton(PcStrings.desktop("Buy L$"))
         buyButton.addActionListener {
             val outcome = PcBuyLinden.launch(gridKey)
             actionStatusLabel.text = outcome.statusMessage
@@ -1114,20 +1123,45 @@ class BalanceAndPaymentsDialog(
         val lists = JPanel(GridLayout(2, 1))
         val sentList = JList(sentModel)
         sentList.selectionMode = ListSelectionModel.SINGLE_SELECTION
+        fun paySelectedNotice() {
+            val notice = sentNotices.getOrNull(sentList.selectedIndex) ?: return
+            val id = notice.targetId ?: return
+            dispose()
+            onPayTarget(
+                if (notice.isResident) PcPaymentTarget.Resident(id, notice.targetName)
+                else PcPaymentTarget.InWorldObject(id, notice.targetName, ownerId = null),
+            )
+        }
+        val payAgainButton = PcAccessibleControls.accessibleActionButton(
+            text = "Pay again",
+            accessibleDescription = "Open the payment dialog for the selected recipient",
+        ) {
+            paySelectedNotice()
+        }.apply {
+            isEnabled = false
+        }
+        sentList.addListSelectionListener { e ->
+            if (!e.valueIsAdjusting) {
+                payAgainButton.isEnabled = sentNotices.getOrNull(sentList.selectedIndex)?.targetId != null
+            }
+        }
         sentList.addMouseListener(object : MouseAdapter() {
             override fun mouseClicked(e: MouseEvent) {
                 if (e.clickCount != 2) return
-                val notice = sentNotices.getOrNull(sentList.selectedIndex) ?: return
-                val id = notice.targetId ?: return
-                dispose()
-                onPayTarget(
-                    if (notice.isResident) PcPaymentTarget.Resident(id, notice.targetName)
-                    else PcPaymentTarget.InWorldObject(id, notice.targetName, ownerId = null),
-                )
+                paySelectedNotice()
             }
         })
+        PcAccessibleControls.bindListActivation(
+            list = sentList,
+            actionKey = "payment-sent-pay-again",
+        ) {
+            paySelectedNotice()
+        }
         val sentPane = JPanel(BorderLayout())
-        sentPane.add(JLabel(PcStrings.desktop("Payments sent this session (double-click to pay again):")), BorderLayout.NORTH)
+        val sentHeader = JPanel(BorderLayout())
+        sentHeader.add(JLabel(PcStrings.desktop("Payments sent this session (Enter, Pay again, or double-click):")), BorderLayout.WEST)
+        sentHeader.add(payAgainButton, BorderLayout.EAST)
+        sentPane.add(sentHeader, BorderLayout.NORTH)
         sentPane.add(JScrollPane(sentList), BorderLayout.CENTER)
         lists.add(sentPane)
 

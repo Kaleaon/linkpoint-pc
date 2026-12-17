@@ -201,6 +201,22 @@ internal object PcDesktopStrings {
         "Direction:" to "Direction :",
         "Status:" to "Statut :",
         "Export CSV" to "Exporter en CSV",
+        "Update status" to "Statut de mise à jour",
+        "Rebind selected" to "Réassigner la sélection",
+        "Payments sent this session (Enter, Pay again, or double-click):" to
+            "Paiements envoyés cette session (Entrée, Payer à nouveau ou double-clic) :",
+        "Select a row and press Enter, Space, Rebind selected, or click a Key cell. Escape cancels." to
+            "Sélectionnez une ligne et appuyez sur Entrée, Espace, Réassigner la sélection, ou cliquez sur une cellule Touche. Échap annule.",
+        "TIMELINE — click or arrow keys to scrub/select · Shift+Left/Right or Nudge buttons to move keyframe · double-click to GO TO" to
+            "CHRONOLOGIE — cliquez ou utilisez les flèches pour parcourir/sélectionner · Maj+Gauche/Droite ou les boutons Décaler pour déplacer l'image clé · double-clic pour ALLER À",
+        "Search:" to "Rechercher :",
+        "Cam" to "Caméra",
+        "Unmute" to "Rétablir le son",
+        "Offer TP" to "Proposer TP",
+        "Request TP" to "Demander TP",
+        "Buy L$" to "Acheter des L$",
+        "Hold Space, press Enter to toggle, or press with mouse to transmit. Focus loss mutes." to
+            "Maintenez Espace, appuyez sur Entrée pour basculer, ou cliquez pour transmettre. La perte de focus coupe le micro.",
     )
 
     private fun buildJa(): Map<String, String> = mapOf(
@@ -386,5 +402,21 @@ internal object PcDesktopStrings {
         "Direction:" to "方向：",
         "Status:" to "ステータス：",
         "Export CSV" to "CSV エクスポート",
+        "Update status" to "更新ステータス",
+        "Rebind selected" to "選択項目を再割り当て",
+        "Payments sent this session (Enter, Pay again, or double-click):" to
+            "このセッションで送信した支払い（Enter、再支払い、またはダブルクリック）：",
+        "Select a row and press Enter, Space, Rebind selected, or click a Key cell. Escape cancels." to
+            "行を選択して Enter、Space、「選択項目を再割り当て」を押すか、キーセルをクリックしてください。Escape でキャンセルします。",
+        "TIMELINE — click or arrow keys to scrub/select · Shift+Left/Right or Nudge buttons to move keyframe · double-click to GO TO" to
+            "タイムライン — クリックまたは矢印キーでスクラブ／選択 · Shift+左／右または微調整ボタンでキーフレームを移動 · ダブルクリックで移動",
+        "Search:" to "検索：",
+        "Cam" to "カメラ",
+        "Unmute" to "ミュート解除",
+        "Offer TP" to "TP を提案",
+        "Request TP" to "TP を要求",
+        "Buy L$" to "L$ を購入",
+        "Hold Space, press Enter to toggle, or press with mouse to transmit. Focus loss mutes." to
+            "Space キー長押し、Enter キーで切替、またはマウス押下で送信。フォーカスが外れるとミュートされます。",
     )
 }

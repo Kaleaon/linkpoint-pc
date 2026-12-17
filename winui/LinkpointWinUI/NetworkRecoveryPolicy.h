@@ -20,12 +20,13 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include "AsciiStringUtils.h"
 
 namespace linkpoint::network_recovery {
 
@@ -171,37 +172,21 @@ inline bool manualRetryEnqueuesRebind(ConnectionState s) {
 // Persisted across the drop back to the login screen; recorded only
 // for unexpected disconnects (never user-initiated logout/cancel).
 
-inline std::string trim(const std::string& s) {
-    std::size_t b = 0, e = s.size();
-    while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
-    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
-    return s.substr(b, e - b);
-}
-
-inline bool containsIgnoreCase(const std::string& hay, const std::string& needle) {
-    if (needle.empty()) return true;
-    auto lower = [](std::string s) {
-        for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        return s;
-    };
-    return lower(hay).find(lower(needle)) != std::string::npos;
-}
-
 struct DisconnectNotice {
     std::string reason;
     std::optional<std::string> regionName;
     std::int64_t timestampMs = 0;
 
     std::string formattedDetail() const {
-        std::string clean = trim(reason);
+        std::string clean = ascii::trim(reason, ascii::kExtendedAsciiWhitespace);
         if (clean.empty()) clean = "The simulator stopped responding";
         while (!clean.empty() && clean.back() == '.') clean.pop_back();
         std::optional<std::string> region;
         if (regionName) {
-            std::string r = trim(*regionName);
+            std::string r = ascii::trim(*regionName, ascii::kExtendedAsciiWhitespace);
             if (!r.empty()) region = r;
         }
-        if (region && !containsIgnoreCase(clean, *region)) {
+        if (region && !ascii::containsIgnoreCase(clean, *region)) {
             return clean + " in " + *region + ".";
         }
         return clean + ".";
@@ -235,7 +220,8 @@ inline constexpr const char* kLoginDisconnectTitle = "Session disconnected";
 inline constexpr const char* kLoginDisconnectDismiss = "Dismiss alert";
 inline constexpr const char* kReconnectGeneric = "Reconnect";
 inline std::string reconnectLabel(const std::optional<std::string>& region) {
-    if (region && !trim(*region).empty()) return "Reconnect to " + *region;
+    if (region && !ascii::trim(*region, ascii::kExtendedAsciiWhitespace).empty())
+        return "Reconnect to " + *region;
     return kReconnectGeneric;
 }
 // Reconnect is enabled only when not already working and the form
@@ -243,7 +229,8 @@ inline std::string reconnectLabel(const std::optional<std::string>& region) {
 // it logs in with start location "last".
 inline bool reconnectEnabled(bool working, const std::string& name,
                              const std::string& password, bool tosAccepted) {
-    return !working && !trim(name).empty() && !password.empty() && tosAccepted;
+    return !working && !ascii::trim(name, ascii::kExtendedAsciiWhitespace).empty() &&
+           !password.empty() && tosAccepted;
 }
 inline constexpr const char* kReconnectStartLocation = "last";
 
@@ -371,7 +358,8 @@ inline RebindPlan rebindActiveTransportPlan(
     p.proceed = true;
     p.circuitCode = currentCircuitCode != 0 ? currentCircuitCode : loginCircuitCode;
     if (regionPosition) p.position = *regionPosition;
-    p.restartCapsPreservingEnvironment = !trim(seedCapability).empty();
+    p.restartCapsPreservingEnvironment =
+        !ascii::trim(seedCapability, ascii::kExtendedAsciiWhitespace).empty();
     return p;
 }
 
@@ -598,8 +586,7 @@ inline SafeHomeAction safeHomeAction(ConnectionState s) {
 // remaining queue, and cancellation rethrows.
 
 inline bool isSensitiveKey(const std::string& key) {
-    std::string lower = key;
-    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const std::string lower = ascii::lowerAscii(key);
     static const char* const kExact[] = {
         "password", "pass", "token", "mfatoken", "mfahash", "auth",
         "authorization", "cookie", "secret", "credential", "credentials",

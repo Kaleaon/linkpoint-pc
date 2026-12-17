@@ -216,14 +216,8 @@ const val RESW_GENERATOR = "winui/generate_resw.py"
  * recording-consent and camera-preset stores use. Pure; covered by
  * --selftest.
  */
-fun languagePreferenceSlug(gridKey: String, username: String): String {
-    val name = username.trim().ifEmpty { "unknown" }
-    val raw = "${gridKey.trim()}-$name".lowercase()
-    val folded = raw.map { c -> if (c in 'a'..'z' || c in '0'..'9' || c == '.' || c == '_' || c == '-') c else '-' }
-        .joinToString("")
-    val collapsed = folded.replace(Regex("-+"), "-").trim('-', '.')
-    return collapsed.ifEmpty { "unknown" }
-}
+fun languagePreferenceSlug(gridKey: String, username: String): String =
+    accountSlug(gridKey, username)
 
 /**
  * The shell's per-account language-preference file, next to the app
@@ -236,22 +230,20 @@ object LanguagePreferenceStore {
     const val FILE_PREFIX = "linkpoint-language-preference-"
     const val FILE_SUFFIX = ".txt"
 
-    private fun appDir(): File = File(System.getProperty("user.dir"))
-
-    fun settingsFile(gridKey: String, username: String, dir: File = appDir()): File =
+    fun settingsFile(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
         File(dir, FILE_PREFIX + languagePreferenceSlug(gridKey, username) + FILE_SUFFIX)
 
     /** The raw file text for `session.loadLanguagePreference` (null when the file is missing/unreadable — the core then loads defaults). */
-    fun readText(gridKey: String, username: String, dir: File = appDir()): String? =
-        runCatching { settingsFile(gridKey, username, dir).readText() }.getOrNull()
+    fun readText(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): String? =
+        AtomicFiles.readTextOrNull(settingsFile(gridKey, username, dir))
 
     /** Missing or unreadable settings fail safe to the core default (system language, public, no purge pending). No file is created by a load. */
-    fun loadPreference(gridKey: String, username: String, dir: File = appDir()): LanguagePreference {
+    fun loadPreference(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): LanguagePreference {
         val text = readText(gridKey, username, dir) ?: return LanguagePreference.DEFAULT
         return LanguagePreference.parse(text)
     }
 
-    fun savePreference(preference: LanguagePreference, gridKey: String, username: String, dir: File = appDir()) {
-        runCatching { AtomicFiles.writeText(settingsFile(gridKey, username, dir), preference.serialize()) }
+    fun savePreference(preference: LanguagePreference, gridKey: String, username: String, dir: File = AtomicFiles.appDir()) {
+        AtomicFiles.writeText(settingsFile(gridKey, username, dir), preference.serialize())
     }
 }

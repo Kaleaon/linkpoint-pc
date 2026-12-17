@@ -29,10 +29,13 @@ import javax.swing.JTextArea
 import javax.swing.JTextField
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 /**
@@ -358,6 +361,46 @@ class SearchPanel(
 // ---- Profile panel ------------------------------------------------------------------
 
 /**
+ * Combined result of the three independent resident profile fetches
+ * ([ViewerSession.requestProfile], [ViewerSession.requestPicks], and
+ * [ViewerSession.requestNotes]).
+ */
+internal data class ProfileLoadResult(
+    val profile: AvatarProfile?,
+    val picks: List<ProfilePick>?,
+    val notes: String?,
+)
+
+/**
+ * Fetch profile, picks, and notes concurrently under structured concurrency.
+ * Non-cancellation failures in [requestNotes] fall back to `null` without
+ * cancelling the profile or picks requests; [CancellationException] always
+ * propagates so caller cancellation unwinds cleanly.
+ */
+internal suspend fun fetchProfileBundle(
+    requestProfile: suspend () -> AvatarProfile?,
+    requestPicks: suspend () -> List<ProfilePick>?,
+    requestNotes: suspend () -> String?,
+): ProfileLoadResult = coroutineScope {
+    val profileDeferred = async { requestProfile() }
+    val picksDeferred = async { requestPicks() }
+    val notesDeferred = async {
+        try {
+            requestNotes()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+    ProfileLoadResult(
+        profile = profileDeferred.await(),
+        picks = picksDeferred.await(),
+        notes = notesDeferred.await(),
+    )
+}
+
+/**
  * Profiles and picks (U-26): load a resident's profile by UUID (or via
  * [showProfile] from the Search tab), read their picks, and open a pick
  * for its full detail. Sections the grid never sends stay absent — the
@@ -448,9 +491,14 @@ class ProfilePanel(
         picks = emptyList()
         panelScope.launch {
             try {
-                val profile = session.requestProfile(id)
-                val fetchedPicks = session.requestPicks(id)
-                val notes = runCatching { session.requestNotes(id) }.getOrNull()
+                val result = fetchProfileBundle(
+                    requestProfile = { session.requestProfile(id) },
+                    requestPicks = { session.requestPicks(id) },
+                    requestNotes = { session.requestNotes(id) },
+                )
+                val profile = result.profile
+                val fetchedPicks = result.picks
+                val notes = result.notes
                 SwingUtilities.invokeLater {
                     if (profile == null) {
                         statusLabel.text = "The grid did not send a profile for this resident."
@@ -468,6 +516,8 @@ class ProfilePanel(
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 SwingUtilities.invokeLater {
                     statusLabel.text = "Profile failed: ${e.message ?: e.javaClass.simpleName}"
