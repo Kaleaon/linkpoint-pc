@@ -120,7 +120,7 @@ class AppearancePanel(
     private val activeSummarySwatches = SwatchStrip(14, 14)
     private val activeSummaryTitle = JLabel()
     private val activeSummarySubtitle = JLabel()
-    private val expandAllButton = JButton("Expand all")
+    private val expandAllButton = JButton(PcStrings.desktop("Expand all"))
     private val groupsColumn = JPanel()
 
     private val groupLists = mutableMapOf<PcPaletteFamily, JList<PcPaletteDef>>()
@@ -174,7 +174,7 @@ class AppearancePanel(
         val header = JPanel(BorderLayout())
         header.add(summaryLabel, BorderLayout.WEST)
         val familyRow = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 2))
-        familyRow.add(JLabel("Family"))
+        familyRow.add(JLabel(PcStrings.desktop("Family")))
         familyRow.add(familyCombo)
         header.add(familyRow, BorderLayout.EAST)
         topStack.add(header)
@@ -949,7 +949,7 @@ fun showAppearanceDialog(
         },
     )
     dialog.contentPane.add(panel)
-    val close = javax.swing.JButton("Close")
+    val close = javax.swing.JButton(PcStrings.base("common.close"))
     close.addActionListener { dialog.dispose() }
     val south = JPanel(FlowLayout(FlowLayout.RIGHT))
     south.add(close)
