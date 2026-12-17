@@ -1781,6 +1781,50 @@ object SelfTest {
                 readmitDeleted == listOf(11, 22, 111) &&
                 readmitStore.textureCount == 0 && readmitStore.textureBytesUsed == 0L &&
                 readmitStore.width(evictId(1)) == null)
+        // 5) Re-admitting an already-resident texture ID moves it to the back of admission order.
+        val overwriteDeleted = ArrayList<Int>()
+        val overwriteStore = GpuTextureStore(budgetBytes = 1000L) { overwriteDeleted += it }
+        overwriteStore.beginFrame()
+        overwriteStore.record(evictId(1), 11, 400)
+        overwriteStore.record(evictId(2), 22, 400)
+        overwriteStore.beginFrame()
+        // Re-admit resident id(1) in frame 2, then touch id(2) in frame 2:
+        // both share lastUsed=2, while id(1) is now newer in admission order than id(2).
+        overwriteStore.record(evictId(1), 111, 400)
+        overwriteStore.get(evictId(2))
+        overwriteStore.beginFrame()
+        val overwriteVictims = overwriteStore.evictFor(400)
+        check("eviction: re-admitting a resident id updates admission-order tie-breaking",
+            overwriteVictims == listOf(evictId(2)) &&
+                overwriteDeleted == listOf(22) &&
+                overwriteStore.textureCount == 1 &&
+                overwriteStore.textureBytesUsed == 400L &&
+                overwriteStore.get(evictId(1)) == 111)
+        // 6) Per-frame upload cap throttling, beginFrame/clear reset, and under-budget fast path.
+        val capDeleted = ArrayList<Int>()
+        val capStore = GpuTextureStore(budgetBytes = 1000L) { capDeleted += it }
+        capStore.beginFrame()
+        val canBefore = capStore.canUpload()
+        val underBudgetFast = capStore.evictFor(300)
+        capStore.record(evictId(1), 11, 300)
+        val canAfter1 = capStore.canUpload()
+        // Resident lookup must not consume upload budget.
+        val residentHit = capStore.get(evictId(1))
+        val canAfterGet = capStore.canUpload()
+        capStore.record(evictId(2), 22, 300)
+        val canAfter2 = capStore.canUpload()
+        capStore.beginFrame()
+        val canAfterBeginFrame = capStore.canUpload()
+        capStore.record(evictId(3), 33, 200)
+        capStore.record(evictId(4), 44, 200)
+        val canAtCapAgain = capStore.canUpload()
+        capStore.clear()
+        val canAfterClear = capStore.canUpload()
+        check("eviction: per-frame upload cap throttles at default 2 and resets on beginFrame/clear",
+            TextureEviction.DEFAULT_MAX_UPLOADS_PER_FRAME == 2 &&
+                canBefore && underBudgetFast.isEmpty() && capDeleted.isEmpty() &&
+                canAfter1 && residentHit == 11 && canAfterGet &&
+                !canAfter2 && canAfterBeginFrame && !canAtCapAgain && canAfterClear)
         check("eviction: Filament spec budget matches the bridge budget",
             FilamentTextureEvictionSpec.BUDGET_BYTES == TextureEviction.DEFAULT_BUDGET_BYTES)
 
