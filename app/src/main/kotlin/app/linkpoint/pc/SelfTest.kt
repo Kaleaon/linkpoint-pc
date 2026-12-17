@@ -10500,6 +10500,32 @@ object SelfTest {
             PcMeshUploadEncoder.parseModel(bomCollada, "bom.dae")
                 .let { it.submeshes.size == 1 && it.totalTriangles == 1 })
 
+        val polylistQuadCollada = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+              <asset><up_axis>Y_UP</up_axis></asset>
+              <library_geometries><geometry id="quad" name="Quad"><mesh>
+                <source id="pos">
+                  <float_array id="pos-arr" count="12">0 0 0 1 0 0 1 1 0 0 1 0</float_array>
+                  <technique_common><accessor source="#pos-arr" count="4" stride="3"/></technique_common>
+                </source>
+                <vertices id="verts"><input semantic="POSITION" source="#pos"/></vertices>
+                <polylist count="1">
+                  <input semantic="VERTEX" source="#verts" offset="0"/>
+                  <vcount>4</vcount>
+                  <p>0 1 2 3</p>
+                </polylist>
+              </mesh></geometry></library_geometries>
+            </COLLADA>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val quadEnc = PcMeshUploadEncoder.parseCollada(polylistQuadCollada, "quad.dae")
+        val quadConv = PcColladaToGltfConverter.convert(polylistQuadCollada, "quad.dae")
+        check("xml453: polylist quad fan-triangulates to 4 verts / 2 tris through both entry points",
+            quadEnc.submeshes.size == 1 && quadEnc.totalVertices == 4 && quadEnc.totalTriangles == 2 &&
+                quadEnc.submeshes[0].indices.contentEquals(intArrayOf(0, 1, 2, 0, 2, 3)) &&
+                quadConv.submeshCount == 1 && quadConv.totalVertices == 4 && quadConv.totalTriangles == 2 &&
+                quadConv.parsedModel.submeshes[0].indices.contentEquals(intArrayOf(0, 1, 2, 0, 2, 3)))
+
         val remapXml = KeyboardRemap.serializeSections(
             KeyboardRemap(bindings = mapOf("a<&>b" to "KeyW")),
         )
@@ -25220,6 +25246,106 @@ object SelfTest {
         }.exceptionOrNull() is IllegalArgumentException
         c120("rejects: empty .dae and geometry-less .dae both throw IllegalArgumentException",
             emptyRejected && noGeomRejected)
+
+        // c120-8b: shared COLLADA geometry parser preserves intentional
+        // caller differences: (0,1,0) vs (0,0,1) degenerate normal fallbacks,
+        // <vertices> NORMAL/TEXCOORD resolution, and provided-normal normalization.
+        val degenerateTriDae = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+              <asset><up_axis>Y_UP</up_axis></asset>
+              <library_geometries><geometry id="deg" name="Degenerate"><mesh>
+                <source id="pos">
+                  <float_array id="pos-arr" count="9">0 0 0 1 0 0 2 0 0</float_array>
+                  <technique_common><accessor source="#pos-arr" count="3" stride="3"/></technique_common>
+                </source>
+                <vertices id="verts"><input semantic="POSITION" source="#pos"/></vertices>
+                <triangles count="1"><input semantic="VERTEX" source="#verts" offset="0"/><p>0 1 2</p></triangles>
+              </mesh></geometry></library_geometries>
+            </COLLADA>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val degConvNorms = PcColladaToGltfConverter.convert(
+            degenerateTriDae,
+            "deg.dae",
+            PcColladaToGltfOptions(convertToYUp = false, applyUnitScale = false),
+        ).parsedModel.submeshes[0].normals
+        val degEncNorms = PcMeshUploadEncoder.parseCollada(degenerateTriDae, "deg.dae").submeshes[0].normals
+        c120("degenerate normals: converter falls back to (0,1,0); encoder falls back to (0,0,1)",
+            degConvNorms.size == 9 && degEncNorms.size == 9 &&
+                (0 until 3).all { v ->
+                    abs(degConvNorms[v * 3] - 0f) < 1e-6f &&
+                        abs(degConvNorms[v * 3 + 1] - 1f) < 1e-6f &&
+                        abs(degConvNorms[v * 3 + 2] - 0f) < 1e-6f &&
+                        abs(degEncNorms[v * 3] - 0f) < 1e-6f &&
+                        abs(degEncNorms[v * 3 + 1] - 0f) < 1e-6f &&
+                        abs(degEncNorms[v * 3 + 2] - 1f) < 1e-6f
+                })
+
+        val vertexAttrsDae = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+              <asset><up_axis>Y_UP</up_axis></asset>
+              <library_geometries><geometry id="va" name="VertexAttrs"><mesh>
+                <source id="pos">
+                  <float_array id="pos-arr" count="9">0 0 0 1 0 0 0 1 0</float_array>
+                  <technique_common><accessor source="#pos-arr" count="3" stride="3"/></technique_common>
+                </source>
+                <source id="norm">
+                  <float_array id="norm-arr" count="9">0 3 0 0 3 0 0 3 0</float_array>
+                  <technique_common><accessor source="#norm-arr" count="3" stride="3"/></technique_common>
+                </source>
+                <source id="uv">
+                  <float_array id="uv-arr" count="6">0.1 0.2 0.3 0.4 0.5 0.6</float_array>
+                  <technique_common><accessor source="#uv-arr" count="3" stride="2"/></technique_common>
+                </source>
+                <vertices id="verts">
+                  <input semantic="POSITION" source="#pos"/>
+                  <input semantic="NORMAL" source="#norm"/>
+                  <input semantic="TEXCOORD" source="#uv"/>
+                </vertices>
+                <triangles count="1"><input semantic="VERTEX" source="#verts" offset="0"/><p>0 1 2</p></triangles>
+              </mesh></geometry></library_geometries>
+            </COLLADA>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val vaConvSm = PcColladaToGltfConverter.convert(
+            vertexAttrsDae,
+            "va.dae",
+            PcColladaToGltfOptions(convertToYUp = false, applyUnitScale = false),
+        ).parsedModel.submeshes[0]
+        val vaEncSm = PcMeshUploadEncoder.parseCollada(vertexAttrsDae, "va.dae").submeshes[0]
+        val directUnnormDae = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+              <asset><up_axis>Y_UP</up_axis></asset>
+              <library_geometries><geometry id="dn" name="DirectNorm"><mesh>
+                <source id="pos">
+                  <float_array id="pos-arr" count="9">0 0 0 1 0 0 0 1 0</float_array>
+                  <technique_common><accessor source="#pos-arr" count="3" stride="3"/></technique_common>
+                </source>
+                <source id="norm">
+                  <float_array id="norm-arr" count="3">0 0 4</float_array>
+                  <technique_common><accessor source="#norm-arr" count="1" stride="3"/></technique_common>
+                </source>
+                <vertices id="verts"><input semantic="POSITION" source="#pos"/></vertices>
+                <triangles count="1">
+                  <input semantic="VERTEX" source="#verts" offset="0"/>
+                  <input semantic="NORMAL" source="#norm" offset="1"/>
+                  <p>0 0 1 0 2 0</p>
+                </triangles>
+              </mesh></geometry></library_geometries>
+            </COLLADA>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val dnConvSm = PcColladaToGltfConverter.convert(
+            directUnnormDae,
+            "dn.dae",
+            PcColladaToGltfOptions(convertToYUp = false, applyUnitScale = false),
+        ).parsedModel.submeshes[0]
+        val dnEncSm = PcMeshUploadEncoder.parseCollada(directUnnormDae, "dn.dae").submeshes[0]
+        c120("vertex attrs & normal normalization: converter resolves <vertices> NORMAL/TEXCOORD and normalizes; encoder ignores them and keeps raw provided normals",
+            abs(vaConvSm.normals[1] - 1f) < 1e-6f && abs(vaConvSm.normals[2] - 0f) < 1e-6f &&
+                abs(vaConvSm.uvs[0] - 0.1f) < 1e-6f && abs(vaConvSm.uvs[5] - 0.6f) < 1e-6f &&
+                abs(vaEncSm.normals[2] - 1f) < 1e-6f && vaEncSm.uvs.all { it == 0f } &&
+                abs(dnConvSm.normals[2] - 1f) < 1e-6f && abs(dnEncSm.normals[2] - 4f) < 1e-6f)
 
         // c120-9: mip target dimensions (trunk TextureFetcher constants via
         // selectTargetMipDimension: avatar 128 ≤28 m / 64 beyond; world
