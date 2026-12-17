@@ -840,8 +840,8 @@ def check_localization(root: Path) -> tuple[list[str], str]:
                 f"localization: WinUI coverage is {coverage * 100:.1f}% "
                 f"({localized_calls}/{total_sites}), below {MIN_LOCALIZATION_COVERAGE * 100:.0f}% floor"
             )
-            for loc, literal in hardcoded_literals:
-                problems.append(f"localization: unlocalized UI literal in {loc}: {literal!r}")
+        for loc, literal in hardcoded_literals:
+            problems.append(f"localization: unlocalized UI literal in {loc}: {literal!r}")
 
     return (
         problems,

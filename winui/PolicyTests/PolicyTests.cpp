@@ -43,6 +43,10 @@
 #include "../LinkpointWinUI/WaterMaterialDriverPolicy.h"
 #include "../LinkpointWinUI/WearableResolutionPolicy.h"
 #include "../LinkpointWinUI/WeatherPrecipMaterialPolicy.h"
+#include "../LinkpointWinUI/FilamentViewportHost.h"
+#include "../LinkpointWinUI/NativeBaseBridge.h"
+#include "../LinkpointWinUI/SessionShellController.h"
+#include "../LinkpointWinUI/StateMigrationStore.h"
 #include "../LinkpointWinUI/XmlXxePolicy.h"
 
 namespace {
@@ -164,6 +168,16 @@ int main() {
                             linkpoint::weather_precip_material::runWeatherPrecipMaterialPolicySelfTest());
     stats.recordResultSuite("XmlXxePolicy.h",
                             linkpoint::xml_xxe::xmlXxeSelfTest());
+
+    // 4 Stage 1 & Stage 2 WinUI shell integration self-test suites.
+    stats.recordIntSuite("NativeBaseBridge.h",
+                         linkpoint::native_bridge::runNativeBaseBridgeSelfTest());
+    stats.recordIntSuite("StateMigrationStore.h",
+                         linkpoint::state_migration::runStateMigrationStoreSelfTest());
+    stats.recordIntSuite("SessionShellController.h",
+                         linkpoint::shell::runSessionShellControllerSelfTest());
+    stats.recordIntSuite("FilamentViewportHost.h",
+                         linkpoint::viewport::runFilamentViewportHostSelfTest());
 
     std::printf("\nWinUI PolicyTests: %d suites run, %d result-suite checks, %d failures.\n",
                 stats.suites, stats.totalChecks, stats.totalFailures);
