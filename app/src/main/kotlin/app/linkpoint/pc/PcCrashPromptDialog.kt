@@ -66,8 +66,23 @@ object PcCrashPromptDialog {
     const val COLLECTOR_NOT_DEPLOYED_LINE =
         "collector endpoint not deployed yet — report stays queued on-device"
 
+    /** Tooltip shown on the Upload button when no custom collector endpoint is configured. */
+    const val UPLOAD_DISABLED_TOOLTIP =
+        "Collector endpoint is not deployed yet — configure a custom Reports endpoint in Settings to enable Upload."
+
     /** The repo a Windows crash is filed against (V18 guards it — never the Android repo). */
     const val GITHUB_REPO_LABEL = "Kaleaon/linkpoint-pc"
+
+    /** True when a custom collector endpoint is configured and Upload should be enabled. */
+    fun isCollectorUploadEnabled(config: AppConfig): Boolean =
+        config.bugReportEndpoint.isNotBlank()
+
+    /** Enable or disable [uploadButton] with a tooltip based on [config.bugReportEndpoint]. */
+    internal fun configureUploadButton(uploadButton: JButton, config: AppConfig) {
+        val enabled = isCollectorUploadEnabled(config)
+        uploadButton.isEnabled = enabled
+        uploadButton.toolTipText = if (enabled) null else UPLOAD_DISABLED_TOOLTIP
+    }
 
     private const val MIN_BUTTON_HEIGHT = 44
     private const val NOTES_MAX_CHARS = 2_000
@@ -144,6 +159,7 @@ object PcCrashPromptDialog {
         val sendButton = min44(JButton("Send bug report"))
         val shareButton = min44(JButton("Share"))
         val uploadButton = min44(JButton("Upload"))
+        configureUploadButton(uploadButton, config)
         val copyButton = min44(JButton("Copy Markdown"))
         val notNowButton = min44(JButton("Not now"))
         buttons.add(sendButton)
