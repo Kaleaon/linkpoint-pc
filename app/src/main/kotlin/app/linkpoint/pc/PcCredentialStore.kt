@@ -70,9 +70,11 @@ object WindowsDpapiCipher : PcCredentialCipher {
  * Base64-encoded Windows DPAPI ciphertext blob via [AtomicFiles.writeText].
  */
 class PcCredentialStore(
-    private val file: File = DEFAULT_FILE,
+    private val explicitFile: File? = null,
     private val cipher: PcCredentialCipher = WindowsDpapiCipher,
 ) {
+    private val file: File
+        get() = explicitFile ?: DEFAULT_FILE
     sealed class LoadResult {
         class Found(val password: CharArray) : LoadResult()
         data object Missing : LoadResult()
@@ -196,7 +198,8 @@ class PcCredentialStore(
     companion object {
         private const val FILE_HEADER = "# Linkpoint PC encrypted credentials (Windows DPAPI — current user)"
 
-        val DEFAULT_FILE: File = File(System.getProperty("user.dir"), "linkpoint-pc.credentials")
+        val DEFAULT_FILE: File
+            get() = AppDataPaths.file("linkpoint-pc.credentials")
 
         val shared: PcCredentialStore = PcCredentialStore()
 
