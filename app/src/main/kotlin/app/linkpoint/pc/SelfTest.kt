@@ -10728,6 +10728,63 @@ object SelfTest {
         )
         check("xml453: AccessibilityRemap serialisation escapes via PcXmlSupport",
             remapXml.contains("<key>a&lt;&amp;&gt;b</key>") && !remapXml.contains("<key>a<"))
+
+        fun staxRejected(xml: String): Boolean = try {
+            PcXmlSupport.withSafeXmlStreamReader(xml.toByteArray(Charsets.UTF_8)) { r ->
+                while (r.hasNext()) r.next()
+            }
+            false
+        } catch (_: org.xml.sax.SAXParseException) { true }
+        check("xml453: StAX reader rejects XXE, bare DOCTYPE, and billion laughs with SAXParseException",
+            staxRejected(xxeCollada) && staxRejected("<!DOCTYPE root><root/>") && staxRejected(billionLaughs))
+        check("xml453: StAX reader streams plain XML and predefined entities", run {
+            var itemText = ""
+            PcXmlSupport.withSafeXmlStreamReader(
+                "<root><item>a &amp; b &lt;tag&gt;</item></root>".toByteArray(Charsets.UTF_8),
+            ) { r ->
+                while (r.hasNext()) {
+                    if (r.next() == javax.xml.stream.XMLStreamConstants.START_ELEMENT && r.localName == "item") {
+                        val sb = StringBuilder()
+                        while (r.hasNext()) {
+                            val ev = r.next()
+                            if (ev == javax.xml.stream.XMLStreamConstants.END_ELEMENT) break
+                            if (ev == javax.xml.stream.XMLStreamConstants.CHARACTERS) sb.append(r.text)
+                        }
+                        itemText = sb.toString()
+                    }
+                }
+            }
+            itemText == "a & b <tag>"
+        })
+        val scannedFloats = PcColladaGeometryParser.parseFloatList(" -1.5\t2.25\n3e-2 +4.0 bad 0.000125 ")
+        val scannedInts = PcColladaGeometryParser.parseIntList(" 0 -1\t42\n+7 bad 999999999999 2147483647 -2147483648 ")
+        check("xml453: primitive numeric scanners parse floats/ints without regex or boxing",
+            scannedFloats.size == 5 &&
+                abs(scannedFloats[0] - (-1.5f)) < 1e-6f &&
+                abs(scannedFloats[2] - 0.03f) < 1e-6f &&
+                abs(scannedFloats[4] - 0.000125f) < 1e-7f &&
+                scannedInts.contentEquals(intArrayOf(0, -1, 42, 7, Int.MAX_VALUE, Int.MIN_VALUE)))
+        check("xml453: lazy gltfJson formats valid pretty-printed glTF 2.0 JSON on demand",
+            quadConv.gltfJson.contains("\n") && quadConv.gltfJson.contains("\"version\": \"2.0\""))
+        val lateAssetDae = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+              <library_geometries><geometry id="tri" name="Triangle"><mesh>
+                <source id="pos">
+                  <float_array id="pos-arr" count="9">0 0 0 100 0 0 0 200 100</float_array>
+                  <technique_common><accessor source="#pos-arr" count="3" stride="3"/></technique_common>
+                </source>
+                <vertices id="verts"><input semantic="POSITION" source="#pos"/></vertices>
+                <triangles count="1"><input semantic="VERTEX" source="#verts" offset="0"/><p>0 1 2</p></triangles>
+              </mesh></geometry></library_geometries>
+              <asset><unit meter="0.01"/><up_axis>Z_UP</up_axis></asset>
+            </COLLADA>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val lateConv = PcColladaToGltfConverter.convert(lateAssetDae, "late.dae")
+        val latePos = lateConv.parsedModel.submeshes[0].positions
+        check("xml453: streaming Collada applies unit scale and Z_UP even when <asset> follows geometry",
+            lateConv.convertedToYUp && lateConv.appliedUnitScale &&
+                abs(latePos[6] - 0f) < 1e-4f && abs(latePos[7] - 1f) < 1e-4f && abs(latePos[8] - (-2f)) < 1e-4f)
     }
 
     /** The U-51 checks (mirror cycle 50) — the Asset Blacklist manager
