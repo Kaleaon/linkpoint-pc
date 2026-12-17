@@ -1,37 +1,38 @@
 package app.linkpoint.pc
 
+import app.linkpoint.base.Uuid
 import app.linkpoint.core.audio.SoundBackend
 import app.linkpoint.core.audio.SoundFetcher
-import com.jcraft.jogg.Packet
-import com.jcraft.jogg.Page
-import com.jcraft.jogg.StreamState
-import com.jcraft.jogg.SyncState
-import com.jcraft.jorbis.Block
-import com.jcraft.jorbis.Comment
-import com.jcraft.jorbis.DspState
-import com.jcraft.jorbis.Info
-import app.linkpoint.base.Uuid
-import java.util.concurrent.ConcurrentHashMap
-import javax.sound.sampled.AudioFormat
-import javax.sound.sampled.AudioSystem
-import javax.sound.sampled.DataLine
-import javax.sound.sampled.SourceDataLine
+import org.lwjgl.openal.AL
+import org.lwjgl.openal.AL10
+import org.lwjgl.openal.ALC
+import org.lwjgl.openal.ALC10
+import org.lwjgl.openal.ALC11
+import org.lwjgl.openal.ALUtil
+import org.lwjgl.stb.STBVorbis
+import org.lwjgl.system.MemoryStack
+import org.lwjgl.system.MemoryUtil
+import org.lwjgl.system.libc.LibCStdlib
+import java.nio.ByteBuffer
+import java.nio.IntBuffer
+import java.nio.ShortBuffer
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.sqrt
 
 /**
- * The app-side half of the core's sound design (Milestone 4, Phase A).
+ * Native spatial audio backend (LWJGL 3 OpenAL Soft + stb_vorbis).
  *
  * The core decides WHAT plays: [app.linkpoint.core.audio.SoundScene] listens to the session's
- * sound events and the objects' carried sounds, spatializes them with
+ * sound events and objects' carried sounds, spatializes them with
  * [app.linkpoint.core.audio.SpatialAudio] against the listener, and drives a
- * [SoundBackend] with per-channel stereo volumes. This file is that backend for
- * the JVM: it takes the Ogg Vorbis bytes the core's [SoundFetcher] downloaded,
- * decodes them with JOrbis (pure Java), and plays them through Java Sound,
- * applying the scene's left/right volumes chunk by chunk so moving sounds pan
- * and fade live. All the maths that can be checked without audio hardware
- * lives in [PcmMath] and the channel bookkeeping, and is covered by --selftest.
+ * [SoundBackend] with per-channel stereo volumes.
+ *
+ * This file provides:
+ * - [StbVorbisDecoder]: native Ogg Vorbis decoding via `STBVorbis.stb_vorbis_decode_memory`.
+ * - [OpenAlSoundBackend]: single OpenAL Soft device/context, fixed source pool (zero per-sound
+ *   JVM threads), bounded LRU OpenAL buffer cache, in-memory output device selection, and
+ *   guarded native error handling so headless or hardware-less machines degrade cleanly.
+ * - [PcmMath], [stereoGainsToAl], and [resolveOpenAlDeviceName]: pure testable math/helpers.
  */
 
 /** Interleaved stereo 16-bit PCM, always two channels (mono sources are duplicated at decode). */
@@ -44,7 +45,7 @@ fun interface VorbisDecoder {
     fun decode(ogg: ByteArray): DecodedPcm
 }
 
-/** Pure sample maths, shared by the player and the selftest. */
+/** Pure sample maths, shared by helpers and --selftest. */
 object PcmMath {
     /** Applies per-ear volumes to interleaved stereo PCM in place, hard-clipping at full scale. */
     fun applyStereoGain(pcm: ShortArray, left: Float, right: Float) {
@@ -75,7 +76,7 @@ object PcmMath {
         return sqrt(sum / pcm.size).toFloat()
     }
 
-    /** Packs interleaved 16-bit samples into little-endian bytes (Java Sound's PCM_SIGNED order). */
+    /** Packs interleaved 16-bit samples into little-endian bytes (PCM_SIGNED order). */
     fun toBytes(pcm: ShortArray, off: Int, shorts: Int, out: ByteArray) {
         var j = 0
         for (k in 0 until shorts) {
@@ -86,180 +87,352 @@ object PcmMath {
     }
 }
 
-/** JOrbis decoding: the whole clip is decoded up front (grid sounds are short; the fetcher caps them at 4 MB). */
-class JorbisDecoder : VorbisDecoder {
+/**
+ * Native Ogg Vorbis decoder backed by LWJGL's `stb_vorbis`.
+ *
+ * Always frees both the temporary input buffer (`MemoryUtil.memFree`) and the
+ * C-allocated decoded PCM buffer (`LibCStdlib.free`) in `finally` blocks.
+ */
+class StbVorbisDecoder : VorbisDecoder {
     override fun decode(ogg: ByteArray): DecodedPcm {
-        val oy = SyncState().apply { init() }
-        val page = Page()
-        val stream = StreamState()
-        val packet = Packet()
-        val info = Info().apply { init() }
-        val comment = Comment().apply { init() }
-        var inputAt = 0
-        fun feed(): Boolean {
-            if (inputAt >= ogg.size) return false
-            val n = min(8192, ogg.size - inputAt)
-            // JOrbis SyncState.buffer() does NOT return a byte array: it
-            // reserves space in the state's own buffer and returns the
-            // int OFFSET into oy.data where the caller must copy. The
-            // pre-6.0.4 code passed that Int to System.arraycopy as the
-            // destination array, so EVERY decode died with
-            // ArrayStoreException ("destination type java.lang.Integer
-            // is not an array") and no in-world sound ever played on a
-            // real PC (Joe's 2026-12-01 log, channels 1..87+). The
-            // selftest never caught it because it only ever used a fake
-            // decoder — see the real-Ogg regression check in SelfTest.
-            val offset = oy.buffer(8192)
-            System.arraycopy(ogg, inputAt, oy.data, offset, n)
-            oy.wrote(n)
-            inputAt += n
-            return true
-        }
+        check(ogg.isNotEmpty()) { "Empty Ogg Vorbis payload" }
+        val input: ByteBuffer = MemoryUtil.memAlloc(ogg.size)
+        var rawPcm: ShortBuffer? = null
         try {
-            feed()
-            check(oy.pageout(page) == 1) { "Not an Ogg stream" }
-            stream.init(page.serialno())
-            // Three header packets (identification, comments, codebooks), across as many pages as it takes.
-            var headers = 0
-            var firstPage = true
-            while (headers < 3) {
-                if (!firstPage) {
-                    var r = oy.pageout(page)
-                    while (r == 0) {
-                        check(feed()) { "Truncated Ogg headers" }
-                        r = oy.pageout(page)
-                    }
-                    check(r == 1) { "Corrupt Ogg page" }
+            input.put(ogg)
+            input.flip()
+            MemoryStack.stackPush().use { stack ->
+                val channelsBuf = stack.mallocInt(1)
+                val sampleRateBuf = stack.mallocInt(1)
+                rawPcm = STBVorbis.stb_vorbis_decode_memory(input, channelsBuf, sampleRateBuf)
+                val pcmBuf = rawPcm ?: throw IllegalStateException("stb_vorbis failed to decode Ogg Vorbis stream")
+                val channels = channelsBuf.get(0)
+                val sampleRate = sampleRateBuf.get(0)
+                check(channels > 0 && sampleRate > 0) {
+                    "Invalid Vorbis header: channels=$channels sampleRate=$sampleRate"
                 }
-                firstPage = false
-                stream.pagein(page)
-                while (headers < 3) {
-                    val r = stream.packetout(packet)
-                    if (r == 0) break
-                    if (r < 0) continue
-                    check(info.synthesis_headerin(comment, packet) >= 0) { "Not Vorbis audio" }
-                    headers++
-                }
-            }
-            val dsp = DspState()
-            check(dsp.synthesis_init(info) == 0) { "Vorbis init failed" }
-            val block = Block(dsp)
-            val channels = max(1, info.channels)
-            val out = ShortBuf()
-            val pcm = arrayOfNulls<Array<FloatArray>>(1)
-            val index = IntArray(channels)
-            var done = false
-            while (!done) {
-                var r = oy.pageout(page)
-                while (r == 0) {
-                    if (!feed()) { done = true; break }
-                    r = oy.pageout(page)
-                }
-                if (done) break
-                if (r < 0) continue
-                stream.pagein(page)
-                while (true) {
-                    val pr = stream.packetout(packet)
-                    if (pr == 0) break
-                    if (pr < 0) continue
-                    if (block.synthesis(packet) == 0) {
-                        dsp.synthesis_blockin(block)
-                        while (true) {
-                            val n = dsp.synthesis_pcmout(pcm, index)
-                            if (n <= 0) break
-                            val chans = pcm[0]!!
-                            for (i in 0 until n) {
-                                out.add(toShort(chans[0][index[0] + i]))
-                                out.add(toShort(if (channels > 1) chans[1][index[1] + i] else chans[0][index[0] + i]))
-                            }
-                            dsp.synthesis_read(n)
+                val totalShorts = pcmBuf.remaining()
+                val stereo = when (channels) {
+                    1 -> {
+                        val out = ShortArray(totalShorts * 2)
+                        var i = 0
+                        while (i < totalShorts) {
+                            val s = pcmBuf.get(i)
+                            out[i * 2] = s
+                            out[i * 2 + 1] = s
+                            i++
                         }
+                        out
+                    }
+                    2 -> {
+                        val out = ShortArray(totalShorts)
+                        pcmBuf.get(out)
+                        out
+                    }
+                    else -> {
+                        val frames = totalShorts / channels
+                        val out = ShortArray(frames * 2)
+                        var f = 0
+                        while (f < frames) {
+                            val base = f * channels
+                            out[f * 2] = pcmBuf.get(base)
+                            out[f * 2 + 1] = pcmBuf.get(base + 1)
+                            f++
+                        }
+                        out
                     }
                 }
-                if (page.eos() != 0) done = true
+                return DecodedPcm(sampleRate, stereo)
             }
-            return DecodedPcm(info.rate, out.toArray())
         } finally {
-            runCatching { stream.clear() }
-            runCatching { oy.clear() }
+            rawPcm?.let { LibCStdlib.free(it) }
+            MemoryUtil.memFree(input)
         }
-    }
-
-    private fun toShort(v: Float): Short {
-        val s = (v.coerceIn(-1f, 1f) * 32767f).toInt()
-        return s.toShort()
-    }
-
-    private class ShortBuf {
-        private var a = ShortArray(1 shl 15)
-        private var n = 0
-        fun add(v: Short) {
-            if (n == a.size) a = a.copyOf(a.size * 2)
-            a[n++] = v
-        }
-        fun toArray(): ShortArray = a.copyOf(n)
     }
 }
 
-/** One open output line, abstracted so --selftest can run without audio hardware. */
-interface PcmLine {
-    fun write(bytes: ByteArray, off: Int, len: Int): Int
-    fun drain()
-    fun stop()
-    fun close()
+/** OpenAL source gain and listener-relative unit-semicircle position derived from stereo gains. */
+data class AlGainPan(val gain: Float, val pan: Float, val posX: Float, val posZ: Float)
+
+/**
+ * Maps `SoundScene` per-ear volumes `(left, right)` in `0..1` to an OpenAL source
+ * gain and listener-relative `(x, 0, z)` position on the front unit semicircle.
+ *
+ * - `left == right == g` -> `gain = g`, `pan = 0`, position `(0, 0, -1)` (center).
+ * - `left = g, right = 0` -> `gain = g`, `pan = -1`, position `(-1, 0, 0)` (hard left).
+ * - `left = 0, right = g` -> `gain = g`, `pan = +1`, position `(+1, 0, 0)` (hard right).
+ */
+internal fun stereoGainsToAl(left: Float, right: Float): AlGainPan {
+    val l = left.coerceIn(0f, 1f)
+    val r = right.coerceIn(0f, 1f)
+    val gain = max(l, r)
+    val sum = l + r
+    val pan = if (sum > 1e-6f) ((r - l) / sum).coerceIn(-1f, 1f) else 0f
+    val posZ = -sqrt(max(0f, 1f - pan * pan))
+    return AlGainPan(gain = gain, pan = pan, posX = pan, posZ = posZ)
 }
 
-fun interface LineFactory {
-    fun create(format: AudioFormat, outputDevice: String?): PcmLine
-}
+/** Result of resolving a user-selected output device name against OpenAL Soft's device list. */
+data class DeviceResolution(val resolvedName: String?, val fallbackUsed: Boolean)
 
-/** Real lines via Java Sound, honouring a chosen output device by mixer name. */
-class JavaSoundLineFactory : LineFactory {
-    override fun create(format: AudioFormat, outputDevice: String?): PcmLine {
-        val named = outputDevice?.takeIf { it.isNotBlank() }
-        val line = if (named != null) {
-            val mixerInfo = AudioSystem.getMixerInfo().firstOrNull { it.name == named }
-                ?: throw IllegalStateException("Output device not found: $named")
-            AudioSystem.getMixer(mixerInfo).getLine(DataLine.Info(SourceDataLine::class.java, format)) as SourceDataLine
-        } else {
-            AudioSystem.getSourceDataLine(format)
-        }
-        line.open(format, 16_384)
-        line.start()
-        return object : PcmLine {
-            override fun write(bytes: ByteArray, off: Int, len: Int): Int = line.write(bytes, off, len)
-            override fun drain() = line.drain()
-            override fun stop() { runCatching { line.stop(); line.flush() } }
-            override fun close() { runCatching { line.close() } }
-        }
+/**
+ * Resolves a saved output device name (typically a Java Sound mixer name from `VoicePanel`)
+ * against the device names returned by `ALC11.ALC_ALL_DEVICES_SPECIFIER`.
+ *
+ * Matches in order:
+ * 1. Blank/null -> system default (`null`, no fallback warning).
+ * 2. Exact match (case-sensitive, then case-insensitive).
+ * 3. OpenAL Soft WASAPI/Pulse prefix match (`"OpenAL Soft on <requested>"`, case-insensitive).
+ * 4. Fallback to system default (`null`, `fallbackUsed = true`) so callers can emit a diagnostic log.
+ */
+internal fun resolveOpenAlDeviceName(requested: String?, availableDevices: List<String>): DeviceResolution {
+    val trimmed = requested?.trim()
+    if (trimmed.isNullOrEmpty()) return DeviceResolution(null, fallbackUsed = false)
+    availableDevices.firstOrNull { it == trimmed }?.let { return DeviceResolution(it, fallbackUsed = false) }
+    availableDevices.firstOrNull { it.equals(trimmed, ignoreCase = true) }?.let {
+        return DeviceResolution(it, fallbackUsed = false)
     }
+    val openAlPrefixed = "OpenAL Soft on $trimmed"
+    availableDevices.firstOrNull { it.equals(openAlPrefixed, ignoreCase = true) }?.let {
+        return DeviceResolution(it, fallbackUsed = false)
+    }
+    return DeviceResolution(null, fallbackUsed = true)
 }
 
 /**
- * [SoundBackend] over Java Sound. Each channel gets a daemon player thread that
- * streams its clip in ~100 ms chunks, re-applying the channel's current volumes
- * per chunk; looped channels wrap, one-shots report back through [onFinished]
- * (wire it to `SoundScene.onChannelFinished`). Playback failures (no audio
- * hardware, undecodable clip) end the channel quietly and report it finished,
- * so the scene never wedges on a channel that cannot play.
+ * Low-level OpenAL Soft operations seam so `--selftest` can exercise [OpenAlSoundBackend]
+ * (buffer LRU cache, source pooling, gain/pan updates, device switching, error handling)
+ * deterministically without audio hardware.
  */
-class JavaSoundBackend(
-    private val fetcher: SoundFetcher,
-    private val decoder: VorbisDecoder = JorbisDecoder(),
-    private val lineFactory: LineFactory = JavaSoundLineFactory(),
-    private val outputDevice: () -> String? = { null },
-) : SoundBackend {
-    var onFinished: (Int) -> Unit = {}
+interface OpenAlApi {
+    fun enumerateOutputDevices(): List<String>
+    fun openDevice(deviceName: String?): Long
+    fun createContext(device: Long): Long
+    fun makeContextCurrent(device: Long, context: Long): Boolean
+    fun destroyContext(context: Long)
+    fun closeDevice(device: Long)
+    fun genBuffer(): Int
+    fun deleteBuffer(buffer: Int)
+    fun bufferDataFromStereoPcm(buffer: Int, stereoSamples: ShortArray, sampleRate: Int)
+    fun genSource(): Int
+    fun deleteSource(source: Int)
+    fun configureSource(source: Int, buffer: Int, loop: Boolean, gain: Float, posX: Float, posZ: Float)
+    fun updateSourceGainPan(source: Int, gain: Float, posX: Float, posZ: Float)
+    fun playSource(source: Int)
+    fun stopSource(source: Int)
+    fun detachBuffer(source: Int)
+    fun isSourcePlaying(source: Int): Boolean
+}
 
-    private class Chan(val id: Int) {
-        @Volatile var left = 0f
-        @Volatile var right = 0f
-        @Volatile var stopped = false
-        @Volatile var line: PcmLine? = null
+/** Real OpenAL Soft implementation backed by LWJGL 3.3.6 `lwjgl-openal`. */
+class LwjglOpenAlApi : OpenAlApi {
+    override fun enumerateOutputDevices(): List<String> {
+        val list = if (ALC10.alcIsExtensionPresent(0L, "ALC_ENUMERATE_ALL_EXT")) {
+            ALUtil.getStringList(0L, ALC11.ALC_ALL_DEVICES_SPECIFIER)
+        } else {
+            ALUtil.getStringList(0L, ALC10.ALC_DEVICE_SPECIFIER)
+        }
+        return list ?: emptyList()
     }
 
-    private val channels = ConcurrentHashMap<Int, Chan>()
-    val activeCount: Int get() = channels.size
+    override fun openDevice(deviceName: String?): Long =
+        if (deviceName == null) ALC10.alcOpenDevice(null as ByteBuffer?)
+        else ALC10.alcOpenDevice(deviceName)
+
+    override fun createContext(device: Long): Long =
+        ALC10.alcCreateContext(device, null as IntBuffer?)
+
+    override fun makeContextCurrent(device: Long, context: Long): Boolean {
+        if (!ALC10.alcMakeContextCurrent(context)) return false
+        val deviceCaps = ALC.createCapabilities(device)
+        AL.createCapabilities(deviceCaps)
+        return true
+    }
+
+    override fun destroyContext(context: Long) {
+        ALC10.alcMakeContextCurrent(0L)
+        ALC10.alcDestroyContext(context)
+    }
+
+    override fun closeDevice(device: Long) {
+        ALC10.alcCloseDevice(device)
+    }
+
+    override fun genBuffer(): Int = AL10.alGenBuffers()
+
+    override fun deleteBuffer(buffer: Int) {
+        AL10.alDeleteBuffers(buffer)
+    }
+
+    override fun bufferDataFromStereoPcm(buffer: Int, stereoSamples: ShortArray, sampleRate: Int) {
+        // OpenAL Soft only applies 3D/stereo source positioning (AL_POSITION) to MONO buffers.
+        // Downmix interleaved stereo directly into a native ShortBuffer so zero extra JVM arrays
+        // are allocated, upload as AL_FORMAT_MONO16, and free the native buffer in finally.
+        val frames = stereoSamples.size / 2
+        val nativePcm = MemoryUtil.memAllocShort(frames)
+        try {
+            var f = 0
+            while (f < frames) {
+                val l = stereoSamples[f * 2].toInt()
+                val r = stereoSamples[f * 2 + 1].toInt()
+                nativePcm.put(f, ((l + r) shr 1).toShort())
+                f++
+            }
+            nativePcm.position(0)
+            nativePcm.limit(frames)
+            AL10.alBufferData(buffer, AL10.AL_FORMAT_MONO16, nativePcm, sampleRate)
+        } finally {
+            MemoryUtil.memFree(nativePcm)
+        }
+    }
+
+    override fun genSource(): Int = AL10.alGenSources()
+
+    override fun deleteSource(source: Int) {
+        AL10.alDeleteSources(source)
+    }
+
+    override fun configureSource(source: Int, buffer: Int, loop: Boolean, gain: Float, posX: Float, posZ: Float) {
+        AL10.alSourcei(source, AL10.AL_BUFFER, buffer)
+        AL10.alSourcei(source, AL10.AL_LOOPING, if (loop) AL10.AL_TRUE else AL10.AL_FALSE)
+        AL10.alSourcei(source, AL10.AL_SOURCE_RELATIVE, AL10.AL_TRUE)
+        AL10.alSourcef(source, AL10.AL_ROLLOFF_FACTOR, 0f)
+        AL10.alSourcef(source, AL10.AL_GAIN, gain)
+        AL10.alSource3f(source, AL10.AL_POSITION, posX, 0f, posZ)
+    }
+
+    override fun updateSourceGainPan(source: Int, gain: Float, posX: Float, posZ: Float) {
+        AL10.alSourcef(source, AL10.AL_GAIN, gain)
+        AL10.alSource3f(source, AL10.AL_POSITION, posX, 0f, posZ)
+    }
+
+    override fun playSource(source: Int) {
+        AL10.alSourcePlay(source)
+    }
+
+    override fun stopSource(source: Int) {
+        AL10.alSourceStop(source)
+    }
+
+    override fun detachBuffer(source: Int) {
+        AL10.alSourcei(source, AL10.AL_BUFFER, 0)
+    }
+
+    override fun isSourcePlaying(source: Int): Boolean =
+        AL10.alGetSourcei(source, AL10.AL_SOURCE_STATE) == AL10.AL_PLAYING
+}
+
+/**
+ * [SoundBackend] over a single native OpenAL Soft device/context and fixed source pool.
+ *
+ * Key properties:
+ * - Lazy initialization on first [play] (never blocks app startup or login).
+ * - Fixed pool of OpenAL source handles (zero per-sound OS threads, zero `SourceDataLine`s).
+ * - Bounded LRU cache of decoded OpenAL PCM buffers keyed by `soundId`, with reference-counted
+ *   deterministic `alDeleteBuffers` on eviction.
+ * - Zero disk config reads on [play]; output device is kept in memory and updated via
+ *   [setOutputDevice], reopening the OpenAL device only when the device choice changes.
+ * - Single shared daemon reaper thread (created lazily on first one-shot play, parked when idle)
+ *   notifies [onFinished] outside the internal lock so `SoundScene` never deadlocks or wedges.
+ * - Native load and hardware errors (`UnsatisfiedLinkError`, `NoClassDefFoundError`,
+ *   `ExceptionInInitializerError`, device failures) log once and degrade cleanly.
+ */
+class OpenAlSoundBackend(
+    private val fetcher: SoundFetcher,
+    private val decoder: VorbisDecoder = StbVorbisDecoder(),
+    private val al: OpenAlApi = LwjglOpenAlApi(),
+    initialOutputDevice: String? = null,
+    private val maxCacheBytes: Long = DEFAULT_CACHE_BUDGET_BYTES,
+    private val sourcePoolSize: Int = DEFAULT_SOURCE_POOL_SIZE,
+    private val pollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS,
+) : SoundBackend {
+
+    companion object {
+        const val DEFAULT_CACHE_BUDGET_BYTES: Long = 48L * 1024L * 1024L // 48 MiB
+        const val DEFAULT_SOURCE_POOL_SIZE: Int = 32
+        const val DEFAULT_POLL_INTERVAL_MS: Long = 25L
+    }
+
+    var onFinished: (Int) -> Unit = {}
+
+    private class CachedBuffer(
+        val handle: Int,
+        val byteSize: Long,
+        val sampleRate: Int,
+        val frames: Int,
+    )
+
+    private class ActiveChannel(
+        val channelId: Int,
+        val source: Int,
+        val bufferHandle: Int,
+        val loop: Boolean,
+    )
+
+    private val lock = Object()
+    private var deviceHandle: Long = 0L
+    private var contextHandle: Long = 0L
+    private var initialized: Boolean = false
+    private var unavailable: Boolean = false
+    private var failureLogged: Boolean = false
+    private var shutDown: Boolean = false
+
+    private var desiredOutputDevice: String? = initialOutputDevice?.trim()?.takeIf { it.isNotEmpty() }
+
+    private val freeSources = ArrayDeque<Int>(sourcePoolSize)
+    private val allSources = ArrayList<Int>(sourcePoolSize)
+    private val activeSlots = arrayOfNulls<ActiveChannel>(max(1, sourcePoolSize))
+    private var activeChannelCount: Int = 0
+    private var oneShotActiveCount: Int = 0
+
+    // Access-order LRU cache of uploaded OpenAL buffers keyed by soundId.
+    private val bufferCache = LinkedHashMap<Uuid, CachedBuffer>(32, 0.75f, true)
+    private var cacheBytes: Long = 0L
+    private val bufferRefCount = HashMap<Int, Int>(32)
+    private val evictedPendingDelete = HashSet<Int>()
+
+    // Reusable scratch array for zero-allocation completion polling.
+    private val finishedScratch = IntArray(max(16, sourcePoolSize))
+
+    private var pollerThread: Thread? = null
+    private var pollerRunning: Boolean = false
+
+    val activeCount: Int
+        get() = synchronized(lock) { activeChannelCount }
+
+    private fun findActiveSlotLocked(channel: Int): Int {
+        var i = 0
+        val n = activeSlots.size
+        while (i < n) {
+            val slot = activeSlots[i]
+            if (slot != null && slot.channelId == channel) return i
+            i++
+        }
+        return -1
+    }
+
+    private fun putActiveChannelLocked(active: ActiveChannel): Boolean {
+        var i = 0
+        val n = activeSlots.size
+        while (i < n) {
+            if (activeSlots[i] == null) {
+                activeSlots[i] = active
+                activeChannelCount++
+                return true
+            }
+            i++
+        }
+        return false
+    }
+
+    val cachedBufferCount: Int
+        get() = synchronized(lock) { bufferCache.size }
+
+    val cachedBytes: Long
+        get() = synchronized(lock) { cacheBytes }
+
+    val currentOutputDevice: String?
+        get() = synchronized(lock) { desiredOutputDevice }
 
     override fun play(channel: Int, soundId: Uuid, loop: Boolean, left: Float, right: Float) {
         val sound = fetcher.peek(soundId)
@@ -267,93 +440,433 @@ class JavaSoundBackend(
             onFinished(channel)
             return
         }
-        stop(channel)
-        val ch = Chan(channel)
-        ch.left = left
-        ch.right = right
-        channels[channel] = ch
-        val t = Thread({ runChannel(ch, sound.bytes, loop) }, "linkpoint-sound-$channel")
-        t.isDaemon = true
-        t.start()
+
+        var notifyFinishedImmediate = false
+        var polledFinishedCount = 0
+        var polledFinishedCopy: IntArray? = null
+
+        synchronized(lock) {
+            if (shutDown) {
+                notifyFinishedImmediate = true
+                return@synchronized
+            }
+            if (!ensureInitializedLocked()) {
+                notifyFinishedImmediate = true
+                return@synchronized
+            }
+
+            // Reclaim any naturally completed one-shots before allocating a source.
+            polledFinishedCount = pollFinishedLocked()
+            if (polledFinishedCount > 0) {
+                polledFinishedCopy = finishedScratch.copyOf(polledFinishedCount)
+            }
+
+            // Replace any existing playback on the same channel ID.
+            stopChannelLocked(channel)
+
+            val cached = getOrUploadBufferLocked(soundId, sound.bytes)
+            if (cached == null || cached.frames <= 0) {
+                notifyFinishedImmediate = true
+                return@synchronized
+            }
+
+            val source = if (freeSources.isNotEmpty()) freeSources.removeFirst() else -1
+            if (source < 0) {
+                notifyFinishedImmediate = true
+                return@synchronized
+            }
+
+            try {
+                val l = left.coerceIn(0f, 1f)
+                val r = right.coerceIn(0f, 1f)
+                val gain = max(l, r)
+                val sum = l + r
+                val pan = if (sum > 1e-6f) ((r - l) / sum).coerceIn(-1f, 1f) else 0f
+                val posZ = -sqrt(max(0f, 1f - pan * pan))
+
+                al.configureSource(source, cached.handle, loop, gain, pan, posZ)
+                al.playSource(source)
+
+                incrementBufferRefLocked(cached.handle)
+                putActiveChannelLocked(ActiveChannel(channel, source, cached.handle, loop))
+                if (!loop) {
+                    oneShotActiveCount++
+                    ensurePollerStartedLocked()
+                    lock.notifyAll()
+                }
+            } catch (t: Throwable) {
+                freeSources.addLast(source)
+                handleNativeFailureLocked("play failed on channel $channel", t)
+                notifyFinishedImmediate = true
+            }
+        }
+
+        polledFinishedCopy?.let { arr ->
+            for (i in 0 until polledFinishedCount) onFinished(arr[i])
+        }
+        if (notifyFinishedImmediate) {
+            onFinished(channel)
+        }
     }
 
     override fun setVolume(channel: Int, left: Float, right: Float) {
-        channels[channel]?.let { it.left = left; it.right = right }
+        synchronized(lock) {
+            if (!initialized || unavailable || shutDown) return
+            val slotIdx = findActiveSlotLocked(channel)
+            if (slotIdx < 0) return
+            val active = activeSlots[slotIdx] ?: return
+            val l = left.coerceIn(0f, 1f)
+            val r = right.coerceIn(0f, 1f)
+            val gain = max(l, r)
+            val sum = l + r
+            val pan = if (sum > 1e-6f) ((r - l) / sum).coerceIn(-1f, 1f) else 0f
+            val posZ = -sqrt(max(0f, 1f - pan * pan))
+            try {
+                al.updateSourceGainPan(active.source, gain, pan, posZ)
+            } catch (t: Throwable) {
+                handleNativeFailureLocked("setVolume failed on channel $channel", t)
+            }
+        }
     }
 
     override fun stop(channel: Int) {
-        val ch = channels.remove(channel) ?: return
-        ch.stopped = true
-        ch.line?.stop()
-        ch.line?.close()
+        synchronized(lock) {
+            stopChannelLocked(channel)
+        }
     }
 
-    fun shutdown() {
-        for (id in channels.keys.toList()) stop(id)
-    }
-
-    private fun runChannel(ch: Chan, ogg: ByteArray, loop: Boolean) {
-        var finishedNaturally = false
-        try {
-            val pcm = decoder.decode(ogg)
-            if (pcm.frames == 0) {
-                finishedNaturally = true
-                return
+    /**
+     * Updates the in-memory target output device (called when `VoicePanel` saves device settings).
+     * Reopens the OpenAL device only when the device choice actually changes.
+     */
+    fun setOutputDevice(deviceName: String?) {
+        val normalized = deviceName?.trim()?.takeIf { it.isNotEmpty() }
+        var interruptedChannels: IntArray? = null
+        synchronized(lock) {
+            if (normalized == desiredOutputDevice) return
+            desiredOutputDevice = normalized
+            if (shutDown) return
+            // Allow retrying on the newly chosen device if a previous device failed.
+            if (unavailable) {
+                unavailable = false
+                failureLogged = false
             }
-            val format = AudioFormat(pcm.sampleRate.toFloat(), 16, 2, true, false)
-            val line = lineFactory.create(format, outputDevice())
-            ch.line = line
-            val chunkFrames = max(256, pcm.sampleRate / 10)
-            val chunk = ShortArray(chunkFrames * 2)
-            val bytes = ByteArray(chunkFrames * 4)
-            var frame = 0
-            while (!ch.stopped) {
-                var filled = 0
-                while (filled < chunkFrames) {
-                    val srcFrame = frame + filled
-                    if (srcFrame >= pcm.frames) {
-                        if (!loop) break
-                        val wrapped = srcFrame % pcm.frames
-                        chunk[filled * 2] = pcm.samples[wrapped * 2]
-                        chunk[filled * 2 + 1] = pcm.samples[wrapped * 2 + 1]
-                    } else {
-                        chunk[filled * 2] = pcm.samples[srcFrame * 2]
-                        chunk[filled * 2 + 1] = pcm.samples[srcFrame * 2 + 1]
+            if (initialized) {
+                if (activeChannelCount > 0) {
+                    val arr = IntArray(activeChannelCount)
+                    var outIdx = 0
+                    for (slot in activeSlots) {
+                        if (slot != null && outIdx < arr.size) arr[outIdx++] = slot.channelId
                     }
-                    filled++
+                    interruptedChannels = arr
                 }
-                if (filled == 0) {
-                    finishedNaturally = true
-                    break
-                }
-                val seg = chunk.copyOf(filled * 2)
-                PcmMath.applyStereoGain(seg, ch.left, ch.right)
-                PcmMath.toBytes(seg, 0, filled * 2, bytes)
-                var off = 0
-                val total = filled * 4
-                while (off < total && !ch.stopped) {
-                    val w = line.write(bytes, off, total - off)
-                    if (w <= 0) break
-                    off += w
-                }
-                frame += filled
-                if (!loop && frame >= pcm.frames) {
-                    finishedNaturally = true
-                    break
+                teardownDeviceLocked()
+                ensureInitializedLocked()
+            }
+        }
+        interruptedChannels?.forEach { ch -> onFinished(ch) }
+    }
+
+    /** Polls active one-shot sources and notifies [onFinished] for any that have completed. */
+    fun pollFinished() {
+        var count = 0
+        var copy: IntArray? = null
+        synchronized(lock) {
+            if (!initialized || unavailable || oneShotActiveCount == 0) return
+            count = pollFinishedLocked()
+            if (count > 0) {
+                copy = finishedScratch.copyOf(count)
+            }
+        }
+        copy?.let { arr ->
+            for (i in 0 until count) onFinished(arr[i])
+        }
+    }
+
+    /** Stops all active sources, deletes all cached buffers, and destroys the OpenAL context/device. */
+    fun shutdown() {
+        val threadToJoin: Thread?
+        synchronized(lock) {
+            shutDown = true
+            pollerRunning = false
+            threadToJoin = pollerThread
+            pollerThread = null
+            teardownDeviceLocked()
+            lock.notifyAll()
+        }
+        if (threadToJoin != null && threadToJoin !== Thread.currentThread()) {
+            runCatching { threadToJoin.join(500) }
+        }
+    }
+
+    private fun ensureInitializedLocked(): Boolean {
+        if (initialized) return true
+        if (unavailable || shutDown) return false
+        var dev = 0L
+        var ctx = 0L
+        try {
+            val available = runCatching { al.enumerateOutputDevices() }.getOrElse { emptyList() }
+            val resolution = resolveOpenAlDeviceName(desiredOutputDevice, available)
+            if (resolution.fallbackUsed) {
+                AppLog.info(
+                    "sound: OpenAL device '${desiredOutputDevice}' not found in $available; falling back to system default",
+                )
+            }
+            dev = al.openDevice(resolution.resolvedName)
+            if (dev == 0L && resolution.resolvedName != null) {
+                AppLog.info(
+                    "sound: failed to open OpenAL device '${resolution.resolvedName}'; retrying system default",
+                )
+                dev = al.openDevice(null)
+            }
+            if (dev == 0L) {
+                throw IllegalStateException("alcOpenDevice returned NULL (no audio output device available)")
+            }
+            ctx = al.createContext(dev)
+            if (ctx == 0L) {
+                throw IllegalStateException("alcCreateContext returned NULL")
+            }
+            if (!al.makeContextCurrent(dev, ctx)) {
+                throw IllegalStateException("alcMakeContextCurrent returned false")
+            }
+
+            allSources.clear()
+            freeSources.clear()
+            for (i in 0 until sourcePoolSize) {
+                val src = al.genSource()
+                if (src != 0) {
+                    allSources.add(src)
+                    freeSources.addLast(src)
                 }
             }
-            if (finishedNaturally && !ch.stopped) runCatching { line.drain() }
-        } catch (e: Exception) {
-            // Undecodable clip, missing output device, no audio
-            // hardware: end the channel, never wedge the scene — but
-            // log it. This used to be completely silent, so "no sound"
-            // reports carried no evidence at all.
-            AppLog.error("sound: playback failed on channel ${ch.id}", e)
-            finishedNaturally = true
-        } finally {
-            ch.line?.close()
-            channels.remove(ch.id, ch)
-            if (finishedNaturally && !ch.stopped) onFinished(ch.id)
+            if (allSources.isEmpty()) {
+                throw IllegalStateException("alGenSources returned no valid sources")
+            }
+
+            deviceHandle = dev
+            contextHandle = ctx
+            initialized = true
+            return true
+        } catch (t: Throwable) {
+            if (ctx != 0L) runCatching { al.destroyContext(ctx) }
+            if (dev != 0L) runCatching { al.closeDevice(dev) }
+            handleNativeFailureLocked("OpenAL initialization failed", t)
+            return false
+        }
+    }
+
+    private fun getOrUploadBufferLocked(soundId: Uuid, ogg: ByteArray): CachedBuffer? {
+        bufferCache[soundId]?.let { return it }
+        val pcm = try {
+            decoder.decode(ogg)
+        } catch (t: Throwable) {
+            if (isNativeLinkError(t)) {
+                handleNativeFailureLocked("stb_vorbis native decode unavailable", t)
+            } else {
+                AppLog.error("sound: Vorbis decode failed for $soundId", t)
+            }
+            return null
+        }
+        if (pcm.frames <= 0) return null
+
+        return try {
+            val handle = al.genBuffer()
+            if (handle == 0) {
+                AppLog.error("sound: alGenBuffers returned 0 for $soundId", IllegalStateException("alGenBuffers returned 0"))
+                return null
+            }
+            al.bufferDataFromStereoPcm(handle, pcm.samples, pcm.sampleRate)
+            val byteSize = pcm.frames.toLong() * 2L // 16-bit mono PCM in native OpenAL memory
+            val entry = CachedBuffer(handle, byteSize, pcm.sampleRate, pcm.frames)
+            bufferCache[soundId] = entry
+            cacheBytes += byteSize
+            evictBuffersLocked(protectKey = soundId)
+            entry
+        } catch (t: Throwable) {
+            handleNativeFailureLocked("OpenAL buffer upload failed for $soundId", t)
+            null
+        }
+    }
+
+    private fun evictBuffersLocked(protectKey: Uuid) {
+        if (cacheBytes <= maxCacheBytes) return
+        val iter = bufferCache.entries.iterator()
+        while (cacheBytes > maxCacheBytes && iter.hasNext()) {
+            val entry = iter.next()
+            if (entry.key == protectKey) continue
+            val buf = entry.value
+            iter.remove()
+            cacheBytes -= buf.byteSize
+            val refs = bufferRefCount[buf.handle] ?: 0
+            if (refs <= 0) {
+                runCatching { al.deleteBuffer(buf.handle) }
+            } else {
+                evictedPendingDelete.add(buf.handle)
+            }
+        }
+    }
+
+    private fun stopChannelLocked(channel: Int) {
+        val slotIdx = findActiveSlotLocked(channel)
+        if (slotIdx < 0) return
+        val active = activeSlots[slotIdx] ?: return
+        activeSlots[slotIdx] = null
+        activeChannelCount = max(0, activeChannelCount - 1)
+        if (!active.loop) {
+            oneShotActiveCount = max(0, oneShotActiveCount - 1)
+        }
+        runCatching {
+            al.stopSource(active.source)
+            al.detachBuffer(active.source)
+        }
+        decrementBufferRefLocked(active.bufferHandle)
+        freeSources.addLast(active.source)
+    }
+
+    private fun pollFinishedLocked(): Int {
+        if (oneShotActiveCount == 0 || activeChannelCount == 0) return 0
+        var count = 0
+        var i = 0
+        val n = activeSlots.size
+        while (i < n) {
+            val active = activeSlots[i]
+            if (active != null && !active.loop) {
+                val playing = try {
+                    al.isSourcePlaying(active.source)
+                } catch (t: Throwable) {
+                    handleNativeFailureLocked("isSourcePlaying failed on channel ${active.channelId}", t)
+                    false
+                }
+                if (!playing) {
+                    activeSlots[i] = null
+                    activeChannelCount = max(0, activeChannelCount - 1)
+                    oneShotActiveCount = max(0, oneShotActiveCount - 1)
+                    runCatching { al.detachBuffer(active.source) }
+                    decrementBufferRefLocked(active.bufferHandle)
+                    freeSources.addLast(active.source)
+                    if (count < finishedScratch.size) {
+                        finishedScratch[count++] = active.channelId
+                    }
+                }
+            }
+            i++
+        }
+        return count
+    }
+
+    private fun incrementBufferRefLocked(handle: Int) {
+        bufferRefCount[handle] = (bufferRefCount[handle] ?: 0) + 1
+    }
+
+    private fun decrementBufferRefLocked(handle: Int) {
+        val next = (bufferRefCount[handle] ?: 0) - 1
+        if (next <= 0) {
+            bufferRefCount.remove(handle)
+            if (evictedPendingDelete.remove(handle)) {
+                runCatching { al.deleteBuffer(handle) }
+            }
+        } else {
+            bufferRefCount[handle] = next
+        }
+    }
+
+    private fun teardownDeviceLocked() {
+        var i = 0
+        val n = activeSlots.size
+        while (i < n) {
+            val active = activeSlots[i]
+            if (active != null) {
+                runCatching {
+                    al.stopSource(active.source)
+                    al.detachBuffer(active.source)
+                }
+                activeSlots[i] = null
+            }
+            i++
+        }
+        activeChannelCount = 0
+        oneShotActiveCount = 0
+
+        for (src in allSources) {
+            runCatching { al.deleteSource(src) }
+        }
+        allSources.clear()
+        freeSources.clear()
+
+        for (buf in bufferCache.values) {
+            runCatching { al.deleteBuffer(buf.handle) }
+        }
+        bufferCache.clear()
+        cacheBytes = 0L
+
+        for (handle in evictedPendingDelete) {
+            runCatching { al.deleteBuffer(handle) }
+        }
+        evictedPendingDelete.clear()
+        bufferRefCount.clear()
+
+        if (contextHandle != 0L) {
+            runCatching { al.destroyContext(contextHandle) }
+            contextHandle = 0L
+        }
+        if (deviceHandle != 0L) {
+            runCatching { al.closeDevice(deviceHandle) }
+            deviceHandle = 0L
+        }
+        initialized = false
+    }
+
+    private fun ensurePollerStartedLocked() {
+        if (pollerThread != null || shutDown) return
+        pollerRunning = true
+        val t = Thread({ runPollerLoop() }, "linkpoint-openal-reaper")
+        t.isDaemon = true
+        pollerThread = t
+        t.start()
+    }
+
+    private fun runPollerLoop() {
+        while (true) {
+            var count = 0
+            var copy: IntArray? = null
+            synchronized(lock) {
+                while (pollerRunning && !shutDown && oneShotActiveCount == 0) {
+                    try {
+                        lock.wait()
+                    } catch (_: InterruptedException) {
+                        if (!pollerRunning || shutDown) return
+                    }
+                }
+                if (!pollerRunning || shutDown) return
+                count = pollFinishedLocked()
+                if (count > 0) {
+                    copy = finishedScratch.copyOf(count)
+                }
+            }
+            copy?.let { arr ->
+                for (i in 0 until count) onFinished(arr[i])
+            }
+            synchronized(lock) {
+                if (!pollerRunning || shutDown) return
+                if (oneShotActiveCount > 0) {
+                    try {
+                        lock.wait(pollIntervalMs)
+                    } catch (_: InterruptedException) {
+                        if (!pollerRunning || shutDown) return
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isNativeLinkError(t: Throwable): Boolean =
+        t is UnsatisfiedLinkError || t is NoClassDefFoundError || t is ExceptionInInitializerError
+
+    private fun handleNativeFailureLocked(context: String, t: Throwable) {
+        unavailable = true
+        if (!failureLogged) {
+            failureLogged = true
+            AppLog.error("sound: $context; spatial audio disabled for current device", t)
         }
     }
 }
