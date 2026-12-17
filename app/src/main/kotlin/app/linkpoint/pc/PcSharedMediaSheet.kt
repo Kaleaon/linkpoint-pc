@@ -327,25 +327,25 @@ class PcSharedMediaDialog(
     private val history = ArrayList<String>()
     private var historyIndex: Int = -1
 
-    private val backButton = JButton("Back")
-    private val forwardButton = JButton("Forward")
-    private val reloadButton = JButton("Reload")
-    private val homeButton = JButton("Home")
+    private val backButton = JButton(PcStrings.desktop("Back"))
+    private val forwardButton = JButton(PcStrings.desktop("Forward"))
+    private val reloadButton = JButton(PcStrings.desktop("Reload"))
+    private val homeButton = JButton(PcStrings.desktop("Home"))
     private val urlField = JTextField(36)
-    private val goButton = JButton("Go")
-    private val muteButton = JButton("Mute")
+    private val goButton = JButton(PcStrings.desktop("Go"))
+    private val muteButton = JButton(PcStrings.desktop("Mute"))
     private val volumeSlider = JSlider(0, 100, 80).apply { preferredSize = Dimension(90, 24) }
-    private val openExternalButton = JButton("Open in Browser")
+    private val openExternalButton = JButton(PcStrings.desktop("Open in Browser"))
     private val faceCombo = JComboBox<String>()
-    private val statusLabel = SwingSafeText.disableHtml(JLabel("Ready"))
-    private val profileLabel = SwingSafeText.disableHtml(JLabel("Profile: $boundProfileName"))
+    private val statusLabel = SwingSafeText.disableHtml(JLabel(PcStrings.desktop("Ready")))
+    private val profileLabel = SwingSafeText.disableHtml(JLabel(PcStrings.desktop("Profile: $boundProfileName")))
     private val contentHost = JPanel(BorderLayout())
     private val videoCanvas = Canvas().apply { background = Color.BLACK }
     private val surfaceMessageLabel = SwingSafeText.disableHtml(JLabel("", JLabel.CENTER))
 
-    private val videoPlayButton = JButton("Play")
-    private val videoPauseButton = JButton("Pause")
-    private val videoStopButton = JButton("Stop")
+    private val videoPlayButton = JButton(PcStrings.desktop("Play"))
+    private val videoPauseButton = JButton(PcStrings.desktop("Pause"))
+    private val videoStopButton = JButton(PcStrings.desktop("Stop"))
     private val videoControlBar = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
         add(videoPlayButton)
         add(videoPauseButton)

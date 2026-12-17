@@ -155,9 +155,8 @@ object PcMeshUploadEncoder {
     }
 
     fun parseCollada(xmlBytes: ByteArray, fileName: String = "mesh.dae"): ParsedModel {
-        val doc = PcXmlSupport.parseDocument(xmlBytes)
-        val submeshes = PcColladaGeometryParser.parseGeometries(
-            doc = doc,
+        val submeshes = PcColladaGeometryParser.parseGeometriesStream(
+            xmlBytes = xmlBytes,
             options = PcColladaGeometryParser.ParseOptions(
                 resolveVertexNormalsAndUvs = false,
                 normalizeProvidedNormals = false,
@@ -192,7 +191,8 @@ object PcMeshUploadEncoder {
         }
         val jsonStr = jsonText ?: throw IllegalArgumentException("GLB missing JSON chunk")
         val bin = binChunk ?: ByteArray(0)
-        return parseGltfDocument(jsonStr, listOf(bin), fileName)
+        val root = Json.parseToJsonElement(jsonStr).jsonObject
+        return parseGltfDocument(root, listOf(bin), fileName)
     }
 
     /** Parse a standalone `.gltf` JSON file whose `buffers[].uri` uses embedded base64 `data:` URIs. */
@@ -212,11 +212,10 @@ object PcMeshUploadEncoder {
                 )
             }
         }
-        return parseGltfDocument(jsonStr, decodedBuffers, fileName)
+        return parseGltfDocument(root, decodedBuffers, fileName)
     }
 
-    private fun parseGltfDocument(jsonStr: String, buffers: List<ByteArray>, fileName: String): ParsedModel {
-        val root = Json.parseToJsonElement(jsonStr).jsonObject
+    private fun parseGltfDocument(root: JsonObject, buffers: List<ByteArray>, fileName: String): ParsedModel {
         val accessors = root["accessors"]?.jsonArray.orEmpty()
         val bufferViews = root["bufferViews"]?.jsonArray.orEmpty()
         val meshes = root["meshes"]?.jsonArray.orEmpty()

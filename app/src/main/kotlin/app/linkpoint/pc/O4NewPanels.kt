@@ -191,7 +191,7 @@ class PcInfoPanel(
         area.wrapStyleWord = true
         add(JScrollPane(area), BorderLayout.CENTER)
         val bar = JPanel(FlowLayout(FlowLayout.RIGHT))
-        val refreshButton = JButton("Refresh")
+        val refreshButton = JButton(PcStrings.shell("commerce_linden_payment_modal_refresh"))
         refreshButton.addActionListener { refresh() }
         bar.add(refreshButton)
         add(bar, BorderLayout.SOUTH)
@@ -277,19 +277,19 @@ class PcTeleportPanel(
         currentRegion = currentRegion,
     )
 
-    private val backButton = JButton("Back")
-    private val forwardButton = JButton("Forward")
+    private val backButton = JButton(PcStrings.desktop("Back"))
+    private val forwardButton = JButton(PcStrings.desktop("Forward"))
     private val regionField = JTextField(24).apply {
-        toolTipText = "Region name, Region/x/y/z, secondlife:// or hop:// SLurl"
+        toolTipText = PcStrings.desktop("Region name, Region/x/y/z, secondlife:// or hop:// SLurl")
     }
-    private val goButton = JButton("Teleport")
-    private val homeButton = JButton("Teleport home")
-    private val setHomeButton = JButton("Set Home")
+    private val goButton = JButton(PcStrings.base("screen.teleport"))
+    private val homeButton = JButton(PcStrings.base("teleport.teleport_home"))
+    private val setHomeButton = JButton(PcStrings.desktop("Set Home"))
 
     // Mounted TeleportPanel.Controller progress strip
     private val progressCard = JPanel(BorderLayout(6, 4)).apply {
         border = BorderFactory.createCompoundBorder(
-            BorderFactory.createTitledBorder("Teleport progress"),
+            BorderFactory.createTitledBorder(PcStrings.desktop("Teleport progress")),
             BorderFactory.createEmptyBorder(4, 6, 4, 6),
         )
         isVisible = false
@@ -301,16 +301,16 @@ class PcTeleportPanel(
     private val progressBar = JProgressBar(0, 100).apply { isStringPainted = true }
     private val elapsedLabel = JLabel("")
     private val attemptLabel = JLabel("")
-    private val cancelButton = JButton("Cancel")
-    private val retryButton = JButton("Retry")
-    private val dismissButton = JButton("Dismiss")
+    private val cancelButton = JButton(PcStrings.base("common.cancel"))
+    private val retryButton = JButton(PcStrings.base("common.retry"))
+    private val dismissButton = JButton(PcStrings.desktop("Dismiss"))
 
     // History list
     private val historyModel = DefaultListModel<String>()
     private val historyList = JList(historyModel).apply {
         selectionMode = ListSelectionModel.SINGLE_SELECTION
     }
-    private val historyTeleportButton = JButton("Teleport")
+    private val historyTeleportButton = JButton(PcStrings.base("screen.teleport"))
     private var displayedHistory: List<TeleportLocation> = emptyList()
 
     // Favorites list
@@ -318,9 +318,9 @@ class PcTeleportPanel(
     private val favoritesList = JList(favoritesModel).apply {
         selectionMode = ListSelectionModel.SINGLE_SELECTION
     }
-    private val addFavoriteButton = JButton("Add Current Location")
-    private val favoriteTeleportButton = JButton("Teleport")
-    private val removeFavoriteButton = JButton("Remove")
+    private val addFavoriteButton = JButton(PcStrings.desktop("Add Current Location"))
+    private val favoriteTeleportButton = JButton(PcStrings.base("screen.teleport"))
+    private val removeFavoriteButton = JButton(PcStrings.shell("shell_more_remove"))
     private var displayedFavorites: List<TeleportLocation> = emptyList()
 
     // Landmarks list
@@ -328,8 +328,8 @@ class PcTeleportPanel(
     private val landmarksList = JList(landmarksModel).apply {
         selectionMode = ListSelectionModel.SINGLE_SELECTION
     }
-    private val refreshLandmarksButton = JButton("Refresh")
-    private val landmarkTeleportButton = JButton("Teleport")
+    private val refreshLandmarksButton = JButton(PcStrings.base("common.refresh"))
+    private val landmarkTeleportButton = JButton(PcStrings.base("screen.teleport"))
     private var displayedLandmarks: List<InventoryItem> = emptyList()
 
     private val statusLabel = JLabel("")
@@ -352,14 +352,14 @@ class PcTeleportPanel(
         navRow.alignmentX = LEFT_ALIGNMENT
         navRow.add(backButton)
         navRow.add(forwardButton)
-        navRow.add(JLabel("Destination:"))
+        navRow.add(JLabel(PcStrings.desktop("Destination:")))
         navRow.add(regionField)
         navRow.add(goButton)
         north.add(navRow)
 
         val homeRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
         homeRow.alignmentX = LEFT_ALIGNMENT
-        homeRow.add(JLabel("Home:"))
+        homeRow.add(JLabel(PcStrings.desktop("Home:")))
         homeRow.add(homeButton)
         homeRow.add(setHomeButton)
         setHomeButton.isEnabled = coordinator.canSetHome
@@ -407,7 +407,7 @@ class PcTeleportPanel(
         val historyButtons = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
         historyButtons.add(historyTeleportButton)
         historyTab.add(historyButtons, BorderLayout.SOUTH)
-        tabs.addTab("Recent History", historyTab)
+        tabs.addTab(PcStrings.desktop("Recent History"), historyTab)
 
         val favoritesTab = JPanel(BorderLayout(0, 4))
         favoritesTab.add(JScrollPane(favoritesList), BorderLayout.CENTER)
@@ -416,7 +416,7 @@ class PcTeleportPanel(
         favoritesButtons.add(favoriteTeleportButton)
         favoritesButtons.add(removeFavoriteButton)
         favoritesTab.add(favoritesButtons, BorderLayout.SOUTH)
-        tabs.addTab("Favorites", favoritesTab)
+        tabs.addTab(PcStrings.desktop("Favorites"), favoritesTab)
 
         val landmarksTab = JPanel(BorderLayout(0, 4))
         landmarksTab.add(JScrollPane(landmarksList), BorderLayout.CENTER)
@@ -424,7 +424,7 @@ class PcTeleportPanel(
         landmarksButtons.add(refreshLandmarksButton)
         landmarksButtons.add(landmarkTeleportButton)
         landmarksTab.add(landmarksButtons, BorderLayout.SOUTH)
-        tabs.addTab("Landmarks", landmarksTab)
+        tabs.addTab(PcStrings.desktop("Landmarks"), landmarksTab)
 
         tabs.preferredSize = Dimension(520, 220)
         add(tabs, BorderLayout.CENTER)
@@ -686,28 +686,28 @@ class PcParcelPanel(
         lineWrap = true
         wrapStyleWord = true
     }
-    private val nowPlayingLabel = SwingSafeText.disableHtml(JLabel("Now Playing: —")).apply {
+    private val nowPlayingLabel = SwingSafeText.disableHtml(JLabel(PcStrings.desktop("Now Playing: —"))).apply {
         font = font.deriveFont(Font.BOLD)
     }
-    private val musicStatusLabel = SwingSafeText.disableHtml(JLabel("Stream: IDLE"))
-    private val playButton = JButton("Play")
-    private val pauseButton = JButton("Pause")
-    private val stopButton = JButton("Stop")
-    private val reconnectButton = JButton("Reconnect")
-    private val muteButton = JButton("Mute")
+    private val musicStatusLabel = SwingSafeText.disableHtml(JLabel(PcStrings.desktop("Stream: IDLE")))
+    private val playButton = JButton(PcStrings.desktop("Play"))
+    private val pauseButton = JButton(PcStrings.desktop("Pause"))
+    private val stopButton = JButton(PcStrings.desktop("Stop"))
+    private val reconnectButton = JButton(PcStrings.desktop("Reconnect"))
+    private val muteButton = JButton(PcStrings.desktop("Mute"))
     private val volumeSlider = javax.swing.JSlider(0, 100, audioPlayer.state.value.musicVolume).apply {
         preferredSize = Dimension(110, 24)
     }
     private val volumeValueLabel = JLabel("${audioPlayer.state.value.musicVolume}%")
     private val customUrlField = JTextField(audioPlayer.state.value.customMusicUrl, 28)
-    private val setCustomUrlButton = JButton("Play Custom URL")
-    private val clearCustomUrlButton = JButton("Clear")
+    private val setCustomUrlButton = JButton(PcStrings.desktop("Play Custom URL"))
+    private val clearCustomUrlButton = JButton(PcStrings.desktop("Clear"))
 
-    private val mediaStatusLabel = SwingSafeText.disableHtml(JLabel("Parcel audio media: none"))
-    private val mediaToggleButton = JButton("Play Media")
-    private val mediaResetOverrideButton = JButton("Follow Simulator")
+    private val mediaStatusLabel = SwingSafeText.disableHtml(JLabel(PcStrings.desktop("Parcel audio media: none")))
+    private val mediaToggleButton = JButton(PcStrings.desktop("Play Media"))
+    private val mediaResetOverrideButton = JButton(PcStrings.desktop("Follow Simulator"))
     private val runtimeNoticeLabel = SwingSafeText.disableHtml(JLabel(""))
-    private val refreshButton = JButton("Refresh")
+    private val refreshButton = JButton(PcStrings.desktop("Refresh"))
 
     init {
         border = BorderFactory.createEmptyBorder(6, 6, 6, 6)
@@ -715,7 +715,7 @@ class PcParcelPanel(
 
         val controls = JPanel().apply {
             layout = BoxLayout(this, BoxLayout.Y_AXIS)
-            border = BorderFactory.createTitledBorder("Parcel Audio & Radio")
+            border = BorderFactory.createTitledBorder(PcStrings.desktop("Parcel Audio & Radio"))
         }
         fun fullWidthRow(label: JLabel): JPanel = JPanel(BorderLayout()).apply {
             border = BorderFactory.createEmptyBorder(2, 6, 2, 6)
@@ -729,12 +729,12 @@ class PcParcelPanel(
             add(stopButton)
             add(reconnectButton)
             add(muteButton)
-            add(JLabel("Vol:"))
+            add(JLabel(PcStrings.desktop("Vol:")))
             add(volumeSlider)
             add(volumeValueLabel)
         })
         controls.add(JPanel(FlowLayout(FlowLayout.LEFT, 4, 2)).apply {
-            add(JLabel("Custom radio URL:"))
+            add(JLabel(PcStrings.desktop("Custom radio URL:")))
             add(customUrlField)
             add(setCustomUrlButton)
             add(clearCustomUrlButton)
@@ -864,9 +864,9 @@ class PcObjectsPanel(
 
     private val listModel = DefaultListModel<String>()
     private val list = JList(listModel).apply { selectionMode = ListSelectionModel.SINGLE_SELECTION }
-    private val headerLabel = SwingSafeText.disableHtml(JLabel("OBJECTS · 1060"))
-    private val openMediaButton = JButton("Open Shared Media").apply { isEnabled = false }
-    private val refreshButton = JButton("Refresh")
+    private val headerLabel = SwingSafeText.disableHtml(JLabel(PcStrings.desktop("OBJECTS · 1060")))
+    private val openMediaButton = JButton(PcStrings.desktop("Open Shared Media")).apply { isEnabled = false }
+    private val refreshButton = JButton(PcStrings.desktop("Refresh"))
     private var displayedObjects: List<SimObject> = emptyList()
 
     init {
