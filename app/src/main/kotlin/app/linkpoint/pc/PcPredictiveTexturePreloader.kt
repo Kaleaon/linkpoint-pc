@@ -12,10 +12,8 @@
 package app.linkpoint.pc
 
 import app.linkpoint.core.scene.GltfMaterial
-import app.linkpoint.core.scene.SimObject
 import app.linkpoint.core.scene.Vec3
 import java.util.UUID
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sqrt
 import kotlin.math.tan
@@ -356,13 +354,6 @@ class PcPredictiveTexturePreloader(
         const val DEFAULT_PRELOAD_MIP_DIM: Int = 64
         const val AVATAR_PRELOAD_MIP_DIM: Int = 128
 
-        // Baked avatar texture slots, trunk `AvatarTextureSlots` values
-        // as literals — base commonMain has no `AvatarTextureSlots`
-        // surface (only `BakedTextures.TextureIndex`, same numbers):
-        // HEAD_BAKED 8, UPPER_BAKED 9, LOWER_BAKED 10, EYES_BAKED 11,
-        // HAIR_BAKED 19, SKIRT_BAKED 12. Used by the spec-only planner.
-        private val BAKED_SLOTS = intArrayOf(8, 9, 10, 11, 19, 12)
-
         /**
          * Select the target low-resolution mipmap max dimension (32, 64, or 128 px) for an object
          * entering the immediate predictive frustum.
@@ -383,13 +374,6 @@ class PcPredictiveTexturePreloader(
             } else {
                 raw
             }
-        }
-
-        private fun boundingRadius(o: SimObject): Float {
-            val sx = abs(o.scale.x)
-            val sy = abs(o.scale.y)
-            val sz = abs(o.scale.z)
-            return (0.5f * sqrt(sx * sx + sy * sy + sz * sz)).coerceAtLeast(1.0f)
         }
 
         private fun normalize(v: Vec3): Vec3 {

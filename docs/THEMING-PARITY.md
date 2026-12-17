@@ -26,21 +26,26 @@ Android has had the full design system since the layout-pack landing:
   (`Theme.kt` + `ColorContrast.kt`): text 4.5, chrome 3.0, and the
   LCARS void rule (pure-black background, light-palette ink swap).
 
-This tree carries 43 × 15 of that 56 × 17 (see the cycle-337 note
-below); the rest is the re-chain gap, not a design gap.
+This tree now carries the full **56 × 17 = 952** Android theme catalog
+(all 56 palettes including the 6 A2 palettes, all 17 layout packs
+including `ORBITAL` and `COMPACT`, all 12 `FEATURED_COMBOS` including
+`metro_zune_hd`, all 17 `LpLayoutModel.GEOMETRY` entries, all 17
+`PcAppearancePicker` wireframes, the upgraded Swing `AppearancePanel`,
+and the `PcChromeHost` docked chrome adapter).
 
 ## What the Windows bridge now carries (1:1)
 
 | Piece | Android | Windows bridge now |
 |---|---|---|
-| Colour packs | 56 in `Palettes.ALL` (Android 853f4c00) | 43 in `PcPalettes.ALL` — same keys, names, light flags, notes, and all token values verbatim |
-| Layout packs | 17 in `LayoutPacks.ALL` | 15 in `PcLayoutPacks.ALL` — same keys, names, subtitles, nav-chrome kinds, corner radii, border widths, void flag, header case, font families, spacing, letter spacing |
-| Palette families | 5 (`PaletteFamily`) | 5 (`PcPaletteFamily`) — same grouping rule |
-| Contrast | `ColorContrast` (Compose) | `PcColorContrast` — same WCAG math ported to `java.awt.Color` |
+| Colour packs | 56 in `Palettes.ALL` (Android 853f4c00) | 56 in `PcPalettes.ALL` — same keys, names, light flags, notes, families (`17/13/13/13`), and all token values verbatim |
+| Layout packs | 17 in `LayoutPacks.ALL` | 17 in `PcLayoutPacks.ALL` — same keys, names, subtitles, nav-chrome kinds, corner radii, border widths, void flag, header case, font families, spacing, letter spacing; all 17 have dedicated `LpPackGeometry` entries in `PcLayoutModel.kt` |
+| Palette families | 5 (`PaletteFamily`) | 5 (`PcPaletteFamily`) — same grouping rule (`17/13/13/13` across the 4 concrete groups) |
+| Contrast | `ColorContrast` (Compose) | `PcColorContrast` — same WCAG math ported to `java.awt.Color` (all 56 × 17 = 952 pairs verified: text ≥ 4.5, chrome ≥ 3.0) |
 | Scheme resolution | `buildLinkpointColorScheme` + extra tokens, void rule | `PcTheme.resolve` — same void rule and contrast floors |
-| Picker | Bottom sheet from login + header + Settings | `AppearancePanel` dialog from the login window's APPEARANCE button + Settings · APPEARANCE rows in the session window; live on selection, no Apply step |
-| Persistence | Prefs `palette` / `layout`, defaults `ink` / `polished` | AppConfig properties `palette` / `layout`, same defaults, unknown keys fall back the same way |
-| Tests | Android theme unit tests | `SelfTest.runThemeChecks` — key/token spot-pins against Android values, 43×15 contrast sweep, void rule, persistence round-trip |
+| Picker | Bottom sheet from login + header + Settings | Upgraded `AppearancePanel` (live design preview card, all 12 `FEATURED_COMBOS` chips, direct `Graphics2D` wireframes for all 17 packs, conditional CRT & glass switches, `PcMovementPad` reset to `NEUTRAL`) reachable from Login and Settings (`Appearance Studio…`) |
+| Docked chrome | Adaptive nav chrome (TOP / LEFT / BOTTOM) + Pip-Boy CRT overlay | `PcChromeHost` in `PcDockedSessionWindow` — movable TOP/LEFT/BOTTOM nav strip driven by `chromePlacementFor(pack)`, pack header styling, optional Pip-Boy CRT overlay (never recolours the 3D OpenGL canvas) |
+| Persistence | Prefs `palette` / `layout`, defaults `ink` / `polished` | AppConfig properties `palette` / `layout` / `crtEffectsEnabled` / `glassEffectsEnabled`, same defaults, unknown keys fall back the same way |
+| Tests | Android theme unit tests | `SelfTest.runThemeChecks`, `runMirrorCycle350/355/370`, `runO5LayoutPackSwitchChecks` — key/token spot-pins, 56×17 contrast sweep, void rule, wireframes, persistence, and headless `PcChromeHost` checks |
 
 ## Parity with other viewers
 
@@ -48,8 +53,8 @@ below); the rest is the re-chain gap, not a design gap.
   a skin/theme choice in Preferences (Firestorm: Preferences → Skins;
   the official viewer: a small set of built-in skins). Linkpoint PC
   now meets that bar — a theme picker reachable before login and
-  in-session — and exceeds it in range: 43 colour packs × 15 layout
-  packs = 645 combinations, against a handful of fixed skins, with
+  in-session — and exceeds it in range: 56 colour packs × 17 layout
+  packs = 952 combinations, against a handful of fixed skins, with
   contrast enforced rather than assumed.
 - **LCARS / Zune labelling rule (Joe, Nov 28, 2026)** holds: the
   layout pack keeps its design name "Sweep Console" with the LCARS
@@ -152,13 +157,13 @@ touch joystick, and the rest of a60b1d1c are queued follow-ups.
   tree live — containers, labels, buttons, tabs, lists, text fields.
   Native-drawn title bars and scroll bars follow the OS, as in any
   Swing app.
-- The layout pack drives fonts, header case, spacing data and the
-  void rule in the bridge; it does **not** restructure the session
-  window's navigation (still a tabbed pane for every pack — no LCARS
-  elbow spine or Metro pivot strip in Swing). The nav-chrome kind is
-  carried as data so the WinUI 3 shell, which remains spec-only,
-  translates the same contract later — the same parity-reference
-  pattern the other bridge panels already follow.
+- In the docked session window (`PcDockedSessionWindow`), `PcChromeHost`
+  now moves the navigation strip between `TOP`, `LEFT`, and `BOTTOM`
+  slots according to `chromePlacementFor(pack)`, applies pack header
+  styling, and renders the optional Pip-Boy CRT scanline overlay over
+  chrome only. The legacy `JTabbedPane` fallback remains available when
+  the docked layout flag is off. AGSL shaders remain Android-only and
+  are never faked in Swing.
 - The 3D view (OpenGL canvas, Windlight-driven) and chat name colours
   (accessibility-owned, U-74 colourblind cues) are not recoloured by
   the theme — on Android the 3D world likewise keeps its environment
