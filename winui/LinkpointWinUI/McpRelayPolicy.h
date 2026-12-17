@@ -38,6 +38,8 @@
 #include <utility>
 #include <vector>
 
+#include "AsciiStringUtils.h"
+
 namespace linkpoint::mcp_relay {
 
 inline constexpr const char* kServerVersion = "1.1.0";  // was 1.0.0
@@ -204,23 +206,6 @@ struct UrlValidation {
     std::string reason;  // when !valid, exact Android string
 };
 
-inline std::string trim(const std::string& s) {
-    const std::size_t b = s.find_first_not_of(" \t\r\n");
-    if (b == std::string::npos) return "";
-    const std::size_t e = s.find_last_not_of(" \t\r\n");
-    return s.substr(b, e - b + 1);
-}
-inline std::string lowerAscii(std::string s) {
-    for (char& c : s)
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    return s;
-}
-inline bool containsIgnoreCase(const std::string& hay,
-                               const std::string& needle) {
-    return lowerAscii(hay).find(lowerAscii(needle)) !=
-           std::string::npos;
-}
-
 struct ParsedUrl {
     bool malformed = false;
     std::string scheme;
@@ -236,7 +221,7 @@ inline ParsedUrl parseUrl(const std::string& raw) {
         p.malformed = true;
         return p;
     }
-    p.scheme = lowerAscii(raw.substr(0, colon));
+    p.scheme = ascii::lowerAscii(raw.substr(0, colon));
     for (char c : p.scheme) {
         const bool ok = (c >= 'a' && c <= 'z') ||
                         (c >= '0' && c <= '9') || c == '+' || c == '-' ||
@@ -262,7 +247,7 @@ inline ParsedUrl parseUrl(const std::string& raw) {
     if (!authority.empty() && authority[0] == '[') {
         const std::size_t close = authority.find(']');
         if (close == std::string::npos) { p.malformed = true; return p; }
-        p.host = lowerAscii(authority.substr(1, close - 1));
+        p.host = ascii::lowerAscii(authority.substr(1, close - 1));
         if (close + 1 < authority.size() && authority[close + 1] == ':') {
             const std::string ps = authority.substr(close + 2);
             if (!ps.empty()) {
@@ -299,7 +284,7 @@ inline ParsedUrl parseUrl(const std::string& raw) {
                         (c >= '0' && c <= '9') || c == '-' || c == '.';
         if (!ok) return p;
     }
-    p.host = lowerAscii(hostPart);
+    p.host = ascii::lowerAscii(hostPart);
     return p;
 }
 
@@ -311,7 +296,7 @@ inline UrlValidation invalidUrl(const char* reason) {
 }
 
 inline UrlValidation validateRelayUrl(const std::string& rawUrl) {
-    const std::string trimmed = trim(rawUrl);
+    const std::string trimmed = ascii::trim(rawUrl);
     if (trimmed.empty())
         return invalidUrl("Enter a wss:// WebSocket relay URL.");
     const ParsedUrl uri = parseUrl(trimmed);
@@ -341,7 +326,7 @@ inline UrlValidation validateRelayUrl(const std::string& rawUrl) {
 
 inline UrlValidation validatePublicEndpointUrl(
     const std::string& rawUrl) {
-    const std::string trimmed = trim(rawUrl);
+    const std::string trimmed = ascii::trim(rawUrl);
     if (trimmed.empty())
         return invalidUrl(
             "Enter your public https:// tunnel or reverse-proxy URL "
@@ -384,7 +369,7 @@ inline UrlValidation validatePublicEndpointUrl(
 inline bool verifyRawToken(const std::string& expected,
                            const std::string* rawToken) {
     if (rawToken == nullptr) return false;
-    const std::string provided = trim(*rawToken);
+    const std::string provided = ascii::trim(*rawToken);
     if (provided.empty()) return false;  // isNullOrBlank on raw
     if (provided.size() != expected.size()) return false;
     unsigned diff = 0;
@@ -396,7 +381,7 @@ inline bool verifyRawToken(const std::string& expected,
 }
 inline bool verifyBearerToken(const std::string& expected,
                               const std::string* authHeader) {
-    if (authHeader == nullptr || trim(*authHeader).empty()) return false;
+    if (authHeader == nullptr || ascii::trim(*authHeader).empty()) return false;
     if (authHeader->rfind("Bearer ", 0) != 0) return false;
     const std::string raw = authHeader->substr(7);
     return verifyRawToken(expected, &raw);
@@ -443,16 +428,16 @@ inline bool isAllowedHostHeader(
     const std::string* hostHeader, const std::string& advertisedHost,
     const std::string& bindAddress, AccessScope scope,
     const std::vector<std::string>& allowedPublicHosts) {
-    if (hostHeader == nullptr || trim(*hostHeader).empty()) return false;
+    if (hostHeader == nullptr || ascii::trim(*hostHeader).empty()) return false;
     const std::string hostOnly =
-        stripPort(trim(lowerAscii(*hostHeader)));
+        stripPort(ascii::trim(ascii::lowerAscii(*hostHeader)));
     std::vector<std::string> allowed = {"127.0.0.1", "localhost", "::1",
-                                        lowerAscii(advertisedHost)};
+                                        ascii::lowerAscii(advertisedHost)};
     if (bindAddress != "0.0.0.0")
-        allowed.push_back(lowerAscii(bindAddress));
+        allowed.push_back(ascii::lowerAscii(bindAddress));
     if (scope == AccessScope::RemotePublic)
         for (const std::string& h : allowedPublicHosts)
-            allowed.push_back(lowerAscii(h));
+            allowed.push_back(ascii::lowerAscii(h));
     for (const std::string& a : allowed)
         if (hostOnly == a) return true;
     return (scope == AccessScope::Lan ||
@@ -466,7 +451,7 @@ inline AccessScope defaultScopeForBind(const std::string& bindAddress) {
 inline bool isAllowedOriginHeader(
     const std::string& originHeader, const std::string& advertisedHost,
     const std::vector<std::string>& allowedPublicHosts) {
-    const std::string cleaned = trim(lowerAscii(originHeader));
+    const std::string cleaned = ascii::trim(ascii::lowerAscii(originHeader));
     if (cleaned == "null") return false;
     std::string afterScheme = cleaned;
     const std::size_t schemeEnd = cleaned.find("://");
@@ -476,10 +461,10 @@ inline bool isAllowedOriginHeader(
         afterScheme.substr(0, afterScheme.find('/'));
     const std::string host = stripPort(authority);
     if (host == "127.0.0.1" || host == "localhost" || host == "::1" ||
-        host == lowerAscii(advertisedHost))
+        host == ascii::lowerAscii(advertisedHost))
         return true;
     for (const std::string& h : allowedPublicHosts)
-        if (lowerAscii(h) == host) return true;
+        if (ascii::lowerAscii(h) == host) return true;
     return false;
 }
 
@@ -492,7 +477,7 @@ struct ServerEndpoint {
     std::string publicEndpointUrl;  // empty = none
     std::string mcpUrl() const {
         if (scope == AccessScope::RemotePublic &&
-            !trim(publicEndpointUrl).empty())
+            !ascii::trim(publicEndpointUrl).empty())
             return publicEndpointUrl;
         return "http://" + advertisedHost + ":" +
                std::to_string(port) + "/mcp";
@@ -601,7 +586,7 @@ struct RelayDecision {
 };
 inline std::string resolveClientName(const std::string& raw,
                                      const std::string& fallback) {
-    std::string name = trim(raw);
+    std::string name = ascii::trim(raw);
     if (name.size() > kClientNameMaxChars)
         name = name.substr(0, kClientNameMaxChars);
     return name.empty() ? fallback : name;
@@ -746,8 +731,8 @@ inline std::string summarizeArguments(
         if (i > 0) out += ", ";
         const std::string& k = args[i].first;
         std::string value;
-        if (containsIgnoreCase(k, "password") ||
-            containsIgnoreCase(k, "token")) {
+        if (ascii::containsIgnoreCase(k, "password") ||
+            ascii::containsIgnoreCase(k, "token")) {
             value = "[REDACTED]";
         } else {
             value = args[i].second.substr(0, kAuditValueMaxChars);
@@ -863,7 +848,7 @@ struct ExecutionResult {
 // Content array: text block always first; image block appended
 // only when imageBase64 is non-blank.
 inline int contentBlockCount(const ExecutionResult& r) {
-    return trim(r.imageBase64).empty() ? 1 : 2;
+    return ascii::trim(r.imageBase64).empty() ? 1 : 2;
 }
 inline std::string imageMimeTypeOrDefault(const ExecutionResult& r) {
     return r.imageMimeType.empty() ? "image/jpeg" : r.imageMimeType;
