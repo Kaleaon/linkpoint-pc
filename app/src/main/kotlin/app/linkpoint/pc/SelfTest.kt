@@ -191,6 +191,7 @@ import app.linkpoint.core.i18n.StringsTable
 import app.linkpoint.core.voice.TrustRank
 import app.linkpoint.core.voice.VoiceModeration
 import app.linkpoint.core.voice.VoiceProcessingSettings
+import java.awt.BorderLayout
 import java.awt.GraphicsEnvironment
 import java.awt.event.KeyEvent
 import java.io.File
@@ -200,7 +201,9 @@ import javax.swing.JDialog
 import javax.swing.JLabel
 import javax.swing.JLayeredPane
 import javax.swing.JPanel
+import javax.swing.JScrollPane
 import javax.swing.JTabbedPane
+import javax.swing.ScrollPaneConstants
 import app.linkpoint.base.Uuid
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -2053,7 +2056,7 @@ object SelfTest {
         // controls mount in Main.kt when a live session consumer exists.
         run {
             check("teleport-panel: phase labels cover all seven trunk phases, no invented phase",
-                PcTeleportPhase.values().all { TeleportPanel.phaseLabel(it).isNotBlank() } &&
+                PcTeleportPhase.entries.all { TeleportPanel.phaseLabel(it).isNotBlank() } &&
                     TeleportPanel.phaseLabel(PcTeleportPhase.INITIATING) == "Initiating…" &&
                     TeleportPanel.phaseLabel(PcTeleportPhase.CONTACTING) == "Contacting region…" &&
                     TeleportPanel.phaseLabel(PcTeleportPhase.PREPARING) == "Preparing transfer…" &&
@@ -6962,6 +6965,7 @@ object SelfTest {
                         dialogSizes[_title] = width to height
                     }
                     override fun setTitle(title: String) { _title = title }
+                    override fun setOnUserClose(handler: () -> Unit) {}
                     override fun dispose() { visible = false }
                 }
             }
@@ -8894,6 +8898,93 @@ object SelfTest {
                     script.contains("update NOT applied, staging kept"))
             check("update: the running version is the shipped one", LINKPOINT_PC_VERSION == "6.0.6")
 
+            // Strict release version validation + defense-in-depth at script and file-path sinks.
+            val badVersions = listOf(
+                "",
+                "6",
+                "v6.1.0",
+                "6.0.6&calc",
+                "6.0.6%PATH%",
+                "6.0.6^calc",
+                "6.0.6|calc",
+                "6.0.6>out",
+                "6.0.6\ncalc",
+                "6.0.6\r\ncalc",
+                "..\\evil",
+                "../evil",
+            )
+            check("update: isValidReleaseVersion accepts standard dotted versions and rejects metacharacters/traversal",
+                isValidReleaseVersion("6.0.6") &&
+                    isValidReleaseVersion("6.1.0") &&
+                    isValidReleaseVersion("6.1") &&
+                    isValidReleaseVersion("6.0.5.1") &&
+                    badVersions.all { !isValidReleaseVersion(it) })
+            val trustedZipUrl = "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/a.zip"
+            check("update: parseUpdateManifest rejects metacharacters and traversal in version",
+                parseUpdateManifest("""{"version":"6.0.6","downloadUrl":"$trustedZipUrl","sha256":"$digest"}""")?.version == "6.0.6" &&
+                    badVersions.all { bad ->
+                        val escaped = bad.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
+                        parseUpdateManifest("""{"version":"$escaped","downloadUrl":"$trustedZipUrl","sha256":"$digest"}""") == null
+                    })
+            val badTags = listOf(
+                "",
+                "v",
+                "vv6.1.0",
+                "v6.1.0&calc",
+                "v6.1.0%PATH%",
+                "v6.1.0^calc",
+                "v6.1.0|calc",
+                "v6.1.0>out",
+                "v6.1.0\ncalc",
+                "..\\evil",
+                "../evil",
+            )
+            check("update: parsePcReleaseJson accepts v6.1.0/6.0.6 and rejects metacharacters/traversal in tag_name",
+                parsePcReleaseJson("""{"tag_name":"v6.1.0","assets":[{"name":"a.zip","browser_download_url":"$trustedZipUrl","digest":"sha256:$digest"}]}""")?.tag == "v6.1.0" &&
+                    parsePcReleaseJson("""{"tag_name":"6.0.6","assets":[{"name":"a.zip","browser_download_url":"$trustedZipUrl","digest":"sha256:$digest"}]}""")?.tag == "6.0.6" &&
+                    badTags.all { bad ->
+                        val escaped = bad.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
+                        parsePcReleaseJson("""{"tag_name":"$escaped","assets":[{"name":"a.zip","browser_download_url":"$trustedZipUrl","digest":"sha256:$digest"}]}""") == null
+                    })
+            check("update: PcReleaseInfo.toUpdateInfo re-validates version for direct callers",
+                PcReleaseInfo("v6.1.0", null, PcReleaseAsset("a.zip", trustedZipUrl, 1, digest)).toUpdateInfo()?.version == "6.1.0" &&
+                    badTags.all { bad ->
+                        PcReleaseInfo(bad, null, PcReleaseAsset("a.zip", trustedZipUrl, 1, digest)).toUpdateInfo() == null
+                    })
+            check("update: applyScriptText rejects unsafe newVersion, stagingDirName, and zipName",
+                run {
+                    val badVersionRejected = badVersions.all { bad ->
+                        runCatching { Updater.applyScriptText(4242, "update-staging", "linkpoint-update-6.1.0.zip", bad) }
+                            .exceptionOrNull() is IllegalArgumentException
+                    }
+                    val badNames = listOf("", ".", "..", "../evil", "..\\evil", "a..b", "stage&calc", "stage%PATH%", "stage|id", "stage>out", "stage\ncalc")
+                    val badStageRejected = badNames.all { bad ->
+                        runCatching { Updater.applyScriptText(4242, bad, "linkpoint-update-6.1.0.zip", "6.1.0") }
+                            .exceptionOrNull() is IllegalArgumentException
+                    }
+                    val badZipRejected = badNames.all { bad ->
+                        runCatching { Updater.applyScriptText(4242, "update-staging", bad, "6.1.0") }
+                            .exceptionOrNull() is IllegalArgumentException
+                    }
+                    badVersionRejected && badStageRejected && badZipRejected
+                })
+            check("update: PcFirstRunMarker and PcPendingUpdate reject metacharacters and traversal",
+                run {
+                    val dir = java.io.File.createTempFile("upd-ver-", "").also { it.delete(); it.mkdirs() }
+                    try {
+                        val validMarker = PcFirstRunMarker.markerFile(dir, "6.0.6").parentFile.canonicalFile == dir.canonicalFile
+                        val markerRejectsBad = badVersions.all { bad ->
+                            runCatching { PcFirstRunMarker.markerFile(dir, bad) }
+                                .exceptionOrNull() is IllegalArgumentException
+                        }
+                        val pendingRejectsBad = badVersions.all { bad ->
+                            AtomicFiles.writeText(java.io.File(dir, PcPendingUpdate.FILE_NAME), bad + "\n")
+                            PcPendingUpdate.read(dir) == null
+                        }
+                        validMarker && markerRejectsBad && pendingRejectsBad
+                    } finally { dir.deleteRecursively() }
+                })
+
             // Updater.extractZip: path containment (including sibling-prefix escape) and extraction limits.
             run {
                 val zipTmp = java.nio.file.Files.createTempDirectory("linkpoint-update-zip-selftest").toFile()
@@ -10493,10 +10584,12 @@ object SelfTest {
         runMediaPlaybackChecks()
         runBugReportChecks()
         runMirrorCycle453XmlChecks()
+        runWave1ParityChecks()
         runSwingSafeTextChecks()
         runSwingDocumentListenerChecks()
         runPersistenceChecks()
         runPrimMeshCacheChecks()
+        runSettingsTabScrollChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -10596,6 +10689,37 @@ object SelfTest {
                 .let { it.submeshes.size == 1 && it.totalTriangles == 1 } &&
                 PcColladaToGltfConverter.convert(minimalCollada.toByteArray(Charsets.UTF_8))
                     .let { it.submeshCount == 1 && it.totalTriangles == 1 })
+        val bomCollada = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) +
+            minimalCollada.toByteArray(Charsets.UTF_8)
+        check("xml453: PcMeshUploadEncoder.parseModel handles leading high-bit bytes (UTF-8 BOM)",
+            PcMeshUploadEncoder.parseModel(bomCollada, "bom.dae")
+                .let { it.submeshes.size == 1 && it.totalTriangles == 1 })
+
+        val polylistQuadCollada = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+              <asset><up_axis>Y_UP</up_axis></asset>
+              <library_geometries><geometry id="quad" name="Quad"><mesh>
+                <source id="pos">
+                  <float_array id="pos-arr" count="12">0 0 0 1 0 0 1 1 0 0 1 0</float_array>
+                  <technique_common><accessor source="#pos-arr" count="4" stride="3"/></technique_common>
+                </source>
+                <vertices id="verts"><input semantic="POSITION" source="#pos"/></vertices>
+                <polylist count="1">
+                  <input semantic="VERTEX" source="#verts" offset="0"/>
+                  <vcount>4</vcount>
+                  <p>0 1 2 3</p>
+                </polylist>
+              </mesh></geometry></library_geometries>
+            </COLLADA>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val quadEnc = PcMeshUploadEncoder.parseCollada(polylistQuadCollada, "quad.dae")
+        val quadConv = PcColladaToGltfConverter.convert(polylistQuadCollada, "quad.dae")
+        check("xml453: polylist quad fan-triangulates to 4 verts / 2 tris through both entry points",
+            quadEnc.submeshes.size == 1 && quadEnc.totalVertices == 4 && quadEnc.totalTriangles == 2 &&
+                quadEnc.submeshes[0].indices.contentEquals(intArrayOf(0, 1, 2, 0, 2, 3)) &&
+                quadConv.submeshCount == 1 && quadConv.totalVertices == 4 && quadConv.totalTriangles == 2 &&
+                quadConv.parsedModel.submeshes[0].indices.contentEquals(intArrayOf(0, 1, 2, 0, 2, 3)))
 
         val remapXml = KeyboardRemap.serializeSections(
             KeyboardRemap(bindings = mapOf("a<&>b" to "KeyW")),
@@ -16312,6 +16436,140 @@ object SelfTest {
             AppConfig.fromProperties(java.util.Properties().apply {
                 setProperty("palette", "bogus"); setProperty("layout", "bogus")
             }).let { it.paletteKey == "ink" && it.layoutKey == "polished" })
+
+        // 50-palette contrast sweep: PcOverlayContrast, PcUiPalette.outvChrome,
+        // PcQuickPrefsPanel secondary labels across PcTheme.applyTo,
+        // PcTouchJoystickPanel (idle/pressed/run), and Minimap overlays.
+        check("theme: PcOverlayContrast helpers composite alpha and resolve halos accurately",
+            run {
+                val black = java.awt.Color.BLACK
+                val white = java.awt.Color.WHITE
+                val halfWhite = PcOverlayContrast.compositeOver(java.awt.Color(255, 255, 255, 128), black)
+                val boostedChrome = PcOverlayContrast.ensureCompositedContrast(
+                    java.awt.Color(255, 255, 0, 70), MINIMAP_WATER_COLOR, PcColorContrast.WCAG_AA_CHROME,
+                )
+                val boostedText = PcOverlayContrast.ensureCompositedContrast(
+                    java.awt.Color(255, 255, 255, 110), MINIMAP_WATER_COLOR, PcColorContrast.WCAG_AA_TEXT,
+                )
+                val otherHalo = PcOverlayContrast.haloColorFor(
+                    AccessibilityCues.PRESET_OTHER_AVATAR, MINIMAP_WATER_COLOR, PcColorContrast.WCAG_AA_CHROME,
+                )
+                val flagHalo = PcOverlayContrast.haloColorFor(
+                    java.awt.Color.YELLOW, MINIMAP_WATER_COLOR, PcColorContrast.WCAG_AA_CHROME,
+                )
+                PcOverlayContrast.compositeOver(java.awt.Color(255, 255, 255, 0), black) == black &&
+                    PcOverlayContrast.compositeOver(white, black) == white &&
+                    halfWhite.red in 127..129 &&
+                    PcOverlayContrast.compositedContrastRatio(boostedChrome, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_CHROME &&
+                    PcOverlayContrast.compositedContrastRatio(boostedText, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_TEXT &&
+                    otherHalo == white &&
+                    flagHalo == black
+            })
+
+        val prevPaletteKey = PcTheme.palette.key
+        val prevLayoutKey = PcTheme.layout.key
+        try {
+            val stubHost = object : PcQuickPrefsHost {
+                private var _presence: PcPresenceStatus = PcPresenceStatus.ONLINE
+                private var _movement: PcMovementControlStyle = PcMovementControlStyle.DPAD
+                private var _joystick: PcJoystickHorizontalMode = PcJoystickHorizontalMode.TURN
+                private var _draw: Int = 128
+                private var _complexity: Int = QUICK_MAX_COMPLEXITY_DEFAULT
+                private var _glow: Boolean = false
+                private var _battery: Boolean = false
+                override val presenceStatus: PcPresenceStatus get() = _presence
+                override fun setPresenceStatus(status: PcPresenceStatus) { _presence = status }
+                override val movementStyle: PcMovementControlStyle get() = _movement
+                override fun setMovementControlStyle(style: PcMovementControlStyle) { _movement = style }
+                override val joystickMode: PcJoystickHorizontalMode get() = _joystick
+                override fun setJoystickHorizontalMode(mode: PcJoystickHorizontalMode) { _joystick = mode }
+                override fun applyCameraPreset(preset: PcQuickCameraPreset) {}
+                override fun resetCamera() {}
+                override val drawDistanceMeters: Int get() = _draw
+                override fun setDrawDistanceMeters(meters: Int) { _draw = meters }
+                override val maxAvatarComplexity: Int get() = _complexity
+                override fun setMaxAvatarComplexity(arc: Int) { _complexity = arc }
+                override val glowOn: Boolean get() = _glow
+                override fun setGlowOn(on: Boolean) { _glow = on }
+                override val batterySaverEnabled: Boolean get() = _battery
+                override fun setBatterySaverEnabled(on: Boolean) { _battery = on }
+            }
+            val quickPrefs = PcQuickPrefsPanel(stubHost)
+            fun secondaryLabelsIn(root: java.awt.Container): List<javax.swing.JLabel> {
+                val out = mutableListOf<javax.swing.JLabel>()
+                fun walk(c: java.awt.Component) {
+                    if (c is javax.swing.JLabel && c.getClientProperty(PcTheme.SECONDARY_TEXT_PROPERTY) == true) {
+                        out += c
+                    }
+                    if (c is java.awt.Container) c.components.forEach(::walk)
+                }
+                walk(root)
+                return out
+            }
+            val secondaryLabels = secondaryLabelsIn(quickPrefs)
+            check("theme: PcQuickPrefsPanel exposes secondary-text note labels for live theme switches",
+                secondaryLabels.size >= 5)
+
+            var outvFailures = 0
+            var quickPrefsFailures = 0
+            var joystickFailures = 0
+            var minimapFailures = 0
+            for (pal in PcPalettes.ALL) {
+                PcTheme.apply(pal.key, PcLayoutPacks.DEFAULT.key)
+                val ui = PcTheme.uiPalette()
+                if (PcColorContrast.contrastRatio(ui.outvChrome, ui.bg) < PcColorContrast.WCAG_AA_CHROME ||
+                    PcColorContrast.contrastRatio(ui.outvChrome, ui.surf) < PcColorContrast.WCAG_AA_CHROME) {
+                    outvFailures++
+                }
+                PcTheme.applyTo(quickPrefs)
+                val qpOk = secondaryLabels.all { lbl ->
+                    lbl.foreground == ui.secondaryText &&
+                        PcColorContrast.contrastRatio(lbl.foreground, ui.bg) >= PcColorContrast.WCAG_AA_TEXT &&
+                        PcColorContrast.contrastRatio(lbl.foreground, ui.surf) >= PcColorContrast.WCAG_AA_TEXT
+                }
+                if (!qpOk) quickPrefsFailures++
+
+                val states = listOf(false to false, true to false, true to true)
+                val jsOk = states.all { (pressed, isRun) ->
+                    val jc = PcTouchJoystickPanel.resolveColors(ui, pressed = pressed, isRun = isRun)
+                    val padOnBg = PcOverlayContrast.compositeOver(jc.padFill, ui.bg)
+                    val padOnSurf = PcOverlayContrast.compositeOver(jc.padFill, ui.surf)
+                    PcOverlayContrast.compositedContrastRatio(jc.outerBorder, ui.bg) >= PcColorContrast.WCAG_AA_CHROME &&
+                        PcOverlayContrast.compositedContrastRatio(jc.outerBorder, ui.surf) >= PcColorContrast.WCAG_AA_CHROME &&
+                        PcOverlayContrast.compositedContrastRatio(jc.runRing, padOnBg) >= PcColorContrast.WCAG_AA_CHROME &&
+                        PcOverlayContrast.compositedContrastRatio(jc.runRing, padOnSurf) >= PcColorContrast.WCAG_AA_CHROME &&
+                        PcOverlayContrast.compositedContrastRatio(jc.ticks, padOnBg) >= PcColorContrast.WCAG_AA_CHROME &&
+                        PcOverlayContrast.compositedContrastRatio(jc.ticks, padOnSurf) >= PcColorContrast.WCAG_AA_CHROME &&
+                        PcOverlayContrast.compositedContrastRatio(jc.knobBorder, padOnBg) >= PcColorContrast.WCAG_AA_CHROME &&
+                        PcOverlayContrast.compositedContrastRatio(jc.knobBorder, padOnSurf) >= PcColorContrast.WCAG_AA_CHROME &&
+                        (!(pressed || isRun) ||
+                            (PcOverlayContrast.compositedContrastRatio(jc.knobFill, padOnBg) >= PcColorContrast.WCAG_AA_CHROME &&
+                                PcOverlayContrast.compositedContrastRatio(jc.knobFill, padOnSurf) >= PcColorContrast.WCAG_AA_CHROME))
+                }
+                if (!jsOk) joystickFailures++
+
+                val mm = MinimapOverlayColors.resolve(ui, MINIMAP_WATER_COLOR)
+                val mmOk = PcOverlayContrast.compositedContrastRatio(mm.rangeRingLabel, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_TEXT &&
+                    PcOverlayContrast.compositedContrastRatio(mm.rangeRingStroke, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_CHROME &&
+                    PcOverlayContrast.compositedContrastRatio(mm.fovWedgeFill, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_CHROME &&
+                    PcOverlayContrast.compositedContrastRatio(mm.fovWedgeBorder, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_CHROME &&
+                    PcColorContrast.contrastRatio(mm.otherAvatarHalo, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_CHROME &&
+                    PcColorContrast.contrastRatio(mm.otherAvatarHalo, AccessibilityCues.PRESET_OTHER_AVATAR) >= PcColorContrast.WCAG_AA_CHROME &&
+                    PcColorContrast.contrastRatio(mm.waypointFlagOutline, java.awt.Color.YELLOW) >= PcColorContrast.WCAG_AA_CHROME &&
+                    PcColorContrast.contrastRatio(java.awt.Color.YELLOW, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_CHROME
+                if (!mmOk) minimapFailures++
+            }
+            check("theme: 50-palette sweep — PcUiPalette.outvChrome >= 3.0:1 against bg and surf",
+                outvFailures == 0, "failures=$outvFailures")
+            check("theme: 50-palette sweep — PcQuickPrefsPanel secondary labels >= 4.5:1 and preserved across applyTo",
+                quickPrefsFailures == 0, "failures=$quickPrefsFailures")
+            check("theme: 50-palette sweep — PcTouchJoystickPanel rings/ticks/knob >= 3.0:1 across all states",
+                joystickFailures == 0, "failures=$joystickFailures")
+            check("theme: 50-palette sweep — Minimap range-ring labels >= 4.5:1 and overlays/halos >= 3.0:1",
+                minimapFailures == 0, "failures=$minimapFailures")
+        } finally {
+            PcTheme.apply(prevPaletteKey, prevLayoutKey)
+        }
     }
 
     private fun runGroupNoticesChecks() {
@@ -17300,6 +17558,61 @@ object SelfTest {
         panelScope.cancel()
         check("session scope: cancelling a panel scope leaves the session scope active",
             scope.isActive && !panelScope.isActive)
+        // (5) A per-session window scope cancels its flow collectors and
+        // periodic loops cleanly on logout while leaving appScope active.
+        val windowSessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val collectorJob = windowSessionScope.launch { first.state.collect { } }
+        val tickerJob = windowSessionScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(120)
+            }
+        }
+        windowSessionScope.cancel()
+        kotlinx.coroutines.runBlocking {
+            collectorJob.join()
+            tickerJob.join()
+        }
+        check("session scope: cancelling per-session scope stops collectors and loops while appScope stays active",
+            !windowSessionScope.isActive && collectorJob.isCancelled && tickerJob.isCancelled && scope.isActive)
+        // (6) PcChatLogHost implements Closeable, shuts down its pc-chat-log
+        // executor thread, and safely ignores late noteChatEntries() calls.
+        val chatLogTempDir = java.nio.file.Files.createTempDirectory("lp-chatlog-close-test").toFile()
+        try {
+            val chatLogHost = PcChatLogHost(
+                session = first,
+                accountKey = { "agni_selftest" },
+                accountLabel = { "SelfTest" },
+                store = PcChatLogStore(chatLogTempDir),
+            )
+            chatLogHost.noteChatEntries(emptyList())
+            val chatLogCloseable: java.io.Closeable = chatLogHost
+            chatLogCloseable.close()
+            val chatLogTerminated = chatLogHost.awaitTermination(2000)
+            val chatLogLateSafe = runCatching { chatLogHost.noteChatEntries(emptyList()) }.isSuccess
+            check("session scope: PcChatLogHost close() shuts down executor and ignores late tasks",
+                chatLogHost.isShutdown && chatLogTerminated && chatLogLateSafe)
+        } finally {
+            chatLogTempDir.deleteRecursively()
+        }
+        // (7) PcPresenceHost implements Closeable, shuts down its pc-presence
+        // executor thread, and safely ignores late onDisconnected/noteChatEntries/onLogin calls.
+        val presenceHost = PcPresenceHost(
+            session = first,
+            loadConfig = { PcPresenceConfig() },
+            saveConfig = {},
+            sendAnimations = {},
+        )
+        presenceHost.onLogin()
+        val presenceCloseable: java.io.Closeable = presenceHost
+        presenceCloseable.close()
+        val presenceTerminated = presenceHost.awaitTermination(2000)
+        val presenceLateSafe = runCatching {
+            presenceHost.onDisconnected()
+            presenceHost.noteChatEntries(emptyList())
+            presenceHost.onLogin()
+        }.isSuccess
+        check("session scope: PcPresenceHost close() shuts down executor and ignores late tasks",
+            presenceHost.isShutdown && presenceTerminated && presenceLateSafe)
         scope.cancel()
         check("session scope: scope cancels cleanly at shutdown", !scope.isActive)
     }
@@ -18292,7 +18605,7 @@ object SelfTest {
             val params = parsed.rawQuery.split("&").associate { part ->
                 val idx = part.indexOf('=')
                 part.substring(0, idx) to java.net.URLDecoder.decode(
-                    part.substring(idx + 1).replace("+", "%2B"), Charsets.UTF_8.name(),
+                    part.substring(idx + 1).replace("+", "%2B"), Charsets.UTF_8,
                 )
             }
             val decodedTitle = params["title"].orEmpty()
@@ -18323,7 +18636,7 @@ object SelfTest {
             val truncParams = java.net.URI(truncatedPayload.issueUrl).rawQuery.split("&").associate { part ->
                 val idx = part.indexOf('=')
                 part.substring(0, idx) to java.net.URLDecoder.decode(
-                    part.substring(idx + 1).replace("+", "%2B"), Charsets.UTF_8.name(),
+                    part.substring(idx + 1).replace("+", "%2B"), Charsets.UTF_8,
                 )
             }
             val truncBody = truncParams["body"].orEmpty()
@@ -21086,7 +21399,7 @@ object SelfTest {
         // shows water, the refraction View does not.
         run {
             val pass = PcRefractionPass()
-            val sites = PcWaterRenderLayers.DrawSite.values()
+            val sites = PcWaterRenderLayers.DrawSite.entries
             val waterOk = sites.filter { PcWaterRenderLayers.isWaterDrawSite(it) }
                 .all { PcWaterRenderLayers.layerMaskForDrawSite(it) == 0x02 && !pass.includesDraw(it) }
             val defaultOk = sites.filter { !PcWaterRenderLayers.isWaterDrawSite(it) }
@@ -22232,7 +22545,7 @@ object SelfTest {
         // registered with canonical codes (LOGIN excluded by D-O1-4,
         // so 21 design entries); no bridge extra carries a code; no
         // two panels share an id; every default slot is allowed.
-        o1("registry completeness: 21 design screens with canonical codes, 12 bridge extras codeless, 33 entries, ids distinct, default slots allowed",
+        o1("registry completeness: 21 design screens with canonical codes, 15 bridge extras codeless, 36 entries, ids distinct, default slots allowed",
             run {
                 val codes = listOf(
                     "1010", "1020", "1030", "1040", "1050", "1060",
@@ -22240,7 +22553,7 @@ object SelfTest {
                     "3010", "3020", "3030", "3040",
                     "4020", "4030", "5010", "5020", "5030", "5040",
                 )
-                model.REGISTRY.size == 33 &&
+                model.REGISTRY.size == 36 &&
                     model.REGISTRY.filter { it.code != null }
                         .map { it.code!! }.sorted() == codes.sorted() &&
                     model.REGISTRY.filter { it.bridgeExtra }.all { it.code == null } &&
@@ -22816,10 +23129,17 @@ object SelfTest {
             var boundsDp: LpRect? = null
             var disposed: Boolean = false
             var shown: Int = 0
+            private var onUserClose: (() -> Unit)? = null
             override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {
                 boundsDp = LpRect(x, y, width, height)
             }
             override fun setTitle(title: String) {}
+            override fun setOnUserClose(handler: () -> Unit) {
+                onUserClose = handler
+            }
+            fun simulateUserClose() {
+                onUserClose?.invoke()
+            }
             override fun dispose() {
                 disposed = true
                 visible = false
@@ -23205,8 +23525,57 @@ object SelfTest {
                 }
             })
 
-        // V-O2-15: the whole vector set ran (c84 V20 pattern).
-        o2("all 14 docked-window vectors ran", o2Run == 14)
+        // V-O2-15: migrated chat_logs, ao_client, quick_prefs appear in
+        // PANELS launcher, stay out of MORE · LEGACY, and raise cleanly
+        // into floating dialogs.
+        o2("migrated extras: chat_logs, ao_client, and quick_prefs are in panelLauncherEntries, absent from legacy strip, and raisePanel opens their floating dialogs",
+            run {
+                val extraIds = listOf("chat_logs", "ao_client", "quick_prefs")
+                val builders = o2Builders().toMutableMap()
+                extraIds.forEach { id -> builders[id] = { JPanel().apply { name = id } } }
+                val (w, created) = o2Window(model.defaultState("polished", vp), builders)
+                val entries = w.panelLauncherEntries()
+                val inLauncher = extraIds.all { it in entries }
+                val stripEmpty = w.buildLegacyStrip().tabCount == 0 &&
+                    extraIds.all { w.legacyStripTabIndex(it) == -1 }
+                val raisedAll = extraIds.all { id ->
+                    w.raisePanel(id)
+                    val h = w.floatingHandle(id) as? FakeDialogHandle
+                    h != null && h.visible &&
+                        w.state.panels[id]?.open == true &&
+                        w.state.panels[id]?.slot == LpDockSlot.FLOATING
+                }
+                inLauncher && stripEmpty && raisedAll && created.size == 3
+            })
+
+        // V-O2-16: OS floating-dialog close sync — clicking the dialog's
+        // close button updates model state to open=false / HIDDEN without
+        // disposing the handle, so later transitions (like resizeViewport)
+        // never reopen it and re-raising reuses the same handle.
+        o2("floating dialog user-close sync: simulateUserClose sets open=false/HIDDEN, does not dispose, survives resizeViewport without reopening, and re-raise reuses handle",
+            run {
+                val builders = o2Builders().toMutableMap()
+                builders["ao_client"] = { JPanel().apply { name = "ao_client" } }
+                val (w, created) = o2Window(model.defaultState("polished", vp), builders)
+                w.raisePanel("ao_client")
+                val handle = w.floatingHandle("ao_client") as? FakeDialogHandle
+                val openedOk = handle != null && handle.visible &&
+                    w.state.panels["ao_client"]?.open == true
+                handle?.simulateUserClose()
+                val closedOk = handle != null && !handle.visible && !handle.disposed &&
+                    w.state.panels["ao_client"]?.open == false &&
+                    w.state.panels["ao_client"]?.slot == LpDockSlot.HIDDEN
+                w.resizeViewport(1440, 900)
+                val staysClosedAfterResize = handle != null && !handle.visible &&
+                    w.state.panels["ao_client"]?.open == false
+                w.raisePanel("ao_client")
+                val reopenedSameHandle = w.floatingHandle("ao_client") === handle &&
+                    handle?.visible == true && created.size == 1
+                openedOk && closedOk && staysClosedAfterResize && reopenedSameHandle
+            })
+
+        // V-O2-17: the whole vector set ran (c84 V20 pattern).
+        o2("all 16 docked-window vectors ran", o2Run == 16)
     }
 
     // O3 login screen (spec §9 vectors, modernization 2026-12-04):
@@ -23219,15 +23588,29 @@ object SelfTest {
             check("o3 login $o3Run: $name", ok, detail)
         }
 
-        // V-O3-1 (partial, headless half): the title is the canonical
-        // screen code and follows the pack header treatment; geometry
-        // for every bridge pack is a real record (positive gaps).
-        o3("title is LOGIN · 4010 and every pack geometry record is usable",
-            LOGIN_SCREEN_TITLE == "LOGIN · 4010" &&
+        // V-O3-1 (partial, headless half): the title is plain user-facing
+        // copy and follows the pack header treatment; geometry for every
+        // bridge pack is a real record (positive gaps).
+        o3("title is Sign in to Linkpoint and every pack geometry record is usable",
+            LOGIN_SCREEN_TITLE == "Sign in to Linkpoint" &&
                 PcLayoutPacks.ALL.all { pack ->
                     val g = app.linkpoint.pc.layout.LpLayoutModel.geometryFor(pack.key)
                     g.panelGapDp > 0 && pack.spacingUnit > 0
                 })
+
+        // Progressive-disclosure & inline ToS helpers.
+        o3("progressive login helpers: profile row visibility, advanced auto-expand, clamp size, inline ToS button enabled",
+            !shouldShowLoginProfileRow(emptyList()) &&
+                shouldShowLoginProfileRow(listOf(PcLoginProfile("Ruth Resident", "agni"))) &&
+                !shouldAutoExpandLoginAdvanced(PcStartMode.LAST, hasExternalSlurl = false) &&
+                !shouldAutoExpandLoginAdvanced(PcStartMode.HOME, hasExternalSlurl = false) &&
+                shouldAutoExpandLoginAdvanced(PcStartMode.CUSTOM, hasExternalSlurl = false) &&
+                shouldAutoExpandLoginAdvanced(PcStartMode.LAST, hasExternalSlurl = true) &&
+                isLoginButtonEnabled(loginWorking = false) &&
+                !isLoginButtonEnabled(loginWorking = true) &&
+                loginTosGuidanceLine(Grid.AGNI).contains(Grid.AGNI.label) &&
+                clampLoginWindowSize(500, 1200, 1280, 800).let { it.width == 500 && it.height == 720 } &&
+                clampLoginWindowSize(200, 200, 1280, 800).let { it.width == 460 && it.height == 320 })
 
         // V-O3-4: saved profiles round-trip through properties —
         // two profiles, one custom grid, one custom start.
@@ -23286,7 +23669,7 @@ object SelfTest {
                 loginFormColumnWidth(320) == 320 && loginFormColumnWidth(-5) == 0)
 
         // V-O3-meta: the whole vector set ran.
-        o3("all 6 o3 vectors ran", o3Run == 6)
+        o3("all 7 o3 vectors ran", o3Run == 7)
     }
 
     // Modernization 2026-12-04 (chunk d): the Diagnostics surface.
@@ -23383,10 +23766,16 @@ object SelfTest {
                 noticesPanelLines(listOf("Group A — Hello")).let {
                     it.first() == "NOTICES · 2040" && it.any { s -> s.contains("Hello") }
                 })
-        o4("registry resolution: asset_upload is registered (33 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
+        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs are registered (36 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
             run {
                 val m = app.linkpoint.pc.layout.LpLayoutModel
-                m.REGISTRY.size == 33 && m.def("asset_upload") != null &&
+                m.REGISTRY.size == 36 && m.def("asset_upload") != null &&
+                    listOf("chat_logs", "ao_client", "quick_prefs").all { id ->
+                        val d = m.def(id)
+                        d != null && d.bridgeExtra && d.code == null &&
+                            d.defaultSlot == app.linkpoint.pc.layout.LpDockSlot.FLOATING &&
+                            !d.defaultOpen
+                    } &&
                     listOf("cache", "diagnostics", "offline_grid", "grid_console").all {
                         m.def(it)?.defaultSlot == app.linkpoint.pc.layout.LpDockSlot.FLOATING
                     }
@@ -23798,6 +24187,7 @@ object SelfTest {
                         override var visible: Boolean = false
                         override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {}
                         override fun setTitle(title: String) {}
+                        override fun setOnUserClose(handler: () -> Unit) {}
                         override fun dispose() {}
                     }.also { created += it } },
                 )
@@ -24356,12 +24746,12 @@ object SelfTest {
         // active group shows the active palette's five tokens, other
         // groups the first six palettes' primaries.
         val ink = PcPalettes.byKey("ink")
-        val activeSwatches = listOf("bg", "surf", "pri", "sec", "sec2").map { ink.color(it) }
+        val activeSwatches = ink.fiveSwatches()
         c115("minimized previews: active group shows the active palette's five tokens",
             panel.previewSwatchColors(tn) == activeSwatches)
         c115("minimized previews: other groups show the first six palettes' primaries",
             panel.previewSwatchColors(ca) ==
-                PcPresetGroupStyle.palettesIn(ca).take(6).map { it.color("pri") } &&
+                PcPresetGroupStyle.palettesIn(ca).take(6).map { it.priSwatch } &&
                 panel.previewSwatchColors(mj).size == 6 &&
                 panel.previewSwatchColors(dl).size == 6)
 
@@ -24403,7 +24793,7 @@ object SelfTest {
         c115("single-selection holds across groups: the old group loses its active mark",
             "Active:" !in panel.groupToggleText(tn) &&
                 panel.previewSwatchColors(ca) ==
-                    listOf("bg", "surf", "pri", "sec", "sec2").map { PcPalettes.byKey("lcars").color(it) })
+                    PcPalettes.byKey("lcars").fiveSwatches())
 
         // c115-18: the whole vector set ran (count check: c115Run is 17
         // here — the argument evaluates before this call increments it,
@@ -25120,6 +25510,106 @@ object SelfTest {
         }.exceptionOrNull() is IllegalArgumentException
         c120("rejects: empty .dae and geometry-less .dae both throw IllegalArgumentException",
             emptyRejected && noGeomRejected)
+
+        // c120-8b: shared COLLADA geometry parser preserves intentional
+        // caller differences: (0,1,0) vs (0,0,1) degenerate normal fallbacks,
+        // <vertices> NORMAL/TEXCOORD resolution, and provided-normal normalization.
+        val degenerateTriDae = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+              <asset><up_axis>Y_UP</up_axis></asset>
+              <library_geometries><geometry id="deg" name="Degenerate"><mesh>
+                <source id="pos">
+                  <float_array id="pos-arr" count="9">0 0 0 1 0 0 2 0 0</float_array>
+                  <technique_common><accessor source="#pos-arr" count="3" stride="3"/></technique_common>
+                </source>
+                <vertices id="verts"><input semantic="POSITION" source="#pos"/></vertices>
+                <triangles count="1"><input semantic="VERTEX" source="#verts" offset="0"/><p>0 1 2</p></triangles>
+              </mesh></geometry></library_geometries>
+            </COLLADA>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val degConvNorms = PcColladaToGltfConverter.convert(
+            degenerateTriDae,
+            "deg.dae",
+            PcColladaToGltfOptions(convertToYUp = false, applyUnitScale = false),
+        ).parsedModel.submeshes[0].normals
+        val degEncNorms = PcMeshUploadEncoder.parseCollada(degenerateTriDae, "deg.dae").submeshes[0].normals
+        c120("degenerate normals: converter falls back to (0,1,0); encoder falls back to (0,0,1)",
+            degConvNorms.size == 9 && degEncNorms.size == 9 &&
+                (0 until 3).all { v ->
+                    abs(degConvNorms[v * 3] - 0f) < 1e-6f &&
+                        abs(degConvNorms[v * 3 + 1] - 1f) < 1e-6f &&
+                        abs(degConvNorms[v * 3 + 2] - 0f) < 1e-6f &&
+                        abs(degEncNorms[v * 3] - 0f) < 1e-6f &&
+                        abs(degEncNorms[v * 3 + 1] - 0f) < 1e-6f &&
+                        abs(degEncNorms[v * 3 + 2] - 1f) < 1e-6f
+                })
+
+        val vertexAttrsDae = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+              <asset><up_axis>Y_UP</up_axis></asset>
+              <library_geometries><geometry id="va" name="VertexAttrs"><mesh>
+                <source id="pos">
+                  <float_array id="pos-arr" count="9">0 0 0 1 0 0 0 1 0</float_array>
+                  <technique_common><accessor source="#pos-arr" count="3" stride="3"/></technique_common>
+                </source>
+                <source id="norm">
+                  <float_array id="norm-arr" count="9">0 3 0 0 3 0 0 3 0</float_array>
+                  <technique_common><accessor source="#norm-arr" count="3" stride="3"/></technique_common>
+                </source>
+                <source id="uv">
+                  <float_array id="uv-arr" count="6">0.1 0.2 0.3 0.4 0.5 0.6</float_array>
+                  <technique_common><accessor source="#uv-arr" count="3" stride="2"/></technique_common>
+                </source>
+                <vertices id="verts">
+                  <input semantic="POSITION" source="#pos"/>
+                  <input semantic="NORMAL" source="#norm"/>
+                  <input semantic="TEXCOORD" source="#uv"/>
+                </vertices>
+                <triangles count="1"><input semantic="VERTEX" source="#verts" offset="0"/><p>0 1 2</p></triangles>
+              </mesh></geometry></library_geometries>
+            </COLLADA>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val vaConvSm = PcColladaToGltfConverter.convert(
+            vertexAttrsDae,
+            "va.dae",
+            PcColladaToGltfOptions(convertToYUp = false, applyUnitScale = false),
+        ).parsedModel.submeshes[0]
+        val vaEncSm = PcMeshUploadEncoder.parseCollada(vertexAttrsDae, "va.dae").submeshes[0]
+        val directUnnormDae = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+              <asset><up_axis>Y_UP</up_axis></asset>
+              <library_geometries><geometry id="dn" name="DirectNorm"><mesh>
+                <source id="pos">
+                  <float_array id="pos-arr" count="9">0 0 0 1 0 0 0 1 0</float_array>
+                  <technique_common><accessor source="#pos-arr" count="3" stride="3"/></technique_common>
+                </source>
+                <source id="norm">
+                  <float_array id="norm-arr" count="3">0 0 4</float_array>
+                  <technique_common><accessor source="#norm-arr" count="1" stride="3"/></technique_common>
+                </source>
+                <vertices id="verts"><input semantic="POSITION" source="#pos"/></vertices>
+                <triangles count="1">
+                  <input semantic="VERTEX" source="#verts" offset="0"/>
+                  <input semantic="NORMAL" source="#norm" offset="1"/>
+                  <p>0 0 1 0 2 0</p>
+                </triangles>
+              </mesh></geometry></library_geometries>
+            </COLLADA>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val dnConvSm = PcColladaToGltfConverter.convert(
+            directUnnormDae,
+            "dn.dae",
+            PcColladaToGltfOptions(convertToYUp = false, applyUnitScale = false),
+        ).parsedModel.submeshes[0]
+        val dnEncSm = PcMeshUploadEncoder.parseCollada(directUnnormDae, "dn.dae").submeshes[0]
+        c120("vertex attrs & normal normalization: converter resolves <vertices> NORMAL/TEXCOORD and normalizes; encoder ignores them and keeps raw provided normals",
+            abs(vaConvSm.normals[1] - 1f) < 1e-6f && abs(vaConvSm.normals[2] - 0f) < 1e-6f &&
+                abs(vaConvSm.uvs[0] - 0.1f) < 1e-6f && abs(vaConvSm.uvs[5] - 0.6f) < 1e-6f &&
+                abs(vaEncSm.normals[2] - 1f) < 1e-6f && vaEncSm.uvs.all { it == 0f } &&
+                abs(dnConvSm.normals[2] - 1f) < 1e-6f && abs(dnEncSm.normals[2] - 4f) < 1e-6f)
 
         // c120-9: mip target dimensions (trunk TextureFetcher constants via
         // selectTargetMipDimension: avatar 128 ≤28 m / 64 beyond; world
@@ -25888,9 +26378,205 @@ object SelfTest {
                 AppLog.maxBytes = savedMax
                 LpLog.buffer.clear()
             }
+
+            // Bridge wiring checks: honest streaming diagnostics rows + PcTeleportPanel SLurl/epoch-guard.
+            run {
+                val emptySnap = StreamingSnapshot(
+                    texturesPending = 0,
+                    meshesPending = 0,
+                    materialsPending = 0,
+                    sculptsPending = 0,
+                    bytesDownloadedSession = 0L,
+                    topWaiting = null,
+                    budgetMs = null,
+                    budgetOverrunsSession = 0,
+                    onDemandInFlight = 0,
+                    onDemandCap = onDemandCap(TEXTURE_GATE_SLOTS),
+                    noAssetFetch = false,
+                    hasArrived = false,
+                )
+                val diagLines = streamingDiagnosticsLines(emptySnap, StreamingCapabilities.m2())
+                check("wiring: streamingDiagnosticsLines renders header, dashes before arrival, and m2 capabilities",
+                    diagLines.any { it.contains(STREAMING_CARD_TAG) && it.contains(STREAMING_CARD_TITLE) } &&
+                        diagLines.any { it.contains("Pending textures: —") } &&
+                        diagLines.any { it.contains("Session bytes downloaded: —") } &&
+                        diagLines.any { it.contains(STREAMING_BUDGET_NOT_CONNECTED_LINE) } &&
+                        diagLines.any { it.contains(streamingCapabilitiesJson(StreamingCapabilities.m2())) })
+
+                val gatedLines = streamingDiagnosticsLines(emptySnap.copy(noAssetFetch = true, hasArrived = true))
+                check("wiring: streamingDiagnosticsLines shows U-60 gate line and dashes when noAssetFetch is true",
+                    gatedLines.any { it.contains(STREAMING_GATE_LINE) } &&
+                        gatedLines.any { it.contains("Pending textures: —") })
+
+                val nowMs = 1_000_000L
+                val tracker = TeleportSessionTracker(clock = { nowMs })
+                var connected = true
+                var restartedDest: String? = null
+                var startedTarget: TeleportPanel.SlurlTeleportTarget? = null
+                var startedAttempt = 0L
+                val controller = TeleportPanel.Controller(
+                    tracker = tracker,
+                    isConnected = { connected },
+                    onRestart = { dest -> restartedDest = dest },
+                )
+                val tpPanel = PcTeleportPanel(
+                    currentRegion = { "Ahern" },
+                    tracker = tracker,
+                    controller = controller,
+                    onStartTarget = { target, attemptId ->
+                        startedTarget = target
+                        startedAttempt = attemptId
+                    },
+                    onStartHome = { _ -> },
+                    clock = { nowMs + 5_000L },
+                )
+                check("wiring: PcTeleportPanel rejects blank input without starting an attempt",
+                    !tpPanel.submitDestination("   ") && tracker.current == null)
+                check("wiring: PcTeleportPanel parses SLurl via slurlTeleportTarget and starts epoch-guarded attempt",
+                    tpPanel.submitDestination("secondlife://Morris/128/64/30") &&
+                        startedTarget?.region == "Morris" &&
+                        startedTarget?.x == 128 && startedTarget?.y == 64 && startedTarget?.z == 30 &&
+                        startedAttempt == 1L &&
+                        controller.view(nowMs + 5_000L)?.phase == PcTeleportPhase.INITIATING)
+                val staleAttempt = startedAttempt
+                tpPanel.submitDestination("Ahern/10/20/25")
+                controller.lookupFailed("stale lookup failure", staleAttempt)
+                check("wiring: stale teleport failure does not clobber newer attempt",
+                    controller.view(nowMs + 5_000L)?.phase == PcTeleportPhase.INITIATING &&
+                        controller.view(nowMs + 5_000L)?.errorText == null)
+                controller.lookupFailed("region offline", startedAttempt)
+                check("wiring: current-attempt failure enables retry only when connected",
+                    controller.view(nowMs + 5_000L)?.phase == PcTeleportPhase.FAILED &&
+                        controller.view(nowMs + 5_000L)?.retryEnabled == true)
+                connected = false
+                check("wiring: retry is disabled when disconnected",
+                    controller.view(nowMs + 5_000L)?.retryEnabled == false)
+                connected = true
+                controller.retry()
+                check("wiring: retry restarts with coordinate path and advances attempt epoch",
+                    restartedDest == "Ahern/10/20/25" && tracker.current?.attemptId == 3L)
+            }
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    /**
+     * Wave 1 bridge-first parity checks: MFA hardening (PcLoginMfa,
+     * ported from LoginMfaPolicy.h), bridge localization string wiring
+     * (PcLocalization, wired to StringsTable + LocalizationCatalogPolicy.h),
+     * and RLVa desktop UI presentation gates (PcRlvaUiGates, thin adapter
+     * while RlvaEngine stays in linkpoint-base).
+     */
+    private fun runWave1ParityChecks() {
+        // ---- PcLoginMfa (LoginMfaPolicy.h parity) ----
+        check("mfa: sanitizeMfaToken strips ASCII and Unicode spaces and dashes",
+            PcLoginMfa.sanitizeMfaToken(" 123 456 ") == "123456" &&
+                PcLoginMfa.sanitizeMfaToken("123\u00A0456\u2007789\u202F0") == "1234567890" &&
+                PcLoginMfa.sanitizeMfaToken("123-456") == "123456" &&
+                PcLoginMfa.sanitizeMfaToken("1\u20102\u20113\u20124\u20135\u20146\u20157\u22128") == "12345678" &&
+                PcLoginMfa.sanitizeMfaToken("\t12\n34\r") == "1234" &&
+                PcLoginMfa.sanitizeMfaToken("7".repeat(40)).length == 32 &&
+                PcLoginMfa.sanitizeMfaToken("").isEmpty() &&
+                PcLoginMfa.sanitizeMfaToken(" - \u00A0 ").isEmpty())
+        val knownReasons = listOf("key", "presence")
+        check("mfa: resolveFailureReason prefers known reason, falls back to errorCode",
+            PcLoginMfa.resolveFailureReason("mfa_failure", "other", knownReasons) == "mfa_failure" &&
+                PcLoginMfa.resolveFailureReason("key", "mfa_failure", knownReasons) == "key" &&
+                PcLoginMfa.resolveFailureReason("mystery", "presence", knownReasons) == "presence" &&
+                PcLoginMfa.resolveFailureReason("mystery", "alsomystery", knownReasons) == "alsomystery" &&
+                PcLoginMfa.resolveFailureReason("", "presence", knownReasons) == "presence" &&
+                PcLoginMfa.resolveFailureReason("mystery", "", knownReasons) == "mystery")
+        check("mfa: normalizeMfaHash trims whitespace and collapses blanks to null",
+            PcLoginMfa.normalizeMfaHash(null) == null &&
+                PcLoginMfa.normalizeMfaHash("  \u00A0 ") == null &&
+                PcLoginMfa.normalizeMfaHash(" abc ") == "abc")
+        check("mfa: isRejectedMfaCode detects mfa_failed, mfa_failure, or non-empty submitted token",
+            PcLoginMfa.isRejectedMfaCode("mfa_failed", "", "") &&
+                PcLoginMfa.isRejectedMfaCode("", "mfa_failure", "") &&
+                PcLoginMfa.isRejectedMfaCode("key", "key", "123 456") &&
+                !PcLoginMfa.isRejectedMfaCode("key", "key", "") &&
+                !PcLoginMfa.isRejectedMfaCode("key", "key", " - "))
+        check("mfa: resolveStoredMfaHash clears when remember=false and normalizes when remember=true",
+            PcLoginMfa.resolveStoredMfaHash(false, "h") == null &&
+                PcLoginMfa.resolveStoredMfaHash(true, " h ") == "h" &&
+                PcLoginMfa.resolveStoredMfaHash(true, null) == null)
+        check("mfa: showMfaField and filterMfaInput match LoginMfaPolicy contract",
+            PcLoginMfa.showMfaField(PcLoginPhase.NEEDS_MFA, "osgrid", "") &&
+                PcLoginMfa.showMfaField(PcLoginPhase.IDLE, "agni", "") &&
+                PcLoginMfa.showMfaField(PcLoginPhase.IDLE, "aditi", "") &&
+                !PcLoginMfa.showMfaField(PcLoginPhase.IDLE, "osgrid", "") &&
+                PcLoginMfa.showMfaField(PcLoginPhase.IDLE, "osgrid", "1") &&
+                PcLoginMfa.filterMfaInput("12a!@# 34-56") == "12a 34-56" &&
+                PcLoginMfa.filterMfaInput("1".repeat(40)).length == 32)
+        val okSubmit = PcLoginSubmitInputs(
+            name = "Test Resident",
+            password = "secret",
+            tosAccepted = true,
+        )
+        check("mfa: canSubmit enforces working, credentials, ToS, customStart, and MFA token gates",
+            PcLoginMfa.canSubmit(okSubmit) &&
+                !PcLoginMfa.canSubmit(okSubmit.copy(phase = PcLoginPhase.WORKING)) &&
+                !PcLoginMfa.canSubmit(okSubmit.copy(name = "   ")) &&
+                !PcLoginMfa.canSubmit(okSubmit.copy(password = "")) &&
+                !PcLoginMfa.canSubmit(okSubmit.copy(tosAccepted = false)) &&
+                !PcLoginMfa.canSubmit(okSubmit.copy(customStart = true, startDestination = "")) &&
+                PcLoginMfa.canSubmit(okSubmit.copy(customStart = true, startDestination = "Home")) &&
+                !PcLoginMfa.canSubmit(okSubmit.copy(phase = PcLoginPhase.NEEDS_MFA, mfaInput = " - ")) &&
+                PcLoginMfa.canSubmit(okSubmit.copy(phase = PcLoginPhase.NEEDS_MFA, mfaInput = "123 456")))
+        val clearedMfa = PcLoginMfa.onAccountOrGridChange(
+            PcMfaUiState("123456", PcLoginPhase.NEEDS_MFA, false),
+            rejectedCode = true,
+        )
+        check("mfa: onAccountOrGridChange resets NEEDS_MFA/FAILED to IDLE, preserves WORKING, and sets label",
+            clearedMfa.input.isEmpty() &&
+                clearedMfa.phase == PcLoginPhase.IDLE &&
+                clearedMfa.error &&
+                PcLoginMfa.onAccountOrGridChange(PcMfaUiState("1", PcLoginPhase.WORKING, false), false).phase == PcLoginPhase.WORKING &&
+                PcLoginMfa.submitLabel(PcLoginPhase.NEEDS_MFA) == "Verify & Log in" &&
+                PcLoginMfa.submitLabel(PcLoginPhase.IDLE) == "Log in")
+
+        // ---- PcLocalization (StringsTable + LocalizationCatalogPolicy.h) ----
+        check("i18n-bridge: resolves login strings in en, fr, and ja via StringsTable",
+            PcLocalization.t(app.linkpoint.core.i18n.StringKeys.SCREEN_LOGIN, "en").isNotBlank() &&
+                PcLocalization.t(app.linkpoint.core.i18n.StringKeys.SCREEN_LOGIN, "fr") !=
+                PcLocalization.t(app.linkpoint.core.i18n.StringKeys.SCREEN_LOGIN, "en") &&
+                PcLocalization.t(app.linkpoint.core.i18n.StringKeys.SCREEN_LOGIN, "ja") !=
+                PcLocalization.t(app.linkpoint.core.i18n.StringKeys.SCREEN_LOGIN, "en") &&
+                PcLocalization.loginWindowTitle("fr").startsWith("Linkpoint — ") &&
+                PcLocalization.activeLanguageSummary("ja").contains("日本語"))
+        check("i18n-bridge: formatPositional and CLDR plural rules match LocalizationCatalogPolicy",
+            PcLocalization.formatPositional("{0} ({1})", "Agni", 42) == "Agni (42)" &&
+                PcLocalization.selectPluralCategory(1, "en") == PcPluralCategory.ONE &&
+                PcLocalization.selectPluralCategory(0, "en") == PcPluralCategory.OTHER &&
+                PcLocalization.selectPluralCategory(0, "fr") == PcPluralCategory.ONE &&
+                PcLocalization.selectPluralCategory(2, "fr") == PcPluralCategory.OTHER &&
+                PcLocalization.selectPluralCategory(1, "ja") == PcPluralCategory.OTHER &&
+                PcLocalization.plural("{0} item", "{0} items", 1, "en") == "1 item" &&
+                PcLocalization.plural("{0} item", "{0} items", 3, "en") == "3 items")
+
+        // ---- PcRlvaUiGates (desktop UI gates without duplicating RlvaEngine) ----
+        check("rlva-ui: name/location masking and lure lock labels match RlvaPolicy",
+            PcRlvaUiGates.displayResidentName("Alice", true) == "Alice" &&
+                PcRlvaUiGates.displayResidentName("Alice", false) == "A resident" &&
+                PcRlvaUiGates.displayLocationTitle("Sandbox", false) == "Location hidden (RLVa)" &&
+                PcRlvaUiGates.displayLocationCoords("(128, 128, 25)", false) == "(—, —, —)" &&
+                PcRlvaUiGates.lureAcceptLabel(false) == "Locked" &&
+                PcRlvaUiGates.lureAcceptLabel(true) == "Accept")
+        check("rlva-ui: fartouch distance pre-check exempts HUD points 31..38 and self-attachments",
+            PcRlvaUiGates.checkTouchDistance(5.0f, 1.5f).allowed == false &&
+                PcRlvaUiGates.checkTouchDistance(1.5f, 1.5f).allowed &&
+                PcRlvaUiGates.checkTouchDistance(5.0f, 1.5f, attachmentPoint = 31).allowed &&
+                PcRlvaUiGates.checkTouchDistance(5.0f, 1.5f, isSelfAttached = true).allowed &&
+                PcRlvaUiGates.checkTouchDistance(null, 1.5f).allowed)
+        val sphere = PcRlvaVisionSphereState(active = true, distMinMeters = 1f, distMaxMeters = 5f, valueMin = 0f, valueMax = 1f)
+        val overlay = PcRlvaUiGates.sphereOverlay(sphere, cameraDistanceMeters = 3f, widthPx = 1280f, heightPx = 720f)
+        check("rlva-ui: camera clamp and vision-sphere overlay math match RlvaPolicy",
+            PcRlvaUiGates.clampCameraDistance(10f, 2f, 5f) == 5f &&
+                PcRlvaUiGates.clampCameraDistance(0.5f, 2f, 5f) == 2f &&
+                kotlin.math.abs(sphere.computeOverlayAlpha(3f) - 0.5f) < 1e-4f &&
+                kotlin.math.abs(overlay.radiusPx - 960f) < 1e-3f &&
+                overlay.edgeAlpha in 0.25f..0.94f)
     }
 
     /** Bounded LRU prim-mesh cache regression checks and 10-frame two-pass
@@ -26103,5 +26789,27 @@ object SelfTest {
         check("swing-safe: intentional static HTML disclosure label still instantiates BasicHTML",
             staticHtmlLabel.getClientProperty(SwingSafeText.HTML_DISABLE_KEY) == null &&
                 staticHtmlLabel.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) != null)
+    }
+
+    /** Verify the Settings tab wraps its form in a JScrollPane at
+     *  BorderLayout.CENTER with smooth vertical scrolling so lower sections
+     *  stay reachable in both tabbed and docked floating windows. */
+    private fun runSettingsTabScrollChecks() {
+        val form = JPanel().apply { add(JLabel("Settings sample row")) }
+        val settingsTab = createSettingsTab(form)
+        val layout = settingsTab.layout as? BorderLayout
+        val centerComp = layout?.getLayoutComponent(BorderLayout.CENTER)
+        val scrollPane = centerComp as? JScrollPane
+        check("settings tab: places a JScrollPane at BorderLayout.CENTER", scrollPane != null)
+        check("settings tab: enables vertical and horizontal scrollbars as needed",
+            scrollPane != null &&
+                scrollPane.verticalScrollBarPolicy == ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED &&
+                scrollPane.horizontalScrollBarPolicy == ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED)
+        check("settings tab: sets verticalScrollBar.unitIncrement >= 16",
+            scrollPane != null && scrollPane.verticalScrollBar.unitIncrement >= 16)
+        val viewportWrapper = scrollPane?.viewport?.view as? JPanel
+        val wrapperLayout = viewportWrapper?.layout as? BorderLayout
+        check("settings tab: anchors settingsForm at BorderLayout.NORTH inside the scroll viewport",
+            wrapperLayout?.getLayoutComponent(BorderLayout.NORTH) === form)
     }
 }

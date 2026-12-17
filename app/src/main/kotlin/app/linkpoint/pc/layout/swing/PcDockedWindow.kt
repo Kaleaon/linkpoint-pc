@@ -57,6 +57,8 @@ import java.awt.Frame
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.Window
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
 import java.io.File
 import java.util.Properties
 import java.util.concurrent.Executors
@@ -88,13 +90,21 @@ interface DialogHandle {
     var visible: Boolean
     fun setBoundsDp(x: Int, y: Int, width: Int, height: Int)
     fun setTitle(title: String)
+    fun setOnUserClose(handler: () -> Unit)
     fun dispose()
 }
 
 /** Production [DialogHandle]: an owned, non-modal JDialog. */
 class SwingDialogHandle(owner: Window?, title: String) : DialogHandle {
+    private var onUserClose: (() -> Unit)? = null
+
     private val dialog = JDialog(owner as? Frame, title, false).apply {
-        defaultCloseOperation = JDialog.HIDE_ON_CLOSE
+        defaultCloseOperation = JDialog.DO_NOTHING_ON_CLOSE
+        addWindowListener(object : WindowAdapter() {
+            override fun windowClosing(e: WindowEvent) {
+                onUserClose?.invoke()
+            }
+        })
     }
 
     override val title: String get() = dialog.title
@@ -102,6 +112,7 @@ class SwingDialogHandle(owner: Window?, title: String) : DialogHandle {
         get() = dialog.isVisible
         set(value) {
             dialog.isVisible = value
+            if (value) dialog.toFront()
         }
 
     override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {
@@ -110,6 +121,10 @@ class SwingDialogHandle(owner: Window?, title: String) : DialogHandle {
 
     override fun setTitle(title: String) {
         dialog.title = title
+    }
+
+    override fun setOnUserClose(handler: () -> Unit) {
+        onUserClose = handler
     }
 
     override fun dispose() {
@@ -458,7 +473,11 @@ class PcDockedSessionWindow(
     // ---- Panel construction (lazy + guarded, D-O2-9) ----
 
     private fun resolvePanelId(id: String): String =
-        if (id == "ao_client") "animation_override" else id
+        if (id == "ao_client" && !panelBuilders.containsKey("ao_client") && panelBuilders.containsKey("animation_override")) {
+            "animation_override"
+        } else {
+            id
+        }
 
     /** Build (once) or return the cached component for [id]; a
      *  throwing builder yields the honest placeholder in its slot and
@@ -700,7 +719,7 @@ class PcDockedSessionWindow(
         // 240-dp legacy strip.
         "notices", "teleport", "objects", "parcel", "outfits",
         "cache", "diagnostics", "offline_grid", "grid_console",
-        "asset_upload", "quick_prefs", "ao_client",
+        "asset_upload", "chat_logs", "ao_client", "quick_prefs",
     )
 
     /** The PANELS launcher button, rebuilt on every render. Opens the
@@ -966,6 +985,7 @@ class PcDockedSessionWindow(
         }
         val title = titles[resolvedId] ?: def?.title ?: resolvedId
         val handle = dialogFactory(owner, title)
+        handle.setOnUserClose { closeFloating(id) }
         handle.setBoundsDp(rect.xDp, rect.yDp, rect.widthDp, rect.heightDp)
         if (handle is SwingDialogHandle) {
             handle.dialog().contentPane.add(wrapFloatingContent(component), BorderLayout.CENTER)

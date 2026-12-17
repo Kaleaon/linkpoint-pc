@@ -219,6 +219,13 @@ object LpLayoutModel {
         // extra; V-O1-10's pin is updated to match, with this note as
         // the spec record. No design screen is claimed for it.
         extraDef("asset_upload", "ASSET UPLOAD"),
+        // Panel registry migration: register chat_logs, ao_client, and
+        // quick_prefs as codeless bridge extras (entries 34-36) with
+        // FLOATING default slot and defaultOpen = false so docked-mode
+        // launcher and 3D toolbar chips can raise them.
+        extraDef("chat_logs", "CHAT LOGS"),
+        extraDef("ao_client", "AO"),
+        extraDef("quick_prefs", "QUICK-PREFS"),
     )
 
     /** Registry lookup by id. */
