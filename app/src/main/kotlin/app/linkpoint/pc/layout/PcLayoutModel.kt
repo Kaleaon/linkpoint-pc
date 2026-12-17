@@ -40,6 +40,37 @@ data class LpRect(val xDp: Int, val yDp: Int, val widthDp: Int, val heightDp: In
 /** Viewport class (spec §3.2): WIDE >= 720 dp, NARROW below. */
 enum class LpViewportClass { WIDE, NARROW }
 
+/** Top-level session panel categories shared across tabbed mode, JMenuBar,
+ *  command palette, and the docked PANELS launcher. */
+enum class LpPanelCategory(val displayName: String) {
+    WORLD("World"),
+    COMMUNICATION("Communication"),
+    PEOPLE("People"),
+    AVATAR("Avatar"),
+    BUILD("Build"),
+    SYSTEM("System"),
+}
+
+/** Viewer-mode visibility for a cataloged session panel. */
+enum class LpPanelModeVisibility {
+    ALL,
+    EXTENDED_ONLY,
+}
+
+/** Shared session panel catalog entry: stable ID, display title, category,
+ *  and mode visibility across both tabbed and docked window modes. */
+data class LpPanelCatalogEntry(
+    val id: String,
+    val title: String,
+    val category: LpPanelCategory,
+    val visibility: LpPanelModeVisibility = LpPanelModeVisibility.ALL,
+    val tabbed: Boolean = true,
+    val docked: Boolean = true,
+) {
+    fun isVisibleInMode(extendedMode: Boolean): Boolean =
+        visibility == LpPanelModeVisibility.ALL || extendedMode
+}
+
 /** One registry entry (spec §4.1). */
 data class LpPanelDef(
     val id: String,
@@ -229,8 +260,79 @@ object LpLayoutModel {
         extraDef("quick_prefs", "QUICK-PREFS"),
     )
 
-    /** Registry lookup by id. */
-    fun def(id: String): LpPanelDef? = REGISTRY.firstOrNull { it.id == id }
+    /** Catalog-only bridge extras not in REGISTRY. Since chat_logs, ao_client,
+     *  and quick_prefs were promoted into REGISTRY (entries 34-36), this list
+     *  is currently empty to avoid duplicate panel definitions in ALL_PANEL_DEFS. */
+    val CATALOG_EXTRA_DEFS: List<LpPanelDef> = emptyList()
+
+    /** All dockable panel definitions: REGISTRY plus any catalog-only extras. */
+    val ALL_PANEL_DEFS: List<LpPanelDef> = REGISTRY + CATALOG_EXTRA_DEFS
+
+    /** Shared session panel catalog: single source of truth for stable ID,
+     *  display title, category, and Basic/Extended mode visibility across
+     *  tabbed categories, JMenuBar, command palette, and docked launcher. */
+    val PANEL_CATALOG: List<LpPanelCatalogEntry> = listOf(
+        // World
+        LpPanelCatalogEntry("world_3d", "3D view", LpPanelCategory.WORLD),
+        LpPanelCatalogEntry("radar", "Nearby", LpPanelCategory.WORLD),
+        LpPanelCatalogEntry("map", "Map", LpPanelCategory.WORLD),
+        LpPanelCatalogEntry("teleport", "Teleport", LpPanelCategory.WORLD),
+        LpPanelCatalogEntry("parcel", "Parcel", LpPanelCategory.WORLD),
+        LpPanelCatalogEntry("objects", "Objects", LpPanelCategory.WORLD),
+        LpPanelCatalogEntry("search", "Search", LpPanelCategory.WORLD),
+        LpPanelCatalogEntry("area_search", "Area search", LpPanelCategory.WORLD, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("camera", "Camera", LpPanelCategory.WORLD),
+        LpPanelCatalogEntry("photo_tools", "Photo tools", LpPanelCategory.WORLD, LpPanelModeVisibility.EXTENDED_ONLY),
+        // Communication
+        LpPanelCatalogEntry("chat", "Local chat", LpPanelCategory.COMMUNICATION),
+        LpPanelCatalogEntry("chat.im", "Messages", LpPanelCategory.COMMUNICATION),
+        LpPanelCatalogEntry("chat_logs", "Chat Logs", LpPanelCategory.COMMUNICATION),
+        LpPanelCatalogEntry("voice", "Voice", LpPanelCategory.COMMUNICATION),
+        LpPanelCatalogEntry("offers", "Offers", LpPanelCategory.COMMUNICATION),
+        LpPanelCatalogEntry("notices", "Notices", LpPanelCategory.COMMUNICATION),
+        // People
+        LpPanelCatalogEntry("friends", "Friends", LpPanelCategory.PEOPLE),
+        LpPanelCatalogEntry("groups", "Groups", LpPanelCategory.PEOPLE),
+        LpPanelCatalogEntry("profile", "Profile", LpPanelCategory.PEOPLE),
+        LpPanelCatalogEntry("mute_list", "Mute", LpPanelCategory.PEOPLE),
+        LpPanelCatalogEntry("transactions", "Transactions", LpPanelCategory.PEOPLE),
+        // Avatar
+        LpPanelCatalogEntry("inventory", "Inventory", LpPanelCategory.AVATAR),
+        LpPanelCatalogEntry("outfits", "Outfits", LpPanelCategory.AVATAR),
+        LpPanelCatalogEntry("animation_override", "Animation override", LpPanelCategory.AVATAR, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("ao_client", "AO — client-side", LpPanelCategory.AVATAR, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("poser", "Poser", LpPanelCategory.AVATAR, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("quick_prefs", "Quick-Prefs", LpPanelCategory.AVATAR),
+        // Build
+        LpPanelCatalogEntry("material_editor", "Material editor", LpPanelCategory.BUILD, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("asset_upload", "Asset Upload", LpPanelCategory.BUILD, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("blacklist", "Blacklist", LpPanelCategory.BUILD, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("automation", "Automation", LpPanelCategory.BUILD, LpPanelModeVisibility.EXTENDED_ONLY),
+        // System
+        LpPanelCatalogEntry("settings", "Settings", LpPanelCategory.SYSTEM),
+        LpPanelCatalogEntry("cache", "Cache", LpPanelCategory.SYSTEM, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("diagnostics", "Diagnostics", LpPanelCategory.SYSTEM, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("offline_grid", "Offline Grid", LpPanelCategory.SYSTEM, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("grid_console", "Grid Console", LpPanelCategory.SYSTEM, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("text_mode", "Text mode", LpPanelCategory.SYSTEM, LpPanelModeVisibility.EXTENDED_ONLY),
+    )
+
+    /** Catalog lookup by panel id. */
+    fun catalogEntry(id: String): LpPanelCatalogEntry? =
+        PANEL_CATALOG.firstOrNull { it.id == id }
+
+    /** Catalog entries visible in the requested viewer mode (Basic hides EXTENDED_ONLY). */
+    fun catalogForMode(extendedMode: Boolean): List<LpPanelCatalogEntry> =
+        PANEL_CATALOG.filter { it.isVisibleInMode(extendedMode) }
+
+    /** Catalog entries grouped by category in canonical category order. */
+    fun catalogByCategory(extendedMode: Boolean): Map<LpPanelCategory, List<LpPanelCatalogEntry>> =
+        LpPanelCategory.entries.associateWith { category ->
+            PANEL_CATALOG.filter { it.category == category && it.isVisibleInMode(extendedMode) }
+        }
+
+    /** Registry lookup by id (checks O1 REGISTRY and catalog-only extras). */
+    fun def(id: String): LpPanelDef? = ALL_PANEL_DEFS.firstOrNull { it.id == id }
 
     // ---- Per-pack geometry (spec §5.2) ----
     // [S] lcars rail 76 / gap 4 (standards contract); [R] the rest are
@@ -465,7 +567,7 @@ object LpLayoutModel {
      *  floating rect (V-O1-3); an already-open panel is unchanged. */
     fun openPanel(state: LpLayoutState, id: String): LpLayoutState {
         val panelDef = def(id) ?: return state
-        val current = state.panels[id] ?: return state
+        val current = state.panels[id] ?: defaultPanelState(panelDef, state.geometry(), state.viewport)
         if (current.open) return state
         val slot = current.prevSlot ?: panelDef.defaultSlot
         val rect = if (slot == LpDockSlot.FLOATING) {
@@ -536,7 +638,7 @@ object LpLayoutModel {
         state: LpLayoutState, id: String, slot: LpDockSlot, stackIndex: Int,
     ): LpLayoutState {
         val panelDef = def(id) ?: return state
-        val current = state.panels[id] ?: return state
+        val current = state.panels[id] ?: defaultPanelState(panelDef, state.geometry(), state.viewport)
         if (panelDef.id == "world_3d") return state
         val target = if (slot in panelDef.allowedSlots) slot else panelDef.defaultSlot
         val size = defaultSizeFor(panelDef.copy(defaultSlot = target), state.geometry())
@@ -559,7 +661,7 @@ object LpLayoutModel {
     /** Float a panel at a rect (clamped to the viewport, V-O1-13). */
     fun floatPanel(state: LpLayoutState, id: String, rect: LpRect): LpLayoutState {
         val panelDef = def(id) ?: return state
-        val current = state.panels[id] ?: return state
+        val current = state.panels[id] ?: defaultPanelState(panelDef, state.geometry(), state.viewport)
         if (!panelDef.canFloat || panelDef.id == "world_3d") return state
         val clamped = clampFloatRect(rect, state.viewport)
         return state.copy(
@@ -582,7 +684,7 @@ object LpLayoutModel {
             panelDef.defaultSlot
         }
         val size = defaultSizeFor(panelDef.copy(defaultSlot = target), state.geometry())
-        val current = state.panels[id] ?: return state
+        val current = state.panels[id] ?: defaultPanelState(panelDef, state.geometry(), state.viewport)
         return state.copy(
             panels = state.panels + (id to current.copy(
                 open = true, slot = target, widthDp = size.first,
@@ -627,7 +729,7 @@ object LpLayoutModel {
      *  panel except WORLD_3D (the base layer). */
     fun visiblePanels(state: LpLayoutState): List<LpPanelDef> {
         if (state.zen) return emptyList()
-        return REGISTRY.filter { panelDef ->
+        return ALL_PANEL_DEFS.filter { panelDef ->
             panelDef.id != "world_3d" && (state.panels[panelDef.id]?.open == true)
         }
     }
@@ -693,7 +795,7 @@ object LpLayoutModel {
 
     /** Open panels in a side dock, in stack order. */
     private fun sideStack(state: LpLayoutState, slot: LpDockSlot): List<LpPanelDef> =
-        REGISTRY.filter { panelDef ->
+        ALL_PANEL_DEFS.filter { panelDef ->
             val panelState = state.panels[panelDef.id]
             panelState != null && panelState.open && panelState.slot == slot
         }.sortedBy { state.panels[it.id]?.stackIndex ?: 0 }
@@ -758,7 +860,7 @@ object LpLayoutModel {
         val total = vp.width.toLong() * vp.height.toLong()
         if (total <= 0L) return 1.0f
         val rects = chromeRects(state) +
-            REGISTRY.mapNotNull { panelRect(state, it) }
+            ALL_PANEL_DEFS.mapNotNull { panelRect(state, it) }
         val covered = unionArea(rects).coerceAtMost(total)
         return 1.0f - covered.toFloat() / total.toFloat()
     }
@@ -991,11 +1093,12 @@ object LpLayoutModel {
         val paletteKey = resolvedPaletteKey(map["layout.paletteKey"], currentPaletteKey)
         val zen = map["layout.zen"]?.toBooleanStrictOrNull() ?: false
         val geometry = geometryFor(packKey)
-        val panels = REGISTRY.associate { panelDef ->
+        val panels = mutableMapOf<String, LpPanelState>()
+        fun loadPanel(panelDef: LpPanelDef): LpPanelState {
             val prefix = "layout.pack.$packKey.panel.${panelDef.id}"
             val default = defaultPanelState(panelDef, geometry, viewport)
             if (panelDef.id == "world_3d") {
-                return@associate panelDef.id to default
+                return default
             }
             val open = map["$prefix.open"]?.toBooleanStrictOrNull() ?: default.open
             val slotRaw = map["$prefix.slot"]
@@ -1045,13 +1148,22 @@ object LpLayoutModel {
                     null
                 }
             }
-            panelDef.id to LpPanelState(
+            return LpPanelState(
                 open = open, slot = if (open) slotOk else LpDockSlot.HIDDEN,
                 widthDp = width, heightDp = height, floatRectDp = floatRect,
                 stackIndex = stackIndex, minimised = minimised,
                 prevSlot = if (open) null else prevSlot,
                 prevFloatRectDp = if (open) null else prevFloat,
             )
+        }
+        for (panelDef in REGISTRY) {
+            panels[panelDef.id] = loadPanel(panelDef)
+        }
+        for (panelDef in CATALOG_EXTRA_DEFS) {
+            val prefix = "layout.pack.$packKey.panel.${panelDef.id}."
+            if (map.keys.any { it.startsWith(prefix) }) {
+                panels[panelDef.id] = loadPanel(panelDef)
+            }
         }
         val state = LpLayoutState(
             packKey = packKey, paletteKey = paletteKey, zen = zen,
