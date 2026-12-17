@@ -224,10 +224,25 @@ class GpuTextureStore(
      * order as the Android `GpuTextures.get` (`evictFor` then upload).
      */
     fun evictFor(incomingBytes: Long): List<Uuid> {
-        val victims = TextureEviction.selectVictims(entries(), incomingBytes, budgetBytes, usedThisFrame)
-        for (victim in victims) {
+        var over = bytesUsed + incomingBytes - budgetBytes
+        if (over <= 0L) return emptyList()
+        val eligible = ArrayList<Uuid>()
+        for (id in ids.keys) {
+            if (id !in usedThisFrame) eligible += id
+        }
+        if (eligible.isEmpty()) return emptyList()
+        eligible.sortWith { a, b ->
+            val frameCmp = (lastUsed[a] ?: 0L).compareTo(lastUsed[b] ?: 0L)
+            if (frameCmp != 0) frameCmp else (seq[a] ?: 0L).compareTo(seq[b] ?: 0L)
+        }
+        val victims = ArrayList<Uuid>()
+        for (victim in eligible) {
+            if (over <= 0L) break
+            victims += victim
             ids.remove(victim)?.let(onDelete)
-            bytesUsed -= bytes.remove(victim) ?: 0L
+            val removedBytes = bytes.remove(victim) ?: 0L
+            bytesUsed -= removedBytes
+            over -= removedBytes
             lastUsed.remove(victim)
             seq.remove(victim)
             widths.remove(victim)
@@ -263,16 +278,6 @@ class GpuTextureStore(
     fun destroy() {
         for (glId in ids.values) onDelete(glId)
         clear()
-    }
-
-    /**
-     * Policy entries in victim order: oldest last-used frame first,
-     * admission order breaking ties — so the choice is deterministic
-     * and matches the policy doc's insertion-order claim.
-     */
-    private fun entries(): List<TextureEviction.Entry> {
-        val ordered = ids.keys.sortedWith(compareBy({ lastUsed[it] ?: 0L }, { seq[it] ?: 0L }))
-        return ordered.map { TextureEviction.Entry(it, bytes[it] ?: 0L, lastUsed[it] ?: 0L) }
     }
 }
 

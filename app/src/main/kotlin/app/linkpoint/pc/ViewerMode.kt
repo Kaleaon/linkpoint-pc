@@ -85,17 +85,15 @@ val U56_COMMUNICATE_TABS: List<String> = listOf("Messages", "Friends", "Groups")
 
 /** The per-account viewer-mode file name (same slug as the other per-account stores). */
 fun viewerModeFileName(gridKey: String, username: String): String =
-    "viewer-mode-" + languagePreferenceSlug(gridKey, username) + ".txt"
+    "viewer-mode-" + accountSlug(gridKey, username) + ".txt"
 
 object ViewerModeStore {
-    private fun appDir(): File = File(System.getProperty("user.dir"))
-
-    fun viewerModeFile(gridKey: String, username: String, dir: File = appDir()): File =
+    fun viewerModeFile(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
         File(dir, viewerModeFileName(gridKey, username))
 
     /** The raw file text (null when missing/unreadable — the normal first-run state, a fresh store). */
-    fun readText(gridKey: String, username: String, dir: File = appDir()): String? =
-        runCatching { viewerModeFile(gridKey, username, dir).readText() }.getOrNull()
+    fun readText(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): String? =
+        AtomicFiles.readTextOrNull(viewerModeFile(gridKey, username, dir))
 
     /**
      * Loads the per-account file into the session (before connect).
@@ -103,13 +101,13 @@ object ViewerModeStore {
      * pending); a stored text parses per [ViewerModeState.parse]
      * (fail-open to Extended on a corrupt file). Never a login failure.
      */
-    fun loadInto(session: ViewerSession, gridKey: String, username: String, dir: File = appDir()) {
+    fun loadInto(session: ViewerSession, gridKey: String, username: String, dir: File = AtomicFiles.appDir()) {
         session.loadViewerMode(readText(gridKey, username, dir))
     }
 
     /** Saves the session's current mode state to the per-account file (whenever it changes, and after login clears first-run). */
-    fun save(session: ViewerSession, gridKey: String, username: String, dir: File = appDir()) {
-        runCatching { AtomicFiles.writeText(viewerModeFile(gridKey, username, dir), session.viewerModeText()) }
+    fun save(session: ViewerSession, gridKey: String, username: String, dir: File = AtomicFiles.appDir()) {
+        AtomicFiles.writeText(viewerModeFile(gridKey, username, dir), session.viewerModeText())
     }
 }
 
