@@ -40,6 +40,9 @@ function Get-NativeJarArch {
     if ($FileName -like "*-natives-windows.jar" -or $FileName -like "*-windows-x86_64.jar") {
         return "x64"
     }
+    if ($FileName -like "*-natives-linux*.jar") {
+        return "linux"
+    }
     return "common"
 }
 

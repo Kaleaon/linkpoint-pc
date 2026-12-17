@@ -113,7 +113,7 @@ if (-not (Test-Path $ArchDepsDir)) {
     throw "Architecture native dependency directory not found: $ArchDepsDir (run build-windows.ps1 -Arch $Arch first)"
 }
 Get-ChildItem (Join-Path $DepsDir "*.jar") |
-    Where-Object { $_.Name -notlike "*-natives-windows*.jar" -and $_.Name -notlike "*-windows-*.jar" } |
+    Where-Object { $_.Name -notlike "*-natives-windows*.jar" -and $_.Name -notlike "*-windows-*.jar" -and $_.Name -notlike "*-natives-linux*.jar" } |
     Copy-Item -Destination $InputDir
 $archJars = @(Get-ChildItem (Join-Path $ArchDepsDir "*.jar"))
 if ($archJars.Count -eq 0) {
