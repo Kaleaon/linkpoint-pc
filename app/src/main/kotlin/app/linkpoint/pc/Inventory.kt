@@ -381,27 +381,27 @@ class InventoryPanel(
     private val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private val filterField = JTextField()
-    private val clearFilterButton = JButton("Clear")
-    private val fetchFolderButton = JButton("Fetch folder")
+    private val clearFilterButton = JButton(PcStrings.base("common.clear"))
+    private val fetchFolderButton = JButton(PcStrings.desktop("Fetch folder"))
 
     private val treeModel = DefaultTreeModel(DefaultMutableTreeNode("Inventory"))
     private val folderTree = JTree(treeModel)
 
     private val itemModel = DefaultListModel<InventoryItem>()
     private val itemList = JList(itemModel)
-    private val detailLabel = JLabel("Pick a folder to inspect its contents.")
+    private val detailLabel = JLabel(PcStrings.desktop("Pick a folder to inspect its contents."))
 
     private val openButton = PcAccessibleControls.accessibleActionButton(
-        text = "Open",
+        text = PcStrings.desktop("Open"),
         accessibleDescription = "Open the selected inventory item",
     ) {
         itemList.selectedValue?.let { activateItem(it) }
     }
-    private val newFolderButton = JButton("New folder")
-    private val renameButton = JButton("Rename")
-    private val moveButton = JButton("Move…")
-    private val copyItemButton = JButton("Copy item…")
-    private val deleteButton = JButton("Delete")
+    private val newFolderButton = JButton(PcStrings.desktop("New folder"))
+    private val renameButton = JButton(PcStrings.shell("settings_outfit_bom_dialogs_rename"))
+    private val moveButton = JButton(PcStrings.desktop("Move…"))
+    private val copyItemButton = JButton(PcStrings.desktop("Copy item…"))
+    private val deleteButton = JButton(PcStrings.shell("settings_outfits_appearance_delete_2"))
     private val statusLabel = PcAccessibleControls.accessibleStatusLabel(" ")
 
     // Mirror cycle 342 (Android a60b1d1c — Quick Unpacker + shopping
@@ -411,9 +411,9 @@ class InventoryPanel(
     private val unpackHost = PcUnpackHost(panelScope, PcUnpackSessionAdapter(session))
     private val textureFetcher: TextureFetcher? =
         http?.let { TextureFetcher(it, panelScope, capability = { session.capabilities.value["GetTexture"] }) }
-    private val unpackButton = JButton("Unpack Box")
+    private val unpackButton = JButton(PcStrings.desktop("Unpack Box"))
     private val unpackBannerLabel = PcAccessibleControls.accessibleStatusLabel(" ")
-    private val unpackDismissButton = JButton("Dismiss")
+    private val unpackDismissButton = JButton(PcStrings.base("common.dismiss"))
     private val unpackBanner = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
         add(unpackBannerLabel)
         add(unpackDismissButton)
@@ -425,7 +425,7 @@ class InventoryPanel(
     private var cachedBaseTree: List<InventoryTreeNode> = emptyList()
     private var filterTab: PcInventoryFilterTab = PcInventoryFilterTab.ALL
     private var favouriteIds: Set<Uuid> = PcInventoryFavourites.load()
-    private val favouriteButton = JButton("★ Favourite")
+    private val favouriteButton = JButton(PcStrings.desktop("★ Favourite"))
     private var displayedItemsByFolder: Map<Uuid, List<InventoryItem>> = emptyMap()
     private var selectedFolderId: Uuid? = null
     private var rebuildingTree = false
@@ -439,7 +439,7 @@ class InventoryPanel(
 
     init {
         val filterRow = JPanel(BorderLayout(6, 0))
-        filterRow.add(JLabel("Filter:"), BorderLayout.WEST)
+        filterRow.add(JLabel(PcStrings.desktop("Filter:")), BorderLayout.WEST)
         filterRow.add(filterField, BorderLayout.CENTER)
         val filterRight = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0))
         filterRight.add(clearFilterButton)
