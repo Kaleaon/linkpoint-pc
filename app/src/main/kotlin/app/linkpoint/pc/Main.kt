@@ -2149,6 +2149,25 @@ class SessionWindow(
     private val soundVolumeSlider = JSlider(0, 100, 80)
     private val soundStatusLabel = PcAccessibleControls.accessibleStatusLabel(" ")
 
+    // In-app alert engine: unread badges, clickable toast overlay, synthesized PCM chimes,
+    // taskbar attention flash, and per-category Settings toggles.
+    private val alertCoordinator = PcAlertCoordinator()
+    @Volatile
+    private var alertPrefs: PcAlertPrefs = PcAlertPrefs.fromConfig(AppConfig.load())
+    private val alertChimePlayer = PcAlertChimePlayer(
+        soundEnabled = { soundEnabledBox.isSelected },
+        soundVolume = { soundVolumeSlider.value },
+        outputDevice = { AppConfig.load().outputDevice.takeIf { it.isNotBlank() } },
+    )
+    private var alertToastOverlay: PcAlertToastOverlay? = null
+    private val alertImBox = JCheckBox("Instant message (1:1 IM) alerts")
+    private val alertGroupBox = JCheckBox("Group chat alerts (honors per-group snooze)")
+    private val alertOfferBox = JCheckBox("Offer & invitation alerts (teleport, inventory, friendship, group)")
+    private val alertFriendOnlineBox = JCheckBox("Friend online / offline alerts")
+    private val alertToastsBox = JCheckBox("Show in-app toast popups")
+    private val alertSoundsBox = JCheckBox("Play UI alert chimes (uses master sound & volume)")
+    private val alertTaskbarFlashBox = JCheckBox("Flash taskbar button when window is unfocused")
+
     // Animesh settings (U-58): the official viewer's AnimatedObjects*
     // settings, persisted per account in AppConfig and applied to the
     // session at login. Defaults are the viewer defaults (left-click off,
@@ -2618,6 +2637,7 @@ class SessionWindow(
             // U-54: same prioritized history sync as openConversation.
             runCatching { session.requestChatHistory(s.partnerId) }
             renderImTranscript()
+            refreshAlertBadges()
         }
         imTranscript.isEditable = false
         imTranscript.accessibleContext.accessibleName = "Instant message transcript"
@@ -2865,8 +2885,9 @@ class SessionWindow(
                         "${info.name}$snoozedTag — group notices ${if (info.acceptNotices) "on" else "off"}"
                     } else {
                         val live = if (row.isActive) "[Live] " else ""
+                        val unread = if (row.unreadCount > 0) " (${row.unreadCount} new)" else ""
                         val notices = if (row.noticeCount > 0) " (${row.noticeCount} notices)" else ""
-                        "$live${row.name}$notices$snoozedTag — ${row.preview}"
+                        "$live${row.name}$unread$notices$snoozedTag — ${row.preview}"
                     }
                 }
                 return c
@@ -2875,6 +2896,11 @@ class SessionWindow(
         groupsList.addListSelectionListener { e ->
             if (e.valueIsAdjusting) return@addListSelectionListener
             selectedGroup = groupsList.selectedValue?.id
+            if (alertCoordinator.clearGroupUnread(selectedGroup)) {
+                rebuildGroupRows()
+            } else {
+                refreshAlertBadges()
+            }
             renderGroupTranscript()
             renderNotices()
         }
@@ -4195,6 +4221,36 @@ class SessionWindow(
         srow(grow++, JLabel("Touch Joystick shows the on-screen pad in the 3D view's toolbar — drag it with the mouse to walk, run (push to the outer ring), and turn or strafe. D-Pad is the default; the bridge has no on-screen D-pad UI yet (the WinUI 3 shell owns it), so D-Pad keeps today's keyboard/camera behaviour. Applies at once and is saved for this account."))
         movementApplyButton.addActionListener { applyMovementSettingsFromUi() }
 
+        // ---- Settings tab: in-app alerts & notifications ----------------------------
+        val alertCfg = AppConfig.load()
+        alertPrefs = PcAlertPrefs.fromConfig(alertCfg)
+        alertImBox.isSelected = alertCfg.alertImEnabled
+        alertGroupBox.isSelected = alertCfg.alertGroupEnabled
+        alertOfferBox.isSelected = alertCfg.alertOfferEnabled
+        alertFriendOnlineBox.isSelected = alertCfg.alertFriendOnlineEnabled
+        alertToastsBox.isSelected = alertCfg.alertToastsEnabled
+        alertSoundsBox.isSelected = alertCfg.alertSoundsEnabled
+        alertTaskbarFlashBox.isSelected = alertCfg.alertTaskbarFlashEnabled
+        val alertToggleBoxes = listOf(
+            alertImBox,
+            alertGroupBox,
+            alertOfferBox,
+            alertFriendOnlineBox,
+            alertToastsBox,
+            alertSoundsBox,
+            alertTaskbarFlashBox,
+        )
+        alertToggleBoxes.forEach { box -> box.addActionListener { saveAlertPrefsFromUi() } }
+        srow(grow++, JLabel("Alerts & notifications"))
+        srow(grow++, alertImBox)
+        srow(grow++, alertGroupBox)
+        srow(grow++, alertOfferBox)
+        srow(grow++, alertFriendOnlineBox)
+        srow(grow++, alertToastsBox)
+        srow(grow++, alertSoundsBox)
+        srow(grow++, alertTaskbarFlashBox)
+        srow(grow++, JLabel("Changes apply immediately and are saved automatically. Presence set to Busy suppresses toasts, chimes, and taskbar flashes while keeping unread badges accurate."))
+
         val settingsTab = createSettingsTab(settingsForm)
 
         // ---- Automation tab: the /lua console (U-59) --------------------------------
@@ -4793,6 +4849,24 @@ class SessionWindow(
         // O2: the docked root replaces the tab strip as CENTER when the
         // flag is on; `tabs` stays populated-but-unshown.
         frame.add(dockedWindow?.dockedRoot ?: tabs, BorderLayout.CENTER)
+        // Lightweight toast overlay in POPUP_LAYER of dockedRoot or frame.layeredPane;
+        // never re-parents or resizes the heavyweight 3D canvas.
+        val toastOverlay = PcAlertToastOverlay(onToastClick = { event -> handleAlertToastClick(event) })
+        alertToastOverlay = toastOverlay
+        val liveDocked = dockedWindow
+        if (liveDocked != null) {
+            liveDocked.setToastOverlay(toastOverlay)
+        } else {
+            val lp = frame.layeredPane
+            toastOverlay.setBounds(0, 0, lp.width.coerceAtLeast(1), lp.height.coerceAtLeast(1))
+            lp.add(toastOverlay, javax.swing.JLayeredPane.POPUP_LAYER)
+            lp.addComponentListener(object : java.awt.event.ComponentAdapter() {
+                override fun componentResized(e: java.awt.event.ComponentEvent?) {
+                    toastOverlay.setBounds(0, 0, lp.width, lp.height)
+                    toastOverlay.revalidate()
+                }
+            })
+        }
         val southBar = JPanel(BorderLayout())
         southBar.add(statusLabel, BorderLayout.CENTER)
         val southUpdateBar = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0))
@@ -5176,6 +5250,7 @@ class SessionWindow(
                 GroupSnooze.save(groupSnoozes, gridKey, loginResult.fullName)
                 statusLabel.text = "Group snooze off — notifications for this group are live again."
                 groupsList.repaint()
+                refreshAlertBadges()
             } else {
                 val choice = JOptionPane.showInputDialog(
                     frame, "Snooze this group's notifications for:", "Snooze group",
@@ -5190,8 +5265,13 @@ class SessionWindow(
                     }
                     groupSnoozes = GroupSnooze.snooze(groupSnoozes, g, duration, System.currentTimeMillis())
                     GroupSnooze.save(groupSnoozes, gridKey, loginResult.fullName)
+                    if (alertCoordinator.clearGroupUnread(g)) {
+                        rebuildGroupRows()
+                    } else {
+                        groupsList.repaint()
+                        refreshAlertBadges()
+                    }
                     statusLabel.text = "Group snoozed ($choice) — its chat still shows here, it just won't raise notifications."
-                    groupsList.repaint()
                 }
             }
         }
@@ -5461,6 +5541,10 @@ class SessionWindow(
         groupAnnouncerGroup = null
         tornOffAnnouncers.values.forEach { it.stop() }
         tornOffAnnouncers.clear()
+        alertToastOverlay?.dispose()
+        alertToastOverlay = null
+        alertChimePlayer.close()
+        alertCoordinator.reset()
         stopAudio()
         // U-67 (T17): the session flag is cleared with the session.
         // The store key persists — the next login re-pushes it.
@@ -5812,6 +5896,23 @@ class SessionWindow(
                     gameControlBridge?.noteChatEntries(entries)
                     val snapshot = session.chat.value
                     val groupIds = currentGroupIds()
+                    val knownGroupIds = knownGroupIdsForAlerts(groupIds)
+                    val groupNames = session.groups.value.associate { it.id to it.name }
+                    val activeGroup = if (groupsList.isShowing) selectedGroup else null
+                    val activeIm = if (imTranscript.isShowing) selectedPartner else null
+                    val chatAlerts = alertCoordinator.onChatSnapshot(
+                        entries = entries,
+                        selfId = session.selfId,
+                        knownGroupIds = knownGroupIds,
+                        groupNames = groupNames,
+                        groupSnoozes = groupSnoozes,
+                        activeGroupId = activeGroup,
+                        activeImPartnerId = activeIm,
+                        prefs = alertPrefs,
+                        presenceStatus = pcPresenceHost?.status ?: PcPresenceStatus.ONLINE,
+                        windowFocused = frame.isFocused,
+                        nowMs = System.currentTimeMillis(),
+                    )
                     val groupedOneToOne = groupedOneToOneImConversations(snapshot, groupIds)
                     updateConversationList(groupedOneToOne)
                     renderImTranscript(groupedOneToOne)
@@ -5822,6 +5923,8 @@ class SessionWindow(
                         rebuildGroupRows()
                         renderGroupTranscript()
                     }
+                    dispatchAlertDispatches(chatAlerts)
+                    refreshAlertBadges()
                 }
             }
         }
@@ -5830,6 +5933,7 @@ class SessionWindow(
                 SwingUtilities.invokeLater {
                     conversationList.repaint()
                     refreshImTypingLabel()
+                    refreshAlertBadges()
                 }
             }
         }
@@ -5846,9 +5950,17 @@ class SessionWindow(
         sessionScope.launch {
             session.friends.collect { friends ->
                 SwingUtilities.invokeLater {
+                    val friendAlerts = alertCoordinator.onFriendsSnapshot(
+                        friends = friends,
+                        prefs = alertPrefs,
+                        presenceStatus = pcPresenceHost?.status ?: PcPresenceStatus.ONLINE,
+                        windowFocused = frame.isFocused,
+                        nowMs = System.currentTimeMillis(),
+                    )
                     rebuildFriends(friends)
                     minimapPanel?.updateFriends(friends)
                     refreshConversationTitles()
+                    dispatchAlertDispatches(friendAlerts)
                 }
             }
         }
@@ -5863,7 +5975,17 @@ class SessionWindow(
         }
         sessionScope.launch {
             session.offers.collect { offers ->
-                SwingUtilities.invokeLater { rebuildOffers(offers) }
+                SwingUtilities.invokeLater {
+                    val offerAlerts = alertCoordinator.onOffersSnapshot(
+                        offers = offers,
+                        prefs = alertPrefs,
+                        presenceStatus = pcPresenceHost?.status ?: PcPresenceStatus.ONLINE,
+                        windowFocused = frame.isFocused,
+                        nowMs = System.currentTimeMillis(),
+                    )
+                    rebuildOffers(offers)
+                    dispatchAlertDispatches(offerAlerts)
+                }
             }
         }
         sessionScope.launch {
@@ -6020,16 +6142,138 @@ class SessionWindow(
     private fun openConversation(partner: Uuid) {
         manualPartners += partner
         selectedPartner = partner
+        // Mark the conversation active/read in the core immediately so opening
+        // from a toast or Friends/Nearby clears its unread badge at once.
+        val sessionKey = session.selfId?.let { app.linkpoint.core.net.Messages.imSessionId(it, partner) }
+        if (sessionKey != null) {
+            runCatching { session.setActiveConversation(sessionKey) }
+        }
         // U-54: opening a conversation asks for its history first —
         // the prioritized sync, so the newest rows arrive without
         // waiting for the hourly list refresh. No-op when the caps are
         // absent or history is gated off; never a login failure.
         runCatching { session.requestChatHistory(partner) }
         rebuildConversations()
+        refreshAlertBadges()
         // O2: in docked mode the Messages tab is the Chat panel's IM
         // mode, not a tab selection.
         selectSessionPanel("chat.im")
         imField.requestFocusInWindow()
+    }
+
+    private fun knownGroupIdsForAlerts(groupIds: Set<Uuid> = currentGroupIds()): Set<Uuid> {
+        val known = HashSet<Uuid>(groupIds.size + openGroups.size)
+        known.addAll(groupIds)
+        known.addAll(openGroups)
+        for (notice in session.groupStore.notices.value.values) {
+            known.add(notice.groupId)
+        }
+        for (invite in session.groupStore.invites.value) {
+            known.add(invite.sessionId)
+        }
+        return known
+    }
+
+    private fun saveAlertPrefsFromUi() {
+        val updated = AppConfig.load().copy(
+            alertImEnabled = alertImBox.isSelected,
+            alertGroupEnabled = alertGroupBox.isSelected,
+            alertOfferEnabled = alertOfferBox.isSelected,
+            alertFriendOnlineEnabled = alertFriendOnlineBox.isSelected,
+            alertToastsEnabled = alertToastsBox.isSelected,
+            alertSoundsEnabled = alertSoundsBox.isSelected,
+            alertTaskbarFlashEnabled = alertTaskbarFlashBox.isSelected,
+        )
+        updated.save()
+        alertPrefs = PcAlertPrefs.fromConfig(updated)
+    }
+
+    private fun dispatchAlertDispatches(dispatches: List<PcAlertDispatch>) {
+        if (dispatches.isEmpty()) return
+        for (d in dispatches) {
+            if (d.showToast) {
+                alertToastOverlay?.showToast(d.event)
+            }
+            if (d.playChime) {
+                alertChimePlayer.playAsync(d.event.category)
+            }
+            if (d.flashTaskbar) {
+                requestTaskbarAttention()
+            }
+        }
+    }
+
+    private fun requestTaskbarAttention() {
+        if (frame.isFocused) return
+        runCatching {
+            if (java.awt.Taskbar.isTaskbarSupported()) {
+                val tb = java.awt.Taskbar.getTaskbar()
+                if (tb.isSupported(java.awt.Taskbar.Feature.USER_ATTENTION_WINDOW)) {
+                    tb.requestWindowUserAttention(frame)
+                }
+            }
+        }
+    }
+
+    private fun handleAlertToastClick(event: PcAlertEvent) {
+        if (frame.extendedState and java.awt.Frame.ICONIFIED != 0) {
+            frame.extendedState = frame.extendedState and java.awt.Frame.ICONIFIED.inv()
+        }
+        frame.toFront()
+        when (val target = event.target) {
+            is PcAlertTarget.Im -> openConversation(target.partnerId)
+            is PcAlertTarget.Group -> openGroupConversation(target.groupId)
+            is PcAlertTarget.Offer -> focusOffer(target.offerId)
+            is PcAlertTarget.Friend -> focusFriend(target.friendId)
+        }
+    }
+
+    private fun openGroupConversation(groupId: Uuid) {
+        selectedGroup = groupId
+        val idx = (0 until groupsModel.size()).firstOrNull { groupsModel.getElementAt(it).id == groupId }
+        if (idx != null) {
+            groupsList.selectedIndex = idx
+            groupsList.ensureIndexIsVisible(idx)
+        }
+        alertCoordinator.clearGroupUnread(groupId)
+        rebuildGroupRows()
+        renderGroupTranscript()
+        renderNotices()
+        selectSessionPanel("groups")
+    }
+
+    private fun focusOffer(offerId: Uuid) {
+        val idx = (0 until offersModel.size()).firstOrNull { offersModel.getElementAt(it).id == offerId }
+        if (idx != null) {
+            offersList.selectedIndex = idx
+            offersList.ensureIndexIsVisible(idx)
+            updateOfferDetail()
+        }
+        selectSessionPanel("offers")
+    }
+
+    private fun focusFriend(friendId: Uuid) {
+        val idx = (0 until friendsModel.size()).firstOrNull { friendsModel.getElementAt(it).id == friendId }
+        if (idx != null) {
+            friendsList.selectedIndex = idx
+            friendsList.ensureIndexIsVisible(idx)
+        }
+        selectSessionPanel("friends")
+    }
+
+    private fun refreshAlertBadges() {
+        val badges = PcAlertBadges(
+            imUnread = runCatching { session.totalUnreadCount }.getOrDefault(0),
+            groupUnread = alertCoordinator.totalGroupUnread(),
+            offerCount = offersModel.size(),
+        )
+        categorizedTabs?.setPanelTitle("chat.im", badges.messagesTabTitle)
+        categorizedTabs?.setPanelTitle("groups", badges.groupsTabTitle)
+        categorizedTabs?.setPanelTitle("offers", badges.offersTabTitle)
+        dockedWindow?.setChatModeBadges(badges.imUnread, badges.groupUnread)
+        dockedWindow?.setPanelTitle("chat.im", badges.messagesTabTitle)
+        dockedWindow?.setPanelTitle("groups", badges.groupsTabTitle)
+        dockedWindow?.setPanelTitle("offers", badges.offersTabTitle)
     }
 
     private fun currentGroupIds(): Set<Uuid> =
@@ -7507,8 +7751,8 @@ class SessionWindow(
         }
         val offersTitle = if (offers.isEmpty()) "Offers" else "Offers (${offers.size})"
         categorizedTabs?.setPanelTitle("offers", offersTitle)
-        // O2: the Offers title also updates its floating dialog.
-        dockedWindow?.floatingHandle("offers")?.setTitle(offersTitle)
+        // O2: the Offers title also updates the PANELS launcher and its floating dialog.
+        dockedWindow?.setPanelTitle("offers", offersTitle)
         updateOfferDetail()
     }
 
@@ -7815,8 +8059,10 @@ class SessionWindow(
             openGroups,
             session.groupStore.notices.value,
             session.groupStore.invites.value,
+            alertCoordinator.groupUnreadCounts(),
         ).associateBy { it.groupId }
         groupsList.repaint()
+        refreshAlertBadges()
     }
 
     /** Mirror cycle 82 (PR #5): the pending chat-invitation strip. */

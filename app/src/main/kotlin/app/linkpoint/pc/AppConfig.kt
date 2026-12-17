@@ -68,6 +68,14 @@ data class AppConfig(
     val deviceId: String = Uuid.random().toString(),
     val soundEnabled: Boolean = true,
     val soundVolume: Int = 80,
+    // In-app alert engine toggles (default ON for social alert parity).
+    val alertImEnabled: Boolean = true,
+    val alertGroupEnabled: Boolean = true,
+    val alertOfferEnabled: Boolean = true,
+    val alertFriendOnlineEnabled: Boolean = true,
+    val alertToastsEnabled: Boolean = true,
+    val alertSoundsEnabled: Boolean = true,
+    val alertTaskbarFlashEnabled: Boolean = true,
     // Chat logs (mirror cycle 340): Android's `chat_logs_enabled`
     // pref (Prefs.kt, default true) — persist incoming/outgoing local
     // chat, IMs, and group messages to the per-account transcript
@@ -526,6 +534,13 @@ data class AppConfig(
         p.setProperty("deviceId", deviceId)
         p.setProperty("soundEnabled", soundEnabled.toString())
         p.setProperty("soundVolume", soundVolume.toString())
+        p.setProperty("alert_im_enabled", alertImEnabled.toString())
+        p.setProperty("alert_group_enabled", alertGroupEnabled.toString())
+        p.setProperty("alert_offer_enabled", alertOfferEnabled.toString())
+        p.setProperty("alert_friend_online_enabled", alertFriendOnlineEnabled.toString())
+        p.setProperty("alert_toasts_enabled", alertToastsEnabled.toString())
+        p.setProperty("alert_sounds_enabled", alertSoundsEnabled.toString())
+        p.setProperty("alert_taskbar_flash_enabled", alertTaskbarFlashEnabled.toString())
         p.setProperty("chatLogsEnabled", chatLogsEnabled.toString())
         p.setProperty("presence_away_message", presenceAwayMessage)
         p.setProperty("presence_busy_message", presenceBusyMessage)
@@ -638,6 +653,13 @@ data class AppConfig(
             // next save; MFA bypass tokens live in PcMfaTokenStore instead.
             soundEnabled = p.getProperty("soundEnabled", "true") != "false",
             soundVolume = p.getProperty("soundVolume", "80")?.toIntOrNull()?.coerceIn(0, 100) ?: 80,
+            alertImEnabled = p.getProperty("alert_im_enabled", "true") != "false",
+            alertGroupEnabled = p.getProperty("alert_group_enabled", "true") != "false",
+            alertOfferEnabled = p.getProperty("alert_offer_enabled", "true") != "false",
+            alertFriendOnlineEnabled = p.getProperty("alert_friend_online_enabled", "true") != "false",
+            alertToastsEnabled = p.getProperty("alert_toasts_enabled", "true") != "false",
+            alertSoundsEnabled = p.getProperty("alert_sounds_enabled", "true") != "false",
+            alertTaskbarFlashEnabled = p.getProperty("alert_taskbar_flash_enabled", "true") != "false",
             chatLogsEnabled = p.getProperty("chatLogsEnabled", "true") != "false",
             presenceAwayMessage = p.getProperty(
                 "presence_away_message",

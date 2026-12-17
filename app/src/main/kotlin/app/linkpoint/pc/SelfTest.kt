@@ -10592,6 +10592,7 @@ object SelfTest {
         runPrimMeshCacheChecks()
         runTeleportNavigationChecks()
         runSettingsTabScrollChecks()
+        runAlertEngineChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -28386,5 +28387,392 @@ object SelfTest {
         val wrapperLayout = viewportWrapper?.layout as? BorderLayout
         check("settings tab: anchors settingsForm at BorderLayout.NORTH inside the scroll viewport",
             wrapperLayout?.getLayoutComponent(BorderLayout.NORTH) === form)
+    }
+
+    /** Headless verification for the in-app alert engine: watermarks, friend diffs,
+     *  per-group unread counters, GroupSnooze gating, BUSY suppression, 1.5 s per-category
+     *  rate limits, AppConfig alert toggles, PCM chime playback via fake LineFactory,
+     *  and docked-window badge / POPUP_LAYER toast overlay preservation. */
+    private fun runAlertEngineChecks() {
+        val selfId = Uuid.parse("11111111-1111-1111-1111-111111111111")!!
+        val aliceId = Uuid.parse("22222222-2222-2222-2222-222222222222")!!
+        val bobId = Uuid.parse("33333333-3333-3333-3333-333333333333")!!
+        val groupA = Uuid.parse("44444444-4444-4444-4444-444444444444")!!
+        val groupB = Uuid.parse("55555555-5555-5555-5555-555555555555")!!
+        val imSessionAlice = Messages.imSessionId(selfId, aliceId)
+        val allPrefs = PcAlertPrefs()
+        val groupsMap = mapOf(groupA to "Builders Guild", groupB to "Music Club")
+        val knownGroups = setOf(groupA, groupB)
+
+        val coord = PcAlertCoordinator(rateLimitMs = 1_500L)
+
+        // 1. Watermarks: initial login scrollback never triggers alerts.
+        val scrollback = listOf(
+            ChatEntry(1L, ChatKind.IM, aliceId, "Alice", "old offline IM", sessionId = imSessionAlice, timestampMs = 1_000L),
+            ChatEntry(2L, ChatKind.IM, bobId, "Bob", "old group chat", sessionId = groupA, timestampMs = 1_100L),
+        )
+        val initialDispatches = coord.onChatSnapshot(
+            entries = scrollback,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 10_000L,
+        )
+        check("alerts: initial login scrollback emits zero alerts and zero group unread",
+            initialDispatches.isEmpty() && coord.totalGroupUnread() == 0)
+
+        // 2. History, outgoing, and duplicate rows never alert; fresh 1:1 IM alerts.
+        val batch2 = scrollback + listOf(
+            ChatEntry(3L, ChatKind.IM, aliceId, "Alice", "history row", sessionId = imSessionAlice, history = true, timestampMs = 10_100L),
+            ChatEntry(4L, ChatKind.IM, selfId, "Me", "outgoing IM", sessionId = imSessionAlice, outgoing = true, timestampMs = 10_200L),
+            ChatEntry(5L, ChatKind.IM, aliceId, "Alice", "Hey, are you around?", sessionId = imSessionAlice, timestampMs = 10_300L),
+        )
+        val imDispatches = coord.onChatSnapshot(
+            entries = batch2,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 10_500L,
+        )
+        check("alerts: fresh 1:1 IM emits toast, chime, and taskbar flash when unfocused",
+            imDispatches.size == 1 &&
+                imDispatches[0].event.category == PcAlertCategory.IM &&
+                imDispatches[0].event.target == PcAlertTarget.Im(aliceId) &&
+                imDispatches[0].showToast &&
+                imDispatches[0].playChime &&
+                imDispatches[0].flashTaskbar)
+
+        // Repeating the same snapshot emits nothing.
+        val dupDispatches = coord.onChatSnapshot(
+            entries = batch2,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 12_500L,
+        )
+        check("alerts: duplicate chat snapshot emits zero alerts", dupDispatches.isEmpty())
+
+        // 3. Per-group unread counts + mergeGroupConversations propagation + clearing on select.
+        val batch3 = batch2 + listOf(
+            ChatEntry(6L, ChatKind.IM, bobId, "Bob", "Welcome to the build!", sessionId = groupA, timestampMs = 13_000L),
+        )
+        val grpDispatches = coord.onChatSnapshot(
+            entries = batch3,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 13_000L,
+        )
+        val mergedGroups = mergeGroupConversations(
+            groups = listOf(GroupInfo(groupA, "Builders Guild", true), GroupInfo(groupB, "Music Club", true)),
+            entries = batch3,
+            openGroups = setOf(groupA),
+            notices = emptyMap(),
+            invites = emptyList(),
+            unreadCounts = coord.groupUnreadCounts(),
+        )
+        check("alerts: non-snoozed group message increments unread count and propagates to mergeGroupConversations",
+            grpDispatches.size == 1 &&
+                grpDispatches[0].event.category == PcAlertCategory.GROUP &&
+                coord.groupUnreadCount(groupA) == 1 &&
+                coord.totalGroupUnread() == 1 &&
+                mergedGroups.first { it.groupId == groupA }.unreadCount == 1 &&
+                mergedGroups.first { it.groupId == groupB }.unreadCount == 0)
+
+        // 4. Rate limiting (1.5 s per category): rapid 2nd group message suppresses chime & flash,
+        //    while an IM in the same window still chimes; after 1.5 s group chimes again.
+        val batch4 = batch3 + listOf(
+            ChatEntry(7L, ChatKind.IM, bobId, "Bob", "Second message 400 ms later", sessionId = groupA, timestampMs = 13_400L),
+            ChatEntry(8L, ChatKind.IM, aliceId, "Alice", "Separate category IM", sessionId = imSessionAlice, timestampMs = 13_400L),
+        )
+        val rateDispatches = coord.onChatSnapshot(
+            entries = batch4,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 13_400L,
+        )
+        val rapidGroup = rateDispatches.firstOrNull { it.event.category == PcAlertCategory.GROUP }
+        val otherCatIm = rateDispatches.firstOrNull { it.event.category == PcAlertCategory.IM }
+        check("alerts: 1.5 s per-category rate limit suppresses rapid group chime/flash without blocking IM",
+            rapidGroup != null && rapidGroup.showToast && !rapidGroup.playChime && !rapidGroup.flashTaskbar &&
+                otherCatIm != null && otherCatIm.playChime && otherCatIm.flashTaskbar &&
+                coord.groupUnreadCount(groupA) == 2)
+
+        val batch5 = batch4 + listOf(
+            ChatEntry(9L, ChatKind.IM, bobId, "Bob", "After rate-limit window", sessionId = groupA, timestampMs = 15_000L),
+        )
+        val afterLimit = coord.onChatSnapshot(
+            entries = batch5,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 15_000L,
+        )
+        check("alerts: group chime & flash re-arm after 1.5 s",
+            afterLimit.size == 1 && afterLimit[0].playChime && afterLimit[0].flashTaskbar &&
+                coord.groupUnreadCount(groupA) == 3)
+
+        // Clearing unread count when resident selects group.
+        val cleared = coord.clearGroupUnread(groupA)
+        check("alerts: selecting group clears its unread count",
+            cleared && coord.groupUnreadCount(groupA) == 0 && coord.totalGroupUnread() == 0)
+
+        // 5. GroupSnooze gating: snoozed group never increments unread or dispatches alerts;
+        //    after snooze expires, messages alert again.
+        val snoozes = GroupSnooze.snooze(emptyMap(), groupA, GroupSnooze.ONE_HOUR_MS, 20_000L)
+        val batch6 = batch5 + listOf(
+            ChatEntry(10L, ChatKind.IM, bobId, "Bob", "Snoozed chatter", sessionId = groupA, timestampMs = 25_000L),
+        )
+        val snoozedDispatches = coord.onChatSnapshot(
+            entries = batch6,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = snoozes,
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 25_000L,
+        )
+        check("alerts: GroupSnooze suppresses group unread, toast, chime, and taskbar flash",
+            snoozedDispatches.isEmpty() && coord.groupUnreadCount(groupA) == 0)
+
+        val afterExpiryMs = 20_000L + GroupSnooze.ONE_HOUR_MS + 1_000L
+        val batch7 = batch6 + listOf(
+            ChatEntry(11L, ChatKind.IM, bobId, "Bob", "Post-snooze message", sessionId = groupA, timestampMs = afterExpiryMs),
+        )
+        val postSnoozeDispatches = coord.onChatSnapshot(
+            entries = batch7,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = snoozes,
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = afterExpiryMs,
+        )
+        check("alerts: expired GroupSnooze resumes group unread and alert delivery",
+            postSnoozeDispatches.size == 1 &&
+                postSnoozeDispatches[0].showToast &&
+                postSnoozeDispatches[0].playChime &&
+                coord.groupUnreadCount(groupA) == 1)
+
+        // 6. BUSY presence suppresses toasts, chimes, and flashes while keeping unread counts accurate.
+        val batch8 = batch7 + listOf(
+            ChatEntry(12L, ChatKind.IM, bobId, "Bob", "Message while BUSY", sessionId = groupB, timestampMs = afterExpiryMs + 2_000L),
+        )
+        val busyDispatches = coord.onChatSnapshot(
+            entries = batch8,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.BUSY,
+            windowFocused = false,
+            nowMs = afterExpiryMs + 2_000L,
+        )
+        check("alerts: BUSY suppresses toast, chime, and flash while keeping unread counts accurate",
+            busyDispatches.size == 1 &&
+                !busyDispatches[0].showToast &&
+                !busyDispatches[0].playChime &&
+                !busyDispatches[0].flashTaskbar &&
+                coord.groupUnreadCount(groupB) == 1)
+
+        // 7. Friend online / offline diffing after initial login load.
+        val initialFriends = listOf(
+            Friend(aliceId, "Alice Resident", online = false, rightsGiven = 1, rightsHas = 1),
+            Friend(bobId, "Bob Resident", online = true, rightsGiven = 1, rightsHas = 1),
+        )
+        val friendSeed = coord.onFriendsSnapshot(initialFriends, allPrefs, PcPresenceStatus.ONLINE, false, 30_000L)
+        val friendFlipped = listOf(
+            Friend(aliceId, "Alice Resident", online = true, rightsGiven = 1, rightsHas = 1),
+            Friend(bobId, "Bob Resident", online = false, rightsGiven = 1, rightsHas = 1),
+        )
+        val friendDiff = coord.onFriendsSnapshot(friendFlipped, allPrefs, PcPresenceStatus.ONLINE, false, 32_000L)
+        check("alerts: friends initial load is silent and subsequent flips emit online/offline",
+            friendSeed.isEmpty() &&
+                friendDiff.size == 2 &&
+                friendDiff.any { it.event.category == PcAlertCategory.FRIEND_ONLINE && it.event.target == PcAlertTarget.Friend(aliceId) } &&
+                friendDiff.any { it.event.category == PcAlertCategory.FRIEND_OFFLINE && it.event.target == PcAlertTarget.Friend(bobId) })
+
+        // 8. Offers deduping + offerCardTitle heading.
+        val offerId = Uuid.parse("66666666-6666-6666-6666-666666666666")!!
+        val lureOffer = PendingOffer.Lure(offerId, aliceId, "Alice Resident", "Come see the gallery!")
+        val offerFirst = coord.onOffersSnapshot(listOf(lureOffer), allPrefs, PcPresenceStatus.ONLINE, false, 35_000L)
+        val offerRepeat = coord.onOffersSnapshot(listOf(lureOffer), allPrefs, PcPresenceStatus.ONLINE, false, 38_000L)
+        check("alerts: offer emits once with offerCardTitle and never duplicates on repeat snapshot",
+            offerFirst.size == 1 &&
+                offerFirst[0].event.category == PcAlertCategory.OFFER &&
+                offerFirst[0].event.title == offerCardTitle(lureOffer) &&
+                offerFirst[0].event.target == PcAlertTarget.Offer(offerId) &&
+                offerRepeat.isEmpty())
+
+        // 9. AppConfig persistence round-trip for all 7 alert toggles + immediate gating.
+        val customCfg = AppConfig(
+            alertImEnabled = false,
+            alertGroupEnabled = true,
+            alertOfferEnabled = false,
+            alertFriendOnlineEnabled = false,
+            alertToastsEnabled = false,
+            alertSoundsEnabled = false,
+            alertTaskbarFlashEnabled = false,
+        )
+        val roundTripped = AppConfig.fromProperties(customCfg.toProperties())
+        val parsedPrefs = PcAlertPrefs.fromConfig(roundTripped)
+        check("alerts: AppConfig persists and reloads all 7 alert toggles",
+            !roundTripped.alertImEnabled &&
+                roundTripped.alertGroupEnabled &&
+                !roundTripped.alertOfferEnabled &&
+                !roundTripped.alertFriendOnlineEnabled &&
+                !roundTripped.alertToastsEnabled &&
+                !roundTripped.alertSoundsEnabled &&
+                !roundTripped.alertTaskbarFlashEnabled &&
+                !parsedPrefs.isCategoryEnabled(PcAlertCategory.IM) &&
+                parsedPrefs.isCategoryEnabled(PcAlertCategory.GROUP))
+
+        // 10. Distinct PCM chimes + fake LineFactory playback honoring soundEnabled, soundVolume, outputDevice.
+        val imClip = PcAlertChimeSynth.synthesize(PcAlertCategory.IM)
+        val grpClip = PcAlertChimeSynth.synthesize(PcAlertCategory.GROUP)
+        val offerClip = PcAlertChimeSynth.synthesize(PcAlertCategory.OFFER)
+        val friendClip = PcAlertChimeSynth.synthesize(PcAlertCategory.FRIEND_ONLINE)
+        check("alerts: PCM chime synth produces distinct non-silent waveforms per category",
+            PcmMath.rms(imClip.samples) > 0.05f &&
+                PcmMath.rms(grpClip.samples) > 0.05f &&
+                PcmMath.rms(offerClip.samples) > 0.05f &&
+                PcmMath.rms(friendClip.samples) > 0.05f &&
+                !imClip.samples.contentEquals(grpClip.samples) &&
+                !imClip.samples.contentEquals(offerClip.samples) &&
+                !imClip.samples.contentEquals(friendClip.samples))
+
+        var openedDevices = mutableListOf<String?>()
+        var writtenBytesTotal = 0
+        var drainedCount = 0
+        val fakeFactory = LineFactory { _, device ->
+            openedDevices += device
+            object : PcmLine {
+                override fun write(bytes: ByteArray, off: Int, len: Int): Int {
+                    writtenBytesTotal += len
+                    return len
+                }
+                override fun drain() { drainedCount++ }
+                override fun stop() {}
+                override fun close() {}
+            }
+        }
+        var masterSoundOn = true
+        var masterVolume = 75
+        val chimePlayer = PcAlertChimePlayer(
+            lineFactory = fakeFactory,
+            soundEnabled = { masterSoundOn },
+            soundVolume = { masterVolume },
+            outputDevice = { "Headphones (Test)" },
+        )
+        try {
+            val played = chimePlayer.playSync(PcAlertCategory.OFFER)
+            masterSoundOn = false
+            val mutedPlay = chimePlayer.playSync(PcAlertCategory.IM)
+            check("alerts: chime player writes PCM via LineFactory with outputDevice and honors soundEnabled",
+                played && !mutedPlay &&
+                    openedDevices == listOf("Headphones (Test)") &&
+                    writtenBytesTotal == offerClip.samples.size * 2 &&
+                    drainedCount == 1)
+        } finally {
+            chimePlayer.close()
+        }
+
+        // 11. Docked layout badges (IM/GROUP buttons, PANELS launcher, floating dialog) and POPUP_LAYER toast overlay.
+        val world3dComp = JPanel().apply { name = "world_3d_sentinel" }
+        val builders = mapOf<String, () -> javax.swing.JComponent>(
+            "world_3d" to { world3dComp },
+            "chat" to { JPanel() },
+            "chat.im" to { JPanel() },
+            "groups" to { JPanel() },
+            "offers" to { JPanel() },
+        )
+        val createdHandles = mutableMapOf<String, String>()
+        val fakeDialogFactory: (java.awt.Window?, String) -> DialogHandle = { _, initialTitle ->
+            object : DialogHandle {
+                private var currentTitle: String = initialTitle
+                override val title: String get() = currentTitle
+                override var visible: Boolean = false
+                override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {}
+                override fun setTitle(title: String) {
+                    currentTitle = title
+                    createdHandles["lastTitle"] = title
+                }
+                override fun setOnUserClose(handler: () -> Unit) {}
+                override fun dispose() {}
+            }
+        }
+        val docked = PcDockedSessionWindow(
+            owner = null,
+            initialState = LpLayoutModel.defaultState("polished", LpViewport(1000, 700)),
+            panelBuilders = builders,
+            titles = mapOf("chat.im" to "Messages", "groups" to "Groups", "offers" to "Offers"),
+            dialogFactory = fakeDialogFactory,
+        )
+        docked.buildChatPanel()
+        docked.setChatModeBadges(imUnread = 2, groupUnread = 3)
+        docked.openFloating("offers")
+        docked.setPanelTitle("offers", "Offers (4)")
+        docked.setPanelTitle("groups", "Groups (3)")
+        val toastOverlay = PcAlertToastOverlay(onToastClick = {})
+        docked.setToastOverlay(toastOverlay)
+        docked.render()
+        val overlayKept = toastOverlay.parent === docked.dockedRoot &&
+            javax.swing.JLayeredPane.getLayer(toastOverlay) == javax.swing.JLayeredPane.POPUP_LAYER
+        val worldKept = world3dComp.parent === docked.dockedRoot
+        toastOverlay.dispose()
+        check("alerts: docked badges update IM/GROUP buttons, floating titles, and preserve POPUP_LAYER toast overlay",
+            docked.chatImButtonText() == "IM (2)" &&
+                docked.chatGroupButtonText() == "GROUP (3)" &&
+                docked.floatingHandle("offers")?.title == "Offers (4)" &&
+                docked.panelTitle("groups") == "Groups (3)" &&
+                overlayKept && worldKept)
     }
 }

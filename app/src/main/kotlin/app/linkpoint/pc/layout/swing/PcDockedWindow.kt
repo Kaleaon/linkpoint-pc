@@ -462,6 +462,16 @@ class PcDockedSessionWindow(
     private var chatCards: CardLayout? = null
     private var chatCardsPanel: JPanel? = null
     private var chatPanel: JPanel? = null
+    private var chatImButton: JButton? = null
+    private var chatGroupButton: JButton? = null
+    private var chatImUnreadCount: Int = 0
+    private var chatGroupUnreadCount: Int = 0
+
+    /** Live display titles per panel id (seeded from [titles], updated for unread/offer badges). */
+    private val dynamicTitles: MutableMap<String, String> = titles.toMutableMap()
+
+    /** Optional lightweight toast stack overlay hosted in POPUP_LAYER across renders. */
+    private var toastOverlay: JComponent? = null
 
     /** Movable nav-chrome host adapter (O5 §4.2). */
     val chromeHost: PcChromeHost = PcChromeHost(onRaisePanel = { id -> raisePanel(id) })
@@ -492,7 +502,7 @@ class PcDockedSessionWindow(
     fun panelComponent(id: String): JComponent {
         built[id]?.let { return it }
         val def = LpLayoutModel.def(id)
-        val title = titles[id] ?: def?.title ?: id
+        val title = dynamicTitles[id] ?: def?.title ?: id
         val component = try {
             panelBuilders[id]?.invoke()
                 ?: JLabel("The $title panel is not available in this build.")
@@ -526,8 +536,9 @@ class PcDockedSessionWindow(
         baseComponent = base
         base.setBounds(0, 0, vp.width, vp.height)
         if (base.parent != dockedRoot) dockedRoot.add(base, JLayeredPane.DEFAULT_LAYER)
-        // Remove every non-BASE child; the docks are rebuilt below.
-        dockedRoot.components.filter { it !== base }.forEach { dockedRoot.remove(it) }
+        // Remove every non-BASE child except a mounted toast overlay; the docks are rebuilt below.
+        val overlay = toastOverlay
+        dockedRoot.components.filter { it !== base && it !== overlay }.forEach { dockedRoot.remove(it) }
 
         if (!s.zen) {
             // Side docks: one vertical stack per side. The stack is a
@@ -545,6 +556,15 @@ class PcDockedSessionWindow(
             renderMinimapCorner(vp, geometry.minimapSizeDp, geometry.chatBarHeightDp)
             renderPanelsLauncher()
             renderChromeHost(vp, geometry)
+        }
+        if (overlay != null) {
+            overlay.setBounds(0, 0, vp.width, vp.height)
+            if (overlay.parent != dockedRoot) {
+                dockedRoot.add(overlay, JLayeredPane.POPUP_LAYER)
+            } else {
+                dockedRoot.setLayer(overlay, JLayeredPane.POPUP_LAYER)
+                dockedRoot.moveToFront(overlay)
+            }
         }
         dockedRoot.revalidate()
         dockedRoot.repaint()
@@ -660,10 +680,12 @@ class PcDockedSessionWindow(
         val switcher = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT)).apply {
             val localBtn = JButton("LOCAL")
             localBtn.addActionListener { cards.show(cardsPanel, "LOCAL") }
-            val imBtn = JButton("IM")
+            val imBtn = JButton(if (chatImUnreadCount > 0) "IM ($chatImUnreadCount)" else "IM")
             imBtn.addActionListener { cards.show(cardsPanel, "IM") }
-            val groupBtn = JButton("GROUP")
+            val groupBtn = JButton(if (chatGroupUnreadCount > 0) "GROUP ($chatGroupUnreadCount)" else "GROUP")
             groupBtn.addActionListener { cards.show(cardsPanel, "GROUP") }
+            chatImButton = imBtn
+            chatGroupButton = groupBtn
             add(localBtn)
             add(imBtn)
             add(groupBtn)
@@ -754,7 +776,7 @@ class PcDockedSessionWindow(
             for (id in ids) {
                 val def = LpLayoutModel.def(id)
                 val catalogTitle = LpLayoutModel.catalogEntry(id)?.title
-                val title = titles[id] ?: catalogTitle ?: def?.title ?: id
+                val title = dynamicTitles[id] ?: catalogTitle ?: def?.title ?: id
                 val open = state.panels[id]?.open == true
                 val item = javax.swing.JMenuItem(if (open) "Close $title" else title)
                 item.addActionListener { togglePanelFromLauncher(id) }
@@ -1045,7 +1067,7 @@ class PcDockedSessionWindow(
         val rect = state.panels[id]?.floatRectDp
             ?: LpLayoutModel.panelRect(state, def)?.let { LpRect(it.xDp, it.yDp, it.widthDp, it.heightDp) }
             ?: LpRect(100, 100, 480, 360)
-        val title = titles[id] ?: def.title
+        val title = dynamicTitles[id] ?: def.title
         val handle = dialogFactory(owner, title)
         handle.setOnUserClose { closeFloating(id) }
         handle.setBoundsDp(rect.xDp, rect.yDp, rect.widthDp, rect.heightDp)
@@ -1116,6 +1138,54 @@ class PcDockedSessionWindow(
 
     /** The live floating handle for [id], if any. */
     fun floatingHandle(id: String): DialogHandle? = floating[id]
+
+    /** Update the display title for [id] across the PANELS launcher and any live floating dialog. */
+    fun setPanelTitle(id: String, newTitle: String) {
+        dynamicTitles[id] = newTitle
+        floating[id]?.setTitle(newTitle)
+    }
+
+    /** Current display title for [id] (including any live badge count). */
+    fun panelTitle(id: String): String =
+        dynamicTitles[id] ?: LpLayoutModel.catalogEntry(id)?.title ?: LpLayoutModel.def(id)?.title ?: id
+
+    /** Update unread badge labels on the docked Chat panel's `IM` and `GROUP` switcher buttons. */
+    fun setChatModeBadges(imUnread: Int, groupUnread: Int) {
+        chatImUnreadCount = imUnread.coerceAtLeast(0)
+        chatGroupUnreadCount = groupUnread.coerceAtLeast(0)
+        chatImButton?.text = if (chatImUnreadCount > 0) "IM ($chatImUnreadCount)" else "IM"
+        chatGroupButton?.text = if (chatGroupUnreadCount > 0) "GROUP ($chatGroupUnreadCount)" else "GROUP"
+    }
+
+    /** Current `IM` switcher button text (test seam). */
+    fun chatImButtonText(): String? = chatImButton?.text
+
+    /** Current `GROUP` switcher button text (test seam). */
+    fun chatGroupButtonText(): String? = chatGroupButton?.text
+
+    /**
+     * Mount (or remove when null) a lightweight toast overlay in [JLayeredPane.POPUP_LAYER]
+     * of [dockedRoot]. Preserved across [render] without re-parenting `world_3d`.
+     */
+    fun setToastOverlay(overlay: JComponent?) {
+        val prev = toastOverlay
+        if (prev != null && prev !== overlay && prev.parent == dockedRoot) {
+            dockedRoot.remove(prev)
+        }
+        toastOverlay = overlay
+        if (overlay != null) {
+            val vp = state.viewport
+            overlay.setBounds(0, 0, vp.width, vp.height)
+            if (overlay.parent != dockedRoot) {
+                dockedRoot.add(overlay, JLayeredPane.POPUP_LAYER)
+            } else {
+                dockedRoot.setLayer(overlay, JLayeredPane.POPUP_LAYER)
+                dockedRoot.moveToFront(overlay)
+            }
+        }
+        dockedRoot.revalidate()
+        dockedRoot.repaint()
+    }
 
     companion object {
         /** The header-strip height the model reserves (48 dp, O1). */
