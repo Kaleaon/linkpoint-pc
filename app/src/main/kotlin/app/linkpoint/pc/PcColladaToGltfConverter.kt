@@ -11,20 +11,19 @@
 package app.linkpoint.pc
 
 import app.linkpoint.core.scene.MeshFace
-import app.linkpoint.pc.PcXmlSupport.firstChildByTag
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
-import org.w3c.dom.Element
 
 /**
  * Options controlling how Collada (`.dae`) geometry is normalized during conversion to glTF 2.0.
@@ -52,8 +51,10 @@ data class PcColladaMaterialInfo(
 /**
  * Full result of converting a Collada (`.dae`) document into a spec-compliant glTF 2.0 binary (`.glb`)
  * plus inspectable JSON manifest, pre-flight 3D mesh diagnostics, and decoded [PcMeshUploadEncoder.ParsedModel].
+ *
+ * [gltfJson] is formatted lazily on demand so conversion avoids unconditional double JSON serialization.
  */
-data class PcColladaConversionResult(
+class PcColladaConversionResult internal constructor(
     val modelName: String,
     val sourceUpAxis: String,
     val unitMeterScale: Float,
@@ -61,12 +62,42 @@ data class PcColladaConversionResult(
     val convertedToYUp: Boolean,
     val appliedUnitScale: Boolean,
     val materials: List<PcColladaMaterialInfo>,
-    val gltfJson: String,
     val glbBytes: ByteArray,
     val parsedModel: PcMeshUploadEncoder.ParsedModel,
     val diagnostics: PcMeshAssetDiagnosticReport,
     val conversionMs: Long,
+    gltfJsonProvider: () -> String,
 ) {
+    constructor(
+        modelName: String,
+        sourceUpAxis: String,
+        unitMeterScale: Float,
+        authoringTool: String,
+        convertedToYUp: Boolean,
+        appliedUnitScale: Boolean,
+        materials: List<PcColladaMaterialInfo>,
+        gltfJson: String,
+        glbBytes: ByteArray,
+        parsedModel: PcMeshUploadEncoder.ParsedModel,
+        diagnostics: PcMeshAssetDiagnosticReport,
+        conversionMs: Long,
+    ) : this(
+        modelName = modelName,
+        sourceUpAxis = sourceUpAxis,
+        unitMeterScale = unitMeterScale,
+        authoringTool = authoringTool,
+        convertedToYUp = convertedToYUp,
+        appliedUnitScale = appliedUnitScale,
+        materials = materials,
+        glbBytes = glbBytes,
+        parsedModel = parsedModel,
+        diagnostics = diagnostics,
+        conversionMs = conversionMs,
+        gltfJsonProvider = { gltfJson },
+    )
+
+    val gltfJson: String by lazy(LazyThreadSafetyMode.PUBLICATION, gltfJsonProvider)
+
     val submeshCount: Int get() = parsedModel.submeshes.size
     val totalVertices: Int get() = parsedModel.totalVertices
     val totalTriangles: Int get() = parsedModel.totalTriangles
@@ -75,10 +106,11 @@ data class PcColladaConversionResult(
 /**
  * Pure-Kotlin Collada 1.4/1.5 (`.dae`) to glTF 2.0 Binary (`.glb`) converter.
  *
- * Parses `<asset>`, `<library_materials>`, `<library_effects>`, and `<library_geometries>`
- * (`<triangles>` and `<polylist>`), applies optional axis/unit normalization, packs 4-byte-aligned
- * `POSITION`, `NORMAL`, `TEXCOORD_0`, and index accessors into a valid `.glb` container, and runs
- * [PcMeshAssetDiagnostics] so callers can surface reversed normals or inverted UVs prior to grid upload.
+ * Streams `<asset>`, `<library_materials>`, `<library_effects>`, and `<library_geometries>`
+ * (`<triangles>` and `<polylist>`) via XXE-hardened StAX, applies optional axis/unit normalization,
+ * packs 4-byte-aligned `POSITION`, `NORMAL`, `TEXCOORD_0`, and index accessors directly into one
+ * pre-sized `.glb` container, and runs [PcMeshAssetDiagnostics] so callers can surface reversed
+ * normals or inverted UVs prior to grid upload.
  */
 object PcColladaToGltfConverter {
 
@@ -113,81 +145,53 @@ object PcColladaToGltfConverter {
         val startedNs = System.nanoTime()
         require(daeBytes.isNotEmpty()) { "Collada (.dae) payload is empty" }
 
-        val doc = try {
-            PcXmlSupport.parseDocument(daeBytes)
+        val parsedDoc = try {
+            PcColladaGeometryParser.parseColladaDocument(
+                xmlBytes = daeBytes,
+                convertToYUp = options.convertToYUp,
+                applyUnitScale = options.applyUnitScale,
+            )
         } catch (e: Exception) {
             throw IllegalArgumentException("Invalid Collada (.dae) XML: ${e.message ?: "parse error"}", e)
         }
 
-        // 1. Parse <asset> metadata
-        val assetEl = doc.getElementsByTagName("asset").item(0) as? Element
-        val upAxis = firstChildByTag(assetEl, "up_axis")?.textContent?.trim()?.uppercase().orEmpty()
-            .ifBlank { "Y_UP" }
-        val unitMeter = firstChildByTag(assetEl, "unit")?.getAttribute("meter")?.toFloatOrNull()
-            ?.takeIf { it.isFinite() && it > 0f } ?: 1f
-        val contributorEl = firstChildByTag(assetEl, "contributor")
-        val authoringTool = firstChildByTag(contributorEl, "authoring_tool")?.textContent?.trim().orEmpty()
-            .ifBlank { "Unknown" }
-
-        val scale = if (options.applyUnitScale) unitMeter else 1f
+        val upAxis = parsedDoc.upAxis
+        val unitMeter = parsedDoc.unitMeter
+        val authoringTool = parsedDoc.authoringTool
         val rotateZUp = options.convertToYUp && upAxis == "Z_UP"
         val rotateXUp = options.convertToYUp && upAxis == "X_UP"
 
-        // 2. Parse <library_effects> and <library_materials>
-        val effectsById = parseEffects(doc.getElementsByTagName("effect"))
-        val materials = ArrayList<PcColladaMaterialInfo>()
-        val materialIndexById = LinkedHashMap<String, Int>()
-        val matNodes = doc.getElementsByTagName("material")
-        for (i in 0 until matNodes.length) {
-            val matEl = matNodes.item(i) as? Element ?: continue
-            val matId = matEl.getAttribute("id").ifBlank { continue }
-            val matName = matEl.getAttribute("name").ifBlank { matId }
-            val instEffect = firstChildByTag(matEl, "instance_effect")
-            val effectId = instEffect?.getAttribute("url")?.removePrefix("#").orEmpty()
-            val effectInfo = effectsById[effectId]
+        // Resolve <library_materials> against <library_effects>
+        val effectsById = parsedDoc.effectsById
+        val materials = ArrayList<PcColladaMaterialInfo>(parsedDoc.materials.size)
+        val materialIndexById = LinkedHashMap<String, Int>(parsedDoc.materials.size * 2)
+        for (rawMat in parsedDoc.materials) {
+            val effectInfo = effectsById[rawMat.effectId]
             val info = PcColladaMaterialInfo(
-                id = matId,
-                name = matName,
+                id = rawMat.id,
+                name = rawMat.name,
                 baseColorFactor = effectInfo?.baseColorFactor ?: floatArrayOf(1f, 1f, 1f, 1f),
                 metallicFactor = effectInfo?.metallicFactor ?: 0f,
                 roughnessFactor = effectInfo?.roughnessFactor ?: 0.85f,
                 emissiveFactor = effectInfo?.emissiveFactor ?: floatArrayOf(0f, 0f, 0f),
             )
-            materialIndexById[matId] = materials.size
-            if (matName.isNotBlank() && matName !in materialIndexById) {
-                materialIndexById[matName] = materials.size
+            materialIndexById[rawMat.id] = materials.size
+            if (rawMat.name.isNotBlank() && rawMat.name !in materialIndexById) {
+                materialIndexById[rawMat.name] = materials.size
             }
             materials += info
         }
 
-        // Also map material symbol -> target id from <bind_material><instance_material>
-        val symbolToMaterialIdx = HashMap<String, Int>()
-        val instMats = doc.getElementsByTagName("instance_material")
-        for (i in 0 until instMats.length) {
-            val im = instMats.item(i) as? Element ?: continue
-            val symbol = im.getAttribute("symbol")
-            val target = im.getAttribute("target").removePrefix("#")
+        // Map material symbol -> target id from <bind_material><instance_material>
+        val symbolToMaterialIdx = HashMap<String, Int>(parsedDoc.instanceMaterials.size * 2)
+        for ((symbol, target) in parsedDoc.instanceMaterials) {
             val idx = materialIndexById[target]
-            if (symbol.isNotBlank() && idx != null) {
+            if (idx != null) {
                 symbolToMaterialIdx[symbol] = idx
             }
         }
 
-        // 3. Parse <library_geometries>
-        val parsedGeometries = PcColladaGeometryParser.parseGeometries(
-            doc = doc,
-            options = PcColladaGeometryParser.ParseOptions(
-                scale = scale,
-                rotateZUp = rotateZUp,
-                rotateXUp = rotateXUp,
-                resolveVertexNormalsAndUvs = true,
-                normalizeProvidedNormals = true,
-                fallbackNormalX = 0f,
-                fallbackNormalY = 1f,
-                fallbackNormalZ = 0f,
-            ),
-        )
-        val primitives = parsedGeometries.map { parsed ->
+        val primitives = parsedDoc.geometries.map { parsed ->
             val matIdx = symbolToMaterialIdx[parsed.materialSymbol] ?: materialIndexById[parsed.materialSymbol]
             PrimitiveWithMaterial(
                 submesh = parsed.submesh,
@@ -198,7 +202,7 @@ object PcColladaToGltfConverter {
         require(primitives.isNotEmpty()) { "Collada file contains no triangulated mesh geometry" }
 
         val modelName = fileName.substringAfterLast('/').substringBeforeLast('.').ifBlank { "ColladaMesh" }
-        val (gltfJson, glbBytes) = packGlb(modelName, primitives, materials)
+        val glbBytes = packGlb(modelName, primitives, materials)
         val parsedModel = PcMeshUploadEncoder.ParsedModel(modelName, primitives.map { it.submesh })
 
         // Run pre-flight 3D asset diagnostics (reversed normals, inverted UVs, degenerate geometry).
@@ -228,11 +232,11 @@ object PcColladaToGltfConverter {
             convertedToYUp = rotateZUp || rotateXUp,
             appliedUnitScale = options.applyUnitScale && unitMeter != 1f,
             materials = materials,
-            gltfJson = gltfJson,
             glbBytes = glbBytes,
             parsedModel = parsedModel,
             diagnostics = diagnostics,
             conversionMs = elapsedMs,
+            gltfJsonProvider = { extractPrettyGltfJson(glbBytes) },
         )
     }
 
@@ -250,56 +254,26 @@ object PcColladaToGltfConverter {
         modelName: String,
         primitives: List<PrimitiveWithMaterial>,
         materials: List<PcColladaMaterialInfo>,
-    ): Pair<String, ByteArray> {
-        val binOut = ByteArrayOutputStream()
-        val bufferViews = ArrayList<BufferViewDef>()
-        val accessors = ArrayList<AccessorDef>()
-
-        fun padBinTo4() {
-            val rem = binOut.size() % 4
-            if (rem != 0) {
-                repeat(4 - rem) { binOut.write(0) }
-            }
-        }
-
-        fun appendFloats(arr: FloatArray, target: Int): Int {
-            padBinTo4()
-            val offset = binOut.size()
-            val bb = ByteBuffer.allocate(arr.size * 4).order(ByteOrder.LITTLE_ENDIAN)
-            for (v in arr) bb.putFloat(v)
-            binOut.write(bb.array())
-            val bvIdx = bufferViews.size
-            bufferViews += BufferViewDef(offset, arr.size * 4, target)
-            return bvIdx
-        }
-
-        fun appendIndices(indices: IntArray, maxVert: Int): Pair<Int, Int> {
-            padBinTo4()
-            val offset = binOut.size()
-            return if (maxVert <= 65535) {
-                val bb = ByteBuffer.allocate(indices.size * 2).order(ByteOrder.LITTLE_ENDIAN)
-                for (i in indices) bb.putShort(i.coerceIn(0, 65535).toShort())
-                binOut.write(bb.array())
-                val bvIdx = bufferViews.size
-                bufferViews += BufferViewDef(offset, indices.size * 2, TARGET_ELEMENT_ARRAY_BUFFER)
-                bvIdx to COMPONENT_UNSIGNED_SHORT
-            } else {
-                val bb = ByteBuffer.allocate(indices.size * 4).order(ByteOrder.LITTLE_ENDIAN)
-                for (i in indices) bb.putInt(i.coerceAtLeast(0))
-                binOut.write(bb.array())
-                val bvIdx = bufferViews.size
-                bufferViews += BufferViewDef(offset, indices.size * 4, TARGET_ELEMENT_ARRAY_BUFFER)
-                bvIdx to COMPONENT_UNSIGNED_INT
-            }
-        }
+    ): ByteArray {
+        val bufferViews = ArrayList<BufferViewDef>(primitives.size * 4)
+        val accessors = ArrayList<AccessorDef>(primitives.size * 4)
 
         data class GltfPrimRef(
             val posAccessor: Int,
             val normAccessor: Int,
             val uvAccessor: Int,
             val idxAccessor: Int,
+            val idxCompType: Int,
             val materialIdx: Int?,
         )
+
+        // Pass 1: compute exact 4-byte-aligned BIN layout, bufferViews, accessors, and bounds
+        // without allocating temporary per-attribute ByteBuffers or a ByteArrayOutputStream.
+        var binCursor = 0
+        fun alignCursorTo4() {
+            val rem = binCursor and 3
+            if (rem != 0) binCursor += 4 - rem
+        }
 
         val primRefs = ArrayList<GltfPrimRef>(primitives.size)
         for (prim in primitives) {
@@ -314,7 +288,11 @@ object PcColladaToGltfConverter {
             }
             if (!minX.isFinite()) { minX = 0f; minY = 0f; minZ = 0f; maxX = 0f; maxY = 0f; maxZ = 0f }
 
-            val posBv = appendFloats(sm.positions, TARGET_ARRAY_BUFFER)
+            alignCursorTo4()
+            val posLen = sm.positions.size * 4
+            val posBv = bufferViews.size
+            bufferViews += BufferViewDef(binCursor, posLen, TARGET_ARRAY_BUFFER)
+            binCursor += posLen
             val posAcc = accessors.size
             accessors += AccessorDef(
                 bufferView = posBv,
@@ -325,7 +303,11 @@ object PcColladaToGltfConverter {
                 max = listOf(maxX, maxY, maxZ),
             )
 
-            val normBv = appendFloats(sm.normals, TARGET_ARRAY_BUFFER)
+            alignCursorTo4()
+            val normLen = sm.normals.size * 4
+            val normBv = bufferViews.size
+            bufferViews += BufferViewDef(binCursor, normLen, TARGET_ARRAY_BUFFER)
+            binCursor += normLen
             val normAcc = accessors.size
             accessors += AccessorDef(
                 bufferView = normBv,
@@ -334,7 +316,11 @@ object PcColladaToGltfConverter {
                 type = "VEC3",
             )
 
-            val uvBv = appendFloats(sm.uvs, TARGET_ARRAY_BUFFER)
+            alignCursorTo4()
+            val uvLen = sm.uvs.size * 4
+            val uvBv = bufferViews.size
+            bufferViews += BufferViewDef(binCursor, uvLen, TARGET_ARRAY_BUFFER)
+            binCursor += uvLen
             val uvAcc = accessors.size
             accessors += AccessorDef(
                 bufferView = uvBv,
@@ -343,7 +329,13 @@ object PcColladaToGltfConverter {
                 type = "VEC2",
             )
 
-            val (idxBv, idxCompType) = appendIndices(sm.indices, (vCount - 1).coerceAtLeast(0))
+            alignCursorTo4()
+            val maxVert = (vCount - 1).coerceAtLeast(0)
+            val idxCompType = if (maxVert <= 65535) COMPONENT_UNSIGNED_SHORT else COMPONENT_UNSIGNED_INT
+            val idxLen = if (idxCompType == COMPONENT_UNSIGNED_SHORT) sm.indices.size * 2 else sm.indices.size * 4
+            val idxBv = bufferViews.size
+            bufferViews += BufferViewDef(binCursor, idxLen, TARGET_ELEMENT_ARRAY_BUFFER)
+            binCursor += idxLen
             val idxAcc = accessors.size
             accessors += AccessorDef(
                 bufferView = idxBv,
@@ -352,11 +344,10 @@ object PcColladaToGltfConverter {
                 type = "SCALAR",
             )
 
-            primRefs += GltfPrimRef(posAcc, normAcc, uvAcc, idxAcc, prim.materialIndex)
+            primRefs += GltfPrimRef(posAcc, normAcc, uvAcc, idxAcc, idxCompType, prim.materialIndex)
         }
-
-        padBinTo4()
-        val binBytes = binOut.toByteArray()
+        alignCursorTo4()
+        val binByteLength = binCursor
 
         val gltfRoot = buildJsonObject {
             putJsonObject("asset") {
@@ -418,7 +409,7 @@ object PcColladaToGltfConverter {
             }
             putJsonArray("buffers") {
                 addJsonObject {
-                    put("byteLength", binBytes.size)
+                    put("byteLength", binByteLength)
                 }
             }
             putJsonArray("bufferViews") {
@@ -449,11 +440,13 @@ object PcColladaToGltfConverter {
             }
         }
 
+        // Serialize compact JSON once for the GLB JSON chunk.
         val compactJsonBytes = gltfRoot.toString().toByteArray(Charsets.UTF_8)
-        val jsonPadding = (4 - (compactJsonBytes.size % 4)) % 4
+        val jsonPadding = (4 - (compactJsonBytes.size and 3)) and 3
         val paddedJsonLen = compactJsonBytes.size + jsonPadding
-        val totalLen = 12 + 8 + paddedJsonLen + 8 + binBytes.size
+        val totalLen = 12 + 8 + paddedJsonLen + 8 + binByteLength
 
+        // Pass 2: write header, JSON chunk, and all binary attributes/indices directly into one GLB ByteBuffer.
         val glb = ByteBuffer.allocate(totalLen).order(ByteOrder.LITTLE_ENDIAN)
         glb.putInt(GLB_MAGIC)
         glb.putInt(GLB_VERSION)
@@ -465,67 +458,52 @@ object PcColladaToGltfConverter {
         glb.put(compactJsonBytes)
         repeat(jsonPadding) { glb.put(0x20.toByte()) }
 
-        // BIN chunk (already 4-byte padded with 0x00)
-        glb.putInt(binBytes.size)
+        // BIN chunk (4-byte padded with 0x00)
+        glb.putInt(binByteLength)
         glb.putInt(CHUNK_BIN)
-        glb.put(binBytes)
+        val binStart = glb.position()
 
-        val readableJson = prettyJson.encodeToString(kotlinx.serialization.json.JsonObject.serializer(), gltfRoot)
-        return readableJson to glb.array()
+        fun padBinInPlace() {
+            val rem = (glb.position() - binStart) and 3
+            if (rem != 0) {
+                repeat(4 - rem) { glb.put(0.toByte()) }
+            }
+        }
+
+        for (i in primitives.indices) {
+            val sm = primitives[i].submesh
+            val ref = primRefs[i]
+
+            padBinInPlace()
+            for (v in sm.positions) glb.putFloat(v)
+
+            padBinInPlace()
+            for (v in sm.normals) glb.putFloat(v)
+
+            padBinInPlace()
+            for (v in sm.uvs) glb.putFloat(v)
+
+            padBinInPlace()
+            if (ref.idxCompType == COMPONENT_UNSIGNED_SHORT) {
+                for (idx in sm.indices) glb.putShort(idx.coerceIn(0, 65535).toShort())
+            } else {
+                for (idx in sm.indices) glb.putInt(idx.coerceAtLeast(0))
+            }
+        }
+        padBinInPlace()
+
+        return glb.array()
     }
 
-    private fun parseEffects(effectNodes: org.w3c.dom.NodeList): Map<String, PcColladaMaterialInfo> {
-        val out = HashMap<String, PcColladaMaterialInfo>()
-        for (i in 0 until effectNodes.length) {
-            val eff = effectNodes.item(i) as? Element ?: continue
-            val id = eff.getAttribute("id").ifBlank { continue }
-            val profile = firstChildByTag(eff, "profile_COMMON") ?: continue
-            val tech = firstChildByTag(profile, "technique") ?: continue
-            val shader = firstChildByTag(tech, "phong")
-                ?: firstChildByTag(tech, "blinn")
-                ?: firstChildByTag(tech, "lambert")
-                ?: firstChildByTag(tech, "constant")
-                ?: continue
-            val diffuseColor = firstChildByTag(firstChildByTag(shader, "diffuse"), "color")
-                ?.textContent?.let(PcColladaGeometryParser::parseFloatList)
-            val emissionColor = firstChildByTag(firstChildByTag(shader, "emission"), "color")
-                ?.textContent?.let(PcColladaGeometryParser::parseFloatList)
-            val shininess = firstChildByTag(firstChildByTag(shader, "shininess"), "float")
-                ?.textContent?.trim()?.toFloatOrNull()
-            val baseColor = if (diffuseColor != null && diffuseColor.size >= 3) {
-                floatArrayOf(
-                    diffuseColor[0].coerceIn(0f, 1f),
-                    diffuseColor[1].coerceIn(0f, 1f),
-                    diffuseColor[2].coerceIn(0f, 1f),
-                    diffuseColor.getOrElse(3) { 1f }.coerceIn(0f, 1f),
-                )
-            } else {
-                floatArrayOf(1f, 1f, 1f, 1f)
-            }
-            val emissive = if (emissionColor != null && emissionColor.size >= 3) {
-                floatArrayOf(
-                    emissionColor[0].coerceIn(0f, 1f),
-                    emissionColor[1].coerceIn(0f, 1f),
-                    emissionColor[2].coerceIn(0f, 1f),
-                )
-            } else {
-                floatArrayOf(0f, 0f, 0f)
-            }
-            // Convert Collada Phong/Blinn shininess (0..128) to approximate PBR roughness (1..0.15)
-            val roughness = if (shininess != null && shininess >= 0f) {
-                (1f - (shininess.coerceIn(0f, 128f) / 128f) * 0.85f).coerceIn(0.15f, 1f)
-            } else {
-                0.85f
-            }
-            out[id] = PcColladaMaterialInfo(
-                id = id,
-                name = id,
-                baseColorFactor = baseColor,
-                metallicFactor = 0f,
-                roughnessFactor = roughness,
-                emissiveFactor = emissive,
-            )
-        }
-        return out
+    private fun extractPrettyGltfJson(glbBytes: ByteArray): String {
+        if (glbBytes.size < 20) return ""
+        val buf = ByteBuffer.wrap(glbBytes).order(ByteOrder.LITTLE_ENDIAN)
+        buf.position(12)
+        val jsonChunkLen = buf.int
+        val chunkType = buf.int
+        if (chunkType != CHUNK_JSON || jsonChunkLen < 0 || 20 + jsonChunkLen > glbBytes.size) return ""
+        val compact = String(glbBytes, 20, jsonChunkLen, Charsets.UTF_8).trimEnd()
+        val parsed = Json.parseToJsonElement(compact).jsonObject
+        return prettyJson.encodeToString(JsonObject.serializer(), parsed)
     }
 }
