@@ -92,7 +92,7 @@ fun parsePcReleaseJson(jsonText: String): PcReleaseInfo? = try {
                 val asset = element.jsonObject
                 val assetName = asset["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                 val assetUrl = asset["browser_download_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                if (assetName.isNullOrEmpty() || assetUrl.isNullOrEmpty()) {
+                if (assetName.isEmpty() || !isAllowedUpdateUrl(assetUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS)) {
                     null
                 } else {
                     PcReleaseAsset(

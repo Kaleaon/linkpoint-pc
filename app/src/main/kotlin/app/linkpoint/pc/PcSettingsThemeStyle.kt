@@ -128,7 +128,8 @@ object PcSettingsThemeStyle {
     fun listSpacingDp(layout: PcLayoutPack): Int = when (layout.navChrome) {
         PcNavChrome.BOTTOM_TERMINAL, PcNavChrome.PIP_BOY,
         PcNavChrome.WINAMP_CLASSIC, PcNavChrome.WIN95_CLASSIC -> 10
-        PcNavChrome.LCARS_SPLIT_FRAME, PcNavChrome.STARGATE_COMMAND, PcNavChrome.PSP_XMB -> 12
+        PcNavChrome.LCARS_SPLIT_FRAME, PcNavChrome.STARGATE_COMMAND, PcNavChrome.PSP_XMB,
+        PcNavChrome.ORBITAL_HUD, PcNavChrome.COMPACT_DOCK -> 12
         PcNavChrome.BOTTOM_DOCK, PcNavChrome.BOTTOM_EDITORIAL, PcNavChrome.TOP_PIVOT,
         PcNavChrome.LIQUID_GLASS, PcNavChrome.M3_EXPRESSIVE,
         PcNavChrome.FRUTIGER_AERO, PcNavChrome.MAC_AQUA,
@@ -139,17 +140,18 @@ object PcSettingsThemeStyle {
     /**
      * Button corner shape (Android SettingsThemeStyle.buttonShape).
      * TOP_PIVOT + WINAMP_CLASSIC + WIN95_CLASSIC are sharp rectangles;
-     * BOTTOM_DOCK reads the pack's own cornerSmall; PSP_XMB is 8;
+     * BOTTOM_DOCK reads the pack's own cornerSmall; PSP_XMB + COMPACT_DOCK are 8;
      * the rest are fixed radii, LIQUID_GLASS + M3_EXPRESSIVE +
-     * FRUTIGER_AERO + MAC_AQUA pills.
+     * FRUTIGER_AERO + MAC_AQUA + ORBITAL_HUD pills.
      */
     fun buttonShape(layout: PcLayoutPack): PcCornerRadii = when (layout.navChrome) {
         PcNavChrome.TOP_PIVOT, PcNavChrome.WINAMP_CLASSIC, PcNavChrome.WIN95_CLASSIC -> PcCornerRadii.RECTANGLE
         PcNavChrome.BOTTOM_TERMINAL, PcNavChrome.PIP_BOY -> PcCornerRadii.uniform(2)
         PcNavChrome.BOTTOM_EDITORIAL -> PcCornerRadii.uniform(2)
         PcNavChrome.LEFT_RAIL, PcNavChrome.STARGATE_COMMAND -> PcCornerRadii.uniform(4)
-        PcNavChrome.PSP_XMB -> PcCornerRadii.uniform(8)
+        PcNavChrome.PSP_XMB, PcNavChrome.COMPACT_DOCK -> PcCornerRadii.uniform(8)
         PcNavChrome.LCARS_SPLIT_FRAME,
+        PcNavChrome.ORBITAL_HUD,
         PcNavChrome.LIQUID_GLASS,
         PcNavChrome.M3_EXPRESSIVE,
         PcNavChrome.FRUTIGER_AERO,
@@ -162,16 +164,17 @@ object PcSettingsThemeStyle {
      * Badge corner shape (Android SettingsThemeStyle.badgeShape).
      * Same pattern as [buttonShape] except BOTTOM_DOCK is a pill
      * here, not cornerSmall — the one place the two shapes differ.
-     * PSP_XMB is 6 here (8 for buttons); FRUTIGER_AERO + MAC_AQUA
-     * are pills, WINAMP_CLASSIC + WIN95_CLASSIC rectangles.
+     * PSP_XMB + COMPACT_DOCK are 6 here (8 for buttons); FRUTIGER_AERO +
+     * MAC_AQUA + ORBITAL_HUD are pills, WINAMP_CLASSIC + WIN95_CLASSIC rectangles.
      */
     fun badgeShape(layout: PcLayoutPack): PcCornerRadii = when (layout.navChrome) {
         PcNavChrome.TOP_PIVOT, PcNavChrome.WINAMP_CLASSIC, PcNavChrome.WIN95_CLASSIC -> PcCornerRadii.RECTANGLE
         PcNavChrome.BOTTOM_TERMINAL, PcNavChrome.BOTTOM_EDITORIAL, PcNavChrome.PIP_BOY -> PcCornerRadii.uniform(2)
         PcNavChrome.LEFT_RAIL, PcNavChrome.STARGATE_COMMAND -> PcCornerRadii.uniform(4)
-        PcNavChrome.PSP_XMB -> PcCornerRadii.uniform(6)
+        PcNavChrome.PSP_XMB, PcNavChrome.COMPACT_DOCK -> PcCornerRadii.uniform(6)
         PcNavChrome.LCARS_SPLIT_FRAME,
         PcNavChrome.BOTTOM_DOCK,
+        PcNavChrome.ORBITAL_HUD,
         PcNavChrome.LIQUID_GLASS,
         PcNavChrome.M3_EXPRESSIVE,
         PcNavChrome.FRUTIGER_AERO,

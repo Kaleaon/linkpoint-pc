@@ -108,6 +108,8 @@
 #include <utility>
 #include <vector>
 
+#include "AsciiStringUtils.h"
+
 namespace linkpoint::notification_center {
 
 struct SelfTestResult {
@@ -125,22 +127,8 @@ inline constexpr int kImFromTaskAsAlert = 31;
 inline constexpr int kMaxHistory = 200;
 inline constexpr int kBadgeCap = 99;
 
-inline bool isBlank(const std::string& s) {
-    return s.find_first_not_of(" \t\r\n") == std::string::npos;
-}
-inline std::string trim(const std::string& s) {
-    const auto b = s.find_first_not_of(" \t\r\n");
-    if (b == std::string::npos) return "";
-    const auto e = s.find_last_not_of(" \t\r\n");
-    return s.substr(b, e - b + 1);
-}
-inline std::string lowerAscii(std::string s) {
-    for (char& c : s)
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    return s;
-}
 inline std::string orBlank(const std::string& s, const char* fallback) {
-    return isBlank(s) ? std::string(fallback) : s;
+    return ascii::isBlank(s) ? std::string(fallback) : s;
 }
 
 // --- Record model -----------------------------------------------------
@@ -296,7 +284,7 @@ inline std::string storeKey(const std::string& agentId) {
     return "notifications_" + agentId;
 }
 inline bool decodeYieldsNone(const std::string& raw, bool parseOk) {
-    return isBlank(raw) || !parseOk;
+    return ascii::isBlank(raw) || !parseOk;
 }
 
 // --- Reference / record ids -------------------------------------------
@@ -326,7 +314,7 @@ struct LoadUrlResult {
 };
 inline LoadUrlResult validateLoadUrl(const std::optional<std::string>& raw) {
     LoadUrlResult out;
-    const std::string t = trim(raw.value_or(""));
+    const std::string t = ascii::trim(raw.value_or(""));
     if (t.empty()) { out.reason = "Empty URL"; return out; }
     for (char ch : t) {
         const auto c = static_cast<unsigned char>(ch);
@@ -341,7 +329,7 @@ inline LoadUrlResult validateLoadUrl(const std::optional<std::string>& raw) {
         out.reason = "Missing URL scheme";
         return out;
     }
-    const std::string scheme = lowerAscii(t.substr(0, colon));
+    const std::string scheme = ascii::lowerAscii(t.substr(0, colon));
     if (scheme != "https" && scheme != "http") {
         out.reason = "Unsupported scheme '" + scheme +
                      "' (only https and http are allowed)";
@@ -365,7 +353,7 @@ inline LoadUrlResult validateLoadUrl(const std::optional<std::string>& raw) {
             host = authority.substr(0, authority.find(':'));
         }
     }
-    if (isBlank(host)) {
+    if (ascii::isBlank(host)) {
         out.reason = "URL must include a destination host";
         return out;
     }
@@ -385,9 +373,9 @@ inline std::pair<std::string, std::string> parseGotoUrlPayload(
     const std::string& message, const std::string& binaryBucket) {
     std::string bucket = binaryBucket;
     while (!bucket.empty() && bucket.back() == '\0') bucket.pop_back();
-    bucket = trim(bucket);
-    if (!bucket.empty()) return {trim(message), bucket};
-    const std::string lower = lowerAscii(message);
+    bucket = ascii::trim(bucket);
+    if (!bucket.empty()) return {ascii::trim(message), bucket};
+    const std::string lower = ascii::lowerAscii(message);
     std::size_t pos = lower.find("https://");
     std::size_t schemeLen = 8;
     const std::size_t httpPos = lower.find("http://");
@@ -396,7 +384,7 @@ inline std::pair<std::string, std::string> parseGotoUrlPayload(
         pos = httpPos;
         schemeLen = 7;
     }
-    if (pos == std::string::npos) return {trim(message), ""};
+    if (pos == std::string::npos) return {ascii::trim(message), ""};
     std::size_t end = pos + schemeLen;
     while (end < message.size() &&
            message[end] != ' ' && message[end] != '\t' &&
@@ -407,7 +395,7 @@ inline std::pair<std::string, std::string> parseGotoUrlPayload(
            std::string(".,;)").find(url.back()) != std::string::npos)
         url.pop_back();
     const std::string prompt =
-        trim(message.substr(0, pos) + message.substr(end));
+        ascii::trim(message.substr(0, pos) + message.substr(end));
     return {prompt, url};
 }
 
@@ -500,9 +488,9 @@ inline const char* alertTitle(bool senderIsObject) {
 inline std::optional<std::string> alertSystemLine(
     const std::string& message, bool senderIsObject,
     const std::string& senderName) {
-    const std::string clean = trim(message);
+    const std::string clean = ascii::trim(message);
     if (clean.empty()) return std::nullopt;
-    const std::string subtitle = trim(senderName);
+    const std::string subtitle = ascii::trim(senderName);
     // Android uses a U+00B7 separator; escaped to keep ASCII source.
     if (!subtitle.empty())
         return "[" + std::string(alertTitle(senderIsObject)) +

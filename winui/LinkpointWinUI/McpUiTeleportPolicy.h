@@ -54,6 +54,7 @@
 #include <utility>
 #include <vector>
 
+#include "AsciiStringUtils.h"
 #include "McpRelayPolicy.h"
 #include "WearableResolutionPolicy.h"
 
@@ -61,22 +62,6 @@ namespace linkpoint::mcp_ui_teleport {
 
 using mcp_relay::AccessScope;
 using mcp_relay::PermissionProfile;
-
-inline std::string trimAscii(const std::string& s) {
-    const std::size_t b = s.find_first_not_of(" \t\r\n\f\v");
-    if (b == std::string::npos) return "";
-    const std::size_t e = s.find_last_not_of(" \t\r\n\f\v");
-    return s.substr(b, e - b + 1);
-}
-inline std::string lowerAscii(std::string s) {
-    for (char& c : s)
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    return s;
-}
-inline bool equalsIgnoreCase(const std::string& a, const std::string& b) {
-    return lowerAscii(a) == lowerAscii(b);
-}
-inline bool isBlank(const std::string& s) { return trimAscii(s).empty(); }
 
 // ---- D credit: Models.kt TeleportHistoryEntry / Filter ----
 
@@ -106,12 +91,13 @@ inline std::string displayLabel(const TeleportHistoryEntry& e) {
 }
 inline bool matchesQuery(const TeleportHistoryEntry& e,
                          const std::string& query) {
-    const std::string needle = lowerAscii(trimAscii(query));
+    const std::string needle = ascii::lowerAscii(
+        ascii::trim(query, ascii::kExtendedAsciiWhitespace));
     if (needle.empty()) return true;
     const std::string xi = std::to_string(floatToIntKotlin(e.x));
     const std::string yi = std::to_string(floatToIntKotlin(e.y));
     const std::string zi = std::to_string(floatToIntKotlin(e.z));
-    const std::string regionLower = lowerAscii(e.regionName);
+    const std::string regionLower = ascii::lowerAscii(e.regionName);
     const std::string coordsSlash = xi + "/" + yi + "/" + zi;
     const std::string coordsComma = xi + ", " + yi + ", " + zi;
     const std::string slurlLike = regionLower + "/" + coordsSlash;
@@ -129,7 +115,7 @@ inline bool isSameSpot(const TeleportHistoryEntry& a,
     const bool sameRegion =
         (a.regionHandle != 0 && b.regionHandle != 0)
             ? a.regionHandle == b.regionHandle
-            : equalsIgnoreCase(a.regionName, b.regionName);
+            : ascii::equalsIgnoreCase(a.regionName, b.regionName);
     if (!sameRegion) return false;
     const float dx = a.x - b.x;
     const float dy = a.y - b.y;
@@ -147,9 +133,11 @@ inline std::vector<TeleportHistoryEntry> mergeRecent(
     std::int32_t maxEntries = kDefaultMaxRecent) {
     std::vector<TeleportHistoryEntry> ordered;
     for (const auto& e : incoming)
-        if (!isBlank(e.regionName)) ordered.push_back(e);
+        if (!ascii::isBlank(e.regionName, ascii::kExtendedAsciiWhitespace))
+            ordered.push_back(e);
     for (const auto& e : existing)
-        if (!isBlank(e.regionName)) ordered.push_back(e);
+        if (!ascii::isBlank(e.regionName, ascii::kExtendedAsciiWhitespace))
+            ordered.push_back(e);
     std::stable_sort(ordered.begin(), ordered.end(),
                      [](const TeleportHistoryEntry& a,
                         const TeleportHistoryEntry& b) {
@@ -172,7 +160,8 @@ inline std::vector<TeleportHistoryEntry> mergeRecent(
 inline std::vector<TeleportHistoryEntry> filterRecent(
     const std::vector<TeleportHistoryEntry>& entries,
     const std::string& query) {
-    const std::string trimmed = trimAscii(query);
+    const std::string trimmed =
+        ascii::trim(query, ascii::kExtendedAsciiWhitespace);
     if (trimmed.empty()) return entries;
     std::vector<std::string> tokens;
     std::size_t i = 0;
@@ -294,7 +283,9 @@ inline bool parseFloatStrict(const std::string& s, float& out) {
 // is mergeRecent-normalized (newest first, deduped, capped 32).
 inline std::vector<TeleportHistoryEntry> decodeRecentTeleports(
     const std::optional<std::string>& raw) {
-    if (!raw.has_value() || isBlank(*raw)) return {};
+    if (!raw.has_value() ||
+        ascii::isBlank(*raw, ascii::kExtendedAsciiWhitespace))
+        return {};
     std::vector<TeleportHistoryEntry> parsed;
     std::size_t pos = 0;
     while (pos <= raw->size()) {
@@ -304,7 +295,7 @@ inline std::vector<TeleportHistoryEntry> decodeRecentTeleports(
                                          : nl - pos);
         if (!line.empty() && line.back() == '\r') line.pop_back();
         pos = nl == std::string::npos ? raw->size() + 1 : nl + 1;
-        if (isBlank(line)) continue;
+        if (ascii::isBlank(line, ascii::kExtendedAsciiWhitespace)) continue;
         std::vector<std::string> parts;
         std::size_t p = 0;
         while (true) {
@@ -317,14 +308,16 @@ inline std::vector<TeleportHistoryEntry> decodeRecentTeleports(
         }
         if (parts.size() < 6) continue;
         TeleportHistoryEntry e;
-        e.regionName = trimAscii(codecUnesc(parts[0]));
+        e.regionName = ascii::trim(codecUnesc(parts[0]),
+                                   ascii::kExtendedAsciiWhitespace);
         if (!parseLongStrict(parts[1], e.regionHandle)) continue;
         if (!parseFloatStrict(parts[2], e.x)) continue;
         if (!parseFloatStrict(parts[3], e.y)) continue;
         if (!parseFloatStrict(parts[4], e.z)) continue;
         if (!parseLongStrict(parts[5], e.timestampMs))
             e.timestampMs = 0;
-        if (isBlank(e.regionName)) continue;
+        if (ascii::isBlank(e.regionName, ascii::kExtendedAsciiWhitespace))
+            continue;
         parsed.push_back(e);
     }
     return mergeRecent(parsed, {});
@@ -359,19 +352,22 @@ inline bool lanFlagForScope(AccessScope s) {
 // URL prefs: getter trims (absent -> ""); setter trims then caps
 // at 512 chars.
 inline std::string normalizeMcpUrlPref(const std::string& v) {
-    std::string t = trimAscii(v);
+    std::string t = ascii::trim(v, ascii::kExtendedAsciiWhitespace);
     if (t.size() > kMcpUrlPrefMaxChars) t.resize(kMcpUrlPrefMaxChars);
     return t;
 }
 inline std::string storedMcpUrlPref(
     const std::optional<std::string>& raw) {
-    return raw.has_value() ? trimAscii(*raw) : std::string();
+    return raw.has_value()
+               ? ascii::trim(*raw, ascii::kExtendedAsciiWhitespace)
+               : std::string();
 }
 // ChatLogStore.sanitizeKey: trim, lowercase, [^a-z0-9._-] -> '_',
 // blank -> "default". Per-grid recent-teleport key below.
 inline std::string sanitizeGridKey(const std::string& raw) {
     std::string out;
-    for (char c : lowerAscii(trimAscii(raw))) {
+    for (char c : ascii::lowerAscii(
+             ascii::trim(raw, ascii::kExtendedAsciiWhitespace))) {
         const bool ok = (c >= 'a' && c <= 'z') ||
                         (c >= '0' && c <= '9') || c == '.' ||
                         c == '_' || c == '-';
@@ -381,7 +377,10 @@ inline std::string sanitizeGridKey(const std::string& raw) {
 }
 inline std::string recentTeleportsPrefKey(const std::string& gridKey) {
     return "recent_teleports_" +
-           sanitizeGridKey(isBlank(gridKey) ? "default" : gridKey);
+           sanitizeGridKey(
+               ascii::isBlank(gridKey, ascii::kExtendedAsciiWhitespace)
+                   ? "default"
+                   : gridKey);
 }
 // Save path normalizes through mergeRecent before encoding.
 inline std::string encodeRecentTeleportsForSave(
@@ -546,7 +545,7 @@ inline const char* accessScopeIconName(AccessScope s) {
 }
 inline std::string accessScopeTestTag(AccessScope s) {
     return "mcp_scope_" +
-           lowerAscii(mcp_relay::accessScopeName(s));
+           ascii::lowerAscii(mcp_relay::accessScopeName(s));
 }
 inline bool showsInternetSecurityBanner(AccessScope s) {
     return s == AccessScope::RemotePublic ||
@@ -602,13 +601,17 @@ inline std::string primaryDisplayUrl(AccessScope selected,
     const bool running = st.kind == McpRuntimeKind::Running;
     switch (selected) {
         case AccessScope::InternetRelay:
-            return isBlank(relayUrlStored)
+            return ascii::isBlank(relayUrlStored,
+                                  ascii::kExtendedAsciiWhitespace)
                        ? "wss://your-relay.example.com/mcp-relay"
                        : relayUrlStored;
         case AccessScope::RemotePublic:
-            if (running && !isBlank(st.publicEndpointUrl))
+            if (running &&
+                !ascii::isBlank(st.publicEndpointUrl,
+                                ascii::kExtendedAsciiWhitespace))
                 return st.publicEndpointUrl;
-            return isBlank(publicUrlStored)
+            return ascii::isBlank(publicUrlStored,
+                                  ascii::kExtendedAsciiWhitespace)
                        ? "https://your-tunnel.example.com/mcp"
                        : publicUrlStored;
         case AccessScope::Lan:
@@ -681,9 +684,10 @@ inline McpUrlFieldView publicUrlFieldView(const std::string& input,
                                           std::int32_t port) {
     const auto v = mcp_relay::validatePublicEndpointUrl(input);
     McpUrlFieldView out;
-    out.isError = !isBlank(input) && !v.valid;
+    out.isError =
+        !ascii::isBlank(input, ascii::kExtendedAsciiWhitespace) && !v.valid;
     out.applyEnabled = v.valid;
-    if (isBlank(input))
+    if (ascii::isBlank(input, ascii::kExtendedAsciiWhitespace))
         out.supportingText = "Point your reverse proxy/tunnel at "
                              "127.0.0.1:" +
                              std::to_string(port);
@@ -697,9 +701,10 @@ inline McpUrlFieldView relayUrlFieldView(
     const std::string& input, const std::string& relayStatusText) {
     const auto v = mcp_relay::validateRelayUrl(input);
     McpUrlFieldView out;
-    out.isError = !isBlank(input) && !v.valid;
+    out.isError =
+        !ascii::isBlank(input, ascii::kExtendedAsciiWhitespace) && !v.valid;
     out.applyEnabled = v.valid;
-    if (isBlank(input))
+    if (ascii::isBlank(input, ascii::kExtendedAsciiWhitespace))
         out.supportingText =
             "Connects outbound via TLS WebSocket to bypass carrier "
             "CGNAT/NAT.";
@@ -751,7 +756,7 @@ inline std::vector<PermissionProfile> permissionProfileOrder() {
 }
 inline std::string permissionProfileTestTag(PermissionProfile p) {
     return "mcp_profile_" +
-           lowerAscii(mcp_relay::permissionProfileName(p));
+           ascii::lowerAscii(mcp_relay::permissionProfileName(p));
 }
 inline std::string permissionProfileAppliedNotice(PermissionProfile p) {
     return "Applied preset: " +
@@ -1010,7 +1015,7 @@ inline TabNavigationResult resolveTabNavigation(
     const std::string& currentTab, bool zenMode,
     const std::string& requested) {
     for (const auto& name : tabNames) {
-        if (equalsIgnoreCase(name, requested)) {
+        if (ascii::equalsIgnoreCase(name, requested)) {
             return {true, name,
                     name != "WORLD" ? false : zenMode, true};
         }
@@ -1082,7 +1087,7 @@ inline MoreNavigationResult resolveMoreNavigation(
     if (!requested.has_value())
         return {true, std::nullopt, true, true};
     for (const auto& name : screenNames)
-        if (equalsIgnoreCase(name, *requested))
+        if (ascii::equalsIgnoreCase(name, *requested))
             return {true, name, true, true};
     return {false, currentScreen, false, true};
 }
@@ -1112,7 +1117,7 @@ inline StartupOverlayNavigationResult resolveStartupOverlayNavigation(
     const std::string& currentOverlay, bool openedDirectly,
     const std::string& requested) {
     for (const auto& name : startupOverlayNames()) {
-        if (equalsIgnoreCase(name, requested)) {
+        if (ascii::equalsIgnoreCase(name, requested)) {
             return {true, name,
                     openedDirectly || name == "DIAGNOSTICS", true};
         }
@@ -1156,7 +1161,7 @@ inline WorldToolNavigationResult resolveWorldToolNavigation(
     const std::vector<std::string>& toolNames,
     const std::string& currentTool, const std::string& requested) {
     for (const auto& name : toolNames)
-        if (equalsIgnoreCase(name, requested))
+        if (ascii::equalsIgnoreCase(name, requested))
             return {true, name, true};
     return {false, currentTool, true};
 }
@@ -1207,7 +1212,10 @@ inline std::vector<OutfitWearableEntry> outfitWearableEntries(
                 : (stateEffectiveAssetType(inv, item) == kAssetBodyPart
                        ? "Body Part"
                        : "Clothing");
-        entry.name = isBlank(resolved.name) ? item.name : resolved.name;
+        entry.name =
+            ascii::isBlank(resolved.name, ascii::kExtendedAsciiWhitespace)
+                ? item.name
+                : resolved.name;
         entries.push_back(entry);
     }
     for (const auto& live : liveWearables) {
@@ -1216,7 +1224,9 @@ inline std::vector<OutfitWearableEntry> outfitWearableEntries(
         entry.slot = live.slot;
         entry.slotLabel = wearable_resolution::wearableLabel(live.slot);
         const InventoryItem* found = inv.findItem(live.itemId);
-        entry.name = (found != nullptr && !isBlank(found->name))
+        entry.name =
+            (found != nullptr &&
+             !ascii::isBlank(found->name, ascii::kExtendedAsciiWhitespace))
                          ? found->name
                          : entry.slotLabel;
         entries.push_back(entry);

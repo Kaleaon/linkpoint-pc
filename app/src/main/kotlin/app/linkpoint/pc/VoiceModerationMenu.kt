@@ -166,18 +166,16 @@ fun selfModeratorMutedLine(muted: Boolean): String = if (muted) {
 object VoiceProcessingStore {
     const val SETTINGS_FILE_NAME = "linkpoint-voice-processing-settings.txt"
 
-    private fun appDir(): File = File(System.getProperty("user.dir"))
-
-    fun settingsFile(dir: File = appDir()): File = File(dir, SETTINGS_FILE_NAME)
+    fun settingsFile(dir: File = AtomicFiles.appDir()): File = File(dir, SETTINGS_FILE_NAME)
 
     /** Missing or unreadable settings fail safe to the core defaults (echo on, AGC on, noise suppression VeryHigh). */
-    fun loadSettings(dir: File = appDir()): VoiceProcessingSettings {
-        val text = runCatching { settingsFile(dir).readText() }.getOrNull()
+    fun loadSettings(dir: File = AtomicFiles.appDir()): VoiceProcessingSettings {
+        val text = AtomicFiles.readTextOrNull(settingsFile(dir))
             ?: return VoiceProcessingSettings.DEFAULT
         return VoiceProcessingSettings.parse(text)
     }
 
-    fun saveSettings(settings: VoiceProcessingSettings, dir: File = appDir()) {
-        runCatching { AtomicFiles.writeText(settingsFile(dir), settings.serialize()) }
+    fun saveSettings(settings: VoiceProcessingSettings, dir: File = AtomicFiles.appDir()) {
+        AtomicFiles.writeText(settingsFile(dir), settings.serialize())
     }
 }
