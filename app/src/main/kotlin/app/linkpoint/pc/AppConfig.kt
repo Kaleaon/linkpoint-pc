@@ -6,6 +6,11 @@ import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
 import java.util.Properties
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.math.roundToInt
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.login.LoginClient
@@ -782,17 +787,41 @@ data class AppConfig(
         )
 
         private data class CachedConfig(
-            val path: Path,
-            val lastModifiedTime: FileTime,
+            val config: AppConfig,
+            val lastModifiedTime: FileTime?,
             val size: Long,
             val fileKey: Any?,
-            val config: AppConfig,
+            val sequence: Long = 0L,
+            val pendingAsyncWrite: Boolean = false,
         )
 
-        private val cacheLock = Any()
-        private var cached: CachedConfig? = null
+        private data class PendingWrite(
+            val path: Path,
+            val file: File,
+            val properties: Properties,
+            val normalized: AppConfig,
+            val sequence: Long,
+        )
 
-        private fun normalizedPath(file: File): Path = file.absoluteFile.normalize().toPath()
+        private const val STORE_COMMENT = "Linkpoint PC (bridge app) settings — no password is ever stored"
+
+        private val cache = ConcurrentHashMap<Path, CachedConfig>()
+        private val loadLock = Any()
+        private val writerLock = ReentrantLock()
+        private val writerCondition = writerLock.newCondition()
+        private val pendingWrites = LinkedHashMap<Path, PendingWrite>()
+        private var inFlightPath: Path? = null
+        private var inFlightSequence: Long = 0L
+        private val writeSequence = AtomicLong(0L)
+        private val diskWriteCount = AtomicLong(0L)
+        private val writerStarted = AtomicBoolean(false)
+        private val shutdownHookRegistered = AtomicBoolean(false)
+
+        private fun canonicalPath(file: File): Path =
+            runCatching { file.canonicalFile.toPath() }
+                .getOrElse { file.absoluteFile.toPath().normalize() }
+
+        private fun isDefaultPath(file: File): Boolean = canonicalPath(file) == canonicalPath(FILE)
 
         private fun readRegularFileAttributes(path: Path): BasicFileAttributes? =
             try {
@@ -802,44 +831,168 @@ data class AppConfig(
                 null
             }
 
-        private fun invalidateCache(path: Path) {
-            synchronized(cacheLock) {
-                if (cached?.path == path) {
-                    cached = null
+        private fun ensureWriterStarted() {
+            if (shutdownHookRegistered.compareAndSet(false, true)) {
+                runCatching {
+                    Runtime.getRuntime().addShutdownHook(
+                        Thread({ flush(timeoutMs = 5_000L) }, "AppConfig-shutdown-flush"),
+                    )
+                }
+            }
+            if (writerStarted.compareAndSet(false, true)) {
+                val t = Thread({ runWriterLoop() }, "AppConfig-writer")
+                t.isDaemon = true
+                t.start()
+            }
+        }
+
+        private fun runWriterLoop() {
+            while (true) {
+                val job: PendingWrite = writerLock.withLock {
+                    while (pendingWrites.isEmpty()) {
+                        try {
+                            writerCondition.await()
+                        } catch (_: InterruptedException) {
+                            // Keep draining until process exit.
+                        }
+                    }
+                    val iter = pendingWrites.entries.iterator()
+                    val entry = iter.next()
+                    iter.remove()
+                    inFlightPath = entry.key
+                    inFlightSequence = entry.value.sequence
+                    entry.value
+                }
+                val ok = writePropertiesAtomically(job.file, job.properties)
+                val attrs = if (ok) readRegularFileAttributes(job.path) else null
+                writerLock.withLock {
+                    if (inFlightPath == job.path && inFlightSequence == job.sequence) {
+                        inFlightPath = null
+                        inFlightSequence = 0L
+                    }
+                    val current = cache[job.path]
+                    if (current != null && current.sequence == job.sequence && !pendingWrites.containsKey(job.path)) {
+                        cache[job.path] = current.copy(
+                            lastModifiedTime = attrs?.lastModifiedTime(),
+                            size = attrs?.size() ?: -1L,
+                            fileKey = attrs?.fileKey(),
+                            pendingAsyncWrite = false,
+                        )
+                    }
+                    writerCondition.signalAll()
                 }
             }
         }
 
+        private fun writePropertiesAtomically(file: File, properties: Properties): Boolean {
+            diskWriteCount.incrementAndGet()
+            return AtomicFiles.write(file) { out ->
+                properties.store(out, STORE_COMMENT)
+            }
+        }
+
+        /** Remove cached snapshot for [file] so the next [load] reads from disk. */
+        fun invalidateCache(file: File = FILE) {
+            val path = canonicalPath(file)
+            writerLock.withLock {
+                cache.remove(path)
+            }
+        }
+
+        /**
+         * Wait synchronously until all queued and in-flight asynchronous
+         * [AppConfig.save] writes have completed [AtomicFiles.write].
+         * Returns true if the queue drained before [timeoutMs] elapsed.
+         */
+        fun flush(timeoutMs: Long = 5_000L): Boolean {
+            var remainingNs = timeoutMs.coerceAtLeast(0L) * 1_000_000L
+            writerLock.withLock {
+                while (pendingWrites.isNotEmpty() || inFlightPath != null) {
+                    if (remainingNs <= 0L) return false
+                    try {
+                        remainingNs = writerCondition.awaitNanos(remainingNs)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return pendingWrites.isEmpty() && inFlightPath == null
+                    }
+                }
+                return true
+            }
+        }
+
+        /** Test-only counter of atomic disk writes performed by [AppConfig]. */
+        internal fun diskWriteCountForTest(): Long = diskWriteCount.get()
+
         fun load(file: File = FILE): AppConfig {
-            val path = normalizedPath(file)
+            val path = canonicalPath(file)
+            val isDefault = path == canonicalPath(FILE)
+            val cachedEntry = cache[path]
+            if (cachedEntry != null && (isDefault || cachedEntry.pendingAsyncWrite)) {
+                return cachedEntry.config
+            }
+            if (isDefault) {
+                synchronized(loadLock) {
+                    val again = cache[path]
+                    if (again != null) return again.config
+                    val attrs = readRegularFileAttributes(path)
+                    if (attrs == null) {
+                        val defaults = AppConfig()
+                        cache[path] = CachedConfig(
+                            config = defaults,
+                            lastModifiedTime = null,
+                            size = -1L,
+                            fileKey = null,
+                        )
+                        return defaults
+                    }
+                    val p = Properties()
+                    val loaded = runCatching {
+                        Files.newInputStream(path).use { p.load(it) }
+                    }.isSuccess
+                    val parsed = fromProperties(p)
+                    if (loaded) {
+                        cache[path] = CachedConfig(
+                            config = parsed,
+                            lastModifiedTime = attrs.lastModifiedTime(),
+                            size = attrs.size(),
+                            fileKey = attrs.fileKey(),
+                        )
+                    }
+                    return parsed
+                }
+            }
+            // Custom file path (e.g. SelfTest temp files): isolate per canonical
+            // path and check file attributes so direct external writeText/delete
+            // invalidates deterministically.
             val attrs = readRegularFileAttributes(path)
             if (attrs == null) {
-                invalidateCache(path)
+                cache.remove(path)
                 return AppConfig()
             }
             val lastModifiedTime = attrs.lastModifiedTime()
             val size = attrs.size()
             val fileKey = attrs.fileKey()
-            synchronized(cacheLock) {
-                val entry = cached
-                if (entry != null &&
-                    entry.path == path &&
-                    entry.lastModifiedTime == lastModifiedTime &&
-                    entry.size == size &&
-                    entry.fileKey == fileKey
-                ) {
+            if (cachedEntry != null &&
+                cachedEntry.lastModifiedTime == lastModifiedTime &&
+                cachedEntry.size == size &&
+                cachedEntry.fileKey == fileKey
+            ) {
+                return cachedEntry.config
+            }
+            synchronized(loadLock) {
+                val entry = cache[path]
+                if (entry != null && entry.pendingAsyncWrite) {
                     return entry.config
                 }
                 val currentAttrs = readRegularFileAttributes(path)
                 if (currentAttrs == null) {
-                    if (cached?.path == path) cached = null
+                    cache.remove(path)
                     return AppConfig()
                 }
                 val curModifiedTime = currentAttrs.lastModifiedTime()
                 val curSize = currentAttrs.size()
                 val curFileKey = currentAttrs.fileKey()
                 if (entry != null &&
-                    entry.path == path &&
                     entry.lastModifiedTime == curModifiedTime &&
                     entry.size == curSize &&
                     entry.fileKey == curFileKey
@@ -852,15 +1005,14 @@ data class AppConfig(
                 }.isSuccess
                 val parsed = fromProperties(p)
                 if (loaded) {
-                    cached = CachedConfig(
-                        path = path,
+                    cache[path] = CachedConfig(
+                        config = parsed,
                         lastModifiedTime = curModifiedTime,
                         size = curSize,
                         fileKey = curFileKey,
-                        config = parsed,
                     )
-                } else if (cached?.path == path) {
-                    cached = null
+                } else {
+                    cache.remove(path)
                 }
                 return parsed
             }
@@ -871,13 +1023,70 @@ data class AppConfig(
      * Persist to [file]. Written through [AtomicFiles]: the settings file
      * carries this install's device id and stored preferences, so a
      * truncate-then-crash here would lose preferences and reset the device id.
+     *
+     * For the default config file (`async = true` by default), updates the
+     * in-memory snapshot cache immediately and enqueues a coalesced write on
+     * the dedicated single-thread writer so the Swing EDT never blocks on
+     * `out.fd.sync()`. Custom file paths default to synchronous writes for
+     * deterministic tests, and callers may pass `async = true` explicitly
+     * (paired with [AppConfig.flush]) or `async = false` for synchronous persistence.
      * Returns false instead of throwing.
      */
-    fun save(file: File = FILE): Boolean {
-        val ok = AtomicFiles.write(file) {
-            toProperties().store(it, "Linkpoint PC (bridge app) settings — no password is ever stored")
+    fun save(file: File = FILE, async: Boolean = isDefaultPath(file)): Boolean {
+        val path = canonicalPath(file)
+        val props = toProperties()
+        val normalized = fromProperties(props)
+        val seq = writeSequence.incrementAndGet()
+        if (async) {
+            ensureWriterStarted()
+            writerLock.withLock {
+                cache[path] = CachedConfig(
+                    config = normalized,
+                    lastModifiedTime = null,
+                    size = -1L,
+                    fileKey = null,
+                    sequence = seq,
+                    pendingAsyncWrite = true,
+                )
+                pendingWrites[path] = PendingWrite(
+                    path = path,
+                    file = file,
+                    properties = props,
+                    normalized = normalized,
+                    sequence = seq,
+                )
+                writerCondition.signalAll()
+            }
+            return true
         }
-        invalidateCache(normalizedPath(file))
-        return ok
+        // Synchronous write: cancel any older queued async write for this path
+        // and wait for any in-flight write on this path to finish so an older
+        // async write cannot overwrite this synchronous save.
+        writerLock.withLock {
+            pendingWrites.remove(path)
+            while (inFlightPath == path) {
+                try {
+                    writerCondition.awaitNanos(50_000_000L)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
+            val ok = writePropertiesAtomically(file, props)
+            if (ok) {
+                val attrs = readRegularFileAttributes(path)
+                cache[path] = CachedConfig(
+                    config = normalized,
+                    lastModifiedTime = attrs?.lastModifiedTime(),
+                    size = attrs?.size() ?: -1L,
+                    fileKey = attrs?.fileKey(),
+                    sequence = seq,
+                    pendingAsyncWrite = false,
+                )
+            } else {
+                cache.remove(path)
+            }
+            return ok
+        }
     }
 }

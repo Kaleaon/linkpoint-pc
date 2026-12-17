@@ -60,10 +60,9 @@ class RemapEditorDialog(
     }
     private val table = JTable(model)
     private val bannerPanel = JPanel(FlowLayout(FlowLayout.LEFT))
-    private val bannerLabel = JLabel()
-    private val captureLabel = JLabel("Select a row and press Enter, Space, Rebind selected, or click a Key cell. Escape cancels.")
-    private val captureLiveRegion = PcLiveRegion(captureLabel)
-    private val pttWarningLabel = JLabel()
+    private val bannerLabel = PcAccessibleControls.accessibleErrorBanner()
+    private val captureLabel = PcAccessibleControls.accessibleStatusLabel(PcStrings.desktop("Select a row and press Enter, Space, Rebind selected, or click a Key cell. Escape cancels."))
+    private val pttWarningLabel = PcAccessibleControls.accessibleErrorBanner()
 
     private val dispatcher = java.awt.KeyEventDispatcher { event ->
         val label = capturingLabel ?: return@KeyEventDispatcher false
@@ -108,13 +107,13 @@ class RemapEditorDialog(
         }
         add(JScrollPane(table), BorderLayout.CENTER)
 
-        val swapButton = JButton("Swap").apply {
+        val swapButton = JButton(PcStrings.desktop("Swap")).apply {
             addActionListener { resolvePending(RemapConflictResolution.SWAP) }
         }
-        val replaceButton = JButton("Replace").apply {
+        val replaceButton = JButton(PcStrings.desktop("Replace")).apply {
             addActionListener { resolvePending(RemapConflictResolution.REPLACE) }
         }
-        val cancelButton = JButton("Cancel").apply {
+        val cancelButton = JButton(PcStrings.base("chrome.cancel_radial")).apply {
             addActionListener { resolvePending(RemapConflictResolution.CANCEL) }
         }
         bannerPanel.add(bannerLabel)
@@ -131,20 +130,18 @@ class RemapEditorDialog(
         bottom.add(bannerPanel, BorderLayout.CENTER)
         val buttons = JPanel(FlowLayout(FlowLayout.RIGHT))
         val rebindButton = PcAccessibleControls.accessibleActionButton(
-            text = "Rebind selected",
+            text = PcStrings.desktop("Rebind selected"),
             accessibleDescription = "Start keybind capture for the selected action row",
         ) {
             val row = table.selectedRow
             if (row < 0) {
-                val msg = "Select an action row first, then press Enter, Space, or Rebind selected."
-                captureLabel.text = msg
-                captureLiveRegion.announce(msg, assertive = false)
+                captureLabel.text = "Select an action row first, then press Enter, Space, or Rebind selected."
                 return@accessibleActionButton
             }
             val action = REMAP_AVATAR_ACTIONS.getOrNull(row) ?: return@accessibleActionButton
             startCapture(action.label)
         }
-        val unbindButton = JButton("Unbind selected").apply {
+        val unbindButton = JButton(PcStrings.desktop("Unbind selected")).apply {
             addActionListener {
                 val row = table.selectedRow
                 if (row < 0) return@addActionListener
@@ -152,21 +149,21 @@ class RemapEditorDialog(
                 refreshTable()
             }
         }
-        val resetButton = JButton("Reset to defaults").apply {
+        val resetButton = JButton(PcStrings.desktop("Reset to defaults")).apply {
             addActionListener {
                 remap = KeyboardRemap.DEFAULT
                 refreshTable()
                 refreshPttWarning()
             }
         }
-        val saveButton = JButton("Save").apply {
+        val saveButton = JButton(PcStrings.base("common.save")).apply {
             addActionListener {
                 stopCapture()
                 onSave(remap)
                 dispose()
             }
         }
-        val closeButton = JButton("Cancel").apply {
+        val closeButton = JButton(PcStrings.base("chrome.cancel_radial")).apply {
             addActionListener {
                 stopCapture()
                 dispose()
@@ -211,9 +208,7 @@ class RemapEditorDialog(
         pendingConflict = null
         bannerPanel.isVisible = false
         capturingLabel = label
-        val prompt = "Press a key for $label — Esc cancels."
-        captureLabel.text = prompt
-        captureLiveRegion.announce(prompt, assertive = false)
+        captureLabel.text = "Press a key for $label — Esc cancels."
         KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(dispatcher)
     }
 
