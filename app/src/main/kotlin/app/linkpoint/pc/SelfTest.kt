@@ -2479,6 +2479,10 @@ object SelfTest {
         // vectors. Same 64 KB reason for a separate function.
         runMirrorCycle84CrashPopupChecks()
 
+        // Disconnect alert gating, duplicate disconnect suppression,
+        // and crash-dialog Upload button endpoint gating.
+        runDisconnectAndCrashUploadGatingChecks()
+
         // Group-owned payment owner resolution (mirror cycle 86, PR #18) —
         // "Group-owned" / "<Name> (Group)" owner labels, zero-UUID owner
         // drop, group id on the pay target. Same 64 KB reason for a
@@ -27318,6 +27322,98 @@ object SelfTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    private fun runDisconnectAndCrashUploadGatingChecks() {
+        // 1. Initial DISCONNECTED before session connects must not trigger modal.
+        val gate = DisconnectDialogGate()
+        check(
+            "disconnect gate: initial DISCONNECTED before CONNECTING does not open modal",
+            !gate.onConnectionState(ConnectionState.DISCONNECTED) && !gate.dialogActive,
+        )
+
+        // 2. Unexpected DISCONNECTED after CONNECTED opens modal once.
+        check(
+            "disconnect gate: CONNECTING/CONNECTED arms gate without opening modal",
+            !gate.onConnectionState(ConnectionState.CONNECTING) &&
+                !gate.onConnectionState(ConnectionState.CONNECTED),
+        )
+        check(
+            "disconnect gate: unexpected DISCONNECTED opens modal and marks active",
+            gate.onConnectionState(ConnectionState.DISCONNECTED) && gate.dialogActive,
+        )
+
+        // 3. Duplicate rapid disconnect events are suppressed while active AND after dismiss until reconnect.
+        check(
+            "disconnect gate: rapid ViewerNotice.Disconnected while active is suppressed",
+            !gate.onDisconnectNotice(),
+        )
+        check(
+            "disconnect gate: duplicate ConnectionState.DISCONNECTED while active is suppressed",
+            !gate.onConnectionState(ConnectionState.DISCONNECTED),
+        )
+        gate.onDialogClosed()
+        check(
+            "disconnect gate: closing dialog clears dialogActive",
+            !gate.dialogActive,
+        )
+        check(
+            "disconnect gate: trailing disconnect signal after dismiss is still coalesced until reconnect",
+            !gate.onDisconnectNotice() && !gate.onConnectionState(ConnectionState.DISCONNECTED),
+        )
+
+        // 4. Reconnecting re-arms the gate; ViewerNotice.Disconnected first coalesces subsequent state drop.
+        check(
+            "disconnect gate: reconnecting re-arms gate",
+            !gate.onConnectionState(ConnectionState.CONNECTED),
+        )
+        check(
+            "disconnect gate: ViewerNotice.Disconnected opens modal and suppresses following DISCONNECTED state",
+            gate.onDisconnectNotice() &&
+                gate.dialogActive &&
+                !gate.onConnectionState(ConnectionState.DISCONNECTED),
+        )
+        gate.onDialogClosed()
+
+        // 5. User-initiated logout suppresses both notice and state disconnect modals.
+        val logoutGate = DisconnectDialogGate()
+        logoutGate.onConnectionState(ConnectionState.CONNECTED)
+        logoutGate.markUserInitiatedLogout()
+        check(
+            "disconnect gate: user-initiated logout suppresses disconnect modal for state and notice",
+            logoutGate.userInitiatedLogout &&
+                !logoutGate.onConnectionState(ConnectionState.LOGGING_OUT) &&
+                !logoutGate.onConnectionState(ConnectionState.DISCONNECTED) &&
+                !logoutGate.onDisconnectNotice() &&
+                !logoutGate.dialogActive,
+        )
+
+        // 6. Crash dialog Upload button endpoint gating.
+        val blankConfig = AppConfig(bugReportEndpoint = "")
+        val whitespaceConfig = AppConfig(bugReportEndpoint = "   ")
+        val customConfig = AppConfig(bugReportEndpoint = "https://collector.example.test/report")
+        check(
+            "crash upload gate: blank or whitespace endpoint disables collector upload",
+            !PcCrashPromptDialog.isCollectorUploadEnabled(blankConfig) &&
+                !PcCrashPromptDialog.isCollectorUploadEnabled(whitespaceConfig),
+        )
+        check(
+            "crash upload gate: custom endpoint enables collector upload",
+            PcCrashPromptDialog.isCollectorUploadEnabled(customConfig),
+        )
+        val uploadButton = javax.swing.JButton("Upload")
+        PcCrashPromptDialog.configureUploadButton(uploadButton, blankConfig)
+        check(
+            "crash upload gate: Upload button is disabled with tooltip when endpoint is blank",
+            !uploadButton.isEnabled &&
+                uploadButton.toolTipText == PcCrashPromptDialog.UPLOAD_DISABLED_TOOLTIP &&
+                !uploadButton.toolTipText.isNullOrBlank(),
+        )
+        PcCrashPromptDialog.configureUploadButton(uploadButton, customConfig)
+        check(
+            "crash upload gate: Upload button is enabled without disabled tooltip when custom endpoint is set",
+            uploadButton.isEnabled && uploadButton.toolTipText == null,
+        )
     }
 
     /**

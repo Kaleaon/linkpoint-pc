@@ -207,6 +207,68 @@ fun diagnosticsSummaryLines(
     "3D renderer: LWJGL OpenGL (bridge). The Filament/Vulkan renderer belongs to the native shell.",
 )
 
+/**
+ * Pure gating state for the unexpected-disconnect modal dialog.
+ *
+ * Suppresses the modal during user-initiated logout / window close, ignores
+ * the initial [ConnectionState.DISCONNECTED] emitted before the session begins
+ * connecting, and coalesces rapid [ViewerNotice.Disconnected] +
+ * [ConnectionState.DISCONNECTED] events so only a single dialog opens per
+ * disconnect.
+ */
+class DisconnectDialogGate {
+    var userInitiatedLogout: Boolean = false
+        private set
+    var dialogActive: Boolean = false
+        private set
+    private var hasBeenActiveSession: Boolean = false
+    private var disconnectAlertShown: Boolean = false
+
+    /** Record that the user deliberately logged out or closed the session window. */
+    fun markUserInitiatedLogout() {
+        userInitiatedLogout = true
+    }
+
+    /**
+     * Observe a [ConnectionState] emission. Returns true iff the disconnect
+     * modal should be opened for this transition.
+     */
+    fun onConnectionState(state: ConnectionState): Boolean = when (state) {
+        ConnectionState.CONNECTING, ConnectionState.CONNECTED -> {
+            hasBeenActiveSession = true
+            disconnectAlertShown = false
+            false
+        }
+        ConnectionState.DISCONNECTED -> {
+            if (!hasBeenActiveSession || userInitiatedLogout || dialogActive || disconnectAlertShown) {
+                false
+            } else {
+                dialogActive = true
+                disconnectAlertShown = true
+                true
+            }
+        }
+        // LOGGING_OUT, RECOVERING, or any other transitional state.
+        else -> false
+    }
+
+    /**
+     * Observe a [ViewerNotice.Disconnected] event. Returns true iff the
+     * disconnect modal should be opened.
+     */
+    fun onDisconnectNotice(): Boolean {
+        if (userInitiatedLogout || dialogActive || disconnectAlertShown) return false
+        dialogActive = true
+        disconnectAlertShown = true
+        return true
+    }
+
+    /** Record that the disconnect modal dialog has closed (Dismiss, Relog, or X). */
+    fun onDialogClosed() {
+        dialogActive = false
+    }
+}
+
 fun gridForSelection(label: String?, customUrl: String): Grid = when (label) {
     CUSTOM_LABEL -> Grid("custom", "Custom grid", customUrl.trim().ifEmpty { LOCAL_GRID.loginUrl })
     else -> PICKER_GRIDS.firstOrNull { it.label == label } ?: Grid.AGNI
@@ -1697,6 +1759,7 @@ class SessionWindow(
     // presence settings dialog.
     private val presenceButton = JButton("● Online")
     private val logoutButton = JButton("Log out")
+    private val disconnectDialogGate = DisconnectDialogGate()
     private val tabs = JTabbedPane()
 
     // Text styles for the chat panes. C1 (Android 1440e2c4 parity, G-T2):
@@ -5215,6 +5278,7 @@ class SessionWindow(
      * detaches the update status listener, and disposes detached IM frames.
      */
     private fun teardownSession() {
+        disconnectDialogGate.markUserInitiatedLogout()
         minimapTimer?.stop()
         gameControlBridge?.stop()
         // O2: floating dialogs die with the frame; flush any pending
@@ -5500,6 +5564,9 @@ class SessionWindow(
                     // presence reply history + resets the status to
                     // ONLINE (same session-local rule as the chat log).
                     if (state == ConnectionState.DISCONNECTED) pcPresenceHost?.onDisconnected()
+                    if (disconnectDialogGate.onConnectionState(state)) {
+                        showDisconnectDialog("Connection to the region was lost.")
+                    }
                 }
             }
         }
@@ -5648,6 +5715,9 @@ class SessionWindow(
                 SwingUtilities.invokeLater {
                     statusLabel.text = text
                     appendLocalLine(text, systemAttrs())
+                    if (notice is ViewerNotice.Disconnected && disconnectDialogGate.onDisconnectNotice()) {
+                        showDisconnectDialog(notice.reason)
+                    }
                 }
             }
         }
@@ -6937,42 +7007,154 @@ class SessionWindow(
      * queues in bug-reports/ instead — the status line says so
      * honestly rather than claiming it was delivered.
      */
+    private fun showDisconnectDialog(reason: String) {
+        val dialog = JDialog(frame, "Disconnected", true)
+        val trimmedReason = reason.trim()
+        val messageArea = JTextArea(
+            if (trimmedReason.isNotEmpty()) {
+                "You have been disconnected from the region.\n\nReason: $trimmedReason"
+            } else {
+                "You have been disconnected from the region."
+            },
+            4,
+            44,
+        ).apply {
+            isEditable = false
+            lineWrap = true
+            wrapStyleWord = true
+            border = BorderFactory.createEmptyBorder(8, 8, 8, 8)
+        }
+        val relogButton = JButton("Relog")
+        val dismissButton = JButton("Dismiss")
+        relogButton.addActionListener {
+            dialog.dispose()
+            logoutToLogin()
+        }
+        dismissButton.addActionListener {
+            dialog.dispose()
+        }
+        dialog.defaultCloseOperation = JDialog.DISPOSE_ON_CLOSE
+        dialog.addWindowListener(object : java.awt.event.WindowAdapter() {
+            override fun windowClosed(e: java.awt.event.WindowEvent) {
+                disconnectDialogGate.onDialogClosed()
+            }
+        })
+        val buttons = JPanel(FlowLayout(FlowLayout.RIGHT)).apply {
+            add(relogButton)
+            add(dismissButton)
+        }
+        val body = JPanel(BorderLayout(8, 8)).apply {
+            border = BorderFactory.createEmptyBorder(12, 12, 12, 12)
+            add(JScrollPane(messageArea), BorderLayout.CENTER)
+            add(buttons, BorderLayout.SOUTH)
+        }
+        dialog.contentPane.layout = BorderLayout()
+        dialog.contentPane.add(body, BorderLayout.CENTER)
+        PcTheme.applyTo(dialog.contentPane)
+        dialog.pack()
+        dialog.setLocationRelativeTo(frame)
+        dialog.isVisible = true
+    }
+
     /** Diagnostics dialog (G-D1): live values only, refreshed on
      *  every open — version, grid/region, the bug-report queue, the
      *  cache limit, the log file, and the honest SimStats line. */
     private fun showDiagnosticsDialog() {
-        val cfg = AppConfig.load()
-        val lines = diagnosticsSummaryLines(
-            version = LINKPOINT_PC_VERSION,
-            gridKey = gridKey,
-            regionName = session.region.value?.name ?: "",
-            pendingReports = BugReports.pendingCount(),
-            pendingCrashes = BugReports.pendingCrashCount(),
-            cacheLimitMb = cfg.cacheTotalLimitMb,
-            logFileName = AppLog.file.name,
-            logBytes = runCatching { AppLog.file.length() }.getOrDefault(0L),
-        ) + "Render settings: ${formatRenderSettingsSummary(session.renderSettings.value)}"
-        JOptionPane.showMessageDialog(
-            frame,
-            lines.joinToString("\n"),
-            "Diagnostics",
-            JOptionPane.INFORMATION_MESSAGE,
-        )
+        fun buildDiagnosticsText(): String {
+            val cfg = AppConfig.load()
+            val lines = diagnosticsSummaryLines(
+                version = LINKPOINT_PC_VERSION,
+                gridKey = gridKey,
+                regionName = session.region.value?.name ?: "",
+                pendingReports = BugReports.pendingCount(),
+                pendingCrashes = BugReports.pendingCrashCount(),
+                cacheLimitMb = cfg.cacheTotalLimitMb,
+                logFileName = AppLog.file.name,
+                logBytes = runCatching { AppLog.file.length() }.getOrDefault(0L),
+            ) + "Render settings: ${formatRenderSettingsSummary(session.renderSettings.value)}"
+            return lines.joinToString("\n")
+        }
+
+        val dialog = JDialog(frame, "Diagnostics", true)
+        val textArea = JTextArea(buildDiagnosticsText(), 12, 64).apply {
+            isEditable = false
+            lineWrap = true
+            wrapStyleWord = true
+            caretPosition = 0
+        }
+        val dialogStatusLabel = JLabel(" ")
+
+        val copyButton = JButton("Copy")
+        val openLogsButton = JButton("Open Logs")
+        val clearCacheButton = JButton("Clear Cache")
+        val closeButton = JButton("Close")
+
+        copyButton.addActionListener {
+            BugReports.copyToClipboard(textArea.text)
+            dialogStatusLabel.text = "Diagnostics copied to clipboard."
+        }
+        openLogsButton.addActionListener {
+            val logDir = AppLog.file.absoluteFile.parentFile ?: java.io.File(".")
+            runCatching { if (!logDir.exists()) logDir.mkdirs() }
+            val opened = runCatching {
+                java.awt.Desktop.isDesktopSupported() &&
+                    java.awt.Desktop.getDesktop().isSupported(java.awt.Desktop.Action.OPEN) &&
+                    run {
+                        java.awt.Desktop.getDesktop().open(logDir)
+                        true
+                    }
+            }.getOrDefault(false)
+            if (opened) {
+                dialogStatusLabel.text = "Opened logs folder: ${logDir.absolutePath}"
+            } else {
+                BugReports.copyToClipboard(logDir.absolutePath)
+                dialogStatusLabel.text = "Could not open logs folder — path copied to clipboard: ${logDir.absolutePath}"
+            }
+        }
+        clearCacheButton.addActionListener {
+            val total = PcAssetCacheManager.formatBytes(cacheManager.overview().totalBytesUsed)
+            val answer = JOptionPane.showConfirmDialog(
+                dialog,
+                "Clear all caches? This deletes $total of cached files. They re-download on demand.",
+                "Clear all caches",
+                JOptionPane.YES_NO_OPTION,
+            )
+            if (answer != JOptionPane.YES_OPTION) return@addActionListener
+            cacheManager.clearAll()
+            textArea.text = buildDiagnosticsText()
+            textArea.caretPosition = 0
+            val msg = "All caches cleared ($total deleted)."
+            dialogStatusLabel.text = msg
+            statusLabel.text = msg
+        }
+        closeButton.addActionListener { dialog.dispose() }
+
+        val buttons = JPanel(FlowLayout(FlowLayout.RIGHT)).apply {
+            add(copyButton)
+            add(openLogsButton)
+            add(clearCacheButton)
+            add(closeButton)
+        }
+        val south = JPanel(BorderLayout(4, 4)).apply {
+            add(dialogStatusLabel, BorderLayout.CENTER)
+            add(buttons, BorderLayout.SOUTH)
+        }
+        val body = JPanel(BorderLayout(8, 8)).apply {
+            border = BorderFactory.createEmptyBorder(12, 12, 12, 12)
+            add(JScrollPane(textArea), BorderLayout.CENTER)
+            add(south, BorderLayout.SOUTH)
+        }
+        dialog.defaultCloseOperation = JDialog.DISPOSE_ON_CLOSE
+        dialog.contentPane.layout = BorderLayout()
+        dialog.contentPane.add(body, BorderLayout.CENTER)
+        PcTheme.applyTo(dialog.contentPane)
+        dialog.pack()
+        dialog.setLocationRelativeTo(frame)
+        dialog.isVisible = true
     }
 
     private fun sendManualBugReport() {
-        val note = JOptionPane.showInputDialog(
-            frame,
-            "Optional note for Tinker (what went wrong?):",
-            "Send bug report",
-            JOptionPane.PLAIN_MESSAGE,
-        )?.trim().orEmpty()
-        val id = BugReports.manualReport(note.ifEmpty { null })
-        statusLabel.text = if (id != null) {
-            "Bug report saved ($id). It will be sent to Tinker when the reports endpoint is live — until then it queues in bug-reports/."
-        } else {
-            "Bug reporting is not ready yet — try again after restart."
-        }
+        PcCrashPromptDialog.showManualDialog(frame, AppConfig.load())
     }
 
     private fun applyVoiceProcessingSettingsFromUi() {
