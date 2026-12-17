@@ -402,7 +402,7 @@ class InventoryPanel(
     private val moveButton = locButton("pc.ui.move")
     private val copyItemButton = locButton("pc.ui.copy_item")
     private val deleteButton = locButton("pc.ui.delete_2")
-    private val statusLabel = JLabel(" ")
+    private val statusLabel = PcAccessibleControls.accessibleStatusLabel(" ")
 
     // Mirror cycle 342 (Android a60b1d1c — Quick Unpacker + shopping
     // tools): the unpack banner + Unpack Box button, and the texture
@@ -412,7 +412,7 @@ class InventoryPanel(
     private val textureFetcher: TextureFetcher? =
         http?.let { TextureFetcher(it, panelScope, capability = { session.capabilities.value["GetTexture"] }) }
     private val unpackButton = locButton("pc.ui.unpack_box")
-    private val unpackBannerLabel = JLabel(" ")
+    private val unpackBannerLabel = PcAccessibleControls.accessibleStatusLabel(" ")
     private val unpackDismissButton = locButton("pc.ui.dismiss")
     private val unpackBanner = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
         add(unpackBannerLabel)
@@ -817,6 +817,7 @@ class InventoryPanel(
     private fun updateUnpackBanner(state: PcUnpackProgressState) {
         when (state) {
             is PcUnpackProgressState.Idle -> {
+                unpackBannerLabel.text = " "
                 unpackBanner.isVisible = false
             }
             is PcUnpackProgressState.Working -> {

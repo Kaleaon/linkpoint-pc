@@ -60,10 +60,9 @@ class RemapEditorDialog(
     }
     private val table = JTable(model)
     private val bannerPanel = JPanel(FlowLayout(FlowLayout.LEFT))
-    private val bannerLabel = JLabel()
-    private val captureLabel = locLabel("pc.ui.click_a_key_cell_then_press_a_key_escape_cancels")
-    private val captureLiveRegion = PcLiveRegion(captureLabel)
-    private val pttWarningLabel = JLabel()
+    private val bannerLabel = PcAccessibleControls.accessibleErrorBanner()
+    private val captureLabel = PcAccessibleControls.accessibleStatusLabel(pcStr("pc.ui.click_a_key_cell_then_press_a_key_escape_cancels"))
+    private val pttWarningLabel = PcAccessibleControls.accessibleErrorBanner()
 
     private val dispatcher = java.awt.KeyEventDispatcher { event ->
         val label = capturingLabel ?: return@KeyEventDispatcher false
@@ -136,9 +135,7 @@ class RemapEditorDialog(
         ) {
             val row = table.selectedRow
             if (row < 0) {
-                val msg = "Select an action row first, then press Enter, Space, or Rebind selected."
-                captureLabel.text = msg
-                captureLiveRegion.announce(msg, assertive = false)
+                captureLabel.text = "Select an action row first, then press Enter, Space, or Rebind selected."
                 return@accessibleActionButton
             }
             val action = REMAP_AVATAR_ACTIONS.getOrNull(row) ?: return@accessibleActionButton
@@ -211,9 +208,7 @@ class RemapEditorDialog(
         pendingConflict = null
         bannerPanel.isVisible = false
         capturingLabel = label
-        val prompt = pcFmt("pc.tpl.press_key_for", label)
-        captureLabel.text = prompt
-        captureLiveRegion.announce(prompt, assertive = false)
+        captureLabel.text = pcFmt("pc.tpl.press_key_for", label)
         KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher(dispatcher)
     }
 
