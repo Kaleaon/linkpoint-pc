@@ -423,8 +423,12 @@ fun main(args: Array<String>) {
     // public, unauthenticated callers (map tiles, playlists, public web
     // images) only. Keep `http` uncached so login, session capabilities,
     // media playback, and bug reports never write to Cache/downloads/.
-    cacheManager = PcAssetCacheManager.fromConfig(startupConfig)
+    cacheManager = PcAssetCacheManager.fromConfig(startupConfig, deferInitialScan = true)
     publicCachingHttp = PcCachingHttp(http, cacheManager.downloads)
+    appScope.launch(Dispatchers.IO) {
+        runCatching { cacheManager.completeInitialScan() }
+            .onFailure { AppLog.error("cache startup index failed", it) }
+    }
     AppLog.info(startupLogLine())
     // Mirror cycle 74: `--slurl <url>` prefills the login form's start
     // location from an external SLurl — the bridge's half of Windows URI
