@@ -6,11 +6,15 @@ the same grid-verified core the Android app uses). It exists to prove real
 grid login on Windows today, packaged plug-and-play with a bundled JRE on
 the base-tester pattern.
 
-**This is a functional bridge, not the destination.** The Windows shell
-this repo is pinned to — C++ (MSVC) + WinUI 3 via C++/WinRT, Filament on
-Vulkan, calling the base DLL through its C ABI — replaces it milestone by
-milestone (see the roadmap in the repo README). Nothing here pretends to
-be that shell.
+**This is a functional bridge, not the destination** — and until the
+native WinUI 3 shell reaches feature parity, **`app/` (plus shared
+`linkpoint-base` `commonMain`) is the required Windows delivery target
+for all Android mirror cycles** (see
+[`docs/WINUI-POLICY-TRIAGE.md`](../docs/WINUI-POLICY-TRIAGE.md)). The
+Windows shell this repo is pinned to — C++ (MSVC) + WinUI 3 via
+C++/WinRT, Filament on Vulkan, calling the base DLL through its C ABI —
+replaces it milestone by milestone (see the roadmap in the repo README).
+Nothing here pretends to be that shell.
 
 ## What it does
 
@@ -208,7 +212,8 @@ be that shell.
   rotates at 1 MiB into a single `linkpoint-pc.log.1` backup, so a
   long-running install no longer grows its log without bound. Thirty
   call sites across nineteen files, plus the two `Properties` stores;
-  see `docs/PERSISTENCE-HARDENING.md`. UNVERIFIED-ON-WINDOWS.
+  see `docs/PERSISTENCE-HARDENING.md` (verified on `windows-latest` NTFS
+  in `.github/workflows/ci.yml`).
 - `--selftest`: 1535 non-network checks (grid selection, name parsing,
   password hashing, login-request construction through the real core,
   MFA failure mapping, config round-trip, the M2 helpers, plus the M3

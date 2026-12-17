@@ -12,6 +12,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import app.linkpoint.base.Uuid
+import kotlin.math.roundToInt
 
 /**
  * Pure, non-network helpers behind the Milestone-2 chat/social UI: IM
@@ -338,10 +339,18 @@ fun friendLine(friend: Friend): String {
     return "${presenceMarker(friend.online)} $name — ${presenceLabel(friend.online)}"
 }
 
-fun nearbyLine(avatar: NearbyAvatar): String {
+fun nearbyLine(avatar: NearbyAvatar, selfZ: Float? = null): String {
     val name = avatar.name?.takeIf { it.isNotBlank() } ?: avatar.id.toString()
     val dist = avatar.distance?.let { "${it.toInt()} m away" } ?: "distance unknown"
-    return "$name — $dist — (${avatar.x}, ${avatar.y}, ${avatar.z})"
+    val base = "$name — $dist — (${avatar.x}, ${avatar.y}, ${avatar.z})"
+    if (selfZ == null || !selfZ.isFinite()) return base
+    val dz = (avatar.z - selfZ).roundToInt()
+    val delta = when {
+        dz > 0 -> "+$dz m above"
+        dz < 0 -> "$dz m below"
+        else -> "same level"
+    }
+    return "$base ($delta)"
 }
 
 fun offerTitle(offer: PendingOffer): String = when (offer) {

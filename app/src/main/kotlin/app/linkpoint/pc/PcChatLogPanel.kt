@@ -3,8 +3,6 @@ package app.linkpoint.pc
 import java.awt.BorderLayout
 import java.awt.FlowLayout
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Locale
 import javax.swing.JButton
 import javax.swing.JCheckBox
 import javax.swing.JComboBox
@@ -56,7 +54,6 @@ class PcChatLogPanel(
     /** Channel keys in combo order, parallel to [channelBox]'s items. */
     private var channelKeys: List<String> = listOf(PcChatLogStore.CHANNEL_ALL)
     private var allRecords: List<PcChatLogRecord> = emptyList()
-    private val timeFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
 
     init {
         val top = JPanel(FlowLayout(FlowLayout.LEFT))
@@ -80,11 +77,7 @@ class PcChatLogPanel(
 
         val reRender: () -> Unit = { render() }
         searchField.addActionListener { reRender() }
-        searchField.document.addDocumentListener(object : javax.swing.event.DocumentListener {
-            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = reRender()
-            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = reRender()
-            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = reRender()
-        })
+        searchField.onDocumentChange { reRender() }
         channelBox.addActionListener { reRender() }
         enabledBox.addActionListener {
             val on = enabledBox.isSelected
@@ -132,7 +125,7 @@ class PcChatLogPanel(
             ).append('\n')
         } else {
             for (r in filtered) {
-                sb.append(PcChatLogStore.formatLogLine(r, timeFmt)).append('\n')
+                sb.append(PcChatLogStore.formatLogLine(r)).append('\n')
             }
         }
         logArea.text = sb.toString()

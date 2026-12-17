@@ -81,7 +81,9 @@ class SceneRenderer(
     private var terNorm = -1
     private var terComp = -1
     private var whiteTex = 0
-    private val primCache = HashMap<PrimParams, List<GpuFace>>()
+    private val primCache = PrimMeshCache<List<GpuFace>> { faces ->
+        for (face in faces) deleteMesh(face.gpu)
+    }
     private val primDetailCache = HashMap<PrimParams, Int>()
     private val meshCache = HashMap<Pair<Uuid, String>, List<GpuFace>>()
     private val sculptCache = HashMap<String, List<GpuFace>>()
@@ -1268,7 +1270,7 @@ class SceneRenderer(
         terPos = GL20.glGetAttribLocation(terrainProg, "aPos")
         terNorm = GL20.glGetAttribLocation(terrainProg, "aNormal")
         terComp = GL20.glGetAttribLocation(terrainProg, "aComp")
-        whiteTex = uploadRawTexture(1, 1, byteArrayOf(-1, -1, -1, -1), withMips = false)
+        whiteTex = uploadRawTexture(1, 1, byteArrayOf(-1, -1, -1, -1))
         GL11.glEnable(GL11.GL_DEPTH_TEST)
         GL11.glEnable(GL11.GL_CULL_FACE)
         GL11.glCullFace(GL11.GL_BACK)
@@ -1927,7 +1929,7 @@ class SceneRenderer(
         GL11.glDisable(GL11.GL_BLEND)
         // HUD overlay pass (contract §4): after the whole world frame,
         // depth cleared (never colour), orthographic screen space.
-        drawHudOverlay(session, width, height, sun, sunColor, ambient, horizon)
+        drawHudOverlay(width, height, sun, sunColor, ambient, horizon)
 
         val regionName = session.region.value?.name ?: "…"
         lastStats = "Region $regionName — ${items.size} objects in view set" +
@@ -2201,7 +2203,7 @@ class SceneRenderer(
      * Unselected worn HUDs render nowhere (contract §2).
      */
     private fun drawHudOverlay(
-        session: ViewerSession, width: Int, height: Int,
+        width: Int, height: Int,
         sun: FloatArray, sunColor: DoubleArray, ambient: DoubleArray, horizon: DoubleArray,
     ) {
         if (!showHudAttachments) return
@@ -2233,7 +2235,7 @@ class SceneRenderer(
                 val item = itemById[o.localId] ?: continue
                 val (pos, rot) = transforms[o.localId] ?: continue
                 val model = hudModel * Mat4.model(pos, rot, o.scale)
-                drawObjectFaces(session, item, transparentPass, Vec3.ZERO, modelOverride = model, lodPos = Vec3.ZERO)
+                drawObjectFaces(item, transparentPass, Vec3.ZERO, modelOverride = model, lodPos = Vec3.ZERO)
             }
             if (transparentPass) {
                 GL11.glDepthMask(true)
@@ -2293,7 +2295,7 @@ class SceneRenderer(
             if (composition != null) {
                 terrainCompTex = uploadRawTexture(
                     HeightmapSize, HeightmapSize,
-                    TerrainComposition.toBytes(composition), withMips = false, singleChannel = true,
+                    TerrainComposition.toBytes(composition), singleChannel = true,
                 )
             }
             terrainDetailIds = terrainInfo?.detailTextureIds ?: emptyList()
@@ -2325,7 +2327,7 @@ class SceneRenderer(
             bindTexture(layer, tex)
             GL20.glUniform1i(terU["uTex$layer"] ?: -1, layer)
         }
-        drawMesh(gpu, posLoc = terPos, normLoc = terNorm, uvLoc = -1, compLoc = terComp, terrain = true)
+        drawMesh(gpu, posLoc = terPos, normLoc = terNorm, uvLoc = -1, compLoc = terComp)
         GL20.glUseProgram(0)
     }
 
@@ -2336,7 +2338,6 @@ class SceneRenderer(
             byteArrayOf(
                 (c[0] * 255).toInt().toByte(), (c[1] * 255).toInt().toByte(), (c[2] * 255).toInt().toByte(), -1,
             ),
-            withMips = false,
         )
     }
 
@@ -2628,7 +2629,7 @@ class SceneRenderer(
         bindTexture(0, whiteTex)
         GL20.glUniform1i(litU["uTex"] ?: -1, 0)
         GL11.glDisable(GL11.GL_CULL_FACE)
-        drawMesh(gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1, terrain = false)
+        drawMesh(gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1)
         GL11.glEnable(GL11.GL_CULL_FACE)
         GL20.glUseProgram(0)
     }
@@ -2932,7 +2933,7 @@ class SceneRenderer(
             bindTexture(0, whiteTex)
             GL20.glUniform1i(litU["uTex"] ?: -1, 0)
             GL11.glDisable(GL11.GL_CULL_FACE)
-            drawMesh(gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1, terrain = false)
+            drawMesh(gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1)
             GL11.glEnable(GL11.GL_CULL_FACE)
             drawn++
         }
@@ -3043,7 +3044,7 @@ class SceneRenderer(
             bindTexture(0, whiteTex)
             GL20.glUniform1i(litU["uTex"] ?: -1, 0)
             GL11.glDisable(GL11.GL_CULL_FACE)
-            drawMesh(gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1, terrain = false)
+            drawMesh(gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1)
             GL11.glEnable(GL11.GL_CULL_FACE)
             wallsDrawn++
         }
@@ -3192,7 +3193,7 @@ class SceneRenderer(
                     drawAvatarMarker(session, item, avatarRank)
                 }
                 o.pcode == PCode.TREE || o.pcode == PCode.NEW_TREE -> if (!transparent) drawTreeMarker(item)
-                else -> drawObjectFaces(session, item, transparent, eye)
+                else -> drawObjectFaces(item, transparent, eye)
             }
         }
         GL20.glUseProgram(0)
@@ -3326,7 +3327,7 @@ class SceneRenderer(
     }
 
     private fun drawObjectFaces(
-        session: ViewerSession, item: Item, transparent: Boolean, eye: Vec3,
+        item: Item, transparent: Boolean, eye: Vec3,
         modelOverride: Mat4? = null, lodPos: Vec3? = null,
     ) {
         val o = item.obj
@@ -3397,7 +3398,7 @@ class SceneRenderer(
                 GL20.glUniform4f(litU["uUvT"] ?: -1, 1f, 1f, 0f, 0f)
                 GL20.glUniform2f(litU["uUvRot"] ?: -1, 1f, 0f)
             }
-            drawMesh(gf.gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1, terrain = false)
+            drawMesh(gf.gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1)
         }
     }
 
@@ -3505,14 +3506,11 @@ class SceneRenderer(
         return primFaces(o.params)
     }
 
-    private fun primFaces(params: PrimParams): List<GpuFace> {
-        primCache[params]?.let { return it }
-        if (primCache.size > 512) primCache.clear()
-        val mesh = PrimVolume.build(params, 16)
-        val out = mesh.faces.map { GpuFace(it.faceIndex, uploadMesh(it.positions, it.normals, it.uvs, null, it.indices)) }
-        primCache[params] = out
-        return out
-    }
+    private fun primFaces(params: PrimParams): List<GpuFace> =
+        primCache.getOrPut(params) {
+            val mesh = PrimVolume.build(params, 16)
+            mesh.faces.map { GpuFace(it.faceIndex, uploadMesh(it.positions, it.normals, it.uvs, null, it.indices)) }
+        }
 
     private fun drawAvatarMarker(session: ViewerSession, item: Item, visibilityRank: Int = 2) {
         val o = item.obj
@@ -3569,7 +3567,7 @@ class SceneRenderer(
         GL20.glUniform4f(litU["uUvT"] ?: -1, 1f, 1f, 0f, 0f)
         GL20.glUniform2f(litU["uUvRot"] ?: -1, 1f, 0f)
         bindTexture(0, whiteTex)
-        for (gf in faces) drawMesh(gf.gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1, terrain = false)
+        for (gf in faces) drawMesh(gf.gpu, posLoc = litPos, normLoc = litNorm, uvLoc = litUv, compLoc = -1)
     }
 
     // ------------------------------------------------------------------ GL plumbing
@@ -3631,7 +3629,7 @@ class SceneRenderer(
             when (val update = mediaRegistry.applyFrame(impl.mediaTextureId, event.frame, impl.backgroundColorArgb, impl.needsNewTexture, nowMs)) {
                 is MediaTextureUpdate.Created -> {
                     mediaGlTex.remove(impl.mediaTextureId)?.let { GL11.glDeleteTextures(it) }
-                    mediaGlTex[impl.mediaTextureId] = uploadRawTexture(update.width, update.height, update.pixels, withMips = false)
+                    mediaGlTex[impl.mediaTextureId] = uploadRawTexture(update.width, update.height, update.pixels)
                 }
                 is MediaTextureUpdate.DirtyRect -> {
                     val tex = mediaGlTex[impl.mediaTextureId] ?: continue
@@ -3680,7 +3678,7 @@ class SceneRenderer(
         return tex
     }
 
-    private fun uploadRawTexture(w: Int, h: Int, bytes: ByteArray, withMips: Boolean, singleChannel: Boolean = false): Int {
+    private fun uploadRawTexture(w: Int, h: Int, bytes: ByteArray, singleChannel: Boolean = false): Int {
         val tex = GL11.glGenTextures()
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, tex)
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE)
@@ -3727,7 +3725,7 @@ class SceneRenderer(
         GL15.glDeleteBuffers(g.ibo)
     }
 
-    private fun drawMesh(g: GpuMesh, posLoc: Int, normLoc: Int, uvLoc: Int, compLoc: Int, terrain: Boolean) {
+    private fun drawMesh(g: GpuMesh, posLoc: Int, normLoc: Int, uvLoc: Int, compLoc: Int) {
         fun bind(loc: Int, vbo: Int, size: Int) {
             if (loc < 0) return
             GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, vbo)

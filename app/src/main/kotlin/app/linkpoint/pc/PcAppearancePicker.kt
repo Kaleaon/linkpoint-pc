@@ -170,6 +170,10 @@ enum class PcWireframeRole {
     SURFACE,
     /** The LCARS lower elbow: tertiary (bridge: sec2). */
     TERTIARY,
+    /** Error accent (Mac Aqua red traffic light). */
+    ERROR,
+    /** Dark scrim fill (Winamp EQ spectrum deck background). */
+    SCRIM,
 }
 
 /** One draw operation in a layout-pack wireframe preview. */
@@ -211,6 +215,23 @@ data class PcWireframeLine(
     override val alpha: Float = 1f,
 ) : PcWireframeOp
 
+/** A filled circle (Android drawCircle: Frutiger Aero orb, PSP XMB icons, Mac Aqua traffic lights). */
+data class PcWireframeCircle(
+    override val role: PcWireframeRole,
+    val cx: Float,
+    val cy: Float,
+    val radius: Float,
+    override val alpha: Float = 1f,
+) : PcWireframeOp
+
+/** A stroked polyline (Android drawPath: PSP XMB silk wave ribbon). */
+data class PcWireframePolyline(
+    override val role: PcWireframeRole,
+    val points: List<Pair<Float, Float>>,
+    val strokeWidth: Float,
+    override val alpha: Float = 1f,
+) : PcWireframeOp
+
 /** The resolved wireframe colours for one chrome + selection state. */
 data class PcWireframeColors(
     val frameBg: Color,
@@ -218,6 +239,8 @@ data class PcWireframeColors(
     val muted: Color,
     val surface: Color,
     val tertiary: Color,
+    val error: Color = Color(0xBA, 0x1A, 0x1A),
+    val scrim: Color = Color.BLACK,
 )
 
 /** The resolved live-preview card (Android LiveDesignPreviewCard). */
@@ -371,10 +394,10 @@ object PcAppearancePicker {
      */
     fun wireframeFrameRadius(chrome: PcNavChrome): Float = when (chrome) {
         PcNavChrome.BOTTOM_DOCK -> 6f
-        PcNavChrome.LIQUID_GLASS -> 10f
+        PcNavChrome.ORBITAL_HUD, PcNavChrome.LIQUID_GLASS -> 10f
         PcNavChrome.M3_EXPRESSIVE -> 9f
         PcNavChrome.LCARS_SPLIT_FRAME -> 8f
-        PcNavChrome.STARGATE_COMMAND -> 3f
+        PcNavChrome.COMPACT_DOCK, PcNavChrome.STARGATE_COMMAND -> 3f
         PcNavChrome.TOP_PIVOT, PcNavChrome.BOTTOM_EDITORIAL -> 0f
         else -> 2f
     }
@@ -384,7 +407,7 @@ object PcAppearancePicker {
      * preview is selected, secondary when not; frameBg is pure
      * black for LCARS, background otherwise; surface is
      * surfaceVariant (bridge surf2); tertiary is the LCARS elbow
-     * token (bridge sec2).
+     * token (bridge sec2); error is err; scrim is pure black.
      */
     fun wireframeColors(chrome: PcNavChrome, selected: Boolean, colors: PcThemeColors): PcWireframeColors =
         PcWireframeColors(
@@ -393,6 +416,8 @@ object PcAppearancePicker {
             muted = colors.outv,
             surface = colors.surf2,
             tertiary = colors.sec2,
+            error = colors.err,
+            scrim = Color.BLACK,
         )
 
     /** The concrete colour of one wireframe op under [palette]. */
@@ -403,6 +428,8 @@ object PcAppearancePicker {
             PcWireframeRole.MUTED -> palette.muted
             PcWireframeRole.SURFACE -> palette.surface
             PcWireframeRole.TERTIARY -> palette.tertiary
+            PcWireframeRole.ERROR -> palette.error
+            PcWireframeRole.SCRIM -> palette.scrim
         }
         return if (op.alpha >= 1f) base else PcNavChromeGeometry.withAlpha(base, op.alpha)
     }
@@ -488,9 +515,73 @@ object PcAppearancePicker {
                 ops += PcWireframeRect(PcWireframeRole.MUTED, 2f, h - 7f, w - 4f, 5f, 0.5f)
                 ops += PcWireframeRoundRect(PcWireframeRole.ACCENT, w * 0.16f, h - 6f, w * 0.28f, 3.5f, 4f)
             }
-            else -> {
-                ops += PcWireframeRect(PcWireframeRole.SURFACE, 3f, 3f, w - 6f, h - 13f)
-                ops += PcWireframeRect(PcWireframeRole.ACCENT, 3f, h - 8f, w - 6f, 5f)
+            PcNavChrome.ORBITAL_HUD -> {
+                ops += PcWireframeRoundRect(PcWireframeRole.MUTED, 8f, 2f, w - 16f, 3f, 3f)
+                ops += PcWireframeRoundRect(PcWireframeRole.SURFACE, 3f, 7f, w - 6f, h - 15f, 6f)
+                ops += PcWireframeRoundRect(PcWireframeRole.ACCENT, 9f, h - 6f, w - 18f, 4f, 4f)
+            }
+            PcNavChrome.COMPACT_DOCK -> {
+                ops += PcWireframeRect(PcWireframeRole.MUTED, 2f, 2f, w - 4f, 3f)
+                ops += PcWireframeRect(PcWireframeRole.SURFACE, 2f, 6f, w - 4f, h - 12f)
+                ops += PcWireframeRoundRect(PcWireframeRole.ACCENT, 4f, h - 5f, w - 8f, 3f, 2f)
+            }
+            PcNavChrome.WINAMP_CLASSIC -> {
+                // Beveled dark player deck + glowing LED EQ spectrum + bottom transport keys.
+                ops += PcWireframeRect(PcWireframeRole.MUTED, 2f, 2f, w - 4f, 4f)
+                ops += PcWireframeRect(PcWireframeRole.SCRIM, 3f, 7f, w - 6f, h - 15f)
+                val barW = (w - 14f) / 6f
+                val heights = floatArrayOf(0.55f, 0.85f, 0.65f, 0.95f, 0.50f, 0.72f)
+                for (i in 0..5) {
+                    val bh = (h - 19f) * heights[i]
+                    ops += PcWireframeRect(PcWireframeRole.ACCENT, 5f + i * (barW + 1f), h - 9f - bh, barW, bh)
+                }
+                ops += PcWireframeRect(PcWireframeRole.MUTED, 2f, h - 6f, w - 4f, 4f)
+            }
+            PcNavChrome.WIN95_CLASSIC -> {
+                // Classic titlebar + beveled 3D window + bottom Start taskbar.
+                ops += PcWireframeRect(PcWireframeRole.ACCENT, 2f, 2f, w - 4f, 5f)
+                ops += PcWireframeRect(PcWireframeRole.SURFACE, 2f, 8f, w - 4f, h - 15f)
+                ops += PcWireframeRect(PcWireframeRole.MUTED, 2f, h - 6f, w - 4f, 5f)
+                ops += PcWireframeRect(PcWireframeRole.ACCENT, 3f, h - 5f, w * 0.26f, 3f)
+            }
+            PcNavChrome.FRUTIGER_AERO -> {
+                // Wet-glass Aurora reflection band + glossy orb bottom taskbar.
+                ops += PcWireframeRoundRect(PcWireframeRole.ACCENT, 2f, 2f, w - 4f, 6f, 6f, 0.55f)
+                ops += PcWireframeRoundRect(PcWireframeRole.SURFACE, 3f, 9f, w - 6f, h - 16f, 5f)
+                ops += PcWireframeRoundRect(PcWireframeRole.ACCENT, 2f, h - 6f, w - 4f, 5f, 4f, 0.45f)
+                ops += PcWireframeCircle(PcWireframeRole.ACCENT, 8f, h - 3.5f, 3.2f)
+            }
+            PcNavChrome.PSP_XMB -> {
+                // Flowing sine ribbon backdrop (cubic bezier sampled to 9 points) + horizontal floating icon cross-bar.
+                val x0 = 2f; val y0 = h * 0.65f
+                val cx1 = w * 0.35f; val cy1 = h * 0.35f
+                val cx2 = w * 0.65f; val cy2 = h * 0.85f
+                val x3 = w - 2f; val y3 = h * 0.50f
+                val pts = (0..8).map { step ->
+                    val t = step / 8f
+                    val mt = 1f - t
+                    val px = mt * mt * mt * x0 + 3f * mt * mt * t * cx1 + 3f * mt * t * t * cx2 + t * t * t * x3
+                    val py = mt * mt * mt * y0 + 3f * mt * mt * t * cy1 + 3f * mt * t * t * cy2 + t * t * t * y3
+                    px to py
+                }
+                ops += PcWireframePolyline(PcWireframeRole.ACCENT, pts, 2f, 0.65f)
+                for (i in 0..4) {
+                    ops += PcWireframeCircle(
+                        role = if (i == 2) PcWireframeRole.ACCENT else PcWireframeRole.MUTED,
+                        cx = 7f + i * ((w - 14f) / 4f),
+                        cy = 9f,
+                        radius = if (i == 2) 3.2f else 2f,
+                    )
+                }
+            }
+            PcNavChrome.MAC_AQUA -> {
+                // Brushed pinstripe header with 3 traffic lights + floating bottom Aqua dock.
+                ops += PcWireframeRoundRect(PcWireframeRole.MUTED, 2f, 2f, w - 4f, 6f, 4f, 0.7f)
+                ops += PcWireframeCircle(PcWireframeRole.ERROR, 6f, 5f, 1.6f)
+                ops += PcWireframeCircle(PcWireframeRole.TERTIARY, 10.5f, 5f, 1.6f)
+                ops += PcWireframeCircle(PcWireframeRole.ACCENT, 15f, 5f, 1.6f)
+                ops += PcWireframeRoundRect(PcWireframeRole.SURFACE, 3f, 10f, w - 6f, h - 17f, 4f)
+                ops += PcWireframeRoundRect(PcWireframeRole.ACCENT, 7f, h - 6f, w - 14f, 4.5f, 4f, 0.7f)
             }
         }
         return ops
@@ -578,6 +669,7 @@ object PcAppearancePicker {
         PcFeaturedDesignCombo("liquid_glass_light", "Liquid Glass", "liquid_glass", "liquid_glass"),
         PcFeaturedDesignCombo("pipboy_3000", "Pip-Boy 3000", "pipboy", "pipboy_green"),
         PcFeaturedDesignCombo("mojave_amber", "Mojave Amber", "pipboy", "pipboy_amber"),
+        PcFeaturedDesignCombo("metro_zune_hd", "Zune Metro", "metro", "metro_zune"),
         PcFeaturedDesignCombo("winamp_classic_combo", "Winamp 2.x", "winamp", "winamp_classic"),
         PcFeaturedDesignCombo("win95_desktop", "Windows 95", "win95", "win95_classic"),
         PcFeaturedDesignCombo("frutiger_aero_glass", "Frutiger Aero", "frutiger_aero", "aero_aurora"),
@@ -624,7 +716,7 @@ object PcAppearancePicker {
             label = formatTitle(combo.label, currentLayout),
             labelBold = selected,
             labelColor = if (selected) colors.onPriC else colors.ink,
-            swatches = listOf("bg", "pri", "sec").map { palette.color(it) },
+            swatches = palette.threeSwatches(),
             paletteResolved = resolved,
             palette = palette,
             layout = PcLayoutPacks.byKey(combo.layoutKey),
