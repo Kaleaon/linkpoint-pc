@@ -4154,6 +4154,22 @@ class SessionWindow(
                 account.copy(movementControlStyleKey = style.name).save()
                 view3d?.applyMovementSettings(style, account.toJoystickHorizontalMode())
             }
+            panel3d.onFocusChat = {
+                view3d?.setTextInputFocused(true)
+                sayField.requestFocusInWindow()
+            }
+            panel3d.onToggleVoiceMute = {
+                val muted = voicePanel?.toggleMicMute() ?: false
+                statusLabel.text = if (muted) "Voice microphone muted." else "Voice microphone unmuted."
+            }
+            panel3d.onToggleHud = {
+                val next = !showHudBox.isSelected
+                showHudBox.isSelected = next
+                applyShowHudFromUi()
+            }
+            panel3d.onStatusMessage = { msg ->
+                SwingUtilities.invokeLater { statusLabel.text = msg }
+            }
             tabs.addTab("Quick-Prefs", quickPrefs)
             tabs.addTab("3D view", panel3d)
             panel3d.start()
@@ -4175,7 +4191,9 @@ class SessionWindow(
         val cameraPanel = CameraPanel(
             session,
             onCameraApplied = { state -> view3d?.applyCameraState(state) },
+            onModeSelected = { mode -> view3d?.setCameraMode(mode) },
         ) { msg -> statusLabel.text = msg }
+        view3d?.onCameraModeChanged = { cameraPanel.refreshCameraMode() }
         tabs.addTab("Camera", cameraPanel)
 
         // ---- Sound (M4 Phase A): the core's SoundScene over the app's backend ---------
