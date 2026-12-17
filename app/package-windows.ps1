@@ -95,8 +95,11 @@ $InputDir = Join-Path $DistDir "jpackage-input"
 if (Test-Path $DistDir) { Remove-Item -Recurse -Force $DistDir }
 New-Item -ItemType Directory -Force $InputDir | Out-Null
 
-# jpackage input: the app jar plus every dependency jar, flat.
+# jpackage input: the app jar, native XInput DLL, plus every dependency jar, flat.
 Copy-Item (Join-Path $AppDir "build\linkpoint-pc.jar") $InputDir
+$xinputDll = Join-Path $AppDir "build\linkpoint-xinput.dll"
+if (-not (Test-Path $xinputDll)) { throw "Native XInput DLL not found: $xinputDll (run app/build-windows.ps1 first)" }
+Copy-Item $xinputDll $InputDir
 Get-ChildItem (Join-Path $AppDir ".deps\*.jar") | Copy-Item -Destination $InputDir
 
 & jpackage `
@@ -107,6 +110,7 @@ Get-ChildItem (Join-Path $AppDir ".deps\*.jar") | Copy-Item -Destination $InputD
     --main-jar linkpoint-pc.jar `
     --main-class app.linkpoint.pc.MainKt `
     --java-options "-Duser.dir=`$APPDIR\.." `
+    --java-options "-Djava.library.path=`$APPDIR" `
     --vendor "Linkpoint" `
     --description "Linkpoint Viewer for Windows"
 if ($LASTEXITCODE -ne 0) { throw "jpackage failed ($LASTEXITCODE)" }
@@ -157,7 +161,7 @@ exit /b 1
 :launch
 if exist "LinkpointPC.exe" (start "" "LinkpointPC.exe" & exit /b 0)
 if exist "jre\bin\javaw.exe" (
-  start "" "jre\bin\javaw.exe" -cp "app\linkpoint-pc.jar;app\lib\*" app.linkpoint.pc.MainKt
+  start "" "jre\bin\javaw.exe" -Djava.library.path=app -cp "app\linkpoint-pc.jar;app\lib\*" app.linkpoint.pc.MainKt
   exit /b 0
 )
 echo LinkpointPC.exe not found next to this file.

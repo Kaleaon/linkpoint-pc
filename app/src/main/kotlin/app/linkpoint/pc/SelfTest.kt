@@ -11780,8 +11780,28 @@ object SelfTest {
         val bridge = GameControlBridge(session, scope, pollerFactory = { fake })
         check("gamepad: the bridge starts with the gate closed and the poll loop stopped",
             !bridge.isGateOpen && !bridge.isPolling)
-        check("gamepad: the XInput poller is unavailable here (no JNI DLL on this VM)",
-            !XInputGamepadPoller().available)
+        val isWindows = System.getProperty("os.name", "").lowercase().contains("windows")
+        val xinputPoller = XInputGamepadPoller()
+        check(
+            if (isWindows) {
+                "gamepad: the XInput poller is available on Windows builds (linkpoint-xinput.dll loaded)"
+            } else {
+                "gamepad: the XInput poller is unavailable on non-Windows hosts"
+            },
+            xinputPoller.available == isWindows,
+        )
+        val unavailablePoller = object : GamepadPoller {
+            override val name = "Unavailable"
+            override val available = false
+            override fun poll(): XInputFrame? = null
+            override fun rumble(leftMotor: Int, rightMotor: Int) {}
+            override fun close() {}
+        }
+        val unavailableBridge = GameControlBridge(session, scope, pollerFactory = { unavailablePoller })
+        unavailableBridge.startPolling()
+        check("gamepad: bridge stays idle and starts no SwingTimer when poller.available is false",
+            !unavailableBridge.isPollerAvailable && !unavailableBridge.isPolling)
+        unavailableBridge.stop()
         bridge.applySettings(GameControlSettings.DEFAULT)
         check("gamepad: applySettings pushes the dead zones + send flag into the engine",
             session.gameControl.axisOptions.all { it.deadZone == GameControl.DEFAULT_DEAD_ZONE } &&
@@ -11966,6 +11986,29 @@ object SelfTest {
         bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 100, 0))
         check("gamepad c126: a trigger below the 0.5 threshold fires no one-shot action",
             fired.size == firedBefore)
+
+        // Unchanged packets (same cached XInputFrame / packetNumber returned by poller):
+        // held-trigger zoom keeps firing continuously, while one-shot actions stay edge-triggered.
+        bridge.mappingConfig = PcGamepadMappingConfig.DEFAULT
+        val unchangedZoomDeltas = ArrayList<Float>()
+        bridge.onZoomDelta = { unchangedZoomDeltas += it }
+        val heldZoomFrame = XInputFrame(0, 0, 0, 0, 0, 255, 0, packetNumber = 0L)
+        bridge.feedFrame(heldZoomFrame)
+        bridge.feedFrame(heldZoomFrame)
+        check("gamepad c126: held-trigger zoom continues across unchanged packets (including packetNumber 0)",
+            unchangedZoomDeltas == listOf(1f, 1f))
+        bridge.mappingConfig = PcGamepadMappingConfig.DEFAULT
+            .withGamepadButtonMapped(PcGamepadButtonId.Trigger(PcTriggerSide.RIGHT), PcWorldAction.TOGGLE_FLY)
+        val unchangedOneShot = ArrayList<PcWorldAction>()
+        bridge.onTriggerAction = { unchangedOneShot += it }
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 0, 0, packetNumber = 1L))
+        val heldOneShotFrame = XInputFrame(0, 0, 0, 0, 0, 255, 0, packetNumber = 2L)
+        bridge.feedFrame(heldOneShotFrame)
+        bridge.feedFrame(heldOneShotFrame)
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 0, 0, packetNumber = 3L))
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 255, 0, packetNumber = 4L))
+        check("gamepad c126: one-shot trigger action does not re-fire across unchanged packets",
+            unchangedOneShot == listOf(PcWorldAction.TOGGLE_FLY, PcWorldAction.TOGGLE_FLY))
 
         // The onFrame poll hook fires once per fed frame (§1).
         var framesSeen = 0

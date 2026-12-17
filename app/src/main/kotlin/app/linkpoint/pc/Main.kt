@@ -3796,7 +3796,12 @@ class SessionWindow(
         gamepadMappingPanel = gamepadMappingPanelLocal
         val gamepadMappingRow = JPanel(BorderLayout())
         gamepadMappingRow.add(gamepadMappingPanelLocal, BorderLayout.CENTER)
-        gamepadMappingRow.add(JLabel("XInput only: build app/src/main/native/xinput-bridge.c on Windows for the linkpoint-xinput.dll — until then no controller is found. Collision rumble has no trigger yet (no collision event in the session)."), BorderLayout.SOUTH)
+        val xinputAvailabilityText = if (XInputGamepadPoller.isNativeAvailable) {
+            "XInput runtime active — plug in an XInput controller to use gamepad input. Collision rumble has no trigger yet (no collision event in the session)."
+        } else {
+            "XInput runtime unavailable on this host — gamepad polling is disabled. Collision rumble has no trigger yet (no collision event in the session)."
+        }
+        gamepadMappingRow.add(JLabel(xinputAvailabilityText), BorderLayout.SOUTH)
         srow(110, gamepadMappingRow)
 
         // ---- Settings tab: simplified / onboarding mode (U-56, mirror cycle 61) ----
