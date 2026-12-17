@@ -2142,9 +2142,9 @@ class SessionWindow(
     // 3D view tab (Milestone 3): created in show(), stopped on logout/close.
     private var view3d: View3DPanel? = null
 
-    // Sound (Milestone 4 Phase A): the core's SoundScene over the app's Java Sound backend.
+    // Sound (Milestone 4 Phase A): the core's SoundScene over the app's OpenAL Soft backend.
     private var soundScene: SoundScene? = null
-    private var soundBackend: JavaSoundBackend? = null
+    private var soundBackend: OpenAlSoundBackend? = null
     private val soundEnabledBox = JCheckBox("Sound")
     private val soundVolumeSlider = JSlider(0, 100, 80)
     private val soundStatusLabel = PcAccessibleControls.accessibleStatusLabel(" ")
@@ -4398,7 +4398,10 @@ class SessionWindow(
         // ---- Sound (M4 Phase A): the core's SoundScene over the app's backend ---------
         val prefs = AppConfig.load()
         val soundFetcher = SoundFetcher(http, appScope, { session.capabilities.value["ViewerAsset"] })
-        val backend = JavaSoundBackend(soundFetcher, outputDevice = { AppConfig.load().outputDevice.takeIf { it.isNotBlank() } })
+        val backend = OpenAlSoundBackend(
+            soundFetcher,
+            initialOutputDevice = prefs.outputDevice.takeIf { it.isNotBlank() },
+        )
         val scene = SoundScene(backend, soundFetcher)
         backend.onFinished = { ch -> scene.onChannelFinished(ch) }
         scene.masterVolume = prefs.soundVolume / 100f
@@ -4426,6 +4429,7 @@ class SessionWindow(
             prefs.outputDevice.takeIf { it.isNotBlank() },
         ) { input, output ->
             AppConfig.load().copy(inputDevice = input ?: "", outputDevice = output ?: "").save()
+            soundBackend?.setOutputDevice(output?.takeIf { it.isNotBlank() })
             voiceEngine?.applyDeviceChoices()
         }
         voicePanel = voice
