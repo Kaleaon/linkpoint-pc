@@ -302,10 +302,27 @@ object Updater {
     const val MAX_ZIP_ENTRIES = 5_000
     const val MAX_ZIP_UNCOMPRESSED_BYTES = 1L * 1024 * 1024 * 1024
 
+    private val PROTECTED_STATE_FILE_NAMES: Set<String> = setOf(
+        "linkpoint-pc.properties",
+        "linkpoint-layout.properties",
+        "linkpoint-pc.log",
+        "update-apply.log",
+    )
+
+    private fun isProtectedStateEntry(name: String): Boolean {
+        val segments = name.lowercase().split('/', '\\')
+        return segments.any {
+            it in PROTECTED_STATE_FILE_NAMES ||
+                it.startsWith("linkpoint-pc.log.") ||
+                it.startsWith("chat-history-")
+        }
+    }
+
     /**
      * Extract [zip] under [destDir] (created fresh). Entries escaping the
-     * canonical destination directory or exceeding [maxEntries] /
-     * [maxTotalBytes] are refused and any partial extraction is removed.
+     * canonical destination directory, naming protected user state files, or
+     * exceeding [maxEntries] / [maxTotalBytes] are refused and any partial
+     * extraction is removed.
      */
     fun extractZip(
         zip: File,
@@ -315,7 +332,7 @@ object Updater {
     ): Boolean {
         fun abort(reason: String): Boolean {
             AppLog.info("update extract refused: $reason")
-            destDir.deleteRecursively()
+            runCatching { destDir.deleteRecursively() }
             return false
         }
         return try {
@@ -323,7 +340,7 @@ object Updater {
             if (!destDir.mkdirs() && !destDir.isDirectory) {
                 return abort("could not create staging directory ${destDir.path}")
             }
-            val rootPath = destDir.canonicalFile.toPath()
+            val rootPath = destDir.canonicalFile.toPath().normalize()
             var entryCount = 0
             var totalBytes = 0L
             val buf = ByteArray(64 * 1024)
@@ -336,14 +353,27 @@ object Updater {
                         failureReason = "archive exceeds maximum entry count ($maxEntries)"
                         break
                     }
-                    val targetPath = rootPath.resolve(entry.name).normalize().toAbsolutePath()
+                    val rawName = entry.name
+                    val normalizedName = rawName.replace('\\', '/')
+                    if (normalizedName.startsWith("/") ||
+                        (normalizedName.length >= 2 && normalizedName[0].isLetter() && normalizedName[1] == ':')
+                    ) {
+                        failureReason = "absolute zip entry: $rawName"
+                        break
+                    }
+                    val targetPath = rootPath.resolve(normalizedName).normalize().toAbsolutePath()
                     val canonicalTarget = targetPath.toFile().canonicalFile.toPath()
                     if (!targetPath.startsWith(rootPath) || !canonicalTarget.startsWith(rootPath)) {
-                        failureReason = "entry escapes staging directory: ${entry.name}"
+                        failureReason = "entry escapes staging directory: $rawName"
                         break
                     }
                     if (!entry.isDirectory && canonicalTarget == rootPath) {
-                        failureReason = "file entry resolves to staging root: ${entry.name}"
+                        failureReason = "file entry resolves to staging root: $rawName"
+                        break
+                    }
+                    val relPath = rootPath.relativize(canonicalTarget).toString().replace('\\', '/')
+                    if (listOf(rawName, normalizedName, relPath).any(::isProtectedStateEntry)) {
+                        failureReason = "protected state entry: $rawName"
                         break
                     }
                     val target = canonicalTarget.toFile()
@@ -377,7 +407,7 @@ object Updater {
             }
         } catch (e: Exception) {
             AppLog.error("update extract failed", e)
-            destDir.deleteRecursively()
+            runCatching { destDir.deleteRecursively() }
             false
         }
     }
@@ -448,25 +478,37 @@ object Updater {
         appendLine("if %ERRORLEVEL% GEQ 8 goto backupfailed")
         appendLine("if exist \"runtime\" robocopy \"runtime\" \"${PcPendingUpdate.BACKUP_DIR_NAME}\\runtime\" /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >> \"%LOG%\" 2>&1")
         appendLine("if %ERRORLEVEL% GEQ 8 goto backupfailed")
-        appendLine("echo [%DATE% %TIME%] apply-update: backup complete; copying the staged update >> \"%LOG%\"")
+        appendLine("echo [%DATE% %TIME%] apply-update: backup complete; mirror-swapping the staged update >> \"%LOG%\"")
         appendLine("set /a TRIES=0")
         appendLine(":copyloop")
         appendLine("set /a TRIES+=1")
-        appendLine("xcopy /E /Y \"$stagingDirName\\*\" \".\" >> \"%LOG%\" 2>&1")
-        appendLine("if not errorlevel 1 goto copied")
-        appendLine("echo [%DATE% %TIME%] apply-update: xcopy attempt %TRIES% failed >> \"%LOG%\"")
+        appendLine("ver >nul")
+        appendLine("if exist \"$stagingDirName\\app\" robocopy \"$stagingDirName\\app\" \"app\" /MIR /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >> \"%LOG%\" 2>&1")
+        appendLine("if %ERRORLEVEL% GEQ 8 goto copyretry")
+        appendLine("if exist \"$stagingDirName\\runtime\" robocopy \"$stagingDirName\\runtime\" \"runtime\" /MIR /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >> \"%LOG%\" 2>&1")
+        appendLine("if %ERRORLEVEL% GEQ 8 goto copyretry")
+        appendLine("if exist \"$stagingDirName\\LinkpointPC.exe\" (copy /Y \"$stagingDirName\\LinkpointPC.exe\" \"LinkpointPC.exe\" >> \"%LOG%\" 2>&1 || goto copyretry)")
+        appendLine("if exist \"$stagingDirName\\LinkpointPC.bat\" (copy /Y \"$stagingDirName\\LinkpointPC.bat\" \"LinkpointPC.bat\" >> \"%LOG%\" 2>&1 || goto copyretry)")
+        appendLine("if exist \"$stagingDirName\\README.txt\" (copy /Y \"$stagingDirName\\README.txt\" \"README.txt\" >> \"%LOG%\" 2>&1 || goto copyretry)")
+        appendLine("goto copied")
+        appendLine(":copyretry")
+        appendLine("echo [%DATE% %TIME%] apply-update: mirror swap attempt %TRIES% failed >> \"%LOG%\"")
         appendLine("if %TRIES% GEQ 5 goto copyfailed")
         appendLine("timeout /t 2 /nobreak >nul")
         appendLine("goto copyloop")
         appendLine(":copyfailed")
-        appendLine("echo [%DATE% %TIME%] apply-update: xcopy FAILED after %TRIES% attempts - update NOT applied, staging kept for inspection >> \"%LOG%\"")
+        appendLine("echo [%DATE% %TIME%] apply-update: mirror swap FAILED after %TRIES% attempts - restoring ${PcPendingUpdate.BACKUP_DIR_NAME} and relaunching prior version >> \"%LOG%\"")
+        appendLine("call :restore_backup")
+        appendLine("del /F /Q \"${PcPendingUpdate.FILE_NAME}\" 2>nul")
+        appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
+        appendLine("echo [%DATE% %TIME%] apply-update: copy failure recovered from ${PcPendingUpdate.BACKUP_DIR_NAME}; staging kept for inspection >> \"%LOG%\"")
         appendLine("goto end")
         appendLine(":backupfailed")
         appendLine("echo [%DATE% %TIME%] apply-update: backup FAILED - update NOT applied, current version untouched, staging kept for inspection >> \"%LOG%\"")
-        appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\")")
+        appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
         appendLine("goto end")
         appendLine(":copied")
-        appendLine("echo [%DATE% %TIME%] apply-update: copy complete on attempt %TRIES%; cleaning up and relaunching >> \"%LOG%\"")
+        appendLine("echo [%DATE% %TIME%] apply-update: mirror swap complete on attempt %TRIES%; cleaning up and relaunching >> \"%LOG%\"")
         appendLine("rmdir /S /Q \"$stagingDirName\"")
         // O6 (D-O6-6, pass 2): the downloaded zip is KEPT under a
         // fixed name (linkpoint-previous-update.zip) for inspection /
@@ -479,14 +521,78 @@ object Updater {
         appendLine("move /Y \"$zipName\" \"${PcPendingUpdate.KEPT_ZIP_NAME}\" >nul 2>&1")
         if (newVersion != null) {
             appendLine("echo $newVersion> \"${PcPendingUpdate.FILE_NAME}\"")
+            val markerName = PcFirstRunMarker.fileName(newVersion)
+            appendLine("set MARKER=$markerName")
+            appendLine("set \"WATCH_IMAGE=LinkpointPC.exe\"")
+            appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (set \"WATCH_IMAGE=javaw.exe\"& start \"\" \"LinkpointPC.bat\" --from-updater)")
+            appendLine("echo [%DATE% %TIME%] apply-update: update applied and relaunched; watchdog polling up to 60s for %MARKER% >> \"%LOG%\"")
+            appendLine("set NEW_PID=")
+            appendLine("set /a WATCH=0")
+            appendLine(":watchloop")
+            appendLine("if exist \"%MARKER%\" goto watch_ok")
+            appendLine("if defined NEW_PID goto watch_check_pid")
+            appendLine("for /f \"tokens=2 delims=,\" %%P in ('tasklist /FI \"IMAGENAME eq %WATCH_IMAGE%\" /FO CSV /NH 2^>nul') do set NEW_PID=%%~P")
+            appendLine("if defined NEW_PID echo [%DATE% %TIME%] apply-update: watchdog captured relaunched PID %NEW_PID% >> \"%LOG%\"")
+            appendLine("if defined NEW_PID goto watch_check_pid")
+            appendLine("if %WATCH% GEQ 5 goto watch_crashed")
+            appendLine("goto watch_sleep")
+            appendLine(":watch_check_pid")
+            appendLine("tasklist /FI \"PID eq %NEW_PID%\" /NH 2>nul | findstr /C:\" %NEW_PID% \" >nul")
+            appendLine("if errorlevel 1 goto watch_crashed")
+            appendLine(":watch_sleep")
+            appendLine("set /a WATCH+=1")
+            appendLine("if %WATCH% GEQ 60 goto watch_timeout")
+            appendLine("timeout /t 1 /nobreak >nul")
+            appendLine("goto watchloop")
+            appendLine(":watch_ok")
+            appendLine("echo [%DATE% %TIME%] apply-update: watchdog saw %MARKER% after %WATCH%s - update verified >> \"%LOG%\"")
+            appendLine("del \"%~f0\" & exit /b 0")
+            appendLine(":watch_timeout")
+            appendLine("if exist \"%MARKER%\" goto watch_ok")
+            appendLine("if defined NEW_PID (")
+            appendLine("  tasklist /FI \"PID eq %NEW_PID%\" /NH 2>nul | findstr /C:\" %NEW_PID% \" >nul")
+            appendLine("  if not errorlevel 1 (")
+            appendLine("    echo [%DATE% %TIME%] apply-update: watchdog timed out after %WATCH%s while PID %NEW_PID% is still running - keeping ${PcPendingUpdate.BACKUP_DIR_NAME} for recovery >> \"%LOG%\"")
+            appendLine("    del \"%~f0\" & exit /b 0")
+            appendLine("  )")
+            appendLine(")")
+            appendLine(":watch_crashed")
+            appendLine("if exist \"%MARKER%\" goto watch_ok")
+            appendLine("echo [%DATE% %TIME%] apply-update: watchdog detected startup failure without %MARKER% after %WATCH%s - restoring ${PcPendingUpdate.BACKUP_DIR_NAME} and relaunching prior version >> \"%LOG%\"")
+            appendLine("call :restore_backup")
+            appendLine("del /F /Q \"${PcPendingUpdate.FILE_NAME}\" 2>nul")
+            appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
+            appendLine("echo [%DATE% %TIME%] apply-update: watchdog restored prior version and relaunched >> \"%LOG%\"")
+            appendLine("del \"%~f0\" & exit /b 0")
+        } else {
+            // 6.0.4: releases are built on GitHub Actions and ship a real
+            // LinkpointPC.exe (jpackage app-image) next to the .bat — prefer
+            // the exe, fall back to the bat for older zip-only installs.
+            appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
+            appendLine("echo [%DATE% %TIME%] apply-update: update applied and relaunched >> \"%LOG%\"")
+            appendLine("del \"%~f0\" & exit /b 0")
         }
-        // 6.0.4: releases are built on GitHub Actions and ship a real
-        // LinkpointPC.exe (jpackage app-image) next to the .bat — prefer
-        // the exe, fall back to the bat for older zip-only installs.
-        appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\")")
-        appendLine("echo [%DATE% %TIME%] apply-update: update applied and relaunched >> \"%LOG%\"")
-        appendLine("del \"%~f0\"")
         appendLine(":end")
+        appendLine("exit /b 0")
+        appendLine(":restore_backup")
+        appendLine("set /a RTRIES=0")
+        appendLine(":restoreloop")
+        appendLine("set /a RTRIES+=1")
+        appendLine("ver >nul")
+        appendLine("if exist \"${PcPendingUpdate.BACKUP_DIR_NAME}\\app\" robocopy \"${PcPendingUpdate.BACKUP_DIR_NAME}\\app\" \"app\" /MIR /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >> \"%LOG%\" 2>&1")
+        appendLine("if %ERRORLEVEL% GEQ 8 goto restoreretry")
+        appendLine("if exist \"${PcPendingUpdate.BACKUP_DIR_NAME}\\runtime\" robocopy \"${PcPendingUpdate.BACKUP_DIR_NAME}\\runtime\" \"runtime\" /MIR /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >> \"%LOG%\" 2>&1")
+        appendLine("if %ERRORLEVEL% GEQ 8 goto restoreretry")
+        appendLine("if exist \"${PcPendingUpdate.BACKUP_DIR_NAME}\\LinkpointPC.exe\" (copy /Y \"${PcPendingUpdate.BACKUP_DIR_NAME}\\LinkpointPC.exe\" \"LinkpointPC.exe\" >> \"%LOG%\" 2>&1 || goto restoreretry)")
+        appendLine("if exist \"${PcPendingUpdate.BACKUP_DIR_NAME}\\LinkpointPC.bat\" (copy /Y \"${PcPendingUpdate.BACKUP_DIR_NAME}\\LinkpointPC.bat\" \"LinkpointPC.bat\" >> \"%LOG%\" 2>&1 || goto restoreretry)")
+        appendLine("if exist \"${PcPendingUpdate.BACKUP_DIR_NAME}\\README.txt\" (copy /Y \"${PcPendingUpdate.BACKUP_DIR_NAME}\\README.txt\" \"README.txt\" >> \"%LOG%\" 2>&1 || goto restoreretry)")
+        appendLine("echo [%DATE% %TIME%] apply-update: ${PcPendingUpdate.BACKUP_DIR_NAME} restored on attempt %RTRIES% >> \"%LOG%\"")
+        appendLine("exit /b 0")
+        appendLine(":restoreretry")
+        appendLine("echo [%DATE% %TIME%] apply-update: restore attempt %RTRIES% failed >> \"%LOG%\"")
+        appendLine("if %RTRIES% GEQ 5 exit /b 1")
+        appendLine("timeout /t 2 /nobreak >nul")
+        appendLine("goto restoreloop")
         }
     }
 
@@ -741,7 +847,7 @@ class PcUpdateController(
      *   version, which is the VERIFY arm).
      */
     fun handleFirstRunAndRollback(owner: java.awt.Component?) {
-        val dir = File(System.getProperty("user.dir") ?: ".")
+        val dir = AppDataPaths.installDir()
         val pending = PcPendingUpdate.read(dir)
         if (pending == null) {
             PcFirstRunMarker.write(dir, LINKPOINT_PC_VERSION)
@@ -810,15 +916,7 @@ class PcUpdateController(
 
     /** Hand the restore of the update-rollback/ backup to its script and exit. */
     private fun rollbackToBackup(owner: java.awt.Component?, dir: File, backupDir: File) {
-        val script = File(dir, "apply-update.bat")
-        AtomicFiles.writeText(script, rollbackScriptText(ProcessHandle.current().pid(), backupDir.name))
-        val launched = try {
-            ProcessBuilder("cmd", "/c", "apply-update.bat").directory(dir).start()
-            true
-        } catch (e: Exception) {
-            AppLog.error("rollback: apply-update.bat could not be launched", e)
-            false
-        }
+        val launched = launchRollbackScript(dir, backupDir)
         if (launched) {
             AppLog.info("rollback to the kept previous version launched; exiting so it can restore the files")
             kotlin.system.exitProcess(0)
@@ -842,7 +940,7 @@ class PcUpdateController(
             showUpdateFailedDialog(owner, message)
             return
         }
-        val installDir = File(System.getProperty("user.dir"))
+        val installDir = AppDataPaths.installDir()
         setState(PcUpdateState.Downloading(release, 0, release.zip?.sizeBytes ?: -1))
         downloadAndApply(
             owner, installDir, info,
@@ -890,27 +988,55 @@ class PcUpdateController(
         appendLine("echo [%DATE% %TIME%] rollback: PID %PID% still running after %WAITS% seconds - rollback NOT applied, backup kept >> \"%LOG%\"")
         appendLine("goto end")
         appendLine(":apply")
-        appendLine("echo [%DATE% %TIME%] rollback: PID %PID% exited; restoring the kept previous version >> \"%LOG%\"")
+        appendLine("echo [%DATE% %TIME%] rollback: PID %PID% exited; mirror-restoring the kept previous version >> \"%LOG%\"")
         appendLine("set /a TRIES=0")
         appendLine(":copyloop")
         appendLine("set /a TRIES+=1")
-        appendLine("xcopy /E /Y \"$backupDirName\\*\" \".\" >> \"%LOG%\" 2>&1")
-        appendLine("if not errorlevel 1 goto copied")
-        appendLine("echo [%DATE% %TIME%] rollback: xcopy attempt %TRIES% failed >> \"%LOG%\"")
+        appendLine("ver >nul")
+        appendLine("if exist \"$backupDirName\\app\" robocopy \"$backupDirName\\app\" \"app\" /MIR /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >> \"%LOG%\" 2>&1")
+        appendLine("if %ERRORLEVEL% GEQ 8 goto copyretry")
+        appendLine("if exist \"$backupDirName\\runtime\" robocopy \"$backupDirName\\runtime\" \"runtime\" /MIR /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >> \"%LOG%\" 2>&1")
+        appendLine("if %ERRORLEVEL% GEQ 8 goto copyretry")
+        appendLine("if exist \"$backupDirName\\LinkpointPC.exe\" (copy /Y \"$backupDirName\\LinkpointPC.exe\" \"LinkpointPC.exe\" >> \"%LOG%\" 2>&1 || goto copyretry)")
+        appendLine("if exist \"$backupDirName\\LinkpointPC.bat\" (copy /Y \"$backupDirName\\LinkpointPC.bat\" \"LinkpointPC.bat\" >> \"%LOG%\" 2>&1 || goto copyretry)")
+        appendLine("if exist \"$backupDirName\\README.txt\" (copy /Y \"$backupDirName\\README.txt\" \"README.txt\" >> \"%LOG%\" 2>&1 || goto copyretry)")
+        appendLine("goto copied")
+        appendLine(":copyretry")
+        appendLine("echo [%DATE% %TIME%] rollback: mirror restore attempt %TRIES% failed >> \"%LOG%\"")
         appendLine("if %TRIES% GEQ 5 goto copyfailed")
         appendLine("timeout /t 2 /nobreak >nul")
         appendLine("goto copyloop")
         appendLine(":copyfailed")
-        appendLine("echo [%DATE% %TIME%] rollback: xcopy FAILED after %TRIES% attempts - rollback NOT applied, backup kept for inspection >> \"%LOG%\"")
+        appendLine("echo [%DATE% %TIME%] rollback: mirror restore FAILED after %TRIES% attempts - rollback NOT applied, backup kept for inspection >> \"%LOG%\"")
         appendLine("goto end")
         appendLine(":copied")
         appendLine("echo [%DATE% %TIME%] rollback: restore complete on attempt %TRIES%; cleaning up and relaunching >> \"%LOG%\"")
         appendLine("del /F /Q \"${PcPendingUpdate.FILE_NAME}\" 2>nul")
         appendLine("rmdir /S /Q \"$backupDirName\"")
-        appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\")")
+        appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
         appendLine("echo [%DATE% %TIME%] rollback: previous version restored and relaunched >> \"%LOG%\"")
-        appendLine("del \"%~f0\"")
+        appendLine("del \"%~f0\" & exit /b 0")
         appendLine(":end")
+        }
+    }
+
+    /** True when a pre-window crash can offer rollback to [PcPendingUpdate.BACKUP_DIR_NAME]. */
+    fun canOfferPreWindowRollback(dir: File): Boolean =
+        PcPendingUpdate.read(dir) != null && File(dir, PcPendingUpdate.BACKUP_DIR_NAME).isDirectory
+
+    /** Write and launch `apply-update.bat` using [rollbackScriptText] to restore [backupDir]. */
+    fun launchRollbackScript(dir: File, backupDir: File): Boolean {
+        val script = File(dir, "apply-update.bat")
+        if (!AtomicFiles.writeText(script, rollbackScriptText(ProcessHandle.current().pid(), backupDir.name))) {
+            AppLog.info("rollback: apply-update.bat could not be written")
+            return false
+        }
+        return try {
+            ProcessBuilder("cmd", "/c", "apply-update.bat").directory(dir).start()
+            true
+        } catch (e: Exception) {
+            AppLog.error("rollback: apply-update.bat could not be launched", e)
+            false
         }
     }
 
@@ -983,6 +1109,16 @@ private fun downloadAndApply(
             AppLog.info("update download failed its SHA-256 check — refusing to apply it")
             zipFile.delete()
             ok = false
+        }
+        if (ok) {
+            val payloadViolations = payloadStateViolationsInZip(zipFile)
+            if (payloadViolations.isNotEmpty()) {
+                AppLog.info(
+                    "update download failed payload audit (${payloadViolations.size} disallowed entry/entries, first=${payloadViolations.first()}) — refusing to apply it",
+                )
+                zipFile.delete()
+                ok = false
+            }
         }
         if (ok) ok = Updater.extractZip(zipFile, stagingDir)
         val applied = ok
@@ -1143,21 +1279,52 @@ fun isExeHeader(bytes: ByteArray): Boolean =
     bytes.size >= 2 && bytes[0] == 'M'.code.toByte() && bytes[1] == 'Z'.code.toByte()
 
 /**
- * V-O6-8 (spec S7, R-O6-1): the state rows a release payload must
- * NEVER contain. The audit is a pure function over the payload's file
- * list so the selftest can pin it today; binding it to the real zip
- * listing from the release runner is the Windows-gated half (W2).
+ * V-O6-8 (spec S7, R-O6-1): allowlist of shipped binary roots permitted
+ * inside a release zip payload (`LinkpointPC.exe`, `LinkpointPC.bat`,
+ * `README.txt`, `app/`, `runtime/`). Any entry outside this allowlist —
+ * including all 30 user-state stores, `linkpoint-pc.log.1`, updater
+ * scripts/rollback dirs, or path-traversal segments — is flagged as a
+ * violation.
  */
-val UPDATE_STATE_NEVER_ROWS: List<String> = listOf(
-    "linkpoint-pc.properties",
-    "linkpoint-layout.properties",
-    "linkpoint-pc.log",
-    "update-apply.log",
+val UPDATE_ALLOWED_ROOT_FILES: Set<String> = setOf(
+    "linkpointpc.exe",
+    "linkpointpc.bat",
+    "readme.txt",
 )
 
-fun payloadStateViolations(payloadNames: Collection<String>): List<String> =
-    payloadNames.filter { name ->
-        val segments = name.lowercase().split('/', '\\')
-        segments.any { it in UPDATE_STATE_NEVER_ROWS } ||
-            segments.any { it.startsWith("chat-history-") }
+val UPDATE_ALLOWED_ROOT_DIRS: Set<String> = setOf(
+    "app",
+    "runtime",
+)
+
+fun isAllowedPayloadEntry(name: String): Boolean {
+    var normalized = name.replace('\\', '/')
+    while (normalized.startsWith("/")) normalized = normalized.removePrefix("/")
+    while (normalized.startsWith("./")) normalized = normalized.removePrefix("./")
+    val isDirEntry = normalized.endsWith("/")
+    val segments = normalized.split('/').filter { it.isNotEmpty() }
+    if (segments.isEmpty()) return false
+    if (segments.any { it == "." || it == ".." }) return false
+    val root = segments[0].lowercase()
+    if (segments.size == 1) {
+        return if (isDirEntry) root in UPDATE_ALLOWED_ROOT_DIRS else root in UPDATE_ALLOWED_ROOT_FILES
     }
+    return root in UPDATE_ALLOWED_ROOT_DIRS
+}
+
+fun payloadStateViolations(payloadNames: Collection<String>): List<String> =
+    payloadNames.filterNot { isAllowedPayloadEntry(it) }
+
+/**
+ * Inspects a real release `.zip` archive on disk and returns every
+ * disallowed entry name (or a sentinel error if the archive is missing,
+ * unreadable, or empty). Never throws.
+ */
+fun payloadStateViolationsInZip(zipFile: File): List<String> = runCatching {
+    if (!zipFile.isFile) return listOf("<missing-zip: ${zipFile.name}>")
+    java.util.zip.ZipFile(zipFile).use { zf ->
+        val names = zf.entries().asSequence().map { it.name }.toList()
+        if (names.isEmpty()) return listOf("<empty-zip: ${zipFile.name}>")
+        payloadStateViolations(names)
+    }
+}.getOrElse { listOf("<unreadable-zip: ${zipFile.name}>") }

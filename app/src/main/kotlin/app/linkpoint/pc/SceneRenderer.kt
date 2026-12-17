@@ -1312,7 +1312,16 @@ class SceneRenderer(
     }
 
     /** Vertical field of view for the projection, radians. The 1.05 default predates U-61 and differs from a preset's 60° (1.0472) by 0.16° — kept so the view does not shift until a camera preset is applied, at which point [View3DPanel.applyCameraState] drives it from the preset. */
-    var fovRadians: Float = 1.05f
+    @Volatile var fovRadians: Float = 1.05f
+
+    /** Read-only snapshot of HUD local IDs excluded from world rendering and CPU 3D picking. */
+    @Volatile private var hudLocalIdsSnapshot: Set<Long> = emptySet()
+
+    fun currentHudLocalIds(): Set<Long> = hudLocalIdsSnapshot
+
+    /** Exact projection matrix used by [frame] for [width] x [height] (pure math, no GL calls). */
+    fun currentProjectionMatrix(width: Int, height: Int): Mat4 =
+        Mat4.perspective(fovRadians, width.coerceAtLeast(1).toFloat() / height.coerceAtLeast(1).toFloat(), 0.1f, FAR_CLIP)
 
     /**
      * `RenderVolumeLODFactor` (design §6, mirror cycle 13): the viewer
@@ -2043,6 +2052,7 @@ class SceneRenderer(
         }.toMap()
         val (worldObjs, hudObjs) = Hud.separate(snapshot, hudRootIds)
         val hudIds = hudObjs.mapTo(HashSet()) { it.localId }
+        hudLocalIdsSnapshot = hudIds
         hudItems = all.filter { it.obj.localId in hudIds }
         val worldItems = ArrayList(all.filter { it.obj.localId !in hudIds })
         // Display selection (contract §3): a detached displayed HUD

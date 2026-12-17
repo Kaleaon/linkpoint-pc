@@ -625,6 +625,14 @@ class VoicePanel(
         }
     }
 
+    /** Toggle local microphone mute (used by Alt+V world shortcut), keeping the UI checkbox in sync. */
+    fun toggleMicMute(): Boolean {
+        val nextMuted = !micMuteBox.isSelected
+        session.voice.setMicrophoneMuted(nextMuted)
+        SwingUtilities.invokeLater { micMuteBox.isSelected = nextMuted }
+        return nextMuted
+    }
+
     /** Mark voice as disabled for this session, with the reason shown in the footer. */
     fun setEngineUnavailable(note: String) {
         engineUnavailableNote = note

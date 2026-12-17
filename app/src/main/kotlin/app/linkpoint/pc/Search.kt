@@ -202,6 +202,8 @@ fun parseMaxDistance(text: String): Float? =
 class SearchPanel(
     private val session: ViewerSession,
     private val onStatus: (String) -> Unit = {},
+    private val onTeleportPlace: ((PlaceHit) -> TeleportResolution)? = null,
+    private val onTeleportEvent: ((EventHit) -> TeleportResolution)? = null,
     private val onShowProfile: (Uuid) -> Unit = {},
 ) : JPanel(BorderLayout()) {
 
@@ -212,11 +214,14 @@ class SearchPanel(
     private val searchButton = locButton("pc.ui.search")
     private val nextPageButton = locButton("pc.ui.next_page")
     private val profileButton = locButton("pc.ui.view_profile")
+    private val teleportButton = locButton("pc.ui.teleport")
     private val resultModel = DefaultListModel<String>()
     private val resultList = JList(resultModel)
     private val statusLabel = locLabel("pc.ui.search_the_grid_directory")
 
     private var peopleHits: List<PeopleHit> = emptyList()
+    private var placeHits: List<PlaceHit> = emptyList()
+    private var eventHits: List<EventHit> = emptyList()
     private var queryStart = 0
     private var searching = false
 
@@ -234,6 +239,7 @@ class SearchPanel(
         buttons.add(searchButton)
         buttons.add(nextPageButton)
         buttons.add(profileButton)
+        buttons.add(teleportButton)
         val north = JPanel(BorderLayout())
         north.add(form, BorderLayout.CENTER)
         north.add(buttons, BorderLayout.SOUTH)
@@ -244,18 +250,54 @@ class SearchPanel(
 
         nextPageButton.isEnabled = false
         profileButton.isEnabled = false
+        teleportButton.isEnabled = false
         resultList.addListSelectionListener { e ->
-            if (!e.valueIsAdjusting) {
-                profileButton.isEnabled =
-                    kindCombo.selectedItem == "People" && resultList.selectedIndex in peopleHits.indices
-            }
+            if (!e.valueIsAdjusting) updateSelectionButtons()
         }
+        kindCombo.addActionListener { updateSelectionButtons() }
         searchButton.addActionListener { runSearch(nextPage = false) }
         queryField.addActionListener { runSearch(nextPage = false) }
         nextPageButton.addActionListener { runSearch(nextPage = true) }
         profileButton.addActionListener {
             val hit = peopleHits.getOrNull(resultList.selectedIndex) ?: return@addActionListener
             onShowProfile(hit.id)
+        }
+        teleportButton.addActionListener { teleportSelectedResult() }
+    }
+
+    private fun updateSelectionButtons() {
+        val kind = kindCombo.selectedItem as? String
+        val idx = resultList.selectedIndex
+        profileButton.isEnabled = kind == "People" && idx in peopleHits.indices
+        teleportButton.isEnabled =
+            (kind == "Places" && idx in placeHits.indices) ||
+                (kind == "Events" && idx in eventHits.indices)
+    }
+
+    private fun teleportSelectedResult() {
+        val kind = kindCombo.selectedItem as? String
+        val idx = resultList.selectedIndex
+        val resolution = when (kind) {
+            "Places" -> {
+                val hit = placeHits.getOrNull(idx) ?: return
+                onTeleportPlace?.invoke(hit) ?: DefaultTeleportDestinationResolver.resolvePlace(hit)
+            }
+            "Events" -> {
+                val hit = eventHits.getOrNull(idx) ?: return
+                onTeleportEvent?.invoke(hit) ?: DefaultTeleportDestinationResolver.resolveEvent(hit)
+            }
+            else -> return
+        }
+        when (resolution) {
+            is TeleportResolution.Target -> {
+                val msg = "Teleporting to ${resolution.location.toDisplayLabel()}…"
+                statusLabel.text = msg
+                onStatus(msg)
+            }
+            is TeleportResolution.Unavailable -> {
+                statusLabel.text = resolution.reason
+                onStatus(resolution.reason)
+            }
         }
     }
 
@@ -272,6 +314,7 @@ class SearchPanel(
         searchButton.isEnabled = false
         nextPageButton.isEnabled = false
         profileButton.isEnabled = false
+        teleportButton.isEnabled = false
         statusLabel.text = pcStr("pc.ui.searching")
         val start = queryStart
         panelScope.launch {
@@ -284,6 +327,8 @@ class SearchPanel(
                                 showUnavailable("people")
                             } else {
                                 peopleHits = hits
+                                placeHits = emptyList()
+                                eventHits = emptyList()
                                 resultModel.clear()
                                 hits.forEach { resultModel.addElement(peopleHitLine(it)) }
                                 nextPageButton.isEnabled = hits.size > app.linkpoint.core.directory.DirectoryStore.PAGE_SIZE
@@ -292,6 +337,7 @@ class SearchPanel(
                                     start > 0 -> "${hits.size} residents (page from $start)."
                                     else -> "${hits.size} residents found."
                                 }
+                                updateSelectionButtons()
                             }
                         }
                     }
@@ -302,6 +348,8 @@ class SearchPanel(
                                 showUnavailable("places")
                             } else {
                                 peopleHits = emptyList()
+                                placeHits = page.hits
+                                eventHits = emptyList()
                                 resultModel.clear()
                                 page.hits.forEach { resultModel.addElement(placeHitLine(it)) }
                                 nextPageButton.isEnabled = page.hasMore
@@ -310,6 +358,7 @@ class SearchPanel(
                                     page.hits.isEmpty() -> "No places match \"$text\"."
                                     else -> "${page.hits.size} places found."
                                 } + (note?.let { " $it" } ?: "")
+                                updateSelectionButtons()
                             }
                         }
                     }
@@ -320,6 +369,8 @@ class SearchPanel(
                                 showUnavailable("events")
                             } else {
                                 peopleHits = emptyList()
+                                placeHits = emptyList()
+                                eventHits = page.hits
                                 resultModel.clear()
                                 page.hits.forEach { resultModel.addElement(eventHitLine(it)) }
                                 nextPageButton.isEnabled = page.hasMore
@@ -328,6 +379,7 @@ class SearchPanel(
                                     page.hits.isEmpty() -> "No events match \"$text\"."
                                     else -> "${page.hits.size} events found."
                                 } + (note?.let { " $it" } ?: "")
+                                updateSelectionButtons()
                             }
                         }
                     }
@@ -348,7 +400,11 @@ class SearchPanel(
     private fun showUnavailable(kind: String) {
         resultModel.clear()
         peopleHits = emptyList()
+        placeHits = emptyList()
+        eventHits = emptyList()
         nextPageButton.isEnabled = false
+        profileButton.isEnabled = false
+        teleportButton.isEnabled = false
         statusLabel.text = pcFmt("pc.tpl.search_no_answer", kind)
         onStatus("Directory search unanswered by this grid")
     }
@@ -410,6 +466,7 @@ class ProfilePanel(
     private val session: ViewerSession,
     private val onStatus: (String) -> Unit = {},
     private val onPayResident: (Uuid) -> Unit = {},
+    private val onTeleportPick: ((ProfilePickDetail) -> TeleportResolution)? = null,
 ) : JPanel(BorderLayout()) {
 
     private val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -421,10 +478,12 @@ class ProfilePanel(
     private val pickModel = DefaultListModel<String>()
     private val pickList = JList(pickModel)
     private val pickDetailArea = JTextArea()
+    private val teleportPickButton = locButton("pc.ui.teleport_to_pick")
     private val statusLabel = locLabel("pc.ui.enter_an_avatar_uuid_or_pick_a_resident_in_searc")
 
     private var currentAvatar: Uuid? = null
     private var picks: List<ProfilePick> = emptyList()
+    private var currentPickDetail: ProfilePickDetail? = null
     private var loading = false
 
     init {
@@ -446,7 +505,13 @@ class ProfilePanel(
         pickList.selectionMode = ListSelectionModel.SINGLE_SELECTION
         val picksSide = JPanel(BorderLayout())
         picksSide.add(JScrollPane(pickList), BorderLayout.CENTER)
-        picksSide.add(JScrollPane(pickDetailArea), BorderLayout.SOUTH)
+        val pickDetailPane = JPanel(BorderLayout())
+        pickDetailPane.add(JScrollPane(pickDetailArea), BorderLayout.CENTER)
+        val pickActions = JPanel(FlowLayout(FlowLayout.LEFT))
+        teleportPickButton.isEnabled = false
+        pickActions.add(teleportPickButton)
+        pickDetailPane.add(pickActions, BorderLayout.SOUTH)
+        picksSide.add(pickDetailPane, BorderLayout.SOUTH)
         pickDetailArea.preferredSize = java.awt.Dimension(0, 120)
         val split = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, JScrollPane(profileArea), picksSide)
         split.dividerLocation = 340
@@ -475,6 +540,22 @@ class ProfilePanel(
             val avatar = currentAvatar ?: return@addListSelectionListener
             loadPickDetail(avatar, pick)
         }
+        teleportPickButton.addActionListener {
+            val detail = currentPickDetail ?: return@addActionListener
+            val resolution = onTeleportPick?.invoke(detail)
+                ?: DefaultTeleportDestinationResolver.resolvePick(detail)
+            when (resolution) {
+                is TeleportResolution.Target -> {
+                    val msg = "Teleporting to ${resolution.location.toDisplayLabel()}…"
+                    statusLabel.text = msg
+                    onStatus(msg)
+                }
+                is TeleportResolution.Unavailable -> {
+                    statusLabel.text = resolution.reason
+                    onStatus(resolution.reason)
+                }
+            }
+        }
     }
 
     /** Load [id]'s profile and picks (the Search tab's View profile lands here). */
@@ -489,6 +570,8 @@ class ProfilePanel(
         pickDetailArea.text = ""
         pickModel.clear()
         picks = emptyList()
+        currentPickDetail = null
+        teleportPickButton.isEnabled = false
         panelScope.launch {
             try {
                 val result = fetchProfileBundle(
@@ -533,17 +616,23 @@ class ProfilePanel(
     }
 
     private fun loadPickDetail(creatorId: Uuid, pick: ProfilePick) {
+        currentPickDetail = null
+        teleportPickButton.isEnabled = false
         pickDetailArea.text = pcStr("pc.ui.loading_pick")
         panelScope.launch {
             try {
                 val detail = session.requestPickDetail(creatorId, pick.id)
                 SwingUtilities.invokeLater {
+                    currentPickDetail = detail
+                    teleportPickButton.isEnabled = detail != null && detail.simName.isNotBlank()
                     pickDetailArea.text =
                         if (detail == null) "The grid did not send this pick's detail." else pickDetailText(detail)
                     pickDetailArea.caretPosition = 0
                 }
             } catch (e: Exception) {
                 SwingUtilities.invokeLater {
+                    currentPickDetail = null
+                    teleportPickButton.isEnabled = false
                     pickDetailArea.text = pcFmt("pc.tpl.pick_failed", e.message ?: e.javaClass.simpleName)
                 }
             }

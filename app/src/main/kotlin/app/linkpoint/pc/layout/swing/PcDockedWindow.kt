@@ -25,6 +25,8 @@
 // at the LpRect -> bounds conversion; the model stays density-agnostic.
 package app.linkpoint.pc.layout.swing
 
+import app.linkpoint.core.mode.ViewerMode
+import app.linkpoint.pc.AppDataPaths
 import app.linkpoint.pc.AppLog
 import app.linkpoint.pc.AtomicFiles
 import app.linkpoint.pc.PcAccentBarKind
@@ -39,6 +41,7 @@ import app.linkpoint.pc.PcThemeColors
 import app.linkpoint.pc.PcTitleCase
 import app.linkpoint.pc.locButton
 import app.linkpoint.pc.locLabel
+import app.linkpoint.pc.locMenuItem
 import app.linkpoint.pc.locToolTip
 import app.linkpoint.pc.layout.LpDockSlot
 import app.linkpoint.pc.layout.LpLayoutModel
@@ -47,6 +50,7 @@ import app.linkpoint.pc.layout.LpPackGeometry
 import app.linkpoint.pc.layout.LpPanelDef
 import app.linkpoint.pc.layout.LpRect
 import app.linkpoint.pc.layout.LpViewport
+import app.linkpoint.pc.viewerModeHiddenPanelIds
 import java.awt.BasicStroke
 import java.awt.BorderLayout
 import java.awt.CardLayout
@@ -420,8 +424,15 @@ class PcDockedSessionWindow(
     private val dialogFactory: (owner: Window?, title: String) -> DialogHandle =
         { w, t -> SwingDialogHandle(w, t) },
     private val onRaiseGroups: () -> Unit = {},
+    initialViewerMode: ViewerMode = ViewerMode.Extended,
+    private val onRequestExtendedMode: (() -> Unit)? = null,
 ) {
     var state: LpLayoutState = initialState
+        private set
+
+    /** Active viewer mode controlling which power-user panels are offered
+     *  in the launcher and allowed to remain open. */
+    var viewerMode: ViewerMode = initialViewerMode
         private set
 
     /** The docked root: the CENTER component for the session frame. */
@@ -462,6 +473,16 @@ class PcDockedSessionWindow(
     private var crtEffectsEnabled: Boolean = true
 
     init {
+        val hidden = viewerModeHiddenPanelIds(viewerMode)
+        if (hidden.isNotEmpty()) {
+            var s = state
+            for (id in hidden) {
+                if (s.panels[id]?.open == true) {
+                    s = LpLayoutModel.closePanel(s, id)
+                }
+            }
+            state = s
+        }
         dockedRoot.layout = null
         render()
     }
@@ -724,19 +745,37 @@ class PcDockedSessionWindow(
      *  docked root, above the BASE layer — the one affordance that
      *  opens every migrated panel, so a panel that leaves the legacy
      *  strip is always reachable (pass 2). */
+    /** Build the PANELS popup menu for the current state and viewer mode.
+     *  In Simplified mode, appends a footer item that switches live to
+     *  Extended mode so power-user tools are always one click away. */
+    fun buildPanelsLauncherMenu(): javax.swing.JPopupMenu {
+        val menu = javax.swing.JPopupMenu()
+        for (id in panelLauncherEntries()) {
+            val def = LpLayoutModel.def(id)
+            val title = titles[id] ?: def?.title ?: id
+            val open = state.panels[id]?.open == true
+            val item = javax.swing.JMenuItem(if (open) "Close $title" else title)
+            item.addActionListener { togglePanelFromLauncher(id) }
+            menu.add(item)
+        }
+        if (viewerMode == ViewerMode.Simplified) {
+            menu.addSeparator()
+            val moreItem = locMenuItem("pc.ui.switch_to_extended_mode_show_all_tools")
+            moreItem.addActionListener {
+                val callback = onRequestExtendedMode
+                if (callback != null) callback()
+                else setViewerMode(ViewerMode.Extended)
+            }
+            menu.add(moreItem)
+        }
+        return menu
+    }
+
     private fun renderPanelsLauncher() {
         val button = locButton("pc.ui.panels")
         button.locToolTip("pc.ui.open_or_close_panels")
         button.addActionListener {
-            val menu = javax.swing.JPopupMenu()
-            for (id in panelLauncherEntries()) {
-                val def = LpLayoutModel.def(id)
-                val title = titles[id] ?: def?.title ?: id
-                val open = state.panels[id]?.open == true
-                val item = javax.swing.JMenuItem(if (open) "Close $title" else title)
-                item.addActionListener { togglePanelFromLauncher(id) }
-                menu.add(item)
-            }
+            val menu = buildPanelsLauncherMenu()
             menu.show(button, 0, button.height)
         }
         button.setBounds(6, 6, 110, 26)
@@ -747,11 +786,12 @@ class PcDockedSessionWindow(
         val strip = JTabbedPane()
         val state = this.state
         val migrated = migratedPanelIds()
+        val hidden = viewerModeHiddenPanelIds(viewerMode)
         val legacyIds = LpLayoutModel.REGISTRY
-            .filter { it.id !in migrated }
+            .filter { it.id !in migrated && it.id !in hidden }
             .map { it.id } +
             panelBuilders.keys.filter { id ->
-                id !in migrated && LpLayoutModel.def(id) == null
+                id !in migrated && id !in hidden && LpLayoutModel.def(id) == null
             }
         for (id in legacyIds) {
             if (id !in panelBuilders) continue
@@ -790,19 +830,53 @@ class PcDockedSessionWindow(
 
     /**
      * The panels the PANELS launcher offers: every migrated panel
-     * (the [buildLegacyStrip] set) that has a builder in this window,
-     * in registry order, bridge extras last. Pure bookkeeping over
-     * [panelBuilders] + the registry — selftest-pinned.
+     * (the [buildLegacyStrip] set) that has a builder in this window
+     * and is allowed by the active [viewerMode], in registry order,
+     * bridge extras last. Pure bookkeeping over [panelBuilders] + the
+     * registry — selftest-pinned.
      */
     fun panelLauncherEntries(): List<String> {
         val migrated = migratedPanelIds()
-        val registryOrder = LpLayoutModel.REGISTRY.map { it.id }.filter { it in migrated }
-        val extras = panelBuilders.keys.filter { it in migrated && LpLayoutModel.def(it) == null }
+        val hidden = viewerModeHiddenPanelIds(viewerMode)
+        val registryOrder = LpLayoutModel.REGISTRY.map { it.id }.filter { it in migrated && it !in hidden }
+        val extras = panelBuilders.keys.filter { it in migrated && it !in hidden && LpLayoutModel.def(it) == null }
         return (registryOrder + extras).filter { it in panelBuilders }
+    }
+
+    /**
+     * Switch the active [viewerMode] live without rebuilding the window
+     * or re-parenting the `world_3d` BASE component. When switching to
+     * Simplified mode, any open hidden panels are closed and their
+     * floating dialogs are hidden (never disposed), so in-progress panel
+     * state in [built] stays intact if the user switches back to Extended.
+     */
+    fun setViewerMode(mode: ViewerMode) {
+        if (viewerMode == mode) return
+        viewerMode = mode
+        val hidden = viewerModeHiddenPanelIds(mode)
+        var next = state
+        if (hidden.isNotEmpty()) {
+            for (id in hidden) {
+                floating[id]?.let { it.visible = false }
+                if (next.panels[id]?.open == true) {
+                    next = LpLayoutModel.closePanel(next, id)
+                }
+            }
+        }
+        if (next != state) {
+            transition(next)
+        } else {
+            syncDialogVisibility()
+            render()
+        }
     }
 
     /** Toggle a launcher panel: open panels close, closed panels raise. */
     fun togglePanelFromLauncher(id: String) {
+        if (id == "chat.im") {
+            showChatMode("chat.im")
+            return
+        }
         val ps = state.panels[id]
         if (ps?.open == true) closePanel(id) else raisePanel(id)
     }
@@ -980,6 +1054,7 @@ class PcDockedSessionWindow(
      *  panels are already visible, legacy-strip panels are selected
      *  in the strip by Main.kt through [legacyStripTabIndex]. */
     fun raisePanel(id: String) {
+        if (id in viewerModeHiddenPanelIds(viewerMode)) return
         val panelState = state.panels[id] ?: return
         if (!panelState.open) openPanel(id)
         // Re-read the state: openPanel() replaced it, so the captured
@@ -1022,7 +1097,8 @@ class PcDockedSessionWindow(
          *  separate from linkpoint-pc.properties on purpose:
          *  AppConfig.save() writes only its known keys and would drop
          *  the layout keys on every save. */
-        val LAYOUT_FILE: File = File(System.getProperty("user.dir"), "linkpoint-layout.properties")
+        val LAYOUT_FILE: File
+            get() = AppDataPaths.file("linkpoint-layout.properties")
 
         /** Load the persisted layout state FOR THE NAMED PACK, or
          *  that pack's defaults when no file (or a corrupt one) exists

@@ -462,6 +462,7 @@ fun cameraPresetNameFromDisplay(display: String): String =
 class CameraPanel(
     private val session: ViewerSession,
     private val onCameraApplied: (CameraState) -> Unit = {},
+    private val onModeSelected: (CameraMode) -> Unit = {},
     private val onStatus: (String) -> Unit,
 ) : JPanel(BorderLayout()) {
     private val presetModel = DefaultListModel<String>()
@@ -569,18 +570,21 @@ class CameraPanel(
             override fun actionPerformed(e: java.awt.event.ActionEvent) = cancelSliderEdits()
         })
 
-        // ---- Mode row: the live mode, read-only (switching is M3) ----
+        // ---- Mode row: live mode readout + Mouselook / Flycam / Orbit switches ----
         val modePane = JPanel(FlowLayout(FlowLayout.LEFT))
         modePane.add(modeLabel)
-        val mouselookButton = locButton("pc.ui.mouselook")
-        mouselookButton.isEnabled = false
-        mouselookButton.locToolTip("pc.ui.mouselook_needs_the_3d_view")
-        val flycamButton = locButton("pc.ui.flycam")
-        flycamButton.isEnabled = false
-        flycamButton.locToolTip("pc.ui.flycam_needs_the_3d_view")
-        val orbitButton = locButton("pc.ui.orbit")
-        orbitButton.isEnabled = false
-        orbitButton.locToolTip("pc.ui.orbit_is_u_66")
+        val mouselookButton = locButton("pc.ui.mouselook").apply {
+            toolTipText = "Switch between Mouselook (first-person) and Third Person"
+            addActionListener { switchMode(CameraMode.Mouselook) }
+        }
+        val flycamButton = locButton("pc.ui.flycam").apply {
+            toolTipText = "Switch between Flycam (free camera) and Third Person"
+            addActionListener { switchMode(CameraMode.Flycam) }
+        }
+        val orbitButton = locButton("pc.ui.orbit").apply {
+            toolTipText = "Switch between Free Orbit and Third Person"
+            addActionListener { switchMode(CameraMode.Orbit) }
+        }
         modePane.add(mouselookButton)
         modePane.add(flycamButton)
         modePane.add(orbitButton)
@@ -654,6 +658,21 @@ class CameraPanel(
         val activeName = runCatching { session.cameraPresetSettings.value.activeName }.getOrNull()
             ?: CameraPresetSettings.DEFAULT.activeName
         modeLabel.text = formatModeRow(state.mode, activeName)
+    }
+
+    /** Refresh the mode label and LEAP readout from the live session camera state (EDT-safe). */
+    fun refreshCameraMode() {
+        refreshReadout()
+    }
+
+    private fun switchMode(requested: CameraMode) {
+        val current = runCatching { session.cameraState.value }.getOrNull()
+            ?: CameraPresetSettings.DEFAULT_STATE
+        val target = if (current.mode == requested) CameraMode.ThirdPerson else requested
+        session.updateCameraState(current.copy(mode = target))
+        onModeSelected(target)
+        refreshReadout()
+        onStatus("Camera mode: ${target.name}")
     }
 
     /**
