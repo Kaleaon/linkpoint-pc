@@ -27,10 +27,40 @@ with download + installer hand-off") per
   trunk's copy shape; a skipped tag never hides a newer release.
 - **Download + install**: the release zip is downloaded with progress,
   refused when the byte count differs from the API-reported size, SHA-256
-  verified, extracted (zip-slip refused), and handed to the hardened
-  `apply-update.bat` (6.0.2: exact-PID wait, xcopy retries, launch
-  failure keeps the app running). Failed states show a plain-language
-  dialog with Retry / Dismiss.
+  verified, extracted with `Path.normalize()` + `startsWith(rootPath)`
+  zip-slip protection and `payloadStateViolations` state-row auditing
+  (refusing any entry that escapes `update-staging/` or touches user
+  state files), and handed to the hardened `apply-update.bat`. Failed
+  states show a plain-language dialog with Retry / Dismiss.
+- **Scoped mirror swap + copy-failure restore** (`Update.kt`):
+  `apply-update.bat` waits on the exact PID, backs up the current
+  shipped files into `update-rollback/`, and swaps `app/` and `runtime/`
+  using `robocopy /MIR` (treating exit codes `>= 8` as errors, up to 5
+  retries) plus explicit verified `copy /Y` calls for `LinkpointPC.exe`,
+  `LinkpointPC.bat`, and `README.txt`. `robocopy /MIR` is never run on
+  the install root directory, so user state files
+  (`linkpoint-pc.properties`, `linkpoint-layout.properties`,
+  `linkpoint-pc.log`, `update-apply.log`, `chat-history-*`) remain
+  untouched. If all 5 swap attempts fail, `:copyfailed` automatically
+  restores `update-rollback/`, clears `linkpoint-pending-update.txt`,
+  logs the recovery to `update-apply.log`, and relaunches the prior
+  version. `rollbackScriptText` uses the same scoped `robocopy /MIR`
+  strategy so stale files added by a failed release do not survive
+  rollback.
+- **Detached startup watchdog + layered recovery**:
+  - After relaunching the new version, `apply-update.bat` captures the
+    relaunched PID via `tasklist` and polls up to 60 seconds for
+    `linkpoint-first-run-<version>.marker`. If the new process exits
+    without writing the marker, the watchdog automatically restores
+    `update-rollback/`, clears `linkpoint-pending-update.txt`, logs the
+    recovery, and relaunches the prior version (never interrupting an
+    already running session).
+  - If `LoginWindow` throws before opening on a later launch while
+    `linkpoint-pending-update.txt` and `update-rollback/` exist,
+    `Main.kt` offers immediate rollback via `rollbackScriptText`.
+  - `LinkpointPC.bat` checks for an unverified pending update with
+    `update-rollback/` on manual launches (or `--rollback`) so users can
+    recover even after a reboot when `LinkpointPC.exe` cannot start.
 - **Inline status line** in the session-window header beside the
   Check for Updates button (Checking… / "You're on the latest version
   — v…" / Failed + click-to-retry), mirroring the trunk's
@@ -39,6 +69,27 @@ with download + installer hand-off") per
 - **No `NeedsInstallPermission` state**: Windows has no per-app install
   grant. The bridge's equivalent is the apply-script launch-failure
   path, which already keeps the app running with an error dialog.
+
+## Windows verification checklist
+
+1. **Copy-failure recovery**: hold a file lock on `app/linkpoint-pc.jar`
+   during `apply-update.bat`; verify 5 retry attempts in
+   `update-apply.log`, automatic restore from `update-rollback/`,
+   removal of `linkpoint-pending-update.txt`, and relaunch of the prior
+   version.
+2. **Pre-login crash watchdog**: stage a build that exits before
+   `LoginWindow.show()` writes `linkpoint-first-run-<version>.marker`;
+   verify `apply-update.bat` restores `update-rollback/` and relaunches
+   the prior version within 65 seconds.
+3. **Post-reboot / `LoginWindow` crash recovery**: trigger an exception
+   in `LoginWindow` while `linkpoint-pending-update.txt` and
+   `update-rollback/` exist and verify the rollback prompt in `Main.kt`;
+   also run `LinkpointPC.bat` manually and confirm the pre-launch
+   recovery prompt restores the prior version.
+4. **User state preservation**: hash `linkpoint-pc.properties`,
+   `linkpoint-layout.properties`, `linkpoint-pc.log`, and
+   `chat-history-*` before and after swap, failed swap, and rollback to
+   confirm byte-for-byte preservation.
 
 ## What is NOT ported (decisions, not oversights)
 
@@ -55,19 +106,21 @@ with download + installer hand-off") per
 
 ## Honest limits
 
-- No live update leg: downloading + installing a real release is
-  Joe-gated (it closes the app, swaps files, relaunches — never run
-  unattended here). The c76 vectors are pure parse/compare/state
-  checks; the download/verify/apply path is verified only to the
-  point the scratch build + selftest can reach.
-- No MSVC/WinUI compile — UNVERIFIED-ON-WINDOWS until Joe runs it.
-  The WinUI 3 shell re-expresses the same surface (same states, same
-  6 h throttle, same skip-tag rule, same per-platform releases URL);
-  the bridge's `apply-update.bat` constants (PID wait, copy retries,
-  update-apply.log receipt) are the behavioural pin the WinUI path
-  must match. The MSIX-vs-portable-zip packaging question is Joe's
-  call (D0.1) — this landing does not decide it, and the release
-  artifact remains the portable zip.
+- Local staging & rollback swaps (`apply-update.bat` and `rollback-update.bat`,
+  including PID wait, `robocopy` backup into `update-rollback/`, `xcopy` swap,
+  `linkpoint-pending-update.txt`, `linkpoint-pc.properties` preservation, and restore)
+  are verified on `windows-latest` in `.github/workflows/ci.yml` via
+  `tools/verify-windows-bridge.ps1`. End-to-end downloads of a live GitHub
+  Release zip remain operator-verified on a real PC.
+- WinUI 3 policy headers compile on `windows-latest` in
+  `.github/workflows/winui-ci.yml`, while the full WinUI 3 runtime shell
+  remains unshipped pending the parity gates in
+  `docs/WINUI-TRANSITION-CONTRACT.md`. The WinUI 3 shell re-expresses the
+  same updater surface (same states, same 6 h throttle, same skip-tag rule,
+  same per-platform releases URL); the bridge's `apply-update.bat` constants
+  (PID wait, copy retries, `update-apply.log` receipt) are the behavioural pin
+  the WinUI path must match. The release artifacts remain the signed per-user
+  installer `.exe` and portable `.zip`.
 - If the apply script fails on Joe's machine, the only record is the
   local `update-apply.log` — nothing comes back to Tinker (the
   bug-reporting core could carry it; follow-up, not this landing).

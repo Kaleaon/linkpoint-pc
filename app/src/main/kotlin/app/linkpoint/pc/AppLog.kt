@@ -2,10 +2,9 @@ package app.linkpoint.pc
 
 import app.linkpoint.core.diagnostics.LpLog
 import java.io.File
-import java.io.PrintWriter
-import java.io.StringWriter
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 /**
  * Crash evidence for the bridge app (Milestone 5.1 hardening).
@@ -35,11 +34,19 @@ import java.util.Date
  * become an app problem.
  */
 object AppLog {
-    /** The log file. Tests point this at a temp file; the app uses the default. */
     @Volatile
-    var file: File = File(System.getProperty("user.dir") ?: ".", "linkpoint-pc.log")
+    private var customFile: File? = null
+
+    /** The log file. Tests point this at a temp file; the app uses [AppDataPaths]. */
+    var file: File
+        get() = customFile ?: AppDataPaths.file("linkpoint-pc.log")
+        set(value) {
+            customFile = if (value == AppDataPaths.file("linkpoint-pc.log")) null else value
+        }
 
     private val lock = Any()
+    private val stampFormatter: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault())
 
     /**
      * Rotate once the log passes this size, keeping the previous file as
@@ -86,13 +93,11 @@ object AppLog {
 
     private fun write(level: String, message: String, error: Throwable?) {
         runCatching {
-            val stamp = synchronized(lock) { SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(Date()) }
+            val stamp = stampFormatter.format(Instant.now())
             val text = buildString {
                 append(stamp).append(" [").append(level).append("] ").append(message).append('\n')
                 if (error != null) {
-                    val sw = StringWriter()
-                    error.printStackTrace(PrintWriter(sw))
-                    append(sw.toString())
+                    append(error.stackTraceToString())
                     if (!endsWith("\n")) append('\n')
                 }
             }

@@ -1,8 +1,9 @@
 package app.linkpoint.pc
 
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
@@ -32,7 +33,7 @@ import java.util.Locale
  *   (:67–117) — the vectors this file's selftest mirrors.
  *
  * This file is the pure half only (no Swing, no AppConfig, no base
- * import — java.io + java.text + java.util only) so it compiles
+ * import — java.io + java.time + java.util only) so it compiles
  * standalone with kotlinc, like PcAo.kt / PcTouchJoystick.kt.
  * PcChatLogHost.kt owns the session feed; PcChatLogPanel.kt owns the
  * Swing UI.
@@ -54,7 +55,7 @@ import java.util.Locale
  *   (PcChatLogHost), sanitized here by [sanitizeKey] exactly as
  *   Android's Prefs does for `ao_profile_<safeKey>`.
  * - Timestamps render in the JVM default time zone on both sides
- *   (Android's SimpleDateFormat + this file's) — a transcript
+ *   (Android's SimpleDateFormat + this file's DateTimeFormatter) — a transcript
  *   exported on one machine reads with that machine's zone, as on
  *   Android. The stored epoch millis are zone-free.
  * - The WinUI 3 shell owns its own logs UI geometry; the bridge
@@ -131,35 +132,21 @@ class PcChatLogStore(
         const val MAX_LOG_BYTES = 4L * 1024L * 1024L
         const val MAX_RETAINED_LINES = 8_000
 
+        private val LOG_TIME_FORMATTER: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.US).withZone(ZoneId.systemDefault())
+
         fun sanitizeKey(raw: String): String =
             raw.trim().lowercase(Locale.US).replace(Regex("[^a-z0-9._-]"), "_").ifBlank { "default" }
 
-        private fun esc(s: String): String =
-            s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "")
-
-        private fun unesc(s: String): String {
-            val sb = StringBuilder(s.length)
-            var i = 0
-            while (i < s.length) {
-                val ch = s[i]
-                if (ch == '\\' && i + 1 < s.length) {
-                    when (s[i + 1]) {
-                        '\\' -> sb.append('\\')
-                        't' -> sb.append('\t')
-                        'n' -> sb.append('\n')
-                        else -> sb.append(s[i + 1])
-                    }
-                    i += 2
-                } else {
-                    sb.append(ch)
-                    i++
-                }
-            }
-            return sb.toString()
-        }
+        private val wire = PcDelimitedEscape(
+            delimiter = '\t',
+            delimiterEscape = 't',
+            escapeNewline = true,
+            stripCarriageReturn = true,
+        )
 
         fun encodeRecord(r: PcChatLogRecord): String =
-            "${r.timestampMs}\t${esc(r.channelKey)}\t${esc(r.channelLabel)}\t${esc(r.senderName)}\t${if (r.outgoing) "1" else "0"}\t${esc(r.message)}"
+            "${r.timestampMs}\t${wire.escape(r.channelKey)}\t${wire.escape(r.channelLabel)}\t${wire.escape(r.senderName)}\t${if (r.outgoing) "1" else "0"}\t${wire.escape(r.message)}"
 
         fun decodeRecord(line: String): PcChatLogRecord? {
             if (line.isBlank()) return null
@@ -168,11 +155,11 @@ class PcChatLogStore(
             val ts = parts[0].toLongOrNull() ?: return null
             return PcChatLogRecord(
                 timestampMs = ts,
-                channelKey = unesc(parts[1]),
-                channelLabel = unesc(parts[2]),
-                senderName = unesc(parts[3]),
+                channelKey = wire.unescape(parts[1]),
+                channelLabel = wire.unescape(parts[2]),
+                senderName = wire.unescape(parts[3]),
                 outgoing = parts[4] == "1",
-                message = unesc(parts[5]),
+                message = wire.unescape(parts[5]),
             )
         }
 
@@ -206,8 +193,8 @@ class PcChatLogStore(
         }
 
         /** One rendered transcript line — the export's per-record shape, shared with the panel. */
-        fun formatLogLine(r: PcChatLogRecord, fmt: SimpleDateFormat): String {
-            val ts = fmt.format(Date(r.timestampMs))
+        fun formatLogLine(r: PcChatLogRecord, fmt: DateTimeFormatter = LOG_TIME_FORMATTER): String {
+            val ts = fmt.format(Instant.ofEpochMilli(r.timestampMs))
             val dir = if (r.outgoing) "You" else r.senderName.ifBlank { "Unknown" }
             return "[$ts] [${r.channelLabel}] $dir: ${r.message}"
         }
@@ -217,15 +204,12 @@ class PcChatLogStore(
             records: List<PcChatLogRecord>,
             accountLabel: String,
             channelLabel: String = "All Channels",
-        ): String {
-            val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
-            return buildString {
-                appendLine("# Linkpoint Chat Log — $accountLabel ($channelLabel)")
-                appendLine("# Entries: ${records.size}")
-                appendLine()
-                for (r in records) {
-                    appendLine(formatLogLine(r, fmt))
-                }
+        ): String = buildString {
+            appendLine("# Linkpoint Chat Log — $accountLabel ($channelLabel)")
+            appendLine("# Entries: ${records.size}")
+            appendLine()
+            for (r in records) {
+                appendLine(formatLogLine(r))
             }
         }
     }

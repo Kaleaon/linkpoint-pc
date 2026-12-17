@@ -32,8 +32,6 @@ import javax.swing.JTextField
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
 import javax.swing.Timer
-import javax.swing.event.DocumentEvent
-import javax.swing.event.DocumentListener
 
 /**
  * Bridge-app U-65 piece (mirror cycle 30): the Omnifilter editor
@@ -175,19 +173,12 @@ class OmnifilterEditorDialog(
 
         // Field listeners write through to the in-memory document on
         // every change (spec §2.2) — no per-field SAVE button.
-        fun watch(field: JTextField, apply: () -> Unit) {
-            field.document.addDocumentListener(object : DocumentListener {
-                override fun insertUpdate(e: DocumentEvent) = apply()
-                override fun removeUpdate(e: DocumentEvent) = apply()
-                override fun changedUpdate(e: DocumentEvent) = apply()
-            })
-        }
-        watch(nameField) { applyEditorToRule() }
-        watch(senderField) { applyEditorToRule() }
-        watch(contentField) { applyEditorToRule() }
-        watch(regionField) { applyEditorToRule() }
-        watch(ownerField) { applyEditorToRule() }
-        watch(actionValueField) { applyEditorToRule() }
+        nameField.onDocumentChange { applyEditorToRule() }
+        senderField.onDocumentChange { applyEditorToRule() }
+        contentField.onDocumentChange { applyEditorToRule() }
+        regionField.onDocumentChange { applyEditorToRule() }
+        ownerField.onDocumentChange { applyEditorToRule() }
+        actionValueField.onDocumentChange { applyEditorToRule() }
         enabledBox.addActionListener { applyEditorToRule() }
         senderMatchCombo.addActionListener { applyEditorToRule() }
         senderAaBox.addActionListener { applyEditorToRule() }

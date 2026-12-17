@@ -81,6 +81,7 @@
 // no MSVC/WinUI compile has run.
 #pragma once
 
+#include "AsciiStringUtils.h"
 #include "SafeListRowPolicy.h"
 
 #include <cmath>
@@ -220,13 +221,6 @@ inline ActionPlacement placementForActionCount(int actionCount,
 inline const char* emDash() { return "\xE2\x80\x94"; }
 inline const char* middleDot() { return "\xC2\xB7"; }
 
-inline bool isBlank(const std::string& s) {
-    for (char c : s) {
-        if (c != ' ' && c != '\t' && c != '\n' && c != '\r') return false;
-    }
-    return true;
-}
-
 // Chat IM headline: name, with " · Blocked" appended when blocked.
 inline std::string chatImHeadline(const std::string& name, bool blocked) {
     if (!blocked) return name;
@@ -240,7 +234,7 @@ inline bool chatImTrailingPresent(bool hasOther, bool otherIsSelf) {
 
 // Group headline: blank name renders as an em dash.
 inline std::string chatGroupHeadline(const std::string& name) {
-    return isBlank(name) ? std::string(emDash()) : name;
+    return ascii::isBlank(name) ? std::string(emDash()) : name;
 }
 
 // Group badge row exists only when there is a badge to show;
@@ -273,8 +267,8 @@ inline double radarContainerAlpha(bool isSelected) {
 inline std::string contactsSupporting(const std::string& note,
                                       const std::string& joinedLinkLabels) {
     std::string out;
-    if (!isBlank(note)) out = note;
-    if (!isBlank(joinedLinkLabels)) {
+    if (!ascii::isBlank(note)) out = note;
+    if (!ascii::isBlank(joinedLinkLabels)) {
         if (!out.empty()) out += std::string(" ") + middleDot() + " ";
         out += joinedLinkLabels;
     }
@@ -286,7 +280,7 @@ inline std::string contactsSupporting(const std::string& note,
 inline std::string objectsActionLabel(
     const std::optional<std::string>& customName,
     const std::string& fallback) {
-    if (customName.has_value() && !isBlank(*customName)) return *customName;
+    if (customName.has_value() && !ascii::isBlank(*customName)) return *customName;
     return fallback;
 }
 
