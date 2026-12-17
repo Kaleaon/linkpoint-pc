@@ -7,12 +7,15 @@ import app.linkpoint.core.scene.PCode
 import app.linkpoint.core.scene.SimObject
 import java.awt.BorderLayout
 import java.awt.FlowLayout
+import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JLabel
 import javax.swing.JPanel
+import javax.swing.JProgressBar
 import javax.swing.JScrollPane
 import javax.swing.JTextArea
 import javax.swing.JTextField
+import javax.swing.SwingUtilities
 
 /**
  * O4 new-code panels (modernization pass 3, 2026-12-04): the eight
@@ -190,42 +193,166 @@ class PcInfoPanel(
 }
 
 /**
- * Teleport panel (1040): a destination field + Teleport / Home
- * buttons over the session's real teleport calls. Progress and
- * failure arrive as session notices in chat/status, as elsewhere in
- * the bridge — the panel invents no progress state of its own.
+ * Honest asset streaming diagnostics rows (U-69, AssetStreaming.kt):
+ * renders [StreamingSnapshot] counts/bytes/budget/top-waiting and
+ * [StreamingCapabilities.m2] status rows. Displays dashes ("—") before
+ * live data arrives and never fabricates rates or ETAs.
+ */
+fun streamingDiagnosticsLines(
+    snapshot: StreamingSnapshot,
+    capabilities: StreamingCapabilities = StreamingCapabilities.m2(),
+): List<String> {
+    val lines = mutableListOf(
+        "$STREAMING_CARD_TAG $STREAMING_CARD_TITLE",
+    )
+    snapshot.gateLine()?.let { lines += "  Gate: $it" }
+    val suppressed = snapshot.noAssetFetch
+    lines += "  Pending textures: ${if (suppressed) "—" else snapshot.displayCount(snapshot.texturesPending)}"
+    lines += "  Pending meshes: ${if (suppressed) "—" else snapshot.displayCount(snapshot.meshesPending)}"
+    lines += "  Pending materials: ${if (suppressed) "—" else snapshot.displayCount(snapshot.materialsPending)}"
+    lines += "  Pending sculpts: ${if (suppressed) "—" else snapshot.displayCount(snapshot.sculptsPending)}"
+    lines += "  Session bytes downloaded: ${snapshot.displayBytes()}"
+    lines += "  Top waiting: ${snapshot.displayTopWaiting()}"
+    lines += "  Frame budget (ms): ${snapshot.displayBudgetMs()} — $STREAMING_BUDGET_NOT_CONNECTED_LINE"
+    lines += "  On-demand in flight: ${snapshot.displayCount(snapshot.onDemandInFlight)} / cap ${snapshot.onDemandCap}"
+    lines += "  Note: $STREAMING_ON_DEMAND_HONEST_LIMIT"
+    lines += "  Capabilities: ${streamingCapabilitiesJson(capabilities)}"
+    return lines
+}
+
+/**
+ * Teleport panel (1040): parses user inputs via [TeleportPanel.slurlTeleportTarget],
+ * tracks epoch-guarded progress through [TeleportSessionTracker] and
+ * [TeleportPanel.Controller], and displays phase label, percent progress,
+ * elapsed time, error text, and guarded Retry / Cancel / Dismiss controls.
  */
 class PcTeleportPanel(
-    currentRegion: () -> String,
-    private val onTeleport: (String) -> Unit,
-    private val onTeleportHome: () -> Unit,
+    private val currentRegion: () -> String,
+    private val tracker: TeleportSessionTracker,
+    private val controller: TeleportPanel.Controller,
+    private val onStartTarget: (TeleportPanel.SlurlTeleportTarget, Long) -> Unit,
+    private val onStartHome: (Long) -> Unit,
+    private val clock: () -> Long = { System.currentTimeMillis() },
 ) : JPanel(BorderLayout()) {
     private val regionField = JTextField(24)
-    private val status = JLabel("")
+    private val destinationLabel = JLabel("")
+    private val phaseLabel = locLabel("pc.ui.idle")
+    private val progressBar = JProgressBar(0, 100).apply {
+        isStringPainted = true
+        value = 0
+        string = ""
+        isVisible = false
+    }
+    private val statusLabel = JLabel("")
+    private val elapsedLabel = JLabel("")
+    private val errorLabel = JLabel("")
+    private val retryButton = locButton("pc.ui.retry").apply { isEnabled = false }
+    private val cancelButton = locButton("pc.ui.cancel").apply { isEnabled = false }
+    private val dismissButton = locButton("pc.ui.dismiss").apply { isEnabled = false }
 
     init {
         val form = JPanel(FlowLayout(FlowLayout.LEFT))
-        form.add(locLabel("pc.ui.region"))
+        form.add(locLabel("pc.ui.region_slurl"))
         form.add(regionField)
         val go = locButton("pc.ui.teleport")
-        go.addActionListener {
-            val dest = regionField.text.trim()
-            if (dest.isEmpty()) {
-                status.text = pcStr("pc.ui.type_a_region_name_first")
-            } else {
-                status.text = pcFmt("pc.tpl.teleporting_to", dest)
-                onTeleport(dest)
-            }
-        }
+        go.addActionListener { submitDestination() }
         form.add(go)
         val home = locButton("pc.ui.teleport_home")
-        home.addActionListener {
-            status.text = pcStr("pc.ui.teleporting_home")
-            onTeleportHome()
-        }
+        home.addActionListener { submitHome() }
         form.add(home)
         add(form, BorderLayout.NORTH)
-        status.text = "Current region: ${currentRegion().ifBlank { "not connected" }}"
-        add(status, BorderLayout.CENTER)
+
+        val progressPanel = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            add(destinationLabel)
+            add(phaseLabel)
+            add(progressBar)
+            add(statusLabel)
+            add(elapsedLabel)
+            add(errorLabel)
+        }
+        add(progressPanel, BorderLayout.CENTER)
+
+        val actions = JPanel(FlowLayout(FlowLayout.LEFT))
+        retryButton.addActionListener {
+            controller.retry()
+            refreshView()
+        }
+        cancelButton.addActionListener {
+            controller.cancel()
+            refreshView()
+        }
+        dismissButton.addActionListener {
+            controller.dismiss()
+            refreshView()
+        }
+        actions.add(retryButton)
+        actions.add(cancelButton)
+        actions.add(dismissButton)
+        add(actions, BorderLayout.SOUTH)
+
+        refreshView()
+    }
+
+    /** Parse the destination field via [TeleportPanel.slurlTeleportTarget] and start an epoch-guarded attempt. */
+    fun submitDestination(rawInput: String = regionField.text): Boolean {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) {
+            errorLabel.text = "Type a region name or SLurl first."
+            return false
+        }
+        val target = TeleportPanel.slurlTeleportTarget(trimmed)
+        if (target == null) {
+            errorLabel.text = "Invalid region or SLurl: \"$trimmed\""
+            return false
+        }
+        errorLabel.text = ""
+        val attemptId = tracker.beginLookup(target.toRestartString())
+        refreshView()
+        onStartTarget(target, attemptId)
+        return true
+    }
+
+    /** Start an epoch-guarded Teleport Home attempt. */
+    fun submitHome() {
+        errorLabel.text = ""
+        val attemptId = tracker.beginLookup("Home")
+        refreshView()
+        onStartHome(attemptId)
+    }
+
+    /** Refresh UI controls from [TeleportPanel.Controller.view] on the Swing EDT. */
+    fun refreshView() {
+        val update = Runnable {
+            val view = controller.view(clock())
+            if (view == null) {
+                destinationLabel.text = "Current region: ${currentRegion().ifBlank { "not connected" }}"
+                phaseLabel.text = "No teleport in progress"
+                progressBar.isVisible = false
+                progressBar.value = 0
+                progressBar.string = ""
+                statusLabel.text = ""
+                elapsedLabel.text = ""
+                retryButton.isEnabled = false
+                retryButton.toolTipText = null
+                cancelButton.isEnabled = false
+                dismissButton.isEnabled = false
+            } else {
+                destinationLabel.text = "Destination: ${view.destinationText}"
+                val attemptSuffix = view.attemptText?.let { " ($it)" } ?: ""
+                phaseLabel.text = "${view.phaseLabel}$attemptSuffix"
+                progressBar.isVisible = true
+                progressBar.value = view.stepPercent
+                progressBar.string = "${view.stepPercent}%"
+                statusLabel.text = view.statusText
+                elapsedLabel.text = "Elapsed: ${view.elapsedText}"
+                errorLabel.text = view.errorText?.let { "Error: $it" } ?: ""
+                retryButton.isEnabled = view.retryEnabled
+                retryButton.toolTipText = view.retryUnavailableReason
+                cancelButton.isEnabled = view.cancelEnabled
+                dismissButton.isEnabled = view.dismissEnabled
+            }
+        }
+        if (SwingUtilities.isEventDispatchThread()) update.run() else SwingUtilities.invokeLater(update)
     }
 }

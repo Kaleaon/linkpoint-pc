@@ -860,6 +860,11 @@ object PcStringsCatalog {
         "pc.ui.unmute" to "Unmute",
         "pc.ui.offer_tp" to "Offer TP",
         "pc.ui.request_tp" to "Request TP",
+        "pc.ui.advanced_options_collapsed" to "▸ Advanced options",
+        "pc.ui.advanced_options_expanded" to "▾ Advanced options",
+        "pc.ui.idle" to "Idle",
+        "pc.ui.region_slurl" to "Region / SLurl:",
+        "pc.ui.snap" to "Snap",
     )
 
     val FR: Map<String, String> = mapOf(
@@ -1710,6 +1715,11 @@ object PcStringsCatalog {
         "pc.ui.unmute" to "Réactiver le son",
         "pc.ui.offer_tp" to "Proposer un TP",
         "pc.ui.request_tp" to "Demander un TP",
+        "pc.ui.advanced_options_collapsed" to "▸ Options avancées",
+        "pc.ui.advanced_options_expanded" to "▾ Options avancées",
+        "pc.ui.idle" to "Inactif",
+        "pc.ui.region_slurl" to "Région / SLurl :",
+        "pc.ui.snap" to "Cadrer",
     )
 
     val JA: Map<String, String> = mapOf(
@@ -2560,6 +2570,11 @@ object PcStringsCatalog {
         "pc.ui.unmute" to "ミュート解除",
         "pc.ui.offer_tp" to "TP を提案",
         "pc.ui.request_tp" to "TP をリクエスト",
+        "pc.ui.advanced_options_collapsed" to "▸ 詳細オプション",
+        "pc.ui.advanced_options_expanded" to "▾ 詳細オプション",
+        "pc.ui.idle" to "待機中",
+        "pc.ui.region_slurl" to "リージョン / SLurl:",
+        "pc.ui.snap" to "スナップ",
     )
 
     val ALL_KEYS: Set<String> get() = EN.keys

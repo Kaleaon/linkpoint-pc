@@ -1,5 +1,6 @@
 package app.linkpoint.pc
 
+import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.image.TextureFetcher
 import app.linkpoint.core.net.Http
@@ -14,13 +15,19 @@ import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
+import java.util.UUID
 import javax.swing.BorderFactory
 import javax.swing.JButton
+import javax.swing.JCheckBoxMenuItem
+import javax.swing.JComboBox
 import javax.swing.JLabel
 import javax.swing.JMenuItem
 import javax.swing.JPanel
 import javax.swing.JPopupMenu
 import javax.swing.SwingUtilities
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.sqrt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.lwjgl.opengl.GL
@@ -124,6 +131,34 @@ class View3DPanel(
     private val lodDebugLabel = JLabel().apply { isVisible = false }
     @Volatile private var showLodDebug = false
     private var lastLodPollMs = 0L
+    // Compact render-stats HUD (PcRenderStatsHud.kt): visible only when
+    // resolvePcRenderStatsOverlay(perfMonitorVisible, showRenderStats) == COMPACT_STRIP.
+    private val renderStatsStripLabel = JLabel("").apply {
+        name = PC_WORLD_RENDER_STATS_OVERLAY_ID
+        isVisible = false
+    }
+    @Volatile private var showRenderStats: Boolean = PC_SHOW_RENDER_STATS_DEFAULT
+    @Volatile private var perfMonitorVisible: Boolean = false
+    var onToggleRenderStats: (() -> Unit)? = null
+
+    // Camera rig coupling (PcCameraRigCoupling.kt): mode, locked yaw offset,
+    // and avatar heading dispatch tracking.
+    @Volatile var cameraMode: PcCameraMode = PcCameraMode.ORBIT
+        private set
+    @Volatile private var lockedYawOffset: Float = 0f
+    private var lastDispatchedAvatarYaw: Float = 0f
+    private var cameraTurnPulseActive: Boolean = false
+    private var lastCameraMoveDispatchMs: Long = 0L
+    private val cameraModeButton = JButton("Cam: ${PcCameraMode.ORBIT.label}")
+    private val cameraPresetCombo = JComboBox(PcCameraSnapPreset.entries.map { it.label }.toTypedArray())
+    private val cameraPresetApplyButton = locButton("pc.ui.snap")
+
+    // Predictive texture preloader (PcPredictiveTexturePreloader.kt): runs
+    // throttled in the render loop and updates telemetry (disabled-safe).
+    private val texturePreloader = PcPredictiveTexturePreloader()
+    private val preloadedTextureIds = java.util.Collections.synchronizedSet(HashSet<Uuid>())
+    private val decodedPreloadedIds = java.util.Collections.synchronizedSet(HashSet<Uuid>())
+
     private val followButton = locButton("pc.ui.go_to_my_avatar")
     private val resetButton = locButton("pc.ui.reset_view")
 
@@ -329,6 +364,9 @@ class View3DPanel(
         isVisible = false
     }
     private val camStrip = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+        add(cameraModeButton)
+        add(cameraPresetCombo)
+        add(cameraPresetApplyButton)
         add(zoomOutButton)
         add(zoomInButton)
         add(hoverChipButton)
@@ -529,6 +567,11 @@ class View3DPanel(
         // second north row, hidden until the Cam toggle expands it.
         zoomOutButton.addActionListener { camera.distance = PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = false) }
         zoomInButton.addActionListener { camera.distance = PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = true) }
+        cameraModeButton.addActionListener { cycleCameraMode() }
+        cameraPresetApplyButton.addActionListener {
+            val idx = cameraPresetCombo.selectedIndex.coerceIn(0, PcCameraSnapPreset.entries.lastIndex)
+            applyCameraSnapPreset(PcCameraSnapPreset.entries[idx])
+        }
         hudScaleDownButton.addActionListener { stepHudScale(up = false) }
         hudScaleUpButton.addActionListener { stepHudScale(up = true) }
         val northBox = JPanel().apply {
@@ -540,14 +583,12 @@ class View3DPanel(
         add(canvas, BorderLayout.CENTER)
         val southStrip = JPanel(BorderLayout())
         southStrip.add(lodDebugLabel, BorderLayout.NORTH)
+        southStrip.add(renderStatsStripLabel, BorderLayout.CENTER)
         southStrip.add(statusLabel, BorderLayout.SOUTH)
         add(southStrip, BorderLayout.SOUTH)
 
         followButton.addActionListener { centreOnAvatar() }
-        resetButton.addActionListener {
-            camera.yaw = 0f; camera.pitch = 0.45f; camera.distance = 35f
-            centreOnAvatar()
-        }
+        resetButton.addActionListener { resetCameraRig() }
         installInput()
     }
 
@@ -645,7 +686,240 @@ class View3DPanel(
             }
             menu.add(item)
         }
+        menu.addSeparator()
+        val statsItem = JCheckBoxMenuItem(PC_WORLD_STATS_TOGGLE_CHIP_LABEL, showRenderStats).apply {
+            name = PC_WORLD_STATS_TOGGLE_CHIP_ID
+            addActionListener { onToggleRenderStats?.invoke() }
+        }
+        menu.add(statsItem)
         menu.show(toolsChipButton, 0, toolsChipButton.height)
+    }
+
+    /** Apply render-stats overlay visibility via [resolvePcRenderStatsOverlay], EDT-safe. */
+    fun applyRenderStatsOverlay(show: Boolean, perfMonitor: Boolean = perfMonitorVisible) {
+        showRenderStats = show
+        perfMonitorVisible = perfMonitor
+        val overlay = resolvePcRenderStatsOverlay(perfMonitorVisible, showRenderStats)
+        val visible = overlay == PcRenderStatsOverlay.COMPACT_STRIP
+        SwingUtilities.invokeLater {
+            renderStatsStripLabel.isVisible = visible
+            if (visible && renderStatsStripLabel.text.isEmpty()) {
+                renderStatsStripLabel.text = "Render stats: waiting for frame…"
+            }
+            renderStatsStripLabel.parent?.revalidate()
+        }
+    }
+
+    /** Enable or disable predictive texture preloading (disabled-safe). */
+    fun setPredictivePreloadEnabled(enabled: Boolean) {
+        texturePreloader.enabled = enabled
+    }
+
+    /** Cycle camera mode via [pcCameraNextMode], updating the UI on the Swing EDT. */
+    fun cycleCameraMode(): PcCameraMode {
+        cameraMode = pcCameraNextMode(cameraMode)
+        lockedYawOffset = 0f
+        val label = "Cam: ${cameraMode.label}"
+        SwingUtilities.invokeLater { cameraModeButton.text = label }
+        return cameraMode
+    }
+
+    /** Apply a deterministic snap preset via [resolvePcCameraSnapPreset]. */
+    fun applyCameraSnapPreset(preset: PcCameraSnapPreset): PcCameraSnapState {
+        val snap = resolvePcCameraSnapPreset(preset, session.bodyYawRadians)
+        applyCameraSnapState(snap)
+        return snap
+    }
+
+    /** Reset camera rig to default follow view via [resolvePcCameraReset]. */
+    fun resetCameraRig(): PcCameraSnapState {
+        val snap = resolvePcCameraReset(session.bodyYawRadians)
+        applyCameraSnapState(snap)
+        centreOnAvatar()
+        return snap
+    }
+
+    private fun applyCameraSnapState(snap: PcCameraSnapState) {
+        cameraMode = snap.mode
+        camera.yaw = snap.yaw
+        camera.pitch = snap.pitch
+        camera.distance = snap.distanceMeters
+        lockedYawOffset = snap.lockedYawOffset
+        val label = "Cam: ${cameraMode.label}"
+        SwingUtilities.invokeLater { cameraModeButton.text = label }
+        syncCoupledAvatarHeading(hasMovementInput = false, explicitTurn = 0, stateChanged = true)
+    }
+
+    /** Route a viewport drag delta through [resolvePcCameraMouseDrag] and avatar heading coupling. */
+    fun applyCameraDrag(dx: Int, dy: Int, forcePan: Boolean = false) {
+        val dragMode = if (forcePan) PcCameraMode.FREE_PAN else cameraMode
+        when (val step = resolvePcCameraMouseDrag(dragMode, camera.distance, dx.toFloat(), dy.toFloat())) {
+            PcCameraDragStep.None -> return
+            is PcCameraDragStep.Pan -> camera.move(step.deltaUp, step.deltaRight, 0f)
+            is PcCameraDragStep.Orbit -> {
+                camera.yaw = pcCameraWrapAngle(camera.yaw + step.deltaYaw)
+                camera.pitch = pcCameraClampPitch(cameraMode, camera.pitch + step.deltaPitch)
+                syncCoupledAvatarHeading(hasMovementInput = false, explicitTurn = 0, stateChanged = false)
+            }
+        }
+    }
+
+    private fun syncCoupledAvatarHeading(
+        hasMovementInput: Boolean,
+        explicitTurn: Int,
+        stateChanged: Boolean,
+    ) {
+        val now = System.currentTimeMillis()
+        val desiredYaw = pcCameraAvatarHeading(
+            mode = cameraMode,
+            cameraYaw = camera.yaw,
+            lockedYawOffset = lockedYawOffset,
+            currentAvatarYaw = session.bodyYawRadians,
+        )
+        val step = resolvePcCameraMovementStep(
+            mode = cameraMode,
+            cameraYaw = camera.yaw,
+            lockedYawOffset = lockedYawOffset,
+            currentAvatarYaw = desiredYaw,
+            lastDispatchedAvatarYaw = lastDispatchedAvatarYaw,
+            hasMovementInput = hasMovementInput,
+            explicitTurn = explicitTurn,
+            stateChanged = stateChanged,
+            moveRefreshDue = (now - lastCameraMoveDispatchMs) >= 100L,
+            autoPilotIdle = true,
+            cameraTurnPulseActive = cameraTurnPulseActive,
+        )
+        if (step.shouldDispatch) {
+            lastDispatchedAvatarYaw = step.avatarYaw
+            cameraTurnPulseActive = step.effectiveTurn != 0
+            lastCameraMoveDispatchMs = now
+            session.setMovement(
+                forward = 0,
+                strafe = 0,
+                up = 0,
+                yaw = step.avatarYaw,
+                fly = false,
+                fast = false,
+            )
+        }
+    }
+
+    /** Run one throttled predictive texture preload pass from the render loop. */
+    private fun tickPredictivePreloader(nowMs: Long) {
+        val fovDeg = Math.toDegrees(renderer.fovRadians.toDouble()).toFloat().coerceIn(20f, 120f)
+        val pose = PcCameraPose(
+            eye = camera.eye(),
+            center = camera.target,
+            fovYDegrees = fovDeg,
+        )
+        val aspect = canvas.width.coerceAtLeast(1).toFloat() / canvas.height.coerceAtLeast(1).toFloat()
+        texturePreloader.tick(
+            pose = pose,
+            aspect = aspect,
+            viewportFovDegrees = fovDeg,
+            drawDistanceMeters = renderer.drawDistance.toFloat(),
+            nowMs = nowMs,
+            isTextureAlreadyReadyOrQueued = { id ->
+                val u = Uuid.fromString(id.toString())
+                textureFetcher.peek(u) != null || preloadedTextureIds.contains(u)
+            },
+            requestMip = { id, _ ->
+                val u = Uuid.fromString(id.toString())
+                val queued = textureFetcher.request(u)
+                if (queued) preloadedTextureIds.add(u)
+                queued
+            },
+            decodedMipsCount = {
+                val snapshotIds = synchronized(preloadedTextureIds) { preloadedTextureIds.toList() }
+                for (u in snapshotIds) {
+                    if (textureFetcher.peek(u) != null) decodedPreloadedIds.add(u)
+                }
+                decodedPreloadedIds.size.toLong()
+            },
+            plan = { input -> planPredictivePreloads(input) },
+        )
+    }
+
+    private fun planPredictivePreloads(
+        input: PcPredictiveTexturePreloader.PlanInput,
+    ): Pair<Int, List<PcPredictiveTextureRequest>> {
+        val innerFrustum = PcFrustumCuller.fromCamera(
+            pose = input.pose,
+            aspect = input.aspect,
+            far = input.drawDistanceMeters,
+        )
+        val outerFar = min(
+            input.drawDistanceMeters * PcPredictiveTexturePreloader.OUTER_RANGE_MULTIPLIER,
+            input.drawDistanceMeters + PcPredictiveTexturePreloader.OUTER_RANGE_EXTRA_METERS,
+        )
+        val outerFov = (input.viewportFovDegrees + PcPredictiveTexturePreloader.OUTER_FOV_MARGIN_DEGREES).coerceAtMost(142f)
+        val outerFrustum = PcFrustumCuller.fromCamera(
+            pose = input.pose.copy(fovYDegrees = outerFov),
+            aspect = input.aspect,
+            far = outerFar,
+        )
+        val haloRadius = if (input.batterySaver) {
+            PcPredictiveTexturePreloader.BATTERY_SAVER_NEAR_HALO_METERS
+        } else {
+            PcPredictiveTexturePreloader.NEAR_HALO_RADIUS_METERS
+        }
+        val bestByTexture = HashMap<UUID, PcPredictiveTextureRequest>()
+        var outerCount = 0
+        for (obj in session.scene.snapshot()) {
+            val wt = session.scene.worldTransform(obj) ?: continue
+            val pos = wt.first
+            val dx = pos.x - input.pose.eye.x
+            val dy = pos.y - input.pose.eye.y
+            val dz = pos.z - input.pose.eye.z
+            val dist = sqrt(dx * dx + dy * dy + dz * dz)
+            if (dist > outerFar) continue
+            val radius = if (obj.isAvatar) {
+                PcPredictiveTexturePreloader.AVATAR_BOUNDS_RADIUS
+            } else {
+                val sx = abs(obj.scale.x); val sy = abs(obj.scale.y); val sz = abs(obj.scale.z)
+                (0.5f * sqrt(sx * sx + sy * sy + sz * sz)).coerceAtLeast(1.0f)
+            }
+            val inInner = innerFrustum.intersectsSphere(pos, radius)
+            val inOuter = outerFrustum.intersectsSphere(pos, radius) || dist <= haloRadius
+            if (!obj.isAvatar && (inInner || !inOuter)) continue
+            if (obj.isAvatar && !inInner && !inOuter) continue
+            if (!inInner) outerCount++
+
+            val te = obj.textures ?: continue
+            val targetDim = PcPredictiveTexturePreloader.selectTargetMipDimension(
+                distanceMeters = dist,
+                radiusMeters = radius,
+                isAvatar = obj.isAvatar,
+                batterySaver = input.batterySaver,
+            )
+            val score = if (obj.isAvatar) 10f + dist * 0.6f else 100f + dist - min(radius * 2f, 12f)
+            val faceIds = buildList {
+                if (te.default.hasTexture) add(te.default.textureId)
+                for (faceIdx in te.explicitFaces) {
+                    val f = te.face(faceIdx)
+                    if (f.hasTexture) add(f.textureId)
+                }
+            }
+            for (texId in faceIds) {
+                val jUuid = runCatching { UUID.fromString(texId.toString()) }.getOrNull() ?: continue
+                if (input.isTextureAlreadyReadyOrQueued(jUuid)) continue
+                val candidate = PcPredictiveTextureRequest(
+                    textureId = jUuid,
+                    targetMaxDimension = targetDim,
+                    priorityScore = score,
+                    isAvatarAsset = obj.isAvatar,
+                    inOuterFrustumZone = !inInner,
+                )
+                val existing = bestByTexture[jUuid]
+                if (existing == null || candidate.priorityScore < existing.priorityScore) {
+                    bestByTexture[jUuid] = candidate.copy(
+                        targetMaxDimension = maxOf(candidate.targetMaxDimension, existing?.targetMaxDimension ?: 0),
+                    )
+                }
+            }
+        }
+        val ranked = bestByTexture.values.sortedBy { it.priorityScore }.take(input.maxRequests)
+        return outerCount to ranked
     }
 
     /**
@@ -802,10 +1076,16 @@ class View3DPanel(
     fun graphicsStatusLine(): String {
         val decision = renderer.lastVSyncDecision
         val profile = renderer.lastRenderResolutionProfile
-        if (decision == null || profile == null) return "V-Sync: — · render scale: — (no frame yet)"
+        val preload = texturePreloader.telemetry.value
+        val preloadSummary = if (preload.enabled) {
+            "predictive preloading: on (${preload.totalMipsQueued} queued, ${preload.totalMipsDecoded} decoded mips)"
+        } else {
+            "predictive preloading: off (${preload.totalMipsQueued} queued, ${preload.totalMipsDecoded} decoded mips)"
+        }
+        if (decision == null || profile == null) return "V-Sync: — · render scale: — (no frame yet) · $preloadSummary"
         val scale = "${(profile.maxScale * 100).toInt()}% max scale" +
             if (profile.enabled) " · dynamic resolution on (min ${(profile.minScale * 100).toInt()}%)" else " · dynamic resolution off"
-        return "V-Sync: ${decision.statusBadge} · $scale · predictive preloading: not built yet (0 mips)"
+        return "V-Sync: ${decision.statusBadge} · $scale · $preloadSummary"
     }
 
     /**
@@ -926,12 +1206,7 @@ class View3DPanel(
                         PcHudControls.hudPanOffset(renderer.hudDisplay.offsetY, dy, canvas.height)
                     return
                 }
-                if (pointerRouter.isPan) {
-                    val scale = camera.distance * 0.0016f
-                    camera.move(dy * scale, -dx * scale, 0f)
-                } else {
-                    camera.orbit(dx * 0.005f, dy * 0.005f)
-                }
+                applyCameraDrag(dx, dy, forcePan = pointerRouter.isPan)
             }
         })
         canvas.addMouseWheelListener { e: MouseWheelEvent ->
@@ -1018,6 +1293,7 @@ class View3DPanel(
                     if (!centredOnAvatar) centreOnAvatar()
                     applyKeys(dt)
                     applyJoystick(dt)
+                    tickPredictivePreloader(now)
                     try {
                         canvas.render()
                         glSurfaceCreated = true
@@ -1032,9 +1308,18 @@ class View3DPanel(
                         frames = 0
                         fpsStamp = now
                         val stats = rendererError ?: renderer.lastStats
+                        val preloadTelemetry = texturePreloader.telemetry.value
+                        val overlay = resolvePcRenderStatsOverlay(perfMonitorVisible, showRenderStats)
                         updateLodDebugLabel()
                         SwingUtilities.invokeLater {
                             statusLabel.text = if (stats.isEmpty()) "3D view" else "$stats — $fps fps"
+                            val showStrip = overlay == PcRenderStatsOverlay.COMPACT_STRIP
+                            renderStatsStripLabel.isVisible = showStrip
+                            if (showStrip) {
+                                val statsPart = if (stats.isEmpty()) "—" else stats
+                                renderStatsStripLabel.text =
+                                    "STATS · $fps fps · $statsPart · mips q:${preloadTelemetry.totalMipsQueued}/d:${preloadTelemetry.totalMipsDecoded}"
+                            }
                             // Mirror cycle 347, W7: the Cam cluster's
                             // HUD-scale row follows the worn HUD (it
                             // hides when no HUD is worn) and its label
