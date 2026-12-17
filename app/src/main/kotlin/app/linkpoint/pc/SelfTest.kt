@@ -4581,6 +4581,126 @@ object SelfTest {
             )
             check("slurl c74: SLurl destination label is Region (x, y, z)", TeleportPanel.slurlDestinationLabel(sl) == "Welcome Hub (100, 200, 35)")
         }
+        fun runChatComposerAndSlurlLinkChecks() {
+            // ---- LocalChatComposer: channel parsing, macro precedence, range dispatch ----
+            check(
+                "chat-composer: blank input is ignored",
+                LocalChatComposer.parse("") == LocalChatDispatch.Ignore &&
+                    LocalChatComposer.parse("   \t  ") == LocalChatDispatch.Ignore,
+            )
+            check(
+                "chat-composer: positive channel /12 open strips prefix and routes to DirectChat",
+                LocalChatComposer.parse("/12 open") ==
+                    LocalChatDispatch.DirectChat(channel = 12, text = "open", range = LocalChatRange.SAY),
+            )
+            check(
+                "chat-composer: negative channel /-5 ping strips prefix and routes to DirectChat",
+                LocalChatComposer.parse("/-5 ping") ==
+                    LocalChatDispatch.DirectChat(channel = -5, text = "ping", range = LocalChatRange.SAY),
+            )
+            check(
+                "chat-composer: explicit /0 hello routes to DirectChat on channel 0",
+                LocalChatComposer.parse("/0 hello") ==
+                    LocalChatDispatch.DirectChat(channel = 0, text = "hello", range = LocalChatRange.SAY),
+            )
+            check(
+                "chat-composer: bare /42 or /-99 without body is ignored (never echoed on channel 0)",
+                LocalChatComposer.parse("/42") == LocalChatDispatch.Ignore &&
+                    LocalChatComposer.parse("/-99   ") == LocalChatDispatch.Ignore,
+            )
+            check(
+                "chat-composer: /lua macro takes precedence over channel and range",
+                LocalChatComposer.parse("/lua say('hi')", LocalChatRange.SHOUT) ==
+                    LocalChatDispatch.Macro("/lua say('hi')") &&
+                    LocalChatComposer.parse("/12 run", LocalChatRange.WHISPER, macroPrefix = "/12") ==
+                    LocalChatDispatch.Macro("/12 run"),
+            )
+            check(
+                "chat-composer: plain channel-0 Say routes through PlainSay for U-65 CmdLine",
+                LocalChatComposer.parse("dd 256", LocalChatRange.SAY) == LocalChatDispatch.PlainSay("dd 256") &&
+                    LocalChatComposer.parse("/me waves", LocalChatRange.SAY) == LocalChatDispatch.PlainSay("/me waves") &&
+                    LocalChatComposer.parse("/-hello", LocalChatRange.SAY) == LocalChatDispatch.PlainSay("/-hello"),
+            )
+            check(
+                "chat-composer: Whisper and Shout ranges route through DirectChat with chatType 0 and 2",
+                LocalChatComposer.parse("psst", LocalChatRange.WHISPER) ==
+                    LocalChatDispatch.DirectChat(channel = 0, text = "psst", range = LocalChatRange.WHISPER) &&
+                    LocalChatRange.WHISPER.chatType == 0 &&
+                    LocalChatComposer.parse("hey!", LocalChatRange.SHOUT) ==
+                    LocalChatDispatch.DirectChat(channel = 0, text = "hey!", range = LocalChatRange.SHOUT) &&
+                    LocalChatRange.SHOUT.chatType == 2,
+            )
+            check(
+                "chat-composer: channel + non-Say range preserves both channel and chatType",
+                LocalChatComposer.parse("/42 dance", LocalChatRange.SHOUT) ==
+                    LocalChatDispatch.DirectChat(channel = 42, text = "dance", range = LocalChatRange.SHOUT),
+            )
+            check(
+                "chat-composer: overflowing integer channel falls back safely to plain text",
+                LocalChatComposer.parse("/99999999999999999999 hi") ==
+                    LocalChatDispatch.PlainSay("/99999999999999999999 hi"),
+            )
+
+            // ---- ChatLinkController: SLurl span extraction, punctuation trimming, strict validation ----
+            val multiLine = "Meet at secondlife://Ahern/128/128/30, or (https://maps.secondlife.com/secondlife/Bay%20City%20-%20Morton/64/32/25)!"
+            val multiSpans = ChatLinkController.extractSlurlSpans(multiLine)
+            check(
+                "chat-links: extracts multiple SLurl spans with trailing punctuation trimmed",
+                multiSpans.size == 2 &&
+                    multiSpans[0].rawUrl == "secondlife://Ahern/128/128/30" &&
+                    multiSpans[0].destination == PcSlurlDestination("Ahern", 128, 128, 30) &&
+                    multiLine.substring(multiSpans[0].start, multiSpans[0].endExclusive) == multiSpans[0].rawUrl &&
+                    multiSpans[1].rawUrl == "https://maps.secondlife.com/secondlife/Bay%20City%20-%20Morton/64/32/25" &&
+                    multiSpans[1].destination == PcSlurlDestination("Bay City - Morton", 64, 32, 25) &&
+                    multiLine.substring(multiSpans[1].start, multiSpans[1].endExclusive) == multiSpans[1].rawUrl,
+            )
+            val schemeLine = "Schemes: <sl://Welcome%20Hub/10/20/30>; [hop://grid.osgrid.org:8002/Wright%20Plaza/128/128/24]. 'http://slurl.com/secondlife/Ahern/1/2/3'?"
+            val schemeSpans = ChatLinkController.extractSlurlSpans(schemeLine)
+            check(
+                "chat-links: supports sl://, hop://, and slurl.com with angle/square brackets and quotes trimmed",
+                schemeSpans.size == 3 &&
+                    schemeSpans[0].rawUrl == "sl://Welcome%20Hub/10/20/30" &&
+                    schemeSpans[1].rawUrl == "hop://grid.osgrid.org:8002/Wright%20Plaza/128/128/24" &&
+                    schemeSpans[1].destination.gridHost == "grid.osgrid.org:8002" &&
+                    schemeSpans[2].rawUrl == "http://slurl.com/secondlife/Ahern/1/2/3",
+            )
+            val rejectedLine = "Ignore https://example.com/secondlife/Ahern/128/128/30 and Ahern/128/128/30 and secondlife:///app/agent/1234/about and secondlife:///app/group/5678/about and secondlife://Ahern/notacoord"
+            check(
+                "chat-links: rejects non-SLurl URLs, plain region names, /app/agent/, /app/group/, and malformed SLurls",
+                ChatLinkController.extractSlurlSpans(rejectedLine).isEmpty(),
+            )
+            val hopMinimap = ChatLinkController.toMinimapSlurl(schemeSpans[1].destination)
+            val parsedWaypoint = parseSlurlTarget(hopMinimap)
+            check(
+                "chat-links: toMinimapSlurl round-trips through Minimap parseSlurlTarget",
+                hopMinimap == "secondlife://Wright%20Plaza/128/128/24" &&
+                    parsedWaypoint == SlurlTarget("Wright Plaza", 128f, 128f, 24f),
+            )
+
+            // ---- StyledDocument rendering preserves mention/base attributes and splitChatLine ----
+            val doc = javax.swing.text.DefaultStyledDocument()
+            val baseAttrs = javax.swing.text.SimpleAttributeSet().apply {
+                javax.swing.text.StyleConstants.setBold(this, true)
+            }
+            val chatLine = "[12:00:00] Alice: @Tester meet at secondlife://Ahern/10/20/30."
+            val parts = AccessibilityCues.splitChatLine(chatLine)!!
+            doc.insertString(doc.length, parts.timestamp, baseAttrs)
+            doc.insertString(doc.length, parts.name, baseAttrs)
+            ChatLinkController.appendLineWithLinks(doc, parts.body, baseAttrs)
+            val fullText = doc.getText(0, doc.length)
+            val linkStart = fullText.indexOf("secondlife://Ahern/10/20/30")
+            val linkElemAttrs = doc.getCharacterElement(linkStart).attributes
+            val trailingDotAttrs = doc.getCharacterElement(linkStart + "secondlife://Ahern/10/20/30".length).attributes
+            val attachedLink = linkElemAttrs.getAttribute(ChatLinkController.SLURL_LINK_ATTR) as? ChatSlurlLink
+            check(
+                "chat-links: StyledDocument attaches link metadata + underline, preserves bold mention attr, and leaves trailing punctuation plain",
+                fullText == "$chatLine\n" &&
+                    attachedLink?.destination == PcSlurlDestination("Ahern", 10, 20, 30) &&
+                    javax.swing.text.StyleConstants.isUnderline(linkElemAttrs) &&
+                    javax.swing.text.StyleConstants.isBold(linkElemAttrs) &&
+                    trailingDotAttrs.getAttribute(ChatLinkController.SLURL_LINK_ATTR) == null,
+            )
+        }
         fun runMirrorCycle77PaymentChecks() {
             // ---- Confirmed L$ payment modal vs the Android landing (remote main a5a82c21, Merge PR #3) ----
             // Wire numbers (message_template.msg): RequestPayPrice Low 161,
@@ -8311,6 +8431,7 @@ object SelfTest {
                 ).maxAvatarComplexity == 200_000)
         }
         runMirrorCycle74SlurlChecks()
+        runChatComposerAndSlurlLinkChecks()
         runMirrorCycle77PaymentChecks()
         runMirrorCycle78WorldInputChecks()
         runMirrorCycle338JoystickChecks()
