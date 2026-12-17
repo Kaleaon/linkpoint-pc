@@ -81,9 +81,15 @@ import java.io.File
  * never become an app problem.
  */
 object BugReports {
-    /** The on-disk queue. Tests point this at a temp dir; the app uses the default. */
     @Volatile
-    var reportsDir: File = File(System.getProperty("user.dir") ?: ".", "bug-reports")
+    private var customReportsDir: File? = null
+
+    /** The on-disk queue. Tests point this at a temp dir; the app uses [AppDataPaths]. */
+    var reportsDir: File
+        get() = customReportsDir ?: AppDataPaths.file("bug-reports")
+        set(value) {
+            customReportsDir = if (value == AppDataPaths.file("bug-reports")) null else value
+        }
 
     /**
      * Where the popup's acknowledged/sent id sets live (mirror cycle

@@ -2544,6 +2544,7 @@ object SelfTest {
         runO7ZenPersistenceChecks()
         runPass2Checks()
         runO6Pass2Checks()
+        runAppDataMigrationChecks()
         runO3LoginScreenChecks()
         runModernizationChecks()
         runO4NewPanelsChecks()
@@ -23948,6 +23949,330 @@ object SelfTest {
         o6("all 7 o6 pass-2 vectors ran", o6Run == 7)
     }
 
+    private fun runAppDataMigrationChecks() {
+        var migRun = 0
+        fun mig(name: String, ok: Boolean, detail: String = "") {
+            migRun++
+            check("appdata-migration V-ADM-$migRun: $name", ok, detail)
+        }
+
+        // 1. AppDataPaths resolution: Windows LocalAppData, Windows fallback, Linux, macOS, portable, explicit override.
+        mig("AppDataPaths: resolves %LOCALAPPDATA%\\Linkpoint on Windows, falls back to user.home, respects portable flags/marker and explicit override",
+            run {
+                val tmp = java.io.File.createTempFile("adm-paths-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val install = java.io.File(tmp, "install").also { it.mkdirs() }
+                    val localApp = java.io.File(tmp, "LocalAppData").path
+                    val winResolved = AppDataPaths.resolveDataDir(
+                        installDir = install,
+                        osName = "Windows 11",
+                        env = mapOf("LOCALAPPDATA" to localApp),
+                        props = mapOf("user.home" to java.io.File(tmp, "Home").path),
+                        cliPortable = false,
+                    )
+                    val winFallback = AppDataPaths.resolveDataDir(
+                        installDir = install,
+                        osName = "Windows 11",
+                        env = emptyMap(),
+                        props = mapOf("user.home" to java.io.File(tmp, "Home").path),
+                        cliPortable = false,
+                    )
+                    val linuxXdg = AppDataPaths.resolveDataDir(
+                        installDir = install,
+                        osName = "Linux",
+                        env = mapOf("XDG_DATA_HOME" to java.io.File(tmp, "xdg").path),
+                        props = mapOf("user.home" to java.io.File(tmp, "Home").path),
+                        cliPortable = false,
+                    )
+                    val cliPortable = AppDataPaths.resolveDataDir(
+                        installDir = install,
+                        osName = "Windows 11",
+                        env = mapOf("LOCALAPPDATA" to localApp),
+                        props = emptyMap(),
+                        cliPortable = true,
+                    )
+                    val explicitOverride = AppDataPaths.resolveDataDir(
+                        installDir = install,
+                        osName = "Windows 11",
+                        env = mapOf("LOCALAPPDATA" to localApp),
+                        props = mapOf(AppDataPaths.DATA_DIR_PROP to java.io.File(tmp, "custom").path),
+                        cliPortable = false,
+                    )
+                    java.io.File(install, "portable.txt").writeText("portable\n")
+                    val markerPortable = AppDataPaths.resolveDataDir(
+                        installDir = install,
+                        osName = "Windows 11",
+                        env = mapOf("LOCALAPPDATA" to localApp),
+                        props = emptyMap(),
+                        cliPortable = false,
+                    )
+                    winResolved == java.io.File(localApp, "Linkpoint") &&
+                        winFallback == java.io.File(java.io.File(java.io.File(tmp, "Home"), "AppData"), "Local").let { java.io.File(it, "Linkpoint") } &&
+                        linuxXdg == java.io.File(java.io.File(tmp, "xdg"), "Linkpoint") &&
+                        cliPortable == install &&
+                        markerPortable == install &&
+                        explicitOverride == java.io.File(tmp, "custom")
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 2. All 30 persistent user-state stores resolve inside AppDataPaths.dataDir() and never touch the install root.
+        mig("AppDataPaths: all 30 persistent user-state stores resolve inside AppDataPaths.dataDir()",
+            run {
+                val dataRoot = java.io.File.createTempFile("adm-stores-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    AppDataPaths.withDataDirOverride(dataRoot) {
+                        val rootPath = dataRoot.canonicalFile.toPath()
+                        val resolvedPaths = listOf(
+                            AppConfig.FILE,
+                            AppLog.file,
+                            BugReports.reportsDir,
+                            app.linkpoint.pc.layout.swing.PcDockedSessionWindow.LAYOUT_FILE,
+                            AppDataPaths.file("chat_logs"),
+                            AppDataPaths.file("transaction_logs"),
+                            PcAssetCacheManager.fromConfig(AppConfig()).rootDir(),
+                            ControllerMappingsStore.settingsFile("agni", "Alice Resident"),
+                            AccessibilityStore.settingsFile("agni", "Alice Resident"),
+                            AnimationOverrideStore.aoFile("agni", "Alice Resident"),
+                            AssetBlacklistStore.blacklistFile("agni", "Alice Resident"),
+                            CameraPresetStore.settingsFile(),
+                            ChatHistoryArchiveStore.archiveDir("agni", "Alice Resident"),
+                            ChatHistoryConsentStore.settingsFile("agni", "Alice Resident"),
+                            GroupSnooze.snoozeFile("agni", "Alice Resident"),
+                            DirectorTrackStore.tracksDir("agni", "Alice Resident"),
+                            PcInventoryFavourites.file(),
+                            LanguagePreferenceStore.settingsFile("agni", "Alice Resident"),
+                            MacroStore.settingsFile(),
+                            MacroStore.scriptFile(MacroSettings.DEFAULT),
+                            WaypointStore.waypointFile("agni", "Alice Resident"),
+                            OmnifilterStore.settingsFile("agni", "Alice Resident"),
+                            CmdLineStore.settingsFile("agni", "Alice Resident"),
+                            PhotoSettingsStore.settingsFile("agni", "Alice Resident"),
+                            PoseStore.poseFile("agni", "Alice Resident", "stand"),
+                            RecordingConsentStore.settingsFile("agni", "Alice Resident"),
+                            RenderComplexityStore.renderSettingsFile("agni", "Alice Resident"),
+                            RenderComplexityStore.renderExceptionsFile("agni", "Alice Resident"),
+                            TextModeStore.settingsFile(),
+                            ViewerModeStore.viewerModeFile("agni", "Alice Resident"),
+                            VoiceProcessingStore.settingsFile(),
+                            PcControlsStore.settingsFile("agni", "Alice Resident"),
+                        )
+                        resolvedPaths.all { f -> f.canonicalFile.toPath().startsWith(rootPath) }
+                    }
+                } finally { dataRoot.deleteRecursively() }
+            })
+
+        // 3. Fresh install migration: 0 legacy files -> marker written, second run skips.
+        mig("AppDataMigration: fresh install writes marker with 0 migrated files and skips subsequent runs",
+            run {
+                val tmp = java.io.File.createTempFile("adm-fresh-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val legacy = java.io.File(tmp, "install").also { it.mkdirs() }
+                    val target = java.io.File(tmp, "appdata")
+                    java.io.File(legacy, "LinkpointPC.exe").writeText("MZ")
+                    val first = AppDataMigration.migrateIfNeeded(legacy, target)
+                    val second = AppDataMigration.migrateIfNeeded(legacy, target)
+                    first.status == AppDataMigration.Status.MIGRATED &&
+                        first.migratedCount == 0 &&
+                        java.io.File(target, AppDataMigration.MIGRATION_MARKER_NAME).isFile &&
+                        !java.io.File(target, "LinkpointPC.exe").exists() &&
+                        second.status == AppDataMigration.Status.ALREADY_MIGRATED
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 4. Full legacy migration across all 30 store types + rotated log + custom macro script; shipped binaries & updater files excluded; legacy files kept intact.
+        mig("AppDataMigration: copies all 30 legacy user-state store types atomically, excludes shipped/updater files, keeps legacy files intact, and skips on rerun",
+            run {
+                val tmp = java.io.File.createTempFile("adm-legacy-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val legacy = java.io.File(tmp, "install").also { it.mkdirs() }
+                    val target = java.io.File(tmp, "appdata")
+                    val slug = languagePreferenceSlug("agni", "Alice Resident")
+                    val userFiles = listOf(
+                        "linkpoint-pc.properties" to "deviceId=dev-1234\nusername=Alice Resident\n",
+                        "linkpoint-layout.properties" to "pack=polished\n",
+                        "linkpoint-pc.log" to "line1\n",
+                        "linkpoint-pc.log.1" to "rotated\n",
+                        "linkpoint-camera-presets.txt" to "preset=rear\n",
+                        "linkpoint-inventory-favourites.txt" to "# favs\n",
+                        "linkpoint-macro-settings.txt" to "automation_script=custom-auto.lua\n",
+                        "automation.macro" to "say hi\n",
+                        "custom-auto.lua" to "print('hi')\n",
+                        "linkpoint-text-mode-settings.txt" to "text_mode=false\n",
+                        "linkpoint-voice-processing-settings.txt" to "echo=true\n",
+                        "controller-$slug.xml" to "<llsd/>\n",
+                        "accessibility-$slug.txt" to "scale=1.0\n",
+                        "animation-override-$slug.xml" to "<llsd/>\n",
+                        "asset-blacklist-$slug.txt" to "# bl\n",
+                        "transcript-consent-$slug.txt" to "transcript_consent=true\n",
+                        "linkpoint-group-snooze-agni-Alice_Resident.properties" to "# snooze\n",
+                        "linkpoint-language-preference-$slug.txt" to "lang=en\n",
+                        "waypoint-$slug.txt" to "# wp\n",
+                        "omnifilter-$slug.xml" to "<llsd/>\n",
+                        "cmdline-$slug.txt" to "# cmd\n",
+                        "photo-settings-$slug.properties" to "dof=false\n",
+                        "pose-$slug-stand.xml" to "<llsd/>\n",
+                        "linkpoint-recording-consent-$slug.txt" to "consent=false\n",
+                        "render-settings-$slug.txt" to "# render\n",
+                        "render-exceptions-$slug.txt" to "# exc\n",
+                        "viewer-mode-$slug.txt" to "mode=extended\n",
+                        "controls-$slug.txt" to "# controls\n",
+                        "bug-reports/crash-1.json" to "{\"id\":\"crash-1\"}\n",
+                        "chat_logs/local.txt" to "[12:00] Alice: hello\n",
+                        "transaction_logs/agni_Alice_Resident/transactions.tsv" to "1000\tt1\toutgoing\t10\t0000\tBob\tgift\tsettled\ttest\n",
+                        "Cache/textures/tex1.bin" to "PNGDATA",
+                        "chat-history-$slug/chat_service_index.csv" to "id,ts\n",
+                        "director-$slug/intro.llsd" to "<llsd/>\n",
+                    )
+                    for ((rel, body) in userFiles) {
+                        val f = java.io.File(legacy, rel)
+                        f.parentFile?.mkdirs()
+                        f.writeText(body)
+                    }
+                    // Shipped binaries and updater files must NOT be migrated.
+                    val excludedFiles = listOf(
+                        "LinkpointPC.exe",
+                        "LinkpointPC.bat",
+                        "README.txt",
+                        "app/linkpoint-pc.jar",
+                        "runtime/bin/java.exe",
+                        "apply-update.bat",
+                        "update-apply.log",
+                        "update-rollback/LinkpointPC.exe",
+                        "linkpoint-pending-update.txt",
+                        "linkpoint-first-run-6.0.6.marker",
+                        "linkpoint-previous-update.zip",
+                    )
+                    for (rel in excludedFiles) {
+                        val f = java.io.File(legacy, rel)
+                        f.parentFile?.mkdirs()
+                        f.writeText("binary-or-updater")
+                    }
+
+                    val first = AppDataMigration.migrateIfNeeded(legacy, target)
+                    val allCopied = userFiles.all { (rel, body) ->
+                        val dst = java.io.File(target, rel)
+                        dst.isFile && dst.readText() == body
+                    }
+                    val allLegacyKept = userFiles.all { (rel, body) ->
+                        val src = java.io.File(legacy, rel)
+                        src.isFile && src.readText() == body
+                    }
+                    val noneExcludedCopied = excludedFiles.none { rel ->
+                        java.io.File(target, rel).exists()
+                    }
+                    // Modify target after migration and verify second run skips without overwriting.
+                    java.io.File(target, "linkpoint-pc.properties").writeText("deviceId=updated-after-migration\n")
+                    val second = AppDataMigration.migrateIfNeeded(legacy, target)
+                    val keptAfterRerun = java.io.File(target, "linkpoint-pc.properties").readText() == "deviceId=updated-after-migration\n"
+
+                    first.status == AppDataMigration.Status.MIGRATED &&
+                        first.migratedCount == userFiles.size &&
+                        first.failedCount == 0 &&
+                        allCopied && allLegacyKept && noneExcludedCopied &&
+                        second.status == AppDataMigration.Status.ALREADY_MIGRATED &&
+                        keptAfterRerun
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 5. Partial-migration recovery and non-throwing failure handling.
+        mig("AppDataMigration: recovers partial migration without clobbering existing target files and never throws on unwritable target",
+            run {
+                val tmp = java.io.File.createTempFile("adm-partial-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val legacy = java.io.File(tmp, "install").also { it.mkdirs() }
+                    val target = java.io.File(tmp, "appdata").also { it.mkdirs() }
+                    java.io.File(legacy, "linkpoint-pc.properties").writeText("deviceId=old-legacy\n")
+                    java.io.File(legacy, "linkpoint-camera-presets.txt").writeText("preset=front\n")
+                    // Simulate partial prior run: properties already present in target, no marker yet.
+                    java.io.File(target, "linkpoint-pc.properties").writeText("deviceId=newer-target\n")
+
+                    val res = AppDataMigration.migrateIfNeeded(legacy, target)
+                    val recovered = res.status == AppDataMigration.Status.MIGRATED &&
+                        res.skippedExistingCount == 1 &&
+                        res.migratedCount == 1 &&
+                        java.io.File(target, "linkpoint-pc.properties").readText() == "deviceId=newer-target\n" &&
+                        java.io.File(target, "linkpoint-camera-presets.txt").readText() == "preset=front\n" &&
+                        java.io.File(target, AppDataMigration.MIGRATION_MARKER_NAME).isFile
+
+                    // Non-throwing failure when target path is a regular file (cannot create dir/files inside it).
+                    val badTarget = java.io.File(tmp, "not-a-dir").also { it.writeText("blocker") }
+                    val failRes = AppDataMigration.migrateIfNeeded(legacy, badTarget)
+                    recovered && failRes.status == AppDataMigration.Status.PARTIAL_FAILURE && failRes.failedCount > 0
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 6. Portable mode skips migration when legacyDir == targetDir.
+        mig("AppDataMigration: portable mode (same dir) skips migration without creating a marker",
+            run {
+                val tmp = java.io.File.createTempFile("adm-portable-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    java.io.File(tmp, "portable.txt").writeText("portable\n")
+                    val resolved = AppDataPaths.resolveDataDir(
+                        installDir = tmp,
+                        osName = "Windows 11",
+                        env = mapOf("LOCALAPPDATA" to java.io.File(tmp, "ignored").path),
+                        props = emptyMap(),
+                        cliPortable = false,
+                    )
+                    val res = AppDataMigration.migrateIfNeeded(tmp, resolved)
+                    resolved == tmp &&
+                        res.status == AppDataMigration.Status.SKIPPED_SAME_DIR &&
+                        !java.io.File(tmp, AppDataMigration.MIGRATION_MARKER_NAME).exists()
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 7. Real zip payload audit: clean shipped release zip passes; dirty zip with user-state stores, log.1, updater files, or traversal fails.
+        mig("payloadStateViolationsInZip: clean shipped zip passes and dirty zip catches user-state stores, linkpoint-pc.log.1, updater files, and traversal",
+            run {
+                val tmp = java.io.File.createTempFile("adm-zip-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    fun writeZip(dest: java.io.File, entries: List<String>) {
+                        java.util.zip.ZipOutputStream(dest.outputStream()).use { zos ->
+                            for (name in entries) {
+                                zos.putNextEntry(java.util.zip.ZipEntry(name))
+                                if (!name.endsWith("/")) zos.write("payload".toByteArray())
+                                zos.closeEntry()
+                            }
+                        }
+                    }
+                    val cleanEntries = listOf(
+                        "LinkpointPC.exe",
+                        "LinkpointPC.bat",
+                        "README.txt",
+                        "app/",
+                        "app/linkpoint-pc.jar",
+                        "runtime/",
+                        "runtime/bin/java.exe",
+                    )
+                    val cleanZip = java.io.File(tmp, "clean.zip")
+                    writeZip(cleanZip, cleanEntries)
+
+                    val disallowed = listOf(
+                        "linkpoint-pc.properties",
+                        "linkpoint-layout.properties",
+                        "linkpoint-pc.log",
+                        "linkpoint-pc.log.1",
+                        "Cache/textures/a.bin",
+                        "chat_logs/local.txt",
+                        "bug-reports/1.json",
+                        "director-agni-alice/track.llsd",
+                        "pose-agni-alice-stand.xml",
+                        "apply-update.bat",
+                        "update-rollback/LinkpointPC.exe",
+                        "app/../escape.txt",
+                    )
+                    val dirtyZip = java.io.File(tmp, "dirty.zip")
+                    writeZip(dirtyZip, cleanEntries + disallowed)
+
+                    val cleanViolations = payloadStateViolationsInZip(cleanZip)
+                    val dirtyViolations = payloadStateViolationsInZip(dirtyZip)
+                    cleanViolations.isEmpty() && dirtyViolations.toSet() == disallowed.toSet()
+                } finally { tmp.deleteRecursively() }
+            })
+
+        mig("all 7 appdata-migration vectors ran", migRun == 7)
+    }
+
     private fun runPass2Checks() {
         var p2Run = 0
         fun p2(name: String, ok: Boolean, detail: String = "") {
@@ -26321,8 +26646,8 @@ object SelfTest {
                 leftovers.isEmpty())
 
             // Shared storage helpers: AtomicFiles.appDir, AtomicFiles.readTextOrNull, foldSlug, accountSlug.
-            check("persist: AtomicFiles.appDir resolves user.dir",
-                AtomicFiles.appDir() == File(System.getProperty("user.dir") ?: "."))
+            check("persist: AtomicFiles.appDir resolves AppDataPaths.dataDir",
+                AtomicFiles.appDir() == AppDataPaths.dataDir())
             check("persist: AtomicFiles.readTextOrNull reads UTF-8 text and returns null for missing or directory paths",
                 AtomicFiles.readTextOrNull(fresh) == "café — 日本語" &&
                     AtomicFiles.readTextOrNull(File(dir, "does-not-exist.txt")) == null &&
