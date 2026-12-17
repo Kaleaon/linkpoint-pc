@@ -929,7 +929,6 @@ class PcUpdateController(
                                 owner,
                                 "Could not check for updates — the update server did not answer.\n" +
                                     "Check your connection and try again.",
-                                null,
                             )
                         }
                     }
@@ -975,7 +974,7 @@ class PcUpdateController(
     }
 
     /** Plain-language failure with Retry / Dismiss (the trunk's Failed state). */
-    private fun showUpdateFailedDialog(owner: java.awt.Component?, message: String, release: PcReleaseInfo?) {
+    private fun showUpdateFailedDialog(owner: java.awt.Component?, message: String) {
         val options = arrayOf("Retry", "Dismiss")
         val choice = JOptionPane.showOptionDialog(
             owner, message, "Update failed", JOptionPane.DEFAULT_OPTION, JOptionPane.ERROR_MESSAGE,
@@ -1110,7 +1109,7 @@ class PcUpdateController(
                 "Linkpoint ${release.tag} could not be verified — the release has no SHA-256 digest to check the download against.\n" +
                     "Nothing was changed."
             setState(PcUpdateState.Failed(message, release))
-            showUpdateFailedDialog(owner, message, release)
+            showUpdateFailedDialog(owner, message)
             return
         }
         val installDir = File(System.getProperty("user.dir"))
@@ -1183,7 +1182,7 @@ class PcUpdateController(
                             release,
                         ),
                     )
-                    showUpdateFailedDialog(owner, message, release)
+                    showUpdateFailedDialog(owner, message)
                 } else {
                     val ready = PcUpdateState.ReadyToInstall(
                         release = release,
