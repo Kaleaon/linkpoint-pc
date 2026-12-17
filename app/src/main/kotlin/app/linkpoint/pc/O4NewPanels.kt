@@ -197,18 +197,48 @@ class PcInfoPanel(
 }
 
 /**
- * Teleport panel (1040): a destination field + Teleport / Home
- * buttons over the session's real teleport calls, wired to
- * [TeleportPanel.Controller] so live progress, elapsed time, failure
- * text, and gated Retry / Cancel / Dismiss actions render inline.
+ * Honest asset streaming diagnostics rows (U-69, AssetStreaming.kt):
+ * renders [StreamingSnapshot] counts/bytes/budget/top-waiting and
+ * [StreamingCapabilities.m2] status rows. Displays dashes ("—") before
+ * live data arrives and never fabricates rates or ETAs.
+ */
+fun streamingDiagnosticsLines(
+    snapshot: StreamingSnapshot,
+    capabilities: StreamingCapabilities = StreamingCapabilities.m2(),
+): List<String> {
+    val lines = mutableListOf(
+        "$STREAMING_CARD_TAG $STREAMING_CARD_TITLE",
+    )
+    snapshot.gateLine()?.let { lines += "  Gate: $it" }
+    val suppressed = snapshot.noAssetFetch
+    lines += "  Pending textures: ${if (suppressed) "—" else snapshot.displayCount(snapshot.texturesPending)}"
+    lines += "  Pending meshes: ${if (suppressed) "—" else snapshot.displayCount(snapshot.meshesPending)}"
+    lines += "  Pending materials: ${if (suppressed) "—" else snapshot.displayCount(snapshot.materialsPending)}"
+    lines += "  Pending sculpts: ${if (suppressed) "—" else snapshot.displayCount(snapshot.sculptsPending)}"
+    lines += "  Session bytes downloaded: ${snapshot.displayBytes()}"
+    lines += "  Top waiting: ${snapshot.displayTopWaiting()}"
+    lines += "  Frame budget (ms): ${snapshot.displayBudgetMs()} — $STREAMING_BUDGET_NOT_CONNECTED_LINE"
+    lines += "  On-demand in flight: ${snapshot.displayCount(snapshot.onDemandInFlight)} / cap ${snapshot.onDemandCap}"
+    lines += "  Note: $STREAMING_ON_DEMAND_HONEST_LIMIT"
+    lines += "  Capabilities: ${streamingCapabilitiesJson(capabilities)}"
+    return lines
+}
+
+/**
+ * Teleport panel (1040): parses user inputs via [TeleportPanel.slurlTeleportTarget],
+ * tracks epoch-guarded progress through [TeleportSessionTracker] and
+ * [TeleportPanel.Controller], and renders live phase, elapsed time, progress bar,
+ * failure text, and gated Retry / Cancel / Dismiss controls inline.
  */
 class PcTeleportPanel(
     private val currentRegion: () -> String,
-    private val onTeleport: (String) -> Unit,
-    private val onTeleportHome: () -> Unit,
-    private val controller: TeleportPanel.Controller? = null,
+    private val tracker: TeleportSessionTracker,
+    private val controller: TeleportPanel.Controller,
+    private val onStartTarget: (TeleportPanel.SlurlTeleportTarget, Long) -> Unit,
+    private val onStartHome: (Long) -> Unit,
+    private val clock: () -> Long = { System.currentTimeMillis() },
 ) : JPanel(BorderLayout(0, 8)) {
-    private val regionField = JTextField(16)
+    private val regionField = JTextField(24)
     private val goButton = JButton("Teleport")
     private val homeButton = JButton("Teleport home")
     private val currentRegionLabel = JLabel("")
@@ -250,20 +280,12 @@ class PcTeleportPanel(
     init {
         border = BorderFactory.createEmptyBorder(8, 8, 8, 8)
         val form = JPanel(FlowLayout(FlowLayout.LEFT, 6, 4))
-        form.add(JLabel("Region:"))
+        form.add(JLabel("Region / SLurl:"))
         form.add(regionField)
-        goButton.addActionListener { triggerTeleport() }
-        regionField.addActionListener { triggerTeleport() }
+        goButton.addActionListener { submitDestination() }
+        regionField.addActionListener { submitDestination() }
         form.add(goButton)
-        homeButton.addActionListener {
-            if (!connected) {
-                inputHintLabel.text = "Not connected to a region."
-                return@addActionListener
-            }
-            inputHintLabel.text = " "
-            onTeleportHome()
-            refresh()
-        }
+        homeButton.addActionListener { submitHome() }
         form.add(homeButton)
 
         val headerBlock = JPanel().apply {
@@ -299,16 +321,16 @@ class PcTeleportPanel(
         }
 
         retryButton.addActionListener {
-            controller?.retry()
-            refresh()
+            controller.retry()
+            refreshView()
         }
         cancelButton.addActionListener {
-            controller?.cancel()
-            refresh()
+            controller.cancel()
+            refreshView()
         }
         dismissButton.addActionListener {
-            controller?.dismiss()
-            refresh()
+            controller.dismiss()
+            refreshView()
         }
 
         progressCard.add(phaseHeadingLabel)
@@ -328,22 +350,42 @@ class PcTeleportPanel(
         centerHost.add(progressCard, BorderLayout.NORTH)
         add(centerHost, BorderLayout.CENTER)
 
-        refresh()
+        refreshView()
     }
 
-    private fun triggerTeleport() {
+    /** Parse the destination field via [TeleportPanel.slurlTeleportTarget] and start an epoch-guarded attempt. */
+    fun submitDestination(rawInput: String = regionField.text): Boolean {
+        if (!connected) {
+            inputHintLabel.text = "Not connected to a region."
+            return false
+        }
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) {
+            inputHintLabel.text = "Type a region name or SLurl first."
+            return false
+        }
+        val target = TeleportPanel.slurlTeleportTarget(trimmed)
+        if (target == null) {
+            inputHintLabel.text = "Invalid region or SLurl: \"$trimmed\""
+            return false
+        }
+        inputHintLabel.text = " "
+        val attemptId = tracker.beginLookup(target.toRestartString())
+        refreshView()
+        onStartTarget(target, attemptId)
+        return true
+    }
+
+    /** Start an epoch-guarded Teleport Home attempt. */
+    fun submitHome() {
         if (!connected) {
             inputHintLabel.text = "Not connected to a region."
             return
         }
-        val dest = regionField.text.trim()
-        if (dest.isEmpty()) {
-            inputHintLabel.text = "Type a region name or SLurl first."
-            return
-        }
         inputHintLabel.text = " "
-        onTeleport(dest)
-        refresh()
+        val attemptId = tracker.beginLookup("Home")
+        refreshView()
+        onStartHome(attemptId)
     }
 
     /** Enable or disable teleport launch controls and refresh controller-gated Retry state. */
@@ -362,7 +404,10 @@ class PcTeleportPanel(
     }
 
     /** Re-read region name and [TeleportPanel.Controller] view on the EDT. */
-    fun refresh() {
+    fun refresh() = refreshView()
+
+    /** Refresh UI controls from [TeleportPanel.Controller.view] on the Swing EDT. */
+    fun refreshView() {
         if (SwingUtilities.isEventDispatchThread()) {
             renderView()
         } else {
@@ -379,7 +424,7 @@ class PcTeleportPanel(
     private fun renderView() {
         val regionName = currentRegion().ifBlank { "not connected" }
         currentRegionLabel.text = "Current region: $regionName"
-        val view = controller?.view()
+        val view = controller.view(clock())
         if (view == null) {
             progressCard.isVisible = false
             if (elapsedTimer.isRunning) elapsedTimer.stop()
