@@ -1563,27 +1563,23 @@ object PcControlsStore {
     const val FILE_PREFIX = "controls-"
     const val FILE_SUFFIX = ".txt"
 
-    private fun appDir(): File = File(System.getProperty("user.dir"))
+    fun settingsFile(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): File =
+        File(dir, FILE_PREFIX + accountSlug(gridKey, username) + FILE_SUFFIX)
 
-    fun settingsFile(gridKey: String, username: String, dir: File = appDir()): File =
-        File(dir, FILE_PREFIX + languagePreferenceSlug(gridKey, username) + FILE_SUFFIX)
-
-    fun readText(gridKey: String, username: String, dir: File = appDir()): String? =
-        runCatching { settingsFile(gridKey, username, dir).readText() }.getOrNull()
+    fun readText(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): String? =
+        AtomicFiles.readTextOrNull(settingsFile(gridKey, username, dir))
 
     /** Missing or unreadable settings fail safe to the defaults. No file is created by a load. */
-    fun loadSettings(gridKey: String, username: String, dir: File = appDir()): PcInputConfig {
+    fun loadSettings(gridKey: String, username: String, dir: File = AtomicFiles.appDir()): PcInputConfig {
         val text = readText(gridKey, username, dir) ?: return PcInputConfig.DEFAULT
         return PcInputConfig.parse(text)
     }
 
-    fun saveSettings(config: PcInputConfig, gridKey: String, username: String, dir: File = appDir()) {
-        runCatching {
-            AtomicFiles.writeText(
-                settingsFile(gridKey, username, dir),
-                FORMAT_HEADER + "\n" + config.serialize(),
-            )
-        }
+    fun saveSettings(config: PcInputConfig, gridKey: String, username: String, dir: File = AtomicFiles.appDir()) {
+        AtomicFiles.writeText(
+            settingsFile(gridKey, username, dir),
+            FORMAT_HEADER + "\n" + config.serialize(),
+        )
     }
 }
 

@@ -303,6 +303,7 @@ class View3DPanel(
             PcMovementPad.PAD_PADDING_PX,
         )
         add(joystickPanel, BorderLayout.CENTER)
+        add(joystickPanel.directionalPad, BorderLayout.SOUTH)
         isVisible = false
     }
 
@@ -403,7 +404,7 @@ class View3DPanel(
         textureRequest = { textureFetcher.request(it) },
         texturePeek = { textureFetcher.peek(it) },
         textureUploaded = { textureFetcher.release(it) },
-        meshRequest = { meshFetcher.request(it) },
+        meshRequest = { id, lod -> meshFetcher.request(id, lod) },
         meshPeek = { id, lod -> meshFetcher.peek(id, lod) },
         sculptRequest = { sculptFetcher.request(it) },
         sculptPeek = { sculptFetcher.peek(it) },
@@ -618,6 +619,12 @@ class View3DPanel(
      * up on its next tick. Called from the session window at login
      * and from the Settings Movement section on Apply.
      */
+    fun resetMovementPad() {
+        joystickPanel.release()
+        joystickState = PcMovementPad.resetState()
+        joystickSink.release { dispatch -> dispatchMovement(dispatch) }
+    }
+
     fun applyMovementSettings(style: PcMovementControlStyle, mode: PcJoystickHorizontalMode) {
         // Mirror cycle 347, W6 (the cycle-346 §10.5 stale-stick fix):
         // EVERY style application resets the joystick state to
