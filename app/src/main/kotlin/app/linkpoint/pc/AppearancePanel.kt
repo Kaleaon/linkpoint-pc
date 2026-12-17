@@ -93,7 +93,7 @@ class AppearancePanel(
     private val layoutSectionLabel = JLabel()
     private val layoutModel = DefaultListModel<PcLayoutPack>()
     private val layoutList = JList(layoutModel)
-    private val familyCombo = JComboBox(PcPaletteFamily.values())
+    private val familyCombo = JComboBox(PcPaletteFamily.entries.toTypedArray())
 
     // Live Design Preview Card widgets
     private val livePreviewCardPanel = JPanel(BorderLayout(10, 4))
