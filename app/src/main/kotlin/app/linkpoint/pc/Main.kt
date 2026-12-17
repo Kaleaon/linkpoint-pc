@@ -65,6 +65,7 @@ import app.linkpoint.core.i18n.LanguageResolver
 import javax.swing.*
 import javax.swing.text.SimpleAttributeSet
 import javax.swing.text.StyleConstants
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -3145,12 +3146,12 @@ class SessionWindow(
                     .sortedBy { it.name.lowercase() }
             },
             onLoadAnimationsFolder = {
-                appScope.launch {
+                sessionScope.launch {
                     runCatching {
                         val inv = session.inventory.value
                         val animFolder = inv.folders.values.firstOrNull { it.typeDefault == 20 }
                         if (animFolder != null && animFolder.id !in inv.loaded) session.fetchInventoryFolder(animFolder.id)
-                    }
+                    }.onFailure { e -> if (e is CancellationException) throw e }
                 }
             },
         ) { msg -> statusLabel.text = msg }
@@ -5633,7 +5634,7 @@ class SessionWindow(
             RecordingConsentStore.loadConsent(recordingAccount.gridKey, recordingAccount.username),
         )
         updateRecordingConsentPill()
-        appScope.launch {
+        sessionScope.launch {
             try {
                 session.connect(loginResult)
                 // U-56: connect() clears the first-run flag (D56.3) —
@@ -5706,6 +5707,8 @@ class SessionWindow(
                     transcriptConsentCheck.isSelected = session.chatHistoryStore.transcriptConsent
                 }
                 macroConsolePanel?.runAutomationFile()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 SwingUtilities.invokeLater {
                     statusLabel.announceError(
@@ -7466,7 +7469,7 @@ class SessionWindow(
         LanguagePreferenceStore.savePreference(session.languagePreference.value, prefs.gridKey, prefs.username)
         // Public-only flip (D-U63-C4): the core alone would not POST.
         if (languageApplyNeedsRepost(oldPreference, preference, systemLanguage())) {
-            appScope.launch { session.updateAgentLanguage() }
+            sessionScope.launch { session.updateAgentLanguage() }
         }
         languagePurgeLabel.isVisible = session.languagePreference.value.purgeCacheOnNextStartup
         val resolved = LanguageResolver.resolve(code, systemLanguage())
@@ -7605,7 +7608,7 @@ class SessionWindow(
             onTeleport = { link ->
                 val dest = link.destination
                 statusLabel.text = "Teleporting to ${dest.toDisplayLabel()}…"
-                appScope.launch {
+                sessionScope.launch {
                     runCatching {
                         session.teleport(dest.region, dest.x.toFloat(), dest.y.toFloat(), dest.z.toFloat())
                     }.onSuccess {
@@ -7613,6 +7616,7 @@ class SessionWindow(
                             statusLabel.text = "Teleporting to ${dest.toDisplayLabel()}."
                         }
                     }.onFailure { e ->
+                        if (e is CancellationException) throw e
                         SwingUtilities.invokeLater {
                             statusLabel.text = "Teleport failed: ${e.message ?: e.javaClass.simpleName}"
                         }
@@ -7660,8 +7664,14 @@ class SessionWindow(
                 // onMessageSent): the line is sent — hand keyboard focus
                 // back to the 3D viewport (see onChatMessageSent).
                 onChatMessageSent()
-                appScope.launch {
-                    val result = runCatching { session.runMacroCommand(dispatch.rawText, MacroSource.CHAT_LINE) }.getOrNull()
+                sessionScope.launch {
+                    val result = try {
+                        session.runMacroCommand(dispatch.rawText, MacroSource.CHAT_LINE)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        null
+                    }
                     SwingUtilities.invokeLater {
                         if (result == null) {
                             statusLabel.text = "Could not run macro: not connected"
@@ -7680,8 +7690,9 @@ class SessionWindow(
                 // else is sent as chat on channel 0 (D65.15).
                 sayField.text = ""
                 onChatMessageSent()
-                appScope.launch {
+                sessionScope.launch {
                     runCatching { session.sendChatLine(dispatch.text) }.onFailure { e ->
+                        if (e is CancellationException) throw e
                         SwingUtilities.invokeLater {
                             statusLabel.text = "Could not send: ${e.message ?: "not connected"}"
                         }
@@ -7693,10 +7704,11 @@ class SessionWindow(
                 // and route through the core's channel-and-range sendChat verb.
                 sayField.text = ""
                 onChatMessageSent()
-                appScope.launch {
+                sessionScope.launch {
                     runCatching {
                         session.sendChat(dispatch.text, dispatch.range.chatType, dispatch.channel)
                     }.onFailure { e ->
+                        if (e is CancellationException) throw e
                         SwingUtilities.invokeLater {
                             statusLabel.text = "Could not send: ${e.message ?: "not connected"}"
                         }
