@@ -481,7 +481,16 @@ class View3DPanel(
     @Volatile
     private var glSurfaceCreated = false
 
-    private val canvas: AWTGLCanvas = object : AWTGLCanvas(GLData().apply { swapInterval = 1 }) {
+    private val canvas: AWTGLCanvas = object : AWTGLCanvas(
+        GLData().apply {
+            majorVersion = 3
+            minorVersion = 3
+            profile = GLData.Profile.CORE
+            forwardCompatible = true
+            depthSize = 24
+            swapInterval = 1
+        },
+    ) {
         private val disposeOnce = OnceOnly()
 
         override fun initGL() {

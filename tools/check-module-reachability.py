@@ -36,14 +36,6 @@ ALLOWLIST: dict[str, tuple[str, str]] = {
         "blocked-on-base",
         "Waiting on linkpoint-base notecard upload verb before wiring into the bridge.",
     ),
-    "AnimConstraints.kt": (
-        "blocked-on-base",
-        "Waiting on linkpoint-base animation rig/skeleton subsystem before live wiring.",
-    ),
-    "AnimSlerp.kt": (
-        "blocked-on-base",
-        "Waiting on linkpoint-base animation blending/skeleton subsystem before live wiring.",
-    ),
     "PcRlvaUiGates.kt": (
         "blocked-on-base",
         "Waiting on linkpoint-base RlvaEngine (U-67) before wiring desktop RLVa UI gates.",
