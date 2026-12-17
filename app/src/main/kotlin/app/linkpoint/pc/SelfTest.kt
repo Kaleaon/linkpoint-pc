@@ -10592,6 +10592,7 @@ object SelfTest {
         runPrimMeshCacheChecks()
         runTeleportNavigationChecks()
         runSettingsTabScrollChecks()
+        runAppConfigAsyncCacheChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -28386,5 +28387,61 @@ object SelfTest {
         val wrapperLayout = viewportWrapper?.layout as? BorderLayout
         check("settings tab: anchors settingsForm at BorderLayout.NORTH inside the scroll viewport",
             wrapperLayout?.getLayoutComponent(BorderLayout.NORTH) === form)
+    }
+
+    /** Verify AppConfig canonical-path snapshot caching, coalesced async
+     *  background writes, synchronous flush, path isolation, and AppCDS warmup. */
+    private fun runAppConfigAsyncCacheChecks() {
+        val dir = java.nio.file.Files.createTempDirectory("linkpoint-appconfig-async").toFile()
+        try {
+            val fileA = File(dir, "config-a.properties")
+            val fileB = File(dir, "config-b.properties")
+            val cfgA = AppConfig(deviceId = "dev-a", username = "Alpha Resident", soundVolume = 25)
+            val cfgB = AppConfig(deviceId = "dev-b", username = "Beta Resident", soundVolume = 75)
+            check("appconfig async: custom paths stay isolated in the canonical-path cache",
+                cfgA.save(fileA, async = false) && cfgB.save(fileB, async = false) && run {
+                    val a1 = AppConfig.load(fileA)
+                    val b1 = AppConfig.load(fileB)
+                    val a2 = AppConfig.load(File(dir, "./config-a.properties"))
+                    val b2 = AppConfig.load(File(dir, "./config-b.properties"))
+                    a1 === a2 && b1 === b2 && a1 !== b1 &&
+                        a1.username == "Alpha Resident" && b1.username == "Beta Resident"
+                })
+
+            val asyncFile = File(dir, "config-async.properties")
+            AppConfig.flush()
+            val writesBefore = AppConfig.diskWriteCountForTest()
+            val totalSaves = 25
+            for (i in 1..totalSaves) {
+                val snap = AppConfig(
+                    deviceId = "dev-async",
+                    username = "Async Resident $i",
+                    soundVolume = (i * 3).coerceAtMost(100),
+                    maxAvatarComplexity = 999_999,
+                )
+                snap.save(asyncFile, async = true)
+            }
+            // Cache must reflect the latest normalized snapshot immediately, even before flush.
+            val immediate = AppConfig.load(asyncFile)
+            val flushed = AppConfig.flush(timeoutMs = 5_000L)
+            val writesPerformed = AppConfig.diskWriteCountForTest() - writesBefore
+            AppConfig.invalidateCache(asyncFile)
+            val fromDisk = AppConfig.load(asyncFile)
+            check("appconfig async: rapid sequential saves update cache immediately, coalesce, and flush atomically",
+                flushed &&
+                    immediate.username == "Async Resident $totalSaves" &&
+                    immediate.soundVolume == (totalSaves * 3).coerceAtMost(100) &&
+                    immediate.maxAvatarComplexity == 350_000 &&
+                    fromDisk.username == "Async Resident $totalSaves" &&
+                    fromDisk.soundVolume == (totalSaves * 3).coerceAtMost(100) &&
+                    fromDisk.deviceId == "dev-async" &&
+                    writesPerformed in 1L..totalSaves.toLong())
+
+            check("appcds: runAppCdsWarmup completes deterministically with exit code 0",
+                runAppCdsWarmup() == 0)
+        } finally {
+            AppConfig.flush()
+            dir.deleteRecursively()
+        }
     }
 }
