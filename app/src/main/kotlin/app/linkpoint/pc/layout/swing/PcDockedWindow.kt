@@ -36,6 +36,7 @@ import app.linkpoint.pc.PcLayoutPacks
 import app.linkpoint.pc.PcNavChrome
 import app.linkpoint.pc.PcNavChromeGeometry
 import app.linkpoint.pc.PcPalettes
+import app.linkpoint.pc.PcStrings
 import app.linkpoint.pc.PcTheme
 import app.linkpoint.pc.PcThemeColors
 import app.linkpoint.pc.PcTitleCase
@@ -661,14 +662,14 @@ class PcDockedSessionWindow(
         val panel = JPanel(BorderLayout())
         val local = panelComponent("chat")
         val im = try {
-            panelBuilders["chat.im"]?.invoke() ?: JLabel("Messages are not available in this build.")
+            panelBuilders["chat.im"]?.invoke() ?: JLabel(PcStrings.desktop("Messages are not available in this build."))
         } catch (t: Throwable) {
             AppLog.error("docked layout: IM panel failed to build; showing a placeholder", t)
-            JLabel("The Messages panel could not start — see linkpoint-pc.log next to the app.")
+            JLabel(PcStrings.desktop("The Messages panel could not start — see linkpoint-pc.log next to the app."))
         }
         val group = JPanel(BorderLayout()).apply {
-            add(JLabel("Group chat lives in the Groups panel — pick a group there."), BorderLayout.CENTER)
-            val raise = JButton("GROUPS")
+            add(JLabel(PcStrings.desktop("Group chat lives in the Groups panel — pick a group there.")), BorderLayout.CENTER)
+            val raise = JButton(PcStrings.desktop("GROUPS"))
             raise.addActionListener { onRaiseGroups() }
             add(raise, BorderLayout.EAST)
         }
@@ -678,11 +679,12 @@ class PcDockedSessionWindow(
             add(group, "GROUP")
         }
         val switcher = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT)).apply {
-            val localBtn = JButton("LOCAL")
+            val localBtn = JButton(PcStrings.desktop("LOCAL"))
             localBtn.addActionListener { cards.show(cardsPanel, "LOCAL") }
             val imBtn = JButton(if (chatImUnreadCount > 0) "IM ($chatImUnreadCount)" else "IM")
             imBtn.addActionListener { cards.show(cardsPanel, "IM") }
-            val groupBtn = JButton(if (chatGroupUnreadCount > 0) "GROUP ($chatGroupUnreadCount)" else "GROUP")
+            val groupBase = PcStrings.desktop("GROUP")
+            val groupBtn = JButton(if (chatGroupUnreadCount > 0) "$groupBase ($chatGroupUnreadCount)" else groupBase)
             groupBtn.addActionListener { cards.show(cardsPanel, "GROUP") }
             chatImButton = imBtn
             chatGroupButton = groupBtn
@@ -786,7 +788,7 @@ class PcDockedSessionWindow(
         }
         if (viewerMode == ViewerMode.Simplified) {
             menu.addSeparator()
-            val moreItem = javax.swing.JMenuItem("Switch to Extended mode (show all tools)")
+            val moreItem = javax.swing.JMenuItem(PcStrings.desktop("Switch to Extended mode (show all tools)"))
             moreItem.addActionListener {
                 val callback = onRequestExtendedMode
                 if (callback != null) callback()
@@ -798,8 +800,8 @@ class PcDockedSessionWindow(
     }
 
     private fun renderPanelsLauncher() {
-        val button = JButton("PANELS ▾")
-        button.toolTipText = "Open or close panels"
+        val button = JButton(PcStrings.desktop("PANELS ▾"))
+        button.toolTipText = PcStrings.desktop("Open or close panels")
         button.addActionListener {
             val menu = buildPanelsLauncherMenu()
             menu.show(button, 0, button.height)
@@ -1154,7 +1156,8 @@ class PcDockedSessionWindow(
         chatImUnreadCount = imUnread.coerceAtLeast(0)
         chatGroupUnreadCount = groupUnread.coerceAtLeast(0)
         chatImButton?.text = if (chatImUnreadCount > 0) "IM ($chatImUnreadCount)" else "IM"
-        chatGroupButton?.text = if (chatGroupUnreadCount > 0) "GROUP ($chatGroupUnreadCount)" else "GROUP"
+        val groupBase = PcStrings.desktop("GROUP")
+        chatGroupButton?.text = if (chatGroupUnreadCount > 0) "$groupBase ($chatGroupUnreadCount)" else groupBase
     }
 
     /** Current `IM` switcher button text (test seam). */

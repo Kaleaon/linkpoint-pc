@@ -386,22 +386,22 @@ class VoicePanel(
     private var engineUnavailableNote: String? = null
     private val engineNoteLabel = PcAccessibleControls.accessibleStatusLabel("")
     private val statusArea = PcAccessibleControls.accessibleStatusArea("Reading this region's voice state…")
-    private val joinButton = JButton("Join voice channel")
-    private val checkButton = JButton("Check voice availability")
+    private val joinButton = JButton(PcStrings.desktop("Join voice channel"))
+    private val checkButton = JButton(PcStrings.desktop("Check voice availability"))
     private val participantsModel = DefaultListModel<Uuid>()
     private val participantsList = JList(participantsModel)
-    private val peerMuteBox = JCheckBox("Mute them")
+    private val peerMuteBox = JCheckBox(PcStrings.desktop("Mute them"))
     private val peerVolumeSlider = JSlider(0, 100, 100)
     private val micCombo = JComboBox<String>()
     private val speakerCombo = JComboBox<String>()
     private val levelBar = JProgressBar(0, 100)
-    private val micTestButton = JToggleButton("Test microphone")
-    private val micMuteBox = JCheckBox("Mute microphone")
-    private val pttModeBox = JCheckBox("Push-to-talk")
-    private val pttButton = JButton("Hold to talk")
+    private val micTestButton = JToggleButton(PcStrings.desktop("Test microphone"))
+    private val micMuteBox = JCheckBox(PcStrings.desktop("Mute microphone"))
+    private val pttModeBox = JCheckBox(PcStrings.desktop("Push-to-talk"))
+    private val pttButton = JButton(PcStrings.desktop("Hold to talk"))
     private val channelField = JTextField()
     private val credentialsField = JTextField()
-    private val joinCallButton = JButton("Join call")
+    private val joinCallButton = JButton(PcStrings.desktop("Join call"))
     private val mic = MicCapture { micCombo.selectedItem?.toString()?.takeIf { it != DEFAULT_DEVICE } }
     @Volatile private var participantsSnapshot: Map<Uuid, VoiceParticipant> = emptyMap()
 
@@ -463,7 +463,7 @@ class VoicePanel(
         // panel's participants list: the bridge has no CHAT · 2010
         // LOCAL-mode participant list, and the spec's §12 names this
         // list as the bridge parity piece.
-        peerMuteBox.toolTipText = "Mute for me only — personal mute; moderators cannot see this."
+        peerMuteBox.toolTipText = PcStrings.desktop("Mute for me only — personal mute; moderators cannot see this.")
         val popupListener = object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
                 if (e.isPopupTrigger) showModerationMenu(e.point)
@@ -512,7 +512,7 @@ class VoicePanel(
         }
         pttButton.isEnabled = false
         pttButton.text = "Hold to talk / test"
-        pttButton.toolTipText = "Hold Space, press Enter to toggle, or press with mouse to transmit. Focus loss mutes."
+        pttButton.toolTipText = PcStrings.desktop("Hold Space, press Enter to toggle, or press with mouse to transmit. Focus loss mutes.")
         PcAccessibleControls.styleControlRow(
             control = pttButton,
             accessibleName = "Push to talk",
@@ -563,7 +563,7 @@ class VoicePanel(
         row(1, "Participants", participantsPane)
         val peerRow = JPanel()
         peerRow.add(peerMuteBox)
-        peerRow.add(JLabel("Volume"))
+        peerRow.add(JLabel(PcStrings.desktop("Volume")))
         peerVolumeSlider.preferredSize = Dimension(140, 24)
         peerRow.add(peerVolumeSlider)
         row(2, "Participant", peerRow)
@@ -579,11 +579,11 @@ class VoicePanel(
         val callRow = JPanel(BorderLayout(4, 0))
         val callFields = JPanel(GridBagLayout())
         val cc = GridBagConstraints().apply { insets = Insets(0, 2, 0, 2); anchor = GridBagConstraints.WEST }
-        cc.gridx = 0; cc.gridy = 0; callFields.add(JLabel("Channel"), cc)
+        cc.gridx = 0; cc.gridy = 0; callFields.add(JLabel(PcStrings.desktop("Channel")), cc)
         cc.gridx = 1; cc.fill = GridBagConstraints.HORIZONTAL; cc.weightx = 1.0
         channelField.columns = 18
         callFields.add(channelField, cc)
-        cc.gridx = 2; cc.fill = GridBagConstraints.NONE; cc.weightx = 0.0; callFields.add(JLabel("Credentials"), cc)
+        cc.gridx = 2; cc.fill = GridBagConstraints.NONE; cc.weightx = 0.0; callFields.add(JLabel(PcStrings.desktop("Credentials")), cc)
         cc.gridx = 3; cc.fill = GridBagConstraints.HORIZONTAL; cc.weightx = 1.0
         credentialsField.columns = 18
         callFields.add(credentialsField, cc)

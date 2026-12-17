@@ -9,7 +9,6 @@ import app.linkpoint.core.net.Messages
 import java.io.Closeable
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
-import javax.sound.sampled.AudioFormat
 import kotlin.math.PI
 import kotlin.math.min
 import kotlin.math.sin
@@ -23,7 +22,7 @@ import kotlin.math.sin
  * tracks per-group unread counts gated by [GroupSnooze.isSnoozed],
  * applies [PcPresenceStatus.BUSY] suppression and per-category 1.5 s
  * chime/flash rate limits, and synthesizes short distinct PCM chimes
- * playable through [LineFactory] and [PcmMath].
+ * playable through [PcAlertPcmSink] (backed by [OpenAlSoundBackend]).
  *
  * Kept completely free of Swing so `--selftest` can verify every rule
  * headlessly without audio hardware or a live grid.
@@ -380,16 +379,6 @@ class PcAlertCoordinator(
 object PcAlertChimeSynth {
     const val SAMPLE_RATE: Int = 22_050
 
-    val AUDIO_FORMAT: AudioFormat = AudioFormat(
-        AudioFormat.Encoding.PCM_SIGNED,
-        SAMPLE_RATE.toFloat(),
-        16,
-        2,
-        4,
-        SAMPLE_RATE.toFloat(),
-        false,
-    )
-
     private data class ToneNote(val freqHz: Double, val durationMs: Int, val amplitude: Float)
 
     private fun notesFor(category: PcAlertCategory): List<ToneNote> = when (category) {
@@ -450,12 +439,18 @@ object PcAlertChimeSynth {
     }
 }
 
+/** Sink that plays a synthesized one-shot stereo PCM clip at linear gain (`0f..1f`). */
+fun interface PcAlertPcmSink {
+    fun play(clip: DecodedPcm, gain: Float, outputDevice: String?): Boolean
+}
+
 /**
- * Plays synthesized alert chimes through [LineFactory] and [PcmMath],
+ * Plays synthesized alert chimes through [PcAlertPcmSink] (backed by the shared
+ * [OpenAlSoundBackend] in production, or a fake sink in headless `--selftest`),
  * honoring `soundEnabled`, `soundVolume` (0..100), and `outputDevice`.
  */
 class PcAlertChimePlayer(
-    private val lineFactory: LineFactory = JavaSoundLineFactory(),
+    private val pcmSink: PcAlertPcmSink = PcAlertPcmSink { _, _, _ -> false },
     private val soundEnabled: () -> Boolean = { true },
     private val soundVolume: () -> Int = { 80 },
     private val outputDevice: () -> String? = { null },
@@ -478,7 +473,7 @@ class PcAlertChimePlayer(
         }
     }
 
-    /** Play [category] synchronously (used by headless `--selftest` with a fake [LineFactory]). */
+    /** Play [category] synchronously (used by headless `--selftest` with a fake [PcAlertPcmSink]). */
     fun playSync(category: PcAlertCategory): Boolean {
         val enabled = soundEnabled()
         val volume = soundVolume().coerceIn(0, 100)
@@ -490,20 +485,8 @@ class PcAlertChimePlayer(
     private fun playInternal(category: PcAlertCategory, volumePercent: Int, device: String?): Boolean {
         val gain = (volumePercent.coerceIn(0, 100) / 100f)
         val clip = PcAlertChimeSynth.synthesize(category)
-        val pcm = clip.samples.copyOf()
-        PcmMath.applyStereoGain(pcm, gain, gain)
-        val bytes = ByteArray(pcm.size * 2)
-        PcmMath.toBytes(pcm, 0, pcm.size, bytes)
         return runCatching {
-            val line = lineFactory.create(PcAlertChimeSynth.AUDIO_FORMAT, device)
-            try {
-                line.write(bytes, 0, bytes.size)
-                line.drain()
-            } finally {
-                line.stop()
-                line.close()
-            }
-            true
+            pcmSink.play(clip, gain, device)
         }.getOrDefault(false)
     }
 

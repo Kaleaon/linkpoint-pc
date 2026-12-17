@@ -176,7 +176,7 @@ class PcAlertToastOverlay(
             isContentAreaFilled = false
             foreground = colors.ink2
             margin = Insets(0, 4, 0, 4)
-            toolTipText = "Dismiss notification"
+            toolTipText = PcStrings.desktop("Dismiss notification")
             addActionListener { onClose() }
         }
         headerRow.add(badgeLabel, BorderLayout.CENTER)
