@@ -16210,6 +16210,140 @@ object SelfTest {
             AppConfig.fromProperties(java.util.Properties().apply {
                 setProperty("palette", "bogus"); setProperty("layout", "bogus")
             }).let { it.paletteKey == "ink" && it.layoutKey == "polished" })
+
+        // 50-palette contrast sweep: PcOverlayContrast, PcUiPalette.outvChrome,
+        // PcQuickPrefsPanel secondary labels across PcTheme.applyTo,
+        // PcTouchJoystickPanel (idle/pressed/run), and Minimap overlays.
+        check("theme: PcOverlayContrast helpers composite alpha and resolve halos accurately",
+            run {
+                val black = java.awt.Color.BLACK
+                val white = java.awt.Color.WHITE
+                val halfWhite = PcOverlayContrast.compositeOver(java.awt.Color(255, 255, 255, 128), black)
+                val boostedChrome = PcOverlayContrast.ensureCompositedContrast(
+                    java.awt.Color(255, 255, 0, 70), MINIMAP_WATER_COLOR, PcColorContrast.WCAG_AA_CHROME,
+                )
+                val boostedText = PcOverlayContrast.ensureCompositedContrast(
+                    java.awt.Color(255, 255, 255, 110), MINIMAP_WATER_COLOR, PcColorContrast.WCAG_AA_TEXT,
+                )
+                val otherHalo = PcOverlayContrast.haloColorFor(
+                    AccessibilityCues.PRESET_OTHER_AVATAR, MINIMAP_WATER_COLOR, PcColorContrast.WCAG_AA_CHROME,
+                )
+                val flagHalo = PcOverlayContrast.haloColorFor(
+                    java.awt.Color.YELLOW, MINIMAP_WATER_COLOR, PcColorContrast.WCAG_AA_CHROME,
+                )
+                PcOverlayContrast.compositeOver(java.awt.Color(255, 255, 255, 0), black) == black &&
+                    PcOverlayContrast.compositeOver(white, black) == white &&
+                    halfWhite.red in 127..129 &&
+                    PcOverlayContrast.compositedContrastRatio(boostedChrome, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_CHROME &&
+                    PcOverlayContrast.compositedContrastRatio(boostedText, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_TEXT &&
+                    otherHalo == white &&
+                    flagHalo == black
+            })
+
+        val prevPaletteKey = PcTheme.palette.key
+        val prevLayoutKey = PcTheme.layout.key
+        try {
+            val stubHost = object : PcQuickPrefsHost {
+                private var _presence: PcPresenceStatus = PcPresenceStatus.ONLINE
+                private var _movement: PcMovementControlStyle = PcMovementControlStyle.DPAD
+                private var _joystick: PcJoystickHorizontalMode = PcJoystickHorizontalMode.TURN
+                private var _draw: Int = 128
+                private var _complexity: Int = QUICK_MAX_COMPLEXITY_DEFAULT
+                private var _glow: Boolean = false
+                private var _battery: Boolean = false
+                override val presenceStatus: PcPresenceStatus get() = _presence
+                override fun setPresenceStatus(status: PcPresenceStatus) { _presence = status }
+                override val movementStyle: PcMovementControlStyle get() = _movement
+                override fun setMovementControlStyle(style: PcMovementControlStyle) { _movement = style }
+                override val joystickMode: PcJoystickHorizontalMode get() = _joystick
+                override fun setJoystickHorizontalMode(mode: PcJoystickHorizontalMode) { _joystick = mode }
+                override fun applyCameraPreset(preset: PcQuickCameraPreset) {}
+                override fun resetCamera() {}
+                override val drawDistanceMeters: Int get() = _draw
+                override fun setDrawDistanceMeters(meters: Int) { _draw = meters }
+                override val maxAvatarComplexity: Int get() = _complexity
+                override fun setMaxAvatarComplexity(arc: Int) { _complexity = arc }
+                override val glowOn: Boolean get() = _glow
+                override fun setGlowOn(on: Boolean) { _glow = on }
+                override val batterySaverEnabled: Boolean get() = _battery
+                override fun setBatterySaverEnabled(on: Boolean) { _battery = on }
+            }
+            val quickPrefs = PcQuickPrefsPanel(stubHost)
+            fun secondaryLabelsIn(root: java.awt.Container): List<javax.swing.JLabel> {
+                val out = mutableListOf<javax.swing.JLabel>()
+                fun walk(c: java.awt.Component) {
+                    if (c is javax.swing.JLabel && c.getClientProperty(PcTheme.SECONDARY_TEXT_PROPERTY) == true) {
+                        out += c
+                    }
+                    if (c is java.awt.Container) c.components.forEach(::walk)
+                }
+                walk(root)
+                return out
+            }
+            val secondaryLabels = secondaryLabelsIn(quickPrefs)
+            check("theme: PcQuickPrefsPanel exposes secondary-text note labels for live theme switches",
+                secondaryLabels.size >= 5)
+
+            var outvFailures = 0
+            var quickPrefsFailures = 0
+            var joystickFailures = 0
+            var minimapFailures = 0
+            for (pal in PcPalettes.ALL) {
+                PcTheme.apply(pal.key, PcLayoutPacks.DEFAULT.key)
+                val ui = PcTheme.uiPalette()
+                if (PcColorContrast.contrastRatio(ui.outvChrome, ui.bg) < PcColorContrast.WCAG_AA_CHROME ||
+                    PcColorContrast.contrastRatio(ui.outvChrome, ui.surf) < PcColorContrast.WCAG_AA_CHROME) {
+                    outvFailures++
+                }
+                PcTheme.applyTo(quickPrefs)
+                val qpOk = secondaryLabels.all { lbl ->
+                    lbl.foreground == ui.secondaryText &&
+                        PcColorContrast.contrastRatio(lbl.foreground, ui.bg) >= PcColorContrast.WCAG_AA_TEXT &&
+                        PcColorContrast.contrastRatio(lbl.foreground, ui.surf) >= PcColorContrast.WCAG_AA_TEXT
+                }
+                if (!qpOk) quickPrefsFailures++
+
+                val states = listOf(false to false, true to false, true to true)
+                val jsOk = states.all { (pressed, isRun) ->
+                    val jc = PcTouchJoystickPanel.resolveColors(ui, pressed = pressed, isRun = isRun)
+                    val padOnBg = PcOverlayContrast.compositeOver(jc.padFill, ui.bg)
+                    val padOnSurf = PcOverlayContrast.compositeOver(jc.padFill, ui.surf)
+                    PcOverlayContrast.compositedContrastRatio(jc.outerBorder, ui.bg) >= PcColorContrast.WCAG_AA_CHROME &&
+                        PcOverlayContrast.compositedContrastRatio(jc.outerBorder, ui.surf) >= PcColorContrast.WCAG_AA_CHROME &&
+                        PcOverlayContrast.compositedContrastRatio(jc.runRing, padOnBg) >= PcColorContrast.WCAG_AA_CHROME &&
+                        PcOverlayContrast.compositedContrastRatio(jc.runRing, padOnSurf) >= PcColorContrast.WCAG_AA_CHROME &&
+                        PcOverlayContrast.compositedContrastRatio(jc.ticks, padOnBg) >= PcColorContrast.WCAG_AA_CHROME &&
+                        PcOverlayContrast.compositedContrastRatio(jc.ticks, padOnSurf) >= PcColorContrast.WCAG_AA_CHROME &&
+                        PcOverlayContrast.compositedContrastRatio(jc.knobBorder, padOnBg) >= PcColorContrast.WCAG_AA_CHROME &&
+                        PcOverlayContrast.compositedContrastRatio(jc.knobBorder, padOnSurf) >= PcColorContrast.WCAG_AA_CHROME &&
+                        (!(pressed || isRun) ||
+                            (PcOverlayContrast.compositedContrastRatio(jc.knobFill, padOnBg) >= PcColorContrast.WCAG_AA_CHROME &&
+                                PcOverlayContrast.compositedContrastRatio(jc.knobFill, padOnSurf) >= PcColorContrast.WCAG_AA_CHROME))
+                }
+                if (!jsOk) joystickFailures++
+
+                val mm = MinimapOverlayColors.resolve(ui, MINIMAP_WATER_COLOR)
+                val mmOk = PcOverlayContrast.compositedContrastRatio(mm.rangeRingLabel, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_TEXT &&
+                    PcOverlayContrast.compositedContrastRatio(mm.rangeRingStroke, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_CHROME &&
+                    PcOverlayContrast.compositedContrastRatio(mm.fovWedgeFill, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_CHROME &&
+                    PcOverlayContrast.compositedContrastRatio(mm.fovWedgeBorder, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_CHROME &&
+                    PcColorContrast.contrastRatio(mm.otherAvatarHalo, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_CHROME &&
+                    PcColorContrast.contrastRatio(mm.otherAvatarHalo, AccessibilityCues.PRESET_OTHER_AVATAR) >= PcColorContrast.WCAG_AA_CHROME &&
+                    PcColorContrast.contrastRatio(mm.waypointFlagOutline, java.awt.Color.YELLOW) >= PcColorContrast.WCAG_AA_CHROME &&
+                    PcColorContrast.contrastRatio(java.awt.Color.YELLOW, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_CHROME
+                if (!mmOk) minimapFailures++
+            }
+            check("theme: 50-palette sweep — PcUiPalette.outvChrome >= 3.0:1 against bg and surf",
+                outvFailures == 0, "failures=$outvFailures")
+            check("theme: 50-palette sweep — PcQuickPrefsPanel secondary labels >= 4.5:1 and preserved across applyTo",
+                quickPrefsFailures == 0, "failures=$quickPrefsFailures")
+            check("theme: 50-palette sweep — PcTouchJoystickPanel rings/ticks/knob >= 3.0:1 across all states",
+                joystickFailures == 0, "failures=$joystickFailures")
+            check("theme: 50-palette sweep — Minimap range-ring labels >= 4.5:1 and overlays/halos >= 3.0:1",
+                minimapFailures == 0, "failures=$minimapFailures")
+        } finally {
+            PcTheme.apply(prevPaletteKey, prevLayoutKey)
+        }
     }
 
     private fun runGroupNoticesChecks() {
@@ -24317,12 +24451,12 @@ object SelfTest {
         // active group shows the active palette's five tokens, other
         // groups the first six palettes' primaries.
         val ink = PcPalettes.byKey("ink")
-        val activeSwatches = listOf("bg", "surf", "pri", "sec", "sec2").map { ink.color(it) }
+        val activeSwatches = ink.fiveSwatches()
         c115("minimized previews: active group shows the active palette's five tokens",
             panel.previewSwatchColors(tn) == activeSwatches)
         c115("minimized previews: other groups show the first six palettes' primaries",
             panel.previewSwatchColors(ca) ==
-                PcPresetGroupStyle.palettesIn(ca).take(6).map { it.color("pri") } &&
+                PcPresetGroupStyle.palettesIn(ca).take(6).map { it.priSwatch } &&
                 panel.previewSwatchColors(mj).size == 6 &&
                 panel.previewSwatchColors(dl).size == 6)
 
@@ -24364,7 +24498,7 @@ object SelfTest {
         c115("single-selection holds across groups: the old group loses its active mark",
             "Active:" !in panel.groupToggleText(tn) &&
                 panel.previewSwatchColors(ca) ==
-                    listOf("bg", "surf", "pri", "sec", "sec2").map { PcPalettes.byKey("lcars").color(it) })
+                    PcPalettes.byKey("lcars").fiveSwatches())
 
         // c115-18: the whole vector set ran (count check: c115Run is 17
         // here — the argument evaluates before this call increments it,

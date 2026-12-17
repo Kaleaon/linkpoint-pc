@@ -508,8 +508,7 @@ class AppearancePanel(
         summaryLabel.text = "${activeLayout.name} · ${activePalette.name}"
         activeSummaryTitle.text = "Active: ${PcTheme.headerText(activePalette.name)}"
         activeSummarySubtitle.text = "${activeGroup.label} · Tap any preset group below to expand"
-        activeSummarySwatches.colors =
-            listOf("bg", "surf", "pri", "sec", "sec2").map { activePalette.color(it) }
+        activeSummarySwatches.colors = activePalette.fiveSwatches()
 
         // Live Design Preview Card
         val card = PcAppearancePicker.liveDesignPreviewCard(
@@ -743,8 +742,8 @@ class AppearancePanel(
                 override fun paintComponent(g: Graphics) {
                     super.paintComponent(g)
                     var x = 6
-                    for (token in listOf("bg", "surf", "pri", "sec", "sec2")) {
-                        g.color = pal.color(token)
+                    for (swatch in pal.fiveSwatches()) {
+                        g.color = swatch
                         g.fillRect(x, 6, 16, 16)
                         g.color = c.outv
                         g.drawRect(x, 6, 16, 16)
