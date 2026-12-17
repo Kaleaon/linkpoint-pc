@@ -128,6 +128,44 @@ class PcCategorizedTabs(
 
     /** Total number of panels hosted across all categories. */
     fun panelCount(): Int = idToLocation.size
+
+    /**
+     * Live-synchronize visible panels across all category sub-panes for
+     * Simplified/Extended mode switches without re-parenting already-visible
+     * components (such as `world_3d`) or disposing hidden ones.
+     */
+    fun syncForMode(extendedMode: Boolean, componentsById: Map<String, JComponent>) {
+        val visibleIds = LpLayoutModel.catalogForMode(extendedMode).mapTo(HashSet()) { it.id }
+        for (category in LpPanelCategory.entries) {
+            val sub = subPanes[category] ?: continue
+            val prevSelected = sub.selectedComponent
+            val categoryEntries = LpLayoutModel.PANEL_CATALOG.filter { it.category == category }
+            for (entry in categoryEntries) {
+                if (entry.id !in visibleIds) {
+                    val comp = componentsById[entry.id] ?: idToLocation[entry.id]?.second ?: continue
+                    val idx = sub.indexOfComponent(comp)
+                    if (idx >= 0) sub.removeTabAt(idx)
+                    idToLocation.remove(entry.id)
+                }
+            }
+            var targetIdx = 0
+            for (entry in categoryEntries) {
+                if (entry.id !in visibleIds) continue
+                val comp = componentsById[entry.id] ?: continue
+                val existingIdx = sub.indexOfComponent(comp)
+                if (existingIdx == -1) {
+                    sub.insertTab(entry.title, null, comp, null, targetIdx.coerceAtMost(sub.tabCount))
+                }
+                idToLocation[entry.id] = category to comp
+                titleToId[entry.title] = entry.id
+                targetIdx++
+            }
+            if (prevSelected != null) {
+                val selIdx = sub.indexOfComponent(prevSelected)
+                if (selIdx >= 0) sub.selectedIndex = selIdx
+            }
+        }
+    }
 }
 
 /**
@@ -307,14 +345,17 @@ data class PcSessionShellActions(
  * View, and Help menus with visible accelerators and mnemonics.
  */
 class PcSessionMenuBar(
-    val extendedMode: Boolean,
+    initialExtendedMode: Boolean,
     val dockedMode: Boolean,
     initialConfirmExit: Boolean,
     private val actions: PcSessionShellActions,
 ) {
+    var extendedMode: Boolean = initialExtendedMode
+        private set
     val menuBar = JMenuBar()
     val confirmExitCheckItem = JCheckBoxMenuItem("Confirm before exit / log out", initialConfirmExit)
     val zenMenuItem: JMenuItem
+    private val panelsMenu = JMenu("Panels").apply { mnemonic = KeyEvent.VK_P }
 
     init {
         // ---- Session --------------------------------------------------------
@@ -360,18 +401,7 @@ class PcSessionMenuBar(
         menuBar.add(worldMenu)
 
         // ---- Panels ---------------------------------------------------------
-        val panelsMenu = JMenu("Panels").apply { mnemonic = KeyEvent.VK_P }
-        val grouped = LpLayoutModel.catalogByCategory(extendedMode)
-        for ((category, entries) in grouped) {
-            if (entries.isEmpty()) continue
-            val subMenu = JMenu(category.displayName)
-            for (entry in entries) {
-                val item = JMenuItem(entry.title)
-                item.addActionListener { actions.onSelectPanel(entry.id) }
-                subMenu.add(item)
-            }
-            panelsMenu.add(subMenu)
-        }
+        rebuildPanelsMenu()
         menuBar.add(panelsMenu)
 
         // ---- View -----------------------------------------------------------
@@ -416,6 +446,30 @@ class PcSessionMenuBar(
         helpMenu.addSeparator()
         helpMenu.add(menuItem("About Linkpoint PC", KeyEvent.VK_A, null) { actions.onShowAbout() })
         menuBar.add(helpMenu)
+    }
+
+    /** Update the Panels menu live when ViewerMode switches between Simplified and Extended. */
+    fun setExtendedMode(extended: Boolean) {
+        if (extendedMode == extended) return
+        extendedMode = extended
+        rebuildPanelsMenu()
+    }
+
+    private fun rebuildPanelsMenu() {
+        panelsMenu.removeAll()
+        val grouped = LpLayoutModel.catalogByCategory(extendedMode)
+        for ((category, entries) in grouped) {
+            if (entries.isEmpty()) continue
+            val subMenu = JMenu(category.displayName)
+            for (entry in entries) {
+                val item = JMenuItem(entry.title)
+                item.addActionListener { actions.onSelectPanel(entry.id) }
+                subMenu.add(item)
+            }
+            panelsMenu.add(subMenu)
+        }
+        panelsMenu.revalidate()
+        panelsMenu.repaint()
     }
 
     private fun menuItem(

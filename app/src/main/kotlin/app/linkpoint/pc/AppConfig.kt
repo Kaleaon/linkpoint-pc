@@ -610,7 +610,8 @@ data class AppConfig(
     }
 
     companion object {
-        val FILE = File(System.getProperty("user.dir"), "linkpoint-pc.properties")
+        val FILE: File
+            get() = AppDataPaths.file("linkpoint-pc.properties")
 
         /**
          * The properties key holding [accountKey]'s client-side AO
