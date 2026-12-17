@@ -21,6 +21,7 @@ import javax.swing.JList
 import javax.swing.JRadioButton
 import javax.swing.JSlider
 import javax.swing.JTable
+import javax.swing.JTextArea
 import javax.swing.JTextField
 import javax.swing.KeyStroke
 import javax.swing.Timer
@@ -696,6 +697,171 @@ object PcAccessibleControls {
             }
         })
     }
+
+    /**
+     * Live-region-backed status label (WCAG 2.2 SC 4.1.3 / ARIA22).
+     * Initial constructor text is never announced; subsequent non-blank
+     * changes announce politely via `ACCESSIBLE_TEXT_PROPERTY` without
+     * taking keyboard focus.
+     */
+    fun accessibleStatusLabel(
+        initialText: String = " ",
+        accessibleName: String? = null,
+    ): PcStatusLabel = PcStatusLabel(
+        initialText = initialText,
+        preserveName = accessibleName != null,
+    ).apply {
+        if (accessibleName != null) {
+            accessibleContext.accessibleName = accessibleName
+        }
+    }
+
+    /**
+     * Live-region-backed error or warning banner (WCAG 2.2 SC 3.3.1 /
+     * SC 4.1.3 / ARIA19, G83, G85). Polite by default on `text = ...`,
+     * with [PcStatusLabel.announceError] for blocking failures that need
+     * assertive focus movement.
+     */
+    fun accessibleErrorBanner(
+        initialText: String = "",
+        accessibleName: String? = null,
+    ): PcStatusLabel = PcStatusLabel(
+        initialText = initialText,
+        preserveName = accessibleName != null,
+    ).apply {
+        if (accessibleName != null) {
+            accessibleContext.accessibleName = accessibleName
+        }
+    }
+
+    /**
+     * Live-region-backed multiline read-only status area (WCAG 2.2
+     * SC 4.1.3 / ARIA22) for surfaces like [VoicePanel]'s status box.
+     */
+    fun accessibleStatusArea(
+        initialText: String = "",
+        accessibleName: String? = null,
+    ): PcStatusTextArea = PcStatusTextArea(
+        initialText = initialText,
+        preserveName = accessibleName != null,
+    ).apply {
+        if (accessibleName != null) {
+            accessibleContext.accessibleName = accessibleName
+        }
+    }
+}
+
+/**
+ * `JLabel` backed by a [PcLiveRegion] that automatically emits polite
+ * `ACCESSIBLE_TEXT_PROPERTY` announcements whenever [setText] receives
+ * new, non-blank text. Constructor text, blank placeholders (`""`, `" "`),
+ * and consecutive identical strings are suppressed.
+ */
+class PcStatusLabel(
+    initialText: String = " ",
+    preserveName: Boolean = false,
+) : JLabel(initialText) {
+    private val liveRegion = PcLiveRegion(this, preserveName = preserveName)
+    private var lastAnnounced: String? = initialText.trim().takeIf { it.isNotEmpty() }
+    private var ready: Boolean = true
+
+    init {
+        isFocusable = false
+    }
+
+    override fun setText(text: String?) {
+        super.setText(text)
+        if (!ready) return
+        val normalized = text?.trim().orEmpty()
+        if (normalized.isEmpty()) {
+            lastAnnounced = null
+            return
+        }
+        if (normalized == lastAnnounced) return
+        lastAnnounced = normalized
+        liveRegion.announce(normalized, assertive = false)
+    }
+
+    /**
+     * Updates visible text and announces an error or warning. Pass
+     * `assertive = true` only for blocking failures that warrant moving
+     * keyboard focus to the banner.
+     */
+    fun announceError(text: String, assertive: Boolean = false) {
+        super.setText(text)
+        val normalized = text.trim()
+        if (normalized.isEmpty()) {
+            lastAnnounced = null
+            return
+        }
+        if (!assertive && normalized == lastAnnounced) return
+        lastAnnounced = normalized
+        liveRegion.announce(normalized, assertive = assertive)
+    }
+}
+
+/**
+ * Read-only multiline `JTextArea` backed by a [PcLiveRegion]. Suppresses
+ * initial constructor text, blank strings, and consecutive identical
+ * updates, announcing new status text politely without taking focus.
+ */
+class PcStatusTextArea(
+    initialText: String = "",
+    preserveName: Boolean = false,
+) : JTextArea(initialText) {
+    private val liveRegion = PcLiveRegion(this, preserveName = preserveName)
+    private var lastAnnounced: String? = initialText.trim().takeIf { it.isNotEmpty() }
+    private var ready: Boolean = true
+
+    init {
+        isEditable = false
+        lineWrap = true
+        wrapStyleWord = true
+        isFocusable = false
+    }
+
+    override fun getAccessibleContext(): AccessibleContext {
+        if (accessibleContext == null) {
+            accessibleContext = object : AccessibleJTextArea() {
+                override fun firePropertyChange(propertyName: String?, oldValue: Any?, newValue: Any?) {
+                    if (propertyName == AccessibleContext.ACCESSIBLE_TEXT_PROPERTY && newValue !is String) {
+                        return
+                    }
+                    super.firePropertyChange(propertyName, oldValue, newValue)
+                }
+            }
+        }
+        return accessibleContext
+    }
+
+    override fun setText(t: String?) {
+        super.setText(t)
+        if (!ready) return
+        val normalized = t?.trim().orEmpty()
+        if (normalized.isEmpty()) {
+            lastAnnounced = null
+            return
+        }
+        if (normalized == lastAnnounced) return
+        lastAnnounced = normalized
+        liveRegion.announce(normalized, assertive = false)
+    }
+
+    /**
+     * Updates visible text and announces an error. Pass `assertive = true`
+     * only for blocking failures that warrant assertive focus movement.
+     */
+    fun announceError(text: String, assertive: Boolean = false) {
+        super.setText(text)
+        val normalized = text.trim()
+        if (normalized.isEmpty()) {
+            lastAnnounced = null
+            return
+        }
+        if (!assertive && normalized == lastAnnounced) return
+        lastAnnounced = normalized
+        liveRegion.announce(normalized, assertive = assertive)
+    }
 }
 
 /**
@@ -793,6 +959,16 @@ class PcChatAnnouncer(
 ) {
     private val coalescer = PcChatAnnouncementCoalescer(throttleMs)
     private var timer: Timer? = null
+
+    /** True while a coalescing throttle timer is currently armed. */
+    val hasActiveTimer: Boolean
+        get() = timer?.isRunning == true
+
+    /** Stops and releases any pending throttle timer (call on window close). */
+    fun stop() {
+        timer?.stop()
+        timer = null
+    }
 
     fun onChatSnapshot(entries: List<ChatEntry>) {
         if (!coalescer.ingest(entries, mutedIds())) return
