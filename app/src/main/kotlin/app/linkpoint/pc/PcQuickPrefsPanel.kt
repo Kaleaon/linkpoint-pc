@@ -234,15 +234,17 @@ class PcQuickPrefsPanel(
         }
     }
 
+    private fun secondaryNoteLabel(text: String): JLabel = PcTheme.styleSecondaryLabel(JLabel(text))
+
     private fun checkRow(box: JCheckBox, note: String?): JPanel =
         JPanel(FlowLayout(FlowLayout.LEFT)).apply {
             add(box)
-            if (note != null) add(JLabel(note).apply { foreground = java.awt.Color.GRAY })
+            if (note != null) add(secondaryNoteLabel(note))
         }
 
     private fun noteLabel(text: String): JPanel =
         JPanel(FlowLayout(FlowLayout.LEFT)).apply {
-            add(JLabel(text).apply { foreground = java.awt.Color.GRAY })
+            add(secondaryNoteLabel(text))
             border = BorderFactory.createEmptyBorder(0, 6, 4, 6)
         }
 
@@ -262,9 +264,7 @@ class PcQuickPrefsPanel(
             add(hoverValueLabel)
             add(hoverSlider)
             add(hoverResetButton)
-            add(JLabel(PcQuickPrefsAvailability.HOVER_BLOCKED_REASON).apply {
-                foreground = java.awt.Color.GRAY
-            })
+            add(secondaryNoteLabel(PcQuickPrefsAvailability.HOVER_BLOCKED_REASON))
         }
 
     private fun cameraRow(): JPanel =

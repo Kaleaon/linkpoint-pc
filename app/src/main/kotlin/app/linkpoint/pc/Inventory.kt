@@ -349,13 +349,13 @@ object PcInventoryFavourites {
 
     fun toggle(ids: Set<Uuid>, itemId: Uuid): Set<Uuid> = if (itemId in ids) ids - itemId else ids + itemId
 
-    fun file(dir: java.io.File = java.io.File(System.getProperty("user.dir") ?: ".")): java.io.File =
+    fun file(dir: java.io.File = AppDataPaths.dataDir()): java.io.File =
         java.io.File(dir, "linkpoint-inventory-favourites.txt")
 
-    fun load(dir: java.io.File = java.io.File(System.getProperty("user.dir") ?: ".")): Set<Uuid> =
+    fun load(dir: java.io.File = AppDataPaths.dataDir()): Set<Uuid> =
         runCatching { parse(file(dir).takeIf { it.isFile }?.readText()) }.getOrDefault(emptySet())
 
-    fun save(ids: Set<Uuid>, dir: java.io.File = java.io.File(System.getProperty("user.dir") ?: ".")): Boolean =
+    fun save(ids: Set<Uuid>, dir: java.io.File = AppDataPaths.dataDir()): Boolean =
         AtomicFiles.writeText(file(dir), serialize(ids))
 }
 

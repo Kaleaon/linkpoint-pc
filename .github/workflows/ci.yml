@@ -37,6 +37,7 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: linkpoint-pc
+          fetch-depth: 0
 
       - name: Check out linkpoint-base (the core the app compiles against)
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -94,8 +95,17 @@ jobs:
       - name: Check update.json against the version constant
         run: python3 linkpoint-pc/tools/check-release-consistency.py
 
-      - name: Check WinUI policy header coverage
-        run: python3 linkpoint-pc/tools/check-winui-policy-headers.py
+      - name: Check bridge module reachability from Main.kt
+        run: python3 linkpoint-pc/tools/check-module-reachability.py
+
+      - name: Check WinUI policy headers are included, triaged, and gated
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            python3 linkpoint-pc/tools/check-winui-policy-headers.py --base-ref "${{ github.event.pull_request.base.sha }}"
+          else
+            python3 linkpoint-pc/tools/check-winui-policy-headers.py
+          fi
 
       - name: Audit UNVERIFIED-ON-WINDOWS marker counts
         run: python3 linkpoint-pc/tools/audit-unverified-windows.py

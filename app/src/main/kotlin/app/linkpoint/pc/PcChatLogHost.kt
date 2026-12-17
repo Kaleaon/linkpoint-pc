@@ -4,8 +4,11 @@ import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
+import java.io.Closeable
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 
 /**
  * The session feed for the per-account chat log (mirror cycle 340 —
@@ -97,9 +100,9 @@ class PcChatLogHost(
     private val accountLabel: () -> String,
     private val enabled: () -> Boolean = { true },
     private val store: PcChatLogStore = PcChatLogStore(
-        File(File(System.getProperty("user.dir")), "chat_logs"),
+        AppDataPaths.file("chat_logs"),
     ),
-) {
+) : Closeable {
     private val writer = Executors.newSingleThreadExecutor { r ->
         Thread(r, "pc-chat-log").apply { isDaemon = true }
     }
@@ -130,8 +133,13 @@ class PcChatLogHost(
      * snapshot order, so concurrent snapshots cannot interleave.
      */
     fun noteChatEntries(entries: List<ChatEntry>) {
+        if (writer.isShutdown) return
         val snapshot = entries.toList()
-        writer.execute { recordFresh(snapshot) }
+        try {
+            writer.execute { recordFresh(snapshot) }
+        } catch (_: RejectedExecutionException) {
+            // Host closed concurrently while a late snapshot arrived from the EDT.
+        }
     }
 
     private fun recordFresh(entries: List<ChatEntry>) {
@@ -176,5 +184,15 @@ class PcChatLogHost(
     /** A dropped session stops the watermark: entry ids are session-local (Android ViewerHost :449). */
     fun onDisconnected() {
         lastRecordedChatId = 0
+    }
+
+    internal val isShutdown: Boolean get() = writer.isShutdown
+
+    internal fun awaitTermination(timeoutMs: Long): Boolean =
+        writer.awaitTermination(timeoutMs, TimeUnit.MILLISECONDS)
+
+    /** Shut down the writer executor when the session window closes or logs out. */
+    override fun close() {
+        writer.shutdown()
     }
 }
