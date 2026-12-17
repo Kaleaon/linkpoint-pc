@@ -523,20 +523,42 @@ class VoicePanel(
             else session.voice.setMicrophoneMuted(micMuteBox.isSelected)
         }
         pttButton.isEnabled = false
+        pttButton.text = "Hold to talk / test"
+        pttButton.toolTipText = "Hold Space, press Enter to toggle, or press with mouse to transmit. Focus loss mutes."
+        PcAccessibleControls.styleControlRow(
+            control = pttButton,
+            accessibleName = "Push to talk",
+            accessibleDescription = "Hold Space or press Enter to toggle voice transmission; tabbing away mutes.",
+        )
+        val pttLiveRegion = PcLiveRegion(pttButton, preserveName = true)
+        fun beginPttTransmit() {
+            if (pttModeBox.isSelected) session.voice.setMicrophoneMuted(false) else mic.start()
+            pttLiveRegion.announce("Push-to-talk active — transmitting", assertive = false)
+        }
+        fun endPttTransmit() {
+            if (pttModeBox.isSelected) {
+                session.voice.setMicrophoneMuted(true)
+            } else if (!micTestButton.isSelected) {
+                mic.stop()
+            }
+            pttLiveRegion.announce("Push-to-talk released — muted", assertive = false)
+        }
         pttButton.addMouseListener(object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
-                if (pttModeBox.isSelected) session.voice.setMicrophoneMuted(false) else mic.start()
+                if (!pttButton.isEnabled) return
+                beginPttTransmit()
             }
 
             override fun mouseReleased(e: MouseEvent) {
-                if (pttModeBox.isSelected) {
-                    session.voice.setMicrophoneMuted(true)
-                } else if (!micTestButton.isSelected) {
-                    mic.stop()
-                }
+                endPttTransmit()
             }
         })
-        pttButton.text = "Hold to talk / test"
+        PcAccessibleControls.bindHoldAndToggleButton(
+            button = pttButton,
+            actionPrefix = "voice-ptt",
+            onPress = ::beginPttTransmit,
+            onRelease = ::endPttTransmit,
+        )
 
         val form = JPanel(GridBagLayout())
         val rowInsets = Insets(4, 6, 4, 6)

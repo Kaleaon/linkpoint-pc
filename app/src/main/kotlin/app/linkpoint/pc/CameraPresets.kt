@@ -545,14 +545,9 @@ class CameraPanel(
         add(customHintLabel)
 
         saveCustomButton.addActionListener { saveCustom() }
-        val formDocListener = object : javax.swing.event.DocumentListener {
-            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = updateSaveState()
-            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = updateSaveState()
-            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = updateSaveState()
-        }
-        customNameField.document.addDocumentListener(formDocListener)
-        customCameraField.document.addDocumentListener(formDocListener)
-        customFocusField.document.addDocumentListener(formDocListener)
+        customNameField.onDocumentChange { updateSaveState() }
+        customCameraField.onDocumentChange { updateSaveState() }
+        customFocusField.onDocumentChange { updateSaveState() }
 
         // ---- Zoom + FoV sliders: editors for the SELECTED preset (mirror cycle 11) ----
         // They edit the selected preset's saved values in memory only; SAVE

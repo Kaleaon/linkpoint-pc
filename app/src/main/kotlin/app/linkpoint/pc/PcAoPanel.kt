@@ -256,11 +256,7 @@ class PcAoPanel(
         bottom.add(doneButton)
         dialog.add(bottom, BorderLayout.SOUTH)
 
-        searchField.document.addDocumentListener(object : javax.swing.event.DocumentListener {
-            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = refill()
-            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = refill()
-            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = refill()
-        })
+        searchField.onDocumentChange { refill() }
         loadButton.addActionListener {
             onLoadAnimationsFolder()
             // The fetch is async (Main's scope); re-read on the next

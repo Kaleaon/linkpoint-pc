@@ -27,17 +27,36 @@ package app.linkpoint.pc.layout.swing
 
 import app.linkpoint.pc.AppLog
 import app.linkpoint.pc.AtomicFiles
+import app.linkpoint.pc.PcAccentBarKind
+import app.linkpoint.pc.PcDesignPackShells
 import app.linkpoint.pc.PcLayoutPack
+import app.linkpoint.pc.PcLayoutPacks
 import app.linkpoint.pc.PcNavChrome
+import app.linkpoint.pc.PcNavChromeGeometry
+import app.linkpoint.pc.PcPalettes
+import app.linkpoint.pc.PcTheme
+import app.linkpoint.pc.PcThemeColors
+import app.linkpoint.pc.PcTitleCase
 import app.linkpoint.pc.layout.LpDockSlot
 import app.linkpoint.pc.layout.LpLayoutModel
 import app.linkpoint.pc.layout.LpLayoutState
+import app.linkpoint.pc.layout.LpPackGeometry
+import app.linkpoint.pc.layout.LpPanelDef
 import app.linkpoint.pc.layout.LpRect
 import app.linkpoint.pc.layout.LpViewport
+import java.awt.BasicStroke
 import java.awt.BorderLayout
 import java.awt.CardLayout
+import java.awt.Color
+import java.awt.Dimension
+import java.awt.FlowLayout
+import java.awt.Font
 import java.awt.Frame
+import java.awt.Graphics
+import java.awt.Graphics2D
 import java.awt.Window
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
 import java.io.File
 import java.util.Properties
 import java.util.concurrent.Executors
@@ -47,6 +66,8 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import javax.swing.BorderFactory
+import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JDialog
@@ -67,13 +88,21 @@ interface DialogHandle {
     var visible: Boolean
     fun setBoundsDp(x: Int, y: Int, width: Int, height: Int)
     fun setTitle(title: String)
+    fun setOnUserClose(handler: () -> Unit)
     fun dispose()
 }
 
 /** Production [DialogHandle]: an owned, non-modal JDialog. */
 class SwingDialogHandle(owner: Window?, title: String) : DialogHandle {
+    private var onUserClose: (() -> Unit)? = null
+
     private val dialog = JDialog(owner as? Frame, title, false).apply {
-        defaultCloseOperation = JDialog.HIDE_ON_CLOSE
+        defaultCloseOperation = JDialog.DO_NOTHING_ON_CLOSE
+        addWindowListener(object : WindowAdapter() {
+            override fun windowClosing(e: WindowEvent) {
+                onUserClose?.invoke()
+            }
+        })
     }
 
     override val title: String get() = dialog.title
@@ -81,6 +110,7 @@ class SwingDialogHandle(owner: Window?, title: String) : DialogHandle {
         get() = dialog.isVisible
         set(value) {
             dialog.isVisible = value
+            if (value) dialog.toFront()
         }
 
     override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {
@@ -91,12 +121,263 @@ class SwingDialogHandle(owner: Window?, title: String) : DialogHandle {
         dialog.title = title
     }
 
+    override fun setOnUserClose(handler: () -> Unit) {
+        onUserClose = handler
+    }
+
     override fun dispose() {
         dialog.dispose()
     }
 
     /** The wrapped dialog, for the live window to parent content into. */
     fun dialog(): JDialog = dialog
+}
+
+/** Physical slot where [PcChromeHost] positions the movable nav strip in [PcDockedSessionWindow]. */
+enum class PcChromeSlot { TOP, LEFT, BOTTOM }
+
+/**
+ * Docked-window chrome host adapter (O5 §4.2): translates a pack's
+ * [PcNavChrome] (from [PcDockedSessionWindow.chromePlacementFor]) into a
+ * movable navigation strip placed in the TOP, LEFT, or BOTTOM slot with
+ * pack header styling ([PcNavChromeGeometry.panelHeaderColors] /
+ * [PcNavChromeGeometry.panelHeaderChrome]) and an optional Pip-Boy CRT
+ * overlay ([PcDesignPackShells.overlayVisible]) that stays strictly over
+ * chrome and never recolours the 3D OpenGL canvas.
+ *
+ * 100% lightweight Swing components so [PcDockedSessionWindow] remains
+ * headless-testable in SelfTest.
+ */
+class PcChromeHost(
+    private val onRaisePanel: (String) -> Unit = {},
+) {
+    /** The movable navigation strip component hosted inside [PcDockedSessionWindow.dockedRoot]. */
+    val navStrip: JPanel = JPanel(BorderLayout(6, 0)).apply { isOpaque = true }
+
+    private val headerRow = JPanel(BorderLayout(4, 4)).apply { isOpaque = false }
+    private val titleLabel = JLabel()
+    private val accentBar = JPanel()
+    private val navButtonsRow = JPanel()
+    private val navButtons = linkedMapOf<String, JButton>()
+    private var crtColors: PcThemeColors = PcTheme.colors
+
+    /** Non-interactive CRT scanline overlay painted over [navStrip] when Pip-Boy CRT is on. */
+    val crtOverlay: JComponent = object : JPanel() {
+        init {
+            isOpaque = false
+        }
+
+        override fun contains(x: Int, y: Int): Boolean = false
+
+        override fun paintComponent(g: Graphics) {
+            super.paintComponent(g)
+            if (!crtOverlayVisible) return
+            val g2 = g.create() as Graphics2D
+            try {
+                g2.color = PcDesignPackShells.crtGlowColor(crtColors)
+                g2.fillRect(0, 0, width, height)
+                g2.color = PcDesignPackShells.crtLineColor(crtColors)
+                g2.stroke = BasicStroke(1f)
+                var y = 2
+                while (y < height) {
+                    g2.drawLine(0, y, width, y)
+                    y += 3
+                }
+            } finally {
+                g2.dispose()
+            }
+        }
+    }
+
+    var currentSlot: PcChromeSlot = PcChromeSlot.BOTTOM
+        private set
+
+    var currentNavChrome: PcNavChrome = PcNavChrome.BOTTOM_DOCK
+        private set
+
+    var crtOverlayVisible: Boolean = false
+        private set
+
+    var headerForeground: Color = PcTheme.colors.ink
+        private set
+
+    var headerBackground: Color = PcTheme.colors.surf2
+        private set
+
+    init {
+        navStrip.add(accentBar, BorderLayout.WEST)
+        headerRow.add(titleLabel, BorderLayout.WEST)
+        headerRow.add(navButtonsRow, BorderLayout.CENTER)
+        navStrip.add(headerRow, BorderLayout.CENTER)
+        navButtonsRow.isOpaque = false
+        for ((id, label) in NAV_DESTINATIONS) {
+            val btn = JButton(label).apply {
+                isFocusable = false
+                margin = java.awt.Insets(2, 6, 2, 6)
+                addActionListener { onRaisePanel(id) }
+            }
+            navButtons[id] = btn
+            navButtonsRow.add(btn)
+        }
+    }
+
+    /** Maps a [PcNavChrome] placement to its physical [PcChromeSlot]. */
+    fun slotFor(navChrome: PcNavChrome): PcChromeSlot = when (navChrome) {
+        PcNavChrome.TOP_PIVOT,
+        PcNavChrome.STARGATE_COMMAND,
+        PcNavChrome.PIP_BOY,
+        PcNavChrome.ORBITAL_HUD,
+        -> PcChromeSlot.TOP
+
+        PcNavChrome.LCARS_SPLIT_FRAME,
+        PcNavChrome.LEFT_RAIL,
+        -> PcChromeSlot.LEFT
+
+        PcNavChrome.BOTTOM_DOCK,
+        PcNavChrome.BOTTOM_TERMINAL,
+        PcNavChrome.BOTTOM_EDITORIAL,
+        PcNavChrome.COMPACT_DOCK,
+        PcNavChrome.LIQUID_GLASS,
+        PcNavChrome.M3_EXPRESSIVE,
+        PcNavChrome.WINAMP_CLASSIC,
+        PcNavChrome.WIN95_CLASSIC,
+        PcNavChrome.FRUTIGER_AERO,
+        PcNavChrome.PSP_XMB,
+        PcNavChrome.MAC_AQUA,
+        -> PcChromeSlot.BOTTOM
+    }
+
+    /** Reposition and restyle [navStrip] and [crtOverlay] for [pack] within [viewport]. */
+    fun update(
+        pack: PcLayoutPack,
+        navChrome: PcNavChrome,
+        paletteKey: String,
+        crtEffectsEnabled: Boolean,
+        viewport: LpViewport,
+        geometry: LpPackGeometry,
+    ) {
+        val slot = slotFor(navChrome)
+        currentSlot = slot
+        currentNavChrome = navChrome
+
+        val colors = PcTheme.resolve(PcPalettes.byKey(paletteKey), pack)
+        crtColors = colors
+        val (hdrFg, hdrBg) = PcNavChromeGeometry.panelHeaderColors(navChrome, colors.pri, colors)
+        val hdrChrome = PcNavChromeGeometry.panelHeaderChrome(navChrome)
+        headerForeground = hdrFg
+        headerBackground = hdrBg
+
+        navStrip.background = hdrBg
+        val dividerColor = if (hdrChrome.dividerAccentAlpha != null) {
+            PcNavChromeGeometry.withAlpha(colors.pri, hdrChrome.dividerAccentAlpha)
+        } else {
+            colors.outv
+        }
+        val dividerPx = (hdrChrome.dividerThicknessPx?.toInt() ?: 1).coerceAtLeast(1)
+        navStrip.border = when (slot) {
+            PcChromeSlot.TOP -> BorderFactory.createMatteBorder(0, 0, dividerPx, 0, dividerColor)
+            PcChromeSlot.LEFT -> BorderFactory.createMatteBorder(0, 0, 0, dividerPx, dividerColor)
+            PcChromeSlot.BOTTOM -> BorderFactory.createMatteBorder(dividerPx, 0, 0, 0, dividerColor)
+        }
+
+        // Pack accent bar / leading badge
+        val bar = hdrChrome.accentBar
+        if (bar != null) {
+            accentBar.isVisible = true
+            accentBar.background = colors.pri
+            val w = when (bar.kind) {
+                PcAccentBarKind.TOP_FULL_WIDTH, PcAccentBarKind.TOP_STRIP -> 4
+                else -> bar.widthPx.coerceIn(3, 14)
+            }
+            accentBar.preferredSize = Dimension(w, bar.heightPx.coerceAtLeast(6))
+        } else {
+            accentBar.isVisible = false
+        }
+
+        val formattedTitle = when (hdrChrome.titleCase) {
+            PcTitleCase.UPPER -> pack.name.uppercase()
+            PcTitleCase.LOWER -> pack.name.lowercase()
+            PcTitleCase.AS_IS -> pack.name
+        }
+        titleLabel.text = if (navChrome == PcNavChrome.PIP_BOY) "[ $formattedTitle ]" else formattedTitle
+        titleLabel.foreground = hdrFg
+        titleLabel.font = titleLabel.font.deriveFont(if (hdrChrome.titleBold) Font.BOLD else Font.PLAIN, 11.5f)
+        titleLabel.border = BorderFactory.createEmptyBorder(2, 6, 2, 6)
+
+        // Orientation matches slot: vertical rail on LEFT, horizontal strip on TOP/BOTTOM.
+        headerRow.removeAll()
+        if (slot == PcChromeSlot.LEFT) {
+            titleLabel.font = titleLabel.font.deriveFont(if (hdrChrome.titleBold) Font.BOLD else Font.PLAIN, 10f)
+            titleLabel.border = BorderFactory.createEmptyBorder(6, 4, 4, 4)
+            headerRow.add(titleLabel, BorderLayout.NORTH)
+            headerRow.add(navButtonsRow, BorderLayout.CENTER)
+            navButtonsRow.layout = BoxLayout(navButtonsRow, BoxLayout.Y_AXIS)
+            navButtonsRow.border = BorderFactory.createEmptyBorder(2, 4, 4, 4)
+        } else {
+            headerRow.add(titleLabel, BorderLayout.WEST)
+            headerRow.add(navButtonsRow, BorderLayout.CENTER)
+            navButtonsRow.layout = FlowLayout(FlowLayout.LEFT, 4, 2)
+            navButtonsRow.border = BorderFactory.createEmptyBorder(0, 0, 0, 0)
+        }
+        val (chipFg, chipBg) = PcNavChromeGeometry.hudChipColors(
+            active = false,
+            accent = colors.pri,
+            navChrome = navChrome,
+            colors = colors,
+        )
+        for ((_, btn) in navButtons) {
+            btn.background = chipBg
+            btn.foreground = chipFg
+            btn.font = btn.font.deriveFont(
+                if (PcNavChromeGeometry.hudChipLabelBold(false, navChrome)) Font.BOLD else Font.PLAIN,
+                11f,
+            )
+            if (slot == PcChromeSlot.LEFT) {
+                btn.alignmentX = java.awt.Component.LEFT_ALIGNMENT
+                btn.maximumSize = Dimension(Int.MAX_VALUE, 28)
+            } else {
+                btn.maximumSize = null
+            }
+        }
+
+        // Non-clipping bounds clamped inside viewport
+        val vpW = viewport.width.coerceAtLeast(0)
+        val vpH = viewport.height.coerceAtLeast(0)
+        when (slot) {
+            PcChromeSlot.TOP -> {
+                val h = geometry.toolbarHeightDp.coerceIn(28, vpH.coerceAtLeast(28)).coerceAtMost(vpH)
+                navStrip.setBounds(0, 0, vpW, h)
+            }
+            PcChromeSlot.LEFT -> {
+                val w = geometry.dockRailWidthDp.coerceIn(104, 160).coerceAtMost(vpW)
+                navStrip.setBounds(0, 0, w, vpH)
+            }
+            PcChromeSlot.BOTTOM -> {
+                val h = geometry.dockBarHeightDp.coerceIn(28, vpH.coerceAtLeast(28)).coerceAtMost(vpH)
+                navStrip.setBounds(0, (vpH - h).coerceAtLeast(0), vpW, h)
+            }
+        }
+
+        crtOverlayVisible = PcDesignPackShells.overlayVisible(navChrome, crtEffectsEnabled)
+        crtOverlay.isVisible = crtOverlayVisible
+        crtOverlay.bounds = navStrip.bounds
+        navStrip.revalidate()
+        navStrip.doLayout()
+        headerRow.doLayout()
+        navButtonsRow.doLayout()
+        navStrip.repaint()
+    }
+
+    companion object {
+        private val NAV_DESTINATIONS: List<Pair<String, String>> = listOf(
+            "chat" to "Chat",
+            "friends" to "Friends",
+            "radar" to "Radar",
+            "map" to "Map",
+            "inventory" to "Inventory",
+            "settings" to "Settings",
+        )
+    }
 }
 
 /**
@@ -171,6 +452,12 @@ class PcDockedSessionWindow(
     private var chatCardsPanel: JPanel? = null
     private var chatPanel: JPanel? = null
 
+    /** Movable nav-chrome host adapter (O5 §4.2). */
+    val chromeHost: PcChromeHost = PcChromeHost(onRaisePanel = { id -> raisePanel(id) })
+
+    /** Whether the Pip-Boy CRT scanline overlay is enabled for [chromeHost]. */
+    private var crtEffectsEnabled: Boolean = true
+
     init {
         dockedRoot.layout = null
         render()
@@ -236,9 +523,29 @@ class PcDockedSessionWindow(
             renderBottomDock()
             renderMinimapCorner(vp, geometry.minimapSizeDp, geometry.chatBarHeightDp)
             renderPanelsLauncher()
+            renderChromeHost(vp, geometry)
         }
         dockedRoot.revalidate()
         dockedRoot.repaint()
+    }
+
+    private fun renderChromeHost(vp: LpViewport, geometry: LpPackGeometry) {
+        val pack = PcLayoutPacks.byKey(state.packKey)
+        val placement = chromePlacementFor(pack)
+        chromeHost.update(
+            pack = pack,
+            navChrome = placement,
+            paletteKey = state.paletteKey,
+            crtEffectsEnabled = crtEffectsEnabled,
+            viewport = vp,
+            geometry = geometry,
+        )
+        dockedRoot.setLayer(chromeHost.navStrip, JLayeredPane.MODAL_LAYER)
+        dockedRoot.add(chromeHost.navStrip)
+        if (chromeHost.crtOverlayVisible) {
+            dockedRoot.setLayer(chromeHost.crtOverlay, JLayeredPane.DRAG_LAYER)
+            dockedRoot.add(chromeHost.crtOverlay)
+        }
     }
 
     private fun renderSideDock(slot: LpDockSlot, vp: LpViewport) {
@@ -395,7 +702,7 @@ class PcDockedSessionWindow(
         // mode. asset_upload joins via its new registry entry.
         "notices", "teleport", "objects", "parcel", "outfits",
         "cache", "diagnostics", "offline_grid", "grid_console",
-        "asset_upload",
+        "asset_upload", "chat_logs", "ao_client", "quick_prefs",
     )
 
     /**
@@ -581,13 +888,22 @@ class PcDockedSessionWindow(
 
     /** The nav-chrome placement for a pack (spec §4.2): the adapter
      *  switches on the pack's [PcNavChrome] value, never the pack key,
-     *  so a future pack lands in the table by construction. The bridge
-     *  has no movable toolbar component to re-home today — the header
-     *  row is frame chrome (D-O5-8) and the chat bar is a panel — so
-     *  this is the placement as data, pinned by V-O5-11; the component
-     *  move waits on a toolbar component existing (C-O5-5 in the O5
-     *  spec). */
+     *  so a future pack lands in the table by construction. Consumed by
+     *  [chromeHost] on every [render] and [switchPack]. */
     fun chromePlacementFor(pack: PcLayoutPack): PcNavChrome = pack.navChrome
+
+    /** Physical chrome slot (TOP / LEFT / BOTTOM) resolved from [chromePlacementFor]. */
+    fun chromeSlotFor(pack: PcLayoutPack): PcChromeSlot =
+        chromeHost.slotFor(chromePlacementFor(pack))
+
+    /** Toggle the Pip-Boy CRT scanline overlay on [chromeHost] and re-render. */
+    fun setCrtEffectsEnabled(enabled: Boolean) {
+        if (crtEffectsEnabled == enabled) return
+        crtEffectsEnabled = enabled
+        render()
+    }
+
+    fun isCrtEffectsEnabled(): Boolean = crtEffectsEnabled
 
     /** Apply Zen visibility to the live frame (spec §2): Zen ON hides
      *  every dock, floating dialog and the minimap corner; the frame
@@ -625,6 +941,7 @@ class PcDockedSessionWindow(
             ?: LpRect(100, 100, 480, 360)
         val title = titles[id] ?: def.title
         val handle = dialogFactory(owner, title)
+        handle.setOnUserClose { closeFloating(id) }
         handle.setBoundsDp(rect.xDp, rect.yDp, rect.widthDp, rect.heightDp)
         if (handle is SwingDialogHandle) {
             handle.dialog().contentPane.add(wrapFloatingContent(component), BorderLayout.CENTER)

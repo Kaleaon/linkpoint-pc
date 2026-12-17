@@ -471,11 +471,7 @@ class LoginWindow(
         // `selected` rule): typing a name re-derives which saved
         // profile (if any) the form now matches. The derivation only
         // moves the dropdown highlight; it never fills the form.
-        usernameField.document.addDocumentListener(object : javax.swing.event.DocumentListener {
-            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = syncProfileComboToForm()
-            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = syncProfileComboToForm()
-            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = syncProfileComboToForm()
-        })
+        usernameField.onDocumentChange { syncProfileComboToForm() }
         // Initial derivation: the form opens pre-filled from config,
         // so the dropdown shows the matching profile (if any) instead
         // of the neutral entry — the chip row's initial state.
@@ -3487,7 +3483,10 @@ class SessionWindow(
         fun applyAppearanceFromUi() {
             val pal = PcPalettes.ALL.getOrNull(paletteCombo.selectedIndex) ?: PcPalettes.ALL.first()
             val lay = PcLayoutPacks.ALL.getOrNull(layoutCombo.selectedIndex) ?: PcLayoutPacks.DEFAULT
-            AppConfig.load().copy(paletteKey = pal.key, layoutKey = lay.key).save()
+            val updatedConfig = AppConfig.load().copy(paletteKey = pal.key, layoutKey = lay.key)
+            updatedConfig.save()
+            // Reset movement pad to NEUTRAL on every appearance change (cycle-346 §10.5 rule).
+            view3d?.resetMovementPad()
             // O5: geometry first, theme second (D-O5-10) — the docked
             // window switches packs (load-or-default + transition)
             // before the theme half runs, so a theme failure never
@@ -3500,6 +3499,7 @@ class SessionWindow(
                 dockedLayoutSaver?.flush()
                 docked.switchPack(lay.key, pal.key)
             }
+            docked?.setCrtEffectsEnabled(updatedConfig.crtEffectsEnabled)
             PcTheme.apply(pal.key, lay.key)
             PcTheme.applyTo(frame)
             packSubtitleLabel.text = lay.subtitle
@@ -3518,13 +3518,36 @@ class SessionWindow(
         }
         paletteCombo.addActionListener { applyAppearanceFromUi() }
         layoutCombo.addActionListener { applyAppearanceFromUi() }
+        val openAppearanceStudioButton = JButton(PcTheme.headerText("Appearance Studio…"))
+        openAppearanceStudioButton.addActionListener {
+            showAppearanceDialog(
+                owner = frame,
+                config = AppConfig.load(),
+                onMovementPadReset = { view3d?.resetMovementPad() },
+            ) { updated ->
+                val pIdx = PcPalettes.ALL.indexOfFirst { it.key == updated.paletteKey }.coerceAtLeast(0)
+                val lIdx = PcLayoutPacks.ALL.indexOfFirst { it.key == updated.layoutKey }.coerceAtLeast(0)
+                if (paletteCombo.selectedIndex != pIdx) paletteCombo.selectedIndex = pIdx
+                if (layoutCombo.selectedIndex != lIdx) layoutCombo.selectedIndex = lIdx
+                dockedWindow?.let { d ->
+                    if (updated.layoutKey != d.state.packKey) {
+                        dockedLayoutSaver?.flush()
+                        d.switchPack(updated.layoutKey, updated.paletteKey)
+                    }
+                    d.setCrtEffectsEnabled(updated.crtEffectsEnabled)
+                }
+                PcTheme.apply(updated.paletteKey, updated.layoutKey)
+                PcTheme.applyTo(frame)
+            }
+        }
         srow(139, JLabel(PcTheme.headerText("Appearance — theme & layout")))
         srow(140, PcAccessibleControls.accessibleLabel("Colour pack", paletteCombo))
         srow(141, paletteCombo)
         srow(142, PcAccessibleControls.accessibleLabel("Layout pack", layoutCombo))
         srow(143, layoutCombo)
-        srow(144, appearanceNote)
-        srow(145, packSubtitleLabel)
+        srow(144, openAppearanceStudioButton)
+        srow(145, appearanceNote)
+        srow(146, packSubtitleLabel)
 
         // ---- Settings tab: disk cache (mirror cycle 75, C3) ---------------------
         // The eighteenth Settings tab section — the bridge's disk cache
@@ -3540,7 +3563,7 @@ class SessionWindow(
         // live here. The WinUI 3 Settings · 4030 Cache section
         // translates this section at M3.
         val cacheSection = PcCacheSettingsSection(cacheManager, scope = appScope) { msg -> statusLabel.text = msg }
-        val graphicsFirstRow = cacheSection.addRows(::srow, 146)
+        val graphicsFirstRow = cacheSection.addRows(::srow, 147)
 
         // ---- Settings tab: graphics / render settings (design §6, mirror cycle 116) ---------------------
         // The nineteenth Settings tab section — the trunk's
@@ -4030,6 +4053,7 @@ class SessionWindow(
                 // shows (M5.1), not the adapter's generic placeholder.
                 "world_3d" to { panel3d ?: JLabel("The 3D view could not start on this machine — see linkpoint-pc.log next to the app. Everything else works.") },
                 "chat" to { localTab },
+                "chat_logs" to { chatLogs },
                 "friends" to { friendsTab },
                 "radar" to { nearbyTab },
                 "map" to { minimap },
@@ -4077,7 +4101,8 @@ class SessionWindow(
             }
             val titles = mapOf(
                 "world_3d" to "3D view", "chat" to "Local chat",
-                "chat.im" to "Messages", "friends" to "Friends",
+                "chat.im" to "Messages", "chat_logs" to "Chat Logs",
+                "friends" to "Friends",
                 "radar" to "Nearby", "map" to "Map", "offers" to "Offers",
                 "groups" to "Groups", "transactions" to "Transactions",
                 "mute_list" to "Mute", "inventory" to "Inventory",
@@ -4114,7 +4139,7 @@ class SessionWindow(
                 titles = titles,
                 onStateChange = { layoutSaver.schedule(it) },
                 onRaiseGroups = { dockedWindow?.raisePanel("groups") },
-            )
+            ).also { it.setCrtEffectsEnabled(AppConfig.load().crtEffectsEnabled) }
         }
 
         // ---- Frame -----------------------------------------------------------------
@@ -4122,7 +4147,16 @@ class SessionWindow(
         headerButtons.add(refreshBalanceButton)
         headerButtons.add(paymentsButton)
         headerButtons.add(checkUpdatesButton)
+        val retryUpdateButton = PcAccessibleControls.accessibleActionButton(
+            text = "Retry update",
+            accessibleDescription = "Retry checking for updates when the previous check failed",
+        ) {
+            if (updateController.state is PcUpdateState.Failed) updateController.retry(frame)
+        }
+        retryUpdateButton.isVisible = updateController.state is PcUpdateState.Failed
+        retryUpdateButton.isEnabled = updateController.state is PcUpdateState.Failed
         headerButtons.add(updateStatusLabel)
+        headerButtons.add(retryUpdateButton)
         headerButtons.add(sendBugReportButton)
         headerButtons.add(diagnosticsButton)
         // U-66 Director (mirror cycle 33): the DIRECTOR button in the
@@ -4166,18 +4200,20 @@ class SessionWindow(
         header.add(headerLabel, BorderLayout.WEST)
         header.add(headerButtons, BorderLayout.EAST)
         // Self-update (mirror cycle 76, C4 — spec §5.4): wire the
-        // inline status line to the controller. Clicking it retries
-        // when the last check failed; the Check for Updates button
-        // beside it is the manual check.
+        // inline status line to the controller with a polite live region
+        // and a focusable Retry update button when a check fails.
+        val updateStatusLiveRegion = PcLiveRegion(updateStatusLabel)
         updateStatusLabel.text = pcUpdateStatusText(updateController.state)
-        updateStatusLabel.toolTipText = "Update status — click to retry when a check fails"
-        updateStatusLabel.addMouseListener(object : java.awt.event.MouseAdapter() {
-            override fun mouseClicked(e: java.awt.event.MouseEvent) {
-                if (updateController.state is PcUpdateState.Failed) updateController.retry(frame)
-            }
-        })
+        updateStatusLabel.toolTipText = "Update status"
         updateController.statusListener = { state ->
-            updateStatusLabel.text = pcUpdateStatusText(state)
+            val statusText = pcUpdateStatusText(state)
+            updateStatusLabel.text = statusText
+            val failed = state is PcUpdateState.Failed
+            retryUpdateButton.isVisible = failed
+            retryUpdateButton.isEnabled = failed
+            if (statusText.isNotBlank()) {
+                updateStatusLiveRegion.announce(statusText, assertive = false)
+            }
         }
         val soundStrip = JPanel(FlowLayout(FlowLayout.LEFT))
         soundStrip.add(soundEnabledBox)
@@ -4204,7 +4240,8 @@ class SessionWindow(
             override fun windowClosing(e: java.awt.event.WindowEvent) {
                 minimapTimer?.stop()
                 gameControlBridge?.stop()
-                // O2: floating dialogs die with the frame.
+                // O2: floating dialogs die with the frame; flush any pending
+                // debounced layout save synchronously before exit.
                 dockedWindow?.disposeFloatingDialogs()
                 dockedLayoutSaver?.flushAndShutdown()
                 view3d?.stop()
@@ -4757,22 +4794,17 @@ class SessionWindow(
         // when the field empties or the message goes out. Fire-and-forget
         // in the core; guarded here so a not-yet-connected session cannot
         // throw on the EDT.
-        imField.document.addDocumentListener(object : javax.swing.event.DocumentListener {
-            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = typingChanged()
-            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = typingChanged()
-            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = typingChanged()
-            private fun typingChanged() {
-                val partner = selectedPartner ?: return
-                val hasText = imField.text.isNotEmpty()
-                if (hasText && !typingSignalled) {
-                    typingSignalled = true
-                    runCatching { session.sendTyping(partner, true) }
-                } else if (!hasText && typingSignalled) {
-                    typingSignalled = false
-                    runCatching { session.sendTyping(partner, false) }
-                }
+        imField.onDocumentChange {
+            val partner = selectedPartner ?: return@onDocumentChange
+            val hasText = imField.text.isNotEmpty()
+            if (hasText && !typingSignalled) {
+                typingSignalled = true
+                runCatching { session.sendTyping(partner, true) }
+            } else if (!hasText && typingSignalled) {
+                typingSignalled = false
+                runCatching { session.sendTyping(partner, false) }
             }
-        })
+        }
         soundEnabledBox.addActionListener {
             val on = soundEnabledBox.isSelected
             soundScene?.enabled = on
@@ -4806,7 +4838,8 @@ class SessionWindow(
         statusLabel.text = "Logging out…"
         minimapTimer?.stop()
         gameControlBridge?.stop()
-        // O2: floating dialogs die with the frame.
+        // O2: floating dialogs die with the frame; flush any pending
+        // debounced layout save before tearing down the session window.
         dockedWindow?.disposeFloatingDialogs()
         dockedLayoutSaver?.flushAndShutdown()
         view3d?.stop()

@@ -9,22 +9,31 @@ import java.awt.FlowLayout
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
+import java.awt.event.ActionEvent
 import java.awt.event.FocusAdapter
 import java.awt.event.FocusEvent
+import java.awt.event.KeyEvent
 import java.util.Locale
 import javax.accessibility.AccessibleContext
+import javax.swing.AbstractAction
+import javax.swing.BorderFactory
+import javax.swing.JButton
 import javax.swing.JCheckBox
 import javax.swing.JComboBox
 import javax.swing.JComponent
 import javax.swing.JLabel
+import javax.swing.JList
 import javax.swing.JPanel
 import javax.swing.JPasswordField
 import javax.swing.JRadioButton
 import javax.swing.JSlider
 import javax.swing.JSpinner
+import javax.swing.JTable
 import javax.swing.JTextField
+import javax.swing.KeyStroke
 import javax.swing.SpinnerModel
 import javax.swing.Timer
+import javax.swing.UIManager
 import kotlin.math.roundToInt
 
 /**
@@ -668,6 +677,219 @@ object PcAccessibleControls {
         return JPanel(FlowLayout(FlowLayout.LEFT)).apply {
             parts.forEach { (_, component) -> add(component) }
         }
+    }
+
+    /**
+     * Accessible push button with consistent name, description, and the 44 px
+     * Windows minimum row height floor ([PcAccessibleControlsDefaults.MIN_CONTROL_ROW_HEIGHT_PX])
+     * when layout space allows (`compact = false`).
+     */
+    fun accessibleActionButton(
+        text: String,
+        accessibleName: String = text,
+        accessibleDescription: String? = null,
+        compact: Boolean = false,
+        onAction: () -> Unit,
+    ): JButton {
+        val button = JButton(text)
+        if (!accessibleDescription.isNullOrBlank()) {
+            button.toolTipText = accessibleDescription
+        }
+        button.addActionListener { onAction() }
+        if (compact) {
+            button.accessibleContext.accessibleName = accessibleName
+            if (accessibleDescription != null) {
+                button.accessibleContext.accessibleDescription = accessibleDescription
+            }
+            return button
+        }
+        return styleControlRow(button, accessibleName, accessibleDescription)
+    }
+
+    /**
+     * Binds Enter on a focused [JList] (WCAG 2.2 SC 2.1.1 / G202) to invoke
+     * [onActivate] with the currently selected value, sharing the same callback
+     * as double-click listeners without altering existing mouse handlers.
+     */
+    fun <T> bindListActivation(
+        list: JList<T>,
+        actionKey: String = "pc-list-activate",
+        onActivate: (T) -> Unit,
+    ) {
+        val inputMap = list.getInputMap(JComponent.WHEN_FOCUSED)
+        inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), actionKey)
+        list.actionMap.put(actionKey, object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent?) {
+                val selected = list.selectedValue ?: return
+                onActivate(selected)
+            }
+        })
+    }
+
+    /**
+     * Binds Enter (and optionally Space) on a focused [JTable] (WCAG 2.2 SC 2.1.1 / G202)
+     * to invoke [onActivateRow] with `table.selectedRow` when a row is selected and
+     * no inline cell editor is active.
+     */
+    fun bindTableRowAction(
+        table: JTable,
+        actionKey: String = "pc-table-row-action",
+        includeSpace: Boolean = true,
+        onActivateRow: (Int) -> Unit,
+    ) {
+        val inputMap = table.getInputMap(JComponent.WHEN_FOCUSED)
+        inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), actionKey)
+        if (includeSpace) {
+            inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_SPACE, 0), actionKey)
+        }
+        table.actionMap.put(actionKey, object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent?) {
+                if (table.isEditing) return
+                val row = table.selectedRow
+                if (row < 0) return
+                onActivateRow(row)
+            }
+        })
+    }
+
+    /**
+     * Binds hold-to-activate on Space press/release and toggle-to-activate on
+     * Enter press on a focused [JButton] (WCAG 2.2 SC 2.1.1 / G202), and always
+     * releases when the button loses focus or becomes disabled.
+     */
+    fun bindHoldAndToggleButton(
+        button: JButton,
+        actionPrefix: String = "pc-hold-toggle",
+        onPress: () -> Unit,
+        onRelease: () -> Unit,
+        onStateChanged: ((Boolean) -> Unit)? = null,
+    ) {
+        var active = false
+        var spaceHeld = false
+
+        fun activate() {
+            if (!button.isEnabled || active) return
+            active = true
+            onPress()
+            onStateChanged?.invoke(true)
+        }
+
+        fun deactivate() {
+            spaceHeld = false
+            if (!active) return
+            active = false
+            onRelease()
+            onStateChanged?.invoke(false)
+        }
+
+        val inputMap = button.getInputMap(JComponent.WHEN_FOCUSED)
+        val spacePressKey = "$actionPrefix-space-press"
+        val spaceReleaseKey = "$actionPrefix-space-release"
+        val enterToggleKey = "$actionPrefix-enter-toggle"
+
+        inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_SPACE, 0, false), spacePressKey)
+        inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_SPACE, 0, true), spaceReleaseKey)
+        inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0, false), enterToggleKey)
+
+        button.actionMap.put(spacePressKey, object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent?) {
+                if (!spaceHeld) {
+                    spaceHeld = true
+                    activate()
+                }
+            }
+        })
+        button.actionMap.put(spaceReleaseKey, object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent?) {
+                if (spaceHeld) {
+                    deactivate()
+                }
+            }
+        })
+        button.actionMap.put(enterToggleKey, object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent?) {
+                if (active) deactivate() else activate()
+            }
+        })
+        button.addFocusListener(object : FocusAdapter() {
+            override fun focusLost(e: FocusEvent) {
+                deactivate()
+            }
+        })
+        button.addPropertyChangeListener("enabled") {
+            if (!button.isEnabled) deactivate()
+        }
+    }
+
+    /**
+     * Makes a custom drag/pan surface focusable with a visible focus border and
+     * binds arrow keys (plus optional Home and Escape) strictly on
+     * [JComponent.WHEN_FOCUSED] (WCAG 2.2 SC 2.1.1 / G202 and SC 2.5.7 / G219)
+     * so global shortcuts and text inputs are never hijacked.
+     */
+    fun bindDirectionalPan(
+        component: JComponent,
+        actionPrefix: String = "pc-dir-pan",
+        onStep: (dx: Int, dy: Int) -> Unit,
+        onHome: (() -> Unit)? = null,
+        onStop: (() -> Unit)? = null,
+    ) {
+        component.isFocusable = true
+        installFocusBorder(component)
+
+        val inputMap = component.getInputMap(JComponent.WHEN_FOCUSED)
+        val directions = listOf(
+            Triple(KeyEvent.VK_LEFT, -1, 0) to "$actionPrefix-left",
+            Triple(KeyEvent.VK_RIGHT, 1, 0) to "$actionPrefix-right",
+            Triple(KeyEvent.VK_UP, 0, -1) to "$actionPrefix-up",
+            Triple(KeyEvent.VK_DOWN, 0, 1) to "$actionPrefix-down",
+        )
+        for ((spec, key) in directions) {
+            val (keyCode, dx, dy) = spec
+            inputMap.put(KeyStroke.getKeyStroke(keyCode, 0), key)
+            component.actionMap.put(key, object : AbstractAction() {
+                override fun actionPerformed(e: ActionEvent?) {
+                    onStep(dx, dy)
+                }
+            })
+        }
+        if (onHome != null) {
+            val homeKey = "$actionPrefix-home"
+            inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_HOME, 0), homeKey)
+            component.actionMap.put(homeKey, object : AbstractAction() {
+                override fun actionPerformed(e: ActionEvent?) {
+                    onHome()
+                }
+            })
+        }
+        if (onStop != null) {
+            val stopKey = "$actionPrefix-stop"
+            inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), stopKey)
+            component.actionMap.put(stopKey, object : AbstractAction() {
+                override fun actionPerformed(e: ActionEvent?) {
+                    onStop()
+                }
+            })
+        }
+    }
+
+    /** Installs a visible high-contrast focus ring on a custom focusable Swing surface. */
+    fun installFocusBorder(component: JComponent) {
+        val unfocused = component.border ?: BorderFactory.createEmptyBorder(2, 2, 2, 2)
+        val focusColor = UIManager.getColor("Focus.color") ?: Color(0x00, 0x5F, 0xCC)
+        val focused = BorderFactory.createLineBorder(focusColor, 2)
+        component.border = unfocused
+        component.addFocusListener(object : FocusAdapter() {
+            override fun focusGained(e: FocusEvent) {
+                component.border = focused
+                component.repaint()
+            }
+
+            override fun focusLost(e: FocusEvent) {
+                component.border = unfocused
+                component.repaint()
+            }
+        })
     }
 }
 
