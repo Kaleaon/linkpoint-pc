@@ -57,6 +57,7 @@ import javax.swing.text.StyleConstants
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
@@ -82,9 +83,8 @@ const val CUSTOM_LABEL = "Custom grid URI…"
 // Agni / Aditi / OSgrid / Kitely / Local grid / + CUSTOM.
 val PICKER_GRIDS = listOf(Grid.AGNI, Grid.ADITI, Grid.OSGRID, Grid.KITELY, LOCAL_GRID)
 
-/** The login screen's canonical title (O3 spec §3, LCARS study):
- *  the screen names itself — LOGIN · 4010. */
-const val LOGIN_SCREEN_TITLE = "LOGIN · 4010"
+/** Plain-language login screen title (Focused Utility -> Essential). */
+const val LOGIN_SCREEN_TITLE = "Sign in to Linkpoint"
 
 /** The login form's centred-column cap (O3 spec §4/§7): at any
  *  window size the form column never stretches past ~480 px; at
@@ -92,6 +92,41 @@ const val LOGIN_SCREEN_TITLE = "LOGIN · 4010"
  *  pin the fullscreen-capable rule without a window. */
 fun loginFormColumnWidth(viewportWidth: Int): Int =
     viewportWidth.coerceIn(0, 480)
+
+/** Clamp the packed login window dimensions to the usable screen bounds
+ *  so the window opens sized to its content without overflowing smaller
+ *  displays. Pure, so the selftest can pin it without a window. */
+fun clampLoginWindowSize(
+    packedWidth: Int,
+    packedHeight: Int,
+    usableScreenWidth: Int,
+    usableScreenHeight: Int,
+): Dimension {
+    val maxW = (usableScreenWidth * 0.92).toInt().coerceAtLeast(360)
+    val maxH = (usableScreenHeight * 0.90).toInt().coerceAtLeast(320)
+    val minW = minOf(460, maxW)
+    val w = packedWidth.coerceIn(minW, maxW)
+    val h = packedHeight.coerceIn(320, maxH)
+    return Dimension(w, h)
+}
+
+/** Whether the Saved profile row should be shown above Avatar name. */
+fun shouldShowLoginProfileRow(profiles: List<PcLoginProfile>): Boolean =
+    profiles.isNotEmpty()
+
+/** Whether the collapsible Advanced options panel should auto-expand. */
+fun shouldAutoExpandLoginAdvanced(
+    startMode: PcStartMode,
+    hasExternalSlurl: Boolean,
+): Boolean = startMode == PcStartMode.CUSTOM || hasExternalSlurl
+
+/** Login button enabled rule: always clickable while idle so unaccepted
+ *  ToS is guided inline on click instead of silently disabling Log in. */
+fun isLoginButtonEnabled(loginWorking: Boolean): Boolean = !loginWorking
+
+/** Concise inline Terms of Service guidance shown on the login status line. */
+fun loginTosGuidanceLine(grid: Grid): String =
+    "Accept ${grid.label}'s Terms of Service above to log in."
 
 /** Upsert a saved login profile by (name, gridKey) — O3 spec §6.
  *  Returns the new list; an existing entry with the same name + grid
@@ -116,6 +151,28 @@ fun upsertLoginProfile(
 /** Remove the saved login profile with this exact name + gridKey. */
 fun removeLoginProfile(profiles: List<PcLoginProfile>, name: String, gridKey: String): List<PcLoginProfile> =
     profiles.filterNot { it.name == name && it.gridKey == gridKey }
+
+/**
+ * Wrap the Settings form in a top-aligned JPanel inside a JScrollPane so all
+ * sections remain reachable in both the 880x560 tabbed frame and the 480x360
+ * docked floating dialog.
+ */
+internal fun createSettingsTab(settingsForm: JComponent): JPanel {
+    val formWrapper = JPanel(BorderLayout()).apply {
+        add(settingsForm, BorderLayout.NORTH)
+    }
+    val scrollPane = JScrollPane(
+        formWrapper,
+        ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
+        ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED,
+    ).apply {
+        border = BorderFactory.createEmptyBorder()
+        verticalScrollBar.unitIncrement = 16
+    }
+    return JPanel(BorderLayout()).apply {
+        add(scrollPane, BorderLayout.CENTER)
+    }
+}
 
 /**
  * The Diagnostics surface's lines (modernization 2026-12-04, closes
@@ -339,6 +396,18 @@ class LoginWindow(
     private val profileCombo = JComboBox<String>()
     private val saveProfileButton = JButton("Save profile")
     private val removeProfileButton = JButton("Remove")
+    private val profileRow = JPanel(BorderLayout(4, 0))
+    private lateinit var profileLabel: JLabel
+    private lateinit var customUrlLabel: JLabel
+    private lateinit var customStartLabel: JLabel
+    private val linksRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 0))
+    private val advancedToggleButton = JButton("▸ Advanced options")
+    private val advancedPanel = JPanel(GridBagLayout())
+    private val advancedSaveProfileButton = JButton("Save profile")
+    private var advancedExpanded = false
+    private var formPanel: JPanel? = null
+    private var formScrollPane: JScrollPane? = null
+    private var lastTosGuidanceText: String? = null
     // Mirror cycle 345 (a60b1d1c login remainder — Android's chip
     // `selected` rule): two re-entry guards for the live profile
     // derivation. [applyingProfile] is set while applySelectedProfile
@@ -384,6 +453,7 @@ class LoginWindow(
     // AppConfig and is the only thing that lets startLogin proceed.
     // The WinUI 3 shell owns the checkbox's native presentation; this
     // is the bridge's working gate until then.
+    private val tosPanel = JPanel()
     private val tosCheckBox = JCheckBox("I agree to the Terms of Service of the grid I'm logging into")
     private val tosLinkButton = JButton("Read the Terms of Service")
     private val tosFallbackLabel = JLabel(" ")
@@ -401,9 +471,8 @@ class LoginWindow(
         gridCombo.selectedItem = PICKER_GRIDS.firstOrNull { it.key == config.gridKey }?.label
             ?: if (config.gridKey == "custom") CUSTOM_LABEL else Grid.AGNI.label
         customUrlField.text = config.customUrl
-        customUrlField.isEnabled = gridCombo.selectedItem == CUSTOM_LABEL
         gridCombo.addActionListener {
-            customUrlField.isEnabled = gridCombo.selectedItem == CUSTOM_LABEL
+            updateConditionalFields()
             // U-64 (T17): changing the selected grid recomputes the
             // LINKS-row gate immediately — the row appears/disappears
             // with no animation and no toast.
@@ -439,24 +508,25 @@ class LoginWindow(
             loginGeometry.panelGapDp / 2, loginPack.spacingUnit,
         )
         val form = JPanel(GridBagLayout())
-        fun row(y: Int, label: String, field: JComponent): JLabel {
+        formPanel = form
+        fun addRow(target: JPanel, y: Int, label: String, field: JComponent): JLabel {
             val c = GridBagConstraints()
             c.insets = rowInsets; c.anchor = GridBagConstraints.WEST
             val jLabel = JLabel(PcTheme.headerText(label))
-            c.gridx = 0; c.gridy = y; form.add(jLabel, c)
-            c.gridx = 1; c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1.0; form.add(field, c)
+            c.gridx = 0; c.gridy = y; target.add(jLabel, c)
+            c.gridx = 1; c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1.0; target.add(field, c)
             // Mirror cycle 90 (PR #12 SC 3.3.2): the label names the
             // field — one focus stop per control, label + field merged.
             PcAccessibleControls.applyLabelFor(jLabel, field)
             return jLabel
         }
+        fun row(y: Int, label: String, field: JComponent): JLabel = addRow(form, y, label, field)
         // O3 spec §3: saved profiles sit above the avatar-name row
-        // (Login.jsx order). The combo's first entry is the neutral
-        // "-- Custom Profile --"; selecting a saved entry fills the
-        // form (see applySelectedProfile).
-        val profileRow = JPanel(BorderLayout(4, 0))
+        // when at least one profile exists; hidden on a fresh config.
+        profileRow.isOpaque = false
         profileRow.add(profileCombo, BorderLayout.CENTER)
         val profileButtons = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0))
+        profileButtons.isOpaque = false
         profileButtons.add(saveProfileButton)
         profileButtons.add(removeProfileButton)
         profileRow.add(profileButtons, BorderLayout.EAST)
@@ -478,30 +548,32 @@ class LoginWindow(
         // of the neutral entry — the chip row's initial state.
         syncProfileComboToForm()
         saveProfileButton.addActionListener { saveProfileFromForm() }
+        advancedSaveProfileButton.addActionListener { saveProfileFromForm() }
         removeProfileButton.addActionListener { removeSelectedProfile() }
-        row(0, "Saved profile", profileRow)
-        row(1, "Avatar name", usernameField)
-        row(2, "Password", passwordField)
+        val loginLang = PcLocalization.resolveLanguage(
+            LanguagePreferenceStore.loadPreference(config.gridKey, config.username),
+        )
+        frame.title = PcLocalization.loginWindowTitle(loginLang)
+        saveProfileButton.text = PcLocalization.saveProfileLabel(loginLang)
+        advancedSaveProfileButton.text = PcLocalization.saveProfileLabel(loginLang)
+        removeProfileButton.text = PcLocalization.removeProfileLabel(loginLang)
+        profileLabel = row(0, "Saved profile", profileRow)
+        row(1, PcLocalization.avatarNameLabel(loginLang).removeSuffix(":"), usernameField)
+        row(2, PcLocalization.passwordLabel(loginLang).removeSuffix(":"), passwordField)
         // U-64: the LINKS row sits below PASSWORD, above the grid picker
-        // (the official `links` panel's position: under the credentials,
-        // over the login button). The buttons themselves carry the
-        // labels; they have no panel title of their own (K-U64-5: no
-        // invented code). FORGOT PASSWORD? sits under CREATE ACCOUNT.
-        form.add(createAccountButton, GridBagConstraints().apply {
+        // (visible only on Linden system grids, hidden otherwise).
+        linksRow.isOpaque = false
+        linksRow.add(createAccountButton)
+        linksRow.add(forgotPasswordButton)
+        form.add(linksRow, GridBagConstraints().apply {
             gridx = 1; gridy = 3; fill = GridBagConstraints.HORIZONTAL
             insets = rowInsets; anchor = GridBagConstraints.WEST
         })
-        form.add(forgotPasswordButton, GridBagConstraints().apply {
-            gridx = 1; gridy = 4; fill = GridBagConstraints.HORIZONTAL
-            insets = rowInsets; anchor = GridBagConstraints.WEST
-        })
-        row(5, "Grid", gridCombo)
-        row(6, "Custom URI", customUrlField)
-        // Mirror cycle 74 — start-location control (cycle-1 defect,
-        // fixed): the stored value selects the mode; a stored custom
-        // start shows as its coordinate path (Region/x/y/z), falling
-        // back to the raw uri: body with & → / when it no longer
-        // parses (a stale stored value never blocks the form).
+        row(4, "Grid", gridCombo)
+        customUrlLabel = row(5, "Custom URI", customUrlField)
+        // Mirror cycle 74 — start-location control: Last / Home / Custom
+        // region or SLurl, placed inside the collapsible Advanced options
+        // panel so first-run sign-in stays focused on essential controls.
         val storedStartMode = startModeForStored(config.startLocation)
         startCombo.selectedItem = START_MODE_LABELS[storedStartMode.ordinal]
         customStartField.text = if (storedStartMode == PcStartMode.CUSTOM) {
@@ -510,35 +582,47 @@ class LoginWindow(
         } else {
             ""
         }
-        customStartField.isEnabled = storedStartMode == PcStartMode.CUSTOM
-        startCombo.addActionListener {
-            customStartField.isEnabled =
-                startCombo.selectedItem == START_MODE_LABELS[PcStartMode.CUSTOM.ordinal]
-        }
-        row(8, "Start location", startCombo)
-        row(9, "Custom start", customStartField)
+        startCombo.addActionListener { updateConditionalFields() }
+        advancedPanel.isOpaque = false
+        addRow(advancedPanel, 0, "Start location", startCombo)
+        customStartLabel = addRow(advancedPanel, 1, "Custom start", customStartField)
         textModeBox.isSelected = config.textMode
-        // Mirror cycle 90 (PR #12): the login form's one checkbox row —
-        // single focus stop with the full accessible name, 44px row
-        // floor. (The trunk's remember/save checkboxes have no bridge
-        // counterpart: persistence is config-driven, Main.kt:497-510.)
+        // Mirror cycle 90 (PR #12): the login form's checkbox row —
+        // single focus stop with the full accessible name, 44px row floor.
         PcAccessibleControls.styleControlRow(
             textModeBox,
             "Text mode (no 3D view). Runs without the 3D view",
             "Runs without the 3D view",
         )
-        form.add(textModeBox, GridBagConstraints().apply {
-            gridx = 1; gridy = 7; fill = GridBagConstraints.HORIZONTAL
+        advancedPanel.add(textModeBox, GridBagConstraints().apply {
+            gridx = 0; gridy = 2; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
             insets = rowInsets; anchor = GridBagConstraints.WEST
+        })
+        advancedPanel.add(advancedSaveProfileButton, GridBagConstraints().apply {
+            gridx = 0; gridy = 3; gridwidth = 2; anchor = GridBagConstraints.WEST
+            insets = rowInsets
+        })
+        advancedToggleButton.horizontalAlignment = SwingConstants.LEFT
+        advancedToggleButton.accessibleContext.accessibleName = "Advanced options"
+        advancedToggleButton.accessibleContext.accessibleDescription =
+            "Show or hide start location, text mode, and profile options"
+        advancedToggleButton.addActionListener { setAdvancedExpanded(!advancedExpanded) }
+        form.add(advancedToggleButton, GridBagConstraints().apply {
+            gridx = 0; gridy = 6; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
+            insets = rowInsets; anchor = GridBagConstraints.WEST
+        })
+        form.add(advancedPanel, GridBagConstraints().apply {
+            gridx = 0; gridy = 7; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
+            anchor = GridBagConstraints.WEST
         })
         // Mirror cycle 110 (TPV): the Terms of Service block — link +
         // explicit-acceptance checkbox — and the not-Linden-Lab
-        // disclosure, both spanning the form width under the start
-        // controls. The checkbox persists per grid immediately (the
-        // same semantics as Android's Prefs); the WinUI 3 shell owns
-        // the checkbox's native presentation.
-        val tosPanel = JPanel()
+        // disclosure, both spanning the form width and visible on initial open.
+        tosPanel.isOpaque = false
         tosPanel.layout = BoxLayout(tosPanel, BoxLayout.Y_AXIS)
+        tosLinkButton.alignmentX = java.awt.Component.LEFT_ALIGNMENT
+        tosFallbackLabel.alignmentX = java.awt.Component.LEFT_ALIGNMENT
+        tosCheckBox.alignmentX = java.awt.Component.LEFT_ALIGNMENT
         tosPanel.add(tosLinkButton)
         tosPanel.add(tosFallbackLabel)
         tosPanel.add(tosCheckBox)
@@ -554,41 +638,38 @@ class LoginWindow(
             "Agree to the Terms of Service",
         )
         form.add(tosPanel, GridBagConstraints().apply {
-            gridx = 0; gridy = 10; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
+            gridx = 0; gridy = 8; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
             insets = rowInsets; anchor = GridBagConstraints.WEST
         })
-        form.add(JLabel("<html>${TpvCompliance.NOT_AFFILIATED_DISCLOSURE}</html>"), GridBagConstraints().apply {
-            gridx = 0; gridy = 11; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
+        val disclosureLabel = JLabel(
+            "<html><body style='width: 340px'>${TpvCompliance.NOT_AFFILIATED_DISCLOSURE}</body></html>",
+        )
+        form.add(disclosureLabel, GridBagConstraints().apply {
+            gridx = 0; gridy = 9; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
             insets = rowInsets; anchor = GridBagConstraints.WEST
         })
         loginButton.addActionListener { startLogin() }
         frame.rootPane.defaultButton = loginButton
 
-        val updateButton = JButton("Check for Updates")
-        updateButton.addActionListener { updateController.checkManual(frame) }
-        // Appearance (design §7, Android parity): Android opens its
-        // Appearance sheet from the login screen; this button is the
-        // bridge's equivalent entry point. Selection is live and
-        // persisted (AppearancePanel).
-        val appearanceButton = JButton(PcTheme.headerText("Appearance"))
-        appearanceButton.addActionListener {
+        // Utility actions moved out of the footer into a compact overflow
+        // menu in the header bar so the footer is dedicated to status + Log in.
+        val crashCount = BugReports.pendingCrashCount()
+        val utilityMenu = JPopupMenu()
+        val updateMenuItem = JMenuItem("Check for Updates")
+        updateMenuItem.addActionListener { updateController.checkManual(frame) }
+        val appearanceMenuItem = JMenuItem(PcTheme.headerText("Appearance"))
+        appearanceMenuItem.addActionListener {
             showAppearanceDialog(frame, config) { updated ->
                 config = updated
                 PcTheme.applyTo(frame)
+                PcTheme.applyTo(utilityMenu)
                 frame.repaint()
             }
         }
-        // Post-crash popup (PR #20, mirror cycle 84, M5): "Send bug
-        // report (N saved)" when queued crash reports exist, else
-        // "Send bug report". Click opens the crash dialog for the
-        // pending crash, or the minimal manual dialog when there is
-        // none. 44 px minimum height (the PR #7 floor).
-        val crashCount = BugReports.pendingCrashCount()
-        val crashReportButton = JButton(
+        val crashReportMenuItem = JMenuItem(
             if (crashCount > 0) "Send bug report ($crashCount saved)" else "Send bug report",
         )
-        crashReportButton.minimumSize = Dimension(140, 44)
-        crashReportButton.addActionListener {
+        crashReportMenuItem.addActionListener {
             val pending = BugReports.pendingCrashReport()
             if (pending != null) {
                 PcCrashPromptDialog.showCrashDialog(frame, pending, config)
@@ -596,24 +677,45 @@ class LoginWindow(
                 PcCrashPromptDialog.showManualDialog(frame, config)
             }
         }
-        val west = JPanel(FlowLayout(FlowLayout.LEFT))
-        west.add(updateButton)
-        west.add(appearanceButton)
-        west.add(crashReportButton)
-        west.add(JLabel("v$LINKPOINT_PC_VERSION"))
-        val south = JPanel(BorderLayout())
-        south.add(west, BorderLayout.WEST)
-        south.add(statusLabel, BorderLayout.CENTER)
-        south.add(loginButton, BorderLayout.EAST)
+        utilityMenu.add(updateMenuItem)
+        utilityMenu.add(appearanceMenuItem)
+        utilityMenu.addSeparator()
+        utilityMenu.add(crashReportMenuItem)
+        val utilityMenuButton = JButton(if (crashCount > 0) "More ($crashCount) ▾" else "More ▾")
+        utilityMenuButton.accessibleContext.accessibleName = "More options"
+        utilityMenuButton.accessibleContext.accessibleDescription =
+            "Check for Updates, Appearance, and Send bug report"
+        utilityMenuButton.addActionListener {
+            PcTheme.applyTo(utilityMenu)
+            utilityMenu.show(utilityMenuButton, 0, utilityMenuButton.height)
+        }
+        val utilityStrip = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0))
+        utilityStrip.isOpaque = false
+        utilityStrip.add(JLabel("v$LINKPOINT_PC_VERSION"))
+        utilityStrip.add(utilityMenuButton)
 
-        // O3 spec §3/§4: the pack's top bar carries the screen's own
-        // title — LOGIN · 4010 — in the pack's header treatment. The
-        // bar spans the width at any window size (fullscreen-capable,
-        // §7); the form below it stays a centred column.
+        val south = JPanel(BorderLayout(8, 4))
+        south.border = BorderFactory.createEmptyBorder(
+            loginGeometry.panelGapDp / 2, loginPack.spacingUnit,
+            loginGeometry.panelGapDp, loginPack.spacingUnit,
+        )
+        statusLabel.minimumSize = Dimension(0, statusLabel.preferredSize.height)
+        south.add(statusLabel, BorderLayout.NORTH)
+        val loginActionRow = JPanel(FlowLayout(FlowLayout.RIGHT, 0, 0))
+        loginActionRow.isOpaque = false
+        loginActionRow.add(loginButton)
+        south.add(loginActionRow, BorderLayout.SOUTH)
+
+        // Plain-language title bar with compact utility menu on the right;
+        // spans full width at any window size while the form stays centred.
         val titleBar = JPanel(BorderLayout())
+        val titleTopRow = JPanel(BorderLayout(8, 0))
+        titleTopRow.isOpaque = false
         val titleLabel = JLabel(PcTheme.headerText(LOGIN_SCREEN_TITLE))
         titleLabel.font = titleLabel.font.deriveFont(java.awt.Font.BOLD, titleLabel.font.size2D + 4f)
-        titleBar.add(titleLabel, BorderLayout.WEST)
+        titleTopRow.add(titleLabel, BorderLayout.WEST)
+        titleTopRow.add(utilityStrip, BorderLayout.EAST)
+        titleBar.add(titleTopRow, BorderLayout.NORTH)
         titleBar.border = BorderFactory.createEmptyBorder(
             loginGeometry.panelGapDp, loginPack.spacingUnit,
             loginGeometry.panelGapDp, loginPack.spacingUnit,
@@ -744,25 +846,63 @@ class LoginWindow(
                 }
             }.also { it.add(form, BorderLayout.CENTER) }
         } ?: form
-        // Fullscreen-capable (O3 spec §7): the window is resizable and
-        // honours a maximised state; the form lives in a centring
-        // wrapper that caps its column at ~480 px instead of letting
-        // the fields stretch across a maximised screen. The default
-        // open stays the centred 460×430 until Joe answers O-3
-        // (D-O3-3) — capable, not forced.
-        val formScroller = JPanel(GridBagLayout())
-        formScroller.add(formHolder, GridBagConstraints().apply {
-            anchor = GridBagConstraints.NORTH
-        })
-        val formScrollPane = JScrollPane(formScroller).apply {
-            border = BorderFactory.createEmptyBorder()
-            verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
-            horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED
-            verticalScrollBar.unitIncrement = 16
+        // Fullscreen-capable (O3 spec §7) with clean vertical scrolling:
+        // the form lives in a width-capped centring wrapper inside a
+        // JScrollPane (vertical scrollbar as needed, no horizontal scrollbar)
+        // so expanding Advanced options or shrinking the window never clips
+        // controls, while keeping the 480 px column cap without locking height.
+        var columnWidthCap = 460
+        val widthCappedHolder = object : JPanel(BorderLayout()) {
+            init {
+                isOpaque = false
+                add(formHolder, BorderLayout.CENTER)
+            }
+            override fun getPreferredSize(): Dimension {
+                val pref = super.getPreferredSize()
+                if (PcUiFontScale.currentScale != TextScale.SYSTEM) {
+                    return pref
+                }
+                val w = loginFormColumnWidth(columnWidthCap).coerceAtLeast(1)
+                return Dimension(w, pref.height)
+            }
         }
+        val formViewportContent = object : JPanel(GridBagLayout()), Scrollable {
+            override fun getPreferredScrollableViewportSize(): Dimension = preferredSize
+            override fun getScrollableUnitIncrement(
+                visibleRect: java.awt.Rectangle, orientation: Int, direction: Int,
+            ): Int = 16
+            override fun getScrollableBlockIncrement(
+                visibleRect: java.awt.Rectangle, orientation: Int, direction: Int,
+            ): Int = 64
+            override fun getScrollableTracksViewportWidth(): Boolean = true
+            override fun getScrollableTracksViewportHeight(): Boolean = false
+        }
+        formViewportContent.add(widthCappedHolder, GridBagConstraints().apply {
+            anchor = GridBagConstraints.NORTH
+            weightx = 1.0
+            weighty = 1.0
+            insets = Insets(4, 8, 8, 8)
+        })
+        val formScroller = JScrollPane(
+            formViewportContent,
+            ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
+            ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER,
+        )
+        formScroller.border = BorderFactory.createEmptyBorder()
+        formScroller.verticalScrollBar.unitIncrement = 16
+        formScrollPane = formScroller
         frame.defaultCloseOperation = JFrame.EXIT_ON_CLOSE
+        frame.addWindowListener(object : java.awt.event.WindowAdapter() {
+            override fun windowClosing(e: java.awt.event.WindowEvent) {
+                passwordField.text = ""
+            }
+            override fun windowClosed(e: java.awt.event.WindowEvent) {
+                passwordField.text = ""
+            }
+        })
         frame.contentPane.layout = BorderLayout()
         frame.isResizable = true
+        frame.minimumSize = Dimension(360, 320)
         frame.add(titleBar, BorderLayout.NORTH)
         frame.add(formScrollPane, BorderLayout.CENTER)
         frame.add(south, BorderLayout.SOUTH)
@@ -773,32 +913,45 @@ class LoginWindow(
         frame.addComponentListener(object : java.awt.event.ComponentAdapter() {
             override fun componentResized(e: java.awt.event.ComponentEvent) {
                 if (PcUiFontScale.currentScale == TextScale.SYSTEM) {
-                    val w = loginFormColumnWidth(formScrollPane.viewport.width - 16)
-                    if (w > 0 && form.preferredSize.width != w) {
-                        form.preferredSize = null
-                        form.preferredSize = Dimension(w, form.preferredSize.height)
-                        formScroller.revalidate()
+                    val viewportW = (formScroller.viewport.width - 16).coerceAtLeast(0)
+                    val w = loginFormColumnWidth(viewportW)
+                    if (w > 0 && columnWidthCap != w) {
+                        columnWidthCap = w
+                        widthCappedHolder.revalidate()
+                        formViewportContent.revalidate()
                     }
-                } else if (form.isPreferredSizeSet) {
-                    form.preferredSize = null
-                    formScroller.revalidate()
+                } else {
+                    widthCappedHolder.revalidate()
+                    formViewportContent.revalidate()
                 }
                 crtOverlay?.setBounds(0, 0, frame.layeredPane.width, frame.layeredPane.height)
             }
         })
+        setAdvancedExpanded(
+            shouldAutoExpandLoginAdvanced(
+                startMode = startModeForSelection(startCombo.selectedItem as? String),
+                hasExternalSlurl = false,
+            ),
+        )
+        updateConditionalFields()
         updateLinksRow()
         // Mirror cycle 110 (TPV): the ToS row shows this grid's
-        // persisted acceptance and the login button starts gated.
+        // persisted acceptance and statusLabel guides acceptance inline.
         refreshTosRow()
         refreshLoginButton()
         // Mirror cycle 74: a --slurl launch argument prefills the start
-        // location (invalid values are reported on the form, never acted
-        // on — applyExternalSlurl owns that rule).
+        // location and expands Advanced options (invalid values are
+        // reported on the form, never acted on).
         pendingSlurl?.let { applyExternalSlurl(it) }
-        val scaleMult = PcUiFontScale.currentScale.multiplier
-        frame.preferredSize = Dimension((460 * scaleMult).toInt(), (430 * scaleMult).toInt())
         frame.pack()
-        PcUiFontScale.clampWindowToScreen(frame)
+        val gc = frame.graphicsConfiguration
+        val screenBounds = gc?.bounds ?: java.awt.Rectangle(0, 0, 1280, 800)
+        val screenInsets = runCatching {
+            java.awt.Toolkit.getDefaultToolkit().getScreenInsets(gc)
+        }.getOrElse { Insets(0, 0, 0, 0) }
+        val usableW = (screenBounds.width - screenInsets.left - screenInsets.right).coerceAtLeast(360)
+        val usableH = (screenBounds.height - screenInsets.top - screenInsets.bottom).coerceAtLeast(320)
+        frame.size = clampLoginWindowSize(frame.width, frame.height, usableW, usableH)
         frame.setLocationRelativeTo(null)
         frame.isVisible = true
         AppLog.info("login window open")
@@ -890,22 +1043,70 @@ class LoginWindow(
         // its selection rule when re-enabled.
         profileCombo.isEnabled = !busy
         saveProfileButton.isEnabled = !busy
+        advancedSaveProfileButton.isEnabled = !busy
+        advancedToggleButton.isEnabled = !busy
         removeProfileButton.isEnabled = !busy && selectedProfile() != null
         gridCombo.isEnabled = !busy
+        customUrlField.isEnabled = !busy && gridCombo.selectedItem == CUSTOM_LABEL
         startCombo.isEnabled = !busy
         customStartField.isEnabled = !busy &&
             startCombo.selectedItem == START_MODE_LABELS[PcStartMode.CUSTOM.ordinal]
         statusLabel.text = status
     }
 
+    /** Toggle the collapsible Advanced options panel. */
+    private fun setAdvancedExpanded(expanded: Boolean) {
+        advancedExpanded = expanded
+        advancedToggleButton.text = if (expanded) "▾ Advanced options" else "▸ Advanced options"
+        advancedPanel.isVisible = expanded
+        formPanel?.revalidate()
+        formPanel?.repaint()
+        formScrollPane?.revalidate()
+        formScrollPane?.repaint()
+    }
+
+    /** Apply conditional visibility to profileRow, customUrlField, and customStartField. */
+    private fun updateConditionalFields() {
+        val hasProfiles = shouldShowLoginProfileRow(config.loginProfiles)
+        if (::profileLabel.isInitialized) profileLabel.isVisible = hasProfiles
+        profileRow.isVisible = hasProfiles
+        advancedSaveProfileButton.isVisible = !hasProfiles
+
+        val isCustomGrid = gridCombo.selectedItem == CUSTOM_LABEL
+        if (::customUrlLabel.isInitialized) customUrlLabel.isVisible = isCustomGrid
+        customUrlField.isVisible = isCustomGrid
+        customUrlField.isEnabled = !loginWorking && isCustomGrid
+
+        val isCustomStart = startCombo.selectedItem == START_MODE_LABELS[PcStartMode.CUSTOM.ordinal]
+        if (::customStartLabel.isInitialized) customStartLabel.isVisible = isCustomStart
+        customStartField.isVisible = isCustomStart
+        customStartField.isEnabled = !loginWorking && isCustomStart
+
+        formPanel?.revalidate()
+        formPanel?.repaint()
+        formScrollPane?.revalidate()
+        formScrollPane?.repaint()
+    }
+
     /**
-     * The login button's one rule (mirror cycle 110, TPV): enabled only
-     * when no login is in flight AND this grid's Terms of Service have
-     * been explicitly accepted. The gate in startLogin enforces the same
-     * rule for any other caller.
+     * Login button rule: enabled whenever no login is in flight so
+     * unaccepted Terms of Service are guided inline on click rather
+     * than silently disabling sign-in. The gate in startLogin still
+     * blocks any network login request until ToS is accepted.
      */
     private fun refreshLoginButton() {
-        loginButton.isEnabled = !loginWorking && config.tosAccepted(currentGrid().key)
+        loginButton.isEnabled = isLoginButtonEnabled(loginWorking)
+        if (!loginWorking) {
+            val grid = currentGrid()
+            if (!config.tosAccepted(grid.key)) {
+                val guidance = loginTosGuidanceLine(grid)
+                lastTosGuidanceText = guidance
+                statusLabel.text = guidance
+            } else if (statusLabel.text == lastTosGuidanceText) {
+                lastTosGuidanceText = null
+                statusLabel.text = " "
+            }
+        }
     }
 
     /** The grid the form currently has selected. */
@@ -928,6 +1129,7 @@ class LoginWindow(
         config.loginProfiles.forEach { profileCombo.addItem(it.label) }
         if (select != null) profileCombo.selectedItem = select.label
         removeProfileButton.isEnabled = select != null
+        updateConditionalFields()
     }
 
     /** Selecting a profile fills avatar name, grid, custom URI and
@@ -945,13 +1147,14 @@ class LoginWindow(
         val profile = selectedProfile()
         removeProfileButton.isEnabled = profile != null
         if (profile == null) return
+        // Clear any password typed for the previous account when switching saved profiles.
+        passwordField.text = ""
         usernameField.text = profile.name
         gridCombo.selectedItem = when (profile.gridKey) {
             "custom" -> CUSTOM_LABEL
             else -> PICKER_GRIDS.firstOrNull { it.key == profile.gridKey }?.label ?: Grid.AGNI.label
         }
         customUrlField.text = profile.customUrl
-        customUrlField.isEnabled = profile.gridKey == "custom"
         val mode = startModeForStored(profile.start)
         startCombo.selectedItem = START_MODE_LABELS[mode.ordinal]
         customStartField.text = if (mode == PcStartMode.CUSTOM) {
@@ -960,7 +1163,9 @@ class LoginWindow(
         } else {
             ""
         }
-        customStartField.isEnabled = mode == PcStartMode.CUSTOM
+        if (mode == PcStartMode.CUSTOM) setAdvancedExpanded(true)
+        updateConditionalFields()
+        updateLinksRow()
         refreshTosRow()
         refreshLoginButton()
     }
@@ -1075,8 +1280,11 @@ class LoginWindow(
      */
     private fun updateLinksRow() {
         val grid = gridForSelection(gridCombo.selectedItem as? String, customUrlField.text)
-        createAccountButton.isVisible = isCreateAccountVisible(grid)
-        forgotPasswordButton.isVisible = isForgotPasswordVisible(grid)
+        val showCreate = isCreateAccountVisible(grid)
+        val showForgot = isForgotPasswordVisible(grid)
+        createAccountButton.isVisible = showCreate
+        forgotPasswordButton.isVisible = showForgot
+        linksRow.isVisible = showCreate || showForgot
     }
 
     /**
@@ -1154,8 +1362,9 @@ class LoginWindow(
             gridCombo.selectedItem = PICKER_GRIDS.firstOrNull { it.key == key }?.label
         }
         startCombo.selectedItem = START_MODE_LABELS[PcStartMode.CUSTOM.ordinal]
-        customStartField.isEnabled = true
         customStartField.text = dest.toCoordinatePath()
+        setAdvancedExpanded(true)
+        updateConditionalFields()
         updateLinksRow()
         statusLabel.text = "Start location set to ${dest.toDisplayLabel()} — press Log in."
         AppLog.info("slurl: external link prefilled login start (${dest.toDisplayLabel()})")
@@ -1164,8 +1373,9 @@ class LoginWindow(
 
     private fun startLogin() {
         val username = usernameField.text.trim()
-        val password = String(passwordField.password)
-        passwordField.text = ""
+        val passwordChars = passwordField.password
+        val password = String(passwordChars)
+        passwordChars.fill('\u0000')
         if (username.isEmpty() || password.isEmpty()) {
             statusLabel.text = "Enter your avatar name and password."
             // Mirror cycle 90 (PR #12): validation feedback is a polite
@@ -1180,8 +1390,12 @@ class LoginWindow(
         // ViewerHost enforces the same rule); without it the login
         // does not start.
         if (!config.tosAccepted(grid.key)) {
-            statusLabel.text = "Please read and accept ${grid.label}'s Terms of Service on the login screen before logging in."
+            val guidance = loginTosGuidanceLine(grid)
+            lastTosGuidanceText = guidance
+            statusLabel.text = guidance
             loginLiveRegion.announceCurrent(assertive = true)
+            tosPanel.scrollRectToVisible(java.awt.Rectangle(0, 0, tosPanel.width, tosPanel.height))
+            tosCheckBox.requestFocusInWindow()
             return
         }
         // Mirror cycle 74 — start location (the cycle-1 defect, fixed):
@@ -1193,8 +1407,11 @@ class LoginWindow(
             customStartField.text,
         )
         if (start == null) {
+            setAdvancedExpanded(true)
+            updateConditionalFields()
             statusLabel.text = "Enter a valid region name, Region/x/y/z, or SLurl."
             loginLiveRegion.announceCurrent(assertive = false)
+            customStartField.requestFocusInWindow()
             return
         }
         lastStart = start
@@ -1214,7 +1431,7 @@ class LoginWindow(
                     password = password,
                     start = start,
                     mfaToken = mfaToken,
-                    mfaHash = if (mfaToken.isEmpty()) storedMfaHash else "",
+                    mfaHash = if (mfaToken.isEmpty()) PcLoginMfa.normalizeMfaHash(storedMfaHash).orEmpty() else "",
                     deviceId = config.deviceId,
                     platformVersion = platformVersion(),
                     // Mirror cycle 110 (TPV): the wire half is base-blocked —
@@ -1238,8 +1455,14 @@ class LoginWindow(
                     // this grid may honestly assert read_critical once base
                     // exposes the field.
                     if (e.code == "critical_message") criticalMessageSeenGridKey = grid.key
-                    if (e.mfaRequired && attempts <= 3) {
-                        val token = promptForMfa(e.message)
+                    val rejectedMfa = PcLoginMfa.isRejectedMfaCode(e.code, e.reason, mfaToken)
+                    if ((e.mfaRequired || rejectedMfa) && attempts <= 3) {
+                        val promptMessage = if (rejectedMfa && mfaToken.isNotEmpty()) {
+                            "Multi-factor code was rejected. Enter a fresh code:\n${e.message}"
+                        } else {
+                            e.message
+                        }
+                        val token = promptForMfa(promptMessage)
                         if (token == null) {
                             SwingUtilities.invokeLater {
                                 setBusy(false, "Login cancelled.")
@@ -1286,9 +1509,10 @@ class LoginWindow(
         val answer = arrayOfNulls<String>(1)
         val latch = java.util.concurrent.CountDownLatch(1)
         SwingUtilities.invokeLater {
-            answer[0] = SwingSafeText.showPlainInputDialog(
+            val raw = SwingSafeText.showPlainInputDialog(
                 frame, message, "Multi-factor authentication", JOptionPane.PLAIN_MESSAGE,
-            )?.trim()?.ifEmpty { null }
+            )
+            answer[0] = raw?.let { PcLoginMfa.sanitizeMfaToken(it).ifEmpty { null } }
             latch.countDown()
         }
         latch.await()
@@ -1305,7 +1529,7 @@ class LoginWindow(
             startLocation = lastStart,
             textMode = textModeBox.isSelected,
         )
-        result.mfaHash?.trim()?.takeIf { it.isNotEmpty() }?.let { token ->
+        PcLoginMfa.normalizeMfaHash(result.mfaHash)?.let { token ->
             if (!PcMfaTokenStore.saveToken(grid.key, grid.loginUrl, username, token)) {
                 AppLog.info("mfa token store: failed to persist scoped MFA bypass token (grid=${grid.key})")
             }
@@ -1338,6 +1562,8 @@ class LoginWindow(
         BugReports.setSessionContext(grid.key, username)
         BugReports.flushAsync()
         SwingUtilities.invokeLater {
+            // Clear the password only once login has succeeded.
+            passwordField.text = ""
             // M5.1 hardening: build and show the session window FIRST and
             // dispose the login window only once the session window is
             // really up. Before this, the login window was disposed first
@@ -1364,6 +1590,10 @@ class SessionWindow(
 ) {
     private val frame = JFrame("Linkpoint — ${loginResult.fullName}")
     private val session = ViewerSession(http, appScope)
+    // Per-session coroutine scope for this window's flow collectors and
+    // periodic loops; cancelled on logout / window close while appScope
+    // remains active for ViewerSession.logout() and subsequent logins.
+    private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     // Object-media playback (design §6, Phase 5, mirror cycle 67): the
     // bridge's impl registry + frame queue over the cycle-63 tracker.
     // The auto-play prefs are the viewer's ParcelMediaAutoPlayEnable /
@@ -1560,6 +1790,9 @@ class SessionWindow(
     private val offerBlockButton = JButton("Block")
     private val offerCounterLabel = JLabel("")
     private var offersTabIndex = -1
+    private var offersTabComponent: java.awt.Component? = null
+    private var profileTabComponent: java.awt.Component? = null
+    private val allTabEntries = mutableListOf<Pair<String, java.awt.Component>>()
 
     // Groups tab: the groups list plus the selected group's chat (U-14).
     private val groupsModel = DefaultListModel<GroupInfo>()
@@ -1781,6 +2014,8 @@ class SessionWindow(
     private val modeFirstRunLabel = JLabel(" ")
     private val modeDefaultsLabel = JLabel(" ")
     private val modeFirstLoginLabel = JLabel(" ")
+    private var headerModeCombo: JComboBox<String>? = null
+    private var syncingViewerModeControls = false
 
     // Animesh line on the Nearby tab (U-58): the bridge app's form of the
     // U-57 warning-bar animesh line — how many animated objects are in
@@ -1875,6 +2110,7 @@ class SessionWindow(
     private val drawDistanceSlider = JSlider(16, 512, 192)
     private val drawDistanceValueLabel = JLabel("192 m")
     private val showLodDebugBox = JCheckBox("Show LOD debug overlay in the 3D view")
+    private val showRenderStatsBox = JCheckBox(PC_DEVELOPER_SETTINGS_RENDER_STATS_LABEL)
     private val lodApplyButton = JButton("Apply LOD settings")
 
     // Shadow detail (design §6, E-3 spot shadows, mirror cycle 25):
@@ -2165,10 +2401,8 @@ class SessionWindow(
         imLeft.add(newImRow, BorderLayout.SOUTH)
         imLeft.preferredSize = Dimension(280, 0)
         val imTab = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, imLeft, imRight)
-        // U-56: the Scenegate Communicate trim — Messages is hidden in
-        // Simplified mode, shown in Extended. The panel is still built
-        // (same cost as today); only the tab is omitted.
-        if (session.viewerMode.value.mode == ViewerMode.Extended) tabs.addTab("Messages", imTab)
+        // Core social communication stays enabled in both Simplified and Extended modes.
+        tabs.addTab("Messages", imTab)
 
         // ---- Friends tab ------------------------------------------------------
         friendsList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -2202,8 +2436,8 @@ class SessionWindow(
         val friendsTab = JPanel(BorderLayout())
         friendsTab.add(JScrollPane(friendsList), BorderLayout.CENTER)
         friendsTab.add(friendsSouth, BorderLayout.SOUTH)
-        // U-56: the Scenegate Communicate trim — Friends is hidden in Simplified mode, shown in Extended.
-        if (session.viewerMode.value.mode == ViewerMode.Extended) tabs.addTab("Friends", friendsTab)
+        // Core social communication stays enabled in both Simplified and Extended modes.
+        tabs.addTab("Friends", friendsTab)
 
         // ---- Nearby tab --------------------------------------------------------
         nearbyList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -2418,8 +2652,8 @@ class SessionWindow(
         val groupsSplit = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, groupsLeft, groupsVerticalSplit)
         val groupsTab = JPanel(BorderLayout())
         groupsTab.add(groupsSplit, BorderLayout.CENTER)
-        // U-56: the Scenegate Communicate trim — Groups is hidden in Simplified mode, shown in Extended.
-        if (session.viewerMode.value.mode == ViewerMode.Extended) tabs.addTab("Groups", groupsTab)
+        // Core social communication stays enabled in both Simplified and Extended modes.
+        tabs.addTab("Groups", groupsTab)
 
         // ---- Transactions tab -------------------------------------------------------
         val ledgerHost = PcTransactionLedgerHost(
@@ -2888,6 +3122,8 @@ class SessionWindow(
         drawDistanceSlider.value = lodPrefs.drawDistance.coerceIn(16, 512)
         drawDistanceValueLabel.text = "${lodPrefs.drawDistance} m"
         showLodDebugBox.isSelected = lodPrefs.showLodDebug
+        showRenderStatsBox.isSelected = lodPrefs.showRenderStats
+        showRenderStatsBox.addActionListener { toggleRenderStatsFromUi() }
         lodFactorSlider.addChangeListener {
             lodFactorValueLabel.text = LodUi.formatLodFactor(lodFactorSlider.value / 100f)
         }
@@ -2916,7 +3152,12 @@ class SessionWindow(
         drawDistanceRow.add(drawDistanceValueLabel)
         srow(29, drawDistanceRow)
         srow(30, JLabel("Distance cull only — frustum culling is a later chunk. Draw distance removes objects; LOD factor degrades them."))
-        srow(31, showLodDebugBox)
+        val lodOverlayToggles = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            add(showLodDebugBox)
+            add(showRenderStatsBox)
+        }
+        srow(31, lodOverlayToggles)
         srow(32, JLabel("The overlay is off by default and never turns on with telemetry verbosity — the two toggles are independent."))
         srow(33, lodApplyButton)
         srow(34, JLabel("Applies to the 3D view on the next frame and is saved for this account."))
@@ -3300,12 +3541,12 @@ class SessionWindow(
         modeRow.add(JLabel("Viewer mode:"))
         modeRow.add(modeBox)
         modeRow.add(modeApplyButton)
-        srow(111, JLabel("Simplified / onboarding mode (U-56)"))
+        srow(111, JLabel("Viewer mode (Simplified / Extended)"))
         srow(112, modeRow)
         srow(113, modeFirstRunLabel)
         srow(114, modeDefaultsLabel)
         srow(115, modeFirstLoginLabel)
-        srow(116, JLabel("Apply flips the draw distance at once (AgentUpdate re-sent); the menu layout applies at next login. No Build tab exists in this bridge to hide; Automation / Text mode stay visible in both modes."))
+        srow(116, JLabel("Simplified keeps chat, Messages, Friends, Groups, and core world tools visible while hiding advanced creator and diagnostic panels. Switching modes updates panels, tabs, and draw distance immediately without relogging."))
         modeApplyButton.addActionListener { applyViewerModeFromUi() }
 
         // ---- Settings tab: avatar rendering (U-57, mirror cycle 62) ----
@@ -3663,15 +3904,8 @@ class SessionWindow(
         srow(grow++, JLabel("Touch Joystick shows the on-screen pad in the 3D view's toolbar — drag it with the mouse to walk, run (push to the outer ring), and turn or strafe. D-Pad is the default; the bridge has no on-screen D-pad UI yet (the WinUI 3 shell owns it), so D-Pad keeps today's keyboard/camera behaviour. Applies at once and is saved for this account."))
         movementApplyButton.addActionListener { applyMovementSettingsFromUi() }
 
-        val settingsTab = JPanel(BorderLayout())
-        settingsTab.add(settingsForm, BorderLayout.NORTH)
-        val settingsScroll = JScrollPane(settingsTab).apply {
-            border = BorderFactory.createEmptyBorder()
-            verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
-            horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED
-            verticalScrollBar.unitIncrement = 16
-        }
-        tabs.addTab("Settings", settingsScroll)
+        val settingsTab = createSettingsTab(settingsForm)
+        tabs.addTab("Settings", settingsTab)
 
         // ---- Automation tab: the /lua console (U-59) --------------------------------
         // The bridge app's console home. The WinUI 3 shell has no console
@@ -3849,6 +4083,8 @@ class SessionWindow(
                     }
                 }
             }
+            panel3d.onToggleRenderStats = { toggleRenderStatsFromUi() }
+            panel3d.applyRenderStatsOverlay(AppConfig.load().showRenderStats, perfMonitor = false)
             panel3d.hoverHeightMetersProvider = { pcQuickPrefsPanel?.currentHoverHeightMeters() ?: 0f }
             // Mirror cycle 347, W6: the pad style toggle swaps DPAD
             // ↔ JOYSTICK — the same save + apply path as the
@@ -3947,6 +4183,20 @@ class SessionWindow(
         // PcInfoPanel/PcTeleportPanel over live session surfaces.
         val diagnosticsPanel = PcInfoPanel {
             val cfg = AppConfig.load()
+            val streamingSnapshot = StreamingSnapshot(
+                texturesPending = 0,
+                meshesPending = 0,
+                materialsPending = 0,
+                sculptsPending = 0,
+                bytesDownloadedSession = 0L,
+                topWaiting = null,
+                budgetMs = null,
+                budgetOverrunsSession = 0,
+                onDemandInFlight = 0,
+                onDemandCap = onDemandCap(TEXTURE_GATE_SLOTS),
+                noAssetFetch = cfg.textMode,
+                hasArrived = false,
+            )
             diagnosticsSummaryLines(
                 version = LINKPOINT_PC_VERSION,
                 gridKey = gridKey,
@@ -3956,18 +4206,88 @@ class SessionWindow(
                 cacheLimitMb = cfg.cacheTotalLimitMb,
                 logFileName = AppLog.file.name,
                 logBytes = runCatching { AppLog.file.length() }.getOrDefault(0L),
-            ) + "Render settings: ${formatRenderSettingsSummary(session.renderSettings.value)}"
+            ) +
+                "Render settings: ${formatRenderSettingsSummary(session.renderSettings.value)}" +
+                streamingDiagnosticsLines(streamingSnapshot, StreamingCapabilities.m2())
         }
-        val teleportPanelComp = PcTeleportPanel(
-            currentRegion = { session.region.value?.name ?: "" },
-            onTeleport = { dest ->
-                appScope.launch {
-                    runCatching { session.teleport(dest) }
-                        .onFailure { AppLog.error("teleport to $dest failed", it) }
+        val teleportTracker = TeleportSessionTracker()
+        lateinit var teleportController: TeleportPanel.Controller
+        lateinit var teleportPanelComp: PcTeleportPanel
+        fun launchTeleportTarget(target: TeleportPanel.SlurlTeleportTarget, attemptId: Long) {
+            appScope.launch {
+                runCatching {
+                    session.teleport(
+                        target.region,
+                        target.x.toFloat(),
+                        target.y.toFloat(),
+                        target.z.toFloat(),
+                    )
+                }.onFailure { err ->
+                    AppLog.error("teleport to ${target.toDisplayLabel()} failed", err)
+                    teleportController.lookupFailed(err.message ?: "Teleport failed", attemptId)
+                    teleportPanelComp.refreshView()
+                }
+            }
+        }
+        fun launchTeleportHome(attemptId: Long) {
+            runCatching { session.teleportHome() }.onFailure { err ->
+                AppLog.error("teleport home failed", err)
+                teleportController.lookupFailed(err.message ?: "Teleport home failed", attemptId)
+                teleportPanelComp.refreshView()
+            }
+        }
+        teleportController = TeleportPanel.Controller(
+            tracker = teleportTracker,
+            isConnected = { session.state.value == app.linkpoint.core.model.ConnectionState.CONNECTED },
+            onRestart = { dest ->
+                val attemptId = teleportTracker.current?.attemptId ?: 0L
+                if (dest.equals("Home", ignoreCase = true)) {
+                    launchTeleportHome(attemptId)
+                } else {
+                    val target = TeleportPanel.slurlTeleportTarget(dest)
+                    if (target == null) {
+                        teleportController.lookupFailed("Invalid destination: $dest", attemptId)
+                        teleportPanelComp.refreshView()
+                    } else {
+                        launchTeleportTarget(target, attemptId)
+                    }
                 }
             },
-            onTeleportHome = { session.teleportHome() },
         )
+        teleportPanelComp = PcTeleportPanel(
+            currentRegion = { session.region.value?.name ?: "" },
+            tracker = teleportTracker,
+            controller = teleportController,
+            onStartTarget = { target, attemptId -> launchTeleportTarget(target, attemptId) },
+            onStartHome = { attemptId -> launchTeleportHome(attemptId) },
+        )
+        appScope.launch {
+            session.teleportSession.collect { coreState ->
+                if (coreState != null) {
+                    val mappedPhase = when (coreState.phase) {
+                        app.linkpoint.core.model.TeleportPhase.INITIATING -> PcTeleportPhase.INITIATING
+                        app.linkpoint.core.model.TeleportPhase.CONTACTING -> PcTeleportPhase.CONTACTING
+                        app.linkpoint.core.model.TeleportPhase.PREPARING -> PcTeleportPhase.PREPARING
+                        app.linkpoint.core.model.TeleportPhase.ARRIVING -> PcTeleportPhase.ARRIVING
+                        app.linkpoint.core.model.TeleportPhase.COMPLETED -> PcTeleportPhase.COMPLETED
+                        app.linkpoint.core.model.TeleportPhase.FAILED -> PcTeleportPhase.FAILED
+                        app.linkpoint.core.model.TeleportPhase.CANCELLED -> PcTeleportPhase.CANCELLED
+                    }
+                    when (mappedPhase) {
+                        PcTeleportPhase.COMPLETED -> teleportTracker.completeTeleportSession(coreState.regionName)
+                        PcTeleportPhase.FAILED -> teleportTracker.failTeleportSession(coreState.error ?: coreState.statusText.ifBlank { "Teleport failed" })
+                        PcTeleportPhase.CANCELLED -> teleportTracker.cancelTeleportSession()
+                        else -> teleportTracker.updateTeleportProgress(
+                            phase = mappedPhase,
+                            stepPercent = coreState.stepPercent,
+                            statusText = coreState.statusText,
+                            regionName = coreState.regionName,
+                        )
+                    }
+                    teleportPanelComp.refreshView()
+                }
+            }
+        }
         val cachePanelComp = JPanel(java.awt.BorderLayout()).also { host ->
             val section = PcCacheSettingsSection(cacheManager, scope = appScope) { msg -> statusLabel.text = msg }
             val rows = JPanel()
@@ -4011,6 +4331,16 @@ class SessionWindow(
             )
         }
 
+        // Capture the canonical tab list before applying initial ViewerMode filtering
+        // or building the docked window, so live switches in tabbed mode can insert and
+        // remove power-user tabs in place without losing state or re-parenting 3D view.
+        allTabEntries.clear()
+        for (i in 0 until tabs.tabCount) {
+            allTabEntries += (tabs.getTitleAt(i) to tabs.getComponentAt(i))
+        }
+        offersTabComponent = offersTab
+        profileTabComponent = profile
+
         // ---- Docked session window (O2) ------------------------------------------
         // When the layout.docked.enabled flag is on, the already-built
         // tab components are handed to PcDockedSessionWindow as builders
@@ -4019,10 +4349,10 @@ class SessionWindow(
         // tabs.selectedIndex / setTitleAt / indexOfTab keep operating
         // (and the dock-aware call sites below raise panels instead).
         // The flag is read once, here, at session-window build time.
-        // Viewer-mode gating follows the tabbed window: in Basic mode
-        // Messages/Friends/Groups are not offered — chat.im has no
-        // builder (the adapter shows its honest not-available label),
-        // and Friends/Groups are closed in the initial state.
+        // Core social panels (chat.im / Messages, friends, groups) stay
+        // enabled in both Simplified and Extended modes; Simplified hides
+        // power-user creator and diagnostic panels and supports live switching.
+        val initialMode = session.viewerMode.value.mode
         if (AppConfig.load().dockedLayoutEnabled) {
             val builders = mutableMapOf<String, () -> javax.swing.JComponent>(
                 // The 3D guard's fallback, verbatim: a null panel3d is
@@ -4030,6 +4360,7 @@ class SessionWindow(
                 // shows (M5.1), not the adapter's generic placeholder.
                 "world_3d" to { panel3d ?: JLabel("The 3D view could not start on this machine — see linkpoint-pc.log next to the app. Everything else works.") },
                 "chat" to { localTab },
+                "chat.im" to { imTab },
                 "chat_logs" to { chatLogs },
                 "friends" to { friendsTab },
                 "radar" to { nearbyTab },
@@ -4057,7 +4388,7 @@ class SessionWindow(
                 "photo_tools" to { photoTools },
                 "material_editor" to { materialEditor },
                 "asset_upload" to { assetUpload },
-                "settings" to { settingsScroll },
+                "settings" to { settingsTab },
                 "automation" to { macroConsole },
                 "text_mode" to { textMode },
                 "camera" to { cameraPanel },
@@ -4073,9 +4404,6 @@ class SessionWindow(
                 "offline_grid" to { offlineGridPanel },
                 "grid_console" to { gridConsolePanel },
             )
-            if (session.viewerMode.value.mode == ViewerMode.Extended) {
-                builders["chat.im"] = { imTab }
-            }
             val titles = mapOf(
                 "world_3d" to "3D view", "chat" to "Local chat",
                 "chat.im" to "Messages", "chat_logs" to "Chat Logs",
@@ -4103,9 +4431,10 @@ class SessionWindow(
                 AppConfig.load().layoutKey,
                 LpViewport(880, 560),
             )
-            if (session.viewerMode.value.mode != ViewerMode.Extended) {
-                initialState = LpLayoutModel.closePanel(initialState, "friends")
-                    .let { LpLayoutModel.closePanel(it, "groups") }
+            for (hiddenId in viewerModeHiddenPanelIds(initialMode)) {
+                if (initialState.panels[hiddenId]?.open == true) {
+                    initialState = LpLayoutModel.closePanel(initialState, hiddenId)
+                }
             }
             val layoutSaver = PcDockedLayoutSaver()
             dockedLayoutSaver = layoutSaver
@@ -4116,7 +4445,13 @@ class SessionWindow(
                 titles = titles,
                 onStateChange = { layoutSaver.schedule(it) },
                 onRaiseGroups = { dockedWindow?.raisePanel("groups") },
+                initialViewerMode = initialMode,
+                onRequestExtendedMode = { applyViewerMode(ViewerMode.Extended) },
             ).also { it.setCrtEffectsEnabled(AppConfig.load().crtEffectsEnabled) }
+        } else {
+            syncTabsForViewerMode(tabs, allTabEntries, initialMode)
+            offersTabIndex = tabs.indexOfComponent(offersTab)
+            profileTabIndex = tabs.indexOfComponent(profile)
         }
 
         // ---- Frame -----------------------------------------------------------------
@@ -4168,6 +4503,18 @@ class SessionWindow(
             headerButtons.add(packCombo)
             headerPackCombo = packCombo
         }
+        // Compact ViewerMode quick-switcher beside ZEN and headerPackCombo,
+        // synchronized with the Settings selector and applied live.
+        val modeHeaderCombo = JComboBox(arrayOf("Simplified", "Extended"))
+        modeHeaderCombo.selectedIndex = if (session.viewerMode.value.mode == ViewerMode.Simplified) 0 else 1
+        modeHeaderCombo.toolTipText = "Viewer mode — Simplified keeps core social & world tools ready; Extended unlocks all creator and diagnostic tools live"
+        modeHeaderCombo.addActionListener {
+            if (syncingViewerModeControls) return@addActionListener
+            val picked = viewerModeFromLabel(modeHeaderCombo.selectedItem as? String)
+            applyViewerMode(picked)
+        }
+        headerButtons.add(modeHeaderCombo)
+        headerModeCombo = modeHeaderCombo
         headerButtons.add(presenceButton)
         headerButtons.add(logoutButton)
         val header = JPanel(BorderLayout())
@@ -4212,24 +4559,7 @@ class SessionWindow(
         frame.defaultCloseOperation = JFrame.DO_NOTHING_ON_CLOSE
         frame.addWindowListener(object : java.awt.event.WindowAdapter() {
             override fun windowClosing(e: java.awt.event.WindowEvent) {
-                minimapTimer?.stop()
-                gameControlBridge?.stop()
-                // O2: floating dialogs die with the frame; flush any pending
-                // debounced layout save synchronously before exit.
-                dockedWindow?.disposeFloatingDialogs()
-                dockedLayoutSaver?.flushAndShutdown()
-                view3d?.stop()
-                inventoryPanel?.stop()
-                searchPanel?.stop()
-                profilePanel?.stop()
-                areaSearchPanel?.stop()
-                stopAudio()
-                // U-54: save the history archives before logout (see
-                // the logout button — same reason, same order).
-                runCatching {
-                    val account = AppConfig.load()
-                    ChatHistoryArchiveStore.saveAll(session, loginResult.fullName, account.gridKey, account.username)
-                }
+                teardownSession()
                 appScope.launch {
                     runCatching { session.logout() }
                     SwingUtilities.invokeLater { kotlin.system.exitProcess(0) }
@@ -4793,14 +5123,13 @@ class SessionWindow(
     }
 
     /**
-     * Log out to the login form (mirror cycle 343: the alt switcher
-     * passes the profile to preselect there — the user still types
-     * the password, the bridge stores none).
+     * Shared session teardown called by both [logoutToLogin] and
+     * `windowClosing`. Saves durable chat history archives before host
+     * teardown and `session.logout()`, cancels [sessionScope] (leaving
+     * process-global [appScope] active), closes background host executors,
+     * detaches the update status listener, and disposes detached IM frames.
      */
-    private fun logoutToLogin(preselect: PcLoginProfile? = null) {
-        logoutButton.isEnabled = false
-        sayButton.isEnabled = false
-        statusLabel.text = "Logging out…"
+    private fun teardownSession() {
         minimapTimer?.stop()
         gameControlBridge?.stop()
         // O2: floating dialogs die with the frame; flush any pending
@@ -4816,17 +5145,46 @@ class SessionWindow(
         // U-67 (T17): the session flag is cleared with the session.
         // The store key persists — the next login re-pushes it.
         recordingConsentSession.clear()
-        // U-54: the history archives save BEFORE logout — the
-        // store is cleared by teardown, and the archives are the
-        // durable half. Synchronous: the window-close path exits
-        // the process after logout returns, so a collector save
-        // could race it. A dropped connection (no logout) loses
-        // the in-memory rows — the archive is a cache, the service
-        // re-serves them on the next pass.
+        // U-54: the history archives save BEFORE logout and BEFORE host
+        // teardown — the store is cleared by teardown, and the archives
+        // are the durable half. Synchronous: the window-close path exits
+        // the process after logout returns, so a collector save could
+        // race it. A dropped connection (no logout) loses the in-memory
+        // rows — the archive is a cache, the service re-serves them on
+        // the next pass.
         runCatching {
             val account = AppConfig.load()
             ChatHistoryArchiveStore.saveAll(session, loginResult.fullName, account.gridKey, account.username)
         }
+        sessionScope.cancel()
+        runCatching { pcChatLogHost?.close() }
+        runCatching { pcPresenceHost?.close() }
+        updateController.statusListener = null
+        val disposeDetached = {
+            // Defensive copy because each frame's windowClosed listener mutates tornOffFrames.
+            val detachedFrames = tornOffFrames.values.toList()
+            detachedFrames.forEach { runCatching { it.dispose() } }
+            tornOffFrames.clear()
+            tornOffPanes.clear()
+            tornOffPartners = emptySet()
+        }
+        if (SwingUtilities.isEventDispatchThread()) {
+            disposeDetached()
+        } else {
+            SwingUtilities.invokeLater(disposeDetached)
+        }
+    }
+
+    /**
+     * Log out to the login form (mirror cycle 343: the alt switcher
+     * passes the profile to preselect there — the user still types
+     * the password, the bridge stores none).
+     */
+    private fun logoutToLogin(preselect: PcLoginProfile? = null) {
+        logoutButton.isEnabled = false
+        sayButton.isEnabled = false
+        statusLabel.text = "Logging out…"
+        teardownSession()
         appScope.launch {
             runCatching { session.logout() }
             SwingUtilities.invokeLater {
@@ -5024,16 +5382,16 @@ class SessionWindow(
                 }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.soundEvents.collect { e -> soundScene?.onEvent(e) }
         }
-        appScope.launch {
+        sessionScope.launch {
             while (true) {
                 runCatching { tickSound() }
                 kotlinx.coroutines.delay(120)
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.state.collect { state ->
                 SwingUtilities.invokeLater {
                     statusLabel.text = when (state) {
@@ -5059,7 +5417,7 @@ class SessionWindow(
                 }
             }
         }
-        appScope.launch { session.region.collect { region ->
+        sessionScope.launch { session.region.collect { region ->
             // Object-media playback (design §6, Phase 5, mirror cycle 67):
             // region change clears the tracked media state, the impls and
             // the queued frames — the trunk's `ViewerSession` rule (clear
@@ -5079,8 +5437,8 @@ class SessionWindow(
                 minimapPanel?.updateRegion(region)
             }
         } }
-        appScope.launch { session.balance.collect { SwingUtilities.invokeLater { updateHeader() } } }
-        appScope.launch {
+        sessionScope.launch { session.balance.collect { SwingUtilities.invokeLater { updateHeader() } } }
+        sessionScope.launch {
             session.chat.collect { entries ->
                 SwingUtilities.invokeLater {
                     appendFreshLocalEntries(entries)
@@ -5112,7 +5470,7 @@ class SessionWindow(
                 }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.conversationStore.conversations.collect {
                 SwingUtilities.invokeLater {
                     conversationList.repaint()
@@ -5120,17 +5478,17 @@ class SessionWindow(
                 }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.transactionHistory.entries.collect { entries ->
                 SwingUtilities.invokeLater { rebuildTransactions(entries) }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.muteStore.entries.collect { entries ->
                 SwingUtilities.invokeLater { rebuildMute(entries) }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.friends.collect { friends ->
                 SwingUtilities.invokeLater {
                     rebuildFriends(friends)
@@ -5139,7 +5497,7 @@ class SessionWindow(
                 }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.nearby.collect { nearby ->
                 SwingUtilities.invokeLater {
                     rebuildNearby(nearby)
@@ -5148,12 +5506,12 @@ class SessionWindow(
                 }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.offers.collect { offers ->
                 SwingUtilities.invokeLater { rebuildOffers(offers) }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.groups.collect { groups ->
                 SwingUtilities.invokeLater {
                     val selectedId = groupsList.selectedValue?.id
@@ -5178,21 +5536,21 @@ class SessionWindow(
         }
         // Group notices (U-14, C2): the list reply and the full-notice
         // store both re-render the Notices view for the selected group.
-        appScope.launch {
+        sessionScope.launch {
             session.groupStore.noticeLists.collect { SwingUtilities.invokeLater { renderNotices() } }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.groupStore.notices.collect { SwingUtilities.invokeLater { renderNotices() } }
         }
         // Mirror cycle 82 (PR #5): chat-session invitations re-render the
         // strip and the conversation rows (an invite's group may be
         // unknown to the membership list).
-        appScope.launch {
+        sessionScope.launch {
             session.groupStore.invites.collect {
                 SwingUtilities.invokeLater { updateInvitesStrip(); rebuildGroupRows() }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.notices.collect { notice ->
                 // U-55: a completed teleport pulses the gamepad rumble.
                 if (notice is ViewerNotice.Teleport) gameControlBridge?.rumbleTeleport()
@@ -5210,12 +5568,12 @@ class SessionWindow(
         // U-58: the animesh line on the Nearby tab follows the store and
         // the control-avatar cost map. Either flow changing recomputes
         // the line from both current values.
-        appScope.launch {
+        sessionScope.launch {
             session.animesh.objects.collect {
                 SwingUtilities.invokeLater { updateAnimeshLine() }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.controlAvatarComplexity.collect {
                 SwingUtilities.invokeLater { updateAnimeshLine() }
             }
@@ -5224,17 +5582,17 @@ class SessionWindow(
         // render settings, and the region report. Either flow changing
         // recomputes the line from all current values (the nearby list
         // itself refreshes it via rebuildNearby).
-        appScope.launch {
+        sessionScope.launch {
             session.avatarComplexity.collect {
                 SwingUtilities.invokeLater { updateRenderWarningLine() }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.renderSettings.collect {
                 SwingUtilities.invokeLater { updateRenderWarningLine() }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.renderInfoRegion.collect {
                 SwingUtilities.invokeLater { updateRenderWarningLine() }
             }
@@ -5313,7 +5671,10 @@ class SessionWindow(
         // O2: in docked mode the Messages tab is the Chat panel's IM
         // mode, not a tab selection.
         if (dockedWindow != null) dockedWindow?.showChatMode("chat.im")
-        else tabs.selectedIndex = tabs.indexOfTab("Messages")
+        else {
+            val idx = tabs.indexOfTab("Messages")
+            if (idx >= 0) tabs.selectedIndex = idx
+        }
         imField.requestFocusInWindow()
     }
 
@@ -5952,22 +6313,44 @@ class SessionWindow(
 
     /**
      * Applies the Settings mode pick to the live session (U-56).
-     * The core re-sends AgentUpdate immediately when connected, so
-     * the simulator re-streams at the new mode's draw distance at
-     * once (D56.6); the per-account file is written so the mode
-     * survives relog. The menu layout does NOT rebuild live — it
-     * applies at the next login, when the session window is built
-     * (Scenegate: the XUI tree is selected at startup).
+     * Delegates to [applyViewerMode] so draw distance, docked panels,
+     * fallback tabs, and both selectors update immediately without relogging.
      */
     private fun applyViewerModeFromUi() {
         val mode = viewerModeFromLabel(modeBox.selectedItem as? String)
+        applyViewerMode(mode)
+    }
+
+    /**
+     * Live ViewerMode switch shared by the session header selector, the
+     * docked `PANELS ▾` footer action, and the Settings Apply button.
+     */
+    private fun applyViewerMode(mode: ViewerMode) {
         session.setViewerMode(mode)
         val account = AppConfig.load()
         ViewerModeStore.save(session, account.gridKey, account.username)
+        syncingViewerModeControls = true
+        try {
+            val idx = if (mode == ViewerMode.Simplified) 0 else 1
+            if (modeBox.selectedIndex != idx) modeBox.selectedIndex = idx
+            headerModeCombo?.let { combo ->
+                if (combo.selectedIndex != idx) combo.selectedIndex = idx
+            }
+        } finally {
+            syncingViewerModeControls = false
+        }
+        val docked = dockedWindow
+        if (docked != null) {
+            docked.setViewerMode(mode)
+        } else {
+            syncTabsForViewerMode(tabs, allTabEntries, mode)
+            offersTabComponent?.let { offersTabIndex = tabs.indexOfComponent(it) }
+            profileTabComponent?.let { profileTabIndex = tabs.indexOfComponent(it) }
+        }
         modeDefaultsLabel.text = formatViewerModeDefaults(mode)
         modeFirstRunLabel.text = formatFirstRunLine(session.viewerMode.value.firstRun)
         statusLabel.text = "Viewer mode ${viewerModeLabel(mode)} — draw distance " +
-            "${mode.defaults.drawDistanceMeters.toInt()} m live now; the menu layout applies at next login."
+            "${mode.defaults.drawDistanceMeters.toInt()} m and panels updated live."
     }
 
     /** Read the Settings tab's render controls, persist them for this account, and apply them to the live session. */
@@ -6107,6 +6490,26 @@ class SessionWindow(
         saved.save()
         view3d?.applyLodSettings(settings)
         statusLabel.text = "LOD settings applied and saved for this account. The avatar LOD factor stays off — no avatar LOD resolver exists yet."
+    }
+
+    /**
+     * Toggle the compact render-stats HUD overlay (PcRenderStatsHud.kt) from
+     * either Settings or the World Tools Stats menu item, persisting
+     * `show_render_stats` in [AppConfig] and updating the live 3D view on the EDT.
+     */
+    private fun toggleRenderStatsFromUi() {
+        val current = AppConfig.load()
+        val toggled = togglePcRenderStats(current.showRenderStats)
+        current.copy(showRenderStats = toggled.showRenderStats).save()
+        SwingUtilities.invokeLater {
+            showRenderStatsBox.isSelected = toggled.showRenderStats
+        }
+        view3d?.applyRenderStatsOverlay(toggled.showRenderStats, toggled.perfMonitorVisible)
+        statusLabel.text = if (toggled.showRenderStats) {
+            "Compact render stats overlay enabled and saved."
+        } else {
+            "Compact render stats overlay disabled and saved."
+        }
     }
 
     /**
@@ -6576,7 +6979,8 @@ class SessionWindow(
         languagePurgeLabel.isVisible = session.languagePreference.value.purgeCacheOnNextStartup
         val resolved = LanguageResolver.resolve(code, systemLanguage())
         statusLabel.text = "Interface language saved for this account — ${LanguageResolver.nativeName(resolved)} " +
-            "($resolved). ${languageStatusGridLine(session.selfId != null)} this bridge window stays in English."
+            "($resolved). ${languageStatusGridLine(session.selfId != null)} " +
+            PcLocalization.activeLanguageSummary(resolved)
     }
 
     /**

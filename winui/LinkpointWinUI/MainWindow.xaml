@@ -28,7 +28,7 @@
         <TextBlock x:Name="StatusText"
                    Text=""
                    FontSize="12"
-                   Opacity="0.7"
+                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                    HorizontalAlignment="Center" />
     </StackPanel>
 </Window>

@@ -52,6 +52,18 @@ const val AUTO_CHECK_INTERVAL_MS = 21_600_000L
 /** One release as the manifest describes it. */
 data class UpdateInfo(val version: String, val downloadUrl: String, val sha256: String)
 
+/** Strict allowlist for release version strings (e.g. `6.0.6`, `6.1`, `6.0.5.1`). */
+private val RELEASE_VERSION_REGEX = Regex("""^[0-9]+(\.[0-9]+){1,3}$""")
+
+/** Safe single-segment filename allowlist for batch script arguments (no slashes, metacharacters, or `..`). */
+private val SAFE_SINGLE_SEGMENT_NAME_REGEX = Regex("""^[A-Za-z0-9._-]+$""")
+
+/** True iff [version] is a strict dotted-numeric release version (`^[0-9]+(\.[0-9]+){1,3}$`). */
+fun isValidReleaseVersion(version: String): Boolean = RELEASE_VERSION_REGEX.matches(version)
+
+private fun isSafeSingleSegmentName(name: String): Boolean =
+    SAFE_SINGLE_SEGMENT_NAME_REGEX.matches(name) && name != "." && !name.contains("..")
+
 /** Exact lowercase host allowlist for release archive downloads. */
 val UPDATE_DOWNLOAD_ALLOWED_HOSTS: Set<String> = setOf(
     "github.com",
@@ -109,7 +121,7 @@ fun parseUpdateManifest(jsonText: String): UpdateInfo? = try {
     val url = obj["downloadUrl"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
     val sha = obj["sha256"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
     if (
-        version.isEmpty() ||
+        !isValidReleaseVersion(version) ||
         !isAllowedUpdateUrl(url, UPDATE_DOWNLOAD_ALLOWED_HOSTS) ||
         sha.length != 64 ||
         sha.any { it !in '0'..'9' && it !in 'a'..'f' }
@@ -396,7 +408,13 @@ object Updater {
      *    for inspection instead of cleaning up the evidence;
      *  - only cleans up and self-deletes after a verified copy.
      */
-    fun applyScriptText(pid: Long, stagingDirName: String, zipName: String, newVersion: String? = null): String = buildString {
+    fun applyScriptText(pid: Long, stagingDirName: String, zipName: String, newVersion: String? = null): String {
+        require(isSafeSingleSegmentName(stagingDirName)) { "Unsafe staging directory name: $stagingDirName" }
+        require(isSafeSingleSegmentName(zipName)) { "Unsafe zip file name: $zipName" }
+        if (newVersion != null) {
+            require(isValidReleaseVersion(newVersion)) { "Invalid release version: $newVersion" }
+        }
+        return buildString {
         appendLine("@echo off")
         appendLine("setlocal")
         appendLine("cd /d \"%~dp0\"")
@@ -469,6 +487,7 @@ object Updater {
         appendLine("echo [%DATE% %TIME%] apply-update: update applied and relaunched >> \"%LOG%\"")
         appendLine("del \"%~f0\"")
         appendLine(":end")
+        }
     }
 
     private fun openGet(
@@ -851,7 +870,9 @@ class PcUpdateController(
      * with the broken version) and NO zip handling; it clears the
      * pending-update record so the restored version starts clean.
      */
-    fun rollbackScriptText(pid: Long, backupDirName: String): String = buildString {
+    fun rollbackScriptText(pid: Long, backupDirName: String): String {
+        require(isSafeSingleSegmentName(backupDirName)) { "Unsafe backup directory name: $backupDirName" }
+        return buildString {
         appendLine("@echo off")
         appendLine("setlocal")
         appendLine("cd /d \"%~dp0\"")
@@ -891,6 +912,7 @@ class PcUpdateController(
         appendLine("echo [%DATE% %TIME%] rollback: previous version restored and relaunched >> \"%LOG%\"")
         appendLine("del \"%~f0\"")
         appendLine(":end")
+        }
     }
 
 /**
@@ -914,7 +936,20 @@ private fun downloadAndApply(
     onFailed: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
 ) {
+    if (!isValidReleaseVersion(info.version)) {
+        AppLog.info("update refused: invalid release version '${info.version}'")
+        onFailed?.invoke()
+        return
+    }
     val zipFile = File(installDir, "linkpoint-update-${info.version}.zip")
+    val zipInsideInstallDir = runCatching {
+        zipFile.canonicalFile.parentFile == installDir.canonicalFile
+    }.getOrDefault(false)
+    if (!zipInsideInstallDir) {
+        AppLog.info("update refused: zip path escapes install directory")
+        onFailed?.invoke()
+        return
+    }
     val stagingDir = File(installDir, "update-staging")
     val bar = JProgressBar(0, 100).apply { isIndeterminate = true }
     val dialog = JDialog(
@@ -1025,8 +1060,18 @@ private fun downloadAndApply(
 
 /** The first-run marker: a version's claim "I launched far enough to show login". */
 object PcFirstRunMarker {
-    fun fileName(version: String): String = "linkpoint-first-run-$version.marker"
-    fun markerFile(dir: File, version: String): File = File(dir, fileName(version))
+    fun fileName(version: String): String {
+        require(isValidReleaseVersion(version)) { "Invalid release version: $version" }
+        return "linkpoint-first-run-$version.marker"
+    }
+    fun markerFile(dir: File, version: String): File {
+        require(isValidReleaseVersion(version)) { "Invalid release version: $version" }
+        val file = File(dir, fileName(version))
+        require(file.canonicalFile.parentFile == dir.canonicalFile) {
+            "Marker path escapes directory for version: $version"
+        }
+        return file
+    }
     fun isVerified(dir: File, version: String): Boolean = markerFile(dir, version).isFile
     fun write(dir: File, version: String): Boolean =
         AtomicFiles.writeText(markerFile(dir, version), version + "\n")
@@ -1041,8 +1086,13 @@ object PcPendingUpdate {
     const val BACKUP_DIR_NAME: String = "update-rollback"
 
     fun read(dir: File): String? =
-        runCatching { File(dir, FILE_NAME).takeIf { it.isFile }?.readText()?.trim()?.ifBlank { null } }
-            .getOrNull()
+        runCatching {
+            File(dir, FILE_NAME)
+                .takeIf { it.isFile }
+                ?.readText()
+                ?.trim()
+                ?.takeIf { isValidReleaseVersion(it) }
+        }.getOrNull()
 
     fun clear(dir: File) {
         runCatching { File(dir, FILE_NAME).delete() }
