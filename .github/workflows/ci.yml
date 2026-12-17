@@ -21,6 +21,9 @@ on:
 permissions:
   contents: read
 
+env:
+  LINKPOINT_BASE_SHA: f9daa79233e24170bab1e42f5ded162a552152f5
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -28,6 +31,77 @@ concurrency:
 jobs:
   build-and-selftest:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out linkpoint-pc
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: linkpoint-pc
+
+      - name: Check out linkpoint-base (the core the app compiles against)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: Kaleaon/linkpoint-base
+          ref: ${{ env.LINKPOINT_BASE_SHA }}
+          path: linkpoint-base
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Cache the Kotlin compiler
+        id: kotlinc-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/kotlinc
+          key: kotlin-compiler-2.4.21
+
+      - name: Install Kotlin compiler 2.4.21
+        if: steps.kotlinc-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          manifest="linkpoint-pc/app/deps.sha256"
+          read -r expected_sha _ url < <(awk '$1 !~ /^#/ && $2 == "kotlin-compiler-2.4.21.zip" { print tolower($1), $2, $3; exit }' "$manifest")
+          if [ -z "${expected_sha:-}" ] || [ -z "${url:-}" ]; then
+            echo "ERROR: kotlin-compiler-2.4.21.zip entry not found in $manifest" >&2
+            exit 1
+          fi
+          curl -fsSL -o "$RUNNER_TEMP/kotlin.zip" "$url"
+          actual_sha="$(sha256sum "$RUNNER_TEMP/kotlin.zip" | awk '{print tolower($1)}')"
+          if [ "$actual_sha" != "$expected_sha" ]; then
+            rm -f "$RUNNER_TEMP/kotlin.zip"
+            echo "ERROR: SHA-256 mismatch for kotlin-compiler-2.4.21.zip: expected $expected_sha, got $actual_sha" >&2
+            exit 1
+          fi
+          unzip -q "$RUNNER_TEMP/kotlin.zip" -d "$RUNNER_TEMP"
+
+      - name: Build and run the full selftest
+        shell: bash
+        env:
+          BASE_SEED: ${{ github.workspace }}/linkpoint-base
+          KOTLINC: ${{ runner.temp }}/kotlinc/bin/kotlinc
+        run: bash linkpoint-pc/app/build.sh
+
+      - name: Check the generated .resw catalogue against the core inventory
+        run: python3 linkpoint-pc/winui/generate_resw.py --check-only --base-seed linkpoint-base
+
+      - name: Check update.json against the version constant
+        run: python3 linkpoint-pc/tools/check-release-consistency.py
+
+      - name: Check WinUI policy header coverage
+        run: python3 linkpoint-pc/tools/check-winui-policy-headers.py
+
+      - name: Audit UNVERIFIED-ON-WINDOWS marker counts
+        run: python3 linkpoint-pc/tools/audit-unverified-windows.py
+
+      - name: Run WinUI C++ policy tests, manifest audit, and localization scan
+        run: python3 linkpoint-pc/winui/verify_winui.py
+
+  build-and-selftest-windows:
+    runs-on: windows-latest
     timeout-minutes: 45
     steps:
       - name: Check out linkpoint-pc
@@ -52,29 +126,23 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/kotlinc
-          key: kotlin-compiler-2.4.21
+          key: windows-kotlin-compiler-2.4.21
 
       - name: Install Kotlin compiler 2.4.21
         if: steps.kotlinc-cache.outputs.cache-hit != 'true'
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          curl -fsSL -o "$RUNNER_TEMP/kotlin.zip" \
-            "https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-compiler-2.4.21.zip"
-          unzip -q "$RUNNER_TEMP/kotlin.zip" -d "$RUNNER_TEMP"
+          $zip = Join-Path $env:RUNNER_TEMP "kotlin.zip"
+          Invoke-WebRequest "https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-compiler-2.4.21.zip" -OutFile $zip
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP -Force
+          Remove-Item $zip -Force
 
-      - name: Build and run the full selftest
-        shell: bash
-        env:
-          BASE_SEED: ${{ github.workspace }}/linkpoint-base
-          KOTLINC: ${{ runner.temp }}/kotlinc/bin/kotlinc
-        run: bash linkpoint-pc/app/build.sh
+      - name: Build and run the full selftest on Windows
+        shell: pwsh
+        run: |
+          & linkpoint-pc\app\build-windows.ps1 -BaseSeed "$env:GITHUB_WORKSPACE\linkpoint-base" -KotlincHome "$env:RUNNER_TEMP\kotlinc"
 
-      - name: Check the generated .resw catalogue against the core inventory
-        run: python3 linkpoint-pc/winui/generate_resw.py --check-only --base-seed linkpoint-base
-
-      - name: Check update.json against the version constant
-        run: python3 linkpoint-pc/tools/check-release-consistency.py
-
-      - name: Run WinUI C++ policy tests, manifest audit, and localization scan
-        run: python3 linkpoint-pc/winui/verify_winui.py
+      - name: Verify NTFS AtomicFiles and apply-update.bat staging/rollback on Windows
+        shell: pwsh
+        run: |
+          & linkpoint-pc\tools\verify-windows-bridge.ps1
