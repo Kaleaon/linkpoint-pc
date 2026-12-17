@@ -10592,6 +10592,7 @@ object SelfTest {
         runPrimMeshCacheChecks()
         runTeleportNavigationChecks()
         runSettingsTabScrollChecks()
+        runParcelAudioAndSharedMediaChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -28386,5 +28387,214 @@ object SelfTest {
         val wrapperLayout = viewportWrapper?.layout as? BorderLayout
         check("settings tab: anchors settingsForm at BorderLayout.NORTH inside the scroll viewport",
             wrapperLayout?.getLayoutComponent(BorderLayout.NORTH) === form)
+    }
+
+    /** Verify parcel audio streaming (playlist unpacking, ICY metadata, MediaUserOverride),
+     *  SSRF URL guards, per-grid WebView2 grid_<key> profile isolation, Shared Media routing,
+     *  ObjectMedia cap names, and AppConfig persistence. */
+    private fun runParcelAudioAndSharedMediaChecks() {
+        // 1. ObjectMedia required capability names
+        check("object-media: WANTED_CAP_NAMES includes ObjectMedia and ObjectMediaNavigate",
+            ObjectMedia.WANTED_CAP_NAMES.contains("ObjectMedia") &&
+                ObjectMedia.WANTED_CAP_NAMES.contains("ObjectMediaNavigate"))
+
+        // 2. SSRF URL guard (ParcelMediaHttpGuard)
+        val blockedUrls = listOf(
+            "http://127.0.0.1:8000/stream",
+            "http://localhost/radio.mp3",
+            "http://printer.local/stream",
+            "http://10.0.0.1/internal",
+            "http://172.16.5.4/private",
+            "http://192.168.1.1/lan",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://100.64.0.5/cgnat",
+            "http://[::1]/loopback",
+            "http://[fc00::1]/ula",
+            "http://[fe80::1]/linklocal",
+            "http://2130706433/decimal-loopback",
+            "http://0x7f000001/hex-loopback",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "",
+        )
+        check("ssrf guard: blocks private-network, loopback, metadata, and non-http URLs",
+            blockedUrls.all { !ParcelMediaHttpGuard.isPlayableHttpUrl(it) })
+        check("ssrf guard: allows public http/https media URLs",
+            ParcelMediaHttpGuard.isPlayableHttpUrl("https://radio.example.com/live.mp3") &&
+                ParcelMediaHttpGuard.isPlayableHttpUrl("http://93.184.216.34:8000/stream"))
+
+        // 3. Playlist unpacking (.pls, .m3u, .m3u8 HLS passthrough, .xspf + XXE rejection)
+        val plsBody = """
+            [playlist]
+            File2=http://127.0.0.1:8000/private
+            Title2=Private
+            File1=https://stream.example.com/hi.mp3
+            Title1=Linkpoint Radio
+            NumberOfEntries=2
+        """.trimIndent()
+        val plsEntries = PlaylistUnpacker.unpackBody("https://radio.example.com/listen.pls", plsBody, PlaylistUnpacker.PlaylistKind.PLS)
+        check("playlist unpacker: .pls extracts public entries in order and drops SSRF targets",
+            plsEntries.size == 1 &&
+                plsEntries[0].url == "https://stream.example.com/hi.mp3" &&
+                plsEntries[0].title == "Linkpoint Radio")
+
+        val m3uBody = """
+            #EXTM3U
+            #EXTINF:-1,Chillout FM
+            https://stream.example.com/chill.ogg
+            http://192.168.0.10/local.mp3
+        """.trimIndent()
+        val m3uEntries = PlaylistUnpacker.unpackBody("https://radio.example.com/list.m3u", m3uBody, PlaylistUnpacker.PlaylistKind.M3U)
+        check("playlist unpacker: .m3u extracts #EXTINF title and filters private URLs",
+            m3uEntries.size == 1 &&
+                m3uEntries[0].url == "https://stream.example.com/chill.ogg" &&
+                m3uEntries[0].title == "Chillout FM")
+
+        val hlsBody = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-TARGETDURATION:6
+            #EXTINF:6.0,
+            seg001.ts
+        """.trimIndent()
+        val hlsEntries = PlaylistUnpacker.unpackBody("https://cdn.example.com/live/index.m3u8", hlsBody, PlaylistUnpacker.PlaylistKind.M3U)
+        check("playlist unpacker: preserves HLS playlists for direct libvlc playback",
+            hlsEntries.size == 1 && hlsEntries[0].url == "https://cdn.example.com/live/index.m3u8")
+
+        val xspfBody = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <playlist version="1" xmlns="http://xspf.org/ns/0/">
+              <trackList>
+                <track>
+                  <title>Synthwave Live</title>
+                  <location>https://stream.example.com/synth.opus</location>
+                </track>
+                <track>
+                  <title>Loopback</title>
+                  <location>http://127.0.0.1/bad.mp3</location>
+                </track>
+              </trackList>
+            </playlist>
+        """.trimIndent()
+        val xspfEntries = PlaylistUnpacker.unpackBody("https://radio.example.com/list.xspf", xspfBody, PlaylistUnpacker.PlaylistKind.XSPF)
+        check("playlist unpacker: .xspf parses public track locations and filters loopback",
+            xspfEntries.size == 1 &&
+                xspfEntries[0].url == "https://stream.example.com/synth.opus" &&
+                xspfEntries[0].title == "Synthwave Live")
+
+        val xxeXspf = """
+            <?xml version="1.0"?>
+            <!DOCTYPE foo [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
+            <playlist><trackList><track><location>https://stream.example.com/&xxe;</location></track></trackList></playlist>
+        """.trimIndent()
+        check("playlist unpacker: .xspf rejects DOCTYPE/XXE payloads safely",
+            PlaylistUnpacker.parseXspf(xxeXspf).isEmpty())
+
+        // 4. ICY metadata parsing
+        val icyHeaders = IcyMetadataParser.parseHeaders(mapOf(
+            "icy-name" to "Grid Jazz FM",
+            "icy-genre" to "Jazz",
+            "icy-br" to "192",
+        ))
+        val icyTrack = IcyMetadataParser.parseStreamTitleBlock("StreamTitle='Miles Davis - So What';StreamUrl='';")
+        val mergedIcy = IcyMetadataParser.merge(icyHeaders, icyTrack)
+        check("icy metadata: parses station headers and StreamTitle artist/track",
+            mergedIcy.station == "Grid Jazz FM" &&
+                mergedIcy.genre == "Jazz" &&
+                mergedIcy.bitrateKbps == 192 &&
+                mergedIcy.artist == "Miles Davis" &&
+                mergedIcy.title == "So What" &&
+                mergedIcy.displayLine == "Miles Davis - So What")
+
+        // 5. MediaUserOverride state machine
+        check("parcel media override: reconciles to FOLLOW_SIMULATOR on URL change or sim STOPPED",
+            ParcelMediaOverrideLogic.reconcileOverride(
+                MediaUserOverride.FORCE_STOP, "https://a.example/1.mp3", "https://a.example/2.mp3",
+                app.linkpoint.core.model.MediaState.PLAYING,
+            ) == MediaUserOverride.FOLLOW_SIMULATOR &&
+                ParcelMediaOverrideLogic.reconcileOverride(
+                    MediaUserOverride.FORCE_STOP, "https://a.example/1.mp3", "https://a.example/1.mp3",
+                    app.linkpoint.core.model.MediaState.STOPPED,
+                ) == MediaUserOverride.FOLLOW_SIMULATOR &&
+                ParcelMediaOverrideLogic.reconcileOverride(
+                    MediaUserOverride.FORCE_STOP, "https://a.example/1.mp3", "https://a.example/1.mp3",
+                    app.linkpoint.core.model.MediaState.PLAYING,
+                ) == MediaUserOverride.FORCE_STOP)
+
+        check("parcel media override: shouldPlayMedia honours FORCE_STOP, FORCE_PLAY, and FOLLOW_SIMULATOR",
+            !ParcelMediaOverrideLogic.shouldPlayMedia(true, true, true, app.linkpoint.core.model.MediaState.PLAYING, MediaUserOverride.FORCE_STOP) &&
+                ParcelMediaOverrideLogic.shouldPlayMedia(true, true, true, app.linkpoint.core.model.MediaState.STOPPED, MediaUserOverride.FORCE_PLAY) &&
+                ParcelMediaOverrideLogic.shouldPlayMedia(true, true, true, app.linkpoint.core.model.MediaState.PLAYING, MediaUserOverride.FOLLOW_SIMULATOR) &&
+                !ParcelMediaOverrideLogic.shouldPlayMedia(false, true, true, app.linkpoint.core.model.MediaState.PLAYING, MediaUserOverride.FORCE_PLAY))
+
+        check("parcel media override: one-click toggle transitions cleanly",
+            ParcelMediaOverrideLogic.nextOverrideForToggle(currentlyPlaying = true, simulatorState = app.linkpoint.core.model.MediaState.PLAYING) == MediaUserOverride.FORCE_STOP &&
+                ParcelMediaOverrideLogic.nextOverrideForToggle(currentlyPlaying = false, simulatorState = app.linkpoint.core.model.MediaState.PLAYING) == MediaUserOverride.FOLLOW_SIMULATOR &&
+                ParcelMediaOverrideLogic.nextOverrideForToggle(currentlyPlaying = false, simulatorState = app.linkpoint.core.model.MediaState.STOPPED) == MediaUserOverride.FORCE_PLAY &&
+                ParcelMediaOverrideLogic.nextOverrideForToggle(currentlyPlaying = true, simulatorState = app.linkpoint.core.model.MediaState.STOPPED) == MediaUserOverride.FOLLOW_SIMULATOR)
+
+        // 6. Per-grid WebView2 grid_<key> profile sanitization, isolation, and deferred cleanup
+        val tmpWebViewRoot = java.nio.file.Files.createTempDirectory("linkpoint-webview2-test")
+        try {
+            val mgr = PcGridWebViewStorageManager(storageRoot = tmpWebViewRoot, initialGridKey = "agni")
+            check("webview2 storage: sanitizes traversal and special characters into grid_<key>",
+                PcGridWebViewStorageManager.profileNameForGridKey("../../Evil Grid/1") == "grid_evil_grid_1" &&
+                    PcGridWebViewStorageManager.profileNameForGridKey("   ") == "grid_default")
+            val agniHandle = Any()
+            val (agniProfile, agniDir) = mgr.attachWebView(agniHandle, "agni")
+            val (osgridProfile, osgridDir) = mgr.attachWebView(Any(), "osgrid")
+            check("webview2 storage: isolates two grids into distinct grid_<key> directories",
+                agniProfile == "grid_agni" && osgridProfile == "grid_osgrid" &&
+                    agniDir != osgridDir && agniDir.startsWith(tmpWebViewRoot) && osgridDir.startsWith(tmpWebViewRoot))
+            java.nio.file.Files.writeString(agniDir.resolve("cookies.db"), "agni-cookie")
+            java.nio.file.Files.writeString(osgridDir.resolve("cookies.db"), "osgrid-cookie")
+            // Active handle defers deletion until detach
+            val immediateClear = mgr.clearGridStorage("agni")
+            check("webview2 storage: defers deletion while WebView2 handle is active",
+                !immediateClear && mgr.isProfilePendingDeletion("agni") && java.nio.file.Files.exists(agniDir))
+            val deletedOnDetach = mgr.detachWebView(agniHandle, "agni")
+            check("webview2 storage: deletes only cleared grid_<key> on detach, preserving other grids",
+                deletedOnDetach && !java.nio.file.Files.exists(agniDir) &&
+                    java.nio.file.Files.exists(osgridDir.resolve("cookies.db")))
+        } finally {
+            tmpWebViewRoot.toFile().deleteRecursively()
+        }
+
+        // 7. Shared Media Content-Type routing & scheme/permission checks
+        check("shared media: routes text/html and xhtml to WEB, video/audio/HLS to VIDEO",
+            PcSharedMediaLogic.resolvePluginWithFallback("https://example.com/app", "text/html; charset=utf-8").first == MediaPlayback.MediaPlugin.WEB &&
+                PcSharedMediaLogic.resolvePluginWithFallback("https://example.com/x", "application/xhtml+xml").first == MediaPlayback.MediaPlugin.WEB &&
+                PcSharedMediaLogic.resolvePluginWithFallback("https://example.com/live.m3u8", "application/vnd.apple.mpegurl").first == MediaPlayback.MediaPlugin.VIDEO &&
+                PcSharedMediaLogic.resolvePluginWithFallback("https://example.com/vid.mp4", "video/mp4").first == MediaPlayback.MediaPlugin.VIDEO &&
+                PcSharedMediaLogic.resolvePluginWithFallback("https://example.com/song.mp3", "audio/mpeg").first == MediaPlayback.MediaPlugin.VIDEO)
+        check("shared media: blocks unsafe schemes and enforces controls/permsControl",
+            !PcSharedMediaLogic.isAllowedWebViewScheme("file:///C:/Windows/win.ini") &&
+                !PcSharedMediaLogic.isAllowedWebViewScheme("javascript:alert(1)") &&
+                PcSharedMediaLogic.isAllowedWebViewScheme("https://example.com") &&
+                !PcSharedMediaLogic.canEditUrlOrNavigate(MediaEntry(controls = PcSharedMediaLogic.CONTROLS_MINI), isOwner = true, isGroupMember = true) &&
+                !PcSharedMediaLogic.canEditUrlOrNavigate(MediaEntry(controls = PcSharedMediaLogic.CONTROLS_STANDARD, permsControl = MediaPlayback.PERM_OWNER), isOwner = false, isGroupMember = false) &&
+                PcSharedMediaLogic.canEditUrlOrNavigate(MediaEntry(controls = PcSharedMediaLogic.CONTROLS_STANDARD, permsControl = MediaPlayback.PERM_OWNER), isOwner = true, isGroupMember = false))
+
+        // 8. AppConfig persistence round-trip for new parcel audio & Shared Media prefs
+        val cfgFile = java.nio.file.Files.createTempFile("linkpoint-media-cfg", ".properties").toFile()
+        try {
+            val orig = AppConfig(
+                parcelMusicEnabled = false,
+                parcelMusicVolume = 62,
+                parcelMediaEnabled = false,
+                parcelMediaVolume = 45,
+                customMusicUrl = "https://radio.example.com/jazz.pls",
+                sharedMediaEnabled = false,
+            )
+            orig.save(cfgFile)
+            val loaded = AppConfig.load(cfgFile)
+            check("app-config: round-trips parcel audio and Shared Media preferences",
+                !loaded.parcelMusicEnabled && loaded.parcelMusicVolume == 62 &&
+                    !loaded.parcelMediaEnabled && loaded.parcelMediaVolume == 45 &&
+                    loaded.customMusicUrl == "https://radio.example.com/jazz.pls" &&
+                    !loaded.sharedMediaEnabled)
+        } finally {
+            cfgFile.delete()
+        }
     }
 }

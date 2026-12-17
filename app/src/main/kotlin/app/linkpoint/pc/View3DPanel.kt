@@ -177,6 +177,10 @@ class View3DPanel(
      */
     private val aoChipButton = JButton("AO")
     var onAoChipClick: (() -> Unit)? = null
+    /** Called when the resident clicks a MOAP prim or chooses "Open Shared Media" from the context menu. */
+    var onOpenSharedMedia: ((Uuid, Int) -> Unit)? = null
+    /** Predicate checked on click/context menu to know whether [Uuid] carries Shared Media entries. */
+    var hasSharedMedia: ((Uuid) -> Boolean)? = null
 
     /**
      * Voice chip (mirror cycle 347, W5 — Android's essentials row,
@@ -1155,6 +1159,15 @@ class View3DPanel(
                 onStatusMessage?.invoke("Focused camera on $objName.")
             }
         })
+        val hitFullId = hit.fullId
+        if (hitFullId != null && hasSharedMedia?.invoke(hitFullId) == true) {
+            menu.addSeparator()
+            menu.add(JMenuItem("Open Shared Media").apply {
+                addActionListener {
+                    onOpenSharedMedia?.invoke(hitFullId, 0)
+                }
+            })
+        }
         menu.show(canvas, x, y)
     }
 
@@ -1377,8 +1390,16 @@ class View3DPanel(
             "3D world viewport. HUD and world objects are exposed as accessible buttons."
         var lastX = 0
         var lastY = 0
+        var leftPressX = 0
+        var leftPressY = 0
+        var leftPressWasWorld = false
         canvas.addMouseListener(object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
+                leftPressWasWorld = false
+                if (e.button == MouseEvent.BUTTON1) {
+                    leftPressX = e.x
+                    leftPressY = e.y
+                }
                 // W3 (cycle 346): a press on the world view takes
                 // keyboard focus back (Android's onViewportTouchDown
                 // → requestViewportFocus(clearComposeFocus = true)).
@@ -1421,7 +1442,12 @@ class View3DPanel(
                             setPcCameraMode(PcCameraMode.FOCUS)
                         }
                     }
-                    else -> { lastX = e.x; lastY = e.y }
+                    else -> {
+                        lastX = e.x; lastY = e.y
+                        if (e.button == MouseEvent.BUTTON1 && !e.isShiftDown && !e.isAltDown && !e.isControlDown) {
+                            leftPressWasWorld = true
+                        }
+                    }
                 }
             }
 
@@ -1433,7 +1459,17 @@ class View3DPanel(
                     if (hit != null) {
                         showWorldObjectContextMenu(hit, e.x, e.y)
                     }
+                } else if (leftPressWasWorld && e.button == MouseEvent.BUTTON1 &&
+                    abs(e.x - leftPressX) <= 6 && abs(e.y - leftPressY) <= 6
+                ) {
+                    leftPressWasWorld = false
+                    val hit = pickAtCanvasPoint(e.x.toFloat(), e.y.toFloat())
+                    val fullId = hit?.fullId
+                    if (fullId != null && hasSharedMedia?.invoke(fullId) == true) {
+                        onOpenSharedMedia?.invoke(fullId, 0)
+                    }
                 }
+                leftPressWasWorld = false
             }
         })
         canvas.addMouseMotionListener(object : MouseAdapter() {

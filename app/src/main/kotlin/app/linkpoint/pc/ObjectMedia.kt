@@ -5,6 +5,7 @@ import app.linkpoint.core.llsd.Llsd
 import app.linkpoint.core.llsd.asLlsdList
 import app.linkpoint.core.llsd.asLlsdMap
 import app.linkpoint.core.net.Http
+import app.linkpoint.core.scene.SimObject
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -85,6 +86,18 @@ data class MediaVersion(val version: Long, val updateId: Uuid)
 object ObjectMedia {
     const val VERSION_PREFIX = "x-mv:"
     val NULL_ID: Uuid = Uuid.ZERO
+    /** Capabilities required for live MOAP tracking and navigation. */
+    val WANTED_CAP_NAMES: List<String> = listOf("ObjectMedia", "ObjectMediaNavigate")
+
+    /**
+     * Reads `SimObject.mediaVersion` when the shared core provides it (via reflection so the
+     * bridge compiles cleanly against both pinned and newer `linkpoint-base` snapshots).
+     */
+    fun readSimObjectMediaVersion(obj: SimObject): String? = runCatching {
+        val getter = obj.javaClass.methods.firstOrNull { it.name == "getMediaVersion" && it.parameterCount == 0 }
+            ?: return null
+        (getter.invoke(obj) as? String)?.takeIf { it.isNotBlank() }
+    }.getOrNull()
 
     /** Parse `x-mv:<10-digit version>/<update uuid>`; garbage or empty is null. */
     fun parseMediaVersion(raw: String?): MediaVersion? {
@@ -328,6 +341,21 @@ class ObjectMediaTracker {
         if (known != null) tracked[fullId] = known.copy(lastFetched = fetched)
         applyResponse(fullId, entries, versionString)
         return true
+    }
+
+    /** Sync every object from a scene snapshot carrying a `mediaVersion` into this tracker. */
+    fun syncFromScene(objects: List<SimObject>): Int {
+        var noted = 0
+        for (obj in objects) {
+            val fullId = obj.fullId ?: continue
+            val version = ObjectMedia.readSimObjectMediaVersion(obj) ?: continue
+            val prev = tracked[fullId]
+            if (prev == null || prev.mediaVersion != version) {
+                noteObject(fullId, version)
+                noted++
+            }
+        }
+        return noted
     }
 
     /** Record a failed fetch: this object cools down for [FETCH_COOLDOWN_MS]. */

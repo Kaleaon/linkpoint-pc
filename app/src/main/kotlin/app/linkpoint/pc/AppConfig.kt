@@ -209,6 +209,13 @@ data class AppConfig(
     // file follows the animesh pattern and does not decide it.
     val mediaAutoPlayEnable: Boolean = true,
     val mediaTentativeAutoPlay: Boolean = true,
+    // Parcel audio & Shared Media (MOAP) preferences (libvlc + WebView2 sheet).
+    val parcelMusicEnabled: Boolean = true,
+    val parcelMusicVolume: Int = 80,
+    val parcelMediaEnabled: Boolean = true,
+    val parcelMediaVolume: Int = 80,
+    val customMusicUrl: String = "",
+    val sharedMediaEnabled: Boolean = true,
     // Appearance (design §7, Android parity): the Ktheme colour pack +
     // layout pack keys, persisted under the same property names
     // Android's Prefs uses ("palette" / "layout"). Defaults match
@@ -561,6 +568,12 @@ data class AppConfig(
         p.setProperty("bugGitHubSentIds", bugGitHubSentIds.toList().takeLast(50).joinToString(","))
         p.setProperty("mediaAutoPlayEnable", mediaAutoPlayEnable.toString())
         p.setProperty("mediaTentativeAutoPlay", mediaTentativeAutoPlay.toString())
+        p.setProperty("parcelMusicEnabled", parcelMusicEnabled.toString())
+        p.setProperty("parcelMusicVolume", parcelMusicVolume.coerceIn(0, 100).toString())
+        p.setProperty("parcelMediaEnabled", parcelMediaEnabled.toString())
+        p.setProperty("parcelMediaVolume", parcelMediaVolume.coerceIn(0, 100).toString())
+        p.setProperty("customMusicUrl", customMusicUrl.trim())
+        p.setProperty("sharedMediaEnabled", sharedMediaEnabled.toString())
         p.setProperty("palette", paletteKey)
         p.setProperty("layout", layoutKey)
         p.setProperty("crt_effects_enabled", crtEffectsEnabled.toString())
@@ -689,6 +702,12 @@ data class AppConfig(
                 .split(",").map { it.trim() }.filter { it.isNotEmpty() }.takeLast(50).toSet(),
             mediaAutoPlayEnable = p.getProperty("mediaAutoPlayEnable", "true") != "false",
             mediaTentativeAutoPlay = p.getProperty("mediaTentativeAutoPlay", "true") != "false",
+            parcelMusicEnabled = p.getProperty("parcelMusicEnabled", "true") != "false",
+            parcelMusicVolume = (p.getProperty("parcelMusicVolume", "80")?.toIntOrNull() ?: 80).coerceIn(0, 100),
+            parcelMediaEnabled = p.getProperty("parcelMediaEnabled", "true") != "false",
+            parcelMediaVolume = (p.getProperty("parcelMediaVolume", "80")?.toIntOrNull() ?: 80).coerceIn(0, 100),
+            customMusicUrl = p.getProperty("customMusicUrl", "")?.trim() ?: "",
+            sharedMediaEnabled = p.getProperty("sharedMediaEnabled", "true") != "false",
             paletteKey = PcPalettes.byKey(p.getProperty("palette", "ink")).key,
             layoutKey = PcLayoutPacks.byKey(p.getProperty("layout", "polished")).key,
             crtEffectsEnabled = p.getProperty("crt_effects_enabled", "true") != "false",

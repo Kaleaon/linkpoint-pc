@@ -667,3 +667,258 @@ class PcTeleportPanel(
         coordinator.removeListener(coordinatorListener)
     }
 }
+
+/**
+ * Interactive Parcel panel (1050): displays live parcel metadata alongside interactive `libvlc`
+ * parcel music controls (Play, Pause, Stop, Reconnect, Volume, Mute, Custom Radio URL), live
+ * ICY Now Playing banner, and one-click `MediaUserOverride` controls for audio-only parcel media.
+ */
+class PcParcelPanel(
+    private val parcelProvider: () -> ParcelInfo?,
+    private val regionNameProvider: () -> String,
+    private val audioPlayer: PcParcelAudioPlayer,
+    private val onCustomUrlSaved: (String) -> Unit = {},
+    private val onVolumeChanged: (Int) -> Unit = {},
+) : JPanel(BorderLayout(6, 6)) {
+
+    private val infoArea = JTextArea(6, 40).apply {
+        isEditable = false
+        lineWrap = true
+        wrapStyleWord = true
+    }
+    private val nowPlayingLabel = SwingSafeText.disableHtml(JLabel("Now Playing: —")).apply {
+        font = font.deriveFont(Font.BOLD)
+    }
+    private val musicStatusLabel = SwingSafeText.disableHtml(JLabel("Stream: IDLE"))
+    private val playButton = JButton("Play")
+    private val pauseButton = JButton("Pause")
+    private val stopButton = JButton("Stop")
+    private val reconnectButton = JButton("Reconnect")
+    private val muteButton = JButton("Mute")
+    private val volumeSlider = javax.swing.JSlider(0, 100, audioPlayer.state.value.musicVolume).apply {
+        preferredSize = Dimension(110, 24)
+    }
+    private val volumeValueLabel = JLabel("${audioPlayer.state.value.musicVolume}%")
+    private val customUrlField = JTextField(audioPlayer.state.value.customMusicUrl, 28)
+    private val setCustomUrlButton = JButton("Play Custom URL")
+    private val clearCustomUrlButton = JButton("Clear")
+
+    private val mediaStatusLabel = SwingSafeText.disableHtml(JLabel("Parcel audio media: none"))
+    private val mediaToggleButton = JButton("Play Media")
+    private val mediaResetOverrideButton = JButton("Follow Simulator")
+    private val runtimeNoticeLabel = SwingSafeText.disableHtml(JLabel(""))
+    private val refreshButton = JButton("Refresh")
+
+    init {
+        border = BorderFactory.createEmptyBorder(6, 6, 6, 6)
+        add(JScrollPane(infoArea), BorderLayout.NORTH)
+
+        val controls = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            border = BorderFactory.createTitledBorder("Parcel Audio & Radio")
+        }
+        fun fullWidthRow(label: JLabel): JPanel = JPanel(BorderLayout()).apply {
+            border = BorderFactory.createEmptyBorder(2, 6, 2, 6)
+            add(label, BorderLayout.CENTER)
+        }
+        controls.add(fullWidthRow(nowPlayingLabel))
+        controls.add(fullWidthRow(musicStatusLabel))
+        controls.add(JPanel(FlowLayout(FlowLayout.LEFT, 4, 2)).apply {
+            add(playButton)
+            add(pauseButton)
+            add(stopButton)
+            add(reconnectButton)
+            add(muteButton)
+            add(JLabel("Vol:"))
+            add(volumeSlider)
+            add(volumeValueLabel)
+        })
+        controls.add(JPanel(FlowLayout(FlowLayout.LEFT, 4, 2)).apply {
+            add(JLabel("Custom radio URL:"))
+            add(customUrlField)
+            add(setCustomUrlButton)
+            add(clearCustomUrlButton)
+        })
+        controls.add(fullWidthRow(mediaStatusLabel))
+        controls.add(JPanel(FlowLayout(FlowLayout.LEFT, 4, 2)).apply {
+            add(mediaToggleButton)
+            add(mediaResetOverrideButton)
+        })
+        controls.add(fullWidthRow(runtimeNoticeLabel))
+        add(controls, BorderLayout.CENTER)
+
+        val south = JPanel(FlowLayout(FlowLayout.RIGHT)).apply {
+            add(refreshButton)
+        }
+        add(south, BorderLayout.SOUTH)
+
+        playButton.addActionListener { audioPlayer.playMusic(); refresh() }
+        pauseButton.addActionListener { audioPlayer.pauseMusic(); refresh() }
+        stopButton.addActionListener { audioPlayer.stopMusic(); refresh() }
+        reconnectButton.addActionListener { audioPlayer.reconnectMusic(); refresh() }
+        muteButton.addActionListener {
+            val nextMuted = !audioPlayer.state.value.musicMuted
+            audioPlayer.setMuted(nextMuted)
+            refresh()
+        }
+        volumeSlider.addChangeListener {
+            val vol = volumeSlider.value
+            volumeValueLabel.text = "$vol%"
+            audioPlayer.setVolume(vol)
+            if (!volumeSlider.valueIsAdjusting) onVolumeChanged(vol)
+        }
+        setCustomUrlButton.addActionListener {
+            val url = customUrlField.text.trim()
+            audioPlayer.setCustomMusicUrl(url)
+            onCustomUrlSaved(url)
+            refresh()
+        }
+        clearCustomUrlButton.addActionListener {
+            customUrlField.text = ""
+            audioPlayer.setCustomMusicUrl("")
+            onCustomUrlSaved("")
+            refresh()
+        }
+        mediaToggleButton.addActionListener { audioPlayer.toggleMediaPlayback(); refresh() }
+        mediaResetOverrideButton.addActionListener {
+            audioPlayer.setMediaOverride(MediaUserOverride.FOLLOW_SIMULATOR)
+            refresh()
+        }
+        refreshButton.addActionListener { refresh() }
+        refresh()
+    }
+
+    fun refresh() {
+        val parcel = parcelProvider()
+        val region = regionNameProvider()
+        val infoLines = if (parcel == null) {
+            listOf(
+                "PARCEL · 1050",
+                "Region: ${region.ifBlank { "not connected" }}",
+                "Parcel information has not arrived yet — the simulator sends it on region entry.",
+            )
+        } else {
+            listOf(
+                "PARCEL · 1050",
+                "Region: ${region.ifBlank { "not connected" }}",
+                "Name: ${parcel.name.ifBlank { "—" }}",
+                "Description: ${parcel.description.ifBlank { "—" }}",
+                "Area: ${parcel.areaSqm} m² · Prims: ${parcel.totalPrims?.toString() ?: "—"} / ${parcel.maxPrims?.toString() ?: "—"}",
+                "Owner: ${parcel.ownerId?.toString() ?: if (parcel.isGroupOwned) "Group-owned" else "—"}",
+            )
+        }
+        infoArea.text = infoLines.joinToString("\n")
+        infoArea.caretPosition = 0
+
+        val st = audioPlayer.state.value
+        val banner = st.nowPlayingBanner
+        val stationBitrate = st.musicMeta.bitrateKbps?.let { " (${it} kbps)" }.orEmpty()
+        nowPlayingLabel.text = "Now Playing: ${banner ?: "—"}$stationBitrate"
+        nowPlayingLabel.toolTipText = nowPlayingLabel.text
+        val urlSummary = st.activeMusicUrl?.ifBlank { null } ?: "none"
+        val msgSuffix = st.musicMessage?.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
+        musicStatusLabel.text = "Stream [${st.music.name}]: $urlSummary$msgSuffix"
+        musicStatusLabel.toolTipText = musicStatusLabel.text
+        muteButton.text = if (st.musicMuted) "Unmute" else "Mute"
+        if (!volumeSlider.valueIsAdjusting && volumeSlider.value != st.musicVolume) {
+            volumeSlider.value = st.musicVolume
+            volumeValueLabel.text = "${st.musicVolume}%"
+        }
+
+        val audioMedia = st.media?.takeIf { it.isAudioOnly && it.url.isNotBlank() }
+        if (audioMedia == null) {
+            mediaStatusLabel.text = "Parcel audio media: none"
+            mediaStatusLabel.toolTipText = mediaStatusLabel.text
+            mediaToggleButton.isEnabled = false
+            mediaResetOverrideButton.isEnabled = false
+        } else {
+            val overrideText = when (st.mediaOverride) {
+                MediaUserOverride.FOLLOW_SIMULATOR -> "following simulator"
+                MediaUserOverride.FORCE_PLAY -> "forced play"
+                MediaUserOverride.FORCE_STOP -> "stopped by resident"
+            }
+            val mediaMsg = st.mediaMessage?.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
+            mediaStatusLabel.text = "Parcel media [${st.mediaStatus.name} · $overrideText]: ${audioMedia.url}$mediaMsg"
+            mediaStatusLabel.toolTipText = mediaStatusLabel.text
+            mediaToggleButton.isEnabled = true
+            mediaToggleButton.text = if (st.isMediaPlaying) "Stop Media" else "Play Media"
+            mediaResetOverrideButton.isEnabled = st.mediaOverride != MediaUserOverride.FOLLOW_SIMULATOR
+        }
+
+        val notice = st.runtimeNotice
+        runtimeNoticeLabel.isVisible = !notice.isNullOrBlank()
+        runtimeNoticeLabel.text = notice ?: ""
+        runtimeNoticeLabel.toolTipText = notice
+    }
+}
+
+/**
+ * Interactive Objects panel (1060): shows region objects and lets the resident open Shared Media
+ * (MOAP) for any selected object that carries media entries.
+ */
+class PcObjectsPanel(
+    private val objectsProvider: () -> List<SimObject>,
+    private val tracker: ObjectMediaTracker,
+    private val onOpenSharedMedia: (app.linkpoint.base.Uuid, Int) -> Unit,
+) : JPanel(BorderLayout(6, 6)) {
+
+    private val listModel = DefaultListModel<String>()
+    private val list = JList(listModel).apply { selectionMode = ListSelectionModel.SINGLE_SELECTION }
+    private val headerLabel = SwingSafeText.disableHtml(JLabel("OBJECTS · 1060"))
+    private val openMediaButton = JButton("Open Shared Media").apply { isEnabled = false }
+    private val refreshButton = JButton("Refresh")
+    private var displayedObjects: List<SimObject> = emptyList()
+
+    init {
+        border = BorderFactory.createEmptyBorder(6, 6, 6, 6)
+        add(headerLabel, BorderLayout.NORTH)
+        add(JScrollPane(list), BorderLayout.CENTER)
+        val bar = JPanel(FlowLayout(FlowLayout.RIGHT)).apply {
+            add(openMediaButton)
+            add(refreshButton)
+        }
+        add(bar, BorderLayout.SOUTH)
+
+        list.addListSelectionListener { updateSelectionButton() }
+        openMediaButton.addActionListener {
+            val obj = displayedObjects.getOrNull(list.selectedIndex) ?: return@addActionListener
+            val fullId = obj.fullId ?: return@addActionListener
+            val face = PcSharedMediaLogic.listMediaFaces(tracker, fullId).firstOrNull()?.first ?: 0
+            onOpenSharedMedia(fullId, face)
+        }
+        refreshButton.addActionListener { refresh() }
+        refresh()
+    }
+
+    private fun updateSelectionButton() {
+        val obj = displayedObjects.getOrNull(list.selectedIndex)
+        val fullId = obj?.fullId
+        openMediaButton.isEnabled = fullId != null && PcSharedMediaLogic.listMediaFaces(tracker, fullId).isNotEmpty()
+    }
+
+    fun refresh() {
+        val objects = objectsProvider()
+        val roots = objects.count { it.parentId == 0L }
+        headerLabel.text = if (objects.isEmpty()) {
+            "OBJECTS · 1060 — No objects have arrived from the simulator yet."
+        } else {
+            "OBJECTS · 1060 — ${objects.size} objects ($roots roots)"
+        }
+        displayedObjects = objects.sortedWith(compareBy({ it.parentId != 0L }, { it.localId })).take(200)
+        listModel.clear()
+        for (o in displayedObjects) {
+            val p = o.position
+            val fullId = o.fullId
+            val mediaTag = if (fullId != null && PcSharedMediaLogic.listMediaFaces(tracker, fullId).isNotEmpty()) {
+                " [MOAP]"
+            } else {
+                ""
+            }
+            val childTag = if (o.parentId != 0L) " (child of #${o.parentId})" else ""
+            listModel.addElement(
+                "#${o.localId} ${objectKindLabel(o.pcode)} at ${"%.1f".format(p.x)}, ${"%.1f".format(p.y)}, ${"%.1f".format(p.z)}$childTag$mediaTag",
+            )
+        }
+        updateSelectionButton()
+    }
+}

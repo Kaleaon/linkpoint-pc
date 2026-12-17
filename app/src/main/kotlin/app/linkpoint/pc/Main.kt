@@ -1828,13 +1828,29 @@ class SessionWindow(
     private val mediaTracker = ObjectMediaTracker()
     private var mediaAutoPlayEnable = true
     private var mediaTentativeAutoPlay = true
+    private var sharedMediaEnabled = true
+    @Volatile private var extraObjectMediaCaps: Map<String, String> = emptyMap()
+    private val webViewStorage = PcGridWebViewStorageManager(initialGridKey = gridKey)
+    private val parcelAudioPlayer: PcParcelAudioPlayer by lazy {
+        val cfg = AppConfig.load()
+        PcParcelAudioPlayer(
+            scope = sessionScope,
+            initialCustomUrl = cfg.customMusicUrl,
+            initialMusicEnabled = cfg.parcelMusicEnabled,
+            initialMusicVolume = cfg.parcelMusicVolume,
+            initialMediaEnabled = cfg.parcelMediaEnabled,
+            initialMediaVolume = cfg.parcelMediaVolume,
+        )
+    }
+    private var parcelPanelRef: PcParcelPanel? = null
+    private var objectsPanelRef: PcObjectsPanel? = null
     private val mediaPlayback = MediaPlaybackSession(
         tracker = mediaTracker,
         parcelMediaAutoPlayEnabled = { mediaAutoPlayEnable },
         tentativeAutoPlay = { mediaTentativeAutoPlay },
         http = http,
         scope = appScope,
-        navigateCap = { session.capabilities.value["ObjectMediaNavigate"] },
+        navigateCap = { session.capabilities.value["ObjectMediaNavigate"] ?: extraObjectMediaCaps["ObjectMediaNavigate"] },
     )
     private val headerLabel = JLabel("Connecting…")
     private val statusLabel = SwingSafeText.disableHtml(PcAccessibleControls.accessibleStatusLabel(" "))
@@ -2438,6 +2454,9 @@ class SessionWindow(
     // PRIVACY section translates this section at M3.
     private val mediaAutoPlayBox = JCheckBox("Auto-play object media (parcel setting)")
     private val mediaTentativeBox = JCheckBox("Tentative auto-play (media on first view)")
+    private val parcelMusicEnabledBox = JCheckBox("Enable parcel music & custom radio streaming (libvlc)")
+    private val parcelMediaEnabledBox = JCheckBox("Enable audio-only parcel media playback (libvlc)")
+    private val sharedMediaEnabledBox = JCheckBox("Enable interactive Shared Media (MOAP) sheets (WebView2 / libvlc)")
     private val mediaApplyButton = JButton("Apply media settings")
 
     // Voice-processing settings (U-62, mirror cycle 18): the core's
@@ -3933,11 +3952,36 @@ class SessionWindow(
         val mediaAccount = AppConfig.load()
         mediaAutoPlayBox.isSelected = mediaAccount.mediaAutoPlayEnable
         mediaTentativeBox.isSelected = mediaAccount.mediaTentativeAutoPlay
-        srow(134, JLabel("Object media (MoaP) playback"))
-        srow(135, mediaAutoPlayBox)
-        srow(136, mediaTentativeBox)
-        srow(137, JLabel("No video decoder yet — frames arrive through the playback queue; a media face keeps its diffuse texture until its first frame lands."))
-        srow(138, mediaApplyButton)
+        parcelMusicEnabledBox.isSelected = mediaAccount.parcelMusicEnabled
+        parcelMediaEnabledBox.isSelected = mediaAccount.parcelMediaEnabled
+        sharedMediaEnabledBox.isSelected = mediaAccount.sharedMediaEnabled
+        srow(134, JLabel("Parcel audio & Object Media (MOAP) playback"))
+        val mediaTogglesPanel = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            add(parcelMusicEnabledBox)
+            add(parcelMediaEnabledBox)
+            add(sharedMediaEnabledBox)
+            add(mediaAutoPlayBox)
+            add(mediaTentativeBox)
+        }
+        srow(135, mediaTogglesPanel)
+        srow(136, JLabel("Parcel music/radio and video/HLS streams play via libvlc; interactive HTML Shared Media opens in a per-grid isolated WebView2 sheet (${webViewStorage.profileName(gridKey)})."))
+        val clearWebViewButton = JButton("Clear this grid's WebView2 data").apply {
+            addActionListener {
+                val cleared = webViewStorage.clearGridStorage(gridKey)
+                statusLabel.text = if (cleared) {
+                    "Cleared WebView2 profile ${webViewStorage.profileName(gridKey)}."
+                } else {
+                    "Scheduled WebView2 profile ${webViewStorage.profileName(gridKey)} for cleanup on sheet close."
+                }
+            }
+        }
+        val mediaBtnRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(mediaApplyButton)
+            add(clearWebViewButton)
+        }
+        srow(137, mediaBtnRow)
+        srow(138, JLabel("Private-network and loopback media URLs are blocked automatically (SSRF protection)."))
         mediaApplyButton.addActionListener { applyMediaSettingsFromUi() }
 
         // ---- Settings tab: appearance (design §7, Android parity) ----------------
@@ -4224,6 +4268,12 @@ class SessionWindow(
         if (panel3d != null) {
             view3d = panel3d
             panel3d.onFpsSample = { fps -> onAdaptiveFpsSample(fps) }
+            panel3d.hasSharedMedia = { fullId ->
+                sharedMediaEnabled && PcSharedMediaLogic.listMediaFaces(mediaTracker, fullId).isNotEmpty()
+            }
+            panel3d.onOpenSharedMedia = { fullId, face ->
+                SwingUtilities.invokeLater { openSharedMediaSheet(fullId, face) }
+            }
             armAdaptiveQuality(AppConfig.load())
             // Mesh LOD (design §6, mirror cycle 14): the stored LOD
             // values apply to the fresh renderer before the first
@@ -4481,10 +4531,22 @@ class SessionWindow(
             section.refreshFromConfig()
             host.add(rows, java.awt.BorderLayout.CENTER)
         }
-        val objectsPanel = PcInfoPanel { objectsPanelLines(session.scene.snapshot()) }
-        val parcelPanel = PcInfoPanel {
-            parcelPanelLines(session.parcel.value, session.region.value?.name ?: "")
-        }
+        val objectsPanel = PcObjectsPanel(
+            objectsProvider = { session.scene.snapshot() },
+            tracker = mediaTracker,
+            onOpenSharedMedia = { fullId, face -> openSharedMediaSheet(fullId, face) },
+        ).also { objectsPanelRef = it }
+        val parcelPanel = PcParcelPanel(
+            parcelProvider = { session.parcel.value },
+            regionNameProvider = { session.region.value?.name ?: "" },
+            audioPlayer = parcelAudioPlayer,
+            onCustomUrlSaved = { url ->
+                AppConfig.load().copy(customMusicUrl = url).save()
+            },
+            onVolumeChanged = { vol ->
+                AppConfig.load().copy(parcelMusicVolume = vol, parcelMediaVolume = vol).save()
+            },
+        ).also { parcelPanelRef = it }
         val outfitsPanel = PcInfoPanel {
             val inv = session.inventory.value
             val names = inv.items.values.flatten().associate { it.id to it.name }
@@ -5554,6 +5616,7 @@ class SessionWindow(
 
     private fun stopAudio() {
         voicePanel?.stop()
+        runCatching { parcelAudioPlayer.release() }
         runCatching { soundScene?.stopAll() }
         runCatching { soundBackend?.shutdown() }
     }
@@ -5566,6 +5629,14 @@ class SessionWindow(
         val mediaAccount = AppConfig.load()
         mediaAutoPlayEnable = mediaAccount.mediaAutoPlayEnable
         mediaTentativeAutoPlay = mediaAccount.mediaTentativeAutoPlay
+        sharedMediaEnabled = mediaAccount.sharedMediaEnabled
+        webViewStorage.onGridSwitched(gridKey)
+        parcelAudioPlayer.updatePreferences(
+            musicOn = mediaAccount.parcelMusicEnabled,
+            musicVol = mediaAccount.parcelMusicVolume,
+            mediaOn = mediaAccount.parcelMediaEnabled,
+            mediaVol = mediaAccount.parcelMediaVolume,
+        )
         // U-58: apply this account's stored animesh settings before the
         // session connects. The settings are per-account and are not
         // cleared on connect/disconnect; the core owns the shape and the
@@ -5636,6 +5707,14 @@ class SessionWindow(
         appScope.launch {
             try {
                 session.connect(loginResult)
+                // Request ObjectMedia & ObjectMediaNavigate caps directly from the seed capability
+                // so live MOAP tracking works even before linkpoint-base adds them to Caps.WANTED.
+                val seedCap = loginResult.seedCapability
+                if (seedCap.isNotBlank()) {
+                    extraObjectMediaCaps = runCatching {
+                        app.linkpoint.core.net.Caps.fetch(http, seedCap, ObjectMedia.WANTED_CAP_NAMES)
+                    }.getOrDefault(emptyMap())
+                }
                 // U-56: connect() clears the first-run flag (D56.3) —
                 // persist the transition so the next start is no longer
                 // a first run. The mode itself is untouched by the
@@ -5753,6 +5832,50 @@ class SessionWindow(
                     if (state == ConnectionState.DISCONNECTED) pcPresenceHost?.onDisconnected()
                     if (disconnectDialogGate.onConnectionState(state)) {
                         showDisconnectDialog("Connection to the region was lost.")
+                    }
+                }
+            }
+        }
+        // Parcel audio & live ObjectMedia (MOAP) collectors.
+        sessionScope.launch {
+            fun syncParcelAudio() {
+                val connected = session.state.value == app.linkpoint.core.model.ConnectionState.CONNECTED
+                val parcel = session.parcel.value
+                val pm = session.parcelMedia.value
+                val pb = session.mediaPlayback.value
+                parcelAudioPlayer.updateFromSession(
+                    isConnected = connected,
+                    musicUrl = parcel?.musicUrl,
+                    media = pm,
+                    simState = pb.state,
+                    simLoop = pb.loop,
+                )
+                SwingUtilities.invokeLater { parcelPanelRef?.refresh() }
+            }
+            launch { session.parcel.collect { syncParcelAudio() } }
+            launch { session.parcelMedia.collect { syncParcelAudio() } }
+            launch { session.mediaPlayback.collect { syncParcelAudio() } }
+            launch { parcelAudioPlayer.state.collect { SwingUtilities.invokeLater { parcelPanelRef?.refresh() } } }
+        }
+        sessionScope.launch {
+            val inFlight = java.util.Collections.synchronizedSet(HashSet<Uuid>())
+            while (true) {
+                kotlinx.coroutines.delay(1_500)
+                val objs = session.scene.snapshot()
+                if (objs.isNotEmpty()) {
+                    mediaTracker.syncFromScene(objs)
+                    val capUrl = session.capabilities.value["ObjectMedia"] ?: extraObjectMediaCaps["ObjectMedia"]
+                    val planned = mediaTracker.planFetches(capUrl, System.currentTimeMillis(), inFlight)
+                    for (req in planned) {
+                        if (inFlight.add(req.fullId)) {
+                            launch {
+                                try {
+                                    mediaPlayback.fetchObjectMedia(capUrl!!, req.fullId, req.versionRaw)
+                                } finally {
+                                    inFlight.remove(req.fullId)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -7210,17 +7333,51 @@ class SessionWindow(
      * flip, which matches the viewer's `updateMediaImpl` sync (it runs
      * on entry arrival, not on the setting change).
      */
+    private fun openSharedMediaSheet(objectId: Uuid, faceIndex: Int) {
+        if (!sharedMediaEnabled) {
+            statusLabel.text = "Shared Media is disabled in Settings."
+            return
+        }
+        val resolved = PcSharedMediaLogic.resolveMediaFace(mediaTracker, objectId, faceIndex)
+        if (resolved == null) {
+            statusLabel.text = "Selected object has no Shared Media (MOAP) entries."
+            return
+        }
+        val dialog = PcSharedMediaDialog(
+            owner = frame,
+            objectId = objectId,
+            initialFaceIndex = resolved.faceIndex,
+            gridKey = gridKey,
+            tracker = mediaTracker,
+            mediaPlayback = mediaPlayback,
+            storageManager = webViewStorage,
+            scope = sessionScope,
+        )
+        dialog.setLocationRelativeTo(frame)
+        dialog.isVisible = true
+    }
+
     private fun applyMediaSettingsFromUi() {
         val saved = AppConfig.load().copy(
             mediaAutoPlayEnable = mediaAutoPlayBox.isSelected,
             mediaTentativeAutoPlay = mediaTentativeBox.isSelected,
+            parcelMusicEnabled = parcelMusicEnabledBox.isSelected,
+            parcelMediaEnabled = parcelMediaEnabledBox.isSelected,
+            sharedMediaEnabled = sharedMediaEnabledBox.isSelected,
         )
         saved.save()
         mediaAutoPlayEnable = saved.mediaAutoPlayEnable
         mediaTentativeAutoPlay = saved.mediaTentativeAutoPlay
-        statusLabel.text = "Object-media settings saved — auto-play " +
-            "${if (saved.mediaAutoPlayEnable) "on" else "off"}, tentative auto-play " +
-            "${if (saved.mediaTentativeAutoPlay) "on" else "off"}."
+        sharedMediaEnabled = saved.sharedMediaEnabled
+        parcelAudioPlayer.updatePreferences(
+            musicOn = saved.parcelMusicEnabled,
+            musicVol = saved.parcelMusicVolume,
+            mediaOn = saved.parcelMediaEnabled,
+            mediaVol = saved.parcelMediaVolume,
+        )
+        statusLabel.text = "Media settings saved — parcel music ${if (saved.parcelMusicEnabled) "on" else "off"}, " +
+            "Shared Media ${if (saved.sharedMediaEnabled) "on" else "off"}, " +
+            "auto-play ${if (saved.mediaAutoPlayEnable) "on" else "off"}."
     }
 
     /**
