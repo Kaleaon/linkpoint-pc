@@ -1044,7 +1044,7 @@ class PcDockedSessionWindow(
         }
         val rect = state.panels[id]?.floatRectDp
             ?: LpLayoutModel.panelRect(state, def)?.let { LpRect(it.xDp, it.yDp, it.widthDp, it.heightDp) }
-            ?: LpRect(100, 100, 480, 360)
+            ?: LpLayoutModel.defaultFloatingRectFor(def, LpLayoutModel.geometryFor(state.packKey), state.viewport)
         val title = titles[id] ?: def.title
         val handle = dialogFactory(owner, title)
         handle.setOnUserClose { closeFloating(id) }
@@ -1058,7 +1058,7 @@ class PcDockedSessionWindow(
     }
 
     private fun wrapFloatingContent(component: JComponent): JComponent =
-        if (component is javax.swing.JScrollPane) component
+        if (component is javax.swing.JScrollPane || component is app.linkpoint.pc.PcPreferencesPanel) component
         else javax.swing.JScrollPane(component).apply {
             border = javax.swing.BorderFactory.createEmptyBorder()
             verticalScrollBarPolicy = javax.swing.JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
