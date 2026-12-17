@@ -1,10 +1,14 @@
 package app.linkpoint.pc
 
+import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.image.TextureFetcher
 import app.linkpoint.core.net.Http
+import app.linkpoint.core.net.Messages
+import app.linkpoint.core.scene.CameraMode
 import app.linkpoint.core.scene.CameraState
 import app.linkpoint.core.scene.SculptFetcher
+import app.linkpoint.core.scene.Vec3
 import java.awt.BorderLayout
 import java.awt.FlowLayout
 import java.awt.event.FocusAdapter
@@ -14,13 +18,19 @@ import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
+import java.util.UUID
 import javax.swing.BorderFactory
 import javax.swing.JButton
+import javax.swing.JCheckBoxMenuItem
+import javax.swing.JComboBox
 import javax.swing.JLabel
 import javax.swing.JMenuItem
 import javax.swing.JPanel
 import javax.swing.JPopupMenu
 import javax.swing.SwingUtilities
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.sqrt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.lwjgl.opengl.GL
@@ -89,7 +99,7 @@ internal fun shouldFreeGlSurface(surfaceCreated: Boolean, displayable: Boolean):
 class View3DPanel(
     private val session: ViewerSession,
     http: Http,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
     /**
      * Object-media playback (design §6, Phase 5, mirror cycle 67): the
      * session's impl registry + frame queue, drained once per frame by
@@ -124,6 +134,35 @@ class View3DPanel(
     private val lodDebugLabel = JLabel().apply { isVisible = false }
     @Volatile private var showLodDebug = false
     private var lastLodPollMs = 0L
+
+    // Compact render-stats HUD (PcRenderStatsHud.kt): visible only when
+    // resolvePcRenderStatsOverlay(perfMonitorVisible, showRenderStats) == COMPACT_STRIP.
+    private val renderStatsStripLabel = JLabel("").apply {
+        name = PC_WORLD_RENDER_STATS_OVERLAY_ID
+        isVisible = false
+    }
+    @Volatile private var showRenderStats: Boolean = PC_SHOW_RENDER_STATS_DEFAULT
+    @Volatile private var perfMonitorVisible: Boolean = false
+    var onToggleRenderStats: (() -> Unit)? = null
+
+    // Camera rig coupling (PcCameraRigCoupling.kt): mode, locked yaw offset,
+    // and avatar heading dispatch tracking.
+    @Volatile var cameraMode: PcCameraMode = PcCameraMode.ORBIT
+        private set
+    @Volatile private var lockedYawOffset: Float = 0f
+    private var lastDispatchedAvatarYaw: Float = 0f
+    private var cameraTurnPulseActive: Boolean = false
+    private var lastCameraMoveDispatchMs: Long = 0L
+    private val cameraModeButton = JButton("Cam: ${PcCameraMode.ORBIT.label}")
+    private val cameraPresetCombo = JComboBox(PcCameraSnapPreset.entries.map { it.label }.toTypedArray())
+    private val cameraPresetApplyButton = JButton("Snap")
+
+    // Predictive texture preloader (PcPredictiveTexturePreloader.kt): runs
+    // throttled in the render loop and updates telemetry (disabled-safe).
+    private val texturePreloader = PcPredictiveTexturePreloader()
+    private val preloadedTextureIds = java.util.Collections.synchronizedSet(HashSet<Uuid>())
+    private val decodedPreloadedIds = java.util.Collections.synchronizedSet(HashSet<Uuid>())
+
     private val followButton = JButton("Go to my avatar")
     private val resetButton = JButton("Reset view")
 
@@ -198,6 +237,21 @@ class View3DPanel(
     private val quickPrefsChipButton = JButton("Quick")
     var onQuickPrefsChipClick: (() -> Unit)? = null
 
+    /** Wired by Main: focus the local chat composer and engage text-input focus gate. */
+    var onFocusChat: (() -> Unit)? = null
+
+    /** Wired by Main: toggle local voice microphone mute (Alt+V). */
+    var onToggleVoiceMute: (() -> Unit)? = null
+
+    /** Wired by Main: toggle HUD attachments visibility (Ctrl+Alt+H). */
+    var onToggleHud: (() -> Unit)? = null
+
+    /** Wired by Main: notify CameraPanel when camera mode changes from the 3D view. */
+    var onCameraModeChanged: ((CameraState) -> Unit)? = null
+
+    /** Wired by Main: optional status bar message callback. */
+    var onStatusMessage: ((String) -> Unit)? = null
+
     /**
      * Client-side AO locomotion feed (mirror cycle 339, feed rules
      * closed at contract level in cycle 354 — PcLocomotionSnapshot.kt):
@@ -244,18 +298,10 @@ class View3DPanel(
      * delivers its keyReleased to this listener).
      */
     private val worldInput = PcWorldInputController()
-    private val stepPulses = PcMovementStepPulses()
-    @Volatile private var isFlying: Boolean = false
-    @Volatile private var alwaysRun: Boolean = false
-    @Volatile private var lastMergedTurnRate: Float = 0f
-
-    /**
-     * Discrete world-action callback for actions owned by the session window
-     * (`SIT_OR_STAND`, `TOGGLE_VOICE_MUTE`, `FOCUS_CHAT`, `TOGGLE_HUD`,
-     * `TOGGLE_MOUSELOOK`, `OPEN_QUICK_MENU`). `TOGGLE_FLY`, `TOGGLE_RUN`,
-     * and `RESET_CAMERA` are handled locally in this panel and also forwarded.
-     */
-    var onWorldAction: ((PcWorldAction) -> Unit)? = null
+    private val locomotionCoordinator = PcUnifiedLocomotionCoordinator()
+    @Volatile private var isGroundSitting: Boolean = false
+    @Volatile private var lastTurnDir: Int = 0
+    @Volatile private var lastFlyState: Boolean = false
 
     /**
      * Movement preferences + virtual touch joystick (mirror cycle 338
@@ -291,6 +337,7 @@ class View3DPanel(
             PcMovementPad.PAD_PADDING_PX,
         )
         add(joystickPanel, BorderLayout.CENTER)
+        add(joystickPanel.directionalPad, BorderLayout.SOUTH)
         isVisible = false
     }
 
@@ -322,16 +369,13 @@ class View3DPanel(
         add(hudScaleUpButton)
     }
     private val flyChipButton = JButton("Fly").apply {
-        isEnabled = false
-        toolTipText = "Flight has no bridge surface — TOGGLE_FLY is not wired (Main.kt)."
+        toolTipText = "Toggle flight (F / Home)"
     }
     private val flyUpButton = JButton("Up").apply {
-        isEnabled = false
-        toolTipText = "Flight has no bridge surface."
+        toolTipText = "Fly up (E / Page Up)"
     }
     private val flyDownButton = JButton("Down").apply {
-        isEnabled = false
-        toolTipText = "Flight has no bridge surface."
+        toolTipText = "Fly down (C / Page Down)"
     }
     private val flyRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
         add(flyChipButton)
@@ -340,6 +384,9 @@ class View3DPanel(
         isVisible = false
     }
     private val camStrip = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+        add(cameraModeButton)
+        add(cameraPresetCombo)
+        add(cameraPresetApplyButton)
         add(zoomOutButton)
         add(zoomInButton)
         add(hoverChipButton)
@@ -540,8 +587,24 @@ class View3DPanel(
         // second north row, hidden until the Cam toggle expands it.
         zoomOutButton.addActionListener { camera.distance = PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = false) }
         zoomInButton.addActionListener { camera.distance = PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = true) }
+        cameraModeButton.addActionListener { cycleCameraMode() }
+        cameraPresetApplyButton.addActionListener {
+            val idx = cameraPresetCombo.selectedIndex.coerceIn(0, PcCameraSnapPreset.entries.lastIndex)
+            applyCameraSnapPreset(PcCameraSnapPreset.entries[idx])
+        }
         hudScaleDownButton.addActionListener { stepHudScale(up = false) }
         hudScaleUpButton.addActionListener { stepHudScale(up = true) }
+        flyChipButton.addActionListener { toggleFly() }
+        flyUpButton.addMouseListener(object : MouseAdapter() {
+            override fun mousePressed(e: MouseEvent) { locomotionCoordinator.flyVerticalOverride = 1 }
+            override fun mouseReleased(e: MouseEvent) { locomotionCoordinator.flyVerticalOverride = 0 }
+        })
+        flyUpButton.addActionListener { locomotionCoordinator.pulseVerticalStep(1) }
+        flyDownButton.addMouseListener(object : MouseAdapter() {
+            override fun mousePressed(e: MouseEvent) { locomotionCoordinator.flyVerticalOverride = -1 }
+            override fun mouseReleased(e: MouseEvent) { locomotionCoordinator.flyVerticalOverride = 0 }
+        })
+        flyDownButton.addActionListener { locomotionCoordinator.pulseVerticalStep(-1) }
         val northBox = JPanel().apply {
             layout = javax.swing.BoxLayout(this, javax.swing.BoxLayout.Y_AXIS)
             add(toolbar)
@@ -551,40 +614,14 @@ class View3DPanel(
         add(canvas, BorderLayout.CENTER)
         val southStrip = JPanel(BorderLayout())
         southStrip.add(lodDebugLabel, BorderLayout.NORTH)
+        southStrip.add(renderStatsStripLabel, BorderLayout.CENTER)
         southStrip.add(statusLabel, BorderLayout.SOUTH)
         add(southStrip, BorderLayout.SOUTH)
 
         followButton.addActionListener { centreOnAvatar() }
-        resetButton.addActionListener {
-            camera.yaw = 0f; camera.pitch = 0.45f; camera.distance = 35f
-            centreOnAvatar()
-        }
+        resetButton.addActionListener { resetCameraRig() }
         worldInput.onAction = { action -> handleWorldAction(action) }
         installInput()
-    }
-
-    private fun handleWorldAction(action: PcWorldAction) {
-        when (action) {
-            PcWorldAction.TOGGLE_FLY -> {
-                isFlying = !isFlying
-                SwingUtilities.invokeLater {
-                    statusLabel.text = if (isFlying) "Flight enabled" else "Flight disabled"
-                    refreshCamCluster()
-                }
-            }
-            PcWorldAction.TOGGLE_RUN -> {
-                alwaysRun = !alwaysRun
-                SwingUtilities.invokeLater {
-                    statusLabel.text = if (alwaysRun) "Always run enabled" else "Always run disabled"
-                }
-            }
-            PcWorldAction.RESET_CAMERA -> {
-                camera.yaw = 0f; camera.pitch = 0.45f; camera.distance = 35f
-                centreOnAvatar()
-            }
-            else -> Unit
-        }
-        onWorldAction?.invoke(action)
     }
 
     private fun centreOnAvatar() {
@@ -625,6 +662,12 @@ class View3DPanel(
      * up on its next tick. Called from the session window at login
      * and from the Settings Movement section on Apply.
      */
+    fun resetMovementPad() {
+        joystickPanel.release()
+        joystickState = PcMovementPad.resetState()
+        joystickSink.release { dispatch -> dispatchMovement(dispatch) }
+    }
+
     fun applyMovementSettings(style: PcMovementControlStyle, mode: PcJoystickHorizontalMode) {
         // Mirror cycle 347, W6 (the cycle-346 §10.5 stale-stick fix):
         // EVERY style application resets the joystick state to
@@ -675,7 +718,241 @@ class View3DPanel(
             }
             menu.add(item)
         }
+        menu.addSeparator()
+        val statsItem = JCheckBoxMenuItem(PC_WORLD_STATS_TOGGLE_CHIP_LABEL, showRenderStats).apply {
+            name = PC_WORLD_STATS_TOGGLE_CHIP_ID
+            addActionListener { onToggleRenderStats?.invoke() }
+        }
+        menu.add(statsItem)
         menu.show(toolsChipButton, 0, toolsChipButton.height)
+    }
+
+    /** Apply render-stats overlay visibility via [resolvePcRenderStatsOverlay], EDT-safe. */
+    fun applyRenderStatsOverlay(show: Boolean, perfMonitor: Boolean = perfMonitorVisible) {
+        showRenderStats = show
+        perfMonitorVisible = perfMonitor
+        val overlay = resolvePcRenderStatsOverlay(perfMonitorVisible, showRenderStats)
+        val visible = overlay == PcRenderStatsOverlay.COMPACT_STRIP
+        SwingUtilities.invokeLater {
+            renderStatsStripLabel.isVisible = visible
+            if (visible && renderStatsStripLabel.text.isEmpty()) {
+                renderStatsStripLabel.text = "Render stats: waiting for frame…"
+            }
+            renderStatsStripLabel.parent?.revalidate()
+        }
+    }
+
+    /** Enable or disable predictive texture preloading (disabled-safe). */
+    fun setPredictivePreloadEnabled(enabled: Boolean) {
+        texturePreloader.enabled = enabled
+    }
+
+    /** Cycle camera mode via [pcCameraNextMode], updating the UI on the Swing EDT. */
+    fun cycleCameraMode(): PcCameraMode {
+        lockedYawOffset = 0f
+        setPcCameraMode(pcCameraNextMode(cameraMode))
+        return cameraMode
+    }
+
+    /** Apply a deterministic snap preset via [resolvePcCameraSnapPreset]. */
+    fun applyCameraSnapPreset(preset: PcCameraSnapPreset): PcCameraSnapState {
+        val snap = resolvePcCameraSnapPreset(preset, session.bodyYawRadians)
+        applyCameraSnapState(snap)
+        publishCameraState()
+        return snap
+    }
+
+    /** Reset camera rig to default follow view via [resolvePcCameraReset]. */
+    fun resetCameraRig(): PcCameraSnapState {
+        val snap = resolvePcCameraReset(session.bodyYawRadians)
+        applyCameraSnapState(snap)
+        followAvatarTarget()
+        publishCameraState()
+        return snap
+    }
+
+    private fun applyCameraSnapState(snap: PcCameraSnapState) {
+        cameraMode = snap.mode
+        camera.mouselook = (snap.mode == PcCameraMode.MOUSELOOK)
+        camera.yaw = snap.yaw
+        camera.pitch = pcCameraClampPitch(snap.mode, snap.pitch)
+        camera.distance = snap.distanceMeters
+        lockedYawOffset = snap.lockedYawOffset
+        val label = "Cam: ${cameraMode.label}"
+        SwingUtilities.invokeLater { cameraModeButton.text = label }
+        syncCoupledAvatarHeading(hasMovementInput = false, explicitTurn = 0, stateChanged = true)
+    }
+
+    /** Route a viewport drag delta through [resolvePcCameraMouseDrag] and avatar heading coupling. */
+    fun applyCameraDrag(dx: Int, dy: Int, forcePan: Boolean = false) {
+        val dragMode = if (forcePan) PcCameraMode.FREE_PAN else cameraMode
+        when (val step = resolvePcCameraMouseDrag(dragMode, camera.distance, dx.toFloat(), dy.toFloat())) {
+            PcCameraDragStep.None -> return
+            is PcCameraDragStep.Pan -> camera.move(step.deltaUp, step.deltaRight, 0f)
+            is PcCameraDragStep.Orbit -> {
+                camera.yaw = pcCameraWrapAngle(camera.yaw + step.deltaYaw)
+                camera.pitch = pcCameraClampPitch(cameraMode, camera.pitch + step.deltaPitch)
+                syncCoupledAvatarHeading(hasMovementInput = false, explicitTurn = 0, stateChanged = false)
+            }
+        }
+    }
+
+    private fun syncCoupledAvatarHeading(
+        hasMovementInput: Boolean,
+        explicitTurn: Int,
+        stateChanged: Boolean,
+    ) {
+        val now = System.currentTimeMillis()
+        val desiredYaw = pcCameraAvatarHeading(
+            mode = cameraMode,
+            cameraYaw = camera.yaw,
+            lockedYawOffset = lockedYawOffset,
+            currentAvatarYaw = session.bodyYawRadians,
+        )
+        val step = resolvePcCameraMovementStep(
+            mode = cameraMode,
+            cameraYaw = camera.yaw,
+            lockedYawOffset = lockedYawOffset,
+            currentAvatarYaw = desiredYaw,
+            lastDispatchedAvatarYaw = lastDispatchedAvatarYaw,
+            hasMovementInput = hasMovementInput,
+            explicitTurn = explicitTurn,
+            stateChanged = stateChanged,
+            moveRefreshDue = (now - lastCameraMoveDispatchMs) >= 100L,
+            autoPilotIdle = true,
+            cameraTurnPulseActive = cameraTurnPulseActive,
+        )
+        if (step.shouldDispatch) {
+            lastDispatchedAvatarYaw = step.avatarYaw
+            cameraTurnPulseActive = step.effectiveTurn != 0
+            lastCameraMoveDispatchMs = now
+            session.setMovement(
+                forward = 0,
+                strafe = 0,
+                up = 0,
+                yaw = step.avatarYaw,
+                fly = locomotionCoordinator.isFlying,
+                fast = locomotionCoordinator.alwaysRun,
+            )
+        }
+    }
+
+    /** Run one throttled predictive texture preload pass from the render loop. */
+    private fun tickPredictivePreloader(nowMs: Long) {
+        val fovDeg = Math.toDegrees(renderer.fovRadians.toDouble()).toFloat().coerceIn(20f, 120f)
+        val pose = PcCameraPose(
+            eye = camera.eye(),
+            center = camera.target,
+            fovYDegrees = fovDeg,
+        )
+        val aspect = canvas.width.coerceAtLeast(1).toFloat() / canvas.height.coerceAtLeast(1).toFloat()
+        texturePreloader.tick(
+            pose = pose,
+            aspect = aspect,
+            viewportFovDegrees = fovDeg,
+            drawDistanceMeters = renderer.drawDistance.toFloat(),
+            nowMs = nowMs,
+            isTextureAlreadyReadyOrQueued = { id ->
+                val u = Uuid.fromString(id.toString())
+                textureFetcher.peek(u) != null || preloadedTextureIds.contains(u)
+            },
+            requestMip = { id, _ ->
+                val u = Uuid.fromString(id.toString())
+                val queued = textureFetcher.request(u)
+                if (queued) preloadedTextureIds.add(u)
+                queued
+            },
+            decodedMipsCount = {
+                val snapshotIds = synchronized(preloadedTextureIds) { preloadedTextureIds.toList() }
+                for (u in snapshotIds) {
+                    if (textureFetcher.peek(u) != null) decodedPreloadedIds.add(u)
+                }
+                decodedPreloadedIds.size.toLong()
+            },
+            plan = { input -> planPredictivePreloads(input) },
+        )
+    }
+
+    private fun planPredictivePreloads(
+        input: PcPredictiveTexturePreloader.PlanInput,
+    ): Pair<Int, List<PcPredictiveTextureRequest>> {
+        val innerFrustum = PcFrustumCuller.fromCamera(
+            pose = input.pose,
+            aspect = input.aspect,
+            far = input.drawDistanceMeters,
+        )
+        val outerFar = min(
+            input.drawDistanceMeters * PcPredictiveTexturePreloader.OUTER_RANGE_MULTIPLIER,
+            input.drawDistanceMeters + PcPredictiveTexturePreloader.OUTER_RANGE_EXTRA_METERS,
+        )
+        val outerFov = (input.viewportFovDegrees + PcPredictiveTexturePreloader.OUTER_FOV_MARGIN_DEGREES).coerceAtMost(142f)
+        val outerFrustum = PcFrustumCuller.fromCamera(
+            pose = input.pose.copy(fovYDegrees = outerFov),
+            aspect = input.aspect,
+            far = outerFar,
+        )
+        val haloRadius = if (input.batterySaver) {
+            PcPredictiveTexturePreloader.BATTERY_SAVER_NEAR_HALO_METERS
+        } else {
+            PcPredictiveTexturePreloader.NEAR_HALO_RADIUS_METERS
+        }
+        val bestByTexture = HashMap<UUID, PcPredictiveTextureRequest>()
+        var outerCount = 0
+        for (obj in session.scene.snapshot()) {
+            val wt = session.scene.worldTransform(obj) ?: continue
+            val pos = wt.first
+            val dx = pos.x - input.pose.eye.x
+            val dy = pos.y - input.pose.eye.y
+            val dz = pos.z - input.pose.eye.z
+            val dist = sqrt(dx * dx + dy * dy + dz * dz)
+            if (dist > outerFar) continue
+            val radius = if (obj.isAvatar) {
+                PcPredictiveTexturePreloader.AVATAR_BOUNDS_RADIUS
+            } else {
+                val sx = abs(obj.scale.x); val sy = abs(obj.scale.y); val sz = abs(obj.scale.z)
+                (0.5f * sqrt(sx * sx + sy * sy + sz * sz)).coerceAtLeast(1.0f)
+            }
+            val inInner = innerFrustum.intersectsSphere(pos, radius)
+            val inOuter = outerFrustum.intersectsSphere(pos, radius) || dist <= haloRadius
+            if (!obj.isAvatar && (inInner || !inOuter)) continue
+            if (obj.isAvatar && !inInner && !inOuter) continue
+            if (!inInner) outerCount++
+
+            val te = obj.textures ?: continue
+            val targetDim = PcPredictiveTexturePreloader.selectTargetMipDimension(
+                distanceMeters = dist,
+                radiusMeters = radius,
+                isAvatar = obj.isAvatar,
+                batterySaver = input.batterySaver,
+            )
+            val score = if (obj.isAvatar) 10f + dist * 0.6f else 100f + dist - min(radius * 2f, 12f)
+            val faceIds = buildList {
+                if (te.default.hasTexture) add(te.default.textureId)
+                for (faceIdx in te.explicitFaces) {
+                    val f = te.face(faceIdx)
+                    if (f.hasTexture) add(f.textureId)
+                }
+            }
+            for (texId in faceIds) {
+                val jUuid = runCatching { UUID.fromString(texId.toString()) }.getOrNull() ?: continue
+                if (input.isTextureAlreadyReadyOrQueued(jUuid)) continue
+                val candidate = PcPredictiveTextureRequest(
+                    textureId = jUuid,
+                    targetMaxDimension = targetDim,
+                    priorityScore = score,
+                    isAvatarAsset = obj.isAvatar,
+                    inOuterFrustumZone = !inInner,
+                )
+                val existing = bestByTexture[jUuid]
+                if (existing == null || candidate.priorityScore < existing.priorityScore) {
+                    bestByTexture[jUuid] = candidate.copy(
+                        targetMaxDimension = maxOf(candidate.targetMaxDimension, existing?.targetMaxDimension ?: 0),
+                    )
+                }
+            }
+        }
+        val ranked = bestByTexture.values.sortedBy { it.priorityScore }.take(input.maxRequests)
+        return outerCount to ranked
     }
 
     /**
@@ -707,7 +984,178 @@ class View3DPanel(
         val hudWorn = renderer.hudDisplay.selectedRootLocalId != null
         hudScaleRow.isVisible = camState.hudScaleVisible(hudWorn)
         hudScaleLabel.text = "HUD ${String.format(java.util.Locale.US, "%.2f", renderer.hudDisplay.scale)}×"
-        flyRow.isVisible = camState.flyVisible(isFlying = isFlying)
+        val flying = locomotionCoordinator.isFlying
+        flyChipButton.text = if (flying) "Stop Flying" else "Fly"
+        flyRow.isVisible = camState.flyVisible(isFlying = flying)
+    }
+
+    /** Toggle live avatar flight state, update the Cam cluster, and dispatch immediately. */
+    fun toggleFly() {
+        val flying = locomotionCoordinator.toggleFly()
+        lastFlyState = flying
+        dispatchMovement(
+            PcJoystickMovement.neutralDispatch(session.bodyYawRadians, fly = flying),
+        )
+        SwingUtilities.invokeLater {
+            flyChipButton.text = if (flying) "Stop Flying" else "Fly"
+            flyRow.isVisible = camState.flyVisible(isFlying = flying)
+            camStrip.revalidate()
+            camStrip.repaint()
+        }
+        onStatusMessage?.invoke(if (flying) "Flying enabled." else "Flying disabled.")
+    }
+
+    /** Switch live camera mode from CameraPanel or keyboard shortcuts, publishing to [ViewerSession]. */
+    fun setCameraMode(mode: CameraMode) {
+        setPcCameraMode(mode.toPcCameraMode())
+    }
+
+    /** Apply a [PcCameraMode] using [PcCameraRigCoupling] rules and publish [CameraState]. */
+    fun setPcCameraMode(mode: PcCameraMode) {
+        cameraMode = mode
+        camera.mouselook = (mode == PcCameraMode.MOUSELOOK)
+        camera.pitch = pcCameraClampPitch(mode, camera.pitch)
+        if (mode == PcCameraMode.ORBIT || mode == PcCameraMode.MOUSELOOK) {
+            followAvatarTarget()
+        }
+        val label = "Cam: ${cameraMode.label}"
+        SwingUtilities.invokeLater { cameraModeButton.text = label }
+        publishCameraState()
+    }
+
+    private fun followAvatarTarget() {
+        val self = session.selfId ?: return
+        val obj = session.scene.findByFullId(self) ?: return
+        val wt = session.scene.worldTransform(obj) ?: return
+        val pos = wt.first
+        camera.target = if (cameraMode == PcCameraMode.MOUSELOOK) {
+            Vec3(pos.x, pos.y, pos.z + 0.7f)
+        } else {
+            pos
+        }
+        centredOnAvatar = true
+    }
+
+    private fun publishCameraState() {
+        val eye = camera.eye()
+        val focus = camera.focusPoint()
+        val state = CameraState(
+            position = eye,
+            rotation = CameraState.lookAt(eye, focus),
+            focus = focus,
+            fovRadians = renderer.fovRadians,
+            mode = cameraMode.toCoreCameraMode(),
+        )
+        runCatching { session.updateCameraState(state) }
+        onCameraModeChanged?.invoke(state)
+    }
+
+    /** Route discrete [PcWorldAction] shortcuts from [worldInput]. */
+    private fun handleWorldAction(action: PcWorldAction) {
+        when (action) {
+            PcWorldAction.TOGGLE_FLY -> toggleFly()
+            PcWorldAction.TOGGLE_RUN -> {
+                val running = locomotionCoordinator.toggleAlwaysRun()
+                onStatusMessage?.invoke(if (running) "Always run: ON" else "Always run: OFF")
+            }
+            PcWorldAction.TOGGLE_MOUSELOOK -> {
+                val next = if (cameraMode == PcCameraMode.MOUSELOOK) PcCameraMode.ORBIT else PcCameraMode.MOUSELOOK
+                setPcCameraMode(next)
+            }
+            PcWorldAction.RESET_CAMERA -> resetCameraRig()
+            PcWorldAction.SIT_OR_STAND -> {
+                val currentlySeated = seatedTracker.isSeated || isGroundSitting
+                if (currentlySeated) {
+                    runCatching { session.standUp() }
+                    isGroundSitting = false
+                    onStatusMessage?.invoke("Standing up.")
+                } else {
+                    runCatching { session.sitOnGround() }
+                    isGroundSitting = true
+                    onStatusMessage?.invoke("Sitting on ground.")
+                }
+                lastAoLocomotion = lastAoLocomotion.copy(isGroundSitting = isGroundSitting)
+                onAoEvaluate?.invoke(lastAoLocomotion)
+            }
+            PcWorldAction.INTERACT_RETICLE -> {
+                val w = canvas.width
+                val h = canvas.height
+                if (w > 0 && h > 0) {
+                    val hit = pickAtCanvasPoint(w * 0.5f, h * 0.5f)
+                    if (hit != null) {
+                        runCatching { session.touchObject(hit.localId, Messages.GrabSurfaceInfo.ZERO) }
+                        onStatusMessage?.invoke("Touched object ${hit.localId}.")
+                    }
+                }
+            }
+            PcWorldAction.FOCUS_CHAT -> SwingUtilities.invokeLater { onFocusChat?.invoke() }
+            PcWorldAction.TOGGLE_VOICE_MUTE -> SwingUtilities.invokeLater { onToggleVoiceMute?.invoke() }
+            PcWorldAction.TOGGLE_HUD -> SwingUtilities.invokeLater { onToggleHud?.invoke() }
+            PcWorldAction.OPEN_QUICK_MENU -> SwingUtilities.invokeLater { onQuickPrefsChipClick?.invoke() }
+            else -> Unit
+        }
+    }
+
+    private fun pickAtCanvasPoint(x: Float, y: Float): PcPickHit? {
+        val w = canvas.width
+        val h = canvas.height
+        if (w <= 0 || h <= 0) return null
+        val view = camera.viewMatrix()
+        val proj = renderer.currentProjectionMatrix(w, h)
+        return PcWorldPicker.pickFromScene(
+            session = session,
+            screenX = x,
+            screenY = y,
+            viewportWidth = w,
+            viewportHeight = h,
+            view = view,
+            projection = proj,
+            drawDistanceMeters = renderer.drawDistance.toFloat(),
+            hudLocalIds = renderer.currentHudLocalIds(),
+            excludeFullId = if (cameraMode == PcCameraMode.MOUSELOOK) session.selfId else null,
+        )
+    }
+
+    private fun showWorldObjectContextMenu(hit: PcPickHit, x: Int, y: Int) {
+        val objName = hit.fullId?.let { session.propertiesStore[it]?.name }?.takeIf { it.isNotBlank() }
+            ?: "Object #${hit.localId}"
+        val menu = JPopupMenu(objName)
+        menu.add(JMenuItem("Touch").apply {
+            addActionListener {
+                runCatching { session.touchObject(hit.localId, Messages.GrabSurfaceInfo.ZERO) }
+                onStatusMessage?.invoke("Touched $objName.")
+            }
+        })
+        menu.add(JMenuItem("Sit").apply {
+            isEnabled = hit.fullId != null
+            addActionListener {
+                hit.fullId?.let { id ->
+                    runCatching { session.requestSitOnObject(id) }
+                    onStatusMessage?.invoke("Requested sit on $objName.")
+                }
+            }
+        })
+        menu.add(JMenuItem("Inspect").apply {
+            isEnabled = hit.fullId != null
+            addActionListener {
+                hit.fullId?.let { id ->
+                    scope.launch {
+                        val props = runCatching { session.requestObjectProperties(listOf(id))[id] }.getOrNull()
+                        val label = props?.name?.takeIf { it.isNotBlank() } ?: objName
+                        val desc = props?.description?.takeIf { it.isNotBlank() }?.let { " — $it" } ?: ""
+                        onStatusMessage?.invoke("Inspected $label (#${hit.localId})$desc")
+                    }
+                }
+            }
+        })
+        menu.add(JMenuItem("Focus Camera").apply {
+            addActionListener {
+                camera.target = hit.hitPoint
+                setPcCameraMode(PcCameraMode.FOCUS)
+                onStatusMessage?.invoke("Focused camera on $objName.")
+            }
+        })
+        menu.show(canvas, x, y)
     }
 
     /** One HUD-scale tap (mirror cycle 347, W7): ±[PcHudControls.HUD_SCALE_STEP], clamped [0.4, 1.9]. */
@@ -716,7 +1164,7 @@ class View3DPanel(
         refreshCamCluster()
     }
 
-    /** One `setMovement` call from the keyboard/joystick movement sink (the base's existing dispatch — no new wire protocol). */
+    /** One `setMovement` call from the unified locomotion sink (the base's existing dispatch — no new wire protocol). */
     private fun dispatchMovement(dispatch: PcJoystickMovement.Dispatch) {
         session.setMovement(
             forward = dispatch.forward,
@@ -730,107 +1178,66 @@ class View3DPanel(
             forward = dispatch.forward,
             strafe = dispatch.strafe,
             up = dispatch.up,
-            turn = PcJoystickMovement.turnDir(lastMergedTurnRate),
+            turn = lastTurnDir,
             isFlying = dispatch.fly,
             fast = dispatch.fast,
-            alwaysRun = alwaysRun,
+            alwaysRun = locomotionCoordinator.alwaysRun,
             isSeated = seatedTracker.isSeated,
-            isGroundSitting = false,
+            isGroundSitting = isGroundSitting,
         )
         onAoEvaluate?.invoke(lastAoLocomotion)
     }
 
-    /**
-     * Merge [worldInput] keyboard axes + [stepPulses] 160 ms tap pulses +
-     * optional on-screen [joystickState] into [joystickSink] and apply
-     * `Alt+arrow` orbit / `Ctrl+=`/`Ctrl+-` zoom camera axes.
-     */
-    private fun applyWorldMovement(dtSeconds: Float) {
-        // 1. Drain first-down movement pulses into PcMovementStepPulses so
-        //    rapid key taps between frames still produce a crisp 160 ms step.
-        for (pulse in worldInput.drainMovementPulses()) {
-            when (pulse) {
-                PcWorldAction.MOVE_FORWARD -> stepPulses.pulseForward(1)
-                PcWorldAction.MOVE_BACKWARD -> stepPulses.pulseForward(-1)
-                PcWorldAction.STRAFE_LEFT -> stepPulses.pulseStrafe(1)
-                PcWorldAction.STRAFE_RIGHT -> stepPulses.pulseStrafe(-1)
-                PcWorldAction.TURN_LEFT -> {
-                    stepPulses.pulseTurn(1)
-                    camera.orbit(PcJoystickMovement.TURN_PULSE_RAD, 0f)
-                }
-                PcWorldAction.TURN_RIGHT -> {
-                    stepPulses.pulseTurn(-1)
-                    camera.orbit(-PcJoystickMovement.TURN_PULSE_RAD, 0f)
-                }
-                PcWorldAction.JUMP_FLY_UP -> stepPulses.pulseVertical(1)
-                PcWorldAction.CROUCH_FLY_DOWN -> stepPulses.pulseVertical(-1)
-                else -> Unit
-            }
-        }
-
-        // 2. Apply keyboard camera axes (Alt+arrows orbit, Ctrl+= / Ctrl+- zoom).
+    /** Unified keyboard + tap-pulse + joystick tick; replaces the old detached [applyKeys] + [applyJoystick]. */
+    private fun applyUnifiedInput(dtSeconds: Float) {
         val axes = worldInput.axes
-        if (kotlin.math.abs(axes.lookYaw) > 0.01f || kotlin.math.abs(axes.lookPitch) > 0.01f) {
-            camera.orbit(axes.lookYaw * 1.8f * dtSeconds, axes.lookPitch * 1.4f * dtSeconds)
+
+        // Keyboard camera orbit & zoom (Alt+Arrows, Ctrl+= / Ctrl+-) work in every mode.
+        if (axes.lookYaw != 0f || axes.lookPitch != 0f) {
+            camera.orbit(axes.lookYaw * 1.6f * dtSeconds, axes.lookPitch * 1.2f * dtSeconds, cameraMode)
         }
-        if (kotlin.math.abs(axes.zoomDelta) > 0.01f) {
-            val zoomFactor = if (axes.zoomDelta > 0f) 1f / (1f + 1.5f * dtSeconds) else 1f + 1.5f * dtSeconds
-            camera.zoomBy(zoomFactor)
+        if (axes.zoomDelta != 0f && !camera.mouselook) {
+            val zoomFactor = if (axes.zoomDelta > 0f) 1f - 0.9f * dtSeconds else 1f + 0.9f * dtSeconds
+            camera.zoomBy(zoomFactor.coerceIn(0.8f, 1.25f))
         }
 
-        // 3. Merge keyboard axes + active step pulses + optional touch joystick.
-        val step = stepPulses.snapshot()
-        val stick = if (joystickPanel.isVisible) joystickState else PcTouchJoystickState.NEUTRAL
-        val kbForward = when {
-            axes.moveForward > 0.01f -> 1
-            axes.moveForward < -0.01f -> -1
-            else -> 0
+        // In Flycam (FREE_PAN), WASD/arrows/E/C pan the camera freely without moving the avatar.
+        if (cameraMode == PcCameraMode.FREE_PAN) {
+            worldInput.drainMovementPulses()
+            val speed = (if (locomotionCoordinator.alwaysRun) 24f else 12f) * dtSeconds
+            val f = axes.moveForward * speed
+            val r = -axes.moveStrafe * speed + -axes.turnYaw * speed
+            val u = axes.moveUp * speed
+            if (f != 0f || r != 0f || u != 0f) {
+                camera.move(f, r, u)
+            }
+            return
         }
-        val kbStrafe = when {
-            axes.moveStrafe > 0.01f -> 1
-            axes.moveStrafe < -0.01f -> -1
-            else -> 0
+
+        locomotionCoordinator.drainPulses(worldInput.drainMovementPulses())
+        val activeJoystick = if (joystickPanel.isVisible) joystickState else PcTouchJoystickState.NEUTRAL
+        val merged = locomotionCoordinator.mergeInputs(axes, activeJoystick)
+        if (merged.turnOrbitPulseRad != 0f) {
+            camera.orbit(merged.turnOrbitPulseRad, 0f, cameraMode)
         }
-        val kbUp = when {
-            axes.moveUp > 0.01f -> 1
-            axes.moveUp < -0.01f -> -1
-            else -> 0
-        }
-        val forwardDir = when {
-            kbForward != 0 -> kbForward
-            step.forward != 0 -> step.forward
-            else -> stick.forwardDir
-        }
-        val strafeDir = when {
-            kbStrafe != 0 -> kbStrafe
-            step.strafe != 0 -> step.strafe
-            else -> stick.strafeDir
-        }
-        val upDir = if (kbUp != 0) kbUp else step.up
-        val turnRate = when {
-            kotlin.math.abs(axes.turnYaw) > 0.01f -> axes.turnYaw
-            step.turn != 0 -> step.turn.toFloat()
-            else -> stick.turnRate
-        }
-        lastMergedTurnRate = turnRate
-        val hasInput = forwardDir != 0 || strafeDir != 0 || upDir != 0 ||
-            kotlin.math.abs(turnRate) > 0.01f || stick.active
-        val mergedState = PcTouchJoystickState(
-            forwardDir = forwardDir,
-            strafeDir = strafeDir,
-            turnRate = turnRate,
-            runDetent = stick.runDetent || alwaysRun,
-            active = hasInput,
-        )
+        lastTurnDir = PcJoystickMovement.turnDir(merged.joystickState.turnRate)
         joystickSink.tick(
-            state = mergedState,
+            state = merged.joystickState,
             dtSeconds = dtSeconds,
             bodyYaw = session.bodyYawRadians,
-            onOrbitCamera = { deltaYaw -> camera.orbit(deltaYaw, 0f) },
+            onOrbitCamera = { deltaYaw ->
+                if (cameraMode.couplesAvatarHeading) {
+                    camera.orbit(deltaYaw, 0f, cameraMode)
+                }
+            },
             onDispatch = { dispatch -> dispatchMovement(dispatch) },
-            up = upDir,
-            fly = isFlying,
+            up = merged.upDir,
+            fly = merged.fly,
+            alwaysRun = merged.alwaysRun,
         )
+        if (cameraMode == PcCameraMode.ORBIT || cameraMode == PcCameraMode.MOUSELOOK) {
+            followAvatarTarget()
+        }
     }
 
     /**
@@ -902,10 +1309,16 @@ class View3DPanel(
     fun graphicsStatusLine(): String {
         val decision = renderer.lastVSyncDecision
         val profile = renderer.lastRenderResolutionProfile
-        if (decision == null || profile == null) return "V-Sync: — · render scale: — (no frame yet)"
+        val preload = texturePreloader.telemetry.value
+        val preloadSummary = if (preload.enabled) {
+            "predictive preloading: on (${preload.totalMipsQueued} queued, ${preload.totalMipsDecoded} decoded mips)"
+        } else {
+            "predictive preloading: off (${preload.totalMipsQueued} queued, ${preload.totalMipsDecoded} decoded mips)"
+        }
+        if (decision == null || profile == null) return "V-Sync: — · render scale: — (no frame yet) · $preloadSummary"
         val scale = "${(profile.maxScale * 100).toInt()}% max scale" +
             if (profile.enabled) " · dynamic resolution on (min ${(profile.minScale * 100).toInt()}%)" else " · dynamic resolution off"
-        return "V-Sync: ${decision.statusBadge} · $scale · predictive preloading: not built yet (0 mips)"
+        return "V-Sync: ${decision.statusBadge} · $scale · $preloadSummary"
     }
 
     /**
@@ -987,51 +1400,56 @@ class View3DPanel(
                     renderer.hudDisplay.selectedRootLocalId != null
                 val hudHit = e.button == MouseEvent.BUTTON1 &&
                     renderer.handleHudPress(session, e.x, e.y, canvas.width, canvas.height)
-                when (pointerRouter.press(e.button, hudHit, hudShown, e.isShiftDown, e.x, e.y)) {
+                val owner = pointerRouter.press(
+                    button = e.button,
+                    hudHit = hudHit,
+                    hudShown = hudShown,
+                    shiftDown = e.isShiftDown,
+                    x = e.x,
+                    y = e.y,
+                    altDown = e.isAltDown,
+                    ctrlDown = e.isControlDown,
+                )
+                when (owner) {
                     PcPointerOwner.HUD -> return
                     PcPointerOwner.NONE -> return
+                    PcPointerOwner.WORLD_ALT_ORBIT -> {
+                        lastX = e.x; lastY = e.y
+                        val hit = pickAtCanvasPoint(e.x.toFloat(), e.y.toFloat())
+                        if (hit != null) {
+                            camera.target = hit.hitPoint
+                            setPcCameraMode(PcCameraMode.FOCUS)
+                        }
+                    }
                     else -> { lastX = e.x; lastY = e.y }
                 }
             }
 
             override fun mouseReleased(e: MouseEvent) {
-                // Release the pointer capture (PcPointerRouter): the
-                // owner clears, so the next press re-decides from
-                // scratch. The S10 tap rule for this press is on
-                // `pointerRouter.lastReleaseWasTap` (a HUD-owned tap
-                // is a HUD touch attempt; a world tap is a pick — no
-                // picker exists yet to act on it, HudPicker stubbed).
                 pointerRouter.release()
                 lastX = e.x; lastY = e.y
+                if (pointerRouter.lastReleaseWasRightTap) {
+                    val hit = pickAtCanvasPoint(e.x.toFloat(), e.y.toFloat())
+                    if (hit != null) {
+                        showWorldObjectContextMenu(hit, e.x, e.y)
+                    }
+                }
             }
         })
         canvas.addMouseMotionListener(object : MouseAdapter() {
             override fun mouseDragged(e: MouseEvent) {
-                // A press with no owner starts no drag: keep the
-                // anchor fresh and do nothing.
                 val delta = pointerRouter.dragDelta(e.x, e.y)
                 if (delta == null) { lastX = e.x; lastY = e.y; return }
                 val (dx, dy) = delta
                 lastX = e.x; lastY = e.y
                 if (pointerRouter.owner == PcPointerOwner.HUD) {
-                    // HUD-shown drag pans the HUD, never the camera
-                    // (S9): offsets move by delta / (height/2),
-                    // clamped to ±1.5 view units (PcHudControls).
-                    // This invalidates the a11y node bounds (T11) —
-                    // nodes are recomputed live per call in the
-                    // bridge model, so no stale cache survives.
                     renderer.hudDisplay.offsetX =
                         PcHudControls.hudPanOffset(renderer.hudDisplay.offsetX, dx, canvas.height)
                     renderer.hudDisplay.offsetY =
                         PcHudControls.hudPanOffset(renderer.hudDisplay.offsetY, dy, canvas.height)
                     return
                 }
-                if (pointerRouter.isPan) {
-                    val scale = camera.distance * 0.0016f
-                    camera.move(dy * scale, -dx * scale, 0f)
-                } else {
-                    camera.orbit(dx * 0.005f, dy * 0.005f)
-                }
+                applyCameraDrag(dx, dy, forcePan = pointerRouter.isPan)
             }
         })
         canvas.addMouseWheelListener { e: MouseWheelEvent ->
@@ -1072,13 +1490,10 @@ class View3DPanel(
             }
 
             override fun focusLost(e: FocusEvent) {
-                // Losing viewport focus clears held keys and step pulses at once
-                // and emits a NEUTRAL movement dispatch so movement never sticks.
                 worldInput.viewportFocused = false
                 pressedKeys.clear()
-                stepPulses.cancelAll()
-                lastMergedTurnRate = 0f
-                joystickSink.release(onDispatch = { dispatch -> dispatchMovement(dispatch) }, fly = isFlying)
+                locomotionCoordinator.cancelAll()
+                joystickSink.release(locomotionCoordinator.isFlying) { dispatch -> dispatchMovement(dispatch) }
             }
         })
     }
@@ -1099,7 +1514,8 @@ class View3DPanel(
                 last = now
                 if (canvas.isDisplayable && canvas.isShowing) {
                     if (!centredOnAvatar) centreOnAvatar()
-                    applyWorldMovement(dt)
+                    applyUnifiedInput(dt)
+                    tickPredictivePreloader(now)
                     try {
                         canvas.render()
                         glSurfaceCreated = true
@@ -1114,9 +1530,18 @@ class View3DPanel(
                         frames = 0
                         fpsStamp = now
                         val stats = rendererError ?: renderer.lastStats
+                        val preloadTelemetry = texturePreloader.telemetry.value
+                        val overlay = resolvePcRenderStatsOverlay(perfMonitorVisible, showRenderStats)
                         updateLodDebugLabel()
                         SwingUtilities.invokeLater {
                             statusLabel.text = if (stats.isEmpty()) "3D view" else "$stats — $fps fps"
+                            val showStrip = overlay == PcRenderStatsOverlay.COMPACT_STRIP
+                            renderStatsStripLabel.isVisible = showStrip
+                            if (showStrip) {
+                                val statsPart = if (stats.isEmpty()) "—" else stats
+                                renderStatsStripLabel.text =
+                                    "STATS · $fps fps · $statsPart · mips q:${preloadTelemetry.totalMipsQueued}/d:${preloadTelemetry.totalMipsDecoded}"
+                            }
                             // Mirror cycle 347, W7: the Cam cluster's
                             // HUD-scale row follows the worn HUD (it
                             // hides when no HUD is worn) and its label
@@ -1159,13 +1584,10 @@ class View3DPanel(
     fun stop() {
         running = false
         worldInput.worldActive = false
-        stepPulses.cancelAll()
-        lastMergedTurnRate = 0f
-        // Mirror cycle 338: a joystick or keyboard movement held across logout
-        // releases with one NEUTRAL dispatch, never a stuck walk.
+        locomotionCoordinator.cancelAll()
         joystickPanel.release()
         joystickState = PcTouchJoystickState.NEUTRAL
-        joystickSink.release(onDispatch = { dispatch -> dispatchMovement(dispatch) }, fly = false)
+        joystickSink.release(locomotionCoordinator.isFlying) { dispatch -> dispatchMovement(dispatch) }
         val thread = renderThread
         renderThread = null
         if (thread != null) {

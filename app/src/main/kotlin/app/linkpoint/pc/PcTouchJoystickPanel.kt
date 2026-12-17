@@ -4,6 +4,7 @@ import java.awt.Color
 import java.awt.Dimension
 import java.awt.Graphics
 import java.awt.Graphics2D
+import java.awt.GridLayout
 import java.awt.RenderingHints
 import java.awt.event.FocusAdapter
 import java.awt.event.FocusEvent
@@ -11,6 +12,7 @@ import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import javax.swing.JLabel
 import javax.swing.JPanel
 
 /**
@@ -53,14 +55,66 @@ class PcTouchJoystickPanel(
     private var pressed: Boolean = false
     private val heldArrowKeys = HashSet<Int>()
     private var shiftHeld: Boolean = false
+    private val liveRegion = PcLiveRegion(this, preserveName = true)
 
-    /** The palette the rings/knob draw from — read once at build, not per repaint (a file read per frame would be a drag-path disk hit). */
-    private var palette: PcPaletteDef? =
-        runCatching { PcPalettes.byKey(AppConfig.load().paletteKey) }.getOrNull()
+    /**
+     * Compact single-click directional pad (WCAG 2.2 SC 2.5.7 / G219) routed
+     * through [stepDirection] (`emitState`) and [release], kept as a sibling
+     * component so this panel preserves its exact 136x136 thumbstick geometry.
+     */
+    val directionalPad: JPanel = JPanel(GridLayout(3, 3, 2, 2)).apply {
+        isOpaque = false
+        getAccessibleContext().accessibleName = "Virtual movement directional pad"
+        getAccessibleContext().accessibleDescription =
+            "Single-click buttons to move forward, backward, left, right, or stop without dragging."
+        add(JLabel())
+        add(
+            PcAccessibleControls.accessibleActionButton(
+                text = "Up",
+                accessibleName = "Move forward",
+                accessibleDescription = "Move avatar forward",
+                compact = true,
+            ) { stepDirection(0, -1) },
+        )
+        add(JLabel())
+        add(
+            PcAccessibleControls.accessibleActionButton(
+                text = "Left",
+                accessibleName = "Move left",
+                accessibleDescription = "Turn or strafe avatar left",
+                compact = true,
+            ) { stepDirection(-1, 0) },
+        )
+        add(
+            PcAccessibleControls.accessibleActionButton(
+                text = "Stop",
+                accessibleName = "Stop movement",
+                accessibleDescription = "Return movement joystick to neutral",
+                compact = true,
+            ) { release() },
+        )
+        add(
+            PcAccessibleControls.accessibleActionButton(
+                text = "Right",
+                accessibleName = "Move right",
+                accessibleDescription = "Turn or strafe avatar right",
+                compact = true,
+            ) { stepDirection(1, 0) },
+        )
+        add(JLabel())
+        add(
+            PcAccessibleControls.accessibleActionButton(
+                text = "Down",
+                accessibleName = "Move backward",
+                accessibleDescription = "Move avatar backward",
+                compact = true,
+            ) { stepDirection(0, 1) },
+        )
+        add(JLabel())
+    }
 
-    /** Re-read the stored palette (called when movement settings are applied — a palette change re-themes the pad). */
+    /** Re-paint with the current cached [PcTheme.uiPalette] (no disk I/O). */
     fun refreshPalette() {
-        palette = runCatching { PcPalettes.byKey(AppConfig.load().paletteKey) }.getOrNull()
         repaint()
     }
 
@@ -71,11 +125,25 @@ class PcTouchJoystickPanel(
         isOpaque = false
         isFocusable = true
         getAccessibleContext().accessibleName = "Virtual movement joystick"
+        getAccessibleContext().accessibleDescription =
+            "Use arrow keys (+ Shift to run) or the directional pad buttons to move, Escape or Stop to halt, or drag with the mouse."
         toolTipText = if (horizontalMode == PcJoystickHorizontalMode.TURN) {
-            "Virtual movement joystick: drag or use arrow keys (+ Shift to run) to walk, run, and turn"
+            "Virtual movement joystick: drag, use arrow keys (+ Shift to run), or click directional buttons to walk, run, and turn"
         } else {
-            "Virtual movement joystick: drag or use arrow keys (+ Shift to run) to walk, run, and strafe"
+            "Virtual movement joystick: drag, use arrow keys (+ Shift to run), or click directional buttons to walk, run, and strafe"
         }
+        PcAccessibleControls.bindDirectionalPan(
+            component = this,
+            actionPrefix = "touch-joystick",
+            onStep = { dx, dy -> stepDirection(dx, dy) },
+            onHome = { release() },
+            onStop = { release() },
+        )
+        addFocusListener(object : FocusAdapter() {
+            override fun focusLost(e: FocusEvent) {
+                release()
+            }
+        })
         val mouse = object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
                 requestFocusInWindow()
@@ -195,6 +263,33 @@ class PcTouchJoystickPanel(
         )
     }
 
+    /**
+     * Single-click / keyboard directional step routed through [PcVirtualJoystickMath.resolve]
+     * and [emitState] without requiring pointer dragging (WCAG 2.2 SC 2.5.7 / G219).
+     */
+    fun stepDirection(dx: Int, dy: Int) {
+        val maxRadiusPx = diameterPx * MAX_RADIUS_FRACTION
+        val (resolved, norm) = PcVirtualJoystickMath.resolve(
+            dxPx = dx * maxRadiusPx * 0.7f,
+            dyPx = dy * maxRadiusPx * 0.7f,
+            maxRadiusPx = maxRadiusPx,
+            horizontalMode = horizontalMode,
+        )
+        pressed = resolved.active
+        knobNormX = norm.first
+        knobNormY = norm.second
+        emitState(resolved)
+        repaint()
+        val label = when {
+            dy < 0 -> "Moving forward"
+            dy > 0 -> "Moving backward"
+            dx < 0 -> if (horizontalMode == PcJoystickHorizontalMode.TURN) "Turning left" else "Strafing left"
+            dx > 0 -> if (horizontalMode == PcJoystickHorizontalMode.TURN) "Turning right" else "Strafing right"
+            else -> "Neutral"
+        }
+        liveRegion.announce(label, assertive = false)
+    }
+
     private fun emitForPosition(xPx: Float, yPx: Float) {
         val (resolved, norm) = stateForPointer(xPx, yPx)
         knobNormX = norm.first
@@ -218,6 +313,7 @@ class PcTouchJoystickPanel(
         knobNormY = 0f
         emitState(PcTouchJoystickState.NEUTRAL)
         repaint()
+        liveRegion.announce("Stopped — neutral", assertive = false)
     }
 
     override fun removeNotify() {
@@ -231,13 +327,6 @@ class PcTouchJoystickPanel(
         super.paintComponent(g)
         val g2 = g as Graphics2D
         g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-        val palette = palette
-        val surface = palette?.let { runCatching { it.color("surface") }.getOrNull() } ?: background
-        val primary = palette?.let { runCatching { it.color("primary") }.getOrNull() } ?: Color(0x2E, 0x7D, 0x32)
-        val tertiary = palette?.let { runCatching { it.color("tertiary") }.getOrNull() } ?: primary
-        val outline = palette?.let { runCatching { it.color("outline") }.getOrNull() } ?: foreground
-        val onSurfaceVariant = palette?.let { runCatching { it.color("onSurfaceVariant") }.getOrNull() } ?: foreground
-        val knobFill = palette?.let { runCatching { it.color("surfaceContainerHigh") }.getOrNull() } ?: surface
 
         val cx = width / 2f
         val cy = height / 2f
@@ -245,41 +334,32 @@ class PcTouchJoystickPanel(
         val runRingRadius = outerRadius * PcVirtualJoystickMath.DEFAULT_RUN_THRESHOLD
         val maxRadiusPx = diameterPx * MAX_RADIUS_FRACTION
         val isRun = state.runDetent
+        val jc = resolveColors(PcTheme.uiPalette(), pressed = pressed, isRun = isRun)
 
         // Translucent themed base ring.
-        g2.color = Color(surface.red, surface.green, surface.blue, if (pressed) 184 else 143)
+        g2.color = jc.padFill
         g2.fillOval(
             (cx - outerRadius).toInt(), (cy - outerRadius).toInt(),
             (outerRadius * 2).toInt(), (outerRadius * 2).toInt(),
         )
-        // Outer border: run detent highlights in tertiary, press or focus in primary.
-        val activeInput = pressed || heldArrowKeys.isNotEmpty()
-        g2.color = when {
-            isRun -> tertiary
-            activeInput || hasFocus() -> primary
-            else -> Color(outline.red, outline.green, outline.blue, 217)
-        }
+        // Outer border: run detent highlights in accent (sec2), press/focus in primary (pri), idle in outvChrome.
+        g2.color = jc.outerBorder
         g2.stroke = java.awt.BasicStroke(if (isRun || hasFocus()) 4f else 3f)
         g2.drawOval(
             (cx - outerRadius).toInt(), (cy - outerRadius).toInt(),
             (outerRadius * 2).toInt(), (outerRadius * 2).toInt(),
         )
-        // Inner run-threshold guide ring.
-        g2.color = Color(
-            (if (isRun) tertiary else onSurfaceVariant).red,
-            (if (isRun) tertiary else onSurfaceVariant).green,
-            (if (isRun) tertiary else onSurfaceVariant).blue,
-            if (isRun) 115 else 46,
-        )
+        // Inner run-threshold guide ring (>= 3.0:1 composited contrast over pad).
+        g2.color = jc.runRing
         g2.stroke = java.awt.BasicStroke(2f)
         g2.drawOval(
             (cx - runRingRadius).toInt(), (cy - runRingRadius).toInt(),
             (runRingRadius * 2).toInt(), (runRingRadius * 2).toInt(),
         )
-        // Crosshair direction ticks.
+        // Crosshair direction ticks (>= 3.0:1 composited contrast over pad).
         val tickInner = outerRadius * 0.72f
         val tickOuter = outerRadius * 0.88f
-        g2.color = Color(onSurfaceVariant.red, onSurfaceVariant.green, onSurfaceVariant.blue, 107)
+        g2.color = jc.ticks
         g2.stroke = java.awt.BasicStroke(3f)
         g2.drawLine(cx.toInt(), (cy - tickInner).toInt(), cx.toInt(), (cy - tickOuter).toInt())
         g2.drawLine(cx.toInt(), (cy + tickInner).toInt(), cx.toInt(), (cy + tickOuter).toInt())
@@ -289,26 +369,28 @@ class PcTouchJoystickPanel(
         val knobCenterX = cx + knobNormX * maxRadiusPx
         val knobCenterY = cy - knobNormY * maxRadiusPx
         val knobRadius = outerRadius * KNOB_RADIUS_FRACTION
-        g2.color = when {
-            isRun -> tertiary
-            pressed -> primary
-            else -> knobFill
-        }
+        g2.color = jc.knobFill
         g2.fillOval(
             (knobCenterX - knobRadius).toInt(), (knobCenterY - knobRadius).toInt(),
             (knobRadius * 2).toInt(), (knobRadius * 2).toInt(),
         )
-        g2.color = when {
-            isRun -> tertiary
-            pressed -> primary
-            else -> outline
-        }
+        g2.color = jc.knobBorder
         g2.stroke = java.awt.BasicStroke(3f)
         g2.drawOval(
             (knobCenterX - knobRadius).toInt(), (knobCenterY - knobRadius).toInt(),
             (knobRadius * 2).toInt(), (knobRadius * 2).toInt(),
         )
     }
+
+    /** Contrast-enforced paint colors for one joystick state (shared by [paintComponent] and `SelfTest`). */
+    data class JoystickColors(
+        val padFill: Color,
+        val outerBorder: Color,
+        val runRing: Color,
+        val ticks: Color,
+        val knobFill: Color,
+        val knobBorder: Color,
+    )
 
     companion object {
         /** Android's 136dp diameter (Windows dp ≈ px at 96 DPI). */
@@ -322,5 +404,65 @@ class PcTouchJoystickPanel(
 
         /** Knob radius = outer radius * 0.40 (Android's Canvas). */
         const val KNOB_RADIUS_FRACTION = 0.40f
+
+        /**
+         * Resolve all joystick paint colors from a typed [PcUiPalette] with WCAG AA
+         * non-text contrast (>= 3.0:1, G207) enforced on every ring, tick, and knob stroke.
+         */
+        fun resolveColors(ui: PcUiPalette, pressed: Boolean, isRun: Boolean): JoystickColors {
+            val padFill = Color(ui.surf.red, ui.surf.green, ui.surf.blue, if (pressed) 184 else 143)
+            val padOnBg = PcOverlayContrast.compositeOver(padFill, ui.bg)
+            val padOnSurf = PcOverlayContrast.compositeOver(padFill, ui.surf)
+
+            val rawOuter = when {
+                isRun -> ui.sec2
+                pressed -> ui.pri
+                else -> Color(ui.outvChrome.red, ui.outvChrome.green, ui.outvChrome.blue, 217)
+            }
+            val outerBorder = PcOverlayContrast.ensureCompositedContrastAgainstBoth(
+                rawOuter, ui.bg, ui.surf, PcColorContrast.WCAG_AA_CHROME,
+            )
+
+            val runRingBase = if (isRun) ui.sec2 else ui.ink2
+            val rawRunRing = Color(runRingBase.red, runRingBase.green, runRingBase.blue, if (isRun) 115 else 46)
+            val runRing = PcOverlayContrast.ensureCompositedContrastAgainstBoth(
+                rawRunRing, padOnBg, padOnSurf, PcColorContrast.WCAG_AA_CHROME,
+            )
+
+            val rawTicks = Color(ui.ink2.red, ui.ink2.green, ui.ink2.blue, 107)
+            val ticks = PcOverlayContrast.ensureCompositedContrastAgainstBoth(
+                rawTicks, padOnBg, padOnSurf, PcColorContrast.WCAG_AA_CHROME,
+            )
+
+            val rawKnobFill = when {
+                isRun -> ui.sec2
+                pressed -> ui.pri
+                else -> ui.surf2
+            }
+            val knobFill = if (pressed || isRun) {
+                PcOverlayContrast.ensureCompositedContrastAgainstBoth(
+                    rawKnobFill, padOnBg, padOnSurf, PcColorContrast.WCAG_AA_CHROME,
+                )
+            } else {
+                rawKnobFill
+            }
+            val rawKnobBorder = when {
+                isRun -> ui.sec2
+                pressed -> ui.pri
+                else -> ui.outvChrome
+            }
+            val knobBorder = PcOverlayContrast.ensureCompositedContrastAgainstBoth(
+                rawKnobBorder, padOnBg, padOnSurf, PcColorContrast.WCAG_AA_CHROME,
+            )
+
+            return JoystickColors(
+                padFill = padFill,
+                outerBorder = outerBorder,
+                runRing = runRing,
+                ticks = ticks,
+                knobFill = knobFill,
+                knobBorder = knobBorder,
+            )
+        }
     }
 }

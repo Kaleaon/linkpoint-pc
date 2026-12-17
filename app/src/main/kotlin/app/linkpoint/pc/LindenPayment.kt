@@ -8,15 +8,12 @@ import java.awt.CardLayout
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.GridLayout
-import java.awt.event.ActionEvent
-import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
-import javax.swing.AbstractAction
 import javax.swing.BorderFactory
 import javax.swing.BoxLayout
 import javax.swing.ButtonGroup
@@ -31,7 +28,6 @@ import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JTextField
 import javax.swing.JToggleButton
-import javax.swing.KeyStroke
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
 import javax.swing.DefaultListModel
@@ -701,7 +697,7 @@ class LindenPaymentDialog(
     private val recipientLabel = JLabel()
     private val ownerLabel = JLabel()
     private val balanceLabel = JLabel()
-    private val statusLine = JLabel(" ")
+    private val statusLine = PcAccessibleControls.accessibleErrorBanner(" ")
     private val customField = JTextField(12)
     private val noteField = JTextField(20)
 
@@ -958,6 +954,8 @@ class LindenPaymentDialog(
         if (issue != null) {
             statusLine.text = issue
             body.add(statusLine)
+        } else {
+            statusLine.text = " "
         }
         if (draft.validation is PcPaymentValidationResult.InsufficientBalance) {
             val buyRow = JPanel(FlowLayout(FlowLayout.LEFT, 0, 4))
@@ -1012,6 +1010,8 @@ class LindenPaymentDialog(
         if (issue != null) {
             statusLine.text = issue
             body.add(statusLine)
+        } else {
+            statusLine.text = " "
         }
         if (draft.validation is PcPaymentValidationResult.InsufficientBalance) {
             val buyRow = JPanel(FlowLayout(FlowLayout.LEFT, 0, 4))
@@ -1127,7 +1127,7 @@ class BalanceAndPaymentsDialog(
         val lists = JPanel(GridLayout(2, 1))
         val sentList = JList(sentModel)
         sentList.selectionMode = ListSelectionModel.SINGLE_SELECTION
-        fun paySelectedAgain() {
+        fun paySelectedNotice() {
             val notice = sentNotices.getOrNull(sentList.selectedIndex) ?: return
             val id = notice.targetId ?: return
             dispose()
@@ -1136,9 +1136,13 @@ class BalanceAndPaymentsDialog(
                 else PcPaymentTarget.InWorldObject(id, notice.targetName, ownerId = null),
             )
         }
-        val payAgainButton = JButton("Pay again").apply {
+        val payAgainButton = PcAccessibleControls.accessibleActionButton(
+            text = "Pay again",
+            accessibleDescription = "Open the payment dialog for the selected recipient",
+        ) {
+            paySelectedNotice()
+        }.apply {
             isEnabled = false
-            addActionListener { paySelectedAgain() }
         }
         sentList.addListSelectionListener { e ->
             if (!e.valueIsAdjusting) {
@@ -1148,15 +1152,20 @@ class BalanceAndPaymentsDialog(
         sentList.addMouseListener(object : MouseAdapter() {
             override fun mouseClicked(e: MouseEvent) {
                 if (e.clickCount != 2) return
-                paySelectedAgain()
+                paySelectedNotice()
             }
         })
-        sentList.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "payment-pay-again")
-        sentList.actionMap.put("payment-pay-again", object : AbstractAction() {
-            override fun actionPerformed(e: ActionEvent) = paySelectedAgain()
-        })
+        PcAccessibleControls.bindListActivation(
+            list = sentList,
+            actionKey = "payment-sent-pay-again",
+        ) {
+            paySelectedNotice()
+        }
         val sentPane = JPanel(BorderLayout())
-        sentPane.add(JLabel("Payments sent this session (double-click or press Enter to pay again):"), BorderLayout.NORTH)
+        val sentHeader = JPanel(BorderLayout())
+        sentHeader.add(JLabel("Payments sent this session (Enter, Pay again, or double-click):"), BorderLayout.WEST)
+        sentHeader.add(payAgainButton, BorderLayout.EAST)
+        sentPane.add(sentHeader, BorderLayout.NORTH)
         sentPane.add(JScrollPane(sentList), BorderLayout.CENTER)
         lists.add(sentPane)
 
@@ -1186,7 +1195,6 @@ class BalanceAndPaymentsDialog(
         val close = JButton("Close")
         close.addActionListener { dispose() }
         val bottom = JPanel(FlowLayout(FlowLayout.RIGHT))
-        bottom.add(payAgainButton)
         bottom.add(close)
         root.add(bottom, BorderLayout.SOUTH)
         contentPane.add(root)

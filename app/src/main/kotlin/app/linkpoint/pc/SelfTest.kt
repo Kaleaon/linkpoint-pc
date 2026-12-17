@@ -191,6 +191,7 @@ import app.linkpoint.core.i18n.StringsTable
 import app.linkpoint.core.voice.TrustRank
 import app.linkpoint.core.voice.VoiceModeration
 import app.linkpoint.core.voice.VoiceProcessingSettings
+import java.awt.BorderLayout
 import java.awt.GraphicsEnvironment
 import java.awt.event.KeyEvent
 import java.io.File
@@ -200,7 +201,9 @@ import javax.swing.JDialog
 import javax.swing.JLabel
 import javax.swing.JLayeredPane
 import javax.swing.JPanel
+import javax.swing.JScrollPane
 import javax.swing.JTabbedPane
+import javax.swing.ScrollPaneConstants
 import app.linkpoint.base.Uuid
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -2053,7 +2056,7 @@ object SelfTest {
         // controls mount in Main.kt when a live session consumer exists.
         run {
             check("teleport-panel: phase labels cover all seven trunk phases, no invented phase",
-                PcTeleportPhase.values().all { TeleportPanel.phaseLabel(it).isNotBlank() } &&
+                PcTeleportPhase.entries.all { TeleportPanel.phaseLabel(it).isNotBlank() } &&
                     TeleportPanel.phaseLabel(PcTeleportPhase.INITIATING) == "Initiating…" &&
                     TeleportPanel.phaseLabel(PcTeleportPhase.CONTACTING) == "Contacting region…" &&
                     TeleportPanel.phaseLabel(PcTeleportPhase.PREPARING) == "Preparing transfer…" &&
@@ -2476,6 +2479,10 @@ object SelfTest {
         // vectors. Same 64 KB reason for a separate function.
         runMirrorCycle84CrashPopupChecks()
 
+        // Disconnect alert gating, duplicate disconnect suppression,
+        // and crash-dialog Upload button endpoint gating.
+        runDisconnectAndCrashUploadGatingChecks()
+
         // Group-owned payment owner resolution (mirror cycle 86, PR #18) —
         // "Group-owned" / "<Name> (Group)" owner labels, zero-UUID owner
         // drop, group id on the pay target. Same 64 KB reason for a
@@ -2488,6 +2495,8 @@ object SelfTest {
         // formatting + coalescing. Same 64 KB reason for a separate
         // function.
         runMirrorCycle90A11yChecks()
+        runAccessibleStatusAndChatAnnouncerChecks()
+        runAccessibleKeyboardSinglePointerChecks()
 
         // Reflections cubemap bind for prim water (mirror cycle 91,
         // Android 0985e441) — the pure resolver (7 trunk vectors) + the
@@ -2540,9 +2549,11 @@ object SelfTest {
         runO7ZenPersistenceChecks()
         runPass2Checks()
         runO6Pass2Checks()
+        runAppDataMigrationChecks()
         runO3LoginScreenChecks()
         runModernizationChecks()
         runO4NewPanelsChecks()
+        runSessionShellChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
@@ -4577,6 +4588,126 @@ object SelfTest {
             )
             check("slurl c74: SLurl destination label is Region (x, y, z)", TeleportPanel.slurlDestinationLabel(sl) == "Welcome Hub (100, 200, 35)")
         }
+        fun runChatComposerAndSlurlLinkChecks() {
+            // ---- LocalChatComposer: channel parsing, macro precedence, range dispatch ----
+            check(
+                "chat-composer: blank input is ignored",
+                LocalChatComposer.parse("") == LocalChatDispatch.Ignore &&
+                    LocalChatComposer.parse("   \t  ") == LocalChatDispatch.Ignore,
+            )
+            check(
+                "chat-composer: positive channel /12 open strips prefix and routes to DirectChat",
+                LocalChatComposer.parse("/12 open") ==
+                    LocalChatDispatch.DirectChat(channel = 12, text = "open", range = LocalChatRange.SAY),
+            )
+            check(
+                "chat-composer: negative channel /-5 ping strips prefix and routes to DirectChat",
+                LocalChatComposer.parse("/-5 ping") ==
+                    LocalChatDispatch.DirectChat(channel = -5, text = "ping", range = LocalChatRange.SAY),
+            )
+            check(
+                "chat-composer: explicit /0 hello routes to DirectChat on channel 0",
+                LocalChatComposer.parse("/0 hello") ==
+                    LocalChatDispatch.DirectChat(channel = 0, text = "hello", range = LocalChatRange.SAY),
+            )
+            check(
+                "chat-composer: bare /42 or /-99 without body is ignored (never echoed on channel 0)",
+                LocalChatComposer.parse("/42") == LocalChatDispatch.Ignore &&
+                    LocalChatComposer.parse("/-99   ") == LocalChatDispatch.Ignore,
+            )
+            check(
+                "chat-composer: /lua macro takes precedence over channel and range",
+                LocalChatComposer.parse("/lua say('hi')", LocalChatRange.SHOUT) ==
+                    LocalChatDispatch.Macro("/lua say('hi')") &&
+                    LocalChatComposer.parse("/12 run", LocalChatRange.WHISPER, macroPrefix = "/12") ==
+                    LocalChatDispatch.Macro("/12 run"),
+            )
+            check(
+                "chat-composer: plain channel-0 Say routes through PlainSay for U-65 CmdLine",
+                LocalChatComposer.parse("dd 256", LocalChatRange.SAY) == LocalChatDispatch.PlainSay("dd 256") &&
+                    LocalChatComposer.parse("/me waves", LocalChatRange.SAY) == LocalChatDispatch.PlainSay("/me waves") &&
+                    LocalChatComposer.parse("/-hello", LocalChatRange.SAY) == LocalChatDispatch.PlainSay("/-hello"),
+            )
+            check(
+                "chat-composer: Whisper and Shout ranges route through DirectChat with chatType 0 and 2",
+                LocalChatComposer.parse("psst", LocalChatRange.WHISPER) ==
+                    LocalChatDispatch.DirectChat(channel = 0, text = "psst", range = LocalChatRange.WHISPER) &&
+                    LocalChatRange.WHISPER.chatType == 0 &&
+                    LocalChatComposer.parse("hey!", LocalChatRange.SHOUT) ==
+                    LocalChatDispatch.DirectChat(channel = 0, text = "hey!", range = LocalChatRange.SHOUT) &&
+                    LocalChatRange.SHOUT.chatType == 2,
+            )
+            check(
+                "chat-composer: channel + non-Say range preserves both channel and chatType",
+                LocalChatComposer.parse("/42 dance", LocalChatRange.SHOUT) ==
+                    LocalChatDispatch.DirectChat(channel = 42, text = "dance", range = LocalChatRange.SHOUT),
+            )
+            check(
+                "chat-composer: overflowing integer channel falls back safely to plain text",
+                LocalChatComposer.parse("/99999999999999999999 hi") ==
+                    LocalChatDispatch.PlainSay("/99999999999999999999 hi"),
+            )
+
+            // ---- ChatLinkController: SLurl span extraction, punctuation trimming, strict validation ----
+            val multiLine = "Meet at secondlife://Ahern/128/128/30, or (https://maps.secondlife.com/secondlife/Bay%20City%20-%20Morton/64/32/25)!"
+            val multiSpans = ChatLinkController.extractSlurlSpans(multiLine)
+            check(
+                "chat-links: extracts multiple SLurl spans with trailing punctuation trimmed",
+                multiSpans.size == 2 &&
+                    multiSpans[0].rawUrl == "secondlife://Ahern/128/128/30" &&
+                    multiSpans[0].destination == PcSlurlDestination("Ahern", 128, 128, 30) &&
+                    multiLine.substring(multiSpans[0].start, multiSpans[0].endExclusive) == multiSpans[0].rawUrl &&
+                    multiSpans[1].rawUrl == "https://maps.secondlife.com/secondlife/Bay%20City%20-%20Morton/64/32/25" &&
+                    multiSpans[1].destination == PcSlurlDestination("Bay City - Morton", 64, 32, 25) &&
+                    multiLine.substring(multiSpans[1].start, multiSpans[1].endExclusive) == multiSpans[1].rawUrl,
+            )
+            val schemeLine = "Schemes: <sl://Welcome%20Hub/10/20/30>; [hop://grid.osgrid.org:8002/Wright%20Plaza/128/128/24]. 'http://slurl.com/secondlife/Ahern/1/2/3'?"
+            val schemeSpans = ChatLinkController.extractSlurlSpans(schemeLine)
+            check(
+                "chat-links: supports sl://, hop://, and slurl.com with angle/square brackets and quotes trimmed",
+                schemeSpans.size == 3 &&
+                    schemeSpans[0].rawUrl == "sl://Welcome%20Hub/10/20/30" &&
+                    schemeSpans[1].rawUrl == "hop://grid.osgrid.org:8002/Wright%20Plaza/128/128/24" &&
+                    schemeSpans[1].destination.gridHost == "grid.osgrid.org:8002" &&
+                    schemeSpans[2].rawUrl == "http://slurl.com/secondlife/Ahern/1/2/3",
+            )
+            val rejectedLine = "Ignore https://example.com/secondlife/Ahern/128/128/30 and Ahern/128/128/30 and secondlife:///app/agent/1234/about and secondlife:///app/group/5678/about and secondlife://Ahern/notacoord"
+            check(
+                "chat-links: rejects non-SLurl URLs, plain region names, /app/agent/, /app/group/, and malformed SLurls",
+                ChatLinkController.extractSlurlSpans(rejectedLine).isEmpty(),
+            )
+            val hopMinimap = ChatLinkController.toMinimapSlurl(schemeSpans[1].destination)
+            val parsedWaypoint = parseSlurlTarget(hopMinimap)
+            check(
+                "chat-links: toMinimapSlurl round-trips through Minimap parseSlurlTarget",
+                hopMinimap == "secondlife://Wright%20Plaza/128/128/24" &&
+                    parsedWaypoint == SlurlTarget("Wright Plaza", 128f, 128f, 24f),
+            )
+
+            // ---- StyledDocument rendering preserves mention/base attributes and splitChatLine ----
+            val doc = javax.swing.text.DefaultStyledDocument()
+            val baseAttrs = javax.swing.text.SimpleAttributeSet().apply {
+                javax.swing.text.StyleConstants.setBold(this, true)
+            }
+            val chatLine = "[12:00:00] Alice: @Tester meet at secondlife://Ahern/10/20/30."
+            val parts = AccessibilityCues.splitChatLine(chatLine)!!
+            doc.insertString(doc.length, parts.timestamp, baseAttrs)
+            doc.insertString(doc.length, parts.name, baseAttrs)
+            ChatLinkController.appendLineWithLinks(doc, parts.body, baseAttrs)
+            val fullText = doc.getText(0, doc.length)
+            val linkStart = fullText.indexOf("secondlife://Ahern/10/20/30")
+            val linkElemAttrs = doc.getCharacterElement(linkStart).attributes
+            val trailingDotAttrs = doc.getCharacterElement(linkStart + "secondlife://Ahern/10/20/30".length).attributes
+            val attachedLink = linkElemAttrs.getAttribute(ChatLinkController.SLURL_LINK_ATTR) as? ChatSlurlLink
+            check(
+                "chat-links: StyledDocument attaches link metadata + underline, preserves bold mention attr, and leaves trailing punctuation plain",
+                fullText == "$chatLine\n" &&
+                    attachedLink?.destination == PcSlurlDestination("Ahern", 10, 20, 30) &&
+                    javax.swing.text.StyleConstants.isUnderline(linkElemAttrs) &&
+                    javax.swing.text.StyleConstants.isBold(linkElemAttrs) &&
+                    trailingDotAttrs.getAttribute(ChatLinkController.SLURL_LINK_ATTR) == null,
+            )
+        }
         fun runMirrorCycle77PaymentChecks() {
             // ---- Confirmed L$ payment modal vs the Android landing (remote main a5a82c21, Merge PR #3) ----
             // Wire numbers (message_template.msg): RequestPayPrice Low 161,
@@ -6115,32 +6246,31 @@ object SelfTest {
             check("appearance c350: live card — LCARS border coerces 0 to 1.0; light palette (aero) reads Daylight",
                 PcAppearancePicker.liveDesignPreviewCard(PcLayoutPacks.LCARS, PcPalettes.byKey("ink"), colors350, false).border.widthPx == 1f &&
                     PcAppearancePicker.liveDesignPreviewCard(PcLayoutPacks.POLISHED, PcPalettes.byKey("aero"), colors350, false).statusBadgeText == "Daylight")
-            // Featured combos: the eleven Android entries, verbatim, in order
-            // (Android list order at fe51689d, minus metro_zune_hd — its
-            // palette is not in this tree; 853f4c00 reordered the 6 a60b1d1c
-            // combos, liquid_glass_light first).
-            check("appearance c350: FEATURED_COMBOS — 11 entries, ids/labels/layoutKeys/paletteKeys verbatim in Android order",
+            // Featured combos: all 12 Android entries, verbatim, in order
+            // (including restored metro_zune_hd at index 3).
+            check("appearance c350: FEATURED_COMBOS — 12 entries, ids/labels/layoutKeys/paletteKeys verbatim in Android order",
                 PcAppearancePicker.FEATURED_COMBOS.map { it.id } == listOf(
-                    "liquid_glass_light", "pipboy_3000", "mojave_amber",
+                    "liquid_glass_light", "pipboy_3000", "mojave_amber", "metro_zune_hd",
                     "winamp_classic_combo", "win95_desktop", "frutiger_aero_glass",
                     "psp_xmb_wave", "mac_aqua_gel", "stargate_atlantis",
                     "m3_expressive_dark", "lcars_tng",
                 ) &&
                     PcAppearancePicker.FEATURED_COMBOS.map { it.label } == listOf(
-                        "Liquid Glass", "Pip-Boy 3000", "Mojave Amber",
+                        "Liquid Glass", "Pip-Boy 3000", "Mojave Amber", "Zune Metro",
                         "Winamp 2.x", "Windows 95", "Frutiger Aero", "PSP XMB", "Mac OS Aqua",
                         "Stargate Atlantis", "M3 Expressive", "LCARS TNG",
                     ) &&
                     PcAppearancePicker.FEATURED_COMBOS.map { it.layoutKey } == listOf(
-                        "liquid_glass", "pipboy", "pipboy",
+                        "liquid_glass", "pipboy", "pipboy", "metro",
                         "winamp", "win95", "frutiger_aero", "psp_xmb", "mac_aqua",
                         "stargate", "m3_expressive", "lcars",
                     ) &&
                     PcAppearancePicker.FEATURED_COMBOS.map { it.paletteKey } == listOf(
-                        "liquid_glass", "pipboy_green", "pipboy_amber",
+                        "liquid_glass", "pipboy_green", "pipboy_amber", "metro_zune",
                         "winamp_classic", "win95_classic", "aero_aurora", "xmb_wave", "aqua_pinstripe",
                         "stargate_atlantis", "material_design_dark", "lcars_tng",
                     ) &&
+                    PcAppearancePicker.featuredComboById("metro_zune_hd")?.paletteKey == "metro_zune" &&
                     PcAppearancePicker.featuredComboById("lcars_tng")?.paletteKey == "lcars_tng" &&
                     PcAppearancePicker.featuredComboById("mac_aqua_gel")?.paletteKey == "aqua_pinstripe" &&
                     PcAppearancePicker.featuredComboById("nope") == null)
@@ -6173,8 +6303,8 @@ object SelfTest {
                             it.border.widthPx == 1f && it.border.color == colors350.outv &&
                             !it.labelBold && it.labelColor == colors350.ink
                     })
-            // Featured chip swatches: bg/pri/sec of the combo palette, exact for the two resolvable combos; the other four report unresolved.
-            check("appearance c350: combo chip swatches — pipboy_green (040D06/20FF6B/38E89A) + pipboy_amber exact; all 11 palettes resolved since cycle 370 (G350-1 closed, classic-app keys this cycle)",
+            // Featured chip swatches: bg/pri/sec of the combo palette, exact for all 12 resolvable combos.
+            check("appearance c350: combo chip swatches — all 12 palettes resolved including metro_zune_hd",
                 PcAppearancePicker.featuredComboChip(
                     PcAppearancePicker.FEATURED_COMBOS[1], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                 ).let {
@@ -6193,7 +6323,12 @@ object SelfTest {
                         )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[8], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[3], "metro", "metro_zune", PcLayoutPacks.METRO, colors350,
+                    ).let {
+                        it.selected && it.paletteResolved && it.palette.key == "metro_zune"
+                    } &&
+                    PcAppearancePicker.featuredComboChip(
+                        PcAppearancePicker.FEATURED_COMBOS[9], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "stargate_atlantis" &&
                             it.swatches == listOf(
@@ -6211,7 +6346,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[9], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[10], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "material_design_dark" &&
                             it.swatches == listOf(
@@ -6220,7 +6355,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[10], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[11], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "lcars_tng" &&
                             it.swatches == listOf(
@@ -6229,7 +6364,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[3], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[4], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "winamp_classic" &&
                             it.swatches == listOf(
@@ -6238,7 +6373,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[4], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[5], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "win95_classic" &&
                             it.swatches == listOf(
@@ -6247,7 +6382,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[5], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[6], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "aero_aurora" &&
                             it.swatches == listOf(
@@ -6256,7 +6391,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[6], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[7], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "xmb_wave" &&
                             it.swatches == listOf(
@@ -6265,7 +6400,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[7], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[8], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "aqua_pinstripe" &&
                             it.swatches == listOf(
@@ -6275,12 +6410,12 @@ object SelfTest {
                     } &&
                     PcAppearancePicker.FEATURED_COMBOS.count {
                         PcAppearancePicker.featuredComboChip(it, "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350).paletteResolved
-                    } == 11)
+                    } == 12)
             // Layout-pack section: title carries the pack count, subtitle the colour-preset count; CRT switch only for PIP_BOY, glass switch only for glass-capable packs.
-            check("appearance c350: layout-pack section — title \"Layout Pack (15)\", subtitle names 50 colour presets, CRT switch PIP_BOY-only, glass switch glass-capable-only",
+            check("appearance c350: layout-pack section — title \"Layout Pack (17)\", subtitle names 56 colour presets, CRT switch PIP_BOY-only, glass switch glass-capable-only",
                 PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.POLISHED, colors350, true).let {
-                    it.title == "Layout Pack (15)" &&
-                        it.subtitle.contains("50 colour presets") && !it.crtSwitchVisible && it.crtSwitch == null &&
+                    it.title == "Layout Pack (17)" &&
+                        it.subtitle.contains("56 colour presets") && !it.crtSwitchVisible && it.crtSwitch == null &&
                         // POLISHED is BOTTOM_DOCK, which supports glass — its switch is present.
                         it.glassSwitchVisible && it.glassSwitch != null && it.glassSwitch!!.checked
                 } &&
@@ -7583,9 +7718,9 @@ object SelfTest {
             // TERMINAL_NEON, aero_aurora CONSOLE_AMBER, xmb_wave
             // METAL_JEWEL, win95_classic + aqua_pinstripe DAYLIGHT).
             val colors355 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
-            check("palette c355: 50 palettes × 15 packs = 750 combos",
-                PcPalettes.ALL.size == 50 && PcLayoutPacks.ALL.size == 15 &&
-                    PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 750)
+            check("palette c355: 56 palettes × 17 packs = 952 combos",
+                PcPalettes.ALL.size == 56 && PcLayoutPacks.ALL.size == 17 &&
+                    PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 952)
             check("palette c355: the 4 land in Android list order (solarpunk, lcars_tng, stargate_atlantis, material_design_dark, liquid_glass, pipboy_green)",
                 PcPalettes.ALL.map { it.key }.let {
                     it.indexOf("solarpunk") == 23 && it.indexOf("lcars_tng") == 26 &&
@@ -7624,11 +7759,11 @@ object SelfTest {
                         it.raw("sec") == 0xFF564ADE && it.raw("sec2") == 0xFF008198 && it.raw("err") == 0xFFD9142A &&
                         it.raw("sky1") == 0xFFE4EEFE && it.raw("gnd2") == 0xFFE5E5EA && it.c.size == 23
                 })
-            check("palette c355: families partition 15/12/12/11 (material_design_dark TERMINAL_NEON, lcars_tng + stargate_atlantis CONSOLE_AMBER, liquid_glass DAYLIGHT; cycle 370: winamp_classic TERMINAL_NEON, aero_aurora CONSOLE_AMBER, xmb_wave METAL_JEWEL, win95_classic + aqua_pinstripe DAYLIGHT)",
-                PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 15 &&
-                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.CONSOLE_AMBER).size == 12 &&
-                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.METAL_JEWEL).size == 12 &&
-                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).size == 11 &&
+            check("palette c355: families partition 17/13/13/13 across all 56 palettes",
+                PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 17 &&
+                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.CONSOLE_AMBER).size == 13 &&
+                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.METAL_JEWEL).size == 13 &&
+                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).size == 13 &&
                     PcPalettes.byKey("material_design_dark").family() == PcPaletteFamily.TERMINAL_NEON &&
                     PcPalettes.byKey("lcars_tng").family() == PcPaletteFamily.CONSOLE_AMBER &&
                     PcPalettes.byKey("stargate_atlantis").family() == PcPaletteFamily.CONSOLE_AMBER &&
@@ -7640,12 +7775,12 @@ object SelfTest {
                     PcPalettes.byKey("aqua_pinstripe").family() == PcPaletteFamily.DAYLIGHT &&
                     PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).map { it.key }.contains("material_design_dark") &&
                     PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).map { it.key }.contains("liquid_glass"))
-            check("palette c355: all 11 featured combos resolve (G350-1 closed) with exact bg/pri/sec swatches for the 4 new ones",
+            check("palette c355: all 12 featured combos resolve with exact bg/pri/sec swatches",
                 PcAppearancePicker.FEATURED_COMBOS.count {
                     PcAppearancePicker.featuredComboChip(it, "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors355).paletteResolved
-                } == 11 &&
+                } == 12 &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[8], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355,
+                        PcAppearancePicker.FEATURED_COMBOS[9], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355,
                     ).let {
                         it.selected && it.palette.key == "stargate_atlantis" &&
                             it.swatches == listOf(
@@ -7654,7 +7789,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[10], "lcars", "lcars_tng", PcLayoutPacks.LCARS, colors355,
+                        PcAppearancePicker.FEATURED_COMBOS[11], "lcars", "lcars_tng", PcLayoutPacks.LCARS, colors355,
                     ).let {
                         it.selected && it.palette.key == "lcars_tng" &&
                             it.swatches == listOf(
@@ -7662,16 +7797,9 @@ object SelfTest {
                                 java.awt.Color(0xCC, 0x99, 0xCC),
                             )
                     })
-            // FORWARD/BACK + STALE-STICK + V-910.1: this cycle changes style data only —
-            // no key path, no dispatch, no movement state, no chat-bar geometry — so
-            // W/S + arrows still move only the orbit camera (cycle-346 decision stands),
-            // the combo apply stays covered by the cycle-346 reset rule (gap G350-5:
-            // the shell must reset the pad before applying it — NOT wired here), and
-            // V-910.1 stays held (LCARS chat-bar input 20/10/20/10, feed 16/8/8/8).
-            // Purity is checkable: same inputs, same outputs.
             check("palette c355: picker model is pure — same pack/palette/colours give identical results on repeat calls; V-910.1 held",
-                PcAppearancePicker.featuredComboChip(PcAppearancePicker.FEATURED_COMBOS[8], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355) ==
-                    PcAppearancePicker.featuredComboChip(PcAppearancePicker.FEATURED_COMBOS[8], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355) &&
+                PcAppearancePicker.featuredComboChip(PcAppearancePicker.FEATURED_COMBOS[9], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355) ==
+                    PcAppearancePicker.featuredComboChip(PcAppearancePicker.FEATURED_COMBOS[9], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355) &&
                     PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.POLISHED, colors355, true) ==
                         PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.POLISHED, colors355, true) &&
                     PcNavChromeGeometry.chatBarShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) == PcCornerRadii(20, 10, 20, 10) &&
@@ -7942,6 +8070,68 @@ object SelfTest {
             check("savedacct c341: encoded profiles carry no credential field (five pipe fields only)",
                 PcSavedAccountCodec.encode(listOf(prof)).split('|').size == 5 &&
                     !PcSavedAccountCodec.encode(listOf(prof)).contains("password", ignoreCase = true))
+            // DPAPI credential store checks: separate file encoding, normalized identity key,
+            // removal cleanup, corrupt-entry self-healing, and non-Windows no-op fallback.
+            run {
+                val tempDir = java.nio.file.Files.createTempDirectory("linkpoint-cred-test").toFile()
+                try {
+                    val credFile = java.io.File(tempDir, "linkpoint-pc.credentials")
+                    val xorCipher = object : PcCredentialCipher {
+                        override val isAvailable: Boolean = true
+                        override fun protect(plaintext: ByteArray): ByteArray =
+                            ByteArray(plaintext.size) { i -> (plaintext[i].toInt() xor 0x5A).toByte() }
+                        override fun unprotect(ciphertext: ByteArray): ByteArray =
+                            ByteArray(ciphertext.size) { i -> (ciphertext[i].toInt() xor 0x5A).toByte() }
+                    }
+                    val store = PcCredentialStore(credFile, xorCipher)
+                    val secret = "S3cr3t!Pass=Word"
+                    check("credstore: save persists Base64 ciphertext without plaintext",
+                        store.save("AGNI", "  Jane Doe ", secret.toCharArray()) &&
+                            credFile.isFile &&
+                            !credFile.readText(Charsets.UTF_8).contains(secret) &&
+                            credFile.readText(Charsets.UTF_8).contains("agni|jane doe="))
+                    val loaded = store.load("agni", "jane doe")
+                    val loadedText = (loaded as? PcCredentialStore.LoadResult.Found)?.let { found ->
+                        try { String(found.password) } finally { found.password.fill('\u0000') }
+                    }
+                    check("credstore: normalized identity key round-trips password",
+                        store.hasCredential("Agni", "JANE DOE") &&
+                            PcCredentialStore.credentialKey("AGNI", "  Jane Doe ") == prof.normalizedIdentity() &&
+                            loadedText == secret)
+                    check("credstore: delete removes entry and cleans up empty file",
+                        store.delete("agni", "Jane Doe") &&
+                            !store.hasCredential("agni", "Jane Doe") &&
+                            store.load("agni", "Jane Doe") == PcCredentialStore.LoadResult.Missing &&
+                            !credFile.exists())
+                    // Corrupt entry / decryption failure drops broken entry without throwing.
+                    credFile.writeText("agni|jane doe=%%%not-base64%%%\n", Charsets.UTF_8)
+                    check("credstore: corrupt entry returns Corrupted and drops broken record",
+                        store.load("agni", "Jane Doe") == PcCredentialStore.LoadResult.Corrupted &&
+                            !store.hasCredential("agni", "Jane Doe"))
+                    val failingCipher = object : PcCredentialCipher {
+                        override val isAvailable: Boolean = true
+                        override fun protect(plaintext: ByteArray): ByteArray = plaintext.copyOf()
+                        override fun unprotect(ciphertext: ByteArray): ByteArray =
+                            throw IllegalStateException("DPAPI profile reset")
+                    }
+                    val failStore = PcCredentialStore(credFile, failingCipher)
+                    check("credstore: decryption exception returns Corrupted and removes entry",
+                        failStore.save("osgrid", "Bob", "pass123".toCharArray()) &&
+                            failStore.load("osgrid", "Bob") == PcCredentialStore.LoadResult.Corrupted &&
+                            !failStore.hasCredential("osgrid", "Bob"))
+                    // Non-Windows / unavailable fallback never throws and is a safe no-op.
+                    val unavailableStore = PcCredentialStore(credFile, UnavailableCredentialCipher)
+                    check("credstore: unavailable fallback is a non-throwing no-op",
+                        !unavailableStore.isAvailable &&
+                            !unavailableStore.save("agni", "Jane Doe", "secret".toCharArray()) &&
+                            !unavailableStore.hasCredential("agni", "Jane Doe") &&
+                            unavailableStore.load("agni", "Jane Doe") == PcCredentialStore.LoadResult.Missing &&
+                            !PcCredentialStore.isWindowsHost("Linux") &&
+                            PcCredentialStore.isWindowsHost("Windows 11"))
+                } finally {
+                    tempDir.deleteRecursively()
+                }
+            }
             // Mirror cycle 345 (a60b1d1c login remainder — the chip row's
             // `selected` rule): the profile whose grid + name match the
             // form, both case-insensitive, name trimmed; first match
@@ -8343,6 +8533,7 @@ object SelfTest {
                 ).maxAvatarComplexity == 200_000)
         }
         runMirrorCycle74SlurlChecks()
+        runChatComposerAndSlurlLinkChecks()
         runMirrorCycle77PaymentChecks()
         runMirrorCycle78WorldInputChecks()
         runMirrorCycle338JoystickChecks()
@@ -8731,13 +8922,101 @@ object SelfTest {
             check("update: apply script logs its steps to update-apply.log",
                 script.contains("set LOG=update-apply.log") &&
                     script.contains("update applied and relaunched"))
-            check("update: apply script checks xcopy's errorlevel and retries before failing",
-                script.contains("if not errorlevel 1 goto copied") &&
-                    script.contains("xcopy FAILED after %TRIES% attempts"))
+            check("update: apply script checks robocopy errorlevel >= 8, retries mirror swap, and restores update-rollback on copyfailed",
+                script.contains("if %ERRORLEVEL% GEQ 8 goto copyretry") &&
+                    script.contains("mirror swap FAILED after %TRIES% attempts") &&
+                    script.contains("call :restore_backup"))
             check("update: apply script gives up on a stuck PID wait instead of looping forever",
                 script.contains("if %WAITS% GEQ 120 goto giveup") &&
                     script.contains("update NOT applied, staging kept"))
             check("update: the running version is the shipped one", LINKPOINT_PC_VERSION == "6.0.6")
+
+            // Strict release version validation + defense-in-depth at script and file-path sinks.
+            val badVersions = listOf(
+                "",
+                "6",
+                "v6.1.0",
+                "6.0.6&calc",
+                "6.0.6%PATH%",
+                "6.0.6^calc",
+                "6.0.6|calc",
+                "6.0.6>out",
+                "6.0.6\ncalc",
+                "6.0.6\r\ncalc",
+                "..\\evil",
+                "../evil",
+            )
+            check("update: isValidReleaseVersion accepts standard dotted versions and rejects metacharacters/traversal",
+                isValidReleaseVersion("6.0.6") &&
+                    isValidReleaseVersion("6.1.0") &&
+                    isValidReleaseVersion("6.1") &&
+                    isValidReleaseVersion("6.0.5.1") &&
+                    badVersions.all { !isValidReleaseVersion(it) })
+            val trustedZipUrl = "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/a.zip"
+            check("update: parseUpdateManifest rejects metacharacters and traversal in version",
+                parseUpdateManifest("""{"version":"6.0.6","downloadUrl":"$trustedZipUrl","sha256":"$digest"}""")?.version == "6.0.6" &&
+                    badVersions.all { bad ->
+                        val escaped = bad.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
+                        parseUpdateManifest("""{"version":"$escaped","downloadUrl":"$trustedZipUrl","sha256":"$digest"}""") == null
+                    })
+            val badTags = listOf(
+                "",
+                "v",
+                "vv6.1.0",
+                "v6.1.0&calc",
+                "v6.1.0%PATH%",
+                "v6.1.0^calc",
+                "v6.1.0|calc",
+                "v6.1.0>out",
+                "v6.1.0\ncalc",
+                "..\\evil",
+                "../evil",
+            )
+            check("update: parsePcReleaseJson accepts v6.1.0/6.0.6 and rejects metacharacters/traversal in tag_name",
+                parsePcReleaseJson("""{"tag_name":"v6.1.0","assets":[{"name":"a.zip","browser_download_url":"$trustedZipUrl","digest":"sha256:$digest"}]}""")?.tag == "v6.1.0" &&
+                    parsePcReleaseJson("""{"tag_name":"6.0.6","assets":[{"name":"a.zip","browser_download_url":"$trustedZipUrl","digest":"sha256:$digest"}]}""")?.tag == "6.0.6" &&
+                    badTags.all { bad ->
+                        val escaped = bad.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
+                        parsePcReleaseJson("""{"tag_name":"$escaped","assets":[{"name":"a.zip","browser_download_url":"$trustedZipUrl","digest":"sha256:$digest"}]}""") == null
+                    })
+            check("update: PcReleaseInfo.toUpdateInfo re-validates version for direct callers",
+                PcReleaseInfo("v6.1.0", null, PcReleaseAsset("a.zip", trustedZipUrl, 1, digest)).toUpdateInfo()?.version == "6.1.0" &&
+                    badTags.all { bad ->
+                        PcReleaseInfo(bad, null, PcReleaseAsset("a.zip", trustedZipUrl, 1, digest)).toUpdateInfo() == null
+                    })
+            check("update: applyScriptText rejects unsafe newVersion, stagingDirName, and zipName",
+                run {
+                    val badVersionRejected = badVersions.all { bad ->
+                        runCatching { Updater.applyScriptText(4242, "update-staging", "linkpoint-update-6.1.0.zip", bad) }
+                            .exceptionOrNull() is IllegalArgumentException
+                    }
+                    val badNames = listOf("", ".", "..", "../evil", "..\\evil", "a..b", "stage&calc", "stage%PATH%", "stage|id", "stage>out", "stage\ncalc")
+                    val badStageRejected = badNames.all { bad ->
+                        runCatching { Updater.applyScriptText(4242, bad, "linkpoint-update-6.1.0.zip", "6.1.0") }
+                            .exceptionOrNull() is IllegalArgumentException
+                    }
+                    val badZipRejected = badNames.all { bad ->
+                        runCatching { Updater.applyScriptText(4242, "update-staging", bad, "6.1.0") }
+                            .exceptionOrNull() is IllegalArgumentException
+                    }
+                    badVersionRejected && badStageRejected && badZipRejected
+                })
+            check("update: PcFirstRunMarker and PcPendingUpdate reject metacharacters and traversal",
+                run {
+                    val dir = java.io.File.createTempFile("upd-ver-", "").also { it.delete(); it.mkdirs() }
+                    try {
+                        val validMarker = PcFirstRunMarker.markerFile(dir, "6.0.6").parentFile.canonicalFile == dir.canonicalFile
+                        val markerRejectsBad = badVersions.all { bad ->
+                            runCatching { PcFirstRunMarker.markerFile(dir, bad) }
+                                .exceptionOrNull() is IllegalArgumentException
+                        }
+                        val pendingRejectsBad = badVersions.all { bad ->
+                            AtomicFiles.writeText(java.io.File(dir, PcPendingUpdate.FILE_NAME), bad + "\n")
+                            PcPendingUpdate.read(dir) == null
+                        }
+                        validMarker && markerRejectsBad && pendingRejectsBad
+                    } finally { dir.deleteRecursively() }
+                })
 
             // Updater.extractZip: path containment (including sibling-prefix escape) and extraction limits.
             run {
@@ -10338,9 +10617,14 @@ object SelfTest {
         runMediaPlaybackChecks()
         runBugReportChecks()
         runMirrorCycle453XmlChecks()
+        runWave1ParityChecks()
         runSwingSafeTextChecks()
+        runUnifiedInputAndPickingChecks()
+        runSwingDocumentListenerChecks()
         runPersistenceChecks()
         runPrimMeshCacheChecks()
+        runTeleportNavigationChecks()
+        runSettingsTabScrollChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -10440,6 +10724,37 @@ object SelfTest {
                 .let { it.submeshes.size == 1 && it.totalTriangles == 1 } &&
                 PcColladaToGltfConverter.convert(minimalCollada.toByteArray(Charsets.UTF_8))
                     .let { it.submeshCount == 1 && it.totalTriangles == 1 })
+        val bomCollada = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) +
+            minimalCollada.toByteArray(Charsets.UTF_8)
+        check("xml453: PcMeshUploadEncoder.parseModel handles leading high-bit bytes (UTF-8 BOM)",
+            PcMeshUploadEncoder.parseModel(bomCollada, "bom.dae")
+                .let { it.submeshes.size == 1 && it.totalTriangles == 1 })
+
+        val polylistQuadCollada = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+              <asset><up_axis>Y_UP</up_axis></asset>
+              <library_geometries><geometry id="quad" name="Quad"><mesh>
+                <source id="pos">
+                  <float_array id="pos-arr" count="12">0 0 0 1 0 0 1 1 0 0 1 0</float_array>
+                  <technique_common><accessor source="#pos-arr" count="4" stride="3"/></technique_common>
+                </source>
+                <vertices id="verts"><input semantic="POSITION" source="#pos"/></vertices>
+                <polylist count="1">
+                  <input semantic="VERTEX" source="#verts" offset="0"/>
+                  <vcount>4</vcount>
+                  <p>0 1 2 3</p>
+                </polylist>
+              </mesh></geometry></library_geometries>
+            </COLLADA>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val quadEnc = PcMeshUploadEncoder.parseCollada(polylistQuadCollada, "quad.dae")
+        val quadConv = PcColladaToGltfConverter.convert(polylistQuadCollada, "quad.dae")
+        check("xml453: polylist quad fan-triangulates to 4 verts / 2 tris through both entry points",
+            quadEnc.submeshes.size == 1 && quadEnc.totalVertices == 4 && quadEnc.totalTriangles == 2 &&
+                quadEnc.submeshes[0].indices.contentEquals(intArrayOf(0, 1, 2, 0, 2, 3)) &&
+                quadConv.submeshCount == 1 && quadConv.totalVertices == 4 && quadConv.totalTriangles == 2 &&
+                quadConv.parsedModel.submeshes[0].indices.contentEquals(intArrayOf(0, 1, 2, 0, 2, 3)))
 
         val remapXml = KeyboardRemap.serializeSections(
             KeyboardRemap(bindings = mapOf("a<&>b" to "KeyW")),
@@ -12154,18 +12469,159 @@ object SelfTest {
         } finally {
             dir.deleteRecursively()
         }
-        // ---- The Scenegate menu trim, mapped onto the bridge's tabs (F297.2) ----
-        check("viewer-mode: Simplified hides the Communicate tabs (Messages, Friends, Groups)",
-            viewerModeHiddenTabs(ViewerMode.Simplified) == listOf("Messages", "Friends", "Groups"))
+        // ---- Power-user hidden tabs & docked panel IDs (Simplified vs Extended) ----
+        check("viewer-mode: Simplified hides curated power-user tabs and keeps Messages, Friends, Groups visible",
+            viewerModeHiddenTabs(ViewerMode.Simplified) == SIMPLIFIED_HIDDEN_TABS &&
+                listOf("Messages", "Friends", "Groups").none { it in viewerModeHiddenTabs(ViewerMode.Simplified) } &&
+                listOf("Area search", "Blacklist", "Poser", "Material editor", "Asset Upload", "Automation", "Offline Grid", "Grid Console")
+                    .all { it in viewerModeHiddenTabs(ViewerMode.Simplified) })
+        check("viewer-mode: Simplified hides curated power-user docked panel IDs and allows social panels",
+            viewerModeHiddenPanelIds(ViewerMode.Simplified) == SIMPLIFIED_HIDDEN_PANEL_IDS.toSet() &&
+                listOf("chat", "chat.im", "friends", "groups", "world_3d").all { viewerModeAllowsPanel(ViewerMode.Simplified, it) } &&
+                listOf("area_search", "blacklist", "animation_override", "ao_client", "poser", "photo_tools",
+                    "material_editor", "asset_upload", "automation", "text_mode", "cache", "diagnostics",
+                    "offline_grid", "grid_console").all { !viewerModeAllowsPanel(ViewerMode.Simplified, it) })
         check("viewer-mode: Extended hides nothing",
-            viewerModeHiddenTabs(ViewerMode.Extended).isEmpty())
+            viewerModeHiddenTabs(ViewerMode.Extended).isEmpty() &&
+                viewerModeHiddenPanelIds(ViewerMode.Extended).isEmpty())
+        // ---- Docked window Simplified mode & live transitions (headless) ----
+        run {
+            val vp = LpViewport(1280, 720)
+            val world3dComp = JPanel().apply { name = "world_3d" }
+            val messagesComp = JPanel().apply { name = "chat.im" }
+            val poserComp = JPanel().apply { name = "poser"; putClientProperty("draftPose", "salute") }
+            val allIds = listOf(
+                "world_3d", "chat", "chat.im", "friends", "radar", "map",
+                "offers", "groups", "transactions", "mute_list", "inventory",
+                "search", "profile", "area_search", "blacklist", "animation_override",
+                "ao_client", "poser", "photo_tools", "material_editor", "asset_upload",
+                "settings", "automation", "text_mode", "camera", "voice",
+                "notices", "teleport", "cache", "diagnostics", "objects",
+                "parcel", "outfits", "offline_grid", "grid_console",
+            )
+            val builders: Map<String, () -> javax.swing.JComponent> = allIds.associateWith { id ->
+                when (id) {
+                    "world_3d" -> ({ world3dComp })
+                    "chat.im" -> ({ messagesComp })
+                    "poser" -> ({ poserComp })
+                    else -> ({ JPanel().apply { name = id } })
+                }
+            }
+            var requestedExtended = 0
+            val w = PcDockedSessionWindow(
+                owner = null,
+                initialState = LpLayoutModel.defaultState("polished", vp),
+                panelBuilders = builders,
+                titles = mapOf("chat.im" to "Messages", "poser" to "Poser"),
+                onStateChange = {},
+                dialogFactory = { _, t ->
+                    object : DialogHandle {
+                        override val title: String = t
+                        override var visible: Boolean = false
+                        override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {}
+                        override fun setTitle(title: String) {}
+                        override fun setOnUserClose(handler: () -> Unit) {}
+                        override fun dispose() {}
+                    }
+                },
+                initialViewerMode = ViewerMode.Simplified,
+                onRequestExtendedMode = {
+                    requestedExtended++
+                },
+            )
+            val simplifiedEntries = w.panelLauncherEntries()
+            val chatPanel = w.buildChatPanel()
+            fun hasErrorLabel(c: java.awt.Component): Boolean = when (c) {
+                is JLabel -> c.text.contains("Messages are not available in this build.")
+                is java.awt.Container -> c.components.any { hasErrorLabel(it) }
+                else -> false
+            }
+            check("viewer-mode: docked Simplified builds live Messages (no dead-end error) and keeps friends/groups in launcher",
+                !hasErrorLabel(chatPanel) &&
+                    "friends" in simplifiedEntries &&
+                    "groups" in simplifiedEntries &&
+                    "chat.im" in simplifiedEntries)
+            check("viewer-mode: docked Simplified hides power-user panels from launcher and legacy strip",
+                SIMPLIFIED_HIDDEN_PANEL_IDS.none { it in simplifiedEntries } &&
+                    w.legacyStripTabIndex("ao_client") == -1)
+            val simplifiedMenu = w.buildPanelsLauncherMenu()
+            val footerItem = simplifiedMenu.components
+                .filterIsInstance<javax.swing.JMenuItem>()
+                .lastOrNull()
+            check("viewer-mode: docked Simplified PANELS menu ends with Extended-mode footer action",
+                footerItem != null && footerItem.text.contains("Extended") &&
+                    run {
+                        footerItem.doClick()
+                        requestedExtended == 1
+                    })
+            // Live switch Simplified -> Extended
+            w.setViewerMode(ViewerMode.Extended)
+            val extendedEntries = w.panelLauncherEntries()
+            val extendedMenuItems = w.buildPanelsLauncherMenu().components.filterIsInstance<javax.swing.JMenuItem>()
+            check("viewer-mode: live switch to Extended reveals power-user panels, removes footer, and keeps world_3d intact",
+                listOf("poser", "material_editor", "automation", "asset_upload", "offline_grid", "grid_console")
+                    .all { it in extendedEntries } &&
+                    extendedMenuItems.none { it.text.contains("Switch to Extended") } &&
+                    w.panelComponent("world_3d") === world3dComp &&
+                    world3dComp.parent === w.dockedRoot)
+            // Open Poser in Extended, then live switch back to Simplified
+            w.raisePanel("poser")
+            val poserOpened = w.state.panels["poser"]?.open == true
+            val poserHandle = w.floatingHandle("poser")
+            w.setViewerMode(ViewerMode.Simplified)
+            val poserClosedInSimplified = w.state.panels["poser"]?.open == false &&
+                poserHandle?.visible == false &&
+                "poser" !in w.panelLauncherEntries() &&
+                world3dComp.parent === w.dockedRoot
+            // Switch back to Extended and confirm component state survived undisposed
+            w.setViewerMode(ViewerMode.Extended)
+            check("viewer-mode: live switch Extended -> Simplified -> Extended closes/hides power-user panels without disposing component state",
+                poserOpened && poserClosedInSimplified &&
+                    w.panelComponent("poser") === poserComp &&
+                    poserComp.getClientProperty("draftPose") == "salute")
+        }
+        // ---- Tabbed layout live sync (headless) ----
+        run {
+            val tabbed = JTabbedPane()
+            val world3dTab = JPanel().apply { name = "world_3d" }
+            val poserTab = JPanel().apply { name = "poser"; putClientProperty("draftPose", "wave") }
+            val entries: List<Pair<String, java.awt.Component>> = listOf(
+                "Local chat" to JPanel(),
+                "Messages" to JPanel(),
+                "Friends" to JPanel(),
+                "Groups" to JPanel(),
+                "Area search" to JPanel(),
+                "Poser" to poserTab,
+                "Material editor" to JPanel(),
+                "Asset Upload" to JPanel(),
+                "Settings" to JPanel(),
+                "Automation" to JPanel(),
+                "3D view" to world3dTab,
+            )
+            entries.forEach { (t, c) -> tabbed.addTab(t, c) }
+            syncTabsForViewerMode(tabbed, entries, ViewerMode.Simplified)
+            val simpTitles = (0 until tabbed.tabCount).map { tabbed.getTitleAt(it) }
+            val worldParentAfterSimp = world3dTab.parent
+            syncTabsForViewerMode(tabbed, entries, ViewerMode.Extended)
+            val extTitles = (0 until tabbed.tabCount).map { tabbed.getTitleAt(it) }
+            val poserIdx = tabbed.indexOfTab("Poser")
+            check("viewer-mode: tabbed live sync keeps social tabs in Simplified and inserts/removes power-user tabs in canonical order",
+                simpTitles == listOf("Local chat", "Messages", "Friends", "Groups", "Settings", "3D view") &&
+                    extTitles == entries.map { it.first } &&
+                    worldParentAfterSimp === tabbed &&
+                    world3dTab.parent === tabbed &&
+                    poserIdx >= 0 && tabbed.getComponentAt(poserIdx) === poserTab &&
+                    poserTab.getClientProperty("draftPose") == "wave")
+        }
         // ---- Label helpers ----
         check("viewer-mode: defaults line carries the draw distance and the camera tuning",
             formatViewerModeDefaults(ViewerMode.Simplified).contains("64 m") &&
                 formatViewerModeDefaults(ViewerMode.Simplified).contains("(-2.00, 0.00, -0.40)") &&
                 formatViewerModeDefaults(ViewerMode.Extended).contains("128 m"))
-        check("viewer-mode: first-run line welcomes on a first run and settles after",
+        check("viewer-mode: first-run line welcomes on a first run, describes real Simplified behavior, and settles after",
             formatFirstRunLine(true).startsWith("First run — welcome") &&
+                formatFirstRunLine(true).contains("Messages, Friends, and Groups") &&
+                !formatFirstRunLine(true).contains("hides Messages") &&
                 formatFirstRunLine(false).startsWith("First run done"))
         check("viewer-mode: first-login line keeps the grid flag separate from install first-run (null = not sent)",
             formatFirstLoginLine(true).contains("yes") &&
@@ -13523,9 +13979,9 @@ object SelfTest {
         // The 5 classic-app palettes, token-for-token verbatim from Android,
         // in Android list order after liquid_sky (indices 38-42).
         val colors370 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
-        check("theme c370: 50 palettes × 15 packs = 750 combos",
-            PcPalettes.ALL.size == 50 && PcLayoutPacks.ALL.size == 15 &&
-                PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 750)
+        check("theme c370: 56 palettes × 17 packs = 952 combos",
+            PcPalettes.ALL.size == 56 && PcLayoutPacks.ALL.size == 17 &&
+                PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 952)
         check("theme c370: the 5 land in Android list order after liquid_sky (winamp_classic 45, aero_aurora 46, xmb_wave 47, win95_classic 48, aqua_pinstripe 49)",
             PcPalettes.ALL.map { it.key }.let {
                 it.indexOf("liquid_sky") == 44 && it.indexOf("winamp_classic") == 45 &&
@@ -13572,24 +14028,24 @@ object SelfTest {
                     it.raw("sec") == 0xFF3E5673 && it.raw("sec2") == 0xFF13706B && it.raw("err") == 0xFFB81D2B &&
                     it.raw("sky1") == 0xFFC4DCF7 && it.raw("gnd2") == 0xFFCED7E3 && it.c.size == 23
             })
-        check("theme c370: families partition 15/12/12/11 with the 5 new keys in their Android families",
-            PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 15 &&
-                PcPresetGroupStyle.palettesIn(PcPaletteFamily.CONSOLE_AMBER).size == 12 &&
-                PcPresetGroupStyle.palettesIn(PcPaletteFamily.METAL_JEWEL).size == 12 &&
-                PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).size == 11 &&
+        check("theme c370: families partition 17/13/13/13 with the 5 classic-app + 6 A2 keys in their Android families",
+            PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 17 &&
+                PcPresetGroupStyle.palettesIn(PcPaletteFamily.CONSOLE_AMBER).size == 13 &&
+                PcPresetGroupStyle.palettesIn(PcPaletteFamily.METAL_JEWEL).size == 13 &&
+                PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).size == 13 &&
                 PcPalettes.byKey("winamp_classic").family() == PcPaletteFamily.TERMINAL_NEON &&
                 PcPalettes.byKey("aero_aurora").family() == PcPaletteFamily.CONSOLE_AMBER &&
                 PcPalettes.byKey("xmb_wave").family() == PcPaletteFamily.METAL_JEWEL &&
                 PcPalettes.byKey("win95_classic").family() == PcPaletteFamily.DAYLIGHT &&
                 PcPalettes.byKey("aqua_pinstripe").family() == PcPaletteFamily.DAYLIGHT)
-        // The 5 new packs: keys, nav chromes (15 distinct), geometry verbatim from LayoutPacks.kt.
+        // The 5 new packs: keys, nav chromes (17 distinct), geometry verbatim from LayoutPacks.kt.
         check("theme c370: the 5 new packs — keys/nav chromes/geometry verbatim",
             PcLayoutPacks.ALL.map { it.key }.let {
-                it.indexOf("winamp") == 10 && it.indexOf("win95") == 11 &&
-                    it.indexOf("frutiger_aero") == 12 && it.indexOf("psp_xmb") == 13 &&
-                    it.indexOf("mac_aqua") == 14
+                it.indexOf("winamp") == 12 && it.indexOf("win95") == 13 &&
+                    it.indexOf("frutiger_aero") == 14 && it.indexOf("psp_xmb") == 15 &&
+                    it.indexOf("mac_aqua") == 16
             } &&
-                PcLayoutPacks.ALL.map { it.navChrome }.toSet().size == 15 &&
+                PcLayoutPacks.ALL.map { it.navChrome }.toSet().size == 17 &&
                 PcLayoutPacks.WINAMP.navChrome == PcNavChrome.WINAMP_CLASSIC &&
                 PcLayoutPacks.WIN95.navChrome == PcNavChrome.WIN95_CLASSIC &&
                 PcLayoutPacks.FRUTIGER_AERO.navChrome == PcNavChrome.FRUTIGER_AERO &&
@@ -13614,12 +14070,13 @@ object SelfTest {
                 PcLayoutPacks.MAC_AQUA.spacingUnit == 10 && PcLayoutPacks.MAC_AQUA.headerLetterSpacing == 0.15f)
         check("theme c370: LIQUID_GLASS subtitle is the frosted-glass wording",
             PcLayoutPacks.LIQUID_GLASS.subtitle == "Frosted refractive AGSL glass capsules, specular rims & HUD lenses")
-        // supportsGlassEffects truth table (Android NavChrome.supportsGlassEffects, 853f4c00).
-        check("theme c370: supportsGlassEffects — true for LIQUID_GLASS/FRUTIGER_AERO/MAC_AQUA/BOTTOM_DOCK/PSP_XMB, false for the other 10 Windows chromes",
+        // supportsGlassEffects truth table (Android NavChrome.supportsGlassEffects, 853f4c00 + ORBITAL_HUD).
+        check("theme c370: supportsGlassEffects — true for LIQUID_GLASS/FRUTIGER_AERO/MAC_AQUA/BOTTOM_DOCK/ORBITAL_HUD/PSP_XMB, false for the other 11 chromes",
             PcNavChrome.LIQUID_GLASS.supportsGlassEffects() &&
                 PcNavChrome.FRUTIGER_AERO.supportsGlassEffects() &&
                 PcNavChrome.MAC_AQUA.supportsGlassEffects() &&
                 PcNavChrome.BOTTOM_DOCK.supportsGlassEffects() &&
+                PcNavChrome.ORBITAL_HUD.supportsGlassEffects() &&
                 PcNavChrome.PSP_XMB.supportsGlassEffects() &&
                 !PcNavChrome.BOTTOM_TERMINAL.supportsGlassEffects() &&
                 !PcNavChrome.PIP_BOY.supportsGlassEffects() &&
@@ -13627,6 +14084,7 @@ object SelfTest {
                 !PcNavChrome.TOP_PIVOT.supportsGlassEffects() &&
                 !PcNavChrome.LEFT_RAIL.supportsGlassEffects() &&
                 !PcNavChrome.BOTTOM_EDITORIAL.supportsGlassEffects() &&
+                !PcNavChrome.COMPACT_DOCK.supportsGlassEffects() &&
                 !PcNavChrome.STARGATE_COMMAND.supportsGlassEffects() &&
                 !PcNavChrome.M3_EXPRESSIVE.supportsGlassEffects() &&
                 !PcNavChrome.WINAMP_CLASSIC.supportsGlassEffects() &&
@@ -13721,14 +14179,14 @@ object SelfTest {
                 PcSettingsThemeStyle.badgeShape(PcLayoutPacks.WIN95) == PcCornerRadii.RECTANGLE &&
                 PcSettingsThemeStyle.badgeShape(PcLayoutPacks.PSP_XMB) == PcCornerRadii.uniform(6) &&
                 PcSettingsThemeStyle.badgeShape(PcLayoutPacks.MAC_AQUA) == PcCornerRadii.PILL)
-        // Picker: 11 combos resolve; the 5 new ones carry exact swatches; glass badge + glass switch row.
-        check("theme c370: 11 featured combos resolve, the 5 new ones with exact bg/pri/sec swatches",
-            PcAppearancePicker.FEATURED_COMBOS.size == 11 &&
+        // Picker: 12 combos resolve; the 5 classic-app + metro_zune_hd carry exact swatches; glass badge + glass switch row.
+        check("theme c370: 12 featured combos resolve, including winamp_classic_combo and mac_aqua_gel with exact bg/pri/sec swatches",
+            PcAppearancePicker.FEATURED_COMBOS.size == 12 &&
                 PcAppearancePicker.FEATURED_COMBOS.count {
                     PcAppearancePicker.featuredComboChip(it, "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors370).paletteResolved
-                } == 11 &&
+                } == 12 &&
                 PcAppearancePicker.featuredComboChip(
-                    PcAppearancePicker.FEATURED_COMBOS[3], "winamp", "winamp_classic", PcLayoutPacks.WINAMP, colors370,
+                    PcAppearancePicker.FEATURED_COMBOS[4], "winamp", "winamp_classic", PcLayoutPacks.WINAMP, colors370,
                 ).let {
                     it.selected && it.palette.key == "winamp_classic" &&
                         it.swatches == listOf(
@@ -13737,7 +14195,7 @@ object SelfTest {
                         )
                 } &&
                 PcAppearancePicker.featuredComboChip(
-                    PcAppearancePicker.FEATURED_COMBOS[7], "mac_aqua", "aqua_pinstripe", PcLayoutPacks.MAC_AQUA, colors370,
+                    PcAppearancePicker.FEATURED_COMBOS[8], "mac_aqua", "aqua_pinstripe", PcLayoutPacks.MAC_AQUA, colors370,
                 ).let {
                     it.selected && it.palette.key == "aqua_pinstripe" &&
                         it.swatches == listOf(
@@ -15903,7 +16361,7 @@ object SelfTest {
      * copied from a run of this code.
      */
     private fun runThemeChecks() {
-        check("theme: 50 colour packs at Android parity (43 local + 7 D220 remote-only)", PcPalettes.ALL.size == 50)
+        check("theme: 56 colour packs at full Android parity (including 6 A2 palettes)", PcPalettes.ALL.size == 56)
         check("theme: palette keys match Android exactly",
             PcPalettes.ALL.map { it.key } == listOf(
                 "ink", "lcars", "metro", "aero", "navy", "paper", "deco", "noir",
@@ -15917,7 +16375,15 @@ object SelfTest {
                 "synthwave", "cyber_ice", "lcars_picard", "stargate_destiny",
                 "pipboy_manual", "liquid_sky",
                 "winamp_classic", "aero_aurora", "xmb_wave", "win95_classic", "aqua_pinstripe",
+                "cyberv", "phosphor", "obsidian_copper", "celestial", "frost", "parchment",
             ))
+        check("theme: 6 A2 palettes carry exact Android tokens and family assignments",
+            PcPalettes.byKey("cyberv").let { !it.light && it.raw("bg") == 0xFF0A0914 && it.raw("pri") == 0xFFD278FF && it.family() == PcPaletteFamily.TERMINAL_NEON } &&
+                PcPalettes.byKey("phosphor").let { !it.light && it.raw("bg") == 0xFF061009 && it.raw("pri") == 0xFF67FF7D && it.family() == PcPaletteFamily.TERMINAL_NEON } &&
+                PcPalettes.byKey("obsidian_copper").let { !it.light && it.raw("bg") == 0xFF0E0C0C && it.raw("pri") == 0xFFE59866 && it.family() == PcPaletteFamily.CONSOLE_AMBER } &&
+                PcPalettes.byKey("celestial").let { !it.light && it.raw("bg") == 0xFF08111E && it.raw("pri") == 0xFF6EC1FF && it.family() == PcPaletteFamily.METAL_JEWEL } &&
+                PcPalettes.byKey("frost").let { it.light && it.raw("bg") == 0xFFEEF4FA && it.raw("pri") == 0xFF1D63B8 && it.family() == PcPaletteFamily.DAYLIGHT } &&
+                PcPalettes.byKey("parchment").let { it.light && it.raw("bg") == 0xFFF8F3E8 && it.raw("pri") == 0xFF9A4A28 && it.family() == PcPaletteFamily.DAYLIGHT })
         check("theme: every palette carries all 25 Android tokens",
             PcPalettes.ALL.all { pal ->
                 setOf("bg", "surf", "surf2", "ink", "ink2", "pri", "onpri", "priC", "onpriC",
@@ -15963,10 +16429,18 @@ object SelfTest {
                 PcPalettes.byKey("liquid_glass").raw("pri") == 0xFF0E64F3 && PcPalettes.byKey("liquid_glass").raw("sec") == 0xFF564ADE)
         check("theme: unknown palette falls back to ink (Android byKey rule)",
             PcPalettes.byKey("no-such-pack").key == "ink" && PcPalettes.byKey(null).key == "ink")
-        check("theme: 15 layout packs at Android parity",
+        check("theme: 17 layout packs at full Android parity (including orbital & compact)",
             PcLayoutPacks.ALL.map { it.key } == listOf("polished", "terminal", "lcars", "metro", "rule_rail", "press",
+                "orbital", "compact",
                 "pipboy", "stargate", "liquid_glass", "m3_expressive",
                 "winamp", "win95", "frutiger_aero", "psp_xmb", "mac_aqua"))
+        check("theme: all 17 layout packs have dedicated LpPackGeometry entries and non-empty wireframes",
+            PcLayoutPacks.ALL.all { LpLayoutModel.GEOMETRY.containsKey(it.key) } &&
+                LpLayoutModel.GEOMETRY.size == 17 &&
+                PcNavChrome.entries.all { PcAppearancePicker.wireframeElements(it, 72f, 48f).isNotEmpty() } &&
+                PcAppearancePicker.wireframeElements(PcNavChrome.MAC_AQUA, 72f, 48f).any { it is PcWireframeCircle } &&
+                PcAppearancePicker.wireframeElements(PcNavChrome.PSP_XMB, 72f, 48f).any { it is PcWireframeCircle } &&
+                PcAppearancePicker.wireframeElements(PcNavChrome.PSP_XMB, 72f, 48f).any { it is PcWireframePolyline })
         check("theme: layout geometry matches Android (corners / void / case)",
             PcLayoutPacks.LCARS.cornerLarge == 28 && PcLayoutPacks.LCARS.useVoidBackground &&
                 PcLayoutPacks.LCARS.uppercaseHeaders && PcLayoutPacks.METRO.cornerMedium == 0 &&
@@ -16138,6 +16612,140 @@ object SelfTest {
             AppConfig.fromProperties(java.util.Properties().apply {
                 setProperty("palette", "bogus"); setProperty("layout", "bogus")
             }).let { it.paletteKey == "ink" && it.layoutKey == "polished" })
+
+        // 50-palette contrast sweep: PcOverlayContrast, PcUiPalette.outvChrome,
+        // PcQuickPrefsPanel secondary labels across PcTheme.applyTo,
+        // PcTouchJoystickPanel (idle/pressed/run), and Minimap overlays.
+        check("theme: PcOverlayContrast helpers composite alpha and resolve halos accurately",
+            run {
+                val black = java.awt.Color.BLACK
+                val white = java.awt.Color.WHITE
+                val halfWhite = PcOverlayContrast.compositeOver(java.awt.Color(255, 255, 255, 128), black)
+                val boostedChrome = PcOverlayContrast.ensureCompositedContrast(
+                    java.awt.Color(255, 255, 0, 70), MINIMAP_WATER_COLOR, PcColorContrast.WCAG_AA_CHROME,
+                )
+                val boostedText = PcOverlayContrast.ensureCompositedContrast(
+                    java.awt.Color(255, 255, 255, 110), MINIMAP_WATER_COLOR, PcColorContrast.WCAG_AA_TEXT,
+                )
+                val otherHalo = PcOverlayContrast.haloColorFor(
+                    AccessibilityCues.PRESET_OTHER_AVATAR, MINIMAP_WATER_COLOR, PcColorContrast.WCAG_AA_CHROME,
+                )
+                val flagHalo = PcOverlayContrast.haloColorFor(
+                    java.awt.Color.YELLOW, MINIMAP_WATER_COLOR, PcColorContrast.WCAG_AA_CHROME,
+                )
+                PcOverlayContrast.compositeOver(java.awt.Color(255, 255, 255, 0), black) == black &&
+                    PcOverlayContrast.compositeOver(white, black) == white &&
+                    halfWhite.red in 127..129 &&
+                    PcOverlayContrast.compositedContrastRatio(boostedChrome, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_CHROME &&
+                    PcOverlayContrast.compositedContrastRatio(boostedText, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_TEXT &&
+                    otherHalo == white &&
+                    flagHalo == black
+            })
+
+        val prevPaletteKey = PcTheme.palette.key
+        val prevLayoutKey = PcTheme.layout.key
+        try {
+            val stubHost = object : PcQuickPrefsHost {
+                private var _presence: PcPresenceStatus = PcPresenceStatus.ONLINE
+                private var _movement: PcMovementControlStyle = PcMovementControlStyle.DPAD
+                private var _joystick: PcJoystickHorizontalMode = PcJoystickHorizontalMode.TURN
+                private var _draw: Int = 128
+                private var _complexity: Int = QUICK_MAX_COMPLEXITY_DEFAULT
+                private var _glow: Boolean = false
+                private var _battery: Boolean = false
+                override val presenceStatus: PcPresenceStatus get() = _presence
+                override fun setPresenceStatus(status: PcPresenceStatus) { _presence = status }
+                override val movementStyle: PcMovementControlStyle get() = _movement
+                override fun setMovementControlStyle(style: PcMovementControlStyle) { _movement = style }
+                override val joystickMode: PcJoystickHorizontalMode get() = _joystick
+                override fun setJoystickHorizontalMode(mode: PcJoystickHorizontalMode) { _joystick = mode }
+                override fun applyCameraPreset(preset: PcQuickCameraPreset) {}
+                override fun resetCamera() {}
+                override val drawDistanceMeters: Int get() = _draw
+                override fun setDrawDistanceMeters(meters: Int) { _draw = meters }
+                override val maxAvatarComplexity: Int get() = _complexity
+                override fun setMaxAvatarComplexity(arc: Int) { _complexity = arc }
+                override val glowOn: Boolean get() = _glow
+                override fun setGlowOn(on: Boolean) { _glow = on }
+                override val batterySaverEnabled: Boolean get() = _battery
+                override fun setBatterySaverEnabled(on: Boolean) { _battery = on }
+            }
+            val quickPrefs = PcQuickPrefsPanel(stubHost)
+            fun secondaryLabelsIn(root: java.awt.Container): List<javax.swing.JLabel> {
+                val out = mutableListOf<javax.swing.JLabel>()
+                fun walk(c: java.awt.Component) {
+                    if (c is javax.swing.JLabel && c.getClientProperty(PcTheme.SECONDARY_TEXT_PROPERTY) == true) {
+                        out += c
+                    }
+                    if (c is java.awt.Container) c.components.forEach(::walk)
+                }
+                walk(root)
+                return out
+            }
+            val secondaryLabels = secondaryLabelsIn(quickPrefs)
+            check("theme: PcQuickPrefsPanel exposes secondary-text note labels for live theme switches",
+                secondaryLabels.size >= 5)
+
+            var outvFailures = 0
+            var quickPrefsFailures = 0
+            var joystickFailures = 0
+            var minimapFailures = 0
+            for (pal in PcPalettes.ALL) {
+                PcTheme.apply(pal.key, PcLayoutPacks.DEFAULT.key)
+                val ui = PcTheme.uiPalette()
+                if (PcColorContrast.contrastRatio(ui.outvChrome, ui.bg) < PcColorContrast.WCAG_AA_CHROME ||
+                    PcColorContrast.contrastRatio(ui.outvChrome, ui.surf) < PcColorContrast.WCAG_AA_CHROME) {
+                    outvFailures++
+                }
+                PcTheme.applyTo(quickPrefs)
+                val qpOk = secondaryLabels.all { lbl ->
+                    lbl.foreground == ui.secondaryText &&
+                        PcColorContrast.contrastRatio(lbl.foreground, ui.bg) >= PcColorContrast.WCAG_AA_TEXT &&
+                        PcColorContrast.contrastRatio(lbl.foreground, ui.surf) >= PcColorContrast.WCAG_AA_TEXT
+                }
+                if (!qpOk) quickPrefsFailures++
+
+                val states = listOf(false to false, true to false, true to true)
+                val jsOk = states.all { (pressed, isRun) ->
+                    val jc = PcTouchJoystickPanel.resolveColors(ui, pressed = pressed, isRun = isRun)
+                    val padOnBg = PcOverlayContrast.compositeOver(jc.padFill, ui.bg)
+                    val padOnSurf = PcOverlayContrast.compositeOver(jc.padFill, ui.surf)
+                    PcOverlayContrast.compositedContrastRatio(jc.outerBorder, ui.bg) >= PcColorContrast.WCAG_AA_CHROME &&
+                        PcOverlayContrast.compositedContrastRatio(jc.outerBorder, ui.surf) >= PcColorContrast.WCAG_AA_CHROME &&
+                        PcOverlayContrast.compositedContrastRatio(jc.runRing, padOnBg) >= PcColorContrast.WCAG_AA_CHROME &&
+                        PcOverlayContrast.compositedContrastRatio(jc.runRing, padOnSurf) >= PcColorContrast.WCAG_AA_CHROME &&
+                        PcOverlayContrast.compositedContrastRatio(jc.ticks, padOnBg) >= PcColorContrast.WCAG_AA_CHROME &&
+                        PcOverlayContrast.compositedContrastRatio(jc.ticks, padOnSurf) >= PcColorContrast.WCAG_AA_CHROME &&
+                        PcOverlayContrast.compositedContrastRatio(jc.knobBorder, padOnBg) >= PcColorContrast.WCAG_AA_CHROME &&
+                        PcOverlayContrast.compositedContrastRatio(jc.knobBorder, padOnSurf) >= PcColorContrast.WCAG_AA_CHROME &&
+                        (!(pressed || isRun) ||
+                            (PcOverlayContrast.compositedContrastRatio(jc.knobFill, padOnBg) >= PcColorContrast.WCAG_AA_CHROME &&
+                                PcOverlayContrast.compositedContrastRatio(jc.knobFill, padOnSurf) >= PcColorContrast.WCAG_AA_CHROME))
+                }
+                if (!jsOk) joystickFailures++
+
+                val mm = MinimapOverlayColors.resolve(ui, MINIMAP_WATER_COLOR)
+                val mmOk = PcOverlayContrast.compositedContrastRatio(mm.rangeRingLabel, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_TEXT &&
+                    PcOverlayContrast.compositedContrastRatio(mm.rangeRingStroke, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_CHROME &&
+                    PcOverlayContrast.compositedContrastRatio(mm.fovWedgeFill, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_CHROME &&
+                    PcOverlayContrast.compositedContrastRatio(mm.fovWedgeBorder, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_CHROME &&
+                    PcColorContrast.contrastRatio(mm.otherAvatarHalo, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_CHROME &&
+                    PcColorContrast.contrastRatio(mm.otherAvatarHalo, AccessibilityCues.PRESET_OTHER_AVATAR) >= PcColorContrast.WCAG_AA_CHROME &&
+                    PcColorContrast.contrastRatio(mm.waypointFlagOutline, java.awt.Color.YELLOW) >= PcColorContrast.WCAG_AA_CHROME &&
+                    PcColorContrast.contrastRatio(java.awt.Color.YELLOW, MINIMAP_WATER_COLOR) >= PcColorContrast.WCAG_AA_CHROME
+                if (!mmOk) minimapFailures++
+            }
+            check("theme: 50-palette sweep — PcUiPalette.outvChrome >= 3.0:1 against bg and surf",
+                outvFailures == 0, "failures=$outvFailures")
+            check("theme: 50-palette sweep — PcQuickPrefsPanel secondary labels >= 4.5:1 and preserved across applyTo",
+                quickPrefsFailures == 0, "failures=$quickPrefsFailures")
+            check("theme: 50-palette sweep — PcTouchJoystickPanel rings/ticks/knob >= 3.0:1 across all states",
+                joystickFailures == 0, "failures=$joystickFailures")
+            check("theme: 50-palette sweep — Minimap range-ring labels >= 4.5:1 and overlays/halos >= 3.0:1",
+                minimapFailures == 0, "failures=$minimapFailures")
+        } finally {
+            PcTheme.apply(prevPaletteKey, prevLayoutKey)
+        }
     }
 
     private fun runGroupNoticesChecks() {
@@ -17126,6 +17734,61 @@ object SelfTest {
         panelScope.cancel()
         check("session scope: cancelling a panel scope leaves the session scope active",
             scope.isActive && !panelScope.isActive)
+        // (5) A per-session window scope cancels its flow collectors and
+        // periodic loops cleanly on logout while leaving appScope active.
+        val windowSessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val collectorJob = windowSessionScope.launch { first.state.collect { } }
+        val tickerJob = windowSessionScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(120)
+            }
+        }
+        windowSessionScope.cancel()
+        kotlinx.coroutines.runBlocking {
+            collectorJob.join()
+            tickerJob.join()
+        }
+        check("session scope: cancelling per-session scope stops collectors and loops while appScope stays active",
+            !windowSessionScope.isActive && collectorJob.isCancelled && tickerJob.isCancelled && scope.isActive)
+        // (6) PcChatLogHost implements Closeable, shuts down its pc-chat-log
+        // executor thread, and safely ignores late noteChatEntries() calls.
+        val chatLogTempDir = java.nio.file.Files.createTempDirectory("lp-chatlog-close-test").toFile()
+        try {
+            val chatLogHost = PcChatLogHost(
+                session = first,
+                accountKey = { "agni_selftest" },
+                accountLabel = { "SelfTest" },
+                store = PcChatLogStore(chatLogTempDir),
+            )
+            chatLogHost.noteChatEntries(emptyList())
+            val chatLogCloseable: java.io.Closeable = chatLogHost
+            chatLogCloseable.close()
+            val chatLogTerminated = chatLogHost.awaitTermination(2000)
+            val chatLogLateSafe = runCatching { chatLogHost.noteChatEntries(emptyList()) }.isSuccess
+            check("session scope: PcChatLogHost close() shuts down executor and ignores late tasks",
+                chatLogHost.isShutdown && chatLogTerminated && chatLogLateSafe)
+        } finally {
+            chatLogTempDir.deleteRecursively()
+        }
+        // (7) PcPresenceHost implements Closeable, shuts down its pc-presence
+        // executor thread, and safely ignores late onDisconnected/noteChatEntries/onLogin calls.
+        val presenceHost = PcPresenceHost(
+            session = first,
+            loadConfig = { PcPresenceConfig() },
+            saveConfig = {},
+            sendAnimations = {},
+        )
+        presenceHost.onLogin()
+        val presenceCloseable: java.io.Closeable = presenceHost
+        presenceCloseable.close()
+        val presenceTerminated = presenceHost.awaitTermination(2000)
+        val presenceLateSafe = runCatching {
+            presenceHost.onDisconnected()
+            presenceHost.noteChatEntries(emptyList())
+            presenceHost.onLogin()
+        }.isSuccess
+        check("session scope: PcPresenceHost close() shuts down executor and ignores late tasks",
+            presenceHost.isShutdown && presenceTerminated && presenceLateSafe)
         scope.cancel()
         check("session scope: scope cancels cleanly at shutdown", !scope.isActive)
     }
@@ -18118,7 +18781,7 @@ object SelfTest {
             val params = parsed.rawQuery.split("&").associate { part ->
                 val idx = part.indexOf('=')
                 part.substring(0, idx) to java.net.URLDecoder.decode(
-                    part.substring(idx + 1).replace("+", "%2B"), Charsets.UTF_8.name(),
+                    part.substring(idx + 1).replace("+", "%2B"), Charsets.UTF_8,
                 )
             }
             val decodedTitle = params["title"].orEmpty()
@@ -18149,7 +18812,7 @@ object SelfTest {
             val truncParams = java.net.URI(truncatedPayload.issueUrl).rawQuery.split("&").associate { part ->
                 val idx = part.indexOf('=')
                 part.substring(0, idx) to java.net.URLDecoder.decode(
-                    part.substring(idx + 1).replace("+", "%2B"), Charsets.UTF_8.name(),
+                    part.substring(idx + 1).replace("+", "%2B"), Charsets.UTF_8,
                 )
             }
             val truncBody = truncParams["body"].orEmpty()
@@ -18507,11 +19170,9 @@ object SelfTest {
                 d.resolveTeleportMilestoneState(9, emptyList(), 50, isFailed = true) == "Failed")
 
         // A90-9: milestone colors RE-MEASURED on the bridge matrix —
-        // 50 palettes x 15 layout packs = 750 combos (NOT the trunk's
-        // 612). Same tolerances as the trunk test (text >= 4.45,
-        // icon/border >= 2.95 vs both surfaces).
-        a90("milestone colors meet WCAG across all 50x15=750 bridge palette x layout combos",
-            PcPalettes.ALL.size == 50 && PcLayoutPacks.ALL.size == 15 &&
+        // 56 palettes x 17 layout packs = 952 combos.
+        a90("milestone colors meet WCAG across all 56x17=952 bridge palette x layout combos",
+            PcPalettes.ALL.size == 56 && PcLayoutPacks.ALL.size == 17 &&
                 PcPalettes.ALL.all { pal ->
                     PcLayoutPacks.ALL.all { lay ->
                         val c = PcTheme.resolve(pal, lay)
@@ -18637,6 +19298,287 @@ object SelfTest {
 
         // A90-19: the whole vector set ran (c84 V20 pattern).
         a90("all 18 a11y vectors ran", a90Run == 18)
+    }
+
+    private fun runAccessibleStatusAndChatAnnouncerChecks() {
+        var run = 0
+        fun a11y(name: String, ok: Boolean, detail: String = "") {
+            run++
+            check("a11y status-wrapper-$run: $name", ok, detail)
+        }
+
+        // 1. PcStatusLabel suppresses constructor text, blank text, and duplicate text;
+        //    emits polite ACCESSIBLE_TEXT_PROPERTY without taking focus.
+        val labelHeard = ArrayList<String>()
+        val statusLabel = PcAccessibleControls.accessibleStatusLabel("Initial placeholder")
+        statusLabel.accessibleContext.addPropertyChangeListener { e ->
+            if (e.propertyName == javax.accessibility.AccessibleContext.ACCESSIBLE_TEXT_PROPERTY) {
+                labelHeard += (e.newValue as? String ?: "")
+            }
+        }
+        a11y("PcStatusLabel stays non-focusable and silent on construction",
+            !statusLabel.isFocusable && labelHeard.isEmpty())
+
+        statusLabel.text = "Initial placeholder"
+        statusLabel.text = " "
+        statusLabel.text = ""
+        a11y("PcStatusLabel suppresses identical initial text and blank placeholders",
+            labelHeard.isEmpty() && !statusLabel.isFocusable)
+
+        statusLabel.text = "Connected."
+        statusLabel.text = "Connected."
+        statusLabel.text = "   "
+        statusLabel.text = "Connected."
+        a11y("PcStatusLabel deduplicates consecutive text and re-announces after blank reset",
+            labelHeard == listOf("Connected.", "Connected.") && !statusLabel.isFocusable)
+
+        // 2. accessibleErrorBanner polite default + assertive announceError opt-in.
+        val bannerHeard = ArrayList<String>()
+        val errorBanner = PcAccessibleControls.accessibleErrorBanner("", accessibleName = "Payment error")
+        errorBanner.accessibleContext.addPropertyChangeListener { e ->
+            if (e.propertyName == javax.accessibility.AccessibleContext.ACCESSIBLE_TEXT_PROPERTY) {
+                bannerHeard += (e.newValue as? String ?: "")
+            }
+        }
+        errorBanner.text = "Enter an amount above L$ 0."
+        errorBanner.text = "Enter an amount above L$ 0."
+        val politeOk = bannerHeard == listOf("Enter an amount above L$ 0.") &&
+            !errorBanner.isFocusable &&
+            errorBanner.accessibleContext.accessibleName == "Payment error"
+        errorBanner.announceError("Disconnected.", assertive = true)
+        a11y("accessibleErrorBanner deduplicates polite errors, preserves name, and escalates on assertive announceError",
+            politeOk &&
+                bannerHeard == listOf("Enter an amount above L$ 0.", "Disconnected.") &&
+                errorBanner.isFocusable &&
+                errorBanner.accessibleContext.accessibleName == "Payment error")
+
+        // 3. PcStatusTextArea read-only multiline wrapper + deduplication + blank suppression.
+        val areaHeard = ArrayList<String>()
+        val statusArea = PcAccessibleControls.accessibleStatusArea("Reading this region's voice state…")
+        statusArea.accessibleContext.addPropertyChangeListener { e ->
+            if (e.propertyName == javax.accessibility.AccessibleContext.ACCESSIBLE_TEXT_PROPERTY) {
+                areaHeard += (e.newValue as? String ?: "")
+            }
+        }
+        val areaInitOk = !statusArea.isEditable && statusArea.lineWrap && statusArea.wrapStyleWord &&
+            !statusArea.isFocusable && areaHeard.isEmpty()
+        statusArea.text = "Reading this region's voice state…"
+        statusArea.text = " "
+        statusArea.text = "Microphone check failed. Device busy"
+        statusArea.text = "Microphone check failed. Device busy"
+        a11y("PcStatusTextArea is read-only multiline, silent on init/blank/duplicate, polite on change",
+            areaInitOk &&
+                areaHeard == listOf("Microphone check failed. Device busy") &&
+                !statusArea.isFocusable)
+
+        // 4. IM, group, and torn-off IM PcChatAnnouncer preserve pane names, suppress scrollback,
+        //    coalesce bursts, and stop active Swing throttle timers on close.
+        val aliceId = Uuid.fromString("11111111-1111-1111-1111-111111111111")
+        val bobId = Uuid.fromString("22222222-2222-2222-2222-222222222222")
+        val imPane = javax.swing.JTextPane().apply {
+            isEditable = false
+            accessibleContext.accessibleName = "Instant message transcript"
+        }
+        val imHeard = ArrayList<String>()
+        imPane.accessibleContext.addPropertyChangeListener { e ->
+            if (e.propertyName == javax.accessibility.AccessibleContext.ACCESSIBLE_TEXT_PROPERTY) {
+                imHeard += (e.newValue as? String ?: "")
+            }
+        }
+        val imAnnouncer = PcChatAnnouncer(
+            PcLiveRegion(imPane, preserveName = true),
+            mutedIds = { emptySet() },
+            throttleMs = 5_000L,
+        )
+        val imScrollback = listOf(
+            ChatEntry(id = 1L, kind = ChatKind.IM, fromName = "Alice", fromId = aliceId, text = "Old IM", outgoing = false, timestampMs = 1_000L),
+        )
+        imAnnouncer.onChatSnapshot(imScrollback)
+        val imWithNew = imScrollback + ChatEntry(
+            id = 2L, kind = ChatKind.IM, fromName = "Alice", fromId = aliceId, text = "Hello!", outgoing = false, timestampMs = 2_000L,
+        )
+        imAnnouncer.onChatSnapshot(imWithNew)
+        val imWithBurst = imWithNew + ChatEntry(
+            id = 3L, kind = ChatKind.IM, fromName = "Alice", fromId = aliceId, text = "Second msg", outgoing = false, timestampMs = 2_100L,
+        )
+        imAnnouncer.onChatSnapshot(imWithBurst)
+        val timerArmed = imAnnouncer.hasActiveTimer
+        imAnnouncer.stop()
+        a11y("IM PcChatAnnouncer preserves name, suppresses scrollback, announces live IM, and stops timer",
+            imPane.accessibleContext.accessibleName == "Instant message transcript" &&
+                imHeard == listOf("Incoming message from Alice: Hello!") &&
+                timerArmed && !imAnnouncer.hasActiveTimer)
+
+        val groupPane = javax.swing.JTextPane().apply {
+            isEditable = false
+            accessibleContext.accessibleName = "Group chat transcript"
+        }
+        val groupHeard = ArrayList<String>()
+        groupPane.accessibleContext.addPropertyChangeListener { e ->
+            if (e.propertyName == javax.accessibility.AccessibleContext.ACCESSIBLE_TEXT_PROPERTY) {
+                groupHeard += (e.newValue as? String ?: "")
+            }
+        }
+        val groupAnnouncer = PcChatAnnouncer(
+            PcLiveRegion(groupPane, preserveName = true),
+            mutedIds = { emptySet() },
+            throttleMs = 5_000L,
+        )
+        groupAnnouncer.onChatSnapshot(emptyList())
+        groupAnnouncer.onChatSnapshot(
+            listOf(
+                ChatEntry(id = 10L, kind = ChatKind.IM, fromName = "Bob", fromId = bobId, text = "Group hello", outgoing = false, timestampMs = 3_000L),
+            ),
+        )
+        groupAnnouncer.stop()
+        a11y("Group PcChatAnnouncer preserves name and announces incoming group message",
+            groupPane.accessibleContext.accessibleName == "Group chat transcript" &&
+                groupHeard == listOf("Incoming message from Bob: Group hello"))
+
+        a11y("all 7 status-wrapper and chat-announcer vectors ran", run == 7)
+    }
+
+    private fun runAccessibleKeyboardSinglePointerChecks() {
+        var kbRun = 0
+        fun kb(name: String, ok: Boolean, detail: String = "") {
+            kbRun++
+            check("a11y kb-$kbRun: $name", ok, detail)
+        }
+
+        // 1: accessibleActionButton respects 44px floor, sets name/description, fires callback.
+        var clicked = 0
+        val actionBtn = PcAccessibleControls.accessibleActionButton(
+            text = "Rebind selected",
+            accessibleDescription = "Start keybind capture",
+        ) { clicked++ }
+        actionBtn.doClick()
+        kb(
+            "accessibleActionButton sets name, description, 44px floor, and fires action",
+            clicked == 1 &&
+                actionBtn.accessibleContext.accessibleName == "Rebind selected" &&
+                actionBtn.accessibleContext.accessibleDescription == "Start keybind capture" &&
+                actionBtn.preferredSize.height >= PcAccessibleControlsDefaults.MIN_CONTROL_ROW_HEIGHT_PX &&
+                actionBtn.minimumSize.height == PcAccessibleControlsDefaults.MIN_CONTROL_ROW_HEIGHT_PX,
+        )
+
+        // 2: bindListActivation binds Enter on WHEN_FOCUSED and invokes with selectedValue.
+        val list = javax.swing.JList(arrayOf("Texture A", "Texture B"))
+        var activatedItem: String? = null
+        PcAccessibleControls.bindListActivation(list, actionKey = "test-list-activate") { activatedItem = it }
+        val listKey = list.getInputMap(javax.swing.JComponent.WHEN_FOCUSED)
+            .get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ENTER, 0))
+        val listAction = list.actionMap.get(listKey)
+        listAction?.actionPerformed(java.awt.event.ActionEvent(list, java.awt.event.ActionEvent.ACTION_PERFORMED, "enter"))
+        val ignoredWhenUnselected = activatedItem == null
+        list.selectedIndex = 1
+        listAction?.actionPerformed(java.awt.event.ActionEvent(list, java.awt.event.ActionEvent.ACTION_PERFORMED, "enter"))
+        kb(
+            "bindListActivation activates selected JList item on Enter (WHEN_FOCUSED)",
+            listKey == "test-list-activate" && ignoredWhenUnselected && activatedItem == "Texture B",
+        )
+
+        // 3: bindTableRowAction binds Enter and Space on WHEN_FOCUSED and invokes with selectedRow.
+        val tableModel = javax.swing.table.DefaultTableModel(arrayOf("Action", "Key"), 0).apply {
+            addRow(arrayOf("Move Forward", "W"))
+            addRow(arrayOf("Move Back", "S"))
+        }
+        val table = javax.swing.JTable(tableModel)
+        val activatedRows = mutableListOf<Int>()
+        PcAccessibleControls.bindTableRowAction(table, actionKey = "test-table-row", includeSpace = true) { activatedRows += it }
+        val enterKey = table.getInputMap(javax.swing.JComponent.WHEN_FOCUSED)
+            .get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ENTER, 0))
+        val spaceKey = table.getInputMap(javax.swing.JComponent.WHEN_FOCUSED)
+            .get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_SPACE, 0))
+        table.setRowSelectionInterval(1, 1)
+        table.actionMap.get(enterKey)?.actionPerformed(null)
+        table.actionMap.get(spaceKey)?.actionPerformed(null)
+        kb(
+            "bindTableRowAction triggers on Enter and Space with selected row",
+            enterKey == "test-table-row" && spaceKey == "test-table-row" && activatedRows == listOf(1, 1),
+        )
+
+        // 4: bindHoldAndToggleButton supports Space hold/release, Enter toggle, and focus-lost release.
+        val pttBtn = javax.swing.JButton("Hold to talk")
+        var presses = 0
+        var releases = 0
+        PcAccessibleControls.bindHoldAndToggleButton(
+            button = pttBtn,
+            actionPrefix = "test-ptt",
+            onPress = { presses++ },
+            onRelease = { releases++ },
+        )
+        val pttMap = pttBtn.getInputMap(javax.swing.JComponent.WHEN_FOCUSED)
+        val spaceDown = pttBtn.actionMap.get(pttMap.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_SPACE, 0, false)))
+        val spaceUp = pttBtn.actionMap.get(pttMap.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_SPACE, 0, true)))
+        val enterToggle = pttBtn.actionMap.get(pttMap.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ENTER, 0, false)))
+        spaceDown?.actionPerformed(null)
+        spaceDown?.actionPerformed(null) // repeat ignored
+        val heldOnce = presses == 1 && releases == 0
+        spaceUp?.actionPerformed(null)
+        val releasedOnSpaceUp = presses == 1 && releases == 1
+        enterToggle?.actionPerformed(null)
+        val toggledOn = presses == 2 && releases == 1
+        for (l in pttBtn.focusListeners) {
+            l.focusLost(java.awt.event.FocusEvent(pttBtn, java.awt.event.FocusEvent.FOCUS_LOST))
+        }
+        val releasedOnBlur = presses == 2 && releases == 2
+        kb(
+            "bindHoldAndToggleButton handles Space hold/release, Enter toggle, and focus-lost mute",
+            heldOnce && releasedOnSpaceUp && toggledOn && releasedOnBlur,
+        )
+
+        // 5: bindDirectionalPan sets focusable, installs focus border, binds WHEN_FOCUSED arrows/Home/Escape.
+        val panSurface = javax.swing.JPanel()
+        val steps = mutableListOf<Pair<Int, Int>>()
+        var homed = 0
+        var stopped = 0
+        PcAccessibleControls.bindDirectionalPan(
+            component = panSurface,
+            actionPrefix = "test-pan",
+            onStep = { dx, dy -> steps += dx to dy },
+            onHome = { homed++ },
+            onStop = { stopped++ },
+        )
+        val panInput = panSurface.getInputMap(javax.swing.JComponent.WHEN_FOCUSED)
+        val windowInput = panSurface.getInputMap(javax.swing.JComponent.WHEN_IN_FOCUSED_WINDOW)
+        panSurface.actionMap.get(panInput.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_LEFT, 0)))?.actionPerformed(null)
+        panSurface.actionMap.get(panInput.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_UP, 0)))?.actionPerformed(null)
+        panSurface.actionMap.get(panInput.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_HOME, 0)))?.actionPerformed(null)
+        panSurface.actionMap.get(panInput.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ESCAPE, 0)))?.actionPerformed(null)
+        kb(
+            "bindDirectionalPan makes surface focusable with WHEN_FOCUSED arrows, Home, and Escape",
+            panSurface.isFocusable &&
+                panSurface.border != null &&
+                windowInput.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_LEFT, 0)) == null &&
+                steps == listOf(-1 to 0, 0 to -1) &&
+                homed == 1 && stopped == 1,
+        )
+
+        // 6: PcTouchJoystickPanel supports keyboard arrows, focus-loss release, and single-click directionalPad while preserving 136x136 size.
+        val joy = PcTouchJoystickPanel(PcJoystickHorizontalMode.TURN)
+        val emitted = mutableListOf<PcTouchJoystickState>()
+        joy.onStateChanged = { emitted += it }
+        val joyInput = joy.getInputMap(javax.swing.JComponent.WHEN_FOCUSED)
+        joy.actionMap.get(joyInput.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_UP, 0)))?.actionPerformed(null)
+        val forwardActive = joy.state.forwardDir == 1 && joy.state.active
+        for (l in joy.focusListeners) {
+            l.focusLost(java.awt.event.FocusEvent(joy, java.awt.event.FocusEvent.FOCUS_LOST))
+        }
+        val blurNeutral = joy.state == PcTouchJoystickState.NEUTRAL
+        val padButtons = joy.directionalPad.components.filterIsInstance<javax.swing.JButton>()
+        padButtons.firstOrNull { it.text == "Up" }?.doClick()
+        val padForward = joy.state.forwardDir == 1 && joy.state.active
+        padButtons.firstOrNull { it.text == "Stop" }?.doClick()
+        val padStopped = joy.state == PcTouchJoystickState.NEUTRAL
+        kb(
+            "PcTouchJoystickPanel keyboard + directionalPad route through emitState/release and preserve 136x136",
+            joy.isFocusable &&
+                joy.preferredSize == java.awt.Dimension(136, 136) &&
+                !joy.accessibleContext.accessibleName.isNullOrBlank() &&
+                forwardActive && blurNeutral && padForward && padStopped && emitted.size >= 4,
+        )
+
+        kb("all 6 keyboard/single-pointer helper vectors ran", kbRun == 6)
     }
 
     private fun runMirrorCycle91EnvMapBindChecks() {
@@ -20771,7 +21713,7 @@ object SelfTest {
         // shows water, the refraction View does not.
         run {
             val pass = PcRefractionPass()
-            val sites = PcWaterRenderLayers.DrawSite.values()
+            val sites = PcWaterRenderLayers.DrawSite.entries
             val waterOk = sites.filter { PcWaterRenderLayers.isWaterDrawSite(it) }
                 .all { PcWaterRenderLayers.layerMaskForDrawSite(it) == 0x02 && !pass.includesDraw(it) }
             val defaultOk = sites.filter { !PcWaterRenderLayers.isWaterDrawSite(it) }
@@ -21917,7 +22859,7 @@ object SelfTest {
         // registered with canonical codes (LOGIN excluded by D-O1-4,
         // so 21 design entries); no bridge extra carries a code; no
         // two panels share an id; every default slot is allowed.
-        o1("registry completeness: 21 design screens with canonical codes, 12 bridge extras codeless, 33 entries, ids distinct, default slots allowed",
+        o1("registry completeness: 21 design screens with canonical codes, 15 bridge extras codeless, 36 entries, ids distinct, default slots allowed",
             run {
                 val codes = listOf(
                     "1010", "1020", "1030", "1040", "1050", "1060",
@@ -21925,7 +22867,7 @@ object SelfTest {
                     "3010", "3020", "3030", "3040",
                     "4020", "4030", "5010", "5020", "5030", "5040",
                 )
-                model.REGISTRY.size == 33 &&
+                model.REGISTRY.size == 36 &&
                     model.REGISTRY.filter { it.code != null }
                         .map { it.code!! }.sorted() == codes.sorted() &&
                     model.REGISTRY.filter { it.bridgeExtra }.all { it.code == null } &&
@@ -22501,10 +23443,17 @@ object SelfTest {
             var boundsDp: LpRect? = null
             var disposed: Boolean = false
             var shown: Int = 0
+            private var onUserClose: (() -> Unit)? = null
             override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {
                 boundsDp = LpRect(x, y, width, height)
             }
             override fun setTitle(title: String) {}
+            override fun setOnUserClose(handler: () -> Unit) {
+                onUserClose = handler
+            }
+            fun simulateUserClose() {
+                onUserClose?.invoke()
+            }
             override fun dispose() {
                 disposed = true
                 visible = false
@@ -22890,8 +23839,57 @@ object SelfTest {
                 }
             })
 
-        // V-O2-15: the whole vector set ran (c84 V20 pattern).
-        o2("all 14 docked-window vectors ran", o2Run == 14)
+        // V-O2-15: migrated chat_logs, ao_client, quick_prefs appear in
+        // PANELS launcher, stay out of MORE · LEGACY, and raise cleanly
+        // into floating dialogs.
+        o2("migrated extras: chat_logs, ao_client, and quick_prefs are in panelLauncherEntries, absent from legacy strip, and raisePanel opens their floating dialogs",
+            run {
+                val extraIds = listOf("chat_logs", "ao_client", "quick_prefs")
+                val builders = o2Builders().toMutableMap()
+                extraIds.forEach { id -> builders[id] = { JPanel().apply { name = id } } }
+                val (w, created) = o2Window(model.defaultState("polished", vp), builders)
+                val entries = w.panelLauncherEntries()
+                val inLauncher = extraIds.all { it in entries }
+                val stripEmpty = w.buildLegacyStrip().tabCount == 0 &&
+                    extraIds.all { w.legacyStripTabIndex(it) == -1 }
+                val raisedAll = extraIds.all { id ->
+                    w.raisePanel(id)
+                    val h = w.floatingHandle(id) as? FakeDialogHandle
+                    h != null && h.visible &&
+                        w.state.panels[id]?.open == true &&
+                        w.state.panels[id]?.slot == LpDockSlot.FLOATING
+                }
+                inLauncher && stripEmpty && raisedAll && created.size == 3
+            })
+
+        // V-O2-16: OS floating-dialog close sync — clicking the dialog's
+        // close button updates model state to open=false / HIDDEN without
+        // disposing the handle, so later transitions (like resizeViewport)
+        // never reopen it and re-raising reuses the same handle.
+        o2("floating dialog user-close sync: simulateUserClose sets open=false/HIDDEN, does not dispose, survives resizeViewport without reopening, and re-raise reuses handle",
+            run {
+                val builders = o2Builders().toMutableMap()
+                builders["ao_client"] = { JPanel().apply { name = "ao_client" } }
+                val (w, created) = o2Window(model.defaultState("polished", vp), builders)
+                w.raisePanel("ao_client")
+                val handle = w.floatingHandle("ao_client") as? FakeDialogHandle
+                val openedOk = handle != null && handle.visible &&
+                    w.state.panels["ao_client"]?.open == true
+                handle?.simulateUserClose()
+                val closedOk = handle != null && !handle.visible && !handle.disposed &&
+                    w.state.panels["ao_client"]?.open == false &&
+                    w.state.panels["ao_client"]?.slot == LpDockSlot.HIDDEN
+                w.resizeViewport(1440, 900)
+                val staysClosedAfterResize = handle != null && !handle.visible &&
+                    w.state.panels["ao_client"]?.open == false
+                w.raisePanel("ao_client")
+                val reopenedSameHandle = w.floatingHandle("ao_client") === handle &&
+                    handle?.visible == true && created.size == 1
+                openedOk && closedOk && staysClosedAfterResize && reopenedSameHandle
+            })
+
+        // V-O2-17: the whole vector set ran (c84 V20 pattern).
+        o2("all 16 docked-window vectors ran", o2Run == 16)
     }
 
     // O3 login screen (spec §9 vectors, modernization 2026-12-04):
@@ -22904,15 +23902,29 @@ object SelfTest {
             check("o3 login $o3Run: $name", ok, detail)
         }
 
-        // V-O3-1 (partial, headless half): the title is the canonical
-        // screen code and follows the pack header treatment; geometry
-        // for every bridge pack is a real record (positive gaps).
-        o3("title is LOGIN · 4010 and every pack geometry record is usable",
-            LOGIN_SCREEN_TITLE == "LOGIN · 4010" &&
+        // V-O3-1 (partial, headless half): the title is plain user-facing
+        // copy and follows the pack header treatment; geometry for every
+        // bridge pack is a real record (positive gaps).
+        o3("title is Sign in to Linkpoint and every pack geometry record is usable",
+            LOGIN_SCREEN_TITLE == "Sign in to Linkpoint" &&
                 PcLayoutPacks.ALL.all { pack ->
                     val g = app.linkpoint.pc.layout.LpLayoutModel.geometryFor(pack.key)
                     g.panelGapDp > 0 && pack.spacingUnit > 0
                 })
+
+        // Progressive-disclosure & inline ToS helpers.
+        o3("progressive login helpers: profile row visibility, advanced auto-expand, clamp size, inline ToS button enabled",
+            !shouldShowLoginProfileRow(emptyList()) &&
+                shouldShowLoginProfileRow(listOf(PcLoginProfile("Ruth Resident", "agni"))) &&
+                !shouldAutoExpandLoginAdvanced(PcStartMode.LAST, hasExternalSlurl = false) &&
+                !shouldAutoExpandLoginAdvanced(PcStartMode.HOME, hasExternalSlurl = false) &&
+                shouldAutoExpandLoginAdvanced(PcStartMode.CUSTOM, hasExternalSlurl = false) &&
+                shouldAutoExpandLoginAdvanced(PcStartMode.LAST, hasExternalSlurl = true) &&
+                isLoginButtonEnabled(loginWorking = false) &&
+                !isLoginButtonEnabled(loginWorking = true) &&
+                loginTosGuidanceLine(Grid.AGNI).contains(Grid.AGNI.label) &&
+                clampLoginWindowSize(500, 1200, 1280, 800).let { it.width == 500 && it.height == 720 } &&
+                clampLoginWindowSize(200, 200, 1280, 800).let { it.width == 460 && it.height == 320 })
 
         // V-O3-4: saved profiles round-trip through properties —
         // two profiles, one custom grid, one custom start.
@@ -22971,7 +23983,7 @@ object SelfTest {
                 loginFormColumnWidth(320) == 320 && loginFormColumnWidth(-5) == 0)
 
         // V-O3-meta: the whole vector set ran.
-        o3("all 6 o3 vectors ran", o3Run == 6)
+        o3("all 7 o3 vectors ran", o3Run == 7)
     }
 
     // Modernization 2026-12-04 (chunk d): the Diagnostics surface.
@@ -23068,10 +24080,16 @@ object SelfTest {
                 noticesPanelLines(listOf("Group A — Hello")).let {
                     it.first() == "NOTICES · 2040" && it.any { s -> s.contains("Hello") }
                 })
-        o4("registry resolution: asset_upload is registered (33 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
+        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs are registered (36 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
             run {
                 val m = app.linkpoint.pc.layout.LpLayoutModel
-                m.REGISTRY.size == 33 && m.def("asset_upload") != null &&
+                m.REGISTRY.size == 36 && m.def("asset_upload") != null &&
+                    listOf("chat_logs", "ao_client", "quick_prefs").all { id ->
+                        val d = m.def(id)
+                        d != null && d.bridgeExtra && d.code == null &&
+                            d.defaultSlot == app.linkpoint.pc.layout.LpDockSlot.FLOATING &&
+                            !d.defaultOpen
+                    } &&
                     listOf("cache", "diagnostics", "offline_grid", "grid_console").all {
                         m.def(it)?.defaultSlot == app.linkpoint.pc.layout.LpDockSlot.FLOATING
                     }
@@ -23126,27 +24144,52 @@ object SelfTest {
                     before && after && read && PcPendingUpdate.read(dir) == null
                 } finally { dir.deleteRecursively() }
             })
-        o6("apply script: backs up the shipped rows to update-rollback BEFORE the swap and aborts+relaunches the old version if the backup fails; keeps the zip and writes the pending record",
+        o6("apply script: backs up shipped rows to update-rollback BEFORE scoped robocopy /MIR swap, restores on copyfailed, keeps zip, writes pending record, and runs 60s startup watchdog",
             run {
                 val script = Updater.applyScriptText(4242, "update-staging", "linkpoint-update-6.0.6.zip", "6.0.6")
-                val backupAt = script.indexOf("robocopy")
-                val copyAt = script.indexOf("xcopy /E /Y")
-                backupAt >= 0 && copyAt > backupAt &&
-                    script.contains("robocopy \".\" \"update-rollback\" LinkpointPC.exe LinkpointPC.bat README.txt") &&
+                val backupAt = script.indexOf("robocopy \".\" \"update-rollback\"")
+                val swapAt = script.indexOf("robocopy \"update-staging\\app\" \"app\" /MIR")
+                val copyFailedAt = script.indexOf(":copyfailed")
+                val backupFailedAt = script.indexOf(":backupfailed")
+                val copyFailedSection = if (copyFailedAt >= 0 && backupFailedAt > copyFailedAt) {
+                    script.substring(copyFailedAt, backupFailedAt)
+                } else ""
+                backupAt >= 0 && swapAt > backupAt &&
+                    script.contains("robocopy \"update-staging\\app\" \"app\" /MIR") &&
+                    script.contains("robocopy \"update-staging\\runtime\" \"runtime\" /MIR") &&
+                    !script.contains("robocopy \"update-staging\" \".\" /MIR") &&
+                    !script.contains("xcopy /E /Y") &&
+                    script.contains("copy /Y \"update-staging\\LinkpointPC.exe\" \"LinkpointPC.exe\"") &&
+                    script.contains("copy /Y \"update-staging\\LinkpointPC.bat\" \"LinkpointPC.bat\"") &&
+                    script.contains("copy /Y \"update-staging\\README.txt\" \"README.txt\"") &&
                     script.contains("if %ERRORLEVEL% GEQ 8 goto backupfailed") &&
+                    script.contains("if %ERRORLEVEL% GEQ 8 goto copyretry") &&
+                    copyFailedSection.contains("call :restore_backup") &&
+                    copyFailedSection.contains("del /F /Q \"linkpoint-pending-update.txt\"") &&
+                    copyFailedSection.contains("start \"\" \"LinkpointPC.exe\"") &&
                     script.contains("backup FAILED - update NOT applied") &&
                     script.contains("move /Y \"linkpoint-update-6.0.6.zip\" \"linkpoint-previous-update.zip\"") &&
                     script.contains("echo 6.0.6> \"linkpoint-pending-update.txt\"") &&
+                    script.contains("set MARKER=linkpoint-first-run-6.0.6.marker") &&
+                    script.contains("if %WATCH% GEQ 60 goto watch_timeout") &&
+                    script.contains(":watch_crashed") &&
                     !script.contains("del /F /Q \"linkpoint-update-6.0.6.zip\"")
             })
-        o6("rollback script: waits on the exact PID, restores update-rollback with the retry pin, clears the pending record - and has NO backup step and NO zip move (it must never overwrite the good copy)",
+        o6("rollback script: waits on exact PID, mirror-restores app/ and runtime/ with robocopy /MIR plus explicit root copies, clears pending record, and has NO backup step and NO zip move",
             run {
                 val script = rollbackScriptText(4242, "update-rollback")
                 script.contains("PID=4242") &&
-                    script.contains("xcopy /E /Y \"update-rollback\\*\" \".\"") &&
+                    script.contains("robocopy \"update-rollback\\app\" \"app\" /MIR") &&
+                    script.contains("robocopy \"update-rollback\\runtime\" \"runtime\" /MIR") &&
+                    !script.contains("robocopy \"update-rollback\" \".\" /MIR") &&
+                    !script.contains("xcopy /E /Y") &&
+                    script.contains("copy /Y \"update-rollback\\LinkpointPC.exe\" \"LinkpointPC.exe\"") &&
+                    script.contains("copy /Y \"update-rollback\\LinkpointPC.bat\" \"LinkpointPC.bat\"") &&
+                    script.contains("copy /Y \"update-rollback\\README.txt\" \"README.txt\"") &&
+                    script.contains("if %ERRORLEVEL% GEQ 8 goto copyretry") &&
                     script.contains("if %TRIES% GEQ 5 goto copyfailed") &&
                     script.contains("del /F /Q \"linkpoint-pending-update.txt\"") &&
-                    !script.contains("robocopy") && !script.contains("move /Y")
+                    !script.contains("backupfailed") && !script.contains("move /Y")
             })
         o6("attempt counter: stamps only an unverified launch OF the pending version, increments per launch, and leaves other states untouched",
             run {
@@ -23170,7 +24213,399 @@ object SelfTest {
                 !isExeHeader("<html>".toByteArray()) && !isExeHeader(byteArrayOf('M'.code.toByte())) &&
                 payloadStateViolations(listOf("LinkpointPC.exe", "app/linkpoint-pc.jar", "runtime/bin/server/libjvm.so")).isEmpty() &&
                 payloadStateViolations(listOf("linkpoint-pc.properties", "x/linkpoint-pc.log", "chat-history-alice/log.txt")).size == 3)
-        o6("all 7 o6 pass-2 vectors ran", o6Run == 7)
+        o6("extractZip: accepts clean release zip, rejects sibling-prefix zip-slip (forward and backslash) and protected state-row entries",
+            run {
+                val base = java.io.File.createTempFile("o6-zip-", "").also { it.delete(); it.mkdirs() }
+                fun makeZip(name: String, entries: List<Pair<String, String>>): java.io.File {
+                    val f = java.io.File(base, name)
+                    java.util.zip.ZipOutputStream(f.outputStream().buffered()).use { zos ->
+                        for ((entryName, content) in entries) {
+                            zos.putNextEntry(java.util.zip.ZipEntry(entryName))
+                            zos.write(content.toByteArray())
+                            zos.closeEntry()
+                        }
+                    }
+                    return f
+                }
+                try {
+                    val staging = java.io.File(base, "update-staging")
+                    val siblingEvil = java.io.File(base, "update-staging-evil")
+                    val cleanZip = makeZip("clean.zip", listOf(
+                        "LinkpointPC.exe" to "MZ",
+                        "app/linkpoint-pc.jar" to "jar",
+                        "runtime/bin/java.exe" to "MZ",
+                    ))
+                    val cleanOk = Updater.extractZip(cleanZip, staging) &&
+                        java.io.File(staging, "app/linkpoint-pc.jar").isFile
+
+                    val siblingZip = makeZip("sibling-slip.zip", listOf(
+                        "../update-staging-evil/file.txt" to "pwned",
+                    ))
+                    val siblingRejected = !Updater.extractZip(siblingZip, staging) &&
+                        !java.io.File(siblingEvil, "file.txt").exists() &&
+                        !staging.exists()
+
+                    val backslashZip = makeZip("backslash-slip.zip", listOf(
+                        "..\\update-staging-evil\\file2.txt" to "pwned",
+                    ))
+                    val backslashRejected = !Updater.extractZip(backslashZip, staging) &&
+                        !java.io.File(siblingEvil, "file2.txt").exists() &&
+                        !staging.exists()
+
+                    val stateZip = makeZip("state-violation.zip", listOf(
+                        "app/linkpoint-pc.jar" to "jar",
+                        "linkpoint-pc.properties" to "overwritten=true",
+                    ))
+                    val stateRejected = !Updater.extractZip(stateZip, staging) && !staging.exists()
+
+                    val chatHistoryZip = makeZip("chat-violation.zip", listOf(
+                        "chat-history-alice/log.txt" to "wiped",
+                    ))
+                    val chatRejected = !Updater.extractZip(chatHistoryZip, staging) && !staging.exists()
+
+                    cleanOk && siblingRejected && backslashRejected && stateRejected && chatRejected
+                } finally { base.deleteRecursively() }
+            })
+        o6("pre-window rollback predicate: true only when both pending-update record and update-rollback/ directory exist",
+            run {
+                val dir = java.io.File.createTempFile("o6-prewindow-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val neither = !canOfferPreWindowRollback(dir)
+                    AtomicFiles.writeText(java.io.File(dir, PcPendingUpdate.FILE_NAME), "6.0.7\n")
+                    val onlyPending = !canOfferPreWindowRollback(dir)
+                    val backup = java.io.File(dir, PcPendingUpdate.BACKUP_DIR_NAME).apply { mkdirs() }
+                    val both = canOfferPreWindowRollback(dir)
+                    PcPendingUpdate.clear(dir)
+                    val onlyBackup = !canOfferPreWindowRollback(dir)
+                    backup.deleteRecursively()
+                    neither && onlyPending && both && onlyBackup
+                } finally { dir.deleteRecursively() }
+            })
+        o6("all 9 o6 pass-2 vectors ran", o6Run == 9)
+    }
+
+    private fun runAppDataMigrationChecks() {
+        var migRun = 0
+        fun mig(name: String, ok: Boolean, detail: String = "") {
+            migRun++
+            check("appdata-migration V-ADM-$migRun: $name", ok, detail)
+        }
+
+        // 1. AppDataPaths resolution: Windows LocalAppData, Windows fallback, Linux, macOS, portable, explicit override.
+        mig("AppDataPaths: resolves %LOCALAPPDATA%\\Linkpoint on Windows, falls back to user.home, respects portable flags/marker and explicit override",
+            run {
+                val tmp = java.io.File.createTempFile("adm-paths-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val install = java.io.File(tmp, "install").also { it.mkdirs() }
+                    val localApp = java.io.File(tmp, "LocalAppData").path
+                    val winResolved = AppDataPaths.resolveDataDir(
+                        installDir = install,
+                        osName = "Windows 11",
+                        env = mapOf("LOCALAPPDATA" to localApp),
+                        props = mapOf("user.home" to java.io.File(tmp, "Home").path),
+                        cliPortable = false,
+                    )
+                    val winFallback = AppDataPaths.resolveDataDir(
+                        installDir = install,
+                        osName = "Windows 11",
+                        env = emptyMap(),
+                        props = mapOf("user.home" to java.io.File(tmp, "Home").path),
+                        cliPortable = false,
+                    )
+                    val linuxXdg = AppDataPaths.resolveDataDir(
+                        installDir = install,
+                        osName = "Linux",
+                        env = mapOf("XDG_DATA_HOME" to java.io.File(tmp, "xdg").path),
+                        props = mapOf("user.home" to java.io.File(tmp, "Home").path),
+                        cliPortable = false,
+                    )
+                    val cliPortable = AppDataPaths.resolveDataDir(
+                        installDir = install,
+                        osName = "Windows 11",
+                        env = mapOf("LOCALAPPDATA" to localApp),
+                        props = emptyMap(),
+                        cliPortable = true,
+                    )
+                    val explicitOverride = AppDataPaths.resolveDataDir(
+                        installDir = install,
+                        osName = "Windows 11",
+                        env = mapOf("LOCALAPPDATA" to localApp),
+                        props = mapOf(AppDataPaths.DATA_DIR_PROP to java.io.File(tmp, "custom").path),
+                        cliPortable = false,
+                    )
+                    java.io.File(install, "portable.txt").writeText("portable\n")
+                    val markerPortable = AppDataPaths.resolveDataDir(
+                        installDir = install,
+                        osName = "Windows 11",
+                        env = mapOf("LOCALAPPDATA" to localApp),
+                        props = emptyMap(),
+                        cliPortable = false,
+                    )
+                    winResolved == java.io.File(localApp, "Linkpoint") &&
+                        winFallback == java.io.File(java.io.File(java.io.File(tmp, "Home"), "AppData"), "Local").let { java.io.File(it, "Linkpoint") } &&
+                        linuxXdg == java.io.File(java.io.File(tmp, "xdg"), "Linkpoint") &&
+                        cliPortable == install &&
+                        markerPortable == install &&
+                        explicitOverride == java.io.File(tmp, "custom")
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 2. All 30 persistent user-state stores resolve inside AppDataPaths.dataDir() and never touch the install root.
+        mig("AppDataPaths: all 30 persistent user-state stores resolve inside AppDataPaths.dataDir()",
+            run {
+                val dataRoot = java.io.File.createTempFile("adm-stores-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    AppDataPaths.withDataDirOverride(dataRoot) {
+                        val rootPath = dataRoot.canonicalFile.toPath()
+                        val resolvedPaths = listOf(
+                            AppConfig.FILE,
+                            AppLog.file,
+                            BugReports.reportsDir,
+                            app.linkpoint.pc.layout.swing.PcDockedSessionWindow.LAYOUT_FILE,
+                            AppDataPaths.file("chat_logs"),
+                            AppDataPaths.file("transaction_logs"),
+                            PcAssetCacheManager.fromConfig(AppConfig()).rootDir(),
+                            ControllerMappingsStore.settingsFile("agni", "Alice Resident"),
+                            AccessibilityStore.settingsFile("agni", "Alice Resident"),
+                            AnimationOverrideStore.aoFile("agni", "Alice Resident"),
+                            AssetBlacklistStore.blacklistFile("agni", "Alice Resident"),
+                            CameraPresetStore.settingsFile(),
+                            ChatHistoryArchiveStore.archiveDir("agni", "Alice Resident"),
+                            ChatHistoryConsentStore.settingsFile("agni", "Alice Resident"),
+                            GroupSnooze.snoozeFile("agni", "Alice Resident"),
+                            DirectorTrackStore.tracksDir("agni", "Alice Resident"),
+                            PcInventoryFavourites.file(),
+                            LanguagePreferenceStore.settingsFile("agni", "Alice Resident"),
+                            MacroStore.settingsFile(),
+                            MacroStore.scriptFile(MacroSettings.DEFAULT),
+                            WaypointStore.waypointFile("agni", "Alice Resident"),
+                            OmnifilterStore.settingsFile("agni", "Alice Resident"),
+                            CmdLineStore.settingsFile("agni", "Alice Resident"),
+                            PhotoSettingsStore.settingsFile("agni", "Alice Resident"),
+                            PoseStore.poseFile("agni", "Alice Resident", "stand"),
+                            RecordingConsentStore.settingsFile("agni", "Alice Resident"),
+                            RenderComplexityStore.renderSettingsFile("agni", "Alice Resident"),
+                            RenderComplexityStore.renderExceptionsFile("agni", "Alice Resident"),
+                            TextModeStore.settingsFile(),
+                            ViewerModeStore.viewerModeFile("agni", "Alice Resident"),
+                            VoiceProcessingStore.settingsFile(),
+                            PcControlsStore.settingsFile("agni", "Alice Resident"),
+                        )
+                        resolvedPaths.all { f -> f.canonicalFile.toPath().startsWith(rootPath) }
+                    }
+                } finally { dataRoot.deleteRecursively() }
+            })
+
+        // 3. Fresh install migration: 0 legacy files -> marker written, second run skips.
+        mig("AppDataMigration: fresh install writes marker with 0 migrated files and skips subsequent runs",
+            run {
+                val tmp = java.io.File.createTempFile("adm-fresh-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val legacy = java.io.File(tmp, "install").also { it.mkdirs() }
+                    val target = java.io.File(tmp, "appdata")
+                    java.io.File(legacy, "LinkpointPC.exe").writeText("MZ")
+                    val first = AppDataMigration.migrateIfNeeded(legacy, target)
+                    val second = AppDataMigration.migrateIfNeeded(legacy, target)
+                    first.status == AppDataMigration.Status.MIGRATED &&
+                        first.migratedCount == 0 &&
+                        java.io.File(target, AppDataMigration.MIGRATION_MARKER_NAME).isFile &&
+                        !java.io.File(target, "LinkpointPC.exe").exists() &&
+                        second.status == AppDataMigration.Status.ALREADY_MIGRATED
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 4. Full legacy migration across all 30 store types + rotated log + custom macro script; shipped binaries & updater files excluded; legacy files kept intact.
+        mig("AppDataMigration: copies all 30 legacy user-state store types atomically, excludes shipped/updater files, keeps legacy files intact, and skips on rerun",
+            run {
+                val tmp = java.io.File.createTempFile("adm-legacy-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val legacy = java.io.File(tmp, "install").also { it.mkdirs() }
+                    val target = java.io.File(tmp, "appdata")
+                    val slug = languagePreferenceSlug("agni", "Alice Resident")
+                    val userFiles = listOf(
+                        "linkpoint-pc.properties" to "deviceId=dev-1234\nusername=Alice Resident\n",
+                        "linkpoint-layout.properties" to "pack=polished\n",
+                        "linkpoint-pc.log" to "line1\n",
+                        "linkpoint-pc.log.1" to "rotated\n",
+                        "linkpoint-camera-presets.txt" to "preset=rear\n",
+                        "linkpoint-inventory-favourites.txt" to "# favs\n",
+                        "linkpoint-macro-settings.txt" to "automation_script=custom-auto.lua\n",
+                        "automation.macro" to "say hi\n",
+                        "custom-auto.lua" to "print('hi')\n",
+                        "linkpoint-text-mode-settings.txt" to "text_mode=false\n",
+                        "linkpoint-voice-processing-settings.txt" to "echo=true\n",
+                        "controller-$slug.xml" to "<llsd/>\n",
+                        "accessibility-$slug.txt" to "scale=1.0\n",
+                        "animation-override-$slug.xml" to "<llsd/>\n",
+                        "asset-blacklist-$slug.txt" to "# bl\n",
+                        "transcript-consent-$slug.txt" to "transcript_consent=true\n",
+                        "linkpoint-group-snooze-agni-Alice_Resident.properties" to "# snooze\n",
+                        "linkpoint-language-preference-$slug.txt" to "lang=en\n",
+                        "waypoint-$slug.txt" to "# wp\n",
+                        "omnifilter-$slug.xml" to "<llsd/>\n",
+                        "cmdline-$slug.txt" to "# cmd\n",
+                        "photo-settings-$slug.properties" to "dof=false\n",
+                        "pose-$slug-stand.xml" to "<llsd/>\n",
+                        "linkpoint-recording-consent-$slug.txt" to "consent=false\n",
+                        "render-settings-$slug.txt" to "# render\n",
+                        "render-exceptions-$slug.txt" to "# exc\n",
+                        "viewer-mode-$slug.txt" to "mode=extended\n",
+                        "controls-$slug.txt" to "# controls\n",
+                        "bug-reports/crash-1.json" to "{\"id\":\"crash-1\"}\n",
+                        "chat_logs/local.txt" to "[12:00] Alice: hello\n",
+                        "transaction_logs/agni_Alice_Resident/transactions.tsv" to "1000\tt1\toutgoing\t10\t0000\tBob\tgift\tsettled\ttest\n",
+                        "Cache/textures/tex1.bin" to "PNGDATA",
+                        "chat-history-$slug/chat_service_index.csv" to "id,ts\n",
+                        "director-$slug/intro.llsd" to "<llsd/>\n",
+                    )
+                    for ((rel, body) in userFiles) {
+                        val f = java.io.File(legacy, rel)
+                        f.parentFile?.mkdirs()
+                        f.writeText(body)
+                    }
+                    // Shipped binaries and updater files must NOT be migrated.
+                    val excludedFiles = listOf(
+                        "LinkpointPC.exe",
+                        "LinkpointPC.bat",
+                        "README.txt",
+                        "app/linkpoint-pc.jar",
+                        "runtime/bin/java.exe",
+                        "apply-update.bat",
+                        "update-apply.log",
+                        "update-rollback/LinkpointPC.exe",
+                        "linkpoint-pending-update.txt",
+                        "linkpoint-first-run-6.0.6.marker",
+                        "linkpoint-previous-update.zip",
+                    )
+                    for (rel in excludedFiles) {
+                        val f = java.io.File(legacy, rel)
+                        f.parentFile?.mkdirs()
+                        f.writeText("binary-or-updater")
+                    }
+
+                    val first = AppDataMigration.migrateIfNeeded(legacy, target)
+                    val allCopied = userFiles.all { (rel, body) ->
+                        val dst = java.io.File(target, rel)
+                        dst.isFile && dst.readText() == body
+                    }
+                    val allLegacyKept = userFiles.all { (rel, body) ->
+                        val src = java.io.File(legacy, rel)
+                        src.isFile && src.readText() == body
+                    }
+                    val noneExcludedCopied = excludedFiles.none { rel ->
+                        java.io.File(target, rel).exists()
+                    }
+                    // Modify target after migration and verify second run skips without overwriting.
+                    java.io.File(target, "linkpoint-pc.properties").writeText("deviceId=updated-after-migration\n")
+                    val second = AppDataMigration.migrateIfNeeded(legacy, target)
+                    val keptAfterRerun = java.io.File(target, "linkpoint-pc.properties").readText() == "deviceId=updated-after-migration\n"
+
+                    first.status == AppDataMigration.Status.MIGRATED &&
+                        first.migratedCount == userFiles.size &&
+                        first.failedCount == 0 &&
+                        allCopied && allLegacyKept && noneExcludedCopied &&
+                        second.status == AppDataMigration.Status.ALREADY_MIGRATED &&
+                        keptAfterRerun
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 5. Partial-migration recovery and non-throwing failure handling.
+        mig("AppDataMigration: recovers partial migration without clobbering existing target files and never throws on unwritable target",
+            run {
+                val tmp = java.io.File.createTempFile("adm-partial-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val legacy = java.io.File(tmp, "install").also { it.mkdirs() }
+                    val target = java.io.File(tmp, "appdata").also { it.mkdirs() }
+                    java.io.File(legacy, "linkpoint-pc.properties").writeText("deviceId=old-legacy\n")
+                    java.io.File(legacy, "linkpoint-camera-presets.txt").writeText("preset=front\n")
+                    // Simulate partial prior run: properties already present in target, no marker yet.
+                    java.io.File(target, "linkpoint-pc.properties").writeText("deviceId=newer-target\n")
+
+                    val res = AppDataMigration.migrateIfNeeded(legacy, target)
+                    val recovered = res.status == AppDataMigration.Status.MIGRATED &&
+                        res.skippedExistingCount == 1 &&
+                        res.migratedCount == 1 &&
+                        java.io.File(target, "linkpoint-pc.properties").readText() == "deviceId=newer-target\n" &&
+                        java.io.File(target, "linkpoint-camera-presets.txt").readText() == "preset=front\n" &&
+                        java.io.File(target, AppDataMigration.MIGRATION_MARKER_NAME).isFile
+
+                    // Non-throwing failure when target path is a regular file (cannot create dir/files inside it).
+                    val badTarget = java.io.File(tmp, "not-a-dir").also { it.writeText("blocker") }
+                    val failRes = AppDataMigration.migrateIfNeeded(legacy, badTarget)
+                    recovered && failRes.status == AppDataMigration.Status.PARTIAL_FAILURE && failRes.failedCount > 0
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 6. Portable mode skips migration when legacyDir == targetDir.
+        mig("AppDataMigration: portable mode (same dir) skips migration without creating a marker",
+            run {
+                val tmp = java.io.File.createTempFile("adm-portable-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    java.io.File(tmp, "portable.txt").writeText("portable\n")
+                    val resolved = AppDataPaths.resolveDataDir(
+                        installDir = tmp,
+                        osName = "Windows 11",
+                        env = mapOf("LOCALAPPDATA" to java.io.File(tmp, "ignored").path),
+                        props = emptyMap(),
+                        cliPortable = false,
+                    )
+                    val res = AppDataMigration.migrateIfNeeded(tmp, resolved)
+                    resolved == tmp &&
+                        res.status == AppDataMigration.Status.SKIPPED_SAME_DIR &&
+                        !java.io.File(tmp, AppDataMigration.MIGRATION_MARKER_NAME).exists()
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 7. Real zip payload audit: clean shipped release zip passes; dirty zip with user-state stores, log.1, updater files, or traversal fails.
+        mig("payloadStateViolationsInZip: clean shipped zip passes and dirty zip catches user-state stores, linkpoint-pc.log.1, updater files, and traversal",
+            run {
+                val tmp = java.io.File.createTempFile("adm-zip-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    fun writeZip(dest: java.io.File, entries: List<String>) {
+                        java.util.zip.ZipOutputStream(dest.outputStream()).use { zos ->
+                            for (name in entries) {
+                                zos.putNextEntry(java.util.zip.ZipEntry(name))
+                                if (!name.endsWith("/")) zos.write("payload".toByteArray())
+                                zos.closeEntry()
+                            }
+                        }
+                    }
+                    val cleanEntries = listOf(
+                        "LinkpointPC.exe",
+                        "LinkpointPC.bat",
+                        "README.txt",
+                        "app/",
+                        "app/linkpoint-pc.jar",
+                        "runtime/",
+                        "runtime/bin/java.exe",
+                    )
+                    val cleanZip = java.io.File(tmp, "clean.zip")
+                    writeZip(cleanZip, cleanEntries)
+
+                    val disallowed = listOf(
+                        "linkpoint-pc.properties",
+                        "linkpoint-layout.properties",
+                        "linkpoint-pc.log",
+                        "linkpoint-pc.log.1",
+                        "Cache/textures/a.bin",
+                        "chat_logs/local.txt",
+                        "bug-reports/1.json",
+                        "director-agni-alice/track.llsd",
+                        "pose-agni-alice-stand.xml",
+                        "apply-update.bat",
+                        "update-rollback/LinkpointPC.exe",
+                        "app/../escape.txt",
+                    )
+                    val dirtyZip = java.io.File(tmp, "dirty.zip")
+                    writeZip(dirtyZip, cleanEntries + disallowed)
+
+                    val cleanViolations = payloadStateViolationsInZip(cleanZip)
+                    val dirtyViolations = payloadStateViolationsInZip(dirtyZip)
+                    cleanViolations.isEmpty() && dirtyViolations.toSet() == disallowed.toSet()
+                } finally { tmp.deleteRecursively() }
+            })
+
+        mig("all 7 appdata-migration vectors ran", migRun == 7)
     }
 
     private fun runPass2Checks() {
@@ -23483,6 +24918,7 @@ object SelfTest {
                         override var visible: Boolean = false
                         override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {}
                         override fun setTitle(title: String) {}
+                        override fun setOnUserClose(handler: () -> Unit) {}
                         override fun dispose() {}
                     }.also { created += it } },
                 )
@@ -23909,8 +25345,29 @@ object SelfTest {
                     loaded.panels["radar"]?.slot == LpDockSlot.RIGHT
             })
 
-        // V-O5-13: the whole vector set ran (c84 V20 pattern).
-        o5("all 12 layout-pack-switch vectors ran", o5Run == 12)
+        // V-O5-13: PcChromeHost adapts nav strip slot (TOP/LEFT/BOTTOM), preserves open panels across live pack switches, stays unclipped on resize, and toggles Pip-Boy CRT overlay.
+        o5("PcChromeHost positions TOP/LEFT/BOTTOM nav strip, preserves open panels on switchPack, stays unclipped on resize, and toggles Pip-Boy CRT overlay",
+            run {
+                val w = o5Window(model.defaultState("polished", vp))
+                w.setCrtEffectsEnabled(true)
+                val bottomOk = w.chromeHost.currentSlot == app.linkpoint.pc.layout.swing.PcChromeSlot.BOTTOM &&
+                    !w.chromeHost.crtOverlayVisible
+                w.switchPack("lcars")
+                val leftOk = w.chromeHost.currentSlot == app.linkpoint.pc.layout.swing.PcChromeSlot.LEFT &&
+                    !w.chromeHost.crtOverlayVisible
+                w.switchPack("pipboy")
+                val topCrtOk = w.chromeHost.currentSlot == app.linkpoint.pc.layout.swing.PcChromeSlot.TOP &&
+                    w.chromeHost.crtOverlayVisible
+                w.setCrtEffectsEnabled(false)
+                val crtOffOk = !w.chromeHost.crtOverlayVisible
+                w.resizeViewport(420, 300)
+                val b = w.chromeHost.navStrip.bounds
+                val unclipped = b.x >= 0 && b.y >= 0 && b.x + b.width <= 420 && b.y + b.height <= 300
+                bottomOk && leftOk && topCrtOk && crtOffOk && unclipped
+            })
+
+        // V-O5-14: the whole vector set ran (c84 V20 pattern).
+        o5("all 13 layout-pack-switch vectors ran", o5Run == 13)
     }
 
     private fun runMirrorCycle115PresetGroupChecks() {
@@ -23934,14 +25391,14 @@ object SelfTest {
         c115("group order is the trunk's PRESET_GROUP_ORDER (terminal, console, metal, daylight)",
             PcPresetGroupStyle.GROUP_ORDER == listOf(tn, ca, mj, dl))
 
-        // c115-2: group sizes partition all 50 palettes, none in two groups.
+        // c115-2: group sizes partition all 56 palettes, none in two groups.
         val grouped = PcPresetGroupStyle.GROUP_ORDER.flatMap { PcPresetGroupStyle.palettesIn(it) }
-        c115("group sizes 15/12/12/11 partition all 50 palettes exactly once",
-            PcPresetGroupStyle.palettesIn(tn).size == 15 &&
-                PcPresetGroupStyle.palettesIn(ca).size == 12 &&
-                PcPresetGroupStyle.palettesIn(mj).size == 12 &&
-                PcPresetGroupStyle.palettesIn(dl).size == 11 &&
-                grouped.size == 50 && grouped.map { it.key }.toSet().size == 50 &&
+        c115("group sizes 17/13/13/13 partition all 56 palettes exactly once",
+            PcPresetGroupStyle.palettesIn(tn).size == 17 &&
+                PcPresetGroupStyle.palettesIn(ca).size == 13 &&
+                PcPresetGroupStyle.palettesIn(mj).size == 13 &&
+                PcPresetGroupStyle.palettesIn(dl).size == 13 &&
+                grouped.size == 56 && grouped.map { it.key }.toSet().size == 56 &&
                 grouped.map { it.key }.toSet() == PcPalettes.ALL.map { it.key }.toSet())
 
         // c115-3: taglines are the trunk's presetGroupTagline verbatim.
@@ -23998,34 +25455,34 @@ object SelfTest {
         panel.setFamily(ca)
         val narrowed = panel.visibleGroups() == listOf(ca) &&
             panel.groupPaletteKeys(ca) == listOf("lcars", "amber", "crimson", "forest", "royalb",
-                "lcars_tng", "stargate_atlantis", "stargate_sg1", "pipboy_amber", "lcars_picard",
-                "stargate_destiny", "aero_aurora")
+                "lcars_tng", "stargate_atlantis", "stargate_sg1",
+                "pipboy_amber", "lcars_picard", "stargate_destiny", "aero_aurora", "obsidian_copper")
         panel.setFamily(PcPaletteFamily.ALL)
-        c115("family filter narrows to the one group (console & amber: lcars, amber, crimson, forest, royalb, lcars_tng, stargate_atlantis, stargate_sg1, pipboy_amber, lcars_picard, stargate_destiny, aero_aurora)",
+        c115("family filter narrows to the one group (console & amber: 13 palettes)",
             narrowed && panel.visibleGroups() == PcPresetGroupStyle.GROUP_ORDER)
 
         // c115-9: count badges are "$count presets" (trunk badge text).
-        c115("count badges read 'N presets' (15/12/12/11)",
-            panel.groupCountText(tn) == "15 presets" && panel.groupCountText(ca) == "12 presets" &&
-                panel.groupCountText(mj) == "12 presets" && panel.groupCountText(dl) == "11 presets")
+        c115("count badges read 'N presets' (17/13/13/13)",
+            panel.groupCountText(tn) == "17 presets" && panel.groupCountText(ca) == "13 presets" &&
+                panel.groupCountText(mj) == "13 presets" && panel.groupCountText(dl) == "13 presets")
 
         // c115-10: minimized header shows the chevron, label, count and
         // the active preset (ink is terminal & neon).
         val tnText = panel.groupToggleText(tn)
         c115("minimized terminal header shows chevron, label, count and the active preset",
-            tnText.startsWith("▸ ") && "Terminal & Neon" in tnText && "15 presets" in tnText &&
+            tnText.startsWith("▸ ") && "Terminal & Neon" in tnText && "17 presets" in tnText &&
                 "Active: Ink Terminal" in tnText)
 
         // c115-11: minimized preview swatches follow the trunk rule —
         // active group shows the active palette's five tokens, other
         // groups the first six palettes' primaries.
         val ink = PcPalettes.byKey("ink")
-        val activeSwatches = listOf("bg", "surf", "pri", "sec", "sec2").map { ink.color(it) }
+        val activeSwatches = ink.fiveSwatches()
         c115("minimized previews: active group shows the active palette's five tokens",
             panel.previewSwatchColors(tn) == activeSwatches)
         c115("minimized previews: other groups show the first six palettes' primaries",
             panel.previewSwatchColors(ca) ==
-                PcPresetGroupStyle.palettesIn(ca).take(6).map { it.color("pri") } &&
+                PcPresetGroupStyle.palettesIn(ca).take(6).map { it.priSwatch } &&
                 panel.previewSwatchColors(mj).size == 6 &&
                 panel.previewSwatchColors(dl).size == 6)
 
@@ -24067,7 +25524,7 @@ object SelfTest {
         c115("single-selection holds across groups: the old group loses its active mark",
             "Active:" !in panel.groupToggleText(tn) &&
                 panel.previewSwatchColors(ca) ==
-                    listOf("bg", "surf", "pri", "sec", "sec2").map { PcPalettes.byKey("lcars").color(it) })
+                    PcPalettes.byKey("lcars").fiveSwatches())
 
         // c115-18: the whole vector set ran (count check: c115Run is 17
         // here — the argument evaluates before this call increments it,
@@ -24785,6 +26242,106 @@ object SelfTest {
         c120("rejects: empty .dae and geometry-less .dae both throw IllegalArgumentException",
             emptyRejected && noGeomRejected)
 
+        // c120-8b: shared COLLADA geometry parser preserves intentional
+        // caller differences: (0,1,0) vs (0,0,1) degenerate normal fallbacks,
+        // <vertices> NORMAL/TEXCOORD resolution, and provided-normal normalization.
+        val degenerateTriDae = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+              <asset><up_axis>Y_UP</up_axis></asset>
+              <library_geometries><geometry id="deg" name="Degenerate"><mesh>
+                <source id="pos">
+                  <float_array id="pos-arr" count="9">0 0 0 1 0 0 2 0 0</float_array>
+                  <technique_common><accessor source="#pos-arr" count="3" stride="3"/></technique_common>
+                </source>
+                <vertices id="verts"><input semantic="POSITION" source="#pos"/></vertices>
+                <triangles count="1"><input semantic="VERTEX" source="#verts" offset="0"/><p>0 1 2</p></triangles>
+              </mesh></geometry></library_geometries>
+            </COLLADA>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val degConvNorms = PcColladaToGltfConverter.convert(
+            degenerateTriDae,
+            "deg.dae",
+            PcColladaToGltfOptions(convertToYUp = false, applyUnitScale = false),
+        ).parsedModel.submeshes[0].normals
+        val degEncNorms = PcMeshUploadEncoder.parseCollada(degenerateTriDae, "deg.dae").submeshes[0].normals
+        c120("degenerate normals: converter falls back to (0,1,0); encoder falls back to (0,0,1)",
+            degConvNorms.size == 9 && degEncNorms.size == 9 &&
+                (0 until 3).all { v ->
+                    abs(degConvNorms[v * 3] - 0f) < 1e-6f &&
+                        abs(degConvNorms[v * 3 + 1] - 1f) < 1e-6f &&
+                        abs(degConvNorms[v * 3 + 2] - 0f) < 1e-6f &&
+                        abs(degEncNorms[v * 3] - 0f) < 1e-6f &&
+                        abs(degEncNorms[v * 3 + 1] - 0f) < 1e-6f &&
+                        abs(degEncNorms[v * 3 + 2] - 1f) < 1e-6f
+                })
+
+        val vertexAttrsDae = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+              <asset><up_axis>Y_UP</up_axis></asset>
+              <library_geometries><geometry id="va" name="VertexAttrs"><mesh>
+                <source id="pos">
+                  <float_array id="pos-arr" count="9">0 0 0 1 0 0 0 1 0</float_array>
+                  <technique_common><accessor source="#pos-arr" count="3" stride="3"/></technique_common>
+                </source>
+                <source id="norm">
+                  <float_array id="norm-arr" count="9">0 3 0 0 3 0 0 3 0</float_array>
+                  <technique_common><accessor source="#norm-arr" count="3" stride="3"/></technique_common>
+                </source>
+                <source id="uv">
+                  <float_array id="uv-arr" count="6">0.1 0.2 0.3 0.4 0.5 0.6</float_array>
+                  <technique_common><accessor source="#uv-arr" count="3" stride="2"/></technique_common>
+                </source>
+                <vertices id="verts">
+                  <input semantic="POSITION" source="#pos"/>
+                  <input semantic="NORMAL" source="#norm"/>
+                  <input semantic="TEXCOORD" source="#uv"/>
+                </vertices>
+                <triangles count="1"><input semantic="VERTEX" source="#verts" offset="0"/><p>0 1 2</p></triangles>
+              </mesh></geometry></library_geometries>
+            </COLLADA>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val vaConvSm = PcColladaToGltfConverter.convert(
+            vertexAttrsDae,
+            "va.dae",
+            PcColladaToGltfOptions(convertToYUp = false, applyUnitScale = false),
+        ).parsedModel.submeshes[0]
+        val vaEncSm = PcMeshUploadEncoder.parseCollada(vertexAttrsDae, "va.dae").submeshes[0]
+        val directUnnormDae = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+              <asset><up_axis>Y_UP</up_axis></asset>
+              <library_geometries><geometry id="dn" name="DirectNorm"><mesh>
+                <source id="pos">
+                  <float_array id="pos-arr" count="9">0 0 0 1 0 0 0 1 0</float_array>
+                  <technique_common><accessor source="#pos-arr" count="3" stride="3"/></technique_common>
+                </source>
+                <source id="norm">
+                  <float_array id="norm-arr" count="3">0 0 4</float_array>
+                  <technique_common><accessor source="#norm-arr" count="1" stride="3"/></technique_common>
+                </source>
+                <vertices id="verts"><input semantic="POSITION" source="#pos"/></vertices>
+                <triangles count="1">
+                  <input semantic="VERTEX" source="#verts" offset="0"/>
+                  <input semantic="NORMAL" source="#norm" offset="1"/>
+                  <p>0 0 1 0 2 0</p>
+                </triangles>
+              </mesh></geometry></library_geometries>
+            </COLLADA>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val dnConvSm = PcColladaToGltfConverter.convert(
+            directUnnormDae,
+            "dn.dae",
+            PcColladaToGltfOptions(convertToYUp = false, applyUnitScale = false),
+        ).parsedModel.submeshes[0]
+        val dnEncSm = PcMeshUploadEncoder.parseCollada(directUnnormDae, "dn.dae").submeshes[0]
+        c120("vertex attrs & normal normalization: converter resolves <vertices> NORMAL/TEXCOORD and normalizes; encoder ignores them and keeps raw provided normals",
+            abs(vaConvSm.normals[1] - 1f) < 1e-6f && abs(vaConvSm.normals[2] - 0f) < 1e-6f &&
+                abs(vaConvSm.uvs[0] - 0.1f) < 1e-6f && abs(vaConvSm.uvs[5] - 0.6f) < 1e-6f &&
+                abs(vaEncSm.normals[2] - 1f) < 1e-6f && vaEncSm.uvs.all { it == 0f } &&
+                abs(dnConvSm.normals[2] - 1f) < 1e-6f && abs(dnEncSm.normals[2] - 4f) < 1e-6f)
+
         // c120-9: mip target dimensions (trunk TextureFetcher constants via
         // selectTargetMipDimension: avatar 128 ≤28 m / 64 beyond; world
         // 64 ≤24 m or large, else 32; battery saver caps avatar 64 / world 32).
@@ -25360,6 +26917,408 @@ object SelfTest {
         c120("all 24 asset-upload vectors ran", c120Run == 24)
     }
 
+    /**
+     * Unified input coordinator + CPU 3D picking checks (no OpenGL window required):
+     * keyboard-joystick-pulse merge, flight toggle + up/down, SL shortcut routing &
+     * textInputFocused gating, Alt+click / Ctrl+Alt+Shift / right-tap pointer routing,
+     * OrbitCamera Mouselook clamping, and CPU ray-vs-OBB picking accuracy & speed.
+     */
+    private fun runUnifiedInputAndPickingChecks() {
+        // 1. Keyboard + joystick + 160 ms tap-pulse merge through PcUnifiedLocomotionCoordinator & PcJoystickMovementSink.
+        run {
+            var now = 1_000L
+            val ctrl = PcWorldInputController().apply {
+                worldActive = true
+                viewportFocused = true
+            }
+            val coord = PcUnifiedLocomotionCoordinator(nowMs = { now })
+            val sink = PcJoystickMovementSink(nowMs = { now })
+            val dispatches = ArrayList<PcJoystickMovement.Dispatch>()
+
+            // Holding W dispatches forward = 1.
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_W, down = true)
+            coord.drainPulses(ctrl.drainMovementPulses())
+            val held = coord.mergeInputs(ctrl.axes, PcTouchJoystickState.NEUTRAL, now)
+            sink.tick(
+                state = held.joystickState,
+                dtSeconds = 0.016f,
+                bodyYaw = 0f,
+                onOrbitCamera = {},
+                onDispatch = { dispatches += it },
+                up = held.upDir,
+                fly = held.fly,
+                alwaysRun = held.alwaysRun,
+            )
+            check(
+                "unified-input: holding W dispatches forward=1 to setMovement",
+                dispatches.size == 1 && dispatches.last().forward == 1 && !dispatches.last().fly,
+            )
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_W, down = false)
+            now += 200L // past pulse window
+            val released = coord.mergeInputs(ctrl.axes, PcTouchJoystickState.NEUTRAL, now)
+            sink.tick(
+                state = released.joystickState,
+                dtSeconds = 0.016f,
+                bodyYaw = 0f,
+                onOrbitCamera = {},
+                onDispatch = { dispatches += it },
+                up = released.upDir,
+                fly = released.fly,
+                alwaysRun = released.alwaysRun,
+            )
+            check(
+                "unified-input: releasing W sends NEUTRAL dispatch",
+                dispatches.last().forward == 0,
+            )
+
+            // Rapid tap between render ticks emits a 160 ms pulse via movementPulseQueue.
+            dispatches.clear()
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_W, down = true)
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_W, down = false)
+            check(
+                "unified-input: rapid W tap queues one movement pulse even after key-up",
+                ctrl.axes.moveForward == 0f && ctrl.movementPulseCount == 1,
+            )
+            coord.drainPulses(ctrl.drainMovementPulses())
+            val tapMerged = coord.mergeInputs(ctrl.axes, PcTouchJoystickState.NEUTRAL, now)
+            sink.tick(
+                state = tapMerged.joystickState,
+                dtSeconds = 0.016f,
+                bodyYaw = 0f,
+                onOrbitCamera = {},
+                onDispatch = { dispatches += it },
+                up = tapMerged.upDir,
+                fly = tapMerged.fly,
+                alwaysRun = tapMerged.alwaysRun,
+            )
+            check(
+                "unified-input: drained 160 ms tap pulse dispatches one forward step",
+                tapMerged.joystickState.forwardDir == 1 && dispatches.size == 1 && dispatches[0].forward == 1,
+            )
+            now += PcJoystickMovement.STEP_PULSE_MS
+            val expired = coord.mergeInputs(ctrl.axes, PcTouchJoystickState.NEUTRAL, now)
+            check(
+                "unified-input: tap pulse expires after STEP_PULSE_MS (160 ms)",
+                expired.joystickState.forwardDir == 0,
+            )
+
+            // Joystick fallback merges cleanly when keyboard is idle.
+            val joyOnly = coord.mergeInputs(
+                PcInputAxesState(),
+                PcTouchJoystickState(forwardDir = -1, strafeDir = 1, turnRate = 0.5f, runDetent = true, active = true),
+                now,
+            )
+            check(
+                "unified-input: joystick merges when keyboard axes are idle",
+                joyOnly.joystickState.forwardDir == -1 &&
+                    joyOnly.joystickState.strafeDir == 1 &&
+                    joyOnly.joystickState.runDetent &&
+                    joyOnly.joystickState.active,
+            )
+        }
+
+        // 2. Flight toggle, up/down dispatch, and PcCamClusterState.flyVisible.
+        run {
+            var now = 2_000L
+            val ctrl = PcWorldInputController().apply {
+                worldActive = true
+                viewportFocused = true
+            }
+            val coord = PcUnifiedLocomotionCoordinator(nowMs = { now })
+            val sink = PcJoystickMovementSink(nowMs = { now })
+            val camCluster = PcCamClusterState()
+            val dispatches = ArrayList<PcJoystickMovement.Dispatch>()
+            ctrl.onAction = { action ->
+                if (action == PcWorldAction.TOGGLE_FLY) coord.toggleFly()
+            }
+
+            check("unified-input: flyRow hidden before flight", !camCluster.flyVisible(coord.isFlying))
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_F, down = true)
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_F, down = false)
+            check("unified-input: F toggles flight on and shows flyRow", coord.isFlying && camCluster.flyVisible(coord.isFlying))
+
+            // Ascending with E sends up = 1, fly = true.
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_E, down = true)
+            coord.drainPulses(ctrl.drainMovementPulses())
+            val upMerged = coord.mergeInputs(ctrl.axes, PcTouchJoystickState.NEUTRAL, now)
+            sink.tick(
+                state = upMerged.joystickState,
+                dtSeconds = 0.016f,
+                bodyYaw = 0f,
+                onOrbitCamera = {},
+                onDispatch = { dispatches += it },
+                up = upMerged.upDir,
+                fly = upMerged.fly,
+                alwaysRun = upMerged.alwaysRun,
+            )
+            check(
+                "unified-input: E while flying dispatches up=1 and fly=true",
+                dispatches.last().up == 1 && dispatches.last().fly,
+            )
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_E, down = false)
+
+            // Descending with Page Down sends up = -1, fly = true.
+            now += 200L
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_PAGE_DOWN, down = true)
+            coord.drainPulses(ctrl.drainMovementPulses())
+            val downMerged = coord.mergeInputs(ctrl.axes, PcTouchJoystickState.NEUTRAL, now)
+            sink.tick(
+                state = downMerged.joystickState,
+                dtSeconds = 0.016f,
+                bodyYaw = 0f,
+                onOrbitCamera = {},
+                onDispatch = { dispatches += it },
+                up = downMerged.upDir,
+                fly = downMerged.fly,
+                alwaysRun = downMerged.alwaysRun,
+            )
+            check(
+                "unified-input: Page Down while flying dispatches up=-1 and fly=true",
+                dispatches.last().up == -1 && dispatches.last().fly,
+            )
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_PAGE_DOWN, down = false)
+
+            // Home toggles flight back off.
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_HOME, down = true)
+            check("unified-input: Home toggles flight off", !coord.isFlying && !camCluster.flyVisible(coord.isFlying))
+        }
+
+        // 3. Standard SL shortcut routing when focused vs blocked when textInputFocused=true.
+        run {
+            val ctrl = PcWorldInputController().apply {
+                worldActive = true
+                viewportFocused = true
+            }
+            val fired = ArrayList<PcWorldAction>()
+            ctrl.onAction = { fired += it }
+
+            val shortcuts = listOf(
+                Triple(java.awt.event.KeyEvent.VK_ESCAPE, Triple(false, false, false), PcWorldAction.RESET_CAMERA),
+                Triple(java.awt.event.KeyEvent.VK_M, Triple(false, false, false), PcWorldAction.TOGGLE_MOUSELOOK),
+                Triple(java.awt.event.KeyEvent.VK_R, Triple(false, true, false), PcWorldAction.TOGGLE_RUN),
+                Triple(java.awt.event.KeyEvent.VK_S, Triple(true, true, false), PcWorldAction.SIT_OR_STAND),
+                Triple(java.awt.event.KeyEvent.VK_ENTER, Triple(false, false, false), PcWorldAction.FOCUS_CHAT),
+                Triple(java.awt.event.KeyEvent.VK_V, Triple(false, false, true), PcWorldAction.TOGGLE_VOICE_MUTE),
+                Triple(java.awt.event.KeyEvent.VK_H, Triple(false, true, true), PcWorldAction.TOGGLE_HUD),
+                Triple(java.awt.event.KeyEvent.VK_F, Triple(false, true, false), PcWorldAction.OPEN_QUICK_MENU),
+            )
+            for ((vk, mods, _) in shortcuts) {
+                ctrl.dispatchKeyDirect(vk, down = true, shift = mods.first, ctrl = mods.second, alt = mods.third)
+                ctrl.dispatchKeyDirect(vk, down = false, shift = mods.first, ctrl = mods.second, alt = mods.third)
+            }
+            check(
+                "unified-input: all 8 SL shortcuts fire their mapped PcWorldAction when focused",
+                fired == shortcuts.map { it.third },
+            )
+
+            // Focus safety: textInputFocused blocks all shortcuts and movement keys.
+            fired.clear()
+            ctrl.textInputFocused = true
+            for ((vk, mods, _) in shortcuts) {
+                ctrl.dispatchKeyDirect(vk, down = true, shift = mods.first, ctrl = mods.second, alt = mods.third)
+            }
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_W, down = true)
+            check(
+                "unified-input: textInputFocused=true blocks all shortcuts and movement",
+                fired.isEmpty() && ctrl.axes.moveForward == 0f,
+            )
+
+            // Tab / Shift+Tab focus traversal remains unconsumed.
+            ctrl.textInputFocused = false
+            check(
+                "unified-input: Tab and Shift+Tab remain unconsumed for focus traversal",
+                !ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_TAB, down = true) &&
+                    !ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_TAB, down = true, shift = true),
+            )
+        }
+
+        // 4. Pointer routing: Alt+left focus orbit, Ctrl+Alt+Shift pan, right-click tap vs right-drag pan.
+        run {
+            val router = PcPointerRouter()
+            val altOwner = router.press(
+                button = 1, hudHit = false, hudShown = false, shiftDown = false,
+                x = 120, y = 80, nowMs = 1000L, altDown = true, ctrlDown = false,
+            )
+            check(
+                "unified-input: Alt+left starts WORLD_ALT_ORBIT and ownsDrag",
+                altOwner == PcPointerOwner.WORLD_ALT_ORBIT && router.isAltOrbit && router.ownsDrag() && !router.isPan,
+            )
+            router.release(nowMs = 1100L)
+
+            val casOwner = router.press(
+                button = 1, hudHit = false, hudShown = false, shiftDown = true,
+                x = 120, y = 80, nowMs = 2000L, altDown = true, ctrlDown = true,
+            )
+            check(
+                "unified-input: Ctrl+Alt+Shift+left starts WORLD_PAN",
+                casOwner == PcPointerOwner.WORLD_PAN && router.isPan,
+            )
+            router.release(nowMs = 2100L)
+
+            // Right-click tap (no drag) sets lastReleaseWasRightTap.
+            router.press(button = 3, hudHit = false, hudShown = false, shiftDown = false, x = 200, y = 150, nowMs = 3000L)
+            router.dragDelta(202, 151)
+            router.release(nowMs = 3120L)
+            check(
+                "unified-input: right-click tap sets lastReleaseWasRightTap",
+                router.lastReleaseWasRightTap && !router.lastReleaseWasTap,
+            )
+
+            // Right-drag pan (> TAP_SLOP_PX) does NOT set lastReleaseWasRightTap.
+            router.press(button = 3, hudHit = false, hudShown = false, shiftDown = false, x = 200, y = 150, nowMs = 4000L)
+            router.dragDelta(260, 180)
+            router.release(nowMs = 4120L)
+            check(
+                "unified-input: right-drag pan clears lastReleaseWasRightTap",
+                !router.lastReleaseWasRightTap,
+            )
+        }
+
+        // 5. OrbitCamera Mouselook + PcCameraMode <-> CameraMode mapping.
+        run {
+            val cam = OrbitCamera().apply {
+                target = Vec3(100f, 100f, 22f)
+                mouselook = true
+                yaw = 0f
+                pitch = 0f
+            }
+            cam.orbit(0f, -5f, PcCameraMode.MOUSELOOK)
+            val minClamped = cam.pitch
+            cam.orbit(0f, 10f, PcCameraMode.MOUSELOOK)
+            val maxClamped = cam.pitch
+            check(
+                "unified-input: Mouselook places eye at target and clamps pitch to [-1.42, 1.42]",
+                cam.eye() == cam.target &&
+                    kotlin.math.abs(minClamped - (-1.42f)) < 1e-4f &&
+                    kotlin.math.abs(maxClamped - 1.42f) < 1e-4f,
+            )
+            check(
+                "unified-input: PcCameraMode <-> CameraMode round-trips all 4 modes",
+                PcCameraMode.entries.all { it.toCoreCameraMode().toPcCameraMode() == it },
+            )
+        }
+
+        // 6. Pure-Kotlin CPU ray-vs-OBB picker (Mat4.inverse, unprojection, OBB hit/miss, rotated box, draw distance, < 5 ms).
+        run {
+            val cam = OrbitCamera().apply {
+                target = Vec3(128f, 128f, 25f)
+                yaw = 0f
+                pitch = 0.02f
+                distance = 20f
+            }
+            val view = cam.viewMatrix()
+            val proj = Mat4.perspective(1.05f, 16f / 9f, 0.1f, 1200f)
+            val vp = proj * view
+            val invVp = vp.inverse()
+            check("cpu-picker: Mat4.inverse succeeds on valid view-projection matrix", invVp != null)
+            if (invVp != null) {
+                val prod = vp * invVp
+                var idErr = 0f
+                for (c in 0 until 4) for (r in 0 until 4) {
+                    val expected = if (c == r) 1f else 0f
+                    val err = kotlin.math.abs(prod.m[c * 4 + r] - expected)
+                    if (err > idErr) idErr = err
+                }
+                check("cpu-picker: VP * VP^-1 is identity within 1e-4 (err=$idErr)", idErr < 1e-4f)
+            }
+
+            val centerRay = PcWorldPicker.screenPointToRay(640f, 360f, 1280, 720, view, proj)
+            check("cpu-picker: center screen pixel produces valid ray", centerRay != null)
+            if (centerRay != null) {
+                val nearBox = PcPickCandidate(
+                    localId = 101L,
+                    fullId = null,
+                    center = Vec3(128f, 128f, 25f),
+                    rotation = app.linkpoint.core.scene.Quat.IDENTITY,
+                    scale = Vec3(2f, 2f, 2f),
+                )
+                val farBox = PcPickCandidate(
+                    localId = 102L,
+                    fullId = null,
+                    center = Vec3(128f, 140f, 25f),
+                    rotation = app.linkpoint.core.scene.Quat.IDENTITY,
+                    scale = Vec3(2f, 2f, 2f),
+                )
+                val offAxisBox = PcPickCandidate(
+                    localId = 103L,
+                    fullId = null,
+                    center = Vec3(160f, 128f, 25f),
+                    rotation = app.linkpoint.core.scene.Quat.IDENTITY,
+                    scale = Vec3(2f, 2f, 2f),
+                )
+                val hit = PcWorldPicker.pickNearest(centerRay, listOf(farBox, offAxisBox, nearBox), 192f)
+                check(
+                    "cpu-picker: pickNearest selects nearest intersected box (localId=101)",
+                    hit != null && hit.localId == 101L && hit.distance > 18f && hit.distance < 20f,
+                )
+
+                // Draw-distance culling: box beyond maxDistance is skipped.
+                val culled = PcWorldPicker.pickNearest(centerRay, listOf(nearBox), 5f)
+                check("cpu-picker: box beyond draw distance returns null", culled == null)
+
+                // Rotated OBB (45° around Z) hit at center and miss outside corner.
+                val angle = (kotlin.math.PI / 4.0).toFloat()
+                val rotZ45 = app.linkpoint.core.scene.Quat(
+                    0f, 0f, kotlin.math.sin(angle * 0.5f), kotlin.math.cos(angle * 0.5f),
+                )
+                val rotatedHit = PcWorldPicker.rayIntersectsObb(
+                    centerRay, Vec3(128f, 128f, 25f), rotZ45, Vec3(2f, 2f, 2f), 192f,
+                )
+                check("cpu-picker: rotated OBB intersects center ray", rotatedHit != null)
+
+                // Performance guardrail: 500 world objects picked in < 5 ms.
+                val many = ArrayList<PcPickCandidate>(500)
+                for (i in 0 until 500) {
+                    many += PcPickCandidate(
+                        localId = 1000L + i,
+                        fullId = null,
+                        center = Vec3(100f + (i % 25) * 4f, 100f + (i / 25) * 4f, 25f),
+                        rotation = rotZ45,
+                        scale = Vec3(1.5f, 1.5f, 1.5f),
+                    )
+                }
+                val t0 = System.nanoTime()
+                PcWorldPicker.pickNearest(centerRay, many, 192f)
+                val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+                check("cpu-picker: 500-object pick stays well under 5 ms (took ${String.format(java.util.Locale.US, "%.2f", elapsedMs)} ms)", elapsedMs < 5.0)
+            }
+        }
+    }
+
+    /** Headless checks for [onDocumentChange] on both [javax.swing.JTextField]
+     *  and [javax.swing.JTextArea]: insert, remove, attribute change, and
+     *  silence after listener removal. */
+    private fun runSwingDocumentListenerChecks() {
+        fun verifyComponent(label: String, component: javax.swing.text.JTextComponent) {
+            val styledDoc = javax.swing.text.DefaultStyledDocument()
+            component.document = styledDoc
+            var calls = 0
+            val listener = component.onDocumentChange { calls++ }
+
+            styledDoc.insertString(0, "hello", null)
+            val afterInsert = calls
+            styledDoc.remove(0, 2)
+            val afterRemove = calls
+            styledDoc.setCharacterAttributes(0, 1, javax.swing.text.SimpleAttributeSet.EMPTY, false)
+            val afterChanged = calls
+
+            styledDoc.removeDocumentListener(listener)
+            styledDoc.insertString(0, "x", null)
+            styledDoc.remove(0, 1)
+            styledDoc.setCharacterAttributes(0, 1, javax.swing.text.SimpleAttributeSet.EMPTY, false)
+            val afterRemoval = calls
+
+            check(
+                "swing doc listener ($label): fires on insert, remove, and attribute change, and stops after removal",
+                afterInsert == 1 && afterRemove == 2 && afterChanged == 3 && afterRemoval == 3,
+                "afterInsert=$afterInsert afterRemove=$afterRemove afterChanged=$afterChanged afterRemoval=$afterRemoval",
+            )
+        }
+
+        verifyComponent("JTextField", javax.swing.JTextField())
+        verifyComponent("JTextArea", javax.swing.JTextArea())
+    }
+
     /** The persistence checks (hardening pass) — atomic settings writes,
      * the app settings round-trip through them, and log rotation. Every
      * check works in a temp dir and restores the globals it touches. */
@@ -25390,8 +27349,8 @@ object SelfTest {
                 leftovers.isEmpty())
 
             // Shared storage helpers: AtomicFiles.appDir, AtomicFiles.readTextOrNull, foldSlug, accountSlug.
-            check("persist: AtomicFiles.appDir resolves user.dir",
-                AtomicFiles.appDir() == File(System.getProperty("user.dir") ?: "."))
+            check("persist: AtomicFiles.appDir resolves AppDataPaths.dataDir",
+                AtomicFiles.appDir() == AppDataPaths.dataDir())
             check("persist: AtomicFiles.readTextOrNull reads UTF-8 text and returns null for missing or directory paths",
                 AtomicFiles.readTextOrNull(fresh) == "café — 日本語" &&
                     AtomicFiles.readTextOrNull(File(dir, "does-not-exist.txt")) == null &&
@@ -25518,9 +27477,446 @@ object SelfTest {
                 AppLog.maxBytes = savedMax
                 LpLog.buffer.clear()
             }
+
+            // Bridge wiring checks: honest streaming diagnostics rows + PcTeleportPanel SLurl/epoch-guard.
+            run {
+                val emptySnap = StreamingSnapshot(
+                    texturesPending = 0,
+                    meshesPending = 0,
+                    materialsPending = 0,
+                    sculptsPending = 0,
+                    bytesDownloadedSession = 0L,
+                    topWaiting = null,
+                    budgetMs = null,
+                    budgetOverrunsSession = 0,
+                    onDemandInFlight = 0,
+                    onDemandCap = onDemandCap(TEXTURE_GATE_SLOTS),
+                    noAssetFetch = false,
+                    hasArrived = false,
+                )
+                val diagLines = streamingDiagnosticsLines(emptySnap, StreamingCapabilities.m2())
+                check("wiring: streamingDiagnosticsLines renders header, dashes before arrival, and m2 capabilities",
+                    diagLines.any { it.contains(STREAMING_CARD_TAG) && it.contains(STREAMING_CARD_TITLE) } &&
+                        diagLines.any { it.contains("Pending textures: —") } &&
+                        diagLines.any { it.contains("Session bytes downloaded: —") } &&
+                        diagLines.any { it.contains(STREAMING_BUDGET_NOT_CONNECTED_LINE) } &&
+                        diagLines.any { it.contains(streamingCapabilitiesJson(StreamingCapabilities.m2())) })
+
+                val gatedLines = streamingDiagnosticsLines(emptySnap.copy(noAssetFetch = true, hasArrived = true))
+                check("wiring: streamingDiagnosticsLines shows U-60 gate line and dashes when noAssetFetch is true",
+                    gatedLines.any { it.contains(STREAMING_GATE_LINE) } &&
+                        gatedLines.any { it.contains("Pending textures: —") })
+
+                val nowMs = 1_000_000L
+                val tracker = TeleportSessionTracker(clock = { nowMs })
+                var connected = true
+                var restartedDest: String? = null
+                var startedTarget: TeleportPanel.SlurlTeleportTarget? = null
+                var startedAttempt = 0L
+                val controller = TeleportPanel.Controller(
+                    tracker = tracker,
+                    isConnected = { connected },
+                    onRestart = { dest -> restartedDest = dest },
+                )
+                val tpPanel = PcTeleportPanel(
+                    currentRegion = { "Ahern" },
+                    tracker = tracker,
+                    controller = controller,
+                    onStartTarget = { target, attemptId ->
+                        startedTarget = target
+                        startedAttempt = attemptId
+                    },
+                    onStartHome = { _ -> },
+                    clock = { nowMs + 5_000L },
+                )
+                check("wiring: PcTeleportPanel rejects blank input without starting an attempt",
+                    !tpPanel.submitDestination("   ") && tracker.current == null)
+                check("wiring: PcTeleportPanel parses SLurl via slurlTeleportTarget and starts epoch-guarded attempt",
+                    tpPanel.submitDestination("secondlife://Morris/128/64/30") &&
+                        startedTarget?.region == "Morris" &&
+                        startedTarget?.x == 128 && startedTarget?.y == 64 && startedTarget?.z == 30 &&
+                        startedAttempt == 1L &&
+                        controller.view(nowMs + 5_000L)?.phase == PcTeleportPhase.INITIATING)
+                val staleAttempt = startedAttempt
+                tpPanel.submitDestination("Ahern/10/20/25")
+                controller.lookupFailed("stale lookup failure", staleAttempt)
+                check("wiring: stale teleport failure does not clobber newer attempt",
+                    controller.view(nowMs + 5_000L)?.phase == PcTeleportPhase.INITIATING &&
+                        controller.view(nowMs + 5_000L)?.errorText == null)
+                controller.lookupFailed("region offline", startedAttempt)
+                check("wiring: current-attempt failure enables retry only when connected",
+                    controller.view(nowMs + 5_000L)?.phase == PcTeleportPhase.FAILED &&
+                        controller.view(nowMs + 5_000L)?.retryEnabled == true)
+                connected = false
+                check("wiring: retry is disabled when disconnected",
+                    controller.view(nowMs + 5_000L)?.retryEnabled == false)
+                connected = true
+                controller.retry()
+                check("wiring: retry restarts with coordinate path and advances attempt epoch",
+                    restartedDest == "Ahern/10/20/25" && tracker.current?.attemptId == 3L)
+            }
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    private fun runSessionShellChecks() {
+        var n = 0
+        fun sc(name: String, ok: Boolean, detail: String = "") {
+            n++
+            check("session shell S-$n: $name", ok, detail)
+        }
+
+        // S-1: shared panel catalog covers all 6 categories, places both AO panels under Avatar,
+        // includes all 9 O4 panels and Chat Logs, keeps core social panels in Simplified mode,
+        // and gates SIMPLIFIED_HIDDEN_PANEL_IDS as EXTENDED_ONLY.
+        val allCatalog = LpLayoutModel.PANEL_CATALOG
+        val simplifiedCatalog = LpLayoutModel.catalogForMode(extendedMode = false)
+        val extCatalog = LpLayoutModel.catalogForMode(extendedMode = true)
+        val o4Ids = listOf(
+            "notices", "teleport", "cache", "diagnostics", "objects",
+            "parcel", "outfits", "offline_grid", "grid_console",
+        )
+        sc("shared panel catalog completeness, AO placement under Avatar, and viewer-mode gating",
+            allCatalog.size == 37 &&
+                allCatalog.map { it.id }.distinct().size == allCatalog.size &&
+                LpLayoutModel.catalogEntry("animation_override")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                LpLayoutModel.catalogEntry("ao_client")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                LpLayoutModel.catalogEntry("chat_logs")?.category == app.linkpoint.pc.layout.LpPanelCategory.COMMUNICATION &&
+                o4Ids.all { LpLayoutModel.catalogEntry(it) != null } &&
+                extCatalog.size == 37 &&
+                listOf("chat.im", "friends", "groups").all { id -> simplifiedCatalog.any { it.id == id } } &&
+                simplifiedCatalog.none { it.id in SIMPLIFIED_HIDDEN_PANEL_IDS } &&
+                simplifiedCatalog.size == 37 - SIMPLIFIED_HIDDEN_PANEL_IDS.size)
+
+        // S-2: PcCategorizedTabs enforces SCROLL_TAB_LAYOUT on outer tabs and all 6 sub-panes,
+        // and selects panels/categories cleanly.
+        sc("PcCategorizedTabs uses SCROLL_TAB_LAYOUT on outer + 6 category sub-panes and routes selection",
+            run {
+                val outer = JTabbedPane()
+                val catTabs = app.linkpoint.pc.layout.swing.PcCategorizedTabs(outer)
+                for (entry in LpLayoutModel.catalogForMode(true)) {
+                    catTabs.addPanel(entry.id, JPanel().apply { name = entry.id }, entry.title)
+                }
+                val outerScroll = outer.tabLayoutPolicy == JTabbedPane.SCROLL_TAB_LAYOUT
+                val sixCats = outer.tabCount == 6
+                val allSubScroll = app.linkpoint.pc.layout.LpPanelCategory.entries.all {
+                    catTabs.subPaneFor(it).tabLayoutPolicy == JTabbedPane.SCROLL_TAB_LAYOUT
+                }
+                val selectedTp = catTabs.selectPanel("teleport") &&
+                    outer.getTitleAt(outer.selectedIndex) == "World" &&
+                    catTabs.subPaneFor(app.linkpoint.pc.layout.LpPanelCategory.WORLD).let {
+                        it.getTitleAt(it.selectedIndex) == "Teleport"
+                    }
+                val selectedAo = catTabs.selectPanel("ao_client") &&
+                    outer.getTitleAt(outer.selectedIndex) == "Avatar"
+                outerScroll && sixCats && allSubScroll && selectedTp && selectedAo && catTabs.panelCount() == 37
+            })
+
+        // S-3: Docked window supports Chat Logs (open/dock/float/close), SCROLL_TAB_LAYOUT on
+        // buildLegacyStrip, and categorized panelLauncherGroups with Simplified/Extended gating.
+        sc("PcDockedSessionWindow docks/opens Chat Logs, scrolls legacy strip, and groups PANELS launcher",
+            run {
+                val vp = LpViewport(1920, 1080)
+                val builders = LpLayoutModel.PANEL_CATALOG.associate { entry ->
+                    entry.id to { JPanel().apply { name = entry.id } }
+                }
+                val titles = LpLayoutModel.PANEL_CATALOG.associate { it.id to it.title }
+                val wExt = PcDockedSessionWindow(
+                    owner = null,
+                    initialState = LpLayoutModel.defaultState("polished", vp),
+                    panelBuilders = builders,
+                    titles = titles,
+                    initialViewerMode = ViewerMode.Extended,
+                )
+                val stripScroll = wExt.buildLegacyStrip().tabLayoutPolicy == JTabbedPane.SCROLL_TAB_LAYOUT
+                val groupsExt = wExt.panelLauncherGroups()
+                val chatLogsInComm = "chat_logs" in (groupsExt[app.linkpoint.pc.layout.LpPanelCategory.COMMUNICATION] ?: emptyList())
+                wExt.dockPanel("chat_logs", LpDockSlot.RIGHT)
+                val chatLogsDocked = wExt.state.panels["chat_logs"]?.open == true &&
+                    wExt.state.panels["chat_logs"]?.slot == LpDockSlot.RIGHT
+                wExt.closePanel("chat_logs")
+                val chatLogsClosed = wExt.state.panels["chat_logs"]?.open == false
+
+                val wSimplified = PcDockedSessionWindow(
+                    owner = null,
+                    initialState = LpLayoutModel.defaultState("polished", vp),
+                    panelBuilders = builders,
+                    titles = titles,
+                    initialViewerMode = ViewerMode.Simplified,
+                )
+                val simplifiedEntries = wSimplified.panelLauncherEntries()
+                val simplifiedHidesExt = SIMPLIFIED_HIDDEN_PANEL_IDS.none { it in simplifiedEntries } &&
+                    listOf("friends", "groups", "chat.im").all { it in simplifiedEntries }
+                stripScroll && chatLogsInComm && chatLogsDocked && chatLogsClosed && simplifiedHidesExt
+            })
+
+        // S-4: Command palette filtering ranks prefix matches first and respects viewer mode.
+        sc("PcCommandPaletteModel filters by title/category and respects Simplified mode gating",
+            run {
+                val tpMatches = app.linkpoint.pc.layout.swing.PcCommandPaletteModel.filter("tele", true)
+                val chatLogsMatches = app.linkpoint.pc.layout.swing.PcCommandPaletteModel.filter("chat log", true)
+                val simplifiedFriends = app.linkpoint.pc.layout.swing.PcCommandPaletteModel.filter("friends", false)
+                val simplifiedPoser = app.linkpoint.pc.layout.swing.PcCommandPaletteModel.filter("poser", false)
+                tpMatches.firstOrNull()?.id == "teleport" &&
+                    chatLogsMatches.firstOrNull()?.id == "chat_logs" &&
+                    simplifiedFriends.firstOrNull()?.id == "friends" &&
+                    simplifiedPoser.isEmpty()
+            })
+
+        // S-5: JMenuBar exposes Session/World/Panels/View/Help with mnemonics & accelerators,
+        // and JRootPane shortcuts register without colliding with Escape/Ctrl+Z/Ctrl+Y/Shift+F10.
+        sc("PcSessionMenuBar and PcSessionShortcuts expose menus, accelerators, and non-conflicting bindings",
+            run {
+                val noopActions = app.linkpoint.pc.layout.swing.PcSessionShellActions(
+                    onOpenCommandPalette = {}, onSelectPanel = {}, onSelectCategory = {},
+                    onToggleZen = {}, onOpenPayments = {}, onRefreshBalance = {},
+                    onTeleportHome = {}, onOpenDirector = {}, onOpenDiagnostics = {},
+                    onSendBugReport = {}, onCheckUpdates = {}, onShowAbout = {},
+                    onLogout = {}, onExit = {}, onToggleConfirmExit = {},
+                )
+                val mb = app.linkpoint.pc.layout.swing.PcSessionMenuBar(
+                    initialExtendedMode = true, dockedMode = true, initialConfirmExit = true, actions = noopActions,
+                )
+                val menuNames = (0 until mb.menuBar.menuCount).map { mb.menuBar.getMenu(it).text }
+                val rootPane = javax.swing.JRootPane()
+                app.linkpoint.pc.layout.swing.PcSessionShortcuts.install(rootPane, noopActions)
+                val im = rootPane.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
+                val bindingsOk = im.get(app.linkpoint.pc.layout.swing.PcSessionShortcuts.COMMAND_PALETTE) == "session-command-palette" &&
+                    im.get(app.linkpoint.pc.layout.swing.PcSessionShortcuts.TELEPORT) == "session-teleport" &&
+                    im.get(app.linkpoint.pc.layout.swing.PcSessionShortcuts.ZEN_MODE) == "session-toggle-zen" &&
+                    im.get(app.linkpoint.pc.layout.swing.PcSessionShortcuts.LOGOUT) == "session-logout" &&
+                    im.get(app.linkpoint.pc.layout.swing.PcSessionShortcuts.EXIT) == "session-exit"
+                val noConflicts = im.get(javax.swing.KeyStroke.getKeyStroke("ESCAPE")) == null &&
+                    im.get(javax.swing.KeyStroke.getKeyStroke("control Z")) == null &&
+                    im.get(javax.swing.KeyStroke.getKeyStroke("control Y")) == null &&
+                    im.get(javax.swing.KeyStroke.getKeyStroke("shift F10")) == null
+                menuNames == listOf("Session", "World", "Panels", "View", "Help") &&
+                    mb.zenMenuItem.accelerator == app.linkpoint.pc.layout.swing.PcSessionShortcuts.ZEN_MODE &&
+                    bindingsOk && noConflicts
+            })
+
+        // S-6: AppConfig.confirmSessionExit defaults to true (including older configs) and round-trips;
+        // PcExitGuard confirms only while connected and preference is enabled.
+        sc("AppConfig.confirmSessionExit defaults to true, round-trips, and PcExitGuard gates on connected state",
+            AppConfig().confirmSessionExit &&
+                AppConfig.fromProperties(Properties()).confirmSessionExit &&
+                !AppConfig.fromProperties(AppConfig().copy(confirmSessionExit = false).toProperties()).confirmSessionExit &&
+                app.linkpoint.pc.layout.swing.PcExitGuard.shouldConfirmSessionExit(true, true) &&
+                !app.linkpoint.pc.layout.swing.PcExitGuard.shouldConfirmSessionExit(false, true) &&
+                !app.linkpoint.pc.layout.swing.PcExitGuard.shouldConfirmSessionExit(true, false))
+
+        sc("all 6 session-shell vectors ran", n == 6)
+    }
+
+    private fun runDisconnectAndCrashUploadGatingChecks() {
+        // 1. Initial DISCONNECTED before session connects must not trigger modal.
+        val gate = DisconnectDialogGate()
+        check(
+            "disconnect gate: initial DISCONNECTED before CONNECTING does not open modal",
+            !gate.onConnectionState(ConnectionState.DISCONNECTED) && !gate.dialogActive,
+        )
+
+        // 2. Unexpected DISCONNECTED after CONNECTED opens modal once.
+        check(
+            "disconnect gate: CONNECTING/CONNECTED arms gate without opening modal",
+            !gate.onConnectionState(ConnectionState.CONNECTING) &&
+                !gate.onConnectionState(ConnectionState.CONNECTED),
+        )
+        check(
+            "disconnect gate: unexpected DISCONNECTED opens modal and marks active",
+            gate.onConnectionState(ConnectionState.DISCONNECTED) && gate.dialogActive,
+        )
+
+        // 3. Duplicate rapid disconnect events are suppressed while active AND after dismiss until reconnect.
+        check(
+            "disconnect gate: rapid ViewerNotice.Disconnected while active is suppressed",
+            !gate.onDisconnectNotice(),
+        )
+        check(
+            "disconnect gate: duplicate ConnectionState.DISCONNECTED while active is suppressed",
+            !gate.onConnectionState(ConnectionState.DISCONNECTED),
+        )
+        gate.onDialogClosed()
+        check(
+            "disconnect gate: closing dialog clears dialogActive",
+            !gate.dialogActive,
+        )
+        check(
+            "disconnect gate: trailing disconnect signal after dismiss is still coalesced until reconnect",
+            !gate.onDisconnectNotice() && !gate.onConnectionState(ConnectionState.DISCONNECTED),
+        )
+
+        // 4. Reconnecting re-arms the gate; ViewerNotice.Disconnected first coalesces subsequent state drop.
+        check(
+            "disconnect gate: reconnecting re-arms gate",
+            !gate.onConnectionState(ConnectionState.CONNECTED),
+        )
+        check(
+            "disconnect gate: ViewerNotice.Disconnected opens modal and suppresses following DISCONNECTED state",
+            gate.onDisconnectNotice() &&
+                gate.dialogActive &&
+                !gate.onConnectionState(ConnectionState.DISCONNECTED),
+        )
+        gate.onDialogClosed()
+
+        // 5. User-initiated logout suppresses both notice and state disconnect modals.
+        val logoutGate = DisconnectDialogGate()
+        logoutGate.onConnectionState(ConnectionState.CONNECTED)
+        logoutGate.markUserInitiatedLogout()
+        check(
+            "disconnect gate: user-initiated logout suppresses disconnect modal for state and notice",
+            logoutGate.userInitiatedLogout &&
+                !logoutGate.onConnectionState(ConnectionState.LOGGING_OUT) &&
+                !logoutGate.onConnectionState(ConnectionState.DISCONNECTED) &&
+                !logoutGate.onDisconnectNotice() &&
+                !logoutGate.dialogActive,
+        )
+
+        // 6. Crash dialog Upload button endpoint gating.
+        val blankConfig = AppConfig(bugReportEndpoint = "")
+        val whitespaceConfig = AppConfig(bugReportEndpoint = "   ")
+        val customConfig = AppConfig(bugReportEndpoint = "https://collector.example.test/report")
+        check(
+            "crash upload gate: blank or whitespace endpoint disables collector upload",
+            !PcCrashPromptDialog.isCollectorUploadEnabled(blankConfig) &&
+                !PcCrashPromptDialog.isCollectorUploadEnabled(whitespaceConfig),
+        )
+        check(
+            "crash upload gate: custom endpoint enables collector upload",
+            PcCrashPromptDialog.isCollectorUploadEnabled(customConfig),
+        )
+        val uploadButton = javax.swing.JButton("Upload")
+        PcCrashPromptDialog.configureUploadButton(uploadButton, blankConfig)
+        check(
+            "crash upload gate: Upload button is disabled with tooltip when endpoint is blank",
+            !uploadButton.isEnabled &&
+                uploadButton.toolTipText == PcCrashPromptDialog.UPLOAD_DISABLED_TOOLTIP &&
+                !uploadButton.toolTipText.isNullOrBlank(),
+        )
+        PcCrashPromptDialog.configureUploadButton(uploadButton, customConfig)
+        check(
+            "crash upload gate: Upload button is enabled without disabled tooltip when custom endpoint is set",
+            uploadButton.isEnabled && uploadButton.toolTipText == null,
+        )
+    }
+
+    /**
+     * Wave 1 bridge-first parity checks: MFA hardening (PcLoginMfa,
+     * ported from LoginMfaPolicy.h), bridge localization string wiring
+     * (PcLocalization, wired to StringsTable + LocalizationCatalogPolicy.h),
+     * and RLVa desktop UI presentation gates (PcRlvaUiGates, thin adapter
+     * while RlvaEngine stays in linkpoint-base).
+     */
+    private fun runWave1ParityChecks() {
+        // ---- PcLoginMfa (LoginMfaPolicy.h parity) ----
+        check("mfa: sanitizeMfaToken strips ASCII and Unicode spaces and dashes",
+            PcLoginMfa.sanitizeMfaToken(" 123 456 ") == "123456" &&
+                PcLoginMfa.sanitizeMfaToken("123\u00A0456\u2007789\u202F0") == "1234567890" &&
+                PcLoginMfa.sanitizeMfaToken("123-456") == "123456" &&
+                PcLoginMfa.sanitizeMfaToken("1\u20102\u20113\u20124\u20135\u20146\u20157\u22128") == "12345678" &&
+                PcLoginMfa.sanitizeMfaToken("\t12\n34\r") == "1234" &&
+                PcLoginMfa.sanitizeMfaToken("7".repeat(40)).length == 32 &&
+                PcLoginMfa.sanitizeMfaToken("").isEmpty() &&
+                PcLoginMfa.sanitizeMfaToken(" - \u00A0 ").isEmpty())
+        val knownReasons = listOf("key", "presence")
+        check("mfa: resolveFailureReason prefers known reason, falls back to errorCode",
+            PcLoginMfa.resolveFailureReason("mfa_failure", "other", knownReasons) == "mfa_failure" &&
+                PcLoginMfa.resolveFailureReason("key", "mfa_failure", knownReasons) == "key" &&
+                PcLoginMfa.resolveFailureReason("mystery", "presence", knownReasons) == "presence" &&
+                PcLoginMfa.resolveFailureReason("mystery", "alsomystery", knownReasons) == "alsomystery" &&
+                PcLoginMfa.resolveFailureReason("", "presence", knownReasons) == "presence" &&
+                PcLoginMfa.resolveFailureReason("mystery", "", knownReasons) == "mystery")
+        check("mfa: normalizeMfaHash trims whitespace and collapses blanks to null",
+            PcLoginMfa.normalizeMfaHash(null) == null &&
+                PcLoginMfa.normalizeMfaHash("  \u00A0 ") == null &&
+                PcLoginMfa.normalizeMfaHash(" abc ") == "abc")
+        check("mfa: isRejectedMfaCode detects mfa_failed, mfa_failure, or non-empty submitted token",
+            PcLoginMfa.isRejectedMfaCode("mfa_failed", "", "") &&
+                PcLoginMfa.isRejectedMfaCode("", "mfa_failure", "") &&
+                PcLoginMfa.isRejectedMfaCode("key", "key", "123 456") &&
+                !PcLoginMfa.isRejectedMfaCode("key", "key", "") &&
+                !PcLoginMfa.isRejectedMfaCode("key", "key", " - "))
+        check("mfa: resolveStoredMfaHash clears when remember=false and normalizes when remember=true",
+            PcLoginMfa.resolveStoredMfaHash(false, "h") == null &&
+                PcLoginMfa.resolveStoredMfaHash(true, " h ") == "h" &&
+                PcLoginMfa.resolveStoredMfaHash(true, null) == null)
+        check("mfa: showMfaField and filterMfaInput match LoginMfaPolicy contract",
+            PcLoginMfa.showMfaField(PcLoginPhase.NEEDS_MFA, "osgrid", "") &&
+                PcLoginMfa.showMfaField(PcLoginPhase.IDLE, "agni", "") &&
+                PcLoginMfa.showMfaField(PcLoginPhase.IDLE, "aditi", "") &&
+                !PcLoginMfa.showMfaField(PcLoginPhase.IDLE, "osgrid", "") &&
+                PcLoginMfa.showMfaField(PcLoginPhase.IDLE, "osgrid", "1") &&
+                PcLoginMfa.filterMfaInput("12a!@# 34-56") == "12a 34-56" &&
+                PcLoginMfa.filterMfaInput("1".repeat(40)).length == 32)
+        val okSubmit = PcLoginSubmitInputs(
+            name = "Test Resident",
+            password = "secret",
+            tosAccepted = true,
+        )
+        check("mfa: canSubmit enforces working, credentials, ToS, customStart, and MFA token gates",
+            PcLoginMfa.canSubmit(okSubmit) &&
+                !PcLoginMfa.canSubmit(okSubmit.copy(phase = PcLoginPhase.WORKING)) &&
+                !PcLoginMfa.canSubmit(okSubmit.copy(name = "   ")) &&
+                !PcLoginMfa.canSubmit(okSubmit.copy(password = "")) &&
+                !PcLoginMfa.canSubmit(okSubmit.copy(tosAccepted = false)) &&
+                !PcLoginMfa.canSubmit(okSubmit.copy(customStart = true, startDestination = "")) &&
+                PcLoginMfa.canSubmit(okSubmit.copy(customStart = true, startDestination = "Home")) &&
+                !PcLoginMfa.canSubmit(okSubmit.copy(phase = PcLoginPhase.NEEDS_MFA, mfaInput = " - ")) &&
+                PcLoginMfa.canSubmit(okSubmit.copy(phase = PcLoginPhase.NEEDS_MFA, mfaInput = "123 456")))
+        val clearedMfa = PcLoginMfa.onAccountOrGridChange(
+            PcMfaUiState("123456", PcLoginPhase.NEEDS_MFA, false),
+            rejectedCode = true,
+        )
+        check("mfa: onAccountOrGridChange resets NEEDS_MFA/FAILED to IDLE, preserves WORKING, and sets label",
+            clearedMfa.input.isEmpty() &&
+                clearedMfa.phase == PcLoginPhase.IDLE &&
+                clearedMfa.error &&
+                PcLoginMfa.onAccountOrGridChange(PcMfaUiState("1", PcLoginPhase.WORKING, false), false).phase == PcLoginPhase.WORKING &&
+                PcLoginMfa.submitLabel(PcLoginPhase.NEEDS_MFA) == "Verify & Log in" &&
+                PcLoginMfa.submitLabel(PcLoginPhase.IDLE) == "Log in")
+
+        // ---- PcLocalization (StringsTable + LocalizationCatalogPolicy.h) ----
+        check("i18n-bridge: resolves login strings in en, fr, and ja via StringsTable",
+            PcLocalization.t(app.linkpoint.core.i18n.StringKeys.SCREEN_LOGIN, "en").isNotBlank() &&
+                PcLocalization.t(app.linkpoint.core.i18n.StringKeys.SCREEN_LOGIN, "fr") !=
+                PcLocalization.t(app.linkpoint.core.i18n.StringKeys.SCREEN_LOGIN, "en") &&
+                PcLocalization.t(app.linkpoint.core.i18n.StringKeys.SCREEN_LOGIN, "ja") !=
+                PcLocalization.t(app.linkpoint.core.i18n.StringKeys.SCREEN_LOGIN, "en") &&
+                PcLocalization.loginWindowTitle("fr").startsWith("Linkpoint — ") &&
+                PcLocalization.activeLanguageSummary("ja").contains("日本語"))
+        check("i18n-bridge: formatPositional and CLDR plural rules match LocalizationCatalogPolicy",
+            PcLocalization.formatPositional("{0} ({1})", "Agni", 42) == "Agni (42)" &&
+                PcLocalization.selectPluralCategory(1, "en") == PcPluralCategory.ONE &&
+                PcLocalization.selectPluralCategory(0, "en") == PcPluralCategory.OTHER &&
+                PcLocalization.selectPluralCategory(0, "fr") == PcPluralCategory.ONE &&
+                PcLocalization.selectPluralCategory(2, "fr") == PcPluralCategory.OTHER &&
+                PcLocalization.selectPluralCategory(1, "ja") == PcPluralCategory.OTHER &&
+                PcLocalization.plural("{0} item", "{0} items", 1, "en") == "1 item" &&
+                PcLocalization.plural("{0} item", "{0} items", 3, "en") == "3 items")
+
+        // ---- PcRlvaUiGates (desktop UI gates without duplicating RlvaEngine) ----
+        check("rlva-ui: name/location masking and lure lock labels match RlvaPolicy",
+            PcRlvaUiGates.displayResidentName("Alice", true) == "Alice" &&
+                PcRlvaUiGates.displayResidentName("Alice", false) == "A resident" &&
+                PcRlvaUiGates.displayLocationTitle("Sandbox", false) == "Location hidden (RLVa)" &&
+                PcRlvaUiGates.displayLocationCoords("(128, 128, 25)", false) == "(—, —, —)" &&
+                PcRlvaUiGates.lureAcceptLabel(false) == "Locked" &&
+                PcRlvaUiGates.lureAcceptLabel(true) == "Accept")
+        check("rlva-ui: fartouch distance pre-check exempts HUD points 31..38 and self-attachments",
+            PcRlvaUiGates.checkTouchDistance(5.0f, 1.5f).allowed == false &&
+                PcRlvaUiGates.checkTouchDistance(1.5f, 1.5f).allowed &&
+                PcRlvaUiGates.checkTouchDistance(5.0f, 1.5f, attachmentPoint = 31).allowed &&
+                PcRlvaUiGates.checkTouchDistance(5.0f, 1.5f, isSelfAttached = true).allowed &&
+                PcRlvaUiGates.checkTouchDistance(null, 1.5f).allowed)
+        val sphere = PcRlvaVisionSphereState(active = true, distMinMeters = 1f, distMaxMeters = 5f, valueMin = 0f, valueMax = 1f)
+        val overlay = PcRlvaUiGates.sphereOverlay(sphere, cameraDistanceMeters = 3f, widthPx = 1280f, heightPx = 720f)
+        check("rlva-ui: camera clamp and vision-sphere overlay math match RlvaPolicy",
+            PcRlvaUiGates.clampCameraDistance(10f, 2f, 5f) == 5f &&
+                PcRlvaUiGates.clampCameraDistance(0.5f, 2f, 5f) == 2f &&
+                kotlin.math.abs(sphere.computeOverlayAlpha(3f) - 0.5f) < 1e-4f &&
+                kotlin.math.abs(overlay.radiusPx - 960f) < 1e-3f &&
+                overlay.edgeAlpha in 0.25f..0.94f)
     }
 
     /** Bounded LRU prim-mesh cache regression checks and 10-frame two-pass
@@ -25628,6 +28024,274 @@ object SelfTest {
             benchBuilds == benchCount && benchAllocated > 0 && leakedEntries == 0)
     }
 
+    /**
+     * Unified teleport navigation checks: history cursor navigation,
+     * favorites serialization + atomic persistence, corrupt-file recovery
+     * without deletion, SLurl dispatch, epoch-guarded retry/cancel/dismiss,
+     * waypoint enablement, and directory/pick destination resolution.
+     */
+    private fun runTeleportNavigationChecks() {
+        // 1. History cursor navigation & bounded capacity.
+        val hist = TeleportHistory(maxEntries = 3)
+        check("tpnav: empty history cannot go back or forward",
+            !hist.canGoBack && !hist.canGoForward && hist.current == null && hist.cursor == -1)
+
+        check("tpnav: blank region arrival is ignored",
+            !hist.recordArrival(TeleportLocation("   ")) && hist.entries.isEmpty())
+
+        check("tpnav: first region arrival appends and sets cursor to 0",
+            hist.recordArrival(TeleportLocation("Da Boom", 128, 128, 30, timestampMs = 100L)) &&
+                hist.cursor == 0 && !hist.canGoBack && !hist.canGoForward)
+
+        check("tpnav: same-region position tick does not duplicate history entry",
+            !hist.recordArrival(TeleportLocation("da boom", 140, 150, 32, timestampMs = 110L)) &&
+                hist.entries.size == 1)
+
+        hist.recordArrival(TeleportLocation("Ahern", 64, 64, 25, timestampMs = 200L))
+        hist.recordArrival(TeleportLocation("Morris", 200, 100, 40, timestampMs = 300L))
+        check("tpnav: three arrivals enable Back and disable Forward",
+            hist.entries.size == 3 && hist.cursor == 2 && hist.canGoBack && !hist.canGoForward &&
+                hist.recentEntries().map { it.region } == listOf("Morris", "Ahern", "Da Boom"))
+
+        val back1 = hist.stepBack()
+        check("tpnav: stepBack moves cursor to Ahern and enables both Back and Forward",
+            back1?.region == "Ahern" && hist.cursor == 1 && hist.canGoBack && hist.canGoForward)
+
+        // Arrival in Ahern matching current cursor must preserve forward stack (Morris).
+        check("tpnav: arrival matching active cursor preserves forward history",
+            !hist.recordArrival(TeleportLocation("Ahern", 65, 65, 25, timestampMs = 350L)) &&
+                hist.canGoForward && hist.entries.size == 3)
+
+        val fwd1 = hist.stepForward()
+        check("tpnav: stepForward returns to Morris and disables Forward",
+            fwd1?.region == "Morris" && hist.cursor == 2 && !hist.canGoForward)
+
+        // Back to Ahern, then branch to a new region -> truncates Morris.
+        hist.stepBack()
+        hist.recordArrival(TeleportLocation("Sandbox Cordova", 128, 128, 24, timestampMs = 400L))
+        check("tpnav: new region arrival after Back truncates forward entries",
+            hist.entries.map { it.region } == listOf("Da Boom", "Ahern", "Sandbox Cordova") &&
+                hist.cursor == 2 && !hist.canGoForward)
+
+        // Exceeding maxEntries (3) drops oldest entry from front.
+        hist.recordArrival(TeleportLocation("Help Island", 10, 20, 30, timestampMs = 500L))
+        check("tpnav: bounded capacity drops oldest entry",
+            hist.entries.map { it.region } == listOf("Ahern", "Sandbox Cordova", "Help Island") &&
+                hist.cursor == 2)
+
+        // 2. Atomic per-account persistence & corrupt-file recovery.
+        val dir = kotlin.io.path.createTempDirectory("lp-tpnav").toFile()
+        try {
+            hist.stepBack() // cursor == 1 (Sandbox Cordova)
+            check("tpnav: history save writes atomically",
+                TeleportHistoryStore.save(hist, "agni", "Tester Resident", dir))
+            val reloadedHist = TeleportHistoryStore.load("agni", "Tester Resident", dir, maxEntries = 3)
+            check("tpnav: history round-trip preserves entries and cursor across restart",
+                reloadedHist.entries.map { it.region } == listOf("Ahern", "Sandbox Cordova", "Help Island") &&
+                    reloadedHist.cursor == 1 && reloadedHist.canGoBack && reloadedHist.canGoForward)
+
+            val favs = listOf(
+                TeleportLocation("Da Boom", 128, 128, 30, label = "Origin\tSquare", timestampMs = 1000L),
+                TeleportLocation("Ahern", 300, -5, 9000, label = "Welcome\\Area", timestampMs = 2000L),
+            )
+            check("tpnav: favorites save writes atomically",
+                TeleportFavoritesStore.save(favs, "agni", "Tester Resident", dir))
+            val reloadedFavs = TeleportFavoritesStore.load("agni", "Tester Resident", dir)
+            check("tpnav: favorites round-trip preserves clamped coords and escaped labels",
+                reloadedFavs.size == 2 &&
+                    reloadedFavs[0].region == "Da Boom" && reloadedFavs[0].label == "Origin\tSquare" &&
+                    reloadedFavs[1].region == "Ahern" && reloadedFavs[1].x == 255 &&
+                    reloadedFavs[1].y == 0 && reloadedFavs[1].z == 4095 &&
+                    reloadedFavs[1].label == "Welcome\\Area")
+
+            // Corrupt history file: fail safe to empty WITHOUT deleting file on disk.
+            val corruptHistFile = TeleportHistoryStore.historyFile("agni", "corrupt_user", dir)
+            corruptHistFile.writeText("# bad header\ncursor=99\n")
+            val corruptHistLoaded = TeleportHistoryStore.load("agni", "corrupt_user", dir)
+            check("tpnav: corrupt history file loads empty without deleting the file",
+                corruptHistLoaded.entries.isEmpty() && corruptHistLoaded.cursor == -1 && corruptHistFile.isFile)
+
+            // Out-of-bounds cursor in valid-header history file -> fail safe without deleting.
+            val badCursorFile = TeleportHistoryStore.historyFile("agni", "bad_cursor", dir)
+            badCursorFile.writeText(
+                "${TeleportHistoryStore.FILE_HEADER}\ncursor=5\nentry=128\t128\t30\t0\tAhern\t\n",
+            )
+            val badCursorLoaded = TeleportHistoryStore.load("agni", "bad_cursor", dir)
+            check("tpnav: out-of-range cursor history loads empty without deleting the file",
+                badCursorLoaded.entries.isEmpty() && badCursorFile.isFile)
+
+            // Corrupt favorites file: fail safe to empty list WITHOUT deleting file on disk.
+            val corruptFavFile = TeleportFavoritesStore.favoritesFile("agni", "corrupt_user", dir)
+            corruptFavFile.writeText("${TeleportFavoritesStore.FILE_HEADER}\nfavorite=not-a-number\t1\t2\t3\tAhern\t\n")
+            val corruptFavLoaded = TeleportFavoritesStore.load("agni", "corrupt_user", dir)
+            check("tpnav: corrupt favorites file loads empty list without deleting the file",
+                corruptFavLoaded.isEmpty() && corruptFavFile.isFile)
+
+            // 3. Coordinator SLurl dispatch, epoch-guarded Retry/Cancel/Dismiss, and Favorites.
+            var nowMs = 10_000L
+            var connected = true
+            var currentLoc: TeleportLocation? = TeleportLocation("Da Boom", 128, 128, 30)
+            val dispatched = mutableListOf<Triple<String, Triple<Float, Float, Float>, (Result<Unit>) -> Unit>>()
+            val homeDispatches = mutableListOf<(Result<Unit>) -> Unit>()
+            val coord = TeleportNavigationCoordinator(
+                isConnected = { connected },
+                currentLocationProvider = { currentLoc },
+                dispatchTeleport = { region, x, y, z, cb -> dispatched.add(Triple(region, Triple(x, y, z), cb)) },
+                dispatchTeleportHome = { cb -> homeDispatches.add(cb) },
+                onSaveHistory = { TeleportHistoryStore.save(it, "agni", "coord_user", dir) },
+                onSaveFavorites = { TeleportFavoritesStore.save(it, "agni", "coord_user", dir) },
+                clock = { nowMs },
+            )
+
+            // SLurl inputs: secondlife://, hop://, Region/x/y/z, plain region, invalid.
+            val slRes = coord.teleportToInput("secondlife://Da%20Boom/200/150/45")
+            check("tpnav: secondlife:// SLurl dispatches region and coordinates",
+                slRes is TeleportResolution.Target &&
+                    dispatched.last().first == "Da Boom" &&
+                    dispatched.last().second == Triple(200f, 150f, 45f))
+
+            val hopRes = coord.teleportToInput("hop://osgrid.org/Wright%20Plaza/999/-10/5000")
+            check("tpnav: hop:// SLurl clamps coordinates and dispatches",
+                hopRes is TeleportResolution.Target &&
+                    dispatched.last().first == "Wright Plaza" &&
+                    dispatched.last().second == Triple(255f, 0f, 4095f))
+
+            val pathRes = coord.teleportToInput("Ahern/64/32/28")
+            check("tpnav: Region/x/y/z path dispatches coordinates",
+                pathRes is TeleportResolution.Target &&
+                    dispatched.last().first == "Ahern" &&
+                    dispatched.last().second == Triple(64f, 32f, 28f))
+
+            val plainRes = coord.teleportToInput("Morris")
+            check("tpnav: plain region dispatches default 128/128/30 coordinates",
+                plainRes is TeleportResolution.Target &&
+                    dispatched.last().first == "Morris" &&
+                    dispatched.last().second == Triple(128f, 128f, 30f))
+
+            val badRes = coord.teleportToInput("https://example.com/not-a-slurl")
+            check("tpnav: invalid SLurl returns Unavailable and does not dispatch",
+                badRes is TeleportResolution.Unavailable && dispatched.size == 4)
+
+            // Epoch guard: stale failure from attempt #1 must NOT clobber current attempt #4.
+            val staleCallback = dispatched[0].third
+            val currentCallback = dispatched[3].third
+            staleCallback(Result.failure(RuntimeException("stale timeout")))
+            val viewAfterStale = coord.panelView(nowMs + 2000L)
+            check("tpnav: stale-attempt failure does not overwrite newer attempt",
+                viewAfterStale != null && viewAfterStale.phase == PcTeleportPhase.INITIATING &&
+                    viewAfterStale.cancelEnabled && !viewAfterStale.retryEnabled)
+
+            // Current attempt fails -> Retry enabled, Cancel disabled, Dismiss enabled.
+            currentCallback(Result.failure(RuntimeException("Region offline")))
+            val failedView = coord.panelView(nowMs + 3000L)
+            check("tpnav: current-attempt failure enables Retry and Dismiss and surfaces error",
+                failedView != null && failedView.phase == PcTeleportPhase.FAILED &&
+                    failedView.errorText == "Region offline" &&
+                    failedView.retryEnabled && failedView.dismissEnabled && !failedView.cancelEnabled)
+
+            // Retry launches a new attempt re-parsing Region/x/y/z.
+            coord.retry()
+            check("tpnav: Retry dispatches a fresh attempt for Morris (128,128,30)",
+                dispatched.size == 5 && dispatched.last().first == "Morris" &&
+                    coord.panelView(nowMs + 4000L)?.phase == PcTeleportPhase.INITIATING)
+
+            // Arrival completes the in-flight session and persists history.
+            coord.onRegionArrived("Morris", 128, 128, 30)
+            val completedView = coord.panelView(nowMs + 5000L)
+            check("tpnav: region arrival completes session and records history",
+                completedView != null && completedView.phase == PcTeleportPhase.COMPLETED &&
+                    completedView.dismissEnabled && coord.history.current?.region == "Morris")
+
+            // Dismiss clears terminal state.
+            coord.dismiss()
+            check("tpnav: Dismiss clears terminal teleport view", coord.panelView() == null)
+
+            // Cancel clears in-flight state locally.
+            coord.teleportHome()
+            check("tpnav: teleportHome starts in-flight session",
+                homeDispatches.size == 1 && coord.panelView()?.cancelEnabled == true)
+            coord.cancel()
+            check("tpnav: Cancel clears in-flight session locally", coord.panelView() == null)
+
+            // Disconnected retry fails synchronously without dispatching.
+            coord.teleportToInput("Ahern/10/20/30")
+            dispatched.last().third(Result.failure(RuntimeException("lookup failed")))
+            connected = false
+            val countBeforeRetry = dispatched.size
+            coord.retry()
+            check("tpnav: disconnected Retry fails synchronously without dispatching",
+                dispatched.size == countBeforeRetry &&
+                    coord.panelView()?.phase == PcTeleportPhase.FAILED &&
+                    coord.panelView()?.retryEnabled == false)
+            connected = true
+            coord.dismiss()
+
+            // Favorites add/dedup/remove + Set Home seam.
+            val addedFav = coord.addCurrentLocationToFavorites("My Spot")
+            check("tpnav: Add Current Location saves favorite and deduplicates",
+                addedFav != null && coord.favorites.size == 1 &&
+                    coord.addCurrentLocationToFavorites("Dup") == null &&
+                    !coord.canSetHome && !coord.setHome())
+            check("tpnav: removeFavorite removes entry and persists",
+                coord.removeFavorite(0) && coord.favorites.isEmpty())
+
+            // 4. Minimap waypoint enablement & dispatch.
+            val namedWp = Waypoint("Da Boom", regionHandle(1000, 1000), 200f, 150f, 28f, WaypointSource.MAP_TAP, 0L)
+            val unnamedWp = Waypoint("   ", regionHandle(1000, 1000), 200f, 150f, 28f, WaypointSource.MAP_TAP, 0L)
+            check("tpnav: minimapWaypointTeleportEnabled requires connected and non-blank regionName",
+                minimapWaypointTeleportEnabled(namedWp, connected = true) &&
+                    !minimapWaypointTeleportEnabled(namedWp, connected = false) &&
+                    !minimapWaypointTeleportEnabled(unnamedWp, connected = true) &&
+                    !minimapWaypointTeleportEnabled(null, connected = true))
+
+            val wpRes = coord.teleportToWaypoint(namedWp)
+            check("tpnav: teleportToWaypoint dispatches named waypoint coordinates",
+                wpRes is TeleportResolution.Target &&
+                    dispatched.last().first == "Da Boom" &&
+                    dispatched.last().second == Triple(200f, 150f, 28f))
+
+            // 5. Search PlaceHit/EventHit honest unavailable fallback & ProfilePickDetail resolution.
+            val placeHit = app.linkpoint.core.directory.PlaceHit(
+                Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"), "Sunset Parcel", true, false, 10f,
+            )
+            val eventHit = app.linkpoint.core.directory.EventHit(
+                Uuid.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb1"), "Live Music", 42, "11/30", 1_700_000_000, 0,
+            )
+            val placeRes = coord.teleportToPlace(placeHit)
+            val eventRes = coord.teleportToEvent(eventHit)
+            check("tpnav: PlaceHit and EventHit report honest Unavailable when grid omits coordinates",
+                placeRes is TeleportResolution.Unavailable && placeRes.reason.contains("coordinates") &&
+                    eventRes is TeleportResolution.Unavailable && eventRes.reason.contains("coordinates"))
+
+            val pickDetail = app.linkpoint.core.profile.ProfilePickDetail(
+                pickId = Uuid.fromString("cccccccc-cccc-cccc-cccc-ccccccccccc1"),
+                creatorId = Uuid.fromString("dddddddd-dddd-dddd-dddd-ddddddddddd1"),
+                topPick = false,
+                parcelId = Uuid.ZERO,
+                name = "Favorite Plaza",
+                desc = "Nice hangout",
+                snapshotId = Uuid.ZERO,
+                userName = "Owner",
+                originalName = "Favorite Plaza",
+                simName = "Ahern",
+                posGlobal = app.linkpoint.core.profile.Vec3d(256000.0 + 77.0, 256000.0 + 88.0, 33.0),
+                sortOrder = 0,
+                enabled = true,
+            )
+            val pickRes = coord.teleportToPick(pickDetail)
+            check("tpnav: ProfilePickDetail resolves simName and region-local coords and dispatches",
+                pickRes is TeleportResolution.Target &&
+                    dispatched.last().first == "Ahern" &&
+                    dispatched.last().second == Triple(77f, 88f, 33f))
+
+            val blankPick = pickDetail.copy(simName = "  ")
+            check("tpnav: ProfilePickDetail with blank simName returns Unavailable",
+                coord.teleportToPick(blankPick) is TeleportResolution.Unavailable)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     /** Plain-text Swing dialog and label helpers: verify that untrusted remote
      *  strings (script dialog messages/buttons, MFA prompts, login status
      *  lines) never trigger BasicHTML rendering or outbound requests, while
@@ -25733,5 +28397,27 @@ object SelfTest {
         check("swing-safe: intentional static HTML disclosure label still instantiates BasicHTML",
             staticHtmlLabel.getClientProperty(SwingSafeText.HTML_DISABLE_KEY) == null &&
                 staticHtmlLabel.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) != null)
+    }
+
+    /** Verify the Settings tab wraps its form in a JScrollPane at
+     *  BorderLayout.CENTER with smooth vertical scrolling so lower sections
+     *  stay reachable in both tabbed and docked floating windows. */
+    private fun runSettingsTabScrollChecks() {
+        val form = JPanel().apply { add(JLabel("Settings sample row")) }
+        val settingsTab = createSettingsTab(form)
+        val layout = settingsTab.layout as? BorderLayout
+        val centerComp = layout?.getLayoutComponent(BorderLayout.CENTER)
+        val scrollPane = centerComp as? JScrollPane
+        check("settings tab: places a JScrollPane at BorderLayout.CENTER", scrollPane != null)
+        check("settings tab: enables vertical and horizontal scrollbars as needed",
+            scrollPane != null &&
+                scrollPane.verticalScrollBarPolicy == ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED &&
+                scrollPane.horizontalScrollBarPolicy == ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED)
+        check("settings tab: sets verticalScrollBar.unitIncrement >= 16",
+            scrollPane != null && scrollPane.verticalScrollBar.unitIncrement >= 16)
+        val viewportWrapper = scrollPane?.viewport?.view as? JPanel
+        val wrapperLayout = viewportWrapper?.layout as? BorderLayout
+        check("settings tab: anchors settingsForm at BorderLayout.NORTH inside the scroll viewport",
+            wrapperLayout?.getLayoutComponent(BorderLayout.NORTH) === form)
     }
 }

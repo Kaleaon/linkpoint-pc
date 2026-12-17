@@ -840,8 +840,11 @@ enum class PcPointerOwner {
     /** The press started a world drag — left/middle button orbits the camera. */
     WORLD_DRAG,
 
-    /** The press started a world pan — right button, or Shift+left. */
+    /** The press started a world pan — right button, Shift+left, or Ctrl+Alt+Shift+left. */
     WORLD_PAN,
+
+    /** The press started an Alt+left-click focus orbit around the clicked world point. */
+    WORLD_ALT_ORBIT,
 }
 
 /**
@@ -891,10 +894,15 @@ class PcPointerRouter {
     var owner: PcPointerOwner = PcPointerOwner.NONE
         private set
 
-    /** True when the press just released was a tap under [PcTapRule], not a drag. */
+    /** True when the press just released was a left/HUD tap under [PcTapRule], not a drag. */
     var lastReleaseWasTap: Boolean = false
         private set
 
+    /** True when the press just released was a right-click tap (not a right-drag pan) under [PcTapRule]. */
+    var lastReleaseWasRightTap: Boolean = false
+        private set
+
+    private var lastPressButton: Int = 0
     private var anchorX: Int = 0
     private var anchorY: Int = 0
     private var lastX: Int = 0
@@ -908,8 +916,9 @@ class PcPointerRouter {
      * [hudShown] is true when any HUD is displayed — with a HUD shown
      * a left press owns the HUD even on a miss (S9: drag pans the
      * HUD, tap attempts a HUD touch). [shiftDown] turns a left press
-     * into a pan when no HUD is shown. Returns the owner; HUD
-     * ownership means the caller must NOT start a camera drag.
+     * into a pan when no HUD is shown; [ctrlDown] + [altDown] + [shiftDown]
+     * pans; [altDown] + left starts a focus orbit ([PcPointerOwner.WORLD_ALT_ORBIT]).
+     * Returns the owner; HUD ownership means the caller must NOT start a camera drag.
      */
     fun press(
         button: Int,
@@ -919,13 +928,19 @@ class PcPointerRouter {
         x: Int = 0,
         y: Int = 0,
         nowMs: Long = System.currentTimeMillis(),
+        altDown: Boolean = false,
+        ctrlDown: Boolean = false,
     ): PcPointerOwner {
+        lastPressButton = button
         anchorX = x; anchorY = y; lastX = x; lastY = y
         pressMs = nowMs
         maxManhattan = 0
         lastReleaseWasTap = false
+        lastReleaseWasRightTap = false
         owner = when {
             button == 1 && (hudShown || hudHit) -> PcPointerOwner.HUD
+            button == 1 && ctrlDown && altDown && shiftDown -> PcPointerOwner.WORLD_PAN
+            button == 1 && altDown -> PcPointerOwner.WORLD_ALT_ORBIT
             button == 3 -> PcPointerOwner.WORLD_PAN
             button == 1 && shiftDown -> PcPointerOwner.WORLD_PAN
             button == 1 || button == 2 -> PcPointerOwner.WORLD_DRAG
@@ -959,17 +974,24 @@ class PcPointerRouter {
      */
     fun release(nowMs: Long = System.currentTimeMillis(), explorationActive: Boolean = false): PcPointerOwner {
         val prev = owner
-        lastReleaseWasTap = (prev == PcPointerOwner.WORLD_DRAG || prev == PcPointerOwner.HUD) &&
-            PcTapRule.isTap(maxManhattan, nowMs - pressMs, explorationActive)
+        val isTapGesture = PcTapRule.isTap(maxManhattan, nowMs - pressMs, explorationActive)
+        lastReleaseWasTap = (prev == PcPointerOwner.WORLD_DRAG || prev == PcPointerOwner.HUD) && isTapGesture
+        lastReleaseWasRightTap = (prev == PcPointerOwner.WORLD_PAN && lastPressButton == 3) && isTapGesture
         owner = PcPointerOwner.NONE
         return prev
     }
 
-    /** True while a world drag or pan is in flight (HUD ownership is not a camera drag). */
-    fun ownsDrag(): Boolean = owner == PcPointerOwner.WORLD_DRAG || owner == PcPointerOwner.WORLD_PAN
+    /** True while a world drag, pan, or Alt+orbit is in flight (HUD ownership is not a camera drag). */
+    fun ownsDrag(): Boolean =
+        owner == PcPointerOwner.WORLD_DRAG ||
+            owner == PcPointerOwner.WORLD_PAN ||
+            owner == PcPointerOwner.WORLD_ALT_ORBIT
 
-    /** True while the current owner pans (right button or Shift+left); false for orbit drags. */
+    /** True while the current owner pans (right button, Shift+left, or Ctrl+Alt+Shift+left); false for orbit drags. */
     val isPan: Boolean get() = owner == PcPointerOwner.WORLD_PAN
+
+    /** True while the current owner is an Alt+left-click focus orbit. */
+    val isAltOrbit: Boolean get() = owner == PcPointerOwner.WORLD_ALT_ORBIT
 }
 
 /**

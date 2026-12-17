@@ -33,8 +33,6 @@ import javax.swing.KeyStroke
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
 import javax.swing.Timer
-import javax.swing.event.DocumentEvent
-import javax.swing.event.DocumentListener
 import javax.swing.tree.DefaultMutableTreeNode
 import javax.swing.tree.DefaultTreeCellRenderer
 import javax.swing.tree.DefaultTreeModel
@@ -355,13 +353,13 @@ object PcInventoryFavourites {
 
     fun toggle(ids: Set<Uuid>, itemId: Uuid): Set<Uuid> = if (itemId in ids) ids - itemId else ids + itemId
 
-    fun file(dir: java.io.File = java.io.File(System.getProperty("user.dir") ?: ".")): java.io.File =
+    fun file(dir: java.io.File = AppDataPaths.dataDir()): java.io.File =
         java.io.File(dir, "linkpoint-inventory-favourites.txt")
 
-    fun load(dir: java.io.File = java.io.File(System.getProperty("user.dir") ?: ".")): Set<Uuid> =
+    fun load(dir: java.io.File = AppDataPaths.dataDir()): Set<Uuid> =
         runCatching { parse(file(dir).takeIf { it.isFile }?.readText()) }.getOrDefault(emptySet())
 
-    fun save(ids: Set<Uuid>, dir: java.io.File = java.io.File(System.getProperty("user.dir") ?: ".")): Boolean =
+    fun save(ids: Set<Uuid>, dir: java.io.File = AppDataPaths.dataDir()): Boolean =
         AtomicFiles.writeText(file(dir), serialize(ids))
 }
 
@@ -397,12 +395,18 @@ class InventoryPanel(
     private val itemList = JList(itemModel)
     private val detailLabel = JLabel("Pick a folder to inspect its contents.")
 
+    private val openButton = PcAccessibleControls.accessibleActionButton(
+        text = "Open",
+        accessibleDescription = "Open the selected inventory item",
+    ) {
+        itemList.selectedValue?.let { activateItem(it) }
+    }
     private val newFolderButton = JButton("New folder")
     private val renameButton = JButton("Rename")
     private val moveButton = JButton("Move…")
     private val copyItemButton = JButton("Copy item…")
     private val deleteButton = JButton("Delete")
-    private val statusLabel = JLabel(" ")
+    private val statusLabel = PcAccessibleControls.accessibleStatusLabel(" ")
 
     // Mirror cycle 342 (Android a60b1d1c — Quick Unpacker + shopping
     // tools): the unpack banner + Unpack Box button, and the texture
@@ -411,9 +415,8 @@ class InventoryPanel(
     private val unpackHost = PcUnpackHost(panelScope, PcUnpackSessionAdapter(session))
     private val textureFetcher: TextureFetcher? =
         http?.let { TextureFetcher(it, panelScope, capability = { session.capabilities.value["GetTexture"] }) }
-    private val previewButton = JButton("Preview")
     private val unpackButton = JButton("Unpack Box")
-    private val unpackBannerLabel = JLabel(" ")
+    private val unpackBannerLabel = PcAccessibleControls.accessibleStatusLabel(" ")
     private val unpackDismissButton = JButton("Dismiss")
     private val unpackBanner = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
         add(unpackBannerLabel)
@@ -503,14 +506,15 @@ class InventoryPanel(
                 updateButtons()
             }
         }
-        // Mirror cycle 342: double-click follows Android's primary-tap
-        // decision (InventoryActionLogic) — texture opens the preview,
-        // the other two readers are not in the bridge yet (honest
+        // Mirror cycle 342: double-click, Enter, and Open share Android's
+        // primary-tap decision (InventoryActionLogic) — texture opens the
+        // preview, the other two readers are not in the bridge yet (honest
         // status line), anything else has no bridge action sheet.
         itemList.addMouseListener(object : MouseAdapter() {
             override fun mouseClicked(e: MouseEvent) {
                 if (e.clickCount != 2) return
-                activateSelectedItem()
+                val item = itemList.selectedValue ?: return
+                activateItem(item)
             }
         })
         itemList.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "inventory-clear-item-selection")
@@ -524,12 +528,11 @@ class InventoryPanel(
                 folderTree.requestFocusInWindow()
             }
         })
-        itemList.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), "inventory-activate-item")
-        itemList.actionMap.put("inventory-activate-item", object : AbstractAction() {
-            override fun actionPerformed(e: ActionEvent) {
-                activateSelectedItem()
-            }
-        })
+        PcAccessibleControls.bindListActivation(
+            list = itemList,
+            actionKey = "inventory-open-selected-item",
+            onActivate = ::activateItem,
+        )
 
         val leftPane = JScrollPane(folderTree).apply { preferredSize = Dimension(280, 0) }
         val rightPane = JPanel(BorderLayout())
@@ -539,13 +542,13 @@ class InventoryPanel(
         split.dividerLocation = 280
 
         val actions = JPanel(FlowLayout(FlowLayout.LEFT))
+        actions.add(openButton)
         actions.add(newFolderButton)
         actions.add(renameButton)
         actions.add(moveButton)
         actions.add(copyItemButton)
         actions.add(deleteButton)
         actions.add(favouriteButton)
-        actions.add(previewButton)
         actions.add(unpackButton)
         val south = JPanel(BorderLayout())
         south.add(unpackBanner, BorderLayout.NORTH)
@@ -592,11 +595,7 @@ class InventoryPanel(
     }
 
     private fun wireControls() {
-        filterField.document.addDocumentListener(object : DocumentListener {
-            override fun insertUpdate(e: DocumentEvent) = scheduleFilterRebuild()
-            override fun removeUpdate(e: DocumentEvent) = scheduleFilterRebuild()
-            override fun changedUpdate(e: DocumentEvent) = scheduleFilterRebuild()
-        })
+        filterField.onDocumentChange { scheduleFilterRebuild() }
         clearFilterButton.addActionListener {
             filterField.text = ""
             filterDebounceTimer.stop()
@@ -617,7 +616,6 @@ class InventoryPanel(
         moveButton.addActionListener { onMove() }
         copyItemButton.addActionListener { onCopyItem() }
         deleteButton.addActionListener { onDelete() }
-        previewButton.addActionListener { activateSelectedItem() }
         unpackButton.addActionListener { onUnpackBox() }
         unpackDismissButton.addActionListener { unpackHost.dismiss() }
         favouriteButton.addActionListener {
@@ -804,19 +802,17 @@ class InventoryPanel(
         val item = itemList.selectedValue
         val isRoot = folderId != null && folderId == currentState.rootId
 
+        openButton.isEnabled = item != null
         fetchFolderButton.isEnabled = folderId != null || currentState.rootId != null
         newFolderButton.isEnabled = folderId != null || currentState.rootId != null
         renameButton.isEnabled = item != null || folderId != null
         moveButton.isEnabled = hasFolders && (item != null || (folderId != null && !isRoot))
         copyItemButton.isEnabled = hasFolders && item != null
         deleteButton.isEnabled = item != null || (folderId != null && !isRoot)
-        previewButton.isEnabled = item != null &&
-            PcInventoryActionLogic.primaryTapDecision(item) != PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_ACTION_SHEET
         unpackButton.isEnabled = item != null && PcInventoryActionLogic.isUnpackable(item)
     }
 
-    private fun activateSelectedItem() {
-        val item = itemList.selectedValue ?: return
+    private fun activateItem(item: InventoryItem) {
         when (PcInventoryActionLogic.primaryTapDecision(item)) {
             PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_TEXTURE_PREVIEW ->
                 openTexturePreview(item)
@@ -836,6 +832,7 @@ class InventoryPanel(
     private fun updateUnpackBanner(state: PcUnpackProgressState) {
         when (state) {
             is PcUnpackProgressState.Idle -> {
+                unpackBannerLabel.text = " "
                 unpackBanner.isVisible = false
             }
             is PcUnpackProgressState.Working -> {

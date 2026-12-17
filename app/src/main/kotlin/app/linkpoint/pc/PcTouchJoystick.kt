@@ -261,11 +261,24 @@ object PcJoystickMovement {
         val fly: Boolean = false,
     )
 
-    /** A resolved joystick/keyboard state as a dispatch at heading [yaw] (forward/strafe/up/fly verbatim, fast = runDetent). */
-    fun toDispatch(state: PcTouchJoystickState, yaw: Float, up: Int = 0, fly: Boolean = false): Dispatch =
-        Dispatch(forward = state.forwardDir, strafe = state.strafeDir, yaw = yaw, fast = state.runDetent, up = up, fly = fly)
+    /** A resolved joystick state as a dispatch at heading [yaw] (forward/strafe verbatim, fast = runDetent). */
+    fun toDispatch(
+        state: PcTouchJoystickState,
+        yaw: Float,
+        up: Int = 0,
+        fly: Boolean = false,
+        alwaysRun: Boolean = false,
+    ): Dispatch =
+        Dispatch(
+            forward = state.forwardDir,
+            strafe = state.strafeDir,
+            yaw = yaw,
+            fast = state.runDetent || alwaysRun,
+            up = up,
+            fly = fly,
+        )
 
-    /** NEUTRAL as a dispatch: all motion stops, heading and flight flag kept. */
+    /** NEUTRAL as a dispatch: all motion stops, heading and flight state kept. */
     fun neutralDispatch(yaw: Float, fly: Boolean = false): Dispatch =
         Dispatch(forward = 0, strafe = 0, yaw = yaw, fast = false, up = 0, fly = fly)
 }
@@ -402,6 +415,7 @@ class PcJoystickMovementSink(
     private var lastState: PcTouchJoystickState? = null
     private var lastUp: Int = 0
     private var lastFly: Boolean = false
+    private var lastAlwaysRun: Boolean = false
     private var lastDispatchMs: Long = 0L
 
     /** The heading at the last dispatch (Android's `lastYaw`) — the yaw-change arm of the W1 rule. */
@@ -424,15 +438,23 @@ class PcJoystickMovementSink(
         onDispatch: (PcJoystickMovement.Dispatch) -> Unit,
         up: Int = 0,
         fly: Boolean = false,
+        alwaysRun: Boolean = false,
     ) {
-        val active = state.active || up != 0
-        if (!active) {
+        val flyChanged = fly != lastFly
+        val hasVertical = up != 0
+        if (!state.active && !hasVertical) {
             if (engaged) {
-                release(fly = fly, onDispatch = onDispatch)
-            } else if (fly != lastFly) {
-                yaw = bodyYaw
-                lastYaw = bodyYaw
                 lastFly = fly
+                lastUp = 0
+                lastAlwaysRun = alwaysRun
+                release(fly, onDispatch)
+            } else if (flyChanged) {
+                yaw = bodyYaw
+                lastFly = fly
+                lastUp = 0
+                lastAlwaysRun = alwaysRun
+                lastDispatchMs = nowMs()
+                lastYaw = yaw
                 onDispatch(PcJoystickMovement.neutralDispatch(yaw, fly = fly))
             }
             return
@@ -450,10 +472,10 @@ class PcJoystickMovementSink(
             yaw = PcJoystickMovement.integrateYaw(yaw, state.turnRate, dtSeconds, turnSpeedRadPerSec)
             onOrbitCamera(deltaYaw)
         }
-        val hasInput = state.forwardDir != 0 || state.strafeDir != 0 || up != 0 ||
+        val hasInput = state.forwardDir != 0 || state.strafeDir != 0 || hasVertical ||
             PcJoystickMovement.turnDir(state.turnRate) != 0
         val now = nowMs()
-        val stateChanged = state != lastState || up != lastUp || fly != lastFly
+        val stateChanged = state != lastState || up != lastUp || fly != lastFly || alwaysRun != lastAlwaysRun
         val refreshDue = hasInput && (lastDispatchMs == 0L || now - lastDispatchMs >= PcJoystickMovement.DISPATCH_INTERVAL_MS)
         val yawChanged = PcJoystickMovement.yawChanged(lastYaw, yaw, hasInput)
         // W1 (cycle 346): the no-input yaw branch needs the autopilot
@@ -464,14 +486,18 @@ class PcJoystickMovementSink(
             lastState = state
             lastUp = up
             lastFly = fly
+            lastAlwaysRun = alwaysRun
             lastDispatchMs = now
             lastYaw = yaw
-            onDispatch(PcJoystickMovement.toDispatch(state, yaw, up = up, fly = fly))
+            onDispatch(PcJoystickMovement.toDispatch(state, yaw, up = up, fly = fly, alwaysRun = alwaysRun))
         }
     }
 
     /** End the press: one NEUTRAL dispatch, then disengage. No-op when not engaged. */
-    fun release(fly: Boolean = lastFly, onDispatch: (PcJoystickMovement.Dispatch) -> Unit) {
+    fun release(onDispatch: (PcJoystickMovement.Dispatch) -> Unit) = release(lastFly, onDispatch)
+
+    /** End the press with an explicit [fly] flag: one NEUTRAL dispatch, then disengage. No-op when not engaged. */
+    fun release(fly: Boolean, onDispatch: (PcJoystickMovement.Dispatch) -> Unit) {
         if (!engaged) return
         engaged = false
         lastState = null
