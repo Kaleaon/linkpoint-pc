@@ -1790,6 +1790,9 @@ class SessionWindow(
     private val offerBlockButton = JButton("Block")
     private val offerCounterLabel = JLabel("")
     private var offersTabIndex = -1
+    private var offersTabComponent: java.awt.Component? = null
+    private var profileTabComponent: java.awt.Component? = null
+    private val allTabEntries = mutableListOf<Pair<String, java.awt.Component>>()
 
     // Groups tab: the groups list plus the selected group's chat (U-14).
     private val groupsModel = DefaultListModel<GroupInfo>()
@@ -2011,6 +2014,8 @@ class SessionWindow(
     private val modeFirstRunLabel = JLabel(" ")
     private val modeDefaultsLabel = JLabel(" ")
     private val modeFirstLoginLabel = JLabel(" ")
+    private var headerModeCombo: JComboBox<String>? = null
+    private var syncingViewerModeControls = false
 
     // Animesh line on the Nearby tab (U-58): the bridge app's form of the
     // U-57 warning-bar animesh line — how many animated objects are in
@@ -2396,10 +2401,8 @@ class SessionWindow(
         imLeft.add(newImRow, BorderLayout.SOUTH)
         imLeft.preferredSize = Dimension(280, 0)
         val imTab = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, imLeft, imRight)
-        // U-56: the Scenegate Communicate trim — Messages is hidden in
-        // Simplified mode, shown in Extended. The panel is still built
-        // (same cost as today); only the tab is omitted.
-        if (session.viewerMode.value.mode == ViewerMode.Extended) tabs.addTab("Messages", imTab)
+        // Core social communication stays enabled in both Simplified and Extended modes.
+        tabs.addTab("Messages", imTab)
 
         // ---- Friends tab ------------------------------------------------------
         friendsList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -2433,8 +2436,8 @@ class SessionWindow(
         val friendsTab = JPanel(BorderLayout())
         friendsTab.add(JScrollPane(friendsList), BorderLayout.CENTER)
         friendsTab.add(friendsSouth, BorderLayout.SOUTH)
-        // U-56: the Scenegate Communicate trim — Friends is hidden in Simplified mode, shown in Extended.
-        if (session.viewerMode.value.mode == ViewerMode.Extended) tabs.addTab("Friends", friendsTab)
+        // Core social communication stays enabled in both Simplified and Extended modes.
+        tabs.addTab("Friends", friendsTab)
 
         // ---- Nearby tab --------------------------------------------------------
         nearbyList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -2649,8 +2652,8 @@ class SessionWindow(
         val groupsSplit = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, groupsLeft, groupsVerticalSplit)
         val groupsTab = JPanel(BorderLayout())
         groupsTab.add(groupsSplit, BorderLayout.CENTER)
-        // U-56: the Scenegate Communicate trim — Groups is hidden in Simplified mode, shown in Extended.
-        if (session.viewerMode.value.mode == ViewerMode.Extended) tabs.addTab("Groups", groupsTab)
+        // Core social communication stays enabled in both Simplified and Extended modes.
+        tabs.addTab("Groups", groupsTab)
 
         // ---- Transactions tab -------------------------------------------------------
         val ledgerHost = PcTransactionLedgerHost(
@@ -3538,12 +3541,12 @@ class SessionWindow(
         modeRow.add(JLabel("Viewer mode:"))
         modeRow.add(modeBox)
         modeRow.add(modeApplyButton)
-        srow(111, JLabel("Simplified / onboarding mode (U-56)"))
+        srow(111, JLabel("Viewer mode (Simplified / Extended)"))
         srow(112, modeRow)
         srow(113, modeFirstRunLabel)
         srow(114, modeDefaultsLabel)
         srow(115, modeFirstLoginLabel)
-        srow(116, JLabel("Apply flips the draw distance at once (AgentUpdate re-sent); the menu layout applies at next login. No Build tab exists in this bridge to hide; Automation / Text mode stay visible in both modes."))
+        srow(116, JLabel("Simplified keeps chat, Messages, Friends, Groups, and core world tools visible while hiding advanced creator and diagnostic panels. Switching modes updates panels, tabs, and draw distance immediately without relogging."))
         modeApplyButton.addActionListener { applyViewerModeFromUi() }
 
         // ---- Settings tab: avatar rendering (U-57, mirror cycle 62) ----
@@ -4310,6 +4313,16 @@ class SessionWindow(
             )
         }
 
+        // Capture the canonical tab list before applying initial ViewerMode filtering
+        // or building the docked window, so live switches in tabbed mode can insert and
+        // remove power-user tabs in place without losing state or re-parenting 3D view.
+        allTabEntries.clear()
+        for (i in 0 until tabs.tabCount) {
+            allTabEntries += (tabs.getTitleAt(i) to tabs.getComponentAt(i))
+        }
+        offersTabComponent = offersTab
+        profileTabComponent = profile
+
         // ---- Docked session window (O2) ------------------------------------------
         // When the layout.docked.enabled flag is on, the already-built
         // tab components are handed to PcDockedSessionWindow as builders
@@ -4318,10 +4331,10 @@ class SessionWindow(
         // tabs.selectedIndex / setTitleAt / indexOfTab keep operating
         // (and the dock-aware call sites below raise panels instead).
         // The flag is read once, here, at session-window build time.
-        // Viewer-mode gating follows the tabbed window: in Basic mode
-        // Messages/Friends/Groups are not offered — chat.im has no
-        // builder (the adapter shows its honest not-available label),
-        // and Friends/Groups are closed in the initial state.
+        // Core social panels (chat.im / Messages, friends, groups) stay
+        // enabled in both Simplified and Extended modes; Simplified hides
+        // power-user creator and diagnostic panels and supports live switching.
+        val initialMode = session.viewerMode.value.mode
         if (AppConfig.load().dockedLayoutEnabled) {
             val builders = mutableMapOf<String, () -> javax.swing.JComponent>(
                 // The 3D guard's fallback, verbatim: a null panel3d is
@@ -4329,6 +4342,7 @@ class SessionWindow(
                 // shows (M5.1), not the adapter's generic placeholder.
                 "world_3d" to { panel3d ?: JLabel("The 3D view could not start on this machine — see linkpoint-pc.log next to the app. Everything else works.") },
                 "chat" to { localTab },
+                "chat.im" to { imTab },
                 "chat_logs" to { chatLogs },
                 "friends" to { friendsTab },
                 "radar" to { nearbyTab },
@@ -4372,9 +4386,6 @@ class SessionWindow(
                 "offline_grid" to { offlineGridPanel },
                 "grid_console" to { gridConsolePanel },
             )
-            if (session.viewerMode.value.mode == ViewerMode.Extended) {
-                builders["chat.im"] = { imTab }
-            }
             val titles = mapOf(
                 "world_3d" to "3D view", "chat" to "Local chat",
                 "chat.im" to "Messages", "chat_logs" to "Chat Logs",
@@ -4402,9 +4413,10 @@ class SessionWindow(
                 AppConfig.load().layoutKey,
                 LpViewport(880, 560),
             )
-            if (session.viewerMode.value.mode != ViewerMode.Extended) {
-                initialState = LpLayoutModel.closePanel(initialState, "friends")
-                    .let { LpLayoutModel.closePanel(it, "groups") }
+            for (hiddenId in viewerModeHiddenPanelIds(initialMode)) {
+                if (initialState.panels[hiddenId]?.open == true) {
+                    initialState = LpLayoutModel.closePanel(initialState, hiddenId)
+                }
             }
             val layoutSaver = PcDockedLayoutSaver()
             dockedLayoutSaver = layoutSaver
@@ -4415,7 +4427,13 @@ class SessionWindow(
                 titles = titles,
                 onStateChange = { layoutSaver.schedule(it) },
                 onRaiseGroups = { dockedWindow?.raisePanel("groups") },
+                initialViewerMode = initialMode,
+                onRequestExtendedMode = { applyViewerMode(ViewerMode.Extended) },
             ).also { it.setCrtEffectsEnabled(AppConfig.load().crtEffectsEnabled) }
+        } else {
+            syncTabsForViewerMode(tabs, allTabEntries, initialMode)
+            offersTabIndex = tabs.indexOfComponent(offersTab)
+            profileTabIndex = tabs.indexOfComponent(profile)
         }
 
         // ---- Frame -----------------------------------------------------------------
@@ -4467,6 +4485,18 @@ class SessionWindow(
             headerButtons.add(packCombo)
             headerPackCombo = packCombo
         }
+        // Compact ViewerMode quick-switcher beside ZEN and headerPackCombo,
+        // synchronized with the Settings selector and applied live.
+        val modeHeaderCombo = JComboBox(arrayOf("Simplified", "Extended"))
+        modeHeaderCombo.selectedIndex = if (session.viewerMode.value.mode == ViewerMode.Simplified) 0 else 1
+        modeHeaderCombo.toolTipText = "Viewer mode — Simplified keeps core social & world tools ready; Extended unlocks all creator and diagnostic tools live"
+        modeHeaderCombo.addActionListener {
+            if (syncingViewerModeControls) return@addActionListener
+            val picked = viewerModeFromLabel(modeHeaderCombo.selectedItem as? String)
+            applyViewerMode(picked)
+        }
+        headerButtons.add(modeHeaderCombo)
+        headerModeCombo = modeHeaderCombo
         headerButtons.add(presenceButton)
         headerButtons.add(logoutButton)
         val header = JPanel(BorderLayout())
@@ -5623,7 +5653,10 @@ class SessionWindow(
         // O2: in docked mode the Messages tab is the Chat panel's IM
         // mode, not a tab selection.
         if (dockedWindow != null) dockedWindow?.showChatMode("chat.im")
-        else tabs.selectedIndex = tabs.indexOfTab("Messages")
+        else {
+            val idx = tabs.indexOfTab("Messages")
+            if (idx >= 0) tabs.selectedIndex = idx
+        }
         imField.requestFocusInWindow()
     }
 
@@ -6262,22 +6295,44 @@ class SessionWindow(
 
     /**
      * Applies the Settings mode pick to the live session (U-56).
-     * The core re-sends AgentUpdate immediately when connected, so
-     * the simulator re-streams at the new mode's draw distance at
-     * once (D56.6); the per-account file is written so the mode
-     * survives relog. The menu layout does NOT rebuild live — it
-     * applies at the next login, when the session window is built
-     * (Scenegate: the XUI tree is selected at startup).
+     * Delegates to [applyViewerMode] so draw distance, docked panels,
+     * fallback tabs, and both selectors update immediately without relogging.
      */
     private fun applyViewerModeFromUi() {
         val mode = viewerModeFromLabel(modeBox.selectedItem as? String)
+        applyViewerMode(mode)
+    }
+
+    /**
+     * Live ViewerMode switch shared by the session header selector, the
+     * docked `PANELS ▾` footer action, and the Settings Apply button.
+     */
+    private fun applyViewerMode(mode: ViewerMode) {
         session.setViewerMode(mode)
         val account = AppConfig.load()
         ViewerModeStore.save(session, account.gridKey, account.username)
+        syncingViewerModeControls = true
+        try {
+            val idx = if (mode == ViewerMode.Simplified) 0 else 1
+            if (modeBox.selectedIndex != idx) modeBox.selectedIndex = idx
+            headerModeCombo?.let { combo ->
+                if (combo.selectedIndex != idx) combo.selectedIndex = idx
+            }
+        } finally {
+            syncingViewerModeControls = false
+        }
+        val docked = dockedWindow
+        if (docked != null) {
+            docked.setViewerMode(mode)
+        } else {
+            syncTabsForViewerMode(tabs, allTabEntries, mode)
+            offersTabComponent?.let { offersTabIndex = tabs.indexOfComponent(it) }
+            profileTabComponent?.let { profileTabIndex = tabs.indexOfComponent(it) }
+        }
         modeDefaultsLabel.text = formatViewerModeDefaults(mode)
         modeFirstRunLabel.text = formatFirstRunLine(session.viewerMode.value.firstRun)
         statusLabel.text = "Viewer mode ${viewerModeLabel(mode)} — draw distance " +
-            "${mode.defaults.drawDistanceMeters.toInt()} m live now; the menu layout applies at next login."
+            "${mode.defaults.drawDistanceMeters.toInt()} m and panels updated live."
     }
 
     /** Read the Settings tab's render controls, persist them for this account, and apply them to the live session. */
