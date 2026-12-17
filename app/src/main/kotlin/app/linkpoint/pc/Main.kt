@@ -3443,7 +3443,10 @@ class SessionWindow(
         fun applyAppearanceFromUi() {
             val pal = PcPalettes.ALL.getOrNull(paletteCombo.selectedIndex) ?: PcPalettes.ALL.first()
             val lay = PcLayoutPacks.ALL.getOrNull(layoutCombo.selectedIndex) ?: PcLayoutPacks.DEFAULT
-            AppConfig.load().copy(paletteKey = pal.key, layoutKey = lay.key).save()
+            val updatedConfig = AppConfig.load().copy(paletteKey = pal.key, layoutKey = lay.key)
+            updatedConfig.save()
+            // Reset movement pad to NEUTRAL on every appearance change (cycle-346 §10.5 rule).
+            view3d?.resetMovementPad()
             // O5: geometry first, theme second (D-O5-10) — the docked
             // window switches packs (load-or-default + transition)
             // before the theme half runs, so a theme failure never
@@ -3456,6 +3459,7 @@ class SessionWindow(
                 dockedLayoutSaver?.flush()
                 docked.switchPack(lay.key, pal.key)
             }
+            docked?.setCrtEffectsEnabled(updatedConfig.crtEffectsEnabled)
             PcTheme.apply(pal.key, lay.key)
             PcTheme.applyTo(frame)
             packSubtitleLabel.text = lay.subtitle
@@ -3474,13 +3478,36 @@ class SessionWindow(
         }
         paletteCombo.addActionListener { applyAppearanceFromUi() }
         layoutCombo.addActionListener { applyAppearanceFromUi() }
+        val openAppearanceStudioButton = JButton(PcTheme.headerText("Appearance Studio…"))
+        openAppearanceStudioButton.addActionListener {
+            showAppearanceDialog(
+                owner = frame,
+                config = AppConfig.load(),
+                onMovementPadReset = { view3d?.resetMovementPad() },
+            ) { updated ->
+                val pIdx = PcPalettes.ALL.indexOfFirst { it.key == updated.paletteKey }.coerceAtLeast(0)
+                val lIdx = PcLayoutPacks.ALL.indexOfFirst { it.key == updated.layoutKey }.coerceAtLeast(0)
+                if (paletteCombo.selectedIndex != pIdx) paletteCombo.selectedIndex = pIdx
+                if (layoutCombo.selectedIndex != lIdx) layoutCombo.selectedIndex = lIdx
+                dockedWindow?.let { d ->
+                    if (updated.layoutKey != d.state.packKey) {
+                        dockedLayoutSaver?.flush()
+                        d.switchPack(updated.layoutKey, updated.paletteKey)
+                    }
+                    d.setCrtEffectsEnabled(updated.crtEffectsEnabled)
+                }
+                PcTheme.apply(updated.paletteKey, updated.layoutKey)
+                PcTheme.applyTo(frame)
+            }
+        }
         srow(139, JLabel(PcTheme.headerText("Appearance — theme & layout")))
         srow(140, JLabel("Colour pack"))
         srow(141, paletteCombo)
         srow(142, JLabel("Layout pack"))
         srow(143, layoutCombo)
-        srow(144, appearanceNote)
-        srow(145, packSubtitleLabel)
+        srow(144, openAppearanceStudioButton)
+        srow(145, appearanceNote)
+        srow(146, packSubtitleLabel)
 
         // ---- Settings tab: disk cache (mirror cycle 75, C3) ---------------------
         // The eighteenth Settings tab section — the bridge's disk cache
@@ -3496,7 +3523,7 @@ class SessionWindow(
         // live here. The WinUI 3 Settings · 4030 Cache section
         // translates this section at M3.
         val cacheSection = PcCacheSettingsSection(cacheManager, scope = appScope) { msg -> statusLabel.text = msg }
-        val graphicsFirstRow = cacheSection.addRows(::srow, 146)
+        val graphicsFirstRow = cacheSection.addRows(::srow, 147)
 
         // ---- Settings tab: graphics / render settings (design §6, mirror cycle 116) ---------------------
         // The nineteenth Settings tab section — the trunk's
@@ -4073,7 +4100,7 @@ class SessionWindow(
                 titles = titles,
                 onStateChange = { layoutSaver.schedule(it) },
                 onRaiseGroups = { dockedWindow?.raisePanel("groups") },
-            )
+            ).also { it.setCrtEffectsEnabled(AppConfig.load().crtEffectsEnabled) }
         }
 
         // ---- Frame -----------------------------------------------------------------
