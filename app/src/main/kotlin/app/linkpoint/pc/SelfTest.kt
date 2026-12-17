@@ -2552,6 +2552,7 @@ object SelfTest {
         runO3LoginScreenChecks()
         runModernizationChecks()
         runO4NewPanelsChecks()
+        runSessionShellChecks()
 
         // ---- U-61 floater follow-up (mirror cycle 11): preset editor, Esc-cancel, mode row ----
         // The WinUI 3 floater position (child Window + CAMERA header
@@ -8035,6 +8036,68 @@ object SelfTest {
             check("savedacct c341: encoded profiles carry no credential field (five pipe fields only)",
                 PcSavedAccountCodec.encode(listOf(prof)).split('|').size == 5 &&
                     !PcSavedAccountCodec.encode(listOf(prof)).contains("password", ignoreCase = true))
+            // DPAPI credential store checks: separate file encoding, normalized identity key,
+            // removal cleanup, corrupt-entry self-healing, and non-Windows no-op fallback.
+            run {
+                val tempDir = java.nio.file.Files.createTempDirectory("linkpoint-cred-test").toFile()
+                try {
+                    val credFile = java.io.File(tempDir, "linkpoint-pc.credentials")
+                    val xorCipher = object : PcCredentialCipher {
+                        override val isAvailable: Boolean = true
+                        override fun protect(plaintext: ByteArray): ByteArray =
+                            ByteArray(plaintext.size) { i -> (plaintext[i].toInt() xor 0x5A).toByte() }
+                        override fun unprotect(ciphertext: ByteArray): ByteArray =
+                            ByteArray(ciphertext.size) { i -> (ciphertext[i].toInt() xor 0x5A).toByte() }
+                    }
+                    val store = PcCredentialStore(credFile, xorCipher)
+                    val secret = "S3cr3t!Pass=Word"
+                    check("credstore: save persists Base64 ciphertext without plaintext",
+                        store.save("AGNI", "  Jane Doe ", secret.toCharArray()) &&
+                            credFile.isFile &&
+                            !credFile.readText(Charsets.UTF_8).contains(secret) &&
+                            credFile.readText(Charsets.UTF_8).contains("agni|jane doe="))
+                    val loaded = store.load("agni", "jane doe")
+                    val loadedText = (loaded as? PcCredentialStore.LoadResult.Found)?.let { found ->
+                        try { String(found.password) } finally { found.password.fill('\u0000') }
+                    }
+                    check("credstore: normalized identity key round-trips password",
+                        store.hasCredential("Agni", "JANE DOE") &&
+                            PcCredentialStore.credentialKey("AGNI", "  Jane Doe ") == prof.normalizedIdentity() &&
+                            loadedText == secret)
+                    check("credstore: delete removes entry and cleans up empty file",
+                        store.delete("agni", "Jane Doe") &&
+                            !store.hasCredential("agni", "Jane Doe") &&
+                            store.load("agni", "Jane Doe") == PcCredentialStore.LoadResult.Missing &&
+                            !credFile.exists())
+                    // Corrupt entry / decryption failure drops broken entry without throwing.
+                    credFile.writeText("agni|jane doe=%%%not-base64%%%\n", Charsets.UTF_8)
+                    check("credstore: corrupt entry returns Corrupted and drops broken record",
+                        store.load("agni", "Jane Doe") == PcCredentialStore.LoadResult.Corrupted &&
+                            !store.hasCredential("agni", "Jane Doe"))
+                    val failingCipher = object : PcCredentialCipher {
+                        override val isAvailable: Boolean = true
+                        override fun protect(plaintext: ByteArray): ByteArray = plaintext.copyOf()
+                        override fun unprotect(ciphertext: ByteArray): ByteArray =
+                            throw IllegalStateException("DPAPI profile reset")
+                    }
+                    val failStore = PcCredentialStore(credFile, failingCipher)
+                    check("credstore: decryption exception returns Corrupted and removes entry",
+                        failStore.save("osgrid", "Bob", "pass123".toCharArray()) &&
+                            failStore.load("osgrid", "Bob") == PcCredentialStore.LoadResult.Corrupted &&
+                            !failStore.hasCredential("osgrid", "Bob"))
+                    // Non-Windows / unavailable fallback never throws and is a safe no-op.
+                    val unavailableStore = PcCredentialStore(credFile, UnavailableCredentialCipher)
+                    check("credstore: unavailable fallback is a non-throwing no-op",
+                        !unavailableStore.isAvailable &&
+                            !unavailableStore.save("agni", "Jane Doe", "secret".toCharArray()) &&
+                            !unavailableStore.hasCredential("agni", "Jane Doe") &&
+                            unavailableStore.load("agni", "Jane Doe") == PcCredentialStore.LoadResult.Missing &&
+                            !PcCredentialStore.isWindowsHost("Linux") &&
+                            PcCredentialStore.isWindowsHost("Windows 11"))
+                } finally {
+                    tempDir.deleteRecursively()
+                }
+            }
             // Mirror cycle 345 (a60b1d1c login remainder — the chip row's
             // `selected` rule): the profile whose grid + name match the
             // form, both case-insensitive, name trimmed; first match
@@ -27433,6 +27496,155 @@ object SelfTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    private fun runSessionShellChecks() {
+        var n = 0
+        fun sc(name: String, ok: Boolean, detail: String = "") {
+            n++
+            check("session shell S-$n: $name", ok, detail)
+        }
+
+        // S-1: shared panel catalog covers all 6 categories, places both AO panels under Avatar,
+        // includes all 9 O4 panels and Chat Logs, keeps core social panels in Simplified mode,
+        // and gates SIMPLIFIED_HIDDEN_PANEL_IDS as EXTENDED_ONLY.
+        val allCatalog = LpLayoutModel.PANEL_CATALOG
+        val simplifiedCatalog = LpLayoutModel.catalogForMode(extendedMode = false)
+        val extCatalog = LpLayoutModel.catalogForMode(extendedMode = true)
+        val o4Ids = listOf(
+            "notices", "teleport", "cache", "diagnostics", "objects",
+            "parcel", "outfits", "offline_grid", "grid_console",
+        )
+        sc("shared panel catalog completeness, AO placement under Avatar, and viewer-mode gating",
+            allCatalog.size == 37 &&
+                allCatalog.map { it.id }.distinct().size == allCatalog.size &&
+                LpLayoutModel.catalogEntry("animation_override")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                LpLayoutModel.catalogEntry("ao_client")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                LpLayoutModel.catalogEntry("chat_logs")?.category == app.linkpoint.pc.layout.LpPanelCategory.COMMUNICATION &&
+                o4Ids.all { LpLayoutModel.catalogEntry(it) != null } &&
+                extCatalog.size == 37 &&
+                listOf("chat.im", "friends", "groups").all { id -> simplifiedCatalog.any { it.id == id } } &&
+                simplifiedCatalog.none { it.id in SIMPLIFIED_HIDDEN_PANEL_IDS } &&
+                simplifiedCatalog.size == 37 - SIMPLIFIED_HIDDEN_PANEL_IDS.size)
+
+        // S-2: PcCategorizedTabs enforces SCROLL_TAB_LAYOUT on outer tabs and all 6 sub-panes,
+        // and selects panels/categories cleanly.
+        sc("PcCategorizedTabs uses SCROLL_TAB_LAYOUT on outer + 6 category sub-panes and routes selection",
+            run {
+                val outer = JTabbedPane()
+                val catTabs = app.linkpoint.pc.layout.swing.PcCategorizedTabs(outer)
+                for (entry in LpLayoutModel.catalogForMode(true)) {
+                    catTabs.addPanel(entry.id, JPanel().apply { name = entry.id }, entry.title)
+                }
+                val outerScroll = outer.tabLayoutPolicy == JTabbedPane.SCROLL_TAB_LAYOUT
+                val sixCats = outer.tabCount == 6
+                val allSubScroll = app.linkpoint.pc.layout.LpPanelCategory.entries.all {
+                    catTabs.subPaneFor(it).tabLayoutPolicy == JTabbedPane.SCROLL_TAB_LAYOUT
+                }
+                val selectedTp = catTabs.selectPanel("teleport") &&
+                    outer.getTitleAt(outer.selectedIndex) == "World" &&
+                    catTabs.subPaneFor(app.linkpoint.pc.layout.LpPanelCategory.WORLD).let {
+                        it.getTitleAt(it.selectedIndex) == "Teleport"
+                    }
+                val selectedAo = catTabs.selectPanel("ao_client") &&
+                    outer.getTitleAt(outer.selectedIndex) == "Avatar"
+                outerScroll && sixCats && allSubScroll && selectedTp && selectedAo && catTabs.panelCount() == 37
+            })
+
+        // S-3: Docked window supports Chat Logs (open/dock/float/close), SCROLL_TAB_LAYOUT on
+        // buildLegacyStrip, and categorized panelLauncherGroups with Simplified/Extended gating.
+        sc("PcDockedSessionWindow docks/opens Chat Logs, scrolls legacy strip, and groups PANELS launcher",
+            run {
+                val vp = LpViewport(1920, 1080)
+                val builders = LpLayoutModel.PANEL_CATALOG.associate { entry ->
+                    entry.id to { JPanel().apply { name = entry.id } }
+                }
+                val titles = LpLayoutModel.PANEL_CATALOG.associate { it.id to it.title }
+                val wExt = PcDockedSessionWindow(
+                    owner = null,
+                    initialState = LpLayoutModel.defaultState("polished", vp),
+                    panelBuilders = builders,
+                    titles = titles,
+                    initialViewerMode = ViewerMode.Extended,
+                )
+                val stripScroll = wExt.buildLegacyStrip().tabLayoutPolicy == JTabbedPane.SCROLL_TAB_LAYOUT
+                val groupsExt = wExt.panelLauncherGroups()
+                val chatLogsInComm = "chat_logs" in (groupsExt[app.linkpoint.pc.layout.LpPanelCategory.COMMUNICATION] ?: emptyList())
+                wExt.dockPanel("chat_logs", LpDockSlot.RIGHT)
+                val chatLogsDocked = wExt.state.panels["chat_logs"]?.open == true &&
+                    wExt.state.panels["chat_logs"]?.slot == LpDockSlot.RIGHT
+                wExt.closePanel("chat_logs")
+                val chatLogsClosed = wExt.state.panels["chat_logs"]?.open == false
+
+                val wSimplified = PcDockedSessionWindow(
+                    owner = null,
+                    initialState = LpLayoutModel.defaultState("polished", vp),
+                    panelBuilders = builders,
+                    titles = titles,
+                    initialViewerMode = ViewerMode.Simplified,
+                )
+                val simplifiedEntries = wSimplified.panelLauncherEntries()
+                val simplifiedHidesExt = SIMPLIFIED_HIDDEN_PANEL_IDS.none { it in simplifiedEntries } &&
+                    listOf("friends", "groups", "chat.im").all { it in simplifiedEntries }
+                stripScroll && chatLogsInComm && chatLogsDocked && chatLogsClosed && simplifiedHidesExt
+            })
+
+        // S-4: Command palette filtering ranks prefix matches first and respects viewer mode.
+        sc("PcCommandPaletteModel filters by title/category and respects Simplified mode gating",
+            run {
+                val tpMatches = app.linkpoint.pc.layout.swing.PcCommandPaletteModel.filter("tele", true)
+                val chatLogsMatches = app.linkpoint.pc.layout.swing.PcCommandPaletteModel.filter("chat log", true)
+                val simplifiedFriends = app.linkpoint.pc.layout.swing.PcCommandPaletteModel.filter("friends", false)
+                val simplifiedPoser = app.linkpoint.pc.layout.swing.PcCommandPaletteModel.filter("poser", false)
+                tpMatches.firstOrNull()?.id == "teleport" &&
+                    chatLogsMatches.firstOrNull()?.id == "chat_logs" &&
+                    simplifiedFriends.firstOrNull()?.id == "friends" &&
+                    simplifiedPoser.isEmpty()
+            })
+
+        // S-5: JMenuBar exposes Session/World/Panels/View/Help with mnemonics & accelerators,
+        // and JRootPane shortcuts register without colliding with Escape/Ctrl+Z/Ctrl+Y/Shift+F10.
+        sc("PcSessionMenuBar and PcSessionShortcuts expose menus, accelerators, and non-conflicting bindings",
+            run {
+                val noopActions = app.linkpoint.pc.layout.swing.PcSessionShellActions(
+                    onOpenCommandPalette = {}, onSelectPanel = {}, onSelectCategory = {},
+                    onToggleZen = {}, onOpenPayments = {}, onRefreshBalance = {},
+                    onTeleportHome = {}, onOpenDirector = {}, onOpenDiagnostics = {},
+                    onSendBugReport = {}, onCheckUpdates = {}, onShowAbout = {},
+                    onLogout = {}, onExit = {}, onToggleConfirmExit = {},
+                )
+                val mb = app.linkpoint.pc.layout.swing.PcSessionMenuBar(
+                    initialExtendedMode = true, dockedMode = true, initialConfirmExit = true, actions = noopActions,
+                )
+                val menuNames = (0 until mb.menuBar.menuCount).map { mb.menuBar.getMenu(it).text }
+                val rootPane = javax.swing.JRootPane()
+                app.linkpoint.pc.layout.swing.PcSessionShortcuts.install(rootPane, noopActions)
+                val im = rootPane.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW)
+                val bindingsOk = im.get(app.linkpoint.pc.layout.swing.PcSessionShortcuts.COMMAND_PALETTE) == "session-command-palette" &&
+                    im.get(app.linkpoint.pc.layout.swing.PcSessionShortcuts.TELEPORT) == "session-teleport" &&
+                    im.get(app.linkpoint.pc.layout.swing.PcSessionShortcuts.ZEN_MODE) == "session-toggle-zen" &&
+                    im.get(app.linkpoint.pc.layout.swing.PcSessionShortcuts.LOGOUT) == "session-logout" &&
+                    im.get(app.linkpoint.pc.layout.swing.PcSessionShortcuts.EXIT) == "session-exit"
+                val noConflicts = im.get(javax.swing.KeyStroke.getKeyStroke("ESCAPE")) == null &&
+                    im.get(javax.swing.KeyStroke.getKeyStroke("control Z")) == null &&
+                    im.get(javax.swing.KeyStroke.getKeyStroke("control Y")) == null &&
+                    im.get(javax.swing.KeyStroke.getKeyStroke("shift F10")) == null
+                menuNames == listOf("Session", "World", "Panels", "View", "Help") &&
+                    mb.zenMenuItem.accelerator == app.linkpoint.pc.layout.swing.PcSessionShortcuts.ZEN_MODE &&
+                    bindingsOk && noConflicts
+            })
+
+        // S-6: AppConfig.confirmSessionExit defaults to true (including older configs) and round-trips;
+        // PcExitGuard confirms only while connected and preference is enabled.
+        sc("AppConfig.confirmSessionExit defaults to true, round-trips, and PcExitGuard gates on connected state",
+            AppConfig().confirmSessionExit &&
+                AppConfig.fromProperties(Properties()).confirmSessionExit &&
+                !AppConfig.fromProperties(AppConfig().copy(confirmSessionExit = false).toProperties()).confirmSessionExit &&
+                app.linkpoint.pc.layout.swing.PcExitGuard.shouldConfirmSessionExit(true, true) &&
+                !app.linkpoint.pc.layout.swing.PcExitGuard.shouldConfirmSessionExit(false, true) &&
+                !app.linkpoint.pc.layout.swing.PcExitGuard.shouldConfirmSessionExit(true, false))
+
+        sc("all 6 session-shell vectors ran", n == 6)
     }
 
     private fun runDisconnectAndCrashUploadGatingChecks() {
