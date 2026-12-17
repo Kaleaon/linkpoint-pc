@@ -22042,7 +22042,7 @@ object SelfTest {
         // registered with canonical codes (LOGIN excluded by D-O1-4,
         // so 21 design entries); no bridge extra carries a code; no
         // two panels share an id; every default slot is allowed.
-        o1("registry completeness: 21 design screens with canonical codes, 12 bridge extras codeless, 33 entries, ids distinct, default slots allowed",
+        o1("registry completeness: 21 design screens with canonical codes, 15 bridge extras codeless, 36 entries, ids distinct, default slots allowed",
             run {
                 val codes = listOf(
                     "1010", "1020", "1030", "1040", "1050", "1060",
@@ -22050,7 +22050,7 @@ object SelfTest {
                     "3010", "3020", "3030", "3040",
                     "4020", "4030", "5010", "5020", "5030", "5040",
                 )
-                model.REGISTRY.size == 33 &&
+                model.REGISTRY.size == 36 &&
                     model.REGISTRY.filter { it.code != null }
                         .map { it.code!! }.sorted() == codes.sorted() &&
                     model.REGISTRY.filter { it.bridgeExtra }.all { it.code == null } &&
@@ -22626,10 +22626,17 @@ object SelfTest {
             var boundsDp: LpRect? = null
             var disposed: Boolean = false
             var shown: Int = 0
+            private var onUserClose: (() -> Unit)? = null
             override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {
                 boundsDp = LpRect(x, y, width, height)
             }
             override fun setTitle(title: String) {}
+            override fun setOnUserClose(handler: () -> Unit) {
+                onUserClose = handler
+            }
+            fun simulateUserClose() {
+                onUserClose?.invoke()
+            }
             override fun dispose() {
                 disposed = true
                 visible = false
@@ -23015,8 +23022,57 @@ object SelfTest {
                 }
             })
 
-        // V-O2-15: the whole vector set ran (c84 V20 pattern).
-        o2("all 14 docked-window vectors ran", o2Run == 14)
+        // V-O2-15: migrated chat_logs, ao_client, quick_prefs appear in
+        // PANELS launcher, stay out of MORE · LEGACY, and raise cleanly
+        // into floating dialogs.
+        o2("migrated extras: chat_logs, ao_client, and quick_prefs are in panelLauncherEntries, absent from legacy strip, and raisePanel opens their floating dialogs",
+            run {
+                val extraIds = listOf("chat_logs", "ao_client", "quick_prefs")
+                val builders = o2Builders().toMutableMap()
+                extraIds.forEach { id -> builders[id] = { JPanel().apply { name = id } } }
+                val (w, created) = o2Window(model.defaultState("polished", vp), builders)
+                val entries = w.panelLauncherEntries()
+                val inLauncher = extraIds.all { it in entries }
+                val stripEmpty = w.buildLegacyStrip().tabCount == 0 &&
+                    extraIds.all { w.legacyStripTabIndex(it) == -1 }
+                val raisedAll = extraIds.all { id ->
+                    w.raisePanel(id)
+                    val h = w.floatingHandle(id) as? FakeDialogHandle
+                    h != null && h.visible &&
+                        w.state.panels[id]?.open == true &&
+                        w.state.panels[id]?.slot == LpDockSlot.FLOATING
+                }
+                inLauncher && stripEmpty && raisedAll && created.size == 3
+            })
+
+        // V-O2-16: OS floating-dialog close sync — clicking the dialog's
+        // close button updates model state to open=false / HIDDEN without
+        // disposing the handle, so later transitions (like resizeViewport)
+        // never reopen it and re-raising reuses the same handle.
+        o2("floating dialog user-close sync: simulateUserClose sets open=false/HIDDEN, does not dispose, survives resizeViewport without reopening, and re-raise reuses handle",
+            run {
+                val builders = o2Builders().toMutableMap()
+                builders["ao_client"] = { JPanel().apply { name = "ao_client" } }
+                val (w, created) = o2Window(model.defaultState("polished", vp), builders)
+                w.raisePanel("ao_client")
+                val handle = w.floatingHandle("ao_client") as? FakeDialogHandle
+                val openedOk = handle != null && handle.visible &&
+                    w.state.panels["ao_client"]?.open == true
+                handle?.simulateUserClose()
+                val closedOk = handle != null && !handle.visible && !handle.disposed &&
+                    w.state.panels["ao_client"]?.open == false &&
+                    w.state.panels["ao_client"]?.slot == LpDockSlot.HIDDEN
+                w.resizeViewport(1440, 900)
+                val staysClosedAfterResize = handle != null && !handle.visible &&
+                    w.state.panels["ao_client"]?.open == false
+                w.raisePanel("ao_client")
+                val reopenedSameHandle = w.floatingHandle("ao_client") === handle &&
+                    handle?.visible == true && created.size == 1
+                openedOk && closedOk && staysClosedAfterResize && reopenedSameHandle
+            })
+
+        // V-O2-17: the whole vector set ran (c84 V20 pattern).
+        o2("all 16 docked-window vectors ran", o2Run == 16)
     }
 
     // O3 login screen (spec §9 vectors, modernization 2026-12-04):
@@ -23193,10 +23249,16 @@ object SelfTest {
                 noticesPanelLines(listOf("Group A — Hello")).let {
                     it.first() == "NOTICES · 2040" && it.any { s -> s.contains("Hello") }
                 })
-        o4("registry resolution: asset_upload is registered (33 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
+        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs are registered (36 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
             run {
                 val m = app.linkpoint.pc.layout.LpLayoutModel
-                m.REGISTRY.size == 33 && m.def("asset_upload") != null &&
+                m.REGISTRY.size == 36 && m.def("asset_upload") != null &&
+                    listOf("chat_logs", "ao_client", "quick_prefs").all { id ->
+                        val d = m.def(id)
+                        d != null && d.bridgeExtra && d.code == null &&
+                            d.defaultSlot == app.linkpoint.pc.layout.LpDockSlot.FLOATING &&
+                            !d.defaultOpen
+                    } &&
                     listOf("cache", "diagnostics", "offline_grid", "grid_console").all {
                         m.def(it)?.defaultSlot == app.linkpoint.pc.layout.LpDockSlot.FLOATING
                     }
@@ -23608,6 +23670,7 @@ object SelfTest {
                         override var visible: Boolean = false
                         override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {}
                         override fun setTitle(title: String) {}
+                        override fun setOnUserClose(handler: () -> Unit) {}
                         override fun dispose() {}
                     }.also { created += it } },
                 )

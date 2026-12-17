@@ -4012,6 +4012,7 @@ class SessionWindow(
                 // shows (M5.1), not the adapter's generic placeholder.
                 "world_3d" to { panel3d ?: JLabel("The 3D view could not start on this machine — see linkpoint-pc.log next to the app. Everything else works.") },
                 "chat" to { localTab },
+                "chat_logs" to { chatLogs },
                 "friends" to { friendsTab },
                 "radar" to { nearbyTab },
                 "map" to { minimap },
@@ -4059,7 +4060,8 @@ class SessionWindow(
             }
             val titles = mapOf(
                 "world_3d" to "3D view", "chat" to "Local chat",
-                "chat.im" to "Messages", "friends" to "Friends",
+                "chat.im" to "Messages", "chat_logs" to "Chat Logs",
+                "friends" to "Friends",
                 "radar" to "Nearby", "map" to "Map", "offers" to "Offers",
                 "groups" to "Groups", "transactions" to "Transactions",
                 "mute_list" to "Mute", "inventory" to "Inventory",
@@ -4194,7 +4196,8 @@ class SessionWindow(
             override fun windowClosing(e: java.awt.event.WindowEvent) {
                 minimapTimer?.stop()
                 gameControlBridge?.stop()
-                // O2: floating dialogs die with the frame.
+                // O2: floating dialogs die with the frame; flush any pending
+                // debounced layout save synchronously before exit.
                 dockedWindow?.disposeFloatingDialogs()
                 dockedLayoutSaver?.flushAndShutdown()
                 view3d?.stop()
@@ -4782,7 +4785,8 @@ class SessionWindow(
         statusLabel.text = "Logging out…"
         minimapTimer?.stop()
         gameControlBridge?.stop()
-        // O2: floating dialogs die with the frame.
+        // O2: floating dialogs die with the frame; flush any pending
+        // debounced layout save before tearing down the session window.
         dockedWindow?.disposeFloatingDialogs()
         dockedLayoutSaver?.flushAndShutdown()
         view3d?.stop()
