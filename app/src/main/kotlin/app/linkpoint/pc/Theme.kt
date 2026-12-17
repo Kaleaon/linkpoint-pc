@@ -94,8 +94,18 @@ import kotlin.math.pow
  */
 
 class PcPaletteDef(val key: String, val name: String, val light: Boolean, val note: String, val c: Map<String, Long>) {
-    fun color(token: String): Color = Color(c.getValue(token).toInt(), true)
+    @Deprecated("Use PcTheme.uiPalette() or typed PcPaletteDef swatch accessors instead")
+    internal fun color(token: String): Color = Color(c.getValue(token).toInt(), true)
     fun raw(token: String): Long = c.getValue(token)
+
+    val bgSwatch: Color get() = Color(c.getValue("bg").toInt(), true)
+    val surfSwatch: Color get() = Color(c.getValue("surf").toInt(), true)
+    val priSwatch: Color get() = Color(c.getValue("pri").toInt(), true)
+    val secSwatch: Color get() = Color(c.getValue("sec").toInt(), true)
+    val sec2Swatch: Color get() = Color(c.getValue("sec2").toInt(), true)
+
+    fun fiveSwatches(): List<Color> = listOf(bgSwatch, surfSwatch, priSwatch, secSwatch, sec2Swatch)
+    fun threeSwatches(): List<Color> = listOf(bgSwatch, priSwatch, secSwatch)
 }
 
 object PcPalettes {
@@ -328,9 +338,9 @@ object PcPresetGroupStyle {
      */
     fun previewSwatches(family: PcPaletteFamily, activePalette: PcPaletteDef): List<Color> =
         if (activePalette.family() == family) {
-            listOf("bg", "surf", "pri", "sec", "sec2").map { activePalette.color(it) }
+            activePalette.fiveSwatches()
         } else {
-            palettesIn(family).take(6).map { it.color("pri") }
+            palettesIn(family).take(6).map { it.priSwatch }
         }
 }
 
@@ -418,6 +428,177 @@ object PcColorContrast {
     }
 }
 
+/**
+ * Alpha-compositing and halo-stroke contrast helpers for custom-painted Swing
+ * overlays (WCAG 2.2 Techniques G18, G207, and G209). Pure JVM / `java.awt.Color`
+ * so headless `SelfTest` sweeps run without a display server.
+ */
+object PcOverlayContrast {
+    /** Porter-Duff SRC_OVER composite of [fg] (using its alpha) over an opaque [bg]. */
+    fun compositeOver(fg: Color, bg: Color): Color {
+        val alpha = fg.alpha.coerceIn(0, 255)
+        if (alpha >= 255) return Color(fg.red, fg.green, fg.blue)
+        if (alpha <= 0) return Color(bg.red, bg.green, bg.blue)
+        return PcColorContrast.blend(bg, Color(fg.red, fg.green, fg.blue), alpha / 255f)
+    }
+
+    /** Contrast ratio of [fg] composited over [bg] against [bg]. */
+    fun compositedContrastRatio(fg: Color, bg: Color): Double =
+        PcColorContrast.contrastRatio(compositeOver(fg, bg), bg)
+
+    /**
+     * Returns [fg] unchanged when its composited contrast over [bg] already meets
+     * [minRatio]; otherwise enforces opaque contrast first and raises alpha just
+     * enough (binary search in `[fg.alpha, 255]`) to meet [minRatio].
+     */
+    fun ensureCompositedContrast(
+        fg: Color,
+        bg: Color,
+        minRatio: Double = PcColorContrast.WCAG_AA_CHROME,
+    ): Color {
+        if (compositedContrastRatio(fg, bg) >= minRatio) return fg
+        val opaque = Color(fg.red, fg.green, fg.blue)
+        val safeOpaque = if (PcColorContrast.contrastRatio(opaque, bg) >= minRatio) {
+            opaque
+        } else {
+            PcColorContrast.ensureMinContrast(opaque, bg, minRatio)
+        }
+        val startAlpha = fg.alpha.coerceIn(0, 255)
+        if (startAlpha >= 255) return safeOpaque
+        val atStart = Color(safeOpaque.red, safeOpaque.green, safeOpaque.blue, startAlpha)
+        if (compositedContrastRatio(atStart, bg) >= minRatio) return atStart
+        var lo = startAlpha
+        var hi = 255
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            val candidate = Color(safeOpaque.red, safeOpaque.green, safeOpaque.blue, mid)
+            if (compositedContrastRatio(candidate, bg) >= minRatio) hi = mid else lo = mid + 1
+        }
+        return Color(safeOpaque.red, safeOpaque.green, safeOpaque.blue, hi)
+    }
+
+    /**
+     * Same as [ensureCompositedContrast], but guarantees the composited color meets
+     * [minRatio] against both [bg1] and [bg2].
+     */
+    fun ensureCompositedContrastAgainstBoth(
+        fg: Color,
+        bg1: Color,
+        bg2: Color,
+        minRatio: Double = PcColorContrast.WCAG_AA_CHROME,
+    ): Color {
+        if (compositedContrastRatio(fg, bg1) >= minRatio && compositedContrastRatio(fg, bg2) >= minRatio) return fg
+        val opaque = Color(fg.red, fg.green, fg.blue)
+        val safeOpaque = if (
+            PcColorContrast.contrastRatio(opaque, bg1) >= minRatio &&
+            PcColorContrast.contrastRatio(opaque, bg2) >= minRatio
+        ) {
+            opaque
+        } else {
+            PcColorContrast.ensureMinContrastAgainstBoth(opaque, bg1, bg2, minRatio)
+        }
+        val startAlpha = fg.alpha.coerceIn(0, 255)
+        if (startAlpha >= 255) return safeOpaque
+        val atStart = Color(safeOpaque.red, safeOpaque.green, safeOpaque.blue, startAlpha)
+        if (compositedContrastRatio(atStart, bg1) >= minRatio && compositedContrastRatio(atStart, bg2) >= minRatio) {
+            return atStart
+        }
+        var lo = startAlpha
+        var hi = 255
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            val candidate = Color(safeOpaque.red, safeOpaque.green, safeOpaque.blue, mid)
+            if (
+                compositedContrastRatio(candidate, bg1) >= minRatio &&
+                compositedContrastRatio(candidate, bg2) >= minRatio
+            ) {
+                hi = mid
+            } else {
+                lo = mid + 1
+            }
+        }
+        return Color(safeOpaque.red, safeOpaque.green, safeOpaque.blue, hi)
+    }
+
+    /**
+     * Resolves a high-contrast halo/outline color (`Color.WHITE` or `Color.BLACK`)
+     * for a graphical overlay of color [fg] painted over [bg] (WCAG G209 / G18).
+     * Prefers whichever candidate meets [minRatio] against both [fg] and [bg];
+     * otherwise selects the candidate with stronger contrast against [fg] so the
+     * boundary separates [fg] cleanly.
+     */
+    fun haloColorFor(
+        fg: Color,
+        bg: Color,
+        minRatio: Double = PcColorContrast.WCAG_AA_CHROME,
+    ): Color {
+        val whiteFg = PcColorContrast.contrastRatio(Color.WHITE, fg)
+        val whiteBg = PcColorContrast.contrastRatio(Color.WHITE, bg)
+        val blackFg = PcColorContrast.contrastRatio(Color.BLACK, fg)
+        val blackBg = PcColorContrast.contrastRatio(Color.BLACK, bg)
+        val whiteBoth = whiteFg >= minRatio && whiteBg >= minRatio
+        val blackBoth = blackFg >= minRatio && blackBg >= minRatio
+        return when {
+            whiteBoth && blackBoth -> if (min(whiteFg, whiteBg) >= min(blackFg, blackBg)) Color.WHITE else Color.BLACK
+            whiteBoth -> Color.WHITE
+            blackBoth -> Color.BLACK
+            whiteFg >= blackFg -> Color.WHITE
+            else -> Color.BLACK
+        }
+    }
+}
+
+/**
+ * Typed, contrast-checked UI palette facade exposing every resolved [PcThemeColors]
+ * slot plus a contrast-enforced [outvChrome] (>= 3.0:1 against both `bg` and `surf`)
+ * and semantic aliases for Swing UI callers.
+ */
+data class PcUiPalette(
+    val colors: PcThemeColors,
+    val outvChrome: Color,
+) {
+    val bg: Color get() = colors.bg
+    val surf: Color get() = colors.surf
+    val surf2: Color get() = colors.surf2
+    val ink: Color get() = colors.ink
+    val ink2: Color get() = colors.ink2
+    val pri: Color get() = colors.pri
+    val onPri: Color get() = colors.onPri
+    val priC: Color get() = colors.priC
+    val onPriC: Color get() = colors.onPriC
+    val sec: Color get() = colors.sec
+    val onSec: Color get() = colors.onSec
+    val sec2: Color get() = colors.sec2
+    val onSec2: Color get() = colors.onSec2
+    val ok: Color get() = colors.ok
+    val onOk: Color get() = colors.onOk
+    val warn: Color get() = colors.warn
+    val onWarn: Color get() = colors.onWarn
+    val info: Color get() = colors.info
+    val onInfo: Color get() = colors.onInfo
+    val err: Color get() = colors.err
+    val onErr: Color get() = colors.onErr
+    val outv: Color get() = colors.outv
+    val bdg: Color get() = colors.bdg
+    val onBdg: Color get() = colors.onBdg
+    val sky1: Color get() = colors.sky1
+    val sky2: Color get() = colors.sky2
+    val gnd: Color get() = colors.gnd
+    val gnd2: Color get() = colors.gnd2
+    val isLight: Boolean get() = colors.isLight
+
+    // Semantic aliases
+    val primaryText: Color get() = colors.ink
+    val secondaryText: Color get() = colors.ink2
+    val background: Color get() = colors.bg
+    val surface: Color get() = colors.surf
+    val surfaceElevated: Color get() = colors.surf2
+    val primary: Color get() = colors.pri
+    val secondary: Color get() = colors.sec
+    val accent: Color get() = colors.sec2
+    val outline: Color get() = outvChrome
+}
+
 /** A palette \u00d7 layout resolved to concrete colours — Android's scheme + extra tokens. */
 data class PcThemeColors(
     val bg: Color, val surf: Color, val surf2: Color,
@@ -432,32 +613,62 @@ data class PcThemeColors(
 )
 
 object PcTheme {
+    const val SECONDARY_TEXT_PROPERTY = "linkpoint.secondaryText"
+
     @Volatile var palette: PcPaletteDef = PcPalettes.byKey("ink")
         private set
     @Volatile var layout: PcLayoutPack = PcLayoutPacks.DEFAULT
         private set
     @Volatile var colors: PcThemeColors = resolve(palette, layout)
         private set
+    @Volatile private var cachedUiPalette: PcUiPalette = resolveUiPalette(colors)
+
+    /** Cached typed UI palette for the active palette × layout (zero per-frame allocation or disk I/O). */
+    fun uiPalette(): PcUiPalette = cachedUiPalette
+
+    /** Resolve a typed [PcUiPalette] for an explicit palette × layout pair. */
+    fun uiPalette(palette: PcPaletteDef, layout: PcLayoutPack = this.layout): PcUiPalette =
+        resolveUiPalette(resolve(palette, layout))
+
+    /** Build a [PcUiPalette] from already-resolved [PcThemeColors]. */
+    fun resolveUiPalette(colors: PcThemeColors): PcUiPalette = PcUiPalette(
+        colors = colors,
+        outvChrome = PcColorContrast.ensureMinContrastAgainstBoth(
+            colors.outv,
+            colors.bg,
+            colors.surf,
+            PcColorContrast.WCAG_AA_CHROME,
+        ),
+    )
+
+    /** Mark and style a [JLabel] as secondary text so [applyTo] preserves `secondaryText` (`ink2`) on live theme switches. */
+    fun styleSecondaryLabel(label: JLabel): JLabel = label.apply {
+        putClientProperty(SECONDARY_TEXT_PROPERTY, true)
+        foreground = cachedUiPalette.secondaryText
+    }
+
+    @Suppress("DEPRECATION")
+    private fun PcPaletteDef.resolveToken(token: String): Color = color(token)
 
     fun resolve(palette: PcPaletteDef, layout: PcLayoutPack): PcThemeColors {
         val forceVoid = layout.useVoidBackground
         val effectiveLight = palette.light && !forceVoid
-        val bg = if (forceVoid) Color(0x00, 0x00, 0x00) else palette.color("bg")
-        val surf = if (forceVoid) Color(0x0E, 0x0E, 0x14) else palette.color("surf")
-        val surf2 = if (forceVoid) Color(0x1A, 0x1A, 0x24) else palette.color("surf2")
-        val rawInk = if (forceVoid && palette.light) Color(0xF4, 0xF6, 0xFA) else palette.color("ink")
-        val rawInk2 = if (forceVoid && palette.light) Color(0xC2, 0xC9, 0xD6) else palette.color("ink2")
+        val bg = if (forceVoid) Color(0x00, 0x00, 0x00) else palette.resolveToken("bg")
+        val surf = if (forceVoid) Color(0x0E, 0x0E, 0x14) else palette.resolveToken("surf")
+        val surf2 = if (forceVoid) Color(0x1A, 0x1A, 0x24) else palette.resolveToken("surf2")
+        val rawInk = if (forceVoid && palette.light) Color(0xF4, 0xF6, 0xFA) else palette.resolveToken("ink")
+        val rawInk2 = if (forceVoid && palette.light) Color(0xC2, 0xC9, 0xD6) else palette.resolveToken("ink2")
         val ink = PcColorContrast.ensureMinContrastAgainstBoth(rawInk, bg, surf, PcColorContrast.WCAG_AA_TEXT)
         val ink2 = PcColorContrast.ensureMinContrastAgainstBoth(rawInk2, bg, surf, PcColorContrast.WCAG_AA_TEXT)
-        val pri = PcColorContrast.ensureMinContrastAgainstBoth(palette.color("pri"), bg, surf, PcColorContrast.WCAG_AA_CHROME)
-        val onPri = PcColorContrast.bestOnColor(pri, palette.color("onpri"), ink)
-        val priC = if (forceVoid && palette.light) PcColorContrast.blend(pri, bg, 0.72f) else palette.color("priC")
-        val onPriC = PcColorContrast.bestOnColor(priC, palette.color("onpriC"), ink)
-        val sec = PcColorContrast.ensureMinContrastAgainstBoth(palette.color("sec"), bg, surf, PcColorContrast.WCAG_AA_CHROME)
-        val onSec = PcColorContrast.bestOnColor(sec, palette.color("onsec"), ink)
-        val sec2 = PcColorContrast.ensureMinContrastAgainstBoth(palette.color("sec2"), bg, surf, PcColorContrast.WCAG_AA_CHROME)
+        val pri = PcColorContrast.ensureMinContrastAgainstBoth(palette.resolveToken("pri"), bg, surf, PcColorContrast.WCAG_AA_CHROME)
+        val onPri = PcColorContrast.bestOnColor(pri, palette.resolveToken("onpri"), ink)
+        val priC = if (forceVoid && palette.light) PcColorContrast.blend(pri, bg, 0.72f) else palette.resolveToken("priC")
+        val onPriC = PcColorContrast.bestOnColor(priC, palette.resolveToken("onpriC"), ink)
+        val sec = PcColorContrast.ensureMinContrastAgainstBoth(palette.resolveToken("sec"), bg, surf, PcColorContrast.WCAG_AA_CHROME)
+        val onSec = PcColorContrast.bestOnColor(sec, palette.resolveToken("onsec"), ink)
+        val sec2 = PcColorContrast.ensureMinContrastAgainstBoth(palette.resolveToken("sec2"), bg, surf, PcColorContrast.WCAG_AA_CHROME)
         val onSec2 = PcColorContrast.bestOnColor(sec2, bg, ink)
-        val err = PcColorContrast.ensureMinContrastAgainstBoth(palette.color("err"), bg, surf, PcColorContrast.WCAG_AA_TEXT)
+        val err = PcColorContrast.ensureMinContrastAgainstBoth(palette.resolveToken("err"), bg, surf, PcColorContrast.WCAG_AA_TEXT)
         val onErr = PcColorContrast.bestOnColor(err, if (effectiveLight) Color.WHITE else bg, ink)
         // C1 (Android 1440e2c4 parity): status tokens are drawn as text and
         // accents on elevated panel containers (surf2), not only on bg/surf,
@@ -468,15 +679,15 @@ object PcTheme {
             surf2,
             PcColorContrast.WCAG_AA_CHROME,
         )
-        val ok = statusToken(palette.color("ok"))
-        val warn = statusToken(palette.color("warn"))
-        val info = statusToken(palette.color("info"))
-        val bdg = statusToken(palette.color("bdg"))
-        val onBdg = PcColorContrast.bestOnColor(bdg, palette.color("onbdg"), ink)
+        val ok = statusToken(palette.resolveToken("ok"))
+        val warn = statusToken(palette.resolveToken("warn"))
+        val info = statusToken(palette.resolveToken("info"))
+        val bdg = statusToken(palette.resolveToken("bdg"))
+        val onBdg = PcColorContrast.bestOnColor(bdg, palette.resolveToken("onbdg"), ink)
         val onOk = PcColorContrast.bestOnColor(ok, bg, ink)
         val onWarn = PcColorContrast.bestOnColor(warn, bg, ink)
         val onInfo = PcColorContrast.bestOnColor(info, bg, ink)
-        val outv = if (forceVoid) PcColorContrast.blend(pri, surf2, 0.55f) else palette.color("outv")
+        val outv = if (forceVoid) PcColorContrast.blend(pri, surf2, 0.55f) else palette.resolveToken("outv")
         return PcThemeColors(
             bg = bg, surf = surf, surf2 = surf2, ink = ink, ink2 = ink2,
             pri = pri, onPri = onPri, priC = priC, onPriC = onPriC,
@@ -484,8 +695,8 @@ object PcTheme {
             ok = ok, onOk = onOk, warn = warn, onWarn = onWarn,
             info = info, onInfo = onInfo, err = err, onErr = onErr,
             outv = outv, bdg = bdg, onBdg = onBdg,
-            sky1 = palette.color("sky1"), sky2 = palette.color("sky2"),
-            gnd = palette.color("gnd"), gnd2 = palette.color("gnd2"),
+            sky1 = palette.resolveToken("sky1"), sky2 = palette.resolveToken("sky2"),
+            gnd = palette.resolveToken("gnd"), gnd2 = palette.resolveToken("gnd2"),
             isLight = effectiveLight,
         )
     }
@@ -554,6 +765,7 @@ object PcTheme {
         layout = PcLayoutPacks.byKey(layoutKey)
         val c = resolve(palette, layout)
         colors = c
+        cachedUiPalette = resolveUiPalette(c)
         val display = displayFont()
         val body = bodyFont()
         UIManager.put("Panel.background", c.surf)
@@ -664,7 +876,8 @@ object PcTheme {
                     comp.font = scaledThemeFont(comp, layout.bodyFontFamily)
                 }
                 is JLabel -> {
-                    comp.foreground = c.ink
+                    val isSecondary = comp.getClientProperty(SECONDARY_TEXT_PROPERTY) == true
+                    comp.foreground = if (isSecondary) cachedUiPalette.secondaryText else c.ink
                     if (comp.font != null) comp.font = scaledThemeFont(comp, layout.bodyFontFamily)
                 }
                 is JPanel -> { comp.background = c.surf; comp.foreground = c.ink }

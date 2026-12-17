@@ -95,6 +95,66 @@ const val WAYPOINT_UNKNOWN_HANDLE: Long = -1L
 /** The OpenSim vector background water colour (spec §3, MapTiles.WATER_COLOR). */
 val MINIMAP_WATER_COLOR: Color = Color(0x1B, 0x3A, 0x5C)
 
+/** Resolved contrast-checked overlay colors for [MinimapPanel] / `MinimapCanvas`. */
+data class MinimapOverlayPalette(
+    val rangeRingStroke: Color,
+    val rangeRingLabel: Color,
+    val fovWedgeFill: Color,
+    val fovWedgeBorder: Color,
+    val otherAvatarHalo: Color,
+    val waypointFlagOutline: Color,
+)
+
+/**
+ * Resolves minimap overlay colors through [PcOverlayContrast] so range-ring labels
+ * hold >= 4.5:1 text contrast and range rings, FOV wedge fill/border, other-avatar
+ * halos, and waypoint flag outlines hold >= 3.0:1 non-text contrast over [water].
+ */
+object MinimapOverlayColors {
+    fun resolve(
+        ui: PcUiPalette = PcTheme.uiPalette(),
+        water: Color = MINIMAP_WATER_COLOR,
+    ): MinimapOverlayPalette {
+        val labelBase = if (PcColorContrast.contrastRatio(ui.primaryText, water) >= PcColorContrast.WCAG_AA_TEXT) {
+            ui.primaryText
+        } else {
+            Color.WHITE
+        }
+        return MinimapOverlayPalette(
+            rangeRingStroke = PcOverlayContrast.ensureCompositedContrast(
+                Color(labelBase.red, labelBase.green, labelBase.blue, 110),
+                water,
+                PcColorContrast.WCAG_AA_CHROME,
+            ),
+            rangeRingLabel = PcOverlayContrast.ensureCompositedContrast(
+                Color(labelBase.red, labelBase.green, labelBase.blue, 110),
+                water,
+                PcColorContrast.WCAG_AA_TEXT,
+            ),
+            fovWedgeFill = PcOverlayContrast.ensureCompositedContrast(
+                Color(255, 255, 0, 70),
+                water,
+                PcColorContrast.WCAG_AA_CHROME,
+            ),
+            fovWedgeBorder = PcOverlayContrast.ensureCompositedContrast(
+                Color(255, 255, 0, 180),
+                water,
+                PcColorContrast.WCAG_AA_CHROME,
+            ),
+            otherAvatarHalo = PcOverlayContrast.haloColorFor(
+                AccessibilityCues.PRESET_OTHER_AVATAR,
+                water,
+                PcColorContrast.WCAG_AA_CHROME,
+            ),
+            waypointFlagOutline = PcOverlayContrast.haloColorFor(
+                Color.YELLOW,
+                water,
+                PcColorContrast.WCAG_AA_CHROME,
+            ),
+        )
+    }
+}
+
 /** Honest lines (spec §2/§4.3/§6.5/§9/§11). */
 const val MINIMAP_ROTATE_UNAVAILABLE_LINE: String =
     "Rotate arrives with the 3D view — no heading source yet."
@@ -608,7 +668,7 @@ fun parseSlurlTarget(text: String): SlurlTarget? {
     // instead of silently reading "128" as the region.
     val parts = afterScheme.split("/")
     if (parts.isEmpty() || parts.size > 4) return null
-    val region = runCatching { URLDecoder.decode(parts[0], "UTF-8") }.getOrNull()
+    val region = runCatching { URLDecoder.decode(parts[0], Charsets.UTF_8) }.getOrNull()
         ?.trim()?.takeIf { it.isNotBlank() } ?: return null
     fun coord(index: Int, default: Float): Float? {
         if (parts.size <= index) return default
@@ -695,10 +755,18 @@ object WaypointStore {
 // ---- the Map tab panel (spec §2, bridge form) -----------------------------------
 
 /**
+ * Pure enablement rule for `MinimapPanel`'s Teleport to waypoint button:
+ * enabled whenever the session is connected and the waypoint carries a
+ * non-blank region name.
+ */
+fun minimapWaypointTeleportEnabled(waypoint: Waypoint?, connected: Boolean): Boolean =
+    connected && !waypoint?.regionName.isNullOrBlank()
+
+/**
  * The MAP tab's M2 minimap: a 300×300 live canvas at the top, zoom
  * segmented buttons, the disabled ROTATE toggle with its honest line,
- * the WAYPOINT row (CLEAR live, TELEPORT TO WAYPOINT disabled until
- * the direct-handle verb lands), a SLURL field for the chat-link set
+ * the WAYPOINT row (CLEAR and TELEPORT TO WAYPOINT live when connected
+ * with a named waypoint), a SLURL field for the chat-link set
  * path, and the MARKERS list (the spec §10 text-mode section, as rows).
  *
  * The bridge has no full-map tile canvas, so the full-map-tap set path
@@ -720,6 +788,7 @@ class MinimapPanel(
      *  this to View3DPanel.camera.yaw. Declared before [onStatus] so
      *  the trailing-lambda call site keeps binding to onStatus. */
     var cameraYawProvider: (() -> Float?)? = null,
+    private val onTeleportWaypoint: ((Waypoint) -> Unit)? = null,
     private val onStatus: (String) -> Unit = {},
 ) : JPanel() {
 
@@ -804,10 +873,13 @@ class MinimapPanel(
             onStatus("Waypoint cleared.")
         }
         teleportWaypointButton.addActionListener {
-            // Claim-gated and disabled — this arm is unreachable from
-            // the UI; it exists so a future enable cannot silently
-            // fall through to a synthesised teleport.
-            onStatus(MINIMAP_TELEPORT_UNAVAILABLE_LINE)
+            val current = waypoint
+            val handler = onTeleportWaypoint
+            if (current != null && handler != null && minimapWaypointTeleportEnabled(current, region != null)) {
+                handler(current)
+            } else {
+                onStatus(MINIMAP_TELEPORT_UNAVAILABLE_LINE)
+            }
         }
 
         val slurlRow = PcAccessibleControls.accessibleFormRow("SLURL:", slurlField, setFromLinkButton)
@@ -1020,7 +1092,16 @@ class MinimapPanel(
             formatWaypointRow(current, self?.first?.toDouble(), self?.second?.toDouble(), currentRegion?.handle)
         }
         clearWaypointButton.isEnabled = current != null
-        teleportWaypointButton.isEnabled = false
+        val canTeleportWaypoint =
+            onTeleportWaypoint != null && minimapWaypointTeleportEnabled(current, currentRegion != null)
+        teleportWaypointButton.isEnabled = canTeleportWaypoint
+        teleportWaypointButton.toolTipText = when {
+            canTeleportWaypoint && current != null ->
+                "Teleport to ${current.regionName} (${current.x.toInt()}, ${current.y.toInt()}, ${current.z.toInt()})"
+            currentRegion == null -> MINIMAP_NOT_CONNECTED_LINE
+            current == null -> MINIMAP_WAYPOINT_EMPTY_LINE
+            else -> MINIMAP_TELEPORT_UNAVAILABLE_LINE
+        }
 
         markersModel.clear()
         if (currentRegion == null || self == null) {
@@ -1071,6 +1152,7 @@ class MinimapPanel(
             g2.color = Color.WHITE
             g2.drawString(currentRegion.name ?: "Unknown region", 8, 16)
             val centre = size / 2.0
+            val overlay = MinimapOverlayColors.resolve(PcTheme.uiPalette())
             val navChrome = PcTheme.layout.navChrome
             val themeColors = PcTheme.colors
             val crtEnabled = PcRadarScreen.CRT_LOCAL_DEFAULT
@@ -1103,20 +1185,29 @@ class MinimapPanel(
                             )) {
                                 paintRadarScopeOp(g2, op)
                             }
-                            g2.color = sayStyle.color
+                            g2.color = PcOverlayContrast.ensureCompositedContrast(
+                                sayStyle.color,
+                                MINIMAP_WATER_COLOR,
+                                PcColorContrast.WCAG_AA_CHROME,
+                            )
                             g2.stroke = radarRingStroke(sayStyle)
                         }
                         "Shout" -> {
-                            g2.color = shoutStyle.color
+                            g2.color = PcOverlayContrast.ensureCompositedContrast(
+                                shoutStyle.color,
+                                MINIMAP_WATER_COLOR,
+                                PcColorContrast.WCAG_AA_CHROME,
+                            )
                             g2.stroke = radarRingStroke(shoutStyle)
                         }
                         else -> {
-                            g2.color = Color(255, 255, 255, 110)
+                            g2.color = overlay.rangeRingStroke
                             g2.stroke = BasicStroke(1f)
                         }
                     }
                     g2.drawOval((centre - r).toInt(), (centre - r).toInt(), (r * 2).toInt(), (r * 2).toInt())
                     g2.stroke = BasicStroke(1f)
+                    g2.color = overlay.rangeRingLabel
                     g2.drawString(ring.label, (centre + 3).toInt(), (centre - r + 11).toInt())
                 }
             }
@@ -1126,17 +1217,18 @@ class MinimapPanel(
             val yawNow = cameraYawProvider?.invoke()
             if (yawNow != null) {
                 val wedge = cameraWedgePoints(centre, cameraBearingDegrees(yawNow), centre * 0.55)
-                g2.color = Color(255, 255, 0, 70)
-                g2.fillPolygon(
-                    wedge.map { it.first.toInt() }.toIntArray(),
-                    wedge.map { it.second.toInt() }.toIntArray(),
-                    wedge.size,
-                )
+                val xs = wedge.map { it.first.toInt() }.toIntArray()
+                val ys = wedge.map { it.second.toInt() }.toIntArray()
+                g2.color = overlay.fovWedgeFill
+                g2.fillPolygon(xs, ys, wedge.size)
+                g2.color = overlay.fovWedgeBorder
+                g2.stroke = BasicStroke(1f)
+                g2.drawPolygon(xs, ys, wedge.size)
             }
             // Waypoint bearing line first (under the markers).
             val current = waypoint
             if (current != null) {
-                drawWaypoint(g2, current, self, currentRegion.handle, centre)
+                drawWaypoint(g2, current, self, currentRegion.handle, centre, overlay)
             }
             // Nearby markers.
             for (avatar in nearby) {
@@ -1146,7 +1238,7 @@ class MinimapPanel(
                     self.first.toDouble(), self.second.toDouble(),
                     avatar.x.toDouble(), avatar.y.toDouble(), zoom.spanMetres, size,
                 )
-                drawMarker(g2, point, kind, avatar.z - self.third.toInt())
+                drawMarker(g2, point, kind, avatar.z - self.third.toInt(), overlay)
             }
             // Self marker: filled circle + white ring + YOU (spec §5.1, M2 plain dot).
             val selfColor = AccessibilityCues.PRESET_SELF
@@ -1164,6 +1256,7 @@ class MinimapPanel(
             self: Triple<Float, Float, Float>,
             currentHandle: Long,
             centre: Double,
+            overlay: MinimapOverlayPalette,
         ) {
             val size = MINIMAP_SIZE_PX
             if (waypoint.regionHandle == WAYPOINT_UNKNOWN_HANDLE) return // name only: no line, no dot (§6.3)
@@ -1176,7 +1269,7 @@ class MinimapPanel(
                 g2.color = Color.YELLOW
                 g2.stroke = BasicStroke(1.5f)
                 g2.drawLine(centre.toInt(), centre.toInt(), point.px.toInt(), point.py.toInt())
-                drawFlag(g2, point.px.toInt(), point.py.toInt())
+                drawFlag(g2, point.px.toInt(), point.py.toInt(), overlay)
                 val dist = distanceMetres(
                     (waypoint.x - self.first).toDouble(), (waypoint.y - self.second).toDouble(),
                 )
@@ -1199,21 +1292,33 @@ class MinimapPanel(
             }
         }
 
-        /** Waypoint flag glyph: a pole with a triangular flag. */
-        private fun drawFlag(g2: Graphics2D, x: Int, y: Int) {
-            g2.color = Color.YELLOW
-            g2.stroke = BasicStroke(2f)
-            g2.drawLine(x, y, x, y - 14)
+        /** Waypoint flag glyph: a pole with a triangular flag and contrasting outline (WCAG G209). */
+        private fun drawFlag(g2: Graphics2D, x: Int, y: Int, overlay: MinimapOverlayPalette) {
             val flag = java.awt.Polygon(
                 intArrayOf(x, x + 12, x),
                 intArrayOf(y - 14, y - 10, y - 6),
                 3,
             )
+            g2.color = overlay.waypointFlagOutline
+            g2.stroke = BasicStroke(4f)
+            g2.drawLine(x, y, x, y - 14)
+            g2.color = Color.YELLOW
+            g2.stroke = BasicStroke(2f)
+            g2.drawLine(x, y, x, y - 14)
             g2.fillPolygon(flag)
+            g2.color = overlay.waypointFlagOutline
+            g2.stroke = BasicStroke(1f)
+            g2.drawPolygon(flag)
         }
 
         /** One marker: shape by kind, never colour-only (spec §5). */
-        private fun drawMarker(g2: Graphics2D, point: MinimapPoint, kind: MarkerKind, dzMetres: Int) {
+        private fun drawMarker(
+            g2: Graphics2D,
+            point: MinimapPoint,
+            kind: MarkerKind,
+            dzMetres: Int,
+            overlay: MinimapOverlayPalette,
+        ) {
             val x = point.px.toInt()
             val y = point.py.toInt()
             val alt = altitudeMark(dzMetres)
@@ -1232,6 +1337,11 @@ class MinimapPanel(
                     intArrayOf(y, (py + (ux * 6).toInt()), (py - (ux * 6).toInt())),
                     3,
                 )
+                if (kind == MarkerKind.OTHER) {
+                    g2.color = overlay.otherAvatarHalo
+                    g2.stroke = BasicStroke(2.5f)
+                    g2.drawPolygon(tri)
+                }
                 g2.color = markerColor(kind)
                 g2.fillPolygon(tri)
                 g2.color = Color.WHITE
@@ -1244,12 +1354,16 @@ class MinimapPanel(
                     g2.fillOval(x - 5, y - 5, 10, 10)
                 }
                 MarkerKind.OTHER -> {
-                    g2.color = markerColor(kind)
                     val diamond = java.awt.Polygon(
                         intArrayOf(x, x + 6, x, x - 6),
                         intArrayOf(y - 6, y, y + 6, y),
                         4,
                     )
+                    g2.color = overlay.otherAvatarHalo
+                    g2.stroke = BasicStroke(3.5f)
+                    g2.drawPolygon(diamond)
+                    g2.color = markerColor(kind)
+                    g2.stroke = BasicStroke(1.5f)
                     g2.drawPolygon(diamond)
                 }
                 MarkerKind.PARTY -> {

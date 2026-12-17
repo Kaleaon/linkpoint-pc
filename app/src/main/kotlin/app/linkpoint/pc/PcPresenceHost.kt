@@ -5,8 +5,11 @@ import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.ConnectionState
 import app.linkpoint.core.net.Messages
+import java.io.Closeable
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 
 /**
  * The bridge side of Android's ViewerHost presence wiring (mirror
@@ -70,7 +73,7 @@ class PcPresenceHost(
     private val sendAnimations: (List<Pair<UUID, Boolean>>) -> Unit,
     private val onStatus: (String) -> Unit = {},
     private val onPresenceChanged: (PcPresenceStatus) -> Unit = {},
-) {
+) : Closeable {
     private val writer = Executors.newSingleThreadExecutor { r ->
         Thread(r, "pc-presence").apply { isDaemon = true }
     }
@@ -85,6 +88,25 @@ class PcPresenceHost(
     /** The live status — what the header chip reads. */
     val status: PcPresenceStatus get() = config.status
 
+    private fun submitToWriter(task: () -> Unit) {
+        if (writer.isShutdown) return
+        try {
+            writer.execute(task)
+        } catch (_: RejectedExecutionException) {
+            // Host closed concurrently while a late event arrived from the EDT.
+        }
+    }
+
+    internal val isShutdown: Boolean get() = writer.isShutdown
+
+    internal fun awaitTermination(timeoutMs: Long): Boolean =
+        writer.awaitTermination(timeoutMs, TimeUnit.MILLISECONDS)
+
+    /** Shut down the writer executor when the session window closes or logs out. */
+    override fun close() {
+        writer.shutdown()
+    }
+
     /**
      * Load the persisted messages after login (Android ViewerHost:
      * `session.updatePresenceConfig` with the stored messages and
@@ -95,7 +117,7 @@ class PcPresenceHost(
         // History clears on the writer thread, in order with any
         // in-flight snapshot, so a reconnect never inherits a stale
         // cooldown — and never races an evaluation mid-batch.
-        writer.execute { policy.clearHistory() }
+        submitToWriter { policy.clearHistory() }
         config = loadConfig().copy(status = PcPresenceStatus.ONLINE)
         onPresenceChanged(config.status)
     }
@@ -105,7 +127,7 @@ class PcPresenceHost(
         // Watermark + policy live on the writer thread — reset them
         // there, in order with any in-flight snapshot, so a stale
         // snapshot can never resurrect a pre-disconnect entry id.
-        writer.execute {
+        submitToWriter {
             policy.clearHistory()
             lastSeenChatId = 0
         }
@@ -161,8 +183,9 @@ class PcPresenceHost(
      * above) are evaluated, and only while connected.
      */
     fun noteChatEntries(entries: List<ChatEntry>) {
+        if (writer.isShutdown) return
         val snapshot = entries.toList()
-        writer.execute { evaluateFresh(snapshot) }
+        submitToWriter { evaluateFresh(snapshot) }
     }
 
     private val policy = PcPresenceAutoReplyPolicy()
