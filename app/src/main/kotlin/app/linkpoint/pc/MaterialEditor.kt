@@ -8,7 +8,6 @@ import app.linkpoint.core.scene.GltfMaterial
 import app.linkpoint.core.scene.MaterialOverride
 import app.linkpoint.core.scene.ResolvedPbr
 import app.linkpoint.core.scene.TextureSlot
-import app.linkpoint.core.scene.TextureTransform
 
 /**
  * Live material editor state model (design §6, Phase 4 shell; mirror cycle 60).

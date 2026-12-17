@@ -63,18 +63,16 @@ import kotlinx.coroutines.launch
 object TextModeStore {
     const val SETTINGS_FILE_NAME = "linkpoint-text-mode-settings.txt"
 
-    private fun appDir(): File = File(System.getProperty("user.dir"))
-
-    fun settingsFile(dir: File = appDir()): File = File(dir, SETTINGS_FILE_NAME)
+    fun settingsFile(dir: File = AtomicFiles.appDir()): File = File(dir, SETTINGS_FILE_NAME)
 
     /** Missing or unreadable settings fail safe to the core defaults (assets fetch). */
-    fun loadSettings(dir: File = appDir()): TextModeSettings {
-        val text = runCatching { settingsFile(dir).readText() }.getOrNull() ?: return TextModeSettings.DEFAULT
+    fun loadSettings(dir: File = AtomicFiles.appDir()): TextModeSettings {
+        val text = AtomicFiles.readTextOrNull(settingsFile(dir)) ?: return TextModeSettings.DEFAULT
         return TextModeSettings.parse(text)
     }
 
-    fun saveSettings(settings: TextModeSettings, dir: File = appDir()) {
-        runCatching { AtomicFiles.writeText(settingsFile(dir), settings.serialize()) }
+    fun saveSettings(settings: TextModeSettings, dir: File = AtomicFiles.appDir()) {
+        AtomicFiles.writeText(settingsFile(dir), settings.serialize())
     }
 }
 
@@ -277,18 +275,11 @@ class TextModePanel(
         createLandmarkButton.addActionListener { createLandmark() }
         // The Create button follows the typed name live — an empty
         // name disables it with the honest line, without a click.
-        val nameDocListener = object : javax.swing.event.DocumentListener {
-            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = updateLandmarkCreateState(
-                runCatching { session.landmarksFolderId() }.getOrNull() != null,
-            )
-            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = updateLandmarkCreateState(
-                runCatching { session.landmarksFolderId() }.getOrNull() != null,
-            )
-            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = updateLandmarkCreateState(
+        landmarkNameField.onDocumentChange {
+            updateLandmarkCreateState(
                 runCatching { session.landmarksFolderId() }.getOrNull() != null,
             )
         }
-        landmarkNameField.document.addDocumentListener(nameDocListener)
         refreshLandmarksButton.addActionListener { refreshLandmarks() }
         teleportLandmarkButton.addActionListener {
             landmarkList.selectedValue?.let { item ->

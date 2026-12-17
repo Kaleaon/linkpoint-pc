@@ -24,9 +24,15 @@
     <ClCompile Include="MainWindow.xaml.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="PolicyHeaderCheck.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="pch.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="AsciiStringUtils.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="CinematicLook.h">

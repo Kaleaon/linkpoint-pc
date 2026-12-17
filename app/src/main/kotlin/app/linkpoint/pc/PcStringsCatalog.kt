@@ -857,6 +857,9 @@ object PcStringsCatalog {
         "pc.ui.status_colon" to "Status:",
         "pc.ui.timed_out_waiting_for_this_object_s_pay_price" to "Timed out waiting for this object's pay price from the simulator.",
         "pc.ui.transaction_ledger_local_archive_current_session" to "Transaction ledger (local archive + current session):",
+        "pc.ui.unmute" to "Unmute",
+        "pc.ui.offer_tp" to "Offer TP",
+        "pc.ui.request_tp" to "Request TP",
     )
 
     val FR: Map<String, String> = mapOf(
@@ -1704,6 +1707,9 @@ object PcStringsCatalog {
         "pc.ui.status_colon" to "Statut :",
         "pc.ui.timed_out_waiting_for_this_object_s_pay_price" to "Délai dépassé en attendant le prix de paiement de cet objet depuis le simulateur.",
         "pc.ui.transaction_ledger_local_archive_current_session" to "Journal des transactions (archive locale + session en cours) :",
+        "pc.ui.unmute" to "Réactiver le son",
+        "pc.ui.offer_tp" to "Proposer un TP",
+        "pc.ui.request_tp" to "Demander un TP",
     )
 
     val JA: Map<String, String> = mapOf(
@@ -2551,6 +2557,9 @@ object PcStringsCatalog {
         "pc.ui.status_colon" to "ステータス:",
         "pc.ui.timed_out_waiting_for_this_object_s_pay_price" to "シミュレーターからこのオブジェクトの支払額を取得できませんでした（タイムアウト）。",
         "pc.ui.transaction_ledger_local_archive_current_session" to "取引台帳（ローカルアーカイブ + 現在のセッション）:",
+        "pc.ui.unmute" to "ミュート解除",
+        "pc.ui.offer_tp" to "TP を提案",
+        "pc.ui.request_tp" to "TP をリクエスト",
     )
 
     val ALL_KEYS: Set<String> get() = EN.keys
