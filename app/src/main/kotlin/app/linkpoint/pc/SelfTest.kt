@@ -10304,6 +10304,7 @@ object SelfTest {
         runBugReportChecks()
         runMirrorCycle453XmlChecks()
         runSwingSafeTextChecks()
+        runSwingDocumentListenerChecks()
         runPersistenceChecks()
         runPrimMeshCacheChecks()
 
@@ -25503,6 +25504,40 @@ object SelfTest {
         // here — the argument evaluates before this call increments it,
         // the c112 R112-13 pattern).
         c120("all 24 asset-upload vectors ran", c120Run == 24)
+    }
+
+    /** Headless checks for [onDocumentChange] on both [javax.swing.JTextField]
+     *  and [javax.swing.JTextArea]: insert, remove, attribute change, and
+     *  silence after listener removal. */
+    private fun runSwingDocumentListenerChecks() {
+        fun verifyComponent(label: String, component: javax.swing.text.JTextComponent) {
+            val styledDoc = javax.swing.text.DefaultStyledDocument()
+            component.document = styledDoc
+            var calls = 0
+            val listener = component.onDocumentChange { calls++ }
+
+            styledDoc.insertString(0, "hello", null)
+            val afterInsert = calls
+            styledDoc.remove(0, 2)
+            val afterRemove = calls
+            styledDoc.setCharacterAttributes(0, 1, javax.swing.text.SimpleAttributeSet.EMPTY, false)
+            val afterChanged = calls
+
+            styledDoc.removeDocumentListener(listener)
+            styledDoc.insertString(0, "x", null)
+            styledDoc.remove(0, 1)
+            styledDoc.setCharacterAttributes(0, 1, javax.swing.text.SimpleAttributeSet.EMPTY, false)
+            val afterRemoval = calls
+
+            check(
+                "swing doc listener ($label): fires on insert, remove, and attribute change, and stops after removal",
+                afterInsert == 1 && afterRemove == 2 && afterChanged == 3 && afterRemoval == 3,
+                "afterInsert=$afterInsert afterRemove=$afterRemove afterChanged=$afterChanged afterRemoval=$afterRemoval",
+            )
+        }
+
+        verifyComponent("JTextField", javax.swing.JTextField())
+        verifyComponent("JTextArea", javax.swing.JTextArea())
     }
 
     /** The persistence checks (hardening pass) — atomic settings writes,

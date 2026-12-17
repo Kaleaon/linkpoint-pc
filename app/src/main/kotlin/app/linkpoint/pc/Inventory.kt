@@ -29,8 +29,6 @@ import javax.swing.JTree
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
 import javax.swing.Timer
-import javax.swing.event.DocumentEvent
-import javax.swing.event.DocumentListener
 import javax.swing.tree.DefaultMutableTreeNode
 import javax.swing.tree.DefaultTreeCellRenderer
 import javax.swing.tree.DefaultTreeModel
@@ -582,11 +580,7 @@ class InventoryPanel(
     }
 
     private fun wireControls() {
-        filterField.document.addDocumentListener(object : DocumentListener {
-            override fun insertUpdate(e: DocumentEvent) = scheduleFilterRebuild()
-            override fun removeUpdate(e: DocumentEvent) = scheduleFilterRebuild()
-            override fun changedUpdate(e: DocumentEvent) = scheduleFilterRebuild()
-        })
+        filterField.onDocumentChange { scheduleFilterRebuild() }
         clearFilterButton.addActionListener {
             filterField.text = ""
             filterDebounceTimer.stop()
