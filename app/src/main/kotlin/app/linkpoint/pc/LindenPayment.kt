@@ -697,7 +697,7 @@ class LindenPaymentDialog(
     private val recipientLabel = JLabel()
     private val ownerLabel = JLabel()
     private val balanceLabel = JLabel()
-    private val statusLine = JLabel(" ")
+    private val statusLine = PcAccessibleControls.accessibleErrorBanner(" ")
     private val customField = PcAccessibleControls.accessibleTextField("Custom L$ amount", columns = 12)
     private val noteField = PcAccessibleControls.accessibleTextField("Note (optional)", columns = 20)
 
@@ -948,6 +948,8 @@ class LindenPaymentDialog(
         if (issue != null) {
             statusLine.text = issue
             body.add(statusLine)
+        } else {
+            statusLine.text = " "
         }
         if (draft.validation is PcPaymentValidationResult.InsufficientBalance) {
             val buyRow = JPanel(FlowLayout(FlowLayout.LEFT, 0, 4))
@@ -1002,6 +1004,8 @@ class LindenPaymentDialog(
         if (issue != null) {
             statusLine.text = issue
             body.add(statusLine)
+        } else {
+            statusLine.text = " "
         }
         if (draft.validation is PcPaymentValidationResult.InsufficientBalance) {
             val buyRow = JPanel(FlowLayout(FlowLayout.LEFT, 0, 4))

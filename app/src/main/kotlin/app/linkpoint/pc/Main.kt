@@ -1836,7 +1836,7 @@ class SessionWindow(
         navigateCap = { session.capabilities.value["ObjectMediaNavigate"] },
     )
     private val headerLabel = JLabel("Connecting…")
-    private val statusLabel = SwingSafeText.plainLabel(" ")
+    private val statusLabel = SwingSafeText.disableHtml(PcAccessibleControls.accessibleStatusLabel(" "))
     private val refreshBalanceButton = JButton("Refresh L$")
     // L$ payments (mirror cycle 77): the tappable balance pill — opens
     // the L$ Balance & Payments dialog (live balance, sent payments,
@@ -1848,7 +1848,7 @@ class SessionWindow(
     // Self-update (mirror cycle 76, C4 — spec §5.4): the inline status
     // line beside the Check for Updates button, mirroring the trunk's
     // UpdateSettingsRow placement by the version line.
-    private val updateStatusLabel = JLabel(" ")
+    private val updateStatusLabel = PcAccessibleControls.accessibleStatusLabel(" ")
     // Bug reporting (mirror cycle 64): the MANUAL "Send bug report
     // now" button in the header action row — the bridge has no
     // Help/About menu, so this is its home. Prompts for an optional
@@ -1958,6 +1958,11 @@ class SessionWindow(
     }
     private var shownLocalIds = HashSet<Long>()
 
+    private fun mutedTextChatIds(): Set<Uuid> =
+        session.muteStore.entries.value
+            .filter { it.flags and MuteFlags.TEXT_CHAT != 0 }
+            .map { it.id }.toSet()
+
     // Mirror cycle 90 (PR #12): chat announcements — the coalescer
     // suppresses scrollback on mount, ignores outgoing + muted, and
     // coalesces bursts over 1500 ms into one polite announcement on
@@ -1965,22 +1970,21 @@ class SessionWindow(
     private val chatLiveRegion = PcLiveRegion(localChatPane, preserveName = true)
     private val chatAnnouncer = PcChatAnnouncer(
         chatLiveRegion,
-        mutedIds = {
-            session.muteStore.entries.value
-                .filter { it.flags and MuteFlags.TEXT_CHAT != 0 }
-                .map { it.id }.toSet()
-        },
+        mutedIds = ::mutedTextChatIds,
     )
 
     // IM tab.
     private val conversationModel = DefaultListModel<ConversationSummary>()
     private val conversationList = JList(conversationModel)
     private val imTranscript = JTextPane()
+    private val imLiveRegion = PcLiveRegion(imTranscript, preserveName = true)
+    private var imAnnouncerPartner: Uuid? = null
+    private var imChatAnnouncer: PcChatAnnouncer? = null
     private val imField = PcAccessibleControls.accessibleTextField("Instant message")
     private val imSendButton = JButton("Send IM")
     private val newImField = PcAccessibleControls.accessibleTextField("Avatar UUID")
     private val newImButton = JButton("Open")
-    private val imTypingLabel = JLabel(" ")
+    private val imTypingLabel = PcAccessibleControls.accessibleStatusLabel(" ")
     private var typingSignalled = false
     private var selectedPartner: Uuid? = null
     private val manualPartners = LinkedHashSet<Uuid>()
@@ -2031,6 +2035,9 @@ class SessionWindow(
     private val groupsModel = DefaultListModel<GroupInfo>()
     private val groupsList = JList(groupsModel)
     private val groupTranscript = JTextPane()
+    private val groupLiveRegion = PcLiveRegion(groupTranscript, preserveName = true)
+    private var groupAnnouncerGroup: Uuid? = null
+    private var groupChatAnnouncer: PcChatAnnouncer? = null
     private val groupChatField = PcAccessibleControls.accessibleTextField("Group chat message")
     private val groupChatSendButton = JButton("Send")
     private val groupOpenButton = JButton("Open chat")
@@ -2044,6 +2051,7 @@ class SessionWindow(
     private var tornOffPartners: Set<Uuid> = emptySet()
     private val tornOffFrames = mutableMapOf<Uuid, JFrame>()
     private val tornOffPanes = mutableMapOf<Uuid, JTextPane>()
+    private val tornOffAnnouncers = mutableMapOf<Uuid, PcChatAnnouncer>()
     private val tornOffTranscriptStates = mutableMapOf<Uuid, IncrementalTranscriptState<Uuid>>()
     private val imDetachButton = JButton("Detach conversation")
     private var adaptiveQuality: PcAdaptiveQualityController? = null
@@ -2135,9 +2143,9 @@ class SessionWindow(
     // 3D view tab (Milestone 3): created in show(), stopped on logout/close.
     private var view3d: View3DPanel? = null
 
-    // Sound (Milestone 4 Phase A): the core's SoundScene over the app's Java Sound backend.
+    // Sound (Milestone 4 Phase A): the core's SoundScene over the app's OpenAL Soft backend.
     private var soundScene: SoundScene? = null
-    private var soundBackend: JavaSoundBackend? = null
+    private var soundBackend: OpenAlSoundBackend? = null
     private val soundEnabledBox = JCheckBox("Sound")
     private val soundVolumeSlider = PcAccessibleControls.accessibleSlider(
         "Master volume",
@@ -2147,7 +2155,7 @@ class SessionWindow(
         PcSliderValueUnit.PERCENT,
         initialSliderValue = 80,
     )
-    private val soundStatusLabel = JLabel(" ")
+    private val soundStatusLabel = PcAccessibleControls.accessibleStatusLabel(" ")
 
     // Animesh settings (U-58): the official viewer's AnimatedObjects*
     // settings, persisted per account in AppConfig and applied to the
@@ -2668,6 +2676,7 @@ class SessionWindow(
             renderImTranscript()
         }
         imTranscript.isEditable = false
+        imTranscript.accessibleContext.accessibleName = "Instant message transcript"
         attachChatLinks(imTranscript, frame)
         val imSendRow = JPanel(BorderLayout())
         imSendRow.add(imField, BorderLayout.CENTER)
@@ -2929,6 +2938,7 @@ class SessionWindow(
             renderNotices()
         }
         groupTranscript.isEditable = false
+        groupTranscript.accessibleContext.accessibleName = "Group chat transcript"
         attachChatLinks(groupTranscript, frame)
         val groupButtons = JPanel(FlowLayout(FlowLayout.LEFT))
         groupButtons.add(groupOpenButton)
@@ -4431,7 +4441,10 @@ class SessionWindow(
         // ---- Sound (M4 Phase A): the core's SoundScene over the app's backend ---------
         val prefs = AppConfig.load()
         val soundFetcher = SoundFetcher(http, appScope, { session.capabilities.value["ViewerAsset"] })
-        val backend = JavaSoundBackend(soundFetcher, outputDevice = { AppConfig.load().outputDevice.takeIf { it.isNotBlank() } })
+        val backend = OpenAlSoundBackend(
+            soundFetcher,
+            initialOutputDevice = prefs.outputDevice.takeIf { it.isNotBlank() },
+        )
         val scene = SoundScene(backend, soundFetcher)
         backend.onFinished = { ch -> scene.onChannelFinished(ch) }
         scene.masterVolume = prefs.soundVolume / 100f
@@ -4459,6 +4472,7 @@ class SessionWindow(
             prefs.outputDevice.takeIf { it.isNotBlank() },
         ) { input, output ->
             AppConfig.load().copy(inputDevice = input ?: "", outputDevice = output ?: "").save()
+            soundBackend?.setOutputDevice(output?.takeIf { it.isNotBlank() })
             voiceEngine?.applyDeviceChoices()
         }
         voicePanel = voice
@@ -5497,6 +5511,15 @@ class SessionWindow(
         profilePanel?.stop()
         areaSearchPanel?.stop()
         teleportPanel?.stop()
+        chatAnnouncer.stop()
+        imChatAnnouncer?.stop()
+        imChatAnnouncer = null
+        imAnnouncerPartner = null
+        groupChatAnnouncer?.stop()
+        groupChatAnnouncer = null
+        groupAnnouncerGroup = null
+        tornOffAnnouncers.values.forEach { it.stop() }
+        tornOffAnnouncers.clear()
         stopAudio()
         // U-67 (T17): the session flag is cleared with the session.
         // The store key persists — the next login re-pushes it.
@@ -5744,7 +5767,10 @@ class SessionWindow(
                 macroConsolePanel?.runAutomationFile()
             } catch (e: Exception) {
                 SwingUtilities.invokeLater {
-                    statusLabel.text = "Connection failed: ${e.message ?: e.javaClass.simpleName}"
+                    statusLabel.announceError(
+                        "Connection failed: ${e.message ?: e.javaClass.simpleName}",
+                        assertive = true,
+                    )
                 }
             }
         }
@@ -5760,11 +5786,15 @@ class SessionWindow(
         sessionScope.launch {
             session.state.collect { state ->
                 SwingUtilities.invokeLater {
-                    statusLabel.text = when (state) {
-                        ConnectionState.CONNECTED -> "Connected."
-                        ConnectionState.CONNECTING -> "Connecting to the region…"
-                        ConnectionState.LOGGING_OUT -> "Logging out…"
-                        ConnectionState.DISCONNECTED -> "Disconnected."
+                    if (state == ConnectionState.DISCONNECTED) {
+                        statusLabel.announceError("Disconnected.", assertive = true)
+                    } else {
+                        statusLabel.text = when (state) {
+                            ConnectionState.CONNECTED -> "Connected."
+                            ConnectionState.CONNECTING -> "Connecting to the region…"
+                            ConnectionState.LOGGING_OUT -> "Logging out…"
+                            ConnectionState.DISCONNECTED -> "Disconnected."
+                        }
                     }
                     updateHeader()
                     // Mirror cycle 339: a dropped session stops any
@@ -6195,6 +6225,9 @@ class SessionWindow(
         runCatching {
             val partner = selectedPartner
             if (partner == null) {
+                imChatAnnouncer?.stop()
+                imChatAnnouncer = null
+                imAnnouncerPartner = null
                 imTypingLabel.text = " "
                 lastImSessionKey = null
                 val update = imTranscriptState.plan(
@@ -6219,6 +6252,12 @@ class SessionWindow(
             // lines render dimmed with the [history] marker and never
             // count as unread or notify (the core's ChatEntry.history).
             val liveEntries = byPartner[partner].orEmpty()
+            if (partner != imAnnouncerPartner) {
+                imChatAnnouncer?.stop()
+                imAnnouncerPartner = partner
+                imChatAnnouncer = PcChatAnnouncer(imLiveRegion, ::mutedTextChatIds)
+            }
+            imChatAnnouncer?.onChatSnapshot(liveEntries)
             val entries = stitchedEntriesForRender(session.chatHistoryEntries(partner), liveEntries)
             // Typing indication (U-18) for the open conversation.
             lastImSessionKey = entries.firstOrNull { it.sessionId != null }?.sessionId
@@ -6278,7 +6317,14 @@ class SessionWindow(
             return
         }
         val name = conversationDisplayName(partner, emptyList(), session.friends.value, session.nearby.value)
-        val pane = JTextPane().apply { isEditable = false }
+        val pane = JTextPane().apply {
+            isEditable = false
+            accessibleContext.accessibleName = "Instant message transcript with $name"
+        }
+        val paneAnnouncer = PcChatAnnouncer(
+            PcLiveRegion(pane, preserveName = true),
+            mutedIds = ::mutedTextChatIds,
+        )
         val field = PcAccessibleControls.accessibleTextField("Instant message to $name")
         val win = JFrame("Linkpoint — IM with $name")
         attachChatLinks(pane, win)
@@ -6310,11 +6356,13 @@ class SessionWindow(
                 tornOffPartners = TornOffConversations.reattach(tornOffPartners, partner)
                 tornOffFrames.remove(partner)
                 tornOffPanes.remove(partner)
+                tornOffAnnouncers.remove(partner)?.stop()
                 tornOffTranscriptStates.remove(partner)
             }
         })
         tornOffFrames[partner] = win
         tornOffPanes[partner] = pane
+        tornOffAnnouncers[partner] = paneAnnouncer
         win.isVisible = true
         renderTornOffTranscripts()
     }
@@ -6325,6 +6373,7 @@ class SessionWindow(
         val byPartner = grouped ?: groupedOneToOneImConversations()
         for ((partner, pane) in tornOffPanes) {
             val liveEntries = byPartner[partner].orEmpty()
+            tornOffAnnouncers[partner]?.onChatSnapshot(liveEntries)
             val entries = stitchedEntriesForRender(session.chatHistoryEntries(partner), liveEntries)
             val state = tornOffTranscriptStates.getOrPut(partner) { IncrementalTranscriptState() }
             val doc = pane.styledDocument
@@ -7912,10 +7961,16 @@ class SessionWindow(
             val entries: List<ChatEntry>
             when {
                 group == null -> {
+                    groupChatAnnouncer?.stop()
+                    groupChatAnnouncer = null
+                    groupAnnouncerGroup = null
                     emptyMessage = "Pick a group to see its chat."
                     entries = emptyList()
                 }
                 group !in openGroups -> {
+                    groupChatAnnouncer?.stop()
+                    groupChatAnnouncer = null
+                    groupAnnouncerGroup = null
                     emptyMessage = "This group's chat is not open — use Open chat to join it."
                     entries = emptyList()
                 }
@@ -7923,6 +7978,12 @@ class SessionWindow(
                     // Mirror cycle 82 (PR #5): the self-echo dedup (B11) is
                     // applied at render time — the base does not dedup yet.
                     entries = dedupedGroupChatEntries(session.chat.value, group, session.selfId)
+                    if (group != groupAnnouncerGroup) {
+                        groupChatAnnouncer?.stop()
+                        groupAnnouncerGroup = group
+                        groupChatAnnouncer = PcChatAnnouncer(groupLiveRegion, ::mutedTextChatIds)
+                    }
+                    groupChatAnnouncer?.onChatSnapshot(entries)
                     emptyMessage = if (entries.isEmpty()) "No group messages yet." else null
                 }
             }
