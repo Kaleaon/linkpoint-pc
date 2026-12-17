@@ -8035,6 +8035,68 @@ object SelfTest {
             check("savedacct c341: encoded profiles carry no credential field (five pipe fields only)",
                 PcSavedAccountCodec.encode(listOf(prof)).split('|').size == 5 &&
                     !PcSavedAccountCodec.encode(listOf(prof)).contains("password", ignoreCase = true))
+            // DPAPI credential store checks: separate file encoding, normalized identity key,
+            // removal cleanup, corrupt-entry self-healing, and non-Windows no-op fallback.
+            run {
+                val tempDir = java.nio.file.Files.createTempDirectory("linkpoint-cred-test").toFile()
+                try {
+                    val credFile = java.io.File(tempDir, "linkpoint-pc.credentials")
+                    val xorCipher = object : PcCredentialCipher {
+                        override val isAvailable: Boolean = true
+                        override fun protect(plaintext: ByteArray): ByteArray =
+                            ByteArray(plaintext.size) { i -> (plaintext[i].toInt() xor 0x5A).toByte() }
+                        override fun unprotect(ciphertext: ByteArray): ByteArray =
+                            ByteArray(ciphertext.size) { i -> (ciphertext[i].toInt() xor 0x5A).toByte() }
+                    }
+                    val store = PcCredentialStore(credFile, xorCipher)
+                    val secret = "S3cr3t!Pass=Word"
+                    check("credstore: save persists Base64 ciphertext without plaintext",
+                        store.save("AGNI", "  Jane Doe ", secret.toCharArray()) &&
+                            credFile.isFile &&
+                            !credFile.readText(Charsets.UTF_8).contains(secret) &&
+                            credFile.readText(Charsets.UTF_8).contains("agni|jane doe="))
+                    val loaded = store.load("agni", "jane doe")
+                    val loadedText = (loaded as? PcCredentialStore.LoadResult.Found)?.let { found ->
+                        try { String(found.password) } finally { found.password.fill('\u0000') }
+                    }
+                    check("credstore: normalized identity key round-trips password",
+                        store.hasCredential("Agni", "JANE DOE") &&
+                            PcCredentialStore.credentialKey("AGNI", "  Jane Doe ") == prof.normalizedIdentity() &&
+                            loadedText == secret)
+                    check("credstore: delete removes entry and cleans up empty file",
+                        store.delete("agni", "Jane Doe") &&
+                            !store.hasCredential("agni", "Jane Doe") &&
+                            store.load("agni", "Jane Doe") == PcCredentialStore.LoadResult.Missing &&
+                            !credFile.exists())
+                    // Corrupt entry / decryption failure drops broken entry without throwing.
+                    credFile.writeText("agni|jane doe=%%%not-base64%%%\n", Charsets.UTF_8)
+                    check("credstore: corrupt entry returns Corrupted and drops broken record",
+                        store.load("agni", "Jane Doe") == PcCredentialStore.LoadResult.Corrupted &&
+                            !store.hasCredential("agni", "Jane Doe"))
+                    val failingCipher = object : PcCredentialCipher {
+                        override val isAvailable: Boolean = true
+                        override fun protect(plaintext: ByteArray): ByteArray = plaintext.copyOf()
+                        override fun unprotect(ciphertext: ByteArray): ByteArray =
+                            throw IllegalStateException("DPAPI profile reset")
+                    }
+                    val failStore = PcCredentialStore(credFile, failingCipher)
+                    check("credstore: decryption exception returns Corrupted and removes entry",
+                        failStore.save("osgrid", "Bob", "pass123".toCharArray()) &&
+                            failStore.load("osgrid", "Bob") == PcCredentialStore.LoadResult.Corrupted &&
+                            !failStore.hasCredential("osgrid", "Bob"))
+                    // Non-Windows / unavailable fallback never throws and is a safe no-op.
+                    val unavailableStore = PcCredentialStore(credFile, UnavailableCredentialCipher)
+                    check("credstore: unavailable fallback is a non-throwing no-op",
+                        !unavailableStore.isAvailable &&
+                            !unavailableStore.save("agni", "Jane Doe", "secret".toCharArray()) &&
+                            !unavailableStore.hasCredential("agni", "Jane Doe") &&
+                            unavailableStore.load("agni", "Jane Doe") == PcCredentialStore.LoadResult.Missing &&
+                            !PcCredentialStore.isWindowsHost("Linux") &&
+                            PcCredentialStore.isWindowsHost("Windows 11"))
+                } finally {
+                    tempDir.deleteRecursively()
+                }
+            }
             // Mirror cycle 345 (a60b1d1c login remainder — the chip row's
             // `selected` rule): the profile whose grid + name match the
             // form, both case-insensitive, name trimmed; first match

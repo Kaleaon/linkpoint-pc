@@ -473,9 +473,10 @@ fun main(args: Array<String>) {
 class LoginWindow(
     private val pendingSlurl: String? = null,
     // Mirror cycle 343 (alt switcher): a Switch from the session
-    // window reopens the login form with this profile selected
-    // (name/grid/start filled — never the password, none stored).
+    // window reopens the login form with this profile selected.
     private val preselectProfile: PcLoginProfile? = null,
+    private val autoLogin: Boolean = false,
+    private val credentialStore: PcCredentialStore = PcCredentialStore.shared,
 ) {
     private var config = AppConfig.load()
     // Self-update (mirror cycle 76, C4): one controller per login
@@ -490,6 +491,9 @@ class LoginWindow(
     private val frame = JFrame("Linkpoint — Log in")
     private val usernameField = JTextField(24)
     private val passwordField = JPasswordField(24)
+    private val defaultPasswordEchoChar: Char = passwordField.echoChar.takeIf { it != 0.toChar() } ?: '\u2022'
+    private val togglePasswordButton = JToggleButton("Show")
+    private val rememberPasswordBox = JCheckBox("Remember password")
     private val gridCombo = JComboBox((PICKER_GRIDS.map { it.label } + CUSTOM_LABEL).toTypedArray())
     private val customUrlField = JTextField(24)
     // Mirror cycle 74 — the start-location control (the cycle-1 defect,
@@ -641,9 +645,30 @@ class LoginWindow(
         profileButtons.add(saveProfileButton)
         profileButtons.add(removeProfileButton)
         profileRow.add(profileButtons, BorderLayout.EAST)
+        togglePasswordButton.toolTipText = "Show password"
+        togglePasswordButton.accessibleContext.accessibleName = "Show password"
+        togglePasswordButton.addActionListener {
+            val reveal = togglePasswordButton.isSelected
+            passwordField.echoChar = if (reveal) 0.toChar() else defaultPasswordEchoChar
+            togglePasswordButton.text = if (reveal) "Hide" else "Show"
+            val tip = if (reveal) "Hide password" else "Show password"
+            togglePasswordButton.toolTipText = tip
+            togglePasswordButton.accessibleContext.accessibleName = tip
+        }
+        PcAccessibleControls.styleControlRow(
+            rememberPasswordBox,
+            "Remember password. Encrypts password with Windows DPAPI for this Windows user",
+            "Encrypts password with Windows DPAPI",
+        )
+        rememberPasswordBox.isEnabled = credentialStore.isAvailable
+        if (!credentialStore.isAvailable) {
+            rememberPasswordBox.isSelected = false
+            rememberPasswordBox.toolTipText = "Remembering passwords requires Windows DPAPI"
+        }
         refreshProfileCombo()
         // Mirror cycle 343 (alt switcher): preselect the profile the
-        // session window's Switch asked for, filling name/grid/start.
+        // session window's Switch asked for, filling name/grid/start
+        // and any remembered DPAPI password.
         preselectProfile?.let { wanted ->
             config.loginProfiles.firstOrNull { it.name == wanted.name && it.gridKey == wanted.gridKey }
                 ?.let { refreshProfileCombo(select = it); applySelectedProfile() }
@@ -657,7 +682,10 @@ class LoginWindow(
         // Initial derivation: the form opens pre-filled from config,
         // so the dropdown shows the matching profile (if any) instead
         // of the neutral entry — the chip row's initial state.
-        syncProfileComboToForm()
+        if (preselectProfile == null) {
+            syncProfileComboToForm()
+            loadRememberedPasswordFor(currentGrid().key, usernameField.text)
+        }
         saveProfileButton.addActionListener { saveProfileFromForm() }
         advancedSaveProfileButton.addActionListener { saveProfileFromForm() }
         removeProfileButton.addActionListener { removeSelectedProfile() }
@@ -668,20 +696,29 @@ class LoginWindow(
         saveProfileButton.text = PcLocalization.saveProfileLabel(loginLang)
         advancedSaveProfileButton.text = PcLocalization.saveProfileLabel(loginLang)
         removeProfileButton.text = PcLocalization.removeProfileLabel(loginLang)
+        val passwordRow = JPanel(BorderLayout(4, 0))
+        passwordRow.isOpaque = false
+        passwordRow.add(passwordField, BorderLayout.CENTER)
+        passwordRow.add(togglePasswordButton, BorderLayout.EAST)
         profileLabel = row(0, "Saved profile", profileRow)
         row(1, PcLocalization.avatarNameLabel(loginLang).removeSuffix(":"), usernameField)
-        row(2, PcLocalization.passwordLabel(loginLang).removeSuffix(":"), passwordField)
+        val passwordLabel = row(2, PcLocalization.passwordLabel(loginLang).removeSuffix(":"), passwordRow)
+        PcAccessibleControls.applyLabelFor(passwordLabel, passwordField)
+        form.add(rememberPasswordBox, GridBagConstraints().apply {
+            gridx = 1; gridy = 3; fill = GridBagConstraints.HORIZONTAL
+            insets = rowInsets; anchor = GridBagConstraints.WEST
+        })
         // U-64: the LINKS row sits below PASSWORD, above the grid picker
         // (visible only on Linden system grids, hidden otherwise).
         linksRow.isOpaque = false
         linksRow.add(createAccountButton)
         linksRow.add(forgotPasswordButton)
         form.add(linksRow, GridBagConstraints().apply {
-            gridx = 1; gridy = 3; fill = GridBagConstraints.HORIZONTAL
+            gridx = 1; gridy = 4; fill = GridBagConstraints.HORIZONTAL
             insets = rowInsets; anchor = GridBagConstraints.WEST
         })
-        row(4, "Grid", gridCombo)
-        customUrlLabel = row(5, "Custom URI", customUrlField)
+        row(5, "Grid", gridCombo)
+        customUrlLabel = row(6, "Custom URI", customUrlField)
         // Mirror cycle 74 — start-location control: Last / Home / Custom
         // region or SLurl, placed inside the collapsible Advanced options
         // panel so first-run sign-in stays focused on essential controls.
@@ -719,11 +756,11 @@ class LoginWindow(
             "Show or hide start location, text mode, and profile options"
         advancedToggleButton.addActionListener { setAdvancedExpanded(!advancedExpanded) }
         form.add(advancedToggleButton, GridBagConstraints().apply {
-            gridx = 0; gridy = 6; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
+            gridx = 0; gridy = 7; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
             insets = rowInsets; anchor = GridBagConstraints.WEST
         })
         form.add(advancedPanel, GridBagConstraints().apply {
-            gridx = 0; gridy = 7; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
+            gridx = 0; gridy = 8; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
             anchor = GridBagConstraints.WEST
         })
         // Mirror cycle 110 (TPV): the Terms of Service block — link +
@@ -749,14 +786,14 @@ class LoginWindow(
             "Agree to the Terms of Service",
         )
         form.add(tosPanel, GridBagConstraints().apply {
-            gridx = 0; gridy = 8; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
+            gridx = 0; gridy = 9; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
             insets = rowInsets; anchor = GridBagConstraints.WEST
         })
         val disclosureLabel = JLabel(
             "<html><body style='width: 340px'>${TpvCompliance.NOT_AFFILIATED_DISCLOSURE}</body></html>",
         )
         form.add(disclosureLabel, GridBagConstraints().apply {
-            gridx = 0; gridy = 9; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
+            gridx = 0; gridy = 10; gridwidth = 2; fill = GridBagConstraints.HORIZONTAL
             insets = rowInsets; anchor = GridBagConstraints.WEST
         })
         loginButton.addActionListener { startLogin() }
@@ -1066,6 +1103,14 @@ class LoginWindow(
         frame.setLocationRelativeTo(null)
         frame.isVisible = true
         AppLog.info("login window open")
+        if (autoLogin && preselectProfile != null && config.tosAccepted(currentGrid().key)) {
+            val prefilled = passwordField.password
+            val hasPassword = prefilled.isNotEmpty()
+            prefilled.fill('\u0000')
+            if (hasPassword) {
+                SwingUtilities.invokeLater { startLogin() }
+            }
+        }
         // Mirror cycle 358: the CRT scanline overlay mounts Pip-Boy-only
         // (Android LoginScreen.kt:1085–1086; the cycle-353 one-rule
         // reconciliation — PIP_BOY && crtEffectsEnabled). The panel is
@@ -1149,6 +1194,8 @@ class LoginWindow(
         forgotPasswordButton.isEnabled = !busy
         usernameField.isEnabled = !busy
         passwordField.isEnabled = !busy
+        togglePasswordButton.isEnabled = !busy
+        rememberPasswordBox.isEnabled = !busy && credentialStore.isAvailable
         // O3: profile controls are form controls — disabled while a
         // login is in flight, like the rest of the form; REMOVE keeps
         // its selection rule when re-enabled.
@@ -1257,7 +1304,11 @@ class LoginWindow(
     private fun applySelectedProfileBody() {
         val profile = selectedProfile()
         removeProfileButton.isEnabled = profile != null
-        if (profile == null) return
+        if (profile == null) {
+            passwordField.text = ""
+            rememberPasswordBox.isSelected = false
+            return
+        }
         // Clear any password typed for the previous account when switching saved profiles.
         passwordField.text = ""
         usernameField.text = profile.name
@@ -1279,6 +1330,38 @@ class LoginWindow(
         updateLinksRow()
         refreshTosRow()
         refreshLoginButton()
+        loadRememberedPasswordFor(profile.gridKey, profile.name)
+    }
+
+    private fun loadRememberedPasswordFor(gridKey: String, residentName: String): Boolean {
+        if (!credentialStore.isAvailable || gridKey.isBlank() || residentName.isBlank()) {
+            passwordField.text = ""
+            rememberPasswordBox.isSelected = false
+            return false
+        }
+        return when (val result = credentialStore.load(gridKey, residentName)) {
+            is PcCredentialStore.LoadResult.Found -> {
+                try {
+                    passwordField.text = String(result.password)
+                } finally {
+                    result.password.fill('\u0000')
+                }
+                rememberPasswordBox.isSelected = true
+                true
+            }
+            PcCredentialStore.LoadResult.Missing -> {
+                passwordField.text = ""
+                rememberPasswordBox.isSelected = false
+                false
+            }
+            PcCredentialStore.LoadResult.Corrupted -> {
+                passwordField.text = ""
+                rememberPasswordBox.isSelected = false
+                statusLabel.text = "Saved password could not be decrypted and was cleared. Please re-enter your password."
+                loginLiveRegion.announceCurrent(assertive = true)
+                false
+            }
+        }
     }
 
     /** Mirror cycle 345 (a60b1d1c login remainder — Android's chip
@@ -1350,6 +1433,13 @@ class LoginWindow(
             loginProfiles = removeLoginProfile(config.loginProfiles, profile.name, profile.gridKey),
         )
         config.save()
+        credentialStore.delete(profile.gridKey, profile.name)
+        if (currentGrid().key.equals(profile.gridKey, ignoreCase = true) &&
+            usernameField.text.trim().equals(profile.name, ignoreCase = true)
+        ) {
+            passwordField.text = ""
+            rememberPasswordBox.isSelected = false
+        }
         refreshProfileCombo()
         statusLabel.text = "Removed profile ${profile.label}."
         loginLiveRegion.announceCurrent(assertive = false)
@@ -1485,9 +1575,9 @@ class LoginWindow(
     private fun startLogin() {
         val username = usernameField.text.trim()
         val passwordChars = passwordField.password
-        val password = String(passwordChars)
-        passwordChars.fill('\u0000')
-        if (username.isEmpty() || password.isEmpty()) {
+        val rememberPassword = rememberPasswordBox.isSelected && credentialStore.isAvailable
+        if (username.isEmpty() || passwordChars.isEmpty()) {
+            passwordChars.fill('\u0000')
             statusLabel.text = "Enter your avatar name and password."
             // Mirror cycle 90 (PR #12): validation feedback is a polite
             // live-region announcement (SC 4.1.3 / 3.3.1).
@@ -1501,6 +1591,7 @@ class LoginWindow(
         // ViewerHost enforces the same rule); without it the login
         // does not start.
         if (!config.tosAccepted(grid.key)) {
+            passwordChars.fill('\u0000')
             val guidance = loginTosGuidanceLine(grid)
             lastTosGuidanceText = guidance
             statusLabel.text = guidance
@@ -1518,6 +1609,7 @@ class LoginWindow(
             customStartField.text,
         )
         if (start == null) {
+            passwordChars.fill('\u0000')
             setAdvancedExpanded(true)
             updateConditionalFields()
             statusLabel.text = "Enter a valid region name, Region/x/y/z, or SLurl."
@@ -1531,87 +1623,91 @@ class LoginWindow(
         // the password is never logged, here or anywhere.
         AppLog.info("login submitted (grid=${grid.key}, user=$username)")
         appScope.launch {
-            val storedMfaHash = PcMfaTokenStore.loadToken(grid.key, grid.loginUrl, username)
-            var mfaToken = ""
-            var attempts = 0
-            while (true) {
-                attempts++
-                val req = LoginRequest(
-                    grid = grid,
-                    username = username,
-                    password = password,
-                    start = start,
-                    mfaToken = mfaToken,
-                    mfaHash = if (mfaToken.isEmpty()) PcLoginMfa.normalizeMfaHash(storedMfaHash).orEmpty() else "",
-                    deviceId = config.deviceId,
-                    platformVersion = platformVersion(),
-                    // Mirror cycle 110 (TPV): the wire half is base-blocked —
-                    // base buildParams still sends version "2.0.0" and
-                    // agree_to_tos / read_critical = true. Once base exposes
-                    // the fields this request gains:
-                    //   viewerVersion = TpvCompliance.loginViewerVersion(),
-                    //   tosAccepted = true, // gated above — genuine acceptance
-                    //   criticalRead = criticalMessageSeenGridKey == grid.key,
-                )
-                try {
-                    val result = LoginClient.login(http, req)
-                    AppLog.info("login response: success (${result.fullName})")
-                    onLoggedIn(grid, username, result)
-                    return@launch
-                } catch (e: LoginFailure) {
-                    AppLog.info("login response: failure (${e.message})")
-                    // Mirror cycle 110 (TPV): a critical-message refusal has
-                    // now actually displayed the grid's message to the user
-                    // (the status line shows it), so the next attempt for
-                    // this grid may honestly assert read_critical once base
-                    // exposes the field.
-                    if (e.code == "critical_message") criticalMessageSeenGridKey = grid.key
-                    val rejectedMfa = PcLoginMfa.isRejectedMfaCode(e.code, e.reason, mfaToken)
-                    if ((e.mfaRequired || rejectedMfa) && attempts <= 3) {
-                        val promptMessage = if (rejectedMfa && mfaToken.isNotEmpty()) {
-                            "Multi-factor code was rejected. Enter a fresh code:\n${e.message}"
-                        } else {
-                            e.message
-                        }
-                        val token = promptForMfa(promptMessage)
-                        if (token == null) {
+            try {
+                val storedMfaHash = PcMfaTokenStore.loadToken(grid.key, grid.loginUrl, username)
+                var mfaToken = ""
+                var attempts = 0
+                while (true) {
+                    attempts++
+                    val req = LoginRequest(
+                        grid = grid,
+                        username = username,
+                        password = String(passwordChars),
+                        start = start,
+                        mfaToken = mfaToken,
+                        mfaHash = if (mfaToken.isEmpty()) PcLoginMfa.normalizeMfaHash(storedMfaHash).orEmpty() else "",
+                        deviceId = config.deviceId,
+                        platformVersion = platformVersion(),
+                        // Mirror cycle 110 (TPV): the wire half is base-blocked —
+                        // base buildParams still sends version "2.0.0" and
+                        // agree_to_tos / read_critical = true. Once base exposes
+                        // the fields this request gains:
+                        //   viewerVersion = TpvCompliance.loginViewerVersion(),
+                        //   tosAccepted = true, // gated above — genuine acceptance
+                        //   criticalRead = criticalMessageSeenGridKey == grid.key,
+                    )
+                    try {
+                        val result = LoginClient.login(http, req)
+                        AppLog.info("login response: success (${result.fullName})")
+                        onLoggedIn(grid, username, passwordChars, rememberPassword, result)
+                        return@launch
+                    } catch (e: LoginFailure) {
+                        AppLog.info("login response: failure (${e.message})")
+                        // Mirror cycle 110 (TPV): a critical-message refusal has
+                        // now actually displayed the grid's message to the user
+                        // (the status line shows it), so the next attempt for
+                        // this grid may honestly assert read_critical once base
+                        // exposes the field.
+                        if (e.code == "critical_message") criticalMessageSeenGridKey = grid.key
+                        val rejectedMfa = PcLoginMfa.isRejectedMfaCode(e.code, e.reason, mfaToken)
+                        if ((e.mfaRequired || rejectedMfa) && attempts <= 3) {
+                            val promptMessage = if (rejectedMfa && mfaToken.isNotEmpty()) {
+                                "Multi-factor code was rejected. Enter a fresh code:\n${e.message}"
+                            } else {
+                                e.message
+                            }
+                            val token = promptForMfa(promptMessage)
+                            if (token == null) {
+                                SwingUtilities.invokeLater {
+                                    setBusy(false, "Login cancelled.")
+                                    loginLiveRegion.announceCurrent(assertive = false)
+                                }
+                                return@launch
+                            }
+                            mfaToken = token
                             SwingUtilities.invokeLater {
-                                setBusy(false, "Login cancelled.")
+                                statusLabel.text = "Sending the multi-factor code…"
+                                // Mirror cycle 90 (PR #12): MFA progress is a
+                                // polite announcement; the modal MFA dialog
+                                // itself takes focus by construction.
                                 loginLiveRegion.announceCurrent(assertive = false)
                             }
-                            return@launch
+                            continue
                         }
-                        mfaToken = token
                         SwingUtilities.invokeLater {
-                            statusLabel.text = "Sending the multi-factor code…"
-                            // Mirror cycle 90 (PR #12): MFA progress is a
-                            // polite announcement; the modal MFA dialog
-                            // itself takes focus by construction.
-                            loginLiveRegion.announceCurrent(assertive = false)
+                            setBusy(false, e.message)
+                            // Mirror cycle 90 (PR #12): a failed login is an
+                            // assertive alert — it blocks progress (SC 4.1.3).
+                            loginLiveRegion.announceCurrent(assertive = true)
                         }
-                        continue
+                        return@launch
+                    } catch (e: Exception) {
+                        AppLog.error("login attempt failed with an unexpected exception", e)
+                        // Bug reporting (mirror cycle 64): a login attempt
+                        // that fails outside the LoginFailure path must
+                        // leave evidence — the Nov 28 silent login crash
+                        // is exactly this shape. The report is redacted
+                        // (no password, no session key) and queued.
+                        BugReports.captureError("Login failed with an unexpected exception", e)
+                        SwingUtilities.invokeLater {
+                            setBusy(false, "Login failed: ${e.message ?: e.javaClass.simpleName}")
+                            loginLiveRegion.announceCurrent(assertive = true)
+                        }
+                        return@launch
                     }
-                    SwingUtilities.invokeLater {
-                        setBusy(false, e.message)
-                        // Mirror cycle 90 (PR #12): a failed login is an
-                        // assertive alert — it blocks progress (SC 4.1.3).
-                        loginLiveRegion.announceCurrent(assertive = true)
-                    }
-                    return@launch
-                } catch (e: Exception) {
-                    AppLog.error("login attempt failed with an unexpected exception", e)
-                    // Bug reporting (mirror cycle 64): a login attempt
-                    // that fails outside the LoginFailure path must
-                    // leave evidence — the Nov 28 silent login crash
-                    // is exactly this shape. The report is redacted
-                    // (no password, no session key) and queued.
-                    BugReports.captureError("Login failed with an unexpected exception", e)
-                    SwingUtilities.invokeLater {
-                        setBusy(false, "Login failed: ${e.message ?: e.javaClass.simpleName}")
-                        loginLiveRegion.announceCurrent(assertive = true)
-                    }
-                    return@launch
                 }
+            } finally {
+                passwordChars.fill('\u0000')
             }
         }
     }
@@ -1630,7 +1726,13 @@ class LoginWindow(
         return answer[0]
     }
 
-    private fun onLoggedIn(grid: Grid, username: String, result: LoginResult) {
+    private fun onLoggedIn(
+        grid: Grid,
+        username: String,
+        passwordChars: CharArray,
+        rememberPassword: Boolean,
+        result: LoginResult,
+    ) {
         config = config.copy(
             gridKey = grid.key,
             customUrl = if (grid.key == "custom") grid.loginUrl else config.customUrl,
@@ -1645,14 +1747,6 @@ class LoginWindow(
                 AppLog.info("mfa token store: failed to persist scoped MFA bypass token (grid=${grid.key})")
             }
         }
-        // Mirror cycle 341 (SavedAccountProfiles, a60b1d1c — Android
-        // ViewerHost upserts the logged-in account when remember is
-        // on): record this account in the saved profiles with
-        // lastLoginMs = now, so the next login form lists it
-        // most-recent-first. The bridge has no remember toggle — it
-        // always persists the last-used name + grid — so every
-        // successful login records the profile. No password is stored
-        // with it (O3 §6); the next login still asks for one.
         config = config.copy(
             loginProfiles = upsertLoginProfile(
                 config.loginProfiles,
@@ -1666,6 +1760,13 @@ class LoginWindow(
             ),
         )
         config.save()
+        if (credentialStore.isAvailable) {
+            if (rememberPassword) {
+                credentialStore.save(grid.key, username, passwordChars)
+            } else {
+                credentialStore.delete(grid.key, username)
+            }
+        }
         // Bug reporting (mirror cycle 64): the session context for
         // reports from here on (grid + avatar; the region joins it
         // when the session window learns it), and a flush — a crashed
@@ -1675,6 +1776,9 @@ class LoginWindow(
         SwingUtilities.invokeLater {
             // Clear the password only once login has succeeded.
             passwordField.text = ""
+            togglePasswordButton.isSelected = false
+            togglePasswordButton.text = "Show"
+            passwordField.echoChar = defaultPasswordEchoChar
             // M5.1 hardening: build and show the session window FIRST and
             // dispose the login window only once the session window is
             // really up. Before this, the login window was disposed first
@@ -3133,6 +3237,7 @@ class SessionWindow(
                     account.copy(
                         loginProfiles = removeLoginProfile(account.loginProfiles, profile.name, profile.gridKey),
                     ).save()
+                    PcCredentialStore.shared.delete(profile.gridKey, profile.name)
                 },
                 onEditAutoReply = { PcPresenceDialog(frame, presenceHost).isVisible = true },
             ).isVisible = true
@@ -5320,7 +5425,7 @@ class SessionWindow(
      * passes the profile to preselect there — the user still types
      * the password, the bridge stores none).
      */
-    private fun logoutToLogin(preselect: PcLoginProfile? = null) {
+    private fun logoutToLogin(preselect: PcLoginProfile? = null, autoLogin: Boolean = false) {
         logoutButton.isEnabled = false
         sayButton.isEnabled = false
         chatRangeCombo.isEnabled = false
@@ -5330,18 +5435,20 @@ class SessionWindow(
             runCatching { session.logout() }
             SwingUtilities.invokeLater {
                 frame.dispose()
-                LoginWindow(preselectProfile = preselect).show()
+                LoginWindow(preselectProfile = preselect, autoLogin = autoLogin).show()
             }
         }
     }
 
     /**
-     * Alt-switcher Switch (mirror cycle 343): log out to the login
-     * form with [profile] preselected. The login itself still asks
-     * for the password — the bridge stores none (O3 §6).
+     * Alt-switcher Switch: log out to the login form with [profile]
+     * preselected, and auto-sign in when a remembered DPAPI credential
+     * exists and the target grid's Terms of Service are accepted.
      */
     private fun switchToSavedAccount(profile: PcLoginProfile) {
-        logoutToLogin(profile)
+        val canAutoLogin = PcCredentialStore.shared.hasCredential(profile.gridKey, profile.name) &&
+            AppConfig.load().tosAccepted(profile.gridKey)
+        logoutToLogin(profile, autoLogin = canAutoLogin)
     }
 
     private fun soundStatusText(): String {
