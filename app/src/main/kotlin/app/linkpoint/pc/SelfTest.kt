@@ -3102,70 +3102,8 @@ object SelfTest {
             fetcher.request(soundId)
             check("sound fetcher readies a sound through the stub cap", waitUntil(3000) { fetcher.isReady(soundId) })
 
-            // The app backend over a fake line (throttled like a real line) and a fixed-clip decoder.
-            class FakeLine : PcmLine {
-                private val out = java.io.ByteArrayOutputStream()
-                @Volatile var closed = false
-                override fun write(bytes: ByteArray, off: Int, len: Int): Int {
-                    Thread.sleep(5)
-                    synchronized(out) { out.write(bytes, off, len) }
-                    return len
-                }
-                override fun drain() {}
-                override fun stop() {}
-                override fun close() { closed = true }
-                fun size(): Int = synchronized(out) { out.size() }
-                fun firstFrame(): Pair<Int, Int> {
-                    val b = synchronized(out) { out.toByteArray() }
-                    return ((b[0].toInt() and 0xFF) or (b[1].toInt() shl 8)) to ((b[2].toInt() and 0xFF) or (b[3].toInt() shl 8))
-                }
-            }
-            val fakeLines = java.util.concurrent.CopyOnWriteArrayList<FakeLine>()
-            val backend = JavaSoundBackend(
-                fetcher,
-                decoder = VorbisDecoder { DecodedPcm(8000, ShortArray(800) { 1000 }) },
-                lineFactory = LineFactory { _, _ -> FakeLine().also { fakeLines += it } },
-            )
-            val finished = java.util.concurrent.CountDownLatch(1)
-            backend.onFinished = { finished.countDown() }
-            backend.play(1, soundId, false, 0.5f, 0.5f)
-            val oneShotDone = waitUntil(3000) { fakeLines.isNotEmpty() && fakeLines[0].size() > 0 } &&
-                finished.await(3, java.util.concurrent.TimeUnit.SECONDS)
-            check("backend plays a one-shot to the line and reports it finished", oneShotDone)
-            check(
-                "backend applied the channel gains to the samples",
-                fakeLines.isNotEmpty() && fakeLines[0].firstFrame() == (500 to 500),
-                if (fakeLines.isEmpty()) "no line" else "${fakeLines[0].firstFrame()}",
-            )
-
-            // REGRESSION (6.0.4): the REAL JorbisDecoder on a REAL Ogg
-            // Vorbis file. Before 6.0.4 every check above used a fake
-            // decoder, so the feed() bug — oy.buffer() returns an int
-            // offset into oy.data, not a byte array, and the old code
-            // passed that Int to System.arraycopy — shipped and killed
-            // ALL in-world sound on Joe's PC (2026-12-01 log: every
-            // channel ArrayStoreException). Fixture: a 0.1 s 440 Hz
-            // mono sine at 22050 Hz, libvorbis quality 0, base64.
-            val realOgg = java.util.Base64.getDecoder().decode(REAL_OGG_TONE_B64)
-            val realPcm = try {
-                JorbisDecoder().decode(realOgg)
-            } catch (t: Throwable) {
-                null
-            }
-            check(
-                "real JorbisDecoder decodes a real Ogg Vorbis file (6.0.4 regression)",
-                realPcm != null && realPcm.sampleRate == 22050 && realPcm.frames > 1000,
-                if (realPcm == null) "decode threw" else "rate=${realPcm.sampleRate} frames=${realPcm.frames}",
-            )
-            check(
-                "real decode is not silent",
-                realPcm != null && realPcm.samples.maxOf { kotlin.math.abs(it.toInt()) } > 1000,
-            )
-            backend.play(2, soundId, true, 1f, 1f)
-            val loopAlive = waitUntil(3000) { backend.activeCount == 1 } && run { Thread.sleep(250); backend.activeCount == 1 }
-            check("looped channel keeps playing", loopAlive)
-            backend.stop(2)
-            check("stop ends the looped channel", waitUntil(2000) { backend.activeCount == 0 && fakeLines.last().closed })
+            // The app OpenAL Soft + stb_vorbis backend checks (extracted to keep SelfTest.run() under the 64 KiB limit).
+            runOpenAlAudioChecks(fetcher, soundId)
 
             // The core's own mixer end to end: a trigger at the listener's position plays centred at its gain.
             class RecBackend : app.linkpoint.core.audio.SoundBackend {
@@ -8665,10 +8603,11 @@ object SelfTest {
                 ),
             )
             checkFamily(
-                "sound decode (jorbis)",
+                "spatial audio (lwjgl openal + stb)",
                 listOf(
-                    "com.jcraft.jorbis.JOrbisException",
-                    "com.jcraft.jogg.Page",
+                    "org.lwjgl.openal.AL10",
+                    "org.lwjgl.openal.ALC10",
+                    "org.lwjgl.stb.STBVorbis",
                 ),
             )
         }
@@ -10527,10 +10466,127 @@ object SelfTest {
         check("u63: the .resw catalogue position is winui/Strings/<lang>/Resources.resw, generated never hand-edited",
             RESW_DIR == "winui/Strings" && RESW_FILE_NAME == "Resources.resw" &&
                 RESW_GENERATOR == "winui/generate_resw.py")
-        check("u63: the honest line is verbatim — the bridge window stays in English",
+        check("u63: the language settings line reflects live desktop + WinUI localization (no English-only disclaimer)",
             LANGUAGE_HONEST_LINE ==
-                "Sets the interface language for the core and the future WinUI shell. " +
-                "This bridge window stays in English — its own labels are not retranslated yet.")
+                "Sets the interface language for this desktop app, the core, and the WinUI shell. " +
+                "Visible labels update immediately when you click Apply." &&
+                !LANGUAGE_HONEST_LINE.contains("stays in English"))
+
+        // Unified localization catalog + PcStrings resolver + Swing coverage guardrail.
+        run {
+            val savedLang = PcStrings.currentLanguage
+            try {
+                // Bundle parity: 759 shell entries (738 strings + 16 plural variants + 5 Windows-shell) per locale.
+                check("i18n: PcShellStringsBundle has 759 entries for en, fr, and ja",
+                    PcShellStringsBundle.ENTRY_COUNT == 759 &&
+                        PcShellStringsBundle.EN.size == 759 &&
+                        PcShellStringsBundle.FR.size == 759 &&
+                        PcShellStringsBundle.JA.size == 759 &&
+                        PcShellStringsBundle.EN.keys == PcShellStringsBundle.FR.keys &&
+                        PcShellStringsBundle.EN.keys == PcShellStringsBundle.JA.keys)
+
+                // U-63 dotted base key resolution + {name} named placeholder substitution.
+                check("i18n: PcStrings.base resolves U-63 dotted keys in en/fr/ja with {name} substitution",
+                    PcStrings.base("friends.is_online", mapOf("name" to "Ada"), language = "en") == "Ada is online." &&
+                        PcStrings.base("friends.is_online", mapOf("name" to "Ada"), language = "fr") == "Ada est en ligne." &&
+                        PcStrings.base("friends.is_online", mapOf("name" to "Ada"), language = "ja").contains("Ada"))
+
+                // App-shell snake_case key resolution + {0} positional placeholder substitution.
+                check("i18n: PcStrings.shell resolves app-shell keys in en/fr/ja with {0} substitution",
+                    PcStrings.shell("chat_message_hint", "Ada", language = "en") == "Message Ada" &&
+                        PcStrings.shell("chat_message_hint", "Ada", language = "fr") == "Message à Ada" &&
+                        PcStrings.shell("chat_message_hint", "Ada", language = "ja") == "Ada にメッセージ")
+
+                // Plurals: CLDR rules for en (1 vs 2), fr (0/1 vs 2), ja (always other).
+                check("i18n: PcStrings.plural applies CLDR rules across en/fr/ja",
+                    PcStrings.plural("world_gesture_step_count", 1, language = "en") == "1 step" &&
+                        PcStrings.plural("world_gesture_step_count", 3, language = "en") == "3 steps" &&
+                        PcStrings.plural("world_gesture_step_count", 0, language = "fr") == "0 étape" &&
+                        PcStrings.plural("world_gesture_step_count", 2, language = "fr") == "2 étapes" &&
+                        PcStrings.plural("world_gesture_step_count", 1, language = "ja") == "1 ステップ")
+
+                // English fallback for unsupported locale and missing key.
+                check("i18n: PcStrings falls back per-key to English for unknown locales and missing keys",
+                    PcStrings.shell("tab_chat", language = "de") == "Chat" &&
+                        PcStrings.shell("nonexistent_test_key", language = "fr", fallbackEn = "Fallback Label") == "Fallback Label" &&
+                        PcStrings.desktop("Untranslated Desktop Control", language = "ja") == "Untranslated Desktop Control")
+
+                // Live language switch + listener notification.
+                var listenerSaw: String? = null
+                val listener: (String) -> Unit = { listenerSaw = it }
+                PcStrings.addLanguageListener(listener)
+                try {
+                    PcStrings.setLanguage("en", systemLang = "en-US")
+                    val switched = PcStrings.setLanguage("fr-CA", systemLang = "en-US")
+                    check("i18n: PcStrings.setLanguage resolves locale and notifies listeners",
+                        switched == "fr" && PcStrings.currentLanguage == "fr" && listenerSaw == "fr" &&
+                            PcStrings.desktop("Apply language settings") == "Appliquer les paramètres de langue")
+                    PcStrings.setLanguage("ja-JP", systemLang = "en-US")
+                    check("i18n: PcStrings switches live to ja",
+                        PcStrings.currentLanguage == "ja" &&
+                            PcStrings.desktop("Apply language settings") == "言語設定を適用")
+                } finally {
+                    PcStrings.removeLanguageListener(listener)
+                }
+
+                // Swing localization coverage scanner (>= 95% threshold when source tree is present).
+                val exemptTokens = setOf(
+                    "L$", "FPS", "HUD", "GLES", "PBR", "UUID", "SLURL", "MCP", "AO", "RLVa",
+                    "EEP", "BOM", "LSL", "LOD", "VRAM", "RGB", "XYZ", "X", "Y", "Z", "W",
+                    "2D", "3D", "360°", "UI", "IM", "ID", "IP", "URL", "HTTP", "HTTPS",
+                    "UDP", "TCP", "DNS", "API", "JSON", "GLSL", "GLB", "DAE", "PNG", "JPEG",
+                    "J2K", "WAV", "OGG", "BVH", "ANIM", "COLLADA", "glTF", "MFA", "TOTP",
+                    "1x", "2x", "4x", "MS", "KB", "MB", "GB", "Hz", "dB", "m", "km", "s",
+                    "A", "B", "C", "D", "L1", "L2", "R1", "R2", "LB", "RB", "LT", "RT",
+                    "D-Pad", "L3", "R3", "Start", "Select", "Linkpoint", "OpenGL", "WebRTC",
+                    "SL", "OK", "UTC", "FOV", "DOF", "HDR", "HSV",
+                )
+                val exemptUnits = setOf("m", "s", "ms", "px", "dp", "KB", "MB", "GB", "FPS", "Hz", "dB", "x", "X", "Y", "Z", "L", "deg")
+                val interpRe = Regex("""\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*""")
+                val wordRe = Regex("[A-Za-z]+")
+                fun isNonExempt(raw: String): Boolean {
+                    val hasInterp = interpRe.containsMatchIn(raw)
+                    val trimmed = interpRe.replace(raw, " ").trim()
+                    if (trimmed.isEmpty() || trimmed in exemptTokens) return false
+                    val words = wordRe.findAll(trimmed).map { it.value }.toList()
+                    if (words.isEmpty()) return false
+                    if (hasInterp && words.all { it in exemptUnits }) return false
+                    return true
+                }
+                check("i18n: coverage exemptions keep L$, FPS, HUD, UUID, RLVa exempt",
+                    !isNonExempt("L$") && !isNonExempt("FPS") && !isNonExempt("HUD") &&
+                        !isNonExempt("UUID") && !isNonExempt("RLVa") && isNonExempt("Log in"))
+
+                val candidates = listOf(
+                    java.io.File("app/src/main/kotlin/app/linkpoint/pc"),
+                    java.io.File("linkpoint-pc/app/src/main/kotlin/app/linkpoint/pc"),
+                )
+                val srcDir = candidates.firstOrNull { it.isDirectory }
+                if (srcDir != null) {
+                    val locRe = Regex("""\b(?:PcStrings\.(?:base|shell|plural|desktop|desktopFmt|resolve)|StringsTable\.text)\s*\(""")
+                    val litRe = Regex("""(?:\b(?:JLabel|JButton|JCheckBox|JRadioButton|JToggleButton|JMenu|JMenuItem|JCheckBoxMenuItem|JRadioButtonMenuItem|TitledBorder|createTitledBorder|addTab|setTitle|setText|setToolTipText)\s*\(\s*"((?:\\.|[^"\\])*)"|\btoolTipText\s*=\s*"((?:\\.|[^"\\])*)")""")
+                    var localized = 0
+                    var hardcoded = 0
+                    srcDir.walkTopDown().filter { it.isFile && it.extension == "kt" }.forEach { f ->
+                        if (f.name in setOf("SelfTest.kt", "PcStrings.kt", "PcShellStringsBundle.kt", "PcDesktopStrings.kt")) return@forEach
+                        val txt = f.readText()
+                        if (!txt.contains("javax.swing")) return@forEach
+                        val noLineComments = txt.lines().filterNot { it.trimStart().startsWith("//") || it.trimStart().startsWith("*") }.joinToString("\n")
+                        localized += locRe.findAll(noLineComments).count()
+                        litRe.findAll(noLineComments).forEach { m ->
+                            val lit = m.groupValues[1].ifEmpty { m.groupValues[2] }
+                            if (isNonExempt(lit)) hardcoded++
+                        }
+                    }
+                    val total = localized + hardcoded
+                    val ratio = if (total > 0) localized.toDouble() / total.toDouble() else 0.0
+                    check("i18n: Swing UI localization coverage is >= 95% (got ${(ratio * 100).toInt()}%, $localized/$total)",
+                        total > 0 && ratio >= 0.95)
+                }
+            } finally {
+                PcStrings.setLanguage(savedLang)
+            }
+        }
         // Mirror cycle 27 (WinUI 3 LANGUAGE section spec): the re-POST
         // decision, the purge line, and the status grid line (T10–T12).
         check("u63: a public-only flip needs the shell re-POST (D-U63-C4) — the core alone would not POST",
@@ -10593,6 +10649,7 @@ object SelfTest {
         runPrimMeshCacheChecks()
         runTeleportNavigationChecks()
         runSettingsTabScrollChecks()
+        runAppConfigAsyncCacheChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -10729,6 +10786,63 @@ object SelfTest {
         )
         check("xml453: AccessibilityRemap serialisation escapes via PcXmlSupport",
             remapXml.contains("<key>a&lt;&amp;&gt;b</key>") && !remapXml.contains("<key>a<"))
+
+        fun staxRejected(xml: String): Boolean = try {
+            PcXmlSupport.withSafeXmlStreamReader(xml.toByteArray(Charsets.UTF_8)) { r ->
+                while (r.hasNext()) r.next()
+            }
+            false
+        } catch (_: org.xml.sax.SAXParseException) { true }
+        check("xml453: StAX reader rejects XXE, bare DOCTYPE, and billion laughs with SAXParseException",
+            staxRejected(xxeCollada) && staxRejected("<!DOCTYPE root><root/>") && staxRejected(billionLaughs))
+        check("xml453: StAX reader streams plain XML and predefined entities", run {
+            var itemText = ""
+            PcXmlSupport.withSafeXmlStreamReader(
+                "<root><item>a &amp; b &lt;tag&gt;</item></root>".toByteArray(Charsets.UTF_8),
+            ) { r ->
+                while (r.hasNext()) {
+                    if (r.next() == javax.xml.stream.XMLStreamConstants.START_ELEMENT && r.localName == "item") {
+                        val sb = StringBuilder()
+                        while (r.hasNext()) {
+                            val ev = r.next()
+                            if (ev == javax.xml.stream.XMLStreamConstants.END_ELEMENT) break
+                            if (ev == javax.xml.stream.XMLStreamConstants.CHARACTERS) sb.append(r.text)
+                        }
+                        itemText = sb.toString()
+                    }
+                }
+            }
+            itemText == "a & b <tag>"
+        })
+        val scannedFloats = PcColladaGeometryParser.parseFloatList(" -1.5\t2.25\n3e-2 +4.0 bad 0.000125 ")
+        val scannedInts = PcColladaGeometryParser.parseIntList(" 0 -1\t42\n+7 bad 999999999999 2147483647 -2147483648 ")
+        check("xml453: primitive numeric scanners parse floats/ints without regex or boxing",
+            scannedFloats.size == 5 &&
+                abs(scannedFloats[0] - (-1.5f)) < 1e-6f &&
+                abs(scannedFloats[2] - 0.03f) < 1e-6f &&
+                abs(scannedFloats[4] - 0.000125f) < 1e-7f &&
+                scannedInts.contentEquals(intArrayOf(0, -1, 42, 7, Int.MAX_VALUE, Int.MIN_VALUE)))
+        check("xml453: lazy gltfJson formats valid pretty-printed glTF 2.0 JSON on demand",
+            quadConv.gltfJson.contains("\n") && quadConv.gltfJson.contains("\"version\": \"2.0\""))
+        val lateAssetDae = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+              <library_geometries><geometry id="tri" name="Triangle"><mesh>
+                <source id="pos">
+                  <float_array id="pos-arr" count="9">0 0 0 100 0 0 0 200 100</float_array>
+                  <technique_common><accessor source="#pos-arr" count="3" stride="3"/></technique_common>
+                </source>
+                <vertices id="verts"><input semantic="POSITION" source="#pos"/></vertices>
+                <triangles count="1"><input semantic="VERTEX" source="#verts" offset="0"/><p>0 1 2</p></triangles>
+              </mesh></geometry></library_geometries>
+              <asset><unit meter="0.01"/><up_axis>Z_UP</up_axis></asset>
+            </COLLADA>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val lateConv = PcColladaToGltfConverter.convert(lateAssetDae, "late.dae")
+        val latePos = lateConv.parsedModel.submeshes[0].positions
+        check("xml453: streaming Collada applies unit scale and Z_UP even when <asset> follows geometry",
+            lateConv.convertedToYUp && lateConv.appliedUnitScale &&
+                abs(latePos[6] - 0f) < 1e-4f && abs(latePos[7] - 1f) < 1e-4f && abs(latePos[8] - (-2f)) < 1e-4f)
     }
 
     /** The U-51 checks (mirror cycle 50) — the Asset Blacklist manager
@@ -22888,6 +23002,252 @@ object SelfTest {
         o1("all 13 layout vectors ran", o1Run == 13)
     }
 
+    private fun runOpenAlAudioChecks(fetcher: SoundFetcher, soundId: Uuid) {
+        // 1. Real native StbVorbisDecoder on REAL_OGG_TONE_B64 (0.1 s 440 Hz mono sine at 22050 Hz).
+        val realOgg = java.util.Base64.getDecoder().decode(REAL_OGG_TONE_B64)
+        val realPcm = try {
+            StbVorbisDecoder().decode(realOgg)
+        } catch (t: Throwable) {
+            null
+        }
+        check(
+            "real StbVorbisDecoder decodes a real Ogg Vorbis file (6.0.4 regression)",
+            realPcm != null && realPcm.sampleRate == 22050 && realPcm.frames > 1000,
+            if (realPcm == null) "decode threw" else "rate=${realPcm.sampleRate} frames=${realPcm.frames}",
+        )
+        check(
+            "real StbVorbisDecoder decode is not silent",
+            realPcm != null && realPcm.samples.maxOf { kotlin.math.abs(it.toInt()) } > 1000,
+        )
+
+        // 2. Pure stereo gain/pan mapping and device name resolution.
+        val center = stereoGainsToAl(0.5f, 0.5f)
+        val hardLeft = stereoGainsToAl(0.8f, 0f)
+        val hardRight = stereoGainsToAl(0f, 0.7f)
+        check(
+            "openal gain/pan maps centre, hard left, and hard right accurately",
+            abs(center.gain - 0.5f) < 1e-4f && abs(center.pan) < 1e-4f && abs(center.posZ + 1f) < 1e-4f &&
+                abs(hardLeft.gain - 0.8f) < 1e-4f && abs(hardLeft.pan + 1f) < 1e-4f && abs(hardLeft.posZ) < 1e-4f &&
+                abs(hardRight.gain - 0.7f) < 1e-4f && abs(hardRight.pan - 1f) < 1e-4f && abs(hardRight.posZ) < 1e-4f,
+        )
+
+        val devices = listOf("OpenAL Soft on Speakers (Realtek)", "OpenAL Soft on Headphones (USB)")
+        check(
+            "openal device resolution maps exact, OpenAL Soft prefix, and fallback to default",
+            resolveOpenAlDeviceName(null, devices) == DeviceResolution(null, false) &&
+                resolveOpenAlDeviceName("OpenAL Soft on Speakers (Realtek)", devices) == DeviceResolution("OpenAL Soft on Speakers (Realtek)", false) &&
+                resolveOpenAlDeviceName("Speakers (Realtek)", devices) == DeviceResolution("OpenAL Soft on Speakers (Realtek)", false) &&
+                resolveOpenAlDeviceName("Missing Device", devices) == DeviceResolution(null, true),
+        )
+
+        // 3. Testable OpenAL seam exercising lazy init, one-shot completion, looping,
+        //    16 concurrent sounds (zero per-sound threads), LRU cache + eviction, device reopen, and shutdown.
+        class FakeSource(val id: Int) {
+            var buffer: Int = 0
+            var loop: Boolean = false
+            var gain: Float = 0f
+            var posX: Float = 0f
+            var posZ: Float = -1f
+            var playing: Boolean = false
+            var finishAtMs: Long = Long.MAX_VALUE
+        }
+
+        class FakeOpenAlApi(
+            private val oneShotDurationMs: Long = 20L,
+            private val devicesList: List<String> = devices,
+            var failWithError: Throwable? = null,
+        ) : OpenAlApi {
+            val openedDevices = ArrayList<String?>()
+            var activeDevice: Long = 0L
+            var activeContext: Long = 0L
+            var nextBufferId = 1
+            var nextSourceId = 1
+            val liveBuffers = HashSet<Int>()
+            val deletedBuffers = ArrayList<Int>()
+            val sources = HashMap<Int, FakeSource>()
+            var destroyContextCalls = 0
+            var closeDeviceCalls = 0
+
+            override fun enumerateOutputDevices(): List<String> = devicesList
+            override fun openDevice(deviceName: String?): Long {
+                failWithError?.let { throw it }
+                openedDevices += deviceName
+                activeDevice = openedDevices.size.toLong()
+                return activeDevice
+            }
+            override fun createContext(device: Long): Long {
+                activeContext = device * 10L
+                return activeContext
+            }
+            override fun makeContextCurrent(device: Long, context: Long): Boolean = context != 0L
+            override fun destroyContext(context: Long) {
+                destroyContextCalls++
+                if (activeContext == context) activeContext = 0L
+            }
+            override fun closeDevice(device: Long) {
+                closeDeviceCalls++
+                if (activeDevice == device) activeDevice = 0L
+            }
+            override fun genBuffer(): Int {
+                val id = nextBufferId++
+                liveBuffers += id
+                return id
+            }
+            override fun deleteBuffer(buffer: Int) {
+                liveBuffers.remove(buffer)
+                deletedBuffers += buffer
+            }
+            override fun bufferDataFromStereoPcm(buffer: Int, stereoSamples: ShortArray, sampleRate: Int) {}
+            override fun genSource(): Int {
+                val id = nextSourceId++
+                sources[id] = FakeSource(id)
+                return id
+            }
+            override fun deleteSource(source: Int) {
+                sources.remove(source)
+            }
+            override fun configureSource(source: Int, buffer: Int, loop: Boolean, gain: Float, posX: Float, posZ: Float) {
+                val s = sources[source]!!
+                s.buffer = buffer
+                s.loop = loop
+                s.gain = gain
+                s.posX = posX
+                s.posZ = posZ
+            }
+            override fun updateSourceGainPan(source: Int, gain: Float, posX: Float, posZ: Float) {
+                val s = sources[source]!!
+                s.gain = gain
+                s.posX = posX
+                s.posZ = posZ
+            }
+            override fun playSource(source: Int) {
+                val s = sources[source]!!
+                s.playing = true
+                s.finishAtMs = if (s.loop) Long.MAX_VALUE else System.currentTimeMillis() + oneShotDurationMs
+            }
+            override fun stopSource(source: Int) {
+                sources[source]?.playing = false
+            }
+            override fun detachBuffer(source: Int) {
+                sources[source]?.buffer = 0
+            }
+            override fun isSourcePlaying(source: Int): Boolean {
+                val s = sources[source] ?: return false
+                if (!s.playing) return false
+                if (!s.loop && System.currentTimeMillis() >= s.finishAtMs) {
+                    s.playing = false
+                    return false
+                }
+                return true
+            }
+        }
+
+        val decodeCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val fakeAl = FakeOpenAlApi(oneShotDurationMs = 25L)
+        val backend = OpenAlSoundBackend(
+            fetcher = fetcher,
+            decoder = VorbisDecoder {
+                decodeCount.incrementAndGet()
+                DecodedPcm(8000, ShortArray(800) { 1000 }) // 400 frames -> 800 bytes mono16
+            },
+            al = fakeAl,
+            initialOutputDevice = "Speakers (Realtek)",
+            maxCacheBytes = 1200L, // fits 1 clip (800 B), evicts on 2nd clip
+            sourcePoolSize = 24,
+            pollIntervalMs = 10L,
+        )
+
+        check("openal backend initializes lazily (not opened before first play)", fakeAl.openedDevices.isEmpty())
+
+        val finished = java.util.concurrent.CountDownLatch(1)
+        backend.onFinished = { finished.countDown() }
+        backend.play(1, soundId, false, 0.5f, 0.5f)
+        val oneShotDone = finished.await(3, java.util.concurrent.TimeUnit.SECONDS)
+        check("openal backend plays a one-shot and reports it finished", oneShotDone && backend.activeCount == 0)
+        check(
+            "openal backend resolved initial output device via ALC_ALL_DEVICES_SPECIFIER",
+            fakeAl.openedDevices == listOf("OpenAL Soft on Speakers (Realtek)"),
+            "opened=${fakeAl.openedDevices}",
+        )
+
+        // Repeated play of same soundId hits the LRU buffer cache (decode invoked only once).
+        val finished2 = java.util.concurrent.CountDownLatch(1)
+        backend.onFinished = { finished2.countDown() }
+        backend.play(2, soundId, false, 0.8f, 0.2f)
+        check(
+            "openal LRU cache reuses decoded buffer on repeat soundId",
+            finished2.await(3, java.util.concurrent.TimeUnit.SECONDS) && decodeCount.get() == 1,
+            "decodeCount=${decodeCount.get()}",
+        )
+
+        // Looped channel stays active and stop() ends it cleanly.
+        backend.play(3, soundId, true, 1f, 0f)
+        val loopAlive = backend.activeCount == 1 && run { Thread.sleep(60); backend.activeCount == 1 }
+        check("openal looped channel keeps playing", loopAlive)
+        backend.setVolume(3, 0.25f, 0.75f)
+        backend.stop(3)
+        check("openal stop ends looped channel and updates activeCount", backend.activeCount == 0)
+
+        // 16 concurrent spatial sounds create zero per-sound JVM threads.
+        val threadsBefore = Thread.getAllStackTraces().keys.count { it.name.startsWith("linkpoint-sound-") }
+        for (ch in 10 until 26) {
+            backend.play(ch, soundId, true, 0.6f, 0.4f)
+        }
+        val threadsDuring = Thread.getAllStackTraces().keys.count { it.name.startsWith("linkpoint-sound-") }
+        check(
+            "openal plays 16 concurrent spatial sounds with zero per-sound threads",
+            backend.activeCount == 16 && threadsBefore == 0 && threadsDuring == 0,
+            "active=${backend.activeCount} soundThreads=$threadsDuring",
+        )
+        for (ch in 10 until 26) backend.stop(ch)
+        check("openal stops all 16 concurrent sounds cleanly", backend.activeCount == 0)
+
+        // LRU eviction: playing a second soundId exceeding maxCacheBytes (1200 B) deletes the first OpenAL buffer.
+        val soundId2 = Uuid.random()
+        fetcher.request(soundId2)
+        check("sound fetcher readies second sound for LRU eviction test", waitUntil(3000) { fetcher.isReady(soundId2) })
+        backend.play(30, soundId2, true, 0.5f, 0.5f)
+        check(
+            "openal LRU cache evicts and deletes oldest buffer when budget exceeded",
+            backend.cachedBufferCount == 1 && fakeAl.deletedBuffers.contains(1),
+            "cached=${backend.cachedBufferCount} deleted=${fakeAl.deletedBuffers}",
+        )
+        backend.stop(30)
+
+        // In-memory output device switching: same device is a no-op; different device reopens OpenAL device.
+        val opensBefore = fakeAl.openedDevices.size
+        backend.setOutputDevice("Speakers (Realtek)")
+        check("openal setOutputDevice is a no-op when device unchanged", fakeAl.openedDevices.size == opensBefore)
+        backend.setOutputDevice("Headphones (USB)")
+        check(
+            "openal setOutputDevice reopens device when changed",
+            fakeAl.openedDevices.size == opensBefore + 1 &&
+                fakeAl.openedDevices.last() == "OpenAL Soft on Headphones (USB)",
+            "opened=${fakeAl.openedDevices}",
+        )
+
+        // Shutdown tears down sources, buffers, context, and device cleanly.
+        backend.play(31, soundId2, true, 0.5f, 0.5f)
+        backend.shutdown()
+        check(
+            "openal shutdown clears active sources, deletes buffers, and closes context/device",
+            backend.activeCount == 0 && fakeAl.liveBuffers.isEmpty() && fakeAl.sources.isEmpty() &&
+                fakeAl.activeContext == 0L && fakeAl.activeDevice == 0L,
+        )
+
+        // Native load failure guard: UnsatisfiedLinkError degrades cleanly and notifies onFinished.
+        val brokenAl = FakeOpenAlApi(failWithError = UnsatisfiedLinkError("simulated missing openal"))
+        val brokenBackend = OpenAlSoundBackend(fetcher = fetcher, al = brokenAl)
+        val brokenFinished = java.util.concurrent.CountDownLatch(1)
+        brokenBackend.onFinished = { brokenFinished.countDown() }
+        brokenBackend.play(99, soundId, false, 1f, 1f)
+        check(
+            "openal guards UnsatisfiedLinkError and reports channel finished cleanly",
+            brokenFinished.await(1, java.util.concurrent.TimeUnit.SECONDS) && brokenBackend.activeCount == 0,
+        )
+        brokenBackend.shutdown()
+    }
+
         // ---- Milestone 5: voice engine adapter (translations + gate + plumbing; no natives, no network) ----
     // Extracted from SelfTest.run(): run() is at the JVM 64 KiB method
     // limit and this block (47 checks) pushed it over
@@ -28483,5 +28843,61 @@ object SelfTest {
         val wrapperLayout = viewportWrapper?.layout as? BorderLayout
         check("settings tab: anchors settingsForm at BorderLayout.NORTH inside the scroll viewport",
             wrapperLayout?.getLayoutComponent(BorderLayout.NORTH) === form)
+    }
+
+    /** Verify AppConfig canonical-path snapshot caching, coalesced async
+     *  background writes, synchronous flush, path isolation, and AppCDS warmup. */
+    private fun runAppConfigAsyncCacheChecks() {
+        val dir = java.nio.file.Files.createTempDirectory("linkpoint-appconfig-async").toFile()
+        try {
+            val fileA = File(dir, "config-a.properties")
+            val fileB = File(dir, "config-b.properties")
+            val cfgA = AppConfig(deviceId = "dev-a", username = "Alpha Resident", soundVolume = 25)
+            val cfgB = AppConfig(deviceId = "dev-b", username = "Beta Resident", soundVolume = 75)
+            check("appconfig async: custom paths stay isolated in the canonical-path cache",
+                cfgA.save(fileA, async = false) && cfgB.save(fileB, async = false) && run {
+                    val a1 = AppConfig.load(fileA)
+                    val b1 = AppConfig.load(fileB)
+                    val a2 = AppConfig.load(File(dir, "./config-a.properties"))
+                    val b2 = AppConfig.load(File(dir, "./config-b.properties"))
+                    a1 === a2 && b1 === b2 && a1 !== b1 &&
+                        a1.username == "Alpha Resident" && b1.username == "Beta Resident"
+                })
+
+            val asyncFile = File(dir, "config-async.properties")
+            AppConfig.flush()
+            val writesBefore = AppConfig.diskWriteCountForTest()
+            val totalSaves = 25
+            for (i in 1..totalSaves) {
+                val snap = AppConfig(
+                    deviceId = "dev-async",
+                    username = "Async Resident $i",
+                    soundVolume = (i * 3).coerceAtMost(100),
+                    maxAvatarComplexity = 999_999,
+                )
+                snap.save(asyncFile, async = true)
+            }
+            // Cache must reflect the latest normalized snapshot immediately, even before flush.
+            val immediate = AppConfig.load(asyncFile)
+            val flushed = AppConfig.flush(timeoutMs = 5_000L)
+            val writesPerformed = AppConfig.diskWriteCountForTest() - writesBefore
+            AppConfig.invalidateCache(asyncFile)
+            val fromDisk = AppConfig.load(asyncFile)
+            check("appconfig async: rapid sequential saves update cache immediately, coalesce, and flush atomically",
+                flushed &&
+                    immediate.username == "Async Resident $totalSaves" &&
+                    immediate.soundVolume == (totalSaves * 3).coerceAtMost(100) &&
+                    immediate.maxAvatarComplexity == 350_000 &&
+                    fromDisk.username == "Async Resident $totalSaves" &&
+                    fromDisk.soundVolume == (totalSaves * 3).coerceAtMost(100) &&
+                    fromDisk.deviceId == "dev-async" &&
+                    writesPerformed in 1L..totalSaves.toLong())
+
+            check("appcds: runAppCdsWarmup completes deterministically with exit code 0",
+                runAppCdsWarmup() == 0)
+        } finally {
+            AppConfig.flush()
+            dir.deleteRecursively()
+        }
     }
 }
