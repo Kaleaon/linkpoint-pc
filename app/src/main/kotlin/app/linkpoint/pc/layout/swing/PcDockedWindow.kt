@@ -45,6 +45,7 @@ import app.linkpoint.pc.layout.LpDockSlot
 import app.linkpoint.pc.layout.LpLayoutModel
 import app.linkpoint.pc.layout.LpLayoutState
 import app.linkpoint.pc.layout.LpPackGeometry
+import app.linkpoint.pc.layout.LpPanelCategory
 import app.linkpoint.pc.layout.LpPanelDef
 import app.linkpoint.pc.layout.LpRect
 import app.linkpoint.pc.layout.LpViewport
@@ -586,7 +587,7 @@ class PcDockedSessionWindow(
     private fun renderSideDock(slot: LpDockSlot, vp: LpViewport) {
         val s = state
         val geometry = LpLayoutModel.geometryFor(s.packKey)
-        val open = LpLayoutModel.REGISTRY.filter { def ->
+        val open = LpLayoutModel.ALL_PANEL_DEFS.filter { def ->
             val ps = s.panels[def.id]
             ps != null && ps.open && ps.slot == slot
         }.sortedBy { s.panels[it.id]?.stackIndex ?: 0 }
@@ -747,13 +748,20 @@ class PcDockedSessionWindow(
      *  Extended mode so power-user tools are always one click away. */
     fun buildPanelsLauncherMenu(): javax.swing.JPopupMenu {
         val menu = javax.swing.JPopupMenu()
-        for (id in panelLauncherEntries()) {
-            val def = LpLayoutModel.def(id)
-            val title = titles[id] ?: def?.title ?: id
-            val open = state.panels[id]?.open == true
-            val item = javax.swing.JMenuItem(if (open) "Close $title" else title)
-            item.addActionListener { togglePanelFromLauncher(id) }
-            menu.add(item)
+        val groups = panelLauncherGroups()
+        for ((category, ids) in groups) {
+            if (ids.isEmpty()) continue
+            val subMenu = javax.swing.JMenu(category.displayName)
+            for (id in ids) {
+                val def = LpLayoutModel.def(id)
+                val catalogTitle = LpLayoutModel.catalogEntry(id)?.title
+                val title = titles[id] ?: catalogTitle ?: def?.title ?: id
+                val open = state.panels[id]?.open == true
+                val item = javax.swing.JMenuItem(if (open) "Close $title" else title)
+                item.addActionListener { togglePanelFromLauncher(id) }
+                subMenu.add(item)
+            }
+            menu.add(subMenu)
         }
         if (viewerMode == ViewerMode.Simplified) {
             menu.addSeparator()
@@ -797,7 +805,7 @@ class PcDockedSessionWindow(
     }
 
     fun buildLegacyStrip(): JTabbedPane {
-        val strip = JTabbedPane()
+        val strip = JTabbedPane(JTabbedPane.TOP, JTabbedPane.SCROLL_TAB_LAYOUT)
         val state = this.state
         val migrated = migratedPanelIds()
         val hidden = viewerModeHiddenPanelIds(viewerMode)
@@ -857,11 +865,36 @@ class PcDockedSessionWindow(
     fun panelLauncherEntries(): List<String> {
         val migrated = migratedPanelIds()
         val hidden = viewerModeHiddenPanelIds(viewerMode)
-        val registryOrder = LpLayoutModel.REGISTRY.map { it.id }.filter { it in migrated && it !in hidden }
+        val registryOrder = LpLayoutModel.ALL_PANEL_DEFS.map { it.id }.filter { it in migrated && it !in hidden }
         val extras = panelBuilders.keys.filter { it in migrated && it !in hidden && LpLayoutModel.def(it) == null }
         return (registryOrder + extras)
             .filter { it in panelBuilders }
             .filter { showDeveloperPreviewPanels || !PcMoreHubRouting.isDeveloperPreviewPanel(it) }
+    }
+
+    /**
+     * The PANELS launcher entries grouped by [LpPanelCategory] in canonical
+     * category order, respecting Simplified/Extended viewer-mode visibility.
+     */
+    fun panelLauncherGroups(): Map<LpPanelCategory, List<String>> {
+        val entries = panelLauncherEntries().toSet()
+        val isExtended = viewerMode == ViewerMode.Extended
+        val out = LinkedHashMap<LpPanelCategory, MutableList<String>>()
+        for (cat in LpPanelCategory.entries) {
+            out[cat] = mutableListOf()
+        }
+        for (entry in LpLayoutModel.catalogForMode(isExtended)) {
+            if (entry.id in entries) {
+                out[entry.category]?.add(entry.id)
+            }
+        }
+        val categorized = out.values.flatten().toSet()
+        for (id in panelLauncherEntries()) {
+            if (id !in categorized) {
+                out[LpPanelCategory.SYSTEM]?.add(id)
+            }
+        }
+        return out
     }
 
     /**
@@ -1107,6 +1140,10 @@ class PcDockedSessionWindow(
     fun raisePanel(id: String) {
         val resolvedId = resolvePanelId(id)
         if (id in viewerModeHiddenPanelIds(viewerMode) || resolvedId in viewerModeHiddenPanelIds(viewerMode)) return
+        if (resolvedId == "chat.im") {
+            showChatMode("chat.im")
+            return
+        }
         val panelState = state.panels[resolvedId]
         if (panelState == null) {
             if (resolvedId in panelBuilders && resolvedId in migratedPanelIds()) {
