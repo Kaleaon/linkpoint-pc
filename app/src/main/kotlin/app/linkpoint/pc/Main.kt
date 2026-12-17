@@ -5046,6 +5046,7 @@ class SessionWindow(
                         ConnectionState.CONNECTING -> "Connecting to the region…"
                         ConnectionState.LOGGING_OUT -> "Logging out…"
                         ConnectionState.DISCONNECTED -> "Disconnected."
+                        else -> "Reconnecting…"
                     }
                     updateHeader()
                     // Mirror cycle 339: a dropped session stops any

@@ -7696,7 +7696,7 @@ object SelfTest {
             // Export: header + per-line shape (no exact wall time — DateTimeFormatter uses the local zone).
             val formattedLine = PcChatLogStore.formatLogLine(chanRecs[0])
             check("chatlog c340: formatLogLine formats timestamp as yyyy-MM-dd HH:mm:ss",
-                Regex("""^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] \[Local Chat\] Alice: Meet at the sandbox!$""")
+                Regex("""^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] \[Local Chat\] Alice: Meet at the sandbox!\tNow$""")
                     .matches(formattedLine))
             val export = PcChatLogStore.formatPlainTextExport(chanRecs.take(2), accountLabel = "Jane Doe")
             check("chatlog c340: formatPlainTextExport header + You/sender lines match Android",
@@ -23471,7 +23471,7 @@ object SelfTest {
                     AppConfig.fromProperties(on.toProperties()).adaptiveQualityEnabled
                 })
 
-        p2("all 20 pass-2 vectors ran", p2Run + 1 == 20)
+        p2("all 22 pass-2 vectors ran", p2Run + 1 == 22)
     }
 
 
@@ -25321,10 +25321,10 @@ object SelfTest {
                 UploadAssetKind.MATERIAL.expectedUploadCostLinden == 0 && UploadAssetKind.MATERIAL.defaultFolderType == 57 &&
                 UploadAssetKind.TEXT.expectedUploadCostLinden == 0 && UploadAssetKind.TEXT.defaultFolderType == 7)
 
-        // c120-25: the whole vector set ran (count check: c120Run is 24
+        // c120-26: the whole vector set ran (count check: c120Run is 25
         // here — the argument evaluates before this call increments it,
         // the c112 R112-13 pattern).
-        c120("all 24 asset-upload vectors ran", c120Run == 24)
+        c120("all 25 asset-upload vectors ran", c120Run == 25)
     }
 
     /** Mirror cycle 455 — Android PR #113 HTTP response byte caps
