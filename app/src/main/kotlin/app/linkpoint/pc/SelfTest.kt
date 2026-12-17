@@ -10590,6 +10590,7 @@ object SelfTest {
         runSwingDocumentListenerChecks()
         runPersistenceChecks()
         runPrimMeshCacheChecks()
+        runRenderLoopModernizationChecks()
         runTeleportNavigationChecks()
         runSettingsTabScrollChecks()
 
@@ -27989,6 +27990,137 @@ object SelfTest {
         )
         check("prim cache benchmark: 10 two-pass frames of 1,000 prims build each shape once with zero leaked entries",
             benchBuilds == benchCount && benchAllocated > 0 && leakedEntries == 0)
+    }
+
+    /**
+     * Render-loop modernization checks: deadline-based frame pacer, bounded LRU
+     * mesh/sculpt caches, in-place Mat4 writers, Gribb-Hartmann ViewFrustum
+     * culling, and reusable off-heap punctual-light FloatBuffers.
+     */
+    private fun runRenderLoopModernizationChecks() {
+        // 1. Deadline-based frame pacer (replaces unconditional 10 ms post-VSync sleep).
+        check("frame pacer: VSync enabled + battery saver off sleeps 0 ms (no artificial 30 FPS cap)",
+            computeFramePaceSleepMs(elapsedNs = 2_000_000L, vsyncEnabled = true, batterySaverEnabled = false) == 0L &&
+                computeFramePaceSleepMs(elapsedNs = 16_000_000L, vsyncEnabled = true, batterySaverEnabled = false) == 0L)
+        val bsSleepFast = computeFramePaceSleepMs(elapsedNs = 5_000_000L, vsyncEnabled = true, batterySaverEnabled = true)
+        val bsSleepOver = computeFramePaceSleepMs(elapsedNs = 35_000_000L, vsyncEnabled = true, batterySaverEnabled = true)
+        check("frame pacer: battery saver sleeps remaining budget toward 30 FPS and 0 when past deadline",
+            bsSleepFast in 24L..28L && bsSleepOver == 0L)
+        val noVsyncFast = computeFramePaceSleepMs(elapsedNs = 4_000_000L, vsyncEnabled = false, batterySaverEnabled = false, targetFps = 60f)
+        val noVsyncOver = computeFramePaceSleepMs(elapsedNs = 20_000_000L, vsyncEnabled = false, batterySaverEnabled = false, targetFps = 60f)
+        check("frame pacer: VSync disabled sleeps remaining 60 Hz budget and 0 when past deadline",
+            noVsyncFast in 11L..13L && noVsyncOver == 0L)
+
+        // 2. BoundedGpuCache for meshCache (Pair<Uuid, String>) and sculptCache (String).
+        val evictedMeshes = ArrayList<String>()
+        val meshLru = BoundedGpuCache<Pair<Uuid, String>, List<String>>(maxEntries = 2) { faces ->
+            evictedMeshes.addAll(faces)
+        }
+        val u1 = Uuid.parse("00000000-0000-0000-0000-000000000001")!!
+        val u2 = Uuid.parse("00000000-0000-0000-0000-000000000002")!!
+        val u3 = Uuid.parse("00000000-0000-0000-0000-000000000003")!!
+        meshLru[u1 to "high"] = listOf("m1_f0", "m1_f1")
+        meshLru[u2 to "high"] = listOf("m2_f0")
+        // Touch u1 so u2 becomes LRU.
+        meshLru[u1 to "high"]
+        meshLru[u3 to "medium"] = listOf("m3_f0")
+        check("mesh cache LRU: evicts least-recently-used mesh and frees every face via onEvict",
+            meshLru.size == 2 && evictedMeshes == listOf("m2_f0") && meshLru[u2 to "high"] == null)
+        meshLru.destroy()
+        check("mesh cache destroy: frees all remaining mesh faces via onEvict",
+            meshLru.size == 0 && evictedMeshes.containsAll(listOf("m2_f0", "m1_f0", "m1_f1", "m3_f0")) &&
+                evictedMeshes.size == 4)
+
+        val evictedSculpts = ArrayList<Int>()
+        val sculptLru = BoundedGpuCache<String, Int>(maxEntries = 2) { evictedSculpts += it }
+        sculptLru["s1:1"] = 101
+        sculptLru["s2:1"] = 102
+        sculptLru["s3:2"] = 103
+        check("sculpt cache LRU: evicts eldest sculpt entry via onEvict",
+            sculptLru.size == 2 && evictedSculpts == listOf(101))
+        sculptLru.destroy()
+        check("sculpt cache destroy: frees remaining sculpt entries",
+            sculptLru.size == 0 && evictedSculpts == listOf(101, 102, 103))
+
+        // 3. In-place Mat4.writeModel & Mat4.writeNormalMatrix parity within 1e-5f.
+        val scratchM = FloatArray(16)
+        val scratchN = FloatArray(9)
+        val testCases = listOf(
+            Triple(Vec3(12f, -34.5f, 78.25f), Quat.IDENTITY, Vec3(1f, 1f, 1f)),
+            Triple(Vec3(128f, 64f, 22f), Quat(0.25f, -0.5f, 0.5f, 0.6614378f), Vec3(2.5f, 0.5f, 4.0f)),
+            Triple(Vec3(-5f, 10f, 3f), Quat(0f, 0f, kotlin.math.sin(0.6f), kotlin.math.cos(0.6f)), Vec3(0.2f, 3.3f, 1.7f)),
+            Triple(Vec3(0f, 0f, 0f), Quat.IDENTITY, Vec3(0f, 1f, 1f)), // singular normal-matrix fallback
+        )
+        var mathMatch = true
+        for ((pos, rot, scale) in testCases) {
+            val refM = Mat4.translation(pos) * Mat4.rotation(rot) * Mat4.scaling(scale)
+            Mat4.writeModel(pos, rot, scale, scratchM)
+            for (i in 0 until 16) {
+                if (kotlin.math.abs(refM.m[i] - scratchM[i]) > 1e-5f) mathMatch = false
+            }
+            val refN = Mat4.normalMatrix(refM)
+            Mat4.writeNormalMatrix(scratchM, scratchN)
+            for (i in 0 until 9) {
+                if (kotlin.math.abs(refN[i] - scratchN[i]) > 1e-5f) mathMatch = false
+            }
+        }
+        check("in-place Mat4 writers: writeModel and writeNormalMatrix match reference within 1e-5f", mathMatch)
+
+        val refMul = Mat4.perspective(1.05f, 16f / 9f, 0.1f, 1200f) *
+            Mat4.lookAt(Vec3(0f, -10f, 2f), Vec3(0f, 0f, 2f), Vec3(0f, 0f, 1f))
+        val scratchVp = FloatArray(16)
+        val projM = Mat4.perspective(1.05f, 16f / 9f, 0.1f, 1200f)
+        val viewM = Mat4.lookAt(Vec3(0f, -10f, 2f), Vec3(0f, 0f, 2f), Vec3(0f, 0f, 1f))
+        Mat4.writeMultiply(projM.m, viewM.m, scratchVp)
+        val mulMatch = (0 until 16).all { kotlin.math.abs(refMul.m[it] - scratchVp[it]) <= 1e-5f }
+        check("in-place Mat4.writeMultiply matches Mat4.times within 1e-5f", mulMatch)
+
+        // 4. ViewFrustum plane extraction and sphere/AABB culling.
+        val frustum = ViewFrustum()
+        frustum.extractFromViewProj(scratchVp)
+        check("view frustum: point directly in front of camera is visible (sphere & AABB)",
+            frustum.intersectsSphere(0f, 10f, 2f, 1f) &&
+                frustum.intersectsAabb(-1f, 9f, 1f, 1f, 11f, 3f))
+        check("view frustum: point behind camera is culled (sphere & AABB)",
+            !frustum.intersectsSphere(0f, -25f, 2f, 1f) &&
+                !frustum.intersectsAabb(-1f, -26f, 1f, 1f, -24f, 3f))
+        check("view frustum: point far to the left/right is culled",
+            !frustum.intersectsSphere(-100f, 10f, 2f, 1f) &&
+                !frustum.intersectsSphere(100f, 10f, 2f, 1f))
+        check("view frustum: point beyond far clip is culled",
+            !frustum.intersectsSphere(0f, 1500f, 2f, 1f))
+        check("view frustum: large sphere straddling near plane remains visible",
+            frustum.intersectsSphere(0f, -10.5f, 2f, 2f))
+
+        // 5. SceneRenderer pooled punctual-light FloatBuffers reuse without reallocation.
+        val sr = SceneRenderer(
+            textureRequest = {}, texturePeek = { null }, textureUploaded = {},
+            meshRequest = { _, _ -> }, meshPeek = { _, _ -> null },
+            sculptRequest = {}, sculptPeek = { null },
+            onError = {},
+        )
+        val bufsBefore = sr.punctualLightBuffers()
+        val sampleLight = ForwardLight(
+            position = Vec3(10f, 20f, 30f),
+            colorR = 0.8f, colorG = 0.6f, colorB = 0.4f,
+            size = 12f, falloff = 1.5f,
+            isSpot = true, spotDir = Vec3(0f, 1f, 0f),
+        )
+        sr.fillPunctualLightBuffers(listOf(sampleLight))
+        sr.fillPunctualLightBuffers(listOf(sampleLight))
+        val bufsAfter = sr.punctualLightBuffers()
+        val sameRefs = (0 until 6).all { bufsBefore[it] === bufsAfter[it] }
+        val posBuf = bufsAfter[0]
+        val colBuf = bufsAfter[1]
+        val sizeBuf = bufsAfter[2]
+        val spotBuf = bufsAfter[4]
+        val dirBuf = bufsAfter[5]
+        val dataOk = posBuf.get(0) == 10f && posBuf.get(1) == 20f && posBuf.get(2) == 30f &&
+            posBuf.get(3) == 0f && // slot 1 zero-padded
+            colBuf.get(0) == 0.8f && sizeBuf.get(0) == 12f && spotBuf.get(0) == 1f &&
+            dirBuf.get(1) == 1f && dirBuf.get(5) == -1f // slot 1 default spotDir.z = -1
+        check("punctual lights: fillPunctualLightBuffers reuses the same 6 off-heap FloatBuffers with exact values",
+            sameRefs && dataOk)
     }
 
     /**
