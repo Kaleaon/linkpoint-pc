@@ -118,6 +118,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="pch.h" />
+    <ClInclude Include="AsciiStringUtils.h" />
     <ClInclude Include="CinematicLook.h" />
     <ClInclude Include="LoginMfaPolicy.h" />
     <ClInclude Include="VoiceParityPolicy.h" />
@@ -176,6 +177,7 @@
     <ClCompile Include="MainWindow.xaml.cpp">
       <DependentUpon>MainWindow.xaml</DependentUpon>
     </ClCompile>
+    <ClCompile Include="PolicyHeaderCheck.cpp" />
     <ClCompile Include="$(GeneratedFilesDir)module.g.cpp" />
   </ItemGroup>
   <ItemGroup>
