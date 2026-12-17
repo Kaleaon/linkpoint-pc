@@ -4,9 +4,13 @@ import java.awt.Color
 import java.awt.Dimension
 import java.awt.Graphics
 import java.awt.Graphics2D
+import java.awt.GridLayout
 import java.awt.RenderingHints
+import java.awt.event.FocusAdapter
+import java.awt.event.FocusEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import javax.swing.JLabel
 import javax.swing.JPanel
 
 /**
@@ -47,6 +51,63 @@ class PcTouchJoystickPanel(
     private var knobNormX: Float = 0f
     private var knobNormY: Float = 0f
     private var pressed: Boolean = false
+    private val liveRegion = PcLiveRegion(this, preserveName = true)
+
+    /**
+     * Compact single-click directional pad (WCAG 2.2 SC 2.5.7 / G219) routed
+     * through [stepDirection] (`emitState`) and [release], kept as a sibling
+     * component so this panel preserves its exact 136x136 thumbstick geometry.
+     */
+    val directionalPad: JPanel = JPanel(GridLayout(3, 3, 2, 2)).apply {
+        isOpaque = false
+        getAccessibleContext().accessibleName = "Virtual movement directional pad"
+        getAccessibleContext().accessibleDescription =
+            "Single-click buttons to move forward, backward, left, right, or stop without dragging."
+        add(JLabel())
+        add(
+            PcAccessibleControls.accessibleActionButton(
+                text = "Up",
+                accessibleName = "Move forward",
+                accessibleDescription = "Move avatar forward",
+                compact = true,
+            ) { stepDirection(0, -1) },
+        )
+        add(JLabel())
+        add(
+            PcAccessibleControls.accessibleActionButton(
+                text = "Left",
+                accessibleName = "Move left",
+                accessibleDescription = "Turn or strafe avatar left",
+                compact = true,
+            ) { stepDirection(-1, 0) },
+        )
+        add(
+            PcAccessibleControls.accessibleActionButton(
+                text = "Stop",
+                accessibleName = "Stop movement",
+                accessibleDescription = "Return movement joystick to neutral",
+                compact = true,
+            ) { release() },
+        )
+        add(
+            PcAccessibleControls.accessibleActionButton(
+                text = "Right",
+                accessibleName = "Move right",
+                accessibleDescription = "Turn or strafe avatar right",
+                compact = true,
+            ) { stepDirection(1, 0) },
+        )
+        add(JLabel())
+        add(
+            PcAccessibleControls.accessibleActionButton(
+                text = "Down",
+                accessibleName = "Move backward",
+                accessibleDescription = "Move avatar backward",
+                compact = true,
+            ) { stepDirection(0, 1) },
+        )
+        add(JLabel())
+    }
 
     /** The palette the rings/knob draw from — read once at build, not per repaint (a file read per frame would be a drag-path disk hit). */
     private var palette: PcPaletteDef? =
@@ -63,13 +124,29 @@ class PcTouchJoystickPanel(
         minimumSize = Dimension(diameterPx, diameterPx)
         maximumSize = Dimension(diameterPx, diameterPx)
         isOpaque = false
+        getAccessibleContext().accessibleName = "Virtual movement joystick"
+        getAccessibleContext().accessibleDescription =
+            "Use arrow keys or the directional pad buttons to move, Escape or Stop to halt, or drag with the mouse."
         toolTipText = if (horizontalMode == PcJoystickHorizontalMode.TURN) {
-            "Virtual movement joystick: drag to walk, run, and turn"
+            "Virtual movement joystick: drag, use arrow keys, or click directional buttons to walk, run, and turn"
         } else {
-            "Virtual movement joystick: drag to walk, run, and strafe"
+            "Virtual movement joystick: drag, use arrow keys, or click directional buttons to walk, run, and strafe"
         }
+        PcAccessibleControls.bindDirectionalPan(
+            component = this,
+            actionPrefix = "touch-joystick",
+            onStep = { dx, dy -> stepDirection(dx, dy) },
+            onHome = { release() },
+            onStop = { release() },
+        )
+        addFocusListener(object : FocusAdapter() {
+            override fun focusLost(e: FocusEvent) {
+                release()
+            }
+        })
         val mouse = object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
+                requestFocusInWindow()
                 pressed = true
                 emitForPosition(e.x.toFloat(), e.y.toFloat())
             }
@@ -104,6 +181,33 @@ class PcTouchJoystickPanel(
         )
     }
 
+    /**
+     * Single-click / keyboard directional step routed through [PcVirtualJoystickMath.resolve]
+     * and [emitState] without requiring pointer dragging (WCAG 2.2 SC 2.5.7 / G219).
+     */
+    fun stepDirection(dx: Int, dy: Int) {
+        val maxRadiusPx = diameterPx * MAX_RADIUS_FRACTION
+        val (resolved, norm) = PcVirtualJoystickMath.resolve(
+            dxPx = dx * maxRadiusPx * 0.7f,
+            dyPx = dy * maxRadiusPx * 0.7f,
+            maxRadiusPx = maxRadiusPx,
+            horizontalMode = horizontalMode,
+        )
+        pressed = resolved.active
+        knobNormX = norm.first
+        knobNormY = norm.second
+        emitState(resolved)
+        repaint()
+        val label = when {
+            dy < 0 -> "Moving forward"
+            dy > 0 -> "Moving backward"
+            dx < 0 -> if (horizontalMode == PcJoystickHorizontalMode.TURN) "Turning left" else "Strafing left"
+            dx > 0 -> if (horizontalMode == PcJoystickHorizontalMode.TURN) "Turning right" else "Strafing right"
+            else -> "Neutral"
+        }
+        liveRegion.announce(label, assertive = false)
+    }
+
     private fun emitForPosition(xPx: Float, yPx: Float) {
         val (resolved, norm) = stateForPointer(xPx, yPx)
         knobNormX = norm.first
@@ -125,6 +229,7 @@ class PcTouchJoystickPanel(
         knobNormY = 0f
         emitState(PcTouchJoystickState.NEUTRAL)
         repaint()
+        liveRegion.announce("Stopped — neutral", assertive = false)
     }
 
     override fun removeNotify() {

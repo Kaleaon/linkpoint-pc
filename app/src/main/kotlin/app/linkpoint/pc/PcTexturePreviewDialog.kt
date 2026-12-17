@@ -19,7 +19,6 @@ import javax.swing.JDialog
 import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.JToggleButton
-import javax.swing.SwingUtilities
 import javax.swing.Timer
 import javax.swing.WindowConstants
 
@@ -48,6 +47,7 @@ class PcTexturePreviewDialog(
 
     private val zoom = PcTextureZoom()
     private val canvas = TexturePreviewCanvas()
+    private val canvasLiveRegion = PcLiveRegion(canvas, preserveName = true)
     private val statusLabel = JLabel("Decoding J2K texture…")
     private val infoLabel = JLabel(" ")
     private val uuidLabel = JLabel(item.assetId?.toString() ?: "No asset UUID.")
@@ -65,10 +65,56 @@ class PcTexturePreviewDialog(
     init {
         defaultCloseOperation = WindowConstants.DISPOSE_ON_CLOSE
         layout = BorderLayout(8, 8)
-        preferredSize = Dimension(520, 480)
+        preferredSize = Dimension(560, 560)
 
         canvas.preferredSize = Dimension(480, 300)
+        canvas.accessibleContext.accessibleName = "Texture preview canvas"
+        canvas.accessibleContext.accessibleDescription =
+            "Zoomed texture preview. Use arrow keys or the pan buttons to pan, Home or Center to recenter, or drag with the mouse."
+        PcAccessibleControls.bindDirectionalPan(
+            component = canvas,
+            actionPrefix = "texture-preview-pan",
+            onStep = { dx, dy -> panBy(dx * PAN_STEP_PX, dy * PAN_STEP_PX) },
+            onHome = { centerPan() },
+        )
         add(canvas, BorderLayout.CENTER)
+
+        val panControls = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
+        panControls.add(
+            PcAccessibleControls.accessibleActionButton(
+                text = "Up",
+                accessibleName = "Pan up",
+                accessibleDescription = "Pan the zoomed texture up",
+            ) { panBy(0f, -PAN_STEP_PX) },
+        )
+        panControls.add(
+            PcAccessibleControls.accessibleActionButton(
+                text = "Down",
+                accessibleName = "Pan down",
+                accessibleDescription = "Pan the zoomed texture down",
+            ) { panBy(0f, PAN_STEP_PX) },
+        )
+        panControls.add(
+            PcAccessibleControls.accessibleActionButton(
+                text = "Left",
+                accessibleName = "Pan left",
+                accessibleDescription = "Pan the zoomed texture left",
+            ) { panBy(-PAN_STEP_PX, 0f) },
+        )
+        panControls.add(
+            PcAccessibleControls.accessibleActionButton(
+                text = "Right",
+                accessibleName = "Pan right",
+                accessibleDescription = "Pan the zoomed texture right",
+            ) { panBy(PAN_STEP_PX, 0f) },
+        )
+        panControls.add(
+            PcAccessibleControls.accessibleActionButton(
+                text = "Center",
+                accessibleName = "Center texture",
+                accessibleDescription = "Reset texture pan to center",
+            ) { centerPan() },
+        )
 
         val controls = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
         controls.add(zoom1Button)
@@ -85,9 +131,12 @@ class PcTexturePreviewDialog(
         val uuidRow = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0))
         uuidRow.add(uuidLabel)
         south.add(uuidRow, BorderLayout.SOUTH)
+        val buttonRows = JPanel(BorderLayout())
+        buttonRows.add(panControls, BorderLayout.NORTH)
+        buttonRows.add(controls, BorderLayout.SOUTH)
         val bottom = JPanel(BorderLayout())
         bottom.add(south, BorderLayout.CENTER)
-        bottom.add(controls, BorderLayout.SOUTH)
+        bottom.add(buttonRows, BorderLayout.SOUTH)
         add(bottom, BorderLayout.SOUTH)
 
         zoom1Button.addActionListener { applyPreset(1f) }
@@ -109,6 +158,7 @@ class PcTexturePreviewDialog(
         var dragY = 0
         canvas.addMouseListener(object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
+                canvas.requestFocusInWindow()
                 dragX = e.x
                 dragY = e.y
             }
@@ -137,6 +187,36 @@ class PcTexturePreviewDialog(
     private fun applyPreset(preset: Float) {
         zoom.applyPreset(preset)
         canvas.repaint()
+        canvasLiveRegion.announce(
+            "Zoom %.1fx, pan X=%d, Y=%d".format(zoom.zoom, zoom.panX.toInt(), zoom.panY.toInt()),
+            assertive = false,
+        )
+    }
+
+    private fun panBy(dx: Float, dy: Float) {
+        if (zoom.zoom <= 1.01f) {
+            canvasLiveRegion.announce("Zoom in (2x or 4x) to pan the texture", assertive = false)
+            return
+        }
+        zoom.applyGesture(1f, dx, dy)
+        canvas.repaint()
+        canvasLiveRegion.announce(
+            "Pan X=%d, Y=%d at %.1fx".format(zoom.panX.toInt(), zoom.panY.toInt(), zoom.zoom),
+            assertive = false,
+        )
+    }
+
+    private fun centerPan() {
+        zoom.applyGesture(1f, -zoom.panX, -zoom.panY)
+        canvas.repaint()
+        canvasLiveRegion.announce(
+            "Centered texture at %.1fx".format(zoom.zoom),
+            assertive = false,
+        )
+    }
+
+    companion object {
+        private const val PAN_STEP_PX: Float = 24f
     }
 
     private fun startLoad() {

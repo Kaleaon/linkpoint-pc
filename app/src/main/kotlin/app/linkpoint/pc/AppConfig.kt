@@ -1,6 +1,10 @@
 package app.linkpoint.pc
 
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 import java.util.Properties
 import kotlin.math.roundToInt
 import app.linkpoint.base.Uuid
@@ -10,10 +14,10 @@ import app.linkpoint.core.scene.AnimeshSettings
 /**
  * Local settings for the bridge app, kept in a plain properties file next to the
  * app (the launcher runs from the app folder). Holds the last grid, the last
- * user name, this install's random device id, and — after an MFA login — the
- * grid-issued MFA hash so this device is not challenged again (the same thing
- * the official viewer keeps). The account password is NEVER stored here or
- * anywhere else; it exists only in memory while a login is running.
+ * user name, and this install's random device id. The account password is NEVER
+ * stored here or anywhere else; it exists only in memory while a login is
+ * running. MFA bypass tokens are stored separately in [PcMfaTokenStore],
+ * scoped per `(gridKey, loginUrl, username)` and protected at rest.
  */
 /**
  * One saved login profile (O3 login screen spec §6): avatar name +
@@ -62,7 +66,6 @@ data class AppConfig(
     // stored value falls back to "last" on load, never throws.
     val startLocation: String = "last",
     val deviceId: String = Uuid.random().toString(),
-    val mfaHash: String = "",
     val soundEnabled: Boolean = true,
     val soundVolume: Int = 80,
     // Chat logs (mirror cycle 340): Android's `chat_logs_enabled`
@@ -517,7 +520,6 @@ data class AppConfig(
         p.setProperty("username", username)
         p.setProperty("startLocation", startLocation)
         p.setProperty("deviceId", deviceId)
-        p.setProperty("mfaHash", mfaHash)
         p.setProperty("soundEnabled", soundEnabled.toString())
         p.setProperty("soundVolume", soundVolume.toString())
         p.setProperty("chatLogsEnabled", chatLogsEnabled.toString())
@@ -625,7 +627,9 @@ data class AppConfig(
                 LoginClient.normalizeStart(p.getProperty("startLocation", "last"))
             }.getOrDefault("last"),
             deviceId = p.getProperty("deviceId")?.takeIf { it.isNotBlank() } ?: Uuid.random().toString(),
-            mfaHash = p.getProperty("mfaHash", ""),
+            // Legacy plaintext `mfaHash` properties are intentionally ignored
+            // here and omitted by toProperties() so they are scrubbed on the
+            // next save; MFA bypass tokens live in PcMfaTokenStore instead.
             soundEnabled = p.getProperty("soundEnabled", "true") != "false",
             soundVolume = p.getProperty("soundVolume", "80")?.toIntOrNull()?.coerceIn(0, 100) ?: 80,
             chatLogsEnabled = p.getProperty("chatLogsEnabled", "true") != "false",
@@ -764,22 +768,103 @@ data class AppConfig(
             },
         )
 
+        private data class CachedConfig(
+            val path: Path,
+            val lastModifiedTime: FileTime,
+            val size: Long,
+            val fileKey: Any?,
+            val config: AppConfig,
+        )
+
+        private val cacheLock = Any()
+        private var cached: CachedConfig? = null
+
+        private fun normalizedPath(file: File): Path = file.absoluteFile.normalize().toPath()
+
+        private fun readRegularFileAttributes(path: Path): BasicFileAttributes? =
+            try {
+                Files.readAttributes(path, BasicFileAttributes::class.java)
+                    .takeIf { it.isRegularFile }
+            } catch (_: Exception) {
+                null
+            }
+
+        private fun invalidateCache(path: Path) {
+            synchronized(cacheLock) {
+                if (cached?.path == path) {
+                    cached = null
+                }
+            }
+        }
+
         fun load(file: File = FILE): AppConfig {
-            if (!file.isFile) return AppConfig()
-            val p = Properties()
-            runCatching { file.inputStream().use { p.load(it) } }
-            return fromProperties(p)
+            val path = normalizedPath(file)
+            val attrs = readRegularFileAttributes(path)
+            if (attrs == null) {
+                invalidateCache(path)
+                return AppConfig()
+            }
+            val lastModifiedTime = attrs.lastModifiedTime()
+            val size = attrs.size()
+            val fileKey = attrs.fileKey()
+            synchronized(cacheLock) {
+                val entry = cached
+                if (entry != null &&
+                    entry.path == path &&
+                    entry.lastModifiedTime == lastModifiedTime &&
+                    entry.size == size &&
+                    entry.fileKey == fileKey
+                ) {
+                    return entry.config
+                }
+                val currentAttrs = readRegularFileAttributes(path)
+                if (currentAttrs == null) {
+                    if (cached?.path == path) cached = null
+                    return AppConfig()
+                }
+                val curModifiedTime = currentAttrs.lastModifiedTime()
+                val curSize = currentAttrs.size()
+                val curFileKey = currentAttrs.fileKey()
+                if (entry != null &&
+                    entry.path == path &&
+                    entry.lastModifiedTime == curModifiedTime &&
+                    entry.size == curSize &&
+                    entry.fileKey == curFileKey
+                ) {
+                    return entry.config
+                }
+                val p = Properties()
+                val loaded = runCatching {
+                    Files.newInputStream(path).use { p.load(it) }
+                }.isSuccess
+                val parsed = fromProperties(p)
+                if (loaded) {
+                    cached = CachedConfig(
+                        path = path,
+                        lastModifiedTime = curModifiedTime,
+                        size = curSize,
+                        fileKey = curFileKey,
+                        config = parsed,
+                    )
+                } else if (cached?.path == path) {
+                    cached = null
+                }
+                return parsed
+            }
         }
     }
 
     /**
      * Persist to [file]. Written through [AtomicFiles]: the settings file
-     * carries this install's device id and the MFA device hash, so a
-     * truncate-then-crash here would cost the user a fresh MFA challenge
-     * and every stored preference. Returns false instead of throwing.
+     * carries this install's device id and stored preferences, so a
+     * truncate-then-crash here would lose preferences and reset the device id.
+     * Returns false instead of throwing.
      */
-    fun save(file: File = FILE): Boolean =
-        AtomicFiles.write(file) {
+    fun save(file: File = FILE): Boolean {
+        val ok = AtomicFiles.write(file) {
             toProperties().store(it, "Linkpoint PC (bridge app) settings — no password is ever stored")
         }
+        invalidateCache(normalizedPath(file))
+        return ok
+    }
 }
