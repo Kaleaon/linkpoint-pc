@@ -4081,7 +4081,16 @@ class SessionWindow(
         headerButtons.add(refreshBalanceButton)
         headerButtons.add(paymentsButton)
         headerButtons.add(checkUpdatesButton)
+        val retryUpdateButton = PcAccessibleControls.accessibleActionButton(
+            text = "Retry update",
+            accessibleDescription = "Retry checking for updates when the previous check failed",
+        ) {
+            if (updateController.state is PcUpdateState.Failed) updateController.retry(frame)
+        }
+        retryUpdateButton.isVisible = updateController.state is PcUpdateState.Failed
+        retryUpdateButton.isEnabled = updateController.state is PcUpdateState.Failed
         headerButtons.add(updateStatusLabel)
+        headerButtons.add(retryUpdateButton)
         headerButtons.add(sendBugReportButton)
         headerButtons.add(diagnosticsButton)
         // U-66 Director (mirror cycle 33): the DIRECTOR button in the
@@ -4122,18 +4131,20 @@ class SessionWindow(
         header.add(headerLabel, BorderLayout.WEST)
         header.add(headerButtons, BorderLayout.EAST)
         // Self-update (mirror cycle 76, C4 — spec §5.4): wire the
-        // inline status line to the controller. Clicking it retries
-        // when the last check failed; the Check for Updates button
-        // beside it is the manual check.
+        // inline status line to the controller with a polite live region
+        // and a focusable Retry update button when a check fails.
+        val updateStatusLiveRegion = PcLiveRegion(updateStatusLabel)
         updateStatusLabel.text = pcUpdateStatusText(updateController.state)
-        updateStatusLabel.toolTipText = "Update status — click to retry when a check fails"
-        updateStatusLabel.addMouseListener(object : java.awt.event.MouseAdapter() {
-            override fun mouseClicked(e: java.awt.event.MouseEvent) {
-                if (updateController.state is PcUpdateState.Failed) updateController.retry(frame)
-            }
-        })
+        updateStatusLabel.toolTipText = "Update status"
         updateController.statusListener = { state ->
-            updateStatusLabel.text = pcUpdateStatusText(state)
+            val statusText = pcUpdateStatusText(state)
+            updateStatusLabel.text = statusText
+            val failed = state is PcUpdateState.Failed
+            retryUpdateButton.isVisible = failed
+            retryUpdateButton.isEnabled = failed
+            if (statusText.isNotBlank()) {
+                updateStatusLiveRegion.announce(statusText, assertive = false)
+            }
         }
         val soundStrip = JPanel(FlowLayout(FlowLayout.LEFT))
         soundStrip.add(soundEnabledBox)
