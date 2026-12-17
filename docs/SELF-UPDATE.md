@@ -106,19 +106,21 @@ with download + installer hand-off") per
 
 ## Honest limits
 
-- No live update leg: downloading + installing a real release is
-  Joe-gated (it closes the app, swaps files, relaunches — never run
-  unattended here). The c76 vectors are pure parse/compare/state
-  checks; the download/verify/apply path is verified only to the
-  point the scratch build + selftest can reach.
-- No MSVC/WinUI compile — UNVERIFIED-ON-WINDOWS until Joe runs it.
-  The WinUI 3 shell re-expresses the same surface (same states, same
-  6 h throttle, same skip-tag rule, same per-platform releases URL);
-  the bridge's `apply-update.bat` constants (PID wait, copy retries,
-  update-apply.log receipt) are the behavioural pin the WinUI path
-  must match. The MSIX-vs-portable-zip packaging question is Joe's
-  call (D0.1) — this landing does not decide it, and the release
-  artifact remains the portable zip.
+- Local staging & rollback swaps (`apply-update.bat` and `rollback-update.bat`,
+  including PID wait, `robocopy` backup into `update-rollback/`, `xcopy` swap,
+  `linkpoint-pending-update.txt`, `linkpoint-pc.properties` preservation, and restore)
+  are verified on `windows-latest` in `.github/workflows/ci.yml` via
+  `tools/verify-windows-bridge.ps1`. End-to-end downloads of a live GitHub
+  Release zip remain operator-verified on a real PC.
+- WinUI 3 policy headers compile on `windows-latest` in
+  `.github/workflows/winui-ci.yml`, while the full WinUI 3 runtime shell
+  remains unshipped pending the parity gates in
+  `docs/WINUI-TRANSITION-CONTRACT.md`. The WinUI 3 shell re-expresses the
+  same updater surface (same states, same 6 h throttle, same skip-tag rule,
+  same per-platform releases URL); the bridge's `apply-update.bat` constants
+  (PID wait, copy retries, `update-apply.log` receipt) are the behavioural pin
+  the WinUI path must match. The release artifacts remain the signed per-user
+  installer `.exe` and portable `.zip`.
 - If the apply script fails on Joe's machine, the only record is the
   local `update-apply.log` — nothing comes back to Tinker (the
   bug-reporting core could carry it; follow-up, not this landing).

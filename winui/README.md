@@ -3,12 +3,14 @@
 This directory holds the WinUI 3 shell project
 (`LinkpointWinUI/LinkpointWinUI.vcxproj`, C++/WinRT, unpackaged and
 self-contained — no `Package.appxmanifest`, `AppxPackage=false`) plus
-its policy headers and the string catalogue below. The shell is
-unshipped and UNVERIFIED-ON-WINDOWS: no MSVC/WinUI compile exists in
-this sandbox, and the shipped app is still the Kotlin/Swing bridge in
-`app/`, which loads nothing from here. The shell carries no version
-of its own: `app.manifest`'s assemblyIdentity mirrors the bridge's
-canonical `LINKPOINT_PC_VERSION` (see `docs/SELF-UPDATE.md`).
+its policy headers and the string catalogue below. `.github/workflows/winui-ci.yml`
+compiles the project and all 36 `*Policy.h` headers (via `PolicyHeaderCheck.cpp`)
+on `windows-latest` under `/W4` and `NOMINMAX`; however, the shell itself is
+still unshipped and the shipped app remains the Kotlin/Swing bridge in `app/`,
+which loads nothing from here. See `docs/WINUI-TRANSITION-CONTRACT.md` for
+the shared `%LOCALAPPDATA%` state schema and cutover parity gates. The shell
+carries no version of its own: `app.manifest`'s assemblyIdentity mirrors the
+bridge's canonical `LINKPOINT_PC_VERSION` (see `docs/SELF-UPDATE.md`).
 
 ## Strings/ — the .resw catalogue (U-63)
 

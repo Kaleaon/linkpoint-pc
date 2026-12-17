@@ -1,11 +1,12 @@
 # Persistence hardening — atomic settings writes and a bounded log
 
-Status: landed in the bridge app; compile 0 errors, selftest 1535/1535
-in the Linux build sandbox, including the new persistence suite.
-UNVERIFIED-ON-WINDOWS: the atomic replace has not yet run on Joe's PC
-(`ATOMIC_MOVE` on NTFS goes through `MoveFileEx` with
-`MOVEFILE_REPLACE_EXISTING`; the fallback path is a plain replace).
-The first Windows run of a settings change is the proof.
+Status: landed in the bridge app and verified on both Linux (`ubuntu-latest`)
+and Windows NTFS (`windows-latest`) in `.github/workflows/ci.yml`:
+`app/build-windows.ps1` runs the full selftest (including `runPersistenceChecks`)
+and `tools/verify-windows-bridge.ps1` exercises repeated NTFS `AtomicFiles`
+replacements (`MoveFileEx` / `ATOMIC_MOVE` + `REPLACE_EXISTING`), mid-write
+failure recovery, and `AppConfig` `deviceId`/`mfaHash` round-trips on every
+pull request and push to `main`.
 
 ## The defect
 
@@ -84,7 +85,10 @@ the current file, so rotation costs it nothing it needed.
 
 ## Not covered
 
-- The Windows run is Joe's. Nothing here has executed on NTFS yet.
+- Automated NTFS verification now runs on `windows-latest` in
+  `.github/workflows/ci.yml` (`app/build-windows.ps1` +
+  `tools/verify-windows-bridge.ps1`); power-loss testing on physical
+  consumer drives remains outside CI.
 - The `apply-update.bat` path now backs up shipped files to
   `update-rollback/`, mirrors only `app/` and `runtime/` with
   `robocopy /MIR` (plus explicit copies for `LinkpointPC.exe`,
