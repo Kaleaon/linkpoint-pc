@@ -34,7 +34,17 @@ env:
 
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+          - arch: arm64
+            runner: windows-11-arm
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Resolve version
         id: ver
@@ -42,13 +52,14 @@ jobs:
         env:
           INPUT_VERSION: ${{ inputs.version }}
           REF_NAME: ${{ github.ref_name }}
+          TARGET_ARCH: ${{ matrix.arch }}
         run: |
           $v = $env:INPUT_VERSION
           if (-not $v -and $env:REF_NAME) { $v = $env:REF_NAME.TrimStart("v") }
           if (-not $v) { throw "no version given" }
           if ($v -notmatch '^\d+\.\d+\.\d+$' -or $v -match '[\r\n]') { throw "invalid version format: '$v' (expected X.Y.Z)" }
           "version=$v" >> $env:GITHUB_OUTPUT
-          Write-Host "Building Linkpoint PC $v"
+          Write-Host "Building Linkpoint PC $v ($env:TARGET_ARCH)"
 
       - name: Check out linkpoint-pc
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -98,10 +109,12 @@ jobs:
           Expand-Archive kotlin.zip -DestinationPath . -Force
           "KOTLINC=$PWD\kotlinc\bin\kotlinc.bat" >> $env:GITHUB_ENV
 
-      - name: Build the jar and run the full selftest (native Windows build)
+      - name: Build the jar and run the full selftest (native Windows build, ${{ matrix.arch }})
         shell: pwsh
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
         run: |
-          & linkpoint-pc\app\build-windows.ps1 -BaseSeed "$env:GITHUB_WORKSPACE\linkpoint-base" -KotlincHome "$env:GITHUB_WORKSPACE\kotlinc"
+          & linkpoint-pc\app\build-windows.ps1 -BaseSeed "$env:GITHUB_WORKSPACE\linkpoint-base" -KotlincHome "$env:GITHUB_WORKSPACE\kotlinc" -Arch $env:TARGET_ARCH
 
       - name: Prepare Authenticode signing certificate from protected secrets
         id: signing
@@ -124,10 +137,11 @@ jobs:
             throw "WINDOWS_SIGN_CERT_BASE64 secret is not configured. Configure WINDOWS_SIGN_CERT_BASE64 and WINDOWS_SIGN_CERT_PASSWORD repository secrets for signed releases (or pass allow_unsigned=true on manual workflow_dispatch)."
           }
 
-      - name: Package and sign the .exe, per-user installer, and release zip
+      - name: Package and sign the .exe, per-user installer, and release zip (${{ matrix.arch }})
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          TARGET_ARCH: ${{ matrix.arch }}
           SIGNING_ENABLED: ${{ steps.signing.outputs.enabled }}
           SIGNING_PFX_PATH: ${{ steps.signing.outputs.pfx_path }}
           WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
@@ -135,6 +149,7 @@ jobs:
         run: |
           $pkgArgs = @{
             Version = $env:RELEASE_VERSION
+            Arch = $env:TARGET_ARCH
           }
           if ($env:SIGNING_ENABLED -eq "true") {
             $pkgArgs["SignCertPfxPath"] = $env:SIGNING_PFX_PATH
@@ -146,10 +161,13 @@ jobs:
       - name: Verify Authenticode signatures and timestamps
         if: steps.signing.outputs.enabled == 'true'
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          TARGET_ARCH: ${{ matrix.arch }}
         run: |
           $targets = @("linkpoint-pc\dist\LinkpointPC\LinkpointPC.exe")
-          $installer = Get-ChildItem "linkpoint-pc\dist" -Filter "LinkpointPC-*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($installer) { $targets += $installer.FullName }
+          $installer = "linkpoint-pc\dist\LinkpointPC-$($env:RELEASE_VERSION)-$($env:TARGET_ARCH).exe"
+          if (Test-Path $installer) { $targets += $installer }
           foreach ($t in $targets) {
             $sig = Get-AuthenticodeSignature -FilePath $t
             if ($sig.Status -ne "Valid") {
@@ -171,48 +189,114 @@ jobs:
             Write-Host "Removed temporary signing certificate."
           }
 
-      - name: Audit the release zip payload
+      - name: Audit the release zip payload (${{ matrix.arch }})
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          TARGET_ARCH: ${{ matrix.arch }}
         run: |
           $v = $env:RELEASE_VERSION
-          python linkpoint-pc\tools\audit-release-zip.py "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
+          $arch = $env:TARGET_ARCH
+          python linkpoint-pc\tools\audit-release-zip.py "linkpoint-pc\dist\linkpoint-pc-app-$v-$arch.zip"
           if ($LASTEXITCODE -ne 0) { throw "Release zip payload audit failed ($LASTEXITCODE)" }
 
-      - name: Publish the GitHub Release
-        shell: pwsh
+      - name: Upload release artifacts (${{ matrix.arch }})
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-assets-${{ matrix.arch }}
+          path: |
+            linkpoint-pc/dist/linkpoint-pc-app-*.zip
+            linkpoint-pc/dist/LinkpointPC-*.exe
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out linkpoint-pc (main)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          path: linkpoint-pc
+
+      - name: Download x64 release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets-x64
+          path: release-assets
+
+      - name: Download arm64 release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets-arm64
+          path: release-assets
+
+      - name: Publish the GitHub Release (x64 + arm64)
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
           GITHUB_REPO: ${{ github.repository }}
         run: |
-          $v = $env:RELEASE_VERSION
-          $zip = "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
-          $assets = @($zip)
-          $installer = Get-ChildItem "linkpoint-pc\dist" -Filter "LinkpointPC-*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($installer) { $assets += $installer.FullName }
-          gh release create "v$v" $assets --repo $env:GITHUB_REPO --title "Linkpoint PC $v" --notes "Built on GitHub Actions (windows-latest). First install: download the LinkpointPC installer .exe and run it (per-user install, no admin needed). Manual path: download the zip, unzip, run LinkpointPC.exe. Installed copies can also use Check for Updates." --target main
+          set -euo pipefail
+          v="$RELEASE_VERSION"
+          x64_zip="release-assets/linkpoint-pc-app-$v-x64.zip"
+          arm64_zip="release-assets/linkpoint-pc-app-$v-arm64.zip"
+          if [ ! -f "$x64_zip" ]; then echo "ERROR: missing $x64_zip" >&2; exit 1; fi
+          if [ ! -f "$arm64_zip" ]; then echo "ERROR: missing $arm64_zip" >&2; exit 1; fi
+          assets=("$x64_zip" "$arm64_zip")
+          for inst in "release-assets/LinkpointPC-$v-x64.exe" "release-assets/LinkpointPC-$v-arm64.exe"; do
+            if [ -f "$inst" ]; then
+              assets+=("$inst")
+            fi
+          done
+          gh release create "v$v" "${assets[@]}" \
+            --repo "$GITHUB_REPO" \
+            --title "Linkpoint PC $v" \
+            --notes "Built on GitHub Actions (Windows x64 + Windows ARM64). First install: download the LinkpointPC-$v-x64.exe or LinkpointPC-$v-arm64.exe installer for your CPU and run it (per-user install, no admin needed). Manual path: download the matching x64 or arm64 zip, unzip, run LinkpointPC.exe. Installed copies can also use Check for Updates." \
+            --target main
 
-      - name: Point update.json at the new release
-        shell: pwsh
+      - name: Point update.json at the new multi-architecture release
+        shell: bash
         env:
-          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
           GITHUB_REPO: ${{ github.repository }}
         run: |
-          $v = $env:RELEASE_VERSION
-          $repo = $env:GITHUB_REPO
-          $zip = "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
-          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          $manifest = [ordered]@{
-            version     = $v
-            downloadUrl = "https://github.com/$repo/releases/download/v$v/linkpoint-pc-app-$v.zip"
-            sha256      = $sha
-          } | ConvertTo-Json
-          Set-Content -Path linkpoint-pc\update.json -Value $manifest -Encoding Ascii
+          set -euo pipefail
+          v="$RELEASE_VERSION"
+          repo="$GITHUB_REPO"
+          x64_zip="release-assets/linkpoint-pc-app-$v-x64.zip"
+          arm64_zip="release-assets/linkpoint-pc-app-$v-arm64.zip"
+          x64_sha="$(sha256sum "$x64_zip" | awk '{print tolower($1)}')"
+          arm64_sha="$(sha256sum "$arm64_zip" | awk '{print tolower($1)}')"
+          x64_url="https://github.com/$repo/releases/download/v$v/linkpoint-pc-app-$v-x64.zip"
+          arm64_url="https://github.com/$repo/releases/download/v$v/linkpoint-pc-app-$v-arm64.zip"
+          python3 - "$v" "$x64_url" "$x64_sha" "$arm64_url" "$arm64_sha" "linkpoint-pc/update.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          version, x64_url, x64_sha, arm64_url, arm64_sha, out_path = sys.argv[1:]
+          manifest = {
+              "version": version,
+              "downloadUrl": x64_url,
+              "sha256": x64_sha,
+              "architectures": {
+                  "x64": {
+                      "downloadUrl": x64_url,
+                      "sha256": x64_sha,
+                  },
+                  "arm64": {
+                      "downloadUrl": arm64_url,
+                      "sha256": arm64_sha,
+                  },
+              },
+          }
+          Path(out_path).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          PY
+          python3 linkpoint-pc/tools/check-release-consistency.py
           cd linkpoint-pc
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add update.json
-          git commit -m "update.json: serve $v"
+          git commit -m "update.json: serve $v (x64 + arm64)"
           git push origin HEAD:main

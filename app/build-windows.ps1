@@ -11,7 +11,9 @@
 # selftest with a Windows classpath.
 param(
     [Parameter(Mandatory = $true)][string]$BaseSeed,
-    [Parameter(Mandatory = $true)][string]$KotlincHome
+    [Parameter(Mandatory = $true)][string]$KotlincHome,
+    [ValidateSet("x64", "arm64")]
+    [string]$Arch = "x64"
 )
 $ErrorActionPreference = "Stop"
 
@@ -26,11 +28,23 @@ trap {
 
 $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $DepsDir = Join-Path $AppDir ".deps"
+$ArchDepsDir = Join-Path $DepsDir $Arch
 $OutDir = Join-Path $AppDir "build"
-New-Item -ItemType Directory -Force $DepsDir, $OutDir | Out-Null
+New-Item -ItemType Directory -Force $DepsDir, $ArchDepsDir, $OutDir | Out-Null
+
+function Get-NativeJarArch {
+    param([string]$FileName)
+    if ($FileName -like "*-natives-windows-arm64.jar" -or $FileName -like "*-windows-aarch64.jar") {
+        return "arm64"
+    }
+    if ($FileName -like "*-natives-windows.jar" -or $FileName -like "*-windows-x86_64.jar") {
+        return "x64"
+    }
+    return "common"
+}
 
 # Dependency jars: verified against app/deps.sha256 (both fresh downloads and
-# pre-existing cached files in app/.deps).
+# pre-existing cached files in app/.deps and app/.deps/<arch>).
 $ManifestPath = Join-Path $AppDir "deps.sha256"
 if (-not (Test-Path $ManifestPath)) { throw "Checksum manifest not found: $ManifestPath" }
 
@@ -45,16 +59,25 @@ foreach ($rawLine in (Get-Content -Path $ManifestPath)) {
     $source = $parts[2]
     if ($expectedSha -notmatch '^[0-9a-f]{64}$') { throw "Invalid SHA-256 digest for ${name} in deps.sha256: $expectedSha" }
     if (-not $name.EndsWith(".jar")) { continue }
-    $deps += ,@($name, $source, $expectedSha)
+    $jarArch = Get-NativeJarArch -FileName $name
+    if ($jarArch -eq "common") {
+        $destDir = $DepsDir
+    } elseif ($jarArch -eq $Arch) {
+        $destDir = $ArchDepsDir
+    } else {
+        continue
+    }
+    $deps += ,@($name, $source, $expectedSha, $destDir)
 }
-if ($deps.Count -eq 0) { throw "No JAR dependencies found in $ManifestPath" }
+if ($deps.Count -eq 0) { throw "No JAR dependencies found in $ManifestPath for arch $Arch" }
 foreach ($d in $deps) {
     $name = $d[0]
     $mavenPath = $d[1]
     $expectedSha = $d[2]
-    $file = Join-Path $DepsDir $name
+    $destDir = $d[3]
+    $file = Join-Path $destDir $name
     if (-not (Test-Path $file)) {
-        Write-Host "fetch $name"
+        Write-Host "fetch $name ($Arch)"
         Invoke-WebRequest "https://repo1.maven.org/maven2/$mavenPath" -OutFile $file
     }
     $actualSha = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -63,7 +86,7 @@ foreach ($d in $deps) {
         throw "SHA-256 mismatch for ${name}: expected $expectedSha, got $actualSha"
     }
 }
-$cp = ($deps | ForEach-Object { Join-Path $DepsDir $_[0] }) -join ";"
+$cp = ($deps | ForEach-Object { Join-Path $_[3] $_[0] }) -join ";"
 
 # Source lists: base commonMain is the -Xcommon-sources set; javaMain
 # and jvmMain compile on the platform side, like build.sh.

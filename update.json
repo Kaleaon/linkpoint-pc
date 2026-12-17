@@ -1,5 +1,11 @@
 {
   "version": "6.0.6",
   "downloadUrl": "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.6/linkpoint-pc-app-6.0.6.zip",
-  "sha256": "dbba2e54255f8078fd9c14198f961f69539b10d4f00546ace278b0cad3a75887"
+  "sha256": "dbba2e54255f8078fd9c14198f961f69539b10d4f00546ace278b0cad3a75887",
+  "architectures": {
+    "x64": {
+      "downloadUrl": "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.0.6/linkpoint-pc-app-6.0.6.zip",
+      "sha256": "dbba2e54255f8078fd9c14198f961f69539b10d4f00546ace278b0cad3a75887"
+    }
+  }
 }
