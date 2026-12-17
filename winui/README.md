@@ -1,5 +1,13 @@
 # winui/ — the WinUI 3 shell's home (M3)
 
+> **Parity delivery policy:** Until the WinUI 3 shell reaches feature parity
+> and replaces `app/` in `build-release.yml`, **`app/` (and shared
+> `linkpoint-base` `commonMain`) is the required Windows delivery target for
+> all Android mirror cycles.** Every `*Policy.h` header here must be included
+> and vector-tested by `winui/PolicyTests/PolicyTests.cpp` (compiled and run
+> under MSVC in `.github/workflows/winui-ci.yml`) and classified in
+> [`docs/WINUI-POLICY-TRIAGE.md`](../docs/WINUI-POLICY-TRIAGE.md).
+
 This directory holds the WinUI 3 shell project
 (`LinkpointWinUI/LinkpointWinUI.vcxproj`, C++/WinRT, unpackaged and
 self-contained — no `Package.appxmanifest`, `AppxPackage=false`) plus
