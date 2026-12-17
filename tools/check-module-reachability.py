@@ -44,6 +44,10 @@ ALLOWLIST: dict[str, tuple[str, str]] = {
         "blocked-on-base",
         "Waiting on linkpoint-base animation blending/skeleton subsystem before live wiring.",
     ),
+    "PcRlvaUiGates.kt": (
+        "blocked-on-base",
+        "Waiting on linkpoint-base RlvaEngine (U-67) before wiring desktop RLVa UI gates.",
+    ),
     # Intentional CPU test mirrors for GLSL shaders verified in SelfTest.kt
     "PcWaterCaustics.kt": (
         "test-mirror",

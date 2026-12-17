@@ -174,9 +174,20 @@ UNVERIFIED-ON-WINDOWS until Joe's next PC run.
 `.github/workflows/ci.yml` compiles the app and runs the full selftest
 on every push to `main` and every pull request — previously only a `v*`
 tag ran a build. The same job re-checks the generated `.resw` catalogue
-against the core inventory and `update.json` against the version the app
-reports. Releases remain the tag-triggered
+against the core inventory, `update.json` against the version the app
+reports, and `tools/check-winui-policy-headers.py` so no unwired WinUI
+`*Policy.h` header can drift without compilation and triage. Releases
+remain the tag-triggered
 [`build-release.yml`](.github/workflows/build-release.yml) pipeline.
+
+### Parity delivery policy (`app/` first)
+
+Because `LinkpointPC.exe` ships from `app/` while `winui/` remains an
+unshipped hello-world shell, **`app/` (and shared `linkpoint-base`
+`commonMain`) is the required Windows delivery target for all Android
+mirror cycles until the WinUI 3 shell reaches feature parity.** See
+[docs/WINUI-POLICY-TRIAGE.md](docs/WINUI-POLICY-TRIAGE.md) for the
+prioritized triage of all 36 `*Policy.h` headers and the CI gates.
 
 ## Trademark notice
 
