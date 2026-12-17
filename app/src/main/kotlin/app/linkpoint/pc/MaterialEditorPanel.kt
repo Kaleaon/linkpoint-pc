@@ -61,8 +61,8 @@ class MaterialEditorPanel(
 
     private val objectField = JTextField(36)
     private val faceSpinner = JSpinner(SpinnerNumberModel(0, 0, 44, 1))
-    private val loadButton = JButton("Load face")
-    private val stateLabel = JLabel("No face loaded — type an object UUID and face index, then Load face.")
+    private val loadButton = JButton(PcStrings.desktop("Load face"))
+    private val stateLabel = JLabel(PcStrings.desktop("No face loaded — type an object UUID and face index, then Load face."))
 
     private val baseR = JSpinner(SpinnerNumberModel(100, 0, 100, 1))
     private val baseG = JSpinner(SpinnerNumberModel(100, 0, 100, 1))
@@ -75,7 +75,7 @@ class MaterialEditorPanel(
     private val emissiveB = JSpinner(SpinnerNumberModel(0, 0, 100, 1))
     private val alphaModeBox = JComboBox(arrayOf("OPAQUE", "BLEND", "MASK"))
     private val alphaCutoffSlider = JSlider(0, 100, 50)
-    private val doubleSidedBox = JCheckBox("Double sided")
+    private val doubleSidedBox = JCheckBox(PcStrings.desktop("Double sided"))
     private val baseColorTexField = JTextField(36)
     private val metallicRoughnessTexField = JTextField(36)
     private val emissiveTexField = JTextField(36)
@@ -96,9 +96,9 @@ class MaterialEditorPanel(
 
     init {
         val top = JPanel(FlowLayout(FlowLayout.LEFT))
-        top.add(JLabel("Object UUID:"))
+        top.add(JLabel(PcStrings.desktop("Object UUID:")))
         top.add(objectField)
-        top.add(JLabel("Face:"))
+        top.add(JLabel(PcStrings.desktop("Face:")))
         top.add(faceSpinner)
         top.add(loadButton)
         loadButton.addActionListener { loadFace() }

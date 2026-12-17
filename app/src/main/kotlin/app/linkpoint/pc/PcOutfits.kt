@@ -430,16 +430,16 @@ class PcOutfitsPanel(
 
     private val wornModel = DefaultListModel<PcWornEntry>()
     private val wornList = JList(wornModel)
-    private val wornHeader = JLabel("Worn (0)")
+    private val wornHeader = JLabel(PcStrings.desktop("Worn (0)"))
 
     private val savedModel = DefaultListModel<InventoryFolder>()
     private val savedList = JList(savedModel)
-    private val savedHeader = JLabel("Saved Outfits — My Outfits (0)")
+    private val savedHeader = JLabel(PcStrings.desktop("Saved Outfits — My Outfits (0)"))
 
-    private val wearReplaceButton = JButton("Wear (Replace)")
-    private val addToOutfitButton = JButton("Add to Outfit")
-    private val detachButton = JButton("Detach")
-    private val fetchButton = JButton("Fetch")
+    private val wearReplaceButton = JButton(PcStrings.desktop("Wear (Replace)"))
+    private val addToOutfitButton = JButton(PcStrings.desktop("Add to Outfit"))
+    private val detachButton = JButton(PcStrings.desktop("Detach"))
+    private val fetchButton = JButton(PcStrings.desktop("Fetch"))
     private val statusLabel = JLabel(" ")
 
     init {

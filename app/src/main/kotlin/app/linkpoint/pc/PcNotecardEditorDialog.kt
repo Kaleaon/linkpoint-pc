@@ -163,8 +163,8 @@ class PcNotecardEditorDialog(
     }
     private val metaLabel = JLabel(" ")
     private val statusLabel = JLabel(" ")
-    private val saveButton = JButton("Save")
-    private val closeButton = JButton("Close")
+    private val saveButton = JButton(PcStrings.desktop("Save"))
+    private val closeButton = JButton(PcStrings.desktop("Close"))
 
     init {
         defaultCloseOperation = WindowConstants.DISPOSE_ON_CLOSE
@@ -172,7 +172,7 @@ class PcNotecardEditorDialog(
         preferredSize = Dimension(600, 460)
 
         val topRow = JPanel(BorderLayout(6, 0)).apply {
-            add(JLabel("Title:"), BorderLayout.WEST)
+            add(JLabel(PcStrings.desktop("Title:")), BorderLayout.WEST)
             add(titleField, BorderLayout.CENTER)
         }
         add(topRow, BorderLayout.NORTH)
