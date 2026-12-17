@@ -268,14 +268,14 @@ object LpLayoutModel {
         ),
         "pipboy" to LpPackGeometry(
             packKey = "pipboy", dockRailWidthDp = 300, dockBarHeightDp = 48,
-            chatBarHeightDp = 140, toolbarHeightDp = 48, minimapSizeDp = 192,
-            panelGapDp = 8, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
+            chatBarHeightDp = 120, toolbarHeightDp = 48, minimapSizeDp = 192,
+            panelGapDp = 6, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
             sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
         ),
         "stargate" to LpPackGeometry(
             packKey = "stargate", dockRailWidthDp = 300, dockBarHeightDp = 56,
             chatBarHeightDp = 120, toolbarHeightDp = 56, minimapSizeDp = 192,
-            panelGapDp = 8, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
+            panelGapDp = 6, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
             sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
         ),
         "liquid_glass" to LpPackGeometry(

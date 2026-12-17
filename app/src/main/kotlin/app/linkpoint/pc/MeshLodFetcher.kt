@@ -4,7 +4,6 @@ import app.linkpoint.base.Uuid
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpException
 import app.linkpoint.core.scene.LlMesh
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -52,22 +51,18 @@ class MeshLodFetcher(
         val key = id to preferredLod
         val done = decoded[key]
         if (done != null) return if (done.isCompleted) done.getCompleted().getOrNull() else null
-        // No decode job yet: if the bytes already landed, decode them synchronously (one-off per LOD).
-        val raw = downloads[id] ?: return null
-        if (!raw.isCompleted) return null
-        val bytes = raw.getCompleted().getOrNull() ?: return null
-        val result = runCatching { LlMesh.decode(bytes, preferredLod) }
-        decoded.putIfAbsent(key, CompletableDeferred(result))
-        return result.getOrNull()
+        // No decode job yet: if the download already started, schedule the background decode without blocking.
+        if (downloads.containsKey(id)) request(id, preferredLod)
+        return null
     }
 
-    /** Start (or join) the download. Call every frame for visible meshes; it is cheap once started. */
-    fun request(id: Uuid): Deferred<Result<LlMesh.Decoded>>? {
+    /** Start (or join) the download and background decode for [preferredLod]. Call every frame for visible meshes; it is cheap once started. */
+    fun request(id: Uuid, preferredLod: String? = null): Deferred<Result<LlMesh.Decoded>>? {
         val download = download(id) ?: return null
-        val key = id to null
+        val key = id to preferredLod
         decoded[key]?.let { return it }
         val job = scope.async {
-            download.await().mapCatching { LlMesh.decode(it) }
+            download.await().mapCatching { LlMesh.decode(it, preferredLod) }
         }
         val prior = decoded.putIfAbsent(key, job)
         if (prior != null) { job.cancel(); return prior }

@@ -9,7 +9,6 @@ import app.linkpoint.core.scene.DirectorFormat
 import app.linkpoint.core.scene.DirectorFocusMode
 import app.linkpoint.core.scene.DirectorJoint
 import app.linkpoint.core.scene.DirectorKeyframe
-import app.linkpoint.core.scene.DirectorLens
 import app.linkpoint.core.scene.DirectorLockTarget
 import app.linkpoint.core.scene.DirectorPlaybackMachine
 import app.linkpoint.core.scene.DirectorPlaybackState
@@ -36,7 +35,6 @@ import javax.swing.JOptionPane
 import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JSlider
-import javax.swing.JTextArea
 import javax.swing.JTextField
 import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
