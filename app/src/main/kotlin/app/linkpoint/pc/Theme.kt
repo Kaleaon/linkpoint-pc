@@ -153,23 +153,31 @@ p("cobalt", "Linkpoint Cobalt", false, "linkpoint-cobalt, deep cobalt blue metal
         p("xmb_wave", "XMB Midnight Wave", false, "xmb-wave, serene PlayStation obsidian-indigo silk waves with ice-cyan and violet luminance", "bg" to 0xFF0B1121, "surf" to 0xFF131D36, "surf2" to 0xFF1F2E52, "ink" to 0xFFF0F5FF, "ink2" to 0xFFB3C3E6, "pri" to 0xFF7FD4FF, "onpri" to 0xFF081426, "priC" to 0xFF1D4D7A, "onpriC" to 0xFFF0F5FF, "sec" to 0xFFC0B0FF, "onsec" to 0xFF110D26, "sec2" to 0xFF6CE6B8, "bdg" to 0xFF7FD4FF, "onbdg" to 0xFF081426, "info" to 0xFF7FD4FF, "outv" to 0xFF49608F, "ok" to 0xFF6CE6B8, "err" to 0xFFFF7A8C, "warn" to 0xFFFFD275, "sky1" to 0xFF1F386E, "sky2" to 0xFF101C3B, "gnd" to 0xFF142140, "gnd2" to 0xFF0B1121),
         p("win95_classic", "Windows 95 Classic", true, "win95-classic, authentic 3D beveled desktop silver, royal navy titlebar, and classic teal", "bg" to 0xFFDCE0E4, "surf" to 0xFFEAECEF, "surf2" to 0xFFC9CFD6, "ink" to 0xFF0B0E12, "ink2" to 0xFF333942, "pri" to 0xFF0B2C8A, "onpri" to 0xFFFFFFFF, "priC" to 0xFFC8D6F5, "onpriC" to 0xFF071A52, "sec" to 0xFF005C61, "onsec" to 0xFFFFFFFF, "sec2" to 0xFF7A4400, "bdg" to 0xFF0B2C8A, "onbdg" to 0xFFFFFFFF, "info" to 0xFF005C61, "outv" to 0xFF68707A, "ok" to 0xFF0F6636, "err" to 0xFFAD1622, "warn" to 0xFF7A4400, "sky1" to 0xFF287D7D, "sky2" to 0xFF195E5E, "gnd" to 0xFFD2D7DC, "gnd2" to 0xFFB8BFC7),
         p("aqua_pinstripe", "Mac OS Aqua Pinstripe", true, "aqua-pinstripe, OS X brushed porcelain pinstripe chrome with sapphire liquid-gel buttons", "bg" to 0xFFEDF1F7, "surf" to 0xFFF8FAFD, "surf2" to 0xFFDEE5F0, "ink" to 0xFF141B26, "ink2" to 0xFF3E4B5E, "pri" to 0xFF095CC2, "onpri" to 0xFFFFFFFF, "priC" to 0xFFD1E5FF, "onpriC" to 0xFF092347, "sec" to 0xFF3E5673, "onsec" to 0xFFFFFFFF, "sec2" to 0xFF13706B, "bdg" to 0xFF095CC2, "onbdg" to 0xFFFFFFFF, "info" to 0xFF13706B, "outv" to 0xFF7D8C9F, "ok" to 0xFF126E44, "err" to 0xFFB81D2B, "warn" to 0xFF8C4E00, "sky1" to 0xFFC4DCF7, "sky2" to 0xFFE3EEF9, "gnd" to 0xFFE2E8F0, "gnd2" to 0xFFCED7E3),
+        // Android A2 extension palettes (AndroidExtensionPalettes.kt) — brings PC catalog to 56 palettes at full Android parity.
+        p("cyberv", "Cyber Violet", false, "cyber-violet, electric violet and cyan glow on deep obsidian-indigo", "bg" to 0xFF0A0914, "surf" to 0xFF131124, "surf2" to 0xFF211E3A, "ink" to 0xFFEDE8FF, "ink2" to 0xFFC0B8E8, "pri" to 0xFFD278FF, "onpri" to 0xFF0A0914, "priC" to 0xFF53287A, "onpriC" to 0xFFEDE8FF, "sec" to 0xFF5CE1E6, "onsec" to 0xFF0A0914, "sec2" to 0xFFFF6EC7, "bdg" to 0xFF5CE1E6, "onbdg" to 0xFF0A0914, "info" to 0xFF5CE1E6, "outv" to 0xFF3C3660, "ok" to 0xFF5CE1E6, "err" to 0xFFFF6B8B, "warn" to 0xFFFFC86B, "sky1" to 0xFF251646, "sky2" to 0xFF100E24, "gnd" to 0xFF151228, "gnd2" to 0xFF0A0914),
+        p("phosphor", "Phosphor Matrix", false, "phosphor-matrix, bright lime CRT phosphor on dark forest-graphite", "bg" to 0xFF061009, "surf" to 0xFF0D1B12, "surf2" to 0xFF182C1F, "ink" to 0xFFE3FCEC, "ink2" to 0xFFA5D1B6, "pri" to 0xFF67FF7D, "onpri" to 0xFF061009, "priC" to 0xFF1B572A, "onpriC" to 0xFFE3FCEC, "sec" to 0xFF72E5D4, "onsec" to 0xFF061009, "sec2" to 0xFFB8FF5C, "bdg" to 0xFF72E5D4, "onbdg" to 0xFF061009, "info" to 0xFF72E5D4, "outv" to 0xFF2B4A35, "ok" to 0xFF67FF7D, "err" to 0xFFFF758F, "warn" to 0xFFFFD166, "sky1" to 0xFF113521, "sky2" to 0xFF091B11, "gnd" to 0xFF0C2014, "gnd2" to 0xFF061009),
+        p("obsidian_copper", "Obsidian Copper", false, "obsidian-copper, warm burnished copper and titanium on dark obsidian", "bg" to 0xFF0E0C0C, "surf" to 0xFF1A1616, "surf2" to 0xFF2B2422, "ink" to 0xFFF7ECE6, "ink2" to 0xFFD2C0B8, "pri" to 0xFFE59866, "onpri" to 0xFF0E0C0C, "priC" to 0xFF6F3E22, "onpriC" to 0xFFF7ECE6, "sec" to 0xFFAEC0CC, "onsec" to 0xFF0E0C0C, "sec2" to 0xFFF2C17E, "bdg" to 0xFFE59866, "onbdg" to 0xFF0E0C0C, "info" to 0xFFAEC0CC, "outv" to 0xFF4D3E39, "ok" to 0xFF8CD19D, "err" to 0xFFFF7A85, "warn" to 0xFFF2C17E, "sky1" to 0xFF332119, "sky2" to 0xFF171210, "gnd" to 0xFF1C1614, "gnd2" to 0xFF0E0C0C),
+        p("celestial", "Celestial Sapphire", false, "celestial-sapphire, ice-blue and pale amethyst on midnight sapphire", "bg" to 0xFF08111E, "surf" to 0xFF101C30, "surf2" to 0xFF1C2D49, "ink" to 0xFFEAF3FF, "ink2" to 0xFFB6CAE6, "pri" to 0xFF6EC1FF, "onpri" to 0xFF08111E, "priC" to 0xFF1E4F7D, "onpriC" to 0xFFEAF3FF, "sec" to 0xFFB8A4FF, "onsec" to 0xFF08111E, "sec2" to 0xFF7BE8D8, "bdg" to 0xFF6EC1FF, "onbdg" to 0xFF08111E, "info" to 0xFF7BE8D8, "outv" to 0xFF324869, "ok" to 0xFF7BE8D8, "err" to 0xFFFF7A90, "warn" to 0xFFFFC978, "sky1" to 0xFF1B3A63, "sky2" to 0xFF0D1D36, "gnd" to 0xFF101F36, "gnd2" to 0xFF08111E),
+        p("frost", "Nordic Frost", true, "nordic-frost, crisp glacial daylight surfaces with fjord cobalt and spruce", "bg" to 0xFFEEF4FA, "surf" to 0xFFFAFCFF, "surf2" to 0xFFDDE8F3, "ink" to 0xFF172A3A, "ink2" to 0xFF3F586E, "pri" to 0xFF1D63B8, "onpri" to 0xFFFAFCFF, "priC" to 0xFFCFE2F7, "onpriC" to 0xFF172A3A, "sec" to 0xFF267A62, "onsec" to 0xFFFAFCFF, "sec2" to 0xFF4C7C9E, "bdg" to 0xFF1D63B8, "onbdg" to 0xFFFAFCFF, "info" to 0xFF25688C, "outv" to 0xFFB0C4D8, "ok" to 0xFF207552, "err" to 0xFFBA1A1A, "warn" to 0xFF945700, "sky1" to 0xFFB7D6F0, "sky2" to 0xFFE3EFF9, "gnd" to 0xFFD5E3EE, "gnd2" to 0xFFC1D2E0),
+        p("parchment", "Parchment Warm", true, "parchment-warm, archival linen paper with sepia ink and terracotta accents", "bg" to 0xFFF8F3E8, "surf" to 0xFFFFFBF2, "surf2" to 0xFFEBE1CE, "ink" to 0xFF2A1F18, "ink2" to 0xFF5A483B, "pri" to 0xFF9A4A28, "onpri" to 0xFFFFFBF2, "priC" to 0xFFF0D4C2, "onpriC" to 0xFF2A1F18, "sec" to 0xFF3F6E4A, "onsec" to 0xFFFFFBF2, "sec2" to 0xFF8C6A32, "bdg" to 0xFF9A4A28, "onbdg" to 0xFFFFFBF2, "info" to 0xFF47697E, "outv" to 0xFFCDBFA7, "ok" to 0xFF346B43, "err" to 0xFFBA1A1A, "warn" to 0xFF8C5A00, "sky1" to 0xFFDCD0BA, "sky2" to 0xFFF3ECE0, "gnd" to 0xFFE8DEC9, "gnd2" to 0xFFD5C8AF),
     )
 
     fun byKey(key: String?): PcPaletteDef = ALL.firstOrNull { it.key == key } ?: ALL.first()
 }
 
-enum class PcNavChrome { BOTTOM_DOCK, BOTTOM_TERMINAL, LCARS_SPLIT_FRAME, TOP_PIVOT, LEFT_RAIL, BOTTOM_EDITORIAL, PIP_BOY, STARGATE_COMMAND, LIQUID_GLASS, M3_EXPRESSIVE, WINAMP_CLASSIC, WIN95_CLASSIC, FRUTIGER_AERO, PSP_XMB, MAC_AQUA }
+enum class PcNavChrome { BOTTOM_DOCK, BOTTOM_TERMINAL, LCARS_SPLIT_FRAME, TOP_PIVOT, LEFT_RAIL, BOTTOM_EDITORIAL, ORBITAL_HUD, COMPACT_DOCK, PIP_BOY, STARGATE_COMMAND, LIQUID_GLASS, M3_EXPRESSIVE, WINAMP_CLASSIC, WIN95_CLASSIC, FRUTIGER_AERO, PSP_XMB, MAC_AQUA }
 
 /**
  * True when this nav chrome uses frosted backdrop blur, refractive glass, or animated glass atmosphere
  * (Android NavChrome.supportsGlassEffects(), 853f4c00). On Windows the toggle gates the WinUI glass
  * treatment (translucent Acrylic/Mica-style chrome); AGSL shaders are Android-only and are never
- * faked here. ORBITAL_HUD joins when that pack lands (not yet in PcNavChrome).
+ * faked here.
  */
 fun PcNavChrome.supportsGlassEffects(): Boolean = this in setOf(
     PcNavChrome.LIQUID_GLASS,
     PcNavChrome.FRUTIGER_AERO,
     PcNavChrome.MAC_AQUA,
+    PcNavChrome.ORBITAL_HUD,
     PcNavChrome.BOTTOM_DOCK,
     PcNavChrome.PSP_XMB,
 )
@@ -205,6 +213,12 @@ object PcLayoutPacks {
     val PRESS = PcLayoutPack("press", "Press", "Editorial serif masthead, ink hairlines, ruled index bar",
         PcNavChrome.BOTTOM_EDITORIAL, 0, 2, 4, 1f, false, false, Font.SERIF, Font.SANS_SERIF, 12, 0.4f)
 
+    // Android extension layout packs (AndroidExtensionLayoutPacks.kt) — brings PC catalog to 17 packs.
+    val ORBITAL = PcLayoutPack("orbital", "Orbital HUD", "Floating translucent canopy, capsule chips, wide 3D viewport",
+        PcNavChrome.ORBITAL_HUD, 14, 20, 26, 1f, false, true, Font.SANS_SERIF, Font.SANS_SERIF, 10, 1.0f)
+    val COMPACT = PcLayoutPack("compact", "Compact Dock", "Ultra-slim spatial dock & rail, tight chrome, max world area",
+        PcNavChrome.COMPACT_DOCK, 6, 10, 14, 0.75f, false, false, Font.SANS_SERIF, Font.SANS_SERIF, 8, 0.2f)
+
     val PIP_BOY = PcLayoutPack("pipboy", "Pip-Boy", "CRT wrist console, notched tabs, scanlines & telemetry bar",
         PcNavChrome.PIP_BOY, 2, 3, 4, 1.5f, false, true, Font.MONOSPACED, Font.MONOSPACED, 8, 1.3f)
     val STARGATE = PcLayoutPack("stargate", "Stargate Command", "7-chevron telemetry strip, angular frames & tactical dock",
@@ -231,7 +245,7 @@ object PcLayoutPacks {
     val MAC_AQUA = PcLayoutPack("mac_aqua", "Mac OS Aqua", "Brushed pinstripe chrome, traffic-light gels & floating glass dock",
         PcNavChrome.MAC_AQUA, 8, 12, 16, 1f, false, false, Font.SANS_SERIF, Font.SANS_SERIF, 10, 0.15f)
 
-    val ALL: List<PcLayoutPack> = listOf(POLISHED, TERMINAL, LCARS, METRO, RULE_RAIL, PRESS, PIP_BOY, STARGATE, LIQUID_GLASS, M3_EXPRESSIVE, WINAMP, WIN95, FRUTIGER_AERO, PSP_XMB, MAC_AQUA)
+    val ALL: List<PcLayoutPack> = listOf(POLISHED, TERMINAL, LCARS, METRO, RULE_RAIL, PRESS, ORBITAL, COMPACT, PIP_BOY, STARGATE, LIQUID_GLASS, M3_EXPRESSIVE, WINAMP, WIN95, FRUTIGER_AERO, PSP_XMB, MAC_AQUA)
     val DEFAULT: PcLayoutPack = POLISHED
     fun byKey(key: String?): PcLayoutPack = ALL.firstOrNull { it.key == key } ?: DEFAULT
 }
@@ -248,12 +262,12 @@ enum class PcPaletteFamily(val label: String) {
 // Three pre-existing keys are corrected to the table in the same
 // touch (s500 finding): forest + royalb move CONSOLE & AMBER,
 // slateg leaves the CONSOLE set and falls to METAL & JEWEL.
-// cobalt + gold stay METAL & JEWEL via the else branch; the two
-// light newcomers reach DAYLIGHT via the light rule.
+// cobalt + gold + celestial stay METAL & JEWEL via the else branch;
+// all light palettes (including frost + parchment) reach DAYLIGHT via the light rule.
 fun PcPaletteDef.family(): PcPaletteFamily = when {
     light -> PcPaletteFamily.DAYLIGHT
-    key in setOf("ink", "metro", "noir", "aurora", "slatec", "cyber_ice", "pipboy_green", "pipboy_blue", "pipboy_white", "synthwave", "metro_cyan", "metro_zune", "material_design_dark", "liquid_glass_dark", "winamp_classic") -> PcPaletteFamily.TERMINAL_NEON
-    key in setOf("lcars", "amber", "crimson", "lcars_picard", "pipboy_amber", "stargate_destiny", "lcars_tng", "stargate_atlantis", "stargate_sg1", "forest", "royalb", "aero_aurora") -> PcPaletteFamily.CONSOLE_AMBER
+    key in setOf("ink", "metro", "noir", "aurora", "slatec", "cyberv", "phosphor", "cyber_ice", "pipboy_green", "pipboy_blue", "pipboy_white", "synthwave", "metro_cyan", "metro_zune", "material_design_dark", "liquid_glass_dark", "winamp_classic") -> PcPaletteFamily.TERMINAL_NEON
+    key in setOf("lcars", "amber", "crimson", "obsidian_copper", "lcars_picard", "pipboy_amber", "stargate_destiny", "lcars_tng", "stargate_atlantis", "stargate_sg1", "forest", "royalb", "aero_aurora") -> PcPaletteFamily.CONSOLE_AMBER
     else -> PcPaletteFamily.METAL_JEWEL
 }
 

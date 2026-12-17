@@ -234,6 +234,8 @@ object PcDesignPackShells {
         PcNavChrome.TOP_PIVOT,
         PcNavChrome.LEFT_RAIL,
         PcNavChrome.BOTTOM_EDITORIAL,
+        PcNavChrome.ORBITAL_HUD,
+        PcNavChrome.COMPACT_DOCK,
         // Cycle 370: the 5 classic-app chromes resolve to null — their
         // shells are the design-gated ClassicAppShells (no design
         // contract yet), not modelled here.

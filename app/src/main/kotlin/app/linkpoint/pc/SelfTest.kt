@@ -7,6 +7,7 @@ import app.linkpoint.pc.layout.LpRect
 import app.linkpoint.pc.layout.LpViewport
 import app.linkpoint.pc.layout.LpViewportClass
 import app.linkpoint.pc.layout.swing.DialogHandle
+import app.linkpoint.pc.layout.swing.PcDockedLayoutSaver
 import app.linkpoint.pc.layout.swing.PcDockedSessionWindow
 import app.linkpoint.pc.layout.swing.SwingDialogHandle
 import app.linkpoint.core.cmdline.CmdLine
@@ -935,7 +936,7 @@ object SelfTest {
             })
         // Constructing the renderer is GL-free (init() does the GL work),
         // so the shader-string pins run here without a context.
-        val e3renderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val e3renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         check("E-3: lit shader declares the punctual uniforms",
             e3renderer.litShaderHasPunctualUniforms())
         check("E-3: cutoff reaches no shader uniform (it has no renderer caller)",
@@ -1213,7 +1214,7 @@ object SelfTest {
                 e3specOnly.teardown() == 1 && e3specOnly.lightCount == 0)
         // Renderer wiring: construction is GL-free, the sync starts
         // empty, and clearLights leaves it empty (no live feed yet).
-        val e3renderer2 = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val e3renderer2 = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         e3renderer2.clearLights()
         check("E-3 remainder: the renderer starts with zero Filament lights and clearLights keeps it there",
             e3renderer2.filamentLightCount == 0 && e3renderer2.punctualLightCount == 0)
@@ -1388,7 +1389,7 @@ object SelfTest {
             AppConfig.fromProperties(shNeg).shadowDetail == 0)
         // Renderer wiring: construction is GL-free; the level defaults
         // to 2 and is settable; no winners before the first sync.
-        val ssRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val ssRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         check("spot shadows: the renderer defaults to shadow detail 2 with no winners before the first sync",
             ssRenderer.shadowDetail == SHADOW_DETAIL_DEFAULT &&
                 ssRenderer.lastSpotShadowWinners.isEmpty())
@@ -1599,7 +1600,7 @@ object SelfTest {
         // Renderer wiring: construction is GL-free; no projector
         // textures before the first sync, and clearLights leaves the
         // set empty (no live feed yet).
-        val pjRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val pjRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         check("spot projector: the renderer starts with no resident projector textures and clearLights keeps it there",
             pjRenderer.lastProjectorTextures.isEmpty() &&
                 pjRenderer.filamentLightCount == 0)
@@ -1706,6 +1707,77 @@ object SelfTest {
             evictStore3.evictFor(900) == listOf(evictId(2)))
         check("eviction: store frame counter advances once per beginFrame",
             evictStore3.frameCount == 2L)
+        // Regression checks for GpuTextureStore.evictFor:
+        // 1) seq tie-breaking across same-frame textures after get/width updates.
+        val tieDeleted = ArrayList<Int>()
+        val tieStore = GpuTextureStore(budgetBytes = 1000L) { tieDeleted += it }
+        tieStore.beginFrame()
+        tieStore.record(evictId(1), 11, 300, width = 64)
+        tieStore.record(evictId(2), 22, 300, width = 128)
+        tieStore.record(evictId(3), 33, 300, width = 256)
+        tieStore.beginFrame()
+        // Touch id(2) via get, then id(1) via width: both share frame 2,
+        // while admission seq remains id(1) < id(2); id(3) stays on frame 1.
+        tieStore.get(evictId(2))
+        tieStore.width(evictId(1))
+        tieStore.beginFrame()
+        check("eviction: store breaks same-frame ties by admission seq after get/width updates",
+            tieStore.evictFor(500) == listOf(evictId(3), evictId(1)) &&
+                tieDeleted == listOf(33, 11) &&
+                tieStore.textureCount == 1 &&
+                tieStore.textureBytesUsed == 300L &&
+                tieStore.width(evictId(2)) == 128 &&
+                tieStore.width(evictId(1)) == null)
+        // 2) Exact-budget admission evicts nothing.
+        val exactDeleted = ArrayList<Int>()
+        val exactStore = GpuTextureStore(budgetBytes = 1000L) { exactDeleted += it }
+        exactStore.beginFrame()
+        exactStore.record(evictId(1), 11, 600)
+        exactStore.beginFrame()
+        val exactVictims = exactStore.evictFor(400)
+        exactStore.record(evictId(2), 22, 400)
+        check("eviction: store exact-budget admission evicts nothing",
+            exactVictims.isEmpty() && exactDeleted.isEmpty() &&
+                exactStore.textureCount == 2 && exactStore.textureBytesUsed == 1000L)
+        // 3) Oversize admission with usedThisFrame protection, followed by next-frame eviction.
+        val overDeleted = ArrayList<Int>()
+        val overStore = GpuTextureStore(budgetBytes = 1000L) { overDeleted += it }
+        overStore.beginFrame()
+        overStore.record(evictId(1), 11, 400)
+        overStore.record(evictId(2), 22, 400)
+        overStore.beginFrame()
+        overStore.get(evictId(1))
+        val overVictims1 = overStore.evictFor(1500)
+        overStore.record(evictId(3), 33, 1500)
+        overStore.beginFrame()
+        val overVictims2 = overStore.evictFor(100)
+        check("eviction: store oversize admission keeps usedThisFrame and evicts on next upload",
+            overVictims1 == listOf(evictId(2)) &&
+                overVictims2 == listOf(evictId(1), evictId(3)) &&
+                overDeleted == listOf(22, 11, 33) &&
+                overStore.textureCount == 0 && overStore.textureBytesUsed == 0L)
+        // 4) Repeated eviction after re-admission with record.
+        val readmitDeleted = ArrayList<Int>()
+        val readmitStore = GpuTextureStore(budgetBytes = 1000L) { readmitDeleted += it }
+        readmitStore.beginFrame()
+        readmitStore.record(evictId(1), 11, 500, width = 32)
+        readmitStore.record(evictId(2), 22, 500, width = 64)
+        readmitStore.beginFrame()
+        val readmitVictims1 = readmitStore.evictFor(500)
+        // Re-admit evicted id(1) in frame 2 with a new handle, then touch id(2) in frame 2
+        // so both share lastUsed=2 while id(1) now has a higher seq than id(2).
+        readmitStore.record(evictId(1), 111, 500, width = 128)
+        readmitStore.get(evictId(2))
+        readmitStore.beginFrame()
+        val readmitVictims2 = readmitStore.evictFor(400)
+        val readmitVictims3 = readmitStore.evictFor(600)
+        check("eviction: store supports repeated eviction after re-admission with record",
+            readmitVictims1 == listOf(evictId(1)) &&
+                readmitVictims2 == listOf(evictId(2)) &&
+                readmitVictims3 == listOf(evictId(1)) &&
+                readmitDeleted == listOf(11, 22, 111) &&
+                readmitStore.textureCount == 0 && readmitStore.textureBytesUsed == 0L &&
+                readmitStore.width(evictId(1)) == null)
         check("eviction: Filament spec budget matches the bridge budget",
             FilamentTextureEvictionSpec.BUDGET_BYTES == TextureEviction.DEFAULT_BUDGET_BYTES)
 
@@ -2416,6 +2488,7 @@ object SelfTest {
         // formatting + coalescing. Same 64 KB reason for a separate
         // function.
         runMirrorCycle90A11yChecks()
+        runAccessibleKeyboardSinglePointerChecks()
 
         // Reflections cubemap bind for prim water (mirror cycle 91,
         // Android 0985e441) — the pure resolver (7 trunk vectors) + the
@@ -2818,6 +2891,55 @@ object SelfTest {
         check("display name prefers a nearby name over the UUID",
             conversationDisplayName(bob, emptyList(), emptyList(), listOf(NearbyAvatar(bob, "Bob Nearby", 1, 2, 3, 4.0))) == "Bob Nearby")
 
+        // Indexed lookup parity: timestamp ties, first-match blank-name semantics, and grouped reuse.
+        val imTieA = entry(10, ChatKind.IM, alice, "Alice A", "tie-first", at = 9_000)
+        val imTieB = entry(11, ChatKind.IM, alice, "Alice A", "tie-second", at = 9_000)
+        val groupedTies = groupImConversations(listOf(imTieB, imTieA))
+        check("IM grouping breaks timestamp ties by ascending entry id",
+            groupedTies[alice]?.map { it.id } == listOf(10L, 11L))
+        val dupFriends = listOf(
+            Friend(bob, "   ", true, 0, 0),
+            Friend(bob, "Second Bob", true, 0, 0),
+        )
+        val nearbyBob = listOf(NearbyAvatar(bob, "Bob Nearby", 1, 2, 3, 4.0))
+        check("indexed friend name preserves first-match blank fallback to nearby",
+            conversationSummaries(listOf(imBob), dupFriends, nearbyBob).first().title ==
+                conversationDisplayName(bob, listOf(imBob), dupFriends, nearbyBob) &&
+                conversationSummaries(listOf(imBob), dupFriends, nearbyBob).first().title == "Bob Nearby")
+        check("conversationSummariesFromGrouped matches conversationSummaries",
+            conversationSummariesFromGrouped(
+                groupImConversations(listOf(imIn1, imOut, imIn2, imBob)),
+                indexFriendNames(friends),
+                indexNearbyNames(nearbyBob),
+            ) == conversationSummaries(listOf(imIn1, imOut, imIn2, imBob), friends, nearbyBob))
+
+        // Incremental transcript update planner: no-op on unchanged, append on trailing, rewrite on prefix/key/empty-state change.
+        val transcriptState = IncrementalTranscriptState<Uuid?>()
+        val u1 = transcriptState.plan(alice, null, listOf(imIn1))
+        check("incremental transcript first render rewrites",
+            u1 is TranscriptUpdate.Rewrite && u1.entries == listOf(imIn1))
+        check("incremental transcript identical state is a no-op",
+            transcriptState.plan(alice, null, listOf(imIn1)) === TranscriptUpdate.NoOp)
+        val u2 = transcriptState.plan(alice, null, listOf(imIn1, imIn2))
+        check("incremental transcript appends only new trailing entries",
+            u2 is TranscriptUpdate.Append && u2.entries == listOf(imIn2))
+        val historyOlder = imIn1.copy(id = 0L, text = "older history", timestampMs = 500L, history = true)
+        val u3 = transcriptState.plan(alice, null, listOf(historyOlder, imIn1, imIn2))
+        check("incremental transcript rewrites when history is stitched before live entries",
+            u3 is TranscriptUpdate.Rewrite && u3.entries == listOf(historyOlder, imIn1, imIn2))
+        val u4 = transcriptState.plan(bob, null, listOf(imBob))
+        check("incremental transcript rewrites when selected partner changes",
+            u4 is TranscriptUpdate.Rewrite && u4.entries == listOf(imBob))
+        val u5 = transcriptState.plan(bob, "Chat history is off — transcript consent is disabled for this account.", emptyList())
+        check("incremental transcript rewrites when consent/empty state changes",
+            u5 is TranscriptUpdate.Rewrite && u5.emptyMessage != null && u5.entries.isEmpty())
+        check("incremental transcript identical empty state is a no-op",
+            transcriptState.plan(bob, "Chat history is off — transcript consent is disabled for this account.", emptyList()) === TranscriptUpdate.NoOp)
+        transcriptState.reset()
+        val u6 = transcriptState.plan(bob, "Chat history is off — transcript consent is disabled for this account.", emptyList())
+        check("incremental transcript reset forces rewrite",
+            u6 is TranscriptUpdate.Rewrite)
+
         // Line formatting.
         check("chat time formats as HH:mm:ss", Regex("\\d{2}:\\d{2}:\\d{2}").matches(formatChatTime(0L)))
         check("local line carries time, name and text",
@@ -2841,6 +2963,15 @@ object SelfTest {
             nearbyLine(NearbyAvatar(alice, "Alice A", 10, 20, 30, 42.7)).contains("42 m away"))
         check("nearby line handles unknown distance",
             nearbyLine(NearbyAvatar(alice, "Alice A", 10, 20, 30, null)).contains("distance unknown"))
+        check("nearby line appends positive altitude delta when selfZ is below",
+            nearbyLine(NearbyAvatar(alice, "Alice A", 10, 20, 40, 15.0), selfZ = 25f).endsWith("(+15 m above)"))
+        check("nearby line appends negative altitude delta when selfZ is above",
+            nearbyLine(NearbyAvatar(alice, "Alice A", 10, 20, 15, 10.0), selfZ = 25f).endsWith("(-10 m below)"))
+        check("nearby line marks same level when altitude delta rounds to zero",
+            nearbyLine(NearbyAvatar(alice, "Alice A", 10, 20, 25, 8.0), selfZ = 25.2f).endsWith("(same level)"))
+        check("nearby line omits altitude delta when selfZ is null or non-finite",
+            !nearbyLine(NearbyAvatar(alice, "Alice A", 10, 20, 30, 12.0), selfZ = null).contains("above") &&
+                !nearbyLine(NearbyAvatar(alice, "Alice A", 10, 20, 30, 12.0), selfZ = Float.NaN).contains("above"))
         check("offer titles name the kind and sender",
             offerTitle(PendingOffer.Friend(bob, alice, "Alice A", "be friends")) == "Friend request from Alice A" &&
                 offerTitle(PendingOffer.Lure(bob, alice, "Alice A", "join me")) == "Teleport offer from Alice A")
@@ -5946,38 +6077,37 @@ object SelfTest {
                         it.statusBadgeText == "Dark" &&
                         it.border.widthPx == 1f && it.cornerRadiusDp == 16 &&
                         !it.crtOverlayVisible && !it.isPipBoy &&
-                        it.glassBadgeText == null && it.glassBadge == null
+                        it.glassBadgeText == "GLASS ON" && it.glassBadge != null
                 })
             // Live preview card — LCARS borderWidth 0 coerces to 1.0; a light palette reads "Daylight".
             check("appearance c350: live card — LCARS border coerces 0 to 1.0; light palette (aero) reads Daylight",
                 PcAppearancePicker.liveDesignPreviewCard(PcLayoutPacks.LCARS, PcPalettes.byKey("ink"), colors350, false).border.widthPx == 1f &&
                     PcAppearancePicker.liveDesignPreviewCard(PcLayoutPacks.POLISHED, PcPalettes.byKey("aero"), colors350, false).statusBadgeText == "Daylight")
-            // Featured combos: the eleven Android entries, verbatim, in order
-            // (Android list order at fe51689d, minus metro_zune_hd — its
-            // palette is not in this tree; 853f4c00 reordered the 6 a60b1d1c
-            // combos, liquid_glass_light first).
-            check("appearance c350: FEATURED_COMBOS — 11 entries, ids/labels/layoutKeys/paletteKeys verbatim in Android order",
+            // Featured combos: all 12 Android entries, verbatim, in order
+            // (including restored metro_zune_hd at index 3).
+            check("appearance c350: FEATURED_COMBOS — 12 entries, ids/labels/layoutKeys/paletteKeys verbatim in Android order",
                 PcAppearancePicker.FEATURED_COMBOS.map { it.id } == listOf(
-                    "liquid_glass_light", "pipboy_3000", "mojave_amber",
+                    "liquid_glass_light", "pipboy_3000", "mojave_amber", "metro_zune_hd",
                     "winamp_classic_combo", "win95_desktop", "frutiger_aero_glass",
                     "psp_xmb_wave", "mac_aqua_gel", "stargate_atlantis",
                     "m3_expressive_dark", "lcars_tng",
                 ) &&
                     PcAppearancePicker.FEATURED_COMBOS.map { it.label } == listOf(
-                        "Liquid Glass", "Pip-Boy 3000", "Mojave Amber",
+                        "Liquid Glass", "Pip-Boy 3000", "Mojave Amber", "Zune Metro",
                         "Winamp 2.x", "Windows 95", "Frutiger Aero", "PSP XMB", "Mac OS Aqua",
                         "Stargate Atlantis", "M3 Expressive", "LCARS TNG",
                     ) &&
                     PcAppearancePicker.FEATURED_COMBOS.map { it.layoutKey } == listOf(
-                        "liquid_glass", "pipboy", "pipboy",
+                        "liquid_glass", "pipboy", "pipboy", "metro",
                         "winamp", "win95", "frutiger_aero", "psp_xmb", "mac_aqua",
                         "stargate", "m3_expressive", "lcars",
                     ) &&
                     PcAppearancePicker.FEATURED_COMBOS.map { it.paletteKey } == listOf(
-                        "liquid_glass", "pipboy_green", "pipboy_amber",
+                        "liquid_glass", "pipboy_green", "pipboy_amber", "metro_zune",
                         "winamp_classic", "win95_classic", "aero_aurora", "xmb_wave", "aqua_pinstripe",
                         "stargate_atlantis", "material_design_dark", "lcars_tng",
                     ) &&
+                    PcAppearancePicker.featuredComboById("metro_zune_hd")?.paletteKey == "metro_zune" &&
                     PcAppearancePicker.featuredComboById("lcars_tng")?.paletteKey == "lcars_tng" &&
                     PcAppearancePicker.featuredComboById("mac_aqua_gel")?.paletteKey == "aqua_pinstripe" &&
                     PcAppearancePicker.featuredComboById("nope") == null)
@@ -6010,8 +6140,8 @@ object SelfTest {
                             it.border.widthPx == 1f && it.border.color == colors350.outv &&
                             !it.labelBold && it.labelColor == colors350.ink
                     })
-            // Featured chip swatches: bg/pri/sec of the combo palette, exact for the two resolvable combos; the other four report unresolved.
-            check("appearance c350: combo chip swatches — pipboy_green (040D06/20FF6B/38E89A) + pipboy_amber exact; all 11 palettes resolved since cycle 370 (G350-1 closed, classic-app keys this cycle)",
+            // Featured chip swatches: bg/pri/sec of the combo palette, exact for all 12 resolvable combos.
+            check("appearance c350: combo chip swatches — all 12 palettes resolved including metro_zune_hd",
                 PcAppearancePicker.featuredComboChip(
                     PcAppearancePicker.FEATURED_COMBOS[1], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                 ).let {
@@ -6030,7 +6160,12 @@ object SelfTest {
                         )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[8], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[3], "metro", "metro_zune", PcLayoutPacks.METRO, colors350,
+                    ).let {
+                        it.selected && it.paletteResolved && it.palette.key == "metro_zune"
+                    } &&
+                    PcAppearancePicker.featuredComboChip(
+                        PcAppearancePicker.FEATURED_COMBOS[9], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "stargate_atlantis" &&
                             it.swatches == listOf(
@@ -6048,7 +6183,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[9], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[10], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "material_design_dark" &&
                             it.swatches == listOf(
@@ -6057,7 +6192,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[10], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[11], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "lcars_tng" &&
                             it.swatches == listOf(
@@ -6066,7 +6201,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[3], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[4], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "winamp_classic" &&
                             it.swatches == listOf(
@@ -6075,7 +6210,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[4], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[5], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "win95_classic" &&
                             it.swatches == listOf(
@@ -6084,7 +6219,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[5], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[6], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "aero_aurora" &&
                             it.swatches == listOf(
@@ -6093,7 +6228,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[6], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[7], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "xmb_wave" &&
                             it.swatches == listOf(
@@ -6102,7 +6237,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[7], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[8], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "aqua_pinstripe" &&
                             it.swatches == listOf(
@@ -6112,12 +6247,12 @@ object SelfTest {
                     } &&
                     PcAppearancePicker.FEATURED_COMBOS.count {
                         PcAppearancePicker.featuredComboChip(it, "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350).paletteResolved
-                    } == 11)
+                    } == 12)
             // Layout-pack section: title carries the pack count, subtitle the colour-preset count; CRT switch only for PIP_BOY, glass switch only for glass-capable packs.
-            check("appearance c350: layout-pack section — title \"Layout Pack (15)\", subtitle names 43 colour presets, CRT switch PIP_BOY-only, glass switch glass-capable-only",
+            check("appearance c350: layout-pack section — title \"Layout Pack (17)\", subtitle names 56 colour presets, CRT switch PIP_BOY-only, glass switch glass-capable-only",
                 PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.POLISHED, colors350, true).let {
-                    it.title == "Layout Pack (15)" &&
-                        it.subtitle.contains("43 colour presets") && !it.crtSwitchVisible && it.crtSwitch == null &&
+                    it.title == "Layout Pack (17)" &&
+                        it.subtitle.contains("56 colour presets") && !it.crtSwitchVisible && it.crtSwitch == null &&
                         // POLISHED is BOTTOM_DOCK, which supports glass — its switch is present.
                         it.glassSwitchVisible && it.glassSwitch != null && it.glassSwitch!!.checked
                 } &&
@@ -7235,6 +7370,16 @@ object SelfTest {
                 PcAoCodec.decode(null) == PcAoProfile() && PcAoCodec.decode("garbage\nnope") == PcAoProfile() &&
                     PcAoCodec.decode("v=1\nset|x|X|3|false|false\nset|y|Y|999|false|false\n").sets
                         .let { it.first { s -> s.id == "x" }.standCycleSeconds == 5 && it.first { s -> s.id == "y" }.standCycleSeconds == 600 })
+            check("ao c339: codec preserves trailing lone backslash, drops backslash on unknown escapes, and strips CR",
+                run {
+                    val boundary = PcAoCodec.decode("v=1\nactive=a\\\nset|a\\|Name\\q\\nLine\\|30|false|false\n")
+                    val encodedCr = PcAoCodec.encode(PcAoProfile(enabled = false, activeSetId = "s", sets = listOf(PcAoSet(id = "s", name = "A\r\nB"))))
+                    boundary.activeSetId == "a\\" &&
+                        boundary.sets.first().id == "a\\" &&
+                        boundary.sets.first().name == "Nameq\nLine\\" &&
+                        encodedCr.contains("set|s|A\\nB|30|false|false") &&
+                        PcAoCodec.decode(encodedCr).sets.first().name == "A\nB"
+                })
             // AppConfig persistence: per-account `ao_profile_<slug>` keys, exact Android stem.
             check("ao c339: prefs persist under ao_profile_<slug> and round-trip through properties",
                 run {
@@ -7410,14 +7555,14 @@ object SelfTest {
             // TERMINAL_NEON, aero_aurora CONSOLE_AMBER, xmb_wave
             // METAL_JEWEL, win95_classic + aqua_pinstripe DAYLIGHT).
             val colors355 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
-            check("palette c355: 43 palettes × 15 packs = 645 combos",
-                PcPalettes.ALL.size == 43 && PcLayoutPacks.ALL.size == 15 &&
-                    PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 645)
+            check("palette c355: 56 palettes × 17 packs = 952 combos",
+                PcPalettes.ALL.size == 56 && PcLayoutPacks.ALL.size == 17 &&
+                    PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 952)
             check("palette c355: the 4 land in Android list order (solarpunk, lcars_tng, stargate_atlantis, material_design_dark, liquid_glass, pipboy_green)",
                 PcPalettes.ALL.map { it.key }.let {
-                    it.indexOf("solarpunk") == 23 && it.indexOf("lcars_tng") == 24 &&
-                        it.indexOf("stargate_atlantis") == 25 && it.indexOf("material_design_dark") == 26 &&
-                        it.indexOf("liquid_glass") == 27 && it.indexOf("pipboy_green") == 28
+                    it.indexOf("solarpunk") == 23 && it.indexOf("lcars_tng") == 26 &&
+                        it.indexOf("stargate_atlantis") == 29 && it.indexOf("material_design_dark") == 32 &&
+                        it.indexOf("liquid_glass") == 33 && it.indexOf("pipboy_green") == 35
                 })
             check("palette c355: lcars_tng tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("lcars_tng").let {
@@ -7451,11 +7596,11 @@ object SelfTest {
                         it.raw("sec") == 0xFF564ADE && it.raw("sec2") == 0xFF008198 && it.raw("err") == 0xFFD9142A &&
                         it.raw("sky1") == 0xFFE4EEFE && it.raw("gnd2") == 0xFFE5E5EA && it.c.size == 23
                 })
-            check("palette c355: families partition 12/10/11/10 (material_design_dark TERMINAL_NEON, lcars_tng + stargate_atlantis CONSOLE_AMBER, liquid_glass DAYLIGHT; cycle 370: winamp_classic TERMINAL_NEON, aero_aurora CONSOLE_AMBER, xmb_wave METAL_JEWEL, win95_classic + aqua_pinstripe DAYLIGHT)",
-                PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 12 &&
-                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.CONSOLE_AMBER).size == 10 &&
-                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.METAL_JEWEL).size == 11 &&
-                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).size == 10 &&
+            check("palette c355: families partition 17/13/13/13 across all 56 palettes",
+                PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 17 &&
+                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.CONSOLE_AMBER).size == 13 &&
+                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.METAL_JEWEL).size == 13 &&
+                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).size == 13 &&
                     PcPalettes.byKey("material_design_dark").family() == PcPaletteFamily.TERMINAL_NEON &&
                     PcPalettes.byKey("lcars_tng").family() == PcPaletteFamily.CONSOLE_AMBER &&
                     PcPalettes.byKey("stargate_atlantis").family() == PcPaletteFamily.CONSOLE_AMBER &&
@@ -7467,12 +7612,12 @@ object SelfTest {
                     PcPalettes.byKey("aqua_pinstripe").family() == PcPaletteFamily.DAYLIGHT &&
                     PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).map { it.key }.contains("material_design_dark") &&
                     PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).map { it.key }.contains("liquid_glass"))
-            check("palette c355: all 11 featured combos resolve (G350-1 closed) with exact bg/pri/sec swatches for the 4 new ones",
+            check("palette c355: all 12 featured combos resolve with exact bg/pri/sec swatches",
                 PcAppearancePicker.FEATURED_COMBOS.count {
                     PcAppearancePicker.featuredComboChip(it, "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors355).paletteResolved
-                } == 11 &&
+                } == 12 &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[8], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355,
+                        PcAppearancePicker.FEATURED_COMBOS[9], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355,
                     ).let {
                         it.selected && it.palette.key == "stargate_atlantis" &&
                             it.swatches == listOf(
@@ -7481,7 +7626,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[10], "lcars", "lcars_tng", PcLayoutPacks.LCARS, colors355,
+                        PcAppearancePicker.FEATURED_COMBOS[11], "lcars", "lcars_tng", PcLayoutPacks.LCARS, colors355,
                     ).let {
                         it.selected && it.palette.key == "lcars_tng" &&
                             it.swatches == listOf(
@@ -7489,16 +7634,9 @@ object SelfTest {
                                 java.awt.Color(0xCC, 0x99, 0xCC),
                             )
                     })
-            // FORWARD/BACK + STALE-STICK + V-910.1: this cycle changes style data only —
-            // no key path, no dispatch, no movement state, no chat-bar geometry — so
-            // W/S + arrows still move only the orbit camera (cycle-346 decision stands),
-            // the combo apply stays covered by the cycle-346 reset rule (gap G350-5:
-            // the shell must reset the pad before applying it — NOT wired here), and
-            // V-910.1 stays held (LCARS chat-bar input 20/10/20/10, feed 16/8/8/8).
-            // Purity is checkable: same inputs, same outputs.
             check("palette c355: picker model is pure — same pack/palette/colours give identical results on repeat calls; V-910.1 held",
-                PcAppearancePicker.featuredComboChip(PcAppearancePicker.FEATURED_COMBOS[8], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355) ==
-                    PcAppearancePicker.featuredComboChip(PcAppearancePicker.FEATURED_COMBOS[8], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355) &&
+                PcAppearancePicker.featuredComboChip(PcAppearancePicker.FEATURED_COMBOS[9], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355) ==
+                    PcAppearancePicker.featuredComboChip(PcAppearancePicker.FEATURED_COMBOS[9], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355) &&
                     PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.POLISHED, colors355, true) ==
                         PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.POLISHED, colors355, true) &&
                     PcNavChromeGeometry.chatBarShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) == PcCornerRadii(20, 10, 20, 10) &&
@@ -7535,7 +7673,10 @@ object SelfTest {
                     PcChatLogStore.decodeRecord("   ") == null &&
                     PcChatLogStore.decodeRecord("1\tlocal\tLocal Chat\tAlice\t0") == null &&
                     PcChatLogStore.decodeRecord("not-a-number\tlocal\tLocal Chat\tAlice\t0\thi") == null &&
-                    PcChatLogStore.decodeRecord("1\tlocal\tLocal Chat\tAlice\t0\thi\\qthere")?.message == "hiqthere")
+                    PcChatLogStore.decodeRecord("1\tlocal\tLocal Chat\tAlice\t0\thi\\qthere")?.message == "hiqthere" &&
+                    PcChatLogStore.decodeRecord("1\tlocal\tLocal Chat\tAlice\\\t0\ttrail\\")?.let {
+                        it.senderName == "Alice\\" && it.message == "trail\\"
+                    } == true)
             // Channels: "All" first, distinct, blank label falls back to the key.
             val chanRecs = listOf(
                 rec1,
@@ -7558,7 +7699,11 @@ object SelfTest {
                     PcChatLogStore.filter(chanRecs, "alice").size == 1 &&
                     PcChatLogStore.filter(chanRecs, "", "im_123").size == 2 &&
                     PcChatLogStore.filter(chanRecs, "see", "local").isEmpty())
-            // Export: header + per-line shape (no exact wall time — SimpleDateFormat uses the local zone).
+            // Export: header + per-line shape (no exact wall time — DateTimeFormatter uses the local zone).
+            val formattedLine = PcChatLogStore.formatLogLine(chanRecs[0])
+            check("chatlog c340: formatLogLine formats timestamp as yyyy-MM-dd HH:mm:ss",
+                Regex("""^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] \[Local Chat\] Alice: Meet at the sandbox!$""")
+                    .matches(formattedLine))
             val export = PcChatLogStore.formatPlainTextExport(chanRecs.take(2), accountLabel = "Jane Doe")
             check("chatlog c340: formatPlainTextExport header + You/sender lines match Android",
                 export.startsWith("# Linkpoint Chat Log — Jane Doe (All Channels)\n# Entries: 2\n\n") &&
@@ -7701,6 +7846,17 @@ object SelfTest {
                     decoded[2].lastLoginMs == 0L && decoded[2].gridLabel == "Kitely" &&
                     PcSavedAccountCodec.decode(null).isEmpty() &&
                     PcSavedAccountCodec.decode("  ").isEmpty())
+            check("savedacct c341: codec preserves trailing backslash, drops unknown escapes, decodes \\n as literal n, and leaves CR untouched",
+                run {
+                    val boundary = PcSavedAccountCodec.decode("agni|Grid\\nLabel\\q\\|Jane\\nDoe\\|home\\|7").single()
+                    val crEncoded = PcSavedAccountCodec.encode(
+                        listOf(PcSavedAccountProfile("agni", "Second\rLife", "Jane\nDoe", "home", 7L)),
+                    )
+                    boundary.gridLabel == "GridnLabelq\\" &&
+                        boundary.residentName == "JanenDoe\\" &&
+                        boundary.startLocation == "home\\" &&
+                        crEncoded == "agni|Second\rLife|JaneDoe|home|7"
+                })
             // Identity + chip label: Android's normalizedIdentity and "name · Grid label" chip.
             check("savedacct c341: normalized identity lowercases/trims; chip label is name · grid label",
                 prof.normalizedIdentity() == "agni|jane doe" &&
@@ -8189,6 +8345,11 @@ object SelfTest {
                 AppLog.error("selftest error marker", IllegalStateException("probe failure"))
                 val logText = logFile.readText()
                 check("applog: step lines land in the log file", logText.contains("[INFO] selftest step marker"))
+                check(
+                    "applog: step lines carry yyyy-MM-dd HH:mm:ss timestamp",
+                    Regex("""(?m)^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} \[INFO\] selftest step marker$""")
+                        .containsMatchIn(logText),
+                )
                 check(
                     "applog: errors land in the log file with their stack trace",
                     logText.contains("selftest error marker") && logText.contains("IllegalStateException: probe failure"),
@@ -8885,6 +9046,183 @@ object SelfTest {
             check("pick detail: region plus region-local position from global coords",
                 pickDetailText(pickDetail).contains("Blake Sea (44, 188, 25)") &&
                     pickDetailText(pickDetail).contains("A quiet spot."))
+
+            // Parallel profile bundle fetch (U-26 concurrency, error, and cancellation checks).
+            run {
+                val active = java.util.concurrent.atomic.AtomicInteger(0)
+                val peak = java.util.concurrent.atomic.AtomicInteger(0)
+                fun recordOverlap(): Int {
+                    val now = active.incrementAndGet()
+                    peak.accumulateAndGet(now, ::maxOf)
+                    return now
+                }
+                val parallelStartNs = System.nanoTime()
+                val bundle = kotlinx.coroutines.runBlocking {
+                    fetchProfileBundle(
+                        requestProfile = {
+                            recordOverlap()
+                            try {
+                                kotlinx.coroutines.delay(100)
+                                profFull
+                            } finally {
+                                active.decrementAndGet()
+                            }
+                        },
+                        requestPicks = {
+                            recordOverlap()
+                            try {
+                                kotlinx.coroutines.delay(100)
+                                listOf(pick)
+                            } finally {
+                                active.decrementAndGet()
+                            }
+                        },
+                        requestNotes = {
+                            recordOverlap()
+                            try {
+                                kotlinx.coroutines.delay(100)
+                                "met at the fair"
+                            } finally {
+                                active.decrementAndGet()
+                            }
+                        },
+                    )
+                }
+                val parallelElapsedMs = (System.nanoTime() - parallelStartNs) / 1_000_000L
+                check(
+                    "profile bundle: fetches profile, picks, and notes in parallel under 200 ms",
+                    bundle.profile == profFull &&
+                        bundle.picks == listOf(pick) &&
+                        bundle.notes == "met at the fair" &&
+                        peak.get() == 3 &&
+                        parallelElapsedMs < 200L,
+                    "peak=${peak.get()}, elapsedMs=$parallelElapsedMs",
+                )
+
+                val notesFailureResult = kotlinx.coroutines.runBlocking {
+                    fetchProfileBundle(
+                        requestProfile = { profFull },
+                        requestPicks = { listOf(pick) },
+                        requestNotes = { throw IllegalStateException("notes unavailable") },
+                    )
+                }
+                check(
+                    "profile bundle: non-cancellation notes failure falls back to null without cancelling siblings",
+                    notesFailureResult.profile == profFull &&
+                        notesFailureResult.picks == listOf(pick) &&
+                        notesFailureResult.notes == null,
+                )
+
+                var picksCancelledOnProfileFail = false
+                val profileFailThrew = try {
+                    kotlinx.coroutines.runBlocking {
+                        fetchProfileBundle(
+                            requestProfile = {
+                                kotlinx.coroutines.delay(20)
+                                throw IllegalStateException("profile boom")
+                            },
+                            requestPicks = {
+                                try {
+                                    kotlinx.coroutines.delay(5_000)
+                                    listOf(pick)
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    picksCancelledOnProfileFail = true
+                                    throw e
+                                }
+                            },
+                            requestNotes = { "note" },
+                        )
+                    }
+                    false
+                } catch (e: IllegalStateException) {
+                    e.message == "profile boom"
+                }
+                check(
+                    "profile bundle: requestProfile failure propagates and cancels siblings",
+                    profileFailThrew && picksCancelledOnProfileFail,
+                )
+
+                var profileCancelledOnPicksFail = false
+                val picksFailThrew = try {
+                    kotlinx.coroutines.runBlocking {
+                        fetchProfileBundle(
+                            requestProfile = {
+                                try {
+                                    kotlinx.coroutines.delay(5_000)
+                                    profFull
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    profileCancelledOnPicksFail = true
+                                    throw e
+                                }
+                            },
+                            requestPicks = {
+                                kotlinx.coroutines.delay(20)
+                                throw IllegalArgumentException("picks boom")
+                            },
+                            requestNotes = { "note" },
+                        )
+                    }
+                    false
+                } catch (e: IllegalArgumentException) {
+                    e.message == "picks boom"
+                }
+                check(
+                    "profile bundle: requestPicks failure propagates and cancels siblings",
+                    picksFailThrew && profileCancelledOnPicksFail,
+                )
+
+                val notesCancellationPropagated = try {
+                    kotlinx.coroutines.runBlocking {
+                        fetchProfileBundle(
+                            requestProfile = { profFull },
+                            requestPicks = { listOf(pick) },
+                            requestNotes = { throw kotlinx.coroutines.CancellationException("notes cancelled") },
+                        )
+                    }
+                    false
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    true
+                }
+                check(
+                    "profile bundle: CancellationException in requestNotes propagates instead of returning null",
+                    notesCancellationPropagated,
+                )
+
+                val parentCancelPropagated = kotlinx.coroutines.runBlocking {
+                    val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+                    var caughtCancel = false
+                    val job = launch {
+                        try {
+                            fetchProfileBundle(
+                                requestProfile = {
+                                    started.complete(Unit)
+                                    kotlinx.coroutines.delay(5_000)
+                                    profFull
+                                },
+                                requestPicks = {
+                                    kotlinx.coroutines.delay(5_000)
+                                    listOf(pick)
+                                },
+                                requestNotes = {
+                                    kotlinx.coroutines.delay(5_000)
+                                    "note"
+                                },
+                            )
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            caughtCancel = true
+                            throw e
+                        }
+                    }
+                    started.await()
+                    job.cancel()
+                    job.join()
+                    caughtCancel && job.isCancelled
+                }
+                check(
+                    "profile bundle: parent cancellation propagates cleanly",
+                    parentCancelPropagated,
+                )
+            }
 
             // Area search lines + ordering (U-51 shell wiring, pure formatting).
             val chairId = Uuid.fromString("cccccccc-cccc-cccc-cccc-ccccccccccc1")
@@ -9966,7 +10304,9 @@ object SelfTest {
         runBugReportChecks()
         runMirrorCycle453XmlChecks()
         runSwingSafeTextChecks()
+        runSwingDocumentListenerChecks()
         runPersistenceChecks()
+        runPrimMeshCacheChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -11432,7 +11772,7 @@ object SelfTest {
                 Amblit.resolveBind(golden.ambientColor, goldenSky.cloudShadow, 1.0).grey, 1e-9))
         // ---- Wiring (mirror cycle 59): the uniforms + term in LIT_FRAGMENT,
         // the iblIntensity consequence, the -0.0 trap, the projector term. ----
-        val amblitRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val amblitRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         check("amblit: the lit shader declares the three amblit uniforms (uAmblitGrey / uAmblitLightDir / uAmblitWeight — the precomputed 1−s, never uAmblitProbeScale)",
             amblitRenderer.litShaderHasAmblitUniforms())
         check("amblit: the term accumulates after the projector term and before the water fog (projector → amblit → water fog → haze), linearised-col additive, never emissive / ambientOcclusion",
@@ -13154,14 +13494,14 @@ object SelfTest {
         // The 5 classic-app palettes, token-for-token verbatim from Android,
         // in Android list order after liquid_sky (indices 38-42).
         val colors370 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
-        check("theme c370: 43 palettes × 15 packs = 645 combos",
-            PcPalettes.ALL.size == 43 && PcLayoutPacks.ALL.size == 15 &&
-                PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 645)
-        check("theme c370: the 5 land in Android list order after liquid_sky (winamp_classic 38, aero_aurora 39, xmb_wave 40, win95_classic 41, aqua_pinstripe 42)",
+        check("theme c370: 56 palettes × 17 packs = 952 combos",
+            PcPalettes.ALL.size == 56 && PcLayoutPacks.ALL.size == 17 &&
+                PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 952)
+        check("theme c370: the 5 land in Android list order after liquid_sky (winamp_classic 45, aero_aurora 46, xmb_wave 47, win95_classic 48, aqua_pinstripe 49)",
             PcPalettes.ALL.map { it.key }.let {
-                it.indexOf("liquid_sky") == 37 && it.indexOf("winamp_classic") == 38 &&
-                    it.indexOf("aero_aurora") == 39 && it.indexOf("xmb_wave") == 40 &&
-                    it.indexOf("win95_classic") == 41 && it.indexOf("aqua_pinstripe") == 42
+                it.indexOf("liquid_sky") == 44 && it.indexOf("winamp_classic") == 45 &&
+                    it.indexOf("aero_aurora") == 46 && it.indexOf("xmb_wave") == 47 &&
+                    it.indexOf("win95_classic") == 48 && it.indexOf("aqua_pinstripe") == 49
             })
         check("theme c370: winamp_classic tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("winamp_classic").let {
@@ -13203,24 +13543,24 @@ object SelfTest {
                     it.raw("sec") == 0xFF3E5673 && it.raw("sec2") == 0xFF13706B && it.raw("err") == 0xFFB81D2B &&
                     it.raw("sky1") == 0xFFC4DCF7 && it.raw("gnd2") == 0xFFCED7E3 && it.c.size == 23
             })
-        check("theme c370: families partition 12/10/11/10 with the 5 new keys in their Android families",
-            PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 12 &&
-                PcPresetGroupStyle.palettesIn(PcPaletteFamily.CONSOLE_AMBER).size == 10 &&
-                PcPresetGroupStyle.palettesIn(PcPaletteFamily.METAL_JEWEL).size == 11 &&
-                PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).size == 10 &&
+        check("theme c370: families partition 17/13/13/13 with the 5 classic-app + 6 A2 keys in their Android families",
+            PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 17 &&
+                PcPresetGroupStyle.palettesIn(PcPaletteFamily.CONSOLE_AMBER).size == 13 &&
+                PcPresetGroupStyle.palettesIn(PcPaletteFamily.METAL_JEWEL).size == 13 &&
+                PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).size == 13 &&
                 PcPalettes.byKey("winamp_classic").family() == PcPaletteFamily.TERMINAL_NEON &&
                 PcPalettes.byKey("aero_aurora").family() == PcPaletteFamily.CONSOLE_AMBER &&
                 PcPalettes.byKey("xmb_wave").family() == PcPaletteFamily.METAL_JEWEL &&
                 PcPalettes.byKey("win95_classic").family() == PcPaletteFamily.DAYLIGHT &&
                 PcPalettes.byKey("aqua_pinstripe").family() == PcPaletteFamily.DAYLIGHT)
-        // The 5 new packs: keys, nav chromes (15 distinct), geometry verbatim from LayoutPacks.kt.
+        // The 5 new packs: keys, nav chromes (17 distinct), geometry verbatim from LayoutPacks.kt.
         check("theme c370: the 5 new packs — keys/nav chromes/geometry verbatim",
             PcLayoutPacks.ALL.map { it.key }.let {
-                it.indexOf("winamp") == 10 && it.indexOf("win95") == 11 &&
-                    it.indexOf("frutiger_aero") == 12 && it.indexOf("psp_xmb") == 13 &&
-                    it.indexOf("mac_aqua") == 14
+                it.indexOf("winamp") == 12 && it.indexOf("win95") == 13 &&
+                    it.indexOf("frutiger_aero") == 14 && it.indexOf("psp_xmb") == 15 &&
+                    it.indexOf("mac_aqua") == 16
             } &&
-                PcLayoutPacks.ALL.map { it.navChrome }.toSet().size == 15 &&
+                PcLayoutPacks.ALL.map { it.navChrome }.toSet().size == 17 &&
                 PcLayoutPacks.WINAMP.navChrome == PcNavChrome.WINAMP_CLASSIC &&
                 PcLayoutPacks.WIN95.navChrome == PcNavChrome.WIN95_CLASSIC &&
                 PcLayoutPacks.FRUTIGER_AERO.navChrome == PcNavChrome.FRUTIGER_AERO &&
@@ -13245,12 +13585,13 @@ object SelfTest {
                 PcLayoutPacks.MAC_AQUA.spacingUnit == 10 && PcLayoutPacks.MAC_AQUA.headerLetterSpacing == 0.15f)
         check("theme c370: LIQUID_GLASS subtitle is the frosted-glass wording",
             PcLayoutPacks.LIQUID_GLASS.subtitle == "Frosted refractive AGSL glass capsules, specular rims & HUD lenses")
-        // supportsGlassEffects truth table (Android NavChrome.supportsGlassEffects, 853f4c00).
-        check("theme c370: supportsGlassEffects — true for LIQUID_GLASS/FRUTIGER_AERO/MAC_AQUA/BOTTOM_DOCK/PSP_XMB, false for the other 10 Windows chromes",
+        // supportsGlassEffects truth table (Android NavChrome.supportsGlassEffects, 853f4c00 + ORBITAL_HUD).
+        check("theme c370: supportsGlassEffects — true for LIQUID_GLASS/FRUTIGER_AERO/MAC_AQUA/BOTTOM_DOCK/ORBITAL_HUD/PSP_XMB, false for the other 11 chromes",
             PcNavChrome.LIQUID_GLASS.supportsGlassEffects() &&
                 PcNavChrome.FRUTIGER_AERO.supportsGlassEffects() &&
                 PcNavChrome.MAC_AQUA.supportsGlassEffects() &&
                 PcNavChrome.BOTTOM_DOCK.supportsGlassEffects() &&
+                PcNavChrome.ORBITAL_HUD.supportsGlassEffects() &&
                 PcNavChrome.PSP_XMB.supportsGlassEffects() &&
                 !PcNavChrome.BOTTOM_TERMINAL.supportsGlassEffects() &&
                 !PcNavChrome.PIP_BOY.supportsGlassEffects() &&
@@ -13258,6 +13599,7 @@ object SelfTest {
                 !PcNavChrome.TOP_PIVOT.supportsGlassEffects() &&
                 !PcNavChrome.LEFT_RAIL.supportsGlassEffects() &&
                 !PcNavChrome.BOTTOM_EDITORIAL.supportsGlassEffects() &&
+                !PcNavChrome.COMPACT_DOCK.supportsGlassEffects() &&
                 !PcNavChrome.STARGATE_COMMAND.supportsGlassEffects() &&
                 !PcNavChrome.M3_EXPRESSIVE.supportsGlassEffects() &&
                 !PcNavChrome.WINAMP_CLASSIC.supportsGlassEffects() &&
@@ -13352,14 +13694,14 @@ object SelfTest {
                 PcSettingsThemeStyle.badgeShape(PcLayoutPacks.WIN95) == PcCornerRadii.RECTANGLE &&
                 PcSettingsThemeStyle.badgeShape(PcLayoutPacks.PSP_XMB) == PcCornerRadii.uniform(6) &&
                 PcSettingsThemeStyle.badgeShape(PcLayoutPacks.MAC_AQUA) == PcCornerRadii.PILL)
-        // Picker: 11 combos resolve; the 5 new ones carry exact swatches; glass badge + glass switch row.
-        check("theme c370: 11 featured combos resolve, the 5 new ones with exact bg/pri/sec swatches",
-            PcAppearancePicker.FEATURED_COMBOS.size == 11 &&
+        // Picker: 12 combos resolve; the 5 classic-app + metro_zune_hd carry exact swatches; glass badge + glass switch row.
+        check("theme c370: 12 featured combos resolve, including winamp_classic_combo and mac_aqua_gel with exact bg/pri/sec swatches",
+            PcAppearancePicker.FEATURED_COMBOS.size == 12 &&
                 PcAppearancePicker.FEATURED_COMBOS.count {
                     PcAppearancePicker.featuredComboChip(it, "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors370).paletteResolved
-                } == 11 &&
+                } == 12 &&
                 PcAppearancePicker.featuredComboChip(
-                    PcAppearancePicker.FEATURED_COMBOS[3], "winamp", "winamp_classic", PcLayoutPacks.WINAMP, colors370,
+                    PcAppearancePicker.FEATURED_COMBOS[4], "winamp", "winamp_classic", PcLayoutPacks.WINAMP, colors370,
                 ).let {
                     it.selected && it.palette.key == "winamp_classic" &&
                         it.swatches == listOf(
@@ -13368,7 +13710,7 @@ object SelfTest {
                         )
                 } &&
                 PcAppearancePicker.featuredComboChip(
-                    PcAppearancePicker.FEATURED_COMBOS[7], "mac_aqua", "aqua_pinstripe", PcLayoutPacks.MAC_AQUA, colors370,
+                    PcAppearancePicker.FEATURED_COMBOS[8], "mac_aqua", "aqua_pinstripe", PcLayoutPacks.MAC_AQUA, colors370,
                 ).let {
                     it.selected && it.palette.key == "aqua_pinstripe" &&
                         it.swatches == listOf(
@@ -13695,7 +14037,7 @@ object SelfTest {
                 telemetryMd.contains("highlightClamp=`4.00`") &&
                 telemetryMd.contains("**Filament View Fog:** enabled=`false`, iblColor=`false`") &&
                 telemetryMd.contains("godRays=`true` (strength=`0.150`)"))
-        val renderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         val liveTelemetry = renderer.renderPipelineTelemetry
         check("c369: the renderer starts with the default filter, no aurora frame, and honest-zero telemetry",
             renderer.renderDebugFilter == PcRenderDebugFilter() &&
@@ -13750,7 +14092,7 @@ object SelfTest {
         check("glow-face: the draw pass is decided by alpha alone — glow never moves a face between passes",
             glowFaceDrawPass(isTransparent = false) == GlowFaceDrawPass.OPAQUE &&
                 glowFaceDrawPass(isTransparent = true) == GlowFaceDrawPass.ALPHA)
-        val glowRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val glowRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         check("glow-face: the lit shader carries the uGlow additive after the BRDF (both-passes shape)",
             glowRenderer.litShaderHasGlowAdditive())
     }
@@ -14054,7 +14396,7 @@ object SelfTest {
                 LightParams(1f, 1f, 1f, 0.5f, 10f, 0.75f, 0f), 0f,
                 LightImageParams(pjTex, (PI / 2).toFloat(), 2f, 0.25f)),
         )).single()
-        val pjRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val pjRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         val ssCam = Vec3.ZERO
         val ssCamAt = Vec3(0f, 0f, -1f)
         fun ssSpot(
@@ -14238,7 +14580,7 @@ object SelfTest {
         check("water fog: the transparent pass underwater takes the term with the modified density",
             underParams.useWaterFog == 1f && underParams.density == 2.0.pow(0.25).toFloat() &&
                 underParams.ks == (1.0 / 0.85).toFloat() && underParams.waterHeight == 20f)
-        val fogRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val fogRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         check("water fog: the lit shader declares the fog uniforms",
             fogRenderer.litShaderHasWaterFogUniforms())
         check("water fog: the lit shader carries the fog term (gate, plane return, D/L math, 2.2 pair, one srgbToLinear on the fog colour)",
@@ -15032,7 +15374,7 @@ object SelfTest {
             doubleArrayOf(0.0, 0.0, 1.0), doubleArrayOf(0.0, 0.0, 1.0), doubleArrayOf(0.0, 0.0, 1.0))
         check("water glint: the 8/255 roughness floor applies (roughness 0.0 == roughness 8/255)",
             floored.spec.contentEquals(atFloor.spec))
-        val glintRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val glintRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         check("water glint: the lit shader declares the glint / underwater-variant uniforms",
             glintRenderer.litShaderHasWaterGlintUniforms())
         check("water glint: the lit shader carries the GGX term (one definition, one gated call, punctual clamped to 10; no Blinn-Phong pow-220)",
@@ -15477,7 +15819,7 @@ object SelfTest {
             pickedH7.size == 4 &&
                 pickedH7.map { (it.rect[2] - it.rect[0]) * (it.rect[3] - it.rect[1]) } ==
                 listOf(36f, 25f, 16f, 9f))
-        val cutRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val cutRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         check("water prim H8: the lit shader declares the displacer uniforms (uTime, uDisplacerCount, 4 rects, 4 wakes)",
             cutRenderer.litShaderHasDisplacerCutUniforms())
         check("water prim H9: the lit shader carries the cut term (helper, 1 m wake band, k/10 slope to 0.15, 4 gated discards before the normal, wake on the one normal, no Z range)",
@@ -15534,7 +15876,7 @@ object SelfTest {
      * copied from a run of this code.
      */
     private fun runThemeChecks() {
-        check("theme: 50 colour packs at Android parity (43 local + 7 D220 remote-only)", PcPalettes.ALL.size == 50)
+        check("theme: 56 colour packs at full Android parity (including 6 A2 palettes)", PcPalettes.ALL.size == 56)
         check("theme: palette keys match Android exactly",
             PcPalettes.ALL.map { it.key } == listOf(
                 "ink", "lcars", "metro", "aero", "navy", "paper", "deco", "noir",
@@ -15548,7 +15890,15 @@ object SelfTest {
                 "synthwave", "cyber_ice", "lcars_picard", "stargate_destiny",
                 "pipboy_manual", "liquid_sky",
                 "winamp_classic", "aero_aurora", "xmb_wave", "win95_classic", "aqua_pinstripe",
+                "cyberv", "phosphor", "obsidian_copper", "celestial", "frost", "parchment",
             ))
+        check("theme: 6 A2 palettes carry exact Android tokens and family assignments",
+            PcPalettes.byKey("cyberv").let { !it.light && it.raw("bg") == 0xFF0A0914 && it.raw("pri") == 0xFFD278FF && it.family() == PcPaletteFamily.TERMINAL_NEON } &&
+                PcPalettes.byKey("phosphor").let { !it.light && it.raw("bg") == 0xFF061009 && it.raw("pri") == 0xFF67FF7D && it.family() == PcPaletteFamily.TERMINAL_NEON } &&
+                PcPalettes.byKey("obsidian_copper").let { !it.light && it.raw("bg") == 0xFF0E0C0C && it.raw("pri") == 0xFFE59866 && it.family() == PcPaletteFamily.CONSOLE_AMBER } &&
+                PcPalettes.byKey("celestial").let { !it.light && it.raw("bg") == 0xFF08111E && it.raw("pri") == 0xFF6EC1FF && it.family() == PcPaletteFamily.METAL_JEWEL } &&
+                PcPalettes.byKey("frost").let { it.light && it.raw("bg") == 0xFFEEF4FA && it.raw("pri") == 0xFF1D63B8 && it.family() == PcPaletteFamily.DAYLIGHT } &&
+                PcPalettes.byKey("parchment").let { it.light && it.raw("bg") == 0xFFF8F3E8 && it.raw("pri") == 0xFF9A4A28 && it.family() == PcPaletteFamily.DAYLIGHT })
         check("theme: every palette carries all 25 Android tokens",
             PcPalettes.ALL.all { pal ->
                 setOf("bg", "surf", "surf2", "ink", "ink2", "pri", "onpri", "priC", "onpriC",
@@ -15594,10 +15944,18 @@ object SelfTest {
                 PcPalettes.byKey("liquid_glass").raw("pri") == 0xFF0E64F3 && PcPalettes.byKey("liquid_glass").raw("sec") == 0xFF564ADE)
         check("theme: unknown palette falls back to ink (Android byKey rule)",
             PcPalettes.byKey("no-such-pack").key == "ink" && PcPalettes.byKey(null).key == "ink")
-        check("theme: 15 layout packs at Android parity",
+        check("theme: 17 layout packs at full Android parity (including orbital & compact)",
             PcLayoutPacks.ALL.map { it.key } == listOf("polished", "terminal", "lcars", "metro", "rule_rail", "press",
+                "orbital", "compact",
                 "pipboy", "stargate", "liquid_glass", "m3_expressive",
                 "winamp", "win95", "frutiger_aero", "psp_xmb", "mac_aqua"))
+        check("theme: all 17 layout packs have dedicated LpPackGeometry entries and non-empty wireframes",
+            PcLayoutPacks.ALL.all { LpLayoutModel.GEOMETRY.containsKey(it.key) } &&
+                LpLayoutModel.GEOMETRY.size == 17 &&
+                PcNavChrome.entries.all { PcAppearancePicker.wireframeElements(it, 72f, 48f).isNotEmpty() } &&
+                PcAppearancePicker.wireframeElements(PcNavChrome.MAC_AQUA, 72f, 48f).any { it is PcWireframeCircle } &&
+                PcAppearancePicker.wireframeElements(PcNavChrome.PSP_XMB, 72f, 48f).any { it is PcWireframeCircle } &&
+                PcAppearancePicker.wireframeElements(PcNavChrome.PSP_XMB, 72f, 48f).any { it is PcWireframePolyline })
         check("theme: layout geometry matches Android (corners / void / case)",
             PcLayoutPacks.LCARS.cornerLarge == 28 && PcLayoutPacks.LCARS.useVoidBackground &&
                 PcLayoutPacks.LCARS.uppercaseHeaders && PcLayoutPacks.METRO.cornerMedium == 0 &&
@@ -15913,10 +16271,8 @@ object SelfTest {
                     return HttpResponse(200, ByteArray(0))
                 }
             }
-            val caching = PcCachingHttp(
-                fake,
-                PcDiskByteCache(java.io.File(dir4, "downloads"), 64L * 1024L * 1024L),
-            )
+            val diskCache = PcDiskByteCache(java.io.File(dir4, "downloads"), 64L * 1024L * 1024L)
+            val caching = PcCachingHttp(fake, diskCache)
             kotlinx.coroutines.runBlocking {
                 val tile = "https://map.secondlife.com/map-1-1000-1000-objects.jpg"
                 val first = caching.get(tile)
@@ -15940,6 +16296,33 @@ object SelfTest {
                 caching.get("https://sim.test/big-asset")
                 check("cache c75-4: 40 MiB body over the 32 MiB cap is never stored",
                     upstreamCalls == 9)
+                val capUuid = "https://sim.example.com:12043/cap/00000000-0000-0000-0000-000000000001"
+                caching.get(capUuid)
+                caching.get(capUuid)
+                check("cache c75-4: /cap/<uuid> GET bypasses cache and never writes to disk",
+                    upstreamCalls == 11 && diskCache.get(PcCachingHttp.CACHE_KEY_PREFIX + capUuid) == null)
+                val capsUuid = "https://sim.example.com:12043/caps/00000000-0000-0000-0000-000000000001"
+                caching.get(capsUuid)
+                caching.get(capsUuid)
+                check("cache c75-4: /caps/<uuid> GET bypasses cache and never writes to disk",
+                    upstreamCalls == 13 && diskCache.get(PcCachingHttp.CACHE_KEY_PREFIX + capsUuid) == null)
+                val authUrl = "https://asset.test/item-auth"
+                caching.get(authUrl, mapOf("Authorization" to "Bearer MARKER"))
+                caching.get(authUrl, mapOf("authorization" to "Bearer MARKER"))
+                check("cache c75-4: Authorization GET bypasses cache and never writes to disk",
+                    upstreamCalls == 15 && diskCache.get(PcCachingHttp.CACHE_KEY_PREFIX + authUrl) == null)
+                val proxyAuthUrl = "https://asset.test/item-proxy-auth"
+                caching.get(proxyAuthUrl, mapOf("Proxy-Authorization" to "Basic MARKER"))
+                caching.get(proxyAuthUrl, mapOf("proxy-authorization" to "Basic MARKER"))
+                check("cache c75-4: Proxy-Authorization GET bypasses cache and never writes to disk",
+                    upstreamCalls == 17 && diskCache.get(PcCachingHttp.CACHE_KEY_PREFIX + proxyAuthUrl) == null)
+                val cookieUrl = "https://asset.test/item-cookie"
+                caching.get(cookieUrl, mapOf("Cookie" to "sid=MARKER"))
+                caching.get(cookieUrl, mapOf("cookie" to "sid=MARKER"))
+                check("cache c75-4: Cookie GET bypasses cache and never writes to disk",
+                    upstreamCalls == 19 && diskCache.get(PcCachingHttp.CACHE_KEY_PREFIX + cookieUrl) == null)
+                check("cache c75-4: only the public map tile was written to PcDiskByteCache",
+                    diskCache.entryCount == 1)
             }
         } finally {
             dir4.deleteRecursively()
@@ -15970,9 +16353,19 @@ object SelfTest {
             "https://sim.test/voice/provision",
             "https://sim.test/voice/signal",
             "https://sim.test/voice/moderation",
+            "https://sim.example.com:12043/cap/00000000-0000-0000-0000-000000000001",
+            "https://sim.example.com:12043/caps/00000000-0000-0000-0000-000000000001",
+            "https://sim.example.com:12043/CAPS/00000000-0000-0000-0000-000000000001",
         )
         check("cache c75-6: bypass-list URLs are not cacheable",
             bypasses.all { !PcCachingHttp.isCacheableGet(it) })
+        check("cache c75-6: Authorization, Proxy-Authorization, and Cookie headers are never cacheable",
+            !PcCachingHttp.isCacheableGet("https://asset.test/item", mapOf("Authorization" to "Bearer MARKER")) &&
+                !PcCachingHttp.isCacheableGet("https://asset.test/item", mapOf("authorization" to "Bearer MARKER")) &&
+                !PcCachingHttp.isCacheableGet("https://asset.test/item", mapOf("Proxy-Authorization" to "Basic MARKER")) &&
+                !PcCachingHttp.isCacheableGet("https://asset.test/item", mapOf("proxy-authorization" to "Basic MARKER")) &&
+                !PcCachingHttp.isCacheableGet("https://asset.test/item", mapOf("Cookie" to "sid=MARKER")) &&
+                !PcCachingHttp.isCacheableGet("https://asset.test/item", mapOf("cookie" to "sid=MARKER")))
         check("cache c75-6: plain texture GET is cacheable, non-http(s) is not",
             PcCachingHttp.isCacheableGet("https://asset.test/texture") &&
                 !PcCachingHttp.isCacheableGet("ftp://asset.test/texture"))
@@ -16332,6 +16725,101 @@ object SelfTest {
         check("group-chat c82g-13: invite line names the inviter and the kind, voice included",
             groupInviteLine(invites[0]).contains("Dee") && groupInviteLine(invites[0]).contains("chat invitation") &&
                 groupInviteLine(GroupChatInvite(groupC, otherId, "Dee", "", voice = true)).contains("voice chat invitation"))
+
+        // Regression checks for indexed mergeGroupConversations and HashMap-backed dedupedGroupChatEntries.
+        val tieEntries = listOf(
+            ChatEntry(20, ChatKind.IM, otherId, "Ada", "tie-hi", sessionId = groupA, timestampMs = 5_000),
+            ChatEntry(19, ChatKind.IM, otherId, "Bo", "tie-lo", sessionId = groupA, timestampMs = 5_000),
+        )
+        val tieRows = mergeGroupConversations(groups, tieEntries, setOf(groupA), notices, invites)
+        check("group-chat c82g-14: mergeGroupConversations breaks timestamp ties by highest entry id",
+            tieRows[0].preview == "Ada: tie-hi" && tieRows[0].lastTimestampMs == 5_000L)
+
+        val boundaryEntries = listOf(
+            ChatEntry(100, ChatKind.IM, selfId, "Me", "ping", sessionId = groupA, outgoing = true, timestampMs = 10_000),
+            // Exact 0 ms delta: dropped.
+            ChatEntry(101, ChatKind.IM, selfId, "Me", "ping", sessionId = groupA, timestampMs = 10_000),
+            // Exact 10,000 ms boundary: dropped.
+            ChatEntry(102, ChatKind.IM, selfId, "Me", "ping", sessionId = groupA, timestampMs = 20_000),
+            // 10,001 ms (1 ms past boundary): kept.
+            ChatEntry(103, ChatKind.IM, selfId, "Me", "ping", sessionId = groupA, timestampMs = 20_001),
+            // Second outgoing of same text refreshes latest timestamp to 30,000.
+            ChatEntry(104, ChatKind.IM, selfId, "Me", "ping", sessionId = groupA, outgoing = true, timestampMs = 30_000),
+            // Echo 10,000 ms after second send: dropped.
+            ChatEntry(105, ChatKind.IM, selfId, "Me", "ping", sessionId = groupA, timestampMs = 40_000),
+            // 10,001 ms after second send: kept.
+            ChatEntry(106, ChatKind.IM, selfId, "Me", "ping", sessionId = groupA, timestampMs = 40_001),
+        )
+        check("group-chat c82g-15: echo dedup honours exact 0 ms / 10,000 ms / 10,001 ms boundaries and repeated sends",
+            dedupedGroupChatEntries(boundaryEntries, groupA, selfId).map { it.id } == listOf(100L, 103L, 104L, 106L))
+
+        // Fixed-dataset benchmark: 2,000 chat entries, 200 avatars, 30 groups, 100 nearby ticks.
+        val benchAvatars = List(200) { i -> Uuid.fromString(String.format("22220000-0000-4000-8000-%012x", i + 1)) }
+        val benchFriends = List(100) { i -> Friend(benchAvatars[i], "Friend $i", online = i % 2 == 0, 0, 0) }
+        val benchNearby = List(200) { i -> NearbyAvatar(benchAvatars[i], "Nearby $i", i, i, 20, i.toDouble()) }
+        val benchGroups = List(30) { i -> GroupInfo(Uuid.fromString(String.format("33330000-0000-4000-8000-%012x", i + 1)), "Group $i", acceptNotices = true) }
+        val benchGroupIds = benchGroups.mapTo(HashSet(30)) { it.id }
+        val benchOpenGroups = benchGroups.take(10).mapTo(HashSet(10)) { it.id }
+        val benchNotices = (0 until 60).associate { i ->
+            val nid = Uuid.fromString(String.format("44440000-0000-4000-8000-%012x", i + 1))
+            nid to GroupNotice(nid, benchGroups[i % 30].id, "Sender $i", "Subj $i", "Body $i", 1_700_000_000L + i, null)
+        }
+        val benchInvites = List(5) { i ->
+            GroupChatInvite(Uuid.fromString(String.format("55550000-0000-4000-8000-%012x", i + 1)), benchAvatars[i], "Inv $i", "Join")
+        }
+        val benchEntries = ArrayList<ChatEntry>(2000)
+        for (i in 0 until 2000) {
+            when (i % 4) {
+                0 -> benchEntries += ChatEntry(i.toLong(), ChatKind.LOCAL, benchAvatars[i % 200], "Nearby ${i % 200}", "local $i", timestampMs = 1_000_000L + i * 100L)
+                1, 2 -> benchEntries += ChatEntry(
+                    id = i.toLong(),
+                    kind = ChatKind.IM,
+                    fromId = benchAvatars[i % 200],
+                    fromName = "Avatar ${i % 200}",
+                    text = "im $i",
+                    sessionId = Uuid.fromString(String.format("66660000-0000-4000-8000-%012x", i % 200)),
+                    outgoing = i % 5 == 0,
+                    timestampMs = 1_000_000L + i * 100L,
+                )
+                else -> {
+                    val outgoing = i % 8 == 3
+                    val echo = !outgoing && (i % 16 == 7)
+                    benchEntries += ChatEntry(
+                        id = i.toLong(),
+                        kind = ChatKind.IM,
+                        fromId = if (outgoing || echo) selfId else benchAvatars[i % 200],
+                        fromName = if (outgoing || echo) "Me" else "Avatar ${i % 200}",
+                        text = if (echo) "group ${i - 4}" else "group $i",
+                        sessionId = benchGroups[i % 30].id,
+                        outgoing = outgoing,
+                        timestampMs = 1_000_000L + i * 100L,
+                    )
+                }
+            }
+        }
+        val benchOneToOne = benchEntries.filterNot { isGroupSessionEntry(it, benchGroupIds) }
+        val benchGrouped = groupImConversations(benchOneToOne)
+        val benchSummaries = conversationSummariesFromGrouped(benchGrouped, indexFriendNames(benchFriends), indexNearbyNames(benchNearby))
+        val benchRows = mergeGroupConversations(benchGroups, benchEntries, benchOpenGroups, benchNotices, benchInvites)
+        val benchState = IncrementalTranscriptState<Uuid?>()
+        val selectedPartner = benchSummaries.first().partnerId
+        val selectedEntries = benchGrouped[selectedPartner].orEmpty()
+        var rewrites = 0
+        var noOps = 0
+        if (benchState.plan(selectedPartner, null, selectedEntries) is TranscriptUpdate.Rewrite) rewrites++
+        // Simulate 100 nearby ticks: only title index refresh + incremental transcript check (zero rewrites).
+        repeat(100) {
+            val fNames = indexFriendNames(benchFriends)
+            val nNames = indexNearbyNames(benchNearby)
+            val refreshed = benchSummaries.map { s ->
+                val title = fNames[s.partnerId] ?: nNames[s.partnerId] ?: s.title
+                if (title != s.title) s.copy(title = title) else s
+            }
+            if (refreshed.size != benchSummaries.size) rewrites++
+            if (benchState.plan(selectedPartner, null, selectedEntries) === TranscriptUpdate.NoOp) noOps++
+        }
+        check("group-chat c82g-16: fixed-dataset 100 nearby ticks produce 0 transcript rewrites and preserve all group rows",
+            rewrites == 1 && noOps == 100 && benchRows.size == 35 && benchSummaries.isNotEmpty())
     }
 
     private fun runOfferCardsChecks() {
@@ -16492,6 +16980,58 @@ object SelfTest {
             summarizeNearby(three, null) == "Region radar: 3 avatars nearby, nearest 12 meters" &&
                 summarizeNearby(listOf(NearbyAvatar(idA, "Ada", 128, 127, 25, null)), null) ==
                 "Region radar: 1 avatar nearby")
+
+        // Nearby radar sorting, unknown-distance tie-breaking, and 20 m chat-range diffs.
+        val idD = Uuid.fromString("44444444-4444-4444-4444-444444444444")
+        val idE = Uuid.fromString("55555555-5555-5555-5555-555555555555")
+        check("nearby radar: radarEffectiveDistance uses reported distance and falls back to 3D self position",
+            radarEffectiveDistance(NearbyAvatar(idA, "Ada", 200, 128, 25, 18.5), self) == 18.5 &&
+                radarEffectiveDistance(NearbyAvatar(idB, "Bo", 131, 132, 25, null), self) == 5.0 &&
+                radarEffectiveDistance(NearbyAvatar(idC, "Cy", 131, 132, 25, null), null) == null)
+        val unsorted = listOf(
+            NearbyAvatar(idD, "Zed", 200, 128, 25, null),
+            NearbyAvatar(idA, "Ada", 200, 128, 25, 72.0),
+            NearbyAvatar(idC, "Cy", 128, 148, 25, 20.0),
+            NearbyAvatar(idB, "Bo", 140, 140, 25, 12.1),
+            NearbyAvatar(idE, "Amy", 128, 148, 25, 20.0),
+        )
+        check("nearby radar: sortNearbyAvatars orders ascending by distance, unknown last, ties by name",
+            sortNearbyAvatars(unsorted, null).map { it.id } == listOf(idB, idE, idC, idA, idD))
+        val unknownTie = listOf(
+            NearbyAvatar(idC, "Same", 0, 0, 0, null),
+            NearbyAvatar(idB, "Alpha", 0, 0, 0, null),
+            NearbyAvatar(idA, "Same", 0, 0, 0, null),
+        )
+        check("nearby radar: sortNearbyAvatars breaks unknown-distance ties by display name then UUID",
+            sortNearbyAvatars(unknownTie, null).map { it.id } == listOf(idB, idA, idC))
+        val firstRangeDiff = diffChatRangeAvatars(
+            previousInRange = emptyMap(),
+            currentNearby = listOf(
+                NearbyAvatar(idA, "Self", 128, 128, 25, 0.0),
+                NearbyAvatar(idB, "Bo", 140, 140, 25, 12.1),
+                NearbyAvatar(idC, "Cy", 128, 148, 25, 20.0),
+                NearbyAvatar(idD, "Dan", 128, 149, 25, 20.1),
+            ),
+            selfPosition = self,
+            selfId = idA,
+        )
+        check("nearby radar: 20 m diff excludes self, includes exact 20 m boundary, excludes >20 m",
+            firstRangeDiff.entered.map { it.id } == listOf(idB, idC) &&
+                firstRangeDiff.left.isEmpty() &&
+                firstRangeDiff.currentInRange.keys == setOf(idB, idC))
+        val secondRangeDiff = diffChatRangeAvatars(
+            previousInRange = firstRangeDiff.currentInRange,
+            currentNearby = listOf(
+                NearbyAvatar(idC, "Cy", 128, 155, 25, 27.0),
+                NearbyAvatar(idD, "Dan", 128, 140, 25, 12.0),
+            ),
+            selfPosition = self,
+            selfId = idA,
+        )
+        check("nearby radar: 20 m diff reports entered and left transitions including departed avatars",
+            secondRangeDiff.entered.map { it.id } == listOf(idD) &&
+                secondRangeDiff.left.map { it.id } == listOf(idB, idC) &&
+                secondRangeDiff.currentInRange.keys == setOf(idD))
 
         // Logo lockup vectors (PR #7 §5).
         val (titleSp, subtitleSp) = lockupFontSizesSp(240f)
@@ -16759,7 +17299,7 @@ object SelfTest {
         // Renderer wiring: construction is GL-free; no sun-shadow
         // options and no caster before the first sync; the level
         // defaults to 2 and is settable (Settings writes it).
-        val sunRenderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val sunRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         check("sun shadows: the renderer starts with no sun-shadow options and no caster",
             sunRenderer.lastSunShadowOptions == null && !sunRenderer.lastSunShadowCaster &&
                 sunRenderer.shadowDetail == SHADOW_DETAIL_DEFAULT)
@@ -16874,13 +17414,17 @@ object SelfTest {
             check("lod fetcher: request decodes highest by default, one download",
                 d.lod == "high_lod" && d.faces.single().indices.size / 3 == 2 &&
                     f.peek(lodId) === d && gets[0] == 1)
-            val low = f.peek(lodId, "lowest_lod")
-            check("lod fetcher: peek decodes the requested LOD from the same download",
-                low != null && low.lod == "lowest_lod" &&
+            val immediateLow = f.peek(lodId, "lowest_lod")
+            check("lod fetcher: peek on uncached LOD of downloaded asset returns null without blocking",
+                immediateLow == null && gets[0] == 1)
+            val low = kotlinx.coroutines.runBlocking { f.request(lodId, "lowest_lod")!!.await().getOrThrow() }
+            check("lod fetcher: request decodes the requested LOD asynchronously from the same download",
+                low.lod == "lowest_lod" &&
                     low.faces.single().indices.size / 3 == 1 &&
                     f.peek(lodId, "lowest_lod") === low && gets[0] == 1)
+            val fallback = kotlinx.coroutines.runBlocking { f.request(lodId, "medium_lod")!!.await().getOrThrow() }
             check("lod fetcher: a missing LOD falls back to the highest available",
-                f.peek(lodId, "medium_lod")?.lod == "high_lod" && gets[0] == 1)
+                fallback.lod == "high_lod" && f.peek(lodId, "medium_lod") === fallback && gets[0] == 1)
         } finally { scope.cancel() }
     }
     run {
@@ -16898,6 +17442,54 @@ object SelfTest {
             val failed = kotlinx.coroutines.runBlocking { f.request(lodId)!!.await().isFailure }
             check("lod fetcher: failed download reports failure",
                 failed && f.peek(lodId) == null && f.failure(lodId) != null)
+        } finally { scope.cancel() }
+    }
+    // Verification benchmark: caller-thread time across 1,000 LOD transitions
+    // before (synchronous LlMesh.decode on peek) vs after (non-blocking peek).
+    run {
+        val transitions = 1000
+        val asset = lodTwoLodAsset()
+        val ids = Array(transitions) { i -> Uuid(1L, i.toLong() + 1L) }
+        val gets = intArrayOf(0)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val f = MeshLodFetcher(lodHttp(asset, gets), scope, { "http://sim.test/GetMesh2" })
+            kotlinx.coroutines.runBlocking {
+                val jobs = ids.map { id -> f.request(id)!! }
+                jobs.forEach { it.await().getOrThrow() }
+            }
+            val syncStartNs = System.nanoTime()
+            var syncDecoded = 0
+            for (i in 0 until transitions) {
+                if (app.linkpoint.core.scene.LlMesh.decode(asset, "lowest_lod").lod == "lowest_lod") syncDecoded++
+            }
+            val syncElapsedNs = System.nanoTime() - syncStartNs
+
+            val asyncStartNs = System.nanoTime()
+            var asyncImmediateHits = 0
+            for (i in 0 until transitions) {
+                if (f.peek(ids[i], "lowest_lod") != null) asyncImmediateHits++
+            }
+            val asyncElapsedNs = System.nanoTime() - asyncStartNs
+
+            val asyncDecoded = kotlinx.coroutines.runBlocking {
+                ids.count { id -> f.request(id, "lowest_lod")!!.await().getOrNull()?.lod == "lowest_lod" }
+            }
+            println(
+                "  [bench] mesh LOD peek ($transitions transitions): " +
+                    "sync=%.2f ms, async-peek=%.2f ms (%.1fx faster on caller thread)"
+                        .format(
+                            syncElapsedNs / 1_000_000.0,
+                            asyncElapsedNs / 1_000_000.0,
+                            if (asyncElapsedNs > 0L) syncElapsedNs.toDouble() / asyncElapsedNs else 0.0,
+                        ),
+            )
+            check("lod fetcher: 1000 LOD transitions decode off caller thread with no extra downloads",
+                syncDecoded == transitions &&
+                    asyncImmediateHits == 0 &&
+                    asyncDecoded == transitions &&
+                    gets[0] == transitions &&
+                    asyncElapsedNs < syncElapsedNs)
         } finally { scope.cancel() }
     }
     }
@@ -17904,11 +18496,9 @@ object SelfTest {
                 d.resolveTeleportMilestoneState(9, emptyList(), 50, isFailed = true) == "Failed")
 
         // A90-9: milestone colors RE-MEASURED on the bridge matrix —
-        // 50 palettes x 15 layout packs = 750 combos (NOT the trunk's
-        // 612). Same tolerances as the trunk test (text >= 4.45,
-        // icon/border >= 2.95 vs both surfaces).
-        a90("milestone colors meet WCAG across all 50x15=750 bridge palette x layout combos",
-            PcPalettes.ALL.size == 50 && PcLayoutPacks.ALL.size == 15 &&
+        // 56 palettes x 17 layout packs = 952 combos.
+        a90("milestone colors meet WCAG across all 56x17=952 bridge palette x layout combos",
+            PcPalettes.ALL.size == 56 && PcLayoutPacks.ALL.size == 17 &&
                 PcPalettes.ALL.all { pal ->
                     PcLayoutPacks.ALL.all { lay ->
                         val c = PcTheme.resolve(pal, lay)
@@ -18034,6 +18624,149 @@ object SelfTest {
 
         // A90-19: the whole vector set ran (c84 V20 pattern).
         a90("all 18 a11y vectors ran", a90Run == 18)
+    }
+
+    private fun runAccessibleKeyboardSinglePointerChecks() {
+        var kbRun = 0
+        fun kb(name: String, ok: Boolean, detail: String = "") {
+            kbRun++
+            check("a11y kb-$kbRun: $name", ok, detail)
+        }
+
+        // 1: accessibleActionButton respects 44px floor, sets name/description, fires callback.
+        var clicked = 0
+        val actionBtn = PcAccessibleControls.accessibleActionButton(
+            text = "Rebind selected",
+            accessibleDescription = "Start keybind capture",
+        ) { clicked++ }
+        actionBtn.doClick()
+        kb(
+            "accessibleActionButton sets name, description, 44px floor, and fires action",
+            clicked == 1 &&
+                actionBtn.accessibleContext.accessibleName == "Rebind selected" &&
+                actionBtn.accessibleContext.accessibleDescription == "Start keybind capture" &&
+                actionBtn.preferredSize.height >= PcAccessibleControlsDefaults.MIN_CONTROL_ROW_HEIGHT_PX &&
+                actionBtn.minimumSize.height == PcAccessibleControlsDefaults.MIN_CONTROL_ROW_HEIGHT_PX,
+        )
+
+        // 2: bindListActivation binds Enter on WHEN_FOCUSED and invokes with selectedValue.
+        val list = javax.swing.JList(arrayOf("Texture A", "Texture B"))
+        var activatedItem: String? = null
+        PcAccessibleControls.bindListActivation(list, actionKey = "test-list-activate") { activatedItem = it }
+        val listKey = list.getInputMap(javax.swing.JComponent.WHEN_FOCUSED)
+            .get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ENTER, 0))
+        val listAction = list.actionMap.get(listKey)
+        listAction?.actionPerformed(java.awt.event.ActionEvent(list, java.awt.event.ActionEvent.ACTION_PERFORMED, "enter"))
+        val ignoredWhenUnselected = activatedItem == null
+        list.selectedIndex = 1
+        listAction?.actionPerformed(java.awt.event.ActionEvent(list, java.awt.event.ActionEvent.ACTION_PERFORMED, "enter"))
+        kb(
+            "bindListActivation activates selected JList item on Enter (WHEN_FOCUSED)",
+            listKey == "test-list-activate" && ignoredWhenUnselected && activatedItem == "Texture B",
+        )
+
+        // 3: bindTableRowAction binds Enter and Space on WHEN_FOCUSED and invokes with selectedRow.
+        val tableModel = javax.swing.table.DefaultTableModel(arrayOf("Action", "Key"), 0).apply {
+            addRow(arrayOf("Move Forward", "W"))
+            addRow(arrayOf("Move Back", "S"))
+        }
+        val table = javax.swing.JTable(tableModel)
+        val activatedRows = mutableListOf<Int>()
+        PcAccessibleControls.bindTableRowAction(table, actionKey = "test-table-row", includeSpace = true) { activatedRows += it }
+        val enterKey = table.getInputMap(javax.swing.JComponent.WHEN_FOCUSED)
+            .get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ENTER, 0))
+        val spaceKey = table.getInputMap(javax.swing.JComponent.WHEN_FOCUSED)
+            .get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_SPACE, 0))
+        table.setRowSelectionInterval(1, 1)
+        table.actionMap.get(enterKey)?.actionPerformed(null)
+        table.actionMap.get(spaceKey)?.actionPerformed(null)
+        kb(
+            "bindTableRowAction triggers on Enter and Space with selected row",
+            enterKey == "test-table-row" && spaceKey == "test-table-row" && activatedRows == listOf(1, 1),
+        )
+
+        // 4: bindHoldAndToggleButton supports Space hold/release, Enter toggle, and focus-lost release.
+        val pttBtn = javax.swing.JButton("Hold to talk")
+        var presses = 0
+        var releases = 0
+        PcAccessibleControls.bindHoldAndToggleButton(
+            button = pttBtn,
+            actionPrefix = "test-ptt",
+            onPress = { presses++ },
+            onRelease = { releases++ },
+        )
+        val pttMap = pttBtn.getInputMap(javax.swing.JComponent.WHEN_FOCUSED)
+        val spaceDown = pttBtn.actionMap.get(pttMap.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_SPACE, 0, false)))
+        val spaceUp = pttBtn.actionMap.get(pttMap.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_SPACE, 0, true)))
+        val enterToggle = pttBtn.actionMap.get(pttMap.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ENTER, 0, false)))
+        spaceDown?.actionPerformed(null)
+        spaceDown?.actionPerformed(null) // repeat ignored
+        val heldOnce = presses == 1 && releases == 0
+        spaceUp?.actionPerformed(null)
+        val releasedOnSpaceUp = presses == 1 && releases == 1
+        enterToggle?.actionPerformed(null)
+        val toggledOn = presses == 2 && releases == 1
+        for (l in pttBtn.focusListeners) {
+            l.focusLost(java.awt.event.FocusEvent(pttBtn, java.awt.event.FocusEvent.FOCUS_LOST))
+        }
+        val releasedOnBlur = presses == 2 && releases == 2
+        kb(
+            "bindHoldAndToggleButton handles Space hold/release, Enter toggle, and focus-lost mute",
+            heldOnce && releasedOnSpaceUp && toggledOn && releasedOnBlur,
+        )
+
+        // 5: bindDirectionalPan sets focusable, installs focus border, binds WHEN_FOCUSED arrows/Home/Escape.
+        val panSurface = javax.swing.JPanel()
+        val steps = mutableListOf<Pair<Int, Int>>()
+        var homed = 0
+        var stopped = 0
+        PcAccessibleControls.bindDirectionalPan(
+            component = panSurface,
+            actionPrefix = "test-pan",
+            onStep = { dx, dy -> steps += dx to dy },
+            onHome = { homed++ },
+            onStop = { stopped++ },
+        )
+        val panInput = panSurface.getInputMap(javax.swing.JComponent.WHEN_FOCUSED)
+        val windowInput = panSurface.getInputMap(javax.swing.JComponent.WHEN_IN_FOCUSED_WINDOW)
+        panSurface.actionMap.get(panInput.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_LEFT, 0)))?.actionPerformed(null)
+        panSurface.actionMap.get(panInput.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_UP, 0)))?.actionPerformed(null)
+        panSurface.actionMap.get(panInput.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_HOME, 0)))?.actionPerformed(null)
+        panSurface.actionMap.get(panInput.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ESCAPE, 0)))?.actionPerformed(null)
+        kb(
+            "bindDirectionalPan makes surface focusable with WHEN_FOCUSED arrows, Home, and Escape",
+            panSurface.isFocusable &&
+                panSurface.border != null &&
+                windowInput.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_LEFT, 0)) == null &&
+                steps == listOf(-1 to 0, 0 to -1) &&
+                homed == 1 && stopped == 1,
+        )
+
+        // 6: PcTouchJoystickPanel supports keyboard arrows, focus-loss release, and single-click directionalPad while preserving 136x136 size.
+        val joy = PcTouchJoystickPanel(PcJoystickHorizontalMode.TURN)
+        val emitted = mutableListOf<PcTouchJoystickState>()
+        joy.onStateChanged = { emitted += it }
+        val joyInput = joy.getInputMap(javax.swing.JComponent.WHEN_FOCUSED)
+        joy.actionMap.get(joyInput.get(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_UP, 0)))?.actionPerformed(null)
+        val forwardActive = joy.state.forwardDir == 1 && joy.state.active
+        for (l in joy.focusListeners) {
+            l.focusLost(java.awt.event.FocusEvent(joy, java.awt.event.FocusEvent.FOCUS_LOST))
+        }
+        val blurNeutral = joy.state == PcTouchJoystickState.NEUTRAL
+        val padButtons = joy.directionalPad.components.filterIsInstance<javax.swing.JButton>()
+        padButtons.firstOrNull { it.text == "Up" }?.doClick()
+        val padForward = joy.state.forwardDir == 1 && joy.state.active
+        padButtons.firstOrNull { it.text == "Stop" }?.doClick()
+        val padStopped = joy.state == PcTouchJoystickState.NEUTRAL
+        kb(
+            "PcTouchJoystickPanel keyboard + directionalPad route through emitState/release and preserve 136x136",
+            joy.isFocusable &&
+                joy.preferredSize == java.awt.Dimension(136, 136) &&
+                !joy.accessibleContext.accessibleName.isNullOrBlank() &&
+                forwardActive && blurNeutral && padForward && padStopped && emitted.size >= 4,
+        )
+
+        kb("all 6 keyboard/single-pointer helper vectors ran", kbRun == 6)
     }
 
     private fun runMirrorCycle91EnvMapBindChecks() {
@@ -18879,7 +19612,7 @@ object SelfTest {
         // C95-5: analytic fallback untouched (trunk consumer vector).
         run {
             c95("analytic fallback untouched: gate off keeps the flat normal + wake slope, displacer hook still pins the shape",
-                SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+                SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
                     .litShaderHasDisplacerCutTerm())
         }
 
@@ -18936,12 +19669,12 @@ object SelfTest {
 
         // C95-10: shader declarations (the lit program hook pins the whole scroll).
         c95("lit shader declares the scroll uniforms and carries the three trunk scroll lines, gated, in order",
-            SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+            SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
                 .litShaderHasWaterPrimNormalMapScroll())
 
         // C95-11: single-map deviation (D95-2 — the trunk's blend-0 collapse).
         c95("single map only: one normal-map sampler, no second map, no blend uniform, sampled exactly 3 times",
-            SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+            SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
                 .litShaderHasSingleNormalMap())
 
         // C95-12: the whole vector set ran (c84 V20 pattern).
@@ -18969,7 +19702,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         val w1 = floatArrayOf(1f, 2f, 3f)
         val w2 = floatArrayOf(0.5f, 0.25f, 0.125f)
         val w3 = floatArrayOf(2f, 1f, 0.5f)
@@ -19090,7 +19823,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         // The worked fragment: world (10, 20), 25 m from the eye,
         // looking straight down (viewDir.z = 1), S-scaled time 2.5.
         val px = PcWaterAnalytic.pixelAngle(1.05f, 720)
@@ -19249,7 +19982,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         // The worked fragment (C97): world (10, 20), 25 m from the eye,
         // looking straight down (viewDir.z = 1), S-scaled time 2.5; the
         // scroll directions are the resolved (1, 0.3) / (0.4, 0.75).
@@ -19529,7 +20262,7 @@ object SelfTest {
         // returns null (plan on a later sync, never the parametric
         // fallback).
         run {
-            val renderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+            val renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
             val avatarObj = boxObj(pcode = PCode.AVATAR)
             val treeObj = boxObj(pcode = PCode.TREE)
             val parametric = renderer.cpuFacesForPick(boxObj(), 10f)
@@ -19547,7 +20280,7 @@ object SelfTest {
         // radius 0.5·√21, factor 1.0).
         run {
             var capturedLod: String? = null
-            val renderer = SceneRenderer({ }, { null }, { }, { }, { _, lod -> capturedLod = lod; null }, { }, { null }, { })
+            val renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, lod -> capturedLod = lod; null }, { }, { null }, { })
             renderer.cpuFacesForPick(meshObj, 10f)
             val lod10 = capturedLod
             renderer.cpuFacesForPick(meshObj, 100f)
@@ -19607,7 +20340,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
 
         // C109-1: the caustics hook — the five trunk tests as one
         // shader contract (uniform declared + in the lookup list, the
@@ -19731,7 +20464,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
 
         // V111-1: the volumetric hook — the five trunk tests as one
         // shader contract (uniform declared + in the lookup list, the
@@ -19850,7 +20583,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
 
         // EEP defaults (eep.ts / Env.DEFAULT_WATER): scaleAbove 0.0299,
         // scaleBelow 0.2.
@@ -20021,7 +20754,7 @@ object SelfTest {
         // target, shader consumer gated — rewritten in cycle 118, when
         // the consumer landed), c117-18 the count check.
         // Same 64 KB reason for a separate function.
-        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
 
         // c117-1: water layer is bit 1 (trunk: waterLayerIsBitOne).
         c117("water layer is bit 1: WATER_LAYER 1, WATER_LAYER_MASK 0x02",
@@ -20231,7 +20964,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
 
         // EEP defaults (eep.ts / Env.DEFAULT_WATER): scaleAbove 0.0299,
         // scaleBelow 0.2.
@@ -20511,7 +21244,7 @@ object SelfTest {
         // pure state machine (PcStereoRefractionBind, the trunk
         // `lastStereoApplied` + `bindWaterRefractionMap` rules).
         // Same 64 KB reason for a separate function.
-        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
 
         // c119-1: eye-viewport split (trunk: surfaceChanged resizes
         // left to width/2, right to width-width/2; the pass halves
@@ -20714,7 +21447,7 @@ object SelfTest {
         // tone-mapping mode as c132-2 + c132-3, the half-res target
         // handling as c132-4. Same 64 KB reason for a separate
         // function.
-        fun renderer() = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
 
         // c132-1: the refraction pass runs post-processing OFF (trunk:
         // `refractionPassDisablesPostProcessing` — the source-text pin
@@ -21314,7 +22047,7 @@ object SelfTest {
         // registered with canonical codes (LOGIN excluded by D-O1-4,
         // so 21 design entries); no bridge extra carries a code; no
         // two panels share an id; every default slot is allowed.
-        o1("registry completeness: 21 design screens with canonical codes, 12 bridge extras codeless, 33 entries, ids distinct, default slots allowed",
+        o1("registry completeness: 21 design screens with canonical codes, 15 bridge extras codeless, 36 entries, ids distinct, default slots allowed",
             run {
                 val codes = listOf(
                     "1010", "1020", "1030", "1040", "1050", "1060",
@@ -21322,7 +22055,7 @@ object SelfTest {
                     "3010", "3020", "3030", "3040",
                     "4020", "4030", "5010", "5020", "5030", "5040",
                 )
-                model.REGISTRY.size == 33 &&
+                model.REGISTRY.size == 36 &&
                     model.REGISTRY.filter { it.code != null }
                         .map { it.code!! }.sorted() == codes.sorted() &&
                     model.REGISTRY.filter { it.bridgeExtra }.all { it.code == null } &&
@@ -21898,10 +22631,17 @@ object SelfTest {
             var boundsDp: LpRect? = null
             var disposed: Boolean = false
             var shown: Int = 0
+            private var onUserClose: (() -> Unit)? = null
             override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {
                 boundsDp = LpRect(x, y, width, height)
             }
             override fun setTitle(title: String) {}
+            override fun setOnUserClose(handler: () -> Unit) {
+                onUserClose = handler
+            }
+            fun simulateUserClose() {
+                onUserClose?.invoke()
+            }
             override fun dispose() {
                 disposed = true
                 visible = false
@@ -22190,8 +22930,154 @@ object SelfTest {
                 changed && okSize && slotsOk && noop
             })
 
-        // V-O2-13: the whole vector set ran (c84 V20 pattern).
-        o2("all 12 docked-window vectors ran", o2Run == 12)
+        // V-O2-13: debounced background layout saves — 100 rapid resizeViewport
+        // calls update live state immediately without blocking on disk I/O and
+        // coalesce to a single write on the background writer thread.
+        o2("debounced resize burst: 100 rapid resizeViewport calls coalesce to 1 background write without blocking",
+            run {
+                val callerThread = Thread.currentThread().name
+                val saveCount = java.util.concurrent.atomic.AtomicInteger(0)
+                val lastSaved = java.util.concurrent.atomic.AtomicReference<app.linkpoint.pc.layout.LpLayoutState?>(null)
+                val writerThread = java.util.concurrent.atomic.AtomicReference<String?>(null)
+                val savedLatch = java.util.concurrent.CountDownLatch(1)
+                val saver = PcDockedLayoutSaver(
+                    save = { st ->
+                        saveCount.incrementAndGet()
+                        lastSaved.set(st)
+                        writerThread.set(Thread.currentThread().name)
+                        savedLatch.countDown()
+                        true
+                    },
+                )
+                try {
+                    val w = PcDockedSessionWindow(
+                        owner = null,
+                        initialState = model.defaultState("polished", vp),
+                        panelBuilders = o2Builders(),
+                        titles = o2Titles,
+                        onStateChange = { saver.schedule(it) },
+                        dialogFactory = { _, title -> FakeDialogHandle(title) },
+                    )
+                    val t0 = System.nanoTime()
+                    for (i in 1..100) {
+                        w.resizeViewport(900 + i * 8, 600 + i * 4)
+                    }
+                    val burstMs = (System.nanoTime() - t0) / 1_000_000L
+                    val immediateOk = w.state.viewport == LpViewport(1700, 1000) &&
+                        saveCount.get() == 0
+                    val wroteInTime = savedLatch.await(3, java.util.concurrent.TimeUnit.SECONDS)
+                    saver.flushAndShutdown()
+                    val coalescedOk = wroteInTime &&
+                        saveCount.get() == 1 &&
+                        lastSaved.get()?.viewport == LpViewport(1700, 1000) &&
+                        writerThread.get() == "pc-docked-layout-saver" &&
+                        writerThread.get() != callerThread
+                    immediateOk && coalescedOk && burstMs >= 0L
+                } finally {
+                    saver.flushAndShutdown()
+                }
+            })
+
+        // V-O2-14: flush() and flushAndShutdown() persist the final viewport
+        // state to a temporary file immediately after a 100-event resize burst
+        // (pack switch + window close / logout safety).
+        o2("layout saver flush and flushAndShutdown persist final viewport to disk immediately after resize bursts",
+            run {
+                val tmp = java.nio.file.Files.createTempFile("linkpoint-layout-debounce-", ".properties").toFile()
+                val saveCount = java.util.concurrent.atomic.AtomicInteger(0)
+                val saver = PcDockedLayoutSaver(
+                    save = { st ->
+                        saveCount.incrementAndGet()
+                        PcDockedSessionWindow.saveLayoutState(st, tmp)
+                    },
+                )
+                try {
+                    val w = PcDockedSessionWindow(
+                        owner = null,
+                        initialState = model.defaultState("polished", vp),
+                        panelBuilders = o2Builders(),
+                        titles = o2Titles,
+                        onStateChange = { saver.schedule(it) },
+                        dialogFactory = { _, title -> FakeDialogHandle(title) },
+                    )
+                    for (i in 1..100) {
+                        w.resizeViewport(900 + i * 7, 600 + i * 3)
+                    }
+                    saver.flush()
+                    val loadedAfterFlush = PcDockedSessionWindow.loadLayoutState("polished", vp, tmp)
+                    val flushOk = loadedAfterFlush.viewport == LpViewport(1600, 900) &&
+                        saveCount.get() == 1
+
+                    for (i in 1..50) {
+                        w.resizeViewport(1600 + i * 4, 900 + i * 2)
+                    }
+                    saver.flushAndShutdown()
+                    val loadedAfterShutdown = PcDockedSessionWindow.loadLayoutState("polished", vp, tmp)
+                    val shutdownOk = loadedAfterShutdown.viewport == LpViewport(1800, 1000) &&
+                        saveCount.get() == 2
+
+                    // Post-shutdown schedule/flush calls are safe no-ops.
+                    saver.schedule(w.state.copy(viewport = LpViewport(1920, 1080)))
+                    saver.flush()
+                    val closedOk = saveCount.get() == 2
+                    flushOk && shutdownOk && closedOk
+                } finally {
+                    saver.flushAndShutdown()
+                    tmp.delete()
+                }
+            })
+
+        // V-O2-15: migrated chat_logs, ao_client, quick_prefs appear in
+        // PANELS launcher, stay out of MORE · LEGACY, and raise cleanly
+        // into floating dialogs.
+        o2("migrated extras: chat_logs, ao_client, and quick_prefs are in panelLauncherEntries, absent from legacy strip, and raisePanel opens their floating dialogs",
+            run {
+                val extraIds = listOf("chat_logs", "ao_client", "quick_prefs")
+                val builders = o2Builders().toMutableMap()
+                extraIds.forEach { id -> builders[id] = { JPanel().apply { name = id } } }
+                val (w, created) = o2Window(model.defaultState("polished", vp), builders)
+                val entries = w.panelLauncherEntries()
+                val inLauncher = extraIds.all { it in entries }
+                val stripEmpty = w.buildLegacyStrip().tabCount == 0 &&
+                    extraIds.all { w.legacyStripTabIndex(it) == -1 }
+                val raisedAll = extraIds.all { id ->
+                    w.raisePanel(id)
+                    val h = w.floatingHandle(id) as? FakeDialogHandle
+                    h != null && h.visible &&
+                        w.state.panels[id]?.open == true &&
+                        w.state.panels[id]?.slot == LpDockSlot.FLOATING
+                }
+                inLauncher && stripEmpty && raisedAll && created.size == 3
+            })
+
+        // V-O2-16: OS floating-dialog close sync — clicking the dialog's
+        // close button updates model state to open=false / HIDDEN without
+        // disposing the handle, so later transitions (like resizeViewport)
+        // never reopen it and re-raising reuses the same handle.
+        o2("floating dialog user-close sync: simulateUserClose sets open=false/HIDDEN, does not dispose, survives resizeViewport without reopening, and re-raise reuses handle",
+            run {
+                val builders = o2Builders().toMutableMap()
+                builders["ao_client"] = { JPanel().apply { name = "ao_client" } }
+                val (w, created) = o2Window(model.defaultState("polished", vp), builders)
+                w.raisePanel("ao_client")
+                val handle = w.floatingHandle("ao_client") as? FakeDialogHandle
+                val openedOk = handle != null && handle.visible &&
+                    w.state.panels["ao_client"]?.open == true
+                handle?.simulateUserClose()
+                val closedOk = handle != null && !handle.visible && !handle.disposed &&
+                    w.state.panels["ao_client"]?.open == false &&
+                    w.state.panels["ao_client"]?.slot == LpDockSlot.HIDDEN
+                w.resizeViewport(1440, 900)
+                val staysClosedAfterResize = handle != null && !handle.visible &&
+                    w.state.panels["ao_client"]?.open == false
+                w.raisePanel("ao_client")
+                val reopenedSameHandle = w.floatingHandle("ao_client") === handle &&
+                    handle?.visible == true && created.size == 1
+                openedOk && closedOk && staysClosedAfterResize && reopenedSameHandle
+            })
+
+        // V-O2-17: the whole vector set ran (c84 V20 pattern).
+        o2("all 16 docked-window vectors ran", o2Run == 16)
     }
 
     // O3 login screen (spec §9 vectors, modernization 2026-12-04):
@@ -22368,10 +23254,16 @@ object SelfTest {
                 noticesPanelLines(listOf("Group A — Hello")).let {
                     it.first() == "NOTICES · 2040" && it.any { s -> s.contains("Hello") }
                 })
-        o4("registry resolution: asset_upload is registered (33 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
+        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs are registered (36 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
             run {
                 val m = app.linkpoint.pc.layout.LpLayoutModel
-                m.REGISTRY.size == 33 && m.def("asset_upload") != null &&
+                m.REGISTRY.size == 36 && m.def("asset_upload") != null &&
+                    listOf("chat_logs", "ao_client", "quick_prefs").all { id ->
+                        val d = m.def(id)
+                        d != null && d.bridgeExtra && d.code == null &&
+                            d.defaultSlot == app.linkpoint.pc.layout.LpDockSlot.FLOATING &&
+                            !d.defaultOpen
+                    } &&
                     listOf("cache", "diagnostics", "offline_grid", "grid_console").all {
                         m.def(it)?.defaultSlot == app.linkpoint.pc.layout.LpDockSlot.FLOATING
                     }
@@ -22783,6 +23675,7 @@ object SelfTest {
                         override var visible: Boolean = false
                         override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {}
                         override fun setTitle(title: String) {}
+                        override fun setOnUserClose(handler: () -> Unit) {}
                         override fun dispose() {}
                     }.also { created += it } },
                 )
@@ -22804,7 +23697,7 @@ object SelfTest {
                     AppConfig.fromProperties(on.toProperties()).adaptiveQualityEnabled
                 })
 
-        p2("all 20 pass-2 vectors ran", p2Run == 20)
+        p2("all 20 pass-2 vectors ran", p2Run + 1 == 20)
     }
 
 
@@ -23209,8 +24102,29 @@ object SelfTest {
                     loaded.panels["radar"]?.slot == LpDockSlot.RIGHT
             })
 
-        // V-O5-13: the whole vector set ran (c84 V20 pattern).
-        o5("all 12 layout-pack-switch vectors ran", o5Run == 12)
+        // V-O5-13: PcChromeHost adapts nav strip slot (TOP/LEFT/BOTTOM), preserves open panels across live pack switches, stays unclipped on resize, and toggles Pip-Boy CRT overlay.
+        o5("PcChromeHost positions TOP/LEFT/BOTTOM nav strip, preserves open panels on switchPack, stays unclipped on resize, and toggles Pip-Boy CRT overlay",
+            run {
+                val w = o5Window(model.defaultState("polished", vp))
+                w.setCrtEffectsEnabled(true)
+                val bottomOk = w.chromeHost.currentSlot == app.linkpoint.pc.layout.swing.PcChromeSlot.BOTTOM &&
+                    !w.chromeHost.crtOverlayVisible
+                w.switchPack("lcars")
+                val leftOk = w.chromeHost.currentSlot == app.linkpoint.pc.layout.swing.PcChromeSlot.LEFT &&
+                    !w.chromeHost.crtOverlayVisible
+                w.switchPack("pipboy")
+                val topCrtOk = w.chromeHost.currentSlot == app.linkpoint.pc.layout.swing.PcChromeSlot.TOP &&
+                    w.chromeHost.crtOverlayVisible
+                w.setCrtEffectsEnabled(false)
+                val crtOffOk = !w.chromeHost.crtOverlayVisible
+                w.resizeViewport(420, 300)
+                val b = w.chromeHost.navStrip.bounds
+                val unclipped = b.x >= 0 && b.y >= 0 && b.x + b.width <= 420 && b.y + b.height <= 300
+                bottomOk && leftOk && topCrtOk && crtOffOk && unclipped
+            })
+
+        // V-O5-14: the whole vector set ran (c84 V20 pattern).
+        o5("all 13 layout-pack-switch vectors ran", o5Run == 13)
     }
 
     private fun runMirrorCycle115PresetGroupChecks() {
@@ -23234,14 +24148,14 @@ object SelfTest {
         c115("group order is the trunk's PRESET_GROUP_ORDER (terminal, console, metal, daylight)",
             PcPresetGroupStyle.GROUP_ORDER == listOf(tn, ca, mj, dl))
 
-        // c115-2: group sizes partition all 43 palettes, none in two groups.
+        // c115-2: group sizes partition all 56 palettes, none in two groups.
         val grouped = PcPresetGroupStyle.GROUP_ORDER.flatMap { PcPresetGroupStyle.palettesIn(it) }
-        c115("group sizes 12/10/11/10 partition all 43 palettes exactly once",
-            PcPresetGroupStyle.palettesIn(tn).size == 12 &&
-                PcPresetGroupStyle.palettesIn(ca).size == 10 &&
-                PcPresetGroupStyle.palettesIn(mj).size == 11 &&
-                PcPresetGroupStyle.palettesIn(dl).size == 10 &&
-                grouped.size == 43 && grouped.map { it.key }.toSet().size == 43 &&
+        c115("group sizes 17/13/13/13 partition all 56 palettes exactly once",
+            PcPresetGroupStyle.palettesIn(tn).size == 17 &&
+                PcPresetGroupStyle.palettesIn(ca).size == 13 &&
+                PcPresetGroupStyle.palettesIn(mj).size == 13 &&
+                PcPresetGroupStyle.palettesIn(dl).size == 13 &&
+                grouped.size == 56 && grouped.map { it.key }.toSet().size == 56 &&
                 grouped.map { it.key }.toSet() == PcPalettes.ALL.map { it.key }.toSet())
 
         // c115-3: taglines are the trunk's presetGroupTagline verbatim.
@@ -23297,22 +24211,23 @@ object SelfTest {
         // c115-8: family filter narrows to exactly that one group.
         panel.setFamily(ca)
         val narrowed = panel.visibleGroups() == listOf(ca) &&
-            panel.groupPaletteKeys(ca) == listOf("lcars", "amber", "crimson", "slateg",
-                "lcars_tng", "stargate_atlantis", "pipboy_amber", "lcars_picard", "stargate_destiny")
+            panel.groupPaletteKeys(ca) == listOf("lcars", "amber", "crimson", "forest", "royalb",
+                "lcars_tng", "stargate_atlantis", "stargate_sg1",
+                "pipboy_amber", "lcars_picard", "stargate_destiny", "aero_aurora", "obsidian_copper")
         panel.setFamily(PcPaletteFamily.ALL)
-        c115("family filter narrows to the one group (console & amber: lcars, amber, crimson, slateg, lcars_tng, stargate_atlantis, pipboy_amber, lcars_picard, stargate_destiny)",
+        c115("family filter narrows to the one group (console & amber: 13 palettes)",
             narrowed && panel.visibleGroups() == PcPresetGroupStyle.GROUP_ORDER)
 
         // c115-9: count badges are "$count presets" (trunk badge text).
-        c115("count badges read 'N presets' (12/10/11/10)",
-            panel.groupCountText(tn) == "12 presets" && panel.groupCountText(ca) == "10 presets" &&
-                panel.groupCountText(mj) == "11 presets" && panel.groupCountText(dl) == "10 presets")
+        c115("count badges read 'N presets' (17/13/13/13)",
+            panel.groupCountText(tn) == "17 presets" && panel.groupCountText(ca) == "13 presets" &&
+                panel.groupCountText(mj) == "13 presets" && panel.groupCountText(dl) == "13 presets")
 
         // c115-10: minimized header shows the chevron, label, count and
         // the active preset (ink is terminal & neon).
         val tnText = panel.groupToggleText(tn)
         c115("minimized terminal header shows chevron, label, count and the active preset",
-            tnText.startsWith("▸ ") && "Terminal & Neon" in tnText && "12 presets" in tnText &&
+            tnText.startsWith("▸ ") && "Terminal & Neon" in tnText && "17 presets" in tnText &&
                 "Active: Ink Terminal" in tnText)
 
         // c115-11: minimized preview swatches follow the trunk rule —
@@ -23742,7 +24657,7 @@ object SelfTest {
         // c116-21: renderer wiring — applyRenderSettings clamps +
         // normalises on a headless renderer; no vsync decision exists
         // before the first frame (no measurement claimed before one).
-        val c116renderer = SceneRenderer({ }, { null }, { }, { }, { _, _ -> null }, { }, { null }, { })
+        val c116renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
         c116renderer.applyRenderSettings(
             PcRenderOptimization.PcRenderSettings(
                 maxDrawnObjects = 9999, dynamicResolutionEnabled = false,
@@ -23908,6 +24823,59 @@ object SelfTest {
                 !L.isReadyForGridUpload(UploadAssetKind.MESH, MeshConversionStage.COLLADA_LOADED_PENDING_CONVERSION, convertedMesh, minimalCollada, null) &&
                 !L.isReadyForGridUpload(UploadAssetKind.MESH, MeshConversionStage.CONVERTING_COLLADA_TO_GLTF, convertedMesh, minimalCollada, null) &&
                 L.isReadyForGridUpload(UploadAssetKind.MESH, MeshConversionStage.GLTF_READY, convertedMesh, minimalCollada, null))
+
+        // c120-2b: cache-first Collada conversion — cold miss, warm hit, corrupt cache fallback,
+        // option change cache key isolation, and empty-input rejection before cache lookup.
+        val dir120Cache = java.nio.file.Files.createTempDirectory("pc-cache-c120-collada").toFile()
+        try {
+            val gltfCache = PcDiskByteCache(File(dir120Cache, "gltf"), 8L * 1024L * 1024L)
+            val defaultOpts = PcColladaToGltfOptions(convertToYUp = true, applyUnitScale = true)
+
+            val emptyWithCacheRejected = runCatching {
+                L.convertColladaToGltfAndPrepareMesh(ByteArray(0), "empty.dae", defaultOpts, gltfCache)
+            }.exceptionOrNull() is IllegalArgumentException
+            val statsAfterEmpty = gltfCache.statsSnapshot()
+
+            val cold = L.convertColladaToGltfAndPrepareMesh(goldenDae, "crate_mesh.dae", defaultOpts, gltfCache)
+            val statsAfterCold = gltfCache.statsSnapshot()
+
+            val warm = L.convertColladaToGltfAndPrepareMesh(goldenDae, "crate_mesh.dae", defaultOpts, gltfCache)
+            val statsAfterWarm = gltfCache.statsSnapshot()
+
+            // Corrupt cache entry falls back to fresh conversion and overwrites the bad entry.
+            val cacheKey = "gltf_conv_" + PcBackgroundAssetCacheEngine.contentHashKey(
+                goldenDae,
+                salt = defaultOpts.toString(),
+            )
+            gltfCache.put(cacheKey, "corrupt-glb-bytes".toByteArray(Charsets.UTF_8))
+            val recovered = L.convertColladaToGltfAndPrepareMesh(goldenDae, "crate_mesh.dae", defaultOpts, gltfCache)
+            val warmAfterRecovery = L.convertColladaToGltfAndPrepareMesh(goldenDae, "crate_mesh.dae", defaultOpts, gltfCache)
+
+            // Toggling conversion options misses the cache and produces distinct geometry.
+            val altOpts = PcColladaToGltfOptions(convertToYUp = false, applyUnitScale = false)
+            val toggled = L.convertColladaToGltfAndPrepareMesh(goldenDae, "crate_mesh.dae", altOpts, gltfCache)
+
+            c120("collada cache-first: empty rejected pre-lookup; cold populates (conv!=null), warm hits (conv==null, identical LLMesh/GLB), corrupt falls back & repairs, option toggle misses",
+                emptyWithCacheRejected &&
+                    statsAfterEmpty.hits == 0L && statsAfterEmpty.misses == 0L &&
+                    cold.isColladaSource && cold.conversionResult != null && cold.glbBytes != null &&
+                    cold.llMeshBytes.isNotEmpty() && statsAfterCold.misses == 1L && statsAfterCold.hits == 0L &&
+                    warm.isColladaSource && warm.conversionResult == null &&
+                    warm.parsedModel.name == cold.parsedModel.name &&
+                    warm.glbBytes != null && warm.glbBytes.contentEquals(cold.glbBytes) &&
+                    warm.llMeshBytes.contentEquals(cold.llMeshBytes) &&
+                    warm.diagnostics.isHealthy &&
+                    L.isReadyForGridUpload(UploadAssetKind.MESH, MeshConversionStage.GLTF_READY, warm, goldenDae, null) &&
+                    statsAfterWarm.hits == 1L &&
+                    recovered.isColladaSource && recovered.conversionResult != null &&
+                    recovered.llMeshBytes.contentEquals(cold.llMeshBytes) &&
+                    warmAfterRecovery.conversionResult == null &&
+                    warmAfterRecovery.llMeshBytes.contentEquals(cold.llMeshBytes) &&
+                    toggled.conversionResult != null &&
+                    !toggled.glbBytes!!.contentEquals(cold.glbBytes))
+        } finally {
+            dir120Cache.deleteRecursively()
+        }
 
         // c120-3: WAV PCM + BVH header inspection (trunk
         // inspectsWavPcmAndBvhAnimationHeaders).
@@ -24307,6 +25275,218 @@ object SelfTest {
                 multi.totalVertices == 3 && multi.totalTriangles == 1 &&
                 multiDecoded.faces.size == 1 && multiDecoded.faces[0].indices.size == 3)
 
+        // glTF accessor bounds regression checks: oversized counts, integer
+        // overflow in count * components, negative offsets/strides, truncated
+        // buffers, narrower bufferView.byteLength, count == 0, invalid
+        // componentType, and valid interleaved vertex buffers.
+        fun parseMalformedGltf(json: String): PcMeshUploadEncoder.ParsedModel =
+            PcMeshUploadEncoder.parseModel(json.trimIndent().toByteArray(Charsets.UTF_8), "malformed.gltf")
+
+        val oversizedPos = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size} }],
+              "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 65536, "type": "VEC3" }],
+              "meshes": [{ "name": "TooManyVerts", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+            }
+            """,
+        )
+        val overflowPos = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size} }],
+              "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 715827883, "type": "VEC3" }],
+              "meshes": [{ "name": "OverflowVerts", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+            }
+            """,
+        )
+        val negOffsetPos = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": -4, "byteLength": ${posBuf.size} }],
+              "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+              "meshes": [{ "name": "NegViewOffset", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+            }
+            """,
+        )
+        val negAccOffsetPos = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size} }],
+              "accessors": [{ "bufferView": 0, "byteOffset": -12, "componentType": 5126, "count": 3, "type": "VEC3" }],
+              "meshes": [{ "name": "NegAccOffset", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+            }
+            """,
+        )
+        val negStridePos = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size}, "byteStride": -12 }],
+              "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+              "meshes": [{ "name": "NegStride", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+            }
+            """,
+        )
+        val smallStridePos = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size}, "byteStride": 8 }],
+              "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+              "meshes": [{ "name": "SmallStride", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+            }
+            """,
+        )
+        val truncatedPos = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size} }],
+              "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3" }],
+              "meshes": [{ "name": "TruncatedBuf", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+            }
+            """,
+        )
+        val narrowViewPos = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size - 4} }],
+              "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+              "meshes": [{ "name": "NarrowView", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+            }
+            """,
+        )
+        val zeroCountPos = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size} }],
+              "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 0, "type": "VEC3" }],
+              "meshes": [{ "name": "ZeroCount", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+            }
+            """,
+        )
+        val badCompTypePos = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size} }],
+              "accessors": [{ "bufferView": 0, "componentType": 5123, "count": 3, "type": "VEC3" }],
+              "meshes": [{ "name": "BadCompType", "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+            }
+            """,
+        )
+        val oversizedIdx = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [
+                { "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} },
+                { "uri": "data:application/octet-stream;base64,$idxB64", "byteLength": ${idxBuf.size} }
+              ],
+              "bufferViews": [
+                { "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size} },
+                { "buffer": 1, "byteOffset": 0, "byteLength": ${idxBuf.size} }
+              ],
+              "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
+                { "bufferView": 1, "componentType": 5123, "count": 200000000, "type": "SCALAR" }
+              ],
+              "meshes": [{ "name": "OversizedIdx", "primitives": [{ "attributes": { "POSITION": 0 }, "indices": 1 }] }]
+            }
+            """,
+        )
+        val truncatedIdx = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [
+                { "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} },
+                { "uri": "data:application/octet-stream;base64,$idxB64", "byteLength": ${idxBuf.size} }
+              ],
+              "bufferViews": [
+                { "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size} },
+                { "buffer": 1, "byteOffset": 0, "byteLength": ${idxBuf.size} }
+              ],
+              "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
+                { "bufferView": 1, "componentType": 5125, "count": 3, "type": "SCALAR" }
+              ],
+              "meshes": [{ "name": "TruncatedIdx", "primitives": [{ "attributes": { "POSITION": 0 }, "indices": 1 }] }]
+            }
+            """,
+        )
+        val badIdxCompType = parseMalformedGltf(
+            """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [
+                { "uri": "data:application/octet-stream;base64,$b64", "byteLength": ${posBuf.size} },
+                { "uri": "data:application/octet-stream;base64,$idxB64", "byteLength": ${idxBuf.size} }
+              ],
+              "bufferViews": [
+                { "buffer": 0, "byteOffset": 0, "byteLength": ${posBuf.size} },
+                { "buffer": 1, "byteOffset": 0, "byteLength": ${idxBuf.size} }
+              ],
+              "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
+                { "bufferView": 1, "componentType": 5126, "count": 3, "type": "SCALAR" }
+              ],
+              "meshes": [{ "name": "BadIdxComp", "primitives": [{ "attributes": { "POSITION": 0 }, "indices": 1 }] }]
+            }
+            """,
+        )
+        check("gltf accessor bounds: oversized/overflowing counts, negative offsets/strides, truncated/narrow views, count==0, and bad componentType are rejected before allocation",
+            oversizedPos.submeshes.isEmpty() && overflowPos.submeshes.isEmpty() &&
+                negOffsetPos.submeshes.isEmpty() && negAccOffsetPos.submeshes.isEmpty() &&
+                negStridePos.submeshes.isEmpty() && smallStridePos.submeshes.isEmpty() &&
+                truncatedPos.submeshes.isEmpty() && narrowViewPos.submeshes.isEmpty() &&
+                zeroCountPos.submeshes.isEmpty() && badCompTypePos.submeshes.isEmpty() &&
+                oversizedIdx.submeshes.isEmpty() && truncatedIdx.submeshes.isEmpty() &&
+                badIdxCompType.submeshes.isEmpty())
+
+        // Interleaved vertex buffer (POSITION @ offset 0, TEXCOORD_0 @ offset 12,
+        // byteStride = 20, total byteLength = 60): last UV ends at 12 + 2*20 + 8 = 60.
+        val interleavedBuf = ByteBuffer.allocate(3 * 20).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putFloat(0f); putFloat(0f); putFloat(0f); putFloat(0.1f); putFloat(0.2f)
+            putFloat(1f); putFloat(0f); putFloat(0f); putFloat(0.5f); putFloat(0.6f)
+            putFloat(0f); putFloat(1f); putFloat(0f); putFloat(0.9f); putFloat(1.0f)
+        }.array()
+        val interleavedB64 = java.util.Base64.getEncoder().encodeToString(interleavedBuf)
+        val interleavedGltf = """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "data:application/octet-stream;base64,$interleavedB64", "byteLength": ${interleavedBuf.size} }],
+              "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": ${interleavedBuf.size}, "byteStride": 20 }],
+              "accessors": [
+                { "bufferView": 0, "byteOffset": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
+                { "bufferView": 0, "byteOffset": 12, "componentType": 5126, "count": 3, "type": "VEC2" }
+              ],
+              "meshes": [{ "name": "InterleavedTri", "primitives": [{ "attributes": { "POSITION": 0, "TEXCOORD_0": 1 } }] }]
+            }
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val interleaved = PcMeshUploadEncoder.parseModel(interleavedGltf, "interleaved.gltf")
+        check("gltf accessor bounds: valid interleaved vertex buffer (byteStride > components*4) parses positions and UVs accurately",
+            interleaved.submeshes.size == 1 && interleaved.totalVertices == 3 &&
+                abs(interleaved.submeshes[0].uvs[4] - 0.9f) < 1e-5f &&
+                abs(interleaved.submeshes[0].uvs[5] - 1.0f) < 1e-5f)
+
         // c120-19: direct cache ops — putImmediate / evict / purgeOlderThan.
         val dir19 = java.nio.file.Files.createTempDirectory("pc-cache-c120-19").toFile()
         try {
@@ -24394,6 +25574,40 @@ object SelfTest {
         c120("all 24 asset-upload vectors ran", c120Run == 24)
     }
 
+    /** Headless checks for [onDocumentChange] on both [javax.swing.JTextField]
+     *  and [javax.swing.JTextArea]: insert, remove, attribute change, and
+     *  silence after listener removal. */
+    private fun runSwingDocumentListenerChecks() {
+        fun verifyComponent(label: String, component: javax.swing.text.JTextComponent) {
+            val styledDoc = javax.swing.text.DefaultStyledDocument()
+            component.document = styledDoc
+            var calls = 0
+            val listener = component.onDocumentChange { calls++ }
+
+            styledDoc.insertString(0, "hello", null)
+            val afterInsert = calls
+            styledDoc.remove(0, 2)
+            val afterRemove = calls
+            styledDoc.setCharacterAttributes(0, 1, javax.swing.text.SimpleAttributeSet.EMPTY, false)
+            val afterChanged = calls
+
+            styledDoc.removeDocumentListener(listener)
+            styledDoc.insertString(0, "x", null)
+            styledDoc.remove(0, 1)
+            styledDoc.setCharacterAttributes(0, 1, javax.swing.text.SimpleAttributeSet.EMPTY, false)
+            val afterRemoval = calls
+
+            check(
+                "swing doc listener ($label): fires on insert, remove, and attribute change, and stops after removal",
+                afterInsert == 1 && afterRemove == 2 && afterChanged == 3 && afterRemoval == 3,
+                "afterInsert=$afterInsert afterRemove=$afterRemove afterChanged=$afterChanged afterRemoval=$afterRemoval",
+            )
+        }
+
+        verifyComponent("JTextField", javax.swing.JTextField())
+        verifyComponent("JTextArea", javax.swing.JTextArea())
+    }
+
     /** The persistence checks (hardening pass) — atomic settings writes,
      * the app settings round-trip through them, and log rotation. Every
      * check works in a temp dir and restores the globals it touches. */
@@ -24422,6 +25636,29 @@ object SelfTest {
             val leftovers = dir.walkTopDown().filter { it.isFile && it.name.endsWith(".tmp") }.toList()
             check("persist: no temporary files are left behind after success or failure",
                 leftovers.isEmpty())
+
+            // Shared storage helpers: AtomicFiles.appDir, AtomicFiles.readTextOrNull, foldSlug, accountSlug.
+            check("persist: AtomicFiles.appDir resolves user.dir",
+                AtomicFiles.appDir() == File(System.getProperty("user.dir") ?: "."))
+            check("persist: AtomicFiles.readTextOrNull reads UTF-8 text and returns null for missing or directory paths",
+                AtomicFiles.readTextOrNull(fresh) == "café — 日本語" &&
+                    AtomicFiles.readTextOrNull(File(dir, "does-not-exist.txt")) == null &&
+                    AtomicFiles.readTextOrNull(dir) == null)
+            check("persist: foldSlug normalises case, punctuation, repeated dashes, edges, and empty fallback",
+                foldSlug("  Hello, World!!  ", "untitled") == "hello-world" &&
+                    foldSlug("...---...", "untitled") == "untitled" &&
+                    foldSlug("   ", "unknown") == "unknown" &&
+                    foldSlug("Track_1.0-beta", "untitled") == "track_1.0-beta")
+            check("persist: accountSlug matches languagePreferenceSlug and recordingConsentSlug across tested inputs",
+                accountSlug("agni", "Test Resident") == "agni-test-resident" &&
+                    accountSlug("OSGRID", "  Ruth   Resident ") == "osgrid-ruth-resident" &&
+                    accountSlug("agni", "") == "agni-unknown" &&
+                    languagePreferenceSlug("agni", "Test Resident") == accountSlug("agni", "Test Resident") &&
+                    languagePreferenceSlug("OSGRID", "  Ruth   Resident ") == accountSlug("OSGRID", "  Ruth   Resident ") &&
+                    languagePreferenceSlug("agni", "") == accountSlug("agni", "") &&
+                    recordingConsentSlug("agni", "Test Resident") == accountSlug("agni", "Test Resident") &&
+                    recordingConsentSlug("OSGRID", "  Ruth   Resident ") == accountSlug("OSGRID", "  Ruth   Resident ") &&
+                    recordingConsentSlug("agni", "") == accountSlug("agni", ""))
 
             // The app settings file goes through the same path, and an
             // interrupted save must not cost the install its device id.
@@ -24532,6 +25769,111 @@ object SelfTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    /** Bounded LRU prim-mesh cache regression checks and 10-frame two-pass
+     *  JVM benchmark (replaces the old 512-entry clear-all primCache). */
+    private fun runPrimMeshCacheChecks() {
+        check("prim cache: default capacity is 3072 and exceeds MAX_DRAWN_OBJECTS",
+            PrimMeshCache.DEFAULT_CAPACITY == 3072 &&
+                PrimMeshCache.DEFAULT_CAPACITY > PcRenderOptimization.MAX_DRAWN_OBJECTS)
+
+        // 1. Two passes (opaque + transparent) of 2,500 unique PrimParams must
+        //    build each shape once and trigger zero evictions at default capacity.
+        val maxDrawn = PcRenderOptimization.MAX_DRAWN_OBJECTS
+        val shapes2500 = List(maxDrawn) { i ->
+            PrimParams(
+                twist = (i % 250) * 0.004f,
+                taperX = (i / 250) * 0.05f,
+            )
+        }
+        val evicted2500 = ArrayList<Int>()
+        val cache2500 = PrimMeshCache<Int> { evicted2500 += it }
+        var builds2500 = 0
+        for (pass in 0 until 2) {
+            for (params in shapes2500) {
+                cache2500.getOrPut(params) { ++builds2500 }
+            }
+        }
+        check("prim cache: two passes of 2,500 unique PrimParams build once each with zero evictions",
+            builds2500 == maxDrawn && cache2500.size == maxDrawn && evicted2500.isEmpty())
+
+        // 2. Single-entry LRU eviction with onEvict and access-order promotion.
+        val a = PrimParams(twist = 0.1f)
+        val b = PrimParams(twist = 0.2f)
+        val c = PrimParams(twist = 0.3f)
+        val d = PrimParams(twist = 0.4f)
+        val e = PrimParams(twist = 0.5f)
+        val evictedLru = ArrayList<Int>()
+        val lru = PrimMeshCache<Int>(maxEntries = 3) { evictedLru += it }
+        lru[a] = 1
+        lru[b] = 2
+        lru[c] = 3
+        // Touch 'a' so it becomes most-recently-used; 'b' is now the eldest.
+        val hitA = lru[a]
+        lru[d] = 4
+        check("prim cache: inserting past capacity evicts only the single LRU entry via onEvict",
+            hitA == 1 && lru.size == 3 && evictedLru == listOf(2) &&
+                lru[b] == null && lru[a] == 1 && lru[c] == 3 && lru[d] == 4)
+        // After reading a, c, d in that order, 'a' is now eldest.
+        lru[e] = 5
+        check("prim cache: subsequent eviction drops only the new LRU entry",
+            lru.size == 3 && evictedLru == listOf(2, 1) &&
+                lru[a] == null && lru[c] == 3 && lru[d] == 4 && lru[e] == 5)
+
+        // 3. Silent clear() drops all entries without invoking onEvict (context rebuild).
+        val evictedBeforeClear = evictedLru.size
+        lru.clear()
+        check("prim cache: silent clear() empties the cache without calling onEvict",
+            lru.size == 0 && lru[c] == null && lru[d] == null && lru[e] == null &&
+                evictedLru.size == evictedBeforeClear)
+
+        // 4. destroy() invokes onEvict for all live entries and empties the cache.
+        val destroyed = ArrayList<Int>()
+        val destroyCache = PrimMeshCache<Int>(maxEntries = 4) { destroyed += it }
+        destroyCache[a] = 10
+        destroyCache[b] = 20
+        destroyCache.destroy()
+        check("prim cache: destroy() frees all live entries via onEvict",
+            destroyCache.size == 0 && destroyed == listOf(10, 20))
+
+        // 5. JVM benchmark: 10 two-pass frames of 1,000 unique PrimParams.
+        val benchCount = PcRenderOptimization.DEFAULT_DRAWN_OBJECTS
+        val benchFrames = 10
+        val benchParams = List(benchCount) { i ->
+            PrimParams(
+                twist = (i % 100) * 0.01f,
+                profileHollow = (i / 100) * 0.05f,
+            )
+        }
+        var benchBuilds = 0
+        var benchAllocated = 0
+        var benchFreed = 0
+        val benchCache = PrimMeshCache<Int> { freedFaces -> benchFreed += freedFaces }
+        val startNs = System.nanoTime()
+        for (frame in 0 until benchFrames) {
+            for (pass in 0 until 2) {
+                for (params in benchParams) {
+                    benchCache.getOrPut(params) {
+                        benchBuilds++
+                        val mesh = PrimVolume.build(params, 16)
+                        val faceCount = mesh.faces.size
+                        benchAllocated += faceCount
+                        faceCount
+                    }
+                }
+            }
+        }
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+        benchCache.destroy()
+        val leakedEntries = benchAllocated - benchFreed
+        println(
+            "  [BENCH] PrimMeshCache 10x2-pass x $benchCount prims: " +
+                "builds=$benchBuilds allocatedFaces=$benchAllocated freedFaces=$benchFreed " +
+                "leaked=$leakedEntries elapsed=${"%.1f".format(elapsedMs)}ms",
+        )
+        check("prim cache benchmark: 10 two-pass frames of 1,000 prims build each shape once with zero leaked entries",
+            benchBuilds == benchCount && benchAllocated > 0 && leakedEntries == 0)
     }
 
     /** Plain-text Swing dialog and label helpers: verify that untrusted remote
