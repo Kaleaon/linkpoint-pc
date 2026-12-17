@@ -16,7 +16,6 @@ import javax.swing.JCheckBox
 import javax.swing.JDialog
 import javax.swing.JFrame
 import javax.swing.JLabel
-import javax.swing.JOptionPane
 import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JTextArea
@@ -114,11 +113,7 @@ object PcCrashPromptDialog {
                 " "
             }
         }
-        notesArea.document.addDocumentListener(object : javax.swing.event.DocumentListener {
-            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = refreshPayloadPreview()
-            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = refreshPayloadPreview()
-            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = refreshPayloadPreview()
-        })
+        notesArea.onDocumentChange { refreshPayloadPreview() }
         refreshPayloadPreview()
 
         val inspectBox = JCheckBox("Inspect Sanitized Stack Trace")

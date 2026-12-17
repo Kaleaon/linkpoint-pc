@@ -21,6 +21,10 @@ on:
       version:
         description: "Version to build, e.g. 6.0.4"
         required: true
+      allow_unsigned:
+        description: "Allow unsigned manual test build when signing secrets are not configured"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -99,12 +103,73 @@ jobs:
         run: |
           & linkpoint-pc\app\build-windows.ps1 -BaseSeed "$env:GITHUB_WORKSPACE\linkpoint-base" -KotlincHome "$env:GITHUB_WORKSPACE\kotlinc"
 
-      - name: Package the .exe and the release zip
+      - name: Prepare Authenticode signing certificate from protected secrets
+        id: signing
+        shell: pwsh
+        env:
+          WINDOWS_SIGN_CERT_BASE64: ${{ secrets.WINDOWS_SIGN_CERT_BASE64 }}
+          WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
+          ALLOW_UNSIGNED: ${{ inputs.allow_unsigned }}
+        run: |
+          if ($env:WINDOWS_SIGN_CERT_BASE64) {
+            $pfxPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+            [System.IO.File]::WriteAllBytes($pfxPath, [System.Convert]::FromBase64String($env:WINDOWS_SIGN_CERT_BASE64))
+            "enabled=true" >> $env:GITHUB_OUTPUT
+            "pfx_path=$pfxPath" >> $env:GITHUB_OUTPUT
+            Write-Host "Authenticode signing certificate prepared in runner temp."
+          } elseif ($env:ALLOW_UNSIGNED -eq "true") {
+            "enabled=false" >> $env:GITHUB_OUTPUT
+            Write-Warning "WINDOWS_SIGN_CERT_BASE64 secret is not set; proceeding unsigned because allow_unsigned=true."
+          } else {
+            throw "WINDOWS_SIGN_CERT_BASE64 secret is not configured. Configure WINDOWS_SIGN_CERT_BASE64 and WINDOWS_SIGN_CERT_PASSWORD repository secrets for signed releases (or pass allow_unsigned=true on manual workflow_dispatch)."
+          }
+
+      - name: Package and sign the .exe, per-user installer, and release zip
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          SIGNING_ENABLED: ${{ steps.signing.outputs.enabled }}
+          SIGNING_PFX_PATH: ${{ steps.signing.outputs.pfx_path }}
+          WINDOWS_SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
+          WINDOWS_SIGN_TIMESTAMP_URL: ${{ vars.WINDOWS_SIGN_TIMESTAMP_URL }}
         run: |
-          & linkpoint-pc\app\package-windows.ps1 -Version $env:RELEASE_VERSION
+          $pkgArgs = @{
+            Version = $env:RELEASE_VERSION
+          }
+          if ($env:SIGNING_ENABLED -eq "true") {
+            $pkgArgs["SignCertPfxPath"] = $env:SIGNING_PFX_PATH
+            $pkgArgs["SignCertPassword"] = $env:WINDOWS_SIGN_CERT_PASSWORD
+            $pkgArgs["RequireSigning"] = $true
+          }
+          & linkpoint-pc\app\package-windows.ps1 @pkgArgs
+
+      - name: Verify Authenticode signatures and timestamps
+        if: steps.signing.outputs.enabled == 'true'
+        shell: pwsh
+        run: |
+          $targets = @("linkpoint-pc\dist\LinkpointPC\LinkpointPC.exe")
+          $installer = Get-ChildItem "linkpoint-pc\dist" -Filter "LinkpointPC-*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($installer) { $targets += $installer.FullName }
+          foreach ($t in $targets) {
+            $sig = Get-AuthenticodeSignature -FilePath $t
+            if ($sig.Status -ne "Valid") {
+              throw "Signature check failed for ${t}: Status=$($sig.Status) ($($sig.StatusMessage))"
+            }
+            if (-not $sig.TimeStamperCertificate) {
+              throw "Timestamp check failed for ${t}: missing TimeStamperCertificate"
+            }
+            Write-Host "VERIFIED: $t -> Status=$($sig.Status), Signer=$($sig.SignerCertificate.Subject), Timestamp=$($sig.TimeStamperCertificate.Subject)"
+          }
+
+      - name: Remove temporary signing certificate
+        if: always()
+        shell: pwsh
+        run: |
+          $pfxPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+          if (Test-Path $pfxPath) {
+            Remove-Item $pfxPath -Force
+            Write-Host "Removed temporary signing certificate."
+          }
 
       - name: Publish the GitHub Release
         shell: pwsh
