@@ -2142,9 +2142,9 @@ class SessionWindow(
     // 3D view tab (Milestone 3): created in show(), stopped on logout/close.
     private var view3d: View3DPanel? = null
 
-    // Sound (Milestone 4 Phase A) + pure-JVM parcel music & 7-channel audio mixer.
+    // Sound (Milestone 4 Phase A): OpenAL Soft backend + pure-JVM parcel music & 7-channel audio mixer.
     private var soundScene: SoundScene? = null
-    private var soundBackend: JavaSoundBackend? = null
+    private var soundBackend: OpenAlSoundBackend? = null
     private var parcelMusicPlayer: ParcelMusicPlayer? = null
     private var parcelPanelComp: PcParcelPanel? = null
     @Volatile private var audioMixerState: AudioMixerState = AudioMixerState()
@@ -4407,9 +4407,9 @@ class SessionWindow(
         val prefs = AppConfig.load()
         audioMixerState = prefs.toAudioMixerState()
         val soundFetcher = SoundFetcher(http, appScope, { session.capabilities.value["ViewerAsset"] })
-        val backend = JavaSoundBackend(
+        val backend = OpenAlSoundBackend(
             soundFetcher,
-            outputDevice = { AppConfig.load().outputDevice.takeIf { it.isNotBlank() } },
+            initialOutputDevice = prefs.outputDevice.takeIf { it.isNotBlank() },
             categoryGain = { cat ->
                 when (cat) {
                     SoundCategory.SOUNDS -> audioMixerState.categoryRelativeGain(AudioChannel.SOUNDS)
@@ -4452,6 +4452,7 @@ class SessionWindow(
             prefs.outputDevice.takeIf { it.isNotBlank() },
         ) { input, output ->
             AppConfig.load().copy(inputDevice = input ?: "", outputDevice = output ?: "").save()
+            soundBackend?.setOutputDevice(output?.takeIf { it.isNotBlank() })
             voiceEngine?.applyDeviceChoices()
             parcelMusicPlayer?.onOutputDeviceChanged()
         }
@@ -5599,6 +5600,7 @@ class SessionWindow(
         soundScene?.masterVolume = masterGain
         soundScene?.enabled = masterOn
         if (!masterOn) soundScene?.stopAll()
+        soundBackend?.refreshCategoryGains()
 
         parcelMusicPlayer?.setGain(clamped.effectiveGain(AudioChannel.MUSIC))
         parcelMusicPlayer?.setEnabled(masterOn && !clamped.musicMuted)

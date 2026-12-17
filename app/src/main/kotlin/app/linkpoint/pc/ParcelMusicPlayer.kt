@@ -25,8 +25,45 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.sound.sampled.AudioFormat
+import javax.sound.sampled.AudioSystem
+import javax.sound.sampled.DataLine
+import javax.sound.sampled.SourceDataLine
 import kotlin.math.max
 import kotlin.math.min
+
+/** One open PCM output line, abstracted so --selftest can run without audio hardware. */
+interface PcmLine {
+    fun write(bytes: ByteArray, off: Int, len: Int): Int
+    fun drain()
+    fun stop()
+    fun close()
+}
+
+fun interface LineFactory {
+    fun create(format: AudioFormat, outputDevice: String?): PcmLine
+}
+
+/** Real PCM lines via Java Sound, honouring a chosen output device by mixer name. */
+class JavaSoundLineFactory : LineFactory {
+    override fun create(format: AudioFormat, outputDevice: String?): PcmLine {
+        val named = outputDevice?.takeIf { it.isNotBlank() }
+        val line = if (named != null) {
+            val mixerInfo = AudioSystem.getMixerInfo().firstOrNull { it.name == named }
+                ?: throw IllegalStateException("Output device not found: $named")
+            AudioSystem.getMixer(mixerInfo).getLine(DataLine.Info(SourceDataLine::class.java, format)) as SourceDataLine
+        } else {
+            AudioSystem.getSourceDataLine(format)
+        }
+        line.open(format, 16_384)
+        line.start()
+        return object : PcmLine {
+            override fun write(bytes: ByteArray, off: Int, len: Int): Int = line.write(bytes, off, len)
+            override fun drain() = line.drain()
+            override fun stop() { runCatching { line.stop(); line.flush() } }
+            override fun close() { runCatching { line.close() } }
+        }
+    }
+}
 
 /**
  * Validates stream and parcel media URLs before opening any socket or
