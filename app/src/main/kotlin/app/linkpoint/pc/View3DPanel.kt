@@ -151,7 +151,7 @@ class View3DPanel(
 
     val camera = OrbitCamera()
 
-    private val statusLabel = JLabel("3D view — waiting for the region…")
+    private val statusLabel = JLabel(PcStrings.desktop("3D view — waiting for the region…"))
     /**
      * MESH LOD debug overlay (design §6, mirror cycle 14): the histogram
      * strip + the "No selection" line, polled from the renderer's
@@ -165,7 +165,6 @@ class View3DPanel(
     private val lodDebugLabel = JLabel().apply { isVisible = false }
     @Volatile private var showLodDebug = false
     private var lastLodPollMs = 0L
-
     // Compact render-stats HUD (PcRenderStatsHud.kt): visible only when
     // resolvePcRenderStatsOverlay(perfMonitorVisible, showRenderStats) == COMPACT_STRIP.
     private val renderStatsStripLabel = JLabel("").apply {
@@ -186,7 +185,7 @@ class View3DPanel(
     private var lastCameraMoveDispatchMs: Long = 0L
     private val cameraModeButton = JButton("Cam: ${PcCameraMode.ORBIT.label}")
     private val cameraPresetCombo = JComboBox(PcCameraSnapPreset.entries.map { it.label }.toTypedArray())
-    private val cameraPresetApplyButton = JButton("Snap")
+    private val cameraPresetApplyButton = JButton(PcStrings.desktop("Snap"))
 
     // Predictive texture preloader (PcPredictiveTexturePreloader.kt): runs
     // throttled in the render loop and updates telemetry (disabled-safe).
@@ -194,8 +193,8 @@ class View3DPanel(
     private val preloadedTextureIds = java.util.Collections.synchronizedSet(HashSet<Uuid>())
     private val decodedPreloadedIds = java.util.Collections.synchronizedSet(HashSet<Uuid>())
 
-    private val followButton = JButton("Go to my avatar")
-    private val resetButton = JButton("Reset view")
+    private val followButton = JButton(PcStrings.desktop("Go to my avatar"))
+    private val resetButton = JButton(PcStrings.desktop("Reset view"))
 
     /**
      * Client-side Animation Overrider chip (mirror cycle 339 — D261
@@ -215,7 +214,7 @@ class View3DPanel(
      * [onVoiceChipClick]); a toolbar button, not a drawer — the
      * Voice panel is a tab (Main), like the AO and Quick chips.
      */
-    private val voiceChipButton = JButton("Voice")
+    private val voiceChipButton = JButton(PcStrings.desktop("Voice"))
     var onVoiceChipClick: (() -> Unit)? = null
 
     /**
@@ -227,7 +226,7 @@ class View3DPanel(
      * [onToolsMenuEntry] (Main). Disabled entries are shown with
      * their reason, never hidden silently.
      */
-    private val toolsChipButton = JButton("Tools")
+    private val toolsChipButton = JButton(PcStrings.desktop("Tools"))
     var onToolsMenuEntry: ((PcToolsMenuEntry) -> Unit)? = null
 
     /**
@@ -238,7 +237,7 @@ class View3DPanel(
      * [PcCamClusterState], not here). The toggle lives in the
      * essentials row; the strip is the bridge's bottom-end cluster.
      */
-    private val camToggleButton = JButton("Cam")
+    private val camToggleButton = JButton(PcStrings.shell("world_world_cam"))
     private var camState = PcCamClusterState()
 
     /**
@@ -251,7 +250,7 @@ class View3DPanel(
      * the CURRENT style, so the toggle reads as what the pad is,
      * not what it will become.
      */
-    private val movementStyleToggleButton = JButton("Pad: D-Pad")
+    private val movementStyleToggleButton = JButton(PcStrings.desktop("Pad: D-Pad"))
     var onMovementStyleToggle: ((PcMovementControlStyle) -> Unit)? = null
     private var currentMovementStyle: PcMovementControlStyle = PcMovementControlStyle.DPAD
 
@@ -265,7 +264,7 @@ class View3DPanel(
      * has no drawer model; the Quick-Prefs panel is a tab (Main)
      * and this chip is its entry point.
      */
-    private val quickPrefsChipButton = JButton("Quick")
+    private val quickPrefsChipButton = JButton(PcStrings.desktop("Quick"))
     var onQuickPrefsChipClick: (() -> Unit)? = null
 
     /** Wired by Main: focus the local chat composer and engage text-input focus gate. */
@@ -384,29 +383,29 @@ class View3DPanel(
      * (no setLocalHoverHeight in base f251ca87) and shows the
      * Quick-Prefs hover value through [hoverHeightMetersProvider].
      */
-    private val zoomOutButton = JButton("Zoom −")
-    private val zoomInButton = JButton("Zoom +")
-    private val hoverChipButton = JButton("Hover +0.00 m").apply {
+    private val zoomOutButton = JButton(PcStrings.desktop("Zoom −"))
+    private val zoomInButton = JButton(PcStrings.desktop("Zoom +"))
+    private val hoverChipButton = JButton(PcStrings.desktop("Hover +0.00 m")).apply {
         isEnabled = false
-        toolTipText = "Hover height is not applied — linkpoint-base has no setLocalHoverHeight yet (cycles 343–344)."
+        toolTipText = PcStrings.desktop("Hover height is not applied — linkpoint-base has no setLocalHoverHeight yet (cycles 343–344).")
     }
-    private val hudScaleDownButton = JButton("HUD −")
-    private val hudScaleUpButton = JButton("HUD +")
-    private val hudScaleLabel = JLabel("HUD 1.00×")
+    private val hudScaleDownButton = JButton(PcStrings.desktop("HUD −"))
+    private val hudScaleUpButton = JButton(PcStrings.desktop("HUD +"))
+    private val hudScaleLabel = JLabel(PcStrings.desktop("HUD 1.00×"))
     private val hudScaleRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
-        add(JLabel("HUD scale:"))
+        add(JLabel(PcStrings.desktop("HUD scale:")))
         add(hudScaleDownButton)
         add(hudScaleLabel)
         add(hudScaleUpButton)
     }
-    private val flyChipButton = JButton("Fly").apply {
-        toolTipText = "Toggle flight (F / Home)"
+    private val flyChipButton = JButton(PcStrings.shell("world_world_fly")).apply {
+        toolTipText = PcStrings.desktop("Toggle flight (F / Home)")
     }
-    private val flyUpButton = JButton("Up").apply {
-        toolTipText = "Fly up (E / Page Up)"
+    private val flyUpButton = JButton(PcStrings.shell("world_world_up")).apply {
+        toolTipText = PcStrings.desktop("Fly up (E / Page Up)")
     }
-    private val flyDownButton = JButton("Down").apply {
-        toolTipText = "Fly down (C / Page Down)"
+    private val flyDownButton = JButton(PcStrings.shell("world_world_down")).apply {
+        toolTipText = PcStrings.desktop("Fly down (C / Page Down)")
     }
     private val flyRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
         add(flyChipButton)
@@ -574,7 +573,7 @@ class View3DPanel(
         val toolbar = JPanel(FlowLayout(FlowLayout.LEFT))
         toolbar.add(followButton)
         toolbar.add(resetButton)
-        toolbar.add(JLabel("Drag: orbit · Right-drag: pan · Wheel: zoom · WASD: move (click view for keys)"))
+        toolbar.add(JLabel(PcStrings.desktop("Drag: orbit · Right-drag: pan · Wheel: zoom · WASD: move (click view for keys)")))
         // Mirror cycle 338: the touch joystick rides in the toolbar
         // in its 12 px pad wrap (hidden until the stored style is
         // JOYSTICK — see applyMovementSettings, called from the
@@ -1153,13 +1152,13 @@ class View3DPanel(
         val objName = hit.fullId?.let { session.propertiesStore[it]?.name }?.takeIf { it.isNotBlank() }
             ?: "Object #${hit.localId}"
         val menu = JPopupMenu(objName)
-        menu.add(JMenuItem("Touch").apply {
+        menu.add(JMenuItem(PcStrings.desktop("Touch")).apply {
             addActionListener {
                 runCatching { session.touchObject(hit.localId, Messages.GrabSurfaceInfo.ZERO) }
                 onStatusMessage?.invoke("Touched $objName.")
             }
         })
-        menu.add(JMenuItem("Sit").apply {
+        menu.add(JMenuItem(PcStrings.desktop("Sit")).apply {
             isEnabled = hit.fullId != null
             addActionListener {
                 hit.fullId?.let { id ->
@@ -1168,7 +1167,7 @@ class View3DPanel(
                 }
             }
         })
-        menu.add(JMenuItem("Inspect").apply {
+        menu.add(JMenuItem(PcStrings.desktop("Inspect")).apply {
             isEnabled = hit.fullId != null
             addActionListener {
                 hit.fullId?.let { id ->
@@ -1181,7 +1180,7 @@ class View3DPanel(
                 }
             }
         })
-        menu.add(JMenuItem("Focus Camera").apply {
+        menu.add(JMenuItem(PcStrings.desktop("Focus Camera")).apply {
             addActionListener {
                 camera.target = hit.hitPoint
                 setPcCameraMode(PcCameraMode.FOCUS)
