@@ -155,7 +155,7 @@ object PcGitHubBugReportBuilder {
     }
 
     fun encodeQueryComponent(raw: String): String =
-        URLEncoder.encode(raw, Charsets.UTF_8.name()).replace("+", "%20")
+        URLEncoder.encode(raw, Charsets.UTF_8).replace("+", "%20")
 
     fun composeIssueUrl(ownerRepo: String, title: String, body: String): String =
         "https://github.com/$ownerRepo/issues/new?title=${encodeQueryComponent(title)}&body=${encodeQueryComponent(body)}"
