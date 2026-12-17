@@ -434,19 +434,21 @@ class TeleportNavigationCoordinator(
     private val onSaveHistory: (TeleportHistory) -> Unit = {},
     private val onSaveFavorites: (List<TeleportLocation>) -> Unit = {},
     private val clock: () -> Long = { System.currentTimeMillis() },
+    tracker: TeleportSessionTracker = TeleportSessionTracker(clock),
+    controller: TeleportPanel.Controller? = null,
 ) {
     private val lock = Any()
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
 
-    val tracker: TeleportSessionTracker = TeleportSessionTracker(clock)
+    val tracker: TeleportSessionTracker = tracker
     val history: TeleportHistory = initialHistory
     private val _favorites: MutableList<TeleportLocation> = initialFavorites
         .map { it.normalized() }
         .filter { it.region.isNotEmpty() }
         .toMutableList()
 
-    val controller: TeleportPanel.Controller = TeleportPanel.Controller(
-        tracker = tracker,
+    val controller: TeleportPanel.Controller = controller ?: TeleportPanel.Controller(
+        tracker = this.tracker,
         isConnected = isConnected,
         onRestart = { dest -> restartTrackedDestination(dest) },
     )

@@ -55,6 +55,8 @@ import java.awt.Frame
 import java.awt.Graphics
 import java.awt.Graphics2D
 import java.awt.Window
+import java.awt.event.WindowAdapter
+import java.awt.event.WindowEvent
 import java.io.File
 import java.util.Properties
 import java.util.concurrent.Executors
@@ -86,13 +88,21 @@ interface DialogHandle {
     var visible: Boolean
     fun setBoundsDp(x: Int, y: Int, width: Int, height: Int)
     fun setTitle(title: String)
+    fun setOnUserClose(handler: () -> Unit)
     fun dispose()
 }
 
 /** Production [DialogHandle]: an owned, non-modal JDialog. */
 class SwingDialogHandle(owner: Window?, title: String) : DialogHandle {
+    private var onUserClose: (() -> Unit)? = null
+
     private val dialog = JDialog(owner as? Frame, title, false).apply {
-        defaultCloseOperation = JDialog.HIDE_ON_CLOSE
+        defaultCloseOperation = JDialog.DO_NOTHING_ON_CLOSE
+        addWindowListener(object : WindowAdapter() {
+            override fun windowClosing(e: WindowEvent) {
+                onUserClose?.invoke()
+            }
+        })
     }
 
     override val title: String get() = dialog.title
@@ -100,6 +110,7 @@ class SwingDialogHandle(owner: Window?, title: String) : DialogHandle {
         get() = dialog.isVisible
         set(value) {
             dialog.isVisible = value
+            if (value) dialog.toFront()
         }
 
     override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {
@@ -108,6 +119,10 @@ class SwingDialogHandle(owner: Window?, title: String) : DialogHandle {
 
     override fun setTitle(title: String) {
         dialog.title = title
+    }
+
+    override fun setOnUserClose(handler: () -> Unit) {
+        onUserClose = handler
     }
 
     override fun dispose() {
@@ -687,7 +702,7 @@ class PcDockedSessionWindow(
         // mode. asset_upload joins via its new registry entry.
         "notices", "teleport", "objects", "parcel", "outfits",
         "cache", "diagnostics", "offline_grid", "grid_console",
-        "asset_upload",
+        "asset_upload", "chat_logs", "ao_client", "quick_prefs",
     )
 
     /**
@@ -926,6 +941,7 @@ class PcDockedSessionWindow(
             ?: LpRect(100, 100, 480, 360)
         val title = titles[id] ?: def.title
         val handle = dialogFactory(owner, title)
+        handle.setOnUserClose { closeFloating(id) }
         handle.setBoundsDp(rect.xDp, rect.yDp, rect.widthDp, rect.heightDp)
         if (handle is SwingDialogHandle) {
             handle.dialog().contentPane.add(wrapFloatingContent(component), BorderLayout.CENTER)

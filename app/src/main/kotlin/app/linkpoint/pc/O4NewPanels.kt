@@ -205,6 +205,34 @@ class PcInfoPanel(
 }
 
 /**
+ * Honest asset streaming diagnostics rows (U-69, AssetStreaming.kt):
+ * renders [StreamingSnapshot] counts/bytes/budget/top-waiting and
+ * [StreamingCapabilities.m2] status rows. Displays dashes ("—") before
+ * live data arrives and never fabricates rates or ETAs.
+ */
+fun streamingDiagnosticsLines(
+    snapshot: StreamingSnapshot,
+    capabilities: StreamingCapabilities = StreamingCapabilities.m2(),
+): List<String> {
+    val lines = mutableListOf(
+        "$STREAMING_CARD_TAG $STREAMING_CARD_TITLE",
+    )
+    snapshot.gateLine()?.let { lines += "  Gate: $it" }
+    val suppressed = snapshot.noAssetFetch
+    lines += "  Pending textures: ${if (suppressed) "—" else snapshot.displayCount(snapshot.texturesPending)}"
+    lines += "  Pending meshes: ${if (suppressed) "—" else snapshot.displayCount(snapshot.meshesPending)}"
+    lines += "  Pending materials: ${if (suppressed) "—" else snapshot.displayCount(snapshot.materialsPending)}"
+    lines += "  Pending sculpts: ${if (suppressed) "—" else snapshot.displayCount(snapshot.sculptsPending)}"
+    lines += "  Session bytes downloaded: ${snapshot.displayBytes()}"
+    lines += "  Top waiting: ${snapshot.displayTopWaiting()}"
+    lines += "  Frame budget (ms): ${snapshot.displayBudgetMs()} — $STREAMING_BUDGET_NOT_CONNECTED_LINE"
+    lines += "  On-demand in flight: ${snapshot.displayCount(snapshot.onDemandInFlight)} / cap ${snapshot.onDemandCap}"
+    lines += "  Note: $STREAMING_ON_DEMAND_HONEST_LIMIT"
+    lines += "  Capabilities: ${streamingCapabilitiesJson(capabilities)}"
+    return lines
+}
+
+/**
  * Teleport panel (1040): unified navigation surface over
  * [TeleportNavigationCoordinator].
  *
@@ -223,6 +251,31 @@ class PcTeleportPanel(
     private val landmarksProvider: () -> List<InventoryItem> = { emptyList() },
     private val onStatus: (String) -> Unit = {},
 ) : JPanel(BorderLayout(0, 6)) {
+
+    constructor(
+        currentRegion: () -> String,
+        tracker: TeleportSessionTracker,
+        controller: TeleportPanel.Controller,
+        onStartTarget: (TeleportPanel.SlurlTeleportTarget, Long) -> Unit,
+        onStartHome: (Long) -> Unit,
+        clock: () -> Long = { System.currentTimeMillis() },
+    ) : this(
+        coordinator = TeleportNavigationCoordinator(
+            isConnected = { true },
+            currentLocationProvider = { null },
+            dispatchTeleport = { region, x, y, z, _ ->
+                val target = TeleportPanel.SlurlTeleportTarget(region, x.toInt(), y.toInt(), z.toInt())
+                onStartTarget(target, tracker.current?.attemptId ?: 0L)
+            },
+            dispatchTeleportHome = { _ ->
+                onStartHome(tracker.current?.attemptId ?: 0L)
+            },
+            clock = clock,
+            tracker = tracker,
+            controller = controller,
+        ),
+        currentRegion = currentRegion,
+    )
 
     private val backButton = JButton("Back")
     private val forwardButton = JButton("Forward")
@@ -378,8 +431,8 @@ class PcTeleportPanel(
         add(statusLabel, BorderLayout.SOUTH)
 
         // Actions
-        goButton.addActionListener { submitDestinationInput() }
-        regionField.addActionListener { submitDestinationInput() }
+        goButton.addActionListener { submitDestination() }
+        regionField.addActionListener { submitDestination() }
 
         backButton.addActionListener {
             val prev = coordinator.navigateBack()
@@ -481,18 +534,21 @@ class PcTeleportPanel(
         refreshAll()
     }
 
-    private fun submitDestinationInput() {
-        val raw = regionField.text.trim()
+    /** Parse the destination field via [TeleportPanel.slurlTeleportTarget] and start an epoch-guarded attempt. */
+    fun submitDestination(rawInput: String = regionField.text): Boolean {
+        val raw = rawInput.trim()
         if (raw.isEmpty()) {
             reportStatus("Type a region name, Region/x/y/z, or SLurl first.")
-            return
+            return false
         }
-        when (val res = coordinator.teleportToInput(raw)) {
+        return when (val res = coordinator.teleportToInput(raw)) {
             is TeleportResolution.Target -> {
                 reportStatus("Teleporting to ${res.location.toDisplayLabel()}…")
+                true
             }
             is TeleportResolution.Unavailable -> {
                 reportStatus(res.reason)
+                false
             }
         }
     }
