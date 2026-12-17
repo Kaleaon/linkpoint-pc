@@ -235,6 +235,13 @@ class JavaSoundLineFactory : LineFactory {
     }
 }
 
+/** Sound categories routed through [JavaSoundBackend] for independent mixer gains. */
+enum class SoundCategory {
+    SOUNDS,
+    AMBIENT,
+    UI,
+}
+
 /**
  * [SoundBackend] over Java Sound. Each channel gets a daemon player thread that
  * streams its clip in ~100 ms chunks, re-applying the channel's current volumes
@@ -248,10 +255,11 @@ class JavaSoundBackend(
     private val decoder: VorbisDecoder = JorbisDecoder(),
     private val lineFactory: LineFactory = JavaSoundLineFactory(),
     private val outputDevice: () -> String? = { null },
+    private val categoryGain: (SoundCategory) -> Float = { 1f },
 ) : SoundBackend {
     var onFinished: (Int) -> Unit = {}
 
-    private class Chan(val id: Int) {
+    private class Chan(val id: Int, val category: SoundCategory) {
         @Volatile var left = 0f
         @Volatile var right = 0f
         @Volatile var stopped = false
@@ -259,6 +267,7 @@ class JavaSoundBackend(
     }
 
     private val channels = ConcurrentHashMap<Int, Chan>()
+    private val nextUiChannelId = java.util.concurrent.atomic.AtomicInteger(-1)
     val activeCount: Int get() = channels.size
 
     override fun play(channel: Int, soundId: Uuid, loop: Boolean, left: Float, right: Float) {
@@ -268,11 +277,26 @@ class JavaSoundBackend(
             return
         }
         stop(channel)
-        val ch = Chan(channel)
+        val category = if (loop) SoundCategory.AMBIENT else SoundCategory.SOUNDS
+        val ch = Chan(channel, category)
         ch.left = left
         ch.right = right
         channels[channel] = ch
         val t = Thread({ runChannel(ch, sound.bytes, loop) }, "linkpoint-sound-$channel")
+        t.isDaemon = true
+        t.start()
+    }
+
+    /** Plays a one-shot UI sound clip scaled by [SoundCategory.UI] gain. */
+    fun playUiSound(ogg: ByteArray, gain: Float = 1f) {
+        val uiScale = categoryGain(SoundCategory.UI).coerceIn(0f, 1f)
+        if (uiScale <= 0f || gain <= 0f) return
+        val id = nextUiChannelId.getAndDecrement()
+        val ch = Chan(id, SoundCategory.UI)
+        ch.left = gain.coerceIn(0f, 1f)
+        ch.right = gain.coerceIn(0f, 1f)
+        channels[id] = ch
+        val t = Thread({ runChannel(ch, ogg, loop = false, notifyFinished = false) }, "linkpoint-ui-sound-$id")
         t.isDaemon = true
         t.start()
     }
@@ -292,7 +316,7 @@ class JavaSoundBackend(
         for (id in channels.keys.toList()) stop(id)
     }
 
-    private fun runChannel(ch: Chan, ogg: ByteArray, loop: Boolean) {
+    private fun runChannel(ch: Chan, ogg: ByteArray, loop: Boolean, notifyFinished: Boolean = true) {
         var finishedNaturally = false
         try {
             val pcm = decoder.decode(ogg)
@@ -327,7 +351,8 @@ class JavaSoundBackend(
                     break
                 }
                 val seg = chunk.copyOf(filled * 2)
-                PcmMath.applyStereoGain(seg, ch.left, ch.right)
+                val catScale = categoryGain(ch.category).coerceIn(0f, 1f)
+                PcmMath.applyStereoGain(seg, ch.left * catScale, ch.right * catScale)
                 PcmMath.toBytes(seg, 0, filled * 2, bytes)
                 var off = 0
                 val total = filled * 4
@@ -353,7 +378,7 @@ class JavaSoundBackend(
         } finally {
             ch.line?.close()
             channels.remove(ch.id, ch)
-            if (finishedNaturally && !ch.stopped) onFinished(ch.id)
+            if (notifyFinished && finishedNaturally && !ch.stopped) onFinished(ch.id)
         }
     }
 }
