@@ -83,6 +83,10 @@ data class AppConfig(
     val presenceAwayMessage: String = PcPresenceConfig.DEFAULT_AWAY_MESSAGE,
     val presenceBusyMessage: String = PcPresenceConfig.DEFAULT_BUSY_MESSAGE,
     val presenceBusyAutoDeclineTp: Boolean = true,
+    // Session exit guard: prompt before closing the window or logging
+    // out while connected so accidental clicks do not drop a live session.
+    // Defaults to true when absent from older config files.
+    val confirmSessionExit: Boolean = true,
     val inputDevice: String = "",
     val outputDevice: String = "",
     // Animesh (U-58): the official viewer's AnimatedObjects* settings.
@@ -530,6 +534,7 @@ data class AppConfig(
         p.setProperty("presence_away_message", presenceAwayMessage)
         p.setProperty("presence_busy_message", presenceBusyMessage)
         p.setProperty("presence_busy_auto_decline_tp", presenceBusyAutoDeclineTp.toString())
+        p.setProperty("confirmSessionExit", confirmSessionExit.toString())
         p.setProperty("inputDevice", inputDevice)
         p.setProperty("outputDevice", outputDevice)
         p.setProperty("animeshAllowLeftClick", animeshAllowLeftClick.toString())
@@ -648,6 +653,7 @@ data class AppConfig(
                 PcPresenceConfig.DEFAULT_BUSY_MESSAGE,
             )?.takeIf { it.isNotBlank() } ?: PcPresenceConfig.DEFAULT_BUSY_MESSAGE,
             presenceBusyAutoDeclineTp = p.getProperty("presence_busy_auto_decline_tp", "true") != "false",
+            confirmSessionExit = p.getProperty("confirmSessionExit", "true") != "false",
             inputDevice = p.getProperty("inputDevice", ""),
             outputDevice = p.getProperty("outputDevice", ""),
             animeshAllowLeftClick = p.getProperty("animeshAllowLeftClick", "false") == "true",
