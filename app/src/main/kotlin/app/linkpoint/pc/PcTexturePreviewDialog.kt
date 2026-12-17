@@ -55,16 +55,16 @@ class PcTexturePreviewDialog(
     private val zoom = PcTextureZoom()
     private val canvas = TexturePreviewCanvas()
     private val canvasLiveRegion = PcLiveRegion(canvas, preserveName = true)
-    private val statusLabel = JLabel("Decoding J2K texture…")
+    private val statusLabel = JLabel(PcStrings.desktop("Decoding J2K texture…"))
     private val infoLabel = JLabel(" ")
     private val uuidLabel = JLabel(item.assetId?.toString() ?: "No asset UUID.")
-    private val copyButton = JButton("Copy UUID")
-    private val retryButton = JButton("Retry").apply { isVisible = false }
-    private val closeButton = JButton("Close")
+    private val copyButton = JButton(PcStrings.shell("social_profile_extras_copy_uuid"))
+    private val retryButton = JButton(PcStrings.base("common.retry")).apply { isVisible = false }
+    private val closeButton = JButton(PcStrings.base("common.close"))
     private val zoom1Button = JButton("1x")
     private val zoom2Button = JButton("2x")
     private val zoom4Button = JButton("4x")
-    private val alphaButton = JToggleButton("Alpha", true)
+    private val alphaButton = JToggleButton(PcStrings.desktop("Alpha"), true)
 
     private var pollTimer: Timer? = null
     private var waitedMs = 0
