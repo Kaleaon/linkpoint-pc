@@ -379,6 +379,9 @@ fun main(args: Array<String>) {
     if ("--selftest" in args) {
         kotlin.system.exitProcess(SelfTest.run())
     }
+    if ("--benchmark" in args) {
+        kotlin.system.exitProcess(Benchmark.run(args))
+    }
     // User-state root & one-time legacy migration: resolve %LOCALAPPDATA%\Linkpoint
     // (or portable override) and copy any pre-existing install-root state before
     // AppLog, BugReports, or AppConfig open any files. Non-throwing by design.
