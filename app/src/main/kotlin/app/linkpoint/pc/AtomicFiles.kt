@@ -31,6 +31,12 @@ import java.nio.file.StandardCopyOption
  * write must never become an app problem (the same rule AppLog holds).
  */
 object AtomicFiles {
+    /** Default directory for per-app and per-account settings files. */
+    fun appDir(): File = File(System.getProperty("user.dir") ?: ".")
+
+    /** Read [file] as UTF-8, or null when missing or unreadable. */
+    fun readTextOrNull(file: File): String? = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+
     /** Write [file] with [block], replacing it atomically. False on any failure. */
     fun write(file: File, block: (OutputStream) -> Unit): Boolean {
         val target = file.absoluteFile

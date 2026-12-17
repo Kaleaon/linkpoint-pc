@@ -140,6 +140,8 @@
 #include <utility>
 #include <vector>
 
+#include "AsciiStringUtils.h"
+
 namespace linkpoint::rlva {
 
 inline constexpr std::string_view kSharedRootName = "#RLV";
@@ -153,28 +155,6 @@ inline constexpr float kCameraMaxDistance = 64.0f;
 inline constexpr float kBareFartouchMeters = 1.5f;
 inline constexpr float kTouchEpsilonMeters = 1e-3f;
 
-inline std::string toLower(std::string_view s) {
-    std::string out(s);
-    for (char& c : out) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    }
-    return out;
-}
-inline std::string trim(std::string_view s) {
-    std::size_t b = 0;
-    std::size_t e = s.size();
-    while (b < e && (s[b] == ' ' || s[b] == '\t' || s[b] == '\n' ||
-                     s[b] == '\r')) ++b;
-    while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' ||
-                     s[e - 1] == '\n' || s[e - 1] == '\r')) --e;
-    return std::string(s.substr(b, e - b));
-}
-inline bool equalsIgnoreCase(std::string_view a, std::string_view b) {
-    return toLower(a) == toLower(b);
-}
-inline bool containsIgnoreCase(std::string_view hay, std::string_view needle) {
-    return toLower(hay).find(toLower(needle)) != std::string::npos;
-}
 inline std::vector<std::string> split(std::string_view s, char delim) {
     std::vector<std::string> out;
     std::size_t start = 0;
@@ -190,7 +170,7 @@ inline std::vector<std::string> split(std::string_view s, char delim) {
     return out;
 }
 inline std::optional<float> parseFloat(std::string_view s) {
-    const std::string t = trim(s);
+    const std::string t = ascii::trim(s);
     if (t.empty()) return std::nullopt;
     char* end = nullptr;
     const float v = std::strtof(t.c_str(), &end);
@@ -198,7 +178,7 @@ inline std::optional<float> parseFloat(std::string_view s) {
     return v;
 }
 inline std::optional<int> parseInt(std::string_view s) {
-    const std::string t = trim(s);
+    const std::string t = ascii::trim(s);
     if (t.empty()) return std::nullopt;
     char* end = nullptr;
     const long v = std::strtol(t.c_str(), &end, 10);
@@ -321,26 +301,26 @@ class Engine {
                                        const std::string& rawMessage) {
         std::vector<Effect> effects;
         if (!enabled || !isRlvaCommand(rawMessage)) return effects;
-        if (!trim(objectName).empty()) objectNames_[objectId] = objectName;
+        if (!ascii::trim(objectName).empty()) objectNames_[objectId] = objectName;
         for (const std::string& rawToken :
              split(std::string_view(rawMessage).substr(1), ',')) {
-            const std::string token = trim(rawToken);
+            const std::string token = ascii::trim(rawToken);
             if (token.empty()) continue;
             const std::size_t eq = token.find('=');
             const std::string lhs =
-                eq == std::string::npos ? token : trim(std::string_view(token).substr(0, eq));
+                eq == std::string::npos ? token : ascii::trim(std::string_view(token).substr(0, eq));
             const std::string param =
                 eq == std::string::npos ? std::string()
-                                        : trim(std::string_view(token).substr(eq + 1));
+                                        : ascii::trim(std::string_view(token).substr(eq + 1));
             const std::size_t colon = lhs.find(':');
-            const std::string behaviour = toLower(
+            const std::string behaviour = ascii::lowerAscii(
                 colon == std::string::npos ? std::string_view(lhs)
                                            : std::string_view(lhs).substr(0, colon));
             const std::string option =
                 colon == std::string::npos
                     ? std::string()
-                    : trim(std::string_view(lhs).substr(colon + 1));
-            const bool force = equalsIgnoreCase(param, "force");
+                    : ascii::trim(std::string_view(lhs).substr(colon + 1));
+            const bool force = ascii::equalsIgnoreCase(param, "force");
 
             if (behaviour == "clear") {
                 if (option.empty()) {
@@ -351,7 +331,7 @@ class Engine {
                     if (it != byObject_.end()) {
                         for (auto k = it->second.begin();
                              k != it->second.end();) {
-                            if (containsIgnoreCase(*k, option)) {
+                            if (ascii::containsIgnoreCase(*k, option)) {
                                 k = it->second.erase(k);
                             } else {
                                 ++k;
@@ -359,8 +339,8 @@ class Engine {
                         }
                         if (it->second.empty()) byObject_.erase(it);
                     }
-                    if (containsIgnoreCase(option, "setsphere") ||
-                        containsIgnoreCase(option, "sphere")) {
+                    if (ascii::containsIgnoreCase(option, "setsphere") ||
+                        ascii::containsIgnoreCase(option, "sphere")) {
                         sphereParams_.erase(objectId);
                     }
                 }
@@ -381,7 +361,7 @@ class Engine {
                     } else if (behaviour == "versionnum") {
                         e.message = std::string(kRlvaVersionNum);
                     } else {
-                        const std::string filter = toLower(option);
+                        const std::string filter = ascii::lowerAscii(option);
                         std::set<std::string> keys;
                         if (behaviour == "getstatus") {
                             const auto it = byObject_.find(objectId);
@@ -518,18 +498,18 @@ class Engine {
     }
 
     static std::string normalizeOption(std::string_view option) {
-        std::string t = trim(option);
+        std::string t = ascii::trim(option);
         std::size_t b = 0;
         std::size_t e = t.size();
         while (b < e && t[b] == '/') ++b;
         while (e > b && t[e - 1] == '/') --e;
-        return toLower(std::string_view(t).substr(b, e - b));
+        return ascii::lowerAscii(std::string_view(t).substr(b, e - b));
     }
 
     bool isRestricted(std::string_view behaviour,
                       std::string_view option = "") const {
         if (!enabled) return false;
-        const std::string b = toLower(behaviour);
+        const std::string b = ascii::lowerAscii(behaviour);
         const std::string norm = normalizeOption(option);
         const std::string exact = norm.empty() ? b : b + ":" + norm;
         for (const auto& entry : byObject_) {
@@ -545,7 +525,7 @@ class Engine {
         if (!enabled) return false;
         const std::string norm = normalizeOption(option);
         if (norm.empty()) return false;
-        const std::string exact = toLower(behaviour) + ":" + norm;
+        const std::string exact = ascii::lowerAscii(behaviour) + ":" + norm;
         for (const auto& entry : byObject_) {
             if (entry.second.count(exact) > 0) return true;
         }
@@ -696,7 +676,7 @@ class Engine {
         if (!inv.rootId.has_value()) return std::nullopt;
         for (const InventoryFolder& f : inv.folders) {
             if (f.parentId == *inv.rootId &&
-                equalsIgnoreCase(f.name, kSharedRootName)) {
+                ascii::equalsIgnoreCase(f.name, kSharedRootName)) {
                 return f;
             }
         }
@@ -708,7 +688,7 @@ class Engine {
         if (!root.has_value()) return std::nullopt;
         std::vector<std::string> segments;
         for (const std::string& p : split(subPath, '/')) {
-            const std::string t = trim(p);
+            const std::string t = ascii::trim(p);
             if (!t.empty()) segments.push_back(t);
         }
         if (segments.empty()) return root;
@@ -719,7 +699,7 @@ class Engine {
             for (const InventoryFolder& f : inv.folders) {
                 if (f.parentId == current.id &&
                     (f.name.empty() || f.name[0] != '.') &&
-                    equalsIgnoreCase(f.name, seg)) {
+                    ascii::equalsIgnoreCase(f.name, seg)) {
                     next = f;
                     break;
                 }
@@ -733,7 +713,7 @@ class Engine {
         const Inventory& inv, const std::string& folderId) const {
         std::vector<InventoryFolder> out;
         for (const InventoryFolder& f : inv.folders) {
-            if (f.parentId == folderId && !trim(f.name).empty() &&
+            if (f.parentId == folderId && !ascii::trim(f.name).empty() &&
                 f.name[0] != '.') {
                 out.push_back(f);
             }
@@ -788,10 +768,10 @@ class Engine {
         const std::string crit(criteria);
         for (;;) {
             const std::size_t pos = crit.find("&&", start);
-            const std::string part = trim(std::string_view(crit).substr(
+            const std::string part = ascii::trim(std::string_view(crit).substr(
                 start, pos == std::string::npos ? std::string::npos
                                                 : pos - start));
-            if (!part.empty()) keywords.push_back(toLower(part));
+            if (!part.empty()) keywords.push_back(ascii::lowerAscii(part));
             if (pos == std::string::npos) break;
             start = pos + 2;
         }
@@ -806,7 +786,7 @@ class Engine {
             const auto front = queue.front();
             queue.pop();
             if (!visited.insert(front.first.id).second) continue;
-            const std::string lowerPath = toLower(front.second);
+            const std::string lowerPath = ascii::lowerAscii(front.second);
             bool all = true;
             for (const std::string& kw : keywords) {
                 if (lowerPath.find(kw) == std::string::npos) all = false;
@@ -842,8 +822,8 @@ class Engine {
                      visibleSharedSubfolders(inv, front.first.id)) {
                     const std::string next =
                         front.second.empty()
-                            ? toLower(c.name)
-                            : front.second + "/" + toLower(c.name);
+                            ? ascii::lowerAscii(c.name)
+                            : front.second + "/" + ascii::lowerAscii(c.name);
                     queue.emplace(c, next);
                 }
             }
@@ -855,7 +835,7 @@ class Engine {
         bool includeWornState) {
         std::vector<std::string> clean;
         for (const std::string& n : subFolderNames) {
-            const std::string t = trim(n);
+            const std::string t = ascii::trim(n);
             if (!t.empty() && t[0] != '.') clean.push_back(t);
         }
         std::sort(clean.begin(), clean.end());
@@ -910,7 +890,7 @@ class Engine {
                           const std::string& param) {
         const std::string norm = normalizeOption(option);
         const std::string key = norm.empty() ? behaviour : behaviour + ":" + norm;
-        const std::string p = toLower(param);
+        const std::string p = ascii::lowerAscii(param);
         if (p == "n" || p == "add") {
             byObject_[objectId].insert(key);
         } else if (p == "y" || p == "rem") {
@@ -924,7 +904,7 @@ class Engine {
     void handleSetSphere(const std::string& objectId,
                          const std::string& option,
                          const std::string& param) {
-        const std::string p = toLower(param);
+        const std::string p = ascii::lowerAscii(param);
         if (p == "n" || p == "add") {
             applyRestriction(objectId, "setsphere", "", "n");
             VisionSphereState updated;
@@ -966,7 +946,7 @@ class Engine {
                               const std::string& behaviour,
                               const std::string& option,
                               const std::string& param) {
-        const std::string p = toLower(param);
+        const std::string p = ascii::lowerAscii(param);
         if (p != "force" && p != "n" && p != "add") return;
         VisionSphereState cur;
         cur.active = true;
@@ -1009,7 +989,7 @@ class Engine {
                            std::string_view option) const {
         const std::string norm = normalizeOption(option);
         if (norm.empty()) return false;
-        const std::string exact = toLower(behaviour) + ":" + norm;
+        const std::string exact = ascii::lowerAscii(behaviour) + ":" + norm;
         for (const auto& entry : byObject_) {
             if (entry.second.count(exact) > 0) return true;
         }
@@ -1199,7 +1179,7 @@ inline constexpr std::string_view kWorldMapLockedMessage =
 inline std::string displayResidentName(bool hideNames,
                                        const std::string& name) {
     if (hideNames) return "A resident";
-    return trim(name).empty() ? std::string("\xE2\x80\x94") : name;
+    return ascii::trim(name).empty() ? std::string("\xE2\x80\x94") : name;
 }
 inline std::string locationTitle(bool hideLocation,
                                  const std::string& regionName) {
