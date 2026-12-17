@@ -70,21 +70,9 @@ ALLOWLIST: dict[str, tuple[str, str]] = {
         "spec-seam",
         "Filament 1.81.0 version pin and material-version contract for future WinUI 3 shell.",
     ),
-    "PcAppearancePicker.kt": (
-        "spec-seam",
-        "Android appearance-picker layout-wireframe parity contract for future WinUI 3 shell.",
-    ),
     "PcMoreScreens.kt": (
         "spec-seam",
         "Android More-hub screen/section parity contract for future WinUI 3 shell.",
-    ),
-    "PcRadarScreen.kt": (
-        "spec-seam",
-        "Android radar screen parity contract for future WinUI 3 shell.",
-    ),
-    "PcSettingsThemeStyle.kt": (
-        "spec-seam",
-        "Android Settings theme-style parity contract for future WinUI 3 shell.",
     ),
     "PcStreamingCache.kt": (
         "spec-seam",

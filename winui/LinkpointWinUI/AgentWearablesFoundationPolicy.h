@@ -57,6 +57,7 @@
 #include <utility>
 #include <vector>
 
+#include "AsciiStringUtils.h"
 #include "WearableResolutionPolicy.h"
 
 namespace linkpoint::wearables_foundation {
@@ -81,11 +82,6 @@ using wearable_resolution::wearableTypeFromCode;
 
 // NULL_UUID is "" by the WornWearable caller convention (420).
 inline bool isNullUuid(const std::string& id) { return id.empty(); }
-inline bool isBlank(const std::string& s) {
-    return std::all_of(s.begin(), s.end(), [](char c) {
-        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
-    });
-}
 
 // ---- 1. Wire model (Wire.kt / Messages.kt) ----
 inline constexpr std::int32_t kMsgAgentWearablesRequest = 381;  // Low
@@ -163,7 +159,7 @@ inline InboundResult applyInboundWearables(
     for (const auto& entry : entries) {
         if (isNullUuid(entry.itemId)) continue;
         WornWearable w = entry;
-        if (isBlank(w.name)) {
+        if (ascii::isBlank(w.name)) {
             if (const InventoryItem* item = inv.findItem(entry.itemId)) {
                 w.name = item->name;
             } else {
@@ -518,7 +514,7 @@ inline std::vector<WornDisplayEntry> wornDisplayEntries(
             });
         for (const auto& w : sorted) {
             out.push_back({wearableLabel(w.wearableType),
-                           isBlank(w.name)
+                           ascii::isBlank(w.name)
                                ? wearableLabel(w.wearableType)
                                : w.name,
                            isBomLayer(w.wearableType)});
