@@ -375,9 +375,31 @@ internal fun startupLogLine(): String =
         "os=${System.getProperty("os.name")} ${System.getProperty("os.version")}, " +
         "java=${System.getProperty("java.version")})"
 
+/**
+ * Deterministic, headless-safe, zero-disk-write warmup path used during
+ * Windows packaging (`app/package-windows.ps1`) to record the JDK/platform
+ * class list for AppCDS (`-XX:DumpLoadedClassList`). Never opens a window
+ * or writes user state files.
+ */
+internal fun runAppCdsWarmup(): Int {
+    val cfg = AppConfig()
+    AppConfig.fromProperties(cfg.toProperties())
+    PcPalettes.ALL.size
+    PcLayoutPacks.ALL.size
+    runCatching { javax.xml.parsers.DocumentBuilderFactory.newInstance() }
+    runCatching { javax.net.ssl.SSLContext.getDefault() }
+    runCatching { java.net.http.HttpClient.newBuilder() }
+    runCatching { javax.imageio.ImageIO.getReaderFormatNames() }
+    runCatching { javax.swing.UIManager.getLookAndFeelDefaults() }
+    return 0
+}
+
 fun main(args: Array<String>) {
     if ("--selftest" in args) {
         kotlin.system.exitProcess(SelfTest.run())
+    }
+    if ("--appcds-warmup" in args) {
+        kotlin.system.exitProcess(runAppCdsWarmup())
     }
     // User-state root & one-time legacy migration: resolve %LOCALAPPDATA%\Linkpoint
     // (or portable override) and copy any pre-existing install-root state before
@@ -396,18 +418,20 @@ fun main(args: Array<String>) {
                 "failed=${migrationResult.failedCount}",
         )
     }
+    // Read startup configuration once and reuse the snapshot across
+    // BugReports, update attempt tracking, appearance, and cache setup.
+    val startupConfig = AppConfig.load()
     // Bug reporting (mirror cycle 64, Joe's order Dec 1, 2026): the
     // uncaught handler that captures + queues a report (chaining to
     // AppLog's handler), reloads the on-disk queue, and flushes on a
     // background thread. Until the Vercel endpoint deploys, flushes
     // fail and reports stay queued in bug-reports/ — capture and
     // queue work from day one.
-    BugReports.install(http, AppConfig.load())
+    BugReports.install(http, startupConfig)
     // Appearance (design §7, Android parity): apply the persisted
     // colour pack × layout pack before any window opens, so the login
     // window itself is themed — Android does the same (its theme wraps
     // the login screen). Defaults: palette "ink", layout "polished".
-    val startupConfig = AppConfig.load()
     // O6 (pass 2): stamp the pending-update attempt counter NOW -
     // before any window exists - so a launch that dies before login
     // still counts toward the rollback offer (audit L6). No-op unless
@@ -454,6 +478,7 @@ fun main(args: Array<String>) {
                     if (choice == JOptionPane.YES_OPTION) {
                         if (launchRollbackScript(dir, backupDir)) {
                             AppLog.info("pre-window crash: rollback to previous version launched; exiting so it can restore the files")
+                            AppConfig.flush()
                             kotlin.system.exitProcess(0)
                         } else {
                             JOptionPane.showMessageDialog(
@@ -4235,41 +4260,41 @@ class SessionWindow(
         // the failure escaping show() and taking the whole login with it.
         val panel3d = guarded("3D view") { View3DPanel(session, http, appScope, mediaPlayback = mediaPlayback) }
         if (panel3d != null) {
+            val panel3dConfig = AppConfig.load()
             view3d = panel3d
             panel3d.onFpsSample = { fps -> onAdaptiveFpsSample(fps) }
-            armAdaptiveQuality(AppConfig.load())
+            armAdaptiveQuality(panel3dConfig)
             // Mesh LOD (design §6, mirror cycle 14): the stored LOD
             // values apply to the fresh renderer before the first
             // frame, so a returning user's factor/distance/overlay
             // state is live from login, not only after Apply.
-            panel3d.applyLodSettings(AppConfig.load().toLodSettings())
+            panel3d.applyLodSettings(panel3dConfig.toLodSettings())
             // Shadow detail (design §6, E-3 spot shadows, mirror
             // cycle 25): the stored level applies to the fresh
             // renderer before the first frame, so a returning user's
             // level is live from login, not only after Apply.
-            panel3d.applyShadowDetail(AppConfig.load().shadowDetail)
+            panel3d.applyShadowDetail(panel3dConfig.shadowDetail)
             // Glow / bloom (design §6, E-5, mirror cycle 45): the
             // stored flag applies to the fresh renderer before the
             // first frame, so a returning user's glow state is live
             // from login, not only after Apply.
-            panel3d.applyGlowOn(AppConfig.load().glowOn)
+            panel3d.applyGlowOn(panel3dConfig.glowOn)
             // Render settings (design §6, mirror cycle 116): the stored
             // graphics values apply to the fresh renderer before the
             // first frame, so a returning user's object budget, vsync
             // mode and battery-saver state are live from login, not
             // only after Apply.
-            panel3d.applyRenderSettings(AppConfig.load().toRenderSettings())
+            panel3d.applyRenderSettings(panel3dConfig.toRenderSettings())
             // HUD attachments (HUD contract §7): the stored switch
             // applies to the fresh renderer before the first frame.
-            panel3d.applyShowHudAttachments(AppConfig.load().showHudAttachments)
+            panel3d.applyShowHudAttachments(panel3dConfig.showHudAttachments)
             // Movement preferences (mirror cycle 338): the stored
             // style/mode apply to the fresh 3D view before the first
             // frame, so a returning user's joystick shows from login,
             // not only after Apply.
-            val movementAccountAtLogin = AppConfig.load()
             panel3d.applyMovementSettings(
-                movementAccountAtLogin.toMovementControlStyle(),
-                movementAccountAtLogin.toJoystickHorizontalMode(),
+                panel3dConfig.toMovementControlStyle(),
+                panel3dConfig.toJoystickHorizontalMode(),
             )
             // Client-side AO (mirror cycle 339): the toolbar chip
             // raises the AO panel (docked: raisePanel; tabbed: select
@@ -4362,7 +4387,7 @@ class SessionWindow(
                 }
             }
             panel3d.onToggleRenderStats = { toggleRenderStatsFromUi() }
-            panel3d.applyRenderStatsOverlay(AppConfig.load().showRenderStats, perfMonitor = false)
+            panel3d.applyRenderStatsOverlay(panel3dConfig.showRenderStats, perfMonitor = false)
             panel3d.hoverHeightMetersProvider = { pcQuickPrefsPanel?.currentHoverHeightMeters() ?: 0f }
             // Mirror cycle 347, W6: the pad style toggle swaps DPAD
             // ↔ JOYSTICK — the same save + apply path as the
@@ -4551,7 +4576,8 @@ class SessionWindow(
         val quickPrefsFallback = {
             pcQuickPrefsPanel ?: JLabel(PcStrings.desktop("Quick-Prefs unavailable — the 3D view could not start."))
         }
-        if (AppConfig.load().dockedLayoutEnabled) {
+        val layoutConfig = AppConfig.load()
+        if (layoutConfig.dockedLayoutEnabled) {
             val builders = mutableMapOf<String, () -> javax.swing.JComponent>(
                 // The 3D guard's fallback, verbatim: a null panel3d is
                 // the same "could not start" note the tabbed window
@@ -4602,7 +4628,7 @@ class SessionWindow(
             )
             val titles = LpLayoutModel.PANEL_CATALOG.associate { it.id to it.title }
             var initialState = PcDockedSessionWindow.loadLayoutState(
-                AppConfig.load().layoutKey,
+                layoutConfig.layoutKey,
                 LpViewport(880, 560),
             )
             for (hiddenId in viewerModeHiddenPanelIds(initialMode)) {
@@ -4621,7 +4647,7 @@ class SessionWindow(
                 onRaiseGroups = { dockedWindow?.raisePanel("groups") },
                 initialViewerMode = initialMode,
                 onRequestExtendedMode = { applyViewerMode(ViewerMode.Extended) },
-            ).also { it.setCrtEffectsEnabled(AppConfig.load().crtEffectsEnabled) }
+            ).also { it.setCrtEffectsEnabled(layoutConfig.crtEffectsEnabled) }
         } else {
             val catTabs = PcCategorizedTabs(tabs)
             val tabbedComponents = mapOf<String, javax.swing.JComponent>(
@@ -4867,7 +4893,8 @@ class SessionWindow(
             onStatus = { msg -> SwingUtilities.invokeLater { statusLabel.text = msg } },
             onGateStatus = { msg -> SwingUtilities.invokeLater { gamepadGateLabel.text = msg } },
         )
-        gameControlBridge?.applySettings(AppConfig.load().toGameControlSettings())
+        val gameControlConfig = AppConfig.load()
+        gameControlBridge?.applySettings(gameControlConfig.toGameControlSettings())
         // Mirror cycle 126, §§1+4: the stored gamepad mapping is the
         // bridge's active mapping from login; the hooks below feed
         // the mapper session (§1 — live diagram state while the
@@ -4875,7 +4902,7 @@ class SessionWindow(
         // the 3D camera (§4 — hold actions), and dispatch
         // trigger-bound one-shot actions to their session verbs (§4).
         // All three run on the poll timer's event thread.
-        gameControlBridge?.mappingConfig = AppConfig.load().toGamepadMappingConfig()
+        gameControlBridge?.mappingConfig = gameControlConfig.toGamepadMappingConfig()
         gameControlBridge?.onFrame = { frame ->
             if (gamepadMapperSession.noteFrame(frame)) {
                 SwingUtilities.invokeLater {
@@ -5449,6 +5476,7 @@ class SessionWindow(
         teardownSession()
         appScope.launch {
             runCatching { session.logout() }
+            AppConfig.flush()
             SwingUtilities.invokeLater { kotlin.system.exitProcess(0) }
         }
     }
@@ -5581,18 +5609,18 @@ class SessionWindow(
     }
 
     private fun collectSession() {
+        val sessionConfig = AppConfig.load()
         // Object-media auto-play (design §6, Phase 5 playback, mirror cycle 67):
         // loaded before connect, per-account, surviving disconnect — the
         // same pattern as the animesh settings below. The session reads
         // these values on the next entry arrival.
-        val mediaAccount = AppConfig.load()
-        mediaAutoPlayEnable = mediaAccount.mediaAutoPlayEnable
-        mediaTentativeAutoPlay = mediaAccount.mediaTentativeAutoPlay
+        mediaAutoPlayEnable = sessionConfig.mediaAutoPlayEnable
+        mediaTentativeAutoPlay = sessionConfig.mediaTentativeAutoPlay
         // U-58: apply this account's stored animesh settings before the
         // session connects. The settings are per-account and are not
         // cleared on connect/disconnect; the core owns the shape and the
         // defaults — the shell only hands over what it persisted.
-        session.setAnimeshSettings(AppConfig.load().toAnimeshSettings())
+        session.setAnimeshSettings(sessionConfig.toAnimeshSettings())
         // U-59: the same pattern for macro settings — applied before
         // connect, per-account, surviving disconnect. The automation
         // file runs once, after a successful connect, as LOCAL_FILE;
@@ -5625,9 +5653,8 @@ class SessionWindow(
         // pc-seed), so the flag is cleared with nothing to purge. The
         // WinUI shell performs the real purge when it lands its own
         // cache.
-        val languageAccount = AppConfig.load()
         session.loadLanguagePreference(
-            LanguagePreferenceStore.readText(languageAccount.gridKey, languageAccount.username),
+            LanguagePreferenceStore.readText(sessionConfig.gridKey, sessionConfig.username),
         )
         if (session.languagePreference.value.purgeCacheOnNextStartup) {
             session.markLanguageCachePurged()
@@ -5639,9 +5666,8 @@ class SessionWindow(
         // file fails safe to the defaults: Omnifilter OFF, CmdLine
         // ON). The corrupt file is left on disk, never deleted,
         // never silently repaired (spec §8).
-        val u65Account = AppConfig.load()
-        session.loadOmnifilterSettings(OmnifilterStore.readText(u65Account.gridKey, u65Account.username))
-        session.loadCmdLineSettings(CmdLineStore.readText(u65Account.gridKey, u65Account.username))
+        session.loadOmnifilterSettings(OmnifilterStore.readText(sessionConfig.gridKey, sessionConfig.username))
+        session.loadCmdLineSettings(CmdLineStore.readText(sessionConfig.gridKey, sessionConfig.username))
         // U-67: the same pattern for recording consent — pushed once
         // at login from the stored value, always, even when it is the
         // default true (spec §2.2). The push target today is the
@@ -5650,9 +5676,8 @@ class SessionWindow(
         // lp_set_recording_consent to call — the core push is pending,
         // not faked. The Settings toggle was initialised from the same
         // store in show(), so the two agree.
-        val recordingAccount = AppConfig.load()
         recordingConsentSession.apply(
-            RecordingConsentStore.loadConsent(recordingAccount.gridKey, recordingAccount.username),
+            RecordingConsentStore.loadConsent(sessionConfig.gridKey, sessionConfig.username),
         )
         updateRecordingConsentPill()
         appScope.launch {
@@ -5666,8 +5691,8 @@ class SessionWindow(
                 // session.loginFirstLogin by the same call — refresh
                 // the mode section's line so the two flags are visible
                 // side by side, never conflated.
-                val modeAccount = AppConfig.load()
-                ViewerModeStore.save(session, gridKey, modeAccount.username)
+                val postConnectAccount = AppConfig.load()
+                ViewerModeStore.save(session, gridKey, postConnectAccount.username)
                 SwingUtilities.invokeLater {
                     modeFirstRunLabel.text = formatFirstRunLine(session.viewerMode.value.firstRun)
                     modeFirstLoginLabel.text = formatFirstLoginLine(session.loginFirstLogin.value)
@@ -5677,14 +5702,13 @@ class SessionWindow(
                 // properties store + derender store, never the blacklist
                 // — the core's rule; the shell owns the file). A missing
                 // file is the normal first-run state: an empty set.
-                val blacklistAccount = AppConfig.load()
-                AssetBlacklistStore.loadInto(session, gridKey, blacklistAccount.username)
+                AssetBlacklistStore.loadInto(session, gridKey, postConnectAccount.username)
                 SwingUtilities.invokeLater { assetBlacklistPanel?.refresh() }
                 // U-52: the per-account AO set loads AFTER login, from the
                 // shell's per-account file (same pattern as the blacklist:
                 // a missing or unparsable file is the normal first-run
                 // state — no set selected, never a login failure).
-                AnimationOverrideStore.loadInto(session, gridKey, blacklistAccount.username)
+                AnimationOverrideStore.loadInto(session, gridKey, postConnectAccount.username)
                 SwingUtilities.invokeLater { animationOverridePanel?.refresh() }
                 // Mirror cycle 339: the client-side AO profile loads
                 // AFTER login, from AppConfig's per-account
@@ -5710,7 +5734,7 @@ class SessionWindow(
                 // effect to its default — never a login failure). The pose
                 // files stay on disk until the user loads one: no live pose
                 // is applied at login, and the in-session presets start empty.
-                PhotoSettingsStore.loadInto(session, gridKey, blacklistAccount.username)
+                PhotoSettingsStore.loadInto(session, gridKey, postConnectAccount.username)
                 SwingUtilities.invokeLater { photoToolsPanel?.refresh(); poserPanel?.refresh() }
                 // U-54: cross-device chat history — the shell-owned gates
                 // + archives load AFTER login, from the shell's
@@ -5721,9 +5745,9 @@ class SessionWindow(
                 // state loads before the archives so rows at or below
                 // the deletion cutoff are suppressed at load; the
                 // consent toggle follows the stored value.
-                ChatHistoryConsentStore.applyTo(session, gridKey, blacklistAccount.username)
-                ChatHistoryArchiveStore.loadStateInto(session, gridKey, blacklistAccount.username)
-                ChatHistoryArchiveStore.loadInto(session, gridKey, blacklistAccount.username)
+                ChatHistoryConsentStore.applyTo(session, gridKey, postConnectAccount.username)
+                ChatHistoryArchiveStore.loadStateInto(session, gridKey, postConnectAccount.username)
+                ChatHistoryArchiveStore.loadInto(session, gridKey, postConnectAccount.username)
                 SwingUtilities.invokeLater {
                     transcriptConsentCheck.isSelected = session.chatHistoryStore.transcriptConsent
                 }
