@@ -5,7 +5,6 @@ import app.linkpoint.core.audio.Listener
 import app.linkpoint.core.audio.SoundFetcher
 import app.linkpoint.core.audio.SoundScene
 import app.linkpoint.core.im.ChatHistoryProtocol
-import app.linkpoint.core.login.CredentialPrefill
 import app.linkpoint.core.login.Grid
 import app.linkpoint.core.login.JoinFlow
 import app.linkpoint.core.login.LoginClient
@@ -28,11 +27,13 @@ import app.linkpoint.core.model.ViewerNotice
 import app.linkpoint.core.mute.MuteFlags
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.UrlConnectionHttp
+import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.tools.Ics
 import app.linkpoint.core.voice.VoiceController
 import app.linkpoint.core.voice.VoiceEngine
 import app.linkpoint.pc.layout.LpLayoutModel
 import app.linkpoint.pc.layout.LpViewport
+import app.linkpoint.pc.layout.swing.PcDockedLayoutSaver
 import app.linkpoint.pc.layout.swing.PcDockedSessionWindow
 import java.awt.BorderLayout
 import java.awt.Color
@@ -41,7 +42,11 @@ import java.awt.FlowLayout
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
+import java.awt.Point
 import java.awt.event.HierarchyEvent
+import java.awt.event.KeyEvent
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
 import app.linkpoint.base.Uuid
 import app.linkpoint.base.systemLanguage
 import app.linkpoint.core.i18n.LanguagePreference
@@ -197,15 +202,17 @@ private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 /**
  * Streaming cache (mirror cycle 75, C3): the asset cache manager is built
  * in [main] from `AppConfig` (total limit + bucket enables) BEFORE any
- * window opens, and [http] is then the caching wrapper around the raw
- * client — so the session, the 3D panel and the fetchers all read through
- * the cache from day one. `BugReports.install` runs before this on the
- * raw client on purpose: reports are POSTs (never cached) and must not
- * depend on the cache store existing. `http` is a `var`, not a `val`,
- * for exactly this one reassignment.
+ * window opens. The base [http] client stays uncached (`UrlConnectionHttp`)
+ * so `LoginClient`, `ViewerSession`, `MediaPlaybackSession`, capability
+ * fetchers, and `BugReports` never persist session-scoped capability
+ * payloads or authenticated responses to the shared `Cache/downloads/`
+ * store. [publicCachingHttp] wraps [http] with [PcCachingHttp] for
+ * explicitly public, unauthenticated callers (map tiles, playlists,
+ * public web images) only.
  */
 private lateinit var cacheManager: PcAssetCacheManager
-private var http: Http = UrlConnectionHttp()
+private val http: Http = UrlConnectionHttp()
+internal lateinit var publicCachingHttp: Http
 
 /**
  * Install a voice media engine on the core's voice controller, the
@@ -264,14 +271,16 @@ fun main(args: Array<String>) {
     runCatching {
         PcUpdateAttempts.stamp(java.io.File(System.getProperty("user.dir") ?: "."), startupConfig)
     }
+    val startupA11y = AccessibilityStore.loadSettings(startupConfig.gridKey, startupConfig.username)
+    PcUiFontScale.currentScale = startupA11y.textScale
     PcTheme.apply(startupConfig.paletteKey, startupConfig.layoutKey)
     // Streaming cache (mirror cycle 75, C3): build the manager from the
-    // stored prefs and wrap the HTTP client — every consumer below
-    // (session, 3D panel, fetchers) takes this wrapped client. Map tiles
-    // and playlist fetches cache from day one; the fetcher disk hooks
-    // wait on the base commonMain cache port (O-C75-BASE).
+    // stored prefs and expose an opt-in caching wrapper for explicitly
+    // public, unauthenticated callers (map tiles, playlists, public web
+    // images) only. Keep `http` uncached so login, session capabilities,
+    // media playback, and bug reports never write to Cache/downloads/.
     cacheManager = PcAssetCacheManager.fromConfig(startupConfig)
-    http = PcCachingHttp(UrlConnectionHttp(), cacheManager.downloads)
+    publicCachingHttp = PcCachingHttp(http, cacheManager.downloads)
     AppLog.info(startupLogLine())
     // Mirror cycle 74: `--slurl <url>` prefills the login form's start
     // location from an external SLurl — the bridge's half of Windows URI
@@ -343,7 +352,7 @@ class LoginWindow(
     // The start string the last login attempt sent ("last" / "home" /
     // "uri:Region&x&y&z") — persisted to config on a successful login.
     private var lastStart: String = "last"
-    private val statusLabel = JLabel(" ")
+    private val statusLabel = SwingSafeText.plainLabel(" ")
     // Mirror cycle 90 (PR #12 live regions): the login status line is
     // the login live region — polite for progress/validation, assertive
     // for failures that block progress (see startLogin).
@@ -463,11 +472,7 @@ class LoginWindow(
         // `selected` rule): typing a name re-derives which saved
         // profile (if any) the form now matches. The derivation only
         // moves the dropdown highlight; it never fills the form.
-        usernameField.document.addDocumentListener(object : javax.swing.event.DocumentListener {
-            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = syncProfileComboToForm()
-            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = syncProfileComboToForm()
-            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = syncProfileComboToForm()
-        })
+        usernameField.onDocumentChange { syncProfileComboToForm() }
         // Initial derivation: the form opens pre-filled from config,
         // so the dropdown shows the matching profile (if any) instead
         // of the neutral entry — the chip row's initial state.
@@ -583,7 +588,6 @@ class LoginWindow(
             if (crashCount > 0) "Send bug report ($crashCount saved)" else "Send bug report",
         )
         crashReportButton.minimumSize = Dimension(140, 44)
-        crashReportButton.preferredSize = Dimension(180, 44)
         crashReportButton.addActionListener {
             val pending = BugReports.pendingCrashReport()
             if (pending != null) {
@@ -750,11 +754,17 @@ class LoginWindow(
         formScroller.add(formHolder, GridBagConstraints().apply {
             anchor = GridBagConstraints.NORTH
         })
+        val formScrollPane = JScrollPane(formScroller).apply {
+            border = BorderFactory.createEmptyBorder()
+            verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
+            horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED
+            verticalScrollBar.unitIncrement = 16
+        }
         frame.defaultCloseOperation = JFrame.EXIT_ON_CLOSE
         frame.contentPane.layout = BorderLayout()
         frame.isResizable = true
         frame.add(titleBar, BorderLayout.NORTH)
-        frame.add(formScroller, BorderLayout.CENTER)
+        frame.add(formScrollPane, BorderLayout.CENTER)
         frame.add(south, BorderLayout.SOUTH)
         // Mirror cycle 358: the CRT overlay mounts Pip-Boy-only (see
         // below, after the frame is visible); this slot is synced to the
@@ -762,9 +772,15 @@ class LoginWindow(
         var crtOverlay: JPanel? = null
         frame.addComponentListener(object : java.awt.event.ComponentAdapter() {
             override fun componentResized(e: java.awt.event.ComponentEvent) {
-                val w = loginFormColumnWidth(formScroller.width - 16)
-                if (w > 0 && form.preferredSize.width != w) {
-                    form.preferredSize = Dimension(w, form.preferredSize.height)
+                if (PcUiFontScale.currentScale == TextScale.SYSTEM) {
+                    val w = loginFormColumnWidth(formScrollPane.viewport.width - 16)
+                    if (w > 0 && form.preferredSize.width != w) {
+                        form.preferredSize = null
+                        form.preferredSize = Dimension(w, form.preferredSize.height)
+                        formScroller.revalidate()
+                    }
+                } else if (form.isPreferredSizeSet) {
+                    form.preferredSize = null
                     formScroller.revalidate()
                 }
                 crtOverlay?.setBounds(0, 0, frame.layeredPane.width, frame.layeredPane.height)
@@ -779,8 +795,10 @@ class LoginWindow(
         // location (invalid values are reported on the form, never acted
         // on — applyExternalSlurl owns that rule).
         pendingSlurl?.let { applyExternalSlurl(it) }
-        frame.preferredSize = Dimension(460, 430)
+        val scaleMult = PcUiFontScale.currentScale.multiplier
+        frame.preferredSize = Dimension((460 * scaleMult).toInt(), (430 * scaleMult).toInt())
         frame.pack()
+        PcUiFontScale.clampWindowToScreen(frame)
         frame.setLocationRelativeTo(null)
         frame.isVisible = true
         AppLog.info("login window open")
@@ -1035,8 +1053,7 @@ class LoginWindow(
         tosLinkButton.isVisible = url.isNotBlank()
         tosFallbackLabel.isVisible = url.isBlank()
         if (url.isBlank()) {
-            tosFallbackLabel.text =
-                "<html>Before logging in, read the Terms of Service published by ${grid.label} on its website.</html>"
+            tosFallbackLabel.text = SwingSafeText.formatTosFallbackHtml(grid.label)
         }
     }
 
@@ -1108,69 +1125,6 @@ class LoginWindow(
             AppLog.info("account creation: forgot-password page opened in system browser")
         } else {
             statusLabel.text = FORGOT_PASSWORD_NO_BROWSER_LINE
-        }
-    }
-
-    /**
-     * U-64 (spec §6, mirror cycle 26): credential prefill from a valid
-     * `join/...` handoff, as core's [CredentialPrefill]. The username
-     * goes in verbatim (no `parseName` normalisation — the normal login
-     * path validates it when the user presses Log in); the password
-     * lives ONLY in the form field — it is never written to the config,
-     * never logged, never stored. Remember-name persists the name+grid
-     * IF no profile with that name+grid already exists (the bridge's
-     * store-side reading of the prefill's rememberName=true);
-     * remember-password has no M2 effect (K-U64-4). Focus lands on Log
-     * in; the user logs in normally. The live caller is the WinUI
-     * WebView2 interceptor — in the bridge an external browser cannot
-     * call back, so this method is the wired seam, exercised by
-     * --selftest at the model level and by compile here.
-     */
-    private fun applyJoinPrefill(prefill: CredentialPrefill) {
-        val grid = gridForSelection(gridCombo.selectedItem as? String, customUrlField.text)
-        usernameField.text = prefill.username
-        passwordField.text = prefill.password
-        if (shouldRememberName(prefill.username, grid.key, config)) {
-            config = config.copy(gridKey = grid.key, username = prefill.username)
-            config.save()
-        }
-        statusLabel.text = "New account details filled in — press Log in."
-        loginButton.requestFocusInWindow()
-    }
-
-    /**
-     * U-64 (spec §4): dispatch one floaterjoin bridge URL. The log
-     * carries the action kind ONLY — never the URL, never any segment
-     * of it (spec §4.3: the join password must never reach the log).
-     * Sheets open in the system browser (bridge fallback); `close`
-     * is a no-op here because the bridge has no modal; an unknown
-     * action is ignored; a malformed join shows the honest line and
-     * stays put. The live caller is the WinUI WebView2 navigation
-     * handler; the bridge exposes this as the same wired seam.
-     */
-    private fun handleFloaterJoinUrl(url: String) {
-        val action = parseFloaterJoinUrl(url)
-        AppLog.info(
-            "account creation: floaterjoin action " +
-                when (action) {
-                    FloaterJoinAction.Close -> "close"
-                    FloaterJoinAction.Tos -> "tos"
-                    FloaterJoinAction.Tc -> "tc"
-                    FloaterJoinAction.Privacy -> "privacy"
-                    is FloaterJoinAction.Join -> "join"
-                    FloaterJoinAction.Ignored -> "ignored"
-                    FloaterJoinAction.Rejected -> "rejected"
-                    FloaterJoinAction.NotIntercepted -> "not-intercepted"
-                },
-        )
-        when (val effect = effectOf(action)) {
-            is FloaterJoinEffect.OpenSheet -> {
-                if (!openInBrowser(effect.url)) statusLabel.text = CREATE_ACCOUNT_NO_BROWSER_LINE
-            }
-            is FloaterJoinEffect.Prefill -> applyJoinPrefill(effect.prefill)
-            FloaterJoinEffect.CloseModal -> { /* No modal in the bridge. */ }
-            FloaterJoinEffect.Ignore -> { /* Unknown action: forward-safe, stay open. */ }
-            FloaterJoinEffect.Reject -> statusLabel.text = JOIN_REJECTED_LINE
         }
     }
 
@@ -1249,6 +1203,7 @@ class LoginWindow(
         // the password is never logged, here or anywhere.
         AppLog.info("login submitted (grid=${grid.key}, user=$username)")
         appScope.launch {
+            val storedMfaHash = PcMfaTokenStore.loadToken(grid.key, grid.loginUrl, username)
             var mfaToken = ""
             var attempts = 0
             while (true) {
@@ -1259,7 +1214,7 @@ class LoginWindow(
                     password = password,
                     start = start,
                     mfaToken = mfaToken,
-                    mfaHash = if (mfaToken.isEmpty()) config.mfaHash else "",
+                    mfaHash = if (mfaToken.isEmpty()) storedMfaHash else "",
                     deviceId = config.deviceId,
                     platformVersion = platformVersion(),
                     // Mirror cycle 110 (TPV): the wire half is base-blocked —
@@ -1331,7 +1286,7 @@ class LoginWindow(
         val answer = arrayOfNulls<String>(1)
         val latch = java.util.concurrent.CountDownLatch(1)
         SwingUtilities.invokeLater {
-            answer[0] = JOptionPane.showInputDialog(
+            answer[0] = SwingSafeText.showPlainInputDialog(
                 frame, message, "Multi-factor authentication", JOptionPane.PLAIN_MESSAGE,
             )?.trim()?.ifEmpty { null }
             latch.countDown()
@@ -1348,9 +1303,13 @@ class LoginWindow(
             // Mirror cycle 74: persist the start location this login sent,
             // so the form reopens on the same choice next time.
             startLocation = lastStart,
-            mfaHash = result.mfaHash ?: config.mfaHash,
             textMode = textModeBox.isSelected,
         )
+        result.mfaHash?.trim()?.takeIf { it.isNotEmpty() }?.let { token ->
+            if (!PcMfaTokenStore.saveToken(grid.key, grid.loginUrl, username, token)) {
+                AppLog.info("mfa token store: failed to persist scoped MFA bypass token (grid=${grid.key})")
+            }
+        }
         // Mirror cycle 341 (SavedAccountProfiles, a60b1d1c — Android
         // ViewerHost upserts the logged-in account when remember is
         // on): record this account in the saved profiles with
@@ -1426,7 +1385,7 @@ class SessionWindow(
         navigateCap = { session.capabilities.value["ObjectMediaNavigate"] },
     )
     private val headerLabel = JLabel("Connecting…")
-    private val statusLabel = JLabel(" ")
+    private val statusLabel = SwingSafeText.plainLabel(" ")
     private val refreshBalanceButton = JButton("Refresh L$")
     // L$ payments (mirror cycle 77): the tappable balance pill — opens
     // the L$ Balance & Payments dialog (live balance, sent payments,
@@ -1513,7 +1472,10 @@ class SessionWindow(
                 ChatHistoryConsentStore.saveConsent(consent, account.gridKey, account.username)
                 session.chatHistoryStore.transcriptConsent = consent
             }
+            imTranscriptState.reset()
+            tornOffTranscriptStates.values.forEach { it.reset() }
             renderImTranscript()
+            renderTornOffTranscripts()
         }
     }
 
@@ -1560,6 +1522,10 @@ class SessionWindow(
     private var selectedPartner: Uuid? = null
     private val manualPartners = LinkedHashSet<Uuid>()
     private var updatingConversations = false
+    private var currentConversationSummaries: List<ConversationSummary> = emptyList()
+    private var fallbackIncomingNames: Map<Uuid, String> = emptyMap()
+    private var lastImSessionKey: Uuid? = null
+    private val imTranscriptState = IncrementalTranscriptState<Uuid?>()
 
     // Friends tab.
     private val friendsModel = DefaultListModel<Friend>()
@@ -1579,6 +1545,9 @@ class SessionWindow(
     private val nearbyFriendButton = JButton("Friend request")
     private val nearbyTeleportButton = JButton("Offer teleport")
     private val nearbyPayButton = JButton("Pay L$…")
+    private var nearbyRangeInitialized = false
+    private var nearbyInChatRange: Map<Uuid, String> = emptyMap()
+    private var lastNearbyRegionHandle: Long? = null
 
     // Offers tab.
     private val offersModel = DefaultListModel<PendingOffer>()
@@ -1609,12 +1578,15 @@ class SessionWindow(
     private var tornOffPartners: Set<Uuid> = emptySet()
     private val tornOffFrames = mutableMapOf<Uuid, JFrame>()
     private val tornOffPanes = mutableMapOf<Uuid, JTextPane>()
+    private val tornOffTranscriptStates = mutableMapOf<Uuid, IncrementalTranscriptState<Uuid>>()
     private val imDetachButton = JButton("Detach conversation")
     private var adaptiveQuality: PcAdaptiveQualityController? = null
     private val adaptiveQualityBox = JCheckBox("Adaptive quality (auto-lower preset on sustained low FPS, restore on headroom)")
     // Mirror cycle 82 (PR #5): the conversation rows behind the groups
     // list's preview/Live/notice rendering, rebuilt on every flow tick.
     private var groupRowsById: Map<Uuid, PcGroupConversation> = emptyMap()
+    private val groupTranscriptState = IncrementalTranscriptState<Uuid?>()
+    private var lastGroupChatEntries: List<ChatEntry>? = null
     // Mirror cycle 82 (PR #5): pending chat-session invitations from the
     // group store — the first one, with Accept / Dismiss.
     private val inviteLabel = JLabel("")
@@ -1888,6 +1860,7 @@ class SessionWindow(
     // in the tabbed window. Built once in show() from the already-built
     // tab components (re-parented, never rebuilt).
     private var dockedWindow: PcDockedSessionWindow? = null
+    private var dockedLayoutSaver: PcDockedLayoutSaver? = null
 
     // Mesh LOD settings (design §6, mirror cycle 14): the Settings tab's
     // LOD section — lodFactor slider 0.01–4.00 (the 4.0 cap is a
@@ -2240,10 +2213,34 @@ class SessionWindow(
                 list: JList<*>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean,
             ): java.awt.Component {
                 val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
-                (value as? NearbyAvatar)?.let { text = nearbyLine(it) }
+                (value as? NearbyAvatar)?.let { text = nearbyLine(it, selfRegionPosition()?.third) }
                 return c
             }
         }
+        val nearbyPopupListener = object : MouseAdapter() {
+            override fun mousePressed(e: MouseEvent) {
+                if (e.isPopupTrigger) showNearbyContextMenu(e.point)
+            }
+
+            override fun mouseReleased(e: MouseEvent) {
+                if (e.isPopupTrigger) showNearbyContextMenu(e.point)
+            }
+        }
+        nearbyList.addMouseListener(nearbyPopupListener)
+        nearbyList.inputMap.put(
+            KeyStroke.getKeyStroke(KeyEvent.VK_CONTEXT_MENU, 0), "nearby-context-menu",
+        )
+        nearbyList.inputMap.put(
+            KeyStroke.getKeyStroke(KeyEvent.VK_F10, KeyEvent.SHIFT_DOWN_MASK), "nearby-context-menu",
+        )
+        nearbyList.actionMap.put("nearby-context-menu", object : AbstractAction() {
+            override fun actionPerformed(e: java.awt.event.ActionEvent) {
+                val idx = nearbyList.selectedIndex
+                if (idx < 0) return
+                val bounds = nearbyList.getCellBounds(idx, idx) ?: return
+                showNearbyContextMenu(Point(bounds.x + 8, bounds.y + bounds.height / 2))
+            }
+        })
         val nearbyActions = JPanel(FlowLayout(FlowLayout.LEFT))
         nearbyActions.add(nearbyImButton)
         nearbyActions.add(nearbyFriendButton)
@@ -2616,7 +2613,7 @@ class SessionWindow(
         // engine for the session (PcAoHost), so the two never fight
         // over AgentAnimation toggles. The WinUI 3 native shell has
         // no AO home yet — this tab is the parity reference for it.
-        val aoSlug = languagePreferenceSlug(gridKey, aoAccount.username)
+        val aoSlug = accountSlug(gridKey, aoAccount.username)
         val clientAoHost = PcAoHost(session, aoSlug) { runtime ->
             view3d?.setAoChipLabel(if (runtime.enabled) "AO · ${runtime.detectedSlot.shortLabel}" else "AO")
             pcAoPanel?.refresh()
@@ -3178,7 +3175,6 @@ class SessionWindow(
         comfortFovBox.addItem("Standard (60°)")
         comfortFovBox.selectedIndex = 0
         comfortFovValueLabel.text = comfortFovLine()
-        applyTextScaleToChatPanes()
         val textScaleRow = JPanel(FlowLayout(FlowLayout.LEFT))
         textScaleRow.add(JLabel("Text size:"))
         textScaleRow.add(textScaleBox)
@@ -3449,7 +3445,10 @@ class SessionWindow(
         fun applyAppearanceFromUi() {
             val pal = PcPalettes.ALL.getOrNull(paletteCombo.selectedIndex) ?: PcPalettes.ALL.first()
             val lay = PcLayoutPacks.ALL.getOrNull(layoutCombo.selectedIndex) ?: PcLayoutPacks.DEFAULT
-            AppConfig.load().copy(paletteKey = pal.key, layoutKey = lay.key).save()
+            val updatedConfig = AppConfig.load().copy(paletteKey = pal.key, layoutKey = lay.key)
+            updatedConfig.save()
+            // Reset movement pad to NEUTRAL on every appearance change (cycle-346 §10.5 rule).
+            view3d?.resetMovementPad()
             // O5: geometry first, theme second (D-O5-10) — the docked
             // window switches packs (load-or-default + transition)
             // before the theme half runs, so a theme failure never
@@ -3458,7 +3457,11 @@ class SessionWindow(
             // (spec §3.2); a palette-only change no-ops the switch
             // because the key is unchanged.
             val docked = dockedWindow
-            if (docked != null && lay.key != docked.state.packKey) docked.switchPack(lay.key, pal.key)
+            if (docked != null && lay.key != docked.state.packKey) {
+                dockedLayoutSaver?.flush()
+                docked.switchPack(lay.key, pal.key)
+            }
+            docked?.setCrtEffectsEnabled(updatedConfig.crtEffectsEnabled)
             PcTheme.apply(pal.key, lay.key)
             PcTheme.applyTo(frame)
             packSubtitleLabel.text = lay.subtitle
@@ -3477,13 +3480,36 @@ class SessionWindow(
         }
         paletteCombo.addActionListener { applyAppearanceFromUi() }
         layoutCombo.addActionListener { applyAppearanceFromUi() }
+        val openAppearanceStudioButton = JButton(PcTheme.headerText("Appearance Studio…"))
+        openAppearanceStudioButton.addActionListener {
+            showAppearanceDialog(
+                owner = frame,
+                config = AppConfig.load(),
+                onMovementPadReset = { view3d?.resetMovementPad() },
+            ) { updated ->
+                val pIdx = PcPalettes.ALL.indexOfFirst { it.key == updated.paletteKey }.coerceAtLeast(0)
+                val lIdx = PcLayoutPacks.ALL.indexOfFirst { it.key == updated.layoutKey }.coerceAtLeast(0)
+                if (paletteCombo.selectedIndex != pIdx) paletteCombo.selectedIndex = pIdx
+                if (layoutCombo.selectedIndex != lIdx) layoutCombo.selectedIndex = lIdx
+                dockedWindow?.let { d ->
+                    if (updated.layoutKey != d.state.packKey) {
+                        dockedLayoutSaver?.flush()
+                        d.switchPack(updated.layoutKey, updated.paletteKey)
+                    }
+                    d.setCrtEffectsEnabled(updated.crtEffectsEnabled)
+                }
+                PcTheme.apply(updated.paletteKey, updated.layoutKey)
+                PcTheme.applyTo(frame)
+            }
+        }
         srow(139, JLabel(PcTheme.headerText("Appearance — theme & layout")))
         srow(140, JLabel("Colour pack"))
         srow(141, paletteCombo)
         srow(142, JLabel("Layout pack"))
         srow(143, layoutCombo)
-        srow(144, appearanceNote)
-        srow(145, packSubtitleLabel)
+        srow(144, openAppearanceStudioButton)
+        srow(145, appearanceNote)
+        srow(146, packSubtitleLabel)
 
         // ---- Settings tab: disk cache (mirror cycle 75, C3) ---------------------
         // The eighteenth Settings tab section — the bridge's disk cache
@@ -3498,8 +3524,8 @@ class SessionWindow(
         // commonMain cache port (O-C75-BASE) — their rows are not faked
         // live here. The WinUI 3 Settings · 4030 Cache section
         // translates this section at M3.
-        val cacheSection = PcCacheSettingsSection(cacheManager) { msg -> statusLabel.text = msg }
-        val graphicsFirstRow = cacheSection.addRows(::srow, 146)
+        val cacheSection = PcCacheSettingsSection(cacheManager, scope = appScope) { msg -> statusLabel.text = msg }
+        val graphicsFirstRow = cacheSection.addRows(::srow, 147)
 
         // ---- Settings tab: graphics / render settings (design §6, mirror cycle 116) ---------------------
         // The nineteenth Settings tab section — the trunk's
@@ -3645,7 +3671,13 @@ class SessionWindow(
 
         val settingsTab = JPanel(BorderLayout())
         settingsTab.add(settingsForm, BorderLayout.NORTH)
-        tabs.addTab("Settings", settingsTab)
+        val settingsScroll = JScrollPane(settingsTab).apply {
+            border = BorderFactory.createEmptyBorder()
+            verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
+            horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED
+            verticalScrollBar.unitIncrement = 16
+        }
+        tabs.addTab("Settings", settingsScroll)
 
         // ---- Automation tab: the /lua console (U-59) --------------------------------
         // The bridge app's console home. The WinUI 3 shell has no console
@@ -3925,7 +3957,7 @@ class SessionWindow(
             onTeleportHome = { session.teleportHome() },
         )
         val cachePanelComp = JPanel(java.awt.BorderLayout()).also { host ->
-            val section = PcCacheSettingsSection(cacheManager) { msg -> statusLabel.text = msg }
+            val section = PcCacheSettingsSection(cacheManager, scope = appScope) { msg -> statusLabel.text = msg }
             val rows = JPanel()
             rows.layout = javax.swing.BoxLayout(rows, javax.swing.BoxLayout.Y_AXIS)
             section.addRows({ _, comp -> rows.add(comp) }, 0)
@@ -3983,6 +4015,7 @@ class SessionWindow(
                 // shows (M5.1), not the adapter's generic placeholder.
                 "world_3d" to { panel3d ?: JLabel("The 3D view could not start on this machine — see linkpoint-pc.log next to the app. Everything else works.") },
                 "chat" to { localTab },
+                "chat_logs" to { chatLogs },
                 "friends" to { friendsTab },
                 "radar" to { nearbyTab },
                 "map" to { minimap },
@@ -4009,7 +4042,7 @@ class SessionWindow(
                 "photo_tools" to { photoTools },
                 "material_editor" to { materialEditor },
                 "asset_upload" to { assetUpload },
-                "settings" to { settingsTab },
+                "settings" to { settingsScroll },
                 "automation" to { macroConsole },
                 "text_mode" to { textMode },
                 "camera" to { cameraPanel },
@@ -4030,7 +4063,8 @@ class SessionWindow(
             }
             val titles = mapOf(
                 "world_3d" to "3D view", "chat" to "Local chat",
-                "chat.im" to "Messages", "friends" to "Friends",
+                "chat.im" to "Messages", "chat_logs" to "Chat Logs",
+                "friends" to "Friends",
                 "radar" to "Nearby", "map" to "Map", "offers" to "Offers",
                 "groups" to "Groups", "transactions" to "Transactions",
                 "mute_list" to "Mute", "inventory" to "Inventory",
@@ -4058,14 +4092,16 @@ class SessionWindow(
                 initialState = LpLayoutModel.closePanel(initialState, "friends")
                     .let { LpLayoutModel.closePanel(it, "groups") }
             }
+            val layoutSaver = PcDockedLayoutSaver()
+            dockedLayoutSaver = layoutSaver
             dockedWindow = PcDockedSessionWindow(
                 owner = frame,
                 initialState = initialState,
                 panelBuilders = builders,
                 titles = titles,
-                onStateChange = { PcDockedSessionWindow.saveLayoutState(it) },
+                onStateChange = { layoutSaver.schedule(it) },
                 onRaiseGroups = { dockedWindow?.raisePanel("groups") },
-            )
+            ).also { it.setCrtEffectsEnabled(AppConfig.load().crtEffectsEnabled) }
         }
 
         // ---- Frame -----------------------------------------------------------------
@@ -4073,7 +4109,16 @@ class SessionWindow(
         headerButtons.add(refreshBalanceButton)
         headerButtons.add(paymentsButton)
         headerButtons.add(checkUpdatesButton)
+        val retryUpdateButton = PcAccessibleControls.accessibleActionButton(
+            text = "Retry update",
+            accessibleDescription = "Retry checking for updates when the previous check failed",
+        ) {
+            if (updateController.state is PcUpdateState.Failed) updateController.retry(frame)
+        }
+        retryUpdateButton.isVisible = updateController.state is PcUpdateState.Failed
+        retryUpdateButton.isEnabled = updateController.state is PcUpdateState.Failed
         headerButtons.add(updateStatusLabel)
+        headerButtons.add(retryUpdateButton)
         headerButtons.add(sendBugReportButton)
         headerButtons.add(diagnosticsButton)
         // U-66 Director (mirror cycle 33): the DIRECTOR button in the
@@ -4114,18 +4159,20 @@ class SessionWindow(
         header.add(headerLabel, BorderLayout.WEST)
         header.add(headerButtons, BorderLayout.EAST)
         // Self-update (mirror cycle 76, C4 — spec §5.4): wire the
-        // inline status line to the controller. Clicking it retries
-        // when the last check failed; the Check for Updates button
-        // beside it is the manual check.
+        // inline status line to the controller with a polite live region
+        // and a focusable Retry update button when a check fails.
+        val updateStatusLiveRegion = PcLiveRegion(updateStatusLabel)
         updateStatusLabel.text = pcUpdateStatusText(updateController.state)
-        updateStatusLabel.toolTipText = "Update status — click to retry when a check fails"
-        updateStatusLabel.addMouseListener(object : java.awt.event.MouseAdapter() {
-            override fun mouseClicked(e: java.awt.event.MouseEvent) {
-                if (updateController.state is PcUpdateState.Failed) updateController.retry(frame)
-            }
-        })
+        updateStatusLabel.toolTipText = "Update status"
         updateController.statusListener = { state ->
-            updateStatusLabel.text = pcUpdateStatusText(state)
+            val statusText = pcUpdateStatusText(state)
+            updateStatusLabel.text = statusText
+            val failed = state is PcUpdateState.Failed
+            retryUpdateButton.isVisible = failed
+            retryUpdateButton.isEnabled = failed
+            if (statusText.isNotBlank()) {
+                updateStatusLiveRegion.announce(statusText, assertive = false)
+            }
         }
         val soundStrip = JPanel(FlowLayout(FlowLayout.LEFT))
         soundStrip.add(soundEnabledBox)
@@ -4152,8 +4199,10 @@ class SessionWindow(
             override fun windowClosing(e: java.awt.event.WindowEvent) {
                 minimapTimer?.stop()
                 gameControlBridge?.stop()
-                // O2: floating dialogs die with the frame.
+                // O2: floating dialogs die with the frame; flush any pending
+                // debounced layout save synchronously before exit.
                 dockedWindow?.disposeFloatingDialogs()
+                dockedLayoutSaver?.flushAndShutdown()
                 view3d?.stop()
                 inventoryPanel?.stop()
                 outfitsPanelRef?.stop()
@@ -4179,6 +4228,7 @@ class SessionWindow(
         // flag is on; `tabs` stays populated-but-unshown.
         frame.add(dockedWindow?.dockedRoot ?: tabs, BorderLayout.CENTER)
         frame.add(statusLabel, BorderLayout.SOUTH)
+        applyTextScaleToChatPanes()
         frame.preferredSize = Dimension(880, 560)
         frame.pack()
         frame.setLocationRelativeTo(null)
@@ -4403,10 +4453,9 @@ class SessionWindow(
                     // place; Decline dismisses it without answering.
                 } else {
                     val visible = ScriptDialogs.visibleButtons(offer.buttons)
-                    val choice = JOptionPane.showOptionDialog(
+                    val choice = SwingSafeText.showPlainOptionDialog(
                         frame, offer.text, "Dialog from ${offer.fromName}",
-                        JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null,
-                        visible.toTypedArray(), null,
+                        visible, JOptionPane.PLAIN_MESSAGE,
                     )
                     if (choice >= 0) {
                         val wireIndex = ScriptDialogs.wireIndex(offer.buttons, choice)
@@ -4513,6 +4562,8 @@ class SessionWindow(
                     session.openGroupChat(g)
                     openGroups += g
                 }
+                lastGroupChatEntries = null
+                groupTranscriptState.reset()
                 rebuildGroupRows()
                 renderGroupTranscript()
             }
@@ -4562,6 +4613,8 @@ class SessionWindow(
                     session.leaveGroupChat(g)
                     openGroups -= g
                 }
+                lastGroupChatEntries = null
+                groupTranscriptState.reset()
                 rebuildGroupRows()
                 renderGroupTranscript()
             }
@@ -4692,22 +4745,17 @@ class SessionWindow(
         // when the field empties or the message goes out. Fire-and-forget
         // in the core; guarded here so a not-yet-connected session cannot
         // throw on the EDT.
-        imField.document.addDocumentListener(object : javax.swing.event.DocumentListener {
-            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = typingChanged()
-            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = typingChanged()
-            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = typingChanged()
-            private fun typingChanged() {
-                val partner = selectedPartner ?: return
-                val hasText = imField.text.isNotEmpty()
-                if (hasText && !typingSignalled) {
-                    typingSignalled = true
-                    runCatching { session.sendTyping(partner, true) }
-                } else if (!hasText && typingSignalled) {
-                    typingSignalled = false
-                    runCatching { session.sendTyping(partner, false) }
-                }
+        imField.onDocumentChange {
+            val partner = selectedPartner ?: return@onDocumentChange
+            val hasText = imField.text.isNotEmpty()
+            if (hasText && !typingSignalled) {
+                typingSignalled = true
+                runCatching { session.sendTyping(partner, true) }
+            } else if (!hasText && typingSignalled) {
+                typingSignalled = false
+                runCatching { session.sendTyping(partner, false) }
             }
-        })
+        }
         soundEnabledBox.addActionListener {
             val on = soundEnabledBox.isSelected
             soundScene?.enabled = on
@@ -4741,8 +4789,10 @@ class SessionWindow(
         statusLabel.text = "Logging out…"
         minimapTimer?.stop()
         gameControlBridge?.stop()
-        // O2: floating dialogs die with the frame.
+        // O2: floating dialogs die with the frame; flush any pending
+        // debounced layout save before tearing down the session window.
         dockedWindow?.disposeFloatingDialogs()
+        dockedLayoutSaver?.flushAndShutdown()
         view3d?.stop()
         inventoryPanel?.stop()
         outfitsPanelRef?.stop()
@@ -5006,7 +5056,15 @@ class SessionWindow(
             mediaTracker.clearOnRegionChange()
             mediaPlayback.clear()
             BugReports.setContext("region", region?.name ?: "")
-            SwingUtilities.invokeLater { updateHeader(); minimapPanel?.updateRegion(region) }
+            SwingUtilities.invokeLater {
+                if (region?.handle != lastNearbyRegionHandle) {
+                    nearbyRangeInitialized = false
+                    nearbyInChatRange = emptyMap()
+                    lastNearbyRegionHandle = region?.handle
+                }
+                updateHeader()
+                minimapPanel?.updateRegion(region)
+            }
         } }
         appScope.launch { session.balance.collect { SwingUtilities.invokeLater { updateHeader() } } }
         appScope.launch {
@@ -5026,15 +5084,27 @@ class SessionWindow(
                     pcPresenceHost?.noteChatEntries(entries)
                     // U-55: a fresh IM entry pulses the gamepad rumble.
                     gameControlBridge?.noteChatEntries(entries)
-                    rebuildConversations()
-                    rebuildGroupRows()
-                    renderGroupTranscript()
+                    val snapshot = session.chat.value
+                    val groupIds = currentGroupIds()
+                    val groupedOneToOne = groupedOneToOneImConversations(snapshot, groupIds)
+                    updateConversationList(groupedOneToOne)
+                    renderImTranscript(groupedOneToOne)
+                    renderTornOffTranscripts(groupedOneToOne)
+                    val groupEntries = currentGroupChatEntries(snapshot, groupIds)
+                    if (groupEntries != lastGroupChatEntries) {
+                        lastGroupChatEntries = groupEntries
+                        rebuildGroupRows()
+                        renderGroupTranscript()
+                    }
                 }
             }
         }
         appScope.launch {
             session.conversationStore.conversations.collect {
-                SwingUtilities.invokeLater { rebuildConversations() }
+                SwingUtilities.invokeLater {
+                    conversationList.repaint()
+                    refreshImTypingLabel()
+                }
             }
         }
         appScope.launch {
@@ -5052,7 +5122,7 @@ class SessionWindow(
                 SwingUtilities.invokeLater {
                     rebuildFriends(friends)
                     minimapPanel?.updateFriends(friends)
-                    rebuildConversations()
+                    refreshConversationTitles()
                 }
             }
         }
@@ -5061,7 +5131,7 @@ class SessionWindow(
                 SwingUtilities.invokeLater {
                     rebuildNearby(nearby)
                     minimapPanel?.updateNearby(nearby, session.selfId)
-                    rebuildConversations()
+                    refreshConversationTitles()
                 }
             }
         }
@@ -5082,7 +5152,12 @@ class SessionWindow(
                     }
                     // Group ids arriving also settles which chat entries
                     // are group traffic — refresh both IM views.
-                    rebuildConversations()
+                    lastGroupChatEntries = null
+                    val groupIds = groups.mapTo(HashSet(groups.size)) { it.id }
+                    val groupedOneToOne = groupedOneToOneImConversations(session.chat.value, groupIds)
+                    updateConversationList(groupedOneToOne)
+                    renderImTranscript(groupedOneToOne)
+                    renderTornOffTranscripts(groupedOneToOne)
                     renderGroupTranscript()
                     renderNotices()
                 }
@@ -5229,45 +5304,154 @@ class SessionWindow(
         imField.requestFocusInWindow()
     }
 
-    private fun rebuildConversations() {
-        val groupIds = session.groups.value.map { it.id }.toSet()
-        val entries = session.chat.value.filterNot { isGroupSessionEntry(it, groupIds) }
-        val friends = session.friends.value
-        val nearby = session.nearby.value
-        var summaries = conversationSummaries(entries, friends, nearby)
-        val have = summaries.map { it.partnerId }.toSet()
-        val extras = manualPartners.filter { it !in have }.map { p ->
-            ConversationSummary(p, conversationDisplayName(p, emptyList(), friends, nearby), "", 0L, 0)
+    private fun currentGroupIds(): Set<Uuid> =
+        session.groups.value.mapTo(HashSet()) { it.id }
+
+    private fun groupedOneToOneImConversations(
+        entries: List<ChatEntry> = session.chat.value,
+        groupIds: Set<Uuid> = currentGroupIds(),
+    ): Map<Uuid, List<ChatEntry>> =
+        groupImConversations(entries.filterNot { isGroupSessionEntry(it, groupIds) })
+
+    private fun currentGroupChatEntries(entries: List<ChatEntry>, groupIds: Set<Uuid>): List<ChatEntry> {
+        val knownGroupIds = HashSet<Uuid>(groupIds.size + openGroups.size)
+        knownGroupIds.addAll(groupIds)
+        knownGroupIds.addAll(openGroups)
+        for (notice in session.groupStore.notices.value.values) {
+            knownGroupIds.add(notice.groupId)
         }
-        summaries = summaries + extras
-        updatingConversations = true
-        try {
-            conversationModel.clear()
-            summaries.forEach { conversationModel.addElement(it) }
-            val sel = selectedPartner
-            if (sel != null) {
-                val idx = summaries.indexOfFirst { it.partnerId == sel }
-                if (idx >= 0) conversationList.selectedIndex = idx
-            }
-        } finally {
-            updatingConversations = false
+        for (invite in session.groupStore.invites.value) {
+            knownGroupIds.add(invite.sessionId)
         }
-        renderImTranscript()
-        renderTornOffTranscripts()
+        if (knownGroupIds.isEmpty()) return emptyList()
+        return entries.filter { it.kind == ChatKind.IM && it.sessionId != null && it.sessionId in knownGroupIds }
     }
 
-    private fun renderImTranscript() {
+    private fun rebuildConversations() {
+        val grouped = groupedOneToOneImConversations()
+        updateConversationList(grouped)
+        renderImTranscript(grouped)
+        renderTornOffTranscripts(grouped)
+    }
+
+    private fun updateConversationList(grouped: Map<Uuid, List<ChatEntry>>) {
+        val friendNames = indexFriendNames(session.friends.value)
+        val nearbyNames = indexNearbyNames(session.nearby.value)
+        val incomingNames = HashMap<Uuid, String>(grouped.size)
+        for ((partner, list) in grouped) {
+            list.lastOrNull { !it.outgoing && it.fromName.isNotBlank() }?.let {
+                incomingNames[partner] = it.fromName
+            }
+        }
+        fallbackIncomingNames = incomingNames
+        var summaries = conversationSummariesFromGrouped(grouped, friendNames, nearbyNames)
+        val have = summaries.mapTo(HashSet(summaries.size)) { it.partnerId }
+        val extras = manualPartners.filter { it !in have }.map { p ->
+            ConversationSummary(p, conversationDisplayName(p, emptyList(), friendNames, nearbyNames), "", 0L, 0)
+        }
+        summaries = summaries + extras
+        if (summaries != currentConversationSummaries) {
+            currentConversationSummaries = summaries
+            updatingConversations = true
+            try {
+                conversationModel.clear()
+                summaries.forEach { conversationModel.addElement(it) }
+                val sel = selectedPartner
+                if (sel != null) {
+                    val idx = summaries.indexOfFirst { it.partnerId == sel }
+                    if (idx >= 0) conversationList.selectedIndex = idx
+                }
+            } finally {
+                updatingConversations = false
+            }
+        } else {
+            val sel = selectedPartner
+            if (sel != null && conversationList.selectedValue?.partnerId != sel) {
+                val idx = summaries.indexOfFirst { it.partnerId == sel }
+                if (idx >= 0) {
+                    updatingConversations = true
+                    try {
+                        conversationList.selectedIndex = idx
+                    } finally {
+                        updatingConversations = false
+                    }
+                }
+            }
+        }
+    }
+
+    private fun refreshConversationTitles() {
+        val count = conversationModel.size()
+        if (count == 0) return
+        val friendNames = indexFriendNames(session.friends.value)
+        val nearbyNames = indexNearbyNames(session.nearby.value)
+        var changed = false
+        val updated = ArrayList<ConversationSummary>(count)
+        for (i in 0 until count) {
+            val current = conversationModel.getElementAt(i)
+            val newTitle = friendNames[current.partnerId]
+                ?: nearbyNames[current.partnerId]
+                ?: fallbackIncomingNames[current.partnerId]
+                ?: current.partnerId.toString()
+            if (newTitle != current.title) {
+                val copy = current.copy(title = newTitle)
+                conversationModel.setElementAt(copy, i)
+                updated += copy
+                changed = true
+            } else {
+                updated += current
+            }
+        }
+        if (changed) {
+            currentConversationSummaries = updated
+        }
+    }
+
+    private fun refreshImTypingLabel() {
+        val partner = selectedPartner
+        if (partner == null) {
+            imTypingLabel.text = " "
+            return
+        }
+        val key = lastImSessionKey
+            ?: currentConversationSummaries.firstOrNull { it.partnerId == partner }?.sessionKey
+        val typing = key?.let {
+            session.conversationStore.typingIn(it, System.currentTimeMillis())
+        }.orEmpty()
+        imTypingLabel.text = if (partner in typing) "Typing…" else " "
+    }
+
+    private fun appendImEntryLine(doc: javax.swing.text.StyledDocument, entry: ChatEntry) {
+        val line = if (entry.history) formatHistoryLine(entry, loginResult.fullName)
+            else formatImLine(entry, loginResult.fullName)
+        val attrs = when {
+            entry.history -> historyAttrs()
+            entry.outgoing -> outgoingAttrs()
+            MentionDetector.isMentionFor(entry, loginResult.fullName) -> mentionAttrs()
+            else -> normalAttrs
+        }
+        doc.insertString(doc.length, line + "\n", attrs)
+    }
+
+    private fun renderImTranscript(grouped: Map<Uuid, List<ChatEntry>>? = null) {
         val doc = imTranscript.styledDocument
         runCatching {
-            doc.remove(0, doc.length)
             val partner = selectedPartner
             if (partner == null) {
                 imTypingLabel.text = " "
-                doc.insertString(0, "Pick a conversation, or open one by avatar UUID.\n", systemAttrs())
+                lastImSessionKey = null
+                val update = imTranscriptState.plan(
+                    key = null,
+                    emptyMessage = "Pick a conversation, or open one by avatar UUID.",
+                    entries = emptyList(),
+                )
+                if (update is TranscriptUpdate.Rewrite) {
+                    doc.remove(0, doc.length)
+                    doc.insertString(0, (update.emptyMessage ?: "") + "\n", systemAttrs())
+                }
                 return
             }
-            val groupIds = session.groups.value.map { it.id }.toSet()
-            val oneToOne = session.chat.value.filterNot { isGroupSessionEntry(it, groupIds) }
+            val byPartner = grouped ?: groupedOneToOneImConversations()
             // U-54: the stitched view — the core's chatHistoryEntries
             // merges this login's live 1:1 messages with the service
             // rows the live flow does not already cover (deduped +
@@ -5277,15 +5461,12 @@ class SessionWindow(
             // defensive fallback keeps the live list visible. History
             // lines render dimmed with the [history] marker and never
             // count as unread or notify (the core's ChatEntry.history).
-            val liveEntries = groupImConversations(oneToOne)[partner].orEmpty()
+            val liveEntries = byPartner[partner].orEmpty()
             val entries = stitchedEntriesForRender(session.chatHistoryEntries(partner), liveEntries)
             // Typing indication (U-18) for the open conversation.
-            val key = entries.firstOrNull { it.sessionId != null }?.sessionId
-            val typing = key?.let {
-                session.conversationStore.typingIn(it, System.currentTimeMillis())
-            }.orEmpty()
-            imTypingLabel.text = if (partner in typing) "Typing…" else " "
-            if (entries.isEmpty()) {
+            lastImSessionKey = entries.firstOrNull { it.sessionId != null }?.sessionId
+            refreshImTypingLabel()
+            val emptyMessage = if (entries.isEmpty()) {
                 // U-54: the honest empty state — consent, then muted,
                 // then caps-absent, then plain no-messages. The caps
                 // check reads the live capability map, so a region
@@ -5296,21 +5477,30 @@ class SessionWindow(
                     caps.containsKey(ChatHistoryProtocol.HISTORY_CAP)
                 val muted = session.muteStore.isMuted(partner, null, MuteFlags.TEXT_CHAT)
                 val consent = session.chatHistoryStore.transcriptConsent
-                doc.insertString(0, historyEmptyState(capsAvailable, muted, consent) + "\n", systemAttrs())
-                return
+                historyEmptyState(capsAvailable, muted, consent)
+            } else {
+                null
             }
-            for (entry in entries) {
-                val line = if (entry.history) formatHistoryLine(entry, loginResult.fullName)
-                    else formatImLine(entry, loginResult.fullName)
-                val attrs = when {
-                    entry.history -> historyAttrs()
-                    entry.outgoing -> outgoingAttrs()
-                    MentionDetector.isMentionFor(entry, loginResult.fullName) -> mentionAttrs()
-                    else -> normalAttrs
+            when (val update = imTranscriptState.plan(partner, emptyMessage, entries)) {
+                TranscriptUpdate.NoOp -> return
+                is TranscriptUpdate.Append -> {
+                    for (entry in update.entries) {
+                        appendImEntryLine(doc, entry)
+                    }
+                    imTranscript.caretPosition = doc.length
                 }
-                doc.insertString(doc.length, line + "\n", attrs)
+                is TranscriptUpdate.Rewrite -> {
+                    doc.remove(0, doc.length)
+                    if (update.emptyMessage != null) {
+                        doc.insertString(0, update.emptyMessage + "\n", systemAttrs())
+                    } else {
+                        for (entry in update.entries) {
+                            appendImEntryLine(doc, entry)
+                        }
+                        imTranscript.caretPosition = doc.length
+                    }
+                }
             }
-            imTranscript.caretPosition = doc.length
         }
     }
 
@@ -5318,8 +5508,8 @@ class SessionWindow(
 
     /**
      * Detach [partner]'s conversation into its own window. The window
-     * renders the same stitched entries as the Messages pane (rebuilt
-     * on every [rebuildConversations]) and sends through the same
+     * renders the same stitched entries as the Messages pane (updated
+     * incrementally on chat/group changes) and sends through the same
      * session verb as the pane's Send button. Closing the window
      * reattaches (the conversation returns to the pane only).
      */
@@ -5354,12 +5544,15 @@ class SessionWindow(
         win.defaultCloseOperation = JFrame.DISPOSE_ON_CLOSE
         win.contentPane.add(JScrollPane(pane), BorderLayout.CENTER)
         win.contentPane.add(south, BorderLayout.SOUTH)
-        win.setSize(420, 480)
+        val imScale = PcUiFontScale.currentScale.multiplier
+        win.setSize((420 * imScale).toInt(), (480 * imScale).toInt())
+        PcUiFontScale.clampWindowToScreen(win)
         win.addWindowListener(object : java.awt.event.WindowAdapter() {
             override fun windowClosed(e: java.awt.event.WindowEvent?) {
                 tornOffPartners = TornOffConversations.reattach(tornOffPartners, partner)
                 tornOffFrames.remove(partner)
                 tornOffPanes.remove(partner)
+                tornOffTranscriptStates.remove(partner)
             }
         })
         tornOffFrames[partner] = win
@@ -5369,29 +5562,31 @@ class SessionWindow(
     }
 
     /** Re-render every torn-off transcript from the same stitched source as the pane. */
-    private fun renderTornOffTranscripts() {
+    private fun renderTornOffTranscripts(grouped: Map<Uuid, List<ChatEntry>>? = null) {
         if (tornOffPanes.isEmpty()) return
-        val groupIds = session.groups.value.map { it.id }.toSet()
-        val oneToOne = session.chat.value.filterNot { isGroupSessionEntry(it, groupIds) }
-        val byPartner = groupImConversations(oneToOne)
+        val byPartner = grouped ?: groupedOneToOneImConversations()
         for ((partner, pane) in tornOffPanes) {
             val liveEntries = byPartner[partner].orEmpty()
             val entries = stitchedEntriesForRender(session.chatHistoryEntries(partner), liveEntries)
+            val state = tornOffTranscriptStates.getOrPut(partner) { IncrementalTranscriptState() }
             val doc = pane.styledDocument
             runCatching {
-                doc.remove(0, doc.length)
-                for (entry in entries) {
-                    val line = if (entry.history) formatHistoryLine(entry, loginResult.fullName)
-                        else formatImLine(entry, loginResult.fullName)
-                    val attrs = when {
-                        entry.history -> historyAttrs()
-                        entry.outgoing -> outgoingAttrs()
-                        MentionDetector.isMentionFor(entry, loginResult.fullName) -> mentionAttrs()
-                        else -> normalAttrs
+                when (val update = state.plan(partner, null, entries)) {
+                    TranscriptUpdate.NoOp -> Unit
+                    is TranscriptUpdate.Append -> {
+                        for (entry in update.entries) {
+                            appendImEntryLine(doc, entry)
+                        }
+                        pane.caretPosition = doc.length
                     }
-                    doc.insertString(doc.length, line + "\n", attrs)
+                    is TranscriptUpdate.Rewrite -> {
+                        doc.remove(0, doc.length)
+                        for (entry in update.entries) {
+                            appendImEntryLine(doc, entry)
+                        }
+                        pane.caretPosition = doc.length
+                    }
                 }
-                pane.caretPosition = doc.length
             }
         }
     }
@@ -5410,18 +5605,109 @@ class SessionWindow(
 
     private fun rebuildNearby(nearby: List<NearbyAvatar>) {
         val selectedId = nearbyList.selectedValue?.id
+        val selfPos = selfRegionPosition()
+        val sorted = sortNearbyAvatars(nearby, selfPos)
         nearbyModel.clear()
-        nearby.forEach { nearbyModel.addElement(it) }
+        sorted.forEach { nearbyModel.addElement(it) }
         if (selectedId != null) {
             val idx = (0 until nearbyModel.size()).firstOrNull { nearbyModel.getElementAt(it).id == selectedId }
             if (idx != null) nearbyList.selectedIndex = idx
         }
+        val regionHandle = session.region.value?.handle
+        if (regionHandle == null) {
+            nearbyRangeInitialized = false
+            nearbyInChatRange = emptyMap()
+            lastNearbyRegionHandle = null
+        } else {
+            if (regionHandle != lastNearbyRegionHandle) {
+                nearbyRangeInitialized = false
+                nearbyInChatRange = emptyMap()
+                lastNearbyRegionHandle = regionHandle
+            }
+            val diff = diffChatRangeAvatars(nearbyInChatRange, sorted, selfPos, session.selfId)
+            if (!nearbyRangeInitialized) {
+                nearbyRangeInitialized = true
+                nearbyInChatRange = diff.currentInRange
+            } else {
+                nearbyInChatRange = diff.currentInRange
+                val rangeMetres = PcRadarScreen.SAY_RANGE_METERS.toInt()
+                for (change in diff.entered) {
+                    appendLocalLine("* ${change.displayName} entered chat range ($rangeMetres m).", systemAttrs())
+                }
+                for (change in diff.left) {
+                    appendLocalLine("* ${change.displayName} left chat range ($rangeMetres m).", systemAttrs())
+                }
+            }
+        }
         // Mirror cycle 81 (PR #7): the radar summary refreshes with
         // every nearby snapshot, from the same session region position
         // MinimapPanel.selfPosition() uses — never an invented position.
-        nearbySummaryLabel.text = summarizeNearby(nearby, selfRegionPosition())
+        nearbySummaryLabel.text = summarizeNearby(sorted, selfPos)
         updateRecordingConsentPill()
         updateRenderWarningLine()
+    }
+
+    private fun showNearbyContextMenu(point: Point) {
+        val idx = nearbyList.locationToIndex(point)
+        if (idx < 0) return
+        val bounds = nearbyList.getCellBounds(idx, idx)
+        if (bounds != null && !bounds.contains(point)) return
+        nearbyList.selectedIndex = idx
+        val avatar = nearbyModel.getElementAt(idx)
+        val displayName = avatar.name?.takeIf { it.isNotBlank() } ?: avatar.id.toString()
+        val menu = JPopupMenu()
+        menu.add(JMenuItem(displayName).apply { isEnabled = false })
+        menu.addSeparator()
+        menu.add(JMenuItem("Cam").apply {
+            addActionListener {
+                val v3d = view3d
+                if (v3d == null) {
+                    statusLabel.text = "3D view is not open — cannot focus camera on $displayName."
+                } else {
+                    val worldPos = session.scene.findByFullId(avatar.id)
+                        ?.let { session.scene.worldTransform(it)?.first }
+                    v3d.camera.target = worldPos
+                        ?: Vec3(avatar.x.toFloat(), avatar.y.toFloat(), avatar.z.toFloat())
+                    statusLabel.text = "Camera focused on $displayName."
+                }
+            }
+        })
+        menu.add(JMenuItem("Profile").apply {
+            addActionListener {
+                profilePanel?.showProfile(avatar.id)
+                if (dockedWindow != null) dockedWindow?.raisePanel("profile")
+                else if (profileTabIndex >= 0) tabs.selectedIndex = profileTabIndex
+            }
+        })
+        val existingMute = session.muteStore.entries.value.firstOrNull { it.id == avatar.id }
+        if (existingMute != null) {
+            menu.add(JMenuItem("Unmute").apply {
+                addActionListener {
+                    runSessionAction("Unmuted ${existingMute.name}") {
+                        session.removeMute(existingMute.id, existingMute.name)
+                    }
+                }
+            })
+        } else {
+            menu.add(JMenuItem("Mute").apply {
+                addActionListener {
+                    runSessionAction("Muted $displayName") {
+                        session.addMute(app.linkpoint.core.mute.MuteType.RESIDENT, avatar.id, displayName)
+                    }
+                }
+            })
+        }
+        menu.addSeparator()
+        menu.add(JMenuItem("Offer TP").apply {
+            addActionListener { offerTeleportTo(avatar.id) }
+        })
+        menu.add(JMenuItem("Request TP").apply {
+            addActionListener {
+                openConversation(avatar.id)
+                statusLabel.text = "Opened IM with $displayName to request a teleport (direct teleport requests are not supported by core)."
+            }
+        })
+        menu.show(nearbyList, point.x, point.y)
     }
 
     /** The live self position in region metres, or null while disconnected (PR #7 radar summary source). */
@@ -5537,6 +5823,8 @@ class SessionWindow(
         )
         accessibilitySettings = settings
         AccessibilityStore.saveSettings(settings, account.gridKey, account.username)
+        PcUiFontScale.applyToAllWindows(settings.textScale)
+        PcTheme.apply(account.paletteKey, account.layoutKey)
         applyTextScaleToChatPanes()
         if (comfortFovTouched) {
             comfortFovTouched = false
@@ -5706,20 +5994,21 @@ class SessionWindow(
         return "Active preset ${active.name}: FoV ${"%.1f".format(fovDegrees(active.fovRadians))}°. Standard writes 60° on Apply."
     }
 
-    /** Applies the stored text scale to the chat panes (spec §2.1 — the bridge's live surface for the multiplier). */
+    /** Applies the stored text scale across all open windows, UIManager defaults, and chat panes. */
     private fun applyTextScaleToChatPanes() {
-        // Pass 2: the scale now walks the whole session frame, not
-        // just the chat panes (PcUiFontScale keeps original sizes, so
-        // re-applying never compounds). The chat-pane code below still
-        // runs — it owns the panes' base-size bookkeeping.
-        runCatching { PcUiFontScale.applyToTree(frame, accessibilitySettings.textScale) }
+        val account = AppConfig.load()
+        val scale = accessibilitySettings.textScale
+        val previousScale = PcUiFontScale.currentScale
+        runCatching { PcUiFontScale.applyToAllWindows(scale) }
+        PcTheme.apply(account.paletteKey, account.layoutKey)
+        runCatching { PcUiFontScale.applyToTree(frame, scale, previousScale) }
         val base = chatBaseFontSize ?: run {
-            val size = localChatPane.font.size2D
+            val size = PcUiFontScale.baseSizeOf(localChatPane, assumedCurrentScale = previousScale)
             chatBaseFontSize = size
             size
         }
-        val scaled = accessibilitySettings.textScale.scaled(base)
-        for (pane in listOf(localChatPane, imTranscript, groupTranscript)) {
+        val scaled = scale.scaled(base)
+        for (pane in listOf(localChatPane, imTranscript, groupTranscript) + tornOffPanes.values) {
             pane.font = pane.font.deriveFont(scaled)
         }
     }
@@ -6626,38 +6915,60 @@ class SessionWindow(
         noticeDeclineAttachmentButton.isEnabled = enabled
     }
 
+    private fun appendGroupEntryLine(doc: javax.swing.text.StyledDocument, entry: ChatEntry) {
+        doc.insertString(
+            doc.length,
+            formatImLine(entry, loginResult.fullName) + "\n",
+            when {
+                entry.outgoing -> outgoingAttrs()
+                MentionDetector.isMentionFor(entry, loginResult.fullName) -> mentionAttrs()
+                else -> normalAttrs
+            },
+        )
+    }
+
     private fun renderGroupTranscript() {
         val doc = groupTranscript.styledDocument
         runCatching {
-            doc.remove(0, doc.length)
             val group = selectedGroup
-            if (group == null) {
-                doc.insertString(0, "Pick a group to see its chat.\n", systemAttrs())
-                return
+            val emptyMessage: String?
+            val entries: List<ChatEntry>
+            when {
+                group == null -> {
+                    emptyMessage = "Pick a group to see its chat."
+                    entries = emptyList()
+                }
+                group !in openGroups -> {
+                    emptyMessage = "This group's chat is not open — use Open chat to join it."
+                    entries = emptyList()
+                }
+                else -> {
+                    // Mirror cycle 82 (PR #5): the self-echo dedup (B11) is
+                    // applied at render time — the base does not dedup yet.
+                    entries = dedupedGroupChatEntries(session.chat.value, group, session.selfId)
+                    emptyMessage = if (entries.isEmpty()) "No group messages yet." else null
+                }
             }
-            if (group !in openGroups) {
-                doc.insertString(0, "This group's chat is not open — use Open chat to join it.\n", systemAttrs())
-                return
+            when (val update = groupTranscriptState.plan(group, emptyMessage, entries)) {
+                TranscriptUpdate.NoOp -> return
+                is TranscriptUpdate.Append -> {
+                    for (entry in update.entries) {
+                        appendGroupEntryLine(doc, entry)
+                    }
+                    groupTranscript.caretPosition = doc.length
+                }
+                is TranscriptUpdate.Rewrite -> {
+                    doc.remove(0, doc.length)
+                    if (update.emptyMessage != null) {
+                        doc.insertString(0, update.emptyMessage + "\n", systemAttrs())
+                    } else {
+                        for (entry in update.entries) {
+                            appendGroupEntryLine(doc, entry)
+                        }
+                        groupTranscript.caretPosition = doc.length
+                    }
+                }
             }
-            // Mirror cycle 82 (PR #5): the self-echo dedup (B11) is
-            // applied at render time — the base does not dedup yet.
-            val entries = dedupedGroupChatEntries(session.chat.value, group, session.selfId)
-            if (entries.isEmpty()) {
-                doc.insertString(0, "No group messages yet.\n", systemAttrs())
-                return
-            }
-            for (entry in entries) {
-                doc.insertString(
-                    doc.length,
-                    formatImLine(entry, loginResult.fullName) + "\n",
-                    when {
-                        entry.outgoing -> outgoingAttrs()
-                        MentionDetector.isMentionFor(entry, loginResult.fullName) -> mentionAttrs()
-                        else -> normalAttrs
-                    },
-                )
-            }
-            groupTranscript.caretPosition = doc.length
         }
     }
 

@@ -12,6 +12,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import app.linkpoint.base.Uuid
+import kotlin.math.roundToInt
 
 /**
  * Pure, non-network helpers behind the Milestone-2 chat/social UI: IM
@@ -43,6 +44,48 @@ fun groupImConversations(entries: List<ChatEntry>): Map<Uuid, List<ChatEntry>> =
         .mapKeys { it.key!! }
         .mapValues { (_, list) -> list.sortedWith(compareBy({ it.timestampMs }, { it.id })) }
 
+/**
+ * Index friend display names by UUID, preserving first-match semantics
+ * (`friends.firstOrNull { it.id == id }?.name?.takeIf { it.isNotBlank() }`).
+ */
+fun indexFriendNames(friends: List<Friend>): Map<Uuid, String?> {
+    val map = HashMap<Uuid, String?>(friends.size)
+    for (friend in friends) {
+        if (!map.containsKey(friend.id)) {
+            map[friend.id] = friend.name?.takeIf { it.isNotBlank() }
+        }
+    }
+    return map
+}
+
+/**
+ * Index nearby avatar display names by UUID, preserving first-match semantics
+ * (`nearby.firstOrNull { it.id == id }?.name?.takeIf { it.isNotBlank() }`).
+ */
+fun indexNearbyNames(nearby: List<NearbyAvatar>): Map<Uuid, String?> {
+    val map = HashMap<Uuid, String?>(nearby.size)
+    for (avatar in nearby) {
+        if (!map.containsKey(avatar.id)) {
+            map[avatar.id] = avatar.name?.takeIf { it.isNotBlank() }
+        }
+    }
+    return map
+}
+
+/** Best known display name for a conversation partner using pre-indexed friend/nearby maps. */
+fun conversationDisplayName(
+    partnerId: Uuid,
+    entries: List<ChatEntry>,
+    friendNames: Map<Uuid, String?>,
+    nearbyNames: Map<Uuid, String?>,
+): String {
+    friendNames[partnerId]?.let { return it }
+    nearbyNames[partnerId]?.let { return it }
+    // Outgoing entries carry OUR name in fromName, so only incoming ones can name the partner.
+    entries.lastOrNull { !it.outgoing && it.fromName.isNotBlank() }?.let { return it.fromName }
+    return partnerId.toString()
+}
+
 /** Best known display name for a conversation partner: friend name, then nearby name, then an incoming IM's sender name. */
 fun conversationDisplayName(
     partnerId: Uuid,
@@ -67,23 +110,35 @@ data class ConversationSummary(
     val sessionKey: Uuid? = null,
 )
 
-/** One summary per IM conversation, most recent first — the conversation list's model. */
-fun conversationSummaries(
-    entries: List<ChatEntry>,
-    friends: List<Friend>,
-    nearby: List<NearbyAvatar>,
+/** Build conversation summaries from already-grouped 1:1 IM entries and pre-indexed name maps. */
+fun conversationSummariesFromGrouped(
+    grouped: Map<Uuid, List<ChatEntry>>,
+    friendNames: Map<Uuid, String?>,
+    nearbyNames: Map<Uuid, String?>,
 ): List<ConversationSummary> =
-    groupImConversations(entries).map { (partner, list) ->
+    grouped.map { (partner, list) ->
         val last = list.last()
         ConversationSummary(
             partnerId = partner,
-            title = conversationDisplayName(partner, list, friends, nearby),
+            title = conversationDisplayName(partner, list, friendNames, nearbyNames),
             lastText = last.text,
             lastTimestampMs = last.timestampMs,
             messageCount = list.size,
             sessionKey = list.firstOrNull { it.sessionId != null }?.sessionId,
         )
     }.sortedByDescending { it.lastTimestampMs }
+
+/** One summary per IM conversation, most recent first — the conversation list's model. */
+fun conversationSummaries(
+    entries: List<ChatEntry>,
+    friends: List<Friend>,
+    nearby: List<NearbyAvatar>,
+): List<ConversationSummary> =
+    conversationSummariesFromGrouped(
+        grouped = groupImConversations(entries),
+        friendNames = indexFriendNames(friends),
+        nearbyNames = indexNearbyNames(nearby),
+    )
 
 /**
  * True when [entry] is group-session traffic: an IM entry whose session
@@ -114,22 +169,83 @@ fun groupChatEntries(entries: List<ChatEntry>, groupId: Uuid): List<ChatEntry> =
 fun dedupedGroupChatEntries(entries: List<ChatEntry>, groupId: Uuid, selfId: Uuid?): List<ChatEntry> {
     val listed = groupChatEntries(entries, groupId)
     if (selfId == null) return listed
-    val outgoing = ArrayList<Pair<String, Long>>()
-    val kept = ArrayList<ChatEntry>()
+    // Because `listed` is sorted ascending by (timestampMs, id), every
+    // earlier outgoing line has ts <= entry.timestampMs, so checking the
+    // latest outgoing timestamp for `entry.text` is exact.
+    val latestOutgoingByText = HashMap<String, Long>()
+    val kept = ArrayList<ChatEntry>(listed.size)
     for (entry in listed) {
         if (entry.outgoing) {
-            outgoing += entry.text to entry.timestampMs
+            latestOutgoingByText[entry.text] = entry.timestampMs
             kept += entry
         } else if (entry.fromId == selfId) {
-            val echo = outgoing.any { (text, ts) ->
-                text == entry.text && entry.timestampMs - ts in 0..10_000L
-            }
+            val lastOutgoingTs = latestOutgoingByText[entry.text]
+            val echo = lastOutgoingTs != null && (entry.timestampMs - lastOutgoingTs) in 0..10_000L
             if (!echo) kept += entry
         } else {
             kept += entry
         }
     }
     return kept
+}
+
+/** Incremental render action for a chat transcript pane. */
+sealed class TranscriptUpdate {
+    /** Rendered state did not change — leave document and caret/scroll position untouched. */
+    data object NoOp : TranscriptUpdate()
+    /** Same conversation with new trailing entries appended — insert only [entries]. */
+    data class Append(val entries: List<ChatEntry>) : TranscriptUpdate()
+    /** Conversation, empty state, consent gate, or prefix/order changed — rewrite full document. */
+    data class Rewrite(val emptyMessage: String?, val entries: List<ChatEntry>) : TranscriptUpdate()
+}
+
+/**
+ * Tracks the last rendered key, empty-state message, and entry list for a
+ * transcript pane so unchanged updates are no-ops and trailing additions
+ * append without clearing the document.
+ */
+class IncrementalTranscriptState<K> {
+    private var hasRendered = false
+    private var lastKey: K? = null
+    private var lastEmptyMessage: String? = null
+    private var lastEntries: List<ChatEntry> = emptyList()
+
+    fun plan(key: K, emptyMessage: String?, entries: List<ChatEntry>): TranscriptUpdate {
+        if (hasRendered && key == lastKey && emptyMessage == lastEmptyMessage && entries == lastEntries) {
+            return TranscriptUpdate.NoOp
+        }
+        val canAppend = hasRendered &&
+            key == lastKey &&
+            emptyMessage == null &&
+            lastEmptyMessage == null &&
+            entries.size > lastEntries.size &&
+            isPrefix(lastEntries, entries)
+        val update = if (canAppend) {
+            TranscriptUpdate.Append(entries.subList(lastEntries.size, entries.size).toList())
+        } else {
+            TranscriptUpdate.Rewrite(emptyMessage, entries)
+        }
+        hasRendered = true
+        lastKey = key
+        lastEmptyMessage = emptyMessage
+        lastEntries = entries.toList()
+        return update
+    }
+
+    fun reset() {
+        hasRendered = false
+        lastKey = null
+        lastEmptyMessage = null
+        lastEntries = emptyList()
+    }
+
+    private fun isPrefix(previous: List<ChatEntry>, current: List<ChatEntry>): Boolean {
+        if (previous.size > current.size) return false
+        for (i in previous.indices) {
+            if (previous[i] != current[i]) return false
+        }
+        return true
+    }
 }
 
 /** One Transactions-tab line: signed amount, counterparty, description, refusal marked. */
@@ -223,10 +339,18 @@ fun friendLine(friend: Friend): String {
     return "${presenceMarker(friend.online)} $name — ${presenceLabel(friend.online)}"
 }
 
-fun nearbyLine(avatar: NearbyAvatar): String {
+fun nearbyLine(avatar: NearbyAvatar, selfZ: Float? = null): String {
     val name = avatar.name?.takeIf { it.isNotBlank() } ?: avatar.id.toString()
     val dist = avatar.distance?.let { "${it.toInt()} m away" } ?: "distance unknown"
-    return "$name — $dist — (${avatar.x}, ${avatar.y}, ${avatar.z})"
+    val base = "$name — $dist — (${avatar.x}, ${avatar.y}, ${avatar.z})"
+    if (selfZ == null || !selfZ.isFinite()) return base
+    val dz = (avatar.z - selfZ).roundToInt()
+    val delta = when {
+        dz > 0 -> "+$dz m above"
+        dz < 0 -> "$dz m below"
+        else -> "same level"
+    }
+    return "$base ($delta)"
 }
 
 fun offerTitle(offer: PendingOffer): String = when (offer) {

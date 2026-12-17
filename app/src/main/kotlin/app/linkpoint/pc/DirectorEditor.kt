@@ -9,7 +9,6 @@ import app.linkpoint.core.scene.DirectorFormat
 import app.linkpoint.core.scene.DirectorFocusMode
 import app.linkpoint.core.scene.DirectorJoint
 import app.linkpoint.core.scene.DirectorKeyframe
-import app.linkpoint.core.scene.DirectorLens
 import app.linkpoint.core.scene.DirectorLockTarget
 import app.linkpoint.core.scene.DirectorPlaybackMachine
 import app.linkpoint.core.scene.DirectorPlaybackState
@@ -21,10 +20,14 @@ import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Frame
 import java.awt.Graphics
+import java.awt.event.ActionEvent
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
+import javax.swing.AbstractAction
 import javax.swing.BoxLayout
 import javax.swing.JButton
 import javax.swing.JCheckBox
@@ -36,7 +39,6 @@ import javax.swing.JOptionPane
 import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JSlider
-import javax.swing.JTextArea
 import javax.swing.JTextField
 import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
@@ -142,6 +144,8 @@ class DirectorEditorDialog(
     private val ffmpegField = JTextField(28)
     private val recordButton = JButton("RECORD").apply { isEnabled = false }
     private val strip = TimelineStrip()
+    private val stripLiveRegion = PcLiveRegion(strip, preserveName = true)
+    private var lastScrubTimeSeconds: Double = 0.0
 
     /** The 1 s poll (spec §13.3 D-U66-9): playback state + playhead readout only. */
     private val pollTimer = Timer(1000) { poll() }.apply { isRepeats = true }
@@ -186,8 +190,42 @@ class DirectorEditorDialog(
         body.add(recordingPanel())
         body.add(isolationPanel())
         body.add(freeCameraPanel())
-        body.add(JLabel("TIMELINE — click a marker to select · drag to move in time (Shift+drag writes speed) · double-click to GO TO"))
+        body.add(JLabel("TIMELINE — click or arrow keys to scrub/select · Shift+Left/Right or Nudge buttons to move keyframe · double-click to GO TO"))
         body.add(strip)
+        body.add(
+            row(
+                PcAccessibleControls.accessibleActionButton(
+                    text = "Previous",
+                    accessibleName = "Previous keyframe",
+                    accessibleDescription = "Select the previous keyframe on the timeline",
+                ) { selectAdjacentKeyframe(-1) },
+                PcAccessibleControls.accessibleActionButton(
+                    text = "Next",
+                    accessibleName = "Next keyframe",
+                    accessibleDescription = "Select the next keyframe on the timeline",
+                ) { selectAdjacentKeyframe(1) },
+                PcAccessibleControls.accessibleActionButton(
+                    text = "Scrub −",
+                    accessibleName = "Scrub playhead backward",
+                    accessibleDescription = "Scrub the playhead backward by 0.5 seconds",
+                ) { scrubBy(-TIMELINE_SCRUB_STEP_SECONDS) },
+                PcAccessibleControls.accessibleActionButton(
+                    text = "Scrub +",
+                    accessibleName = "Scrub playhead forward",
+                    accessibleDescription = "Scrub the playhead forward by 0.5 seconds",
+                ) { scrubBy(TIMELINE_SCRUB_STEP_SECONDS) },
+                PcAccessibleControls.accessibleActionButton(
+                    text = "Nudge −",
+                    accessibleName = "Nudge keyframe earlier",
+                    accessibleDescription = "Move the selected keyframe earlier by 0.25 seconds",
+                ) { nudgeSelectedKeyframe(-TIMELINE_NUDGE_STEP_SECONDS) },
+                PcAccessibleControls.accessibleActionButton(
+                    text = "Nudge +",
+                    accessibleName = "Nudge keyframe later",
+                    accessibleDescription = "Move the selected keyframe later by 0.25 seconds",
+                ) { nudgeSelectedKeyframe(TIMELINE_NUDGE_STEP_SECONDS) },
+            ),
+        )
         body.add(statusLabel)
         add(JScrollPane(body), BorderLayout.CENTER)
         refreshTrackList()
@@ -563,6 +601,7 @@ class DirectorEditorDialog(
     }
 
     private fun scrubTo(timeSeconds: Double) {
+        lastScrubTimeSeconds = timeSeconds.coerceIn(0.0, doc.totalDuration().coerceAtLeast(0.0))
         val ok = runCatching { session.scrubDirectorTo(timeSeconds) }.getOrDefault(false)
         if (ok) {
             runCatching { session.cameraState.value }.onSuccess { onCameraApplied(it) }
@@ -570,6 +609,53 @@ class DirectorEditorDialog(
         } else {
             statusLabel.text = "Scrub refused (RLVa gate or no track)."
         }
+    }
+
+    private fun selectAdjacentKeyframe(delta: Int) {
+        val keyframes = doc.keyframes
+        if (keyframes.isEmpty()) {
+            stripLiveRegion.announce("No keyframes on timeline", assertive = false)
+            return
+        }
+        val currentIdx = keyframes.indexOfFirst { it.id == selectedKeyframeId }
+        val nextIdx = when {
+            currentIdx < 0 -> if (delta >= 0) 0 else keyframes.lastIndex
+            else -> (currentIdx + delta).coerceIn(0, keyframes.lastIndex)
+        }
+        val kf = keyframes[nextIdx]
+        selectedKeyframeId = kf.id
+        lastScrubTimeSeconds = kf.timeSeconds
+        refreshFromDoc()
+        stripLiveRegion.announce(
+            "Selected keyframe ${nextIdx + 1} of ${keyframes.size} at %.2f s".format(kf.timeSeconds),
+            assertive = false,
+        )
+    }
+
+    private fun scrubBy(deltaSeconds: Double) {
+        val total = doc.totalDuration().coerceAtLeast(1.0)
+        val next = (lastScrubTimeSeconds + deltaSeconds).coerceIn(0.0, total)
+        scrubTo(next)
+        stripLiveRegion.announce("Scrubbed playhead to %.2f s".format(next), assertive = false)
+    }
+
+    private fun nudgeSelectedKeyframe(deltaSeconds: Double) {
+        val kf = selectedKeyframe()
+        if (kf == null) {
+            stripLiveRegion.announce("Select a keyframe before nudging", assertive = false)
+            return
+        }
+        val idx = doc.keyframes.indexOfFirst { it.id == kf.id }
+        if (idx < 0) return
+        val nextTime = (kf.timeSeconds + deltaSeconds).coerceAtLeast(0.0)
+        edit { it.withKeyframeTime(idx, nextTime) }
+        selectedKeyframeId = kf.id
+        lastScrubTimeSeconds = nextTime
+        refreshFromDoc()
+        stripLiveRegion.announce(
+            "Moved keyframe ${idx + 1} to %.2f s".format(nextTime),
+            assertive = false,
+        )
     }
 
     /** Re-captures the selected keyframe from the current live view — it keeps its time, duration, stop, lock (spec §3.3). */
@@ -780,10 +866,44 @@ class DirectorEditorDialog(
         dispose()
     }
 
-    /** The timeline strip (spec §4): fixed-fit in v1 — the whole track is visible; keyframe markers, playhead, click/drag/double-click. */
+    /** The timeline strip (spec §4): fixed-fit in v1 — the whole track is visible; keyframe markers, playhead, click/drag/double-click + keyboard scrub/step/nudge. */
     private inner class TimelineStrip : JPanel() {
         init {
             preferredSize = Dimension(680, 64)
+            getAccessibleContext().accessibleName = "Director timeline strip"
+            getAccessibleContext().accessibleDescription =
+                "Use Left and Right arrows to scrub playhead, Up and Down arrows to select previous or next keyframe, Shift+Left and Shift+Right to nudge the selected keyframe, Home to jump to start, or drag with the mouse."
+            PcAccessibleControls.bindDirectionalPan(
+                component = this,
+                actionPrefix = "director-timeline",
+                onStep = { dx, dy ->
+                    if (dx != 0) scrubBy(dx * TIMELINE_SCRUB_STEP_SECONDS)
+                    else if (dy != 0) selectAdjacentKeyframe(dy)
+                },
+                onHome = {
+                    scrubTo(0.0)
+                    stripLiveRegion.announce("Scrubbed playhead to 0.00 s", assertive = false)
+                },
+            )
+            val focusedInput = getInputMap(JComponent.WHEN_FOCUSED)
+            focusedInput.put(
+                KeyStroke.getKeyStroke(KeyEvent.VK_LEFT, InputEvent.SHIFT_DOWN_MASK),
+                "director-timeline-nudge-left",
+            )
+            focusedInput.put(
+                KeyStroke.getKeyStroke(KeyEvent.VK_RIGHT, InputEvent.SHIFT_DOWN_MASK),
+                "director-timeline-nudge-right",
+            )
+            actionMap.put("director-timeline-nudge-left", object : AbstractAction() {
+                override fun actionPerformed(e: ActionEvent?) {
+                    nudgeSelectedKeyframe(-TIMELINE_NUDGE_STEP_SECONDS)
+                }
+            })
+            actionMap.put("director-timeline-nudge-right", object : AbstractAction() {
+                override fun actionPerformed(e: ActionEvent?) {
+                    nudgeSelectedKeyframe(TIMELINE_NUDGE_STEP_SECONDS)
+                }
+            })
             addMouseListener(object : MouseAdapter() {
                 override fun mouseClicked(e: MouseEvent) {
                     if (e.clickCount == 2) {
@@ -794,13 +914,22 @@ class DirectorEditorDialog(
                     val kf = nearestKeyframe(e.x)
                     if (kf != null) {
                         selectedKeyframeId = kf.id
+                        lastScrubTimeSeconds = kf.timeSeconds
                         refreshFromDoc()
+                        val idx = doc.keyframes.indexOfFirst { it.id == kf.id }
+                        if (idx >= 0) {
+                            stripLiveRegion.announce(
+                                "Selected keyframe ${idx + 1} of ${doc.keyframes.size} at %.2f s".format(kf.timeSeconds),
+                                assertive = false,
+                            )
+                        }
                     } else {
                         scrubTo(xToTime(e.x))
                     }
                 }
 
                 override fun mousePressed(e: MouseEvent) {
+                    requestFocusInWindow()
                     dragKeyframe = nearestKeyframe(e.x)
                     if (dragKeyframe != null) history.push(doc)
                 }
@@ -881,6 +1010,11 @@ class DirectorEditorDialog(
                 g.drawLine(x, 8, x, 56)
             }
         }
+    }
+
+    companion object {
+        private const val TIMELINE_SCRUB_STEP_SECONDS: Double = 0.5
+        private const val TIMELINE_NUDGE_STEP_SECONDS: Double = 0.25
     }
 }
 

@@ -35,8 +35,6 @@ import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
 import javax.swing.Timer
 import javax.swing.TransferHandler
-import javax.swing.event.DocumentEvent
-import javax.swing.event.DocumentListener
 import javax.swing.tree.DefaultMutableTreeNode
 import javax.swing.tree.DefaultTreeCellRenderer
 import javax.swing.tree.DefaultTreeModel
@@ -552,6 +550,12 @@ class InventoryPanel(
     private val itemList = JList(itemModel)
     private val detailLabel = JLabel("Pick a folder to inspect its contents.")
 
+    private val openButton = PcAccessibleControls.accessibleActionButton(
+        text = "Open",
+        accessibleDescription = "Open the selected inventory item",
+    ) {
+        itemList.selectedValue?.let { activateItem(it) }
+    }
     private val newFolderButton = JButton("New folder")
     private val newNotecardButton = JButton("New notecard")
     private val renameButton = JButton("Rename")
@@ -671,25 +675,21 @@ class InventoryPanel(
                 updateButtons()
             }
         }
-        // Double-click dispatches all PcInventoryActionLogic.primaryTapDecision
-        // branches: texture preview, notecard editor, confirmed landmark teleport,
-        // and wearable/attachment wear-or-detach toggle.
+        // Double-click, Enter, and Open share PcInventoryActionLogic.primaryTapDecision:
+        // texture preview, notecard editor, confirmed landmark teleport, and
+        // wearable/attachment wear-or-detach toggle.
         itemList.addMouseListener(object : MouseAdapter() {
             override fun mouseClicked(e: MouseEvent) {
                 if (e.clickCount != 2) return
                 val item = itemList.selectedValue ?: return
-                when (PcInventoryActionLogic.primaryTapDecision(item)) {
-                    PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_TEXTURE_PREVIEW ->
-                        openTexturePreview(item)
-                    PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_NOTECARD_READER ->
-                        openNotecardEditor(item)
-                    PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_LANDMARK_TELEPORT_CONFIRM ->
-                        confirmAndTeleportLandmark(item)
-                    PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_ACTION_SHEET ->
-                        onPrimaryWearableOrAttachmentToggle(item)
-                }
+                activateItem(item)
             }
         })
+        PcAccessibleControls.bindListActivation(
+            list = itemList,
+            actionKey = "inventory-open-selected-item",
+            onActivate = ::activateItem,
+        )
 
         val leftPane = JScrollPane(folderTree).apply { preferredSize = Dimension(280, 0) }
         val rightPane = JPanel(BorderLayout())
@@ -699,6 +699,7 @@ class InventoryPanel(
         split.dividerLocation = 280
 
         val actions = JPanel(FlowLayout(FlowLayout.LEFT))
+        actions.add(openButton)
         actions.add(newFolderButton)
         actions.add(newNotecardButton)
         actions.add(renameButton)
@@ -754,11 +755,7 @@ class InventoryPanel(
     }
 
     private fun wireControls() {
-        filterField.document.addDocumentListener(object : DocumentListener {
-            override fun insertUpdate(e: DocumentEvent) = scheduleFilterRebuild()
-            override fun removeUpdate(e: DocumentEvent) = scheduleFilterRebuild()
-            override fun changedUpdate(e: DocumentEvent) = scheduleFilterRebuild()
-        })
+        filterField.onDocumentChange { scheduleFilterRebuild() }
         clearFilterButton.addActionListener {
             filterField.text = ""
             filterDebounceTimer.stop()
@@ -1027,6 +1024,7 @@ class InventoryPanel(
             else -> false
         }
 
+        openButton.isEnabled = item != null
         fetchFolderButton.isEnabled = folderId != null || currentState.rootId != null
         newFolderButton.isEnabled = folderId != null || currentState.rootId != null
         newNotecardButton.isEnabled = (folderId != null || currentState.rootId != null) && http != null
@@ -1037,6 +1035,19 @@ class InventoryPanel(
         restoreButton.isEnabled = inTrashSelection
         emptyTrashButton.isEnabled = trashId != null
         unpackButton.isEnabled = selectedItems.size == 1 && item != null && PcInventoryActionLogic.isUnpackable(item)
+    }
+
+    private fun activateItem(item: InventoryItem) {
+        when (PcInventoryActionLogic.primaryTapDecision(item)) {
+            PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_TEXTURE_PREVIEW ->
+                openTexturePreview(item)
+            PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_NOTECARD_READER ->
+                openNotecardEditor(item)
+            PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_LANDMARK_TELEPORT_CONFIRM ->
+                confirmAndTeleportLandmark(item)
+            PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_ACTION_SHEET ->
+                onPrimaryWearableOrAttachmentToggle(item)
+        }
     }
 
     /** Mirror cycle 342: Android's InventoryUnpackStatusBanner as a Swing strip. */
