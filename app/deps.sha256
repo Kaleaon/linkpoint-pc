@@ -27,3 +27,7 @@ c86a36883aceb0d47f23d2c2701728320a942f429e3a327e4a2713a4b75d987e  lwjgl3-awt-0.2
 # webrtc-java (voice media engine + Windows x86_64 natives)
 a4e2ef7b86baa8903b701ddbc889fbab246d48d6a3a7164c1c96db32787a6468  webrtc-java-1.0.2.jar  dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2.jar
 8a8107f184e5ef6ca39e523b6207fbef99a32d5fc296e8befc1a72e8204ad25d  webrtc-java-1.0.2-windows-x86_64.jar  dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2-windows-x86_64.jar
+
+# JNA (Windows DPAPI credential store for remembered login passwords)
+a564158d28ab5127fc6a958028ed54279fe0999662c46425b6a3b09a2a52094d  jna-5.15.0.jar  net/java/dev/jna/jna/5.15.0/jna-5.15.0.jar
+18b7f6e7d34ce89309a6d9052ae1a987e8e64057e2f683e01e50f2f2b59cd153  jna-platform-5.15.0.jar  net/java/dev/jna/jna-platform/5.15.0/jna-platform-5.15.0.jar

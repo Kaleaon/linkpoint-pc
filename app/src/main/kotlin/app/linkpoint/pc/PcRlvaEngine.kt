@@ -7,46 +7,6 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 
-/**
- * Vision-sphere state aggregated from active `@setsphere` restrictions
- * (`winui/LinkpointWinUI/RlvaPolicy.h`, Android PR #114).
- */
-data class PcRlvaVisionSphereState(
-    val active: Boolean = false,
-    val distMinMeters: Float = 0.0f,
-    val distMaxMeters: Float = 10.0f,
-    val valueMin: Float = 0.0f,
-    val valueMax: Float = 1.0f,
-    val tintRed: Float = 0.0f,
-    val tintGreen: Float = 0.0f,
-    val tintBlue: Float = 0.0f,
-    val mode: Int = 0,
-) {
-    fun computeOverlayAlpha(cameraDistanceMeters: Float): Float {
-        if (!active) return 0.0f
-        val dMin = max(distMinMeters, 0.0f)
-        val dMax = max(distMaxMeters, dMin + 0.01f)
-        val t = ((cameraDistanceMeters - dMin) / (dMax - dMin)).coerceIn(0.0f, 1.0f)
-        val vMin = valueMin.coerceIn(0.0f, 1.0f)
-        val vMax = valueMax.coerceIn(0.0f, 1.0f)
-        return (vMin + (vMax - vMin) * t).coerceIn(0.0f, 0.94f)
-    }
-
-    companion object {
-        val INACTIVE = PcRlvaVisionSphereState()
-    }
-}
-
-/** Radial overlay geometry for the non-hit-test vision-sphere layer. */
-data class PcRlvaSphereOverlay(
-    val centerAlpha: Float = 0.0f,
-    val edgeAlpha: Float = 0.0f,
-    val radiusPx: Float = 0.0f,
-    val tintRed: Float = 0.0f,
-    val tintGreen: Float = 0.0f,
-    val tintBlue: Float = 0.0f,
-)
-
 enum class PcRlvaEffectKind {
     REPLY_ON_CHANNEL,
     FORCE_SIT,

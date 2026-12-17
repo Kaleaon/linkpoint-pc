@@ -45,6 +45,60 @@ class Mat4(val m: FloatArray = FloatArray(16)) {
         m[2] * v.x + m[6] * v.y + m[10] * v.z,
     )
 
+    /** Transform a homogeneous point (x, y, z, w) with perspective divide; returns null when w is near zero. */
+    fun transformProjective(x: Float, y: Float, z: Float, w: Float = 1f): Vec3? {
+        val rx = m[0] * x + m[4] * y + m[8] * z + m[12] * w
+        val ry = m[1] * x + m[5] * y + m[9] * z + m[13] * w
+        val rz = m[2] * x + m[6] * y + m[10] * z + m[14] * w
+        val rw = m[3] * x + m[7] * y + m[11] * z + m[15] * w
+        if (kotlin.math.abs(rw) < 1e-12f || !rw.isFinite()) return null
+        return Vec3(rx / rw, ry / rw, rz / rw)
+    }
+
+    /** Full 4x4 matrix inverse (cofactor expansion); returns null if singular. */
+    fun inverse(): Mat4? {
+        val a00 = m[0]; val a01 = m[1]; val a02 = m[2]; val a03 = m[3]
+        val a10 = m[4]; val a11 = m[5]; val a12 = m[6]; val a13 = m[7]
+        val a20 = m[8]; val a21 = m[9]; val a22 = m[10]; val a23 = m[11]
+        val a30 = m[12]; val a31 = m[13]; val a32 = m[14]; val a33 = m[15]
+
+        val b00 = a00 * a11 - a01 * a10
+        val b01 = a00 * a12 - a02 * a10
+        val b02 = a00 * a13 - a03 * a10
+        val b03 = a01 * a12 - a02 * a11
+        val b04 = a01 * a13 - a03 * a11
+        val b05 = a02 * a13 - a03 * a12
+        val b06 = a20 * a31 - a21 * a30
+        val b07 = a20 * a32 - a22 * a30
+        val b08 = a20 * a33 - a23 * a30
+        val b09 = a21 * a32 - a22 * a31
+        val b10 = a21 * a33 - a23 * a31
+        val b11 = a22 * a33 - a23 * a32
+
+        val det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06
+        if (kotlin.math.abs(det) < 1e-12f || !det.isFinite()) return null
+        val invDet = 1f / det
+
+        val out = FloatArray(16)
+        out[0] = (a11 * b11 - a12 * b10 + a13 * b09) * invDet
+        out[1] = (-a01 * b11 + a02 * b10 - a03 * b09) * invDet
+        out[2] = (a31 * b05 - a32 * b04 + a33 * b03) * invDet
+        out[3] = (-a21 * b05 + a22 * b04 - a23 * b03) * invDet
+        out[4] = (-a10 * b11 + a12 * b08 - a13 * b07) * invDet
+        out[5] = (a00 * b11 - a02 * b08 + a03 * b07) * invDet
+        out[6] = (-a30 * b05 + a32 * b02 - a33 * b01) * invDet
+        out[7] = (a20 * b05 - a22 * b02 + a23 * b01) * invDet
+        out[8] = (a10 * b10 - a11 * b08 + a13 * b06) * invDet
+        out[9] = (-a00 * b10 + a01 * b08 - a03 * b06) * invDet
+        out[10] = (a30 * b04 - a31 * b02 + a33 * b00) * invDet
+        out[11] = (-a20 * b04 + a21 * b02 - a23 * b00) * invDet
+        out[12] = (-a10 * b09 + a11 * b07 - a12 * b06) * invDet
+        out[13] = (a00 * b09 - a01 * b07 + a02 * b06) * invDet
+        out[14] = (-a30 * b03 + a31 * b01 - a32 * b00) * invDet
+        out[15] = (a20 * b03 - a21 * b01 + a22 * b00) * invDet
+        return Mat4(out)
+    }
+
     companion object {
         fun identity(): Mat4 {
             val r = Mat4()
@@ -159,7 +213,16 @@ class OrbitCamera {
         clampDistance()
     }
 
+    /**
+     * True while in first-person Mouselook mode: [eye] sits directly at
+     * [target] (the avatar head) and [viewMatrix] looks forward along
+     * `(yaw, pitch)` with pitch clamped to `[-1.42, 1.42]` via
+     * [pcCameraClampPitch].
+     */
+    var mouselook: Boolean = false
+
     fun eye(): Vec3 {
+        if (mouselook) return target
         val cp = cos(pitch)
         return Vec3(
             target.x + distance * cp * sin(yaw),
@@ -168,7 +231,22 @@ class OrbitCamera {
         )
     }
 
-    fun viewMatrix(): Mat4 = Mat4.lookAt(eye(), target, Vec3(0f, 0f, 1f))
+    /** Unit look direction in Mouselook mode (yaw = 0 looks +Y north, pitch < 0 looks up, pitch > 0 looks down). */
+    fun mouselookForward(): Vec3 {
+        val cp = cos(pitch)
+        return Vec3(
+            -sin(yaw) * cp,
+            cos(yaw) * cp,
+            -sin(pitch),
+        )
+    }
+
+    /** World focus point (in Mouselook, 1 m ahead of the eye; otherwise [target]). */
+    fun focusPoint(): Vec3 = if (mouselook) target + mouselookForward() else target
+
+    fun viewMatrix(): Mat4 =
+        if (mouselook) Mat4.lookAt(target, target + mouselookForward(), Vec3(0f, 0f, 1f))
+        else Mat4.lookAt(eye(), target, Vec3(0f, 0f, 1f))
 
     /** Ground-plane forward (from camera towards target), normalised. */
     fun forward2d(): Vec3 = Vec3(-sin(yaw), cos(yaw), 0f)
@@ -178,7 +256,17 @@ class OrbitCamera {
 
     fun orbit(dYaw: Float, dPitch: Float) {
         yaw += dYaw
-        pitch = (pitch + dPitch).coerceIn(0.02f, 1.52f)
+        pitch = if (mouselook) {
+            pcCameraClampPitch(PcCameraMode.MOUSELOOK, pitch + dPitch)
+        } else {
+            (pitch + dPitch).coerceIn(0.02f, 1.52f)
+        }
+    }
+
+    /** Orbit with mode-aware pitch clamping from [PcCameraRigCoupling]. */
+    fun orbit(dYaw: Float, dPitch: Float, mode: PcCameraMode) {
+        yaw = pcCameraWrapAngle(yaw + dYaw)
+        pitch = pcCameraClampPitch(mode, pitch + dPitch)
     }
 
     fun zoomBy(factor: Float) {

@@ -349,13 +349,13 @@ object PcInventoryFavourites {
 
     fun toggle(ids: Set<Uuid>, itemId: Uuid): Set<Uuid> = if (itemId in ids) ids - itemId else ids + itemId
 
-    fun file(dir: java.io.File = java.io.File(System.getProperty("user.dir") ?: ".")): java.io.File =
+    fun file(dir: java.io.File = AppDataPaths.dataDir()): java.io.File =
         java.io.File(dir, "linkpoint-inventory-favourites.txt")
 
-    fun load(dir: java.io.File = java.io.File(System.getProperty("user.dir") ?: ".")): Set<Uuid> =
+    fun load(dir: java.io.File = AppDataPaths.dataDir()): Set<Uuid> =
         runCatching { parse(file(dir).takeIf { it.isFile }?.readText()) }.getOrDefault(emptySet())
 
-    fun save(ids: Set<Uuid>, dir: java.io.File = java.io.File(System.getProperty("user.dir") ?: ".")): Boolean =
+    fun save(ids: Set<Uuid>, dir: java.io.File = AppDataPaths.dataDir()): Boolean =
         AtomicFiles.writeText(file(dir), serialize(ids))
 }
 
@@ -402,7 +402,7 @@ class InventoryPanel(
     private val moveButton = JButton("Move…")
     private val copyItemButton = JButton("Copy item…")
     private val deleteButton = JButton("Delete")
-    private val statusLabel = JLabel(" ")
+    private val statusLabel = PcAccessibleControls.accessibleStatusLabel(" ")
 
     // Mirror cycle 342 (Android a60b1d1c — Quick Unpacker + shopping
     // tools): the unpack banner + Unpack Box button, and the texture
@@ -412,7 +412,7 @@ class InventoryPanel(
     private val textureFetcher: TextureFetcher? =
         http?.let { TextureFetcher(it, panelScope, capability = { session.capabilities.value["GetTexture"] }) }
     private val unpackButton = JButton("Unpack Box")
-    private val unpackBannerLabel = JLabel(" ")
+    private val unpackBannerLabel = PcAccessibleControls.accessibleStatusLabel(" ")
     private val unpackDismissButton = JButton("Dismiss")
     private val unpackBanner = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
         add(unpackBannerLabel)
@@ -817,6 +817,7 @@ class InventoryPanel(
     private fun updateUnpackBanner(state: PcUnpackProgressState) {
         when (state) {
             is PcUnpackProgressState.Idle -> {
+                unpackBannerLabel.text = " "
                 unpackBanner.isVisible = false
             }
             is PcUnpackProgressState.Working -> {
