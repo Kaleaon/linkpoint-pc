@@ -100,11 +100,12 @@
 #pragma once
 
 #include <algorithm>
-#include <cctype>
 #include <map>
 #include <optional>
 #include <string>
 #include <vector>
+
+#include "AsciiStringUtils.h"
 
 namespace linkpoint::inventory_record {
 
@@ -163,15 +164,6 @@ struct FetchResult {
     std::optional<TelemetryEntry> telemetry;
 };
 
-inline std::string lowercased(const std::string& s) {
-    std::string out = s;
-    std::transform(out.begin(), out.end(), out.begin(),
-                   [](unsigned char c) {
-                       return static_cast<char>(std::tolower(c));
-                   });
-    return out;
-}
-
 // Evaluate one FetchInventoryDescendents2 response.
 // hasFolderList=false models a response with no usable
 // "folders" list (pre-existing throw, unchanged by 4c662201).
@@ -229,7 +221,7 @@ inline FetchResult evaluateFetch(const std::string& requestedFolderId,
         }
         std::sort(keptNames.begin(), keptNames.end(),
                   [](const std::string& a, const std::string& b) {
-                      return lowercased(a) < lowercased(b);
+                      return ascii::lowerAscii(a) < ascii::lowerAscii(b);
                   });
         // Duplicate folder record: last item list wins.
         result.itemsByFolder[fid] = keptNames;
