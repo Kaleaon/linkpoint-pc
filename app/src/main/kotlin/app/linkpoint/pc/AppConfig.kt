@@ -114,6 +114,9 @@ data class AppConfig(
     val renderVolumeLodFactor: Float = 1.0f,
     val drawDistance: Int = 192,
     val showLodDebug: Boolean = false,
+    // GPU geometry VBO pool budget in MiB (default 96 MiB, aligned with
+    // WinUI UploadedCpuEvictionPolicy::kDefaultMaxGeometryPoolBytes).
+    val geometryBudgetMb: Int = GEOMETRY_BUDGET_MB_DEFAULT,
     // Compact render-stats HUD (mirror cycle 416, Android b3e3f113):
     // trunk Prefs `show_render_stats`, default false; persisted under
     // that exact key. See PcRenderStatsHud.kt for the contract.
@@ -541,6 +544,7 @@ data class AppConfig(
         p.setProperty("renderVolumeLodFactor", renderVolumeLodFactor.toString())
         p.setProperty("drawDistance", drawDistance.toString())
         p.setProperty("showLodDebug", showLodDebug.toString())
+        p.setProperty("geometryBudgetMb", clampGeometryBudgetMb(geometryBudgetMb).toString())
         p.setProperty(PC_SHOW_RENDER_STATS_PREF_KEY, showRenderStats.toString())
         p.setProperty("shadowDetail", shadowDetail.toString())
         p.setProperty("showHudAttachments", showHudAttachments.toString())
@@ -609,7 +613,16 @@ data class AppConfig(
         return p
     }
 
+    /** GPU geometry VBO pool budget in bytes, clamped to the supported MiB range. */
+    fun geometryBudgetBytes(): Long = clampGeometryBudgetMb(geometryBudgetMb).toLong() * 1024L * 1024L
+
     companion object {
+        const val GEOMETRY_BUDGET_MB_DEFAULT: Int = 96
+        const val GEOMETRY_BUDGET_MB_MIN: Int = 16
+        const val GEOMETRY_BUDGET_MB_MAX: Int = 2048
+
+        fun clampGeometryBudgetMb(mb: Int): Int = mb.coerceIn(GEOMETRY_BUDGET_MB_MIN, GEOMETRY_BUDGET_MB_MAX)
+
         val FILE: File
             get() = AppDataPaths.file("linkpoint-pc.properties")
 
@@ -663,6 +676,10 @@ data class AppConfig(
                 p.getProperty("drawDistance", "192")?.toIntOrNull() ?: 192,
             ),
             showLodDebug = p.getProperty("showLodDebug", "false") == "true",
+            geometryBudgetMb = clampGeometryBudgetMb(
+                p.getProperty("geometryBudgetMb", GEOMETRY_BUDGET_MB_DEFAULT.toString())?.toIntOrNull()
+                    ?: GEOMETRY_BUDGET_MB_DEFAULT,
+            ),
             showRenderStats = p.getProperty(PC_SHOW_RENDER_STATS_PREF_KEY, "false") == "true",
             shadowDetail = clampShadowDetail(
                 p.getProperty("shadowDetail", SHADOW_DETAIL_DEFAULT.toString())?.toIntOrNull()
