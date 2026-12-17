@@ -32,7 +32,7 @@ import java.nio.file.StandardCopyOption
  */
 object AtomicFiles {
     /** Default directory for per-app and per-account settings files. */
-    fun appDir(): File = File(System.getProperty("user.dir") ?: ".")
+    fun appDir(): File = AppDataPaths.dataDir()
 
     /** Read [file] as UTF-8, or null when missing or unreadable. */
     fun readTextOrNull(file: File): String? = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()

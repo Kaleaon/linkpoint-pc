@@ -2479,6 +2479,10 @@ object SelfTest {
         // vectors. Same 64 KB reason for a separate function.
         runMirrorCycle84CrashPopupChecks()
 
+        // Disconnect alert gating, duplicate disconnect suppression,
+        // and crash-dialog Upload button endpoint gating.
+        runDisconnectAndCrashUploadGatingChecks()
+
         // Group-owned payment owner resolution (mirror cycle 86, PR #18) —
         // "Group-owned" / "<Name> (Group)" owner labels, zero-UUID owner
         // drop, group id on the pay target. Same 64 KB reason for a
@@ -2544,6 +2548,7 @@ object SelfTest {
         runO7ZenPersistenceChecks()
         runPass2Checks()
         runO6Pass2Checks()
+        runAppDataMigrationChecks()
         runO3LoginScreenChecks()
         runModernizationChecks()
         runO4NewPanelsChecks()
@@ -4580,6 +4585,126 @@ object SelfTest {
                 TeleportPanel.slurlTeleportTarget("Ahern/notacoord") == null && TeleportPanel.slurlTeleportTarget("") == null,
             )
             check("slurl c74: SLurl destination label is Region (x, y, z)", TeleportPanel.slurlDestinationLabel(sl) == "Welcome Hub (100, 200, 35)")
+        }
+        fun runChatComposerAndSlurlLinkChecks() {
+            // ---- LocalChatComposer: channel parsing, macro precedence, range dispatch ----
+            check(
+                "chat-composer: blank input is ignored",
+                LocalChatComposer.parse("") == LocalChatDispatch.Ignore &&
+                    LocalChatComposer.parse("   \t  ") == LocalChatDispatch.Ignore,
+            )
+            check(
+                "chat-composer: positive channel /12 open strips prefix and routes to DirectChat",
+                LocalChatComposer.parse("/12 open") ==
+                    LocalChatDispatch.DirectChat(channel = 12, text = "open", range = LocalChatRange.SAY),
+            )
+            check(
+                "chat-composer: negative channel /-5 ping strips prefix and routes to DirectChat",
+                LocalChatComposer.parse("/-5 ping") ==
+                    LocalChatDispatch.DirectChat(channel = -5, text = "ping", range = LocalChatRange.SAY),
+            )
+            check(
+                "chat-composer: explicit /0 hello routes to DirectChat on channel 0",
+                LocalChatComposer.parse("/0 hello") ==
+                    LocalChatDispatch.DirectChat(channel = 0, text = "hello", range = LocalChatRange.SAY),
+            )
+            check(
+                "chat-composer: bare /42 or /-99 without body is ignored (never echoed on channel 0)",
+                LocalChatComposer.parse("/42") == LocalChatDispatch.Ignore &&
+                    LocalChatComposer.parse("/-99   ") == LocalChatDispatch.Ignore,
+            )
+            check(
+                "chat-composer: /lua macro takes precedence over channel and range",
+                LocalChatComposer.parse("/lua say('hi')", LocalChatRange.SHOUT) ==
+                    LocalChatDispatch.Macro("/lua say('hi')") &&
+                    LocalChatComposer.parse("/12 run", LocalChatRange.WHISPER, macroPrefix = "/12") ==
+                    LocalChatDispatch.Macro("/12 run"),
+            )
+            check(
+                "chat-composer: plain channel-0 Say routes through PlainSay for U-65 CmdLine",
+                LocalChatComposer.parse("dd 256", LocalChatRange.SAY) == LocalChatDispatch.PlainSay("dd 256") &&
+                    LocalChatComposer.parse("/me waves", LocalChatRange.SAY) == LocalChatDispatch.PlainSay("/me waves") &&
+                    LocalChatComposer.parse("/-hello", LocalChatRange.SAY) == LocalChatDispatch.PlainSay("/-hello"),
+            )
+            check(
+                "chat-composer: Whisper and Shout ranges route through DirectChat with chatType 0 and 2",
+                LocalChatComposer.parse("psst", LocalChatRange.WHISPER) ==
+                    LocalChatDispatch.DirectChat(channel = 0, text = "psst", range = LocalChatRange.WHISPER) &&
+                    LocalChatRange.WHISPER.chatType == 0 &&
+                    LocalChatComposer.parse("hey!", LocalChatRange.SHOUT) ==
+                    LocalChatDispatch.DirectChat(channel = 0, text = "hey!", range = LocalChatRange.SHOUT) &&
+                    LocalChatRange.SHOUT.chatType == 2,
+            )
+            check(
+                "chat-composer: channel + non-Say range preserves both channel and chatType",
+                LocalChatComposer.parse("/42 dance", LocalChatRange.SHOUT) ==
+                    LocalChatDispatch.DirectChat(channel = 42, text = "dance", range = LocalChatRange.SHOUT),
+            )
+            check(
+                "chat-composer: overflowing integer channel falls back safely to plain text",
+                LocalChatComposer.parse("/99999999999999999999 hi") ==
+                    LocalChatDispatch.PlainSay("/99999999999999999999 hi"),
+            )
+
+            // ---- ChatLinkController: SLurl span extraction, punctuation trimming, strict validation ----
+            val multiLine = "Meet at secondlife://Ahern/128/128/30, or (https://maps.secondlife.com/secondlife/Bay%20City%20-%20Morton/64/32/25)!"
+            val multiSpans = ChatLinkController.extractSlurlSpans(multiLine)
+            check(
+                "chat-links: extracts multiple SLurl spans with trailing punctuation trimmed",
+                multiSpans.size == 2 &&
+                    multiSpans[0].rawUrl == "secondlife://Ahern/128/128/30" &&
+                    multiSpans[0].destination == PcSlurlDestination("Ahern", 128, 128, 30) &&
+                    multiLine.substring(multiSpans[0].start, multiSpans[0].endExclusive) == multiSpans[0].rawUrl &&
+                    multiSpans[1].rawUrl == "https://maps.secondlife.com/secondlife/Bay%20City%20-%20Morton/64/32/25" &&
+                    multiSpans[1].destination == PcSlurlDestination("Bay City - Morton", 64, 32, 25) &&
+                    multiLine.substring(multiSpans[1].start, multiSpans[1].endExclusive) == multiSpans[1].rawUrl,
+            )
+            val schemeLine = "Schemes: <sl://Welcome%20Hub/10/20/30>; [hop://grid.osgrid.org:8002/Wright%20Plaza/128/128/24]. 'http://slurl.com/secondlife/Ahern/1/2/3'?"
+            val schemeSpans = ChatLinkController.extractSlurlSpans(schemeLine)
+            check(
+                "chat-links: supports sl://, hop://, and slurl.com with angle/square brackets and quotes trimmed",
+                schemeSpans.size == 3 &&
+                    schemeSpans[0].rawUrl == "sl://Welcome%20Hub/10/20/30" &&
+                    schemeSpans[1].rawUrl == "hop://grid.osgrid.org:8002/Wright%20Plaza/128/128/24" &&
+                    schemeSpans[1].destination.gridHost == "grid.osgrid.org:8002" &&
+                    schemeSpans[2].rawUrl == "http://slurl.com/secondlife/Ahern/1/2/3",
+            )
+            val rejectedLine = "Ignore https://example.com/secondlife/Ahern/128/128/30 and Ahern/128/128/30 and secondlife:///app/agent/1234/about and secondlife:///app/group/5678/about and secondlife://Ahern/notacoord"
+            check(
+                "chat-links: rejects non-SLurl URLs, plain region names, /app/agent/, /app/group/, and malformed SLurls",
+                ChatLinkController.extractSlurlSpans(rejectedLine).isEmpty(),
+            )
+            val hopMinimap = ChatLinkController.toMinimapSlurl(schemeSpans[1].destination)
+            val parsedWaypoint = parseSlurlTarget(hopMinimap)
+            check(
+                "chat-links: toMinimapSlurl round-trips through Minimap parseSlurlTarget",
+                hopMinimap == "secondlife://Wright%20Plaza/128/128/24" &&
+                    parsedWaypoint == SlurlTarget("Wright Plaza", 128f, 128f, 24f),
+            )
+
+            // ---- StyledDocument rendering preserves mention/base attributes and splitChatLine ----
+            val doc = javax.swing.text.DefaultStyledDocument()
+            val baseAttrs = javax.swing.text.SimpleAttributeSet().apply {
+                javax.swing.text.StyleConstants.setBold(this, true)
+            }
+            val chatLine = "[12:00:00] Alice: @Tester meet at secondlife://Ahern/10/20/30."
+            val parts = AccessibilityCues.splitChatLine(chatLine)!!
+            doc.insertString(doc.length, parts.timestamp, baseAttrs)
+            doc.insertString(doc.length, parts.name, baseAttrs)
+            ChatLinkController.appendLineWithLinks(doc, parts.body, baseAttrs)
+            val fullText = doc.getText(0, doc.length)
+            val linkStart = fullText.indexOf("secondlife://Ahern/10/20/30")
+            val linkElemAttrs = doc.getCharacterElement(linkStart).attributes
+            val trailingDotAttrs = doc.getCharacterElement(linkStart + "secondlife://Ahern/10/20/30".length).attributes
+            val attachedLink = linkElemAttrs.getAttribute(ChatLinkController.SLURL_LINK_ATTR) as? ChatSlurlLink
+            check(
+                "chat-links: StyledDocument attaches link metadata + underline, preserves bold mention attr, and leaves trailing punctuation plain",
+                fullText == "$chatLine\n" &&
+                    attachedLink?.destination == PcSlurlDestination("Ahern", 10, 20, 30) &&
+                    javax.swing.text.StyleConstants.isUnderline(linkElemAttrs) &&
+                    javax.swing.text.StyleConstants.isBold(linkElemAttrs) &&
+                    trailingDotAttrs.getAttribute(ChatLinkController.SLURL_LINK_ATTR) == null,
+            )
         }
         fun runMirrorCycle77PaymentChecks() {
             // ---- Confirmed L$ payment modal vs the Android landing (remote main a5a82c21, Merge PR #3) ----
@@ -7910,6 +8035,68 @@ object SelfTest {
             check("savedacct c341: encoded profiles carry no credential field (five pipe fields only)",
                 PcSavedAccountCodec.encode(listOf(prof)).split('|').size == 5 &&
                     !PcSavedAccountCodec.encode(listOf(prof)).contains("password", ignoreCase = true))
+            // DPAPI credential store checks: separate file encoding, normalized identity key,
+            // removal cleanup, corrupt-entry self-healing, and non-Windows no-op fallback.
+            run {
+                val tempDir = java.nio.file.Files.createTempDirectory("linkpoint-cred-test").toFile()
+                try {
+                    val credFile = java.io.File(tempDir, "linkpoint-pc.credentials")
+                    val xorCipher = object : PcCredentialCipher {
+                        override val isAvailable: Boolean = true
+                        override fun protect(plaintext: ByteArray): ByteArray =
+                            ByteArray(plaintext.size) { i -> (plaintext[i].toInt() xor 0x5A).toByte() }
+                        override fun unprotect(ciphertext: ByteArray): ByteArray =
+                            ByteArray(ciphertext.size) { i -> (ciphertext[i].toInt() xor 0x5A).toByte() }
+                    }
+                    val store = PcCredentialStore(credFile, xorCipher)
+                    val secret = "S3cr3t!Pass=Word"
+                    check("credstore: save persists Base64 ciphertext without plaintext",
+                        store.save("AGNI", "  Jane Doe ", secret.toCharArray()) &&
+                            credFile.isFile &&
+                            !credFile.readText(Charsets.UTF_8).contains(secret) &&
+                            credFile.readText(Charsets.UTF_8).contains("agni|jane doe="))
+                    val loaded = store.load("agni", "jane doe")
+                    val loadedText = (loaded as? PcCredentialStore.LoadResult.Found)?.let { found ->
+                        try { String(found.password) } finally { found.password.fill('\u0000') }
+                    }
+                    check("credstore: normalized identity key round-trips password",
+                        store.hasCredential("Agni", "JANE DOE") &&
+                            PcCredentialStore.credentialKey("AGNI", "  Jane Doe ") == prof.normalizedIdentity() &&
+                            loadedText == secret)
+                    check("credstore: delete removes entry and cleans up empty file",
+                        store.delete("agni", "Jane Doe") &&
+                            !store.hasCredential("agni", "Jane Doe") &&
+                            store.load("agni", "Jane Doe") == PcCredentialStore.LoadResult.Missing &&
+                            !credFile.exists())
+                    // Corrupt entry / decryption failure drops broken entry without throwing.
+                    credFile.writeText("agni|jane doe=%%%not-base64%%%\n", Charsets.UTF_8)
+                    check("credstore: corrupt entry returns Corrupted and drops broken record",
+                        store.load("agni", "Jane Doe") == PcCredentialStore.LoadResult.Corrupted &&
+                            !store.hasCredential("agni", "Jane Doe"))
+                    val failingCipher = object : PcCredentialCipher {
+                        override val isAvailable: Boolean = true
+                        override fun protect(plaintext: ByteArray): ByteArray = plaintext.copyOf()
+                        override fun unprotect(ciphertext: ByteArray): ByteArray =
+                            throw IllegalStateException("DPAPI profile reset")
+                    }
+                    val failStore = PcCredentialStore(credFile, failingCipher)
+                    check("credstore: decryption exception returns Corrupted and removes entry",
+                        failStore.save("osgrid", "Bob", "pass123".toCharArray()) &&
+                            failStore.load("osgrid", "Bob") == PcCredentialStore.LoadResult.Corrupted &&
+                            !failStore.hasCredential("osgrid", "Bob"))
+                    // Non-Windows / unavailable fallback never throws and is a safe no-op.
+                    val unavailableStore = PcCredentialStore(credFile, UnavailableCredentialCipher)
+                    check("credstore: unavailable fallback is a non-throwing no-op",
+                        !unavailableStore.isAvailable &&
+                            !unavailableStore.save("agni", "Jane Doe", "secret".toCharArray()) &&
+                            !unavailableStore.hasCredential("agni", "Jane Doe") &&
+                            unavailableStore.load("agni", "Jane Doe") == PcCredentialStore.LoadResult.Missing &&
+                            !PcCredentialStore.isWindowsHost("Linux") &&
+                            PcCredentialStore.isWindowsHost("Windows 11"))
+                } finally {
+                    tempDir.deleteRecursively()
+                }
+            }
             // Mirror cycle 345 (a60b1d1c login remainder — the chip row's
             // `selected` rule): the profile whose grid + name match the
             // form, both case-insensitive, name trimmed; first match
@@ -8311,6 +8498,7 @@ object SelfTest {
                 ).maxAvatarComplexity == 200_000)
         }
         runMirrorCycle74SlurlChecks()
+        runChatComposerAndSlurlLinkChecks()
         runMirrorCycle77PaymentChecks()
         runMirrorCycle78WorldInputChecks()
         runMirrorCycle338JoystickChecks()
@@ -8699,9 +8887,10 @@ object SelfTest {
             check("update: apply script logs its steps to update-apply.log",
                 script.contains("set LOG=update-apply.log") &&
                     script.contains("update applied and relaunched"))
-            check("update: apply script checks xcopy's errorlevel and retries before failing",
-                script.contains("if not errorlevel 1 goto copied") &&
-                    script.contains("xcopy FAILED after %TRIES% attempts"))
+            check("update: apply script checks robocopy errorlevel >= 8, retries mirror swap, and restores update-rollback on copyfailed",
+                script.contains("if %ERRORLEVEL% GEQ 8 goto copyretry") &&
+                    script.contains("mirror swap FAILED after %TRIES% attempts") &&
+                    script.contains("call :restore_backup"))
             check("update: apply script gives up on a stuck PID wait instead of looping forever",
                 script.contains("if %WAITS% GEQ 120 goto giveup") &&
                     script.contains("update NOT applied, staging kept"))
@@ -10395,10 +10584,12 @@ object SelfTest {
         runMirrorCycle453XmlChecks()
         runWave1ParityChecks()
         runSwingSafeTextChecks()
+        runUnifiedInputAndPickingChecks()
         runSwingDocumentListenerChecks()
         runPersistenceChecks()
         runPrimMeshCacheChecks()
         runLoginLayoutFormStateModalChecks()
+        runTeleportNavigationChecks()
         runSettingsTabScrollChecks()
 
         println("================================")
@@ -23781,27 +23972,52 @@ object SelfTest {
                     before && after && read && PcPendingUpdate.read(dir) == null
                 } finally { dir.deleteRecursively() }
             })
-        o6("apply script: backs up the shipped rows to update-rollback BEFORE the swap and aborts+relaunches the old version if the backup fails; keeps the zip and writes the pending record",
+        o6("apply script: backs up shipped rows to update-rollback BEFORE scoped robocopy /MIR swap, restores on copyfailed, keeps zip, writes pending record, and runs 60s startup watchdog",
             run {
                 val script = Updater.applyScriptText(4242, "update-staging", "linkpoint-update-6.0.6.zip", "6.0.6")
-                val backupAt = script.indexOf("robocopy")
-                val copyAt = script.indexOf("xcopy /E /Y")
-                backupAt >= 0 && copyAt > backupAt &&
-                    script.contains("robocopy \".\" \"update-rollback\" LinkpointPC.exe LinkpointPC.bat README.txt") &&
+                val backupAt = script.indexOf("robocopy \".\" \"update-rollback\"")
+                val swapAt = script.indexOf("robocopy \"update-staging\\app\" \"app\" /MIR")
+                val copyFailedAt = script.indexOf(":copyfailed")
+                val backupFailedAt = script.indexOf(":backupfailed")
+                val copyFailedSection = if (copyFailedAt >= 0 && backupFailedAt > copyFailedAt) {
+                    script.substring(copyFailedAt, backupFailedAt)
+                } else ""
+                backupAt >= 0 && swapAt > backupAt &&
+                    script.contains("robocopy \"update-staging\\app\" \"app\" /MIR") &&
+                    script.contains("robocopy \"update-staging\\runtime\" \"runtime\" /MIR") &&
+                    !script.contains("robocopy \"update-staging\" \".\" /MIR") &&
+                    !script.contains("xcopy /E /Y") &&
+                    script.contains("copy /Y \"update-staging\\LinkpointPC.exe\" \"LinkpointPC.exe\"") &&
+                    script.contains("copy /Y \"update-staging\\LinkpointPC.bat\" \"LinkpointPC.bat\"") &&
+                    script.contains("copy /Y \"update-staging\\README.txt\" \"README.txt\"") &&
                     script.contains("if %ERRORLEVEL% GEQ 8 goto backupfailed") &&
+                    script.contains("if %ERRORLEVEL% GEQ 8 goto copyretry") &&
+                    copyFailedSection.contains("call :restore_backup") &&
+                    copyFailedSection.contains("del /F /Q \"linkpoint-pending-update.txt\"") &&
+                    copyFailedSection.contains("start \"\" \"LinkpointPC.exe\"") &&
                     script.contains("backup FAILED - update NOT applied") &&
                     script.contains("move /Y \"linkpoint-update-6.0.6.zip\" \"linkpoint-previous-update.zip\"") &&
                     script.contains("echo 6.0.6> \"linkpoint-pending-update.txt\"") &&
+                    script.contains("set MARKER=linkpoint-first-run-6.0.6.marker") &&
+                    script.contains("if %WATCH% GEQ 60 goto watch_timeout") &&
+                    script.contains(":watch_crashed") &&
                     !script.contains("del /F /Q \"linkpoint-update-6.0.6.zip\"")
             })
-        o6("rollback script: waits on the exact PID, restores update-rollback with the retry pin, clears the pending record - and has NO backup step and NO zip move (it must never overwrite the good copy)",
+        o6("rollback script: waits on exact PID, mirror-restores app/ and runtime/ with robocopy /MIR plus explicit root copies, clears pending record, and has NO backup step and NO zip move",
             run {
                 val script = rollbackScriptText(4242, "update-rollback")
                 script.contains("PID=4242") &&
-                    script.contains("xcopy /E /Y \"update-rollback\\*\" \".\"") &&
+                    script.contains("robocopy \"update-rollback\\app\" \"app\" /MIR") &&
+                    script.contains("robocopy \"update-rollback\\runtime\" \"runtime\" /MIR") &&
+                    !script.contains("robocopy \"update-rollback\" \".\" /MIR") &&
+                    !script.contains("xcopy /E /Y") &&
+                    script.contains("copy /Y \"update-rollback\\LinkpointPC.exe\" \"LinkpointPC.exe\"") &&
+                    script.contains("copy /Y \"update-rollback\\LinkpointPC.bat\" \"LinkpointPC.bat\"") &&
+                    script.contains("copy /Y \"update-rollback\\README.txt\" \"README.txt\"") &&
+                    script.contains("if %ERRORLEVEL% GEQ 8 goto copyretry") &&
                     script.contains("if %TRIES% GEQ 5 goto copyfailed") &&
                     script.contains("del /F /Q \"linkpoint-pending-update.txt\"") &&
-                    !script.contains("robocopy") && !script.contains("move /Y")
+                    !script.contains("backupfailed") && !script.contains("move /Y")
             })
         o6("attempt counter: stamps only an unverified launch OF the pending version, increments per launch, and leaves other states untouched",
             run {
@@ -23825,7 +24041,399 @@ object SelfTest {
                 !isExeHeader("<html>".toByteArray()) && !isExeHeader(byteArrayOf('M'.code.toByte())) &&
                 payloadStateViolations(listOf("LinkpointPC.exe", "app/linkpoint-pc.jar", "runtime/bin/server/libjvm.so")).isEmpty() &&
                 payloadStateViolations(listOf("linkpoint-pc.properties", "x/linkpoint-pc.log", "chat-history-alice/log.txt")).size == 3)
-        o6("all 7 o6 pass-2 vectors ran", o6Run == 7)
+        o6("extractZip: accepts clean release zip, rejects sibling-prefix zip-slip (forward and backslash) and protected state-row entries",
+            run {
+                val base = java.io.File.createTempFile("o6-zip-", "").also { it.delete(); it.mkdirs() }
+                fun makeZip(name: String, entries: List<Pair<String, String>>): java.io.File {
+                    val f = java.io.File(base, name)
+                    java.util.zip.ZipOutputStream(f.outputStream().buffered()).use { zos ->
+                        for ((entryName, content) in entries) {
+                            zos.putNextEntry(java.util.zip.ZipEntry(entryName))
+                            zos.write(content.toByteArray())
+                            zos.closeEntry()
+                        }
+                    }
+                    return f
+                }
+                try {
+                    val staging = java.io.File(base, "update-staging")
+                    val siblingEvil = java.io.File(base, "update-staging-evil")
+                    val cleanZip = makeZip("clean.zip", listOf(
+                        "LinkpointPC.exe" to "MZ",
+                        "app/linkpoint-pc.jar" to "jar",
+                        "runtime/bin/java.exe" to "MZ",
+                    ))
+                    val cleanOk = Updater.extractZip(cleanZip, staging) &&
+                        java.io.File(staging, "app/linkpoint-pc.jar").isFile
+
+                    val siblingZip = makeZip("sibling-slip.zip", listOf(
+                        "../update-staging-evil/file.txt" to "pwned",
+                    ))
+                    val siblingRejected = !Updater.extractZip(siblingZip, staging) &&
+                        !java.io.File(siblingEvil, "file.txt").exists() &&
+                        !staging.exists()
+
+                    val backslashZip = makeZip("backslash-slip.zip", listOf(
+                        "..\\update-staging-evil\\file2.txt" to "pwned",
+                    ))
+                    val backslashRejected = !Updater.extractZip(backslashZip, staging) &&
+                        !java.io.File(siblingEvil, "file2.txt").exists() &&
+                        !staging.exists()
+
+                    val stateZip = makeZip("state-violation.zip", listOf(
+                        "app/linkpoint-pc.jar" to "jar",
+                        "linkpoint-pc.properties" to "overwritten=true",
+                    ))
+                    val stateRejected = !Updater.extractZip(stateZip, staging) && !staging.exists()
+
+                    val chatHistoryZip = makeZip("chat-violation.zip", listOf(
+                        "chat-history-alice/log.txt" to "wiped",
+                    ))
+                    val chatRejected = !Updater.extractZip(chatHistoryZip, staging) && !staging.exists()
+
+                    cleanOk && siblingRejected && backslashRejected && stateRejected && chatRejected
+                } finally { base.deleteRecursively() }
+            })
+        o6("pre-window rollback predicate: true only when both pending-update record and update-rollback/ directory exist",
+            run {
+                val dir = java.io.File.createTempFile("o6-prewindow-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val neither = !canOfferPreWindowRollback(dir)
+                    AtomicFiles.writeText(java.io.File(dir, PcPendingUpdate.FILE_NAME), "6.0.7\n")
+                    val onlyPending = !canOfferPreWindowRollback(dir)
+                    val backup = java.io.File(dir, PcPendingUpdate.BACKUP_DIR_NAME).apply { mkdirs() }
+                    val both = canOfferPreWindowRollback(dir)
+                    PcPendingUpdate.clear(dir)
+                    val onlyBackup = !canOfferPreWindowRollback(dir)
+                    backup.deleteRecursively()
+                    neither && onlyPending && both && onlyBackup
+                } finally { dir.deleteRecursively() }
+            })
+        o6("all 9 o6 pass-2 vectors ran", o6Run == 9)
+    }
+
+    private fun runAppDataMigrationChecks() {
+        var migRun = 0
+        fun mig(name: String, ok: Boolean, detail: String = "") {
+            migRun++
+            check("appdata-migration V-ADM-$migRun: $name", ok, detail)
+        }
+
+        // 1. AppDataPaths resolution: Windows LocalAppData, Windows fallback, Linux, macOS, portable, explicit override.
+        mig("AppDataPaths: resolves %LOCALAPPDATA%\\Linkpoint on Windows, falls back to user.home, respects portable flags/marker and explicit override",
+            run {
+                val tmp = java.io.File.createTempFile("adm-paths-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val install = java.io.File(tmp, "install").also { it.mkdirs() }
+                    val localApp = java.io.File(tmp, "LocalAppData").path
+                    val winResolved = AppDataPaths.resolveDataDir(
+                        installDir = install,
+                        osName = "Windows 11",
+                        env = mapOf("LOCALAPPDATA" to localApp),
+                        props = mapOf("user.home" to java.io.File(tmp, "Home").path),
+                        cliPortable = false,
+                    )
+                    val winFallback = AppDataPaths.resolveDataDir(
+                        installDir = install,
+                        osName = "Windows 11",
+                        env = emptyMap(),
+                        props = mapOf("user.home" to java.io.File(tmp, "Home").path),
+                        cliPortable = false,
+                    )
+                    val linuxXdg = AppDataPaths.resolveDataDir(
+                        installDir = install,
+                        osName = "Linux",
+                        env = mapOf("XDG_DATA_HOME" to java.io.File(tmp, "xdg").path),
+                        props = mapOf("user.home" to java.io.File(tmp, "Home").path),
+                        cliPortable = false,
+                    )
+                    val cliPortable = AppDataPaths.resolveDataDir(
+                        installDir = install,
+                        osName = "Windows 11",
+                        env = mapOf("LOCALAPPDATA" to localApp),
+                        props = emptyMap(),
+                        cliPortable = true,
+                    )
+                    val explicitOverride = AppDataPaths.resolveDataDir(
+                        installDir = install,
+                        osName = "Windows 11",
+                        env = mapOf("LOCALAPPDATA" to localApp),
+                        props = mapOf(AppDataPaths.DATA_DIR_PROP to java.io.File(tmp, "custom").path),
+                        cliPortable = false,
+                    )
+                    java.io.File(install, "portable.txt").writeText("portable\n")
+                    val markerPortable = AppDataPaths.resolveDataDir(
+                        installDir = install,
+                        osName = "Windows 11",
+                        env = mapOf("LOCALAPPDATA" to localApp),
+                        props = emptyMap(),
+                        cliPortable = false,
+                    )
+                    winResolved == java.io.File(localApp, "Linkpoint") &&
+                        winFallback == java.io.File(java.io.File(java.io.File(tmp, "Home"), "AppData"), "Local").let { java.io.File(it, "Linkpoint") } &&
+                        linuxXdg == java.io.File(java.io.File(tmp, "xdg"), "Linkpoint") &&
+                        cliPortable == install &&
+                        markerPortable == install &&
+                        explicitOverride == java.io.File(tmp, "custom")
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 2. All 30 persistent user-state stores resolve inside AppDataPaths.dataDir() and never touch the install root.
+        mig("AppDataPaths: all 30 persistent user-state stores resolve inside AppDataPaths.dataDir()",
+            run {
+                val dataRoot = java.io.File.createTempFile("adm-stores-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    AppDataPaths.withDataDirOverride(dataRoot) {
+                        val rootPath = dataRoot.canonicalFile.toPath()
+                        val resolvedPaths = listOf(
+                            AppConfig.FILE,
+                            AppLog.file,
+                            BugReports.reportsDir,
+                            app.linkpoint.pc.layout.swing.PcDockedSessionWindow.LAYOUT_FILE,
+                            AppDataPaths.file("chat_logs"),
+                            AppDataPaths.file("transaction_logs"),
+                            PcAssetCacheManager.fromConfig(AppConfig()).rootDir(),
+                            ControllerMappingsStore.settingsFile("agni", "Alice Resident"),
+                            AccessibilityStore.settingsFile("agni", "Alice Resident"),
+                            AnimationOverrideStore.aoFile("agni", "Alice Resident"),
+                            AssetBlacklistStore.blacklistFile("agni", "Alice Resident"),
+                            CameraPresetStore.settingsFile(),
+                            ChatHistoryArchiveStore.archiveDir("agni", "Alice Resident"),
+                            ChatHistoryConsentStore.settingsFile("agni", "Alice Resident"),
+                            GroupSnooze.snoozeFile("agni", "Alice Resident"),
+                            DirectorTrackStore.tracksDir("agni", "Alice Resident"),
+                            PcInventoryFavourites.file(),
+                            LanguagePreferenceStore.settingsFile("agni", "Alice Resident"),
+                            MacroStore.settingsFile(),
+                            MacroStore.scriptFile(MacroSettings.DEFAULT),
+                            WaypointStore.waypointFile("agni", "Alice Resident"),
+                            OmnifilterStore.settingsFile("agni", "Alice Resident"),
+                            CmdLineStore.settingsFile("agni", "Alice Resident"),
+                            PhotoSettingsStore.settingsFile("agni", "Alice Resident"),
+                            PoseStore.poseFile("agni", "Alice Resident", "stand"),
+                            RecordingConsentStore.settingsFile("agni", "Alice Resident"),
+                            RenderComplexityStore.renderSettingsFile("agni", "Alice Resident"),
+                            RenderComplexityStore.renderExceptionsFile("agni", "Alice Resident"),
+                            TextModeStore.settingsFile(),
+                            ViewerModeStore.viewerModeFile("agni", "Alice Resident"),
+                            VoiceProcessingStore.settingsFile(),
+                            PcControlsStore.settingsFile("agni", "Alice Resident"),
+                        )
+                        resolvedPaths.all { f -> f.canonicalFile.toPath().startsWith(rootPath) }
+                    }
+                } finally { dataRoot.deleteRecursively() }
+            })
+
+        // 3. Fresh install migration: 0 legacy files -> marker written, second run skips.
+        mig("AppDataMigration: fresh install writes marker with 0 migrated files and skips subsequent runs",
+            run {
+                val tmp = java.io.File.createTempFile("adm-fresh-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val legacy = java.io.File(tmp, "install").also { it.mkdirs() }
+                    val target = java.io.File(tmp, "appdata")
+                    java.io.File(legacy, "LinkpointPC.exe").writeText("MZ")
+                    val first = AppDataMigration.migrateIfNeeded(legacy, target)
+                    val second = AppDataMigration.migrateIfNeeded(legacy, target)
+                    first.status == AppDataMigration.Status.MIGRATED &&
+                        first.migratedCount == 0 &&
+                        java.io.File(target, AppDataMigration.MIGRATION_MARKER_NAME).isFile &&
+                        !java.io.File(target, "LinkpointPC.exe").exists() &&
+                        second.status == AppDataMigration.Status.ALREADY_MIGRATED
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 4. Full legacy migration across all 30 store types + rotated log + custom macro script; shipped binaries & updater files excluded; legacy files kept intact.
+        mig("AppDataMigration: copies all 30 legacy user-state store types atomically, excludes shipped/updater files, keeps legacy files intact, and skips on rerun",
+            run {
+                val tmp = java.io.File.createTempFile("adm-legacy-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val legacy = java.io.File(tmp, "install").also { it.mkdirs() }
+                    val target = java.io.File(tmp, "appdata")
+                    val slug = languagePreferenceSlug("agni", "Alice Resident")
+                    val userFiles = listOf(
+                        "linkpoint-pc.properties" to "deviceId=dev-1234\nusername=Alice Resident\n",
+                        "linkpoint-layout.properties" to "pack=polished\n",
+                        "linkpoint-pc.log" to "line1\n",
+                        "linkpoint-pc.log.1" to "rotated\n",
+                        "linkpoint-camera-presets.txt" to "preset=rear\n",
+                        "linkpoint-inventory-favourites.txt" to "# favs\n",
+                        "linkpoint-macro-settings.txt" to "automation_script=custom-auto.lua\n",
+                        "automation.macro" to "say hi\n",
+                        "custom-auto.lua" to "print('hi')\n",
+                        "linkpoint-text-mode-settings.txt" to "text_mode=false\n",
+                        "linkpoint-voice-processing-settings.txt" to "echo=true\n",
+                        "controller-$slug.xml" to "<llsd/>\n",
+                        "accessibility-$slug.txt" to "scale=1.0\n",
+                        "animation-override-$slug.xml" to "<llsd/>\n",
+                        "asset-blacklist-$slug.txt" to "# bl\n",
+                        "transcript-consent-$slug.txt" to "transcript_consent=true\n",
+                        "linkpoint-group-snooze-agni-Alice_Resident.properties" to "# snooze\n",
+                        "linkpoint-language-preference-$slug.txt" to "lang=en\n",
+                        "waypoint-$slug.txt" to "# wp\n",
+                        "omnifilter-$slug.xml" to "<llsd/>\n",
+                        "cmdline-$slug.txt" to "# cmd\n",
+                        "photo-settings-$slug.properties" to "dof=false\n",
+                        "pose-$slug-stand.xml" to "<llsd/>\n",
+                        "linkpoint-recording-consent-$slug.txt" to "consent=false\n",
+                        "render-settings-$slug.txt" to "# render\n",
+                        "render-exceptions-$slug.txt" to "# exc\n",
+                        "viewer-mode-$slug.txt" to "mode=extended\n",
+                        "controls-$slug.txt" to "# controls\n",
+                        "bug-reports/crash-1.json" to "{\"id\":\"crash-1\"}\n",
+                        "chat_logs/local.txt" to "[12:00] Alice: hello\n",
+                        "transaction_logs/agni_Alice_Resident/transactions.tsv" to "1000\tt1\toutgoing\t10\t0000\tBob\tgift\tsettled\ttest\n",
+                        "Cache/textures/tex1.bin" to "PNGDATA",
+                        "chat-history-$slug/chat_service_index.csv" to "id,ts\n",
+                        "director-$slug/intro.llsd" to "<llsd/>\n",
+                    )
+                    for ((rel, body) in userFiles) {
+                        val f = java.io.File(legacy, rel)
+                        f.parentFile?.mkdirs()
+                        f.writeText(body)
+                    }
+                    // Shipped binaries and updater files must NOT be migrated.
+                    val excludedFiles = listOf(
+                        "LinkpointPC.exe",
+                        "LinkpointPC.bat",
+                        "README.txt",
+                        "app/linkpoint-pc.jar",
+                        "runtime/bin/java.exe",
+                        "apply-update.bat",
+                        "update-apply.log",
+                        "update-rollback/LinkpointPC.exe",
+                        "linkpoint-pending-update.txt",
+                        "linkpoint-first-run-6.0.6.marker",
+                        "linkpoint-previous-update.zip",
+                    )
+                    for (rel in excludedFiles) {
+                        val f = java.io.File(legacy, rel)
+                        f.parentFile?.mkdirs()
+                        f.writeText("binary-or-updater")
+                    }
+
+                    val first = AppDataMigration.migrateIfNeeded(legacy, target)
+                    val allCopied = userFiles.all { (rel, body) ->
+                        val dst = java.io.File(target, rel)
+                        dst.isFile && dst.readText() == body
+                    }
+                    val allLegacyKept = userFiles.all { (rel, body) ->
+                        val src = java.io.File(legacy, rel)
+                        src.isFile && src.readText() == body
+                    }
+                    val noneExcludedCopied = excludedFiles.none { rel ->
+                        java.io.File(target, rel).exists()
+                    }
+                    // Modify target after migration and verify second run skips without overwriting.
+                    java.io.File(target, "linkpoint-pc.properties").writeText("deviceId=updated-after-migration\n")
+                    val second = AppDataMigration.migrateIfNeeded(legacy, target)
+                    val keptAfterRerun = java.io.File(target, "linkpoint-pc.properties").readText() == "deviceId=updated-after-migration\n"
+
+                    first.status == AppDataMigration.Status.MIGRATED &&
+                        first.migratedCount == userFiles.size &&
+                        first.failedCount == 0 &&
+                        allCopied && allLegacyKept && noneExcludedCopied &&
+                        second.status == AppDataMigration.Status.ALREADY_MIGRATED &&
+                        keptAfterRerun
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 5. Partial-migration recovery and non-throwing failure handling.
+        mig("AppDataMigration: recovers partial migration without clobbering existing target files and never throws on unwritable target",
+            run {
+                val tmp = java.io.File.createTempFile("adm-partial-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    val legacy = java.io.File(tmp, "install").also { it.mkdirs() }
+                    val target = java.io.File(tmp, "appdata").also { it.mkdirs() }
+                    java.io.File(legacy, "linkpoint-pc.properties").writeText("deviceId=old-legacy\n")
+                    java.io.File(legacy, "linkpoint-camera-presets.txt").writeText("preset=front\n")
+                    // Simulate partial prior run: properties already present in target, no marker yet.
+                    java.io.File(target, "linkpoint-pc.properties").writeText("deviceId=newer-target\n")
+
+                    val res = AppDataMigration.migrateIfNeeded(legacy, target)
+                    val recovered = res.status == AppDataMigration.Status.MIGRATED &&
+                        res.skippedExistingCount == 1 &&
+                        res.migratedCount == 1 &&
+                        java.io.File(target, "linkpoint-pc.properties").readText() == "deviceId=newer-target\n" &&
+                        java.io.File(target, "linkpoint-camera-presets.txt").readText() == "preset=front\n" &&
+                        java.io.File(target, AppDataMigration.MIGRATION_MARKER_NAME).isFile
+
+                    // Non-throwing failure when target path is a regular file (cannot create dir/files inside it).
+                    val badTarget = java.io.File(tmp, "not-a-dir").also { it.writeText("blocker") }
+                    val failRes = AppDataMigration.migrateIfNeeded(legacy, badTarget)
+                    recovered && failRes.status == AppDataMigration.Status.PARTIAL_FAILURE && failRes.failedCount > 0
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 6. Portable mode skips migration when legacyDir == targetDir.
+        mig("AppDataMigration: portable mode (same dir) skips migration without creating a marker",
+            run {
+                val tmp = java.io.File.createTempFile("adm-portable-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    java.io.File(tmp, "portable.txt").writeText("portable\n")
+                    val resolved = AppDataPaths.resolveDataDir(
+                        installDir = tmp,
+                        osName = "Windows 11",
+                        env = mapOf("LOCALAPPDATA" to java.io.File(tmp, "ignored").path),
+                        props = emptyMap(),
+                        cliPortable = false,
+                    )
+                    val res = AppDataMigration.migrateIfNeeded(tmp, resolved)
+                    resolved == tmp &&
+                        res.status == AppDataMigration.Status.SKIPPED_SAME_DIR &&
+                        !java.io.File(tmp, AppDataMigration.MIGRATION_MARKER_NAME).exists()
+                } finally { tmp.deleteRecursively() }
+            })
+
+        // 7. Real zip payload audit: clean shipped release zip passes; dirty zip with user-state stores, log.1, updater files, or traversal fails.
+        mig("payloadStateViolationsInZip: clean shipped zip passes and dirty zip catches user-state stores, linkpoint-pc.log.1, updater files, and traversal",
+            run {
+                val tmp = java.io.File.createTempFile("adm-zip-", "").also { it.delete(); it.mkdirs() }
+                try {
+                    fun writeZip(dest: java.io.File, entries: List<String>) {
+                        java.util.zip.ZipOutputStream(dest.outputStream()).use { zos ->
+                            for (name in entries) {
+                                zos.putNextEntry(java.util.zip.ZipEntry(name))
+                                if (!name.endsWith("/")) zos.write("payload".toByteArray())
+                                zos.closeEntry()
+                            }
+                        }
+                    }
+                    val cleanEntries = listOf(
+                        "LinkpointPC.exe",
+                        "LinkpointPC.bat",
+                        "README.txt",
+                        "app/",
+                        "app/linkpoint-pc.jar",
+                        "runtime/",
+                        "runtime/bin/java.exe",
+                    )
+                    val cleanZip = java.io.File(tmp, "clean.zip")
+                    writeZip(cleanZip, cleanEntries)
+
+                    val disallowed = listOf(
+                        "linkpoint-pc.properties",
+                        "linkpoint-layout.properties",
+                        "linkpoint-pc.log",
+                        "linkpoint-pc.log.1",
+                        "Cache/textures/a.bin",
+                        "chat_logs/local.txt",
+                        "bug-reports/1.json",
+                        "director-agni-alice/track.llsd",
+                        "pose-agni-alice-stand.xml",
+                        "apply-update.bat",
+                        "update-rollback/LinkpointPC.exe",
+                        "app/../escape.txt",
+                    )
+                    val dirtyZip = java.io.File(tmp, "dirty.zip")
+                    writeZip(dirtyZip, cleanEntries + disallowed)
+
+                    val cleanViolations = payloadStateViolationsInZip(cleanZip)
+                    val dirtyViolations = payloadStateViolationsInZip(dirtyZip)
+                    cleanViolations.isEmpty() && dirtyViolations.toSet() == disallowed.toSet()
+                } finally { tmp.deleteRecursively() }
+            })
+
+        mig("all 7 appdata-migration vectors ran", migRun == 7)
     }
 
     private fun runPass2Checks() {
@@ -26137,6 +26745,374 @@ object SelfTest {
         c120("all 24 asset-upload vectors ran", c120Run == 24)
     }
 
+    /**
+     * Unified input coordinator + CPU 3D picking checks (no OpenGL window required):
+     * keyboard-joystick-pulse merge, flight toggle + up/down, SL shortcut routing &
+     * textInputFocused gating, Alt+click / Ctrl+Alt+Shift / right-tap pointer routing,
+     * OrbitCamera Mouselook clamping, and CPU ray-vs-OBB picking accuracy & speed.
+     */
+    private fun runUnifiedInputAndPickingChecks() {
+        // 1. Keyboard + joystick + 160 ms tap-pulse merge through PcUnifiedLocomotionCoordinator & PcJoystickMovementSink.
+        run {
+            var now = 1_000L
+            val ctrl = PcWorldInputController().apply {
+                worldActive = true
+                viewportFocused = true
+            }
+            val coord = PcUnifiedLocomotionCoordinator(nowMs = { now })
+            val sink = PcJoystickMovementSink(nowMs = { now })
+            val dispatches = ArrayList<PcJoystickMovement.Dispatch>()
+
+            // Holding W dispatches forward = 1.
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_W, down = true)
+            coord.drainPulses(ctrl.drainMovementPulses())
+            val held = coord.mergeInputs(ctrl.axes, PcTouchJoystickState.NEUTRAL, now)
+            sink.tick(
+                state = held.joystickState,
+                dtSeconds = 0.016f,
+                bodyYaw = 0f,
+                onOrbitCamera = {},
+                onDispatch = { dispatches += it },
+                up = held.upDir,
+                fly = held.fly,
+                alwaysRun = held.alwaysRun,
+            )
+            check(
+                "unified-input: holding W dispatches forward=1 to setMovement",
+                dispatches.size == 1 && dispatches.last().forward == 1 && !dispatches.last().fly,
+            )
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_W, down = false)
+            now += 200L // past pulse window
+            val released = coord.mergeInputs(ctrl.axes, PcTouchJoystickState.NEUTRAL, now)
+            sink.tick(
+                state = released.joystickState,
+                dtSeconds = 0.016f,
+                bodyYaw = 0f,
+                onOrbitCamera = {},
+                onDispatch = { dispatches += it },
+                up = released.upDir,
+                fly = released.fly,
+                alwaysRun = released.alwaysRun,
+            )
+            check(
+                "unified-input: releasing W sends NEUTRAL dispatch",
+                dispatches.last().forward == 0,
+            )
+
+            // Rapid tap between render ticks emits a 160 ms pulse via movementPulseQueue.
+            dispatches.clear()
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_W, down = true)
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_W, down = false)
+            check(
+                "unified-input: rapid W tap queues one movement pulse even after key-up",
+                ctrl.axes.moveForward == 0f && ctrl.movementPulseCount == 1,
+            )
+            coord.drainPulses(ctrl.drainMovementPulses())
+            val tapMerged = coord.mergeInputs(ctrl.axes, PcTouchJoystickState.NEUTRAL, now)
+            sink.tick(
+                state = tapMerged.joystickState,
+                dtSeconds = 0.016f,
+                bodyYaw = 0f,
+                onOrbitCamera = {},
+                onDispatch = { dispatches += it },
+                up = tapMerged.upDir,
+                fly = tapMerged.fly,
+                alwaysRun = tapMerged.alwaysRun,
+            )
+            check(
+                "unified-input: drained 160 ms tap pulse dispatches one forward step",
+                tapMerged.joystickState.forwardDir == 1 && dispatches.size == 1 && dispatches[0].forward == 1,
+            )
+            now += PcJoystickMovement.STEP_PULSE_MS
+            val expired = coord.mergeInputs(ctrl.axes, PcTouchJoystickState.NEUTRAL, now)
+            check(
+                "unified-input: tap pulse expires after STEP_PULSE_MS (160 ms)",
+                expired.joystickState.forwardDir == 0,
+            )
+
+            // Joystick fallback merges cleanly when keyboard is idle.
+            val joyOnly = coord.mergeInputs(
+                PcInputAxesState(),
+                PcTouchJoystickState(forwardDir = -1, strafeDir = 1, turnRate = 0.5f, runDetent = true, active = true),
+                now,
+            )
+            check(
+                "unified-input: joystick merges when keyboard axes are idle",
+                joyOnly.joystickState.forwardDir == -1 &&
+                    joyOnly.joystickState.strafeDir == 1 &&
+                    joyOnly.joystickState.runDetent &&
+                    joyOnly.joystickState.active,
+            )
+        }
+
+        // 2. Flight toggle, up/down dispatch, and PcCamClusterState.flyVisible.
+        run {
+            var now = 2_000L
+            val ctrl = PcWorldInputController().apply {
+                worldActive = true
+                viewportFocused = true
+            }
+            val coord = PcUnifiedLocomotionCoordinator(nowMs = { now })
+            val sink = PcJoystickMovementSink(nowMs = { now })
+            val camCluster = PcCamClusterState()
+            val dispatches = ArrayList<PcJoystickMovement.Dispatch>()
+            ctrl.onAction = { action ->
+                if (action == PcWorldAction.TOGGLE_FLY) coord.toggleFly()
+            }
+
+            check("unified-input: flyRow hidden before flight", !camCluster.flyVisible(coord.isFlying))
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_F, down = true)
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_F, down = false)
+            check("unified-input: F toggles flight on and shows flyRow", coord.isFlying && camCluster.flyVisible(coord.isFlying))
+
+            // Ascending with E sends up = 1, fly = true.
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_E, down = true)
+            coord.drainPulses(ctrl.drainMovementPulses())
+            val upMerged = coord.mergeInputs(ctrl.axes, PcTouchJoystickState.NEUTRAL, now)
+            sink.tick(
+                state = upMerged.joystickState,
+                dtSeconds = 0.016f,
+                bodyYaw = 0f,
+                onOrbitCamera = {},
+                onDispatch = { dispatches += it },
+                up = upMerged.upDir,
+                fly = upMerged.fly,
+                alwaysRun = upMerged.alwaysRun,
+            )
+            check(
+                "unified-input: E while flying dispatches up=1 and fly=true",
+                dispatches.last().up == 1 && dispatches.last().fly,
+            )
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_E, down = false)
+
+            // Descending with Page Down sends up = -1, fly = true.
+            now += 200L
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_PAGE_DOWN, down = true)
+            coord.drainPulses(ctrl.drainMovementPulses())
+            val downMerged = coord.mergeInputs(ctrl.axes, PcTouchJoystickState.NEUTRAL, now)
+            sink.tick(
+                state = downMerged.joystickState,
+                dtSeconds = 0.016f,
+                bodyYaw = 0f,
+                onOrbitCamera = {},
+                onDispatch = { dispatches += it },
+                up = downMerged.upDir,
+                fly = downMerged.fly,
+                alwaysRun = downMerged.alwaysRun,
+            )
+            check(
+                "unified-input: Page Down while flying dispatches up=-1 and fly=true",
+                dispatches.last().up == -1 && dispatches.last().fly,
+            )
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_PAGE_DOWN, down = false)
+
+            // Home toggles flight back off.
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_HOME, down = true)
+            check("unified-input: Home toggles flight off", !coord.isFlying && !camCluster.flyVisible(coord.isFlying))
+        }
+
+        // 3. Standard SL shortcut routing when focused vs blocked when textInputFocused=true.
+        run {
+            val ctrl = PcWorldInputController().apply {
+                worldActive = true
+                viewportFocused = true
+            }
+            val fired = ArrayList<PcWorldAction>()
+            ctrl.onAction = { fired += it }
+
+            val shortcuts = listOf(
+                Triple(java.awt.event.KeyEvent.VK_ESCAPE, Triple(false, false, false), PcWorldAction.RESET_CAMERA),
+                Triple(java.awt.event.KeyEvent.VK_M, Triple(false, false, false), PcWorldAction.TOGGLE_MOUSELOOK),
+                Triple(java.awt.event.KeyEvent.VK_R, Triple(false, true, false), PcWorldAction.TOGGLE_RUN),
+                Triple(java.awt.event.KeyEvent.VK_S, Triple(true, true, false), PcWorldAction.SIT_OR_STAND),
+                Triple(java.awt.event.KeyEvent.VK_ENTER, Triple(false, false, false), PcWorldAction.FOCUS_CHAT),
+                Triple(java.awt.event.KeyEvent.VK_V, Triple(false, false, true), PcWorldAction.TOGGLE_VOICE_MUTE),
+                Triple(java.awt.event.KeyEvent.VK_H, Triple(false, true, true), PcWorldAction.TOGGLE_HUD),
+                Triple(java.awt.event.KeyEvent.VK_F, Triple(false, true, false), PcWorldAction.OPEN_QUICK_MENU),
+            )
+            for ((vk, mods, _) in shortcuts) {
+                ctrl.dispatchKeyDirect(vk, down = true, shift = mods.first, ctrl = mods.second, alt = mods.third)
+                ctrl.dispatchKeyDirect(vk, down = false, shift = mods.first, ctrl = mods.second, alt = mods.third)
+            }
+            check(
+                "unified-input: all 8 SL shortcuts fire their mapped PcWorldAction when focused",
+                fired == shortcuts.map { it.third },
+            )
+
+            // Focus safety: textInputFocused blocks all shortcuts and movement keys.
+            fired.clear()
+            ctrl.textInputFocused = true
+            for ((vk, mods, _) in shortcuts) {
+                ctrl.dispatchKeyDirect(vk, down = true, shift = mods.first, ctrl = mods.second, alt = mods.third)
+            }
+            ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_W, down = true)
+            check(
+                "unified-input: textInputFocused=true blocks all shortcuts and movement",
+                fired.isEmpty() && ctrl.axes.moveForward == 0f,
+            )
+
+            // Tab / Shift+Tab focus traversal remains unconsumed.
+            ctrl.textInputFocused = false
+            check(
+                "unified-input: Tab and Shift+Tab remain unconsumed for focus traversal",
+                !ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_TAB, down = true) &&
+                    !ctrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_TAB, down = true, shift = true),
+            )
+        }
+
+        // 4. Pointer routing: Alt+left focus orbit, Ctrl+Alt+Shift pan, right-click tap vs right-drag pan.
+        run {
+            val router = PcPointerRouter()
+            val altOwner = router.press(
+                button = 1, hudHit = false, hudShown = false, shiftDown = false,
+                x = 120, y = 80, nowMs = 1000L, altDown = true, ctrlDown = false,
+            )
+            check(
+                "unified-input: Alt+left starts WORLD_ALT_ORBIT and ownsDrag",
+                altOwner == PcPointerOwner.WORLD_ALT_ORBIT && router.isAltOrbit && router.ownsDrag() && !router.isPan,
+            )
+            router.release(nowMs = 1100L)
+
+            val casOwner = router.press(
+                button = 1, hudHit = false, hudShown = false, shiftDown = true,
+                x = 120, y = 80, nowMs = 2000L, altDown = true, ctrlDown = true,
+            )
+            check(
+                "unified-input: Ctrl+Alt+Shift+left starts WORLD_PAN",
+                casOwner == PcPointerOwner.WORLD_PAN && router.isPan,
+            )
+            router.release(nowMs = 2100L)
+
+            // Right-click tap (no drag) sets lastReleaseWasRightTap.
+            router.press(button = 3, hudHit = false, hudShown = false, shiftDown = false, x = 200, y = 150, nowMs = 3000L)
+            router.dragDelta(202, 151)
+            router.release(nowMs = 3120L)
+            check(
+                "unified-input: right-click tap sets lastReleaseWasRightTap",
+                router.lastReleaseWasRightTap && !router.lastReleaseWasTap,
+            )
+
+            // Right-drag pan (> TAP_SLOP_PX) does NOT set lastReleaseWasRightTap.
+            router.press(button = 3, hudHit = false, hudShown = false, shiftDown = false, x = 200, y = 150, nowMs = 4000L)
+            router.dragDelta(260, 180)
+            router.release(nowMs = 4120L)
+            check(
+                "unified-input: right-drag pan clears lastReleaseWasRightTap",
+                !router.lastReleaseWasRightTap,
+            )
+        }
+
+        // 5. OrbitCamera Mouselook + PcCameraMode <-> CameraMode mapping.
+        run {
+            val cam = OrbitCamera().apply {
+                target = Vec3(100f, 100f, 22f)
+                mouselook = true
+                yaw = 0f
+                pitch = 0f
+            }
+            cam.orbit(0f, -5f, PcCameraMode.MOUSELOOK)
+            val minClamped = cam.pitch
+            cam.orbit(0f, 10f, PcCameraMode.MOUSELOOK)
+            val maxClamped = cam.pitch
+            check(
+                "unified-input: Mouselook places eye at target and clamps pitch to [-1.42, 1.42]",
+                cam.eye() == cam.target &&
+                    kotlin.math.abs(minClamped - (-1.42f)) < 1e-4f &&
+                    kotlin.math.abs(maxClamped - 1.42f) < 1e-4f,
+            )
+            check(
+                "unified-input: PcCameraMode <-> CameraMode round-trips all 4 modes",
+                PcCameraMode.entries.all { it.toCoreCameraMode().toPcCameraMode() == it },
+            )
+        }
+
+        // 6. Pure-Kotlin CPU ray-vs-OBB picker (Mat4.inverse, unprojection, OBB hit/miss, rotated box, draw distance, < 5 ms).
+        run {
+            val cam = OrbitCamera().apply {
+                target = Vec3(128f, 128f, 25f)
+                yaw = 0f
+                pitch = 0.02f
+                distance = 20f
+            }
+            val view = cam.viewMatrix()
+            val proj = Mat4.perspective(1.05f, 16f / 9f, 0.1f, 1200f)
+            val vp = proj * view
+            val invVp = vp.inverse()
+            check("cpu-picker: Mat4.inverse succeeds on valid view-projection matrix", invVp != null)
+            if (invVp != null) {
+                val prod = vp * invVp
+                var idErr = 0f
+                for (c in 0 until 4) for (r in 0 until 4) {
+                    val expected = if (c == r) 1f else 0f
+                    val err = kotlin.math.abs(prod.m[c * 4 + r] - expected)
+                    if (err > idErr) idErr = err
+                }
+                check("cpu-picker: VP * VP^-1 is identity within 1e-4 (err=$idErr)", idErr < 1e-4f)
+            }
+
+            val centerRay = PcWorldPicker.screenPointToRay(640f, 360f, 1280, 720, view, proj)
+            check("cpu-picker: center screen pixel produces valid ray", centerRay != null)
+            if (centerRay != null) {
+                val nearBox = PcPickCandidate(
+                    localId = 101L,
+                    fullId = null,
+                    center = Vec3(128f, 128f, 25f),
+                    rotation = app.linkpoint.core.scene.Quat.IDENTITY,
+                    scale = Vec3(2f, 2f, 2f),
+                )
+                val farBox = PcPickCandidate(
+                    localId = 102L,
+                    fullId = null,
+                    center = Vec3(128f, 140f, 25f),
+                    rotation = app.linkpoint.core.scene.Quat.IDENTITY,
+                    scale = Vec3(2f, 2f, 2f),
+                )
+                val offAxisBox = PcPickCandidate(
+                    localId = 103L,
+                    fullId = null,
+                    center = Vec3(160f, 128f, 25f),
+                    rotation = app.linkpoint.core.scene.Quat.IDENTITY,
+                    scale = Vec3(2f, 2f, 2f),
+                )
+                val hit = PcWorldPicker.pickNearest(centerRay, listOf(farBox, offAxisBox, nearBox), 192f)
+                check(
+                    "cpu-picker: pickNearest selects nearest intersected box (localId=101)",
+                    hit != null && hit.localId == 101L && hit.distance > 18f && hit.distance < 20f,
+                )
+
+                // Draw-distance culling: box beyond maxDistance is skipped.
+                val culled = PcWorldPicker.pickNearest(centerRay, listOf(nearBox), 5f)
+                check("cpu-picker: box beyond draw distance returns null", culled == null)
+
+                // Rotated OBB (45° around Z) hit at center and miss outside corner.
+                val angle = (kotlin.math.PI / 4.0).toFloat()
+                val rotZ45 = app.linkpoint.core.scene.Quat(
+                    0f, 0f, kotlin.math.sin(angle * 0.5f), kotlin.math.cos(angle * 0.5f),
+                )
+                val rotatedHit = PcWorldPicker.rayIntersectsObb(
+                    centerRay, Vec3(128f, 128f, 25f), rotZ45, Vec3(2f, 2f, 2f), 192f,
+                )
+                check("cpu-picker: rotated OBB intersects center ray", rotatedHit != null)
+
+                // Performance guardrail: 500 world objects picked in < 5 ms.
+                val many = ArrayList<PcPickCandidate>(500)
+                for (i in 0 until 500) {
+                    many += PcPickCandidate(
+                        localId = 1000L + i,
+                        fullId = null,
+                        center = Vec3(100f + (i % 25) * 4f, 100f + (i / 25) * 4f, 25f),
+                        rotation = rotZ45,
+                        scale = Vec3(1.5f, 1.5f, 1.5f),
+                    )
+                }
+                val t0 = System.nanoTime()
+                PcWorldPicker.pickNearest(centerRay, many, 192f)
+                val elapsedMs = (System.nanoTime() - t0) / 1_000_000.0
+                check("cpu-picker: 500-object pick stays well under 5 ms (took ${String.format(java.util.Locale.US, "%.2f", elapsedMs)} ms)", elapsedMs < 5.0)
+            }
+        }
+    }
+
     /** Headless checks for [onDocumentChange] on both [javax.swing.JTextField]
      *  and [javax.swing.JTextArea]: insert, remove, attribute change, and
      *  silence after listener removal. */
@@ -26201,8 +27177,8 @@ object SelfTest {
                 leftovers.isEmpty())
 
             // Shared storage helpers: AtomicFiles.appDir, AtomicFiles.readTextOrNull, foldSlug, accountSlug.
-            check("persist: AtomicFiles.appDir resolves user.dir",
-                AtomicFiles.appDir() == File(System.getProperty("user.dir") ?: "."))
+            check("persist: AtomicFiles.appDir resolves AppDataPaths.dataDir",
+                AtomicFiles.appDir() == AppDataPaths.dataDir())
             check("persist: AtomicFiles.readTextOrNull reads UTF-8 text and returns null for missing or directory paths",
                 AtomicFiles.readTextOrNull(fresh) == "café — 日本語" &&
                     AtomicFiles.readTextOrNull(File(dir, "does-not-exist.txt")) == null &&
@@ -26410,6 +27386,98 @@ object SelfTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    private fun runDisconnectAndCrashUploadGatingChecks() {
+        // 1. Initial DISCONNECTED before session connects must not trigger modal.
+        val gate = DisconnectDialogGate()
+        check(
+            "disconnect gate: initial DISCONNECTED before CONNECTING does not open modal",
+            !gate.onConnectionState(ConnectionState.DISCONNECTED) && !gate.dialogActive,
+        )
+
+        // 2. Unexpected DISCONNECTED after CONNECTED opens modal once.
+        check(
+            "disconnect gate: CONNECTING/CONNECTED arms gate without opening modal",
+            !gate.onConnectionState(ConnectionState.CONNECTING) &&
+                !gate.onConnectionState(ConnectionState.CONNECTED),
+        )
+        check(
+            "disconnect gate: unexpected DISCONNECTED opens modal and marks active",
+            gate.onConnectionState(ConnectionState.DISCONNECTED) && gate.dialogActive,
+        )
+
+        // 3. Duplicate rapid disconnect events are suppressed while active AND after dismiss until reconnect.
+        check(
+            "disconnect gate: rapid ViewerNotice.Disconnected while active is suppressed",
+            !gate.onDisconnectNotice(),
+        )
+        check(
+            "disconnect gate: duplicate ConnectionState.DISCONNECTED while active is suppressed",
+            !gate.onConnectionState(ConnectionState.DISCONNECTED),
+        )
+        gate.onDialogClosed()
+        check(
+            "disconnect gate: closing dialog clears dialogActive",
+            !gate.dialogActive,
+        )
+        check(
+            "disconnect gate: trailing disconnect signal after dismiss is still coalesced until reconnect",
+            !gate.onDisconnectNotice() && !gate.onConnectionState(ConnectionState.DISCONNECTED),
+        )
+
+        // 4. Reconnecting re-arms the gate; ViewerNotice.Disconnected first coalesces subsequent state drop.
+        check(
+            "disconnect gate: reconnecting re-arms gate",
+            !gate.onConnectionState(ConnectionState.CONNECTED),
+        )
+        check(
+            "disconnect gate: ViewerNotice.Disconnected opens modal and suppresses following DISCONNECTED state",
+            gate.onDisconnectNotice() &&
+                gate.dialogActive &&
+                !gate.onConnectionState(ConnectionState.DISCONNECTED),
+        )
+        gate.onDialogClosed()
+
+        // 5. User-initiated logout suppresses both notice and state disconnect modals.
+        val logoutGate = DisconnectDialogGate()
+        logoutGate.onConnectionState(ConnectionState.CONNECTED)
+        logoutGate.markUserInitiatedLogout()
+        check(
+            "disconnect gate: user-initiated logout suppresses disconnect modal for state and notice",
+            logoutGate.userInitiatedLogout &&
+                !logoutGate.onConnectionState(ConnectionState.LOGGING_OUT) &&
+                !logoutGate.onConnectionState(ConnectionState.DISCONNECTED) &&
+                !logoutGate.onDisconnectNotice() &&
+                !logoutGate.dialogActive,
+        )
+
+        // 6. Crash dialog Upload button endpoint gating.
+        val blankConfig = AppConfig(bugReportEndpoint = "")
+        val whitespaceConfig = AppConfig(bugReportEndpoint = "   ")
+        val customConfig = AppConfig(bugReportEndpoint = "https://collector.example.test/report")
+        check(
+            "crash upload gate: blank or whitespace endpoint disables collector upload",
+            !PcCrashPromptDialog.isCollectorUploadEnabled(blankConfig) &&
+                !PcCrashPromptDialog.isCollectorUploadEnabled(whitespaceConfig),
+        )
+        check(
+            "crash upload gate: custom endpoint enables collector upload",
+            PcCrashPromptDialog.isCollectorUploadEnabled(customConfig),
+        )
+        val uploadButton = javax.swing.JButton("Upload")
+        PcCrashPromptDialog.configureUploadButton(uploadButton, blankConfig)
+        check(
+            "crash upload gate: Upload button is disabled with tooltip when endpoint is blank",
+            !uploadButton.isEnabled &&
+                uploadButton.toolTipText == PcCrashPromptDialog.UPLOAD_DISABLED_TOOLTIP &&
+                !uploadButton.toolTipText.isNullOrBlank(),
+        )
+        PcCrashPromptDialog.configureUploadButton(uploadButton, customConfig)
+        check(
+            "crash upload gate: Upload button is enabled without disabled tooltip when custom endpoint is set",
+            uploadButton.isEnabled && uploadButton.toolTipText == null,
+        )
     }
 
     /**
@@ -26633,6 +27701,274 @@ object SelfTest {
         )
         check("prim cache benchmark: 10 two-pass frames of 1,000 prims build each shape once with zero leaked entries",
             benchBuilds == benchCount && benchAllocated > 0 && leakedEntries == 0)
+    }
+
+    /**
+     * Unified teleport navigation checks: history cursor navigation,
+     * favorites serialization + atomic persistence, corrupt-file recovery
+     * without deletion, SLurl dispatch, epoch-guarded retry/cancel/dismiss,
+     * waypoint enablement, and directory/pick destination resolution.
+     */
+    private fun runTeleportNavigationChecks() {
+        // 1. History cursor navigation & bounded capacity.
+        val hist = TeleportHistory(maxEntries = 3)
+        check("tpnav: empty history cannot go back or forward",
+            !hist.canGoBack && !hist.canGoForward && hist.current == null && hist.cursor == -1)
+
+        check("tpnav: blank region arrival is ignored",
+            !hist.recordArrival(TeleportLocation("   ")) && hist.entries.isEmpty())
+
+        check("tpnav: first region arrival appends and sets cursor to 0",
+            hist.recordArrival(TeleportLocation("Da Boom", 128, 128, 30, timestampMs = 100L)) &&
+                hist.cursor == 0 && !hist.canGoBack && !hist.canGoForward)
+
+        check("tpnav: same-region position tick does not duplicate history entry",
+            !hist.recordArrival(TeleportLocation("da boom", 140, 150, 32, timestampMs = 110L)) &&
+                hist.entries.size == 1)
+
+        hist.recordArrival(TeleportLocation("Ahern", 64, 64, 25, timestampMs = 200L))
+        hist.recordArrival(TeleportLocation("Morris", 200, 100, 40, timestampMs = 300L))
+        check("tpnav: three arrivals enable Back and disable Forward",
+            hist.entries.size == 3 && hist.cursor == 2 && hist.canGoBack && !hist.canGoForward &&
+                hist.recentEntries().map { it.region } == listOf("Morris", "Ahern", "Da Boom"))
+
+        val back1 = hist.stepBack()
+        check("tpnav: stepBack moves cursor to Ahern and enables both Back and Forward",
+            back1?.region == "Ahern" && hist.cursor == 1 && hist.canGoBack && hist.canGoForward)
+
+        // Arrival in Ahern matching current cursor must preserve forward stack (Morris).
+        check("tpnav: arrival matching active cursor preserves forward history",
+            !hist.recordArrival(TeleportLocation("Ahern", 65, 65, 25, timestampMs = 350L)) &&
+                hist.canGoForward && hist.entries.size == 3)
+
+        val fwd1 = hist.stepForward()
+        check("tpnav: stepForward returns to Morris and disables Forward",
+            fwd1?.region == "Morris" && hist.cursor == 2 && !hist.canGoForward)
+
+        // Back to Ahern, then branch to a new region -> truncates Morris.
+        hist.stepBack()
+        hist.recordArrival(TeleportLocation("Sandbox Cordova", 128, 128, 24, timestampMs = 400L))
+        check("tpnav: new region arrival after Back truncates forward entries",
+            hist.entries.map { it.region } == listOf("Da Boom", "Ahern", "Sandbox Cordova") &&
+                hist.cursor == 2 && !hist.canGoForward)
+
+        // Exceeding maxEntries (3) drops oldest entry from front.
+        hist.recordArrival(TeleportLocation("Help Island", 10, 20, 30, timestampMs = 500L))
+        check("tpnav: bounded capacity drops oldest entry",
+            hist.entries.map { it.region } == listOf("Ahern", "Sandbox Cordova", "Help Island") &&
+                hist.cursor == 2)
+
+        // 2. Atomic per-account persistence & corrupt-file recovery.
+        val dir = kotlin.io.path.createTempDirectory("lp-tpnav").toFile()
+        try {
+            hist.stepBack() // cursor == 1 (Sandbox Cordova)
+            check("tpnav: history save writes atomically",
+                TeleportHistoryStore.save(hist, "agni", "Tester Resident", dir))
+            val reloadedHist = TeleportHistoryStore.load("agni", "Tester Resident", dir, maxEntries = 3)
+            check("tpnav: history round-trip preserves entries and cursor across restart",
+                reloadedHist.entries.map { it.region } == listOf("Ahern", "Sandbox Cordova", "Help Island") &&
+                    reloadedHist.cursor == 1 && reloadedHist.canGoBack && reloadedHist.canGoForward)
+
+            val favs = listOf(
+                TeleportLocation("Da Boom", 128, 128, 30, label = "Origin\tSquare", timestampMs = 1000L),
+                TeleportLocation("Ahern", 300, -5, 9000, label = "Welcome\\Area", timestampMs = 2000L),
+            )
+            check("tpnav: favorites save writes atomically",
+                TeleportFavoritesStore.save(favs, "agni", "Tester Resident", dir))
+            val reloadedFavs = TeleportFavoritesStore.load("agni", "Tester Resident", dir)
+            check("tpnav: favorites round-trip preserves clamped coords and escaped labels",
+                reloadedFavs.size == 2 &&
+                    reloadedFavs[0].region == "Da Boom" && reloadedFavs[0].label == "Origin\tSquare" &&
+                    reloadedFavs[1].region == "Ahern" && reloadedFavs[1].x == 255 &&
+                    reloadedFavs[1].y == 0 && reloadedFavs[1].z == 4095 &&
+                    reloadedFavs[1].label == "Welcome\\Area")
+
+            // Corrupt history file: fail safe to empty WITHOUT deleting file on disk.
+            val corruptHistFile = TeleportHistoryStore.historyFile("agni", "corrupt_user", dir)
+            corruptHistFile.writeText("# bad header\ncursor=99\n")
+            val corruptHistLoaded = TeleportHistoryStore.load("agni", "corrupt_user", dir)
+            check("tpnav: corrupt history file loads empty without deleting the file",
+                corruptHistLoaded.entries.isEmpty() && corruptHistLoaded.cursor == -1 && corruptHistFile.isFile)
+
+            // Out-of-bounds cursor in valid-header history file -> fail safe without deleting.
+            val badCursorFile = TeleportHistoryStore.historyFile("agni", "bad_cursor", dir)
+            badCursorFile.writeText(
+                "${TeleportHistoryStore.FILE_HEADER}\ncursor=5\nentry=128\t128\t30\t0\tAhern\t\n",
+            )
+            val badCursorLoaded = TeleportHistoryStore.load("agni", "bad_cursor", dir)
+            check("tpnav: out-of-range cursor history loads empty without deleting the file",
+                badCursorLoaded.entries.isEmpty() && badCursorFile.isFile)
+
+            // Corrupt favorites file: fail safe to empty list WITHOUT deleting file on disk.
+            val corruptFavFile = TeleportFavoritesStore.favoritesFile("agni", "corrupt_user", dir)
+            corruptFavFile.writeText("${TeleportFavoritesStore.FILE_HEADER}\nfavorite=not-a-number\t1\t2\t3\tAhern\t\n")
+            val corruptFavLoaded = TeleportFavoritesStore.load("agni", "corrupt_user", dir)
+            check("tpnav: corrupt favorites file loads empty list without deleting the file",
+                corruptFavLoaded.isEmpty() && corruptFavFile.isFile)
+
+            // 3. Coordinator SLurl dispatch, epoch-guarded Retry/Cancel/Dismiss, and Favorites.
+            var nowMs = 10_000L
+            var connected = true
+            var currentLoc: TeleportLocation? = TeleportLocation("Da Boom", 128, 128, 30)
+            val dispatched = mutableListOf<Triple<String, Triple<Float, Float, Float>, (Result<Unit>) -> Unit>>()
+            val homeDispatches = mutableListOf<(Result<Unit>) -> Unit>()
+            val coord = TeleportNavigationCoordinator(
+                isConnected = { connected },
+                currentLocationProvider = { currentLoc },
+                dispatchTeleport = { region, x, y, z, cb -> dispatched.add(Triple(region, Triple(x, y, z), cb)) },
+                dispatchTeleportHome = { cb -> homeDispatches.add(cb) },
+                onSaveHistory = { TeleportHistoryStore.save(it, "agni", "coord_user", dir) },
+                onSaveFavorites = { TeleportFavoritesStore.save(it, "agni", "coord_user", dir) },
+                clock = { nowMs },
+            )
+
+            // SLurl inputs: secondlife://, hop://, Region/x/y/z, plain region, invalid.
+            val slRes = coord.teleportToInput("secondlife://Da%20Boom/200/150/45")
+            check("tpnav: secondlife:// SLurl dispatches region and coordinates",
+                slRes is TeleportResolution.Target &&
+                    dispatched.last().first == "Da Boom" &&
+                    dispatched.last().second == Triple(200f, 150f, 45f))
+
+            val hopRes = coord.teleportToInput("hop://osgrid.org/Wright%20Plaza/999/-10/5000")
+            check("tpnav: hop:// SLurl clamps coordinates and dispatches",
+                hopRes is TeleportResolution.Target &&
+                    dispatched.last().first == "Wright Plaza" &&
+                    dispatched.last().second == Triple(255f, 0f, 4095f))
+
+            val pathRes = coord.teleportToInput("Ahern/64/32/28")
+            check("tpnav: Region/x/y/z path dispatches coordinates",
+                pathRes is TeleportResolution.Target &&
+                    dispatched.last().first == "Ahern" &&
+                    dispatched.last().second == Triple(64f, 32f, 28f))
+
+            val plainRes = coord.teleportToInput("Morris")
+            check("tpnav: plain region dispatches default 128/128/30 coordinates",
+                plainRes is TeleportResolution.Target &&
+                    dispatched.last().first == "Morris" &&
+                    dispatched.last().second == Triple(128f, 128f, 30f))
+
+            val badRes = coord.teleportToInput("https://example.com/not-a-slurl")
+            check("tpnav: invalid SLurl returns Unavailable and does not dispatch",
+                badRes is TeleportResolution.Unavailable && dispatched.size == 4)
+
+            // Epoch guard: stale failure from attempt #1 must NOT clobber current attempt #4.
+            val staleCallback = dispatched[0].third
+            val currentCallback = dispatched[3].third
+            staleCallback(Result.failure(RuntimeException("stale timeout")))
+            val viewAfterStale = coord.panelView(nowMs + 2000L)
+            check("tpnav: stale-attempt failure does not overwrite newer attempt",
+                viewAfterStale != null && viewAfterStale.phase == PcTeleportPhase.INITIATING &&
+                    viewAfterStale.cancelEnabled && !viewAfterStale.retryEnabled)
+
+            // Current attempt fails -> Retry enabled, Cancel disabled, Dismiss enabled.
+            currentCallback(Result.failure(RuntimeException("Region offline")))
+            val failedView = coord.panelView(nowMs + 3000L)
+            check("tpnav: current-attempt failure enables Retry and Dismiss and surfaces error",
+                failedView != null && failedView.phase == PcTeleportPhase.FAILED &&
+                    failedView.errorText == "Region offline" &&
+                    failedView.retryEnabled && failedView.dismissEnabled && !failedView.cancelEnabled)
+
+            // Retry launches a new attempt re-parsing Region/x/y/z.
+            coord.retry()
+            check("tpnav: Retry dispatches a fresh attempt for Morris (128,128,30)",
+                dispatched.size == 5 && dispatched.last().first == "Morris" &&
+                    coord.panelView(nowMs + 4000L)?.phase == PcTeleportPhase.INITIATING)
+
+            // Arrival completes the in-flight session and persists history.
+            coord.onRegionArrived("Morris", 128, 128, 30)
+            val completedView = coord.panelView(nowMs + 5000L)
+            check("tpnav: region arrival completes session and records history",
+                completedView != null && completedView.phase == PcTeleportPhase.COMPLETED &&
+                    completedView.dismissEnabled && coord.history.current?.region == "Morris")
+
+            // Dismiss clears terminal state.
+            coord.dismiss()
+            check("tpnav: Dismiss clears terminal teleport view", coord.panelView() == null)
+
+            // Cancel clears in-flight state locally.
+            coord.teleportHome()
+            check("tpnav: teleportHome starts in-flight session",
+                homeDispatches.size == 1 && coord.panelView()?.cancelEnabled == true)
+            coord.cancel()
+            check("tpnav: Cancel clears in-flight session locally", coord.panelView() == null)
+
+            // Disconnected retry fails synchronously without dispatching.
+            coord.teleportToInput("Ahern/10/20/30")
+            dispatched.last().third(Result.failure(RuntimeException("lookup failed")))
+            connected = false
+            val countBeforeRetry = dispatched.size
+            coord.retry()
+            check("tpnav: disconnected Retry fails synchronously without dispatching",
+                dispatched.size == countBeforeRetry &&
+                    coord.panelView()?.phase == PcTeleportPhase.FAILED &&
+                    coord.panelView()?.retryEnabled == false)
+            connected = true
+            coord.dismiss()
+
+            // Favorites add/dedup/remove + Set Home seam.
+            val addedFav = coord.addCurrentLocationToFavorites("My Spot")
+            check("tpnav: Add Current Location saves favorite and deduplicates",
+                addedFav != null && coord.favorites.size == 1 &&
+                    coord.addCurrentLocationToFavorites("Dup") == null &&
+                    !coord.canSetHome && !coord.setHome())
+            check("tpnav: removeFavorite removes entry and persists",
+                coord.removeFavorite(0) && coord.favorites.isEmpty())
+
+            // 4. Minimap waypoint enablement & dispatch.
+            val namedWp = Waypoint("Da Boom", regionHandle(1000, 1000), 200f, 150f, 28f, WaypointSource.MAP_TAP, 0L)
+            val unnamedWp = Waypoint("   ", regionHandle(1000, 1000), 200f, 150f, 28f, WaypointSource.MAP_TAP, 0L)
+            check("tpnav: minimapWaypointTeleportEnabled requires connected and non-blank regionName",
+                minimapWaypointTeleportEnabled(namedWp, connected = true) &&
+                    !minimapWaypointTeleportEnabled(namedWp, connected = false) &&
+                    !minimapWaypointTeleportEnabled(unnamedWp, connected = true) &&
+                    !minimapWaypointTeleportEnabled(null, connected = true))
+
+            val wpRes = coord.teleportToWaypoint(namedWp)
+            check("tpnav: teleportToWaypoint dispatches named waypoint coordinates",
+                wpRes is TeleportResolution.Target &&
+                    dispatched.last().first == "Da Boom" &&
+                    dispatched.last().second == Triple(200f, 150f, 28f))
+
+            // 5. Search PlaceHit/EventHit honest unavailable fallback & ProfilePickDetail resolution.
+            val placeHit = app.linkpoint.core.directory.PlaceHit(
+                Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"), "Sunset Parcel", true, false, 10f,
+            )
+            val eventHit = app.linkpoint.core.directory.EventHit(
+                Uuid.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb1"), "Live Music", 42, "11/30", 1_700_000_000, 0,
+            )
+            val placeRes = coord.teleportToPlace(placeHit)
+            val eventRes = coord.teleportToEvent(eventHit)
+            check("tpnav: PlaceHit and EventHit report honest Unavailable when grid omits coordinates",
+                placeRes is TeleportResolution.Unavailable && placeRes.reason.contains("coordinates") &&
+                    eventRes is TeleportResolution.Unavailable && eventRes.reason.contains("coordinates"))
+
+            val pickDetail = app.linkpoint.core.profile.ProfilePickDetail(
+                pickId = Uuid.fromString("cccccccc-cccc-cccc-cccc-ccccccccccc1"),
+                creatorId = Uuid.fromString("dddddddd-dddd-dddd-dddd-ddddddddddd1"),
+                topPick = false,
+                parcelId = Uuid.ZERO,
+                name = "Favorite Plaza",
+                desc = "Nice hangout",
+                snapshotId = Uuid.ZERO,
+                userName = "Owner",
+                originalName = "Favorite Plaza",
+                simName = "Ahern",
+                posGlobal = app.linkpoint.core.profile.Vec3d(256000.0 + 77.0, 256000.0 + 88.0, 33.0),
+                sortOrder = 0,
+                enabled = true,
+            )
+            val pickRes = coord.teleportToPick(pickDetail)
+            check("tpnav: ProfilePickDetail resolves simName and region-local coords and dispatches",
+                pickRes is TeleportResolution.Target &&
+                    dispatched.last().first == "Ahern" &&
+                    dispatched.last().second == Triple(77f, 88f, 33f))
+
+            val blankPick = pickDetail.copy(simName = "  ")
+            check("tpnav: ProfilePickDetail with blank simName returns Unavailable",
+                coord.teleportToPick(blankPick) is TeleportResolution.Unavailable)
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     /** Plain-text Swing dialog and label helpers: verify that untrusted remote
