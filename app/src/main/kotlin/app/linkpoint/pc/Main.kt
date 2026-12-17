@@ -27,6 +27,7 @@ import app.linkpoint.core.model.ViewerNotice
 import app.linkpoint.core.mute.MuteFlags
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.UrlConnectionHttp
+import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.tools.Ics
 import app.linkpoint.core.voice.VoiceController
 import app.linkpoint.core.voice.VoiceEngine
@@ -41,12 +42,15 @@ import java.awt.FlowLayout
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
+import java.awt.Point
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 import java.awt.event.ActionEvent
 import java.awt.event.HierarchyEvent
 import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
 import app.linkpoint.base.Uuid
 import app.linkpoint.base.systemLanguage
 import app.linkpoint.core.i18n.LanguagePreference
@@ -57,6 +61,7 @@ import javax.swing.text.StyleConstants
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
@@ -116,6 +121,28 @@ fun upsertLoginProfile(
 /** Remove the saved login profile with this exact name + gridKey. */
 fun removeLoginProfile(profiles: List<PcLoginProfile>, name: String, gridKey: String): List<PcLoginProfile> =
     profiles.filterNot { it.name == name && it.gridKey == gridKey }
+
+/**
+ * Wrap the Settings form in a top-aligned JPanel inside a JScrollPane so all
+ * sections remain reachable in both the 880x560 tabbed frame and the 480x360
+ * docked floating dialog.
+ */
+internal fun createSettingsTab(settingsForm: JComponent): JPanel {
+    val formWrapper = JPanel(BorderLayout()).apply {
+        add(settingsForm, BorderLayout.NORTH)
+    }
+    val scrollPane = JScrollPane(
+        formWrapper,
+        ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
+        ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED,
+    ).apply {
+        border = BorderFactory.createEmptyBorder()
+        verticalScrollBar.unitIncrement = 16
+    }
+    return JPanel(BorderLayout()).apply {
+        add(scrollPane, BorderLayout.CENTER)
+    }
+}
 
 /**
  * The Diagnostics surface's lines (modernization 2026-12-04, closes
@@ -202,15 +229,17 @@ private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 /**
  * Streaming cache (mirror cycle 75, C3): the asset cache manager is built
  * in [main] from `AppConfig` (total limit + bucket enables) BEFORE any
- * window opens, and [http] is then the caching wrapper around the raw
- * client — so the session, the 3D panel and the fetchers all read through
- * the cache from day one. `BugReports.install` runs before this on the
- * raw client on purpose: reports are POSTs (never cached) and must not
- * depend on the cache store existing. `http` is a `var`, not a `val`,
- * for exactly this one reassignment.
+ * window opens. The base [http] client stays uncached (`UrlConnectionHttp`)
+ * so `LoginClient`, `ViewerSession`, `MediaPlaybackSession`, capability
+ * fetchers, and `BugReports` never persist session-scoped capability
+ * payloads or authenticated responses to the shared `Cache/downloads/`
+ * store. [publicCachingHttp] wraps [http] with [PcCachingHttp] for
+ * explicitly public, unauthenticated callers (map tiles, playlists,
+ * public web images) only.
  */
 private lateinit var cacheManager: PcAssetCacheManager
-private var http: Http = UrlConnectionHttp()
+private val http: Http = UrlConnectionHttp()
+internal lateinit var publicCachingHttp: Http
 
 /**
  * Install a voice media engine on the core's voice controller, the
@@ -273,12 +302,12 @@ fun main(args: Array<String>) {
     PcUiFontScale.currentScale = startupA11y.textScale
     PcTheme.apply(startupConfig.paletteKey, startupConfig.layoutKey)
     // Streaming cache (mirror cycle 75, C3): build the manager from the
-    // stored prefs and wrap the HTTP client — every consumer below
-    // (session, 3D panel, fetchers) takes this wrapped client. Map tiles
-    // and playlist fetches cache from day one; the fetcher disk hooks
-    // wait on the base commonMain cache port (O-C75-BASE).
+    // stored prefs and expose an opt-in caching wrapper for explicitly
+    // public, unauthenticated callers (map tiles, playlists, public web
+    // images) only. Keep `http` uncached so login, session capabilities,
+    // media playback, and bug reports never write to Cache/downloads/.
     cacheManager = PcAssetCacheManager.fromConfig(startupConfig)
-    http = PcCachingHttp(UrlConnectionHttp(), cacheManager.downloads)
+    publicCachingHttp = PcCachingHttp(http, cacheManager.downloads)
     AppLog.info(startupLogLine())
     // Mirror cycle 74: `--slurl <url>` prefills the login form's start
     // location from an external SLurl — the bridge's half of Windows URI
@@ -470,20 +499,22 @@ class LoginWindow(
         // `selected` rule): typing a name re-derives which saved
         // profile (if any) the form now matches. The derivation only
         // moves the dropdown highlight; it never fills the form.
-        usernameField.document.addDocumentListener(object : javax.swing.event.DocumentListener {
-            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = syncProfileComboToForm()
-            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = syncProfileComboToForm()
-            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = syncProfileComboToForm()
-        })
+        usernameField.onDocumentChange { syncProfileComboToForm() }
         // Initial derivation: the form opens pre-filled from config,
         // so the dropdown shows the matching profile (if any) instead
         // of the neutral entry — the chip row's initial state.
         syncProfileComboToForm()
         saveProfileButton.addActionListener { saveProfileFromForm() }
         removeProfileButton.addActionListener { removeSelectedProfile() }
+        val loginLang = PcLocalization.resolveLanguage(
+            LanguagePreferenceStore.loadPreference(config.gridKey, config.username),
+        )
+        frame.title = PcLocalization.loginWindowTitle(loginLang)
+        saveProfileButton.text = PcLocalization.saveProfileLabel(loginLang)
+        removeProfileButton.text = PcLocalization.removeProfileLabel(loginLang)
         row(0, "Saved profile", profileRow)
-        row(1, "Avatar name", usernameField)
-        row(2, "Password", passwordField)
+        row(1, PcLocalization.avatarNameLabel(loginLang).removeSuffix(":"), usernameField)
+        row(2, PcLocalization.passwordLabel(loginLang).removeSuffix(":"), passwordField)
         // U-64: the LINKS row sits below PASSWORD, above the grid picker
         // (the official `links` panel's position: under the credentials,
         // over the login button). The buttons themselves carry the
@@ -1216,7 +1247,7 @@ class LoginWindow(
                     password = password,
                     start = start,
                     mfaToken = mfaToken,
-                    mfaHash = if (mfaToken.isEmpty()) storedMfaHash else "",
+                    mfaHash = if (mfaToken.isEmpty()) PcLoginMfa.normalizeMfaHash(storedMfaHash).orEmpty() else "",
                     deviceId = config.deviceId,
                     platformVersion = platformVersion(),
                     // Mirror cycle 110 (TPV): the wire half is base-blocked —
@@ -1240,8 +1271,14 @@ class LoginWindow(
                     // this grid may honestly assert read_critical once base
                     // exposes the field.
                     if (e.code == "critical_message") criticalMessageSeenGridKey = grid.key
-                    if (e.mfaRequired && attempts <= 3) {
-                        val token = promptForMfa(e.message)
+                    val rejectedMfa = PcLoginMfa.isRejectedMfaCode(e.code, e.reason, mfaToken)
+                    if ((e.mfaRequired || rejectedMfa) && attempts <= 3) {
+                        val promptMessage = if (rejectedMfa && mfaToken.isNotEmpty()) {
+                            "Multi-factor code was rejected. Enter a fresh code:\n${e.message}"
+                        } else {
+                            e.message
+                        }
+                        val token = promptForMfa(promptMessage)
                         if (token == null) {
                             SwingUtilities.invokeLater {
                                 setBusy(false, "Login cancelled.")
@@ -1288,9 +1325,10 @@ class LoginWindow(
         val answer = arrayOfNulls<String>(1)
         val latch = java.util.concurrent.CountDownLatch(1)
         SwingUtilities.invokeLater {
-            answer[0] = SwingSafeText.showPlainInputDialog(
+            val raw = SwingSafeText.showPlainInputDialog(
                 frame, message, "Multi-factor authentication", JOptionPane.PLAIN_MESSAGE,
-            )?.trim()?.ifEmpty { null }
+            )
+            answer[0] = raw?.let { PcLoginMfa.sanitizeMfaToken(it).ifEmpty { null } }
             latch.countDown()
         }
         latch.await()
@@ -1307,7 +1345,7 @@ class LoginWindow(
             startLocation = lastStart,
             textMode = textModeBox.isSelected,
         )
-        result.mfaHash?.trim()?.takeIf { it.isNotEmpty() }?.let { token ->
+        PcLoginMfa.normalizeMfaHash(result.mfaHash)?.let { token ->
             if (!PcMfaTokenStore.saveToken(grid.key, grid.loginUrl, username, token)) {
                 AppLog.info("mfa token store: failed to persist scoped MFA bypass token (grid=${grid.key})")
             }
@@ -1366,6 +1404,10 @@ class SessionWindow(
 ) {
     private val frame = JFrame("Linkpoint — ${loginResult.fullName}")
     private val session = ViewerSession(http, appScope)
+    // Per-session coroutine scope for this window's flow collectors and
+    // periodic loops; cancelled on logout / window close while appScope
+    // remains active for ViewerSession.logout() and subsequent logins.
+    private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     // Object-media playback (design §6, Phase 5, mirror cycle 67): the
     // bridge's impl registry + frame queue over the cycle-63 tracker.
     // The auto-play prefs are the viewer's ParcelMediaAutoPlayEnable /
@@ -1552,6 +1594,9 @@ class SessionWindow(
     private val nearbyFriendButton = JButton("Friend request")
     private val nearbyTeleportButton = JButton("Offer teleport")
     private val nearbyPayButton = JButton("Pay L$…")
+    private var nearbyRangeInitialized = false
+    private var nearbyInChatRange: Map<Uuid, String> = emptyMap()
+    private var lastNearbyRegionHandle: Long? = null
 
     // Offers tab.
     private val offersModel = DefaultListModel<PendingOffer>()
@@ -2219,10 +2264,34 @@ class SessionWindow(
                 list: JList<*>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean,
             ): java.awt.Component {
                 val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
-                (value as? NearbyAvatar)?.let { text = nearbyLine(it) }
+                (value as? NearbyAvatar)?.let { text = nearbyLine(it, selfRegionPosition()?.third) }
                 return c
             }
         }
+        val nearbyPopupListener = object : MouseAdapter() {
+            override fun mousePressed(e: MouseEvent) {
+                if (e.isPopupTrigger) showNearbyContextMenu(e.point)
+            }
+
+            override fun mouseReleased(e: MouseEvent) {
+                if (e.isPopupTrigger) showNearbyContextMenu(e.point)
+            }
+        }
+        nearbyList.addMouseListener(nearbyPopupListener)
+        nearbyList.inputMap.put(
+            KeyStroke.getKeyStroke(KeyEvent.VK_CONTEXT_MENU, 0), "nearby-context-menu",
+        )
+        nearbyList.inputMap.put(
+            KeyStroke.getKeyStroke(KeyEvent.VK_F10, KeyEvent.SHIFT_DOWN_MASK), "nearby-context-menu",
+        )
+        nearbyList.actionMap.put("nearby-context-menu", object : AbstractAction() {
+            override fun actionPerformed(e: java.awt.event.ActionEvent) {
+                val idx = nearbyList.selectedIndex
+                if (idx < 0) return
+                val bounds = nearbyList.getCellBounds(idx, idx) ?: return
+                showNearbyContextMenu(Point(bounds.x + 8, bounds.y + bounds.height / 2))
+            }
+        })
         val nearbyActions = JPanel(FlowLayout(FlowLayout.LEFT))
         nearbyActions.add(nearbyImButton)
         nearbyActions.add(nearbyFriendButton)
@@ -3423,7 +3492,10 @@ class SessionWindow(
         fun applyAppearanceFromUi() {
             val pal = PcPalettes.ALL.getOrNull(paletteCombo.selectedIndex) ?: PcPalettes.ALL.first()
             val lay = PcLayoutPacks.ALL.getOrNull(layoutCombo.selectedIndex) ?: PcLayoutPacks.DEFAULT
-            AppConfig.load().copy(paletteKey = pal.key, layoutKey = lay.key).save()
+            val updatedConfig = AppConfig.load().copy(paletteKey = pal.key, layoutKey = lay.key)
+            updatedConfig.save()
+            // Reset movement pad to NEUTRAL on every appearance change (cycle-346 §10.5 rule).
+            view3d?.resetMovementPad()
             // O5: geometry first, theme second (D-O5-10) — the docked
             // window switches packs (load-or-default + transition)
             // before the theme half runs, so a theme failure never
@@ -3436,6 +3508,7 @@ class SessionWindow(
                 dockedLayoutSaver?.flush()
                 docked.switchPack(lay.key, pal.key)
             }
+            docked?.setCrtEffectsEnabled(updatedConfig.crtEffectsEnabled)
             PcTheme.apply(pal.key, lay.key)
             PcTheme.applyTo(frame)
             packSubtitleLabel.text = lay.subtitle
@@ -3454,13 +3527,36 @@ class SessionWindow(
         }
         paletteCombo.addActionListener { applyAppearanceFromUi() }
         layoutCombo.addActionListener { applyAppearanceFromUi() }
+        val openAppearanceStudioButton = JButton(PcTheme.headerText("Appearance Studio…"))
+        openAppearanceStudioButton.addActionListener {
+            showAppearanceDialog(
+                owner = frame,
+                config = AppConfig.load(),
+                onMovementPadReset = { view3d?.resetMovementPad() },
+            ) { updated ->
+                val pIdx = PcPalettes.ALL.indexOfFirst { it.key == updated.paletteKey }.coerceAtLeast(0)
+                val lIdx = PcLayoutPacks.ALL.indexOfFirst { it.key == updated.layoutKey }.coerceAtLeast(0)
+                if (paletteCombo.selectedIndex != pIdx) paletteCombo.selectedIndex = pIdx
+                if (layoutCombo.selectedIndex != lIdx) layoutCombo.selectedIndex = lIdx
+                dockedWindow?.let { d ->
+                    if (updated.layoutKey != d.state.packKey) {
+                        dockedLayoutSaver?.flush()
+                        d.switchPack(updated.layoutKey, updated.paletteKey)
+                    }
+                    d.setCrtEffectsEnabled(updated.crtEffectsEnabled)
+                }
+                PcTheme.apply(updated.paletteKey, updated.layoutKey)
+                PcTheme.applyTo(frame)
+            }
+        }
         srow(139, JLabel(PcTheme.headerText("Appearance — theme & layout")))
         srow(140, JLabel("Colour pack"))
         srow(141, paletteCombo)
         srow(142, JLabel("Layout pack"))
         srow(143, layoutCombo)
-        srow(144, appearanceNote)
-        srow(145, packSubtitleLabel)
+        srow(144, openAppearanceStudioButton)
+        srow(145, appearanceNote)
+        srow(146, packSubtitleLabel)
 
         // ---- Settings tab: disk cache (mirror cycle 75, C3) ---------------------
         // The eighteenth Settings tab section — the bridge's disk cache
@@ -3476,7 +3572,7 @@ class SessionWindow(
         // live here. The WinUI 3 Settings · 4030 Cache section
         // translates this section at M3.
         val cacheSection = PcCacheSettingsSection(cacheManager, scope = appScope) { msg -> statusLabel.text = msg }
-        val graphicsFirstRow = cacheSection.addRows(::srow, 146)
+        val graphicsFirstRow = cacheSection.addRows(::srow, 147)
 
         // ---- Settings tab: graphics / render settings (design §6, mirror cycle 116) ---------------------
         // The nineteenth Settings tab section — the trunk's
@@ -3620,15 +3716,8 @@ class SessionWindow(
         srow(grow++, JLabel("Touch Joystick shows the on-screen pad in the 3D view's toolbar — drag it with the mouse to walk, run (push to the outer ring), and turn or strafe. D-Pad is the default; the bridge has no on-screen D-pad UI yet (the WinUI 3 shell owns it), so D-Pad keeps today's keyboard/camera behaviour. Applies at once and is saved for this account."))
         movementApplyButton.addActionListener { applyMovementSettingsFromUi() }
 
-        val settingsTab = JPanel(BorderLayout())
-        settingsTab.add(settingsForm, BorderLayout.NORTH)
-        val settingsScroll = JScrollPane(settingsTab).apply {
-            border = BorderFactory.createEmptyBorder()
-            verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
-            horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED
-            verticalScrollBar.unitIncrement = 16
-        }
-        tabs.addTab("Settings", settingsScroll)
+        val settingsTab = createSettingsTab(settingsForm)
+        tabs.addTab("Settings", settingsTab)
 
         // ---- Automation tab: the /lua console (U-59) --------------------------------
         // The bridge app's console home. The WinUI 3 shell has no console
@@ -3969,6 +4058,7 @@ class SessionWindow(
                 // shows (M5.1), not the adapter's generic placeholder.
                 "world_3d" to { panel3d ?: JLabel("The 3D view could not start on this machine — see linkpoint-pc.log next to the app. Everything else works.") },
                 "chat" to { localTab },
+                "chat_logs" to { chatLogs },
                 "friends" to { friendsTab },
                 "radar" to { nearbyTab },
                 "map" to { minimap },
@@ -3995,7 +4085,7 @@ class SessionWindow(
                 "photo_tools" to { photoTools },
                 "material_editor" to { materialEditor },
                 "asset_upload" to { assetUpload },
-                "settings" to { settingsScroll },
+                "settings" to { settingsTab },
                 "automation" to { macroConsole },
                 "text_mode" to { textMode },
                 "camera" to { cameraPanel },
@@ -4016,7 +4106,8 @@ class SessionWindow(
             }
             val titles = mapOf(
                 "world_3d" to "3D view", "chat" to "Local chat",
-                "chat.im" to "Messages", "friends" to "Friends",
+                "chat.im" to "Messages", "chat_logs" to "Chat Logs",
+                "friends" to "Friends",
                 "radar" to "Nearby", "map" to "Map", "offers" to "Offers",
                 "groups" to "Groups", "transactions" to "Transactions",
                 "mute_list" to "Mute", "inventory" to "Inventory",
@@ -4053,7 +4144,7 @@ class SessionWindow(
                 titles = titles,
                 onStateChange = { layoutSaver.schedule(it) },
                 onRaiseGroups = { dockedWindow?.raisePanel("groups") },
-            )
+            ).also { it.setCrtEffectsEnabled(AppConfig.load().crtEffectsEnabled) }
         }
 
         // ---- Frame -----------------------------------------------------------------
@@ -4061,7 +4152,16 @@ class SessionWindow(
         headerButtons.add(refreshBalanceButton)
         headerButtons.add(paymentsButton)
         headerButtons.add(checkUpdatesButton)
+        val retryUpdateButton = PcAccessibleControls.accessibleActionButton(
+            text = "Retry update",
+            accessibleDescription = "Retry checking for updates when the previous check failed",
+        ) {
+            if (updateController.state is PcUpdateState.Failed) updateController.retry(frame)
+        }
+        retryUpdateButton.isVisible = updateController.state is PcUpdateState.Failed
+        retryUpdateButton.isEnabled = updateController.state is PcUpdateState.Failed
         headerButtons.add(updateStatusLabel)
+        headerButtons.add(retryUpdateButton)
         headerButtons.add(sendBugReportButton)
         headerButtons.add(diagnosticsButton)
         // U-66 Director (mirror cycle 33): the DIRECTOR button in the
@@ -4102,18 +4202,20 @@ class SessionWindow(
         header.add(headerLabel, BorderLayout.WEST)
         header.add(headerButtons, BorderLayout.EAST)
         // Self-update (mirror cycle 76, C4 — spec §5.4): wire the
-        // inline status line to the controller. Clicking it retries
-        // when the last check failed; the Check for Updates button
-        // beside it is the manual check.
+        // inline status line to the controller with a polite live region
+        // and a focusable Retry update button when a check fails.
+        val updateStatusLiveRegion = PcLiveRegion(updateStatusLabel)
         updateStatusLabel.text = pcUpdateStatusText(updateController.state)
-        updateStatusLabel.toolTipText = "Update status — click to retry when a check fails"
-        updateStatusLabel.addMouseListener(object : java.awt.event.MouseAdapter() {
-            override fun mouseClicked(e: java.awt.event.MouseEvent) {
-                if (updateController.state is PcUpdateState.Failed) updateController.retry(frame)
-            }
-        })
+        updateStatusLabel.toolTipText = "Update status"
         updateController.statusListener = { state ->
-            updateStatusLabel.text = pcUpdateStatusText(state)
+            val statusText = pcUpdateStatusText(state)
+            updateStatusLabel.text = statusText
+            val failed = state is PcUpdateState.Failed
+            retryUpdateButton.isVisible = failed
+            retryUpdateButton.isEnabled = failed
+            if (statusText.isNotBlank()) {
+                updateStatusLiveRegion.announce(statusText, assertive = false)
+            }
         }
         val soundStrip = JPanel(FlowLayout(FlowLayout.LEFT))
         soundStrip.add(soundEnabledBox)
@@ -4138,23 +4240,7 @@ class SessionWindow(
         frame.defaultCloseOperation = JFrame.DO_NOTHING_ON_CLOSE
         frame.addWindowListener(object : java.awt.event.WindowAdapter() {
             override fun windowClosing(e: java.awt.event.WindowEvent) {
-                minimapTimer?.stop()
-                gameControlBridge?.stop()
-                // O2: floating dialogs die with the frame.
-                dockedWindow?.disposeFloatingDialogs()
-                dockedLayoutSaver?.flushAndShutdown()
-                view3d?.stop()
-                inventoryPanel?.stop()
-                searchPanel?.stop()
-                profilePanel?.stop()
-                areaSearchPanel?.stop()
-                stopAudio()
-                // U-54: save the history archives before logout (see
-                // the logout button — same reason, same order).
-                runCatching {
-                    val account = AppConfig.load()
-                    ChatHistoryArchiveStore.saveAll(session, loginResult.fullName, account.gridKey, account.username)
-                }
+                teardownSession()
                 appScope.launch {
                     runCatching { session.logout() }
                     SwingUtilities.invokeLater { kotlin.system.exitProcess(0) }
@@ -4711,22 +4797,17 @@ class SessionWindow(
         // when the field empties or the message goes out. Fire-and-forget
         // in the core; guarded here so a not-yet-connected session cannot
         // throw on the EDT.
-        imField.document.addDocumentListener(object : javax.swing.event.DocumentListener {
-            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = typingChanged()
-            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = typingChanged()
-            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = typingChanged()
-            private fun typingChanged() {
-                val partner = selectedPartner ?: return
-                val hasText = imField.text.isNotEmpty()
-                if (hasText && !typingSignalled) {
-                    typingSignalled = true
-                    runCatching { session.sendTyping(partner, true) }
-                } else if (!hasText && typingSignalled) {
-                    typingSignalled = false
-                    runCatching { session.sendTyping(partner, false) }
-                }
+        imField.onDocumentChange {
+            val partner = selectedPartner ?: return@onDocumentChange
+            val hasText = imField.text.isNotEmpty()
+            if (hasText && !typingSignalled) {
+                typingSignalled = true
+                runCatching { session.sendTyping(partner, true) }
+            } else if (!hasText && typingSignalled) {
+                typingSignalled = false
+                runCatching { session.sendTyping(partner, false) }
             }
-        })
+        }
         soundEnabledBox.addActionListener {
             val on = soundEnabledBox.isSelected
             soundScene?.enabled = on
@@ -4750,18 +4831,17 @@ class SessionWindow(
     }
 
     /**
-     * Log out to the login form (mirror cycle 343: the alt switcher
-     * passes the profile to preselect there — the user still types
-     * the password, the bridge stores none).
+     * Shared session teardown called by both [logoutToLogin] and
+     * `windowClosing`. Saves durable chat history archives before host
+     * teardown and `session.logout()`, cancels [sessionScope] (leaving
+     * process-global [appScope] active), closes background host executors,
+     * detaches the update status listener, and disposes detached IM frames.
      */
-    private fun logoutToLogin(preselect: PcLoginProfile? = null) {
-        logoutButton.isEnabled = false
-        sayButton.isEnabled = false
-        chatRangeCombo.isEnabled = false
-        statusLabel.text = "Logging out…"
+    private fun teardownSession() {
         minimapTimer?.stop()
         gameControlBridge?.stop()
-        // O2: floating dialogs die with the frame.
+        // O2: floating dialogs die with the frame; flush any pending
+        // debounced layout save before tearing down the session window.
         dockedWindow?.disposeFloatingDialogs()
         dockedLayoutSaver?.flushAndShutdown()
         view3d?.stop()
@@ -4773,17 +4853,47 @@ class SessionWindow(
         // U-67 (T17): the session flag is cleared with the session.
         // The store key persists — the next login re-pushes it.
         recordingConsentSession.clear()
-        // U-54: the history archives save BEFORE logout — the
-        // store is cleared by teardown, and the archives are the
-        // durable half. Synchronous: the window-close path exits
-        // the process after logout returns, so a collector save
-        // could race it. A dropped connection (no logout) loses
-        // the in-memory rows — the archive is a cache, the service
-        // re-serves them on the next pass.
+        // U-54: the history archives save BEFORE logout and BEFORE host
+        // teardown — the store is cleared by teardown, and the archives
+        // are the durable half. Synchronous: the window-close path exits
+        // the process after logout returns, so a collector save could
+        // race it. A dropped connection (no logout) loses the in-memory
+        // rows — the archive is a cache, the service re-serves them on
+        // the next pass.
         runCatching {
             val account = AppConfig.load()
             ChatHistoryArchiveStore.saveAll(session, loginResult.fullName, account.gridKey, account.username)
         }
+        sessionScope.cancel()
+        runCatching { pcChatLogHost?.close() }
+        runCatching { pcPresenceHost?.close() }
+        updateController.statusListener = null
+        val disposeDetached = {
+            // Defensive copy because each frame's windowClosed listener mutates tornOffFrames.
+            val detachedFrames = tornOffFrames.values.toList()
+            detachedFrames.forEach { runCatching { it.dispose() } }
+            tornOffFrames.clear()
+            tornOffPanes.clear()
+            tornOffPartners = emptySet()
+        }
+        if (SwingUtilities.isEventDispatchThread()) {
+            disposeDetached()
+        } else {
+            SwingUtilities.invokeLater(disposeDetached)
+        }
+    }
+
+    /**
+     * Log out to the login form (mirror cycle 343: the alt switcher
+     * passes the profile to preselect there — the user still types
+     * the password, the bridge stores none).
+     */
+    private fun logoutToLogin(preselect: PcLoginProfile? = null) {
+        logoutButton.isEnabled = false
+        sayButton.isEnabled = false
+        chatRangeCombo.isEnabled = false
+        statusLabel.text = "Logging out…"
+        teardownSession()
         appScope.launch {
             runCatching { session.logout() }
             SwingUtilities.invokeLater {
@@ -4981,16 +5091,16 @@ class SessionWindow(
                 }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.soundEvents.collect { e -> soundScene?.onEvent(e) }
         }
-        appScope.launch {
+        sessionScope.launch {
             while (true) {
                 runCatching { tickSound() }
                 kotlinx.coroutines.delay(120)
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.state.collect { state ->
                 SwingUtilities.invokeLater {
                     statusLabel.text = when (state) {
@@ -5016,7 +5126,7 @@ class SessionWindow(
                 }
             }
         }
-        appScope.launch { session.region.collect { region ->
+        sessionScope.launch { session.region.collect { region ->
             // Object-media playback (design §6, Phase 5, mirror cycle 67):
             // region change clears the tracked media state, the impls and
             // the queued frames — the trunk's `ViewerSession` rule (clear
@@ -5026,10 +5136,18 @@ class SessionWindow(
             mediaTracker.clearOnRegionChange()
             mediaPlayback.clear()
             BugReports.setContext("region", region?.name ?: "")
-            SwingUtilities.invokeLater { updateHeader(); minimapPanel?.updateRegion(region) }
+            SwingUtilities.invokeLater {
+                if (region?.handle != lastNearbyRegionHandle) {
+                    nearbyRangeInitialized = false
+                    nearbyInChatRange = emptyMap()
+                    lastNearbyRegionHandle = region?.handle
+                }
+                updateHeader()
+                minimapPanel?.updateRegion(region)
+            }
         } }
-        appScope.launch { session.balance.collect { SwingUtilities.invokeLater { updateHeader() } } }
-        appScope.launch {
+        sessionScope.launch { session.balance.collect { SwingUtilities.invokeLater { updateHeader() } } }
+        sessionScope.launch {
             session.chat.collect { entries ->
                 SwingUtilities.invokeLater {
                     appendFreshLocalEntries(entries)
@@ -5061,7 +5179,7 @@ class SessionWindow(
                 }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.conversationStore.conversations.collect {
                 SwingUtilities.invokeLater {
                     conversationList.repaint()
@@ -5069,17 +5187,17 @@ class SessionWindow(
                 }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.transactionHistory.entries.collect { entries ->
                 SwingUtilities.invokeLater { rebuildTransactions(entries) }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.muteStore.entries.collect { entries ->
                 SwingUtilities.invokeLater { rebuildMute(entries) }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.friends.collect { friends ->
                 SwingUtilities.invokeLater {
                     rebuildFriends(friends)
@@ -5088,7 +5206,7 @@ class SessionWindow(
                 }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.nearby.collect { nearby ->
                 SwingUtilities.invokeLater {
                     rebuildNearby(nearby)
@@ -5097,12 +5215,12 @@ class SessionWindow(
                 }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.offers.collect { offers ->
                 SwingUtilities.invokeLater { rebuildOffers(offers) }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.groups.collect { groups ->
                 SwingUtilities.invokeLater {
                     val selectedId = groupsList.selectedValue?.id
@@ -5127,21 +5245,21 @@ class SessionWindow(
         }
         // Group notices (U-14, C2): the list reply and the full-notice
         // store both re-render the Notices view for the selected group.
-        appScope.launch {
+        sessionScope.launch {
             session.groupStore.noticeLists.collect { SwingUtilities.invokeLater { renderNotices() } }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.groupStore.notices.collect { SwingUtilities.invokeLater { renderNotices() } }
         }
         // Mirror cycle 82 (PR #5): chat-session invitations re-render the
         // strip and the conversation rows (an invite's group may be
         // unknown to the membership list).
-        appScope.launch {
+        sessionScope.launch {
             session.groupStore.invites.collect {
                 SwingUtilities.invokeLater { updateInvitesStrip(); rebuildGroupRows() }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.notices.collect { notice ->
                 // U-55: a completed teleport pulses the gamepad rumble.
                 if (notice is ViewerNotice.Teleport) gameControlBridge?.rumbleTeleport()
@@ -5159,12 +5277,12 @@ class SessionWindow(
         // U-58: the animesh line on the Nearby tab follows the store and
         // the control-avatar cost map. Either flow changing recomputes
         // the line from both current values.
-        appScope.launch {
+        sessionScope.launch {
             session.animesh.objects.collect {
                 SwingUtilities.invokeLater { updateAnimeshLine() }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.controlAvatarComplexity.collect {
                 SwingUtilities.invokeLater { updateAnimeshLine() }
             }
@@ -5173,17 +5291,17 @@ class SessionWindow(
         // render settings, and the region report. Either flow changing
         // recomputes the line from all current values (the nearby list
         // itself refreshes it via rebuildNearby).
-        appScope.launch {
+        sessionScope.launch {
             session.avatarComplexity.collect {
                 SwingUtilities.invokeLater { updateRenderWarningLine() }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.renderSettings.collect {
                 SwingUtilities.invokeLater { updateRenderWarningLine() }
             }
         }
-        appScope.launch {
+        sessionScope.launch {
             session.renderInfoRegion.collect {
                 SwingUtilities.invokeLater { updateRenderWarningLine() }
             }
@@ -5568,18 +5686,109 @@ class SessionWindow(
 
     private fun rebuildNearby(nearby: List<NearbyAvatar>) {
         val selectedId = nearbyList.selectedValue?.id
+        val selfPos = selfRegionPosition()
+        val sorted = sortNearbyAvatars(nearby, selfPos)
         nearbyModel.clear()
-        nearby.forEach { nearbyModel.addElement(it) }
+        sorted.forEach { nearbyModel.addElement(it) }
         if (selectedId != null) {
             val idx = (0 until nearbyModel.size()).firstOrNull { nearbyModel.getElementAt(it).id == selectedId }
             if (idx != null) nearbyList.selectedIndex = idx
         }
+        val regionHandle = session.region.value?.handle
+        if (regionHandle == null) {
+            nearbyRangeInitialized = false
+            nearbyInChatRange = emptyMap()
+            lastNearbyRegionHandle = null
+        } else {
+            if (regionHandle != lastNearbyRegionHandle) {
+                nearbyRangeInitialized = false
+                nearbyInChatRange = emptyMap()
+                lastNearbyRegionHandle = regionHandle
+            }
+            val diff = diffChatRangeAvatars(nearbyInChatRange, sorted, selfPos, session.selfId)
+            if (!nearbyRangeInitialized) {
+                nearbyRangeInitialized = true
+                nearbyInChatRange = diff.currentInRange
+            } else {
+                nearbyInChatRange = diff.currentInRange
+                val rangeMetres = PcRadarScreen.SAY_RANGE_METERS.toInt()
+                for (change in diff.entered) {
+                    appendLocalLine("* ${change.displayName} entered chat range ($rangeMetres m).", systemAttrs())
+                }
+                for (change in diff.left) {
+                    appendLocalLine("* ${change.displayName} left chat range ($rangeMetres m).", systemAttrs())
+                }
+            }
+        }
         // Mirror cycle 81 (PR #7): the radar summary refreshes with
         // every nearby snapshot, from the same session region position
         // MinimapPanel.selfPosition() uses — never an invented position.
-        nearbySummaryLabel.text = summarizeNearby(nearby, selfRegionPosition())
+        nearbySummaryLabel.text = summarizeNearby(sorted, selfPos)
         updateRecordingConsentPill()
         updateRenderWarningLine()
+    }
+
+    private fun showNearbyContextMenu(point: Point) {
+        val idx = nearbyList.locationToIndex(point)
+        if (idx < 0) return
+        val bounds = nearbyList.getCellBounds(idx, idx)
+        if (bounds != null && !bounds.contains(point)) return
+        nearbyList.selectedIndex = idx
+        val avatar = nearbyModel.getElementAt(idx)
+        val displayName = avatar.name?.takeIf { it.isNotBlank() } ?: avatar.id.toString()
+        val menu = JPopupMenu()
+        menu.add(JMenuItem(displayName).apply { isEnabled = false })
+        menu.addSeparator()
+        menu.add(JMenuItem("Cam").apply {
+            addActionListener {
+                val v3d = view3d
+                if (v3d == null) {
+                    statusLabel.text = "3D view is not open — cannot focus camera on $displayName."
+                } else {
+                    val worldPos = session.scene.findByFullId(avatar.id)
+                        ?.let { session.scene.worldTransform(it)?.first }
+                    v3d.camera.target = worldPos
+                        ?: Vec3(avatar.x.toFloat(), avatar.y.toFloat(), avatar.z.toFloat())
+                    statusLabel.text = "Camera focused on $displayName."
+                }
+            }
+        })
+        menu.add(JMenuItem("Profile").apply {
+            addActionListener {
+                profilePanel?.showProfile(avatar.id)
+                if (dockedWindow != null) dockedWindow?.raisePanel("profile")
+                else if (profileTabIndex >= 0) tabs.selectedIndex = profileTabIndex
+            }
+        })
+        val existingMute = session.muteStore.entries.value.firstOrNull { it.id == avatar.id }
+        if (existingMute != null) {
+            menu.add(JMenuItem("Unmute").apply {
+                addActionListener {
+                    runSessionAction("Unmuted ${existingMute.name}") {
+                        session.removeMute(existingMute.id, existingMute.name)
+                    }
+                }
+            })
+        } else {
+            menu.add(JMenuItem("Mute").apply {
+                addActionListener {
+                    runSessionAction("Muted $displayName") {
+                        session.addMute(app.linkpoint.core.mute.MuteType.RESIDENT, avatar.id, displayName)
+                    }
+                }
+            })
+        }
+        menu.addSeparator()
+        menu.add(JMenuItem("Offer TP").apply {
+            addActionListener { offerTeleportTo(avatar.id) }
+        })
+        menu.add(JMenuItem("Request TP").apply {
+            addActionListener {
+                openConversation(avatar.id)
+                statusLabel.text = "Opened IM with $displayName to request a teleport (direct teleport requests are not supported by core)."
+            }
+        })
+        menu.show(nearbyList, point.x, point.y)
     }
 
     /** The live self position in region metres, or null while disconnected (PR #7 radar summary source). */
@@ -6435,7 +6644,8 @@ class SessionWindow(
         languagePurgeLabel.isVisible = session.languagePreference.value.purgeCacheOnNextStartup
         val resolved = LanguageResolver.resolve(code, systemLanguage())
         statusLabel.text = "Interface language saved for this account — ${LanguageResolver.nativeName(resolved)} " +
-            "($resolved). ${languageStatusGridLine(session.selfId != null)} this bridge window stays in English."
+            "($resolved). ${languageStatusGridLine(session.selfId != null)} " +
+            PcLocalization.activeLanguageSummary(resolved)
     }
 
     /**

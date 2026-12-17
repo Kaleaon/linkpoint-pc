@@ -95,6 +95,66 @@ const val WAYPOINT_UNKNOWN_HANDLE: Long = -1L
 /** The OpenSim vector background water colour (spec §3, MapTiles.WATER_COLOR). */
 val MINIMAP_WATER_COLOR: Color = Color(0x1B, 0x3A, 0x5C)
 
+/** Resolved contrast-checked overlay colors for [MinimapPanel] / `MinimapCanvas`. */
+data class MinimapOverlayPalette(
+    val rangeRingStroke: Color,
+    val rangeRingLabel: Color,
+    val fovWedgeFill: Color,
+    val fovWedgeBorder: Color,
+    val otherAvatarHalo: Color,
+    val waypointFlagOutline: Color,
+)
+
+/**
+ * Resolves minimap overlay colors through [PcOverlayContrast] so range-ring labels
+ * hold >= 4.5:1 text contrast and range rings, FOV wedge fill/border, other-avatar
+ * halos, and waypoint flag outlines hold >= 3.0:1 non-text contrast over [water].
+ */
+object MinimapOverlayColors {
+    fun resolve(
+        ui: PcUiPalette = PcTheme.uiPalette(),
+        water: Color = MINIMAP_WATER_COLOR,
+    ): MinimapOverlayPalette {
+        val labelBase = if (PcColorContrast.contrastRatio(ui.primaryText, water) >= PcColorContrast.WCAG_AA_TEXT) {
+            ui.primaryText
+        } else {
+            Color.WHITE
+        }
+        return MinimapOverlayPalette(
+            rangeRingStroke = PcOverlayContrast.ensureCompositedContrast(
+                Color(labelBase.red, labelBase.green, labelBase.blue, 110),
+                water,
+                PcColorContrast.WCAG_AA_CHROME,
+            ),
+            rangeRingLabel = PcOverlayContrast.ensureCompositedContrast(
+                Color(labelBase.red, labelBase.green, labelBase.blue, 110),
+                water,
+                PcColorContrast.WCAG_AA_TEXT,
+            ),
+            fovWedgeFill = PcOverlayContrast.ensureCompositedContrast(
+                Color(255, 255, 0, 70),
+                water,
+                PcColorContrast.WCAG_AA_CHROME,
+            ),
+            fovWedgeBorder = PcOverlayContrast.ensureCompositedContrast(
+                Color(255, 255, 0, 180),
+                water,
+                PcColorContrast.WCAG_AA_CHROME,
+            ),
+            otherAvatarHalo = PcOverlayContrast.haloColorFor(
+                AccessibilityCues.PRESET_OTHER_AVATAR,
+                water,
+                PcColorContrast.WCAG_AA_CHROME,
+            ),
+            waypointFlagOutline = PcOverlayContrast.haloColorFor(
+                Color.YELLOW,
+                water,
+                PcColorContrast.WCAG_AA_CHROME,
+            ),
+        )
+    }
+}
+
 /** Honest lines (spec §2/§4.3/§6.5/§9/§11). */
 const val MINIMAP_ROTATE_UNAVAILABLE_LINE: String =
     "Rotate arrives with the 3D view — no heading source yet."
@@ -230,7 +290,7 @@ fun summarizeNearby(nearby: List<NearbyAvatar>, selfPosition: Triple<Float, Floa
 }
 
 /** The distance the radar summary's nearest pick uses (PR #7 rule). */
-private fun radarEffectiveDistance(avatar: NearbyAvatar, self: Triple<Float, Float, Float>?): Double? {
+fun radarEffectiveDistance(avatar: NearbyAvatar, self: Triple<Float, Float, Float>?): Double? {
     val reported = avatar.distance
     if (reported != null && reported.isFinite() && reported >= 0) return reported
     if (self == null) return null
@@ -238,6 +298,108 @@ private fun radarEffectiveDistance(avatar: NearbyAvatar, self: Triple<Float, Flo
     val dy = (avatar.y - self.second).toDouble()
     val dz = (avatar.z - self.third).toDouble()
     return sqrt(dx * dx + dy * dy + dz * dz)
+}
+
+/**
+ * Sort nearby avatars by ascending effective distance from [selfPosition].
+ * Unknown distances sort last; ties break by display name (case-insensitive,
+ * falling back to UUID) and then canonical UUID string.
+ */
+fun sortNearbyAvatars(
+    nearby: List<NearbyAvatar>,
+    selfPosition: Triple<Float, Float, Float>?,
+): List<NearbyAvatar> = nearby.sortedWith(
+    compareBy<NearbyAvatar>(
+        { radarEffectiveDistance(it, selfPosition) == null },
+        { radarEffectiveDistance(it, selfPosition) ?: Double.POSITIVE_INFINITY },
+        { (it.name?.takeIf { n -> n.isNotBlank() } ?: it.id.toString()).lowercase() },
+        { it.id.toString() },
+    ),
+)
+
+/** One resident crossing the 20 m chat-range boundary. */
+data class NearbyRangeChange(val id: Uuid, val displayName: String)
+
+/** Enter/leave transitions across [PcRadarScreen.SAY_RANGE_METERS] between snapshots. */
+data class NearbyChatRangeDiff(
+    val entered: List<NearbyRangeChange>,
+    val left: List<NearbyRangeChange>,
+    val currentInRange: Map<Uuid, String>,
+)
+
+/**
+ * Compare the previous set of avatars inside [rangeMeters] (defaulting to
+ * [PcRadarScreen.SAY_RANGE_METERS] = 20 m) against [currentNearby].
+ * Excludes [selfId] so the local resident never triggers range alerts.
+ */
+fun diffChatRangeAvatars(
+    previousInRange: Map<Uuid, String>,
+    currentNearby: List<NearbyAvatar>,
+    selfPosition: Triple<Float, Float, Float>?,
+    selfId: Uuid? = null,
+    rangeMeters: Double = PcRadarScreen.SAY_RANGE_METERS.toDouble(),
+): NearbyChatRangeDiff {
+    val currentMap = LinkedHashMap<Uuid, String>()
+    val entered = mutableListOf<NearbyRangeChange>()
+    for (avatar in currentNearby) {
+        if (selfId != null && avatar.id == selfId) continue
+        val d = radarEffectiveDistance(avatar, selfPosition) ?: continue
+        if (d <= rangeMeters) {
+            val name = avatar.name?.takeIf { it.isNotBlank() } ?: avatar.id.toString()
+            currentMap[avatar.id] = name
+            if (avatar.id !in previousInRange) {
+                entered += NearbyRangeChange(avatar.id, name)
+            }
+        }
+    }
+    val left = previousInRange.entries
+        .filter { (id, _) -> id !in currentMap && (selfId == null || id != selfId) }
+        .sortedWith(compareBy({ it.value.lowercase() }, { it.key.toString() }))
+        .map { (id, name) -> NearbyRangeChange(id, name) }
+    return NearbyChatRangeDiff(entered = entered, left = left, currentInRange = currentMap)
+}
+
+/** Paint one pure [PcRadarScopeOp] onto a Swing [Graphics2D] canvas. */
+fun paintRadarScopeOp(g2: Graphics2D, op: PcRadarScopeOp) {
+    g2.color = op.color
+    when (op) {
+        is PcRadarScopeCircle -> {
+            val x = (op.centerX - op.radiusPx).roundToInt()
+            val y = (op.centerY - op.radiusPx).roundToInt()
+            val d = (op.radiusPx * 2f).roundToInt()
+            if (op.strokeWidthPx == null) {
+                g2.fillOval(x, y, d, d)
+            } else {
+                g2.stroke = BasicStroke(op.strokeWidthPx)
+                g2.drawOval(x, y, d, d)
+            }
+        }
+        is PcRadarScopeLine -> {
+            g2.stroke = BasicStroke(op.strokeWidthPx)
+            g2.drawLine(
+                op.x1.roundToInt(), op.y1.roundToInt(),
+                op.x2.roundToInt(), op.y2.roundToInt(),
+            )
+        }
+    }
+}
+
+/** Build the AWT [BasicStroke] matching a [PcRadarRingStyle] (solid or dashed). */
+fun radarRingStroke(style: PcRadarRingStyle): BasicStroke {
+    val dashOn = style.dashOnPx
+    val dashOff = style.dashOffPx
+    return if (dashOn != null && dashOff != null) {
+        BasicStroke(
+            style.strokeWidthPx,
+            BasicStroke.CAP_BUTT,
+            BasicStroke.JOIN_MITER,
+            10f,
+            floatArrayOf(dashOn, dashOff),
+            0f,
+        )
+    } else {
+        BasicStroke(style.strokeWidthPx)
+    }
 }
 
 /** Altitude mark for a height difference in metres (spec §4.5). */
@@ -506,7 +668,7 @@ fun parseSlurlTarget(text: String): SlurlTarget? {
     // instead of silently reading "128" as the region.
     val parts = afterScheme.split("/")
     if (parts.isEmpty() || parts.size > 4) return null
-    val region = runCatching { URLDecoder.decode(parts[0], "UTF-8") }.getOrNull()
+    val region = runCatching { URLDecoder.decode(parts[0], Charsets.UTF_8) }.getOrNull()
         ?.trim()?.takeIf { it.isNotBlank() } ?: return null
     fun coord(index: Int, default: Float): Float? {
         if (parts.size <= index) return default
@@ -972,34 +1134,83 @@ class MinimapPanel(
             g2.color = Color.WHITE
             g2.drawString(currentRegion.name ?: "Unknown region", 8, 16)
             val centre = size / 2.0
+            val overlay = MinimapOverlayColors.resolve(PcTheme.uiPalette())
+            val navChrome = PcTheme.layout.navChrome
+            val themeColors = PcTheme.colors
+            val crtEnabled = PcRadarScreen.CRT_LOCAL_DEFAULT
+            val savedStroke = g2.stroke
+            // PcRadarScreen scope frame, quadrant crosshairs, and per-pack reticle ops.
+            g2.color = PcRadarScreen.frameColor(navChrome, themeColors)
+            g2.stroke = BasicStroke(PcRadarScreen.frameStrokeWidthPx(navChrome))
+            g2.drawRect(0, 0, size - 1, size - 1)
+            g2.color = PcRadarScreen.crosshairColor(navChrome, themeColors, crtEnabled)
+            g2.stroke = BasicStroke(1f)
+            g2.drawLine(centre.toInt(), 0, centre.toInt(), size)
+            g2.drawLine(0, centre.toInt(), size, centre.toInt())
+            for (op in PcRadarScreen.scopeReticleOps(navChrome, size.toFloat(), size.toFloat(), themeColors, crtEnabled)) {
+                paintRadarScopeOp(g2, op)
+            }
             // Edge circle (spec §5.5).
+            g2.color = Color.WHITE
+            g2.stroke = BasicStroke(1f)
             g2.drawOval(0, 0, size, size)
-            // Range rings (pass 2): whisper/chat/shout around SELF.
+            // Range rings (pass 2): whisper/chat/shout around SELF, styled via PcRadarScreen.
             if (showRangeRings) {
-                g2.color = Color(255, 255, 255, 110)
-                g2.stroke = BasicStroke(1f)
+                val sayStyle = PcRadarScreen.sayRingStyle(navChrome, themeColors)
+                val shoutStyle = PcRadarScreen.shoutRingStyle(navChrome, themeColors)
                 for (ring in visibleRangeRings(zoom.spanMetres, size)) {
                     val r = minimapRingRadiusPx(ring.rangeMetres, zoom.spanMetres, size)
+                    when (ring.label) {
+                        "Chat" -> {
+                            for (op in PcRadarScreen.sayRingExtraOps(
+                                navChrome, centre.toFloat(), centre.toFloat(), r.toFloat(), themeColors,
+                            )) {
+                                paintRadarScopeOp(g2, op)
+                            }
+                            g2.color = PcOverlayContrast.ensureCompositedContrast(
+                                sayStyle.color,
+                                MINIMAP_WATER_COLOR,
+                                PcColorContrast.WCAG_AA_CHROME,
+                            )
+                            g2.stroke = radarRingStroke(sayStyle)
+                        }
+                        "Shout" -> {
+                            g2.color = PcOverlayContrast.ensureCompositedContrast(
+                                shoutStyle.color,
+                                MINIMAP_WATER_COLOR,
+                                PcColorContrast.WCAG_AA_CHROME,
+                            )
+                            g2.stroke = radarRingStroke(shoutStyle)
+                        }
+                        else -> {
+                            g2.color = overlay.rangeRingStroke
+                            g2.stroke = BasicStroke(1f)
+                        }
+                    }
                     g2.drawOval((centre - r).toInt(), (centre - r).toInt(), (r * 2).toInt(), (r * 2).toInt())
+                    g2.stroke = BasicStroke(1f)
+                    g2.color = overlay.rangeRingLabel
                     g2.drawString(ring.label, (centre + 3).toInt(), (centre - r + 11).toInt())
                 }
             }
+            g2.stroke = savedStroke
             // Camera-direction wedge (pass 2): where the 3D camera
             // looks, from its real yaw — absent provider, no wedge.
             val yawNow = cameraYawProvider?.invoke()
             if (yawNow != null) {
                 val wedge = cameraWedgePoints(centre, cameraBearingDegrees(yawNow), centre * 0.55)
-                g2.color = Color(255, 255, 0, 70)
-                g2.fillPolygon(
-                    wedge.map { it.first.toInt() }.toIntArray(),
-                    wedge.map { it.second.toInt() }.toIntArray(),
-                    wedge.size,
-                )
+                val xs = wedge.map { it.first.toInt() }.toIntArray()
+                val ys = wedge.map { it.second.toInt() }.toIntArray()
+                g2.color = overlay.fovWedgeFill
+                g2.fillPolygon(xs, ys, wedge.size)
+                g2.color = overlay.fovWedgeBorder
+                g2.stroke = BasicStroke(1f)
+                g2.drawPolygon(xs, ys, wedge.size)
             }
             // Waypoint bearing line first (under the markers).
             val current = waypoint
             if (current != null) {
-                drawWaypoint(g2, current, self, currentRegion.handle, centre)
+                drawWaypoint(g2, current, self, currentRegion.handle, centre, overlay)
             }
             // Nearby markers.
             for (avatar in nearby) {
@@ -1009,7 +1220,7 @@ class MinimapPanel(
                     self.first.toDouble(), self.second.toDouble(),
                     avatar.x.toDouble(), avatar.y.toDouble(), zoom.spanMetres, size,
                 )
-                drawMarker(g2, point, kind, avatar.z - self.third.toInt())
+                drawMarker(g2, point, kind, avatar.z - self.third.toInt(), overlay)
             }
             // Self marker: filled circle + white ring + YOU (spec §5.1, M2 plain dot).
             val selfColor = AccessibilityCues.PRESET_SELF
@@ -1027,6 +1238,7 @@ class MinimapPanel(
             self: Triple<Float, Float, Float>,
             currentHandle: Long,
             centre: Double,
+            overlay: MinimapOverlayPalette,
         ) {
             val size = MINIMAP_SIZE_PX
             if (waypoint.regionHandle == WAYPOINT_UNKNOWN_HANDLE) return // name only: no line, no dot (§6.3)
@@ -1039,7 +1251,7 @@ class MinimapPanel(
                 g2.color = Color.YELLOW
                 g2.stroke = BasicStroke(1.5f)
                 g2.drawLine(centre.toInt(), centre.toInt(), point.px.toInt(), point.py.toInt())
-                drawFlag(g2, point.px.toInt(), point.py.toInt())
+                drawFlag(g2, point.px.toInt(), point.py.toInt(), overlay)
                 val dist = distanceMetres(
                     (waypoint.x - self.first).toDouble(), (waypoint.y - self.second).toDouble(),
                 )
@@ -1062,21 +1274,33 @@ class MinimapPanel(
             }
         }
 
-        /** Waypoint flag glyph: a pole with a triangular flag. */
-        private fun drawFlag(g2: Graphics2D, x: Int, y: Int) {
-            g2.color = Color.YELLOW
-            g2.stroke = BasicStroke(2f)
-            g2.drawLine(x, y, x, y - 14)
+        /** Waypoint flag glyph: a pole with a triangular flag and contrasting outline (WCAG G209). */
+        private fun drawFlag(g2: Graphics2D, x: Int, y: Int, overlay: MinimapOverlayPalette) {
             val flag = java.awt.Polygon(
                 intArrayOf(x, x + 12, x),
                 intArrayOf(y - 14, y - 10, y - 6),
                 3,
             )
+            g2.color = overlay.waypointFlagOutline
+            g2.stroke = BasicStroke(4f)
+            g2.drawLine(x, y, x, y - 14)
+            g2.color = Color.YELLOW
+            g2.stroke = BasicStroke(2f)
+            g2.drawLine(x, y, x, y - 14)
             g2.fillPolygon(flag)
+            g2.color = overlay.waypointFlagOutline
+            g2.stroke = BasicStroke(1f)
+            g2.drawPolygon(flag)
         }
 
         /** One marker: shape by kind, never colour-only (spec §5). */
-        private fun drawMarker(g2: Graphics2D, point: MinimapPoint, kind: MarkerKind, dzMetres: Int) {
+        private fun drawMarker(
+            g2: Graphics2D,
+            point: MinimapPoint,
+            kind: MarkerKind,
+            dzMetres: Int,
+            overlay: MinimapOverlayPalette,
+        ) {
             val x = point.px.toInt()
             val y = point.py.toInt()
             val alt = altitudeMark(dzMetres)
@@ -1095,6 +1319,11 @@ class MinimapPanel(
                     intArrayOf(y, (py + (ux * 6).toInt()), (py - (ux * 6).toInt())),
                     3,
                 )
+                if (kind == MarkerKind.OTHER) {
+                    g2.color = overlay.otherAvatarHalo
+                    g2.stroke = BasicStroke(2.5f)
+                    g2.drawPolygon(tri)
+                }
                 g2.color = markerColor(kind)
                 g2.fillPolygon(tri)
                 g2.color = Color.WHITE
@@ -1107,12 +1336,16 @@ class MinimapPanel(
                     g2.fillOval(x - 5, y - 5, 10, 10)
                 }
                 MarkerKind.OTHER -> {
-                    g2.color = markerColor(kind)
                     val diamond = java.awt.Polygon(
                         intArrayOf(x, x + 6, x, x - 6),
                         intArrayOf(y - 6, y, y + 6, y),
                         4,
                     )
+                    g2.color = overlay.otherAvatarHalo
+                    g2.stroke = BasicStroke(3.5f)
+                    g2.drawPolygon(diamond)
+                    g2.color = markerColor(kind)
+                    g2.stroke = BasicStroke(1.5f)
                     g2.drawPolygon(diamond)
                 }
                 MarkerKind.PARTY -> {

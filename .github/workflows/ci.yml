@@ -37,6 +37,7 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           path: linkpoint-pc
+          fetch-depth: 0
 
       - name: Check out linkpoint-base (the core the app compiles against)
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -91,5 +92,64 @@ jobs:
       - name: Check update.json against the version constant
         run: python3 linkpoint-pc/tools/check-release-consistency.py
 
+      - name: Check WinUI policy headers are included, triaged, and gated
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            python3 linkpoint-pc/tools/check-winui-policy-headers.py --base-ref "${{ github.event.pull_request.base.sha }}"
+          else
+            python3 linkpoint-pc/tools/check-winui-policy-headers.py
+          fi
+
+      - name: Audit UNVERIFIED-ON-WINDOWS marker counts
+        run: python3 linkpoint-pc/tools/audit-unverified-windows.py
+
       - name: Run WinUI C++ policy tests, manifest audit, and localization scan
         run: python3 linkpoint-pc/winui/verify_winui.py
+
+  build-and-selftest-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out linkpoint-pc
+        uses: actions/checkout@v5
+        with:
+          path: linkpoint-pc
+
+      - name: Check out linkpoint-base (the core the app compiles against)
+        uses: actions/checkout@v5
+        with:
+          repository: Kaleaon/linkpoint-base
+          path: linkpoint-base
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Cache the Kotlin compiler
+        id: kotlinc-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/kotlinc
+          key: windows-kotlin-compiler-2.4.21
+
+      - name: Install Kotlin compiler 2.4.21
+        if: steps.kotlinc-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "kotlin.zip"
+          Invoke-WebRequest "https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-compiler-2.4.21.zip" -OutFile $zip
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP -Force
+          Remove-Item $zip -Force
+
+      - name: Build and run the full selftest on Windows
+        shell: pwsh
+        run: |
+          & linkpoint-pc\app\build-windows.ps1 -BaseSeed "$env:GITHUB_WORKSPACE\linkpoint-base" -KotlincHome "$env:RUNNER_TEMP\kotlinc"
+
+      - name: Verify NTFS AtomicFiles and apply-update.bat staging/rollback on Windows
+        shell: pwsh
+        run: |
+          & linkpoint-pc\tools\verify-windows-bridge.ps1
