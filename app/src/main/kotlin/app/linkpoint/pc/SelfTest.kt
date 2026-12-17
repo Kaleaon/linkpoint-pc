@@ -5148,9 +5148,11 @@ object SelfTest {
                     router.dragDelta(110, 110) == (10 to 10) && !router.ownsDrag() &&
                     router.release(nowMs = 1100) == PcPointerOwner.HUD && router.owner == PcPointerOwner.NONE &&
                     router.lastReleaseWasTap)
-            check("input c78: with a HUD shown, a left press owns the HUD even on a miss (S9, by state not region)",
-                router.press(1, hudHit = false, hudShown = true, shiftDown = false, x = 0, y = 0, nowMs = 2000) == PcPointerOwner.HUD &&
-                    run { router.release(nowMs = 2100); true })
+            check("input c78: with a HUD shown and not in edit mode, a missed left press falls through to WORLD_DRAG; edit mode captures HUD",
+                router.press(1, hudHit = false, hudShown = true, shiftDown = false, x = 0, y = 0, nowMs = 2000, hudEditMode = false) == PcPointerOwner.WORLD_DRAG &&
+                    run { router.release(nowMs = 2050); true } &&
+                    router.press(1, hudHit = false, hudShown = true, shiftDown = false, x = 0, y = 0, nowMs = 2100, hudEditMode = true) == PcPointerOwner.HUD &&
+                    run { router.release(nowMs = 2150); true })
             check("input c78: a world left press drags and reports deltas; a drag past the slop is not a tap",
                 router.press(1, hudHit = false, hudShown = false, shiftDown = false, x = 0, y = 0, nowMs = 3000) == PcPointerOwner.WORLD_DRAG &&
                     router.dragDelta(10, 5) == (10 to 5) && router.dragDelta(30, 5) == (20 to 0) &&
@@ -5246,12 +5248,12 @@ object SelfTest {
                         dir.delete()
                     }
                 })
-            check("controls c78: capability map is honest — pointer split and focus gates live, rebind UI and a11y activation not yet",
+            check("controls c78: capability map is honest — pointer split, focus gates, and HUD a11y activation live; rebind UI not yet",
                 CONTROLS_CAPABILITIES["controls_pointer_split"] == true &&
                     CONTROLS_CAPABILITIES["controls_viewport_focus_gates"] == true &&
                     CONTROLS_CAPABILITIES["controls_hud_a11y_nodes"] == true &&
                     CONTROLS_CAPABILITIES["controls_keyboard_rebind_ui"] == false &&
-                    CONTROLS_CAPABILITIES["controls_hud_a11y_activate"] == false)
+                    CONTROLS_CAPABILITIES["controls_hud_a11y_activate"] == true)
             // Collision-free virtual IDs (V6/T2): HUD and scene IDs for the same object never collide.
             check("a11y c78: virtual node IDs are distinct across objects and across HUD/scene namespaces (T2)",
                 PcVirtualNodeId.hudVirtualId(101) != PcVirtualNodeId.hudVirtualId(102) &&
@@ -5312,6 +5314,42 @@ object SelfTest {
                         PcWorldSurfaceA11y.resolveHudActivation(2, hudMembers, null) ==
                         PcHudActivation.FallbackPending(localId = 2, faceIndex = 0, u = 0.5f, v = 0.5f) &&
                         PcWorldSurfaceA11y.resolveHudActivation(99, hudMembers, null) == PcHudActivation.NoTarget
+                })
+            check("a11y multi-hud: hudA11yNodes projects all visible HUDs and resolveHudActivation runs real CPU ray picking",
+                hudBounds != null && run {
+                    val hud2Root = SimObject(localId = 20, state = 0x32, scale = Vec3(0.4f, 0.4f, 0.4f), text = "Second HUD")
+                    val hud2Bounds = Hud.linksetBounds(listOf(hud2Root))!!
+                    val layer1 = HudPicker.HudPickLayer(
+                        rootLocalId = 1,
+                        point = AttachmentPoint.HudCenter2,
+                        members = hudMembers,
+                        bounds = hudBounds,
+                        fit = Hud.fit(hudBounds, HudLayoutTransform(), AttachmentPoint.HudCenter2, 800f / 600f),
+                    )
+                    val layer2 = HudPicker.HudPickLayer(
+                        rootLocalId = 20,
+                        point = AttachmentPoint.HudCenter,
+                        members = listOf(hud2Root),
+                        bounds = hud2Bounds,
+                        fit = Hud.fit(hud2Bounds, HudLayoutTransform(), AttachmentPoint.HudCenter, 800f / 600f),
+                    )
+                    val nodes = PcWorldSurfaceA11y.hudA11yNodes(listOf(layer1, layer2), 800, 600)
+                    val targetNode = nodes.firstOrNull { it.localId == 20L }
+                    val activation = if (targetNode != null) {
+                        PcWorldSurfaceA11y.resolveHudActivation(
+                            localId = 20L,
+                            layersBackToFront = listOf(layer1, layer2),
+                            centerX = targetNode.centerXPx.toInt(),
+                            centerY = targetNode.centerYPx.toInt(),
+                            viewWidth = 800,
+                            viewHeight = 600,
+                        )
+                    } else null
+                    nodes.size == 3 &&
+                        targetNode != null &&
+                        activation is PcHudActivation.Touch &&
+                        activation.pick.localId == 20L &&
+                        activation.pick.faceIndex >= 0
                 })
             // Portable control numbers (S8/S11/V11/V12): D-pad step, zoom step, HUD scale step + clamp, HUD pan clamp.
             check("controls c78: D-pad step is 350 ms / 0.28 rad, opposing buttons cancel, strafe is not a D-pad axis (T3)",
@@ -15659,8 +15697,123 @@ object SelfTest {
         val (hx2, hy2) = Hud.hudTouch(AttachmentPoint.HudTopRight, 1080, 0, 0)
         check("hud: touch — point 32, tap (0,0) -> hx=0.0, hy=1.0 (WIDTH normalizes both axes)",
             closeToF(hx2, 0f, 1e-4f) && closeToF(hy2, 1f, 1e-4f))
-        check("hud: picker is stubbed — pick() returns null, so no touch can be fabricated",
-            HudPicker.pick(listOf(rootPrim), bounds, fit, 1080, 1920, 540, 960) == null)
+        // ---- §6b: CPU ray picking, TE UV->ST, occlusion, and multi-HUD reconciliation ----
+        val centerPick = HudPicker.pick(listOf(rootPrim), bounds, fit, 1080, 1920, 540, 960)
+        check("hud: CPU ray picker hits parametric HUD prim at viewport centre with real face, UV, ST, normal, and binormal",
+            centerPick != null &&
+                centerPick.localId == 10L &&
+                centerPick.faceIndex >= 0 &&
+                centerPick.u in 0f..1f && centerPick.v in 0f..1f &&
+                closeToF(centerPick.normal.length(), 1f, 0.01f) &&
+                closeToF(centerPick.binormal.length(), 1f, 0.01f))
+        check("hud: CPU ray picker returns null on empty viewport space miss",
+            HudPicker.pick(listOf(rootPrim), bounds, fit, 1080, 1920, 10, 10) == null)
+        check("hud: CPU ray picker returns null when mesh/sculpt faces are still downloading (facesFor == null)",
+            HudPicker.pick(listOf(rootPrim), bounds, fit, 1080, 1920, 540, 960, facesFor = { null }) == null)
+
+        // Custom mesh face + TextureEntry TE transform (90-deg rotation, repeat (2, 3), offset (0.25, -0.1)).
+        val teFaceApp = app.linkpoint.core.scene.FaceAppearance(
+            textureId = Uuid.ZERO,
+            color = floatArrayOf(1f, 1f, 1f, 1f),
+            repeatU = 2f,
+            repeatV = 3f,
+            glow = 0f,
+            offsetU = 0.25f,
+            offsetV = -0.1f,
+            rotation = (kotlin.math.PI / 2.0).toFloat(),
+        )
+        val meshPrim = SimObject(
+            localId = 55L,
+            parentId = 0L,
+            scale = Vec3(0.5f, 0.5f, 1.0f),
+            textures = app.linkpoint.core.scene.TextureEntry(teFaceApp, mapOf(2 to teFaceApp)),
+        )
+        val quadFace = app.linkpoint.core.scene.MeshFace(
+            faceIndex = 2,
+            positions = floatArrayOf(
+                -0.5f, -0.5f, -0.5f,
+                -0.5f, 0.5f, -0.5f,
+                -0.5f, 0.5f, 0.5f,
+                -0.5f, -0.5f, 0.5f,
+            ),
+            normals = floatArrayOf(
+                -1f, 0f, 0f,
+                -1f, 0f, 0f,
+                -1f, 0f, 0f,
+                -1f, 0f, 0f,
+            ),
+            uvs = floatArrayOf(
+                0f, 0f,
+                1f, 0f,
+                1f, 1f,
+                0f, 1f,
+            ),
+            indices = intArrayOf(0, 1, 2, 0, 2, 3),
+        )
+        val meshBounds = Hud.linksetBounds(listOf(meshPrim))!!
+        val meshFit = Hud.fit(meshBounds, HudLayoutTransform())
+        val meshHit = HudPicker.pick(listOf(meshPrim), meshBounds, meshFit, 1000, 1000, 500, 500, facesFor = { listOf(quadFace) })
+        val (expectedS, expectedT) = HudPicker.teTransform(0.5f, 0.5f, teFaceApp)
+        check("hud: TE UV-to-ST conversion applies rotation, repeats, and offsets on mesh face hits",
+            meshHit != null &&
+                meshHit.localId == 55L &&
+                meshHit.faceIndex == 2 &&
+                closeToF(meshHit.u, 0.5f, 0.01f) &&
+                closeToF(meshHit.v, 0.5f, 0.01f) &&
+                closeToF(meshHit.s, expectedS, 0.01f) &&
+                closeToF(meshHit.t, expectedT, 0.01f) &&
+                vecClose(meshHit.normal, Vec3(-1f, 0f, 0f), 0.01f))
+        val (rotS, rotT) = HudPicker.teTransform(0.75f, 0.5f, teFaceApp)
+        check("hud: teTransform rotates (0.75, 0.5) by +90 deg around (0.5, 0.5) then scales/offsets",
+            closeToF(rotS, 0.75f, 1e-4f) && closeToF(rotT, 1.15f, 1e-4f))
+
+        // Front-to-back multi-HUD occlusion: two overlapping HUDs at HudCenter; front HUD wins.
+        val backHud = SimObject(localId = 101L, parentId = 0L, scale = Vec3(0.5f, 0.5f, 1.0f))
+        val frontHud = SimObject(localId = 202L, parentId = 0L, scale = Vec3(0.5f, 0.5f, 1.0f))
+        val backBounds = Hud.linksetBounds(listOf(backHud))!!
+        val frontBounds = Hud.linksetBounds(listOf(frontHud))!!
+        val backLayer = HudPicker.HudPickLayer(101L, AttachmentPoint.HudCenter, listOf(backHud), backBounds, Hud.fit(backBounds, HudLayoutTransform(), AttachmentPoint.HudCenter, 1f))
+        val frontLayer = HudPicker.HudPickLayer(202L, AttachmentPoint.HudCenter, listOf(frontHud), frontBounds, Hud.fit(frontBounds, HudLayoutTransform(), AttachmentPoint.HudCenter, 1f))
+        val multiHit = HudPicker.pickMulti(listOf(backLayer, frontLayer), 1000, 1000, 500, 500)
+        val reversedHit = HudPicker.pickMulti(listOf(frontLayer, backLayer), 1000, 1000, 500, 500)
+        check("hud: pickMulti hits front-most overlapping HUD and ignores HUDs behind it",
+            multiHit != null && multiHit.rootLocalId == 202L && multiHit.pick.localId == 202L &&
+                reversedHit != null && reversedHit.rootLocalId == 101L && reversedHit.pick.localId == 101L)
+
+        // Multi-HUD reconciliation: auto-show 1/2/3 HUDs, preserve manual hides, prune detached, independent transforms.
+        val multiState = HudDisplayState()
+        val loginCandidates = Hud.selectableHuds(
+            listOf(
+                Hud.HudCandidate(10L, "Body HUD"),
+                Hud.HudCandidate(20L, "#Internal"),
+                Hud.HudCandidate(30L, "AO HUD"),
+                Hud.HudCandidate(40L, "Texture HUD"),
+            ),
+        )
+        multiState.reconcileWornHuds(loginCandidates.map { it.rootLocalId })
+        check("hud: multi-HUD reconcile auto-shows all non-'#' HUDs at login in deterministic order",
+            multiState.visibleHudIds == listOf(10L, 30L, 40L) && multiState.activeEditHudId == 40L)
+        multiState.setScale(1.4f, 10L)
+        multiState.setOffset(0.25f, -0.15f, 10L)
+        multiState.setScale(0.75f, 30L)
+        multiState.setVisible(30L, false)
+        // Reconciling the same worn set must keep HUD 30 manually hidden.
+        multiState.reconcileWornHuds(listOf(10L, 30L, 40L))
+        check("hud: manual hide survives reconcile and per-HUD transforms remain independent",
+            multiState.visibleHudIds == listOf(10L, 40L) &&
+                multiState.isManuallyHidden(30L) &&
+                closeToF(multiState.transformFor(10L).scale, 1.4f) &&
+                closeToF(multiState.transformFor(10L).offsetX, 0.25f) &&
+                closeToF(multiState.transformFor(30L).scale, 0.75f) &&
+                closeToF(multiState.transformFor(40L).scale, 1.0f))
+        // Detaching HUD 40 removes only 40 and keeps 10 visible.
+        multiState.reconcileWornHuds(listOf(10L, 30L))
+        multiState.resetTransform(10L)
+        check("hud: detaching one HUD removes only that HUD and resetTransform resets only the target HUD",
+            multiState.visibleHudIds == listOf(10L) &&
+                closeToF(multiState.transformFor(10L).scale, 1.0f) &&
+                closeToF(multiState.transformFor(10L).offsetX, 0f) &&
+                closeToF(multiState.transformFor(30L).scale, 0.75f))
 
         // ---- §7: toggle ----
         check("hud: 'Show HUD Attachments' defaults ON in a fresh AppConfig",
