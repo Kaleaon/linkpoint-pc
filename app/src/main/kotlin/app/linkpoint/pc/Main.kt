@@ -119,6 +119,28 @@ fun removeLoginProfile(profiles: List<PcLoginProfile>, name: String, gridKey: St
     profiles.filterNot { it.name == name && it.gridKey == gridKey }
 
 /**
+ * Wrap the Settings form in a top-aligned JPanel inside a JScrollPane so all
+ * sections remain reachable in both the 880x560 tabbed frame and the 480x360
+ * docked floating dialog.
+ */
+internal fun createSettingsTab(settingsForm: JComponent): JPanel {
+    val formWrapper = JPanel(BorderLayout()).apply {
+        add(settingsForm, BorderLayout.NORTH)
+    }
+    val scrollPane = JScrollPane(
+        formWrapper,
+        ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED,
+        ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED,
+    ).apply {
+        border = BorderFactory.createEmptyBorder()
+        verticalScrollBar.unitIncrement = 16
+    }
+    return JPanel(BorderLayout()).apply {
+        add(scrollPane, BorderLayout.CENTER)
+    }
+}
+
+/**
  * The Diagnostics surface's lines (modernization 2026-12-04, closes
  * bridge gap G-D1 at the surface level): everything shown is a real
  * value read from the running app, and the one surface the base does
@@ -3681,15 +3703,8 @@ class SessionWindow(
         srow(grow++, JLabel("Touch Joystick shows the on-screen pad in the 3D view's toolbar — drag it with the mouse to walk, run (push to the outer ring), and turn or strafe. D-Pad is the default; the bridge has no on-screen D-pad UI yet (the WinUI 3 shell owns it), so D-Pad keeps today's keyboard/camera behaviour. Applies at once and is saved for this account."))
         movementApplyButton.addActionListener { applyMovementSettingsFromUi() }
 
-        val settingsTab = JPanel(BorderLayout())
-        settingsTab.add(settingsForm, BorderLayout.NORTH)
-        val settingsScroll = JScrollPane(settingsTab).apply {
-            border = BorderFactory.createEmptyBorder()
-            verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
-            horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED
-            verticalScrollBar.unitIncrement = 16
-        }
-        tabs.addTab("Settings", settingsScroll)
+        val settingsTab = createSettingsTab(settingsForm)
+        tabs.addTab("Settings", settingsTab)
 
         // ---- Automation tab: the /lua console (U-59) --------------------------------
         // The bridge app's console home. The WinUI 3 shell has no console
@@ -4057,7 +4072,7 @@ class SessionWindow(
                 "photo_tools" to { photoTools },
                 "material_editor" to { materialEditor },
                 "asset_upload" to { assetUpload },
-                "settings" to { settingsScroll },
+                "settings" to { settingsTab },
                 "automation" to { macroConsole },
                 "text_mode" to { textMode },
                 "camera" to { cameraPanel },

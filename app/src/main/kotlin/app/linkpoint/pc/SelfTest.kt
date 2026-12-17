@@ -191,6 +191,7 @@ import app.linkpoint.core.i18n.StringsTable
 import app.linkpoint.core.voice.TrustRank
 import app.linkpoint.core.voice.VoiceModeration
 import app.linkpoint.core.voice.VoiceProcessingSettings
+import java.awt.BorderLayout
 import java.awt.GraphicsEnvironment
 import java.awt.event.KeyEvent
 import java.io.File
@@ -200,7 +201,9 @@ import javax.swing.JDialog
 import javax.swing.JLabel
 import javax.swing.JLayeredPane
 import javax.swing.JPanel
+import javax.swing.JScrollPane
 import javax.swing.JTabbedPane
+import javax.swing.ScrollPaneConstants
 import app.linkpoint.base.Uuid
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -10395,6 +10398,7 @@ object SelfTest {
         runSwingDocumentListenerChecks()
         runPersistenceChecks()
         runPrimMeshCacheChecks()
+        runSettingsTabScrollChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -26502,5 +26506,27 @@ object SelfTest {
         check("swing-safe: intentional static HTML disclosure label still instantiates BasicHTML",
             staticHtmlLabel.getClientProperty(SwingSafeText.HTML_DISABLE_KEY) == null &&
                 staticHtmlLabel.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) != null)
+    }
+
+    /** Verify the Settings tab wraps its form in a JScrollPane at
+     *  BorderLayout.CENTER with smooth vertical scrolling so lower sections
+     *  stay reachable in both tabbed and docked floating windows. */
+    private fun runSettingsTabScrollChecks() {
+        val form = JPanel().apply { add(JLabel("Settings sample row")) }
+        val settingsTab = createSettingsTab(form)
+        val layout = settingsTab.layout as? BorderLayout
+        val centerComp = layout?.getLayoutComponent(BorderLayout.CENTER)
+        val scrollPane = centerComp as? JScrollPane
+        check("settings tab: places a JScrollPane at BorderLayout.CENTER", scrollPane != null)
+        check("settings tab: enables vertical and horizontal scrollbars as needed",
+            scrollPane != null &&
+                scrollPane.verticalScrollBarPolicy == ScrollPaneConstants.VERTICAL_SCROLLBAR_AS_NEEDED &&
+                scrollPane.horizontalScrollBarPolicy == ScrollPaneConstants.HORIZONTAL_SCROLLBAR_AS_NEEDED)
+        check("settings tab: sets verticalScrollBar.unitIncrement >= 16",
+            scrollPane != null && scrollPane.verticalScrollBar.unitIncrement >= 16)
+        val viewportWrapper = scrollPane?.viewport?.view as? JPanel
+        val wrapperLayout = viewportWrapper?.layout as? BorderLayout
+        check("settings tab: anchors settingsForm at BorderLayout.NORTH inside the scroll viewport",
+            wrapperLayout?.getLayoutComponent(BorderLayout.NORTH) === form)
     }
 }
