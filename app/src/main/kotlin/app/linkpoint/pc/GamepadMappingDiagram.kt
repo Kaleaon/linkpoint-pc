@@ -216,7 +216,7 @@ class PcGamepadMappingPanel(
     init {
         // ---- Preset row ----
         val presetRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        presetRow.add(JLabel("Preset:"))
+        presetRow.add(JLabel(PcStrings.desktop("Preset:")))
         val chips = ArrayList<JButton>()
         for (preset in PcGamepadPreset.entries) {
             val chip = JButton(preset.label)
@@ -229,8 +229,8 @@ class PcGamepadMappingPanel(
         presetChips = chips
         presetStatusLabel = JLabel()
         presetRow.add(presetStatusLabel)
-        restoreButton = JButton("Restore defaults")
-        restoreButton.toolTipText = "Restore the SL Standard preset and the Twin-Stick left-stick mode"
+        restoreButton = JButton(PcStrings.desktop("Restore defaults"))
+        restoreButton.toolTipText = PcStrings.desktop("Restore the SL Standard preset and the Twin-Stick left-stick mode")
         restoreButton.accessibleContext.accessibleName = "Restore defaults: SL Standard preset"
         restoreButton.addActionListener { restoreDefaults() }
         presetRow.add(restoreButton)
@@ -242,7 +242,7 @@ class PcGamepadMappingPanel(
 
         // ---- Left-stick mode + live status ----
         val bottomRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        bottomRow.add(JLabel("Left stick:"))
+        bottomRow.add(JLabel(PcStrings.desktop("Left stick:")))
         val group = ButtonGroup()
         val radios = ArrayList<JRadioButton>()
         for (mode in PcLeftStickMode.entries) {
@@ -254,7 +254,7 @@ class PcGamepadMappingPanel(
             bottomRow.add(radio)
         }
         modeRadios = radios
-        liveStatusLabel = JLabel("No controller input")
+        liveStatusLabel = JLabel(PcStrings.desktop("No controller input"))
         bottomRow.add(liveStatusLabel)
         add(bottomRow, BorderLayout.SOUTH)
 
@@ -327,21 +327,21 @@ class PcGamepadMappingPanel(
         val note = JLabel("Press a controller button to pick it, or choose an action for ${targetSpec.fullName} below.")
         dialog.contentPane.add(note, BorderLayout.NORTH)
         val buttons = JPanel(FlowLayout(FlowLayout.RIGHT))
-        val bindButton = JButton("Bind")
+        val bindButton = JButton(PcStrings.desktop("Bind"))
         bindButton.addActionListener {
             val picked = list.selectedIndex
             val action = if (picked <= 0) null else PcWorldAction.entries[picked - 1]
             updateConfig(config.withGamepadButtonMapped(targetButton, action))
             dialog.dispose()
         }
-        val unbindButton = JButton("Unbind")
+        val unbindButton = JButton(PcStrings.shell("settings_controller_mapping_dia_unbind"))
         unbindButton.toolTipText = "Clear the binding on ${targetSpec.fullName}"
         unbindButton.accessibleContext.accessibleName = "Unbind ${targetSpec.fullName}"
         unbindButton.addActionListener {
             updateConfig(config.withGamepadButtonMapped(targetButton, null))
             dialog.dispose()
         }
-        val cancelButton = JButton("Cancel")
+        val cancelButton = JButton(PcStrings.base("chrome.cancel_radial"))
         cancelButton.addActionListener { dialog.dispose() }
         buttons.add(bindButton)
         buttons.add(unbindButton)
