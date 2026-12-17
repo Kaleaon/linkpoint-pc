@@ -540,6 +540,9 @@ class PcAssetCacheManager(
     private val freeSpaceProvider: (File) -> Long = { file -> file.usableSpace },
 ) {
     private var root: File = rootDir
+
+    /** The active cache root directory. */
+    fun rootDir(): File = root
     private var totalLimit: Long = totalLimitBytes.coerceIn(0, MAX_TOTAL_BYTES)
     private val enabled: MutableMap<PcCacheBucket, Boolean> =
         PcCacheBucket.entries.associateWith { bucketEnabled[it] ?: true }.toMutableMap()
@@ -793,9 +796,9 @@ class PcAssetCacheManager(
             else -> String.format(Locale.US, "%.1f GB", mb / 1024.0)
         }
 
-        /** Build the manager from [AppConfig]: root `user.dir/Cache/`, stored limits/enables. */
+        /** Build the manager from [AppConfig]: root `[AppDataPaths.dataDir]/Cache/`, stored limits/enables. */
         fun fromConfig(config: AppConfig): PcAssetCacheManager {
-            val root = File(System.getProperty("user.dir"), "Cache")
+            val root = AppDataPaths.file("Cache")
             val enabled = PcCacheBucket.entries.associateWith { bucket ->
                 config.cacheBucketEnabled[bucket.dirName] ?: true
             }

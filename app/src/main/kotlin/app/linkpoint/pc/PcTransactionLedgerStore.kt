@@ -338,7 +338,7 @@ class PcTransactionLedgerHost(
     private val session: ViewerSession,
     private val accountKey: () -> String,
     private val store: PcTransactionLedgerStore = PcTransactionLedgerStore(
-        File(File(System.getProperty("user.dir")), "transaction_logs"),
+        AppDataPaths.file("transaction_logs"),
     ),
 ) {
     private val lock = Any()

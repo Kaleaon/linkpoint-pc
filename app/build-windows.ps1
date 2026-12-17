@@ -48,7 +48,6 @@ foreach ($rawLine in (Get-Content -Path $ManifestPath)) {
     $deps += ,@($name, $source, $expectedSha)
 }
 if ($deps.Count -eq 0) { throw "No JAR dependencies found in $ManifestPath" }
-
 foreach ($d in $deps) {
     $name = $d[0]
     $mavenPath = $d[1]
