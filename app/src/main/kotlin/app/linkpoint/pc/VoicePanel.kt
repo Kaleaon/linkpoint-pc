@@ -511,20 +511,42 @@ class VoicePanel(
             else session.voice.setMicrophoneMuted(micMuteBox.isSelected)
         }
         pttButton.isEnabled = false
+        pttButton.text = "Hold to talk / test"
+        pttButton.toolTipText = "Hold Space, press Enter to toggle, or press with mouse to transmit. Focus loss mutes."
+        PcAccessibleControls.styleControlRow(
+            control = pttButton,
+            accessibleName = "Push to talk",
+            accessibleDescription = "Hold Space or press Enter to toggle voice transmission; tabbing away mutes.",
+        )
+        val pttLiveRegion = PcLiveRegion(pttButton, preserveName = true)
+        fun beginPttTransmit() {
+            if (pttModeBox.isSelected) session.voice.setMicrophoneMuted(false) else mic.start()
+            pttLiveRegion.announce("Push-to-talk active — transmitting", assertive = false)
+        }
+        fun endPttTransmit() {
+            if (pttModeBox.isSelected) {
+                session.voice.setMicrophoneMuted(true)
+            } else if (!micTestButton.isSelected) {
+                mic.stop()
+            }
+            pttLiveRegion.announce("Push-to-talk released — muted", assertive = false)
+        }
         pttButton.addMouseListener(object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
-                if (pttModeBox.isSelected) session.voice.setMicrophoneMuted(false) else mic.start()
+                if (!pttButton.isEnabled) return
+                beginPttTransmit()
             }
 
             override fun mouseReleased(e: MouseEvent) {
-                if (pttModeBox.isSelected) {
-                    session.voice.setMicrophoneMuted(true)
-                } else if (!micTestButton.isSelected) {
-                    mic.stop()
-                }
+                endPttTransmit()
             }
         })
-        pttButton.text = "Hold to talk / test"
+        PcAccessibleControls.bindHoldAndToggleButton(
+            button = pttButton,
+            actionPrefix = "voice-ptt",
+            onPress = ::beginPttTransmit,
+            onRelease = ::endPttTransmit,
+        )
 
         val form = JPanel(GridBagLayout())
         val c = GridBagConstraints().apply { insets = Insets(4, 6, 4, 6); anchor = GridBagConstraints.WEST }
@@ -595,6 +617,14 @@ class VoicePanel(
             engineNoteLabel.text = engineNoteText()
             refreshJoinButton()
         }
+    }
+
+    /** Toggle local microphone mute (used by Alt+V world shortcut), keeping the UI checkbox in sync. */
+    fun toggleMicMute(): Boolean {
+        val nextMuted = !micMuteBox.isSelected
+        session.voice.setMicrophoneMuted(nextMuted)
+        SwingUtilities.invokeLater { micMuteBox.isSelected = nextMuted }
+        return nextMuted
     }
 
     /** Mark voice as disabled for this session, with the reason shown in the footer. */

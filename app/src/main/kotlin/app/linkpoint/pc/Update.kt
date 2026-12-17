@@ -52,13 +52,80 @@ const val AUTO_CHECK_INTERVAL_MS = 21_600_000L
 /** One release as the manifest describes it. */
 data class UpdateInfo(val version: String, val downloadUrl: String, val sha256: String)
 
-/** Parse an update.json body; null when any required field is missing or malformed. */
+/** Strict allowlist for release version strings (e.g. `6.0.6`, `6.1`, `6.0.5.1`). */
+private val RELEASE_VERSION_REGEX = Regex("""^[0-9]+(\.[0-9]+){1,3}$""")
+
+/** Safe single-segment filename allowlist for batch script arguments (no slashes, metacharacters, or `..`). */
+private val SAFE_SINGLE_SEGMENT_NAME_REGEX = Regex("""^[A-Za-z0-9._-]+$""")
+
+/** True iff [version] is a strict dotted-numeric release version (`^[0-9]+(\.[0-9]+){1,3}$`). */
+fun isValidReleaseVersion(version: String): Boolean = RELEASE_VERSION_REGEX.matches(version)
+
+private fun isSafeSingleSegmentName(name: String): Boolean =
+    SAFE_SINGLE_SEGMENT_NAME_REGEX.matches(name) && name != "." && !name.contains("..")
+
+/** Exact lowercase host allowlist for release archive downloads. */
+val UPDATE_DOWNLOAD_ALLOWED_HOSTS: Set<String> = setOf(
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+)
+
+/** Exact lowercase host allowlist for update metadata endpoints (API + manifest). */
+val UPDATE_METADATA_ALLOWED_HOSTS: Set<String> = setOf(
+    "api.github.com",
+    "raw.githubusercontent.com",
+)
+
+/**
+ * Validate that [url] is an HTTPS URL with no userinfo, no non-default port,
+ * and a host matching an exact lowercase entry in [allowedHosts].
+ */
+fun isAllowedUpdateUrl(url: String, allowedHosts: Set<String>): Boolean {
+    val uri = try {
+        URI(url)
+    } catch (_: Exception) {
+        return false
+    }
+    if (uri.scheme?.equals("https", ignoreCase = true) != true) return false
+    if (uri.rawUserInfo != null) return false
+    if (uri.port != -1 && uri.port != 443) return false
+    val host = uri.host?.lowercase() ?: return false
+    return host in allowedHosts
+}
+
+/**
+ * Resolve a redirect [location] header against [currentUrl] and validate that the
+ * target is allowed by [allowedHosts]. Returns null when [location] is missing,
+ * blank, malformed, or points outside [allowedHosts].
+ */
+fun resolveAllowedRedirectUrl(
+    currentUrl: String,
+    location: String?,
+    allowedHosts: Set<String>,
+): String? {
+    val rawLocation = location?.trim().orEmpty()
+    if (rawLocation.isEmpty()) return null
+    val resolved = try {
+        URI(currentUrl).resolve(rawLocation).toString()
+    } catch (_: Exception) {
+        return null
+    }
+    return resolved.takeIf { isAllowedUpdateUrl(it, allowedHosts) }
+}
+
+/** Parse an update.json body; null when any required field is missing, malformed, or untrusted. */
 fun parseUpdateManifest(jsonText: String): UpdateInfo? = try {
     val obj = Json.parseToJsonElement(jsonText).jsonObject
     val version = obj["version"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
     val url = obj["downloadUrl"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
     val sha = obj["sha256"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
-    if (version.isEmpty() || url.isEmpty() || sha.length != 64 || sha.any { it !in '0'..'9' && it !in 'a'..'f' }) {
+    if (
+        !isValidReleaseVersion(version) ||
+        !isAllowedUpdateUrl(url, UPDATE_DOWNLOAD_ALLOWED_HOSTS) ||
+        sha.length != 64 ||
+        sha.any { it !in '0'..'9' && it !in 'a'..'f' }
+    ) {
         null
     } else {
         UpdateInfo(version, url, sha)
@@ -101,14 +168,20 @@ fun sha256Hex(file: File): String {
 object Updater {
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
+    private const val MAX_REDIRECT_HOPS = 5
+    private val REDIRECT_STATUS_CODES: Set<Int> = setOf(301, 302, 303, 307, 308)
 
     /** GET the manifest; null on any network or parse failure. */
     fun fetchLatest(manifestUrl: String = UPDATE_MANIFEST_URL): UpdateInfo? = try {
-        val conn = openGet(manifestUrl)
-        if (conn.responseCode != 200) {
-            null
-        } else {
-            parseUpdateManifest(conn.inputStream.bufferedReader().use { it.readText() })
+        val conn = openGet(manifestUrl, allowedHosts = UPDATE_METADATA_ALLOWED_HOSTS)
+        try {
+            if (conn.responseCode != 200) {
+                null
+            } else {
+                parseUpdateManifest(conn.inputStream.bufferedReader().use { it.readText() })
+            }
+        } finally {
+            conn.disconnect()
         }
     } catch (e: Exception) {
         AppLog.error("update check: manifest fetch failed", e)
@@ -117,11 +190,19 @@ object Updater {
 
     /** GET the releases API's latest release; null on any network or parse failure. */
     fun fetchLatestRelease(releasesUrl: String = PC_LATEST_RELEASE_URL): PcReleaseInfo? = try {
-        val conn = openGet(releasesUrl, accept = "application/vnd.github+json")
-        if (conn.responseCode != 200) {
-            null
-        } else {
-            parsePcReleaseJson(conn.inputStream.bufferedReader().use { it.readText() })
+        val conn = openGet(
+            releasesUrl,
+            allowedHosts = UPDATE_METADATA_ALLOWED_HOSTS,
+            accept = "application/vnd.github+json",
+        )
+        try {
+            if (conn.responseCode != 200) {
+                null
+            } else {
+                parsePcReleaseJson(conn.inputStream.bufferedReader().use { it.readText() })
+            }
+        } finally {
+            conn.disconnect()
         }
     } catch (e: Exception) {
         AppLog.error("update check: releases API fetch failed", e)
@@ -188,26 +269,30 @@ object Updater {
         onProgress: (Double?) -> Unit,
         onBytes: ((Long, Long) -> Unit)? = null,
     ): Boolean = try {
-        val conn = openGet(url)
-        if (conn.responseCode != 200) {
-            false
-        } else {
-            val total = conn.contentLengthLong
-            conn.inputStream.buffered().use { input ->
-                dest.outputStream().buffered().use { output ->
-                    val buf = ByteArray(64 * 1024)
-                    var done = 0L
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        output.write(buf, 0, n)
-                        done += n
-                        onProgress(if (total > 0) done.toDouble() / total else null)
-                        onBytes?.invoke(done, total)
+        val conn = openGet(url, allowedHosts = UPDATE_DOWNLOAD_ALLOWED_HOSTS)
+        try {
+            if (conn.responseCode != 200) {
+                false
+            } else {
+                val total = conn.contentLengthLong
+                conn.inputStream.buffered().use { input ->
+                    dest.outputStream().buffered().use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        var done = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            output.write(buf, 0, n)
+                            done += n
+                            onProgress(if (total > 0) done.toDouble() / total else null)
+                            onBytes?.invoke(done, total)
+                        }
                     }
                 }
+                true
             }
-            true
+        } finally {
+            conn.disconnect()
         }
     } catch (e: Exception) {
         AppLog.error("update download failed", e)
@@ -217,10 +302,27 @@ object Updater {
     const val MAX_ZIP_ENTRIES = 5_000
     const val MAX_ZIP_UNCOMPRESSED_BYTES = 1L * 1024 * 1024 * 1024
 
+    private val PROTECTED_STATE_FILE_NAMES: Set<String> = setOf(
+        "linkpoint-pc.properties",
+        "linkpoint-layout.properties",
+        "linkpoint-pc.log",
+        "update-apply.log",
+    )
+
+    private fun isProtectedStateEntry(name: String): Boolean {
+        val segments = name.lowercase().split('/', '\\')
+        return segments.any {
+            it in PROTECTED_STATE_FILE_NAMES ||
+                it.startsWith("linkpoint-pc.log.") ||
+                it.startsWith("chat-history-")
+        }
+    }
+
     /**
      * Extract [zip] under [destDir] (created fresh). Entries escaping the
-     * canonical destination directory or exceeding [maxEntries] /
-     * [maxTotalBytes] are refused and any partial extraction is removed.
+     * canonical destination directory, naming protected user state files, or
+     * exceeding [maxEntries] / [maxTotalBytes] are refused and any partial
+     * extraction is removed.
      */
     fun extractZip(
         zip: File,
@@ -230,7 +332,7 @@ object Updater {
     ): Boolean {
         fun abort(reason: String): Boolean {
             AppLog.info("update extract refused: $reason")
-            destDir.deleteRecursively()
+            runCatching { destDir.deleteRecursively() }
             return false
         }
         return try {
@@ -238,7 +340,7 @@ object Updater {
             if (!destDir.mkdirs() && !destDir.isDirectory) {
                 return abort("could not create staging directory ${destDir.path}")
             }
-            val rootPath = destDir.canonicalFile.toPath()
+            val rootPath = destDir.canonicalFile.toPath().normalize()
             var entryCount = 0
             var totalBytes = 0L
             val buf = ByteArray(64 * 1024)
@@ -251,14 +353,27 @@ object Updater {
                         failureReason = "archive exceeds maximum entry count ($maxEntries)"
                         break
                     }
-                    val targetPath = rootPath.resolve(entry.name).normalize().toAbsolutePath()
+                    val rawName = entry.name
+                    val normalizedName = rawName.replace('\\', '/')
+                    if (normalizedName.startsWith("/") ||
+                        (normalizedName.length >= 2 && normalizedName[0].isLetter() && normalizedName[1] == ':')
+                    ) {
+                        failureReason = "absolute zip entry: $rawName"
+                        break
+                    }
+                    val targetPath = rootPath.resolve(normalizedName).normalize().toAbsolutePath()
                     val canonicalTarget = targetPath.toFile().canonicalFile.toPath()
                     if (!targetPath.startsWith(rootPath) || !canonicalTarget.startsWith(rootPath)) {
-                        failureReason = "entry escapes staging directory: ${entry.name}"
+                        failureReason = "entry escapes staging directory: $rawName"
                         break
                     }
                     if (!entry.isDirectory && canonicalTarget == rootPath) {
-                        failureReason = "file entry resolves to staging root: ${entry.name}"
+                        failureReason = "file entry resolves to staging root: $rawName"
+                        break
+                    }
+                    val relPath = rootPath.relativize(canonicalTarget).toString().replace('\\', '/')
+                    if (listOf(rawName, normalizedName, relPath).any(::isProtectedStateEntry)) {
+                        failureReason = "protected state entry: $rawName"
                         break
                     }
                     val target = canonicalTarget.toFile()
@@ -292,7 +407,7 @@ object Updater {
             }
         } catch (e: Exception) {
             AppLog.error("update extract failed", e)
-            destDir.deleteRecursively()
+            runCatching { destDir.deleteRecursively() }
             false
         }
     }
@@ -323,7 +438,13 @@ object Updater {
      *    for inspection instead of cleaning up the evidence;
      *  - only cleans up and self-deletes after a verified copy.
      */
-    fun applyScriptText(pid: Long, stagingDirName: String, zipName: String, newVersion: String? = null): String = buildString {
+    fun applyScriptText(pid: Long, stagingDirName: String, zipName: String, newVersion: String? = null): String {
+        require(isSafeSingleSegmentName(stagingDirName)) { "Unsafe staging directory name: $stagingDirName" }
+        require(isSafeSingleSegmentName(zipName)) { "Unsafe zip file name: $zipName" }
+        if (newVersion != null) {
+            require(isValidReleaseVersion(newVersion)) { "Invalid release version: $newVersion" }
+        }
+        return buildString {
         appendLine("@echo off")
         appendLine("setlocal")
         appendLine("cd /d \"%~dp0\"")
@@ -357,25 +478,37 @@ object Updater {
         appendLine("if %ERRORLEVEL% GEQ 8 goto backupfailed")
         appendLine("if exist \"runtime\" robocopy \"runtime\" \"${PcPendingUpdate.BACKUP_DIR_NAME}\\runtime\" /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >> \"%LOG%\" 2>&1")
         appendLine("if %ERRORLEVEL% GEQ 8 goto backupfailed")
-        appendLine("echo [%DATE% %TIME%] apply-update: backup complete; copying the staged update >> \"%LOG%\"")
+        appendLine("echo [%DATE% %TIME%] apply-update: backup complete; mirror-swapping the staged update >> \"%LOG%\"")
         appendLine("set /a TRIES=0")
         appendLine(":copyloop")
         appendLine("set /a TRIES+=1")
-        appendLine("xcopy /E /Y \"$stagingDirName\\*\" \".\" >> \"%LOG%\" 2>&1")
-        appendLine("if not errorlevel 1 goto copied")
-        appendLine("echo [%DATE% %TIME%] apply-update: xcopy attempt %TRIES% failed >> \"%LOG%\"")
+        appendLine("ver >nul")
+        appendLine("if exist \"$stagingDirName\\app\" robocopy \"$stagingDirName\\app\" \"app\" /MIR /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >> \"%LOG%\" 2>&1")
+        appendLine("if %ERRORLEVEL% GEQ 8 goto copyretry")
+        appendLine("if exist \"$stagingDirName\\runtime\" robocopy \"$stagingDirName\\runtime\" \"runtime\" /MIR /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >> \"%LOG%\" 2>&1")
+        appendLine("if %ERRORLEVEL% GEQ 8 goto copyretry")
+        appendLine("if exist \"$stagingDirName\\LinkpointPC.exe\" (copy /Y \"$stagingDirName\\LinkpointPC.exe\" \"LinkpointPC.exe\" >> \"%LOG%\" 2>&1 || goto copyretry)")
+        appendLine("if exist \"$stagingDirName\\LinkpointPC.bat\" (copy /Y \"$stagingDirName\\LinkpointPC.bat\" \"LinkpointPC.bat\" >> \"%LOG%\" 2>&1 || goto copyretry)")
+        appendLine("if exist \"$stagingDirName\\README.txt\" (copy /Y \"$stagingDirName\\README.txt\" \"README.txt\" >> \"%LOG%\" 2>&1 || goto copyretry)")
+        appendLine("goto copied")
+        appendLine(":copyretry")
+        appendLine("echo [%DATE% %TIME%] apply-update: mirror swap attempt %TRIES% failed >> \"%LOG%\"")
         appendLine("if %TRIES% GEQ 5 goto copyfailed")
         appendLine("timeout /t 2 /nobreak >nul")
         appendLine("goto copyloop")
         appendLine(":copyfailed")
-        appendLine("echo [%DATE% %TIME%] apply-update: xcopy FAILED after %TRIES% attempts - update NOT applied, staging kept for inspection >> \"%LOG%\"")
+        appendLine("echo [%DATE% %TIME%] apply-update: mirror swap FAILED after %TRIES% attempts - restoring ${PcPendingUpdate.BACKUP_DIR_NAME} and relaunching prior version >> \"%LOG%\"")
+        appendLine("call :restore_backup")
+        appendLine("del /F /Q \"${PcPendingUpdate.FILE_NAME}\" 2>nul")
+        appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
+        appendLine("echo [%DATE% %TIME%] apply-update: copy failure recovered from ${PcPendingUpdate.BACKUP_DIR_NAME}; staging kept for inspection >> \"%LOG%\"")
         appendLine("goto end")
         appendLine(":backupfailed")
         appendLine("echo [%DATE% %TIME%] apply-update: backup FAILED - update NOT applied, current version untouched, staging kept for inspection >> \"%LOG%\"")
-        appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\")")
+        appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
         appendLine("goto end")
         appendLine(":copied")
-        appendLine("echo [%DATE% %TIME%] apply-update: copy complete on attempt %TRIES%; cleaning up and relaunching >> \"%LOG%\"")
+        appendLine("echo [%DATE% %TIME%] apply-update: mirror swap complete on attempt %TRIES%; cleaning up and relaunching >> \"%LOG%\"")
         appendLine("rmdir /S /Q \"$stagingDirName\"")
         // O6 (D-O6-6, pass 2): the downloaded zip is KEPT under a
         // fixed name (linkpoint-previous-update.zip) for inspection /
@@ -388,24 +521,125 @@ object Updater {
         appendLine("move /Y \"$zipName\" \"${PcPendingUpdate.KEPT_ZIP_NAME}\" >nul 2>&1")
         if (newVersion != null) {
             appendLine("echo $newVersion> \"${PcPendingUpdate.FILE_NAME}\"")
+            val markerName = PcFirstRunMarker.fileName(newVersion)
+            appendLine("set MARKER=$markerName")
+            appendLine("set \"WATCH_IMAGE=LinkpointPC.exe\"")
+            appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (set \"WATCH_IMAGE=javaw.exe\"& start \"\" \"LinkpointPC.bat\" --from-updater)")
+            appendLine("echo [%DATE% %TIME%] apply-update: update applied and relaunched; watchdog polling up to 60s for %MARKER% >> \"%LOG%\"")
+            appendLine("set NEW_PID=")
+            appendLine("set /a WATCH=0")
+            appendLine(":watchloop")
+            appendLine("if exist \"%MARKER%\" goto watch_ok")
+            appendLine("if defined NEW_PID goto watch_check_pid")
+            appendLine("for /f \"tokens=2 delims=,\" %%P in ('tasklist /FI \"IMAGENAME eq %WATCH_IMAGE%\" /FO CSV /NH 2^>nul') do set NEW_PID=%%~P")
+            appendLine("if defined NEW_PID echo [%DATE% %TIME%] apply-update: watchdog captured relaunched PID %NEW_PID% >> \"%LOG%\"")
+            appendLine("if defined NEW_PID goto watch_check_pid")
+            appendLine("if %WATCH% GEQ 5 goto watch_crashed")
+            appendLine("goto watch_sleep")
+            appendLine(":watch_check_pid")
+            appendLine("tasklist /FI \"PID eq %NEW_PID%\" /NH 2>nul | findstr /C:\" %NEW_PID% \" >nul")
+            appendLine("if errorlevel 1 goto watch_crashed")
+            appendLine(":watch_sleep")
+            appendLine("set /a WATCH+=1")
+            appendLine("if %WATCH% GEQ 60 goto watch_timeout")
+            appendLine("timeout /t 1 /nobreak >nul")
+            appendLine("goto watchloop")
+            appendLine(":watch_ok")
+            appendLine("echo [%DATE% %TIME%] apply-update: watchdog saw %MARKER% after %WATCH%s - update verified >> \"%LOG%\"")
+            appendLine("del \"%~f0\" & exit /b 0")
+            appendLine(":watch_timeout")
+            appendLine("if exist \"%MARKER%\" goto watch_ok")
+            appendLine("if defined NEW_PID (")
+            appendLine("  tasklist /FI \"PID eq %NEW_PID%\" /NH 2>nul | findstr /C:\" %NEW_PID% \" >nul")
+            appendLine("  if not errorlevel 1 (")
+            appendLine("    echo [%DATE% %TIME%] apply-update: watchdog timed out after %WATCH%s while PID %NEW_PID% is still running - keeping ${PcPendingUpdate.BACKUP_DIR_NAME} for recovery >> \"%LOG%\"")
+            appendLine("    del \"%~f0\" & exit /b 0")
+            appendLine("  )")
+            appendLine(")")
+            appendLine(":watch_crashed")
+            appendLine("if exist \"%MARKER%\" goto watch_ok")
+            appendLine("echo [%DATE% %TIME%] apply-update: watchdog detected startup failure without %MARKER% after %WATCH%s - restoring ${PcPendingUpdate.BACKUP_DIR_NAME} and relaunching prior version >> \"%LOG%\"")
+            appendLine("call :restore_backup")
+            appendLine("del /F /Q \"${PcPendingUpdate.FILE_NAME}\" 2>nul")
+            appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
+            appendLine("echo [%DATE% %TIME%] apply-update: watchdog restored prior version and relaunched >> \"%LOG%\"")
+            appendLine("del \"%~f0\" & exit /b 0")
+        } else {
+            // 6.0.4: releases are built on GitHub Actions and ship a real
+            // LinkpointPC.exe (jpackage app-image) next to the .bat — prefer
+            // the exe, fall back to the bat for older zip-only installs.
+            appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
+            appendLine("echo [%DATE% %TIME%] apply-update: update applied and relaunched >> \"%LOG%\"")
+            appendLine("del \"%~f0\" & exit /b 0")
         }
-        // 6.0.4: releases are built on GitHub Actions and ship a real
-        // LinkpointPC.exe (jpackage app-image) next to the .bat — prefer
-        // the exe, fall back to the bat for older zip-only installs.
-        appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\")")
-        appendLine("echo [%DATE% %TIME%] apply-update: update applied and relaunched >> \"%LOG%\"")
-        appendLine("del \"%~f0\"")
         appendLine(":end")
+        appendLine("exit /b 0")
+        appendLine(":restore_backup")
+        appendLine("set /a RTRIES=0")
+        appendLine(":restoreloop")
+        appendLine("set /a RTRIES+=1")
+        appendLine("ver >nul")
+        appendLine("if exist \"${PcPendingUpdate.BACKUP_DIR_NAME}\\app\" robocopy \"${PcPendingUpdate.BACKUP_DIR_NAME}\\app\" \"app\" /MIR /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >> \"%LOG%\" 2>&1")
+        appendLine("if %ERRORLEVEL% GEQ 8 goto restoreretry")
+        appendLine("if exist \"${PcPendingUpdate.BACKUP_DIR_NAME}\\runtime\" robocopy \"${PcPendingUpdate.BACKUP_DIR_NAME}\\runtime\" \"runtime\" /MIR /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >> \"%LOG%\" 2>&1")
+        appendLine("if %ERRORLEVEL% GEQ 8 goto restoreretry")
+        appendLine("if exist \"${PcPendingUpdate.BACKUP_DIR_NAME}\\LinkpointPC.exe\" (copy /Y \"${PcPendingUpdate.BACKUP_DIR_NAME}\\LinkpointPC.exe\" \"LinkpointPC.exe\" >> \"%LOG%\" 2>&1 || goto restoreretry)")
+        appendLine("if exist \"${PcPendingUpdate.BACKUP_DIR_NAME}\\LinkpointPC.bat\" (copy /Y \"${PcPendingUpdate.BACKUP_DIR_NAME}\\LinkpointPC.bat\" \"LinkpointPC.bat\" >> \"%LOG%\" 2>&1 || goto restoreretry)")
+        appendLine("if exist \"${PcPendingUpdate.BACKUP_DIR_NAME}\\README.txt\" (copy /Y \"${PcPendingUpdate.BACKUP_DIR_NAME}\\README.txt\" \"README.txt\" >> \"%LOG%\" 2>&1 || goto restoreretry)")
+        appendLine("echo [%DATE% %TIME%] apply-update: ${PcPendingUpdate.BACKUP_DIR_NAME} restored on attempt %RTRIES% >> \"%LOG%\"")
+        appendLine("exit /b 0")
+        appendLine(":restoreretry")
+        appendLine("echo [%DATE% %TIME%] apply-update: restore attempt %RTRIES% failed >> \"%LOG%\"")
+        appendLine("if %RTRIES% GEQ 5 exit /b 1")
+        appendLine("timeout /t 2 /nobreak >nul")
+        appendLine("goto restoreloop")
+        }
     }
 
-    private fun openGet(url: String, accept: String? = null): HttpURLConnection {
-        val conn = URI(url).toURL().openConnection() as HttpURLConnection
-        conn.connectTimeout = CONNECT_TIMEOUT_MS
-        conn.readTimeout = READ_TIMEOUT_MS
-        conn.instanceFollowRedirects = true
-        conn.setRequestProperty("User-Agent", "LinkpointPC/$LINKPOINT_PC_VERSION")
-        if (accept != null) conn.setRequestProperty("Accept", accept)
-        return conn
+    private fun openGet(
+        url: String,
+        allowedHosts: Set<String>,
+        accept: String? = null,
+    ): HttpURLConnection = openGetWithFactory(url, allowedHosts, accept)
+
+    internal fun openGetWithFactory(
+        url: String,
+        allowedHosts: Set<String>,
+        accept: String? = null,
+        openConnection: (String) -> HttpURLConnection = { target ->
+            URI(target).toURL().openConnection() as HttpURLConnection
+        },
+    ): HttpURLConnection {
+        var currentUrl = url
+        if (!isAllowedUpdateUrl(currentUrl, allowedHosts)) {
+            throw SecurityException("Disallowed update URL: $currentUrl")
+        }
+        var hops = 0
+        while (true) {
+            val conn = openConnection(currentUrl)
+            conn.connectTimeout = CONNECT_TIMEOUT_MS
+            conn.readTimeout = READ_TIMEOUT_MS
+            conn.instanceFollowRedirects = false
+            conn.setRequestProperty("User-Agent", "LinkpointPC/$LINKPOINT_PC_VERSION")
+            if (accept != null) conn.setRequestProperty("Accept", accept)
+            val status = try {
+                conn.responseCode
+            } catch (e: Exception) {
+                conn.disconnect()
+                throw e
+            }
+            if (status !in REDIRECT_STATUS_CODES) {
+                return conn
+            }
+            val location = conn.getHeaderField("Location")
+            conn.disconnect()
+            if (hops >= MAX_REDIRECT_HOPS) {
+                throw java.io.IOException("Too many update redirects (max $MAX_REDIRECT_HOPS)")
+            }
+            currentUrl = resolveAllowedRedirectUrl(currentUrl, location, allowedHosts)
+                ?: throw SecurityException("Disallowed or invalid update redirect target")
+            hops++
+        }
     }
 }
 
@@ -538,7 +772,6 @@ class PcUpdateController(
                                 owner,
                                 "Could not check for updates — the update server did not answer.\n" +
                                     "Check your connection and try again.",
-                                null,
                             )
                         }
                     }
@@ -584,7 +817,7 @@ class PcUpdateController(
     }
 
     /** Plain-language failure with Retry / Dismiss (the trunk's Failed state). */
-    private fun showUpdateFailedDialog(owner: java.awt.Component?, message: String, release: PcReleaseInfo?) {
+    private fun showUpdateFailedDialog(owner: java.awt.Component?, message: String) {
         val options = arrayOf("Retry", "Dismiss")
         val choice = JOptionPane.showOptionDialog(
             owner, message, "Update failed", JOptionPane.DEFAULT_OPTION, JOptionPane.ERROR_MESSAGE,
@@ -615,7 +848,7 @@ class PcUpdateController(
      *   version, which is the VERIFY arm).
      */
     fun handleFirstRunAndRollback(owner: java.awt.Component?) {
-        val dir = File(System.getProperty("user.dir") ?: ".")
+        val dir = AppDataPaths.installDir()
         val pending = PcPendingUpdate.read(dir)
         if (pending == null) {
             PcFirstRunMarker.write(dir, LINKPOINT_PC_VERSION)
@@ -684,15 +917,7 @@ class PcUpdateController(
 
     /** Hand the restore of the update-rollback/ backup to its script and exit. */
     private fun rollbackToBackup(owner: java.awt.Component?, dir: File, backupDir: File) {
-        val script = File(dir, "apply-update.bat")
-        AtomicFiles.writeText(script, rollbackScriptText(ProcessHandle.current().pid(), backupDir.name))
-        val launched = try {
-            ProcessBuilder("cmd", "/c", "apply-update.bat").directory(dir).start()
-            true
-        } catch (e: Exception) {
-            AppLog.error("rollback: apply-update.bat could not be launched", e)
-            false
-        }
+        val launched = launchRollbackScript(dir, backupDir)
         if (launched) {
             AppLog.info("rollback to the kept previous version launched; exiting so it can restore the files")
             kotlin.system.exitProcess(0)
@@ -713,10 +938,10 @@ class PcUpdateController(
                 "Linkpoint ${release.tag} could not be verified — the release has no SHA-256 digest to check the download against.\n" +
                     "Nothing was changed."
             setState(PcUpdateState.Failed(message, release))
-            showUpdateFailedDialog(owner, message, release)
+            showUpdateFailedDialog(owner, message)
             return
         }
-        val installDir = File(System.getProperty("user.dir"))
+        val installDir = AppDataPaths.installDir()
         setState(PcUpdateState.Downloading(release, 0, release.zip?.sizeBytes ?: -1))
         downloadAndApply(
             owner, installDir, info,
@@ -743,7 +968,9 @@ class PcUpdateController(
      * with the broken version) and NO zip handling; it clears the
      * pending-update record so the restored version starts clean.
      */
-    fun rollbackScriptText(pid: Long, backupDirName: String): String = buildString {
+    fun rollbackScriptText(pid: Long, backupDirName: String): String {
+        require(isSafeSingleSegmentName(backupDirName)) { "Unsafe backup directory name: $backupDirName" }
+        return buildString {
         appendLine("@echo off")
         appendLine("setlocal")
         appendLine("cd /d \"%~dp0\"")
@@ -762,27 +989,56 @@ class PcUpdateController(
         appendLine("echo [%DATE% %TIME%] rollback: PID %PID% still running after %WAITS% seconds - rollback NOT applied, backup kept >> \"%LOG%\"")
         appendLine("goto end")
         appendLine(":apply")
-        appendLine("echo [%DATE% %TIME%] rollback: PID %PID% exited; restoring the kept previous version >> \"%LOG%\"")
+        appendLine("echo [%DATE% %TIME%] rollback: PID %PID% exited; mirror-restoring the kept previous version >> \"%LOG%\"")
         appendLine("set /a TRIES=0")
         appendLine(":copyloop")
         appendLine("set /a TRIES+=1")
-        appendLine("xcopy /E /Y \"$backupDirName\\*\" \".\" >> \"%LOG%\" 2>&1")
-        appendLine("if not errorlevel 1 goto copied")
-        appendLine("echo [%DATE% %TIME%] rollback: xcopy attempt %TRIES% failed >> \"%LOG%\"")
+        appendLine("ver >nul")
+        appendLine("if exist \"$backupDirName\\app\" robocopy \"$backupDirName\\app\" \"app\" /MIR /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >> \"%LOG%\" 2>&1")
+        appendLine("if %ERRORLEVEL% GEQ 8 goto copyretry")
+        appendLine("if exist \"$backupDirName\\runtime\" robocopy \"$backupDirName\\runtime\" \"runtime\" /MIR /R:2 /W:1 /NFL /NDL /NJH /NJS /NP >> \"%LOG%\" 2>&1")
+        appendLine("if %ERRORLEVEL% GEQ 8 goto copyretry")
+        appendLine("if exist \"$backupDirName\\LinkpointPC.exe\" (copy /Y \"$backupDirName\\LinkpointPC.exe\" \"LinkpointPC.exe\" >> \"%LOG%\" 2>&1 || goto copyretry)")
+        appendLine("if exist \"$backupDirName\\LinkpointPC.bat\" (copy /Y \"$backupDirName\\LinkpointPC.bat\" \"LinkpointPC.bat\" >> \"%LOG%\" 2>&1 || goto copyretry)")
+        appendLine("if exist \"$backupDirName\\README.txt\" (copy /Y \"$backupDirName\\README.txt\" \"README.txt\" >> \"%LOG%\" 2>&1 || goto copyretry)")
+        appendLine("goto copied")
+        appendLine(":copyretry")
+        appendLine("echo [%DATE% %TIME%] rollback: mirror restore attempt %TRIES% failed >> \"%LOG%\"")
         appendLine("if %TRIES% GEQ 5 goto copyfailed")
         appendLine("timeout /t 2 /nobreak >nul")
         appendLine("goto copyloop")
         appendLine(":copyfailed")
-        appendLine("echo [%DATE% %TIME%] rollback: xcopy FAILED after %TRIES% attempts - rollback NOT applied, backup kept for inspection >> \"%LOG%\"")
+        appendLine("echo [%DATE% %TIME%] rollback: mirror restore FAILED after %TRIES% attempts - rollback NOT applied, backup kept for inspection >> \"%LOG%\"")
         appendLine("goto end")
         appendLine(":copied")
         appendLine("echo [%DATE% %TIME%] rollback: restore complete on attempt %TRIES%; cleaning up and relaunching >> \"%LOG%\"")
         appendLine("del /F /Q \"${PcPendingUpdate.FILE_NAME}\" 2>nul")
         appendLine("rmdir /S /Q \"$backupDirName\"")
-        appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\")")
+        appendLine("if exist \"LinkpointPC.exe\" (start \"\" \"LinkpointPC.exe\") else (start \"\" \"LinkpointPC.bat\" --from-updater)")
         appendLine("echo [%DATE% %TIME%] rollback: previous version restored and relaunched >> \"%LOG%\"")
-        appendLine("del \"%~f0\"")
+        appendLine("del \"%~f0\" & exit /b 0")
         appendLine(":end")
+        }
+    }
+
+    /** True when a pre-window crash can offer rollback to [PcPendingUpdate.BACKUP_DIR_NAME]. */
+    fun canOfferPreWindowRollback(dir: File): Boolean =
+        PcPendingUpdate.read(dir) != null && File(dir, PcPendingUpdate.BACKUP_DIR_NAME).isDirectory
+
+    /** Write and launch `apply-update.bat` using [rollbackScriptText] to restore [backupDir]. */
+    fun launchRollbackScript(dir: File, backupDir: File): Boolean {
+        val script = File(dir, "apply-update.bat")
+        if (!AtomicFiles.writeText(script, rollbackScriptText(ProcessHandle.current().pid(), backupDir.name))) {
+            AppLog.info("rollback: apply-update.bat could not be written")
+            return false
+        }
+        return try {
+            ProcessBuilder("cmd", "/c", "apply-update.bat").directory(dir).start()
+            true
+        } catch (e: Exception) {
+            AppLog.error("rollback: apply-update.bat could not be launched", e)
+            false
+        }
     }
 
 /**
@@ -806,7 +1062,20 @@ private fun downloadAndApply(
     onFailed: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
 ) {
+    if (!isValidReleaseVersion(info.version)) {
+        AppLog.info("update refused: invalid release version '${info.version}'")
+        onFailed?.invoke()
+        return
+    }
     val zipFile = File(installDir, "linkpoint-update-${info.version}.zip")
+    val zipInsideInstallDir = runCatching {
+        zipFile.canonicalFile.parentFile == installDir.canonicalFile
+    }.getOrDefault(false)
+    if (!zipInsideInstallDir) {
+        AppLog.info("update refused: zip path escapes install directory")
+        onFailed?.invoke()
+        return
+    }
     val stagingDir = File(installDir, "update-staging")
     val bar = JProgressBar(0, 100).apply { isIndeterminate = true }
     val dialog = JDialog(
@@ -841,6 +1110,16 @@ private fun downloadAndApply(
             AppLog.info("update download failed its SHA-256 check — refusing to apply it")
             zipFile.delete()
             ok = false
+        }
+        if (ok) {
+            val payloadViolations = payloadStateViolationsInZip(zipFile)
+            if (payloadViolations.isNotEmpty()) {
+                AppLog.info(
+                    "update download failed payload audit (${payloadViolations.size} disallowed entry/entries, first=${payloadViolations.first()}) — refusing to apply it",
+                )
+                zipFile.delete()
+                ok = false
+            }
         }
         if (ok) ok = Updater.extractZip(zipFile, stagingDir)
         val applied = ok
@@ -917,8 +1196,18 @@ private fun downloadAndApply(
 
 /** The first-run marker: a version's claim "I launched far enough to show login". */
 object PcFirstRunMarker {
-    fun fileName(version: String): String = "linkpoint-first-run-$version.marker"
-    fun markerFile(dir: File, version: String): File = File(dir, fileName(version))
+    fun fileName(version: String): String {
+        require(isValidReleaseVersion(version)) { "Invalid release version: $version" }
+        return "linkpoint-first-run-$version.marker"
+    }
+    fun markerFile(dir: File, version: String): File {
+        require(isValidReleaseVersion(version)) { "Invalid release version: $version" }
+        val file = File(dir, fileName(version))
+        require(file.canonicalFile.parentFile == dir.canonicalFile) {
+            "Marker path escapes directory for version: $version"
+        }
+        return file
+    }
     fun isVerified(dir: File, version: String): Boolean = markerFile(dir, version).isFile
     fun write(dir: File, version: String): Boolean =
         AtomicFiles.writeText(markerFile(dir, version), version + "\n")
@@ -933,8 +1222,13 @@ object PcPendingUpdate {
     const val BACKUP_DIR_NAME: String = "update-rollback"
 
     fun read(dir: File): String? =
-        runCatching { File(dir, FILE_NAME).takeIf { it.isFile }?.readText()?.trim()?.ifBlank { null } }
-            .getOrNull()
+        runCatching {
+            File(dir, FILE_NAME)
+                .takeIf { it.isFile }
+                ?.readText()
+                ?.trim()
+                ?.takeIf { isValidReleaseVersion(it) }
+        }.getOrNull()
 
     fun clear(dir: File) {
         runCatching { File(dir, FILE_NAME).delete() }
@@ -986,21 +1280,52 @@ fun isExeHeader(bytes: ByteArray): Boolean =
     bytes.size >= 2 && bytes[0] == 'M'.code.toByte() && bytes[1] == 'Z'.code.toByte()
 
 /**
- * V-O6-8 (spec S7, R-O6-1): the state rows a release payload must
- * NEVER contain. The audit is a pure function over the payload's file
- * list so the selftest can pin it today; binding it to the real zip
- * listing from the release runner is the Windows-gated half (W2).
+ * V-O6-8 (spec S7, R-O6-1): allowlist of shipped binary roots permitted
+ * inside a release zip payload (`LinkpointPC.exe`, `LinkpointPC.bat`,
+ * `README.txt`, `app/`, `runtime/`). Any entry outside this allowlist —
+ * including all 30 user-state stores, `linkpoint-pc.log.1`, updater
+ * scripts/rollback dirs, or path-traversal segments — is flagged as a
+ * violation.
  */
-val UPDATE_STATE_NEVER_ROWS: List<String> = listOf(
-    "linkpoint-pc.properties",
-    "linkpoint-layout.properties",
-    "linkpoint-pc.log",
-    "update-apply.log",
+val UPDATE_ALLOWED_ROOT_FILES: Set<String> = setOf(
+    "linkpointpc.exe",
+    "linkpointpc.bat",
+    "readme.txt",
 )
 
-fun payloadStateViolations(payloadNames: Collection<String>): List<String> =
-    payloadNames.filter { name ->
-        val segments = name.lowercase().split('/', '\\')
-        segments.any { it in UPDATE_STATE_NEVER_ROWS } ||
-            segments.any { it.startsWith("chat-history-") }
+val UPDATE_ALLOWED_ROOT_DIRS: Set<String> = setOf(
+    "app",
+    "runtime",
+)
+
+fun isAllowedPayloadEntry(name: String): Boolean {
+    var normalized = name.replace('\\', '/')
+    while (normalized.startsWith("/")) normalized = normalized.removePrefix("/")
+    while (normalized.startsWith("./")) normalized = normalized.removePrefix("./")
+    val isDirEntry = normalized.endsWith("/")
+    val segments = normalized.split('/').filter { it.isNotEmpty() }
+    if (segments.isEmpty()) return false
+    if (segments.any { it == "." || it == ".." }) return false
+    val root = segments[0].lowercase()
+    if (segments.size == 1) {
+        return if (isDirEntry) root in UPDATE_ALLOWED_ROOT_DIRS else root in UPDATE_ALLOWED_ROOT_FILES
     }
+    return root in UPDATE_ALLOWED_ROOT_DIRS
+}
+
+fun payloadStateViolations(payloadNames: Collection<String>): List<String> =
+    payloadNames.filterNot { isAllowedPayloadEntry(it) }
+
+/**
+ * Inspects a real release `.zip` archive on disk and returns every
+ * disallowed entry name (or a sentinel error if the archive is missing,
+ * unreadable, or empty). Never throws.
+ */
+fun payloadStateViolationsInZip(zipFile: File): List<String> = runCatching {
+    if (!zipFile.isFile) return listOf("<missing-zip: ${zipFile.name}>")
+    java.util.zip.ZipFile(zipFile).use { zf ->
+        val names = zf.entries().asSequence().map { it.name }.toList()
+        if (names.isEmpty()) return listOf("<empty-zip: ${zipFile.name}>")
+        payloadStateViolations(names)
+    }
+}.getOrElse { listOf("<unreadable-zip: ${zipFile.name}>") }

@@ -61,7 +61,7 @@ class RemapEditorDialog(
     private val table = JTable(model)
     private val bannerPanel = JPanel(FlowLayout(FlowLayout.LEFT))
     private val bannerLabel = PcAccessibleControls.accessibleErrorBanner()
-    private val captureLabel = PcAccessibleControls.accessibleStatusLabel("Click a Key cell, then press a key. Escape cancels.")
+    private val captureLabel = PcAccessibleControls.accessibleStatusLabel("Select a row and press Enter, Space, Rebind selected, or click a Key cell. Escape cancels.")
     private val pttWarningLabel = PcAccessibleControls.accessibleErrorBanner()
 
     private val dispatcher = java.awt.KeyEventDispatcher { event ->
@@ -90,6 +90,14 @@ class RemapEditorDialog(
                 startCapture(REMAP_AVATAR_ACTIONS[row].label)
             }
         })
+        PcAccessibleControls.bindTableRowAction(
+            table = table,
+            actionKey = "remap-rebind-selected-row",
+            includeSpace = true,
+        ) { row ->
+            val action = REMAP_AVATAR_ACTIONS.getOrNull(row) ?: return@bindTableRowAction
+            startCapture(action.label)
+        }
         model.addTableModelListener { e ->
             if (e.column != 2 || e.firstRow < 0) return@addTableModelListener
             val action = REMAP_AVATAR_ACTIONS.getOrNull(e.firstRow) ?: return@addTableModelListener
@@ -121,6 +129,18 @@ class RemapEditorDialog(
         bottom.add(statusPanel, BorderLayout.NORTH)
         bottom.add(bannerPanel, BorderLayout.CENTER)
         val buttons = JPanel(FlowLayout(FlowLayout.RIGHT))
+        val rebindButton = PcAccessibleControls.accessibleActionButton(
+            text = "Rebind selected",
+            accessibleDescription = "Start keybind capture for the selected action row",
+        ) {
+            val row = table.selectedRow
+            if (row < 0) {
+                captureLabel.text = "Select an action row first, then press Enter, Space, or Rebind selected."
+                return@accessibleActionButton
+            }
+            val action = REMAP_AVATAR_ACTIONS.getOrNull(row) ?: return@accessibleActionButton
+            startCapture(action.label)
+        }
         val unbindButton = JButton("Unbind selected").apply {
             addActionListener {
                 val row = table.selectedRow
@@ -149,6 +169,7 @@ class RemapEditorDialog(
                 dispose()
             }
         }
+        buttons.add(rebindButton)
         buttons.add(unbindButton)
         buttons.add(resetButton)
         buttons.add(saveButton)
@@ -162,7 +183,10 @@ class RemapEditorDialog(
 
         refreshTable()
         refreshPttWarning()
-        setSize(560, 460)
+        val scaleMult = PcUiFontScale.currentScale.multiplier
+        table.rowHeight = kotlin.math.max(table.rowHeight, (table.font.size2D * 1.4f).toInt())
+        setSize((680 * scaleMult).toInt(), (480 * scaleMult).toInt())
+        PcUiFontScale.clampWindowToScreen(this)
         setLocationRelativeTo(owner)
     }
 
@@ -191,7 +215,7 @@ class RemapEditorDialog(
     private fun stopCapture() {
         if (capturingLabel != null) {
             capturingLabel = null
-            captureLabel.text = "Click a Key cell, then press a key. Escape cancels."
+            captureLabel.text = "Select a row and press Enter, Space, Rebind selected, or click a Key cell. Escape cancels."
             KeyboardFocusManager.getCurrentKeyboardFocusManager().removeKeyEventDispatcher(dispatcher)
         }
     }

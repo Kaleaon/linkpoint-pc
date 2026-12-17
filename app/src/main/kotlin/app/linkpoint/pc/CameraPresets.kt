@@ -201,18 +201,16 @@ object BridgeCameraPresets {
 object CameraPresetStore {
     const val SETTINGS_FILE_NAME = "linkpoint-camera-presets.txt"
 
-    private fun appDir(): File = File(System.getProperty("user.dir"))
-
-    fun settingsFile(dir: File = appDir()): File = File(dir, SETTINGS_FILE_NAME)
+    fun settingsFile(dir: File = AtomicFiles.appDir()): File = File(dir, SETTINGS_FILE_NAME)
 
     /** Missing or unreadable settings fail safe to the core defaults (Rear View, no customs). */
-    fun loadSettings(dir: File = appDir()): CameraPresetSettings {
-        val text = runCatching { settingsFile(dir).readText() }.getOrNull() ?: return CameraPresetSettings.DEFAULT
+    fun loadSettings(dir: File = AtomicFiles.appDir()): CameraPresetSettings {
+        val text = AtomicFiles.readTextOrNull(settingsFile(dir)) ?: return CameraPresetSettings.DEFAULT
         return CameraPresetSettings.parse(text)
     }
 
-    fun saveSettings(settings: CameraPresetSettings, dir: File = appDir()) {
-        runCatching { AtomicFiles.writeText(settingsFile(dir), settings.serialize()) }
+    fun saveSettings(settings: CameraPresetSettings, dir: File = AtomicFiles.appDir()) {
+        AtomicFiles.writeText(settingsFile(dir), settings.serialize())
     }
 }
 
@@ -464,6 +462,7 @@ fun cameraPresetNameFromDisplay(display: String): String =
 class CameraPanel(
     private val session: ViewerSession,
     private val onCameraApplied: (CameraState) -> Unit = {},
+    private val onModeSelected: (CameraMode) -> Unit = {},
     private val onStatus: (String) -> Unit,
 ) : JPanel(BorderLayout()) {
     private val presetModel = DefaultListModel<String>()
@@ -531,14 +530,9 @@ class CameraPanel(
         add(customHintLabel)
 
         saveCustomButton.addActionListener { saveCustom() }
-        val formDocListener = object : javax.swing.event.DocumentListener {
-            override fun insertUpdate(e: javax.swing.event.DocumentEvent) = updateSaveState()
-            override fun removeUpdate(e: javax.swing.event.DocumentEvent) = updateSaveState()
-            override fun changedUpdate(e: javax.swing.event.DocumentEvent) = updateSaveState()
-        }
-        customNameField.document.addDocumentListener(formDocListener)
-        customCameraField.document.addDocumentListener(formDocListener)
-        customFocusField.document.addDocumentListener(formDocListener)
+        customNameField.onDocumentChange { updateSaveState() }
+        customCameraField.onDocumentChange { updateSaveState() }
+        customFocusField.onDocumentChange { updateSaveState() }
 
         // ---- Zoom + FoV sliders: editors for the SELECTED preset (mirror cycle 11) ----
         // They edit the selected preset's saved values in memory only; SAVE
@@ -576,18 +570,21 @@ class CameraPanel(
             override fun actionPerformed(e: java.awt.event.ActionEvent) = cancelSliderEdits()
         })
 
-        // ---- Mode row: the live mode, read-only (switching is M3) ----
+        // ---- Mode row: live mode readout + Mouselook / Flycam / Orbit switches ----
         val modePane = JPanel(FlowLayout(FlowLayout.LEFT))
         modePane.add(modeLabel)
-        val mouselookButton = JButton("Mouselook")
-        mouselookButton.isEnabled = false
-        mouselookButton.toolTipText = "MOUSELOOK NEEDS THE 3D VIEW"
-        val flycamButton = JButton("Flycam")
-        flycamButton.isEnabled = false
-        flycamButton.toolTipText = "FLYCAM NEEDS THE 3D VIEW"
-        val orbitButton = JButton("Orbit")
-        orbitButton.isEnabled = false
-        orbitButton.toolTipText = "ORBIT IS U-66"
+        val mouselookButton = JButton("Mouselook").apply {
+            toolTipText = "Switch between Mouselook (first-person) and Third Person"
+            addActionListener { switchMode(CameraMode.Mouselook) }
+        }
+        val flycamButton = JButton("Flycam").apply {
+            toolTipText = "Switch between Flycam (free camera) and Third Person"
+            addActionListener { switchMode(CameraMode.Flycam) }
+        }
+        val orbitButton = JButton("Orbit").apply {
+            toolTipText = "Switch between Free Orbit and Third Person"
+            addActionListener { switchMode(CameraMode.Orbit) }
+        }
         modePane.add(mouselookButton)
         modePane.add(flycamButton)
         modePane.add(orbitButton)
@@ -661,6 +658,21 @@ class CameraPanel(
         val activeName = runCatching { session.cameraPresetSettings.value.activeName }.getOrNull()
             ?: CameraPresetSettings.DEFAULT.activeName
         modeLabel.text = formatModeRow(state.mode, activeName)
+    }
+
+    /** Refresh the mode label and LEAP readout from the live session camera state (EDT-safe). */
+    fun refreshCameraMode() {
+        refreshReadout()
+    }
+
+    private fun switchMode(requested: CameraMode) {
+        val current = runCatching { session.cameraState.value }.getOrNull()
+            ?: CameraPresetSettings.DEFAULT_STATE
+        val target = if (current.mode == requested) CameraMode.ThirdPerson else requested
+        session.updateCameraState(current.copy(mode = target))
+        onModeSelected(target)
+        refreshReadout()
+        onStatus("Camera mode: ${target.name}")
     }
 
     /**

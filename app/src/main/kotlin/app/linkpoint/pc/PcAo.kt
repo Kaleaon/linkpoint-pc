@@ -318,41 +318,24 @@ class PcAoController(
  * `ao_profile_<safeKey>`, AppConfig.kt).
  */
 object PcAoCodec {
-    private fun esc(s: String): String =
-        s.replace("\\", "\\\\").replace("|", "\\p").replace("\n", "\\n").replace("\r", "")
-
-    private fun unesc(s: String): String {
-        val sb = StringBuilder(s.length)
-        var i = 0
-        while (i < s.length) {
-            val ch = s[i]
-            if (ch == '\\' && i + 1 < s.length) {
-                when (s[i + 1]) {
-                    '\\' -> sb.append('\\')
-                    'p' -> sb.append('|')
-                    'n' -> sb.append('\n')
-                    else -> sb.append(s[i + 1])
-                }
-                i += 2
-            } else {
-                sb.append(ch)
-                i++
-            }
-        }
-        return sb.toString()
-    }
+    private val wire = PcDelimitedEscape(
+        delimiter = '|',
+        delimiterEscape = 'p',
+        escapeNewline = true,
+        stripCarriageReturn = true,
+    )
 
     fun encode(profile: PcAoProfile): String = buildString {
         appendLine("v=1")
         appendLine("enabled=${profile.enabled}")
-        appendLine("active=${esc(profile.activeSetId)}")
+        appendLine("active=${wire.escape(profile.activeSetId)}")
         for (set in profile.sets) {
             appendLine(
-                "set|${esc(set.id)}|${esc(set.name)}|${set.standCycleSeconds}|${set.randomizeStands}|${set.overrideSits}",
+                "set|${wire.escape(set.id)}|${wire.escape(set.name)}|${set.standCycleSeconds}|${set.randomizeStands}|${set.overrideSits}",
             )
             for ((slot, entries) in set.slots) {
                 for (entry in entries) {
-                    appendLine("anim|${esc(set.id)}|${slot.name}|${entry.itemId}|${entry.assetId}|${esc(entry.name)}")
+                    appendLine("anim|${wire.escape(set.id)}|${slot.name}|${entry.itemId}|${entry.assetId}|${wire.escape(entry.name)}")
                 }
             }
         }
@@ -368,12 +351,12 @@ object PcAoCodec {
         for (line in raw.lineSequence()) {
             when {
                 line.startsWith("enabled=") -> enabled = line.removePrefix("enabled=").trim().toBooleanStrictOrNull() ?: false
-                line.startsWith("active=") -> activeId = unesc(line.removePrefix("active="))
+                line.startsWith("active=") -> activeId = wire.unescape(line.removePrefix("active="))
                 line.startsWith("set|") -> {
                     val parts = line.split('|')
                     if (parts.size >= 6) {
-                        val id = unesc(parts[1]).ifBlank { UUID.randomUUID().toString() }
-                        val name = unesc(parts[2]).ifBlank { "AO Set" }
+                        val id = wire.unescape(parts[1]).ifBlank { UUID.randomUUID().toString() }
+                        val name = wire.unescape(parts[2]).ifBlank { "AO Set" }
                         val cycle = parts[3].toIntOrNull()?.coerceIn(5, 600) ?: 30
                         val rand = parts[4].toBooleanStrictOrNull() ?: false
                         val sits = parts[5].toBooleanStrictOrNull() ?: false
@@ -384,11 +367,11 @@ object PcAoCodec {
                 line.startsWith("anim|") -> {
                     val parts = line.split('|')
                     if (parts.size >= 6) {
-                        val setId = unesc(parts[1])
+                        val setId = wire.unescape(parts[1])
                         val slot = PcAoSlot.fromKey(parts[2]) ?: continue
                         val itemId = runCatching { UUID.fromString(parts[3]) }.getOrNull() ?: continue
                         val assetId = runCatching { UUID.fromString(parts[4]) }.getOrNull() ?: continue
-                        val name = unesc(parts[5]).ifBlank { "Animation" }
+                        val name = wire.unescape(parts[5]).ifBlank { "Animation" }
                         val existing = setsById[setId] ?: continue
                         setsById[setId] = existing.withAnimationAdded(slot, PcAoAnimEntry(itemId, assetId, name))
                     }
