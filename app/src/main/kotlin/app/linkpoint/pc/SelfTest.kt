@@ -8668,1952 +8668,9 @@ object SelfTest {
             )
         }
 
-        // ---- Milestone 6: base-refresh wirings + self-update (pure helpers; no network) ----
-        run {
-            // Update manifest parsing, version comparison, digest, apply script.
-            val digest = "a".repeat(64)
-            val validDownloadUrl = "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/linkpoint-pc-app-6.1.0.zip"
-            val parsed = parseUpdateManifest(
-                """{"version":"6.1.0","downloadUrl":"$validDownloadUrl","sha256":"$digest"}""",
-            )
-            check("update: manifest parses", parsed?.version == "6.1.0" && parsed?.sha256 == digest &&
-                parsed?.downloadUrl == validDownloadUrl)
-            check("update: garbage manifest refused", parseUpdateManifest("not json") == null)
-            check("update: missing field refused",
-                parseUpdateManifest("""{"version":"6.1.0","sha256":"$digest"}""") == null)
-            check("update: short digest refused",
-                parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"$validDownloadUrl","sha256":"abc"}""") == null)
+        runMilestone6ToU63Checks(alice, bob)
 
-            // HTTPS + GitHub host allowlist enforcement (manifest, release downloads, metadata, redirects).
-            check("update allowlist: accepts allowlisted GitHub release download hosts",
-                isAllowedUpdateUrl(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
-                    isAllowedUpdateUrl("https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
-                    isAllowedUpdateUrl("https://release-assets.githubusercontent.com/github-production-release-asset/1/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
-                    isAllowedUpdateUrl("HTTPS://GitHub.com:443/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS))
-            check("update allowlist: accepts allowlisted metadata hosts",
-                isAllowedUpdateUrl(UPDATE_MANIFEST_URL, UPDATE_METADATA_ALLOWED_HOSTS) &&
-                    isAllowedUpdateUrl(PC_LATEST_RELEASE_URL, UPDATE_METADATA_ALLOWED_HOSTS))
-            check("update allowlist: rejects http:// downgrade",
-                !isAllowedUpdateUrl("http://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
-                    parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"http://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip","sha256":"$digest"}""") == null)
-            check("update allowlist: rejects loopback and internal hosts",
-                !isAllowedUpdateUrl("https://127.0.0.1/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
-                    !isAllowedUpdateUrl("https://localhost/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
-                    !isAllowedUpdateUrl("https://169.254.169.254/latest/meta-data/", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
-                    !isAllowedUpdateUrl("https://[::1]/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
-                    parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"https://127.0.0.1/linkpoint.zip","sha256":"$digest"}""") == null)
-            check("update allowlist: rejects non-GitHub and suffix-spoofed hosts",
-                !isAllowedUpdateUrl("https://example.invalid/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
-                    !isAllowedUpdateUrl("https://evil-github.com/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
-                    !isAllowedUpdateUrl("https://github.com.evil.test/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
-                    !isAllowedUpdateUrl("https://api.github.com/repos/Kaleaon/linkpoint-pc/releases/latest", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
-                    parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"https://example.invalid/linkpoint.zip","sha256":"$digest"}""") == null)
-            check("update allowlist: rejects userinfo and non-default ports",
-                !isAllowedUpdateUrl("https://user:pass@github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
-                    !isAllowedUpdateUrl("https://@github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
-                    !isAllowedUpdateUrl("https://github.com:8443/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
-                    parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"https://user@github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip","sha256":"$digest"}""") == null)
-            check("update allowlist: redirect resolver accepts valid GitHub hops and rejects untrusted/blank targets",
-                resolveAllowedRedirectUrl(validDownloadUrl, "https://objects.githubusercontent.com/asset.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == "https://objects.githubusercontent.com/asset.zip" &&
-                    resolveAllowedRedirectUrl(validDownloadUrl, "/Kaleaon/linkpoint-pc/releases/download/v6.1.0/other.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/other.zip" &&
-                    resolveAllowedRedirectUrl(validDownloadUrl, "http://objects.githubusercontent.com/asset.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null &&
-                    resolveAllowedRedirectUrl(validDownloadUrl, "//evil.test/asset.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null &&
-                    resolveAllowedRedirectUrl(validDownloadUrl, "https://127.0.0.1/asset.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null &&
-                    resolveAllowedRedirectUrl(validDownloadUrl, "", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null &&
-                    resolveAllowedRedirectUrl(validDownloadUrl, null, UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null)
-
-            // Verify Updater.openGetWithFactory disables automatic redirects, validates each hop, disconnects intermediates, and enforces hop limit.
-            class StubHttpConn(
-                url: String,
-                private val status: Int,
-                private val locationHeader: String? = null,
-            ) : java.net.HttpURLConnection(java.net.URI(url).toURL()) {
-                var disconnected = false
-                override fun connect() {}
-                override fun disconnect() { disconnected = true }
-                override fun usingProxy(): Boolean = false
-                override fun getResponseCode(): Int = status
-                override fun getHeaderField(name: String?): String? =
-                    if (name.equals("Location", ignoreCase = true)) locationHeader else null
-            }
-
-            val hopConns = mutableListOf<StubHttpConn>()
-            val okConn = Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
-                val conn = when (target) {
-                    validDownloadUrl -> StubHttpConn(target, 302, "https://objects.githubusercontent.com/step1.zip")
-                    "https://objects.githubusercontent.com/step1.zip" -> StubHttpConn(target, 307, "https://release-assets.githubusercontent.com/final.zip")
-                    else -> StubHttpConn(target, 200)
-                }
-                hopConns += conn
-                conn
-            }
-            check("update redirects: follows allowlisted GitHub hops with auto-redirects off and disconnects intermediates",
-                hopConns.size == 3 &&
-                    hopConns.all { !it.instanceFollowRedirects } &&
-                    hopConns[0].disconnected &&
-                    hopConns[1].disconnected &&
-                    !hopConns[2].disconnected &&
-                    okConn === hopConns[2])
-
-            val badRedirectConns = mutableListOf<StubHttpConn>()
-            val badRedirectBlocked = runCatching {
-                Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
-                    StubHttpConn(target, 302, "https://evil.test/payload.zip").also { badRedirectConns += it }
-                }
-            }.isFailure
-            check("update redirects: blocks redirect to disallowed host and disconnects",
-                badRedirectBlocked && badRedirectConns.size == 1 && badRedirectConns[0].disconnected)
-
-            val downgradeBlocked = runCatching {
-                Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
-                    StubHttpConn(target, 301, "http://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip")
-                }
-            }.isFailure
-            check("update redirects: blocks HTTP downgrade redirect", downgradeBlocked)
-
-            val missingLocationBlocked = runCatching {
-                Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
-                    StubHttpConn(target, 302, null)
-                }
-            }.isFailure
-            check("update redirects: blocks redirect with missing Location header", missingLocationBlocked)
-
-            var loopCount = 0
-            val tooManyHopsBlocked = runCatching {
-                Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
-                    loopCount++
-                    StubHttpConn(target, 308, "https://objects.githubusercontent.com/hop-$loopCount.zip")
-                }
-            }.isFailure
-            check("update redirects: enforces maximum of 5 redirect hops",
-                tooManyHopsBlocked && loopCount == 6)
-
-            var initialCalled = false
-            val badInitialBlocked = runCatching {
-                Updater.openGetWithFactory("http://127.0.0.1/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
-                    initialCalled = true
-                    StubHttpConn(target, 200)
-                }
-            }.isFailure
-            check("update redirects: rejects disallowed initial URL before opening connection",
-                badInitialBlocked && !initialCalled)
-
-            val tempDownloadDest = java.io.File.createTempFile("linkpoint-update-reject", ".zip")
-            try {
-                check("update download: fails closed on disallowed URL",
-                    !Updater.download("http://127.0.0.1/linkpoint.zip", tempDownloadDest, {}))
-            } finally {
-                tempDownloadDest.delete()
-            }
-            check("update: newer patch counts as newer", isNewerVersion("6.0.1", "6.0.0"))
-            check("update: same version is not newer", !isNewerVersion("6.0.0", "6.0.0"))
-            check("update: older is not newer", !isNewerVersion("5.9.9", "6.0.0"))
-            check("update: a higher minor beats a higher patch", isNewerVersion("6.1", "6.0.9"))
-            check("update: sha256 of abc matches the FIPS vector",
-                sha256Hex("abc".encodeToByteArray()) ==
-                    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-            val script = Updater.applyScriptText(4242, "update-staging", "linkpoint-update-6.1.0.zip")
-            check("update: apply script waits for this process to exit",
-                script.contains("PID=4242") && script.contains("tasklist"))
-            check("update: apply script swaps the staging tree in and relaunches",
-                script.contains("update-staging") && script.contains("LinkpointPC.bat"))
-            check("update: apply script prefers the .exe launcher when present (6.0.4)",
-                script.contains("if exist \"LinkpointPC.exe\""))
-            // 6.0.2 hardening: Joe's 6.0.1 self-update never applied and
-            // left no trace (log 2026-11-30 14:44:19, next start still
-            // 6.0.0). The script must log itself, wait on the exact PID,
-            // and check the copy before cleaning anything up.
-            check("update: apply script waits on the exact PID, not a bare substring",
-                script.contains("findstr /C:\" %PID% \"") && !script.contains("find \"%PID%\""))
-            check("update: apply script logs its steps to update-apply.log",
-                script.contains("set LOG=update-apply.log") &&
-                    script.contains("update applied and relaunched"))
-            check("update: apply script checks robocopy errorlevel >= 8, retries mirror swap, and restores update-rollback on copyfailed",
-                script.contains("if %ERRORLEVEL% GEQ 8 goto copyretry") &&
-                    script.contains("mirror swap FAILED after %TRIES% attempts") &&
-                    script.contains("call :restore_backup"))
-            check("update: apply script gives up on a stuck PID wait instead of looping forever",
-                script.contains("if %WAITS% GEQ 120 goto giveup") &&
-                    script.contains("update NOT applied, staging kept"))
-            check("update: the running version is the shipped one", LINKPOINT_PC_VERSION == "6.0.6")
-
-            // Strict release version validation + defense-in-depth at script and file-path sinks.
-            val badVersions = listOf(
-                "",
-                "6",
-                "v6.1.0",
-                "6.0.6&calc",
-                "6.0.6%PATH%",
-                "6.0.6^calc",
-                "6.0.6|calc",
-                "6.0.6>out",
-                "6.0.6\ncalc",
-                "6.0.6\r\ncalc",
-                "..\\evil",
-                "../evil",
-            )
-            check("update: isValidReleaseVersion accepts standard dotted versions and rejects metacharacters/traversal",
-                isValidReleaseVersion("6.0.6") &&
-                    isValidReleaseVersion("6.1.0") &&
-                    isValidReleaseVersion("6.1") &&
-                    isValidReleaseVersion("6.0.5.1") &&
-                    badVersions.all { !isValidReleaseVersion(it) })
-            val trustedZipUrl = "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/a.zip"
-            check("update: parseUpdateManifest rejects metacharacters and traversal in version",
-                parseUpdateManifest("""{"version":"6.0.6","downloadUrl":"$trustedZipUrl","sha256":"$digest"}""")?.version == "6.0.6" &&
-                    badVersions.all { bad ->
-                        val escaped = bad.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
-                        parseUpdateManifest("""{"version":"$escaped","downloadUrl":"$trustedZipUrl","sha256":"$digest"}""") == null
-                    })
-            val badTags = listOf(
-                "",
-                "v",
-                "vv6.1.0",
-                "v6.1.0&calc",
-                "v6.1.0%PATH%",
-                "v6.1.0^calc",
-                "v6.1.0|calc",
-                "v6.1.0>out",
-                "v6.1.0\ncalc",
-                "..\\evil",
-                "../evil",
-            )
-            check("update: parsePcReleaseJson accepts v6.1.0/6.0.6 and rejects metacharacters/traversal in tag_name",
-                parsePcReleaseJson("""{"tag_name":"v6.1.0","assets":[{"name":"a.zip","browser_download_url":"$trustedZipUrl","digest":"sha256:$digest"}]}""")?.tag == "v6.1.0" &&
-                    parsePcReleaseJson("""{"tag_name":"6.0.6","assets":[{"name":"a.zip","browser_download_url":"$trustedZipUrl","digest":"sha256:$digest"}]}""")?.tag == "6.0.6" &&
-                    badTags.all { bad ->
-                        val escaped = bad.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
-                        parsePcReleaseJson("""{"tag_name":"$escaped","assets":[{"name":"a.zip","browser_download_url":"$trustedZipUrl","digest":"sha256:$digest"}]}""") == null
-                    })
-            check("update: PcReleaseInfo.toUpdateInfo re-validates version for direct callers",
-                PcReleaseInfo("v6.1.0", null, PcReleaseAsset("a.zip", trustedZipUrl, 1, digest)).toUpdateInfo()?.version == "6.1.0" &&
-                    badTags.all { bad ->
-                        PcReleaseInfo(bad, null, PcReleaseAsset("a.zip", trustedZipUrl, 1, digest)).toUpdateInfo() == null
-                    })
-            check("update: applyScriptText rejects unsafe newVersion, stagingDirName, and zipName",
-                run {
-                    val badVersionRejected = badVersions.all { bad ->
-                        runCatching { Updater.applyScriptText(4242, "update-staging", "linkpoint-update-6.1.0.zip", bad) }
-                            .exceptionOrNull() is IllegalArgumentException
-                    }
-                    val badNames = listOf("", ".", "..", "../evil", "..\\evil", "a..b", "stage&calc", "stage%PATH%", "stage|id", "stage>out", "stage\ncalc")
-                    val badStageRejected = badNames.all { bad ->
-                        runCatching { Updater.applyScriptText(4242, bad, "linkpoint-update-6.1.0.zip", "6.1.0") }
-                            .exceptionOrNull() is IllegalArgumentException
-                    }
-                    val badZipRejected = badNames.all { bad ->
-                        runCatching { Updater.applyScriptText(4242, "update-staging", bad, "6.1.0") }
-                            .exceptionOrNull() is IllegalArgumentException
-                    }
-                    badVersionRejected && badStageRejected && badZipRejected
-                })
-            check("update: PcFirstRunMarker and PcPendingUpdate reject metacharacters and traversal",
-                run {
-                    val dir = java.io.File.createTempFile("upd-ver-", "").also { it.delete(); it.mkdirs() }
-                    try {
-                        val validMarker = PcFirstRunMarker.markerFile(dir, "6.0.6").parentFile.canonicalFile == dir.canonicalFile
-                        val markerRejectsBad = badVersions.all { bad ->
-                            runCatching { PcFirstRunMarker.markerFile(dir, bad) }
-                                .exceptionOrNull() is IllegalArgumentException
-                        }
-                        val pendingRejectsBad = badVersions.all { bad ->
-                            AtomicFiles.writeText(java.io.File(dir, PcPendingUpdate.FILE_NAME), bad + "\n")
-                            PcPendingUpdate.read(dir) == null
-                        }
-                        validMarker && markerRejectsBad && pendingRejectsBad
-                    } finally { dir.deleteRecursively() }
-                })
-
-            // Updater.extractZip: path containment (including sibling-prefix escape) and extraction limits.
-            run {
-                val zipTmp = java.nio.file.Files.createTempDirectory("linkpoint-update-zip-selftest").toFile()
-                try {
-                    fun writeZip(file: File, entries: List<Pair<String, ByteArray?>>) {
-                        java.util.zip.ZipOutputStream(file.outputStream().buffered()).use { zout ->
-                            for ((name, data) in entries) {
-                                zout.putNextEntry(java.util.zip.ZipEntry(name))
-                                if (data != null) zout.write(data)
-                                zout.closeEntry()
-                            }
-                        }
-                    }
-
-                    // 1. Valid archive with root dir entry, nested directories, and files.
-                    val validZip = File(zipTmp, "valid.zip")
-                    val validDest = File(zipTmp, "update-staging")
-                    writeZip(
-                        validZip,
-                        listOf(
-                            "./" to null,
-                            "nested/" to null,
-                            "nested/hello.txt" to "hello linkpoint".encodeToByteArray(),
-                            "root.txt" to "top".encodeToByteArray(),
-                        ),
-                    )
-                    val validOk = Updater.extractZip(validZip, validDest)
-                    check(
-                        "update extractZip: extracts valid archive with root dir and nested files",
-                        validOk &&
-                            File(validDest, "nested/hello.txt").readText() == "hello linkpoint" &&
-                            File(validDest, "root.txt").readText() == "top",
-                    )
-
-                    // 2. Standard ../ path traversal is refused and partial destDir is cleaned up.
-                    val dotDotZip = File(zipTmp, "dotdot.zip")
-                    val dotDotDest = File(zipTmp, "update-staging")
-                    writeZip(
-                        dotDotZip,
-                        listOf(
-                            "before.txt" to "partial".encodeToByteArray(),
-                            "../escaped.txt" to "pwned".encodeToByteArray(),
-                        ),
-                    )
-                    val dotDotOk = Updater.extractZip(dotDotZip, dotDotDest)
-                    check(
-                        "update extractZip: rejects standard ../ traversal and cleans up staging",
-                        !dotDotOk &&
-                            !File(zipTmp, "escaped.txt").exists() &&
-                            !dotDotDest.exists(),
-                    )
-
-                    // 3. Sibling-prefix traversal (../update-staging-escape/marker.txt) is refused.
-                    val siblingZip = File(zipTmp, "sibling.zip")
-                    val siblingDest = File(zipTmp, "update-staging")
-                    writeZip(
-                        siblingZip,
-                        listOf(
-                            "before.txt" to "partial".encodeToByteArray(),
-                            "../update-staging-escape/marker.txt" to "escaped".encodeToByteArray(),
-                        ),
-                    )
-                    val siblingOk = Updater.extractZip(siblingZip, siblingDest)
-                    check(
-                        "update extractZip: rejects sibling-prefix traversal and cleans up staging",
-                        !siblingOk &&
-                            !File(zipTmp, "update-staging-escape/marker.txt").exists() &&
-                            !siblingDest.exists(),
-                    )
-
-                    // 4. Non-directory entry resolving to rootPath itself is refused.
-                    val rootFileZip = File(zipTmp, "rootfile.zip")
-                    val rootFileDest = File(zipTmp, "update-staging")
-                    writeZip(
-                        rootFileZip,
-                        listOf("." to "bad".encodeToByteArray()),
-                    )
-                    val rootFileOk = Updater.extractZip(rootFileZip, rootFileDest)
-                    check(
-                        "update extractZip: rejects file entry resolving to staging root",
-                        !rootFileOk && !rootFileDest.exists(),
-                    )
-
-                    // 5. Oversized decompressed stream exceeding maxTotalBytes is refused and cleaned up.
-                    val bigZip = File(zipTmp, "big.zip")
-                    val bigDest = File(zipTmp, "update-staging")
-                    writeZip(
-                        bigZip,
-                        listOf(
-                            "ok.txt" to ByteArray(256) { 0x41 },
-                            "bomb.bin" to ByteArray(4096) { 0x00 },
-                        ),
-                    )
-                    val bigOk = Updater.extractZip(bigZip, bigDest, maxTotalBytes = 1024L)
-                    check(
-                        "update extractZip: rejects archive exceeding decompressed byte cap",
-                        !bigOk && !bigDest.exists(),
-                    )
-
-                    // 6. Archive exceeding maxEntries is refused and cleaned up.
-                    val manyZip = File(zipTmp, "many.zip")
-                    val manyDest = File(zipTmp, "update-staging")
-                    writeZip(
-                        manyZip,
-                        (1..5).map { i -> "file-$i.txt" to "x".encodeToByteArray() },
-                    )
-                    val manyOk = Updater.extractZip(manyZip, manyDest, maxEntries = 3)
-                    check(
-                        "update extractZip: rejects archive exceeding entry count cap",
-                        !manyOk && !manyDest.exists(),
-                    )
-                } finally {
-                    zipTmp.deleteRecursively()
-                }
-            }
-
-            // Group-session traffic is not a one-to-one conversation.
-            val groupId = Uuid.fromString("44444444-4444-4444-4444-444444444444")
-            val dmKey = Uuid.fromString("55555555-5555-5555-5555-555555555555")
-            val groupEntry = ChatEntry(91, ChatKind.IM, alice, "Alice A", "group hello", 1, groupId, false, 5_000)
-            val dmEntry = ChatEntry(92, ChatKind.IM, alice, "Alice A", "dm hello", 1, dmKey, false, 6_000)
-            check("group session entry is recognised", isGroupSessionEntry(groupEntry, setOf(groupId)))
-            check("one-to-one entry is not group traffic", !isGroupSessionEntry(dmEntry, setOf(groupId)))
-            check("group transcript holds only that group's entries",
-                groupChatEntries(listOf(groupEntry, dmEntry), groupId).map { it.id } == listOf(91L))
-            check("summary carries the conversation session key",
-                conversationSummaries(listOf(dmEntry), emptyList(), emptyList())
-                    .first { it.partnerId == alice }.sessionKey == dmKey)
-
-            // Transactions + mute lines.
-            val txn = app.linkpoint.core.money.MoneyTransaction(999999, alice, false, bob, false, 50, "Test payment", true)
-            val txnRefused = app.linkpoint.core.money.MoneyTransaction(999999, bob, false, alice, false, 50, "Test payment", false)
-            val inEntry = app.linkpoint.core.money.TransactionHistoryEntry(txn, true, alice, false, 50, 150, 7_000)
-            val outRefused = app.linkpoint.core.money.TransactionHistoryEntry(txnRefused, false, bob, false, -50, 150, 8_000)
-            check("transaction line shows a signed incoming amount",
-                transactionLine(inEntry).contains("+L\$50") && transactionLine(inEntry).contains("Test payment"))
-            check("transaction line marks a refused outgoing payment",
-                transactionLine(outRefused).contains("-L\$50") && transactionLine(outRefused).contains("(refused)"))
-            val mute = app.linkpoint.core.mute.MuteEntry(
-                app.linkpoint.core.mute.MuteType.RESIDENT, alice, "Alice A", app.linkpoint.core.mute.MuteFlags.ALL,
-            )
-            check("mute line names kind and resident", muteLine(mute) == "Resident: Alice A")
-
-            // Inventory helpers: tree building, filtering, and item line formatting (pure, no session).
-            val invRootId = Uuid.fromString("66666666-6666-6666-6666-666666666661")
-            val invClothingId = Uuid.fromString("66666666-6666-6666-6666-666666666662")
-            val invObjectsId = Uuid.fromString("66666666-6666-6666-6666-666666666663")
-            val invShirtsId = Uuid.fromString("66666666-6666-6666-6666-666666666664")
-            val invUnknownId = Uuid.fromString("66666666-6666-6666-6666-666666666669")
-            val fRoot = InventoryFolder(invRootId, null, "My Inventory", 8, 1)
-            val fObjects = InventoryFolder(invObjectsId, invRootId, "Objects", 6, 1)
-            val fClothing = InventoryFolder(invClothingId, invRootId, "Clothing", 5, 1)
-            val fShirts = InventoryFolder(invShirtsId, invClothingId, "Shirts", -1, 1)
-            val iRedShirt = InventoryItem(
-                Uuid.fromString("77777777-7777-7777-7777-777777777771"), invShirtsId, "Red Shirt",
-                5, 5, "a red shirt", null, ownerMask = PERM_MODIFY or PERM_COPY,
-            )
-            val iBlueShirt = InventoryItem(
-                Uuid.fromString("77777777-7777-7777-7777-777777777772"), invShirtsId, "Blue Shirt",
-                5, 5, "", null, ownerMask = 0x7FFFFFFF,
-            )
-            val iChair = InventoryItem(
-                Uuid.fromString("77777777-7777-7777-7777-777777777773"), invObjectsId, "Wooden Chair",
-                6, 6, "oak", null, ownerMask = PERM_TRANSFER,
-            )
-            val iOrphan = InventoryItem(
-                Uuid.fromString("77777777-7777-7777-7777-777777777774"), invUnknownId, "Stray Texture",
-                0, 0, "", null,
-            )
-            val invTree = buildInventoryTree(
-                listOf(fObjects, fShirts, fRoot, fClothing),
-                listOf(iRedShirt, iBlueShirt, iChair, iOrphan),
-                invRootId,
-            )
-            check("inventory tree: empty folders build empty tree",
-                buildInventoryTree(emptyList(), listOf(iChair)).isEmpty())
-            check("inventory tree: attaches children sorted by name under root",
-                invTree.size == 1 && invTree[0].folder.id == invRootId &&
-                    invTree[0].children.map { it.folder.name } == listOf("Clothing", "Objects"))
-            val shirtsNode = invTree[0].children[0].children.single()
-            check("inventory tree: attaches items sorted by name to their folder",
-                shirtsNode.folder.id == invShirtsId &&
-                    shirtsNode.items.map { it.name } == listOf("Blue Shirt", "Red Shirt"))
-            val cycA = Uuid.fromString("88888888-8888-8888-8888-888888888881")
-            val cycB = Uuid.fromString("88888888-8888-8888-8888-888888888882")
-            val cycTree = buildInventoryTree(
-                listOf(
-                    InventoryFolder(cycA, cycB, "Cycle A", -1, 1),
-                    InventoryFolder(cycB, cycA, "Cycle B", -1, 1),
-                ),
-                emptyList(),
-            )
-            check("inventory tree: breaks parent cycles cleanly",
-                cycTree.size == 1 && cycTree[0].children.size == 1)
-            val folderMap = listOf(fRoot, fClothing, fObjects, fShirts).associateBy { it.id }
-            check("inventory tree: descendant check blocks self and child moves",
-                isFolderDescendantOrSelf(folderMap, invClothingId, invClothingId) &&
-                    isFolderDescendantOrSelf(folderMap, invClothingId, invShirtsId) &&
-                    !isFolderDescendantOrSelf(folderMap, invClothingId, invObjectsId))
-            check("inventory tree: flattenFolderChoices builds slash paths",
-                flattenFolderChoices(invTree).any { it.id == invShirtsId && it.path == "My Inventory / Clothing / Shirts" })
-
-            // Inventory filtering by name.
-            check("inventory filter: blank query keeps tree unchanged",
-                filterInventoryTree(invTree, "   ") == invTree)
-            val redOnly = filterInventoryTree(invTree, "red")
-            check("inventory filter: item match preserves ancestor path and drops non-matches",
-                redOnly.size == 1 &&
-                    redOnly[0].children.map { it.folder.name } == listOf("Clothing") &&
-                    redOnly[0].children[0].children.single().items.map { it.name } == listOf("Red Shirt"))
-            val objectsMatch = filterInventoryTree(invTree, "OBJECTS")
-            check("inventory filter: folder name match is case-insensitive and retains folder items",
-                objectsMatch.size == 1 &&
-                    objectsMatch[0].children.map { it.folder.name } == listOf("Objects") &&
-                    objectsMatch[0].children[0].items.map { it.name } == listOf("Wooden Chair"))
-            check("inventory filter: non-matching query empties tree",
-                filterInventoryTree(invTree, "nonexistent-xyz").isEmpty())
-            check("inventory filter: flat item filter matches case-insensitively",
-                filterInventoryItems(listOf(iRedShirt, iBlueShirt, iChair), "SHIRT").map { it.name } ==
-                    listOf("Red Shirt", "Blue Shirt"))
-            // Single-pass filter equivalence across all tabs, queries, and favourites.
-            val iNotecard = InventoryItem(
-                Uuid.fromString("77777777-7777-7777-7777-777777777776"), invObjectsId, "Readme Notecard",
-                7, 7, "", null,
-            )
-            val iScript = InventoryItem(
-                Uuid.fromString("77777777-7777-7777-7777-777777777777"), invObjectsId, "Chair Script",
-                10, 10, "", null,
-            )
-            val richTree = buildInventoryTree(
-                listOf(fObjects, fShirts, fRoot, fClothing),
-                listOf(iRedShirt, iBlueShirt, iChair, iNotecard, iScript),
-                invRootId,
-            )
-            val testQueries = listOf("", "   ", "shirt", "OBJECTS", "chair", "Clothing", "readme", "nonexistent-xyz")
-            val testFavSets = listOf(emptySet(), setOf(iRedShirt.id), setOf(iChair.id, iNotecard.id))
-            var allEquivalent = true
-            for (tab in PcInventoryFilterTab.entries) {
-                for (q in testQueries) {
-                    for (favs in testFavSets) {
-                        val expected = filterInventoryTreeByTab(filterInventoryTree(richTree, q), tab, favs)
-                        val actual = filterInventoryTree(richTree, q, tab, favs)
-                        if (actual != expected) {
-                            allEquivalent = false
-                        }
-                    }
-                }
-            }
-            check("inventory filter: single-pass matches two-pass across all tabs, queries, and favourites",
-                allEquivalent)
-            check("inventory filter: single-pass fast-paths blank query on ALL without reallocating",
-                filterInventoryTree(richTree, "   ", PcInventoryFilterTab.ALL, emptySet()) === richTree)
-            check("inventory filter: folder match with zero tab-matching items drops folder on non-ALL tab",
-                filterInventoryTree(richTree, "Shirts", PcInventoryFilterTab.OBJECTS, emptySet()).isEmpty() &&
-                    filterInventoryTree(richTree, "Shirts", PcInventoryFilterTab.FAVOURITES, setOf(iChair.id)).isEmpty())
-            check("inventory filter: OTHER tab excludes known families and includes notecards",
-                inventoryItemMatchesTab(iNotecard, PcInventoryFilterTab.OTHER) &&
-                    !inventoryItemMatchesTab(iChair, PcInventoryFilterTab.OTHER) &&
-                    !inventoryItemMatchesTab(iScript, PcInventoryFilterTab.OTHER))
-
-            // Inventory item and folder line formatting.
-            check("inventory line: full-perm item shows name, type and M/C/T",
-                inventoryItemLine(iBlueShirt) == "Blue Shirt [Clothing] (M/C/T)")
-            check("inventory line: partial-perm item shows granted rights",
-                inventoryItemLine(iRedShirt) == "Red Shirt [Clothing] (M/C)")
-            check("inventory line: transfer-only object shows T",
-                inventoryItemLine(iChair) == "Wooden Chair [Object] (T)")
-            check("inventory line: zero mask omits permissions suffix",
-                inventoryItemLine(iOrphan) == "Stray Texture [Texture]")
-            val blankItem = InventoryItem(
-                Uuid.fromString("77777777-7777-7777-7777-777777777775"), invObjectsId, "  ",
-                99, -1, "", null,
-            )
-            check("inventory line: blank name falls back to UUID and unknown type shows code",
-                inventoryItemLine(blankItem) == "77777777-7777-7777-7777-777777777775 [Type 99]")
-            check("inventory folder line: shows count only when loaded",
-                inventoryFolderLine(fObjects, loaded = true, itemCount = 3) == "Objects (3)" &&
-                    inventoryFolderLine(fObjects, loaded = false, itemCount = 0) == "Objects")
-
-            // Directory search lines (U-25 shell wiring, pure formatting).
-            val hitLyra = app.linkpoint.core.names.PeopleHit(alice, "Lyra", "Sunspire", "The Builders", false, 0)
-            val hitCove = app.linkpoint.core.names.PeopleHit(bob, "Cove", "Ashworth", "", true, 0)
-            check("people line: name plus group title when carried",
-                peopleHitLine(hitLyra) == "Lyra Sunspire — The Builders")
-            check("people line: bare name without a group, obsolete online flag never rendered",
-                peopleHitLine(hitCove) == "Cove Ashworth")
-            val placeSale = app.linkpoint.core.directory.PlaceHit(
-                Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"), "Sunset Parcel", true, false, 123.9f)
-            val placeAuction = app.linkpoint.core.directory.PlaceHit(
-                Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2"), "Old Mill", false, true, 7.2f)
-            val placePlain = app.linkpoint.core.directory.PlaceHit(
-                Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3"), "Quiet Corner", false, false, 0f)
-            check("place line: for-sale marker and whole dwell",
-                placeHitLine(placeSale) == "Sunset Parcel (for sale) — dwell 123")
-            check("place line: auction beats for-sale wording",
-                placeHitLine(placeAuction) == "Old Mill (auction) — dwell 7")
-            check("place line: no marker for a plain parcel",
-                placeHitLine(placePlain) == "Quiet Corner — dwell 0")
-            val eventLive = app.linkpoint.core.directory.EventHit(
-                alice, "Live Music Night", 42, "11/30 7:00 PM", 1_700_000_000, app.linkpoint.core.directory.DirEventFlags.MATURE)
-            check("event line: name, grid date string and maturity",
-                eventHitLine(eventLive) == "Live Music Night — 11/30 7:00 PM [Mature]")
-            check("event maturity: PG / Adult / unknown",
-                eventMaturityLabel(app.linkpoint.core.directory.DirEventFlags.PG) == "PG" &&
-                    eventMaturityLabel(app.linkpoint.core.directory.DirEventFlags.ADULT) == "Adult" &&
-                    eventMaturityLabel(9) == "Rating 9")
-            check("directory status note: banned word and disabled search surface, clean status is silent",
-                directoryStatusNote(app.linkpoint.core.directory.DirSearchStatus.BANNED_WORD) != null &&
-                    directoryStatusNote(app.linkpoint.core.directory.DirSearchStatus.SEARCH_DISABLED) != null &&
-                    directoryStatusNote(0) == null &&
-                    directoryStatusNote(app.linkpoint.core.directory.DirSearchStatus.FOUND_NONE) == null)
-
-            // Profile text (U-26 shell wiring, pure formatting).
-            check("profile flags: summary names only the rendered bits",
-                profileFlagsSummary(
-                    app.linkpoint.core.profile.ProfileFlags.IDENTIFIED or
-                        app.linkpoint.core.profile.ProfileFlags.AGE_VERIFIED,
-                ) == "payment info on file, age verified" &&
-                    profileFlagsSummary(0) == "")
-            val profFull = app.linkpoint.core.model.AvatarProfile(
-                alice, "About me text.", "2006-03-04", bob, "https://example.invalid/p",
-                app.linkpoint.core.profile.ProfileFlags.IDENTIFIED, flAbout = "Real life text.")
-            val profText = profileText("Lyra Sunspire", profFull, "met at the fair")
-            check("profile text: carries name, born date, partner, about, first life and notes",
-                profText.startsWith("Lyra Sunspire") && profText.contains("Resident since 2006-03-04") &&
-                    profText.contains("Partner: $bob") && profText.contains("About me text.") &&
-                    profText.contains("First Life:") && profText.contains("Real life text.") &&
-                    profText.contains("Your notes:") && profText.contains("met at the fair"))
-            val profBare = app.linkpoint.core.model.AvatarProfile(alice, "", "", null, "", 0)
-            check("profile text: blank sections are omitted, never padded",
-                profileText("Cove Ashworth", profBare, null) == "Cove Ashworth" &&
-                    profileText("Cove Ashworth", profBare, "  ") == "Cove Ashworth")
-            val pick = app.linkpoint.core.profile.ProfilePick(
-                Uuid.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb1"), "Home")
-            check("pick line: the pick's name", pickLine(pick) == "Home")
-            val pickDetail = app.linkpoint.core.profile.ProfilePickDetail(
-                pick.id, alice, false, Uuid.ZERO, "Home", "A quiet spot.",
-                Uuid.ZERO, "Lyra Sunspire", "Home", "Blake Sea",
-                app.linkpoint.core.profile.Vec3d(300.0, 700.0, 25.0), 0, true)
-            check("pick detail: region plus region-local position from global coords",
-                pickDetailText(pickDetail).contains("Blake Sea (44, 188, 25)") &&
-                    pickDetailText(pickDetail).contains("A quiet spot."))
-
-            // Parallel profile bundle fetch (U-26 concurrency, error, and cancellation checks).
-            run {
-                val active = java.util.concurrent.atomic.AtomicInteger(0)
-                val peak = java.util.concurrent.atomic.AtomicInteger(0)
-                fun recordOverlap(): Int {
-                    val now = active.incrementAndGet()
-                    peak.accumulateAndGet(now, ::maxOf)
-                    return now
-                }
-                val parallelStartNs = System.nanoTime()
-                val bundle = kotlinx.coroutines.runBlocking {
-                    fetchProfileBundle(
-                        requestProfile = {
-                            recordOverlap()
-                            try {
-                                kotlinx.coroutines.delay(100)
-                                profFull
-                            } finally {
-                                active.decrementAndGet()
-                            }
-                        },
-                        requestPicks = {
-                            recordOverlap()
-                            try {
-                                kotlinx.coroutines.delay(100)
-                                listOf(pick)
-                            } finally {
-                                active.decrementAndGet()
-                            }
-                        },
-                        requestNotes = {
-                            recordOverlap()
-                            try {
-                                kotlinx.coroutines.delay(100)
-                                "met at the fair"
-                            } finally {
-                                active.decrementAndGet()
-                            }
-                        },
-                    )
-                }
-                val parallelElapsedMs = (System.nanoTime() - parallelStartNs) / 1_000_000L
-                check(
-                    "profile bundle: fetches profile, picks, and notes in parallel under 200 ms",
-                    bundle.profile == profFull &&
-                        bundle.picks == listOf(pick) &&
-                        bundle.notes == "met at the fair" &&
-                        peak.get() == 3 &&
-                        parallelElapsedMs < 200L,
-                    "peak=${peak.get()}, elapsedMs=$parallelElapsedMs",
-                )
-
-                val notesFailureResult = kotlinx.coroutines.runBlocking {
-                    fetchProfileBundle(
-                        requestProfile = { profFull },
-                        requestPicks = { listOf(pick) },
-                        requestNotes = { throw IllegalStateException("notes unavailable") },
-                    )
-                }
-                check(
-                    "profile bundle: non-cancellation notes failure falls back to null without cancelling siblings",
-                    notesFailureResult.profile == profFull &&
-                        notesFailureResult.picks == listOf(pick) &&
-                        notesFailureResult.notes == null,
-                )
-
-                var picksCancelledOnProfileFail = false
-                val profileFailThrew = try {
-                    kotlinx.coroutines.runBlocking {
-                        fetchProfileBundle(
-                            requestProfile = {
-                                kotlinx.coroutines.delay(20)
-                                throw IllegalStateException("profile boom")
-                            },
-                            requestPicks = {
-                                try {
-                                    kotlinx.coroutines.delay(5_000)
-                                    listOf(pick)
-                                } catch (e: kotlinx.coroutines.CancellationException) {
-                                    picksCancelledOnProfileFail = true
-                                    throw e
-                                }
-                            },
-                            requestNotes = { "note" },
-                        )
-                    }
-                    false
-                } catch (e: IllegalStateException) {
-                    e.message == "profile boom"
-                }
-                check(
-                    "profile bundle: requestProfile failure propagates and cancels siblings",
-                    profileFailThrew && picksCancelledOnProfileFail,
-                )
-
-                var profileCancelledOnPicksFail = false
-                val picksFailThrew = try {
-                    kotlinx.coroutines.runBlocking {
-                        fetchProfileBundle(
-                            requestProfile = {
-                                try {
-                                    kotlinx.coroutines.delay(5_000)
-                                    profFull
-                                } catch (e: kotlinx.coroutines.CancellationException) {
-                                    profileCancelledOnPicksFail = true
-                                    throw e
-                                }
-                            },
-                            requestPicks = {
-                                kotlinx.coroutines.delay(20)
-                                throw IllegalArgumentException("picks boom")
-                            },
-                            requestNotes = { "note" },
-                        )
-                    }
-                    false
-                } catch (e: IllegalArgumentException) {
-                    e.message == "picks boom"
-                }
-                check(
-                    "profile bundle: requestPicks failure propagates and cancels siblings",
-                    picksFailThrew && profileCancelledOnPicksFail,
-                )
-
-                val notesCancellationPropagated = try {
-                    kotlinx.coroutines.runBlocking {
-                        fetchProfileBundle(
-                            requestProfile = { profFull },
-                            requestPicks = { listOf(pick) },
-                            requestNotes = { throw kotlinx.coroutines.CancellationException("notes cancelled") },
-                        )
-                    }
-                    false
-                } catch (_: kotlinx.coroutines.CancellationException) {
-                    true
-                }
-                check(
-                    "profile bundle: CancellationException in requestNotes propagates instead of returning null",
-                    notesCancellationPropagated,
-                )
-
-                val parentCancelPropagated = kotlinx.coroutines.runBlocking {
-                    val started = kotlinx.coroutines.CompletableDeferred<Unit>()
-                    var caughtCancel = false
-                    val job = launch {
-                        try {
-                            fetchProfileBundle(
-                                requestProfile = {
-                                    started.complete(Unit)
-                                    kotlinx.coroutines.delay(5_000)
-                                    profFull
-                                },
-                                requestPicks = {
-                                    kotlinx.coroutines.delay(5_000)
-                                    listOf(pick)
-                                },
-                                requestNotes = {
-                                    kotlinx.coroutines.delay(5_000)
-                                    "note"
-                                },
-                            )
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            caughtCancel = true
-                            throw e
-                        }
-                    }
-                    started.await()
-                    job.cancel()
-                    job.join()
-                    caughtCancel && job.isCancelled
-                }
-                check(
-                    "profile bundle: parent cancellation propagates cleanly",
-                    parentCancelPropagated,
-                )
-            }
-
-            // Area search lines + ordering (U-51 shell wiring, pure formatting).
-            val chairId = Uuid.fromString("cccccccc-cccc-cccc-cccc-ccccccccccc1")
-            val chairProps = app.linkpoint.core.scene.ObjectProperties(
-                chairId, alice, Uuid.ZERO, 0, 0, 0, 0, 0, 0, 0, 0, 0, Uuid.ZERO,
-                "Wooden Chair", "oak")
-            val chairObj = app.linkpoint.core.scene.SimObject(42, chairId)
-            val chairHit = app.linkpoint.core.scene.AreaHit(chairObj, chairProps, 12.34f, "Lyra Sunspire")
-            check("area line: name, owner and one-decimal distance",
-                areaHitLine(chairHit, derendered = false) == "Wooden Chair — owner Lyra Sunspire — 12.3 m")
-            check("area line: derendered marker appended",
-                areaHitLine(chairHit, derendered = true).endsWith("(derendered)"))
-            val anonObj = app.linkpoint.core.scene.SimObject(77, null)
-            val anonHit = app.linkpoint.core.scene.AreaHit(anonObj, null, null, null)
-            check("area line: unfetched properties fall back to the local id",
-                areaHitLine(anonHit, derendered = false) == "Object 77")
-            val farHit = app.linkpoint.core.scene.AreaHit(
-                app.linkpoint.core.scene.SimObject(9, null), null, 90f, null)
-            check("area sort: nearest first, unknown distance last",
-                sortedAreaHits(listOf(farHit, anonHit, chairHit)) == listOf(chairHit, farHit, anonHit))
-            check("area distance parse: blank and junk mean no bound, positive parses",
-                parseMaxDistance("") == null && parseMaxDistance("abc") == null &&
-                    parseMaxDistance("-5") == null && parseMaxDistance(" 25.5 ") == 25.5f)
-        }
-
-        // ---- E-1: one scene light — sun / moon / straight down + black ----
-        // Mirrors Android SceneLightTest (design §6, all-effects audit E-1;
-        // official viewer getLightDirection/getLightDiffuse + setupHWLights).
-        // The shell derives it in sceneLight because the
-        // base's EnvSample does not carry the neither-up branch.
-        run {
-            val up = doubleArrayOf(0.3, 0.2, 0.9)
-            val down = doubleArrayOf(0.3, 0.2, -0.9)
-            fun near(expected: DoubleArray, actual: DoubleArray, eps: Double = 1e-9): Boolean {
-                if (expected.size != actual.size) return false
-                for (i in expected.indices) if (abs(expected[i] - actual[i]) > eps) return false
-                return true
-            }
-            fun norm(v: DoubleArray): DoubleArray {
-                val n = sqrt(v.sumOf { it * it })
-                return DoubleArray(3) { v[it] / n }
-            }
-            val black = doubleArrayOf(0.0, 0.0, 0.0)
-            val day = Env.skyState(Env.DEFAULT_SKY, up, down)
-            val (dayDir, dayDiffuse) = sceneLight(day)
-            check(
-                "E-1: sun up takes the sun direction and diffuse",
-                day.sunUp && !day.moonUp && near(norm(up), dayDir) &&
-                    near(day.sunDiffuse, dayDiffuse) && dayDiffuse.sum() > 1.0,
-            )
-            val night = Env.skyState(Env.DEFAULT_SKY, down, up)
-            val (nightDir, nightDiffuse) = sceneLight(night)
-            check(
-                "E-1: moon only takes the moon direction and diffuse, dimmer than sun",
-                !night.sunUp && night.moonUp && near(norm(up), nightDir) &&
-                    near(night.moonDiffuse, nightDiffuse) &&
-                    near(DoubleArray(3) { night.sunDiffuse[it] * 0.5 }, nightDiffuse) &&
-                    nightDiffuse.sum() < night.sunDiffuse.sum(),
-            )
-            val neither = Env.skyState(Env.DEFAULT_SKY, down, down)
-            val (neitherDir, neitherDiffuse) = sceneLight(neither)
-            check(
-                "E-1: neither up is straight down and black, glow zero",
-                !neither.sunUp && !neither.moonUp &&
-                    near(doubleArrayOf(0.0, 0.0, -1.0), neitherDir) &&
-                    near(black, neitherDiffuse) && neither.sunMoonGlowFactor == 0.0,
-            )
-            val both = Env.skyState(Env.DEFAULT_SKY, up, up)
-            val (bothDir, bothDiffuse) = sceneLight(both)
-            check(
-                "E-1: sun wins when both are up",
-                both.sunUp && both.moonUp && near(norm(up), bothDir) &&
-                    near(both.sunDiffuse, bothDiffuse),
-            )
-            val dflt = Env.skyState(Env.DEFAULT_SKY)
-            val (_, dfltDiffuse) = sceneLight(dflt)
-            check(
-                "E-1: default sky light is the sun",
-                dflt.sunUp && near(dflt.sunDiffuse, dfltDiffuse),
-            )
-            // The 6.0.3 fallback sky is a plain EnvSample, built here the
-            // same way SceneRenderer.FALLBACK_ENV is (that constant lives in
-            // a private companion and is not reachable from this test):
-            // sceneLight must derive the same sun light from it, never throw.
-            // Zenith is asserted at 1e-4, not 1e-9: the preset stores 0.7071,
-            // not 1/sqrt(2), so the derived sun direction is (1.9e-05, 0, ~1).
-            val fallbackEnv = EnvSample(Env.DEFAULT_SKY, Env.DEFAULT_WATER, Env.skyState(Env.DEFAULT_SKY), estimated = true)
-            val (fbDir, fbDiffuse) = sceneLight(fallbackEnv.state)
-            check(
-                "E-1: the 6.0.3 fallback sky still lights as sun",
-                fallbackEnv.estimated &&
-                    fallbackEnv.state.sunUp &&
-                    near(norm(doubleArrayOf(0.0, 0.0, 1.0)), fbDir, 1e-4) &&
-                    near(fallbackEnv.state.sunDiffuse, fbDiffuse),
-            )
-        }
-
-        // ---- Milestone 6.0.1: logout teardown is quiet (Joe's 6.0.0 log) ----
-        run {
-            check("teardown: an uninterrupted sleep completes", sleepUnlessStopped(30))
-
-            // The 6.0.0 bug: stop() interrupted the render thread and the
-            // loop's bare Thread.sleep let the InterruptedException escape
-            // to the uncaught handler, logging an ERROR on every logout.
-            val escaped = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
-            val sleepResult = java.util.concurrent.atomic.AtomicReference<Boolean?>(null)
-            val sleeper = Thread {
-                try {
-                    sleepResult.set(sleepUnlessStopped(60_000))
-                } catch (t: Throwable) {
-                    escaped.set(t)
-                }
-            }
-            sleeper.start()
-            Thread.sleep(150)
-            sleeper.interrupt()
-            sleeper.join(3_000)
-            check(
-                "teardown: an interrupted sleep reads as a stop, not an error",
-                !sleeper.isAlive && sleepResult.get() == false && escaped.get() == null,
-            )
-
-            // The 6.0.0 bug, second half: the canvas was disposed twice
-            // (stop(), then AWT removeNotify during Frame.dispose) and
-            // the second native dispose threw inside lwjgl3-awt. The
-            // canvas's dispose override funnels through OnceOnly.
-            var disposeRuns = 0
-            val disposeOnce = OnceOnly()
-            val first = disposeOnce.run { disposeRuns++ }
-            val second = disposeOnce.run { disposeRuns++ }
-            val third = disposeOnce.run { disposeRuns++ }
-            check(
-                "teardown: guarded canvas dispose runs exactly once",
-                first && !second && !third && disposeRuns == 1,
-            )
-
-        // ---- U-64: in-viewer account creation (bridge-app piece; no network) ----
-        // Gate (spec §7/T13/T17): the LINKS row is visible iff the
-        // selected grid is a Linden system grid, via the base's own
-        // isSecondLifeLoginServer — the bridge can never drift from it.
-        check("u64 gate T13: Agni shows CREATE ACCOUNT",
-            isCreateAccountVisible(Grid.AGNI))
-        check("u64 gate T13: Aditi shows CREATE ACCOUNT",
-            isCreateAccountVisible(Grid.ADITI))
-        check("u64 gate T13: OSgrid hides CREATE ACCOUNT",
-            !isCreateAccountVisible(Grid.OSGRID))
-        check("u64 gate T13: Kitely hides CREATE ACCOUNT",
-            !isCreateAccountVisible(Grid.KITELY))
-        check("u64 gate T17: local OpenSim grid hides CREATE ACCOUNT",
-            !isCreateAccountVisible(LOCAL_GRID))
-        check("u64 gate T13: custom grid hides CREATE ACCOUNT",
-            !isCreateAccountVisible(Grid("custom", "Custom grid", "http://login.example.com:8002/")))
-        check("u64 gate T13: evil host lindenlab.com.evil.example is not a system grid",
-            !LoginClient.isSecondLifeLoginServer("https://lindenlab.com.evil.example/"))
-        check("u64 gate T13: notlindenlab.com is not a system grid",
-            !LoginClient.isSecondLifeLoginServer("https://notlindenlab.com/"))
-        check("u64 gate: secondlife.com host is a system grid",
-            LoginClient.isSecondLifeLoginServer("https://login.secondlife.com/cgi-bin/login.cgi"))
-        check("u64 gate: host match is case-insensitive",
-            LoginClient.isSecondLifeLoginServer("https://LOGIN.AGNI.LINDENLAB.COM/cgi-bin/login.cgi"))
-
-        // Core surface (JoinFlowTest mirrors, remote main 0f915818):
-        // the URL constants are the official viewer values, the
-        // floater geometry is the floater_join.xml reference, and the
-        // forgot-password URL is carried verbatim — http as shipped
-        // (G-U64-1 CLOSED; this shell takes no https-upgrade decision).
-        check("u64 core: JoinFlow URL constants are the official viewer values",
-            JoinFlow.JOIN_URL == "https://join.secondlife.com/" &&
-                JoinFlow.TERMS_OF_SERVICE_URL == "https://lindenlab.com/tos" &&
-                JoinFlow.TERMS_AND_CONDITIONS_URL == "https://lindenlab.com/legal/second-life-terms-and-conditions" &&
-                JoinFlow.PRIVACY_POLICY_URL == "https://lindenlab.com/privacy" &&
-                JoinFlow.FORGOT_PASSWORD_URL == "http://secondlife.com/account/request.php")
-        check("u64 core: forgot-password URL is http as shipped, not upgraded by this shell",
-            JoinFlow.FORGOT_PASSWORD_URL.startsWith("http://") &&
-                !JoinFlow.FORGOT_PASSWORD_URL.startsWith("https://"))
-        check("u64 core: floater geometry is the official viewer reference",
-            JoinFlow.JOIN_FLOATER_WIDTH == 1024 && JoinFlow.JOIN_FLOATER_HEIGHT == 768 &&
-                JoinFlow.JOIN_FLOATER_OVERLAY_OPACITY == 0.8f)
-        check("u64 core: create-account gate is system grids only (JoinFlowTest)",
-            JoinFlow.isAccountCreationAvailable(Grid.AGNI) &&
-                JoinFlow.isAccountCreationAvailable(Grid.ADITI) &&
-                !JoinFlow.isAccountCreationAvailable(Grid.OSGRID) &&
-                !JoinFlow.isAccountCreationAvailable(Grid.KITELY) &&
-                !JoinFlow.isAccountCreationAvailable(Grid.MOCK) &&
-                JoinFlow.isAccountCreationAvailable(Grid("x", "X", "https://login.agni.lindenlab.com/cgi-bin/login.cgi")) &&
-                !JoinFlow.isAccountCreationAvailable(Grid("x", "X", "http://127.0.0.1:9000/")) &&
-                !JoinFlow.isAccountCreationAvailable(Grid("x", "X", "https://login.example.com/")))
-        check("u64 core: forgot-password shares the system-grid gate (JoinFlowTest)",
-            JoinFlow.isForgotPasswordAvailable(Grid.AGNI) &&
-                !JoinFlow.isForgotPasswordAvailable(Grid.OSGRID) &&
-                !JoinFlow.isForgotPasswordAvailable(Grid.MOCK))
-        check("u64: bridge gate calls core — create-account and forgot-password agree on every grid",
-            Grid.ALL.all { isCreateAccountVisible(it) == isForgotPasswordVisible(it) } &&
-                isCreateAccountVisible(Grid.AGNI) && !isCreateAccountVisible(Grid.OSGRID))
-
-        // Scheme interceptor (spec §4.2/§12 T1–T16, now core's parse):
-        // split first, then percent-decode each segment; join needs a
-        // non-blank username and a non-empty password; unknown actions
-        // are ignored. The bridge's cycle-20 divergences are corrected
-        // here — see AccountCreation.kt D1–D5.
-        check("u64 T1: close parses to Close",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/close") == FloaterJoinAction.Close)
-        check("u64 T2: tos parses to Tos with the ToS URL",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/tos") == FloaterJoinAction.Tos &&
-                sheetUrlFor(FloaterJoinAction.Tos) == JoinFlow.TERMS_OF_SERVICE_URL &&
-                JoinFlow.TERMS_OF_SERVICE_URL == "https://lindenlab.com/tos")
-        check("u64 T3: tc parses to Tc with the T&C URL",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/tc") == FloaterJoinAction.Tc &&
-                sheetUrlFor(FloaterJoinAction.Tc) == JoinFlow.TERMS_AND_CONDITIONS_URL &&
-                JoinFlow.TERMS_AND_CONDITIONS_URL == "https://lindenlab.com/legal/second-life-terms-and-conditions")
-        check("u64 T4: privacy parses to Privacy with the Privacy URL",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/privacy") == FloaterJoinAction.Privacy &&
-                sheetUrlFor(FloaterJoinAction.Privacy) == JoinFlow.PRIVACY_POLICY_URL &&
-                JoinFlow.PRIVACY_POLICY_URL == "https://lindenlab.com/privacy")
-        check("u64 T5: join decodes %20 in the username",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/Ruth%20Resident/hunter2") ==
-                FloaterJoinAction.Join("Ruth Resident", "hunter2"))
-        check("u64 T6: join decodes %2F AFTER the split — it does not create a third segment",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/a/b%2Fc") ==
-                FloaterJoinAction.Join("a", "b/c"))
-        check("u64 T7: join with one segment is rejected",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/onlyuser") == FloaterJoinAction.Rejected)
-        check("u64 T8: join with zero segments is rejected",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/") == FloaterJoinAction.Rejected)
-        check("u64 T9: unknown action is ignored, modal stays open",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/unknown") == FloaterJoinAction.Ignored)
-        check("u64 T10: normal web navigation is never intercepted",
-            parseFloaterJoinUrl("https://join.secondlife.com/") == FloaterJoinAction.NotIntercepted)
-        check("u64 T11: other secondlife:///app paths are never intercepted",
-            parseFloaterJoinUrl("secondlife:///app/other") == FloaterJoinAction.NotIntercepted)
-        check("u64 T12: action match is case-sensitive",
-            parseFloaterJoinUrl("secondlife:///app/FloaterJoin/close") == FloaterJoinAction.NotIntercepted)
-        check("u64 T14: prefill keeps ruth.resident verbatim and decodes %40/%21 in the password",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/ruth.resident/p%40ss%21") ==
-                FloaterJoinAction.Join("ruth.resident", "p@ss!"))
-        check("u64 T15: join with extra segments acts on the first two (core ignores the rest)",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/a/b/c") ==
-                FloaterJoinAction.Join("a", "b"))
-        check("u64 T16: join with an empty username is rejected",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join//pass") == FloaterJoinAction.Rejected)
-        check("u64: a %2F inside the username stays inside it (G-U64-6 — login validation rejects it later)",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/user%2Fname/pass") ==
-                FloaterJoinAction.Join("user/name", "pass"))
-        check("u64: trailing slash after close is tolerated",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/close/") == FloaterJoinAction.Close)
-        check("u64 D2: extra segments after close are ignored by the core parser — still Close",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/close/x") == FloaterJoinAction.Close)
-        check("u64: empty remainder after the prefix is ignored",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/") == FloaterJoinAction.Ignored)
-        check("u64: bare floaterjoin with no action word is ignored",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin") == FloaterJoinAction.Ignored)
-        // Cycle-26 divergence pins (core D64.3 + the core parse rules
-        // the cycle-20 transliteration got wrong — AccountCreation.kt
-        // D1–D5). Each of these FAILED against the old bridge parser.
-        check("u64 D1: the secondlife scheme matches case-insensitively",
-            parseFloaterJoinUrl("SECONDlife:///app/floaterjoin/close") == FloaterJoinAction.Close &&
-                parseFloaterJoinUrl("SecondLife:///app/floaterjoin/tos") == FloaterJoinAction.Tos)
-        check("u64 D3: query and fragment suffixes are stripped before matching",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/close?x=1") == FloaterJoinAction.Close &&
-                parseFloaterJoinUrl("secondlife:///app/floaterjoin/close#frag") == FloaterJoinAction.Close &&
-                parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/jane/pass?x=1") ==
-                    FloaterJoinAction.Join("jane", "pass"))
-        check("u64 D5: an empty password is refused (core D64.3)",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/jane/") == FloaterJoinAction.Rejected)
-        check("u64 D5: a blank (whitespace-only) username is refused (core D64.3)",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/%20/pass") == FloaterJoinAction.Rejected)
-        check("u64 D4: a malformed % escape fails the whole join (core, not a literal %)",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/jane/p%zz") == FloaterJoinAction.Rejected &&
-                parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/jane/p%2") == FloaterJoinAction.Rejected &&
-                parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/ja%ne/pass") == FloaterJoinAction.Rejected)
-        check("u64: + stays a literal plus in path segments (JoinFlowTest)",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/jane/a+b") ==
-                FloaterJoinAction.Join("jane", "a+b"))
-        check("u64: two slashes is not the empty-host SLapp form",
-            parseFloaterJoinUrl("secondlife://app/floaterjoin/close") == FloaterJoinAction.NotIntercepted)
-        check("u64: an uppercase action word is unknown, not acted on",
-            parseFloaterJoinUrl("secondlife:///app/floaterjoin/CLOSE") == FloaterJoinAction.Ignored)
-        check("u64: core Join.toString and CredentialPrefill.toString redact the password (D64.4)",
-            !JoinFlow.JoinAction.Join("jane.resident", "s3cret-pass").toString().contains("s3cret-pass") &&
-                JoinFlow.JoinAction.Join("jane.resident", "s3cret-pass").toString().contains("jane.resident") &&
-                JoinFlow.JoinAction.Join("jane.resident", "s3cret-pass").actionName == "join" &&
-                !JoinFlow.JoinAction.Join("jane.resident", "s3cret-pass").prefill().toString().contains("s3cret-pass"))
-        check("u64: core prefill sets both remember flags true (setCredentialFields)",
-            JoinFlow.JoinAction.Join("jane", "hunter2").prefill().let {
-                it.username == "jane" && it.password == "hunter2" &&
-                    it.rememberName && it.rememberPassword
-            })
-
-        // Effects (spec §4.1/§5): each action maps to exactly one effect.
-        check("u64 effect: Close closes the modal",
-            effectOf(FloaterJoinAction.Close) == FloaterJoinEffect.CloseModal)
-        check("u64 effect: Tos opens the ToS sheet",
-            effectOf(FloaterJoinAction.Tos) == FloaterJoinEffect.OpenSheet(JoinFlow.TERMS_OF_SERVICE_URL))
-        check("u64 effect: Tc opens the T&C sheet",
-            effectOf(FloaterJoinAction.Tc) == FloaterJoinEffect.OpenSheet(JoinFlow.TERMS_AND_CONDITIONS_URL))
-        check("u64 effect: Privacy opens the Privacy sheet",
-            effectOf(FloaterJoinAction.Privacy) == FloaterJoinEffect.OpenSheet(JoinFlow.PRIVACY_POLICY_URL))
-        check("u64 effect: Join prefills the login form via core's CredentialPrefill",
-            effectOf(FloaterJoinAction.Join("Ruth Resident", "hunter2")) ==
-                FloaterJoinEffect.Prefill(CredentialPrefill("Ruth Resident", "hunter2")))
-        check("u64 effect: Rejected shows the honest line",
-            effectOf(FloaterJoinAction.Rejected) == FloaterJoinEffect.Reject)
-        check("u64 effect: Ignored and NotIntercepted do nothing",
-            effectOf(FloaterJoinAction.Ignored) == FloaterJoinEffect.Ignore &&
-                effectOf(FloaterJoinAction.NotIntercepted) == FloaterJoinEffect.Ignore)
-        check("u64: JoinURL is the single account-creation endpoint (core's constant)",
-            JoinFlow.JOIN_URL == "https://join.secondlife.com/")
-        check("u64: sheet actions have URLs, close/join do not",
-            sheetUrlFor(FloaterJoinAction.Close) == null &&
-                sheetUrlFor(FloaterJoinAction.Join("a", "b")) == null)
-
-        // Prefill discipline (spec §6/T18): the password lives only in
-        // the form field — the remember-name decision never touches
-        // it, and the config store has no password key at all.
-        val u64config = AppConfig(username = "Ruth Resident", gridKey = "agni")
-        check("u64 T18: same name+grid needs no remember-name write",
-            !shouldRememberName("Ruth Resident", "agni", u64config))
-        check("u64 T18: a new name triggers the remember-name write",
-            shouldRememberName("New Resident", "agni", u64config))
-        check("u64 T18: the same name on another grid triggers the remember-name write",
-            shouldRememberName("Ruth Resident", "osgrid", u64config))
-        check("u64 T18: the config store carries no password key, ever",
-            !u64config.toProperties().containsKey("password") &&
-                !u64config.toProperties().containsKey("passwd"))
-        val u64storeDir = java.nio.file.Files.createTempDirectory("linkpoint-u64-selftest").toFile()
-        try {
-            val u64saved = AppConfig(username = "Ruth Resident", gridKey = "agni")
-            u64saved.save(File(u64storeDir, "linkpoint-pc.properties"))
-            val u64reloaded = AppConfig.load(File(u64storeDir, "linkpoint-pc.properties"))
-            check("u64 T18: a saved profile round-trips the name and still stores no password",
-                u64reloaded.username == "Ruth Resident" &&
-                    !u64reloaded.toProperties().containsKey("password"))
-        } finally {
-            u64storeDir.deleteRecursively()
-        }
-
-        // Bridge fallback (T19): no browser, honest line; browser
-        // available, no line.
-        check("u64 T19: no browser available shows the honest line",
-            createAccountUnavailableLine(false) == CREATE_ACCOUNT_NO_BROWSER_LINE)
-        check("u64 T19: browser available shows no line",
-            createAccountUnavailableLine(true) == null)
-        check("u64 forgot-password: no browser shows its own honest line, browser shows none",
-            forgotPasswordUnavailableLine(false) == FORGOT_PASSWORD_NO_BROWSER_LINE &&
-                forgotPasswordUnavailableLine(true) == null &&
-                FORGOT_PASSWORD_NO_BROWSER_LINE != CREATE_ACCOUNT_NO_BROWSER_LINE)
-
-        // ---- U-67: recording-consent privacy flag (bridge-app piece; no network) ----
-        // Polarity (spec §2.1 D-U67-4/K-U67-3): the toggle is the
-        // opt-out, the stored value is the consent. Default OFF in
-        // toggle terms = consent TRUE. The mapping lives in exactly
-        // these two functions — never an inline `!` at a call site.
-        check("u67 T1/T3: toggle OFF is consent TRUE (the default)",
-            consentFromToggle(false) == true && RECORDING_CONSENT_DEFAULT == true)
-        check("u67 T2: toggle ON (opted out) is consent FALSE",
-            consentFromToggle(true) == false)
-        check("u67: the polarity round-trips both ways",
-            toggleFromConsent(consentFromToggle(true)) == true &&
-                toggleFromConsent(consentFromToggle(false)) == false &&
-                toggleFromConsent(true) == false && toggleFromConsent(false) == true)
-        check("u67: the stored key is recording_consent",
-            RECORDING_CONSENT_KEY == "recording_consent")
-
-        // Store (spec §2.1 D-U67-5/D-U67-6, T1–T5): per-account file,
-        // missing/corrupt reads fail safe to the default TRUE, and a
-        // load never creates a file.
-        val u67storeDir = java.nio.file.Files.createTempDirectory("linkpoint-u67-selftest").toFile()
-        try {
-            check("u67 T1: fresh install — no key, consent TRUE, no file created by the load",
-                RecordingConsentStore.loadConsent("agni", "Test Resident", u67storeDir) == true &&
-                    !RecordingConsentStore.settingsFile("agni", "Test Resident", u67storeDir).exists())
-            RecordingConsentStore.saveConsent(false, "agni", "Test Resident", u67storeDir)
-            check("u67 T2: toggle ON persists consent FALSE",
-                RecordingConsentStore.loadConsent("agni", "Test Resident", u67storeDir) == false)
-            check("u67 T2: the stored file carries the v1 header and the key",
-                RecordingConsentStore.settingsFile("agni", "Test Resident", u67storeDir).readText().contains(
-                    "$RECORDING_CONSENT_KEY=false",
-                ))
-            RecordingConsentStore.saveConsent(true, "agni", "Test Resident", u67storeDir)
-            check("u67 T3: toggle OFF persists consent TRUE",
-                RecordingConsentStore.loadConsent("agni", "Test Resident", u67storeDir) == true)
-            check("u67: the account slug folds the name to lowercase with dashes",
-                recordingConsentSlug("agni", "Test Resident") == "agni-test-resident" &&
-                    recordingConsentSlug("OSGRID", "  Ruth   Resident ") == "osgrid-ruth-resident" &&
-                    recordingConsentSlug("agni", "") == "agni-unknown")
-            check("u67: two accounts get two different files",
-                RecordingConsentStore.settingsFile("agni", "Test Resident", u67storeDir).name !=
-                    RecordingConsentStore.settingsFile("agni", "Other Resident", u67storeDir).name &&
-                    RecordingConsentStore.settingsFile("agni", "Test Resident", u67storeDir).name !=
-                    RecordingConsentStore.settingsFile("osgrid", "Test Resident", u67storeDir).name)
-            File(u67storeDir, "linkpoint-recording-consent-agni-test-resident.txt")
-                .writeText("garbage, no key at all\n")
-            check("u67: a corrupt file fails safe to consent TRUE (never silently opts out)",
-                RecordingConsentStore.loadConsent("agni", "Test Resident", u67storeDir) == true)
-            File(u67storeDir, "linkpoint-recording-consent-agni-test-resident.txt")
-                .writeText("# linkpoint-recording-consent v1\nrecording_consent=maybe\n")
-            check("u67: an unreadable value fails safe to consent TRUE",
-                RecordingConsentStore.loadConsent("agni", "Test Resident", u67storeDir) == true)
-        } finally {
-            u67storeDir.deleteRecursively()
-        }
-
-        // Session flag (spec §2.2, T4/T5/T17): pushed once at login
-        // from the stored value, cleared on logout; the store key
-        // persists. The bridge-side holder IS the session flag until
-        // B8.17 lands the core one — no core push is faked.
-        val u67session = RecordingConsentSession()
-        check("u67 T1: a fresh session flag is consent TRUE",
-            u67session.consent == true)
-        u67session.apply(false)
-        check("u67 T5: the login push applies stored FALSE",
-            u67session.consent == false)
-        u67session.apply(true)
-        check("u67 T5: the login push applies stored TRUE, even when it is the default",
-            u67session.consent == true)
-        u67session.apply(false)
-        u67session.clear()
-        check("u67 T17: logout clears the session flag back to the default TRUE",
-            u67session.consent == true)
-        check("u67 T4: a pre-login flip writes the store only — the session flag is untouched until the push",
-            run {
-                val dir = java.nio.file.Files.createTempDirectory("linkpoint-u67-t4").toFile()
-                try {
-                    val holder = RecordingConsentSession()
-                    RecordingConsentStore.saveConsent(false, "agni", "Test Resident", dir)
-                    holder.consent == true &&
-                        RecordingConsentStore.loadConsent("agni", "Test Resident", dir) == false
-                } finally {
-                    dir.deleteRecursively()
-                }
-            })
-
-        // Nearby ride-home + count (spec §3/§4, T6/T7/T14/T15):
-        // self row only on SL, absent = unknown, never fabricated.
-        val u67self = Uuid.fromString("00000000-0000-0000-0000-000000000001")
-        val u67strangerA = Uuid.fromString("00000000-0000-0000-0000-000000000002")
-        val u67strangerB = Uuid.fromString("00000000-0000-0000-0000-000000000003")
-        val u67friend = Uuid.fromString("00000000-0000-0000-0000-000000000004")
-        val u67nearby = listOf(
-            NearbyAvatar(u67self, "Test Resident", 128, 128, 25, 0.0),
-            NearbyAvatar(u67strangerA, "Stranger A", 130, 128, 25, 2.0),
-            NearbyAvatar(u67strangerB, null, 140, 140, 25, 17.0),
-            NearbyAvatar(u67friend, "Friend", 129, 129, 25, 1.4),
-        )
-        val u67consents = nearbyRecordingConsents(u67nearby, u67self, false)
-        check("u67 T6: the count vector — self opted out, two unknown, one consented — counts exactly 1",
-            countOptedOut(u67consents) == 1)
-        check("u67 T6/T7: the self row carries the flag, every other row stays unknown (null) — no distribution channel exists",
-            u67consents[u67self] == false && u67consents[u67strangerA] == null &&
-                u67consents[u67strangerB] == null && u67consents[u67friend] == null)
-        check("u67 T7: an unknown row never counts as opted out or consented",
-            countOptedOut(mapOf(u67strangerA to null, u67strangerB to null)) == 0)
-        check("u67 T6: the self row consents, nobody opted out — the count is 0",
-            countOptedOut(nearbyRecordingConsents(u67nearby, u67self, true)) == 0)
-        check("u67: an empty nearby list maps to an empty consent map",
-            nearbyRecordingConsents(emptyList(), u67self, false).isEmpty())
-        check("u67 T15: the pill reads '3 opted out nearby' — a count, never names",
-            optedOutCountLabel(3) == "3 opted out nearby" &&
-                optedOutCountLabel(0) == "0 opted out nearby" &&
-                optedOutCountLabel(1) == "1 opted out nearby")
-        check("u67 T14: the count re-reads from the snapshot — a departure leaves it within one refresh",
-            countOptedOut(nearbyRecordingConsents(u67nearby.drop(1), u67self, false)) == 0)
-
-        // Grey-shape rule (spec §5 D-U67-12/13/15, T7/T8/T13): the
-        // capture-mode override, ordered mute-HIDDEN first, never
-        // self, unknown renders normally.
-        check("u67 T13: capture mode, avatar opted out, live FULL — SILHOUETTE (the override beats the per-avatar setting)",
-            captureRenderDecision(RenderDecision.FULL, isSelf = false, isMuted = false, consent = false) ==
-                RenderDecision.SILHOUETTE)
-        check("u67 T13: capture mode, avatar opted out AND on the mute list — HIDDEN (the mute list beats everything)",
-            captureRenderDecision(RenderDecision.FULL, isSelf = false, isMuted = true, consent = false) ==
-                RenderDecision.HIDDEN)
-        check("u67 T13: capture mode, SELF opted out — the live decision, never SILHOUETTE",
-            captureRenderDecision(RenderDecision.FULL, isSelf = true, isMuted = false, consent = false) ==
-                RenderDecision.FULL)
-        check("u67 T7: capture mode, avatar unknown — the live decision, never SILHOUETTE",
-            captureRenderDecision(RenderDecision.IMPOSTER, isSelf = false, isMuted = false, consent = null) ==
-                RenderDecision.IMPOSTER)
-        check("u67 T13: capture mode, avatar consents — the live decision",
-            captureRenderDecision(RenderDecision.FULL, isSelf = false, isMuted = false, consent = true) ==
-                RenderDecision.FULL)
-        check("u67 T13: a muted avatar stays HIDDEN even when it consents",
-            captureRenderDecision(RenderDecision.FULL, isSelf = false, isMuted = true, consent = true) ==
-                RenderDecision.HIDDEN)
-        check("u67 T8: the name tag is hidden in the capture frame for an opted-out avatar",
-            !captureNameTagVisible(isSelf = false, consent = false))
-        check("u67 T8: the name tag stays in the capture frame for a consenting avatar, an unknown avatar, and self",
-            captureNameTagVisible(isSelf = false, consent = true) &&
-                captureNameTagVisible(isSelf = false, consent = null) &&
-                captureNameTagVisible(isSelf = true, consent = false))
-        check("u67 T12: the grey is the base's 0.3f jelly grey for MUTE_LIST and DO_NOT_RENDER (the grey the RECORDING_OPT_OUT reason returns when the base half lands)",
-            jellyColor(u67self, JellyReason.MUTE_LIST).contentEquals(floatArrayOf(0.3f, 0.3f, 0.3f)) &&
-                jellyColor(u67self, JellyReason.DO_NOT_RENDER).contentEquals(floatArrayOf(0.3f, 0.3f, 0.3f)))
-
-        // Honest-limit sentence + scope line (spec §2/§4, T20):
-        // verbatim, byte-identical — no paraphrase, no softening.
-        check("u67 T20: the honest-limit sentence is verbatim",
-            RECORDING_HONEST_LIMIT_SENTENCE == "Other screen-recording programs can't be stopped.")
-        check("u67: the Settings scope line is verbatim",
-            RECORDING_CONSENT_SCOPE_LINE ==
-                "Other Linkpoint viewers that honour this show a grey shape instead of you in their recordings. " +
-                "Screen-recording programs outside the viewer can't be stopped.")
-        check("u67: the count pill shows only while a recorder is armed — the bridge has none yet, so it stays hidden",
-            !isCountPillVisible(false) && isCountPillVisible(true))
-
-        // ---- U-68: movement prediction + remote interpolation (bridge-app piece; no network) ----
-        // Scripted vectors only (spec §10 T1–T20). No live interpolation
-        // leg is claimed: there is no MotionState, no tick, and no core
-        // surface yet — the predict functions below are the pure model
-        // the core claim consumes. Goldens recomputed this cycle via
-        // system python3 and matched to 1e-6.
-        fun u68approx(a: Double, b: Double, eps: Double = 1e-6) = kotlin.math.abs(a - b) < eps
-        fun u68vecApprox(a: MotionVec3, b: MotionVec3, eps: Double = 1e-6) =
-            u68approx(a.x, b.x, eps) && u68approx(a.y, b.y, eps) && u68approx(a.z, b.z, eps)
-        val u68defaults = MotionSettings.SHIPPED_DEFAULTS
-
-        // Shipped defaults (spec §2): VelocityInterpolate ON,
-        // PingInterpolate OFF, 3 / 1 / 1.
-        check("u68: shipped defaults are VelocityInterpolate ON, PingInterpolate OFF, 3 / 1 / 1",
-            u68defaults.velocityInterpolate && !u68defaults.pingInterpolate &&
-                u68defaults.interpolationTime == 3.0 && u68defaults.phaseOut == 1.0 &&
-                u68defaults.regionCrossingTime == 1.0)
-        // Validation (spec §2): any finite non-negative number; no max invented (G-U68-1).
-        check("u68: validation accepts 0, 3 and 30 but rejects negative, NaN and infinite",
-            isValidMotionSeconds(0.0) && isValidMotionSeconds(3.0) && isValidMotionSeconds(30.0) &&
-                !isValidMotionSeconds(-1.0) && !isValidMotionSeconds(Double.NaN) &&
-                !isValidMotionSeconds(Double.POSITIVE_INFINITY))
-        check("u68: an invalid value falls back to the shipped default, never to a guess",
-            sanitisedMotionSeconds(-1.0, 3.0) == 3.0 && sanitisedMotionSeconds(Double.NaN, 1.0) == 1.0 &&
-                sanitisedMotionSeconds(30.0, 3.0) == 30.0)
-
-        // T1 — straight-line walk, no acceleration: displacement (1,0,0), velocity unchanged.
-        check("u68 T1: straight-line walk, vel (2,0,0), dt 0.5 s — displacement (1.0, 0.0, 0.0), velocity (2.0, 0.0, 0.0)",
-            u68vecApprox(
-                predictPosition(MotionVec3.ZERO, MotionVec3(2.0, 0.0, 0.0), MotionVec3.ZERO, 0.5),
-                MotionVec3(1.0, 0.0, 0.0),
-            ) && u68vecApprox(
-                predictVelocity(MotionVec3(2.0, 0.0, 0.0), MotionVec3.ZERO, 0.5),
-                MotionVec3(2.0, 0.0, 0.0),
-            ))
-        // T2 — acceleration integration: the 0.5·(dt − 1/45) half-step
-        // term is the discriminator — naive vel·dt + 0.5·accel·dt² gives 2.5, not 2.488889.
-        check("u68 T2: vel (2,0,0), accel (1,0,0), dt 1.0 s — displacement 2.488889 m, velocity (3.0, 0.0, 0.0)",
-            u68approx(
-                predictPosition(MotionVec3.ZERO, MotionVec3(2.0, 0.0, 0.0), MotionVec3(1.0, 0.0, 0.0), 1.0).x,
-                2.488889,
-            ) && u68approx(
-                predictVelocity(MotionVec3(2.0, 0.0, 0.0), MotionVec3(1.0, 0.0, 0.0), 1.0).x,
-                3.0,
-            ))
-        // T3 — two-axis.
-        check("u68 T3: vel (1,2,0), accel (0.5,0,0), dt 2.0 s — displacement (2.988889, 4.0, 0.0), velocity (2.0, 2.0, 0.0)",
-            u68vecApprox(
-                predictPosition(MotionVec3.ZERO, MotionVec3(1.0, 2.0, 0.0), MotionVec3(0.5, 0.0, 0.0), 2.0),
-                MotionVec3(2.988889, 4.0, 0.0),
-            ) && u68vecApprox(
-                predictVelocity(MotionVec3(1.0, 2.0, 0.0), MotionVec3(0.5, 0.0, 0.0), 2.0),
-                MotionVec3(2.0, 2.0, 0.0),
-            ))
-        // T4 — at rest: rest stays rest at any dt.
-        check("u68 T4: at rest, dt 3.0 s — displacement (0.0, 0.0, 0.0)",
-            u68vecApprox(
-                predictPosition(MotionVec3.ZERO, MotionVec3.ZERO, MotionVec3.ZERO, 3.0),
-                MotionVec3.ZERO,
-            ))
-        // T5 — deceleration.
-        check("u68 T5: vel (3,0,0), accel (-1,0,0), dt 0.25 s — displacement 0.721528 m, velocity (2.75, 0.0, 0.0)",
-            u68approx(
-                predictPosition(MotionVec3.ZERO, MotionVec3(3.0, 0.0, 0.0), MotionVec3(-1.0, 0.0, 0.0), 0.25).x,
-                0.721528,
-            ) && u68approx(
-                predictVelocity(MotionVec3(3.0, 0.0, 0.0), MotionVec3(-1.0, 0.0, 0.0), 0.25).x,
-                2.75,
-            ))
-        // T6 — ping advance, defaults: delay 0.058333 s, advance 0.116667 m.
-        check("u68 T6: ping advance, vel 2 m/s, ping 100 ms, dilation 1.0 — delay 0.058333 s, advance 0.116667 m",
-            u68approx(pingAdvanceDelaySeconds(0.1, 1.0, 1.0 / 60.0), 0.058333) &&
-                u68approx(pingAdvanceDistance(2.0, 0.1, 1.0, 1.0 / 60.0), 0.116667))
-        // T7 — ping advance, slow sim: dilation shrinks the advance even though the ping is longer.
-        check("u68 T7: ping advance, vel 2 m/s, ping 200 ms, dilation 0.5 — delay 0.054167 s, advance 0.108333 m",
-            u68approx(pingAdvanceDelaySeconds(0.2, 0.5, 1.0 / 60.0), 0.054167) &&
-                u68approx(pingAdvanceDistance(2.0, 0.2, 0.5, 1.0 / 60.0), 0.108333))
-        // T8 — ping advance, stationary: ping interpolation never moves a stationary object.
-        check("u68 T8: ping advance, vel 0 — delay 0.058333 s, advance 0.0 m",
-            u68approx(pingAdvanceDelaySeconds(0.1, 1.0, 1.0 / 60.0), 0.058333) &&
-                pingAdvanceDistance(0.0, 0.1, 1.0, 1.0 / 60.0) == 0.0)
-        // T9 — omega wheel: rotation continues while translation stops.
-        check("u68 T9: omega 1.0 rad/s x 2.0 s is 2.0 rad; omega 0.5 rad/s x 3.0 s is 1.5 rad",
-            omegaRotationRadians(1.0, 2.0) == 2.0 && omegaRotationRadians(0.5, 3.0) == 1.5)
-        // T10 — dilation-scaled frame dt.
-        check("u68 T10: frame 1/60 s at dilation 0.5 is 0.008333 s; at dilation 1.0 is 0.016667 s",
-            u68approx(effectiveFrameDt(1.0 / 60.0, 0.5), 0.008333) &&
-                u68approx(effectiveFrameDt(1.0 / 60.0, 1.0), 0.016667))
-        // T11 — phase boundaries (spec §3, D-U68-1): strength 1.0 for
-        // t <= 1 s and 0.0 for t >= 3 s, strictly decreasing between.
-        // The curve shape is O-U68-4 — the vector asserts the
-        // boundaries only, never a curve: inside the taper zone the
-        // strength is null, not a guessed value.
-        check("u68 T11: phase is FULL at t <= 1 s and STOPPED at t >= 3 s, TAPERING between",
-            extrapolationPhase(0.0) == ExtrapolationPhase.FULL &&
-                extrapolationPhase(1.0) == ExtrapolationPhase.FULL &&
-                extrapolationPhase(2.0) == ExtrapolationPhase.TAPERING &&
-                extrapolationPhase(3.0) == ExtrapolationPhase.STOPPED &&
-                extrapolationPhase(5.0) == ExtrapolationPhase.STOPPED)
-        check("u68 T11: strength is 1.0 in FULL and 0.0 in STOPPED, and null inside the taper zone — no curve is invented",
-            extrapolationStrength(0.5) == 1.0 && extrapolationStrength(3.0) == 0.0 &&
-                extrapolationStrength(2.0) == null)
-        check("u68 T11: a phaseOut larger than interpolationTime does not resurrect the swap — taper start clamps to min(), so the taper zone collapses and full strength runs right up to the 3 s stop",
-            extrapolationPhase(2.0, MotionSettings(phaseOut = 5.0, interpolationTime = 3.0)) ==
-                ExtrapolationPhase.FULL &&
-                extrapolationStrength(2.0, MotionSettings(phaseOut = 5.0, interpolationTime = 3.0)) == 1.0 &&
-                extrapolationPhase(3.0, MotionSettings(phaseOut = 5.0, interpolationTime = 3.0)) ==
-                ExtrapolationPhase.STOPPED)
-        // T12 — late turn update: the rendered avatar snaps back,
-        // bounded inside the taper — the correction is visible but
-        // small, never a teleport across the region. Scripted: at
-        // t = 1.5 s the object is still TAPERING (correcting), not
-        // stopped and not at full strength.
-        check("u68 T12: at t = 1.5 s after a late turn update the object is still extrapolating (TAPERING), bounded by the phase table",
-            extrapolationPhase(1.5) == ExtrapolationPhase.TAPERING &&
-                mayExtrapolateObject(
-                    selected = false, isStatic = false, circuitAlive = true,
-                    secondsSinceUpdate = 1.5, regionCrossingSeconds = 0.0,
-                ))
-        // T13 — stop: a zero-velocity update halts extrapolation at once.
-        check("u68 T13: a zero-velocity update halts extrapolation — predict with vel 0 and accel 0 displaces nothing",
-            u68vecApprox(
-                predictPosition(MotionVec3(10.0, 0.0, 0.0), MotionVec3.ZERO, MotionVec3.ZERO, 1.0),
-                MotionVec3(10.0, 0.0, 0.0),
-            ))
-        // T14 — 3 s silence: hard stop, no runaway, no drift.
-        check("u68 T14: no update for 3 s — hard stop, no extrapolation at or past the cap",
-            !mayExtrapolateObject(
-                selected = false, isStatic = false, circuitAlive = true,
-                secondsSinceUpdate = 3.0, regionCrossingSeconds = 0.0,
-            ) && extrapolationPhase(3.0) == ExtrapolationPhase.STOPPED)
-        // T15 — region crossing: at most RegionCrossingInterpolationTime (1 s), even if InterpolationTime would allow 3 s.
-        check("u68 T15: a region crossing extrapolates for at most 1 s — allowed at 0.5 s, stopped at 1.5 s",
-            mayExtrapolateObject(
-                selected = false, isStatic = false, circuitAlive = true,
-                secondsSinceUpdate = 0.5, regionCrossingSeconds = 0.5,
-            ) && !mayExtrapolateObject(
-                selected = false, isStatic = false, circuitAlive = true,
-                secondsSinceUpdate = 0.5, regionCrossingSeconds = 1.5,
-            ))
-        // T16 — omega wheel, translation stopped: disabling
-        // VelocityInterpolate stops it (spec §2) — and the toggle help
-        // line says so verbatim.
-        check("u68 T16: the toggle help line is verbatim — \"Turning this off also stops llTargetOmega wheels and spinners.\"",
-            MOTION_TOGGLE_HELP_LINE == "Turning this off also stops llTargetOmega wheels and spinners.")
-        check("u68 T16: omega keeps rotating after translation phase-out — 0.5 rad/s x 3.0 s is still 1.5 rad",
-            omegaRotationRadians(0.5, 3.0) == 1.5)
-        // T17 — selected object: never extrapolated, at any t.
-        check("u68 T17: a selected object is never extrapolated, even at t = 0.1 s",
-            !mayExtrapolateObject(
-                selected = true, isStatic = false, circuitAlive = true,
-                secondsSinceUpdate = 0.1, regionCrossingSeconds = 0.0,
-            ))
-        // T18 — static object: never extrapolated.
-        check("u68 T18: a static object is never extrapolated, even at t = 0.1 s",
-            !mayExtrapolateObject(
-                selected = false, isStatic = true, circuitAlive = true,
-                secondsSinceUpdate = 0.1, regionCrossingSeconds = 0.0,
-            ))
-        // T19 — dead circuit: extrapolation stops dead at once.
-        check("u68 T19: a dead or blocked circuit stops extrapolation dead at once",
-            !mayExtrapolateObject(
-                selected = false, isStatic = false, circuitAlive = false,
-                secondsSinceUpdate = 0.1, regionCrossingSeconds = 0.0,
-            ))
-        // T20 — own avatar: the agent position moves only on the sim
-        // echo; no client prediction, ever (D-U68-8). Attachments get
-        // angular velocity only.
-        check("u68 T20: own-avatar agent position is never client-predicted — mayPredictOwnAgentPosition() is false, unconditionally",
-            !mayPredictOwnAgentPosition())
-        check("u68 T20: attachments get angular velocity only — translation is never allowed for an attachment",
-            !translationAllowedForAttachment(true) && translationAllowedForAttachment(false))
-        // M2 ship shape (spec §4, D-U68-4/D-U68-5): the honest line is
-        // verbatim, one capabilities key, false in M2; the settings
-        // JSON carries the shipped defaults; the frame contract takes
-        // no now argument and the bridge has no live tick.
-        check("u68 M2: the honest line is verbatim — \"Motion smoothing arrives with the 3D view (M3).\"",
-            MOTION_HONEST_LINE == "Motion smoothing arrives with the 3D view (M3).")
-        check("u68 M2: one capabilities key motion_interpolation, false in M2",
-            MOTION_CAPABILITIES_KEY == "motion_interpolation" &&
-                motionCapabilitiesJson(false) == "{ \"motion_interpolation\": false }" &&
-                motionCapabilitiesJson(true) == "{ \"motion_interpolation\": true }")
-        check("u68 M2: the settings JSON carries the shipped defaults under the spec §8 snake_case keys",
-            motionSettingsJson() ==
-                "{ \"velocity_interpolate\": true, \"ping_interpolate\": false, " +
-                "\"interpolation_time\": 3.0, \"phase_out\": 1.0, \"region_crossing_time\": 1.0 }")
-        check("u68 M2: the frame contract is one lp_motion_tick() per rendered frame with no now argument — and the bridge has no live tick",
-            MotionFrameContract.TICK_NAME == "lp_motion_tick" &&
-                !MotionFrameContract.hasLiveTick() &&
-                MotionFrameContract.contractLine().contains("no now argument"))
-        // Z-clamp primitives (spec §3; height source unpinned G-U68-10/O-U68-7 — heights are caller inputs).
-        check("u68: Z-clamp primitives hold a position at the supplied floor and ceiling",
-            clampZToFloor(20.0, 25.0) == 25.0 && clampZToFloor(30.0, 25.0) == 30.0 &&
-                clampZToCeiling(5000.0, 4096.0) == 4096.0 && clampZToCeiling(100.0, 4096.0) == 100.0)
-
-        // ---- U-69: smooth asset streaming, priority + LOD — STREAMING/PRIORITY half only (bridge-app piece; no network) ----
-        // Scripted vectors only (spec §10 T1–T20). No live streaming leg
-        // is claimed: the base has no priority surface yet (0
-        // updatePriority / virtualSize / BOOST_ hits in commonMain at
-        // base 3062b74; TextureFetcher + SculptFetcher unwired,
-        // K-U69-1), and the §8 C-ABI names are proposals only — the
-        // functions below are the pure model the base claim consumes.
-        // Goldens recomputed this cycle via system python3 and matched
-        // exactly. The LOD half is NOT re-checked here — T15 calls the
-        // landed MeshLod resolver (cycles 13/14) as a cross-check only.
-        val u69texId = "00000000-0000-4000-8000-000000000001"
-        val u69meshId = "00000000-0000-4000-8000-000000000002"
-        // T1 — virtual-size ordering: B completes first; queue order
-        // beats arrival order and beats asset size.
-        check("u69 T1: virtual size is on-screen pixel area — 1024 drawn at 256 is 65,536 px, 512 drawn at 512 is 262,144 px",
-            virtualSize(256, 256) == 65_536L && virtualSize(512, 512) == 262_144L)
-        check("u69 T1: queue order beats arrival order — the 262,144 px texture outranks the 65,536 px one whatever arrived first",
-            compareStreamingPriority(65_536L, StreamingBoost.WORLD, 262_144L, StreamingBoost.WORLD) == -1 &&
-                compareStreamingPriority(262_144L, StreamingBoost.WORLD, 65_536L, StreamingBoost.WORLD) == 1)
-        // T2 — distance scaling: twice the distance quarters the area.
-        check("u69 T2: distance doubles — projected area quarters (1/d²); no separate distance priority exists",
-            virtualSizeAtDistance(262_144L, 2.0) == 65_536L &&
-                virtualSizeAtDistance(262_144L, 1.0) == 262_144L)
-        // T3 — boost ordering: boost breaks ties, never overrides size.
-        check("u69 T3: equal virtual size — ON_DEMAND > AVATAR > UI > WORLD; a world texture at 262,144 px still outranks an avatar texture at 65,536 px",
-            compareStreamingPriority(65_536L, StreamingBoost.AVATAR, 65_536L, StreamingBoost.WORLD) == 1 &&
-                compareStreamingPriority(65_536L, StreamingBoost.ON_DEMAND, 65_536L, StreamingBoost.AVATAR) == 1 &&
-                compareStreamingPriority(65_536L, StreamingBoost.UI, 65_536L, StreamingBoost.WORLD) == 1 &&
-                compareStreamingPriority(65_536L, StreamingBoost.AVATAR, 262_144L, StreamingBoost.WORLD) == -1 &&
-                compareStreamingPriority(65_536L, StreamingBoost.AVATAR, 65_536L, StreamingBoost.AVATAR) == 0)
-        // T4 — discard levels are halving counts, never pixel counts.
-        check("u69 T4: discard levels — 1024→512 is 1, →256 is 2, →128 is 3; 2048→512 is 2; 512→512 is 0",
-            discardLevel(1024, 512) == 1 && discardLevel(1024, 256) == 2 && discardLevel(1024, 128) == 3 &&
-                discardLevel(2048, 512) == 2 && discardLevel(512, 512) == 0)
-        // T5 — frame budget: 8 ms at 2 ms/request serves 4 per frame; a 200-texture burst needs ≥ 50 frames.
-        check("u69 T5: frame budget — 8 ms at 2 ms/request serves 4 per pump; a 200-texture burst needs 50 frames to drain",
-            frameBudgetRequests(8.0, 2.0) == 4 && framesToDrain(200, 4) == 50 &&
-                frameBudgetRequests(0.0, 2.0) == 0 && framesToDrain(200, 0) == Int.MAX_VALUE)
-        // T6 — on-demand cap: 1 of the texture gate's 2 slots; the scene queue always keeps ≥ 1 slot.
-        check("u69 T6: on-demand cap is gate minus one — gate 2 gives cap 1, the scene queue always keeps a slot",
-            onDemandCap(TEXTURE_GATE_SLOTS) == ON_DEMAND_CAP && onDemandCap(2) == 1 && onDemandCap(1) == 0)
-        // T7 — mesh LOD bytes: header + lowest LOD only, 4,352 B of a 512 KiB asset = 0.83%.
-        check("u69 T7: mesh LOD fetch — header 256 B + lowest LOD 4 KiB is 4,352 B of a 512 KiB asset, 0.83%",
-            meshLodFetchBytes(256, 4096) == 4_352L && meshLodFetchPercent(4_352L, 512L * 1024L) == 0.83)
-        // T8 — reprioritization: B overtakes A as the camera turns; A is demoted, not lost.
-        check("u69 T8: reprioritization — A at 100,000 outranks B at 90,000; A fallen to 1,000 loses to B risen to 90,000",
-            compareStreamingPriority(100_000L, StreamingBoost.WORLD, 90_000L, StreamingBoost.WORLD) == 1 &&
-                compareStreamingPriority(1_000L, StreamingBoost.WORLD, 90_000L, StreamingBoost.WORLD) == -1)
-        // T9 — demotion is delay: no priority fall ever drops a request.
-        check("u69 T9: demotion is delay — a demoted request is never cancelled for falling in priority",
-            !isStreamingCancellationAllowed(StreamingCancelReason.DEMOTION))
-        // T10 — U-60 gate: fetching off shows the gate line, and on-demand returns the gate outcome.
-        check("u69 T10: U-60 gate — the card shows the gate line, not zeros pretending to be a quiet queue",
-            StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, true, true).gateLine() == STREAMING_GATE_LINE &&
-                StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).gateLine() == null)
-        check("u69 T10: U-60 gate — an on-demand call with noAssetFetch on returns the gate outcome",
-            onDemandOutcome(u69texId, StreamingAssetKind.TEXTURE, emptySet(), ON_DEMAND_CAP, true, false) ==
-                OnDemandOutcome.GATE_OFF)
-        // T11 — off-screen: virtual size 0 is lowest priority, never dropped while the object is in the region.
-        check("u69 T11: off-screen — virtual size 0 is lowest priority, and off-screen is never a cancellation",
-            virtualSize(0, 0) == 0L &&
-                compareStreamingPriority(0L, StreamingBoost.WORLD, 1_000L, StreamingBoost.WORLD) == -1 &&
-                !isStreamingCancellationAllowed(StreamingCancelReason.OFF_SCREEN))
-        // T12/T13 — cache-first + failure remembered: the pending count excludes cached and failed ids.
-        check("u69 T12/T13: cache-first and failure remembered — pending excludes cached and failed ids",
-            visiblePending(setOf("a", "b", "c"), setOf("b"), setOf("c")) == setOf("a") &&
-                visiblePending(setOf("a", "b"), emptySet(), emptySet()) == setOf("a", "b"))
-        // T14 — release after upload: release drops decoded pixels; a later request re-fetches.
-        check("u69 T14: release after upload — the released id leaves the cache and is fetched again only if requested again",
-            afterRelease(setOf("a", "b"), "a") == setOf("b") && afterRelease(setOf("a"), "a").isEmpty())
-        // T15 — mesh upgrade on approach, resolver cross-check: the
-        // d=29/d=28 flip pair matches lod-ui-spec §11 T5 exactly.
-        check("u69 T15: resolver cross-check — radius 1, factor 1: d=100 → 0, d=29 → 0, d=28 → 1, d=12 → 2, d=4 → 3",
-            MeshLod.selectDetail(100f, 1f) == 0 && MeshLod.selectDetail(29f, 1f) == 0 &&
-                MeshLod.selectDetail(28f, 1f) == 1 && MeshLod.selectDetail(12f, 1f) == 2 &&
-                MeshLod.selectDetail(4f, 1f) == 3)
-        // T16 — region-leave is the only cancellation the design allows.
-        check("u69 T16: region-leave is the only cancel — demotion, off-screen and user cancel are all refused",
-            isStreamingCancellationAllowed(StreamingCancelReason.REGION_LEAVE) &&
-                !isStreamingCancellationAllowed(StreamingCancelReason.DEMOTION) &&
-                !isStreamingCancellationAllowed(StreamingCancelReason.OFF_SCREEN) &&
-                !isStreamingCancellationAllowed(StreamingCancelReason.USER))
-        // T17 — staleness: a snapshot older than 10 s shows "—" on every row with the card-level line.
-        check("u69 T17: staleness — 10 s is fresh, past 10 s is stale, with the card-level stale line",
-            !isStreamingSnapshotStale(10.0) && isStreamingSnapshotStale(10.5) &&
-                streamingStaleLine(12) == "streaming data stale — last update 12s ago")
-        // T18 — burst size: 200 textures × avg 256 KiB = 50.0 MiB (illustrative — the arithmetic that makes the queue necessary).
-        check("u69 T18: burst size — 200 textures at 256 KiB average is 52,428,800 bytes, 50.0 MiB",
-            burstBytes(200, 256L * 1024L) == 52_428_800L &&
-                burstBytes(200, 256L * 1024L).toDouble() / (1024.0 * 1024.0) == 50.0)
-        // T19 — requested vs decoded discard, separately: decoded coarser than requested is mid-refinement, not broken.
-        check("u69 T19: requested vs decoded discard — decoded coarser than requested is mid-refinement, equal is arrived, missing is unknown",
-            refinementState(StreamingTopWaiting(u69texId, StreamingAssetKind.TEXTURE, 65_536L, 2, 3)) ==
-                RefinementState.MID_REFINEMENT &&
-                refinementState(StreamingTopWaiting(u69texId, StreamingAssetKind.TEXTURE, 65_536L, 2, 2)) ==
-                RefinementState.ARRIVED &&
-                refinementState(StreamingTopWaiting(u69texId, StreamingAssetKind.TEXTURE, 65_536L, null, null)) ==
-                RefinementState.UNKNOWN &&
-                refinementState(null) == RefinementState.UNKNOWN)
-        // T20 — pill count: 12 + 5 + 3 + 0 = 20.
-        check("u69 T20: pill count — 12 textures + 5 meshes + 3 materials + 0 sculpts reads \"STREAMING 20 pending\"",
-            StreamingSnapshot(12, 5, 3, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).pendingTotal() == 20 &&
-                StreamingSnapshot(12, 5, 3, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).pillText() ==
-                "STREAMING 20 pending" &&
-                StreamingSnapshot(12, 5, 3, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).isPillVisible(true) &&
-                !StreamingSnapshot(12, 5, 3, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).isPillVisible(false) &&
-                StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).pillText() == null)
-        // Snapshot honesty (§3.2): "—" before the first real arrival, never a zero that means "measured zero".
-        check("u69 honesty: before the first arrival every row is \"—\"; after arrival a zero is a real zero",
-            StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, false).displayCount(0) == "—" &&
-                StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, false).displayBytes() == "—" &&
-                StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).displayCount(0) == "0" &&
-                StreamingSnapshot(5, 0, 0, 0, 1234L, null, null, 0, 0, ON_DEMAND_CAP, false, true).displayCount(5) == "5" &&
-                StreamingSnapshot(5, 0, 0, 0, 1234L, null, null, 0, 0, ON_DEMAND_CAP, false, true).displayBytes() == "1234")
-        check("u69 honesty: budget is \"—\" until the pump lands; top-waiting is \"—\" when the queue is empty, else short id · kind · size",
-            StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).displayBudgetMs() == "—" &&
-                StreamingSnapshot(0, 0, 0, 0, 0L, null, 8, 0, 0, ON_DEMAND_CAP, false, true).displayBudgetMs() == "8" &&
-                StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).displayTopWaiting() == "—" &&
-                StreamingSnapshot(1, 0, 0, 0, 0L, StreamingTopWaiting(u69texId, StreamingAssetKind.TEXTURE, 65_536L, null, null), null, 0, 0, ON_DEMAND_CAP, false, true).displayTopWaiting() == "00000000… · texture · 65536 px")
-        // Verbatim lines (spec §3.1/§4/§9 — byte-identical, no paraphrase, no softening).
-        check("u69 verbatim: the on-demand honest-limit sentence is verbatim",
-            STREAMING_ON_DEMAND_HONEST_LIMIT == "On-demand fetch jumps the queue; it cannot make the grid serve faster.")
-        check("u69 verbatim: the budget row's honest line is verbatim",
-            STREAMING_BUDGET_NOT_CONNECTED_LINE == "Frame-budget pump arrives with the priority queue (U-69 base claim)")
-        check("u69 verbatim: the NETWORK pointer sentence is verbatim",
-            STREAMING_NETWORK_POINTER_LINE == "Maximum Bandwidth stays DISABLED — the streaming card on Diagnostics · 5020 shows the queue until the bandwidth-adaptation claim lands.")
-        check("u69 verbatim: the Cache pointer sentence is verbatim",
-            STREAMING_CACHE_POINTER_LINE == "Streaming priority for these rows is the U-69 surface; the rows themselves stay NOT CONNECTED until their fetchers are wired.")
-        // Capabilities (§8.1): all eight keys false in M2 — the milestone-true rule, never true when only specced.
-        check("u69 M2: all eight streaming capabilities are false — the settings key is \"streaming\"",
-            StreamingCapabilities.m2().allFalse() && STREAMING_CAPABILITIES_KEY == "streaming" &&
-                streamingCapabilitiesJson(StreamingCapabilities.m2()) ==
-                "{ \"priority_queue\": false, \"live_reprioritization\": false, \"on_demand\": false, " +
-                "\"discard_refinement\": false, \"frame_budget_pump\": false, \"persistent_cache\": false, " +
-                "\"bandwidth_adaptation\": false, \"mesh_lod_fetch\": false }")
-        // On-demand contract (§4/§8.3): one-shot, idempotent, textures only, M2 contract-only, cap-bound.
-        check("u69 on-demand: malformed id, gate, M2, non-texture, in-flight, cap-full and clean cases each return their own outcome",
-            onDemandOutcome("not-a-uuid", StreamingAssetKind.TEXTURE, emptySet(), ON_DEMAND_CAP, false, false) ==
-                OnDemandOutcome.INVALID_ID &&
-                onDemandOutcome(u69texId, StreamingAssetKind.TEXTURE, emptySet(), ON_DEMAND_CAP, false, true) ==
-                OnDemandOutcome.UNSUPPORTED_M2 &&
-                onDemandOutcome(u69meshId, StreamingAssetKind.MESH, emptySet(), ON_DEMAND_CAP, false, false) ==
-                OnDemandOutcome.UNSUPPORTED_NON_TEXTURE &&
-                onDemandOutcome(u69texId, StreamingAssetKind.TEXTURE, setOf(u69texId), ON_DEMAND_CAP, false, false) ==
-                OnDemandOutcome.ALREADY_IN_FLIGHT &&
-                onDemandOutcome(u69texId, StreamingAssetKind.TEXTURE, setOf(u69meshId), ON_DEMAND_CAP, false, false) ==
-                OnDemandOutcome.BUSY_CAP_FULL &&
-                onDemandOutcome(u69texId, StreamingAssetKind.TEXTURE, emptySet(), ON_DEMAND_CAP, false, false) ==
-                OnDemandOutcome.QUEUED)
-        // Frame contract (§5.1/§7): one lp_streaming_tick() per rendered frame, no now argument — the bridge has no live tick.
-        check("u69 M2: the frame contract is one lp_streaming_tick() per rendered frame with no now argument — and the bridge has no live tick",
-            StreamingFrameContract.TICK_NAME == "lp_streaming_tick" &&
-                !StreamingFrameContract.hasLiveTick() &&
-                StreamingFrameContract.contractLine().contains("no now argument"))
-
-            // hs_err_pid18096.log (Nov 30, 2026): freeing a JAWT surface
-            // that was never created segfaults natively — the dispose
-            // gate is the decision table that prevents it.
-            check(
-                "teardown: a never-created GL surface is never freed",
-                !shouldFreeGlSurface(surfaceCreated = false, displayable = false) &&
-                    !shouldFreeGlSurface(surfaceCreated = false, displayable = true),
-            )
-            check(
-                "teardown: a created surface is freed only while displayable",
-                shouldFreeGlSurface(surfaceCreated = true, displayable = true) &&
-                    !shouldFreeGlSurface(surfaceCreated = true, displayable = false),
-            )
-
-            check(
-                "startup log line carries the version",
-                startupLogLine().startsWith("Linkpoint PC starting") &&
-                    startupLogLine().contains(LINKPOINT_PC_VERSION),
-            )
-        }
-
-        // ---- U-63: i18n — English / French / Japanese UI (bridge-app piece; no network) ----
-        // Scripted vectors only, against the landed core surface
-        // (linkpoint-base b72d1104). No live leg is claimed: the
-        // UpdateAgentLanguage POST is pinned as a body shape only —
-        // OpenSim 0.9.3.0 does not offer the cap, and the WinUI .resw
-        // files are verified by winui/generate_resw.py --check-only,
-        // not by this selftest (they are repo files, not jar content).
-        // The resolve-ladder vectors mirror the core's
-        // LanguageResolverTest; the preference vectors mirror the
-        // core's LanguagePreferenceTest — the bridge asserts the same
-        // behaviour through the shell's own store + picker model.
-        check("u63: the core inventory holds 346 keys and all three catalogues are complete",
-            StringKeys.COUNT == 346 && StringsTable.coverage("en") == 346 &&
-                StringsTable.coverage("fr") == 346 && StringsTable.coverage("ja") == 346 &&
-                StringsTable.missing("fr").isEmpty() && StringsTable.missing("ja").isEmpty())
-        check("u63: en text is word-for-word the old literals for the sampled keys",
-            StringsTable.text(StringKeys.COMMON_ACCEPT, "en") == "Accept" &&
-                StringsTable.text(StringKeys.CHAT_SEND_MESSAGE, "en") == "Send message")
-        check("u63: a missing key falls back to the key itself, never to blank",
-            StringsTable.text("no.such.key", "fr") == "no.such.key" &&
-                StringsTable.text("no.such.key", "ja") == "no.such.key")
-        check("u63: variables substitute in every language (fr/ja keep the {name} placeholder)",
-            StringsTable.text(StringKeys.CAMERA_PRESET_NOT_FOUND, "en", mapOf("name" to "Rear View")) ==
-                "No camera preset named \"Rear View\"" &&
-                StringsTable.text(StringKeys.CAMERA_PRESET_NOT_FOUND, "fr", mapOf("name" to "Rear View"))
-                    .contains("Rear View") &&
-                StringsTable.text(StringKeys.CAMERA_PRESET_NOT_FOUND, "ja", mapOf("name" to "Rear View"))
-                    .contains("Rear View"))
-
-        // Resolve ladder (core LanguageResolverTest vectors, via the bridge's own call path).
-        check("u63: default follows the system language — fr-FR resolves fr, ja-JP resolves ja, en-US resolves en",
-            LanguageResolver.resolve("default", "fr-FR") == "fr" &&
-                LanguageResolver.resolve("default", "ja-JP") == "ja" &&
-                LanguageResolver.resolve("default", "en-US") == "en")
-        check("u63: an unshipped system language falls back to English",
-            LanguageResolver.resolve("default", "de-DE") == "en")
-        check("u63: the saved choice wins over the system language",
-            LanguageResolver.resolve("fr", "ja-JP") == "fr" &&
-                LanguageResolver.resolve("ja", "fr-FR") == "ja" &&
-                LanguageResolver.resolve("en", "fr-FR") == "en")
-        check("u63: regional mappings never swap scripts — zh-CN reads zh-Hans, zh-TW reads zh-Hant",
-            LanguageResolver.mapRegional("zh-CN") == "zh-Hans" &&
-                LanguageResolver.mapRegional("zh-TW") == "zh-Hant" &&
-                LanguageResolver.mapRegional("zh-HK") == "zh-Hant")
-        check("u63: pt-PT reads pt-BR when its own catalogue is missing; no/nn read nb",
-            LanguageResolver.resolve("pt-PT", "pt-PT", listOf("en", "fr", "ja", "pt-BR")) == "pt-BR" &&
-                LanguageResolver.mapRegional("no") == "nb" &&
-                LanguageResolver.mapRegional("nn") == "nb")
-        check("u63: en-AU tries en-GB before en; en-CA selects en",
-            LanguageResolver.resolve("default", "en-AU", listOf("en", "en-GB", "fr", "ja")) == "en-GB" &&
-                LanguageResolver.resolve("default", "en-CA", listOf("en", "en-GB", "fr", "ja")) == "en")
-        check("u63: the grid code is the first subtag — zh-Hans and zh-Hant both grid as zh, pt-BR as pt",
-            LanguageResolver.gridCode("zh-Hans") == "zh" &&
-                LanguageResolver.gridCode("zh-Hant") == "zh" &&
-                LanguageResolver.gridCode("pt-BR") == "pt" &&
-                LanguageResolver.gridCode("fr") == "fr")
-        check("u63: native names follow Aurora's convention — Français, 日本語, English (US)",
-            LanguageResolver.nativeName("fr") == "Français" &&
-                LanguageResolver.nativeName("ja") == "日本語" &&
-                LanguageResolver.nativeName("en") == "English (US)")
-
-        // Preference round-trip through the core format (serialize/parse).
-        val u63pref = LanguagePreference(language = "ja", languageIsPublic = false)
-        check("u63: the preference serializes in the v1 format and parses back identically",
-            u63pref.serialize().startsWith("# linkpoint-language-preference v1") &&
-                LanguagePreference.parse(u63pref.serialize()) == u63pref)
-        check("u63: a corrupt file fails safe to the defaults — system language, public, no purge",
-            LanguagePreference.parse("language=\nlanguage_is_public=maybe\npurge_cache_on_next_startup=maybe\n") ==
-                LanguagePreference.DEFAULT)
-        check("u63: an unknown language code is kept verbatim by the parse and resolves to English",
-            LanguagePreference.parse("language=de\n").language == "de" &&
-                LanguageResolver.resolve("de", "fr-FR") == "en")
-        check("u63: the purge flag is set only when the resolved language changes",
-            languageChangeNeedsPurge("fr", "ja") &&
-                !languageChangeNeedsPurge("fr", "fr") &&
-                languageChangeNeedsPurge("en", "fr"))
-
-        // Cap POST shape (the body the core's updateAgentLanguage() builds — pinned here, never POSTed here).
-        check("u63: the agent-language POST body is {language, language_is_public} with the grid code",
-            agentLanguagePostBody("fr", true) == mapOf("language" to "fr", "language_is_public" to true) &&
-                agentLanguagePostBody("zh-Hans", false) == mapOf("language" to "zh", "language_is_public" to false) &&
-                agentLanguagePostBody("ja", true)["language"] == "ja")
-        check("u63: the POST body keys are exactly the two the core sends — no extra keys",
-            agentLanguagePostBody("en", true).keys == setOf("language", "language_is_public"))
-
-        // Picker model: rows, labels, code mapping.
-        val u63options = languagePickerOptions("fr-FR")
-        check("u63: the picker has four rows — System default first, then en/fr/ja",
-            u63options.size == 4 && u63options[0].code == "default" &&
-                u63options.map { it.code } == listOf("default", "en", "fr", "ja"))
-        check("u63: the System default row names the resolved system language",
-            u63options[0].label == "System default (Français)")
-        check("u63: the catalogue rows carry Aurora's native names",
-            u63options[1].label == "English (US)" && u63options[2].label == "Français" &&
-                u63options[3].label == "日本語")
-        check("u63: a label maps back to its stored code, never the label itself",
-            languageCodeForPickerLabel(u63options, "日本語") == "ja" &&
-                languageCodeForPickerLabel(u63options, "Français") == "fr" &&
-                languageCodeForPickerLabel(u63options, "System default (Français)") == "default" &&
-                languageCodeForPickerLabel(u63options, "not a row") == "default")
-        check("u63: the picker index follows the stored code; an unknown code falls back to System default",
-            pickerIndexForPreference(u63options, LanguagePreference(language = "ja")) == 3 &&
-                pickerIndexForPreference(u63options, LanguagePreference(language = "default")) == 0 &&
-                pickerIndexForPreference(u63options, LanguagePreference(language = "de")) == 0)
-
-        // Per-account store round-trip through a scratch dir (removed afterwards).
-        val u63storeDir = java.nio.file.Files.createTempDirectory("linkpoint-u63-selftest").toFile()
-        try {
-            check("u63: fresh install — no file, defaults, and the load creates no file",
-                LanguagePreferenceStore.loadPreference("agni", "Test Resident", u63storeDir) ==
-                    LanguagePreference.DEFAULT &&
-                    !LanguagePreferenceStore.settingsFile("agni", "Test Resident", u63storeDir).exists())
-            LanguagePreferenceStore.savePreference(
-                LanguagePreference(language = "ja", languageIsPublic = false),
-                "agni", "Test Resident", u63storeDir,
-            )
-            check("u63: the saved preference round-trips through the per-account file",
-                LanguagePreferenceStore.loadPreference("agni", "Test Resident", u63storeDir) ==
-                    LanguagePreference(language = "ja", languageIsPublic = false))
-            check("u63: the stored file carries the v1 header and the core's keys",
-                LanguagePreferenceStore.settingsFile("agni", "Test Resident", u63storeDir).readText().contains(
-                    "# linkpoint-language-preference v1",
-                ) && LanguagePreferenceStore.settingsFile("agni", "Test Resident", u63storeDir).readText().contains(
-                    "language=ja",
-                ) && LanguagePreferenceStore.settingsFile("agni", "Test Resident", u63storeDir).readText().contains(
-                    "language_is_public=false",
-                ))
-            check("u63: the account slug folds the name to lowercase with dashes",
-                languagePreferenceSlug("agni", "Test Resident") == "agni-test-resident")
-            check("u63: two accounts get two different files",
-                LanguagePreferenceStore.settingsFile("agni", "Test Resident", u63storeDir).name !=
-                    LanguagePreferenceStore.settingsFile("agni", "Other Resident", u63storeDir).name)
-            LanguagePreferenceStore.savePreference(
-                LanguagePreference(language = "fr", languageIsPublic = true, purgeCacheOnNextStartup = true),
-                "agni", "Test Resident", u63storeDir,
-            )
-            check("u63: the purge flag survives the store round-trip (the shell clears it only after purging)",
-                LanguagePreferenceStore.loadPreference("agni", "Test Resident", u63storeDir)
-                    .purgeCacheOnNextStartup)
-        } finally {
-            u63storeDir.deleteRecursively()
-        }
-
-        // .resw catalogue position (constants only — the files are verified by generate_resw.py --check-only).
-        check("u63: the .resw catalogue position is winui/Strings/<lang>/Resources.resw, generated never hand-edited",
-            RESW_DIR == "winui/Strings" && RESW_FILE_NAME == "Resources.resw" &&
-                RESW_GENERATOR == "winui/generate_resw.py")
-        check("u63: the language settings line reflects live desktop + WinUI localization (no English-only disclaimer)",
-            LANGUAGE_HONEST_LINE ==
-                "Sets the interface language for this desktop app, the core, and the WinUI shell. " +
-                "Visible labels update immediately when you click Apply." &&
-                !LANGUAGE_HONEST_LINE.contains("stays in English"))
-
-        // Unified localization catalog + PcStrings resolver + Swing coverage guardrail.
-        run {
-            val savedLang = PcStrings.currentLanguage
-            try {
-                // Bundle parity: 759 shell entries (738 strings + 16 plural variants + 5 Windows-shell) per locale.
-                check("i18n: PcShellStringsBundle has 759 entries for en, fr, and ja",
-                    PcShellStringsBundle.ENTRY_COUNT == 759 &&
-                        PcShellStringsBundle.EN.size == 759 &&
-                        PcShellStringsBundle.FR.size == 759 &&
-                        PcShellStringsBundle.JA.size == 759 &&
-                        PcShellStringsBundle.EN.keys == PcShellStringsBundle.FR.keys &&
-                        PcShellStringsBundle.EN.keys == PcShellStringsBundle.JA.keys)
-
-                // U-63 dotted base key resolution + {name} named placeholder substitution.
-                check("i18n: PcStrings.base resolves U-63 dotted keys in en/fr/ja with {name} substitution",
-                    PcStrings.base("friends.is_online", mapOf("name" to "Ada"), language = "en") == "Ada is online." &&
-                        PcStrings.base("friends.is_online", mapOf("name" to "Ada"), language = "fr") == "Ada est en ligne." &&
-                        PcStrings.base("friends.is_online", mapOf("name" to "Ada"), language = "ja").contains("Ada"))
-
-                // App-shell snake_case key resolution + {0} positional placeholder substitution.
-                check("i18n: PcStrings.shell resolves app-shell keys in en/fr/ja with {0} substitution",
-                    PcStrings.shell("chat_message_hint", "Ada", language = "en") == "Message Ada" &&
-                        PcStrings.shell("chat_message_hint", "Ada", language = "fr") == "Message à Ada" &&
-                        PcStrings.shell("chat_message_hint", "Ada", language = "ja") == "Ada にメッセージ")
-
-                // Plurals: CLDR rules for en (1 vs 2), fr (0/1 vs 2), ja (always other).
-                check("i18n: PcStrings.plural applies CLDR rules across en/fr/ja",
-                    PcStrings.plural("world_gesture_step_count", 1, language = "en") == "1 step" &&
-                        PcStrings.plural("world_gesture_step_count", 3, language = "en") == "3 steps" &&
-                        PcStrings.plural("world_gesture_step_count", 0, language = "fr") == "0 étape" &&
-                        PcStrings.plural("world_gesture_step_count", 2, language = "fr") == "2 étapes" &&
-                        PcStrings.plural("world_gesture_step_count", 1, language = "ja") == "1 ステップ")
-
-                // English fallback for unsupported locale and missing key.
-                check("i18n: PcStrings falls back per-key to English for unknown locales and missing keys",
-                    PcStrings.shell("tab_chat", language = "de") == "Chat" &&
-                        PcStrings.shell("nonexistent_test_key", language = "fr", fallbackEn = "Fallback Label") == "Fallback Label" &&
-                        PcStrings.desktop("Untranslated Desktop Control", language = "ja") == "Untranslated Desktop Control")
-
-                // Live language switch + listener notification.
-                var listenerSaw: String? = null
-                val listener: (String) -> Unit = { listenerSaw = it }
-                PcStrings.addLanguageListener(listener)
-                try {
-                    PcStrings.setLanguage("en", systemLang = "en-US")
-                    val switched = PcStrings.setLanguage("fr-CA", systemLang = "en-US")
-                    check("i18n: PcStrings.setLanguage resolves locale and notifies listeners",
-                        switched == "fr" && PcStrings.currentLanguage == "fr" && listenerSaw == "fr" &&
-                            PcStrings.desktop("Apply language settings") == "Appliquer les paramètres de langue")
-                    PcStrings.setLanguage("ja-JP", systemLang = "en-US")
-                    check("i18n: PcStrings switches live to ja",
-                        PcStrings.currentLanguage == "ja" &&
-                            PcStrings.desktop("Apply language settings") == "言語設定を適用")
-                } finally {
-                    PcStrings.removeLanguageListener(listener)
-                }
-
-                // Swing localization coverage scanner (>= 95% threshold when source tree is present).
-                val exemptTokens = setOf(
-                    "L$", "FPS", "HUD", "GLES", "PBR", "UUID", "SLURL", "MCP", "AO", "RLVa",
-                    "EEP", "BOM", "LSL", "LOD", "VRAM", "RGB", "XYZ", "X", "Y", "Z", "W",
-                    "2D", "3D", "360°", "UI", "IM", "ID", "IP", "URL", "HTTP", "HTTPS",
-                    "UDP", "TCP", "DNS", "API", "JSON", "GLSL", "GLB", "DAE", "PNG", "JPEG",
-                    "J2K", "WAV", "OGG", "BVH", "ANIM", "COLLADA", "glTF", "MFA", "TOTP",
-                    "1x", "2x", "4x", "MS", "KB", "MB", "GB", "Hz", "dB", "m", "km", "s",
-                    "A", "B", "C", "D", "L1", "L2", "R1", "R2", "LB", "RB", "LT", "RT",
-                    "D-Pad", "L3", "R3", "Start", "Select", "Linkpoint", "OpenGL", "WebRTC",
-                    "SL", "OK", "UTC", "FOV", "DOF", "HDR", "HSV",
-                )
-                val exemptUnits = setOf("m", "s", "ms", "px", "dp", "KB", "MB", "GB", "FPS", "Hz", "dB", "x", "X", "Y", "Z", "L", "deg")
-                val interpRe = Regex("""\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*""")
-                val wordRe = Regex("[A-Za-z]+")
-                fun isNonExempt(raw: String): Boolean {
-                    val hasInterp = interpRe.containsMatchIn(raw)
-                    val trimmed = interpRe.replace(raw, " ").trim()
-                    if (trimmed.isEmpty() || trimmed in exemptTokens) return false
-                    val words = wordRe.findAll(trimmed).map { it.value }.toList()
-                    if (words.isEmpty()) return false
-                    if (hasInterp && words.all { it in exemptUnits }) return false
-                    return true
-                }
-                check("i18n: coverage exemptions keep L$, FPS, HUD, UUID, RLVa exempt",
-                    !isNonExempt("L$") && !isNonExempt("FPS") && !isNonExempt("HUD") &&
-                        !isNonExempt("UUID") && !isNonExempt("RLVa") && isNonExempt("Log in"))
-
-                val candidates = listOf(
-                    java.io.File("app/src/main/kotlin/app/linkpoint/pc"),
-                    java.io.File("linkpoint-pc/app/src/main/kotlin/app/linkpoint/pc"),
-                )
-                val srcDir = candidates.firstOrNull { it.isDirectory }
-                if (srcDir != null) {
-                    val locRe = Regex("""\b(?:PcStrings\.(?:base|shell|plural|desktop|desktopFmt|resolve)|StringsTable\.text)\s*\(""")
-                    val litRe = Regex("""(?:\b(?:JLabel|JButton|JCheckBox|JRadioButton|JToggleButton|JMenu|JMenuItem|JCheckBoxMenuItem|JRadioButtonMenuItem|TitledBorder|createTitledBorder|addTab|setTitle|setText|setToolTipText)\s*\(\s*"((?:\\.|[^"\\])*)"|\btoolTipText\s*=\s*"((?:\\.|[^"\\])*)")""")
-                    var localized = 0
-                    var hardcoded = 0
-                    srcDir.walkTopDown().filter { it.isFile && it.extension == "kt" }.forEach { f ->
-                        if (f.name in setOf("SelfTest.kt", "PcStrings.kt", "PcShellStringsBundle.kt", "PcDesktopStrings.kt")) return@forEach
-                        val txt = f.readText()
-                        if (!txt.contains("javax.swing")) return@forEach
-                        val noLineComments = txt.lines().filterNot { it.trimStart().startsWith("//") || it.trimStart().startsWith("*") }.joinToString("\n")
-                        localized += locRe.findAll(noLineComments).count()
-                        litRe.findAll(noLineComments).forEach { m ->
-                            val lit = m.groupValues[1].ifEmpty { m.groupValues[2] }
-                            if (isNonExempt(lit)) hardcoded++
-                        }
-                    }
-                    val total = localized + hardcoded
-                    val ratio = if (total > 0) localized.toDouble() / total.toDouble() else 0.0
-                    check("i18n: Swing UI localization coverage is >= 95% (got ${(ratio * 100).toInt()}%, $localized/$total)",
-                        total > 0 && ratio >= 0.95)
-                }
-            } finally {
-                PcStrings.setLanguage(savedLang)
-            }
-        }
-        // Mirror cycle 27 (WinUI 3 LANGUAGE section spec): the re-POST
-        // decision, the purge line, and the status grid line (T10–T12).
-        check("u63: a public-only flip needs the shell re-POST (D-U63-C4) — the core alone would not POST",
-            languageApplyNeedsRepost(
-                LanguagePreference(language = "en", languageIsPublic = true),
-                LanguagePreference(language = "en", languageIsPublic = false), "en-US",
-            ) &&
-                languageApplyNeedsRepost(
-                    LanguagePreference(language = "default", languageIsPublic = true),
-                    LanguagePreference(language = "fr", languageIsPublic = false), "fr-FR",
-                ) &&
-                !languageApplyNeedsRepost(
-                    LanguagePreference(language = "en", languageIsPublic = true),
-                    LanguagePreference(language = "fr", languageIsPublic = true), "en-US",
-                ) &&
-                !languageApplyNeedsRepost(
-                    LanguagePreference(language = "en", languageIsPublic = true),
-                    LanguagePreference(language = "en", languageIsPublic = true), "en-US",
-                ))
-        check("u63: the re-POST body carries the resolved language with the flipped public flag (T10)",
-            agentLanguagePostBody("en", false) ==
-                mapOf("language" to "en", "language_is_public" to false))
-        check("u63: the purge line is verbatim and claims no purge — shown only while the flag reads 1 (D-LANG-6)",
-            LANGUAGE_PURGE_LINE == "Names will re-translate on next start.")
-        check("u63: the status grid line is 'told now' in-session, 'told when you connect' pre-login (K-LANG-5)",
-            languageStatusGridLine(true) == "The grid is told now." &&
-                languageStatusGridLine(false) == "The grid is told when you connect.")
+        runI18nAndU63Checks()
 
         runMinimapChecks()
         runGlowChecks()
@@ -18512,7 +16569,13 @@ object SelfTest {
         val stub = StubBugReportHttp()
         val buffer = LogBuffer()
         buffer.add("W/net: circuit dropped")
-        val reporter = DiagnosticsReporter(stub, "http://collector.test/report", "windows", LINKPOINT_PC_VERSION, buffer)
+        val reporter = DiagnosticsReporter(
+            http = stub,
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+            logBuffer = buffer,
+        )
         reporter.setContext("grid", "Second Life")
         reporter.setContext("region", "Ahern")
         reporter.setContext("session_id", "should-never-ship")
@@ -18533,27 +16596,52 @@ object SelfTest {
                 stub.posts.size == 2 && stub.posts[0].first == "http://collector.test/report" &&
                 BugReportJson.decode(stub.posts[0].second.decodeToString()).id == id &&
                 BugReportJson.decode(stub.posts[1].second.decodeToString()).id == second)
-        val failing = DiagnosticsReporter(StubBugReportHttp(500), "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        val failing = DiagnosticsReporter(
+            http = StubBugReportHttp(500),
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+        )
         failing.capture(BugReportKind.CRASH, "boom")
         check("br: flush keeps the report queued on a 500",
             kotlinx.coroutines.runBlocking { failing.flush() } == 0 && failing.pendingCount == 1)
         val throwingHttp = StubBugReportHttp().apply { throwOnPost = true }
-        val throwing = DiagnosticsReporter(throwingHttp, "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        val throwing = DiagnosticsReporter(
+            http = throwingHttp,
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+        )
         throwing.capture(BugReportKind.CRASH, "boom")
         check("br: flush keeps the report queued when the POST throws",
             kotlinx.coroutines.runBlocking { throwing.flush() } == 0 && throwing.pendingCount == 1)
-        val source = DiagnosticsReporter(StubBugReportHttp(), "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        val source = DiagnosticsReporter(
+            http = StubBugReportHttp(),
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+        )
         val savedId = source.capture(BugReportKind.MANUAL, "from a crashed run")
         val saved = source.pendingJson()
         val restoredStub = StubBugReportHttp()
-        val restored = DiagnosticsReporter(restoredStub, "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        val restored = DiagnosticsReporter(
+            http = restoredStub,
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+        )
         restored.restorePending(saved)
         restored.restorePending(saved)
         check("br: restore round-trips and dedupes by id", restored.pendingCount == 1)
         check("br: the restored report flushes with its original id",
             kotlinx.coroutines.runBlocking { restored.flush() } == 1 &&
                 BugReportJson.decode(restoredStub.posts.single().second.decodeToString()).id == savedId)
-        val garbage = DiagnosticsReporter(StubBugReportHttp(), "http://collector.test/report", "windows", LINKPOINT_PC_VERSION)
+        val garbage = DiagnosticsReporter(
+            http = StubBugReportHttp(),
+            endpoint = "http://collector.test/report",
+            platform = "windows",
+            appVersion = LINKPOINT_PC_VERSION,
+        )
         garbage.restorePending(listOf("not json", "{}"))
         check("br: restore skips garbage", garbage.pendingCount == 0)
 
@@ -28798,9 +26886,2141 @@ object SelfTest {
 
             check("appcds: runAppCdsWarmup completes deterministically with exit code 0",
                 runAppCdsWarmup() == 0)
+            runSharedProtocolAndCreationSuiteChecks()
         } finally {
             AppConfig.flush()
             dir.deleteRecursively()
         }
+    }
+
+    private fun runMilestone6ToU63Checks(alice: Uuid, bob: Uuid) {
+        // ---- Milestone 6: base-refresh wirings + self-update (pure helpers; no network) ----
+        run {
+            // Update manifest parsing, version comparison, digest, apply script.
+            val digest = "a".repeat(64)
+            val validDownloadUrl = "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/linkpoint-pc-app-6.1.0.zip"
+            val parsed = parseUpdateManifest(
+                """{"version":"6.1.0","downloadUrl":"$validDownloadUrl","sha256":"$digest"}""",
+            )
+            check("update: manifest parses", parsed?.version == "6.1.0" && parsed?.sha256 == digest &&
+                parsed?.downloadUrl == validDownloadUrl)
+            check("update: garbage manifest refused", parseUpdateManifest("not json") == null)
+            check("update: missing field refused",
+                parseUpdateManifest("""{"version":"6.1.0","sha256":"$digest"}""") == null)
+            check("update: short digest refused",
+                parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"$validDownloadUrl","sha256":"abc"}""") == null)
+
+            // HTTPS + GitHub host allowlist enforcement (manifest, release downloads, metadata, redirects).
+            check("update allowlist: accepts allowlisted GitHub release download hosts",
+                isAllowedUpdateUrl(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    isAllowedUpdateUrl("https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    isAllowedUpdateUrl("https://release-assets.githubusercontent.com/github-production-release-asset/1/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    isAllowedUpdateUrl("HTTPS://GitHub.com:443/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS))
+            check("update allowlist: accepts allowlisted metadata hosts",
+                isAllowedUpdateUrl(UPDATE_MANIFEST_URL, UPDATE_METADATA_ALLOWED_HOSTS) &&
+                    isAllowedUpdateUrl(PC_LATEST_RELEASE_URL, UPDATE_METADATA_ALLOWED_HOSTS))
+            check("update allowlist: rejects http:// downgrade",
+                !isAllowedUpdateUrl("http://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"http://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip","sha256":"$digest"}""") == null)
+            check("update allowlist: rejects loopback and internal hosts",
+                !isAllowedUpdateUrl("https://127.0.0.1/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://localhost/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://169.254.169.254/latest/meta-data/", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://[::1]/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"https://127.0.0.1/linkpoint.zip","sha256":"$digest"}""") == null)
+            check("update allowlist: rejects non-GitHub and suffix-spoofed hosts",
+                !isAllowedUpdateUrl("https://example.invalid/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://evil-github.com/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://github.com.evil.test/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://api.github.com/repos/Kaleaon/linkpoint-pc/releases/latest", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"https://example.invalid/linkpoint.zip","sha256":"$digest"}""") == null)
+            check("update allowlist: rejects userinfo and non-default ports",
+                !isAllowedUpdateUrl("https://user:pass@github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://@github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    !isAllowedUpdateUrl("https://github.com:8443/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) &&
+                    parseUpdateManifest("""{"version":"6.1.0","downloadUrl":"https://user@github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip","sha256":"$digest"}""") == null)
+            check("update allowlist: redirect resolver accepts valid GitHub hops and rejects untrusted/blank targets",
+                resolveAllowedRedirectUrl(validDownloadUrl, "https://objects.githubusercontent.com/asset.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == "https://objects.githubusercontent.com/asset.zip" &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, "/Kaleaon/linkpoint-pc/releases/download/v6.1.0/other.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/other.zip" &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, "http://objects.githubusercontent.com/asset.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, "//evil.test/asset.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, "https://127.0.0.1/asset.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, "", UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null &&
+                    resolveAllowedRedirectUrl(validDownloadUrl, null, UPDATE_DOWNLOAD_ALLOWED_HOSTS) == null)
+
+            // Verify Updater.openGetWithFactory disables automatic redirects, validates each hop, disconnects intermediates, and enforces hop limit.
+            class StubHttpConn(
+                url: String,
+                private val status: Int,
+                private val locationHeader: String? = null,
+            ) : java.net.HttpURLConnection(java.net.URI(url).toURL()) {
+                var disconnected = false
+                override fun connect() {}
+                override fun disconnect() { disconnected = true }
+                override fun usingProxy(): Boolean = false
+                override fun getResponseCode(): Int = status
+                override fun getHeaderField(name: String?): String? =
+                    if (name.equals("Location", ignoreCase = true)) locationHeader else null
+            }
+
+            val hopConns = mutableListOf<StubHttpConn>()
+            val okConn = Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                val conn = when (target) {
+                    validDownloadUrl -> StubHttpConn(target, 302, "https://objects.githubusercontent.com/step1.zip")
+                    "https://objects.githubusercontent.com/step1.zip" -> StubHttpConn(target, 307, "https://release-assets.githubusercontent.com/final.zip")
+                    else -> StubHttpConn(target, 200)
+                }
+                hopConns += conn
+                conn
+            }
+            check("update redirects: follows allowlisted GitHub hops with auto-redirects off and disconnects intermediates",
+                hopConns.size == 3 &&
+                    hopConns.all { !it.instanceFollowRedirects } &&
+                    hopConns[0].disconnected &&
+                    hopConns[1].disconnected &&
+                    !hopConns[2].disconnected &&
+                    okConn === hopConns[2])
+
+            val badRedirectConns = mutableListOf<StubHttpConn>()
+            val badRedirectBlocked = runCatching {
+                Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                    StubHttpConn(target, 302, "https://evil.test/payload.zip").also { badRedirectConns += it }
+                }
+            }.isFailure
+            check("update redirects: blocks redirect to disallowed host and disconnects",
+                badRedirectBlocked && badRedirectConns.size == 1 && badRedirectConns[0].disconnected)
+
+            val downgradeBlocked = runCatching {
+                Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                    StubHttpConn(target, 301, "http://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/app.zip")
+                }
+            }.isFailure
+            check("update redirects: blocks HTTP downgrade redirect", downgradeBlocked)
+
+            val missingLocationBlocked = runCatching {
+                Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                    StubHttpConn(target, 302, null)
+                }
+            }.isFailure
+            check("update redirects: blocks redirect with missing Location header", missingLocationBlocked)
+
+            var loopCount = 0
+            val tooManyHopsBlocked = runCatching {
+                Updater.openGetWithFactory(validDownloadUrl, UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                    loopCount++
+                    StubHttpConn(target, 308, "https://objects.githubusercontent.com/hop-$loopCount.zip")
+                }
+            }.isFailure
+            check("update redirects: enforces maximum of 5 redirect hops",
+                tooManyHopsBlocked && loopCount == 6)
+
+            var initialCalled = false
+            val badInitialBlocked = runCatching {
+                Updater.openGetWithFactory("http://127.0.0.1/linkpoint.zip", UPDATE_DOWNLOAD_ALLOWED_HOSTS) { target ->
+                    initialCalled = true
+                    StubHttpConn(target, 200)
+                }
+            }.isFailure
+            check("update redirects: rejects disallowed initial URL before opening connection",
+                badInitialBlocked && !initialCalled)
+
+            val tempDownloadDest = java.io.File.createTempFile("linkpoint-update-reject", ".zip")
+            try {
+                check("update download: fails closed on disallowed URL",
+                    !Updater.download("http://127.0.0.1/linkpoint.zip", tempDownloadDest, {}))
+            } finally {
+                tempDownloadDest.delete()
+            }
+            check("update: newer patch counts as newer", isNewerVersion("6.0.1", "6.0.0"))
+            check("update: same version is not newer", !isNewerVersion("6.0.0", "6.0.0"))
+            check("update: older is not newer", !isNewerVersion("5.9.9", "6.0.0"))
+            check("update: a higher minor beats a higher patch", isNewerVersion("6.1", "6.0.9"))
+            check("update: sha256 of abc matches the FIPS vector",
+                sha256Hex("abc".encodeToByteArray()) ==
+                    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+            val script = Updater.applyScriptText(4242, "update-staging", "linkpoint-update-6.1.0.zip")
+            check("update: apply script waits for this process to exit",
+                script.contains("PID=4242") && script.contains("tasklist"))
+            check("update: apply script swaps the staging tree in and relaunches",
+                script.contains("update-staging") && script.contains("LinkpointPC.bat"))
+            check("update: apply script prefers the .exe launcher when present (6.0.4)",
+                script.contains("if exist \"LinkpointPC.exe\""))
+            // 6.0.2 hardening: Joe's 6.0.1 self-update never applied and
+            // left no trace (log 2026-11-30 14:44:19, next start still
+            // 6.0.0). The script must log itself, wait on the exact PID,
+            // and check the copy before cleaning anything up.
+            check("update: apply script waits on the exact PID, not a bare substring",
+                script.contains("findstr /C:\" %PID% \"") && !script.contains("find \"%PID%\""))
+            check("update: apply script logs its steps to update-apply.log",
+                script.contains("set LOG=update-apply.log") &&
+                    script.contains("update applied and relaunched"))
+            check("update: apply script checks robocopy errorlevel >= 8, retries mirror swap, and restores update-rollback on copyfailed",
+                script.contains("if %ERRORLEVEL% GEQ 8 goto copyretry") &&
+                    script.contains("mirror swap FAILED after %TRIES% attempts") &&
+                    script.contains("call :restore_backup"))
+            check("update: apply script gives up on a stuck PID wait instead of looping forever",
+                script.contains("if %WAITS% GEQ 120 goto giveup") &&
+                    script.contains("update NOT applied, staging kept"))
+            check("update: the running version is the shipped one", LINKPOINT_PC_VERSION == "6.0.6")
+
+            // Strict release version validation + defense-in-depth at script and file-path sinks.
+            val badVersions = listOf(
+                "",
+                "6",
+                "v6.1.0",
+                "6.0.6&calc",
+                "6.0.6%PATH%",
+                "6.0.6^calc",
+                "6.0.6|calc",
+                "6.0.6>out",
+                "6.0.6\ncalc",
+                "6.0.6\r\ncalc",
+                "..\\evil",
+                "../evil",
+            )
+            check("update: isValidReleaseVersion accepts standard dotted versions and rejects metacharacters/traversal",
+                isValidReleaseVersion("6.0.6") &&
+                    isValidReleaseVersion("6.1.0") &&
+                    isValidReleaseVersion("6.1") &&
+                    isValidReleaseVersion("6.0.5.1") &&
+                    badVersions.all { !isValidReleaseVersion(it) })
+            val trustedZipUrl = "https://github.com/Kaleaon/linkpoint-pc/releases/download/v6.1.0/a.zip"
+            check("update: parseUpdateManifest rejects metacharacters and traversal in version",
+                parseUpdateManifest("""{"version":"6.0.6","downloadUrl":"$trustedZipUrl","sha256":"$digest"}""")?.version == "6.0.6" &&
+                    badVersions.all { bad ->
+                        val escaped = bad.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
+                        parseUpdateManifest("""{"version":"$escaped","downloadUrl":"$trustedZipUrl","sha256":"$digest"}""") == null
+                    })
+            val badTags = listOf(
+                "",
+                "v",
+                "vv6.1.0",
+                "v6.1.0&calc",
+                "v6.1.0%PATH%",
+                "v6.1.0^calc",
+                "v6.1.0|calc",
+                "v6.1.0>out",
+                "v6.1.0\ncalc",
+                "..\\evil",
+                "../evil",
+            )
+            check("update: parsePcReleaseJson accepts v6.1.0/6.0.6 and rejects metacharacters/traversal in tag_name",
+                parsePcReleaseJson("""{"tag_name":"v6.1.0","assets":[{"name":"a.zip","browser_download_url":"$trustedZipUrl","digest":"sha256:$digest"}]}""")?.tag == "v6.1.0" &&
+                    parsePcReleaseJson("""{"tag_name":"6.0.6","assets":[{"name":"a.zip","browser_download_url":"$trustedZipUrl","digest":"sha256:$digest"}]}""")?.tag == "6.0.6" &&
+                    badTags.all { bad ->
+                        val escaped = bad.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
+                        parsePcReleaseJson("""{"tag_name":"$escaped","assets":[{"name":"a.zip","browser_download_url":"$trustedZipUrl","digest":"sha256:$digest"}]}""") == null
+                    })
+            check("update: PcReleaseInfo.toUpdateInfo re-validates version for direct callers",
+                PcReleaseInfo("v6.1.0", null, PcReleaseAsset("a.zip", trustedZipUrl, 1, digest)).toUpdateInfo()?.version == "6.1.0" &&
+                    badTags.all { bad ->
+                        PcReleaseInfo(bad, null, PcReleaseAsset("a.zip", trustedZipUrl, 1, digest)).toUpdateInfo() == null
+                    })
+            check("update: applyScriptText rejects unsafe newVersion, stagingDirName, and zipName",
+                run {
+                    val badVersionRejected = badVersions.all { bad ->
+                        runCatching { Updater.applyScriptText(4242, "update-staging", "linkpoint-update-6.1.0.zip", bad) }
+                            .exceptionOrNull() is IllegalArgumentException
+                    }
+                    val badNames = listOf("", ".", "..", "../evil", "..\\evil", "a..b", "stage&calc", "stage%PATH%", "stage|id", "stage>out", "stage\ncalc")
+                    val badStageRejected = badNames.all { bad ->
+                        runCatching { Updater.applyScriptText(4242, bad, "linkpoint-update-6.1.0.zip", "6.1.0") }
+                            .exceptionOrNull() is IllegalArgumentException
+                    }
+                    val badZipRejected = badNames.all { bad ->
+                        runCatching { Updater.applyScriptText(4242, "update-staging", bad, "6.1.0") }
+                            .exceptionOrNull() is IllegalArgumentException
+                    }
+                    badVersionRejected && badStageRejected && badZipRejected
+                })
+            check("update: PcFirstRunMarker and PcPendingUpdate reject metacharacters and traversal",
+                run {
+                    val dir = java.io.File.createTempFile("upd-ver-", "").also { it.delete(); it.mkdirs() }
+                    try {
+                        val validMarker = PcFirstRunMarker.markerFile(dir, "6.0.6").parentFile.canonicalFile == dir.canonicalFile
+                        val markerRejectsBad = badVersions.all { bad ->
+                            runCatching { PcFirstRunMarker.markerFile(dir, bad) }
+                                .exceptionOrNull() is IllegalArgumentException
+                        }
+                        val pendingRejectsBad = badVersions.all { bad ->
+                            AtomicFiles.writeText(java.io.File(dir, PcPendingUpdate.FILE_NAME), bad + "\n")
+                            PcPendingUpdate.read(dir) == null
+                        }
+                        validMarker && markerRejectsBad && pendingRejectsBad
+                    } finally { dir.deleteRecursively() }
+                })
+
+            // Updater.extractZip: path containment (including sibling-prefix escape) and extraction limits.
+            run {
+                val zipTmp = java.nio.file.Files.createTempDirectory("linkpoint-update-zip-selftest").toFile()
+                try {
+                    fun writeZip(file: File, entries: List<Pair<String, ByteArray?>>) {
+                        java.util.zip.ZipOutputStream(file.outputStream().buffered()).use { zout ->
+                            for ((name, data) in entries) {
+                                zout.putNextEntry(java.util.zip.ZipEntry(name))
+                                if (data != null) zout.write(data)
+                                zout.closeEntry()
+                            }
+                        }
+                    }
+
+                    // 1. Valid archive with root dir entry, nested directories, and files.
+                    val validZip = File(zipTmp, "valid.zip")
+                    val validDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        validZip,
+                        listOf(
+                            "./" to null,
+                            "nested/" to null,
+                            "nested/hello.txt" to "hello linkpoint".encodeToByteArray(),
+                            "root.txt" to "top".encodeToByteArray(),
+                        ),
+                    )
+                    val validOk = Updater.extractZip(validZip, validDest)
+                    check(
+                        "update extractZip: extracts valid archive with root dir and nested files",
+                        validOk &&
+                            File(validDest, "nested/hello.txt").readText() == "hello linkpoint" &&
+                            File(validDest, "root.txt").readText() == "top",
+                    )
+
+                    // 2. Standard ../ path traversal is refused and partial destDir is cleaned up.
+                    val dotDotZip = File(zipTmp, "dotdot.zip")
+                    val dotDotDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        dotDotZip,
+                        listOf(
+                            "before.txt" to "partial".encodeToByteArray(),
+                            "../escaped.txt" to "pwned".encodeToByteArray(),
+                        ),
+                    )
+                    val dotDotOk = Updater.extractZip(dotDotZip, dotDotDest)
+                    check(
+                        "update extractZip: rejects standard ../ traversal and cleans up staging",
+                        !dotDotOk &&
+                            !File(zipTmp, "escaped.txt").exists() &&
+                            !dotDotDest.exists(),
+                    )
+
+                    // 3. Sibling-prefix traversal (../update-staging-escape/marker.txt) is refused.
+                    val siblingZip = File(zipTmp, "sibling.zip")
+                    val siblingDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        siblingZip,
+                        listOf(
+                            "before.txt" to "partial".encodeToByteArray(),
+                            "../update-staging-escape/marker.txt" to "escaped".encodeToByteArray(),
+                        ),
+                    )
+                    val siblingOk = Updater.extractZip(siblingZip, siblingDest)
+                    check(
+                        "update extractZip: rejects sibling-prefix traversal and cleans up staging",
+                        !siblingOk &&
+                            !File(zipTmp, "update-staging-escape/marker.txt").exists() &&
+                            !siblingDest.exists(),
+                    )
+
+                    // 4. Non-directory entry resolving to rootPath itself is refused.
+                    val rootFileZip = File(zipTmp, "rootfile.zip")
+                    val rootFileDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        rootFileZip,
+                        listOf("." to "bad".encodeToByteArray()),
+                    )
+                    val rootFileOk = Updater.extractZip(rootFileZip, rootFileDest)
+                    check(
+                        "update extractZip: rejects file entry resolving to staging root",
+                        !rootFileOk && !rootFileDest.exists(),
+                    )
+
+                    // 5. Oversized decompressed stream exceeding maxTotalBytes is refused and cleaned up.
+                    val bigZip = File(zipTmp, "big.zip")
+                    val bigDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        bigZip,
+                        listOf(
+                            "ok.txt" to ByteArray(256) { 0x41 },
+                            "bomb.bin" to ByteArray(4096) { 0x00 },
+                        ),
+                    )
+                    val bigOk = Updater.extractZip(bigZip, bigDest, maxTotalBytes = 1024L)
+                    check(
+                        "update extractZip: rejects archive exceeding decompressed byte cap",
+                        !bigOk && !bigDest.exists(),
+                    )
+
+                    // 6. Archive exceeding maxEntries is refused and cleaned up.
+                    val manyZip = File(zipTmp, "many.zip")
+                    val manyDest = File(zipTmp, "update-staging")
+                    writeZip(
+                        manyZip,
+                        (1..5).map { i -> "file-$i.txt" to "x".encodeToByteArray() },
+                    )
+                    val manyOk = Updater.extractZip(manyZip, manyDest, maxEntries = 3)
+                    check(
+                        "update extractZip: rejects archive exceeding entry count cap",
+                        !manyOk && !manyDest.exists(),
+                    )
+                } finally {
+                    zipTmp.deleteRecursively()
+                }
+            }
+
+            // Group-session traffic is not a one-to-one conversation.
+            val groupId = Uuid.fromString("44444444-4444-4444-4444-444444444444")
+            val dmKey = Uuid.fromString("55555555-5555-5555-5555-555555555555")
+            val groupEntry = ChatEntry(91, ChatKind.IM, alice, "Alice A", "group hello", 1, groupId, false, 5_000)
+            val dmEntry = ChatEntry(92, ChatKind.IM, alice, "Alice A", "dm hello", 1, dmKey, false, 6_000)
+            check("group session entry is recognised", isGroupSessionEntry(groupEntry, setOf(groupId)))
+            check("one-to-one entry is not group traffic", !isGroupSessionEntry(dmEntry, setOf(groupId)))
+            check("group transcript holds only that group's entries",
+                groupChatEntries(listOf(groupEntry, dmEntry), groupId).map { it.id } == listOf(91L))
+            check("summary carries the conversation session key",
+                conversationSummaries(listOf(dmEntry), emptyList(), emptyList())
+                    .first { it.partnerId == alice }.sessionKey == dmKey)
+
+            // Transactions + mute lines.
+            val txn = app.linkpoint.core.money.MoneyTransaction(999999, alice, false, bob, false, 50, "Test payment", true)
+            val txnRefused = app.linkpoint.core.money.MoneyTransaction(999999, bob, false, alice, false, 50, "Test payment", false)
+            val inEntry = app.linkpoint.core.money.TransactionHistoryEntry(txn, true, alice, false, 50, 150, 7_000)
+            val outRefused = app.linkpoint.core.money.TransactionHistoryEntry(txnRefused, false, bob, false, -50, 150, 8_000)
+            check("transaction line shows a signed incoming amount",
+                transactionLine(inEntry).contains("+L\$50") && transactionLine(inEntry).contains("Test payment"))
+            check("transaction line marks a refused outgoing payment",
+                transactionLine(outRefused).contains("-L\$50") && transactionLine(outRefused).contains("(refused)"))
+            val mute = app.linkpoint.core.mute.MuteEntry(
+                app.linkpoint.core.mute.MuteType.RESIDENT, alice, "Alice A", app.linkpoint.core.mute.MuteFlags.ALL,
+            )
+            check("mute line names kind and resident", muteLine(mute) == "Resident: Alice A")
+
+            // Inventory helpers: tree building, filtering, and item line formatting (pure, no session).
+            val invRootId = Uuid.fromString("66666666-6666-6666-6666-666666666661")
+            val invClothingId = Uuid.fromString("66666666-6666-6666-6666-666666666662")
+            val invObjectsId = Uuid.fromString("66666666-6666-6666-6666-666666666663")
+            val invShirtsId = Uuid.fromString("66666666-6666-6666-6666-666666666664")
+            val invUnknownId = Uuid.fromString("66666666-6666-6666-6666-666666666669")
+            val fRoot = InventoryFolder(invRootId, null, "My Inventory", 8, 1)
+            val fObjects = InventoryFolder(invObjectsId, invRootId, "Objects", 6, 1)
+            val fClothing = InventoryFolder(invClothingId, invRootId, "Clothing", 5, 1)
+            val fShirts = InventoryFolder(invShirtsId, invClothingId, "Shirts", -1, 1)
+            val iRedShirt = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777771"), invShirtsId, "Red Shirt",
+                5, 5, "a red shirt", null, ownerMask = PERM_MODIFY or PERM_COPY,
+            )
+            val iBlueShirt = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777772"), invShirtsId, "Blue Shirt",
+                5, 5, "", null, ownerMask = 0x7FFFFFFF,
+            )
+            val iChair = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777773"), invObjectsId, "Wooden Chair",
+                6, 6, "oak", null, ownerMask = PERM_TRANSFER,
+            )
+            val iOrphan = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777774"), invUnknownId, "Stray Texture",
+                0, 0, "", null,
+            )
+            val invTree = buildInventoryTree(
+                listOf(fObjects, fShirts, fRoot, fClothing),
+                listOf(iRedShirt, iBlueShirt, iChair, iOrphan),
+                invRootId,
+            )
+            check("inventory tree: empty folders build empty tree",
+                buildInventoryTree(emptyList(), listOf(iChair)).isEmpty())
+            check("inventory tree: attaches children sorted by name under root",
+                invTree.size == 1 && invTree[0].folder.id == invRootId &&
+                    invTree[0].children.map { it.folder.name } == listOf("Clothing", "Objects"))
+            val shirtsNode = invTree[0].children[0].children.single()
+            check("inventory tree: attaches items sorted by name to their folder",
+                shirtsNode.folder.id == invShirtsId &&
+                    shirtsNode.items.map { it.name } == listOf("Blue Shirt", "Red Shirt"))
+            val cycA = Uuid.fromString("88888888-8888-8888-8888-888888888881")
+            val cycB = Uuid.fromString("88888888-8888-8888-8888-888888888882")
+            val cycTree = buildInventoryTree(
+                listOf(
+                    InventoryFolder(cycA, cycB, "Cycle A", -1, 1),
+                    InventoryFolder(cycB, cycA, "Cycle B", -1, 1),
+                ),
+                emptyList(),
+            )
+            check("inventory tree: breaks parent cycles cleanly",
+                cycTree.size == 1 && cycTree[0].children.size == 1)
+            val folderMap = listOf(fRoot, fClothing, fObjects, fShirts).associateBy { it.id }
+            check("inventory tree: descendant check blocks self and child moves",
+                isFolderDescendantOrSelf(folderMap, invClothingId, invClothingId) &&
+                    isFolderDescendantOrSelf(folderMap, invClothingId, invShirtsId) &&
+                    !isFolderDescendantOrSelf(folderMap, invClothingId, invObjectsId))
+            check("inventory tree: flattenFolderChoices builds slash paths",
+                flattenFolderChoices(invTree).any { it.id == invShirtsId && it.path == "My Inventory / Clothing / Shirts" })
+
+            // Inventory filtering by name.
+            check("inventory filter: blank query keeps tree unchanged",
+                filterInventoryTree(invTree, "   ") == invTree)
+            val redOnly = filterInventoryTree(invTree, "red")
+            check("inventory filter: item match preserves ancestor path and drops non-matches",
+                redOnly.size == 1 &&
+                    redOnly[0].children.map { it.folder.name } == listOf("Clothing") &&
+                    redOnly[0].children[0].children.single().items.map { it.name } == listOf("Red Shirt"))
+            val objectsMatch = filterInventoryTree(invTree, "OBJECTS")
+            check("inventory filter: folder name match is case-insensitive and retains folder items",
+                objectsMatch.size == 1 &&
+                    objectsMatch[0].children.map { it.folder.name } == listOf("Objects") &&
+                    objectsMatch[0].children[0].items.map { it.name } == listOf("Wooden Chair"))
+            check("inventory filter: non-matching query empties tree",
+                filterInventoryTree(invTree, "nonexistent-xyz").isEmpty())
+            check("inventory filter: flat item filter matches case-insensitively",
+                filterInventoryItems(listOf(iRedShirt, iBlueShirt, iChair), "SHIRT").map { it.name } ==
+                    listOf("Red Shirt", "Blue Shirt"))
+            // Single-pass filter equivalence across all tabs, queries, and favourites.
+            val iNotecard = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777776"), invObjectsId, "Readme Notecard",
+                7, 7, "", null,
+            )
+            val iScript = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777777"), invObjectsId, "Chair Script",
+                10, 10, "", null,
+            )
+            val richTree = buildInventoryTree(
+                listOf(fObjects, fShirts, fRoot, fClothing),
+                listOf(iRedShirt, iBlueShirt, iChair, iNotecard, iScript),
+                invRootId,
+            )
+            val testQueries = listOf("", "   ", "shirt", "OBJECTS", "chair", "Clothing", "readme", "nonexistent-xyz")
+            val testFavSets = listOf(emptySet(), setOf(iRedShirt.id), setOf(iChair.id, iNotecard.id))
+            var allEquivalent = true
+            for (tab in PcInventoryFilterTab.entries) {
+                for (q in testQueries) {
+                    for (favs in testFavSets) {
+                        val expected = filterInventoryTreeByTab(filterInventoryTree(richTree, q), tab, favs)
+                        val actual = filterInventoryTree(richTree, q, tab, favs)
+                        if (actual != expected) {
+                            allEquivalent = false
+                        }
+                    }
+                }
+            }
+            check("inventory filter: single-pass matches two-pass across all tabs, queries, and favourites",
+                allEquivalent)
+            check("inventory filter: single-pass fast-paths blank query on ALL without reallocating",
+                filterInventoryTree(richTree, "   ", PcInventoryFilterTab.ALL, emptySet()) === richTree)
+            check("inventory filter: folder match with zero tab-matching items drops folder on non-ALL tab",
+                filterInventoryTree(richTree, "Shirts", PcInventoryFilterTab.OBJECTS, emptySet()).isEmpty() &&
+                    filterInventoryTree(richTree, "Shirts", PcInventoryFilterTab.FAVOURITES, setOf(iChair.id)).isEmpty())
+            check("inventory filter: OTHER tab excludes known families and includes notecards",
+                inventoryItemMatchesTab(iNotecard, PcInventoryFilterTab.OTHER) &&
+                    !inventoryItemMatchesTab(iChair, PcInventoryFilterTab.OTHER) &&
+                    !inventoryItemMatchesTab(iScript, PcInventoryFilterTab.OTHER))
+
+            // Inventory item and folder line formatting.
+            check("inventory line: full-perm item shows name, type and M/C/T",
+                inventoryItemLine(iBlueShirt) == "Blue Shirt [Clothing] (M/C/T)")
+            check("inventory line: partial-perm item shows granted rights",
+                inventoryItemLine(iRedShirt) == "Red Shirt [Clothing] (M/C)")
+            check("inventory line: transfer-only object shows T",
+                inventoryItemLine(iChair) == "Wooden Chair [Object] (T)")
+            check("inventory line: zero mask omits permissions suffix",
+                inventoryItemLine(iOrphan) == "Stray Texture [Texture]")
+            val blankItem = InventoryItem(
+                Uuid.fromString("77777777-7777-7777-7777-777777777775"), invObjectsId, "  ",
+                99, -1, "", null,
+            )
+            check("inventory line: blank name falls back to UUID and unknown type shows code",
+                inventoryItemLine(blankItem) == "77777777-7777-7777-7777-777777777775 [Type 99]")
+            check("inventory folder line: shows count only when loaded",
+                inventoryFolderLine(fObjects, loaded = true, itemCount = 3) == "Objects (3)" &&
+                    inventoryFolderLine(fObjects, loaded = false, itemCount = 0) == "Objects")
+
+            // Directory search lines (U-25 shell wiring, pure formatting).
+            val hitLyra = app.linkpoint.core.names.PeopleHit(alice, "Lyra", "Sunspire", "The Builders", false, 0)
+            val hitCove = app.linkpoint.core.names.PeopleHit(bob, "Cove", "Ashworth", "", true, 0)
+            check("people line: name plus group title when carried",
+                peopleHitLine(hitLyra) == "Lyra Sunspire — The Builders")
+            check("people line: bare name without a group, obsolete online flag never rendered",
+                peopleHitLine(hitCove) == "Cove Ashworth")
+            val placeSale = app.linkpoint.core.directory.PlaceHit(
+                Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1"), "Sunset Parcel", true, false, 123.9f)
+            val placeAuction = app.linkpoint.core.directory.PlaceHit(
+                Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2"), "Old Mill", false, true, 7.2f)
+            val placePlain = app.linkpoint.core.directory.PlaceHit(
+                Uuid.fromString("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3"), "Quiet Corner", false, false, 0f)
+            check("place line: for-sale marker and whole dwell",
+                placeHitLine(placeSale) == "Sunset Parcel (for sale) — dwell 123")
+            check("place line: auction beats for-sale wording",
+                placeHitLine(placeAuction) == "Old Mill (auction) — dwell 7")
+            check("place line: no marker for a plain parcel",
+                placeHitLine(placePlain) == "Quiet Corner — dwell 0")
+            val eventLive = app.linkpoint.core.directory.EventHit(
+                alice, "Live Music Night", 42, "11/30 7:00 PM", 1_700_000_000, app.linkpoint.core.directory.DirEventFlags.MATURE)
+            check("event line: name, grid date string and maturity",
+                eventHitLine(eventLive) == "Live Music Night — 11/30 7:00 PM [Mature]")
+            check("event maturity: PG / Adult / unknown",
+                eventMaturityLabel(app.linkpoint.core.directory.DirEventFlags.PG) == "PG" &&
+                    eventMaturityLabel(app.linkpoint.core.directory.DirEventFlags.ADULT) == "Adult" &&
+                    eventMaturityLabel(9) == "Rating 9")
+            check("directory status note: banned word and disabled search surface, clean status is silent",
+                directoryStatusNote(app.linkpoint.core.directory.DirSearchStatus.BANNED_WORD) != null &&
+                    directoryStatusNote(app.linkpoint.core.directory.DirSearchStatus.SEARCH_DISABLED) != null &&
+                    directoryStatusNote(0) == null &&
+                    directoryStatusNote(app.linkpoint.core.directory.DirSearchStatus.FOUND_NONE) == null)
+
+            // Profile text (U-26 shell wiring, pure formatting).
+            check("profile flags: summary names only the rendered bits",
+                profileFlagsSummary(
+                    app.linkpoint.core.profile.ProfileFlags.IDENTIFIED or
+                        app.linkpoint.core.profile.ProfileFlags.AGE_VERIFIED,
+                ) == "payment info on file, age verified" &&
+                    profileFlagsSummary(0) == "")
+            val profFull = app.linkpoint.core.model.AvatarProfile(
+                alice, "About me text.", "2006-03-04", bob, "https://example.invalid/p",
+                app.linkpoint.core.profile.ProfileFlags.IDENTIFIED, flAbout = "Real life text.")
+            val profText = profileText("Lyra Sunspire", profFull, "met at the fair")
+            check("profile text: carries name, born date, partner, about, first life and notes",
+                profText.startsWith("Lyra Sunspire") && profText.contains("Resident since 2006-03-04") &&
+                    profText.contains("Partner: $bob") && profText.contains("About me text.") &&
+                    profText.contains("First Life:") && profText.contains("Real life text.") &&
+                    profText.contains("Your notes:") && profText.contains("met at the fair"))
+            val profBare = app.linkpoint.core.model.AvatarProfile(alice, "", "", null, "", 0)
+            check("profile text: blank sections are omitted, never padded",
+                profileText("Cove Ashworth", profBare, null) == "Cove Ashworth" &&
+                    profileText("Cove Ashworth", profBare, "  ") == "Cove Ashworth")
+            val pick = app.linkpoint.core.profile.ProfilePick(
+                Uuid.fromString("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb1"), "Home")
+            check("pick line: the pick's name", pickLine(pick) == "Home")
+            val pickDetail = app.linkpoint.core.profile.ProfilePickDetail(
+                pick.id, alice, false, Uuid.ZERO, "Home", "A quiet spot.",
+                Uuid.ZERO, "Lyra Sunspire", "Home", "Blake Sea",
+                app.linkpoint.core.profile.Vec3d(300.0, 700.0, 25.0), 0, true)
+            check("pick detail: region plus region-local position from global coords",
+                pickDetailText(pickDetail).contains("Blake Sea (44, 188, 25)") &&
+                    pickDetailText(pickDetail).contains("A quiet spot."))
+
+            // Parallel profile bundle fetch (U-26 concurrency, error, and cancellation checks).
+            run {
+                val active = java.util.concurrent.atomic.AtomicInteger(0)
+                val peak = java.util.concurrent.atomic.AtomicInteger(0)
+                fun recordOverlap(): Int {
+                    val now = active.incrementAndGet()
+                    peak.accumulateAndGet(now, ::maxOf)
+                    return now
+                }
+                val parallelStartNs = System.nanoTime()
+                val bundle = kotlinx.coroutines.runBlocking {
+                    fetchProfileBundle(
+                        requestProfile = {
+                            recordOverlap()
+                            try {
+                                kotlinx.coroutines.delay(100)
+                                profFull
+                            } finally {
+                                active.decrementAndGet()
+                            }
+                        },
+                        requestPicks = {
+                            recordOverlap()
+                            try {
+                                kotlinx.coroutines.delay(100)
+                                listOf(pick)
+                            } finally {
+                                active.decrementAndGet()
+                            }
+                        },
+                        requestNotes = {
+                            recordOverlap()
+                            try {
+                                kotlinx.coroutines.delay(100)
+                                "met at the fair"
+                            } finally {
+                                active.decrementAndGet()
+                            }
+                        },
+                    )
+                }
+                val parallelElapsedMs = (System.nanoTime() - parallelStartNs) / 1_000_000L
+                check(
+                    "profile bundle: fetches profile, picks, and notes in parallel under 200 ms",
+                    bundle.profile == profFull &&
+                        bundle.picks == listOf(pick) &&
+                        bundle.notes == "met at the fair" &&
+                        peak.get() == 3 &&
+                        parallelElapsedMs < 200L,
+                    "peak=${peak.get()}, elapsedMs=$parallelElapsedMs",
+                )
+
+                val notesFailureResult = kotlinx.coroutines.runBlocking {
+                    fetchProfileBundle(
+                        requestProfile = { profFull },
+                        requestPicks = { listOf(pick) },
+                        requestNotes = { throw IllegalStateException("notes unavailable") },
+                    )
+                }
+                check(
+                    "profile bundle: non-cancellation notes failure falls back to null without cancelling siblings",
+                    notesFailureResult.profile == profFull &&
+                        notesFailureResult.picks == listOf(pick) &&
+                        notesFailureResult.notes == null,
+                )
+
+                var picksCancelledOnProfileFail = false
+                val profileFailThrew = try {
+                    kotlinx.coroutines.runBlocking {
+                        fetchProfileBundle(
+                            requestProfile = {
+                                kotlinx.coroutines.delay(20)
+                                throw IllegalStateException("profile boom")
+                            },
+                            requestPicks = {
+                                try {
+                                    kotlinx.coroutines.delay(5_000)
+                                    listOf(pick)
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    picksCancelledOnProfileFail = true
+                                    throw e
+                                }
+                            },
+                            requestNotes = { "note" },
+                        )
+                    }
+                    false
+                } catch (e: IllegalStateException) {
+                    e.message == "profile boom"
+                }
+                check(
+                    "profile bundle: requestProfile failure propagates and cancels siblings",
+                    profileFailThrew && picksCancelledOnProfileFail,
+                )
+
+                var profileCancelledOnPicksFail = false
+                val picksFailThrew = try {
+                    kotlinx.coroutines.runBlocking {
+                        fetchProfileBundle(
+                            requestProfile = {
+                                try {
+                                    kotlinx.coroutines.delay(5_000)
+                                    profFull
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    profileCancelledOnPicksFail = true
+                                    throw e
+                                }
+                            },
+                            requestPicks = {
+                                kotlinx.coroutines.delay(20)
+                                throw IllegalArgumentException("picks boom")
+                            },
+                            requestNotes = { "note" },
+                        )
+                    }
+                    false
+                } catch (e: IllegalArgumentException) {
+                    e.message == "picks boom"
+                }
+                check(
+                    "profile bundle: requestPicks failure propagates and cancels siblings",
+                    picksFailThrew && profileCancelledOnPicksFail,
+                )
+
+                val notesCancellationPropagated = try {
+                    kotlinx.coroutines.runBlocking {
+                        fetchProfileBundle(
+                            requestProfile = { profFull },
+                            requestPicks = { listOf(pick) },
+                            requestNotes = { throw kotlinx.coroutines.CancellationException("notes cancelled") },
+                        )
+                    }
+                    false
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    true
+                }
+                check(
+                    "profile bundle: CancellationException in requestNotes propagates instead of returning null",
+                    notesCancellationPropagated,
+                )
+
+                val parentCancelPropagated = kotlinx.coroutines.runBlocking {
+                    val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+                    var caughtCancel = false
+                    val job = launch {
+                        try {
+                            fetchProfileBundle(
+                                requestProfile = {
+                                    started.complete(Unit)
+                                    kotlinx.coroutines.delay(5_000)
+                                    profFull
+                                },
+                                requestPicks = {
+                                    kotlinx.coroutines.delay(5_000)
+                                    listOf(pick)
+                                },
+                                requestNotes = {
+                                    kotlinx.coroutines.delay(5_000)
+                                    "note"
+                                },
+                            )
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            caughtCancel = true
+                            throw e
+                        }
+                    }
+                    started.await()
+                    job.cancel()
+                    job.join()
+                    caughtCancel && job.isCancelled
+                }
+                check(
+                    "profile bundle: parent cancellation propagates cleanly",
+                    parentCancelPropagated,
+                )
+            }
+
+            // Area search lines + ordering (U-51 shell wiring, pure formatting).
+            val chairId = Uuid.fromString("cccccccc-cccc-cccc-cccc-ccccccccccc1")
+            val chairProps = app.linkpoint.core.scene.ObjectProperties(
+                chairId, alice, Uuid.ZERO, 0, 0, 0, 0, 0, 0, 0, 0, 0, Uuid.ZERO,
+                "Wooden Chair", "oak")
+            val chairObj = app.linkpoint.core.scene.SimObject(42, chairId)
+            val chairHit = app.linkpoint.core.scene.AreaHit(chairObj, chairProps, 12.34f, "Lyra Sunspire")
+            check("area line: name, owner and one-decimal distance",
+                areaHitLine(chairHit, derendered = false) == "Wooden Chair — owner Lyra Sunspire — 12.3 m")
+            check("area line: derendered marker appended",
+                areaHitLine(chairHit, derendered = true).endsWith("(derendered)"))
+            val anonObj = app.linkpoint.core.scene.SimObject(77, null)
+            val anonHit = app.linkpoint.core.scene.AreaHit(anonObj, null, null, null)
+            check("area line: unfetched properties fall back to the local id",
+                areaHitLine(anonHit, derendered = false) == "Object 77")
+            val farHit = app.linkpoint.core.scene.AreaHit(
+                app.linkpoint.core.scene.SimObject(9, null), null, 90f, null)
+            check("area sort: nearest first, unknown distance last",
+                sortedAreaHits(listOf(farHit, anonHit, chairHit)) == listOf(chairHit, farHit, anonHit))
+            check("area distance parse: blank and junk mean no bound, positive parses",
+                parseMaxDistance("") == null && parseMaxDistance("abc") == null &&
+                    parseMaxDistance("-5") == null && parseMaxDistance(" 25.5 ") == 25.5f)
+        }
+
+        // ---- E-1: one scene light — sun / moon / straight down + black ----
+        // Mirrors Android SceneLightTest (design §6, all-effects audit E-1;
+        // official viewer getLightDirection/getLightDiffuse + setupHWLights).
+        // The shell derives it in sceneLight because the
+        // base's EnvSample does not carry the neither-up branch.
+        run {
+            val up = doubleArrayOf(0.3, 0.2, 0.9)
+            val down = doubleArrayOf(0.3, 0.2, -0.9)
+            fun near(expected: DoubleArray, actual: DoubleArray, eps: Double = 1e-9): Boolean {
+                if (expected.size != actual.size) return false
+                for (i in expected.indices) if (abs(expected[i] - actual[i]) > eps) return false
+                return true
+            }
+            fun norm(v: DoubleArray): DoubleArray {
+                val n = sqrt(v.sumOf { it * it })
+                return DoubleArray(3) { v[it] / n }
+            }
+            val black = doubleArrayOf(0.0, 0.0, 0.0)
+            val day = Env.skyState(Env.DEFAULT_SKY, up, down)
+            val (dayDir, dayDiffuse) = sceneLight(day)
+            check(
+                "E-1: sun up takes the sun direction and diffuse",
+                day.sunUp && !day.moonUp && near(norm(up), dayDir) &&
+                    near(day.sunDiffuse, dayDiffuse) && dayDiffuse.sum() > 1.0,
+            )
+            val night = Env.skyState(Env.DEFAULT_SKY, down, up)
+            val (nightDir, nightDiffuse) = sceneLight(night)
+            check(
+                "E-1: moon only takes the moon direction and diffuse, dimmer than sun",
+                !night.sunUp && night.moonUp && near(norm(up), nightDir) &&
+                    near(night.moonDiffuse, nightDiffuse) &&
+                    near(DoubleArray(3) { night.sunDiffuse[it] * 0.5 }, nightDiffuse) &&
+                    nightDiffuse.sum() < night.sunDiffuse.sum(),
+            )
+            val neither = Env.skyState(Env.DEFAULT_SKY, down, down)
+            val (neitherDir, neitherDiffuse) = sceneLight(neither)
+            check(
+                "E-1: neither up is straight down and black, glow zero",
+                !neither.sunUp && !neither.moonUp &&
+                    near(doubleArrayOf(0.0, 0.0, -1.0), neitherDir) &&
+                    near(black, neitherDiffuse) && neither.sunMoonGlowFactor == 0.0,
+            )
+            val both = Env.skyState(Env.DEFAULT_SKY, up, up)
+            val (bothDir, bothDiffuse) = sceneLight(both)
+            check(
+                "E-1: sun wins when both are up",
+                both.sunUp && both.moonUp && near(norm(up), bothDir) &&
+                    near(both.sunDiffuse, bothDiffuse),
+            )
+            val dflt = Env.skyState(Env.DEFAULT_SKY)
+            val (_, dfltDiffuse) = sceneLight(dflt)
+            check(
+                "E-1: default sky light is the sun",
+                dflt.sunUp && near(dflt.sunDiffuse, dfltDiffuse),
+            )
+            // The 6.0.3 fallback sky is a plain EnvSample, built here the
+            // same way SceneRenderer.FALLBACK_ENV is (that constant lives in
+            // a private companion and is not reachable from this test):
+            // sceneLight must derive the same sun light from it, never throw.
+            // Zenith is asserted at 1e-4, not 1e-9: the preset stores 0.7071,
+            // not 1/sqrt(2), so the derived sun direction is (1.9e-05, 0, ~1).
+            val fallbackEnv = EnvSample(Env.DEFAULT_SKY, Env.DEFAULT_WATER, Env.skyState(Env.DEFAULT_SKY), estimated = true)
+            val (fbDir, fbDiffuse) = sceneLight(fallbackEnv.state)
+            check(
+                "E-1: the 6.0.3 fallback sky still lights as sun",
+                fallbackEnv.estimated &&
+                    fallbackEnv.state.sunUp &&
+                    near(norm(doubleArrayOf(0.0, 0.0, 1.0)), fbDir, 1e-4) &&
+                    near(fallbackEnv.state.sunDiffuse, fbDiffuse),
+            )
+        }
+
+        // ---- Milestone 6.0.1: logout teardown is quiet (Joe's 6.0.0 log) ----
+        run {
+            check("teardown: an uninterrupted sleep completes", sleepUnlessStopped(30))
+
+            // The 6.0.0 bug: stop() interrupted the render thread and the
+            // loop's bare Thread.sleep let the InterruptedException escape
+            // to the uncaught handler, logging an ERROR on every logout.
+            val escaped = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
+            val sleepResult = java.util.concurrent.atomic.AtomicReference<Boolean?>(null)
+            val sleeper = Thread {
+                try {
+                    sleepResult.set(sleepUnlessStopped(60_000))
+                } catch (t: Throwable) {
+                    escaped.set(t)
+                }
+            }
+            sleeper.start()
+            Thread.sleep(150)
+            sleeper.interrupt()
+            sleeper.join(3_000)
+            check(
+                "teardown: an interrupted sleep reads as a stop, not an error",
+                !sleeper.isAlive && sleepResult.get() == false && escaped.get() == null,
+            )
+
+            // The 6.0.0 bug, second half: the canvas was disposed twice
+            // (stop(), then AWT removeNotify during Frame.dispose) and
+            // the second native dispose threw inside lwjgl3-awt. The
+            // canvas's dispose override funnels through OnceOnly.
+            var disposeRuns = 0
+            val disposeOnce = OnceOnly()
+            val first = disposeOnce.run { disposeRuns++ }
+            val second = disposeOnce.run { disposeRuns++ }
+            val third = disposeOnce.run { disposeRuns++ }
+            check(
+                "teardown: guarded canvas dispose runs exactly once",
+                first && !second && !third && disposeRuns == 1,
+            )
+
+        // ---- U-64: in-viewer account creation (bridge-app piece; no network) ----
+        // Gate (spec §7/T13/T17): the LINKS row is visible iff the
+        // selected grid is a Linden system grid, via the base's own
+        // isSecondLifeLoginServer — the bridge can never drift from it.
+        check("u64 gate T13: Agni shows CREATE ACCOUNT",
+            isCreateAccountVisible(Grid.AGNI))
+        check("u64 gate T13: Aditi shows CREATE ACCOUNT",
+            isCreateAccountVisible(Grid.ADITI))
+        check("u64 gate T13: OSgrid hides CREATE ACCOUNT",
+            !isCreateAccountVisible(Grid.OSGRID))
+        check("u64 gate T13: Kitely hides CREATE ACCOUNT",
+            !isCreateAccountVisible(Grid.KITELY))
+        check("u64 gate T17: local OpenSim grid hides CREATE ACCOUNT",
+            !isCreateAccountVisible(LOCAL_GRID))
+        check("u64 gate T13: custom grid hides CREATE ACCOUNT",
+            !isCreateAccountVisible(Grid("custom", "Custom grid", "http://login.example.com:8002/")))
+        check("u64 gate T13: evil host lindenlab.com.evil.example is not a system grid",
+            !LoginClient.isSecondLifeLoginServer("https://lindenlab.com.evil.example/"))
+        check("u64 gate T13: notlindenlab.com is not a system grid",
+            !LoginClient.isSecondLifeLoginServer("https://notlindenlab.com/"))
+        check("u64 gate: secondlife.com host is a system grid",
+            LoginClient.isSecondLifeLoginServer("https://login.secondlife.com/cgi-bin/login.cgi"))
+        check("u64 gate: host match is case-insensitive",
+            LoginClient.isSecondLifeLoginServer("https://LOGIN.AGNI.LINDENLAB.COM/cgi-bin/login.cgi"))
+
+        // Core surface (JoinFlowTest mirrors, remote main 0f915818):
+        // the URL constants are the official viewer values, the
+        // floater geometry is the floater_join.xml reference, and the
+        // forgot-password URL is carried verbatim — http as shipped
+        // (G-U64-1 CLOSED; this shell takes no https-upgrade decision).
+        check("u64 core: JoinFlow URL constants are the official viewer values",
+            JoinFlow.JOIN_URL == "https://join.secondlife.com/" &&
+                JoinFlow.TERMS_OF_SERVICE_URL == "https://lindenlab.com/tos" &&
+                JoinFlow.TERMS_AND_CONDITIONS_URL == "https://lindenlab.com/legal/second-life-terms-and-conditions" &&
+                JoinFlow.PRIVACY_POLICY_URL == "https://lindenlab.com/privacy" &&
+                JoinFlow.FORGOT_PASSWORD_URL == "http://secondlife.com/account/request.php")
+        check("u64 core: forgot-password URL is http as shipped, not upgraded by this shell",
+            JoinFlow.FORGOT_PASSWORD_URL.startsWith("http://") &&
+                !JoinFlow.FORGOT_PASSWORD_URL.startsWith("https://"))
+        check("u64 core: floater geometry is the official viewer reference",
+            JoinFlow.JOIN_FLOATER_WIDTH == 1024 && JoinFlow.JOIN_FLOATER_HEIGHT == 768 &&
+                JoinFlow.JOIN_FLOATER_OVERLAY_OPACITY == 0.8f)
+        check("u64 core: create-account gate is system grids only (JoinFlowTest)",
+            JoinFlow.isAccountCreationAvailable(Grid.AGNI) &&
+                JoinFlow.isAccountCreationAvailable(Grid.ADITI) &&
+                !JoinFlow.isAccountCreationAvailable(Grid.OSGRID) &&
+                !JoinFlow.isAccountCreationAvailable(Grid.KITELY) &&
+                !JoinFlow.isAccountCreationAvailable(Grid.MOCK) &&
+                JoinFlow.isAccountCreationAvailable(Grid("x", "X", "https://login.agni.lindenlab.com/cgi-bin/login.cgi")) &&
+                !JoinFlow.isAccountCreationAvailable(Grid("x", "X", "http://127.0.0.1:9000/")) &&
+                !JoinFlow.isAccountCreationAvailable(Grid("x", "X", "https://login.example.com/")))
+        check("u64 core: forgot-password shares the system-grid gate (JoinFlowTest)",
+            JoinFlow.isForgotPasswordAvailable(Grid.AGNI) &&
+                !JoinFlow.isForgotPasswordAvailable(Grid.OSGRID) &&
+                !JoinFlow.isForgotPasswordAvailable(Grid.MOCK))
+        check("u64: bridge gate calls core — create-account and forgot-password agree on every grid",
+            Grid.ALL.all { isCreateAccountVisible(it) == isForgotPasswordVisible(it) } &&
+                isCreateAccountVisible(Grid.AGNI) && !isCreateAccountVisible(Grid.OSGRID))
+
+        // Scheme interceptor (spec §4.2/§12 T1–T16, now core's parse):
+        // split first, then percent-decode each segment; join needs a
+        // non-blank username and a non-empty password; unknown actions
+        // are ignored. The bridge's cycle-20 divergences are corrected
+        // here — see AccountCreation.kt D1–D5.
+        check("u64 T1: close parses to Close",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/close") == FloaterJoinAction.Close)
+        check("u64 T2: tos parses to Tos with the ToS URL",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/tos") == FloaterJoinAction.Tos &&
+                sheetUrlFor(FloaterJoinAction.Tos) == JoinFlow.TERMS_OF_SERVICE_URL &&
+                JoinFlow.TERMS_OF_SERVICE_URL == "https://lindenlab.com/tos")
+        check("u64 T3: tc parses to Tc with the T&C URL",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/tc") == FloaterJoinAction.Tc &&
+                sheetUrlFor(FloaterJoinAction.Tc) == JoinFlow.TERMS_AND_CONDITIONS_URL &&
+                JoinFlow.TERMS_AND_CONDITIONS_URL == "https://lindenlab.com/legal/second-life-terms-and-conditions")
+        check("u64 T4: privacy parses to Privacy with the Privacy URL",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/privacy") == FloaterJoinAction.Privacy &&
+                sheetUrlFor(FloaterJoinAction.Privacy) == JoinFlow.PRIVACY_POLICY_URL &&
+                JoinFlow.PRIVACY_POLICY_URL == "https://lindenlab.com/privacy")
+        check("u64 T5: join decodes %20 in the username",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/Ruth%20Resident/hunter2") ==
+                FloaterJoinAction.Join("Ruth Resident", "hunter2"))
+        check("u64 T6: join decodes %2F AFTER the split — it does not create a third segment",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/a/b%2Fc") ==
+                FloaterJoinAction.Join("a", "b/c"))
+        check("u64 T7: join with one segment is rejected",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/onlyuser") == FloaterJoinAction.Rejected)
+        check("u64 T8: join with zero segments is rejected",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/") == FloaterJoinAction.Rejected)
+        check("u64 T9: unknown action is ignored, modal stays open",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/unknown") == FloaterJoinAction.Ignored)
+        check("u64 T10: normal web navigation is never intercepted",
+            parseFloaterJoinUrl("https://join.secondlife.com/") == FloaterJoinAction.NotIntercepted)
+        check("u64 T11: other secondlife:///app paths are never intercepted",
+            parseFloaterJoinUrl("secondlife:///app/other") == FloaterJoinAction.NotIntercepted)
+        check("u64 T12: action match is case-sensitive",
+            parseFloaterJoinUrl("secondlife:///app/FloaterJoin/close") == FloaterJoinAction.NotIntercepted)
+        check("u64 T14: prefill keeps ruth.resident verbatim and decodes %40/%21 in the password",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/ruth.resident/p%40ss%21") ==
+                FloaterJoinAction.Join("ruth.resident", "p@ss!"))
+        check("u64 T15: join with extra segments acts on the first two (core ignores the rest)",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/a/b/c") ==
+                FloaterJoinAction.Join("a", "b"))
+        check("u64 T16: join with an empty username is rejected",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join//pass") == FloaterJoinAction.Rejected)
+        check("u64: a %2F inside the username stays inside it (G-U64-6 — login validation rejects it later)",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/user%2Fname/pass") ==
+                FloaterJoinAction.Join("user/name", "pass"))
+        check("u64: trailing slash after close is tolerated",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/close/") == FloaterJoinAction.Close)
+        check("u64 D2: extra segments after close are ignored by the core parser — still Close",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/close/x") == FloaterJoinAction.Close)
+        check("u64: empty remainder after the prefix is ignored",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/") == FloaterJoinAction.Ignored)
+        check("u64: bare floaterjoin with no action word is ignored",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin") == FloaterJoinAction.Ignored)
+        // Cycle-26 divergence pins (core D64.3 + the core parse rules
+        // the cycle-20 transliteration got wrong — AccountCreation.kt
+        // D1–D5). Each of these FAILED against the old bridge parser.
+        check("u64 D1: the secondlife scheme matches case-insensitively",
+            parseFloaterJoinUrl("SECONDlife:///app/floaterjoin/close") == FloaterJoinAction.Close &&
+                parseFloaterJoinUrl("SecondLife:///app/floaterjoin/tos") == FloaterJoinAction.Tos)
+        check("u64 D3: query and fragment suffixes are stripped before matching",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/close?x=1") == FloaterJoinAction.Close &&
+                parseFloaterJoinUrl("secondlife:///app/floaterjoin/close#frag") == FloaterJoinAction.Close &&
+                parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/jane/pass?x=1") ==
+                    FloaterJoinAction.Join("jane", "pass"))
+        check("u64 D5: an empty password is refused (core D64.3)",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/jane/") == FloaterJoinAction.Rejected)
+        check("u64 D5: a blank (whitespace-only) username is refused (core D64.3)",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/%20/pass") == FloaterJoinAction.Rejected)
+        check("u64 D4: a malformed % escape fails the whole join (core, not a literal %)",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/jane/p%zz") == FloaterJoinAction.Rejected &&
+                parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/jane/p%2") == FloaterJoinAction.Rejected &&
+                parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/ja%ne/pass") == FloaterJoinAction.Rejected)
+        check("u64: + stays a literal plus in path segments (JoinFlowTest)",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/join/jane/a+b") ==
+                FloaterJoinAction.Join("jane", "a+b"))
+        check("u64: two slashes is not the empty-host SLapp form",
+            parseFloaterJoinUrl("secondlife://app/floaterjoin/close") == FloaterJoinAction.NotIntercepted)
+        check("u64: an uppercase action word is unknown, not acted on",
+            parseFloaterJoinUrl("secondlife:///app/floaterjoin/CLOSE") == FloaterJoinAction.Ignored)
+        check("u64: core Join.toString and CredentialPrefill.toString redact the password (D64.4)",
+            !JoinFlow.JoinAction.Join("jane.resident", "s3cret-pass").toString().contains("s3cret-pass") &&
+                JoinFlow.JoinAction.Join("jane.resident", "s3cret-pass").toString().contains("jane.resident") &&
+                JoinFlow.JoinAction.Join("jane.resident", "s3cret-pass").actionName == "join" &&
+                !JoinFlow.JoinAction.Join("jane.resident", "s3cret-pass").prefill().toString().contains("s3cret-pass"))
+        check("u64: core prefill sets both remember flags true (setCredentialFields)",
+            JoinFlow.JoinAction.Join("jane", "hunter2").prefill().let {
+                it.username == "jane" && it.password == "hunter2" &&
+                    it.rememberName && it.rememberPassword
+            })
+
+        // Effects (spec §4.1/§5): each action maps to exactly one effect.
+        check("u64 effect: Close closes the modal",
+            effectOf(FloaterJoinAction.Close) == FloaterJoinEffect.CloseModal)
+        check("u64 effect: Tos opens the ToS sheet",
+            effectOf(FloaterJoinAction.Tos) == FloaterJoinEffect.OpenSheet(JoinFlow.TERMS_OF_SERVICE_URL))
+        check("u64 effect: Tc opens the T&C sheet",
+            effectOf(FloaterJoinAction.Tc) == FloaterJoinEffect.OpenSheet(JoinFlow.TERMS_AND_CONDITIONS_URL))
+        check("u64 effect: Privacy opens the Privacy sheet",
+            effectOf(FloaterJoinAction.Privacy) == FloaterJoinEffect.OpenSheet(JoinFlow.PRIVACY_POLICY_URL))
+        check("u64 effect: Join prefills the login form via core's CredentialPrefill",
+            effectOf(FloaterJoinAction.Join("Ruth Resident", "hunter2")) ==
+                FloaterJoinEffect.Prefill(CredentialPrefill("Ruth Resident", "hunter2")))
+        check("u64 effect: Rejected shows the honest line",
+            effectOf(FloaterJoinAction.Rejected) == FloaterJoinEffect.Reject)
+        check("u64 effect: Ignored and NotIntercepted do nothing",
+            effectOf(FloaterJoinAction.Ignored) == FloaterJoinEffect.Ignore &&
+                effectOf(FloaterJoinAction.NotIntercepted) == FloaterJoinEffect.Ignore)
+        check("u64: JoinURL is the single account-creation endpoint (core's constant)",
+            JoinFlow.JOIN_URL == "https://join.secondlife.com/")
+        check("u64: sheet actions have URLs, close/join do not",
+            sheetUrlFor(FloaterJoinAction.Close) == null &&
+                sheetUrlFor(FloaterJoinAction.Join("a", "b")) == null)
+
+        // Prefill discipline (spec §6/T18): the password lives only in
+        // the form field — the remember-name decision never touches
+        // it, and the config store has no password key at all.
+        val u64config = AppConfig(username = "Ruth Resident", gridKey = "agni")
+        check("u64 T18: same name+grid needs no remember-name write",
+            !shouldRememberName("Ruth Resident", "agni", u64config))
+        check("u64 T18: a new name triggers the remember-name write",
+            shouldRememberName("New Resident", "agni", u64config))
+        check("u64 T18: the same name on another grid triggers the remember-name write",
+            shouldRememberName("Ruth Resident", "osgrid", u64config))
+        check("u64 T18: the config store carries no password key, ever",
+            !u64config.toProperties().containsKey("password") &&
+                !u64config.toProperties().containsKey("passwd"))
+        val u64storeDir = java.nio.file.Files.createTempDirectory("linkpoint-u64-selftest").toFile()
+        try {
+            val u64saved = AppConfig(username = "Ruth Resident", gridKey = "agni")
+            u64saved.save(File(u64storeDir, "linkpoint-pc.properties"))
+            val u64reloaded = AppConfig.load(File(u64storeDir, "linkpoint-pc.properties"))
+            check("u64 T18: a saved profile round-trips the name and still stores no password",
+                u64reloaded.username == "Ruth Resident" &&
+                    !u64reloaded.toProperties().containsKey("password"))
+        } finally {
+            u64storeDir.deleteRecursively()
+        }
+
+        // Bridge fallback (T19): no browser, honest line; browser
+        // available, no line.
+        check("u64 T19: no browser available shows the honest line",
+            createAccountUnavailableLine(false) == CREATE_ACCOUNT_NO_BROWSER_LINE)
+        check("u64 T19: browser available shows no line",
+            createAccountUnavailableLine(true) == null)
+        check("u64 forgot-password: no browser shows its own honest line, browser shows none",
+            forgotPasswordUnavailableLine(false) == FORGOT_PASSWORD_NO_BROWSER_LINE &&
+                forgotPasswordUnavailableLine(true) == null &&
+                FORGOT_PASSWORD_NO_BROWSER_LINE != CREATE_ACCOUNT_NO_BROWSER_LINE)
+
+        // ---- U-67: recording-consent privacy flag (bridge-app piece; no network) ----
+        // Polarity (spec §2.1 D-U67-4/K-U67-3): the toggle is the
+        // opt-out, the stored value is the consent. Default OFF in
+        // toggle terms = consent TRUE. The mapping lives in exactly
+        // these two functions — never an inline `!` at a call site.
+        check("u67 T1/T3: toggle OFF is consent TRUE (the default)",
+            consentFromToggle(false) == true && RECORDING_CONSENT_DEFAULT == true)
+        check("u67 T2: toggle ON (opted out) is consent FALSE",
+            consentFromToggle(true) == false)
+        check("u67: the polarity round-trips both ways",
+            toggleFromConsent(consentFromToggle(true)) == true &&
+                toggleFromConsent(consentFromToggle(false)) == false &&
+                toggleFromConsent(true) == false && toggleFromConsent(false) == true)
+        check("u67: the stored key is recording_consent",
+            RECORDING_CONSENT_KEY == "recording_consent")
+
+        // Store (spec §2.1 D-U67-5/D-U67-6, T1–T5): per-account file,
+        // missing/corrupt reads fail safe to the default TRUE, and a
+        // load never creates a file.
+        val u67storeDir = java.nio.file.Files.createTempDirectory("linkpoint-u67-selftest").toFile()
+        try {
+            check("u67 T1: fresh install — no key, consent TRUE, no file created by the load",
+                RecordingConsentStore.loadConsent("agni", "Test Resident", u67storeDir) == true &&
+                    !RecordingConsentStore.settingsFile("agni", "Test Resident", u67storeDir).exists())
+            RecordingConsentStore.saveConsent(false, "agni", "Test Resident", u67storeDir)
+            check("u67 T2: toggle ON persists consent FALSE",
+                RecordingConsentStore.loadConsent("agni", "Test Resident", u67storeDir) == false)
+            check("u67 T2: the stored file carries the v1 header and the key",
+                RecordingConsentStore.settingsFile("agni", "Test Resident", u67storeDir).readText().contains(
+                    "$RECORDING_CONSENT_KEY=false",
+                ))
+            RecordingConsentStore.saveConsent(true, "agni", "Test Resident", u67storeDir)
+            check("u67 T3: toggle OFF persists consent TRUE",
+                RecordingConsentStore.loadConsent("agni", "Test Resident", u67storeDir) == true)
+            check("u67: the account slug folds the name to lowercase with dashes",
+                recordingConsentSlug("agni", "Test Resident") == "agni-test-resident" &&
+                    recordingConsentSlug("OSGRID", "  Ruth   Resident ") == "osgrid-ruth-resident" &&
+                    recordingConsentSlug("agni", "") == "agni-unknown")
+            check("u67: two accounts get two different files",
+                RecordingConsentStore.settingsFile("agni", "Test Resident", u67storeDir).name !=
+                    RecordingConsentStore.settingsFile("agni", "Other Resident", u67storeDir).name &&
+                    RecordingConsentStore.settingsFile("agni", "Test Resident", u67storeDir).name !=
+                    RecordingConsentStore.settingsFile("osgrid", "Test Resident", u67storeDir).name)
+            File(u67storeDir, "linkpoint-recording-consent-agni-test-resident.txt")
+                .writeText("garbage, no key at all\n")
+            check("u67: a corrupt file fails safe to consent TRUE (never silently opts out)",
+                RecordingConsentStore.loadConsent("agni", "Test Resident", u67storeDir) == true)
+            File(u67storeDir, "linkpoint-recording-consent-agni-test-resident.txt")
+                .writeText("# linkpoint-recording-consent v1\nrecording_consent=maybe\n")
+            check("u67: an unreadable value fails safe to consent TRUE",
+                RecordingConsentStore.loadConsent("agni", "Test Resident", u67storeDir) == true)
+        } finally {
+            u67storeDir.deleteRecursively()
+        }
+
+        // Session flag (spec §2.2, T4/T5/T17): pushed once at login
+        // from the stored value, cleared on logout; the store key
+        // persists. The bridge-side holder IS the session flag until
+        // B8.17 lands the core one — no core push is faked.
+        val u67session = RecordingConsentSession()
+        check("u67 T1: a fresh session flag is consent TRUE",
+            u67session.consent == true)
+        u67session.apply(false)
+        check("u67 T5: the login push applies stored FALSE",
+            u67session.consent == false)
+        u67session.apply(true)
+        check("u67 T5: the login push applies stored TRUE, even when it is the default",
+            u67session.consent == true)
+        u67session.apply(false)
+        u67session.clear()
+        check("u67 T17: logout clears the session flag back to the default TRUE",
+            u67session.consent == true)
+        check("u67 T4: a pre-login flip writes the store only — the session flag is untouched until the push",
+            run {
+                val dir = java.nio.file.Files.createTempDirectory("linkpoint-u67-t4").toFile()
+                try {
+                    val holder = RecordingConsentSession()
+                    RecordingConsentStore.saveConsent(false, "agni", "Test Resident", dir)
+                    holder.consent == true &&
+                        RecordingConsentStore.loadConsent("agni", "Test Resident", dir) == false
+                } finally {
+                    dir.deleteRecursively()
+                }
+            })
+
+        // Nearby ride-home + count (spec §3/§4, T6/T7/T14/T15):
+        // self row only on SL, absent = unknown, never fabricated.
+        val u67self = Uuid.fromString("00000000-0000-0000-0000-000000000001")
+        val u67strangerA = Uuid.fromString("00000000-0000-0000-0000-000000000002")
+        val u67strangerB = Uuid.fromString("00000000-0000-0000-0000-000000000003")
+        val u67friend = Uuid.fromString("00000000-0000-0000-0000-000000000004")
+        val u67nearby = listOf(
+            NearbyAvatar(u67self, "Test Resident", 128, 128, 25, 0.0),
+            NearbyAvatar(u67strangerA, "Stranger A", 130, 128, 25, 2.0),
+            NearbyAvatar(u67strangerB, null, 140, 140, 25, 17.0),
+            NearbyAvatar(u67friend, "Friend", 129, 129, 25, 1.4),
+        )
+        val u67consents = nearbyRecordingConsents(u67nearby, u67self, false)
+        check("u67 T6: the count vector — self opted out, two unknown, one consented — counts exactly 1",
+            countOptedOut(u67consents) == 1)
+        check("u67 T6/T7: the self row carries the flag, every other row stays unknown (null) — no distribution channel exists",
+            u67consents[u67self] == false && u67consents[u67strangerA] == null &&
+                u67consents[u67strangerB] == null && u67consents[u67friend] == null)
+        check("u67 T7: an unknown row never counts as opted out or consented",
+            countOptedOut(mapOf(u67strangerA to null, u67strangerB to null)) == 0)
+        check("u67 T6: the self row consents, nobody opted out — the count is 0",
+            countOptedOut(nearbyRecordingConsents(u67nearby, u67self, true)) == 0)
+        check("u67: an empty nearby list maps to an empty consent map",
+            nearbyRecordingConsents(emptyList(), u67self, false).isEmpty())
+        check("u67 T15: the pill reads '3 opted out nearby' — a count, never names",
+            optedOutCountLabel(3) == "3 opted out nearby" &&
+                optedOutCountLabel(0) == "0 opted out nearby" &&
+                optedOutCountLabel(1) == "1 opted out nearby")
+        check("u67 T14: the count re-reads from the snapshot — a departure leaves it within one refresh",
+            countOptedOut(nearbyRecordingConsents(u67nearby.drop(1), u67self, false)) == 0)
+
+        // Grey-shape rule (spec §5 D-U67-12/13/15, T7/T8/T13): the
+        // capture-mode override, ordered mute-HIDDEN first, never
+        // self, unknown renders normally.
+        check("u67 T13: capture mode, avatar opted out, live FULL — SILHOUETTE (the override beats the per-avatar setting)",
+            captureRenderDecision(RenderDecision.FULL, isSelf = false, isMuted = false, consent = false) ==
+                RenderDecision.SILHOUETTE)
+        check("u67 T13: capture mode, avatar opted out AND on the mute list — HIDDEN (the mute list beats everything)",
+            captureRenderDecision(RenderDecision.FULL, isSelf = false, isMuted = true, consent = false) ==
+                RenderDecision.HIDDEN)
+        check("u67 T13: capture mode, SELF opted out — the live decision, never SILHOUETTE",
+            captureRenderDecision(RenderDecision.FULL, isSelf = true, isMuted = false, consent = false) ==
+                RenderDecision.FULL)
+        check("u67 T7: capture mode, avatar unknown — the live decision, never SILHOUETTE",
+            captureRenderDecision(RenderDecision.IMPOSTER, isSelf = false, isMuted = false, consent = null) ==
+                RenderDecision.IMPOSTER)
+        check("u67 T13: capture mode, avatar consents — the live decision",
+            captureRenderDecision(RenderDecision.FULL, isSelf = false, isMuted = false, consent = true) ==
+                RenderDecision.FULL)
+        check("u67 T13: a muted avatar stays HIDDEN even when it consents",
+            captureRenderDecision(RenderDecision.FULL, isSelf = false, isMuted = true, consent = true) ==
+                RenderDecision.HIDDEN)
+        check("u67 T8: the name tag is hidden in the capture frame for an opted-out avatar",
+            !captureNameTagVisible(isSelf = false, consent = false))
+        check("u67 T8: the name tag stays in the capture frame for a consenting avatar, an unknown avatar, and self",
+            captureNameTagVisible(isSelf = false, consent = true) &&
+                captureNameTagVisible(isSelf = false, consent = null) &&
+                captureNameTagVisible(isSelf = true, consent = false))
+        check("u67 T12: the grey is the base's 0.3f jelly grey for MUTE_LIST and DO_NOT_RENDER (the grey the RECORDING_OPT_OUT reason returns when the base half lands)",
+            jellyColor(u67self, JellyReason.MUTE_LIST).contentEquals(floatArrayOf(0.3f, 0.3f, 0.3f)) &&
+                jellyColor(u67self, JellyReason.DO_NOT_RENDER).contentEquals(floatArrayOf(0.3f, 0.3f, 0.3f)))
+
+        // Honest-limit sentence + scope line (spec §2/§4, T20):
+        // verbatim, byte-identical — no paraphrase, no softening.
+        check("u67 T20: the honest-limit sentence is verbatim",
+            RECORDING_HONEST_LIMIT_SENTENCE == "Other screen-recording programs can't be stopped.")
+        check("u67: the Settings scope line is verbatim",
+            RECORDING_CONSENT_SCOPE_LINE ==
+                "Other Linkpoint viewers that honour this show a grey shape instead of you in their recordings. " +
+                "Screen-recording programs outside the viewer can't be stopped.")
+        check("u67: the count pill shows only while a recorder is armed — the bridge has none yet, so it stays hidden",
+            !isCountPillVisible(false) && isCountPillVisible(true))
+
+        // ---- U-68: movement prediction + remote interpolation (bridge-app piece; no network) ----
+        // Scripted vectors only (spec §10 T1–T20). No live interpolation
+        // leg is claimed: there is no MotionState, no tick, and no core
+        // surface yet — the predict functions below are the pure model
+        // the core claim consumes. Goldens recomputed this cycle via
+        // system python3 and matched to 1e-6.
+        fun u68approx(a: Double, b: Double, eps: Double = 1e-6) = kotlin.math.abs(a - b) < eps
+        fun u68vecApprox(a: MotionVec3, b: MotionVec3, eps: Double = 1e-6) =
+            u68approx(a.x, b.x, eps) && u68approx(a.y, b.y, eps) && u68approx(a.z, b.z, eps)
+        val u68defaults = MotionSettings.SHIPPED_DEFAULTS
+
+        // Shipped defaults (spec §2): VelocityInterpolate ON,
+        // PingInterpolate OFF, 3 / 1 / 1.
+        check("u68: shipped defaults are VelocityInterpolate ON, PingInterpolate OFF, 3 / 1 / 1",
+            u68defaults.velocityInterpolate && !u68defaults.pingInterpolate &&
+                u68defaults.interpolationTime == 3.0 && u68defaults.phaseOut == 1.0 &&
+                u68defaults.regionCrossingTime == 1.0)
+        // Validation (spec §2): any finite non-negative number; no max invented (G-U68-1).
+        check("u68: validation accepts 0, 3 and 30 but rejects negative, NaN and infinite",
+            isValidMotionSeconds(0.0) && isValidMotionSeconds(3.0) && isValidMotionSeconds(30.0) &&
+                !isValidMotionSeconds(-1.0) && !isValidMotionSeconds(Double.NaN) &&
+                !isValidMotionSeconds(Double.POSITIVE_INFINITY))
+        check("u68: an invalid value falls back to the shipped default, never to a guess",
+            sanitisedMotionSeconds(-1.0, 3.0) == 3.0 && sanitisedMotionSeconds(Double.NaN, 1.0) == 1.0 &&
+                sanitisedMotionSeconds(30.0, 3.0) == 30.0)
+
+        // T1 — straight-line walk, no acceleration: displacement (1,0,0), velocity unchanged.
+        check("u68 T1: straight-line walk, vel (2,0,0), dt 0.5 s — displacement (1.0, 0.0, 0.0), velocity (2.0, 0.0, 0.0)",
+            u68vecApprox(
+                predictPosition(MotionVec3.ZERO, MotionVec3(2.0, 0.0, 0.0), MotionVec3.ZERO, 0.5),
+                MotionVec3(1.0, 0.0, 0.0),
+            ) && u68vecApprox(
+                predictVelocity(MotionVec3(2.0, 0.0, 0.0), MotionVec3.ZERO, 0.5),
+                MotionVec3(2.0, 0.0, 0.0),
+            ))
+        // T2 — acceleration integration: the 0.5·(dt − 1/45) half-step
+        // term is the discriminator — naive vel·dt + 0.5·accel·dt² gives 2.5, not 2.488889.
+        check("u68 T2: vel (2,0,0), accel (1,0,0), dt 1.0 s — displacement 2.488889 m, velocity (3.0, 0.0, 0.0)",
+            u68approx(
+                predictPosition(MotionVec3.ZERO, MotionVec3(2.0, 0.0, 0.0), MotionVec3(1.0, 0.0, 0.0), 1.0).x,
+                2.488889,
+            ) && u68approx(
+                predictVelocity(MotionVec3(2.0, 0.0, 0.0), MotionVec3(1.0, 0.0, 0.0), 1.0).x,
+                3.0,
+            ))
+        // T3 — two-axis.
+        check("u68 T3: vel (1,2,0), accel (0.5,0,0), dt 2.0 s — displacement (2.988889, 4.0, 0.0), velocity (2.0, 2.0, 0.0)",
+            u68vecApprox(
+                predictPosition(MotionVec3.ZERO, MotionVec3(1.0, 2.0, 0.0), MotionVec3(0.5, 0.0, 0.0), 2.0),
+                MotionVec3(2.988889, 4.0, 0.0),
+            ) && u68vecApprox(
+                predictVelocity(MotionVec3(1.0, 2.0, 0.0), MotionVec3(0.5, 0.0, 0.0), 2.0),
+                MotionVec3(2.0, 2.0, 0.0),
+            ))
+        // T4 — at rest: rest stays rest at any dt.
+        check("u68 T4: at rest, dt 3.0 s — displacement (0.0, 0.0, 0.0)",
+            u68vecApprox(
+                predictPosition(MotionVec3.ZERO, MotionVec3.ZERO, MotionVec3.ZERO, 3.0),
+                MotionVec3.ZERO,
+            ))
+        // T5 — deceleration.
+        check("u68 T5: vel (3,0,0), accel (-1,0,0), dt 0.25 s — displacement 0.721528 m, velocity (2.75, 0.0, 0.0)",
+            u68approx(
+                predictPosition(MotionVec3.ZERO, MotionVec3(3.0, 0.0, 0.0), MotionVec3(-1.0, 0.0, 0.0), 0.25).x,
+                0.721528,
+            ) && u68approx(
+                predictVelocity(MotionVec3(3.0, 0.0, 0.0), MotionVec3(-1.0, 0.0, 0.0), 0.25).x,
+                2.75,
+            ))
+        // T6 — ping advance, defaults: delay 0.058333 s, advance 0.116667 m.
+        check("u68 T6: ping advance, vel 2 m/s, ping 100 ms, dilation 1.0 — delay 0.058333 s, advance 0.116667 m",
+            u68approx(pingAdvanceDelaySeconds(0.1, 1.0, 1.0 / 60.0), 0.058333) &&
+                u68approx(pingAdvanceDistance(2.0, 0.1, 1.0, 1.0 / 60.0), 0.116667))
+        // T7 — ping advance, slow sim: dilation shrinks the advance even though the ping is longer.
+        check("u68 T7: ping advance, vel 2 m/s, ping 200 ms, dilation 0.5 — delay 0.054167 s, advance 0.108333 m",
+            u68approx(pingAdvanceDelaySeconds(0.2, 0.5, 1.0 / 60.0), 0.054167) &&
+                u68approx(pingAdvanceDistance(2.0, 0.2, 0.5, 1.0 / 60.0), 0.108333))
+        // T8 — ping advance, stationary: ping interpolation never moves a stationary object.
+        check("u68 T8: ping advance, vel 0 — delay 0.058333 s, advance 0.0 m",
+            u68approx(pingAdvanceDelaySeconds(0.1, 1.0, 1.0 / 60.0), 0.058333) &&
+                pingAdvanceDistance(0.0, 0.1, 1.0, 1.0 / 60.0) == 0.0)
+        // T9 — omega wheel: rotation continues while translation stops.
+        check("u68 T9: omega 1.0 rad/s x 2.0 s is 2.0 rad; omega 0.5 rad/s x 3.0 s is 1.5 rad",
+            omegaRotationRadians(1.0, 2.0) == 2.0 && omegaRotationRadians(0.5, 3.0) == 1.5)
+        // T10 — dilation-scaled frame dt.
+        check("u68 T10: frame 1/60 s at dilation 0.5 is 0.008333 s; at dilation 1.0 is 0.016667 s",
+            u68approx(effectiveFrameDt(1.0 / 60.0, 0.5), 0.008333) &&
+                u68approx(effectiveFrameDt(1.0 / 60.0, 1.0), 0.016667))
+        // T11 — phase boundaries (spec §3, D-U68-1): strength 1.0 for
+        // t <= 1 s and 0.0 for t >= 3 s, strictly decreasing between.
+        // The curve shape is O-U68-4 — the vector asserts the
+        // boundaries only, never a curve: inside the taper zone the
+        // strength is null, not a guessed value.
+        check("u68 T11: phase is FULL at t <= 1 s and STOPPED at t >= 3 s, TAPERING between",
+            extrapolationPhase(0.0) == ExtrapolationPhase.FULL &&
+                extrapolationPhase(1.0) == ExtrapolationPhase.FULL &&
+                extrapolationPhase(2.0) == ExtrapolationPhase.TAPERING &&
+                extrapolationPhase(3.0) == ExtrapolationPhase.STOPPED &&
+                extrapolationPhase(5.0) == ExtrapolationPhase.STOPPED)
+        check("u68 T11: strength is 1.0 in FULL and 0.0 in STOPPED, and null inside the taper zone — no curve is invented",
+            extrapolationStrength(0.5) == 1.0 && extrapolationStrength(3.0) == 0.0 &&
+                extrapolationStrength(2.0) == null)
+        check("u68 T11: a phaseOut larger than interpolationTime does not resurrect the swap — taper start clamps to min(), so the taper zone collapses and full strength runs right up to the 3 s stop",
+            extrapolationPhase(2.0, MotionSettings(phaseOut = 5.0, interpolationTime = 3.0)) ==
+                ExtrapolationPhase.FULL &&
+                extrapolationStrength(2.0, MotionSettings(phaseOut = 5.0, interpolationTime = 3.0)) == 1.0 &&
+                extrapolationPhase(3.0, MotionSettings(phaseOut = 5.0, interpolationTime = 3.0)) ==
+                ExtrapolationPhase.STOPPED)
+        // T12 — late turn update: the rendered avatar snaps back,
+        // bounded inside the taper — the correction is visible but
+        // small, never a teleport across the region. Scripted: at
+        // t = 1.5 s the object is still TAPERING (correcting), not
+        // stopped and not at full strength.
+        check("u68 T12: at t = 1.5 s after a late turn update the object is still extrapolating (TAPERING), bounded by the phase table",
+            extrapolationPhase(1.5) == ExtrapolationPhase.TAPERING &&
+                mayExtrapolateObject(
+                    selected = false, isStatic = false, circuitAlive = true,
+                    secondsSinceUpdate = 1.5, regionCrossingSeconds = 0.0,
+                ))
+        // T13 — stop: a zero-velocity update halts extrapolation at once.
+        check("u68 T13: a zero-velocity update halts extrapolation — predict with vel 0 and accel 0 displaces nothing",
+            u68vecApprox(
+                predictPosition(MotionVec3(10.0, 0.0, 0.0), MotionVec3.ZERO, MotionVec3.ZERO, 1.0),
+                MotionVec3(10.0, 0.0, 0.0),
+            ))
+        // T14 — 3 s silence: hard stop, no runaway, no drift.
+        check("u68 T14: no update for 3 s — hard stop, no extrapolation at or past the cap",
+            !mayExtrapolateObject(
+                selected = false, isStatic = false, circuitAlive = true,
+                secondsSinceUpdate = 3.0, regionCrossingSeconds = 0.0,
+            ) && extrapolationPhase(3.0) == ExtrapolationPhase.STOPPED)
+        // T15 — region crossing: at most RegionCrossingInterpolationTime (1 s), even if InterpolationTime would allow 3 s.
+        check("u68 T15: a region crossing extrapolates for at most 1 s — allowed at 0.5 s, stopped at 1.5 s",
+            mayExtrapolateObject(
+                selected = false, isStatic = false, circuitAlive = true,
+                secondsSinceUpdate = 0.5, regionCrossingSeconds = 0.5,
+            ) && !mayExtrapolateObject(
+                selected = false, isStatic = false, circuitAlive = true,
+                secondsSinceUpdate = 0.5, regionCrossingSeconds = 1.5,
+            ))
+        // T16 — omega wheel, translation stopped: disabling
+        // VelocityInterpolate stops it (spec §2) — and the toggle help
+        // line says so verbatim.
+        check("u68 T16: the toggle help line is verbatim — \"Turning this off also stops llTargetOmega wheels and spinners.\"",
+            MOTION_TOGGLE_HELP_LINE == "Turning this off also stops llTargetOmega wheels and spinners.")
+        check("u68 T16: omega keeps rotating after translation phase-out — 0.5 rad/s x 3.0 s is still 1.5 rad",
+            omegaRotationRadians(0.5, 3.0) == 1.5)
+        // T17 — selected object: never extrapolated, at any t.
+        check("u68 T17: a selected object is never extrapolated, even at t = 0.1 s",
+            !mayExtrapolateObject(
+                selected = true, isStatic = false, circuitAlive = true,
+                secondsSinceUpdate = 0.1, regionCrossingSeconds = 0.0,
+            ))
+        // T18 — static object: never extrapolated.
+        check("u68 T18: a static object is never extrapolated, even at t = 0.1 s",
+            !mayExtrapolateObject(
+                selected = false, isStatic = true, circuitAlive = true,
+                secondsSinceUpdate = 0.1, regionCrossingSeconds = 0.0,
+            ))
+        // T19 — dead circuit: extrapolation stops dead at once.
+        check("u68 T19: a dead or blocked circuit stops extrapolation dead at once",
+            !mayExtrapolateObject(
+                selected = false, isStatic = false, circuitAlive = false,
+                secondsSinceUpdate = 0.1, regionCrossingSeconds = 0.0,
+            ))
+        // T20 — own avatar: the agent position moves only on the sim
+        // echo; no client prediction, ever (D-U68-8). Attachments get
+        // angular velocity only.
+        check("u68 T20: own-avatar agent position is never client-predicted — mayPredictOwnAgentPosition() is false, unconditionally",
+            !mayPredictOwnAgentPosition())
+        check("u68 T20: attachments get angular velocity only — translation is never allowed for an attachment",
+            !translationAllowedForAttachment(true) && translationAllowedForAttachment(false))
+        // M2 ship shape (spec §4, D-U68-4/D-U68-5): the honest line is
+        // verbatim, one capabilities key, false in M2; the settings
+        // JSON carries the shipped defaults; the frame contract takes
+        // no now argument and the bridge has no live tick.
+        check("u68 M2: the honest line is verbatim — \"Motion smoothing arrives with the 3D view (M3).\"",
+            MOTION_HONEST_LINE == "Motion smoothing arrives with the 3D view (M3).")
+        check("u68 M2: one capabilities key motion_interpolation, false in M2",
+            MOTION_CAPABILITIES_KEY == "motion_interpolation" &&
+                motionCapabilitiesJson(false) == "{ \"motion_interpolation\": false }" &&
+                motionCapabilitiesJson(true) == "{ \"motion_interpolation\": true }")
+        check("u68 M2: the settings JSON carries the shipped defaults under the spec §8 snake_case keys",
+            motionSettingsJson() ==
+                "{ \"velocity_interpolate\": true, \"ping_interpolate\": false, " +
+                "\"interpolation_time\": 3.0, \"phase_out\": 1.0, \"region_crossing_time\": 1.0 }")
+        check("u68 M2: the frame contract is one lp_motion_tick() per rendered frame with no now argument — and the bridge has no live tick",
+            MotionFrameContract.TICK_NAME == "lp_motion_tick" &&
+                !MotionFrameContract.hasLiveTick() &&
+                MotionFrameContract.contractLine().contains("no now argument"))
+        // Z-clamp primitives (spec §3; height source unpinned G-U68-10/O-U68-7 — heights are caller inputs).
+        check("u68: Z-clamp primitives hold a position at the supplied floor and ceiling",
+            clampZToFloor(20.0, 25.0) == 25.0 && clampZToFloor(30.0, 25.0) == 30.0 &&
+                clampZToCeiling(5000.0, 4096.0) == 4096.0 && clampZToCeiling(100.0, 4096.0) == 100.0)
+
+        // ---- U-69: smooth asset streaming, priority + LOD — STREAMING/PRIORITY half only (bridge-app piece; no network) ----
+        // Scripted vectors only (spec §10 T1–T20). No live streaming leg
+        // is claimed: the base has no priority surface yet (0
+        // updatePriority / virtualSize / BOOST_ hits in commonMain at
+        // base 3062b74; TextureFetcher + SculptFetcher unwired,
+        // K-U69-1), and the §8 C-ABI names are proposals only — the
+        // functions below are the pure model the base claim consumes.
+        // Goldens recomputed this cycle via system python3 and matched
+        // exactly. The LOD half is NOT re-checked here — T15 calls the
+        // landed MeshLod resolver (cycles 13/14) as a cross-check only.
+        val u69texId = "00000000-0000-4000-8000-000000000001"
+        val u69meshId = "00000000-0000-4000-8000-000000000002"
+        // T1 — virtual-size ordering: B completes first; queue order
+        // beats arrival order and beats asset size.
+        check("u69 T1: virtual size is on-screen pixel area — 1024 drawn at 256 is 65,536 px, 512 drawn at 512 is 262,144 px",
+            virtualSize(256, 256) == 65_536L && virtualSize(512, 512) == 262_144L)
+        check("u69 T1: queue order beats arrival order — the 262,144 px texture outranks the 65,536 px one whatever arrived first",
+            compareStreamingPriority(65_536L, StreamingBoost.WORLD, 262_144L, StreamingBoost.WORLD) == -1 &&
+                compareStreamingPriority(262_144L, StreamingBoost.WORLD, 65_536L, StreamingBoost.WORLD) == 1)
+        // T2 — distance scaling: twice the distance quarters the area.
+        check("u69 T2: distance doubles — projected area quarters (1/d²); no separate distance priority exists",
+            virtualSizeAtDistance(262_144L, 2.0) == 65_536L &&
+                virtualSizeAtDistance(262_144L, 1.0) == 262_144L)
+        // T3 — boost ordering: boost breaks ties, never overrides size.
+        check("u69 T3: equal virtual size — ON_DEMAND > AVATAR > UI > WORLD; a world texture at 262,144 px still outranks an avatar texture at 65,536 px",
+            compareStreamingPriority(65_536L, StreamingBoost.AVATAR, 65_536L, StreamingBoost.WORLD) == 1 &&
+                compareStreamingPriority(65_536L, StreamingBoost.ON_DEMAND, 65_536L, StreamingBoost.AVATAR) == 1 &&
+                compareStreamingPriority(65_536L, StreamingBoost.UI, 65_536L, StreamingBoost.WORLD) == 1 &&
+                compareStreamingPriority(65_536L, StreamingBoost.AVATAR, 262_144L, StreamingBoost.WORLD) == -1 &&
+                compareStreamingPriority(65_536L, StreamingBoost.AVATAR, 65_536L, StreamingBoost.AVATAR) == 0)
+        // T4 — discard levels are halving counts, never pixel counts.
+        check("u69 T4: discard levels — 1024→512 is 1, →256 is 2, →128 is 3; 2048→512 is 2; 512→512 is 0",
+            discardLevel(1024, 512) == 1 && discardLevel(1024, 256) == 2 && discardLevel(1024, 128) == 3 &&
+                discardLevel(2048, 512) == 2 && discardLevel(512, 512) == 0)
+        // T5 — frame budget: 8 ms at 2 ms/request serves 4 per frame; a 200-texture burst needs ≥ 50 frames.
+        check("u69 T5: frame budget — 8 ms at 2 ms/request serves 4 per pump; a 200-texture burst needs 50 frames to drain",
+            frameBudgetRequests(8.0, 2.0) == 4 && framesToDrain(200, 4) == 50 &&
+                frameBudgetRequests(0.0, 2.0) == 0 && framesToDrain(200, 0) == Int.MAX_VALUE)
+        // T6 — on-demand cap: 1 of the texture gate's 2 slots; the scene queue always keeps ≥ 1 slot.
+        check("u69 T6: on-demand cap is gate minus one — gate 2 gives cap 1, the scene queue always keeps a slot",
+            onDemandCap(TEXTURE_GATE_SLOTS) == ON_DEMAND_CAP && onDemandCap(2) == 1 && onDemandCap(1) == 0)
+        // T7 — mesh LOD bytes: header + lowest LOD only, 4,352 B of a 512 KiB asset = 0.83%.
+        check("u69 T7: mesh LOD fetch — header 256 B + lowest LOD 4 KiB is 4,352 B of a 512 KiB asset, 0.83%",
+            meshLodFetchBytes(256, 4096) == 4_352L && meshLodFetchPercent(4_352L, 512L * 1024L) == 0.83)
+        // T8 — reprioritization: B overtakes A as the camera turns; A is demoted, not lost.
+        check("u69 T8: reprioritization — A at 100,000 outranks B at 90,000; A fallen to 1,000 loses to B risen to 90,000",
+            compareStreamingPriority(100_000L, StreamingBoost.WORLD, 90_000L, StreamingBoost.WORLD) == 1 &&
+                compareStreamingPriority(1_000L, StreamingBoost.WORLD, 90_000L, StreamingBoost.WORLD) == -1)
+        // T9 — demotion is delay: no priority fall ever drops a request.
+        check("u69 T9: demotion is delay — a demoted request is never cancelled for falling in priority",
+            !isStreamingCancellationAllowed(StreamingCancelReason.DEMOTION))
+        // T10 — U-60 gate: fetching off shows the gate line, and on-demand returns the gate outcome.
+        check("u69 T10: U-60 gate — the card shows the gate line, not zeros pretending to be a quiet queue",
+            StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, true, true).gateLine() == STREAMING_GATE_LINE &&
+                StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).gateLine() == null)
+        check("u69 T10: U-60 gate — an on-demand call with noAssetFetch on returns the gate outcome",
+            onDemandOutcome(u69texId, StreamingAssetKind.TEXTURE, emptySet(), ON_DEMAND_CAP, true, false) ==
+                OnDemandOutcome.GATE_OFF)
+        // T11 — off-screen: virtual size 0 is lowest priority, never dropped while the object is in the region.
+        check("u69 T11: off-screen — virtual size 0 is lowest priority, and off-screen is never a cancellation",
+            virtualSize(0, 0) == 0L &&
+                compareStreamingPriority(0L, StreamingBoost.WORLD, 1_000L, StreamingBoost.WORLD) == -1 &&
+                !isStreamingCancellationAllowed(StreamingCancelReason.OFF_SCREEN))
+        // T12/T13 — cache-first + failure remembered: the pending count excludes cached and failed ids.
+        check("u69 T12/T13: cache-first and failure remembered — pending excludes cached and failed ids",
+            visiblePending(setOf("a", "b", "c"), setOf("b"), setOf("c")) == setOf("a") &&
+                visiblePending(setOf("a", "b"), emptySet(), emptySet()) == setOf("a", "b"))
+        // T14 — release after upload: release drops decoded pixels; a later request re-fetches.
+        check("u69 T14: release after upload — the released id leaves the cache and is fetched again only if requested again",
+            afterRelease(setOf("a", "b"), "a") == setOf("b") && afterRelease(setOf("a"), "a").isEmpty())
+        // T15 — mesh upgrade on approach, resolver cross-check: the
+        // d=29/d=28 flip pair matches lod-ui-spec §11 T5 exactly.
+        check("u69 T15: resolver cross-check — radius 1, factor 1: d=100 → 0, d=29 → 0, d=28 → 1, d=12 → 2, d=4 → 3",
+            MeshLod.selectDetail(100f, 1f) == 0 && MeshLod.selectDetail(29f, 1f) == 0 &&
+                MeshLod.selectDetail(28f, 1f) == 1 && MeshLod.selectDetail(12f, 1f) == 2 &&
+                MeshLod.selectDetail(4f, 1f) == 3)
+        // T16 — region-leave is the only cancellation the design allows.
+        check("u69 T16: region-leave is the only cancel — demotion, off-screen and user cancel are all refused",
+            isStreamingCancellationAllowed(StreamingCancelReason.REGION_LEAVE) &&
+                !isStreamingCancellationAllowed(StreamingCancelReason.DEMOTION) &&
+                !isStreamingCancellationAllowed(StreamingCancelReason.OFF_SCREEN) &&
+                !isStreamingCancellationAllowed(StreamingCancelReason.USER))
+        // T17 — staleness: a snapshot older than 10 s shows "—" on every row with the card-level line.
+        check("u69 T17: staleness — 10 s is fresh, past 10 s is stale, with the card-level stale line",
+            !isStreamingSnapshotStale(10.0) && isStreamingSnapshotStale(10.5) &&
+                streamingStaleLine(12) == "streaming data stale — last update 12s ago")
+        // T18 — burst size: 200 textures × avg 256 KiB = 50.0 MiB (illustrative — the arithmetic that makes the queue necessary).
+        check("u69 T18: burst size — 200 textures at 256 KiB average is 52,428,800 bytes, 50.0 MiB",
+            burstBytes(200, 256L * 1024L) == 52_428_800L &&
+                burstBytes(200, 256L * 1024L).toDouble() / (1024.0 * 1024.0) == 50.0)
+        // T19 — requested vs decoded discard, separately: decoded coarser than requested is mid-refinement, not broken.
+        check("u69 T19: requested vs decoded discard — decoded coarser than requested is mid-refinement, equal is arrived, missing is unknown",
+            refinementState(StreamingTopWaiting(u69texId, StreamingAssetKind.TEXTURE, 65_536L, 2, 3)) ==
+                RefinementState.MID_REFINEMENT &&
+                refinementState(StreamingTopWaiting(u69texId, StreamingAssetKind.TEXTURE, 65_536L, 2, 2)) ==
+                RefinementState.ARRIVED &&
+                refinementState(StreamingTopWaiting(u69texId, StreamingAssetKind.TEXTURE, 65_536L, null, null)) ==
+                RefinementState.UNKNOWN &&
+                refinementState(null) == RefinementState.UNKNOWN)
+        // T20 — pill count: 12 + 5 + 3 + 0 = 20.
+        check("u69 T20: pill count — 12 textures + 5 meshes + 3 materials + 0 sculpts reads \"STREAMING 20 pending\"",
+            StreamingSnapshot(12, 5, 3, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).pendingTotal() == 20 &&
+                StreamingSnapshot(12, 5, 3, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).pillText() ==
+                "STREAMING 20 pending" &&
+                StreamingSnapshot(12, 5, 3, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).isPillVisible(true) &&
+                !StreamingSnapshot(12, 5, 3, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).isPillVisible(false) &&
+                StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).pillText() == null)
+        // Snapshot honesty (§3.2): "—" before the first real arrival, never a zero that means "measured zero".
+        check("u69 honesty: before the first arrival every row is \"—\"; after arrival a zero is a real zero",
+            StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, false).displayCount(0) == "—" &&
+                StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, false).displayBytes() == "—" &&
+                StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).displayCount(0) == "0" &&
+                StreamingSnapshot(5, 0, 0, 0, 1234L, null, null, 0, 0, ON_DEMAND_CAP, false, true).displayCount(5) == "5" &&
+                StreamingSnapshot(5, 0, 0, 0, 1234L, null, null, 0, 0, ON_DEMAND_CAP, false, true).displayBytes() == "1234")
+        check("u69 honesty: budget is \"—\" until the pump lands; top-waiting is \"—\" when the queue is empty, else short id · kind · size",
+            StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).displayBudgetMs() == "—" &&
+                StreamingSnapshot(0, 0, 0, 0, 0L, null, 8, 0, 0, ON_DEMAND_CAP, false, true).displayBudgetMs() == "8" &&
+                StreamingSnapshot(0, 0, 0, 0, 0L, null, null, 0, 0, ON_DEMAND_CAP, false, true).displayTopWaiting() == "—" &&
+                StreamingSnapshot(1, 0, 0, 0, 0L, StreamingTopWaiting(u69texId, StreamingAssetKind.TEXTURE, 65_536L, null, null), null, 0, 0, ON_DEMAND_CAP, false, true).displayTopWaiting() == "00000000… · texture · 65536 px")
+        // Verbatim lines (spec §3.1/§4/§9 — byte-identical, no paraphrase, no softening).
+        check("u69 verbatim: the on-demand honest-limit sentence is verbatim",
+            STREAMING_ON_DEMAND_HONEST_LIMIT == "On-demand fetch jumps the queue; it cannot make the grid serve faster.")
+        check("u69 verbatim: the budget row's honest line is verbatim",
+            STREAMING_BUDGET_NOT_CONNECTED_LINE == "Frame-budget pump arrives with the priority queue (U-69 base claim)")
+        check("u69 verbatim: the NETWORK pointer sentence is verbatim",
+            STREAMING_NETWORK_POINTER_LINE == "Maximum Bandwidth stays DISABLED — the streaming card on Diagnostics · 5020 shows the queue until the bandwidth-adaptation claim lands.")
+        check("u69 verbatim: the Cache pointer sentence is verbatim",
+            STREAMING_CACHE_POINTER_LINE == "Streaming priority for these rows is the U-69 surface; the rows themselves stay NOT CONNECTED until their fetchers are wired.")
+        // Capabilities (§8.1): all eight keys false in M2 — the milestone-true rule, never true when only specced.
+        check("u69 M2: all eight streaming capabilities are false — the settings key is \"streaming\"",
+            StreamingCapabilities.m2().allFalse() && STREAMING_CAPABILITIES_KEY == "streaming" &&
+                streamingCapabilitiesJson(StreamingCapabilities.m2()) ==
+                "{ \"priority_queue\": false, \"live_reprioritization\": false, \"on_demand\": false, " +
+                "\"discard_refinement\": false, \"frame_budget_pump\": false, \"persistent_cache\": false, " +
+                "\"bandwidth_adaptation\": false, \"mesh_lod_fetch\": false }")
+        // On-demand contract (§4/§8.3): one-shot, idempotent, textures only, M2 contract-only, cap-bound.
+        check("u69 on-demand: malformed id, gate, M2, non-texture, in-flight, cap-full and clean cases each return their own outcome",
+            onDemandOutcome("not-a-uuid", StreamingAssetKind.TEXTURE, emptySet(), ON_DEMAND_CAP, false, false) ==
+                OnDemandOutcome.INVALID_ID &&
+                onDemandOutcome(u69texId, StreamingAssetKind.TEXTURE, emptySet(), ON_DEMAND_CAP, false, true) ==
+                OnDemandOutcome.UNSUPPORTED_M2 &&
+                onDemandOutcome(u69meshId, StreamingAssetKind.MESH, emptySet(), ON_DEMAND_CAP, false, false) ==
+                OnDemandOutcome.UNSUPPORTED_NON_TEXTURE &&
+                onDemandOutcome(u69texId, StreamingAssetKind.TEXTURE, setOf(u69texId), ON_DEMAND_CAP, false, false) ==
+                OnDemandOutcome.ALREADY_IN_FLIGHT &&
+                onDemandOutcome(u69texId, StreamingAssetKind.TEXTURE, setOf(u69meshId), ON_DEMAND_CAP, false, false) ==
+                OnDemandOutcome.BUSY_CAP_FULL &&
+                onDemandOutcome(u69texId, StreamingAssetKind.TEXTURE, emptySet(), ON_DEMAND_CAP, false, false) ==
+                OnDemandOutcome.QUEUED)
+        // Frame contract (§5.1/§7): one lp_streaming_tick() per rendered frame, no now argument — the bridge has no live tick.
+        check("u69 M2: the frame contract is one lp_streaming_tick() per rendered frame with no now argument — and the bridge has no live tick",
+            StreamingFrameContract.TICK_NAME == "lp_streaming_tick" &&
+                !StreamingFrameContract.hasLiveTick() &&
+                StreamingFrameContract.contractLine().contains("no now argument"))
+
+            // hs_err_pid18096.log (Nov 30, 2026): freeing a JAWT surface
+            // that was never created segfaults natively — the dispose
+            // gate is the decision table that prevents it.
+            check(
+                "teardown: a never-created GL surface is never freed",
+                !shouldFreeGlSurface(surfaceCreated = false, displayable = false) &&
+                    !shouldFreeGlSurface(surfaceCreated = false, displayable = true),
+            )
+            check(
+                "teardown: a created surface is freed only while displayable",
+                shouldFreeGlSurface(surfaceCreated = true, displayable = true) &&
+                    !shouldFreeGlSurface(surfaceCreated = true, displayable = false),
+            )
+
+            check(
+                "startup log line carries the version",
+                startupLogLine().startsWith("Linkpoint PC starting") &&
+                    startupLogLine().contains(LINKPOINT_PC_VERSION),
+            )
+        }
+
+        // ---- U-63: i18n — English / French / Japanese UI (bridge-app piece; no network) ----
+        // Scripted vectors only, against the landed core surface
+        // (linkpoint-base b72d1104). No live leg is claimed: the
+        // UpdateAgentLanguage POST is pinned as a body shape only —
+        // OpenSim 0.9.3.0 does not offer the cap, and the WinUI .resw
+        // files are verified by winui/generate_resw.py --check-only,
+        // not by this selftest (they are repo files, not jar content).
+        // The resolve-ladder vectors mirror the core's
+        // LanguageResolverTest; the preference vectors mirror the
+        // core's LanguagePreferenceTest — the bridge asserts the same
+        // behaviour through the shell's own store + picker model.
+        check("u63: the core inventory holds 346 keys and all three catalogues are complete",
+            StringKeys.COUNT == 346 && StringsTable.coverage("en") == 346 &&
+                StringsTable.coverage("fr") == 346 && StringsTable.coverage("ja") == 346 &&
+                StringsTable.missing("fr").isEmpty() && StringsTable.missing("ja").isEmpty())
+        check("u63: en text is word-for-word the old literals for the sampled keys",
+            StringsTable.text(StringKeys.COMMON_ACCEPT, "en") == "Accept" &&
+                StringsTable.text(StringKeys.CHAT_SEND_MESSAGE, "en") == "Send message")
+        check("u63: a missing key falls back to the key itself, never to blank",
+            StringsTable.text("no.such.key", "fr") == "no.such.key" &&
+                StringsTable.text("no.such.key", "ja") == "no.such.key")
+        check("u63: variables substitute in every language (fr/ja keep the {name} placeholder)",
+            StringsTable.text(StringKeys.CAMERA_PRESET_NOT_FOUND, "en", mapOf("name" to "Rear View")) ==
+                "No camera preset named \"Rear View\"" &&
+                StringsTable.text(StringKeys.CAMERA_PRESET_NOT_FOUND, "fr", mapOf("name" to "Rear View"))
+                    .contains("Rear View") &&
+                StringsTable.text(StringKeys.CAMERA_PRESET_NOT_FOUND, "ja", mapOf("name" to "Rear View"))
+                    .contains("Rear View"))
+
+        // Resolve ladder (core LanguageResolverTest vectors, via the bridge's own call path).
+        check("u63: default follows the system language — fr-FR resolves fr, ja-JP resolves ja, en-US resolves en",
+            LanguageResolver.resolve("default", "fr-FR") == "fr" &&
+                LanguageResolver.resolve("default", "ja-JP") == "ja" &&
+                LanguageResolver.resolve("default", "en-US") == "en")
+        check("u63: an unshipped system language falls back to English",
+            LanguageResolver.resolve("default", "de-DE") == "en")
+        check("u63: the saved choice wins over the system language",
+            LanguageResolver.resolve("fr", "ja-JP") == "fr" &&
+                LanguageResolver.resolve("ja", "fr-FR") == "ja" &&
+                LanguageResolver.resolve("en", "fr-FR") == "en")
+        check("u63: regional mappings never swap scripts — zh-CN reads zh-Hans, zh-TW reads zh-Hant",
+            LanguageResolver.mapRegional("zh-CN") == "zh-Hans" &&
+                LanguageResolver.mapRegional("zh-TW") == "zh-Hant" &&
+                LanguageResolver.mapRegional("zh-HK") == "zh-Hant")
+        check("u63: pt-PT reads pt-BR when its own catalogue is missing; no/nn read nb",
+            LanguageResolver.resolve("pt-PT", "pt-PT", listOf("en", "fr", "ja", "pt-BR")) == "pt-BR" &&
+                LanguageResolver.mapRegional("no") == "nb" &&
+                LanguageResolver.mapRegional("nn") == "nb")
+        check("u63: en-AU tries en-GB before en; en-CA selects en",
+            LanguageResolver.resolve("default", "en-AU", listOf("en", "en-GB", "fr", "ja")) == "en-GB" &&
+                LanguageResolver.resolve("default", "en-CA", listOf("en", "en-GB", "fr", "ja")) == "en")
+        check("u63: the grid code is the first subtag — zh-Hans and zh-Hant both grid as zh, pt-BR as pt",
+            LanguageResolver.gridCode("zh-Hans") == "zh" &&
+                LanguageResolver.gridCode("zh-Hant") == "zh" &&
+                LanguageResolver.gridCode("pt-BR") == "pt" &&
+                LanguageResolver.gridCode("fr") == "fr")
+        check("u63: native names follow Aurora's convention — Français, 日本語, English (US)",
+            LanguageResolver.nativeName("fr") == "Français" &&
+                LanguageResolver.nativeName("ja") == "日本語" &&
+                LanguageResolver.nativeName("en") == "English (US)")
+
+        // Preference round-trip through the core format (serialize/parse).
+        val u63pref = LanguagePreference(language = "ja", languageIsPublic = false)
+        check("u63: the preference serializes in the v1 format and parses back identically",
+            u63pref.serialize().startsWith("# linkpoint-language-preference v1") &&
+                LanguagePreference.parse(u63pref.serialize()) == u63pref)
+        check("u63: a corrupt file fails safe to the defaults — system language, public, no purge",
+            LanguagePreference.parse("language=\nlanguage_is_public=maybe\npurge_cache_on_next_startup=maybe\n") ==
+                LanguagePreference.DEFAULT)
+        check("u63: an unknown language code is kept verbatim by the parse and resolves to English",
+            LanguagePreference.parse("language=de\n").language == "de" &&
+                LanguageResolver.resolve("de", "fr-FR") == "en")
+        check("u63: the purge flag is set only when the resolved language changes",
+            languageChangeNeedsPurge("fr", "ja") &&
+                !languageChangeNeedsPurge("fr", "fr") &&
+                languageChangeNeedsPurge("en", "fr"))
+
+        // Cap POST shape (the body the core's updateAgentLanguage() builds — pinned here, never POSTed here).
+        check("u63: the agent-language POST body is {language, language_is_public} with the grid code",
+            agentLanguagePostBody("fr", true) == mapOf("language" to "fr", "language_is_public" to true) &&
+                agentLanguagePostBody("zh-Hans", false) == mapOf("language" to "zh", "language_is_public" to false) &&
+                agentLanguagePostBody("ja", true)["language"] == "ja")
+        check("u63: the POST body keys are exactly the two the core sends — no extra keys",
+            agentLanguagePostBody("en", true).keys == setOf("language", "language_is_public"))
+
+        // Picker model: rows, labels, code mapping.
+        val u63options = languagePickerOptions("fr-FR")
+        check("u63: the picker has four rows — System default first, then en/fr/ja",
+            u63options.size == 4 && u63options[0].code == "default" &&
+                u63options.map { it.code } == listOf("default", "en", "fr", "ja"))
+        check("u63: the System default row names the resolved system language",
+            u63options[0].label == "System default (Français)")
+        check("u63: the catalogue rows carry Aurora's native names",
+            u63options[1].label == "English (US)" && u63options[2].label == "Français" &&
+                u63options[3].label == "日本語")
+        check("u63: a label maps back to its stored code, never the label itself",
+            languageCodeForPickerLabel(u63options, "日本語") == "ja" &&
+                languageCodeForPickerLabel(u63options, "Français") == "fr" &&
+                languageCodeForPickerLabel(u63options, "System default (Français)") == "default" &&
+                languageCodeForPickerLabel(u63options, "not a row") == "default")
+        check("u63: the picker index follows the stored code; an unknown code falls back to System default",
+            pickerIndexForPreference(u63options, LanguagePreference(language = "ja")) == 3 &&
+                pickerIndexForPreference(u63options, LanguagePreference(language = "default")) == 0 &&
+                pickerIndexForPreference(u63options, LanguagePreference(language = "de")) == 0)
+
+        // Per-account store round-trip through a scratch dir (removed afterwards).
+        val u63storeDir = java.nio.file.Files.createTempDirectory("linkpoint-u63-selftest").toFile()
+        try {
+            check("u63: fresh install — no file, defaults, and the load creates no file",
+                LanguagePreferenceStore.loadPreference("agni", "Test Resident", u63storeDir) ==
+                    LanguagePreference.DEFAULT &&
+                    !LanguagePreferenceStore.settingsFile("agni", "Test Resident", u63storeDir).exists())
+            LanguagePreferenceStore.savePreference(
+                LanguagePreference(language = "ja", languageIsPublic = false),
+                "agni", "Test Resident", u63storeDir,
+            )
+            check("u63: the saved preference round-trips through the per-account file",
+                LanguagePreferenceStore.loadPreference("agni", "Test Resident", u63storeDir) ==
+                    LanguagePreference(language = "ja", languageIsPublic = false))
+            check("u63: the stored file carries the v1 header and the core's keys",
+                LanguagePreferenceStore.settingsFile("agni", "Test Resident", u63storeDir).readText().contains(
+                    "# linkpoint-language-preference v1",
+                ) && LanguagePreferenceStore.settingsFile("agni", "Test Resident", u63storeDir).readText().contains(
+                    "language=ja",
+                ) && LanguagePreferenceStore.settingsFile("agni", "Test Resident", u63storeDir).readText().contains(
+                    "language_is_public=false",
+                ))
+            check("u63: the account slug folds the name to lowercase with dashes",
+                languagePreferenceSlug("agni", "Test Resident") == "agni-test-resident")
+            check("u63: two accounts get two different files",
+                LanguagePreferenceStore.settingsFile("agni", "Test Resident", u63storeDir).name !=
+                    LanguagePreferenceStore.settingsFile("agni", "Other Resident", u63storeDir).name)
+            LanguagePreferenceStore.savePreference(
+                LanguagePreference(language = "fr", languageIsPublic = true, purgeCacheOnNextStartup = true),
+                "agni", "Test Resident", u63storeDir,
+            )
+            check("u63: the purge flag survives the store round-trip (the shell clears it only after purging)",
+                LanguagePreferenceStore.loadPreference("agni", "Test Resident", u63storeDir)
+                    .purgeCacheOnNextStartup)
+        } finally {
+            u63storeDir.deleteRecursively()
+        }
+
+        // .resw catalogue position (constants only — the files are verified by generate_resw.py --check-only).
+        check("u63: the .resw catalogue position is winui/Strings/<lang>/Resources.resw, generated never hand-edited",
+            RESW_DIR == "winui/Strings" && RESW_FILE_NAME == "Resources.resw" &&
+                RESW_GENERATOR == "winui/generate_resw.py")
+        check("u63: the language settings line reflects live desktop + WinUI localization (no English-only disclaimer)",
+            LANGUAGE_HONEST_LINE ==
+                "Sets the interface language for this desktop app, the core, and the WinUI shell. " +
+                "Visible labels update immediately when you click Apply." &&
+                !LANGUAGE_HONEST_LINE.contains("stays in English"))
+
+    }
+
+    private fun runI18nAndU63Checks() {
+        // Unified localization catalog + PcStrings resolver + Swing coverage guardrail.
+        val savedLang = PcStrings.currentLanguage
+        try {
+            // Bundle parity: 759 shell entries (738 strings + 16 plural variants + 5 Windows-shell) per locale.
+            check("i18n: PcShellStringsBundle has 759 entries for en, fr, and ja",
+                PcShellStringsBundle.ENTRY_COUNT == 759 &&
+                    PcShellStringsBundle.EN.size == 759 &&
+                    PcShellStringsBundle.FR.size == 759 &&
+                    PcShellStringsBundle.JA.size == 759 &&
+                    PcShellStringsBundle.EN.keys == PcShellStringsBundle.FR.keys &&
+                    PcShellStringsBundle.EN.keys == PcShellStringsBundle.JA.keys)
+
+            // U-63 dotted base key resolution + {name} named placeholder substitution.
+            check("i18n: PcStrings.base resolves U-63 dotted keys in en/fr/ja with {name} substitution",
+                PcStrings.base("friends.is_online", mapOf("name" to "Ada"), language = "en") == "Ada is online." &&
+                    PcStrings.base("friends.is_online", mapOf("name" to "Ada"), language = "fr") == "Ada est en ligne." &&
+                    PcStrings.base("friends.is_online", mapOf("name" to "Ada"), language = "ja").contains("Ada"))
+
+            // App-shell snake_case key resolution + {0} positional placeholder substitution.
+            check("i18n: PcStrings.shell resolves app-shell keys in en/fr/ja with {0} substitution",
+                PcStrings.shell("chat_message_hint", "Ada", language = "en") == "Message Ada" &&
+                    PcStrings.shell("chat_message_hint", "Ada", language = "fr") == "Message à Ada" &&
+                    PcStrings.shell("chat_message_hint", "Ada", language = "ja") == "Ada にメッセージ")
+
+            // Plurals: CLDR rules for en (1 vs 2), fr (0/1 vs 2), ja (always other).
+            check("i18n: PcStrings.plural applies CLDR rules across en/fr/ja",
+                PcStrings.plural("world_gesture_step_count", 1, language = "en") == "1 step" &&
+                    PcStrings.plural("world_gesture_step_count", 3, language = "en") == "3 steps" &&
+                    PcStrings.plural("world_gesture_step_count", 0, language = "fr") == "0 étape" &&
+                    PcStrings.plural("world_gesture_step_count", 2, language = "fr") == "2 étapes" &&
+                    PcStrings.plural("world_gesture_step_count", 1, language = "ja") == "1 ステップ")
+
+            // English fallback for unsupported locale and missing key.
+            check("i18n: PcStrings falls back per-key to English for unknown locales and missing keys",
+                PcStrings.shell("tab_chat", language = "de") == "Chat" &&
+                    PcStrings.shell("nonexistent_test_key", language = "fr", fallbackEn = "Fallback Label") == "Fallback Label" &&
+                    PcStrings.desktop("Untranslated Desktop Control", language = "ja") == "Untranslated Desktop Control")
+
+            // Live language switch + listener notification.
+            var listenerSaw: String? = null
+            val listener: (String) -> Unit = { listenerSaw = it }
+            PcStrings.addLanguageListener(listener)
+            try {
+                PcStrings.setLanguage("en", systemLang = "en-US")
+                val switched = PcStrings.setLanguage("fr-CA", systemLang = "en-US")
+                check("i18n: PcStrings.setLanguage resolves locale and notifies listeners",
+                    switched == "fr" && PcStrings.currentLanguage == "fr" && listenerSaw == "fr" &&
+                        PcStrings.desktop("Apply language settings") == "Appliquer les paramètres de langue")
+                PcStrings.setLanguage("ja-JP", systemLang = "en-US")
+                check("i18n: PcStrings switches live to ja",
+                    PcStrings.currentLanguage == "ja" &&
+                        PcStrings.desktop("Apply language settings") == "言語設定を適用")
+            } finally {
+                PcStrings.removeLanguageListener(listener)
+            }
+
+            // Swing localization coverage scanner (>= 95% threshold when source tree is present).
+            val exemptTokens = setOf(
+                "L$", "FPS", "HUD", "GLES", "PBR", "UUID", "SLURL", "MCP", "AO", "RLVa",
+                "EEP", "BOM", "LSL", "LOD", "VRAM", "RGB", "XYZ", "X", "Y", "Z", "W",
+                "2D", "3D", "360°", "UI", "IM", "ID", "IP", "URL", "HTTP", "HTTPS",
+                "UDP", "TCP", "DNS", "API", "JSON", "GLSL", "GLB", "DAE", "PNG", "JPEG",
+                "J2K", "WAV", "OGG", "BVH", "ANIM", "COLLADA", "glTF", "MFA", "TOTP",
+                "1x", "2x", "4x", "MS", "KB", "MB", "GB", "Hz", "dB", "m", "km", "s",
+                "A", "B", "C", "D", "L1", "L2", "R1", "R2", "LB", "RB", "LT", "RT",
+                "D-Pad", "L3", "R3", "Start", "Select", "Linkpoint", "OpenGL", "WebRTC",
+                "SL", "OK", "UTC", "FOV", "DOF", "HDR", "HSV",
+            )
+            val exemptUnits = setOf("m", "s", "ms", "px", "dp", "KB", "MB", "GB", "FPS", "Hz", "dB", "x", "X", "Y", "Z", "L", "deg")
+            val interpRe = Regex("""\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*""")
+            val wordRe = Regex("[A-Za-z]+")
+            fun isNonExempt(raw: String): Boolean {
+                val hasInterp = interpRe.containsMatchIn(raw)
+                val trimmed = interpRe.replace(raw, " ").trim()
+                if (trimmed.isEmpty() || trimmed in exemptTokens) return false
+                val words = wordRe.findAll(trimmed).map { it.value }.toList()
+                if (words.isEmpty()) return false
+                if (hasInterp && words.all { it in exemptUnits }) return false
+                return true
+            }
+            check("i18n: coverage exemptions keep L$, FPS, HUD, UUID, RLVa exempt",
+                !isNonExempt("L$") && !isNonExempt("FPS") && !isNonExempt("HUD") &&
+                    !isNonExempt("UUID") && !isNonExempt("RLVa") && isNonExempt("Log in"))
+
+            val candidates = listOf(
+                java.io.File("app/src/main/kotlin/app/linkpoint/pc"),
+                java.io.File("linkpoint-pc/app/src/main/kotlin/app/linkpoint/pc"),
+            )
+            val srcDir = candidates.firstOrNull { it.isDirectory }
+            if (srcDir != null) {
+                val locRe = Regex("""\b(?:PcStrings\.(?:base|shell|plural|desktop|desktopFmt|resolve)|StringsTable\.text)\s*\(""")
+                val litRe = Regex("""(?:\b(?:JLabel|JButton|JCheckBox|JRadioButton|JToggleButton|JMenu|JMenuItem|JCheckBoxMenuItem|JRadioButtonMenuItem|TitledBorder|createTitledBorder|addTab|setTitle|setText|setToolTipText)\s*\(\s*"((?:\\.|[^"\\])*)"|\btoolTipText\s*=\s*"((?:\\.|[^"\\])*)")""")
+                var localized = 0
+                var hardcoded = 0
+                srcDir.walkTopDown().filter { it.isFile && it.extension == "kt" }.forEach { f ->
+                    if (f.name in setOf("SelfTest.kt", "PcStrings.kt", "PcShellStringsBundle.kt", "PcDesktopStrings.kt")) return@forEach
+                    val txt = f.readText()
+                    if (!txt.contains("javax.swing")) return@forEach
+                    val noLineComments = txt.lines().filterNot { it.trimStart().startsWith("//") || it.trimStart().startsWith("*") }.joinToString("\n")
+                    localized += locRe.findAll(noLineComments).count()
+                    litRe.findAll(noLineComments).forEach { m ->
+                        val lit = m.groupValues[1].ifEmpty { m.groupValues[2] }
+                        if (isNonExempt(lit)) hardcoded++
+                    }
+                }
+                val total = localized + hardcoded
+                val ratio = if (total > 0) localized.toDouble() / total.toDouble() else 0.0
+                check("i18n: Swing UI localization coverage is >= 95% (got ${(ratio * 100).toInt()}%, $localized/$total)",
+                    total > 0 && ratio >= 0.95)
+            }
+        } finally {
+            PcStrings.setLanguage(savedLang)
+        }
+        // Mirror cycle 27 (WinUI 3 LANGUAGE section spec): the re-POST
+        // decision, the purge line, and the status grid line (T10–T12).
+        check("u63: a public-only flip needs the shell re-POST (D-U63-C4) — the core alone would not POST",
+            languageApplyNeedsRepost(
+                LanguagePreference(language = "en", languageIsPublic = true),
+                LanguagePreference(language = "en", languageIsPublic = false), "en-US",
+            ) &&
+                languageApplyNeedsRepost(
+                    LanguagePreference(language = "default", languageIsPublic = true),
+                    LanguagePreference(language = "fr", languageIsPublic = false), "fr-FR",
+                ) &&
+                !languageApplyNeedsRepost(
+                    LanguagePreference(language = "en", languageIsPublic = true),
+                    LanguagePreference(language = "fr", languageIsPublic = true), "en-US",
+                ) &&
+                !languageApplyNeedsRepost(
+                    LanguagePreference(language = "en", languageIsPublic = true),
+                    LanguagePreference(language = "en", languageIsPublic = true), "en-US",
+                ))
+        check("u63: the re-POST body carries the resolved language with the flipped public flag (T10)",
+            agentLanguagePostBody("en", false) ==
+                mapOf("language" to "en", "language_is_public" to false))
+        check("u63: the purge line is verbatim and claims no purge — shown only while the flag reads 1 (D-LANG-6)",
+            LANGUAGE_PURGE_LINE == "Names will re-translate on next start.")
+        check("u63: the status grid line is 'told now' in-session, 'told when you connect' pre-login (K-LANG-5)",
+            languageStatusGridLine(true) == "The grid is told now." &&
+                languageStatusGridLine(false) == "The grid is told when you connect.")
+    }
+
+    /** Wave 1 & Wave 2 headless verification: shared linkpoint-base build/commerce/script
+     *  protocol packets, TextureEntry serialization, selection model, DnD codec, ObjectBuyDialog
+     *  affordability logic, BuildStudioLogic, and ScriptEditorLogic (LSL + SLua). */
+    private fun runSharedProtocolAndCreationSuiteChecks() {
+        val agentId = Uuid.fromString("11111111-2222-3333-4444-555555555555")
+        val sessionId = Uuid.fromString("66666666-7777-8888-9999-aaaaaaaaaaaa")
+        val itemId = Uuid.fromString("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+        val folderId = Uuid.fromString("12345678-1234-1234-1234-123456789abc")
+        val objId = Uuid.fromString("fedcba98-7654-3210-fedc-ba9876543210")
+
+        // 1. Shared linkpoint-base UDP encoders & decoders
+        val rezPkt = Messages.rezObject(
+            agentId = agentId,
+            sessionId = sessionId,
+            itemId = itemId,
+            folderId = folderId,
+            rayStart = Vec3(128f, 128f, 30f),
+            rayEnd = Vec3(130f, 128f, 30f),
+            name = "Box",
+        )
+        check("wave1 base: rezObject emits RezObject (Low 293)", rezPkt.body.isNotEmpty())
+
+        val buyPkt = Messages.objectBuy(
+            agentId = agentId,
+            sessionId = sessionId,
+            groupId = Uuid.ZERO,
+            categoryId = folderId,
+            localId = 42L,
+            saleType = 2,
+            salePrice = 150,
+        )
+        check("wave1 base: objectBuy emits ObjectBuy (Low 102)", buyPkt.body.isNotEmpty())
+
+        val dupPkt = Messages.objectDuplicate(agentId, sessionId, listOf(42L, 43L), Vec3(0.5f, 0f, 0f))
+        val linkPkt = Messages.objectLink(agentId, sessionId, listOf(42L, 43L))
+        val delinkPkt = Messages.objectDelink(agentId, sessionId, listOf(42L))
+        val shapePkt = Messages.objectShape(
+            agentId,
+            sessionId,
+            42L,
+            app.linkpoint.core.scene.PrimParams(
+                pathCurve = app.linkpoint.core.scene.PrimPreset.CYLINDER.pathCurve,
+                profileCurve = app.linkpoint.core.scene.PrimPreset.CYLINDER.profileCurve,
+            ),
+        )
+        val flagPkt = Messages.objectFlagUpdate(agentId, sessionId, 42L, usePhysics = true, isTemporary = false, isPhantom = true, castShadows = true)
+        val permPkt = Messages.objectPermissions(agentId, sessionId, listOf(42L), app.linkpoint.core.scene.ObjectPermissionsField.FIELD_NEXT_OWNER, set = true, mask = 0x0000A000L)
+        val salePkt = Messages.objectSaleInfo(agentId, sessionId, 42L, saleType = 2, salePrice = 75)
+        val scriptRunPkt = Messages.setScriptRunning(agentId, sessionId, objId, itemId, running = false)
+        val scriptResetPkt = Messages.scriptReset(agentId, sessionId, objId, itemId)
+        check("wave1 base: build/script UDP encoders produce non-empty packets",
+            dupPkt.body.isNotEmpty() && linkPkt.body.isNotEmpty() && delinkPkt.body.isNotEmpty() &&
+                shapePkt.body.isNotEmpty() && flagPkt.body.isNotEmpty() && permPkt.body.isNotEmpty() &&
+                salePkt.body.isNotEmpty() && scriptRunPkt.body.isNotEmpty() && scriptResetPkt.body.isNotEmpty())
+
+        // ScriptRunningReply decoder round-trip (Low 245)
+        val runReplyPayload = app.linkpoint.core.net.WireWriter().uuid(objId).uuid(itemId).u8(1).toByteArray()
+        val decodedRun = Messages.parse(app.linkpoint.core.net.Msg.ScriptRunningReply, runReplyPayload) as? Incoming.ScriptRunningReply
+        check("wave1 base: ScriptRunningReply decodes objectId/itemId/running",
+            decodedRun != null && decodedRun.objectId == objId && decodedRun.itemId == itemId && decodedRun.running)
+
+        // TextureEntry serialize() -> parse() round-trip
+        val baseTex = app.linkpoint.core.scene.TextureEntry(
+            default = app.linkpoint.core.scene.FaceAppearance(
+                textureId = Uuid.ZERO,
+                color = floatArrayOf(1f, 1f, 1f, 1f),
+                repeatU = 1f,
+                repeatV = 1f,
+                glow = 0f,
+            ),
+            faces = emptyMap(),
+        ).withFace(0) { it.copy(textureId = itemId, repeatU = 2.5f, repeatV = 1.5f, glow = 0.25f) }
+        val serializedTex = baseTex.serialize()
+        val reparsedTex = app.linkpoint.core.scene.TextureEntry.parse(serializedTex)
+        check("wave1 base: TextureEntry serialize->parse preserves face texture, repeats, and glow",
+            reparsedTex != null &&
+                reparsedTex.face(0).textureId == itemId &&
+                kotlin.math.abs(reparsedTex.face(0).repeatU - 2.5f) < 0.01f &&
+                kotlin.math.abs(reparsedTex.face(0).glow - 0.25f) < 0.02f)
+
+        // ExtraParams clamping for Light, Flexible, Physics
+        val light = app.linkpoint.core.scene.LightParams(r = 1.5f, g = 0.8f, b = -0.2f, intensity = 2f, radius = 30f, falloff = 5f).clamped()
+        val flex = app.linkpoint.core.scene.FlexibleParams(softness = 9, tension = 20f, drag = 1.5f, gravity = 0.5f, wind = 0.2f).clamped()
+        val phys = app.linkpoint.core.scene.ObjectPhysicsData(physicsShapeType = 2, density = 99999f, friction = 5f, restitution = 0.4f, gravityMultiplier = 1f).clamped()
+        check("wave1 base: Light/Flexible/Physics ExtraParams clamp to SL bounds",
+            light.r == 1f && light.b == 0f && light.radius == 20f &&
+                flex.softness == 3 && flex.tension == 10f &&
+                phys.physicsShapeType == 2 && phys.density == 22587f)
+
+        // 2. Shared PcObjectSelectionModel
+        val sel = PcObjectSelectionModel()
+        var lastSnap = sel.snapshot
+        sel.addListener { lastSnap = it }
+        sel.selectSingle(101L, faceIndex = 2)
+        check("wave1 selection: selectSingle updates primary, face, and listeners",
+            sel.primaryLocalId == 101L && sel.selectedFace == 2 && lastSnap.primaryLocalId == 101L)
+        sel.toggleSelect(202L)
+        check("wave1 selection: toggleSelect builds multi-selection and enables link",
+            sel.selectedLocalIds == listOf(101L, 202L) && sel.snapshot.canLink && sel.selectedFace == null)
+        sel.toggleSelect(101L)
+        check("wave1 selection: toggleSelect removes existing item",
+            sel.selectedLocalIds == listOf(202L))
+        sel.clear()
+        check("wave1 selection: clear empties selection", sel.snapshot.isEmpty)
+
+        // 3. Drag-and-drop payload codec
+        val dragPayload = PcInventoryDragPayload(itemId, folderId, 6, 6, "My\tCrate", objId)
+        val decodedDrag = PcInventoryDragPayload.decode(dragPayload.encode())
+        check("wave1 dnd: PcInventoryDragPayload encode/decode round-trip and rezzable check",
+            decodedDrag != null && decodedDrag.itemId == itemId && decodedDrag.isRezzableInWorld &&
+                !PcInventoryDragPayload.isRezzableAssetType(0))
+
+        // 4. ObjectBuyDialog pure validation logic
+        val unaffordable = PcObjectBuyLogic.evaluatePurchase(saleType = 2, salePrice = 500, balance = 100)
+        val affordable = PcObjectBuyLogic.evaluatePurchase(saleType = 2, salePrice = 100, balance = 500)
+        val notForSale = PcObjectBuyLogic.evaluatePurchase(saleType = 0, salePrice = 0, balance = 500)
+        check("wave1 buy: affordability blocks insufficient L$ balance and allows valid purchase",
+            !unaffordable.canBuy && !unaffordable.affordable &&
+                affordable.canBuy && affordable.affordable &&
+                !notForSale.canBuy && !notForSale.saleValid)
+        val permsSummary = PcObjectBuyLogic.formatNextOwnerPermissions(
+            app.linkpoint.core.scene.ObjectPermissionsField.PERM_MODIFY or
+                app.linkpoint.core.scene.ObjectPermissionsField.PERM_COPY,
+        )
+        check("wave1 buy: formats next-owner permissions summary",
+            permsSummary == "Modify · Copy · No Transfer")
+
+        // 5. BuildStudioLogic
+        val rootObj = SimObject(localId = 10L, fullId = objId, position = Vec3(128f, 128f, 30f), scale = Vec3(1f, 1f, 1f))
+        val childObj = SimObject(localId = 11L, parentId = 10L, position = Vec3(0f, 0f, 1f), scale = Vec3(0.5f, 0.5f, 0.5f))
+        val rootProps = app.linkpoint.core.scene.ObjectProperties(
+            fullId = objId,
+            ownerId = agentId,
+            groupId = Uuid.ZERO,
+            baseMask = 0x7FFFFFFFL,
+            ownerMask = 0x7FFFFFFFL,
+            groupMask = 0L,
+            everyoneMask = 0L,
+            nextOwnerMask = 0x7FFFFFFFL,
+            ownershipCost = 0,
+            saleType = 0,
+            salePrice = 0,
+            category = 0L,
+            lastOwnerId = Uuid.ZERO,
+            name = "House Root",
+            description = "",
+        )
+        val tree = BuildStudioLogic.buildSceneTree(listOf(childObj, rootObj), mapOf(objId to rootProps))
+        check("wave2 build: scene tree nests child under root and resolves names",
+            tree.size == 2 && tree[0].localId == 10L && !tree[0].isChild && tree[0].label.contains("House Root") &&
+                tree[1].localId == 11L && tree[1].isChild)
+        val packedQ = BuildStudioLogic.eulerDegreesToPackedQuat(0f, 0f, 90f)
+        val w2 = (1f - packedQ.x * packedQ.x - packedQ.y * packedQ.y - packedQ.z * packedQ.z).coerceAtLeast(0f)
+        val euler = BuildStudioLogic.quatToEulerDegrees(Quat(packedQ.x, packedQ.y, packedQ.z, kotlin.math.sqrt(w2)))
+        check("wave2 build: euler->quat->euler round-trips 90 deg yaw",
+            kotlin.math.abs(euler.z - 90f) < 0.5f)
+        val clampedScale = BuildStudioLogic.clampScale(0.001f, 128f, 2f)
+        check("wave2 build: clamps prim scale into Second Life bounds",
+            clampedScale.x == 0.01f && clampedScale.y == 64f && clampedScale.z == 2f)
+
+        // 6. ScriptEditorLogic (LSL + SLua)
+        val lslSample = "default {\n    state_entry() {\n        llSay(0, \"Hello\"); // greet\n    }\n}"
+        val sluaSample = "-- SLua sample\nlocal function greet(msg)\n    ll.Say(0, msg)\nend"
+        check("wave2 script: language detection distinguishes LSL vs SLua",
+            ScriptEditorLogic.detectLanguage(lslSample) == ScriptLanguage.LSL_MONO &&
+                ScriptEditorLogic.detectLanguage(sluaSample) == ScriptLanguage.SLUA)
+        val lslTokens = ScriptEditorLogic.tokenize(lslSample, ScriptLanguage.LSL_MONO)
+        val sluaTokens = ScriptEditorLogic.tokenize(sluaSample, ScriptLanguage.SLUA)
+        check("wave2 script: lexer emits keywords, events, builtins, strings, and comments",
+            lslTokens.any { it.kind == ScriptTokenKind.EVENT } &&
+                lslTokens.any { it.kind == ScriptTokenKind.BUILTIN } &&
+                lslTokens.any { it.kind == ScriptTokenKind.STRING } &&
+                lslTokens.any { it.kind == ScriptTokenKind.COMMENT } &&
+                sluaTokens.any { it.kind == ScriptTokenKind.KEYWORD } &&
+                sluaTokens.any { it.kind == ScriptTokenKind.COMMENT })
+        val matches = ScriptEditorLogic.findAll("llSay(0, \"hi\"); llSay(0, \"bye\");", "llSay", caseSensitive = true)
+        val (replaced, repCount) = ScriptEditorLogic.replaceAll("llSay(0, \"hi\"); llSay(0, \"bye\");", "llSay", "llOwnerSay", caseSensitive = true)
+        check("wave2 script: findAll and replaceAll work accurately",
+            matches.size == 2 && repCount == 2 && replaced.contains("llOwnerSay"))
     }
 }

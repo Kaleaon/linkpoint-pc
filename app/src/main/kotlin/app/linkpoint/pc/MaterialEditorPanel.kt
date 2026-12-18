@@ -54,6 +54,7 @@ import kotlinx.coroutines.launch
 class MaterialEditorPanel(
     private val session: ViewerSession,
     private val scope: CoroutineScope,
+    private val selectionModel: PcObjectSelectionModel? = null,
     private val onStatus: (String) -> Unit,
 ) : JPanel(BorderLayout()) {
 
@@ -123,9 +124,10 @@ class MaterialEditorPanel(
         row("Normal texture UUID (blank clears):", normalTexField)
 
         val notes = JLabel(
-            "<html>No selection model yet — type the object UUID + face by hand. " +
-                "Every change sends immediately (live mode, no Apply button). " +
-                "Writes go to this one face only; the Object tab is a later chunk.</html>",
+            PcStrings.desktop(
+                "<html>Synced with the active 3D / Build Studio selection (or enter an object UUID + face manually). " +
+                    "Every change sends immediately (live mode, no Apply button).</html>",
+            ),
         )
 
         add(top, BorderLayout.NORTH)
@@ -155,6 +157,22 @@ class MaterialEditorPanel(
         normalTexField.addActionListener { commitTextureEdit(TextureSlot.NORMAL, normalTexField.text) }
 
         setControlsEnabled(false)
+        selectionModel?.addListener { snap ->
+            SwingUtilities.invokeLater { syncFromSelection(snap) }
+        }
+        selectionModel?.let { syncFromSelection(it.snapshot) }
+    }
+
+    /** Automatically sync the material editor to the active 3D / Build Studio object selection. */
+    private fun syncFromSelection(snap: PcObjectSelectionModel.Snapshot) {
+        val localId = snap.primaryLocalId ?: return
+        val obj = session.scene.get(localId) ?: return
+        val fullId = obj.fullId ?: return
+        val targetFace = (snap.selectedFace ?: 0).coerceIn(0, 44)
+        if (objectId == fullId && side == targetFace && state != null) return
+        objectField.text = fullId.toString()
+        faceSpinner.value = targetFace
+        loadFace()
     }
 
     private fun rgbFrom(r: JSpinner, g: JSpinner, b: JSpinner): FloatArray =

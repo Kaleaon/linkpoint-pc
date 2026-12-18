@@ -369,6 +369,7 @@ object PcInventoryFavourites {
 class InventoryPanel(
     private val session: ViewerSession,
     private val http: Http? = null,
+    private val onEditScript: ((InventoryItem) -> Unit)? = null,
     private val onStatus: (String) -> Unit = {},
 ) : JPanel(BorderLayout()) {
 
@@ -412,6 +413,7 @@ class InventoryPanel(
     private val textureFetcher: TextureFetcher? =
         http?.let { TextureFetcher(it, panelScope, capability = { session.capabilities.value["GetTexture"] }) }
     private val unpackButton = JButton(PcStrings.desktop("Unpack Box"))
+    private val editScriptButton = JButton(PcStrings.desktop("Edit Script"))
     private val unpackBannerLabel = PcAccessibleControls.accessibleStatusLabel(" ")
     private val unpackDismissButton = JButton(PcStrings.base("common.dismiss"))
     private val unpackBanner = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0)).apply {
@@ -485,6 +487,8 @@ class InventoryPanel(
         })
 
         itemList.selectionMode = ListSelectionModel.SINGLE_SELECTION
+        itemList.dragEnabled = true
+        itemList.transferHandler = PcInventoryDragExportHandler { itemList.selectedValue }
         itemList.cellRenderer = object : DefaultListCellRenderer() {
             override fun getListCellRendererComponent(
                 list: JList<*>, value: Any?, index: Int, isSelected: Boolean, cellHasFocus: Boolean,
@@ -535,6 +539,7 @@ class InventoryPanel(
         actions.add(deleteButton)
         actions.add(favouriteButton)
         actions.add(unpackButton)
+        actions.add(editScriptButton)
         val south = JPanel(BorderLayout())
         south.add(unpackBanner, BorderLayout.NORTH)
         south.add(actions, BorderLayout.CENTER)
@@ -602,6 +607,12 @@ class InventoryPanel(
         copyItemButton.addActionListener { onCopyItem() }
         deleteButton.addActionListener { onDelete() }
         unpackButton.addActionListener { onUnpackBox() }
+        editScriptButton.addActionListener {
+            val item = itemList.selectedValue ?: return@addActionListener
+            if (item.assetType == 10) {
+                onEditScript?.invoke(item)
+            }
+        }
         unpackDismissButton.addActionListener { unpackHost.dismiss() }
         favouriteButton.addActionListener {
             val item = itemList.selectedValue
@@ -795,9 +806,14 @@ class InventoryPanel(
         copyItemButton.isEnabled = hasFolders && item != null
         deleteButton.isEnabled = item != null || (folderId != null && !isRoot)
         unpackButton.isEnabled = item != null && PcInventoryActionLogic.isUnpackable(item)
+        editScriptButton.isEnabled = item != null && item.assetType == 10 && onEditScript != null
     }
 
     private fun activateItem(item: InventoryItem) {
+        if (item.assetType == 10 && onEditScript != null) {
+            onEditScript.invoke(item)
+            return
+        }
         when (PcInventoryActionLogic.primaryTapDecision(item)) {
             PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_TEXTURE_PREVIEW ->
                 openTexturePreview(item)

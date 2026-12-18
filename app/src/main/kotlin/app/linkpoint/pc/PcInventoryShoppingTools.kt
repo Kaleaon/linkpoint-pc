@@ -343,9 +343,10 @@ class PcUnpackHost(
 }
 
 /**
- * [PcUnpackSession] over the bridge's [ViewerSession]: maps the calls
- * linkpoint-base already has, throws [PcUnpackSurfaceMissing] for the
- * five it does not (see the file header).
+ * [PcUnpackSession] over the bridge's [ViewerSession]: delegates directly
+ * to `linkpoint-base`'s `rezInventoryItem`, `inspectObject`,
+ * `requestTaskInventory`, `taskInventoryFor`, `copyTaskInventoryToFolder`,
+ * and `deleteObject`.
  */
 class PcUnpackSessionAdapter(private val session: ViewerSession) : PcUnpackSession {
     override val connected: Boolean
@@ -360,25 +361,31 @@ class PcUnpackSessionAdapter(private val session: ViewerSession) : PcUnpackSessi
         return PcObjectProps(props.name, props.ownerId)
     }
 
-    override suspend fun rezInventoryItem(item: InventoryItem): Nothing =
-        throw PcUnpackSurfaceMissing("rezInventoryItem (in-world RezObject)")
+    override suspend fun rezInventoryItem(item: InventoryItem) {
+        session.rezInventoryItem(item)
+    }
 
-    override suspend fun inspectObject(localId: Long): Nothing =
-        throw PcUnpackSurfaceMissing("inspectObject / task-inventory request")
+    override suspend fun inspectObject(localId: Long) {
+        session.inspectObject(localId)
+    }
 
-    override suspend fun requestTaskInventory(localId: Long): Nothing =
-        throw PcUnpackSurfaceMissing("requestTaskInventory")
+    override suspend fun requestTaskInventory(localId: Long) {
+        session.requestTaskInventory(localId)
+    }
 
-    override fun taskInventory(fullId: Uuid): List<PcTaskInventoryItem> = emptyList()
+    override fun taskInventory(fullId: Uuid): List<PcTaskInventoryItem> =
+        session.taskInventoryFor(fullId).orEmpty().map { PcTaskInventoryItem(it.itemId, it.name) }
 
     override suspend fun createInventoryFolder(parentId: Uuid, name: String): Uuid =
         session.createInventoryFolder(parentId, name)
 
-    override suspend fun copyTaskInventoryToFolder(localId: Long, folderId: Uuid, itemId: Uuid): Nothing =
-        throw PcUnpackSurfaceMissing("copyTaskInventoryToFolder")
+    override suspend fun copyTaskInventoryToFolder(localId: Long, folderId: Uuid, itemId: Uuid) {
+        session.copyTaskInventoryToFolder(localId, itemId, folderId)
+    }
 
-    override suspend fun deleteObject(localId: Long): Nothing =
-        throw PcUnpackSurfaceMissing("deleteObject (DeRezObject)")
+    override suspend fun deleteObject(localId: Long) {
+        session.deleteObject(localId)
+    }
 
     override suspend fun fetchInventoryFolder(folderId: Uuid) {
         session.fetchInventoryFolder(folderId)
