@@ -2053,6 +2053,15 @@ class SessionWindow(
     // sender, and the counter shows which offer of N is selected.
     private val offerBlockButton = JButton(PcStrings.shell("chat_action_block"))
     private val offerCounterLabel = JLabel("")
+    private val experienceStore = PcExperienceStore()
+    private val worldAdminGateway: PcWorldAdminGateway by lazy { PcSessionWorldAdminGateway(session) }
+    private val expOfferCardPanel = JPanel(BorderLayout(6, 4))
+    private val expOfferTitleLabel = JLabel("")
+    private val expOfferDetailArea = JTextArea(3, 40)
+    private val expOfferCounterLabel = JLabel("")
+    private val expOfferAllowButton = JButton(PcStrings.desktop("Allow"))
+    private val expOfferBlockButton = JButton(PcStrings.desktop("Block"))
+    private val expOfferIgnoreButton = JButton(PcStrings.desktop("Ignore"))
     private var offersTabIndex = -1
     private var offersTabComponent: java.awt.Component? = null
     private var profileTabComponent: java.awt.Component? = null
@@ -2880,7 +2889,51 @@ class SessionWindow(
         offerButtons.add(offerCounterLabel)
         val offersSplit = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, JScrollPane(offersList), JScrollPane(offerDetailArea))
         offersSplit.dividerLocation = 280
+        expOfferDetailArea.isEditable = false
+        expOfferDetailArea.lineWrap = true
+        expOfferDetailArea.wrapStyleWord = true
+        expOfferCardPanel.border = BorderFactory.createTitledBorder(PcStrings.desktop("Experience Permission Request"))
+        expOfferCardPanel.add(expOfferTitleLabel, BorderLayout.NORTH)
+        expOfferCardPanel.add(JScrollPane(expOfferDetailArea), BorderLayout.CENTER)
+        val expOfferButtons = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2)).apply {
+            add(expOfferAllowButton)
+            add(expOfferBlockButton)
+            add(expOfferIgnoreButton)
+            add(expOfferCounterLabel)
+        }
+        expOfferCardPanel.add(expOfferButtons, BorderLayout.SOUTH)
+        expOfferCardPanel.isVisible = false
+
+        fun refreshExperienceOfferCard(state: PcExperienceState) {
+            val prompt = state.pendingPrompts.firstOrNull()
+            expOfferCardPanel.isVisible = prompt != null
+            if (prompt != null) {
+                expOfferTitleLabel.text = experienceOfferCardTitle(prompt)
+                expOfferDetailArea.text = experienceOfferDetailText(prompt)
+                expOfferCounterLabel.text = experienceOfferCounterText(0, state.pendingPrompts.size)
+            }
+            expOfferCardPanel.revalidate()
+            expOfferCardPanel.repaint()
+        }
+        fun decideExperiencePrompt(decision: PcExperienceDecision) {
+            val prompt = experienceStore.state.pendingPrompts.firstOrNull() ?: return
+            val next = experienceStore.resolvePrompt(prompt.experienceId, decision)
+            if (decision == PcExperienceDecision.ALLOW || decision == PcExperienceDecision.BLOCK) {
+                val action = if (decision == PcExperienceDecision.ALLOW) PcAgentExperienceAction.ALLOW else PcAgentExperienceAction.BLOCK
+                val res = worldAdminGateway.updateAgentExperiences(next.lastUpdatePayloadXml.orEmpty(), prompt.experienceId, action)
+                statusLabel.text = res.message
+            } else {
+                statusLabel.text = PcStrings.desktop("Experience permission request ignored.")
+            }
+            refreshExperienceOfferCard(next)
+        }
+        expOfferAllowButton.addActionListener { decideExperiencePrompt(PcExperienceDecision.ALLOW) }
+        expOfferBlockButton.addActionListener { decideExperiencePrompt(PcExperienceDecision.BLOCK) }
+        expOfferIgnoreButton.addActionListener { decideExperiencePrompt(PcExperienceDecision.IGNORE) }
+        experienceStore.addListener { st -> SwingUtilities.invokeLater { refreshExperienceOfferCard(st) } }
+
         val offersTab = JPanel(BorderLayout())
+        offersTab.add(expOfferCardPanel, BorderLayout.NORTH)
         offersTab.add(offersSplit, BorderLayout.CENTER)
         offersTab.add(offerButtons, BorderLayout.SOUTH)
 
@@ -4524,9 +4577,13 @@ class SessionWindow(
             host.add(rows, java.awt.BorderLayout.CENTER)
         }
         val objectsPanel = PcInfoPanel { objectsPanelLines(session.scene.snapshot()) }
-        val parcelPanel = PcInfoPanel {
-            parcelPanelLines(session.parcel.value, session.region.value?.name ?: "")
-        }
+        val parcelPanel = PcParcelAdminPanel(
+            owner = frame,
+            session = session,
+            experienceStore = experienceStore,
+            onStatus = { msg -> statusLabel.text = msg },
+            gateway = worldAdminGateway,
+        )
         val outfitsPanel = PcInfoPanel {
             val inv = session.inventory.value
             val names = inv.items.values.flatten().associate { it.id to it.name }
