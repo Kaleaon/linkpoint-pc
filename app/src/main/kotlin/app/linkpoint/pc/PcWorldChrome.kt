@@ -309,6 +309,7 @@ object PcWorldToolsMenu {
     fun entries(developerMode: Boolean = DEVELOPER_MODE): List<PcToolsMenuEntry> = buildList {
         add(PcToolsMenuEntry("camera", "Camera", "camera", "Camera", enabled = true))
         add(PcToolsMenuEntry("search", "Search", "search", "Search", enabled = true))
+        add(PcToolsMenuEntry("snapshot", "Snapshot", "snapshot", "Snapshot", enabled = true))
         add(PcToolsMenuEntry("photo", "Photo", "photo_tools", "Photo tools", enabled = true))
         add(PcToolsMenuEntry("gestures", "Gestures", "text_mode", "Text mode", enabled = true))
         add(

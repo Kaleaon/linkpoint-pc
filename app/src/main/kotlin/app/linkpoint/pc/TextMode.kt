@@ -188,12 +188,12 @@ class TextModePanel(
     private val landmarkList = JList(landmarkModel)
     private val grabState = GrabState()
 
-    private val landmarkNameField = JTextField(20)
-    private val landmarkDescField = JTextField(20)
+    private val landmarkNameField = PcAccessibleControls.accessibleTextField("Landmark name", columns = 20)
+    private val landmarkDescField = PcAccessibleControls.accessibleTextField("Landmark description", columns = 20)
     private val createLandmarkButton = JButton(PcStrings.desktop("Create landmark here"))
     private val landmarkHintLabel = JLabel(" ")
-    private val gestureItemField = JTextField(36)
-    private val animationIdField = JTextField(36)
+    private val gestureItemField = PcAccessibleControls.accessibleTextField("Gesture item UUID", columns = 36)
+    private val animationIdField = PcAccessibleControls.accessibleTextField("Animation UUID", columns = 36)
 
     init {
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
@@ -254,9 +254,9 @@ class TextModePanel(
             }
         }
         val landmarkForm = JPanel(FlowLayout(FlowLayout.LEFT))
-        landmarkForm.add(JLabel(PcStrings.desktop("Name:")))
+        landmarkForm.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Name:"), landmarkNameField, "Landmark name"))
         landmarkForm.add(landmarkNameField)
-        landmarkForm.add(JLabel(PcStrings.desktop("Description:")))
+        landmarkForm.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Description:"), landmarkDescField, "Landmark description"))
         landmarkForm.add(landmarkDescField)
         landmarkForm.add(createLandmarkButton)
         val landmarkButtons = JPanel(FlowLayout(FlowLayout.LEFT))
@@ -290,11 +290,11 @@ class TextModePanel(
 
         // ---- Gestures + animations ----
         val gesturePane = JPanel(FlowLayout(FlowLayout.LEFT))
-        gesturePane.add(JLabel(PcStrings.desktop("Gesture item UUID:")))
+        gesturePane.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Gesture item UUID:"), gestureItemField))
         gesturePane.add(gestureItemField)
         val playGestureButton = JButton(PcStrings.desktop("Play gesture"))
         gesturePane.add(playGestureButton)
-        gesturePane.add(JLabel(PcStrings.desktop("Animation UUID:")))
+        gesturePane.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Animation UUID:"), animationIdField))
         gesturePane.add(animationIdField)
         val startAnimButton = JButton(PcStrings.desktop("Start animation"))
         val stopAnimButton = JButton(PcStrings.desktop("Stop animation"))

@@ -266,7 +266,7 @@ object PcCrashPromptDialog {
      */
     fun showManualDialog(owner: Component, config: AppConfig) {
         val dialog = JDialog(SwingUtilities.getWindowAncestor(owner) as? JFrame, "Send bug report", true)
-        val titleField = JTextField(40)
+        val titleField = PcAccessibleControls.accessibleTextField("Title", columns = 40)
         val notesArea = JTextArea(6, 40)
         notesArea.lineWrap = true
         notesArea.wrapStyleWord = true
@@ -276,7 +276,13 @@ object PcCrashPromptDialog {
         val form = JPanel(BorderLayout(8, 8))
         form.border = BorderFactory.createEmptyBorder(12, 12, 12, 12)
         val fields = JPanel(java.awt.GridLayout(4, 1, 4, 4))
-        fields.add(JLabel("Title (blank = \"Bug report from Linkpoint PC v$LINKPOINT_PC_VERSION\"):"))
+        fields.add(
+            PcAccessibleControls.accessibleLabel(
+                "Title (blank = \"Bug report from Linkpoint PC v$LINKPOINT_PC_VERSION\"):",
+                titleField,
+                "Title",
+            ),
+        )
         fields.add(titleField)
         fields.add(JLabel("Notes (optional, max $NOTES_MAX_CHARS characters):"))
         fields.add(JScrollPane(notesArea))

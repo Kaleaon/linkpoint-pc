@@ -807,7 +807,7 @@ class MinimapPanel(
         isEnabled = false
         toolTipText = MINIMAP_TELEPORT_UNAVAILABLE_LINE
     }
-    private val slurlField = JTextField("secondlife://Region/128/128/30", 28)
+    private val slurlField = PcAccessibleControls.accessibleTextField("SLURL", "secondlife://Region/128/128/30", 28)
     private val setFromLinkButton = JButton(PcStrings.desktop("Set waypoint from link"))
     private val markersModel = DefaultListModel<String>()
     private val markersList = JList(markersModel).apply {
@@ -881,11 +881,8 @@ class MinimapPanel(
             }
         }
 
-        val slurlRow = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT))
+        val slurlRow = PcAccessibleControls.accessibleFormRow(PcStrings.desktop("SLURL:"), slurlField, setFromLinkButton)
         slurlRow.alignmentX = LEFT_ALIGNMENT
-        slurlRow.add(JLabel(PcStrings.desktop("SLURL:")))
-        slurlRow.add(slurlField)
-        slurlRow.add(setFromLinkButton)
         add(slurlRow)
         setFromLinkButton.addActionListener { setWaypointFromSlurl(slurlField.text) }
         slurlField.addActionListener { setWaypointFromSlurl(slurlField.text) }
