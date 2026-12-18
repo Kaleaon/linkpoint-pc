@@ -69,6 +69,37 @@ internal fun sleepUnlessStopped(ms: Long): Boolean =
     }
 
 /**
+ * Compute how many milliseconds the render thread should sleep at the end of a
+ * frame to meet its pacing deadline.
+ *
+ * - When [batterySaverEnabled] is true, target [PcRenderOptimization.BATTERY_SAVER_FRAME_INTERVAL_NS]
+ *   (30 FPS) minus [PcRenderOptimization.BATTERY_SAVER_FRAME_TOLERANCE_NS].
+ * - When [vsyncEnabled] is true and battery saver is off, return `0L` so hardware
+ *   VSync (`swapInterval = 1`) paces the loop at the display refresh rate without
+ *   an artificial post-swap sleep that halves 60 Hz frame rates to 30 FPS.
+ * - When [vsyncEnabled] is false, sleep only for the remaining frame budget
+ *   toward [targetFps].
+ */
+internal fun computeFramePaceSleepMs(
+    elapsedNs: Long,
+    vsyncEnabled: Boolean,
+    batterySaverEnabled: Boolean,
+    targetFps: Float = 60f,
+): Long {
+    if (batterySaverEnabled) {
+        val remainingNs = PcRenderOptimization.BATTERY_SAVER_FRAME_INTERVAL_NS -
+            PcRenderOptimization.BATTERY_SAVER_FRAME_TOLERANCE_NS -
+            elapsedNs.coerceAtLeast(0L)
+        return if (remainingNs > 0L) (remainingNs / 1_000_000L).coerceAtLeast(1L) else 0L
+    }
+    if (vsyncEnabled) return 0L
+    val fps = targetFps.coerceIn(1f, 240f)
+    val budgetNs = (1_000_000_000.0 / fps.toDouble()).toLong()
+    val remainingNs = budgetNs - elapsedNs.coerceAtLeast(0L)
+    return if (remainingNs >= 1_000_000L) remainingNs / 1_000_000L else 0L
+}
+
+/**
  * Whether the GL canvas's native drawing surface may be freed at all.
  * Pure decision, covered by --selftest.
  *
@@ -483,7 +514,9 @@ class View3DPanel(
     @Volatile
     private var glSurfaceCreated = false
 
-    private val canvas: AWTGLCanvas = object : AWTGLCanvas(GLData().apply { swapInterval = 1 }) {
+    private val swapInterval = 1
+
+    private val canvas: AWTGLCanvas = object : AWTGLCanvas(GLData().apply { swapInterval = this@View3DPanel.swapInterval }) {
         private val disposeOnce = OnceOnly()
 
         override fun initGL() {
@@ -1558,6 +1591,7 @@ class View3DPanel(
                 val dt = ((now - last).coerceAtMost(100)) / 1000f
                 last = now
                 if (canvas.isDisplayable && canvas.isShowing) {
+                    val frameStartNs = System.nanoTime()
                     if (!centredOnAvatar) centreOnAvatar()
                     camera.applyDistanceLimits(
                         rlvaEngine.minCameraDistanceMeters(),
@@ -1625,7 +1659,17 @@ class View3DPanel(
                         }
                         onAoEvaluate?.invoke(lastAoLocomotion)
                     }
-                    if (!sleepUnlessStopped(10)) break
+                    val paceSleepMs = computeFramePaceSleepMs(
+                        elapsedNs = System.nanoTime() - frameStartNs,
+                        vsyncEnabled = swapInterval > 0,
+                        batterySaverEnabled = renderer.batterySaverEnabled,
+                        targetFps = renderer.lastVSyncDecision?.targetFps ?: 60f,
+                    )
+                    if (paceSleepMs > 0L) {
+                        if (!sleepUnlessStopped(paceSleepMs)) break
+                    } else if (Thread.interrupted()) {
+                        break
+                    }
                 } else {
                     if (!sleepUnlessStopped(120)) break
                 }

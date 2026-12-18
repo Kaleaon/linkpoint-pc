@@ -385,6 +385,7 @@ class OpenAlSoundBackend(
 
     @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
     private val lock = Object()
+    private var nextEphemeralChannelId: Int = -1
     private var deviceHandle: Long = 0L
     private var contextHandle: Long = 0L
     private var initialized: Boolean = false
@@ -688,6 +689,74 @@ class OpenAlSoundBackend(
             }
         }
         interruptedChannels?.forEach { ch -> onFinished(ch) }
+    }
+
+    /**
+     * Plays a synthesized one-shot stereo PCM clip (such as an in-app alert chime)
+     * through the shared OpenAL Soft device, context, and source pool without
+     * disturbing spatial world channels or creating a second OpenAL context.
+     */
+    fun playOneShotPcm(clip: DecodedPcm, gain: Float): Boolean {
+        if (clip.frames <= 0) return false
+        val clampedGain = gain.coerceIn(0f, 1f)
+        if (clampedGain <= 0f) return false
+
+        var polledFinishedCount = 0
+        var polledFinishedCopy: IntArray? = null
+        var started = false
+
+        synchronized(lock) {
+            if (shutDown || !ensureInitializedLocked()) return false
+
+            polledFinishedCount = pollFinishedLocked()
+            if (polledFinishedCount > 0) {
+                polledFinishedCopy = finishedScratch.copyOf(polledFinishedCount)
+            }
+
+            val source = if (freeSources.isNotEmpty()) freeSources.removeFirst() else return@synchronized
+            var bufferHandle = 0
+            try {
+                bufferHandle = al.genBuffer()
+                if (bufferHandle == 0) {
+                    freeSources.addLast(source)
+                    return@synchronized
+                }
+                al.bufferDataFromStereoPcm(bufferHandle, clip.samples, clip.sampleRate)
+                al.configureSource(source, bufferHandle, loop = false, gain = clampedGain, posX = 0f, posZ = -1f)
+                al.playSource(source)
+
+                // Mark buffer as ephemeral so decrementBufferRefLocked deletes it once playback finishes.
+                evictedPendingDelete.add(bufferHandle)
+                incrementBufferRefLocked(bufferHandle)
+                val channelId = nextEphemeralChannelId--
+                if (nextEphemeralChannelId >= 0) nextEphemeralChannelId = -1
+                putActiveChannelLocked(
+                    ActiveChannel(
+                        channelId = channelId,
+                        source = source,
+                        bufferHandle = bufferHandle,
+                        loop = false,
+                        category = SoundCategory.UI,
+                        baseLeft = clampedGain,
+                        baseRight = clampedGain,
+                        notifyFinished = false,
+                    ),
+                )
+                oneShotActiveCount++
+                ensurePollerStartedLocked()
+                lock.notifyAll()
+                started = true
+            } catch (t: Throwable) {
+                if (bufferHandle != 0) runCatching { al.deleteBuffer(bufferHandle) }
+                freeSources.addLast(source)
+                handleNativeFailureLocked("playOneShotPcm failed", t)
+            }
+        }
+
+        polledFinishedCopy?.let { arr ->
+            for (i in 0 until polledFinishedCount) onFinished(arr[i])
+        }
+        return started
     }
 
     /** Polls active one-shot sources and notifies [onFinished] for any that have completed. */
