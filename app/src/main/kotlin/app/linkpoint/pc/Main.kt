@@ -2179,6 +2179,7 @@ class SessionWindow(
     private var gesturesPanel: PcGesturesPanel? = null
     private var cameraPanelRef: CameraPanel? = null
     private var photoToolsPanel: PhotoToolsPanel? = null
+    private var assetUploadPanel: PcAssetUploadPanel? = null
     private var profileTabIndex = -1
 
     // 3D view tab (Milestone 3): created in show(), stopped on logout/close.
@@ -3409,15 +3410,22 @@ class SessionWindow(
         val materialEditor = MaterialEditorPanel(session, appScope) { msg -> statusLabel.text = msg }
 
         // ---- Asset Upload tab (mirror cycle 121, asset-upload workflow) ----
-        // The bridge side of the trunk's Local Asset Upload Studio
-        // (MeshUploadDialog + AssetUploadPreviewCards): .dae → glTF 2.0
-        // conversion, per-kind inspection, local .glb save. Grid upload is
-        // DISABLED here — the session is UnavailablePcAssetUploadSession
-        // (base has no upload verbs yet, O-C120-BASE), so the Upload
-        // button never enables and no folder context is passed
-        // (initialFolderId null → kind default folders). The WinUI 3 shell
-        // half is the M3 follow-up; the live upload leg is Joe-gated.
-        val assetUpload = PcAssetUploadPanel(UnavailablePcAssetUploadSession, appScope, cacheManager.gltfAssets) { msg -> statusLabel.text = msg }
+        // Live NewFileAgentInventory capability adapter over the desktop http
+        // client with loaded inventory folder selection and L$ fee confirmation.
+        // Offline inspection, .dae -> glTF 2.0 conversion, and local .glb save
+        // continue to work when disconnected or when the capability is absent.
+        val uploadSession = DesktopCapabilityAssetUploadSession.forViewerSession(session, http)
+        val assetUpload = PcAssetUploadPanel(
+            session = uploadSession,
+            scope = appScope,
+            gltfCache = cacheManager.gltfAssets,
+            capabilityStatusProvider = { uploadSession.capabilityStatus() },
+            foldersProvider = { defaultLabel ->
+                PcNewFileAgentInventoryProtocol.buildFolderOptions(session.inventory.value, defaultLabel)
+            },
+            balanceProvider = { session.balance.value },
+        ) { msg -> statusLabel.text = msg }
+        assetUploadPanel = assetUpload
 
         // ---- Settings tab: categorized Preferences panel --------------------------
         // Replaces the flat 194-row GridBagLayout form with a categorized,
@@ -5913,6 +5921,7 @@ class SessionWindow(
                     connectionBanner.applyState(bannerState)
                     applySessionControlsEnabled(state == ConnectionState.CONNECTED)
                     updateHeader()
+                    assetUploadPanel?.refreshSessionState()
                     // Mirror cycle 339: a dropped session stops any
                     // active client-side AO override cleanly (Android
                     // ViewerHost :449 + reset()).
@@ -5978,7 +5987,9 @@ class SessionWindow(
                 }
             }
         }
-        sessionScope.launch { session.balance.collect { SwingUtilities.invokeLater { updateHeader() } } }
+        sessionScope.launch { session.capabilities.collect { SwingUtilities.invokeLater { assetUploadPanel?.refreshSessionState() } } }
+        sessionScope.launch { session.inventory.collect { SwingUtilities.invokeLater { assetUploadPanel?.refreshSessionState() } } }
+        sessionScope.launch { session.balance.collect { SwingUtilities.invokeLater { updateHeader(); assetUploadPanel?.refreshSessionState() } } }
         sessionScope.launch {
             session.chat.collect { entries ->
                 SwingUtilities.invokeLater {

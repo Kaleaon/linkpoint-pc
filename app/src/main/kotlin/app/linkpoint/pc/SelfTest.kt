@@ -27490,10 +27490,325 @@ object SelfTest {
                 UploadAssetKind.MATERIAL.expectedUploadCostLinden == 0 && UploadAssetKind.MATERIAL.defaultFolderType == 57 &&
                 UploadAssetKind.TEXT.expectedUploadCostLinden == 0 && UploadAssetKind.TEXT.defaultFolderType == 7)
 
-        // c120-28: the whole vector set ran (count check: c120Run is 27
+        // c120-25: live DesktopCapabilityAssetUploadSession capability gating.
+        run {
+            var connected = false
+            var capUrl: String? = null
+            val dummyHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    HttpResponse(404, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    HttpResponse(404, ByteArray(0))
+            }
+            val live = DesktopCapabilityAssetUploadSession(
+                http = dummyHttp,
+                isConnected = { connected },
+                uploadCapUrl = { capUrl },
+            )
+            val disconnectedOk = !live.hasUploadCapability() && live.capabilityStatus() == PcUploadCapabilityStatus.DISCONNECTED
+            connected = true
+            val missingCapOk = !live.hasUploadCapability() && live.capabilityStatus() == PcUploadCapabilityStatus.CAPABILITY_UNAVAILABLE
+            capUrl = "   "
+            val blankCapOk = !live.hasUploadCapability() && live.capabilityStatus() == PcUploadCapabilityStatus.CAPABILITY_UNAVAILABLE
+            capUrl = "https://sim.example/cap/new-file-agent-inventory"
+            val readyOk = live.hasUploadCapability() && live.capabilityStatus() == PcUploadCapabilityStatus.READY
+            c120("live capability session: hasUploadCapability reflects CONNECTED + NewFileAgentInventory presence",
+                disconnectedOk && missingCapOk && blankCapOk && readyOk)
+        }
+
+        // c120-26: LLSD XML payload construction for all 7 upload verbs + name/description capping.
+        run {
+            val folderUuid = Uuid.fromString("11111111-2222-3333-4444-555555555555")
+            val specs = listOf(
+                PcNewFileAgentInventoryProtocol.VERB_TEXTURE to Triple("texture", "texture", 10),
+                PcNewFileAgentInventoryProtocol.VERB_MESH to Triple("mesh", "object", 10),
+                PcNewFileAgentInventoryProtocol.VERB_SOUND to Triple("sound", "sound", 10),
+                PcNewFileAgentInventoryProtocol.VERB_ANIMATION to Triple("animation", "animation", 10),
+                PcNewFileAgentInventoryProtocol.VERB_MATERIAL to Triple("material", "material", 0),
+                PcNewFileAgentInventoryProtocol.VERB_NOTECARD to Triple("notecard", "notecard", 0),
+                PcNewFileAgentInventoryProtocol.VERB_SCRIPT to Triple("lsltext", "script", 0),
+            )
+            val allValid = specs.all { (spec, expected) ->
+                val xml = PcNewFileAgentInventoryProtocol.buildRequestXml(
+                    spec = spec,
+                    name = "N".repeat(90),
+                    description = "D".repeat(200),
+                    folderId = folderUuid,
+                    nextOwnerMask = 581632,
+                )
+                val parsed = Llsd.parseXml(xml).asLlsdMap()
+                parsed != null &&
+                    parsed["folder_id"] == folderUuid &&
+                    parsed["asset_type"] == expected.first &&
+                    parsed["inventory_type"] == expected.second &&
+                    parsed["expected_upload_cost"] == expected.third &&
+                    (parsed["name"] as? String)?.length == 63 &&
+                    (parsed["description"] as? String)?.length == 127 &&
+                    parsed["everyone_mask"] == 0 &&
+                    parsed["group_mask"] == 0 &&
+                    parsed["next_owner_mask"] == 581632
+            }
+            c120("LLSD payload builder: all 7 verbs encode expected asset_type, inventory_type, cost, masks, and 63/127 char caps",
+                allValid)
+        }
+
+        // c120-27: folder resolution (explicit UUID, default typeDefault, mesh fallback to Objects 6, root fallback) & dropdown options.
+        run {
+            val rootId = Uuid.fromString("00000000-0000-0000-0000-000000000001")
+            val texId = Uuid.fromString("00000000-0000-0000-0000-000000000002")
+            val objId = Uuid.fromString("00000000-0000-0000-0000-000000000003")
+            val customId = Uuid.fromString("00000000-0000-0000-0000-000000000004")
+            val inv = app.linkpoint.core.model.InventoryState(
+                rootId = rootId,
+                folders = mapOf(
+                    rootId to InventoryFolder(rootId, null, "My Inventory", 8, 1),
+                    texId to InventoryFolder(texId, rootId, "Textures", 0, 1),
+                    objId to InventoryFolder(objId, rootId, "Objects", 6, 1),
+                    customId to InventoryFolder(customId, texId, "Props", -1, 1),
+                ),
+            )
+            val explicit = PcNewFileAgentInventoryProtocol.resolveFolderId(
+                inv, UUID.fromString(customId.toString()), defaultFolderType = 0,
+            )
+            val defaultTex = PcNewFileAgentInventoryProtocol.resolveFolderId(inv, null, defaultFolderType = 0)
+            val meshFallback = PcNewFileAgentInventoryProtocol.resolveFolderId(inv, null, defaultFolderType = 49, fallbackFolderType = 6)
+            val rootFallback = PcNewFileAgentInventoryProtocol.resolveFolderId(inv, null, defaultFolderType = 57)
+            val options = PcNewFileAgentInventoryProtocol.buildFolderOptions(inv, "Textures")
+            val hasNestedLabel = options.any { it.folderId == UUID.fromString(customId.toString()) && it.label == "Textures / Props" }
+            c120("folder resolution: explicit UUID wins; default resolves typeDefault (0->Textures, mesh 49->fallback Objects 6, missing 57->root); options build nested paths",
+                explicit == customId && defaultTex == texId && meshFallback == objId && rootFallback == rootId &&
+                    options.first().folderId == null && options.first().label == "Default (Textures)" && hasNestedLabel)
+        }
+
+        // c120-28: two-step NewFileAgentInventory mock HTTP flow across all 7 verbs.
+        run {
+            val rootId = Uuid.fromString("10000000-0000-0000-0000-000000000001")
+            val texId = Uuid.fromString("10000000-0000-0000-0000-000000000002")
+            val customFolder = UUID.fromString("10000000-0000-0000-0000-000000000099")
+            val inv = app.linkpoint.core.model.InventoryState(
+                rootId = rootId,
+                folders = mapOf(
+                    rootId to InventoryFolder(rootId, null, "My Inventory", 8, 1),
+                    texId to InventoryFolder(texId, rootId, "Textures", 0, 1),
+                ),
+            )
+            val calls = mutableListOf<Triple<String, String, ByteArray>>()
+            val expectedAssetId = UUID.fromString("aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb")
+            val mockHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    HttpResponse(404, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+                    calls.add(Triple(url, contentType, body))
+                    return if (url == "https://sim.example/cap/upload") {
+                        val resp = Llsd.toXml(mapOf("state" to "upload", "uploader" to "https://sim.example/uploader/token123"))
+                        HttpResponse(200, resp.encodeToByteArray())
+                    } else {
+                        val resp = Llsd.toXml(mapOf("state" to "complete", "new_asset" to Uuid.fromString(expectedAssetId.toString())))
+                        HttpResponse(200, resp.encodeToByteArray())
+                    }
+                }
+            }
+            val live = DesktopCapabilityAssetUploadSession(
+                http = mockHttp,
+                isConnected = { true },
+                uploadCapUrl = { "https://sim.example/cap/upload" },
+                inventoryState = { inv },
+                balanceProvider = { 500 },
+            )
+            val twoStepOk = kotlinx.coroutines.runBlocking {
+                val results = listOf(
+                    live.uploadTexture("Tex", byteArrayOf(1, 2, 3), "d", null, 581632),
+                    live.uploadMeshModel("Mesh", byteArrayOf(4, 5), "d", customFolder, 581632),
+                    live.uploadSoundAsset("Snd", byteArrayOf(6, 7), "d", null, 581632),
+                    live.uploadAnimationAsset("Anim", byteArrayOf(8, 9), "d", null, 581632),
+                    live.uploadMaterialAsset("Mat", byteArrayOf(10, 11), "d", null, 581632),
+                    live.uploadNotecardAsset("Note", byteArrayOf(12, 13), "d", null, 581632),
+                    live.uploadScriptAsset("Scr", byteArrayOf(14, 15), "d", null, 581632),
+                )
+                val step1TexMap = Llsd.parseXml(calls[0].third).asLlsdMap()
+                val step1MeshMap = Llsd.parseXml(calls[2].third).asLlsdMap()
+                results.all { it == expectedAssetId } &&
+                    calls.size == 14 &&
+                    calls[0].second == "application/llsd+xml" &&
+                    calls[1].first == "https://sim.example/uploader/token123" &&
+                    calls[1].second == "application/octet-stream" &&
+                    calls[1].third.contentEquals(byteArrayOf(1, 2, 3)) &&
+                    step1TexMap?.get("folder_id") == texId &&
+                    step1MeshMap?.get("folder_id") == Uuid.fromString(customFolder.toString()) &&
+                    step1MeshMap?.get("asset_type") == "mesh"
+            }
+            c120("two-step capability upload: all 7 verbs POST LLSD then binary to uploader URL and return new_asset UUID",
+                twoStepOk)
+        }
+
+        // c120-29: error handling for capability negotiation failure, format rejection, and insufficient L$ balance.
+        run {
+            val capErrHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse = HttpResponse(404, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    HttpResponse(503, Llsd.toXml(mapOf("state" to "error", "message" to "Sim busy")).encodeToByteArray())
+            }
+            val fmtRejectHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse = HttpResponse(404, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    if (url.endsWith("/cap")) {
+                        HttpResponse(200, Llsd.toXml(mapOf("state" to "upload", "uploader" to "https://sim.example/up")).encodeToByteArray())
+                    } else {
+                        HttpResponse(200, Llsd.toXml(mapOf("state" to "error", "error" to mapOf("message" to "Invalid image format", "identifier" to "BadFormat"))).encodeToByteArray())
+                    }
+            }
+            val serverFundsHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse = HttpResponse(404, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    HttpResponse(200, Llsd.toXml(mapOf("state" to "error", "message" to "Insufficient funds to upload")).encodeToByteArray())
+            }
+            var preflightCalls = 0
+            val countingHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse = HttpResponse(404, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+                    preflightCalls++
+                    return HttpResponse(200, ByteArray(0))
+                }
+            }
+            val errOk = kotlinx.coroutines.runBlocking {
+                val capErr = runCatching {
+                    DesktopCapabilityAssetUploadSession(capErrHttp, { true }, { "https://sim.example/cap" })
+                        .uploadNotecardAsset("n", byteArrayOf(1))
+                }.exceptionOrNull()?.message.orEmpty()
+                val fmtErr = runCatching {
+                    DesktopCapabilityAssetUploadSession(fmtRejectHttp, { true }, { "https://sim.example/cap" })
+                        .uploadTexture("t", byteArrayOf(1))
+                }.exceptionOrNull()?.message.orEmpty()
+                val srvFundsErr = runCatching {
+                    DesktopCapabilityAssetUploadSession(serverFundsHttp, { true }, { "https://sim.example/cap" })
+                        .uploadTexture("t", byteArrayOf(1))
+                }.exceptionOrNull()?.message.orEmpty()
+                val preFundsErr = runCatching {
+                    DesktopCapabilityAssetUploadSession(countingHttp, { true }, { "https://sim.example/cap" }, balanceProvider = { 5 })
+                        .uploadTexture("t", byteArrayOf(1))
+                }.exceptionOrNull()?.message.orEmpty()
+                capErr.contains("Capability negotiation failed") &&
+                    fmtErr.contains("Grid rejected the asset format") &&
+                    srvFundsErr.contains("Insufficient L$ balance") &&
+                    preFundsErr.contains("Insufficient L$ balance") &&
+                    preflightCalls == 0
+            }
+            c120("upload errors: surfaces actionable messages for capability failure, format rejection, and pre-flight/server insufficient L$ balance",
+                errOk)
+        }
+
+        // c120-30: PcAssetUploadState fee confirmation gating (paid cancel sends 0 HTTP, paid confirm sends upload & appends receipt, free bypasses prompt).
+        run {
+            val uploadedId = UUID.fromString("cccccccc-dddd-eeee-ffff-111111111111")
+            val customFolderId = UUID.fromString("22222222-3333-4444-5555-666666666666")
+            var httpPosts = 0
+            val mockHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse = HttpResponse(404, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+                    httpPosts++
+                    return if (url == "https://sim.example/cap") {
+                        HttpResponse(200, Llsd.toXml(mapOf("state" to "upload", "uploader" to "https://sim.example/up")).encodeToByteArray())
+                    } else {
+                        HttpResponse(200, Llsd.toXml(mapOf("state" to "complete", "new_asset" to Uuid.fromString(uploadedId.toString()))).encodeToByteArray())
+                    }
+                }
+            }
+            val liveSession = DesktopCapabilityAssetUploadSession(
+                http = mockHttp,
+                isConnected = { true },
+                uploadCapUrl = { "https://sim.example/cap" },
+                balanceProvider = { 250 },
+            )
+            val prompts = mutableListOf<PcUploadFeePrompt>()
+            var allowPaid = false
+            val gateOk = kotlinx.coroutines.runBlocking {
+                val state = PcAssetUploadState(
+                    session = liveSession,
+                    scope = this,
+                    gltfCache = null,
+                    balanceProvider = { 250 },
+                    confirmPaidUpload = { prompt ->
+                        prompts.add(prompt)
+                        allowPaid
+                    },
+                )
+                state.kind = UploadAssetKind.IMAGE
+                state.assetName = "BrickAlbedo"
+                state.rawBytes = pngBytes
+                state.inspection = L.inspectImage(pngBytes, "brick.png", 512, 512)
+                state.selectFolder(PcUploadFolderOption(customFolderId, "Textures / Props"))
+
+                // 1) Paid upload canceled -> prompt shown, 0 HTTP posts.
+                state.upload()
+                val canceledOk = prompts.size == 1 &&
+                    prompts[0].assetName == "BrickAlbedo" &&
+                    prompts[0].targetFolderName == "Textures / Props" &&
+                    prompts[0].expectedCostLinden == 10 &&
+                    prompts[0].currentBalanceLinden == 250 &&
+                    httpPosts == 0 &&
+                    state.receipts.isEmpty()
+
+                // 2) Paid upload confirmed -> 2 HTTP posts, receipt appended, status updated.
+                allowPaid = true
+                state.upload()
+                kotlinx.coroutines.yield()
+                var waitTicks = 0
+                while (state.uploading && waitTicks < 50) {
+                    kotlinx.coroutines.delay(5)
+                    waitTicks++
+                }
+                val confirmedOk = httpPosts == 2 &&
+                    state.receipts.size == 1 &&
+                    state.receipts[0].assetId == uploadedId &&
+                    state.receipts[0].name == "BrickAlbedo" &&
+                    (state.statusNotice?.contains(uploadedId.toString()) == true)
+
+                // 3) Free upload (Notecard) -> bypasses fee prompt completely.
+                val promptsBeforeFree = prompts.size
+                state.kind = UploadAssetKind.TEXT
+                state.assetName = "Readme"
+                state.rawBytes = "Hello".toByteArray()
+                state.inspection = L.inspectText("Hello".toByteArray(), "readme.txt")
+                state.upload()
+                waitTicks = 0
+                while (state.uploading && waitTicks < 50) {
+                    kotlinx.coroutines.delay(5)
+                    waitTicks++
+                }
+                val freeOk = prompts.size == promptsBeforeFree && httpPosts == 4 && state.receipts.size == 2
+
+                canceledOk && confirmedOk && freeOk
+            }
+            c120("fee confirmation gate: paid cancel sends 0 HTTP; paid confirm uploads and appends receipt; free asset bypasses prompt",
+                gateOk)
+        }
+
+        // c120-31: dynamic capabilityLine() reflects disconnected, missing-cap, and ready states.
+        run {
+            var status = PcUploadCapabilityStatus.DISCONNECTED
+            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+            val state = PcAssetUploadState(
+                session = UnavailablePcAssetUploadSession,
+                scope = scope,
+                gltfCache = null,
+                capabilityStatusProvider = { status },
+                balanceProvider = { 120 },
+            )
+            val discLine = state.capabilityLine()
+            status = PcUploadCapabilityStatus.CAPABILITY_UNAVAILABLE
+            val unavailLine = state.capabilityLine()
+            status = PcUploadCapabilityStatus.READY
+            val readyLine = state.capabilityLine()
+            c120("dynamic capability notice: distinguishes disconnected, missing capability, and ready states with balance",
+                discLine.contains("Disconnected") && discLine.contains(".glb") &&
+                    unavailLine.contains("NewFileAgentInventory") &&
+                    readyLine.contains("Grid Ready") && readyLine.contains("L$120"))
+        }
+
+        // c120-35: the whole vector set ran (count check: c120Run is 34
         // here — the argument evaluates before this call increments it,
         // the c112 R112-13 pattern).
-        c120("all 27 asset-upload vectors ran", c120Run == 27)
+        c120("all 34 asset-upload vectors ran", c120Run == 34)
     }
 
     /** Mirror cycle 455 — Android PR #113 HTTP response byte caps
