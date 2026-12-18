@@ -33,12 +33,29 @@
 
 namespace linkpoint::rigged_pick_mesh {
 
-struct Vec3 { float x = 0.0f; float y = 0.0f; float z = 0.0f; };
-struct Quat { float x = 0.0f; float y = 0.0f; float z = 0.0f; float w = 1.0f; };
-inline Vec3 add(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
-inline Vec3 sub(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
-inline Vec3 scaleVec(Vec3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
-inline float dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+struct Vec3 {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+struct Quat {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float w = 1.0f;
+};
+inline Vec3 add(Vec3 a, Vec3 b) {
+    return {a.x + b.x, a.y + b.y, a.z + b.z};
+}
+inline Vec3 sub(Vec3 a, Vec3 b) {
+    return {a.x - b.x, a.y - b.y, a.z - b.z};
+}
+inline Vec3 scaleVec(Vec3 a, float s) {
+    return {a.x * s, a.y * s, a.z * s};
+}
+inline float dot(Vec3 a, Vec3 b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
 inline Vec3 cross(Vec3 a, Vec3 b) {
     return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z,
             a.x * b.y - a.y * b.x};
@@ -57,7 +74,9 @@ inline Quat multiply(Quat a, Quat b) {
 inline float clampFloat(float v, float lo, float hi) {
     return v < lo ? lo : (v > hi ? hi : v);
 }
-inline float absFloat(float v) { return v < 0.0f ? -v : v; }
+inline float absFloat(float v) {
+    return v < 0.0f ? -v : v;
+}
 
 // ---- Models.kt residual -------------------------------------------
 // data class WornWearable(itemId, assetId, wearableType): one
@@ -87,7 +106,11 @@ inline float hudClampScale(float s) {
     if (absFloat(s) < 1e-4f) return s < 0.0f ? -1e-4f : 1e-4f;
     return s;
 }
-struct RayTriangleHit { float t = 0.0f; float bu = 0.0f; float bv = 0.0f; };
+struct RayTriangleHit {
+    float t = 0.0f;
+    float bu = 0.0f;
+    float bv = 0.0f;
+};
 inline std::optional<RayTriangleHit> rayTriangle(Vec3 o, Vec3 d, Vec3 v0,
                                                  Vec3 v1, Vec3 v2) {
     const Vec3 e1 = sub(v1, v0);
@@ -126,7 +149,7 @@ struct HudPick {
     Vec3 position;
     float u = 0.0f;
     float v = 0.0f;
-    int appearanceIndex = -1;  // appearances.getOrNull(faceIndex)
+    int appearanceIndex = -1; // appearances.getOrNull(faceIndex)
     float depth = 0.0f;
 };
 // Mesh ray-triangle HUD pick. rel/dir are already in placement-
@@ -236,7 +259,9 @@ inline std::optional<std::vector<Mat4>> altInverseBindMatrix(
 // kept iff all three indices < n; a bad index drops its whole
 // triangle (no re-packing/shifting); trailing incomplete indices
 // are ignored. n <= 0 skips the face entirely.
-inline bool llMeshFaceSkipped(int vertexCount) { return vertexCount <= 0; }
+inline bool llMeshFaceSkipped(int vertexCount) {
+    return vertexCount <= 0;
+}
 inline std::vector<int> validateU16Triangles(
     const std::vector<std::uint16_t>& tris, int vertexCount) {
     std::vector<int> out;
@@ -340,7 +365,9 @@ inline std::vector<std::int64_t> collectRemovalCascade(
 // transformProvider seam: provider result wins, but a null
 // provider result FALLS BACK to scene.worldTransform (Kotlin
 // Elvis chain); both null = candidate skipped.
-enum class PickTransformSource { Provider, SceneWorld, Skipped };
+enum class PickTransformSource { Provider,
+                                 SceneWorld,
+                                 Skipped };
 inline PickTransformSource pickTransformSource(bool hasProvider,
                                                bool providerReturned,
                                                bool sceneReturned) {
@@ -419,8 +446,12 @@ inline bool isRiggedMeshObject(const RiggedGateInputs& in) {
 // avRot*finalLocalRot. rel is the root's own pos/rot when the
 // object IS the root, else relativeTransform (null -> null).
 enum class PickTransformKind {
-    SceneWorld, NullHud, NullNoOwnerTransform, NullNoRelative,
-    AvatarTransform, BoneAnchored
+    SceneWorld,
+    NullHud,
+    NullNoOwnerTransform,
+    NullNoRelative,
+    AvatarTransform,
+    BoneAnchored
 };
 struct PickTransformInputs {
     bool hasAttachRoot = false;
@@ -456,7 +487,10 @@ inline std::pair<Vec3, Quat> boneAnchoredTransform(Vec3 avPos, Quat avRot,
 // palette(skin, pose(h)); h = owner scale.z, else object scale.z
 // clamped 0.5..3.0. Otherwise raw faces. Avatar/non-PRIM/no-mesh
 // gates and LOD selection are pre-existing, unchanged.
-struct SkinPickDecision { bool skinFaces = false; float poseHeight = 0.0f; };
+struct SkinPickDecision {
+    bool skinFaces = false;
+    float poseHeight = 0.0f;
+};
 inline SkinPickDecision skinPickDecision(bool hasSkin, bool anyFaceRigged,
                                          bool ownerAvatarPresent,
                                          float ownerScaleZ, bool isAnimesh,
@@ -487,7 +521,9 @@ inline std::optional<std::string> mediaTextureId(
 // "prim_blend" -> transparent+particles, else opaque world
 // (so losing blend restores opaque -- the old per-face set never
 // restored it).
-enum class RenderPriority { UnchangedHud, TransparentAndParticles, OpaqueWorld };
+enum class RenderPriority { UnchangedHud,
+                            TransparentAndParticles,
+                            OpaqueWorld };
 inline RenderPriority primBlendPriority(
     bool hud, const std::vector<std::string>& appliedShaderPaths) {
     if (hud) return RenderPriority::UnchangedHud;
@@ -572,7 +608,10 @@ inline Mat4 skinMatrix(const std::array<Mat4, 4>& bones,
     return out;
 }
 
-struct SelfTestResult { int checks = 0; int failures = 0; };
+struct SelfTestResult {
+    int checks = 0;
+    int failures = 0;
+};
 inline SelfTestResult runRiggedPickMeshPolicySelfTest() {
     SelfTestResult r;
     const auto check = [&r](bool ok) {
@@ -612,7 +651,7 @@ inline SelfTestResult runRiggedPickMeshPolicySelfTest() {
     face.positions = {0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
                       0.0f, 1.0f, 0.0f};
     face.uvs = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f};
-    face.indices = {0, 1, 2, 0, 1, 99};  // bad tri skipped
+    face.indices = {0, 1, 2, 0, 1, 99}; // bad tri skipped
     prim.faces = {face};
     const auto pick = hudPick({prim}, Vec3{0.0f, 0.0f, 0.0f},
                               Vec3{0.25f, 0.25f, 1.0f},
@@ -666,7 +705,7 @@ inline SelfTestResult runRiggedPickMeshPolicySelfTest() {
     // (1,1,1)/sqrt(3), NOT the (0,0,1) fallback.
     check(near(n2.x, 0.57735f) && near(n2.y, 0.57735f) &&
           near(n2.z, 0.57735f));
-    const Vec3 n3 = decodeU16Normal(0, 0, 65535);  // (-1,-1,1)/sqrt3
+    const Vec3 n3 = decodeU16Normal(0, 0, 65535); // (-1,-1,1)/sqrt3
     check(near(n3.x, -0.57735f) && near(n3.z, 0.57735f));
     check(useStoredNormals(true, 18U, 3) &&
           !useStoredNormals(true, 17U, 3) &&
@@ -719,7 +758,7 @@ inline SelfTestResult runRiggedPickMeshPolicySelfTest() {
     check(near(sheared.x, 1.3f));
     const Vec3 edge = pickHalfExtents(false, false, Vec3{2.0f, 2.0f, 2.0f},
                                       1e-4f, 0.0f, 0.0f);
-    check(near(edge.x, 1.0f));  // strictly greater than 1e-4
+    check(near(edge.x, 1.0f)); // strictly greater than 1e-4
     const Vec3 ts = pickTriScale(true, Vec3{2.0f, 3.0f, 4.0f});
     check(near(ts.x, 1.0f) && near(ts.z, 1.0f));
     check(near(pickTriScale(false, Vec3{2.0f, 3.0f, 4.0f}).y, 3.0f));
@@ -820,7 +859,7 @@ inline SelfTestResult runRiggedPickMeshPolicySelfTest() {
     bones[1][0] = 4.0f;
     const Mat4 blended =
         skinMatrix(bones, std::array<float, 4>{1.0f, 1.0f, 0.0f, 0.0f});
-    check(near(blended[0], 3.0f));  // (2+4)/2 normalized
+    check(near(blended[0], 3.0f)); // (2+4)/2 normalized
     const Mat4 ident =
         skinMatrix(bones, std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f});
     check(near(ident[0], 1.0f) && near(ident[5], 1.0f) &&
@@ -837,4 +876,4 @@ inline SelfTestResult runRiggedPickMeshPolicySelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::rigged_pick_mesh
+} // namespace linkpoint::rigged_pick_mesh

@@ -112,9 +112,9 @@ fun formatBars(format: DirectorFormat, viewportWidth: Double, viewportHeight: Do
 fun formatBarsLabel(format: DirectorFormat, viewportWidth: Int, viewportHeight: Int): String {
     val bars = formatBars(format, viewportWidth.toDouble(), viewportHeight.toDouble())
     return when (bars.kind) {
-        "NONE" -> "${format.label} — NO BARS AT ${viewportWidth}×$viewportHeight"
-        "LETTERBOX" -> "${format.label} — BARS ${bars.barPx.toInt()} px TOP/BOTTOM AT ${viewportWidth}×$viewportHeight"
-        else -> "${format.label} — BARS ${bars.barPx.toInt()} px LEFT/RIGHT AT ${viewportWidth}×$viewportHeight"
+        "NONE" -> "${format.label} — NO BARS AT $viewportWidth×$viewportHeight"
+        "LETTERBOX" -> "${format.label} — BARS ${bars.barPx.toInt()} px TOP/BOTTOM AT $viewportWidth×$viewportHeight"
+        else -> "${format.label} — BARS ${bars.barPx.toInt()} px LEFT/RIGHT AT $viewportWidth×$viewportHeight"
     }
 }
 
@@ -283,8 +283,9 @@ object DirectorTrackStore {
     /** Loads one track file; null when missing, unreadable, or corrupt (the caller keeps its own track). */
     fun loadTrackFile(file: File): DirectorTrack? {
         val text = AtomicFiles.readTextOrNull(file) ?: return null
+        @Suppress("UNCHECKED_CAST")
         val record = runCatching { Llsd.parseXml(text) as? Map<String, Any?> }.getOrNull() ?: return null
-        return record?.let { DirectorPersistence.loadTrack(it) }
+        return DirectorPersistence.loadTrack(record)
     }
 
     /** Loads the named track for this account; null when missing or corrupt. */

@@ -1,9 +1,13 @@
 package app.linkpoint.pc
 
+import app.linkpoint.base.Uuid
+import app.linkpoint.base.systemLanguage
 import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.audio.Listener
 import app.linkpoint.core.audio.SoundFetcher
 import app.linkpoint.core.audio.SoundScene
+import app.linkpoint.core.i18n.LanguagePreference
+import app.linkpoint.core.i18n.LanguageResolver
 import app.linkpoint.core.im.ChatHistoryProtocol
 import app.linkpoint.core.login.Grid
 import app.linkpoint.core.login.JoinFlow
@@ -11,10 +15,9 @@ import app.linkpoint.core.login.LoginClient
 import app.linkpoint.core.login.LoginFailure
 import app.linkpoint.core.login.LoginRequest
 import app.linkpoint.core.login.LoginResult
-import app.linkpoint.core.mode.ViewerMode
-import app.linkpoint.core.render.RenderSettings
 import app.linkpoint.core.macro.MacroSettings
 import app.linkpoint.core.macro.MacroSource
+import app.linkpoint.core.mode.ViewerMode
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.ConnectionState
@@ -26,7 +29,7 @@ import app.linkpoint.core.model.PendingOffer
 import app.linkpoint.core.model.ViewerNotice
 import app.linkpoint.core.mute.MuteFlags
 import app.linkpoint.core.net.Http
-import app.linkpoint.core.net.UrlConnectionHttp
+import app.linkpoint.core.render.RenderSettings
 import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.tools.Ics
 import app.linkpoint.core.voice.VoiceController
@@ -42,6 +45,12 @@ import app.linkpoint.pc.layout.swing.PcExitGuard
 import app.linkpoint.pc.layout.swing.PcSessionMenuBar
 import app.linkpoint.pc.layout.swing.PcSessionShellActions
 import app.linkpoint.pc.layout.swing.PcSessionShortcuts
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Dimension
@@ -58,19 +67,9 @@ import java.awt.event.InputEvent
 import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
-import app.linkpoint.base.Uuid
-import app.linkpoint.base.systemLanguage
-import app.linkpoint.core.i18n.LanguagePreference
-import app.linkpoint.core.i18n.LanguageResolver
 import javax.swing.*
 import javax.swing.text.SimpleAttributeSet
 import javax.swing.text.StyleConstants
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 
 /**
  * Linkpoint PC — Milestone 1+2 bridge app.
@@ -303,7 +302,7 @@ fun diagnosticsSummaryLines(
     "Region: ${regionName.ifBlank { "not connected" }}",
     "Queued bug reports: $pendingReports (crash reports: $pendingCrashes)",
     "Asset cache limit: $cacheLimitMb MB",
-    "Log file: $logFileName (${logBytes} bytes, rotates at 1 MiB)",
+    "Log file: $logFileName ($logBytes bytes, rotates at 1 MiB)",
     "Simulator statistics (ping / packet loss / frame time): NOT CONNECTED — " +
         "the shared core has no SimStats surface yet, so nothing here is estimated.",
     "3D renderer: LWJGL OpenGL (bridge). The Filament/Vulkan renderer belongs to the native shell.",
@@ -1325,7 +1324,7 @@ class LoginWindow(
                 }
             }
             frame.layeredPane.add(crtOverlay, JLayeredPane.PALETTE_LAYER)
-            crtOverlay!!.setBounds(0, 0, frame.layeredPane.width, frame.layeredPane.height)
+            crtOverlay.setBounds(0, 0, frame.layeredPane.width, frame.layeredPane.height)
             frame.layeredPane.revalidate()
             frame.layeredPane.repaint()
         }
@@ -2836,11 +2835,6 @@ class SessionWindow(
     // state honestly while the flag is set.
     private val languagePurgeLabel = JLabel(PcStrings.desktop(LANGUAGE_PURGE_LINE))
     private val localizedTabKeys = mutableMapOf<java.awt.Component, () -> String>()
-
-    private fun addLocalizedTab(titleFn: () -> String, component: java.awt.Component) {
-        localizedTabKeys[component] = titleFn
-        tabs.addTab(titleFn(), component)
-    }
 
     // Text mode tab (U-60): the object/landmark/gesture verb UI —
     // created in show().
@@ -6523,6 +6517,7 @@ class SessionWindow(
                     if (state == ConnectionState.DISCONNECTED) {
                         statusLabel.announceError("Disconnected.", assertive = true)
                     } else {
+                        @Suppress("REDUNDANT_ELSE_IN_WHEN")
                         statusLabel.text = when (state) {
                             ConnectionState.CONNECTED -> "Connected."
                             ConnectionState.CONNECTING -> "Connecting to the region…"

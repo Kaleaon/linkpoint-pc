@@ -7,7 +7,6 @@ import app.linkpoint.core.net.WearableEntry
 import app.linkpoint.core.scene.PCode
 import app.linkpoint.core.scene.SimObject
 import java.awt.BorderLayout
-import java.awt.Color
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Font
@@ -24,7 +23,6 @@ import javax.swing.JProgressBar
 import javax.swing.JScrollPane
 import javax.swing.JTabbedPane
 import javax.swing.JTextArea
-import javax.swing.JTextField
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
 import javax.swing.Timer

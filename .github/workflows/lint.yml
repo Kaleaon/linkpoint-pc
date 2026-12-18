@@ -1,0 +1,226 @@
+# Dedicated static analysis and formatting workflow across all six languages
+# in linkpoint-pc (Kotlin, C/C++, Python, Bash, PowerShell, and GitHub Actions
+# YAML). Runs on ubuntu-latest in parallel with ci.yml and winui-ci.yml so
+# syntax errors, style drift, and strict C++ warning regressions fail fast on
+# every pull request before merging into main.
+name: lint
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  KTLINT_VERSION: "1.5.0"
+  KTLINT_SHA256: "a16be01dcc480aab2f55f444b620142152f66e31564b3b9376506d624c28a2ad"
+  DETEKT_VERSION: "1.23.8"
+  DETEKT_SHA256: "ff9f9258879ff2ec4349114740221498afec46a85cf6302c9f80b06eb4429501"
+  ACTIONLINT_VERSION: "1.7.7"
+  ACTIONLINT_SHA256: "023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757"
+  RUFF_VERSION: "0.11.12"
+  YAMLLINT_VERSION: "1.37.0"
+  PSSCRIPTANALYZER_VERSION: "1.23.0"
+
+jobs:
+  kotlin-lint:
+    name: Kotlin (ktlint + detekt)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Cache Kotlin linter binaries
+        id: kotlin-linters-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/kotlin-linters
+          key: kotlin-linters-ktlint-${{ env.KTLINT_VERSION }}-detekt-${{ env.DETEKT_VERSION }}
+
+      - name: Install pinned ktlint and detekt
+        if: steps.kotlin-linters-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          TOOLS_DIR="${RUNNER_TEMP}/kotlin-linters"
+          mkdir -p "${TOOLS_DIR}/bin"
+
+          curl -fsSL -o "${TOOLS_DIR}/bin/ktlint" \
+            "https://github.com/pinterest/ktlint/releases/download/${KTLINT_VERSION}/ktlint"
+          echo "${KTLINT_SHA256}  ${TOOLS_DIR}/bin/ktlint" | sha256sum -c -
+          chmod +x "${TOOLS_DIR}/bin/ktlint"
+
+          curl -fsSL -o "${TOOLS_DIR}/detekt-cli.zip" \
+            "https://github.com/detekt/detekt/releases/download/v${DETEKT_VERSION}/detekt-cli-${DETEKT_VERSION}.zip"
+          echo "${DETEKT_SHA256}  ${TOOLS_DIR}/detekt-cli.zip" | sha256sum -c -
+          unzip -q -o "${TOOLS_DIR}/detekt-cli.zip" -d "${TOOLS_DIR}"
+          rm -f "${TOOLS_DIR}/detekt-cli.zip"
+
+      - name: Run ktlint on app/src/main/kotlin
+        shell: bash
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/kotlin-linters/bin/ktlint" "app/src/main/kotlin/**/*.kt"
+
+      - name: Run detekt on app/src/main/kotlin
+        shell: bash
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/kotlin-linters/detekt-cli-${DETEKT_VERSION}/bin/detekt-cli" \
+            --build-upon-default-config \
+            --config detekt.yml \
+            --input app/src/main/kotlin
+
+  cpp-lint:
+    name: C/C++ (clang-format + clang++ warning sweep)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Ensure clang-format and clang++ are available
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v clang-format >/dev/null 2>&1 || ! command -v clang++ >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq clang clang-format
+          fi
+          clang-format --version
+          clang++ --version | head -n 1
+
+      - name: Check C/C++ formatting with clang-format
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -d '' files < <(find app/src/main/native winui -type f \( -name '*.h' -o -name '*.cpp' -o -name '*.c' \) -print0 | sort -z)
+          echo "Checking ${#files[@]} C/C++ files with clang-format..."
+          clang-format --dry-run --Werror "${files[@]}"
+
+      - name: Run strict clang++ -fsyntax-only sweep over standalone WinUI policy headers
+        shell: bash
+        run: |
+          set -euo pipefail
+          count=0
+          for header in winui/LinkpointWinUI/*Policy.h winui/LinkpointWinUI/AsciiStringUtils.h winui/LinkpointWinUI/CinematicLook.h; do
+            name="$(basename "$header")"
+            printf '#include "%s"\n' "$name" | \
+              clang++ -std=c++20 -Wall -Wextra -Wconversion -Wsign-conversion -Wshadow -Wold-style-cast -Werror \
+                -fsyntax-only -I winui/LinkpointWinUI -x c++ -
+            count=$((count + 1))
+          done
+          echo "Strict clang++ syntax sweep passed across ${count} standalone WinUI headers."
+
+  python-lint:
+    name: Python (ruff check + format)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Install pinned ruff
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "${RUNNER_TEMP}/ruff-venv"
+          "${RUNNER_TEMP}/ruff-venv/bin/pip" install --quiet "ruff==${RUFF_VERSION}"
+          "${RUNNER_TEMP}/ruff-venv/bin/ruff" --version
+
+      - name: Run ruff check
+        shell: bash
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/ruff-venv/bin/ruff" check --config ruff.toml tools/ winui/
+
+      - name: Run ruff format --check
+        shell: bash
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/ruff-venv/bin/ruff" format --check --config ruff.toml tools/ winui/
+
+  scripts-and-workflows-lint:
+    name: Shell, PowerShell & Workflows (shellcheck + PSScriptAnalyzer + actionlint + yamllint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Run shellcheck on app/build.sh
+        shell: bash
+        run: |
+          set -euo pipefail
+          shellcheck --version
+          shellcheck app/build.sh
+
+      - name: Cache actionlint binary
+        id: actionlint-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/actionlint
+          key: actionlint-${{ env.ACTIONLINT_VERSION }}
+
+      - name: Install pinned actionlint
+        if: steps.actionlint-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/actionlint"
+          curl -fsSL -o "${RUNNER_TEMP}/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  ${RUNNER_TEMP}/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/actionlint.tar.gz" -C "${RUNNER_TEMP}/actionlint" actionlint
+          rm -f "${RUNNER_TEMP}/actionlint.tar.gz"
+
+      - name: Run actionlint on .github/workflows/*.yml
+        shell: bash
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/actionlint/actionlint" -shellcheck=shellcheck .github/workflows/*.yml
+
+      - name: Install pinned yamllint and lint .github/workflows/*.yml
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "${RUNNER_TEMP}/yamllint-venv"
+          "${RUNNER_TEMP}/yamllint-venv/bin/pip" install --quiet "yamllint==${YAMLLINT_VERSION}"
+          "${RUNNER_TEMP}/yamllint-venv/bin/yamllint" -c .yamllint.yml .github/workflows/*.yml
+
+      - name: Run PSScriptAnalyzer on PowerShell scripts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer | Where-Object { $_.Version -eq [version]$env:PSSCRIPTANALYZER_VERSION })) {
+            Install-Module -Name PSScriptAnalyzer -RequiredVersion $env:PSSCRIPTANALYZER_VERSION -Scope CurrentUser -Force -AcceptLicense
+          }
+          Import-Module PSScriptAnalyzer -RequiredVersion $env:PSSCRIPTANALYZER_VERSION
+          $scripts = @(
+            'app/build-windows.ps1',
+            'app/package-windows.ps1',
+            'tools/verify-windows-bridge.ps1'
+          )
+          $results = @()
+          foreach ($script in $scripts) {
+            $results += Invoke-ScriptAnalyzer -Path $script -Settings PSScriptAnalyzerSettings.psd1
+          }
+          if ($results.Count -gt 0) {
+            $results | Format-Table -AutoSize ScriptName, Line, Severity, RuleName, Message
+            throw "PSScriptAnalyzer reported $($results.Count) issue(s)."
+          }
+          Write-Host "PSScriptAnalyzer passed cleanly across $($scripts.Count) PowerShell scripts."

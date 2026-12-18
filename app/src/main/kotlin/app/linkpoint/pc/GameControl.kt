@@ -10,14 +10,14 @@ import app.linkpoint.core.input.GameControlMiscAction
 import app.linkpoint.core.input.GameControlMode
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import java.awt.Component
 import java.awt.MouseInfo
 import java.util.EnumSet
 import javax.swing.SwingUtilities
 import javax.swing.Timer as SwingTimer
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 
 /**
  * Game controller / joystick support — the Windows bridge adapter (design

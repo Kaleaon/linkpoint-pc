@@ -11,23 +11,21 @@ import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.Vec3
 import java.awt.BorderLayout
 import java.awt.FlowLayout
+import java.awt.event.KeyEvent
 import java.io.File
 import javax.swing.BoxLayout
 import javax.swing.DefaultListModel
 import javax.swing.JButton
 import javax.swing.JCheckBox
+import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JList
 import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JTextArea
-import javax.swing.JTextField
+import javax.swing.KeyStroke
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
-import javax.swing.JComponent
-import javax.swing.JSlider
-import javax.swing.KeyStroke
-import java.awt.event.KeyEvent
 import kotlin.math.PI
 import kotlin.math.roundToInt
 

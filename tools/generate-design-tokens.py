@@ -154,25 +154,27 @@ def render_layout_packs(layouts: list[dict], aliases: dict[str, str]) -> str:
         spacing_unit = int(layout["spacingUnitDp"])
         header_letter_spacing = format_float(layout["headerLetterSpacing"])
 
-        lines.extend([
-            f"    val {const_name} = PcLayoutPack(",
-            f'        key = "{android_key}",',
-            f'        name = "{name}",',
-            f'        subtitle = "{subtitle}",',
-            f"        navChrome = PcNavChrome.{nav_chrome},",
-            f"        cornerSmall = {corner_small},",
-            f"        cornerMedium = {corner_medium},",
-            f"        cornerLarge = {corner_large},",
-            f"        borderWidth = {border_width},",
-            f"        useVoidBackground = {use_void},",
-            f"        uppercaseHeaders = {uppercase_headers},",
-            f"        displayFontFamily = {display_font},",
-            f"        bodyFontFamily = {body_font},",
-            f"        spacingUnit = {spacing_unit},",
-            f"        headerLetterSpacing = {header_letter_spacing},",
-            "    )",
-            "",
-        ])
+        lines.extend(
+            [
+                f"    val {const_name} = PcLayoutPack(",
+                f'        key = "{android_key}",',
+                f'        name = "{name}",',
+                f'        subtitle = "{subtitle}",',
+                f"        navChrome = PcNavChrome.{nav_chrome},",
+                f"        cornerSmall = {corner_small},",
+                f"        cornerMedium = {corner_medium},",
+                f"        cornerLarge = {corner_large},",
+                f"        borderWidth = {border_width},",
+                f"        useVoidBackground = {use_void},",
+                f"        uppercaseHeaders = {uppercase_headers},",
+                f"        displayFontFamily = {display_font},",
+                f"        bodyFontFamily = {body_font},",
+                f"        spacingUnit = {spacing_unit},",
+                f"        headerLetterSpacing = {header_letter_spacing},",
+                "    )",
+                "",
+            ]
+        )
 
     lines.append("    val ALL: List<PcLayoutPack> = listOf(")
     for layout in layouts:
@@ -243,16 +245,18 @@ def render_palettes(palettes: list[dict], aliases: dict[str, str]) -> str:
         colors = palette["colors"]
         surface_tokens = palette.get("surfaceTokens") or {}
 
-        lines.extend([
-            "",
-            f"private fun {fn_name}(): PcPaletteDef =",
-            "    PcPaletteDef(",
-            f'        key = "{android_key}",',
-            f'        name = "{name}",',
-            f"        light = {light},",
-            f'        note = "{note}",',
-            "        c = mapOf(",
-        ])
+        lines.extend(
+            [
+                "",
+                f"private fun {fn_name}(): PcPaletteDef =",
+                "    PcPaletteDef(",
+                f'        key = "{android_key}",',
+                f'        name = "{name}",',
+                f"        light = {light},",
+                f'        note = "{note}",',
+                "        c = mapOf(",
+            ]
+        )
         for token in BASE_COLOR_ORDER:
             if token not in colors:
                 raise ValueError(f"Missing color token {token!r} in palette {raw_key!r}")
@@ -290,7 +294,9 @@ def main(argv: list[str] | None = None) -> int:
     data = json.loads(args.snapshot.read_text(encoding="utf-8"))
     schema_version = data.get("schemaVersion")
     if schema_version != 4:
-        print(f"ERROR: unsupported canonical-tokens.json schemaVersion={schema_version!r} (expected 4)", file=sys.stderr)
+        print(
+            f"ERROR: unsupported canonical-tokens.json schemaVersion={schema_version!r} (expected 4)", file=sys.stderr
+        )
         return 1
 
     layouts = data["layouts"]

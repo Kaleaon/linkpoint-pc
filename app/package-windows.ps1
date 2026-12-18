@@ -9,13 +9,18 @@
 #                                app/, runtime/)
 #   dist/linkpoint-pc-app-<version>.zip
 #                                the app-image contents at the zip root
-#                                + LinkpointPC.bat + README.txt — the
+#                                + LinkpointPC.bat + README.txt -- the
 #                                exact layout the in-app updater already
 #                                knows how to install over an old copy.
 #
 # The exe pins -Duser.dir to the install root (the app-image's parent
 # of app/), so linkpoint-pc.properties / linkpoint-pc.log / the updater
 # keep living exactly where the .bat layout put them.
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute(
+    'PSAvoidUsingPlainTextForPassword',
+    '',
+    Justification = 'Signing certificate password is supplied via CI secret env var and passed to signtool.exe /p.'
+)]
 param(
     [Parameter(Mandatory = $true)]
     [ValidatePattern('^\d+\.\d+\.\d+$')]
@@ -43,27 +48,37 @@ function Find-SignTool {
 }
 
 function Invoke-AuthenticodeSign {
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute(
+        'PSAvoidUsingPlainTextForPassword',
+        '',
+        Justification = 'Signing certificate password is supplied via CI secret env var and passed to signtool.exe /p.'
+    )]
     param(
-        [Parameter(Mandatory = $true)][string]$FilePath
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string]$CertPfxPath,
+        [string]$CertPassword,
+        [string]$TimestampServerUrl,
+        [bool]$MustSign = $false,
+        [bool]$AllowUntrusted = $false
     )
-    if (-not $SignCertPfxPath) {
-        if ($RequireSigning) {
+    if (-not $CertPfxPath) {
+        if ($MustSign) {
             throw "Authenticode signing is required (-RequireSigning) but no SignCertPfxPath was provided"
         }
         Write-Host "SKIP signing $FilePath (no certificate configured)"
         return
     }
-    if (-not (Test-Path $SignCertPfxPath)) {
-        throw "Signing certificate file not found: $SignCertPfxPath"
+    if (-not (Test-Path $CertPfxPath)) {
+        throw "Signing certificate file not found: $CertPfxPath"
     }
     $signtool = Find-SignTool
-    $signArgs = @("sign", "/fd", "SHA256", "/td", "SHA256", "/tr", $TimestampUrl, "/f", $SignCertPfxPath)
-    if ($SignCertPassword) {
-        $signArgs += @("/p", $SignCertPassword)
+    $signArgs = @("sign", "/fd", "SHA256", "/td", "SHA256", "/tr", $TimestampServerUrl, "/f", $CertPfxPath)
+    if ($CertPassword) {
+        $signArgs += @("/p", $CertPassword)
     }
     $signArgs += $FilePath
 
-    Write-Host "Signing $FilePath with timestamp server $TimestampUrl ..."
+    Write-Host "Signing $FilePath with timestamp server $TimestampServerUrl ..."
     & $signtool @signArgs
     if ($LASTEXITCODE -ne 0) {
         throw "signtool.exe failed ($LASTEXITCODE) while signing $FilePath"
@@ -77,13 +92,21 @@ function Invoke-AuthenticodeSign {
         throw "Authenticode verification failed for ${FilePath}: missing TimeStamperCertificate"
     }
     if ($sig.Status -ne "Valid") {
-        if ($AllowUntrustedRoot -and $sig.Status -eq "UnknownError") {
+        if ($AllowUntrusted -and $sig.Status -eq "UnknownError") {
             Write-Warning "Signed $FilePath with untrusted root allowed (-AllowUntrustedRoot): $($sig.StatusMessage)"
         } else {
             throw "Authenticode signature for $FilePath is not Valid (Status=$($sig.Status): $($sig.StatusMessage))"
         }
     }
     Write-Host "SIGNED OK: $FilePath (Subject=$($sig.SignerCertificate.Subject), Timestamp=$($sig.TimeStamperCertificate.Subject))"
+}
+
+$SignParams = @{
+    CertPfxPath        = $SignCertPfxPath
+    CertPassword       = $SignCertPassword
+    TimestampServerUrl = $TimestampUrl
+    MustSign           = $RequireSigning.IsPresent
+    AllowUntrusted     = $AllowUntrustedRoot.IsPresent
 }
 
 $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -227,7 +250,7 @@ Write-Host "AppCDS archive ready: $cdsArchivePath ($([math]::Round((Get-Item $cd
 
 # Sign LinkpointPC.exe before packaging the zip and per-user installer so
 # both distribution channels carry the signed application binary.
-Invoke-AuthenticodeSign -FilePath $appExe
+Invoke-AuthenticodeSign -FilePath $appExe @SignParams
 
 # Fallback launcher: prefer the exe; the old jre path stays for
 # installs that predate the exe layout. Includes a pre-launch recovery
@@ -305,7 +328,7 @@ if ($LASTEXITCODE -ne 0) {
 } else {
     $installer = Get-ChildItem $DistDir -Filter "LinkpointPC-*.exe" | Select-Object -First 1
     if ($installer) {
-        Invoke-AuthenticodeSign -FilePath $installer.FullName
+        Invoke-AuthenticodeSign -FilePath $installer.FullName @SignParams
         Write-Host "INSTALLER=$($installer.FullName)"
     }
 }

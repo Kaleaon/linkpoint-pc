@@ -9,6 +9,11 @@ import app.linkpoint.core.scene.CameraMode
 import app.linkpoint.core.scene.CameraState
 import app.linkpoint.core.scene.SculptFetcher
 import app.linkpoint.core.scene.Vec3
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import org.lwjgl.opengl.GL
+import org.lwjgl.opengl.awt.AWTGLCanvas
+import org.lwjgl.opengl.awt.GLData
 import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.FlowLayout
@@ -36,11 +41,6 @@ import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
-import org.lwjgl.opengl.GL
-import org.lwjgl.opengl.awt.AWTGLCanvas
-import org.lwjgl.opengl.awt.GLData
 
 /**
  * Run [block] at most once, ever; later calls do nothing and return

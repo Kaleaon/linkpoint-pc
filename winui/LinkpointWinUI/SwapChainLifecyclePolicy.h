@@ -270,9 +270,9 @@ inline bool backgroundWarmupActive(bool warmupEnabled, bool powerSaverEnabled) {
 // --- Windows resize / minimize parameters ---------------------------
 
 enum class WindowResizeAction {
-    KeepSwapChainSkipFrames,  // zero-size (minimized): keep, skip
-    RecreateSwapChain,        // non-zero size changed: bounded retire + create
-    NoChange,                 // same non-zero size: nothing to do
+    KeepSwapChainSkipFrames, // zero-size (minimized): keep, skip
+    RecreateSwapChain,       // non-zero size changed: bounded retire + create
+    NoChange,                // same non-zero size: nothing to do
 };
 
 inline WindowResizeAction windowResizeAction(std::uint32_t oldWidth,
@@ -306,7 +306,9 @@ inline bool shouldSubmitWindowFrame(bool hasWindowSwapChain, std::uint32_t width
 // record backpressure, no update, no endFrame; beginFrame true ->
 // update, then endFrame unconditionally (RAII scope below).
 
-enum class FrameGateOutcome { Updated, Backpressure, NoSwapChain };
+enum class FrameGateOutcome { Updated,
+                              Backpressure,
+                              NoSwapChain };
 
 struct FrameGateResult {
     FrameGateOutcome outcome;
@@ -452,7 +454,7 @@ inline SelfTestResult runSwapChainLifecyclePolicySelfTest() {
         check(c.windowSwapChain().has_value() && *c.windowSwapChain() == sc2);
         check(c.pendingDestroyCount() == 1);
         drained = true;
-        check(!c.onWindowDetached());  // win-1 still queued: no jump
+        check(!c.onWindowDetached()); // win-1 still queued: no jump
         check(!c.windowSwapChain().has_value());
         check(c.pendingDestroyCount() == 2);
         check(destroyed.empty());
@@ -517,7 +519,7 @@ inline SelfTestResult runSwapChainLifecyclePolicySelfTest() {
         check(!c.headlessSwapChain().has_value());
         check(destroyed.back() == "headless-1");
         check(flushTimeouts.back() == kProbeFlushTimeoutNs);
-        check(c.retireHeadlessSwapChain());  // none: true, no flush
+        check(c.retireHeadlessSwapChain()); // none: true, no flush
         std::size_t flushCount = flushTimeouts.size();
         auto failed = c.ensureHeadlessSwapChain(
             [] { return std::optional<std::string>{}; });
@@ -659,4 +661,4 @@ inline SelfTestResult runSwapChainLifecyclePolicySelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::swapchain_lifecycle
+} // namespace linkpoint::swapchain_lifecycle

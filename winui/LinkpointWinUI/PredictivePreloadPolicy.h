@@ -144,7 +144,7 @@ inline float clampAspect(float aspect) {
 }
 inline float clampDrawDistance(float meters) {
     return meters < kMinDrawDistanceMeters ? kMinDrawDistanceMeters
-                                            : meters;
+                                           : meters;
 }
 inline bool prepareTopDownSlab(bool filamentBackend) {
     return filamentBackend;
@@ -182,7 +182,10 @@ struct FrustumPlanes {
 };
 
 // ---- Octree emit decision ----------------------------------
-enum class EmitDecision { kEmit, kDropDistance, kDropCulled, kDropExcluded };
+enum class EmitDecision { kEmit,
+                          kDropDistance,
+                          kDropCulled,
+                          kDropExcluded };
 
 inline EmitDecision octreeEmit(float cx, float cy, float cz, float radius,
                                float camX, float camY, float camZ,
@@ -779,4 +782,4 @@ inline SelfTestResult predictivePreloadSelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::predictive_preload
+} // namespace linkpoint::predictive_preload

@@ -105,12 +105,33 @@ find "$BASE_SEED/src/commonMain/kotlin" "$BASE_SEED/src/javaMain/kotlin" "$BASE_
   -name "*.kt" > "$OUT_DIR/sources.txt"
 COMMON="$(find "$BASE_SEED/src/commonMain/kotlin" -name "*.kt" | paste -sd, -)"
 
+KOTLINC_LOG="$OUT_DIR/kotlinc.log"
+set +e
 "$KOTLINC" @"$OUT_DIR/sources.txt" \
   -cp "$CP" \
   -Xplugin="$PLUGIN" \
   -Xmulti-platform "-Xcommon-sources=$COMMON" \
   -include-runtime \
-  -d "$OUT_DIR/linkpoint-pc.jar"
+  -d "$OUT_DIR/linkpoint-pc.jar" 2>&1 | tee "$KOTLINC_LOG"
+KOTLINC_STATUS="${PIPESTATUS[0]}"
+set -e
+if [ "$KOTLINC_STATUS" -ne 0 ]; then
+  exit "$KOTLINC_STATUS"
+fi
+
+# Scoped -Werror gate: fail the build on any Kotlin compiler warning originating
+# in app/src/main/kotlin/ while allowing upstream linkpoint-base warnings to be
+# reported separately without silencing app warnings.
+APP_WARNINGS="$(grep -E '(^|/)app/src/main/kotlin/.*: warning:' "$KOTLINC_LOG" || true)"
+if [ -n "$APP_WARNINGS" ]; then
+  echo "ERROR: Kotlin compiler warnings in app/src/main/kotlin/ are treated as errors:" >&2
+  printf '%s\n' "$APP_WARNINGS" >&2
+  exit 1
+fi
+BASE_WARNING_COUNT="$(grep -cE ': warning:' "$KOTLINC_LOG" || true)"
+if [ "$BASE_WARNING_COUNT" -gt 0 ]; then
+  echo "Note: $BASE_WARNING_COUNT upstream Kotlin compiler warning(s) from linkpoint-base (0 in app/src/main/kotlin/)."
+fi
 
 printf 'Main-Class: app.linkpoint.pc.MainKt\n' > "$OUT_DIR/manifest.mf"
 jar ufm "$OUT_DIR/linkpoint-pc.jar" "$OUT_DIR/manifest.mf"

@@ -8,35 +8,30 @@
 // self-contained app there is deliberately NO bootstrapper call here:
 // the Framework binaries are app-local (blueprint §3).
 
-int __stdcall wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
-{
+int __stdcall wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     winrt::init_apartment(winrt::apartment_type::single_threaded);
 
     ::winrt::Microsoft::UI::Xaml::Application::Start(
         [](auto&&) { ::winrt::make<::winrt::LinkpointWinUI::implementation::App>(); });
+    return 0;
 }
 
-namespace winrt::LinkpointWinUI::implementation
-{
-    App::App()
-    {
-        InitializeComponent();
+namespace winrt::LinkpointWinUI::implementation {
+App::App() {
+    InitializeComponent();
 
 #if defined _DEBUG && !defined DISABLE_XAML_GENERATED_BREAK_ON_UNHANDLED_EXCEPTION
-        UnhandledException([](winrt::IInspectable const&, winrt::UnhandledExceptionEventArgs const& e)
-        {
-            if (IsDebuggerPresent())
-            {
-                auto errorMessage = e.Message();
-                __debugbreak();
-            }
-        });
+    UnhandledException([](winrt::IInspectable const&, winrt::UnhandledExceptionEventArgs const& e) {
+        if (IsDebuggerPresent()) {
+            auto errorMessage = e.Message();
+            __debugbreak();
+        }
+    });
 #endif
-    }
+}
 
-    void App::OnLaunched(winrt::Microsoft::UI::Xaml::LaunchActivatedEventArgs const&)
-    {
-        window = winrt::make<MainWindow>();
-        window.Activate();
-    }
+void App::OnLaunched(winrt::Microsoft::UI::Xaml::LaunchActivatedEventArgs const&) {
+    window = winrt::make<MainWindow>();
+    window.Activate();
+}
 }

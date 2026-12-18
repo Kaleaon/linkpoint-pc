@@ -1,5 +1,6 @@
 package app.linkpoint.pc
 
+import app.linkpoint.base.Uuid
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.Friend
@@ -11,7 +12,6 @@ import app.linkpoint.core.mute.MuteType
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import app.linkpoint.base.Uuid
 import kotlin.math.roundToInt
 
 /**

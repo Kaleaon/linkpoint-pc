@@ -82,7 +82,7 @@ struct RunnerStats {
     }
 };
 
-}  // namespace
+} // namespace
 
 int main() {
     RunnerStats stats;

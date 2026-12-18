@@ -8,8 +8,8 @@ import app.linkpoint.core.model.ConnectionState
 import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryState
 import app.linkpoint.core.net.Http
-import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import java.util.UUID
 
 /**
  * Bridge gateway for the trunk's `ViewerSession` upload verbs (Android

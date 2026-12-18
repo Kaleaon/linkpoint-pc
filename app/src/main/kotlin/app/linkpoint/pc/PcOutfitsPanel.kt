@@ -4,6 +4,11 @@ import app.linkpoint.base.Uuid
 import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.scene.BakedTexture
 import app.linkpoint.core.scene.VisualParam
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Component
@@ -39,11 +44,6 @@ import javax.swing.JTextField
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
 import javax.swing.table.AbstractTableModel
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 
 /**
  * Tabbed desktop Outfits, Appearance Studio, and Bakes on Mesh (BoM) panel
