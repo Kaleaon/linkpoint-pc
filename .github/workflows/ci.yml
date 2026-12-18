@@ -129,6 +129,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: Kaleaon/linkpoint-base
+          ref: ${{ env.LINKPOINT_BASE_SHA }}
           path: linkpoint-base
 
       - name: Set up JDK 21
@@ -152,6 +153,11 @@ jobs:
           Invoke-WebRequest "https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-compiler-2.4.21.zip" -OutFile $zip
           Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP -Force
           Remove-Item $zip -Force
+
+      - name: Set up x64 MSVC toolchain
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
 
       - name: Build and run the full selftest on Windows
         shell: pwsh
