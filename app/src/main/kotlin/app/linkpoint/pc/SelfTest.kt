@@ -8545,6 +8545,7 @@ object SelfTest {
         runAppConfigAsyncCacheChecks()
         runAvatarPanelsAndCameraConstraintsChecks()
         runExternalUrlAllowlistChecks()
+        runWorldAdminSuitesChecks()
         runParcelMusicAndMixerChecks()
 
         println("================================")
@@ -30780,6 +30781,201 @@ object SelfTest {
             AppConfig.flush()
             dir.deleteRecursively()
         }
+    }
+
+    /** Offline checks for Phase 1 & Phase 2 desktop Swing admin suites:
+     *  dirty-tracked parcel drafts, timed ban bounds/presets, land commerce
+     *  validators, permission gating, 4m parcel bounds, estate region & top
+     *  objects sorting, Experience Protocol codecs, and OfferCards prompts. */
+    private fun runWorldAdminSuitesChecks() {
+        val ownerId = Uuid(1001L, 1L)
+        val otherId = Uuid(1002L, 2L)
+        val groupId = Uuid(2001L, 1L)
+        val expId = Uuid(3001L, 1L)
+        val expId2 = Uuid(3002L, 2L)
+
+        // 1. Dirty-tracked PcParcelEditDraft reconciliation & conflict handling
+        val baseParcel = PcParcelSnapshot(
+            localId = 42,
+            name = "Jazz Lounge",
+            description = "Live music nightly",
+            areaSqm = 2048,
+            ownerId = ownerId,
+            musicUrl = "https://stream.example/jazz.mp3",
+            mediaUrl = "https://media.example/stage",
+            parcelFlags = PcParcelFlags.ALLOW_FLY or PcParcelFlags.ALLOW_VOICE_CHAT,
+            otherCleanTime = 15,
+            passPrice = 50,
+            passHours = 2.5f,
+            salePrice = 1500,
+        )
+        val edited = PcParcelEditDraft.fromParcel(baseParcel)
+            .withMusicUrl("https://stream.example/chill.mp3")
+            .withAutoReturnText("30")
+        check("parcel draft: tracks only modified fields as dirty",
+            edited.hasDirtyFields &&
+                edited.dirtyFields == setOf(PcParcelDraftField.MUSIC_URL, PcParcelDraftField.AUTO_RETURN) &&
+                edited.dirtyUpdateFlags() == PcParcelUpdateFlags.MUSIC_URL)
+
+        // Incoming server update on clean field syncs cleanly while preserving dirty edits.
+        val serverUpdate = baseParcel.copy(description = "Updated by co-owner", areaSqm = 4096)
+        val reconciled = edited.reconcile(serverUpdate)
+        check("parcel draft: incoming ParcelProperties preserves dirty edits and syncs clean fields",
+            reconciled.musicUrl == "https://stream.example/chill.mp3" &&
+                reconciled.autoReturnText == "30" &&
+                reconciled.description == "Updated by co-owner" &&
+                !reconciled.serverChangedWhileDirty)
+
+        // Incoming server update on a dirty field flags serverChangedWhileDirty without overwriting.
+        val serverConflict = serverUpdate.copy(musicUrl = "https://stream.example/rock.mp3")
+        val conflicted = reconciled.reconcile(serverConflict)
+        check("parcel draft: flags serverChangedWhileDirty when server modifies dirty field",
+            conflicted.serverChangedWhileDirty &&
+                conflicted.musicUrl == "https://stream.example/chill.mp3" &&
+                !conflicted.keepLocalEdits().serverChangedWhileDirty &&
+                conflicted.reloadServerValues().musicUrl == "https://stream.example/rock.mp3")
+
+        // Crossing onto another parcel while dirty defers switch in pendingParcelSwitch.
+        val neighbor = baseParcel.copy(localId = 99, name = "Neighbor Plaza")
+        val crossed = edited.reconcile(neighbor)
+        check("parcel draft: defers parcel switch while dirty and supports discard or keep",
+            crossed.localId == 42 &&
+                crossed.pendingParcelSwitch?.localId == 99 &&
+                crossed.keepEditingAfterParcelSwitch().pendingParcelSwitch == null &&
+                crossed.discardAndLoadPendingParcel().localId == 99)
+
+        // Clearing specific update flags clears only those dirty bits.
+        val afterMusicSave = edited.clearDirtyForUpdateFlags(PcParcelUpdateFlags.MUSIC_URL)
+        check("parcel draft: clearDirtyForUpdateFlags clears only confirmed fields",
+            !afterMusicSave.isDirty(PcParcelDraftField.MUSIC_URL) &&
+                afterMusicSave.isDirty(PcParcelDraftField.AUTO_RETURN) &&
+                !afterMusicSave.clearDirtyForAutoReturn().hasDirtyFields)
+
+        // 2. Timed parcel ban bounds (1..8766 hours), presets (1h, 24h, 7d), and upsert
+        check("parcel ban: presets match 1h, 24h, 7d and bounds enforce 1..8766",
+            PC_PARCEL_BAN_PRESETS.map { it.hours } == listOf(1, 24, 168) &&
+                parseParcelBanHours("0") == null &&
+                parseParcelBanHours("-5") == null &&
+                parseParcelBanHours("8767") == null &&
+                parseParcelBanHours("1") == 1 &&
+                parseParcelBanHours("24") == 24 &&
+                parseParcelBanHours("8766") == 8766)
+        val nowSec = 1_700_000_000L
+        val permExpiry = computeParcelBanExpiryEpochSeconds(PcParcelBanDurationMode.ALWAYS, 24, nowSec)
+        val tempExpiry = computeParcelBanExpiryEpochSeconds(PcParcelBanDurationMode.TEMPORARY, 24, nowSec)
+        val upserted = upsertParcelBanEntry(
+            listOf(PcParcelAccessEntry(otherId, permExpiry, "Disruptive Resident")),
+            otherId,
+            tempExpiry,
+            "Disruptive Resident",
+        )
+        check("parcel ban: permanent is 0, temporary adds hours*3600, upsert replaces existing entry",
+            permExpiry == 0 &&
+                tempExpiry == (nowSec + 24L * 3600L).toInt() &&
+                upserted.size == 1 && upserted.first().time == tempExpiry &&
+                formatParcelBanExpiryLabel(0, nowSec) == "Permanent" &&
+                formatParcelBanExpiryLabel(tempExpiry, nowSec).contains("1d"))
+
+        // 3. Permission gating
+        val disconnectedPerm = PcParcelPermissions.evaluate(ConnectionState.DISCONNECTED, baseParcel, null, ownerId, emptyList())
+        val ownerPerm = PcParcelPermissions.evaluate(ConnectionState.CONNECTED, baseParcel, null, ownerId, emptyList())
+        val strangerPerm = PcParcelPermissions.evaluate(ConnectionState.CONNECTED, baseParcel, null, otherId, emptyList())
+        val officerGroup = GroupInfo(groupId, "Venue Staff", true, powers = PcGroupLandPowers.LAND_OPTIONS or PcGroupLandPowers.LAND_SET_SALE_INFO or PcGroupLandPowers.LAND_DEED)
+        val groupParcel = baseParcel.copy(ownerId = null, groupId = groupId, isGroupOwned = true)
+        val groupPerm = PcParcelPermissions.evaluate(ConnectionState.CONNECTED, groupParcel, null, otherId, listOf(officerGroup))
+        check("parcel permissions: gates disconnected, stranger, owner, and group land officer accurately",
+            !disconnectedPerm.canEditMetadata && !disconnectedPerm.canSetSale &&
+                ownerPerm.canEditMetadata && ownerPerm.canManageAccess && ownerPerm.canReturnObjects && ownerPerm.canSetSale &&
+                !strangerPerm.canEditMetadata && !strangerPerm.canManageAccess && !strangerPerm.canSetSale &&
+                groupPerm.canEditMetadata && groupPerm.canSetSale && !groupPerm.canManageAccess)
+
+        // 4. Buy Land & Sell Land validators
+        val forSaleParcel = baseParcel.copy(parcelFlags = baseParcel.parcelFlags or PcParcelFlags.FOR_SALE, salePrice = 500)
+        val loadedCov = PcEstateCovenantInfo(estateName = "Test Estate", covenantText = "Be excellent.", loaded = true)
+        val unloadedCov = PcEstateCovenantInfo(estateName = "Test Estate", loaded = false)
+        check("buy land: enforces for-sale, covenant loaded/accepted, balance, and group deed powers",
+            PcParcelPurchaseValidator.validatePurchase(baseParcel, otherId, 1000, loadedCov, true, PcLandPurchaseOwnership.PERSONAL) is PcParcelPurchaseValidationResult.NotForSale &&
+                PcParcelPurchaseValidator.validatePurchase(forSaleParcel, otherId, 1000, unloadedCov, true, PcLandPurchaseOwnership.PERSONAL) is PcParcelPurchaseValidationResult.CovenantNotLoaded &&
+                PcParcelPurchaseValidator.validatePurchase(forSaleParcel, otherId, 1000, loadedCov, false, PcLandPurchaseOwnership.PERSONAL) is PcParcelPurchaseValidationResult.CovenantNotAccepted &&
+                (PcParcelPurchaseValidator.validatePurchase(forSaleParcel, otherId, 200, loadedCov, true, PcLandPurchaseOwnership.PERSONAL) as? PcParcelPurchaseValidationResult.InsufficientBalance)?.shortfall == 300 &&
+                PcParcelPurchaseValidator.validatePurchase(forSaleParcel, otherId, 1000, loadedCov, true, PcLandPurchaseOwnership.PERSONAL) is PcParcelPurchaseValidationResult.Valid &&
+                PcParcelPurchaseValidator.validatePurchase(forSaleParcel, otherId, 1000, loadedCov, true, PcLandPurchaseOwnership.GROUP, officerGroup) is PcParcelPurchaseValidationResult.Valid)
+
+        check("sell land: parses price, flags L\$0 public sale warning, requires buyer UUID when restricted",
+            PcParcelSaleValidator.parseSalePrice("1,250") == 1250 &&
+                PcParcelSaleValidator.parseSalePrice("-10") == null &&
+                (PcParcelSaleValidator.validateSale(baseParcel, ownerId, emptyList(), forSale = true, salePrice = 0) as? PcParcelSaleValidationResult.Valid)?.isFreePublicSale == true &&
+                PcParcelSaleValidator.validateSale(baseParcel, ownerId, emptyList(), forSale = true, salePrice = 500, specificBuyer = true, authBuyerId = null) is PcParcelSaleValidationResult.MissingAuthorizedBuyer &&
+                PcParcelSaleValidator.validateSale(baseParcel, otherId, emptyList(), forSale = true, salePrice = 500) is PcParcelSaleValidationResult.NotAuthorized &&
+                PcParcelSaleValidator.validateSale(baseParcel, ownerId, emptyList(), forSale = false, salePrice = null) is PcParcelSaleValidationResult.Valid)
+
+        // 5. Phase 2: 4m parcel selection bounds, terraform brush, estate region draft, top objects sort/filter
+        val snapped = PcParcelSelectionBounds.snapped(125.7f, 130.2f, 135.9f, 141.1f)
+        val retryBounds = parcelRetryBoundsForPosition(Vec3(10.3f, 22.9f, 30f))
+        val brush = PcTerraformBrush(PcTerraformTool.SMOOTH, sizeLevel = 99, strength = 2.5f).normalized()
+        check("parcel bounds & terraform: snaps to 4m grid and clamps terraform brush",
+            snapped.isValid && snapped.west == 124f && snapped.south == 128f &&
+                retryBounds.isValid && retryBounds.west == 8f && retryBounds.south == 20f &&
+                brush.sizeLevel == 3 && brush.strength == 1.0f)
+
+        check("estate region draft: validates agent limit 1..100, object bonus 0.01..10, sun hour 0..24",
+            PcEstateRegionDraft.parseAgentLimit("0") == null &&
+                PcEstateRegionDraft.parseAgentLimit("40") == 40 &&
+                PcEstateRegionDraft.parseAgentLimit("101") == null &&
+                PcEstateRegionDraft.parseObjectBonus("0") == null &&
+                PcEstateRegionDraft.parseObjectBonus("1.5") == 1.5f &&
+                PcEstateRegionDraft.parseSunHour("25") == null &&
+                PcEstateRegionDraft.parseSunHour("12.5") == 12.5f)
+
+        val stats = listOf(
+            PcLandStatEntry(10L, Uuid(1L, 1L), 10f, 20f, 30f, 0.250f, "Dance Floor", "Zara Resident"),
+            PcLandStatEntry(11L, Uuid(1L, 2L), 40f, 50f, 60f, 1.850f, "Lag Beacon", "Alice Resident"),
+            PcLandStatEntry(12L, Uuid(1L, 3L), 70f, 80f, 90f, 0.900f, "Alpha Greeter", "Alice Resident"),
+        )
+        val byScore = PcEstateTopObjectsState.filterAndSort(stats, "", PcLandStatSortOrder.SCORE_DESC)
+        val byName = PcEstateTopObjectsState.filterAndSort(stats, "", PcLandStatSortOrder.NAME_ASC)
+        val byOwnerFiltered = PcEstateTopObjectsState.filterAndSort(stats, "alice", PcLandStatSortOrder.SCORE_DESC)
+        check("estate top objects: sorts by score/name and filters by owner accurately",
+            byScore.map { it.taskLocalId } == listOf(11L, 12L, 10L) &&
+                byName.map { it.taskLocalId } == listOf(12L, 10L, 11L) &&
+                byOwnerFiltered.map { it.taskLocalId } == listOf(11L, 12L) &&
+                PcEstateTopObjectsState.formatCoordinates(10.4f, 20.6f, 30.1f) == "(10, 21, 30)")
+
+        // 6. Experience Protocol codecs, PcExperienceStore, and OfferCards Experience prompt helpers
+        val parsedPrompt = PcExperienceProtocol.parseExperiencePermissionRequest(
+            mapOf(
+                "experience_id" to expId.toString(),
+                "experience_name" to "Skyrail Transit",
+                "owner_name" to "Transit Authority",
+                "object_name" to "Station Terminal",
+                "description" to "Automated teleport rail across the continent.",
+                "message" to "Allow Skyrail Transit to teleport and animate your avatar?",
+            ),
+            receivedAtMs = 123_456L,
+        )
+        val parsedNotice = PcExperienceProtocol.parseExperienceMessage(
+            mapOf("experience_id" to expId.toString(), "Message" to "Welcome aboard Skyrail!", "Modal" to true),
+        )
+        val store = PcExperienceStore()
+        if (parsedPrompt != null) store.enqueuePrompt(parsedPrompt)
+        val afterAllow = store.resolvePrompt(expId, PcExperienceDecision.ALLOW)
+        val afterBlock = store.applyAction(expId, PcAgentExperienceAction.BLOCK)
+        val afterForget = store.applyAction(expId, PcAgentExperienceAction.FORGET)
+        store.applyAgentLists(PcAgentExperiencesLists(allowed = listOf(expId), blocked = listOf(expId2)))
+        val filteredExp = filterExperienceItems(store.state.itemsFor(PcExperienceListFilter.ALLOWED), "skyrail")
+
+        check("experience protocol & offer cards: parses prompts/notices, updates lists, encodes LLSD XML",
+            parsedPrompt != null &&
+                parsedPrompt.displayTitle == "Skyrail Transit" &&
+                parsedNotice != null && parsedNotice.modal &&
+                experienceOfferCardTitle(parsedPrompt) == "Experience Permission — Skyrail Transit" &&
+                experienceOfferActionLabels() == listOf("Allow", "Block", "Ignore") &&
+                experienceOfferDetailText(parsedPrompt).contains("Transit Authority") &&
+                afterAllow.pendingPrompts.isEmpty() && expId in afterAllow.allowedIds &&
+                afterAllow.lastUpdatePayloadXml?.contains(expId.toString()) == true &&
+                expId in afterBlock.blockedIds && expId !in afterBlock.allowedIds &&
+                expId !in afterForget.allowedIds && expId !in afterForget.blockedIds &&
+                filteredExp.size == 1)
     }
 
     /**
