@@ -119,7 +119,15 @@ class PcQuickPrefsPanel(
 
     // Hover height (Android slider -0.50..0.50, snap 0.015, Reset > 0.004) — disabled on base.
     private val hoverValueLabel = JLabel(PcStrings.desktop("+0.00 m"))
-    private val hoverSlider = JSlider(-50, 50, 0).apply { isEnabled = false }
+    private val hoverSlider = PcAccessibleControls.accessibleSlider(
+        label = "Hover Height",
+        value = 0f,
+        min = -50,
+        max = 50,
+        unit = PcSliderValueUnit.METERS,
+        initialSliderValue = 0,
+        valueTransform = { it / 100f },
+    ).apply { isEnabled = false }
     private val hoverResetButton = JButton(PcStrings.shell("world_quick_prefs_reset_0_00m")).apply { isEnabled = false }
 
     // Camera presets (Android testTags quick_prefs_cam_<preset>).
@@ -169,10 +177,12 @@ class PcQuickPrefsPanel(
 
     // Graphics & Performance (desktop live sliders + toggles).
     private val drawValueLabel = JLabel()
-    private val drawSlider = JSlider(
-        QUICK_DRAW_DISTANCE_MIN_METERS.toInt(),
-        QUICK_DRAW_DISTANCE_MAX_METERS.toInt(),
-        LodUi.DRAW_DISTANCE_DEFAULT,
+    private val drawSlider = PcAccessibleControls.accessibleSlider(
+        label = "Draw Distance",
+        value = LodUi.DRAW_DISTANCE_DEFAULT.toFloat(),
+        min = QUICK_DRAW_DISTANCE_MIN_METERS.toInt(),
+        max = QUICK_DRAW_DISTANCE_MAX_METERS.toInt(),
+        unit = PcSliderValueUnit.METERS,
     ).apply {
         name = "quick_prefs_draw_distance_slider"
         addChangeListener {
@@ -185,10 +195,14 @@ class PcQuickPrefsPanel(
         }
     }
     private val lodFactorValueLabel = JLabel(LodUi.formatLodFactor(LodUi.LOD_FACTOR_DEFAULT))
-    private val lodFactorSlider = JSlider(
-        (LodUi.LOD_FACTOR_MIN * 100f).roundToInt().coerceAtLeast(1),
-        (LodUi.LOD_FACTOR_MAX * 100f).roundToInt(),
-        (LodUi.LOD_FACTOR_DEFAULT * 100f).roundToInt(),
+    private val lodFactorSlider = PcAccessibleControls.accessibleSlider(
+        label = "Mesh LOD",
+        value = LodUi.LOD_FACTOR_DEFAULT,
+        min = (LodUi.LOD_FACTOR_MIN * 100f).roundToInt().coerceAtLeast(1),
+        max = (LodUi.LOD_FACTOR_MAX * 100f).roundToInt(),
+        unit = PcSliderValueUnit.MULTIPLIER,
+        initialSliderValue = (LodUi.LOD_FACTOR_DEFAULT * 100f).roundToInt(),
+        valueTransform = { LodUi.clampLodFactor(it / 100f) },
     ).apply {
         name = "quick_prefs_lod_factor_slider"
         addChangeListener {
@@ -216,10 +230,12 @@ class PcQuickPrefsPanel(
         }
     }
     private val complexityValueLabel = JLabel()
-    private val complexitySlider = JSlider(
-        QUICK_MAX_COMPLEXITY_MIN,
-        QUICK_MAX_COMPLEXITY_MAX,
-        QUICK_MAX_COMPLEXITY_DEFAULT,
+    private val complexitySlider = PcAccessibleControls.accessibleSlider(
+        label = "Max Avatar Complexity",
+        value = QUICK_MAX_COMPLEXITY_DEFAULT.toFloat(),
+        min = QUICK_MAX_COMPLEXITY_MIN,
+        max = QUICK_MAX_COMPLEXITY_MAX,
+        unit = PcSliderValueUnit.INTEGER,
     ).apply {
         name = "quick_prefs_complexity_slider"
         addChangeListener {
@@ -318,7 +334,7 @@ class PcQuickPrefsPanel(
 
     private fun hoverRow(): JPanel =
         JPanel(FlowLayout(FlowLayout.LEFT)).apply {
-            add(JLabel(PcStrings.desktop("Hover Height · ")))
+            add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Hover Height · "), hoverSlider, "Hover Height"))
             add(hoverValueLabel)
             add(hoverSlider)
             add(hoverResetButton)
@@ -342,18 +358,14 @@ class PcQuickPrefsPanel(
 
     private fun lodFactorRow(): JPanel =
         JPanel(FlowLayout(FlowLayout.LEFT)).apply {
-            add(JLabel("Mesh LOD (0.01–4.00)"))
+            add(PcAccessibleControls.accessibleLabel("Mesh LOD (0.01–4.00)", lodFactorSlider, "Mesh LOD"))
             add(lodFactorSlider)
             add(lodFactorValueLabel)
             add(lodResetButton)
         }
 
     private fun sliderRow(label: String, slider: JSlider, valueLabel: JLabel): JPanel =
-        JPanel(FlowLayout(FlowLayout.LEFT)).apply {
-            add(JLabel(label))
-            add(slider)
-            add(valueLabel)
-        }
+        PcAccessibleControls.accessibleFormRow(label, slider, valueLabel)
 
     /**
      * Re-read the host into every control (login load, or after a
