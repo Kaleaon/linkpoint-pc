@@ -5655,22 +5655,19 @@ class SessionWindow(
             }
             if (!confirmed) return
         }
-        teardownSession()
-        appScope.launch {
-            runCatching { session.logout() }
-            AppConfig.flush()
-            SwingUtilities.invokeLater { kotlin.system.exitProcess(0) }
-        }
+        teardownSession { kotlin.system.exitProcess(0) }
     }
 
     /**
      * Shared session teardown called by both [logoutToLogin] and
-     * `windowClosing`. Saves durable chat history archives before host
+     * [requestCloseWindow]. Saves durable chat history archives before host
      * teardown and `session.logout()`, cancels [sessionScope] (leaving
      * process-global [appScope] active), closes background host executors,
-     * detaches the update status listener, and disposes detached IM frames.
+     * detaches the update status listener, disposes detached IM frames, and
+     * launches `session.logout()` and `AppConfig.flush()` on [appScope]
+     * before invoking [onLoggedOut] on the EDT.
      */
-    private fun teardownSession() {
+    private fun teardownSession(onLoggedOut: () -> Unit) {
         disconnectDialogGate.markUserInitiatedLogout()
         minimapTimer?.stop()
         gameControlBridge?.stop()
@@ -5740,6 +5737,11 @@ class SessionWindow(
         } else {
             SwingUtilities.invokeLater(disposeDetached)
         }
+        appScope.launch {
+            runCatching { session.logout() }
+            AppConfig.flush()
+            SwingUtilities.invokeLater { onLoggedOut() }
+        }
     }
 
     /**
@@ -5759,13 +5761,9 @@ class SessionWindow(
         sayButton.isEnabled = false
         chatRangeCombo.isEnabled = false
         statusLabel.text = "Logging out…"
-        teardownSession()
-        appScope.launch {
-            runCatching { session.logout() }
-            SwingUtilities.invokeLater {
-                frame.dispose()
-                LoginWindow(preselectProfile = preselect, autoLogin = autoLogin).show()
-            }
+        teardownSession {
+            frame.dispose()
+            LoginWindow(preselectProfile = preselect, autoLogin = autoLogin).show()
         }
     }
 
