@@ -57,7 +57,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/kotlinc
-          key: kotlin-compiler-2.4.21
+          key: ${{ runner.os }}-kotlin-compiler-2.4.21
 
       - name: Install Kotlin compiler 2.4.21
         if: steps.kotlinc-cache.outputs.cache-hit != 'true'
@@ -78,6 +78,12 @@ jobs:
             exit 1
           fi
           unzip -q "$RUNNER_TEMP/kotlin.zip" -d "$RUNNER_TEMP"
+
+      - name: Cache Maven dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: linkpoint-pc/app/.deps
+          key: maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256', 'linkpoint-pc/app/build.sh') }}
 
       - name: Build and run the full selftest
         shell: bash
@@ -140,19 +146,51 @@ jobs:
 
       - name: Cache the Kotlin compiler
         id: kotlinc-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/kotlinc
-          key: windows-kotlin-compiler-2.4.21
+          key: ${{ runner.os }}-kotlin-compiler-2.4.21-sha256-${{ hashFiles('linkpoint-pc/app/deps.sha256') }}
 
       - name: Install Kotlin compiler 2.4.21
         if: steps.kotlinc-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
+          $manifest = "linkpoint-pc\app\deps.sha256"
+          if (-not (Test-Path $manifest)) {
+            throw "Checksum manifest not found: $manifest"
+          }
+          $entry = Get-Content $manifest | Where-Object { $_ -match '^\s*[^#\s]+\s+kotlin-compiler-2\.4\.21\.zip(?:\s|$)' } | Select-Object -First 1
+          if (-not $entry) {
+            throw "kotlin-compiler-2.4.21.zip entry not found in $manifest"
+          }
+          $parts = $entry.Trim() -split '\s+'
+          if ($parts.Count -lt 3 -or $parts[0] -notmatch '^[0-9a-fA-F]{64}$' -or $parts[2] -notmatch '^https://') {
+            throw "Invalid kotlin-compiler-2.4.21.zip entry in ${manifest}: '$entry'"
+          }
+          $expectedSha = $parts[0].ToLowerInvariant()
+          $url = $parts[2]
           $zip = Join-Path $env:RUNNER_TEMP "kotlin.zip"
-          Invoke-WebRequest "https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-compiler-2.4.21.zip" -OutFile $zip
-          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP -Force
-          Remove-Item $zip -Force
+          try {
+            Invoke-WebRequest $url -OutFile $zip
+            $actualSha = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualSha -ne $expectedSha) {
+              throw "SHA-256 mismatch for kotlin-compiler-2.4.21.zip: expected $expectedSha, got $actualSha"
+            }
+            Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP -Force
+          } finally {
+            Remove-Item -Path $zip -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Cache Maven dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: linkpoint-pc/app/.deps
+          key: maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256', 'linkpoint-pc/app/build-windows.ps1') }}
+
+      - name: Set up x64 MSVC toolchain
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
 
       - name: Build and run the full selftest on Windows
         shell: pwsh

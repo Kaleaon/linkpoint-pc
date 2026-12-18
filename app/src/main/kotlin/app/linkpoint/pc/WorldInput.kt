@@ -1,6 +1,7 @@
 package app.linkpoint.pc
 
 import app.linkpoint.core.scene.AttachmentPoint
+import app.linkpoint.core.scene.MeshFace
 import app.linkpoint.core.scene.SimObject
 import app.linkpoint.core.scene.Vec3
 import java.awt.event.KeyEvent
@@ -174,6 +175,7 @@ enum class PcWorldAction(
     FOCUS_CHAT("Focus Local Chat", PcActionCategory.INTERFACE),
     TOGGLE_HUD("Hide / Show HUD", PcActionCategory.INTERFACE),
     OPEN_QUICK_MENU("Open Quick Menu", PcActionCategory.INTERFACE),
+    TAKE_SNAPSHOT("Take Snapshot", PcActionCategory.INTERFACE),
 }
 
 /** A keyboard chord: an AWT `VK_*` code + modifier flags (Android KeyChord, VK codes in place of Android codes). */
@@ -366,11 +368,12 @@ data class PcInputConfig(
             PcWorldAction.ORBIT_LEFT to listOf(PcKeyChord(KeyEvent.VK_LEFT, alt = true)),
             PcWorldAction.ORBIT_RIGHT to listOf(PcKeyChord(KeyEvent.VK_RIGHT, alt = true)),
             PcWorldAction.INTERACT_RETICLE to listOf(PcKeyChord(KeyEvent.VK_SPACE)),
-            PcWorldAction.SIT_OR_STAND to listOf(PcKeyChord(KeyEvent.VK_S, shift = true, ctrl = true)),
+            PcWorldAction.SIT_OR_STAND to listOf(PcKeyChord(KeyEvent.VK_S, shift = true, alt = true)),
             PcWorldAction.TOGGLE_VOICE_MUTE to listOf(PcKeyChord(KeyEvent.VK_V, alt = true)),
             PcWorldAction.FOCUS_CHAT to listOf(PcKeyChord(KeyEvent.VK_ENTER)),
             PcWorldAction.TOGGLE_HUD to listOf(PcKeyChord(KeyEvent.VK_H, ctrl = true, alt = true)),
             PcWorldAction.OPEN_QUICK_MENU to listOf(PcKeyChord(KeyEvent.VK_F, ctrl = true)),
+            PcWorldAction.TAKE_SNAPSHOT to listOf(PcKeyChord(KeyEvent.VK_S, shift = true, ctrl = true)),
         )
 
         /**
@@ -407,6 +410,7 @@ data class PcInputConfig(
             PcWorldAction.FOCUS_CHAT to 0,
             PcWorldAction.TOGGLE_HUD to 109, // BUTTON_SELECT
             PcWorldAction.OPEN_QUICK_MENU to 108, // BUTTON_START
+            PcWorldAction.TAKE_SNAPSHOT to 0,
         )
 
         val DEFAULT = PcInputConfig()
@@ -434,6 +438,7 @@ data class PcInputConfig(
             var pad = DEFAULT.gamepadEnabled
             val keys = DEFAULT_SL_KEYS.toMutableMap()
             val pads = DEFAULT_GAMEPAD_BUTTONS.toMutableMap()
+            val explicitKeyActions = HashSet<PcWorldAction>()
 
             for (line in raw.lineSequence()) {
                 val eq = line.indexOf('=')
@@ -450,11 +455,28 @@ data class PcInputConfig(
                     k == "pad" -> pad = v.toBooleanStrictOrNull() ?: pad
                     k.startsWith("k.") -> {
                         val act = resolveWorldAction(k.removePrefix("k.")) ?: continue
+                        explicitKeyActions += act
                         keys[act] = if (v.isEmpty()) emptyList() else v.split(',').mapNotNull { PcKeyChord.parse(it) }
                     }
                     k.startsWith("g.") -> {
                         val act = resolveWorldAction(k.removePrefix("g.")) ?: continue
                         pads[act] = v.toIntOrNull() ?: 0
+                    }
+                }
+            }
+            // Preserve existing custom/legacy keybind files: if an older file explicitly
+            // bound a chord (e.g. legacy k.SIT_OR_STAND=Ctrl+Shift+S) and did not contain
+            // a newer action (e.g. k.TAKE_SNAPSHOT), drop colliding default chords from
+            // the absent action so the user's saved binding stays intact until reset.
+            if (explicitKeyActions.isNotEmpty()) {
+                val claimedByFile = explicitKeyActions.flatMapTo(HashSet()) { keys[it].orEmpty() }
+                for (act in PcWorldAction.entries) {
+                    if (act !in explicitKeyActions) {
+                        val defaults = keys[act].orEmpty()
+                        val filtered = defaults.filterNot { it in claimedByFile }
+                        if (filtered.size != defaults.size) {
+                            keys[act] = filtered
+                        }
                     }
                 }
             }
@@ -912,13 +934,15 @@ class PcPointerRouter {
 
     /**
      * Decide the owner for a press at [x], [y]. [hudHit] is true when
-     * the press hit the displayed HUD (the renderer's HUD hit-test);
-     * [hudShown] is true when any HUD is displayed — with a HUD shown
-     * a left press owns the HUD even on a miss (S9: drag pans the
-     * HUD, tap attempts a HUD touch). [shiftDown] turns a left press
-     * into a pan when no HUD is shown; [ctrlDown] + [altDown] + [shiftDown]
-     * pans; [altDown] + left starts a focus orbit ([PcPointerOwner.WORLD_ALT_ORBIT]).
-     * Returns the owner; HUD ownership means the caller must NOT start a camera drag.
+     * the press hit a visible HUD face (the renderer's CPU ray picker);
+     * [hudShown] is true when at least one HUD is visible; [hudEditMode]
+     * is true when the user has enabled HUD layout/pan edit mode.
+     * Left-clicks capture [PcPointerOwner.HUD] only when [hudHit] is true
+     * or when [hudShown] && [hudEditMode]; clicking empty viewport space
+     * while HUDs are visible falls through to world orbit.
+     * [shiftDown] turns a left press into a pan; [ctrlDown] + [altDown] +
+     * [shiftDown] pans; [altDown] + left starts a focus orbit
+     * ([PcPointerOwner.WORLD_ALT_ORBIT]).
      */
     fun press(
         button: Int,
@@ -930,6 +954,7 @@ class PcPointerRouter {
         nowMs: Long = System.currentTimeMillis(),
         altDown: Boolean = false,
         ctrlDown: Boolean = false,
+        hudEditMode: Boolean = false,
     ): PcPointerOwner {
         lastPressButton = button
         anchorX = x; anchorY = y; lastX = x; lastY = y
@@ -938,7 +963,7 @@ class PcPointerRouter {
         lastReleaseWasTap = false
         lastReleaseWasRightTap = false
         owner = when {
-            button == 1 && (hudShown || hudHit) -> PcPointerOwner.HUD
+            button == 1 && (hudHit || (hudShown && hudEditMode)) -> PcPointerOwner.HUD
             button == 1 && ctrlDown && altDown && shiftDown -> PcPointerOwner.WORLD_PAN
             button == 1 && altDown -> PcPointerOwner.WORLD_ALT_ORBIT
             button == 3 -> PcPointerOwner.WORLD_PAN
@@ -1350,6 +1375,39 @@ object PcWorldSurfaceA11y {
     }
 
     /**
+     * Project 2D screen-reader nodes for ALL visible HUD layers (back-to-front),
+     * matching Android `SharedHudPassCoordinator.virtualNodes`: front layers
+     * receive higher `hitPriority` (`orderIndex * 20f`) so overlapping controls
+     * sort front-most first.
+     */
+    fun hudA11yNodes(
+        layersBackToFront: List<HudPicker.HudPickLayer>,
+        viewWidth: Int,
+        viewHeight: Int,
+        nameOf: (app.linkpoint.base.Uuid) -> String? = { null },
+    ): List<PcHudA11yNode> {
+        if (layersBackToFront.isEmpty() || viewWidth <= 0 || viewHeight <= 0) return emptyList()
+        val out = ArrayList<PcHudA11yNode>()
+        for ((orderIndex, layer) in layersBackToFront.withIndex()) {
+            val layerNodes = virtualNodes(
+                members = layer.members,
+                rootLocalId = layer.rootLocalId,
+                bounds = layer.bounds,
+                fit = layer.fit,
+                viewWidth = viewWidth,
+                viewHeight = viewHeight,
+                nameOf = nameOf,
+            )
+            val priorityBoost = orderIndex * 20f
+            for (node in layerNodes) {
+                out += if (priorityBoost != 0f) node.copy(hitPriority = node.hitPriority + priorityBoost) else node
+            }
+        }
+        out.sortWith(compareBy({ it.top / 24 }, { it.left }, { -it.hitPriority }))
+        return out
+    }
+
+    /**
      * The HUD touch position for an a11y activation of [localId] at
      * its node's centre (Android
      * HudRenderer.activateVirtualPrim's fallback: centre UV when no
@@ -1380,6 +1438,40 @@ object PcWorldSurfaceA11y {
         if (members.none { it.localId == localId }) return PcHudActivation.NoTarget
         if (pick != null) return PcHudActivation.Touch(pick)
         return PcHudActivation.FallbackPending(localId)
+    }
+
+    /**
+     * Resolve a screen-reader HUD activation across all visible HUD layers
+     * by running real CPU ray picking ([HudPicker.pick]) at `(centerX, centerY)`.
+     * Returns [PcHudActivation.Touch] when the ray hits a valid face,
+     * [PcHudActivation.FallbackPending] when the target prim exists but geometry
+     * is still streaming or hollow at centre, and [PcHudActivation.NoTarget]
+     * when [localId] is not in any visible HUD layer.
+     */
+    fun resolveHudActivation(
+        localId: Long,
+        layersBackToFront: List<HudPicker.HudPickLayer>,
+        centerX: Int,
+        centerY: Int,
+        viewWidth: Int,
+        viewHeight: Int,
+        facesFor: (SimObject) -> List<MeshFace>? = { HudPicker.defaultFacesFor(it) },
+    ): PcHudActivation {
+        val ownerLayer = layersBackToFront.asReversed().firstOrNull { layer ->
+            layer.members.any { it.localId == localId }
+        } ?: return PcHudActivation.NoTarget
+        val targetOnly = ownerLayer.members.filter { it.localId == localId }
+        val pick = HudPicker.pick(
+            members = targetOnly,
+            bounds = ownerLayer.bounds,
+            fit = ownerLayer.fit,
+            viewportW = viewWidth,
+            viewportH = viewHeight,
+            touchX = centerX,
+            touchY = centerY,
+            facesFor = facesFor,
+        )
+        return resolveHudActivation(localId, ownerLayer.members, pick)
     }
 
     /**
@@ -1596,6 +1688,6 @@ val CONTROLS_CAPABILITIES: Map<String, Boolean> = mapOf(
     "controls_viewport_focus_gates" to true,
     "controls_pointer_split" to true,
     "controls_hud_a11y_nodes" to true, // model only — the bridge has no screen-reader host; WinUI renders them as UIA
-    "controls_hud_a11y_activate" to false, // needs a real FaceIndex + ST from HudPicker (stubbed)
+    "controls_hud_a11y_activate" to true, // live CPU ray picker via HudPicker.pick across all visible HUDs
     "controls_gamepad_table" to true, // stored for format parity; actuated via GameControl (U-55), not this table
 )

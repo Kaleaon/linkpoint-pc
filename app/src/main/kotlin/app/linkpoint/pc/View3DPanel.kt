@@ -30,9 +30,11 @@ import javax.swing.JLabel
 import javax.swing.JMenuItem
 import javax.swing.JPanel
 import javax.swing.JPopupMenu
+import javax.swing.JToggleButton
 import javax.swing.SwingUtilities
 import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -157,6 +159,7 @@ class View3DPanel(
     // MeshLodFetcher.kt; it deletes when the base lands its own).
     private val meshFetcher = MeshLodFetcher(http, scope, { session.capabilities.value["GetMesh2"] ?: session.capabilities.value["GetMesh"] })
     private val sculptFetcher = SculptFetcher(http, scope, { session.capabilities.value["GetTexture"] })
+    private val sculptGeometryWorker = SculptGeometryWorker(sculptFetcher, scope)
 
     val camera = OrbitCamera()
 
@@ -193,7 +196,10 @@ class View3DPanel(
     private var cameraTurnPulseActive: Boolean = false
     private var lastCameraMoveDispatchMs: Long = 0L
     private val cameraModeButton = JButton("Cam: ${PcCameraMode.ORBIT.label}")
-    private val cameraPresetCombo = JComboBox(PcCameraSnapPreset.entries.map { it.label }.toTypedArray())
+    private val cameraPresetCombo = PcAccessibleControls.accessibleComboBox(
+        "Camera snap preset",
+        PcCameraSnapPreset.entries.map { it.label }.toTypedArray(),
+    )
     private val cameraPresetApplyButton = JButton(PcStrings.desktop("Snap"))
 
     // Predictive texture preloader (PcPredictiveTexturePreloader.kt): runs
@@ -275,6 +281,17 @@ class View3DPanel(
      */
     private val quickPrefsChipButton = JButton(PcStrings.desktop("Quick"))
     var onQuickPrefsChipClick: (() -> Unit)? = null
+
+    /** Snapshot floater button in the 3D toolbar (Ctrl+Shift+S parity). */
+    private val snapshotChipButton = JButton(PcStrings.desktop("Snapshot"))
+    var onSnapshotClick: (() -> Unit)? = null
+
+    private class PendingSnapshotRequest(
+        val includeHud: Boolean,
+        val onResult: (Result<PcCapturedSnapshot>) -> Unit,
+    )
+
+    private val pendingSnapshot = java.util.concurrent.atomic.AtomicReference<PendingSnapshotRequest?>(null)
 
     /** Wired by Main: focus the local chat composer and engage text-input focus gate. */
     var onFocusChat: (() -> Unit)? = null
@@ -412,14 +429,36 @@ class View3DPanel(
         isEnabled = false
         toolTipText = PcStrings.desktop("Hover height is not applied — linkpoint-base has no setLocalHoverHeight yet (cycles 343–344).")
     }
+    private data class HudSelectorEntry(val rootLocalId: Long, val label: String) {
+        override fun toString(): String = label
+    }
+
+    private var updatingHudSelector: Boolean = false
+    private var lastHudSelectorEntries: List<HudSelectorEntry> = emptyList()
+    private val hudSelectorCombo = JComboBox<HudSelectorEntry>().apply {
+        toolTipText = PcStrings.desktop("Select worn HUD for visibility, move, scale, or reset")
+    }
+    private val hudVisibleButton = JButton(PcStrings.desktop("Hide")).apply {
+        toolTipText = PcStrings.desktop("Toggle visibility of the selected HUD")
+    }
+    private val hudEditModeButton = JToggleButton(PcStrings.desktop("Move")).apply {
+        toolTipText = PcStrings.desktop("Enable HUD pan mode (drag viewport to move the selected HUD)")
+    }
     private val hudScaleDownButton = JButton(PcStrings.desktop("HUD −"))
     private val hudScaleUpButton = JButton(PcStrings.desktop("HUD +"))
     private val hudScaleLabel = JLabel(PcStrings.desktop("HUD 1.00×"))
+    private val hudResetButton = JButton(PcStrings.desktop("Reset")).apply {
+        toolTipText = PcStrings.desktop("Reset scale and pan offsets for the selected HUD")
+    }
     private val hudScaleRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
-        add(JLabel(PcStrings.desktop("HUD scale:")))
+        add(JLabel(PcStrings.desktop("HUD:")))
+        add(hudSelectorCombo)
+        add(hudVisibleButton)
+        add(hudEditModeButton)
         add(hudScaleDownButton)
         add(hudScaleLabel)
         add(hudScaleUpButton)
+        add(hudResetButton)
     }
     private val flyChipButton = JButton(PcStrings.shell("world_world_fly")).apply {
         toolTipText = PcStrings.desktop("Toggle flight (F / Home)")
@@ -496,8 +535,8 @@ class View3DPanel(
         textureUploaded = { textureFetcher.release(it) },
         meshRequest = { id, lod -> meshFetcher.request(id, lod) },
         meshPeek = { id, lod -> meshFetcher.peek(id, lod) },
-        sculptRequest = { sculptFetcher.request(it) },
-        sculptPeek = { sculptFetcher.peek(it) },
+        sculptRequest = { id, type -> sculptGeometryWorker.request(id, type) },
+        sculptPeek = { id, type -> sculptGeometryWorker.peek(id, type) },
         onError = { noteRenderError(it) },
         mediaPlayback = mediaPlayback,
         // Killer Frost water prims (mirror cycle 85): the tracker offers
@@ -509,6 +548,9 @@ class View3DPanel(
         // simply stays plan-less and renders normally.
         waterPrimFetch = { id -> scope.launch { runCatching { session.requestObjectProperties(listOf(id)) } } },
         onWarning = { noteRenderWarning(it) },
+        meshUploaded = { id, lod -> meshFetcher.release(id, lod) },
+        sculptUploaded = { id, type -> sculptGeometryWorker.release(id, type) },
+        geometryBudgetBytes = AppConfig.load().geometryBudgetBytes(),
     )
 
     /**
@@ -562,7 +604,39 @@ class View3DPanel(
         }
 
         override fun paintGL() {
-            renderer.frame(session, camera, framebufferWidth.coerceAtLeast(1), framebufferHeight.coerceAtLeast(1))
+            val w = framebufferWidth.coerceAtLeast(1)
+            val h = framebufferHeight.coerceAtLeast(1)
+            val snapReq = pendingSnapshot.getAndSet(null)
+            renderer.frame(
+                session = session,
+                camera = camera,
+                width = w,
+                height = h,
+                includeHudOverride = snapReq?.includeHud,
+                forceRender = snapReq != null,
+            )
+            if (snapReq != null) {
+                val capture = runCatching {
+                    val byteCount = w * h * 4
+                    val buf = org.lwjgl.BufferUtils.createByteBuffer(byteCount)
+                    org.lwjgl.opengl.GL11.glPixelStorei(org.lwjgl.opengl.GL11.GL_PACK_ALIGNMENT, 1)
+                    org.lwjgl.opengl.GL11.glReadPixels(
+                        0, 0, w, h,
+                        org.lwjgl.opengl.GL11.GL_RGBA,
+                        org.lwjgl.opengl.GL11.GL_UNSIGNED_BYTE,
+                        buf,
+                    )
+                    val bytes = ByteArray(byteCount)
+                    buf.get(bytes)
+                    PcCapturedSnapshot(
+                        rgbaBottomUp = bytes,
+                        width = w,
+                        height = h,
+                        includeHud = snapReq.includeHud,
+                    )
+                }
+                snapReq.onResult(capture)
+            }
         }
 
         /**
@@ -587,6 +661,7 @@ class View3DPanel(
         override fun disposeCanvas() {
             disposeOnce.run {
                 if (shouldFreeGlSurface(glSurfaceCreated, isDisplayable)) {
+                    runCatching { runInContext { renderer.releasePostProcessResources() } }
                     runCatching { super.disposeCanvas() }
                 } else {
                     AppLog.info(
@@ -642,6 +717,9 @@ class View3DPanel(
         // has no drawer model, so the menu is the drawer translation.
         toolsChipButton.addActionListener { showToolsMenu() }
         toolbar.add(toolsChipButton)
+        snapshotChipButton.toolTipText = PcStrings.desktop("Take Snapshot (Ctrl+Shift+S)")
+        snapshotChipButton.addActionListener { onSnapshotClick?.invoke() }
+        toolbar.add(snapshotChipButton)
         // Mirror cycle 347, W7: the Cam toggle expands/collapses the
         // camera cluster strip below the toolbar.
         camToggleButton.addActionListener { toggleCamCluster() }
@@ -670,8 +748,28 @@ class View3DPanel(
             applyCameraSnapPreset(PcCameraSnapPreset.entries[idx])
             syncRlvaCameraAndSphere()
         }
+        hudSelectorCombo.addActionListener {
+            if (updatingHudSelector) return@addActionListener
+            val entry = hudSelectorCombo.selectedItem as? HudSelectorEntry ?: return@addActionListener
+            renderer.hudDisplay.selectActiveEditHud(entry.rootLocalId)
+            refreshCamCluster()
+        }
+        hudVisibleButton.addActionListener {
+            val targetId = selectedHudId() ?: return@addActionListener
+            renderer.hudDisplay.toggleVisible(targetId)
+            refreshCamCluster()
+        }
+        hudEditModeButton.addActionListener {
+            renderer.hudDisplay.hudEditMode = hudEditModeButton.isSelected && renderer.hudDisplay.visibleHudIds.isNotEmpty()
+            refreshCamCluster()
+        }
         hudScaleDownButton.addActionListener { stepHudScale(up = false) }
         hudScaleUpButton.addActionListener { stepHudScale(up = true) }
+        hudResetButton.addActionListener {
+            val targetId = selectedHudId() ?: return@addActionListener
+            renderer.hudDisplay.resetTransform(targetId)
+            refreshCamCluster()
+        }
         flyChipButton.addActionListener { toggleFly() }
         flyUpButton.addMouseListener(object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) { locomotionCoordinator.flyVerticalOverride = 1 }
@@ -1062,21 +1160,74 @@ class View3DPanel(
         camStrip.parent?.revalidate()
     }
 
+    private fun selectedHudId(): Long? {
+        val fromCombo = (hudSelectorCombo.selectedItem as? HudSelectorEntry)?.rootLocalId
+        return fromCombo ?: renderer.hudDisplay.activeEditHudId ?: renderer.wornHudCandidates().firstOrNull()?.rootLocalId
+    }
+
     /**
      * Refresh the expanded camera cluster (mirror cycle 347, W7):
-     * the hover chip label from the Quick-Prefs hover value, the HUD
-     * scale row's visibility (only when a HUD is worn) and label,
-     * and the fly row (always hidden on the bridge — no fly
-     * surface). No-op while collapsed; EDT-safe (callers are the
+     * the hover chip label from the Quick-Prefs hover value, the multi-HUD
+     * controls row (visible whenever at least one selectable HUD is worn),
+     * and the fly row. No-op while collapsed; EDT-safe (callers are the
      * toggle handler and the render loop's 500 ms status tick).
      */
     fun refreshCamCluster() {
         if (!camState.camExpanded) return
         val hover = hoverHeightMetersProvider?.invoke() ?: 0f
         hoverChipButton.text = "Hover ${pcFormatHoverHeight(hover)}"
-        val hudWorn = renderer.hudDisplay.selectedRootLocalId != null
+        val wornHuds = renderer.wornHudCandidates()
+        val hudWorn = wornHuds.isNotEmpty()
         hudScaleRow.isVisible = camState.hudScaleVisible(hudWorn)
-        hudScaleLabel.text = "HUD ${String.format(java.util.Locale.US, "%.2f", renderer.hudDisplay.scale)}×"
+        if (hudWorn) {
+            val entries = wornHuds.map { c ->
+                val baseName = c.name.trim().ifEmpty { "HUD #${c.rootLocalId}" }
+                val suffix = if (renderer.hudDisplay.isVisible(c.rootLocalId)) "" else " [Hidden]"
+                HudSelectorEntry(c.rootLocalId, baseName + suffix)
+            }
+            val targetId = renderer.hudDisplay.activeEditHudId
+                ?.takeIf { id -> entries.any { it.rootLocalId == id } }
+                ?: renderer.hudDisplay.visibleHudIds.lastOrNull()
+                    ?.takeIf { id -> entries.any { it.rootLocalId == id } }
+                ?: entries.first().rootLocalId
+            if (entries != lastHudSelectorEntries) {
+                updatingHudSelector = true
+                try {
+                    hudSelectorCombo.removeAllItems()
+                    for (entry in entries) hudSelectorCombo.addItem(entry)
+                    lastHudSelectorEntries = entries
+                } finally {
+                    updatingHudSelector = false
+                }
+            }
+            val desiredIndex = entries.indexOfFirst { it.rootLocalId == targetId }.coerceAtLeast(0)
+            if (hudSelectorCombo.selectedIndex != desiredIndex) {
+                updatingHudSelector = true
+                try {
+                    hudSelectorCombo.selectedIndex = desiredIndex
+                } finally {
+                    updatingHudSelector = false
+                }
+            }
+            val isTargetVisible = renderer.hudDisplay.isVisible(targetId)
+            val transform = renderer.hudDisplay.transformFor(targetId)
+            hudVisibleButton.text = if (isTargetVisible) "Hide" else "Show"
+            hudEditModeButton.isEnabled = renderer.hudDisplay.visibleHudIds.isNotEmpty()
+            hudEditModeButton.isSelected = renderer.hudDisplay.hudEditMode && hudEditModeButton.isEnabled
+            hudScaleLabel.text = "HUD ${String.format(java.util.Locale.US, "%.2f", transform.scale)}×"
+        } else {
+            if (lastHudSelectorEntries.isNotEmpty()) {
+                updatingHudSelector = true
+                try {
+                    hudSelectorCombo.removeAllItems()
+                    lastHudSelectorEntries = emptyList()
+                } finally {
+                    updatingHudSelector = false
+                }
+            }
+            hudEditModeButton.isSelected = false
+            hudScaleLabel.text = "HUD 1.00×"
+        }
         val flying = locomotionCoordinator.isFlying
         flyChipButton.text = if (flying) "Stop Flying" else "Fly"
         flyRow.isVisible = camState.flyVisible(isFlying = flying)
@@ -1185,6 +1336,7 @@ class View3DPanel(
             PcWorldAction.TOGGLE_VOICE_MUTE -> SwingUtilities.invokeLater { onToggleVoiceMute?.invoke() }
             PcWorldAction.TOGGLE_HUD -> SwingUtilities.invokeLater { onToggleHud?.invoke() }
             PcWorldAction.OPEN_QUICK_MENU -> SwingUtilities.invokeLater { onQuickPrefsChipClick?.invoke() }
+            PcWorldAction.TAKE_SNAPSHOT -> SwingUtilities.invokeLater { onSnapshotClick?.invoke() }
             else -> Unit
         }
     }
@@ -1370,7 +1522,9 @@ class View3DPanel(
 
     /** One HUD-scale tap (mirror cycle 347, W7): ±[PcHudControls.HUD_SCALE_STEP], clamped [0.4, 1.9]. */
     private fun stepHudScale(up: Boolean) {
-        renderer.hudDisplay.setScale(PcHudControls.hudScaleStep(renderer.hudDisplay.scale, up))
+        val targetId = selectedHudId() ?: return
+        val currentScale = renderer.hudDisplay.transformFor(targetId).scale
+        renderer.hudDisplay.setScale(PcHudControls.hudScaleStep(currentScale, up), targetId)
         refreshCamCluster()
     }
 
@@ -1488,15 +1642,15 @@ class View3DPanel(
 
     /**
      * Apply a Quick-Prefs draw-distance change to the live renderer
-     * (mirror cycle 344 — Android's drawer slider, 64–256 m): the
-     * value lands in the renderer's field and takes effect on the
+     * (16–512 m, aligned with [LodUi.clampDrawDistance] and [AppConfig]):
+     * the value lands in the renderer's field and takes effect on the
      * next frame, exactly like [applyLodSettings] but for the one
      * value (the Settings LOD row still owns the full triple).
      * Safe before the first frame: the field applies whenever the
      * next frame runs.
      */
     fun applyDrawDistanceMeters(meters: Float) {
-        renderer.drawDistance = pcQuickDrawDistanceMeters(meters)
+        renderer.drawDistance = LodUi.clampDrawDistance(meters.roundToInt())
     }
 
     /**
@@ -1612,22 +1766,16 @@ class View3DPanel(
                 // keyboard focus back (Android's onViewportTouchDown
                 // → requestViewportFocus(clearComposeFocus = true)).
                 requestViewportFocus(clearComposeFocus = true)
-                // Single-pointer split (mirror cycle 78, PcPointerRouter):
-                // disambiguation is by STATE, not region (S9) — while
-                // a HUD is displayed a left press addresses the HUD
-                // (tap = HUD touch, drag = HUD pan) and the world is
-                // unreachable until the HUD is hidden (the "Show HUD
-                // Attachments" switch, Trap T4). The HUD hit-test
-                // runs BEFORE any drag bookkeeping: a press that hits
-                // the displayed HUD is captured by the HUD and must
-                // never also start an orbit/pan. The picker is
-                // stubbed (HudPicker returns null today), so until a
-                // real ray-vs-face picker lands every press falls
-                // through to the drag bookkeeping below and no touch
-                // is ever sent.
+                // Multi-HUD hit-test-before-drag routing:
+                // Left-clicks capture PcPointerOwner.HUD ONLY when the press
+                // hits a visible HUD face (via CPU ray picking) or when HUD
+                // edit/move mode is active. Clicking empty viewport space while
+                // HUDs are visible falls through to world camera orbit.
                 val hudShown = renderer.showHudAttachments &&
-                    renderer.hudDisplay.selectedRootLocalId != null
+                    renderer.hudDisplay.visibleHudIds.isNotEmpty()
+                val hudEditMode = hudShown && renderer.hudDisplay.hudEditMode
                 val hudHit = e.button == MouseEvent.BUTTON1 &&
+                    !hudEditMode &&
                     renderer.handleHudPress(session, e.x, e.y, canvas.width, canvas.height)
                 val owner = pointerRouter.press(
                     button = e.button,
@@ -1638,6 +1786,7 @@ class View3DPanel(
                     y = e.y,
                     altDown = e.isAltDown,
                     ctrlDown = e.isControlDown,
+                    hudEditMode = hudEditMode,
                 )
                 when (owner) {
                     PcPointerOwner.HUD -> return
@@ -1720,10 +1869,17 @@ class View3DPanel(
                 val (dx, dy) = delta
                 lastX = e.x; lastY = e.y
                 if (pointerRouter.owner == PcPointerOwner.HUD) {
-                    renderer.hudDisplay.offsetX =
-                        PcHudControls.hudPanOffset(renderer.hudDisplay.offsetX, dx, canvas.height)
-                    renderer.hudDisplay.offsetY =
-                        PcHudControls.hudPanOffset(renderer.hudDisplay.offsetY, dy, canvas.height)
+                    if (renderer.hudDisplay.hudEditMode) {
+                        val targetId = selectedHudId()
+                        val cur = if (targetId != null) {
+                            renderer.hudDisplay.transformFor(targetId)
+                        } else {
+                            renderer.hudDisplay.activeTransform()
+                        }
+                        val nextX = PcHudControls.hudPanOffset(cur.offsetX, dx, canvas.height)
+                        val nextY = PcHudControls.hudPanOffset(cur.offsetY, dy, canvas.height)
+                        renderer.hudDisplay.setOffset(nextX, nextY, targetId)
+                    }
                     return
                 }
                 applyCameraDrag(dx, dy, forcePan = pointerRouter.isPan)
@@ -1906,6 +2062,26 @@ class View3DPanel(
         }, "linkpoint-3d-render").apply { isDaemon = true; start() }
     }
 
+    /**
+     * Queue a render-thread snapshot capture for the next `paintGL()` pass.
+     * Fails immediately when the 3D canvas is not running or not currently showing.
+     */
+    fun requestSnapshot(includeHud: Boolean, onResult: (Result<PcCapturedSnapshot>) -> Unit) {
+        if (!running || !canvas.isDisplayable || !canvas.isShowing) {
+            onResult(
+                Result.failure(
+                    IllegalStateException("3D viewport is not currently visible — switch to the 3D view or use Docked layout to capture."),
+                ),
+            )
+            return
+        }
+        val prev = pendingSnapshot.getAndSet(PendingSnapshotRequest(includeHud, onResult))
+        prev?.onResult(Result.failure(IllegalStateException("Snapshot request superseded by a newer capture.")))
+    }
+
+    /** True when the 3D canvas is running and currently showing on screen. */
+    fun isViewportShowing(): Boolean = running && canvas.isDisplayable && canvas.isShowing
+
     fun stop() {
         running = false
         worldInput.worldActive = false
@@ -1927,6 +2103,11 @@ class View3DPanel(
                 runCatching { thread.join(1_000) }
             }
         }
+        // Release session mesh and sculpt CPU caches after the render loop
+        // exits (leaving AWT canvas disposal solely to removeNotify below).
+        meshFetcher.clear()
+        sculptGeometryWorker.clear()
+        sculptFetcher.clear()
         // Deliberately NO canvas dispose here (6.0.3). 6.0.1 funnelled
         // an explicit disposeCanvas() through the OnceOnly guard, which
         // fixed 6.0.0's double-dispose Java NPE — but on Joe's PC the

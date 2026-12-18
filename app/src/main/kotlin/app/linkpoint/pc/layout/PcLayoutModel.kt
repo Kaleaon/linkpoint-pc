@@ -271,6 +271,7 @@ object LpLayoutModel {
         extraDef("chat_logs", "CHAT LOGS"),
         extraDef("ao_client", "AO"),
         extraDef("quick_prefs", "QUICK-PREFS"),
+        extraDef("snapshot", "SNAPSHOT"),
         extraDef("body_shape", "BODY SHAPE STUDIO"),
         extraDef("animation_explorer", "ANIMATION EXPLORER"),
         extraDef("gestures", "GESTURES"),
@@ -298,6 +299,7 @@ object LpLayoutModel {
         LpPanelCatalogEntry("search", "Search", LpPanelCategory.WORLD),
         LpPanelCatalogEntry("area_search", "Area search", LpPanelCategory.WORLD, LpPanelModeVisibility.EXTENDED_ONLY),
         LpPanelCatalogEntry("camera", "Camera", LpPanelCategory.WORLD),
+        LpPanelCatalogEntry("snapshot", "Snapshot", LpPanelCategory.WORLD),
         LpPanelCatalogEntry("photo_tools", "Photo tools", LpPanelCategory.WORLD, LpPanelModeVisibility.EXTENDED_ONLY),
         // Communication
         LpPanelCatalogEntry("chat", "Local chat", LpPanelCategory.COMMUNICATION),

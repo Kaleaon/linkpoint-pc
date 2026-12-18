@@ -60,27 +60,55 @@ class MaterialEditorPanel(
 
     private val committer = MaterialEditCommitter(session)
 
-    private val objectField = JTextField(36)
-    private val faceSpinner = JSpinner(SpinnerNumberModel(0, 0, 44, 1))
+    private val objectField = PcAccessibleControls.accessibleTextField("Object UUID", columns = 36)
+    private val faceSpinner = PcAccessibleControls.accessibleSpinner("Face", SpinnerNumberModel(0, 0, 44, 1))
     private val loadButton = JButton(PcStrings.desktop("Load face"))
     private val stateLabel = JLabel(PcStrings.desktop("No face loaded — type an object UUID and face index, then Load face."))
 
-    private val baseR = JSpinner(SpinnerNumberModel(100, 0, 100, 1))
-    private val baseG = JSpinner(SpinnerNumberModel(100, 0, 100, 1))
-    private val baseB = JSpinner(SpinnerNumberModel(100, 0, 100, 1))
-    private val transparencySlider = JSlider(0, 100, 0)
-    private val metallicSlider = JSlider(0, 100, 100)
-    private val roughnessSlider = JSlider(0, 100, 100)
-    private val emissiveR = JSpinner(SpinnerNumberModel(0, 0, 100, 1))
-    private val emissiveG = JSpinner(SpinnerNumberModel(0, 0, 100, 1))
-    private val emissiveB = JSpinner(SpinnerNumberModel(0, 0, 100, 1))
-    private val alphaModeBox = JComboBox(arrayOf("OPAQUE", "BLEND", "MASK"))
-    private val alphaCutoffSlider = JSlider(0, 100, 50)
+    private val baseR = PcAccessibleControls.accessibleSpinner("Base colour, Red", SpinnerNumberModel(100, 0, 100, 1))
+    private val baseG = PcAccessibleControls.accessibleSpinner("Base colour, Green", SpinnerNumberModel(100, 0, 100, 1))
+    private val baseB = PcAccessibleControls.accessibleSpinner("Base colour, Blue", SpinnerNumberModel(100, 0, 100, 1))
+    private val transparencySlider = PcAccessibleControls.accessibleSlider(
+        "Transparency",
+        0f,
+        0,
+        100,
+        PcSliderValueUnit.PERCENT,
+        initialSliderValue = 0,
+    )
+    private val metallicSlider = PcAccessibleControls.accessibleSlider(
+        "Metallic",
+        1f,
+        0,
+        100,
+        PcSliderValueUnit.PERCENT,
+        initialSliderValue = 100,
+    )
+    private val roughnessSlider = PcAccessibleControls.accessibleSlider(
+        "Roughness",
+        1f,
+        0,
+        100,
+        PcSliderValueUnit.PERCENT,
+        initialSliderValue = 100,
+    )
+    private val emissiveR = PcAccessibleControls.accessibleSpinner("Emissive colour, Red", SpinnerNumberModel(0, 0, 100, 1))
+    private val emissiveG = PcAccessibleControls.accessibleSpinner("Emissive colour, Green", SpinnerNumberModel(0, 0, 100, 1))
+    private val emissiveB = PcAccessibleControls.accessibleSpinner("Emissive colour, Blue", SpinnerNumberModel(0, 0, 100, 1))
+    private val alphaModeBox = PcAccessibleControls.accessibleComboBox("Alpha mode", arrayOf("OPAQUE", "BLEND", "MASK"))
+    private val alphaCutoffSlider = PcAccessibleControls.accessibleSlider(
+        "Alpha cutoff",
+        0.5f,
+        0,
+        100,
+        PcSliderValueUnit.PERCENT,
+        initialSliderValue = 50,
+    )
     private val doubleSidedBox = JCheckBox(PcStrings.desktop("Double sided"))
-    private val baseColorTexField = JTextField(36)
-    private val metallicRoughnessTexField = JTextField(36)
-    private val emissiveTexField = JTextField(36)
-    private val normalTexField = JTextField(36)
+    private val baseColorTexField = PcAccessibleControls.accessibleTextField("Base-colour texture UUID", columns = 36)
+    private val metallicRoughnessTexField = PcAccessibleControls.accessibleTextField("Metallic/roughness texture UUID", columns = 36)
+    private val emissiveTexField = PcAccessibleControls.accessibleTextField("Emissive texture UUID", columns = 36)
+    private val normalTexField = PcAccessibleControls.accessibleTextField("Normal texture UUID", columns = 36)
 
     /** The controls that edit the material — enabled only while the face is editable. */
     private val editControls: List<java.awt.Component> = listOf(
@@ -97,24 +125,44 @@ class MaterialEditorPanel(
 
     init {
         val top = JPanel(FlowLayout(FlowLayout.LEFT))
-        top.add(JLabel(PcStrings.desktop("Object UUID:")))
+        top.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Object UUID:"), objectField))
         top.add(objectField)
-        top.add(JLabel(PcStrings.desktop("Face:")))
+        top.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Face:"), faceSpinner))
         top.add(faceSpinner)
         top.add(loadButton)
         loadButton.addActionListener { loadFace() }
         objectField.addActionListener { loadFace() }
 
         val fields = JPanel(GridLayout(0, 2, 4, 4))
-        fun row(label: String, control: java.awt.Component) {
-            fields.add(JLabel(label))
+        fun row(label: String, control: javax.swing.JComponent, labelTarget: javax.swing.JComponent = control) {
+            fields.add(PcAccessibleControls.accessibleLabel(label, labelTarget))
             fields.add(control)
         }
-        row("Base colour R/G/B (0–100%):", JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(baseR); add(baseG); add(baseB) })
+        val baseRgbLabel = JLabel("Base colour R/G/B (0–100%):")
+        fields.add(baseRgbLabel)
+        fields.add(
+            PcAccessibleControls.accessibleMultiPartRow(
+                "Base colour",
+                "Red" to baseR,
+                "Green" to baseG,
+                "Blue" to baseB,
+                groupLabelComponent = baseRgbLabel,
+            ),
+        )
         row("Transparency (0–100%):", transparencySlider)
         row("Metallic (0–100%):", metallicSlider)
         row("Roughness (0–100%):", roughnessSlider)
-        row("Emissive R/G/B (0–100%):", JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(emissiveR); add(emissiveG); add(emissiveB) })
+        val emissiveRgbLabel = JLabel("Emissive R/G/B (0–100%):")
+        fields.add(emissiveRgbLabel)
+        fields.add(
+            PcAccessibleControls.accessibleMultiPartRow(
+                "Emissive colour",
+                "Red" to emissiveR,
+                "Green" to emissiveG,
+                "Blue" to emissiveB,
+                groupLabelComponent = emissiveRgbLabel,
+            ),
+        )
         row("Alpha mode:", alphaModeBox)
         row("Alpha cutoff (0–100%):", alphaCutoffSlider)
         row("Double sided:", doubleSidedBox)
