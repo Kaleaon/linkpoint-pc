@@ -35,6 +35,7 @@ env:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - name: Resolve version
         id: ver
