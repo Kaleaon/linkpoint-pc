@@ -370,8 +370,8 @@ object PcWorldMapPolicy {
         r.u32() // Flags
         val count = r.u8()
         val blocks = ArrayList<PcWorldMapBlock>(count)
-        for (i in 0 until count) {
-            if (r.remaining() < 27) break
+        var remaining = count
+        while (remaining-- > 0 && r.remaining() >= 27) {
             val x = r.u16()
             val y = r.u16()
             val name = r.str1()

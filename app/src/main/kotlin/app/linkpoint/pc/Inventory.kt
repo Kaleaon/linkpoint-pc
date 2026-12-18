@@ -35,7 +35,6 @@ import javax.swing.JPanel
 import javax.swing.JPopupMenu
 import javax.swing.JScrollPane
 import javax.swing.JSplitPane
-import javax.swing.JTextField
 import javax.swing.JTree
 import javax.swing.KeyStroke
 import javax.swing.ListSelectionModel
