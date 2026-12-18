@@ -158,7 +158,7 @@ namespace winrt::LinkpointWinUI::implementation
     void App::OnLaunched(winrt::Microsoft::UI::Xaml::LaunchActivatedEventArgs const&)
     {
         auto mainWindow = winrt::make_self<MainWindow>();
-        window = *mainWindow;
+        window = mainWindow.as<winrt::Microsoft::UI::Xaml::Window>();
         window.Activate();
 
         if (g_smokeExit)
