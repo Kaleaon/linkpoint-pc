@@ -2167,6 +2167,9 @@ class SessionWindow(
     // controller + live-apply; the panel is the drawer UI.
     private var pcAoHost: PcAoHost? = null
     private var pcAoPanel: PcAoPanel? = null
+    private var unifiedAoPanel: PcUnifiedAoPanel? = null
+    private var moreHubPanel: PcMoreHubPanel? = null
+    private var showDeveloperPreviewPanels: Boolean = false
     // Mirror cycle 340 (ChatLogStore, a60b1d1c): the host owns the
     // per-account transcript append from the session's chat feed; the
     // panel is the search/filter/export UI.
@@ -3283,38 +3286,37 @@ class SessionWindow(
             session, gridKey, blacklistAccount.username,
         ) { msg -> statusLabel.text = msg }
         assetBlacklistPanel = assetBlacklist
-        // ---- Animation Override manager (U-52) --------------------------------------
-        // The bridge side of Firestorm's built-in multi-track AO: the
-        // session-surface wiring (enable/select/cycle/reassert) + the
-        // per-account set file, with a minimal set picker. The WinUI 3
-        // native shell has no AO home yet — this tab is the parity
-        // reference for it, no second UI built. The floater/editor +
-        // ZHAO-II import + reading Firestorm sets in place from
-        // inventory are follow-up, not this tab.
+        // ---- Unified Animation Override panel (Firestorm + Client-side PcAoHost) ----
+        // Merges the Firestorm multi-track engine and client-side PcAoHost
+        // behind one Animation Override surface with an explicit engine
+        // selector that keeps both engines mutually exclusive.
         val aoAccount = AppConfig.load()
-        val animationOverride = AnimationOverridePanel(
-            session, gridKey, aoAccount.username,
-        ) { msg -> statusLabel.text = msg }
-        animationOverridePanel = animationOverride
-        // ---- Client-side AO tab (mirror cycle 339 — D261 as landed
-        // on Android in a60b1d1c) -------------------------------------
-        // The bridge side of Android's WorldAoDrawer + ViewerHost AO
-        // wiring: the host owns the per-account profile (AppConfig
-        // `ao_profile_<slug>`, Android's `ao_profile_<safeKey>`) +
-        // the controller + live-apply via the base's sendOwnAnimations;
-        // the panel is the drawer UI (master toggle, sets, stand
-        // cycle, slots, "Playing now"). A DIFFERENT AO from the
-        // "Animation override" tab above (the base's Firestorm-style
-        // 26-state engine, cycle 52) — enabling this one parks that
-        // engine for the session (PcAoHost), so the two never fight
-        // over AgentAnimation toggles. The WinUI 3 native shell has
-        // no AO home yet — this tab is the parity reference for it.
         val aoSlug = accountSlug(gridKey, aoAccount.username)
         val clientAoHost = PcAoHost(session, aoSlug) { runtime ->
             view3d?.setAoChipLabel(if (runtime.enabled) "AO · ${runtime.detectedSlot.shortLabel}" else "AO")
             pcAoPanel?.refresh()
+            animationOverridePanel?.refresh()
         }
         pcAoHost = clientAoHost
+        val aoCoordinator = PcAoEngineCoordinator(
+            initialMode = if (session.animationOverride.enabled && !clientAoHost.profile.enabled) {
+                PcAoEngineMode.FIRESTORM
+            } else {
+                PcAoEngineMode.CLIENT_SIDE
+            },
+            disableClientAo = { clientAoHost.setAoEnabled(false) },
+            disableFirestormAo = { runCatching { session.setAnimationOverrideEnabled(false) } },
+        )
+        val animationOverride = AnimationOverridePanel(
+            session = session,
+            gridKey = gridKey,
+            username = aoAccount.username,
+            onEnabled = {
+                aoCoordinator.onFirestormAoEnabled()
+                pcAoPanel?.refresh()
+            },
+        ) { msg -> statusLabel.text = msg }
+        animationOverridePanel = animationOverride
         val clientAo = PcAoPanel(
             clientAoHost,
             inventoryAnimations = {
@@ -3334,6 +3336,15 @@ class SessionWindow(
             },
         ) { msg -> statusLabel.text = msg }
         pcAoPanel = clientAo
+        val unifiedAo = PcUnifiedAoPanel(
+            clientAoPanel = clientAo,
+            firestormAoPanel = animationOverride,
+            coordinator = aoCoordinator,
+            onRefreshClient = { clientAo.refresh() },
+            onRefreshFirestorm = { animationOverride.refresh() },
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+        unifiedAoPanel = unifiedAo
         // ---- Chat logs (mirror cycle 340 — ChatLogStore, a60b1d1c) --------------------
         // The bridge side of Android's PresenceAndLogsUi logs sheet +
         // ViewerHost append wiring: the host records the session's
@@ -3519,10 +3530,6 @@ class SessionWindow(
         paletteCombo.selectedIndex = PcPalettes.ALL.indexOfFirst { it.key == appearanceAccount.paletteKey }.coerceAtLeast(0)
         val layoutCombo = JComboBox(PcLayoutPacks.ALL.map { "${it.name} (${it.key})" }.toTypedArray())
         layoutCombo.selectedIndex = PcLayoutPacks.ALL.indexOfFirst { it.key == appearanceAccount.layoutKey }.coerceAtLeast(0)
-        // O5: the header quick-switcher (built with the header below,
-        // docked mode only) shares this handler; this var lets the
-        // handler keep the two combos in sync (D-O5-5). Null until the
-        // header is built — the Settings combo works alone before then.
         var headerPackCombo: JComboBox<String>? = null
         val packSubtitleLabel = JLabel(PcLayoutPacks.byKey(appearanceAccount.layoutKey).subtitle)
         fun applyAppearanceFromUi() {
@@ -4358,7 +4365,10 @@ class SessionWindow(
             // raises the AO panel (docked: raisePanel; tabbed: select
             // the tab), and the joystick dispatch + 1 s ticker feed
             // the host's locomotion evaluate.
-            panel3d.onAoChipClick = { selectSessionPanel("ao_client") }
+            panel3d.onAoChipClick = {
+                unifiedAoPanel?.selectEngine(PcAoEngineMode.CLIENT_SIDE)
+                selectSessionPanel("animation_override")
+            }
             panel3d.onAoEvaluate = { locomotion -> pcAoHost?.evaluate(locomotion, System.currentTimeMillis()) }
             // Quick-Prefs drawer (mirror cycle 344 — Android's
             // QuickPrefsDrawer, a60b1d1c blob ace465e8): the toolbar
@@ -4684,6 +4694,88 @@ class SessionWindow(
         val quickPrefsFallback = {
             pcQuickPrefsPanel ?: JLabel(PcStrings.desktop("Quick-Prefs unavailable — the 3D view could not start."))
         }
+        // ---- Categorized More hub (G352-1) ----------------------------------------
+        // Backed by PcMoreSection & PcMoreScreen: mounted as the `More` tab
+        // in tabbed mode and as the categorized `PANELS` popover in docked
+        // mode. Hosts secondary utilities moved out of headerButtons and
+        // gates unwired read-only O4 panels behind the preview toggle.
+        val o4StandalonePanels: Map<String, Pair<String, JComponent>> = mapOf(
+            "objects" to ("Nearby objects" to objectsPanel),
+            "parcel" to ("Land & parcel admin" to parcelPanel),
+            "outfits" to ("Outfits (preview)" to outfitsPanel),
+            "offline_grid" to ("Offline Grid (preview)" to offlineGridPanel),
+            "grid_console" to ("Grid Console (preview)" to gridConsolePanel),
+            "notices" to ("Group notices" to noticesPanel),
+            "teleport" to ("Teleport" to teleportPanelComp),
+            "cache" to ("Disk cache" to cachePanelComp),
+            "diagnostics" to ("Diagnostics" to diagnosticsPanel),
+        )
+        fun openPanelFromHub(panelId: String) {
+            val resolvedId = if (panelId == "ao_client") {
+                unifiedAoPanel?.selectEngine(PcAoEngineMode.CLIENT_SIDE)
+                "animation_override"
+            } else panelId
+            val docked = dockedWindow
+            if (docked != null) {
+                docked.raisePanel(resolvedId)
+                return
+            }
+            if (categorizedTabs?.selectPanel(resolvedId) == true) {
+                return
+            }
+            val tabTitle = PcMoreHubRouting.tabTitleFor(resolvedId)
+            if (tabTitle != null) {
+                val idx = tabs.indexOfTab(tabTitle)
+                if (idx >= 0) {
+                    tabs.selectedIndex = idx
+                    return
+                }
+            }
+            if (resolvedId == "diagnostics") {
+                showDiagnosticsDialog()
+                return
+            }
+            o4StandalonePanels[resolvedId]?.let { (title, comp) ->
+                if (comp is PcInfoPanel) comp.refresh()
+                val dialog = javax.swing.JDialog(frame, title, false)
+                dialog.contentPane.layout = BorderLayout()
+                dialog.contentPane.add(comp, BorderLayout.CENTER)
+                dialog.setSize(520, 420)
+                dialog.setLocationRelativeTo(frame)
+                dialog.isVisible = true
+            }
+        }
+        fun buildMoreHub(
+            availableIds: Set<String>?,
+            onNavigate: (String) -> Unit,
+            onDismiss: (() -> Unit)? = null,
+        ): PcMoreHubPanel = PcMoreHubPanel(
+            accountLabel = loginResult.fullName.ifBlank { AppConfig.load().username.ifBlank { "Resident" } },
+            presenceStatus = pcPresenceHost?.status ?: PcPresenceStatus.ONLINE,
+            layoutPack = PcTheme.layout,
+            themeColors = PcTheme.colors,
+            initialShowDeveloperPreviewPanels = showDeveloperPreviewPanels,
+            availablePanelIds = availableIds,
+            onNavigatePanel = onNavigate,
+            onCheckUpdates = { updateController.checkManual(frame) },
+            onSendBugReport = { sendManualBugReport() },
+            onOpenDiagnostics = {
+                if (dockedWindow != null) dockedWindow?.raisePanel("diagnostics")
+                else showDiagnosticsDialog()
+            },
+            onDeveloperPreviewChanged = { enabled ->
+                showDeveloperPreviewPanels = enabled
+                dockedWindow?.showDeveloperPreviewPanels = enabled
+                moreHubPanel?.showDeveloperPreviewPanels = enabled
+            },
+            onDismissAfterAction = onDismiss,
+            initialUpdateStatusText = pcUpdateStatusText(updateController.state),
+        )
+        val tabbedMoreHub = buildMoreHub(
+            availableIds = null,
+            onNavigate = ::openPanelFromHub,
+        )
+        moreHubPanel = tabbedMoreHub
         val layoutConfig = AppConfig.load()
         if (layoutConfig.dockedLayoutEnabled) {
             val builders = mutableMapOf<String, () -> javax.swing.JComponent>(
@@ -4706,8 +4798,7 @@ class SessionWindow(
                 "profile" to { profile },
                 "area_search" to { areaSearch },
                 "blacklist" to { assetBlacklist },
-                "animation_override" to { animationOverride },
-                "ao_client" to { clientAo },
+                "animation_override" to { unifiedAo },
                 // Mirror cycle 344: the Quick-Prefs drawer. The panel
                 // is built in the 3D-view block above (it needs the
                 // live orbit camera); if the 3D view never started,
@@ -4737,7 +4828,8 @@ class SessionWindow(
                 "offline_grid" to { offlineGridPanel },
                 "grid_console" to { gridConsolePanel },
             )
-            val titles = LpLayoutModel.PANEL_CATALOG.associate { it.id to it.title }
+            val titles = LpLayoutModel.PANEL_CATALOG.associate { it.id to it.title } +
+                ("animation_override" to "Animation Override")
             var initialState = PcDockedSessionWindow.loadLayoutState(
                 layoutConfig.layoutKey,
                 LpViewport(880, 560),
@@ -4756,6 +4848,14 @@ class SessionWindow(
                 titles = titles,
                 onStateChange = { layoutSaver.schedule(it) },
                 onRaiseGroups = { dockedWindow?.raisePanel("groups") },
+                moreHubFactory = { onSelect, onClose ->
+                    buildMoreHub(
+                        availableIds = builders.keys - viewerModeHiddenPanelIds(dockedWindow?.viewerMode ?: initialMode),
+                        onNavigate = onSelect,
+                        onDismiss = onClose,
+                    )
+                },
+                initialShowDeveloperPreviewPanels = showDeveloperPreviewPanels,
                 initialViewerMode = initialMode,
                 onRequestExtendedMode = { applyViewerMode(ViewerMode.Extended) },
             ).also { it.setCrtEffectsEnabled(layoutConfig.crtEffectsEnabled) }
@@ -4788,8 +4888,7 @@ class SessionWindow(
                 "body_shape" to bodyShape,
                 "animation_explorer" to animationExplorer,
                 "gestures" to gestures,
-                "animation_override" to animationOverride,
-                "ao_client" to clientAo,
+                "animation_override" to unifiedAo,
                 "poser" to poser,
                 "quick_prefs" to quickPrefsFallback(),
                 "material_editor" to materialEditor,
@@ -4805,10 +4904,14 @@ class SessionWindow(
             )
             tabbedPanelComponents = tabbedComponents
             catTabs.syncForMode(initialMode == ViewerMode.Extended, tabbedComponents)
+            tabs.addTab("More", tabbedMoreHub)
             categorizedTabs = catTabs
         }
 
         // ---- Frame -----------------------------------------------------------------
+        // Core session controls only (<= 7 controls). Secondary utilities
+        // (Check for Updates, Send Bug Report, Diagnostics) live in the
+        // Viewer & System section of PcMoreHubPanel.
         val headerButtons = JPanel(FlowLayout(FlowLayout.RIGHT))
         val retryUpdateButton = PcAccessibleControls.accessibleActionButton(
             text = "Retry update",
@@ -4826,15 +4929,7 @@ class SessionWindow(
                 dockedWindow?.let { it.toggleZen(); it.applyZenToFrame() }
             }
             headerButtons.add(zenButton)
-            // O5: header quick-switcher (spec §2.2) — the same items in
-            // the same order as the Settings combo, docked mode only
-            // (the tabbed window has no dock geometry to switch, and
-            // the Settings combo is the switcher there). Selecting here
-            // drives the Settings combo, whose listener runs the shared
-            // handler (persist + geometry + theme + status + sync,
-            // D-O5-5); the header combo itself is synced back by that
-            // handler, so the two cannot drift. Its tooltip is the
-            // selected pack's subtitle (data, not copy).
+            // O5: header quick-switcher (spec §2.2) — docked mode only.
             val packCombo = JComboBox(PcLayoutPacks.ALL.map { "${it.name} (${it.key})" }.toTypedArray())
             packCombo.selectedIndex = PcLayoutPacks.ALL.indexOfFirst { it.key == dockedWindow?.state?.packKey }.coerceAtLeast(0)
             packCombo.toolTipText = PcLayoutPacks.byKey(dockedWindow?.state?.packKey).subtitle
@@ -4861,7 +4956,6 @@ class SessionWindow(
         val header = JPanel(BorderLayout())
         header.add(headerLabel, BorderLayout.WEST)
         header.add(headerButtons, BorderLayout.EAST)
-
         val shellActions = PcSessionShellActions(
             onOpenCommandPalette = { openCommandPalette(session.viewerMode.value.mode == ViewerMode.Extended) },
             onSelectPanel = { id -> selectSessionPanel(id) },
@@ -4908,15 +5002,15 @@ class SessionWindow(
         sessionMenuBar = menuBarHost
         frame.jMenuBar = menuBarHost.menuBar
         PcSessionShortcuts.install(frame.rootPane, shellActions)
-        // Self-update (mirror cycle 76, C4 — spec §5.4): wire the
-        // inline status line to the controller with a polite live region
-        // and a focusable Retry update button when a check fails.
+        // Self-update (mirror cycle 76, C4 — spec §5.4): keep the status
+        // label, polite live region, retry button, and More hub's Viewer & System section synced.
         val updateStatusLiveRegion = PcLiveRegion(updateStatusLabel)
         updateStatusLabel.text = pcUpdateStatusText(updateController.state)
         updateStatusLabel.toolTipText = PcStrings.desktop("Update status")
         updateController.statusListener = { state ->
             val statusText = pcUpdateStatusText(state)
             updateStatusLabel.text = statusText
+            moreHubPanel?.setUpdateStatusText(statusText)
             val failed = state is PcUpdateState.Failed
             retryUpdateButton.isVisible = failed
             retryUpdateButton.isEnabled = failed
@@ -5634,15 +5728,19 @@ class SessionWindow(
     }
 
     private fun selectSessionPanel(id: String) {
+        val resolvedId = if (id == "ao_client") {
+            unifiedAoPanel?.selectEngine(PcAoEngineMode.CLIENT_SIDE)
+            "animation_override"
+        } else id
         val docked = dockedWindow
         if (docked != null) {
-            when (id) {
+            when (resolvedId) {
                 "chat" -> docked.showChatMode("chat")
                 "chat.im" -> docked.showChatMode("chat.im")
-                else -> docked.raisePanel(id)
+                else -> docked.raisePanel(resolvedId)
             }
         } else {
-            categorizedTabs?.selectPanel(id)
+            categorizedTabs?.selectPanel(resolvedId)
         }
     }
 
