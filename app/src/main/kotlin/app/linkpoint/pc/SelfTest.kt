@@ -5742,7 +5742,7 @@ object SelfTest {
                     PcLayoutPacks.LIQUID_GLASS.cornerSmall == 14 && PcLayoutPacks.LIQUID_GLASS.cornerMedium == 18 && PcLayoutPacks.LIQUID_GLASS.cornerLarge == 22 &&
                     PcLayoutPacks.M3_EXPRESSIVE.cornerSmall == 12 && PcLayoutPacks.M3_EXPRESSIVE.cornerMedium == 16 && PcLayoutPacks.M3_EXPRESSIVE.cornerLarge == 24)
             // Panel shape: the 4 new packs + the asymmetric LCARS shape + the flat TOP_PIVOT.
-            check("navchrome c348: panel shape — PIP_BOY 2, STARGATE 6, LIQUID/M3 cornerLarge, BOTTOM_DOCK cornerLarge 22, LCARS 24/10/24/10, TOP_PIVOT rectangle",
+            check("navchrome c348: panel shape — PIP_BOY 2, STARGATE 6, LIQUID 22 / M3 24 cornerLarge, BOTTOM_DOCK cornerLarge 22, LCARS 24/10/24/10, TOP_PIVOT rectangle",
                 PcNavChromeGeometry.panelShape(PcNavChrome.PIP_BOY, PcLayoutPacks.PIP_BOY) == PcCornerRadii.uniform(2) &&
                     PcNavChromeGeometry.panelShape(PcNavChrome.STARGATE_COMMAND, PcLayoutPacks.STARGATE) == PcCornerRadii.uniform(6) &&
                     PcNavChromeGeometry.panelShape(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS) == PcCornerRadii.uniform(22) &&
@@ -7665,11 +7665,11 @@ object SelfTest {
             check("palette c355: 64 palettes × 21 packs = 1344 combos",
                 PcPalettes.ALL.size == 64 && PcLayoutPacks.ALL.size == 21 &&
                     PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 1344)
-            check("palette c355: the 4 land in canonical list order (solarpunk, lcars_tng, stargate_atlantis, material_design_dark, liquid_glass, pipboy_green)",
+            check("palette c355: the 4 land in canonical list order (pipboy_green, solarpunk, lcars_tng, stargate_atlantis, material_design_dark, liquid_glass)",
                 PcPalettes.ALL.map { it.key }.let {
-                    it.indexOf("solarpunk") == 34 && it.indexOf("lcars_tng") == 37 &&
-                        it.indexOf("stargate_atlantis") == 39 && it.indexOf("material_design_dark") == 42 &&
-                        it.indexOf("liquid_glass") == 43 && it.indexOf("pipboy_green") == 1
+                    it.indexOf("pipboy_green") == 1 && it.indexOf("solarpunk") == 34 &&
+                        it.indexOf("lcars_tng") == 37 && it.indexOf("stargate_atlantis") == 39 &&
+                        it.indexOf("material_design_dark") == 42 && it.indexOf("liquid_glass") == 43
                 })
             check("palette c355: lcars_tng tokens match canonical values (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("lcars_tng").let {
@@ -8537,8 +8537,10 @@ object SelfTest {
         runSwingDocumentListenerChecks()
         runPersistenceChecks()
         runPrimMeshCacheChecks()
+        runRenderLoopModernizationChecks()
         runTeleportNavigationChecks()
         runSettingsTabScrollChecks()
+        runAlertEngineChecks()
         runAppConfigAsyncCacheChecks()
         runAvatarPanelsAndCameraConstraintsChecks()
         runParcelAudioAndSharedMediaChecks()
@@ -16541,7 +16543,7 @@ object SelfTest {
         check("theme: metro renamed Windows Phone Metro, metro_cyan keeps Metro Cyan",
             PcPalettes.byKey("metro").name == "Windows Phone Metro" &&
                 PcPalettes.byKey("metro_cyan").name == "Metro Cyan")
-        check("theme: cycle-337 palette tokens match canonical values (pipboy_green / lcars_picard)",
+        check("theme: cycle-337 palette tokens match Android values (pipboy_green / lcars_picard)",
             PcPalettes.byKey("pipboy_green").raw("pri") == 0xFF2BFF6A && PcPalettes.byKey("pipboy_green").raw("bg") == 0xFF021207 &&
                 PcPalettes.byKey("lcars_picard").raw("bg") == 0xFF000000 && PcPalettes.byKey("lcars_picard").raw("pri") == 0xFFFF9C59 &&
                 PcPalettes.byKey("liquid_sky").light && PcPalettes.byKey("pipboy_manual").light &&
@@ -25903,7 +25905,7 @@ object SelfTest {
 
         // c115-2: group sizes partition all 64 canonical palettes, none in two groups.
         val grouped = PcPresetGroupStyle.GROUP_ORDER.flatMap { PcPresetGroupStyle.palettesIn(it) }
-        c115("group sizes 18/10/19/17 partition all 64 canonical palettes exactly once",
+        c115("group sizes 18/10/19/17 partition all 64 palettes exactly once",
             PcPresetGroupStyle.palettesIn(tn).size == 18 &&
                 PcPresetGroupStyle.palettesIn(ca).size == 10 &&
                 PcPresetGroupStyle.palettesIn(mj).size == 19 &&
@@ -29057,6 +29059,137 @@ object SelfTest {
     }
 
     /**
+     * Render-loop modernization checks: deadline-based frame pacer, bounded LRU
+     * mesh/sculpt caches, in-place Mat4 writers, Gribb-Hartmann ViewFrustum
+     * culling, and reusable off-heap punctual-light FloatBuffers.
+     */
+    private fun runRenderLoopModernizationChecks() {
+        // 1. Deadline-based frame pacer (replaces unconditional 10 ms post-VSync sleep).
+        check("frame pacer: VSync enabled + battery saver off sleeps 0 ms (no artificial 30 FPS cap)",
+            computeFramePaceSleepMs(elapsedNs = 2_000_000L, vsyncEnabled = true, batterySaverEnabled = false) == 0L &&
+                computeFramePaceSleepMs(elapsedNs = 16_000_000L, vsyncEnabled = true, batterySaverEnabled = false) == 0L)
+        val bsSleepFast = computeFramePaceSleepMs(elapsedNs = 5_000_000L, vsyncEnabled = true, batterySaverEnabled = true)
+        val bsSleepOver = computeFramePaceSleepMs(elapsedNs = 35_000_000L, vsyncEnabled = true, batterySaverEnabled = true)
+        check("frame pacer: battery saver sleeps remaining budget toward 30 FPS and 0 when past deadline",
+            bsSleepFast in 24L..28L && bsSleepOver == 0L)
+        val noVsyncFast = computeFramePaceSleepMs(elapsedNs = 4_000_000L, vsyncEnabled = false, batterySaverEnabled = false, targetFps = 60f)
+        val noVsyncOver = computeFramePaceSleepMs(elapsedNs = 20_000_000L, vsyncEnabled = false, batterySaverEnabled = false, targetFps = 60f)
+        check("frame pacer: VSync disabled sleeps remaining 60 Hz budget and 0 when past deadline",
+            noVsyncFast in 11L..13L && noVsyncOver == 0L)
+
+        // 2. BoundedGpuCache for meshCache (Pair<Uuid, String>) and sculptCache (String).
+        val evictedMeshes = ArrayList<String>()
+        val meshLru = BoundedGpuCache<Pair<Uuid, String>, List<String>>(maxEntries = 2) { faces ->
+            evictedMeshes.addAll(faces)
+        }
+        val u1 = Uuid.parse("00000000-0000-0000-0000-000000000001")!!
+        val u2 = Uuid.parse("00000000-0000-0000-0000-000000000002")!!
+        val u3 = Uuid.parse("00000000-0000-0000-0000-000000000003")!!
+        meshLru[u1 to "high"] = listOf("m1_f0", "m1_f1")
+        meshLru[u2 to "high"] = listOf("m2_f0")
+        // Touch u1 so u2 becomes LRU.
+        meshLru[u1 to "high"]
+        meshLru[u3 to "medium"] = listOf("m3_f0")
+        check("mesh cache LRU: evicts least-recently-used mesh and frees every face via onEvict",
+            meshLru.size == 2 && evictedMeshes == listOf("m2_f0") && meshLru[u2 to "high"] == null)
+        meshLru.destroy()
+        check("mesh cache destroy: frees all remaining mesh faces via onEvict",
+            meshLru.size == 0 && evictedMeshes.containsAll(listOf("m2_f0", "m1_f0", "m1_f1", "m3_f0")) &&
+                evictedMeshes.size == 4)
+
+        val evictedSculpts = ArrayList<Int>()
+        val sculptLru = BoundedGpuCache<String, Int>(maxEntries = 2) { evictedSculpts += it }
+        sculptLru["s1:1"] = 101
+        sculptLru["s2:1"] = 102
+        sculptLru["s3:2"] = 103
+        check("sculpt cache LRU: evicts eldest sculpt entry via onEvict",
+            sculptLru.size == 2 && evictedSculpts == listOf(101))
+        sculptLru.destroy()
+        check("sculpt cache destroy: frees remaining sculpt entries",
+            sculptLru.size == 0 && evictedSculpts == listOf(101, 102, 103))
+
+        // 3. In-place Mat4.writeModel & Mat4.writeNormalMatrix parity within 1e-5f.
+        val scratchM = FloatArray(16)
+        val scratchN = FloatArray(9)
+        val testCases = listOf(
+            Triple(Vec3(12f, -34.5f, 78.25f), Quat.IDENTITY, Vec3(1f, 1f, 1f)),
+            Triple(Vec3(128f, 64f, 22f), Quat(0.25f, -0.5f, 0.5f, 0.6614378f), Vec3(2.5f, 0.5f, 4.0f)),
+            Triple(Vec3(-5f, 10f, 3f), Quat(0f, 0f, kotlin.math.sin(0.6f), kotlin.math.cos(0.6f)), Vec3(0.2f, 3.3f, 1.7f)),
+            Triple(Vec3(0f, 0f, 0f), Quat.IDENTITY, Vec3(0f, 1f, 1f)), // singular normal-matrix fallback
+        )
+        var mathMatch = true
+        for ((pos, rot, scale) in testCases) {
+            val refM = Mat4.translation(pos) * Mat4.rotation(rot) * Mat4.scaling(scale)
+            Mat4.writeModel(pos, rot, scale, scratchM)
+            for (i in 0 until 16) {
+                if (kotlin.math.abs(refM.m[i] - scratchM[i]) > 1e-5f) mathMatch = false
+            }
+            val refN = Mat4.normalMatrix(refM)
+            Mat4.writeNormalMatrix(scratchM, scratchN)
+            for (i in 0 until 9) {
+                if (kotlin.math.abs(refN[i] - scratchN[i]) > 1e-5f) mathMatch = false
+            }
+        }
+        check("in-place Mat4 writers: writeModel and writeNormalMatrix match reference within 1e-5f", mathMatch)
+
+        val refMul = Mat4.perspective(1.05f, 16f / 9f, 0.1f, 1200f) *
+            Mat4.lookAt(Vec3(0f, -10f, 2f), Vec3(0f, 0f, 2f), Vec3(0f, 0f, 1f))
+        val scratchVp = FloatArray(16)
+        val projM = Mat4.perspective(1.05f, 16f / 9f, 0.1f, 1200f)
+        val viewM = Mat4.lookAt(Vec3(0f, -10f, 2f), Vec3(0f, 0f, 2f), Vec3(0f, 0f, 1f))
+        Mat4.writeMultiply(projM.m, viewM.m, scratchVp)
+        val mulMatch = (0 until 16).all { kotlin.math.abs(refMul.m[it] - scratchVp[it]) <= 1e-5f }
+        check("in-place Mat4.writeMultiply matches Mat4.times within 1e-5f", mulMatch)
+
+        // 4. ViewFrustum plane extraction and sphere/AABB culling.
+        val frustum = ViewFrustum()
+        frustum.extractFromViewProj(scratchVp)
+        check("view frustum: point directly in front of camera is visible (sphere & AABB)",
+            frustum.intersectsSphere(0f, 10f, 2f, 1f) &&
+                frustum.intersectsAabb(-1f, 9f, 1f, 1f, 11f, 3f))
+        check("view frustum: point behind camera is culled (sphere & AABB)",
+            !frustum.intersectsSphere(0f, -25f, 2f, 1f) &&
+                !frustum.intersectsAabb(-1f, -26f, 1f, 1f, -24f, 3f))
+        check("view frustum: point far to the left/right is culled",
+            !frustum.intersectsSphere(-100f, 10f, 2f, 1f) &&
+                !frustum.intersectsSphere(100f, 10f, 2f, 1f))
+        check("view frustum: point beyond far clip is culled",
+            !frustum.intersectsSphere(0f, 1500f, 2f, 1f))
+        check("view frustum: large sphere straddling near plane remains visible",
+            frustum.intersectsSphere(0f, -10.5f, 2f, 2f))
+
+        // 5. SceneRenderer pooled punctual-light FloatBuffers reuse without reallocation.
+        val sr = SceneRenderer(
+            textureRequest = {}, texturePeek = { null }, textureUploaded = {},
+            meshRequest = { _, _ -> }, meshPeek = { _, _ -> null },
+            sculptRequest = {}, sculptPeek = { null },
+            onError = {},
+        )
+        val bufsBefore = sr.punctualLightBuffers()
+        val sampleLight = ForwardLight(
+            position = Vec3(10f, 20f, 30f),
+            colorR = 0.8f, colorG = 0.6f, colorB = 0.4f,
+            size = 12f, falloff = 1.5f,
+            isSpot = true, spotDir = Vec3(0f, 1f, 0f),
+        )
+        sr.fillPunctualLightBuffers(listOf(sampleLight))
+        sr.fillPunctualLightBuffers(listOf(sampleLight))
+        val bufsAfter = sr.punctualLightBuffers()
+        val sameRefs = (0 until 6).all { bufsBefore[it] === bufsAfter[it] }
+        val posBuf = bufsAfter[0]
+        val colBuf = bufsAfter[1]
+        val sizeBuf = bufsAfter[2]
+        val spotBuf = bufsAfter[4]
+        val dirBuf = bufsAfter[5]
+        val dataOk = posBuf.get(0) == 10f && posBuf.get(1) == 20f && posBuf.get(2) == 30f &&
+            posBuf.get(3) == 0f && // slot 1 zero-padded
+            colBuf.get(0) == 0.8f && sizeBuf.get(0) == 12f && spotBuf.get(0) == 1f &&
+            dirBuf.get(1) == 1f && dirBuf.get(5) == -1f // slot 1 default spotDir.z = -1
+        check("punctual lights: fillPunctualLightBuffers reuses the same 6 off-heap FloatBuffers with exact values",
+            sameRefs && dataOk)
+    }
+
+    /**
      * Unified teleport navigation checks: history cursor navigation,
      * favorites serialization + atomic persistence, corrupt-file recovery
      * without deletion, SLurl dispatch, epoch-guarded retry/cancel/dismiss,
@@ -29942,6 +30075,387 @@ object SelfTest {
         } finally {
             cfgFile.delete()
         }
+    }
+
+    /** Headless verification for the in-app alert engine: watermarks, friend diffs,
+     *  per-group unread counters, GroupSnooze gating, BUSY suppression, 1.5 s per-category
+     *  rate limits, AppConfig alert toggles, PCM chime playback via fake PcAlertPcmSink,
+     *  and docked-window badge / POPUP_LAYER toast overlay preservation. */
+    private fun runAlertEngineChecks() {
+        val selfId = Uuid.parse("11111111-1111-1111-1111-111111111111")!!
+        val aliceId = Uuid.parse("22222222-2222-2222-2222-222222222222")!!
+        val bobId = Uuid.parse("33333333-3333-3333-3333-333333333333")!!
+        val groupA = Uuid.parse("44444444-4444-4444-4444-444444444444")!!
+        val groupB = Uuid.parse("55555555-5555-5555-5555-555555555555")!!
+        val imSessionAlice = Messages.imSessionId(selfId, aliceId)
+        val allPrefs = PcAlertPrefs()
+        val groupsMap = mapOf(groupA to "Builders Guild", groupB to "Music Club")
+        val knownGroups = setOf(groupA, groupB)
+
+        val coord = PcAlertCoordinator(rateLimitMs = 1_500L)
+
+        // 1. Watermarks: initial login scrollback never triggers alerts.
+        val scrollback = listOf(
+            ChatEntry(1L, ChatKind.IM, aliceId, "Alice", "old offline IM", sessionId = imSessionAlice, timestampMs = 1_000L),
+            ChatEntry(2L, ChatKind.IM, bobId, "Bob", "old group chat", sessionId = groupA, timestampMs = 1_100L),
+        )
+        val initialDispatches = coord.onChatSnapshot(
+            entries = scrollback,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 10_000L,
+        )
+        check("alerts: initial login scrollback emits zero alerts and zero group unread",
+            initialDispatches.isEmpty() && coord.totalGroupUnread() == 0)
+
+        // 2. History, outgoing, and duplicate rows never alert; fresh 1:1 IM alerts.
+        val batch2 = scrollback + listOf(
+            ChatEntry(3L, ChatKind.IM, aliceId, "Alice", "history row", sessionId = imSessionAlice, history = true, timestampMs = 10_100L),
+            ChatEntry(4L, ChatKind.IM, selfId, "Me", "outgoing IM", sessionId = imSessionAlice, outgoing = true, timestampMs = 10_200L),
+            ChatEntry(5L, ChatKind.IM, aliceId, "Alice", "Hey, are you around?", sessionId = imSessionAlice, timestampMs = 10_300L),
+        )
+        val imDispatches = coord.onChatSnapshot(
+            entries = batch2,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 10_500L,
+        )
+        check("alerts: fresh 1:1 IM emits toast, chime, and taskbar flash when unfocused",
+            imDispatches.size == 1 &&
+                imDispatches[0].event.category == PcAlertCategory.IM &&
+                imDispatches[0].event.target == PcAlertTarget.Im(aliceId) &&
+                imDispatches[0].showToast &&
+                imDispatches[0].playChime &&
+                imDispatches[0].flashTaskbar)
+
+        // Repeating the same snapshot emits nothing.
+        val dupDispatches = coord.onChatSnapshot(
+            entries = batch2,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 12_500L,
+        )
+        check("alerts: duplicate chat snapshot emits zero alerts", dupDispatches.isEmpty())
+
+        // 3. Per-group unread counts + mergeGroupConversations propagation + clearing on select.
+        val batch3 = batch2 + listOf(
+            ChatEntry(6L, ChatKind.IM, bobId, "Bob", "Welcome to the build!", sessionId = groupA, timestampMs = 13_000L),
+        )
+        val grpDispatches = coord.onChatSnapshot(
+            entries = batch3,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 13_000L,
+        )
+        val mergedGroups = mergeGroupConversations(
+            groups = listOf(GroupInfo(groupA, "Builders Guild", true), GroupInfo(groupB, "Music Club", true)),
+            entries = batch3,
+            openGroups = setOf(groupA),
+            notices = emptyMap(),
+            invites = emptyList(),
+            unreadCounts = coord.groupUnreadCounts(),
+        )
+        check("alerts: non-snoozed group message increments unread count and propagates to mergeGroupConversations",
+            grpDispatches.size == 1 &&
+                grpDispatches[0].event.category == PcAlertCategory.GROUP &&
+                coord.groupUnreadCount(groupA) == 1 &&
+                coord.totalGroupUnread() == 1 &&
+                mergedGroups.first { it.groupId == groupA }.unreadCount == 1 &&
+                mergedGroups.first { it.groupId == groupB }.unreadCount == 0)
+
+        // 4. Rate limiting (1.5 s per category): rapid 2nd group message suppresses chime & flash,
+        //    while an IM in the same window still chimes; after 1.5 s group chimes again.
+        val batch4 = batch3 + listOf(
+            ChatEntry(7L, ChatKind.IM, bobId, "Bob", "Second message 400 ms later", sessionId = groupA, timestampMs = 13_400L),
+            ChatEntry(8L, ChatKind.IM, aliceId, "Alice", "Separate category IM", sessionId = imSessionAlice, timestampMs = 13_400L),
+        )
+        val rateDispatches = coord.onChatSnapshot(
+            entries = batch4,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 13_400L,
+        )
+        val rapidGroup = rateDispatches.firstOrNull { it.event.category == PcAlertCategory.GROUP }
+        val otherCatIm = rateDispatches.firstOrNull { it.event.category == PcAlertCategory.IM }
+        check("alerts: 1.5 s per-category rate limit suppresses rapid group chime/flash without blocking IM",
+            rapidGroup != null && rapidGroup.showToast && !rapidGroup.playChime && !rapidGroup.flashTaskbar &&
+                otherCatIm != null && otherCatIm.playChime && otherCatIm.flashTaskbar &&
+                coord.groupUnreadCount(groupA) == 2)
+
+        val batch5 = batch4 + listOf(
+            ChatEntry(9L, ChatKind.IM, bobId, "Bob", "After rate-limit window", sessionId = groupA, timestampMs = 15_000L),
+        )
+        val afterLimit = coord.onChatSnapshot(
+            entries = batch5,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 15_000L,
+        )
+        check("alerts: group chime & flash re-arm after 1.5 s",
+            afterLimit.size == 1 && afterLimit[0].playChime && afterLimit[0].flashTaskbar &&
+                coord.groupUnreadCount(groupA) == 3)
+
+        // Clearing unread count when resident selects group.
+        val cleared = coord.clearGroupUnread(groupA)
+        check("alerts: selecting group clears its unread count",
+            cleared && coord.groupUnreadCount(groupA) == 0 && coord.totalGroupUnread() == 0)
+
+        // 5. GroupSnooze gating: snoozed group never increments unread or dispatches alerts;
+        //    after snooze expires, messages alert again.
+        val snoozes = GroupSnooze.snooze(emptyMap(), groupA, GroupSnooze.ONE_HOUR_MS, 20_000L)
+        val batch6 = batch5 + listOf(
+            ChatEntry(10L, ChatKind.IM, bobId, "Bob", "Snoozed chatter", sessionId = groupA, timestampMs = 25_000L),
+        )
+        val snoozedDispatches = coord.onChatSnapshot(
+            entries = batch6,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = snoozes,
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 25_000L,
+        )
+        check("alerts: GroupSnooze suppresses group unread, toast, chime, and taskbar flash",
+            snoozedDispatches.isEmpty() && coord.groupUnreadCount(groupA) == 0)
+
+        val afterExpiryMs = 20_000L + GroupSnooze.ONE_HOUR_MS + 1_000L
+        val batch7 = batch6 + listOf(
+            ChatEntry(11L, ChatKind.IM, bobId, "Bob", "Post-snooze message", sessionId = groupA, timestampMs = afterExpiryMs),
+        )
+        val postSnoozeDispatches = coord.onChatSnapshot(
+            entries = batch7,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = snoozes,
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = afterExpiryMs,
+        )
+        check("alerts: expired GroupSnooze resumes group unread and alert delivery",
+            postSnoozeDispatches.size == 1 &&
+                postSnoozeDispatches[0].showToast &&
+                postSnoozeDispatches[0].playChime &&
+                coord.groupUnreadCount(groupA) == 1)
+
+        // 6. BUSY presence suppresses toasts, chimes, and flashes while keeping unread counts accurate.
+        val batch8 = batch7 + listOf(
+            ChatEntry(12L, ChatKind.IM, bobId, "Bob", "Message while BUSY", sessionId = groupB, timestampMs = afterExpiryMs + 2_000L),
+        )
+        val busyDispatches = coord.onChatSnapshot(
+            entries = batch8,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.BUSY,
+            windowFocused = false,
+            nowMs = afterExpiryMs + 2_000L,
+        )
+        check("alerts: BUSY suppresses toast, chime, and flash while keeping unread counts accurate",
+            busyDispatches.size == 1 &&
+                !busyDispatches[0].showToast &&
+                !busyDispatches[0].playChime &&
+                !busyDispatches[0].flashTaskbar &&
+                coord.groupUnreadCount(groupB) == 1)
+
+        // 7. Friend online / offline diffing after initial login load.
+        val initialFriends = listOf(
+            Friend(aliceId, "Alice Resident", online = false, rightsGiven = 1, rightsHas = 1),
+            Friend(bobId, "Bob Resident", online = true, rightsGiven = 1, rightsHas = 1),
+        )
+        val friendSeed = coord.onFriendsSnapshot(initialFriends, allPrefs, PcPresenceStatus.ONLINE, false, 30_000L)
+        val friendFlipped = listOf(
+            Friend(aliceId, "Alice Resident", online = true, rightsGiven = 1, rightsHas = 1),
+            Friend(bobId, "Bob Resident", online = false, rightsGiven = 1, rightsHas = 1),
+        )
+        val friendDiff = coord.onFriendsSnapshot(friendFlipped, allPrefs, PcPresenceStatus.ONLINE, false, 32_000L)
+        check("alerts: friends initial load is silent and subsequent flips emit online/offline",
+            friendSeed.isEmpty() &&
+                friendDiff.size == 2 &&
+                friendDiff.any { it.event.category == PcAlertCategory.FRIEND_ONLINE && it.event.target == PcAlertTarget.Friend(aliceId) } &&
+                friendDiff.any { it.event.category == PcAlertCategory.FRIEND_OFFLINE && it.event.target == PcAlertTarget.Friend(bobId) })
+
+        // 8. Offers deduping + offerCardTitle heading.
+        val offerId = Uuid.parse("66666666-6666-6666-6666-666666666666")!!
+        val lureOffer = PendingOffer.Lure(offerId, aliceId, "Alice Resident", "Come see the gallery!")
+        val offerFirst = coord.onOffersSnapshot(listOf(lureOffer), allPrefs, PcPresenceStatus.ONLINE, false, 35_000L)
+        val offerRepeat = coord.onOffersSnapshot(listOf(lureOffer), allPrefs, PcPresenceStatus.ONLINE, false, 38_000L)
+        check("alerts: offer emits once with offerCardTitle and never duplicates on repeat snapshot",
+            offerFirst.size == 1 &&
+                offerFirst[0].event.category == PcAlertCategory.OFFER &&
+                offerFirst[0].event.title == offerCardTitle(lureOffer) &&
+                offerFirst[0].event.target == PcAlertTarget.Offer(offerId) &&
+                offerRepeat.isEmpty())
+
+        // 9. AppConfig persistence round-trip for all 7 alert toggles + immediate gating.
+        val customCfg = AppConfig(
+            alertImEnabled = false,
+            alertGroupEnabled = true,
+            alertOfferEnabled = false,
+            alertFriendOnlineEnabled = false,
+            alertToastsEnabled = false,
+            alertSoundsEnabled = false,
+            alertTaskbarFlashEnabled = false,
+        )
+        val roundTripped = AppConfig.fromProperties(customCfg.toProperties())
+        val parsedPrefs = PcAlertPrefs.fromConfig(roundTripped)
+        check("alerts: AppConfig persists and reloads all 7 alert toggles",
+            !roundTripped.alertImEnabled &&
+                roundTripped.alertGroupEnabled &&
+                !roundTripped.alertOfferEnabled &&
+                !roundTripped.alertFriendOnlineEnabled &&
+                !roundTripped.alertToastsEnabled &&
+                !roundTripped.alertSoundsEnabled &&
+                !roundTripped.alertTaskbarFlashEnabled &&
+                !parsedPrefs.isCategoryEnabled(PcAlertCategory.IM) &&
+                parsedPrefs.isCategoryEnabled(PcAlertCategory.GROUP))
+
+        // 10. Distinct PCM chimes + fake LineFactory playback honoring soundEnabled, soundVolume, outputDevice.
+        val imClip = PcAlertChimeSynth.synthesize(PcAlertCategory.IM)
+        val grpClip = PcAlertChimeSynth.synthesize(PcAlertCategory.GROUP)
+        val offerClip = PcAlertChimeSynth.synthesize(PcAlertCategory.OFFER)
+        val friendClip = PcAlertChimeSynth.synthesize(PcAlertCategory.FRIEND_ONLINE)
+        check("alerts: PCM chime synth produces distinct non-silent waveforms per category",
+            PcmMath.rms(imClip.samples) > 0.05f &&
+                PcmMath.rms(grpClip.samples) > 0.05f &&
+                PcmMath.rms(offerClip.samples) > 0.05f &&
+                PcmMath.rms(friendClip.samples) > 0.05f &&
+                !imClip.samples.contentEquals(grpClip.samples) &&
+                !imClip.samples.contentEquals(offerClip.samples) &&
+                !imClip.samples.contentEquals(friendClip.samples))
+
+        val openedDevices = mutableListOf<String?>()
+        val playedGains = mutableListOf<Float>()
+        var playedSamplesTotal = 0
+        val fakeSink = PcAlertPcmSink { clip, gain, device ->
+            openedDevices += device
+            playedGains += gain
+            playedSamplesTotal += clip.samples.size
+            true
+        }
+        var masterSoundOn = true
+        var masterVolume = 75
+        val chimePlayer = PcAlertChimePlayer(
+            pcmSink = fakeSink,
+            soundEnabled = { masterSoundOn },
+            soundVolume = { masterVolume },
+            outputDevice = { "Headphones (Test)" },
+        )
+        try {
+            val played = chimePlayer.playSync(PcAlertCategory.OFFER)
+            masterSoundOn = false
+            val mutedPlay = chimePlayer.playSync(PcAlertCategory.IM)
+            check("alerts: chime player plays PCM via PcAlertPcmSink with gain/outputDevice and honors soundEnabled",
+                played && !mutedPlay &&
+                    openedDevices == listOf("Headphones (Test)") &&
+                    playedGains == listOf(0.75f) &&
+                    playedSamplesTotal == offerClip.samples.size)
+        } finally {
+            chimePlayer.close()
+        }
+
+        // 11. Docked layout badges (IM/GROUP buttons, PANELS launcher, floating dialog) and POPUP_LAYER toast overlay.
+        val world3dComp = JPanel().apply { name = "world_3d_sentinel" }
+        val builders = mapOf<String, () -> javax.swing.JComponent>(
+            "world_3d" to { world3dComp },
+            "chat" to { JPanel() },
+            "chat.im" to { JPanel() },
+            "groups" to { JPanel() },
+            "offers" to { JPanel() },
+        )
+        val createdHandles = mutableMapOf<String, String>()
+        val fakeDialogFactory: (java.awt.Window?, String) -> DialogHandle = { _, initialTitle ->
+            object : DialogHandle {
+                private var currentTitle: String = initialTitle
+                override val title: String get() = currentTitle
+                override var visible: Boolean = false
+                override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {}
+                override fun setTitle(title: String) {
+                    currentTitle = title
+                    createdHandles["lastTitle"] = title
+                }
+                override fun setOnUserClose(handler: () -> Unit) {}
+                override fun dispose() {}
+            }
+        }
+        val docked = PcDockedSessionWindow(
+            owner = null,
+            initialState = LpLayoutModel.defaultState("polished", LpViewport(1000, 700)),
+            panelBuilders = builders,
+            titles = mapOf("chat.im" to "Messages", "groups" to "Groups", "offers" to "Offers"),
+            dialogFactory = fakeDialogFactory,
+        )
+        docked.buildChatPanel()
+        docked.setChatModeBadges(imUnread = 2, groupUnread = 3)
+        docked.openFloating("offers")
+        docked.setPanelTitle("offers", "Offers (4)")
+        docked.setPanelTitle("groups", "Groups (3)")
+        val toastOverlay = PcAlertToastOverlay(onToastClick = {})
+        docked.setToastOverlay(toastOverlay)
+        docked.render()
+        val overlayKept = toastOverlay.parent === docked.dockedRoot &&
+            javax.swing.JLayeredPane.getLayer(toastOverlay) == javax.swing.JLayeredPane.POPUP_LAYER
+        val worldKept = world3dComp.parent === docked.dockedRoot
+        toastOverlay.dispose()
+        check("alerts: docked badges update IM/GROUP buttons, floating titles, and preserve POPUP_LAYER toast overlay",
+            docked.chatImButtonText() == "IM (2)" &&
+                docked.chatGroupButtonText() == "GROUP (3)" &&
+                docked.floatingHandle("offers")?.title == "Offers (4)" &&
+                docked.panelTitle("groups") == "Groups (3)" &&
+                overlayKept && worldKept)
     }
 
     /** Verify AppConfig canonical-path snapshot caching, coalesced async
