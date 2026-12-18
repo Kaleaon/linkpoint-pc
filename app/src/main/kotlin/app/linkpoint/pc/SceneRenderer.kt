@@ -5,7 +5,6 @@ import app.linkpoint.core.env.Env
 import app.linkpoint.core.env.EnvSample
 import app.linkpoint.core.env.SkyState
 import app.linkpoint.core.env.Water
-import app.linkpoint.core.image.J2kImage
 import app.linkpoint.core.image.TextureData
 import app.linkpoint.core.scene.LlMesh
 import app.linkpoint.core.scene.MeshFace
@@ -14,7 +13,6 @@ import app.linkpoint.core.scene.PrimMesh
 import app.linkpoint.core.scene.PrimParams
 import app.linkpoint.core.scene.PrimVolume
 import app.linkpoint.core.scene.Quat
-import app.linkpoint.core.scene.Sculpt
 import app.linkpoint.core.scene.SimObject
 import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.terrain.TerrainComposition
@@ -51,8 +49,8 @@ class SceneRenderer(
     private val textureUploaded: (Uuid) -> Unit,
     private val meshRequest: (Uuid, String) -> Unit,
     private val meshPeek: (Uuid, String) -> LlMesh.Decoded?,
-    private val sculptRequest: (Uuid) -> Unit,
-    private val sculptPeek: (Uuid) -> J2kImage?,
+    private val sculptRequest: (Uuid, Int) -> Unit,
+    private val sculptPeek: (Uuid, Int) -> MeshFace?,
     private val onError: (String) -> Unit,
     /**
      * Object-media playback (design §6, Phase 5, mirror cycle 67): the
@@ -70,6 +68,17 @@ class SceneRenderer(
      * fetch every frame instead of dropping it.
      */
     private val waterPrimFetch: ((Uuid) -> Unit)? = null,
+    /**
+     * Non-fatal transient warnings (e.g. fallback sky sampling) routed
+     * separately from fatal GL/shader errors so [View3DPanel] can
+     * auto-clear them after consecutive healthy frames without tripping
+     * the fatal render circuit breaker.
+     */
+    private val onWarning: (String) -> Unit = {},
+    private val meshUploaded: (Uuid, String) -> Unit = { _, _ -> },
+    private val sculptUploaded: (Uuid, Int) -> Unit = { _, _ -> },
+    geometryBudgetBytes: Long = GpuGeometryStore.DEFAULT_BUDGET_BYTES,
+    maxGeometryUploadsPerFrame: Int = DEFAULT_MAX_GEOMETRY_UPLOADS_PER_FRAME,
 ) {
     // ---- GL resources (render thread only) ----
     private var litProg = 0
@@ -87,19 +96,27 @@ class SceneRenderer(
         for (face in faces) deleteMesh(face.gpu)
     }
     private val primDetailCache = HashMap<PrimParams, Int>()
-    private val meshCache = BoundedGpuCache<Pair<Uuid, String>, List<GpuFace>>(MESH_CACHE_CAPACITY) { faces ->
-        for (face in faces) deleteMesh(face.gpu)
-    }
-    private val sculptCache = BoundedGpuCache<String, List<GpuFace>>(SCULPT_CACHE_CAPACITY) { faces ->
+    private val maxGeometryUploadsPerFrame = maxGeometryUploadsPerFrame.coerceAtLeast(1)
+    private var geometryUploadsThisFrame = 0
+    /**
+     * Bounded frame-clock LRU store for uploaded mesh and sculpt VBOs/IBOs
+     * (modeled on [GpuTextureStore], default 96 MiB aligned with WinUI
+     * `kDefaultMaxGeometryPoolBytes`). Evicted entries delete their GL
+     * buffers via [deleteMesh].
+     */
+    private val geometryStore = GpuGeometryStore<List<GpuFace>>(
+        budgetBytes = geometryBudgetBytes,
+    ) { faces ->
         for (face in faces) deleteMesh(face.gpu)
     }
     /**
      * CPU-side sculpt faces for the water-prim feed (mirror cycle 106):
      * the trunk's 64-entry access-ordered `sculptFaceCache`, keyed
-     * `"assetId:type"` — one [MeshFace] per sculpt-map asset+type (the
-     * whole grid in one face, [Sculpt.build]). The GL-side [sculptCache]
-     * above holds uploaded faces; this one holds the CPU faces the
-     * water plan triangulates, so the plan never waits on a GL upload.
+     * `"assetId:type"` — one [MeshFace] per sculpt-map asset+type (built
+     * off the render thread by [SculptGeometryWorker]). The GL-side
+     * [geometryStore] above holds uploaded faces; this one holds the CPU
+     * faces the water plan triangulates, so the plan never waits on a GL
+     * upload.
      */
     private val waterPrimSculptCache = object : LinkedHashMap<String, List<MeshFace>>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MeshFace>>): Boolean = size > 64
@@ -133,6 +150,8 @@ class SceneRenderer(
     private val layerFallbackTex = HashMap<Int, Int>()
     private var waterGpu: GpuMesh? = null
     private var glReady = false
+    /** Whether the OpenGL shader programs initialized cleanly in [init]. */
+    val isGlReady: Boolean get() = glReady
     private var useVao = false
 
     // ---- Reusable per-frame off-heap buffers, math scratch, and draw buckets ----
@@ -425,8 +444,13 @@ class SceneRenderer(
     private var hudItems: List<Item> = emptyList()
     /** Own-agent HUD linkset root local ids currently worn. */
     private var hudRootIds: Set<Long> = emptySet()
-    /** Attach point per HUD root local id — feeds the §6 touch conversion only, never placement. */
+    /** Attach point per HUD root local id — feeds anchor placement and §6 touch conversion. */
     private var hudPointByRoot: Map<Long, app.linkpoint.core.scene.AttachmentPoint> = emptyMap()
+    /** Ordered selectable (non-'#') worn HUD candidates for UI switcher controls. */
+    @Volatile private var hudCandidatesSnapshot: List<Hud.HudCandidate> = emptyList()
+
+    /** Currently worn selectable (non-'#') HUDs in deterministic attachment order. */
+    fun wornHudCandidates(): List<Hud.HudCandidate> = hudCandidatesSnapshot
     private var skippedByCap = 0
     private var skippedParticles = 0
     private var skippedGrass = 0
@@ -725,6 +749,27 @@ class SceneRenderer(
     val mediaTextureCount: Int get() = mediaGlTex.size
     /** Exact GPU bytes currently held (sum of the uploaded mip chains). */
     val textureBytesUsed: Long get() = texStore.textureBytesUsed
+    /** Uploaded mesh and sculpt entries currently held in [geometryStore]. */
+    val geometryCount: Int get() = geometryStore.entryCount
+    /** Exact GPU VBO + IBO bytes currently held in [geometryStore]. */
+    val geometryBytesUsed: Long get() = geometryStore.bytesUsed
+    /** Tunable GPU geometry pool budget in bytes. */
+    var geometryBudgetBytes: Long
+        get() = geometryStore.budgetBytes
+        set(value) {
+            geometryStore.budgetBytes = value
+        }
+
+    internal fun tryClaimGeometryUploadSlot(): Boolean {
+        if (geometryUploadsThisFrame >= maxGeometryUploadsPerFrame) return false
+        geometryUploadsThisFrame++
+        return true
+    }
+
+    internal fun beginGeometryFrameForTest() {
+        geometryStore.beginFrame()
+        geometryUploadsThisFrame = 0
+    }
 
     /** Lights currently held in the store (0 until the base export lands). */
     val punctualLightCount: Int get() = lightStore.count()
@@ -1325,7 +1370,8 @@ class SceneRenderer(
 
     /** Called from initGL whenever a (new) context exists: (re)builds every GPU resource. */
     fun init() {
-        primCache.clear(); primDetailCache.clear(); meshCache.clear(); sculptCache.clear()
+        primCache.clear(); primDetailCache.clear(); geometryStore.clear()
+        geometryUploadsThisFrame = 0
         texStore.clear(); layerFallbackTex.clear()
         // Object-media textures die with the context too (their handles
         // are dead on a rebuild, same as the asset textures above).
@@ -1354,7 +1400,7 @@ class SceneRenderer(
         GL11.glEnable(GL11.GL_CULL_FACE)
         GL11.glCullFace(GL11.GL_BACK)
         glReady = litProg != 0 && terrainProg != 0
-        if (!glReady) onError("3D shaders failed to compile — see the log.")
+        if (!glReady) onError("3D graphics shaders failed to initialize on this device.")
     }
 
     /**
@@ -1366,8 +1412,7 @@ class SceneRenderer(
     fun dispose() {
         primCache.destroy()
         primDetailCache.clear()
-        meshCache.destroy()
-        sculptCache.destroy()
+        geometryStore.destroy()
         terrainGpu?.let { deleteMesh(it) }; terrainGpu = null
         waterGpu?.let { deleteMesh(it) }; waterGpu = null
         for (gpu in waterPrimGpu.values) deleteMesh(gpu)
@@ -1396,7 +1441,9 @@ class SceneRenderer(
         GL20.glShaderSource(id, src)
         GL20.glCompileShader(id)
         if (GL20.glGetShaderi(id, GL20.GL_COMPILE_STATUS) == 0) {
-            onError("Shader compile failed: " + GL20.glGetShaderInfoLog(id))
+            val infoLog = GL20.glGetShaderInfoLog(id)
+            AppLog.error("3D shader compile failed: $infoLog", RuntimeException("GL shader compile failed"))
+            onError("3D graphics shaders failed to compile on this device.")
             GL20.glDeleteShader(id)
             return 0
         }
@@ -1413,7 +1460,9 @@ class SceneRenderer(
         GL20.glLinkProgram(prog)
         GL20.glDeleteShader(vs); GL20.glDeleteShader(fs)
         if (GL20.glGetProgrami(prog, GL20.GL_LINK_STATUS) == 0) {
-            onError("Shader link failed: " + GL20.glGetProgramInfoLog(prog))
+            val infoLog = GL20.glGetProgramInfoLog(prog)
+            AppLog.error("3D shader link failed: $infoLog", RuntimeException("GL shader link failed"))
+            onError("3D graphics shaders failed to link on this device.")
             return 0
         }
         return prog
@@ -1855,6 +1904,8 @@ class SceneRenderer(
         // Eviction clock (design §6): one frame per render, so a burst
         // of arrivals does not stall one frame and last-used ages.
         texStore.beginFrame()
+        geometryStore.beginFrame()
+        geometryUploadsThisFrame = 0
         // Object-media frames (design §6, Phase 5 playback, mirror cycle 67):
         // drain the session's decoded frames and upload each dirty rect
         // into its media texture — the trunk's `WorldRenderer` drain.
@@ -2106,7 +2157,7 @@ class SceneRenderer(
             // whether one is displayed — 0 worn is the common case and
             // stays silent.
             (if (hudRootIds.isNotEmpty()) ", HUD ${hudRootIds.size} worn" +
-                (if (hudDisplay.selectedRootLocalId != null) ", 1 displayed" else ", none displayed") else "")
+                (if (hudDisplay.visibleHudIds.isNotEmpty()) ", ${hudDisplay.visibleHudIds.size} displayed" else ", none displayed") else "")
     }
 
     private var sampleFailureReported = false
@@ -2122,11 +2173,14 @@ class SceneRenderer(
      */
     private fun sampleEnvironment(session: ViewerSession): EnvSample {
         return try {
-            session.environment.value.sample(System.currentTimeMillis() / 1000.0)
+            val sample = session.environment.value.sample(System.currentTimeMillis() / 1000.0)
+            sampleFailureReported = false
+            sample
         } catch (t: Throwable) {
             if (!sampleFailureReported) {
                 sampleFailureReported = true
-                onError("3D environment sample failed (${t.message ?: t.javaClass.simpleName}) — drawing with the fallback sky")
+                AppLog.error("3D environment sample failed; using fallback sky", t)
+                onWarning("Using fallback sky lighting")
             }
             FALLBACK_ENV
         }
@@ -2160,7 +2214,8 @@ class SceneRenderer(
         // list exactly as before.
         val selfId = session.selfId
         val hudAttachments = if (selfId != null) session.attachments.hudAttachments(selfId) else emptyList()
-        hudRootIds = hudAttachments.mapNotNull { it.objectLocalId.takeIf { id -> id != 0L } }.toSet()
+        val orderedHudRootIds = hudAttachments.mapNotNull { it.objectLocalId.takeIf { id -> id != 0L } }.distinct()
+        hudRootIds = orderedHudRootIds.toSet()
         hudPointByRoot = hudAttachments.mapNotNull { a ->
             a.objectLocalId.takeIf { it != 0L }?.let { it to a.point }
         }.toMap()
@@ -2169,22 +2224,18 @@ class SceneRenderer(
         hudLocalIdsSnapshot = hudIds
         hudItems = all.filter { it.obj.localId in hudIds }
         val worldItems = ArrayList(all.filter { it.obj.localId !in hudIds })
-        // Display selection (contract §3): a detached displayed HUD
-        // clears the selection; with no selection, a single selectable
-        // HUD auto-selects (selecting resets pan/zoom). Several
-        // candidates leave the choice open — the chooser UI is a later
-        // chunk; unselected worn HUDs render nowhere (Lumiya rule).
+        // Multi-HUD reconciliation: auto-display all newly worn non-'#'
+        // HUDs (including multiple HUDs at login), preserve manual hide
+        // choices for already-worn HUDs, and prune detached HUDs.
         val byLocalId = snapshot.associateBy { it.localId }
-        val candidates = hudRootIds.mapNotNull { rootId ->
+        val candidates = orderedHudRootIds.mapNotNull { rootId ->
             val rootObj = byLocalId[rootId] ?: return@mapNotNull null
             val name = rootObj.fullId?.let { session.propertiesStore[it]?.name } ?: ""
             Hud.HudCandidate(rootId, name)
         }
-        val selected = hudDisplay.selectedRootLocalId
-        if (selected != null && selected !in hudRootIds) hudDisplay.clear()
-        if (hudDisplay.selectedRootLocalId == null) {
-            Hud.autoSelect(candidates)?.let { hudDisplay.select(it) }
-        }
+        val selectable = Hud.selectableHuds(candidates)
+        hudCandidatesSnapshot = selectable
+        hudDisplay.reconcileWornHuds(selectable.map { it.rootLocalId })
         if (worldItems.size > maxDrawnObjects) {
             worldItems.sortBy { distanceSq(it.pos, camera.target) }
             skippedByCap = worldItems.size - maxDrawnObjects
@@ -2315,83 +2366,155 @@ class SceneRenderer(
     }
 
     /**
-     * The HUD overlay pass (contract §4): drawn after the world frame,
-     * composited over it. Clears DEPTH ONLY (never colour), swaps in
-     * the orthographic projection (x ∈ [−aspect, aspect], y ∈ [−1, 1]),
-     * and draws the ONE displayed HUD's linkset under the §5 fit —
-     * fitted and centred regardless of its attach point (the point
-     * never positions the drawn HUD). HUD prims get no LOD downgrade
-     * and no world occlusion: the LOD eye/pos are pinned at the HUD
-     * origin so mesh detail resolves at its highest level, and the
-     * cleared depth buffer means world geometry cannot occlude.
-     * Unselected worn HUDs render nowhere (contract §2).
+     * Build the ordered back-to-front list of visible HUD layers with
+     * anchor-aware fits for picking and accessibility projection.
+     */
+    private fun buildVisibleHudLayers(viewportW: Int, viewportH: Int): List<HudPicker.HudPickLayer> {
+        if (!showHudAttachments || viewportW <= 0 || viewportH <= 0) return emptyList()
+        val visibleIds = hudDisplay.visibleHudIds
+        if (visibleIds.isEmpty()) return emptyList()
+        val allHudObjs = hudItems.map { it.obj }
+        if (allHudObjs.isEmpty()) return emptyList()
+        val aspect = (viewportW.toFloat() / viewportH.toFloat()).coerceAtLeast(0.1f)
+        val out = ArrayList<HudPicker.HudPickLayer>(visibleIds.size)
+        for (rootId in visibleIds) {
+            val memberObjs = Hud.linksetMembers(allHudObjs, rootId)
+            if (memberObjs.isEmpty()) continue
+            val bounds = Hud.linksetBounds(memberObjs) ?: continue
+            val point = hudPointByRoot[rootId] ?: app.linkpoint.core.scene.AttachmentPoint.HudCenter
+            val transform = hudDisplay.transformFor(rootId)
+            val fit = Hud.fit(bounds, transform, point, aspect)
+            out += HudPicker.HudPickLayer(rootId, point, memberObjs, bounds, fit)
+        }
+        return out
+    }
+
+    /**
+     * The multi-HUD overlay pass: drawn after the world frame,
+     * composited over it. Iterates all `hudDisplay.visibleHudIds` in
+     * back-to-front order, positioning each HUD using its attachment-point
+     * anchor and per-HUD transform, and clears the depth buffer between
+     * HUD layers so front HUDs cleanly occlude back HUDs and world
+     * geometry never occludes HUDs.
      */
     private fun drawHudOverlay(
         width: Int, height: Int,
         sun: FloatArray, sunColor: DoubleArray, ambient: DoubleArray, horizon: DoubleArray,
     ) {
-        if (!showHudAttachments) return
-        val rootId = hudDisplay.selectedRootLocalId ?: return
-        val memberObjs = Hud.linksetMembers(hudItems.map { it.obj }, rootId)
-        if (memberObjs.isEmpty()) return
-        val bounds = Hud.linksetBounds(memberObjs) ?: return
-        val fit = Hud.fit(bounds, hudDisplay)
-        val transforms = Hud.linksetTransforms(memberObjs)
+        if (!showHudAttachments || width <= 0 || height <= 0) return
+        val visibleIds = hudDisplay.visibleHudIds
+        if (visibleIds.isEmpty()) return
+        val allHudObjs = hudItems.map { it.obj }
+        if (allHudObjs.isEmpty()) return
         val itemById = hudItems.associateBy { it.obj.localId }
-        val hudModel = fit.modelMatrix()
+        val aspect = (width.toFloat() / height.toFloat()).coerceAtLeast(0.1f)
 
-        GL11.glClear(GL11.GL_DEPTH_BUFFER_BIT)
         GL20.glUseProgram(litProg)
         setMatrix(litU, "uView", Mat4.identity())
-        setMatrix(litU, "uProj", Hud.orthoProjection(width.toFloat() / height.toFloat()))
+        setMatrix(litU, "uProj", Hud.orthoProjection(aspect))
         setLitLighting(sun, sunColor, ambient, horizon, Vec3.ZERO)
         setProjector(litU)
         // No water fog in screen space.
         GL20.glUniform1f(litU["uUseWaterFog"] ?: -1, 0f)
         GL20.glUniform1i(litU["uTex"] ?: -1, 0)
-        for (transparentPass in listOf(false, true)) {
-            if (transparentPass) {
-                GL11.glEnable(GL11.GL_BLEND)
-                GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA)
-                GL11.glDepthMask(false)
-            }
-            for (o in memberObjs) {
-                val item = itemById[o.localId] ?: continue
-                val (pos, rot) = transforms[o.localId] ?: continue
-                Mat4.writeModel(pos, rot, o.scale, scratchHudItemModel)
-                Mat4.writeMultiply(hudModel.m, scratchHudItemModel, scratchHudCombined)
-                drawObjectFaces(item, transparentPass, Vec3.ZERO, modelOverride = scratchHudCombined, lodPos = Vec3.ZERO)
-            }
-            if (transparentPass) {
-                GL11.glDepthMask(true)
-                GL11.glDisable(GL11.GL_BLEND)
+        for (rootId in visibleIds) {
+            val memberObjs = Hud.linksetMembers(allHudObjs, rootId)
+            if (memberObjs.isEmpty()) continue
+            val bounds = Hud.linksetBounds(memberObjs) ?: continue
+            val point = hudPointByRoot[rootId] ?: app.linkpoint.core.scene.AttachmentPoint.HudCenter
+            val fit = Hud.fit(bounds, hudDisplay.transformFor(rootId), point, aspect)
+            val transforms = Hud.linksetTransforms(memberObjs)
+            val hudModel = fit.modelMatrix()
+
+            // Clear depth before each HUD layer so world geometry never occludes
+            // HUDs and front HUDs cleanly occlude back HUDs.
+            GL11.glClear(GL11.GL_DEPTH_BUFFER_BIT)
+            for (transparentPass in listOf(false, true)) {
+                if (transparentPass) {
+                    GL11.glEnable(GL11.GL_BLEND)
+                    GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA)
+                    GL11.glDepthMask(false)
+                }
+                for (o in memberObjs) {
+                    val item = itemById[o.localId] ?: continue
+                    val (pos, rot) = transforms[o.localId] ?: continue
+                    Mat4.writeModel(pos, rot, o.scale, scratchHudItemModel)
+                    Mat4.writeMultiply(hudModel.m, scratchHudItemModel, scratchHudCombined)
+                    drawObjectFaces(item, transparentPass, Vec3.ZERO, modelOverride = scratchHudCombined, lodPos = Vec3.ZERO)
+                }
+                if (transparentPass) {
+                    GL11.glDepthMask(true)
+                    GL11.glDisable(GL11.GL_BLEND)
+                }
             }
         }
         GL20.glUseProgram(0)
     }
 
     /**
-     * HUD hit-test-before-drag entry point (contract §6), called by
-     * View3DPanel's mousePressed BEFORE any drag bookkeeping. Returns
-     * true when the press hit a HUD prim and a touch was sent — the
-     * caller must then consume the press (no orbit/pan). WIRED: the
-     * gate, the routing, the touch conversion and the grab/degrab send
-     * (via [Hud.sendHudTouch]). STUBBED: [HudPicker.pick] — the
-     * ray-vs-face intersection does not exist yet and returns null, so
-     * today this always returns false and no touch is ever sent; a
-     * touch is never fabricated without a real FaceIndex + ST.
+     * HUD hit-test-before-drag entry point (contract §6), called on demand
+     * by View3DPanel's mousePressed BEFORE any drag bookkeeping. Tests all
+     * visible HUDs in front-to-back order using CPU ray-triangle picking
+     * against [cpuFacesForPick] at distance 0f (parametric, sculpt, and
+     * mesh prims). Returns true when the press hit a visible HUD face and
+     * dispatches [Hud.sendHudTouch] with real normal/binormal vectors;
+     * returns false on miss or while a mesh/sculpt asset is still loading.
      */
     fun handleHudPress(session: ViewerSession, touchX: Int, touchY: Int, viewportW: Int, viewportH: Int): Boolean {
         if (!showHudAttachments) return false
-        val rootId = hudDisplay.selectedRootLocalId ?: return false
-        val memberObjs = Hud.linksetMembers(hudItems.map { it.obj }, rootId)
-        if (memberObjs.isEmpty()) return false
-        val bounds = Hud.linksetBounds(memberObjs) ?: return false
-        val fit = Hud.fit(bounds, hudDisplay)
-        val pick = HudPicker.pick(memberObjs, bounds, fit, viewportW, viewportH, touchX, touchY) ?: return false
-        val point = hudPointByRoot[rootId] ?: app.linkpoint.core.scene.AttachmentPoint.HudCenter
-        Hud.sendHudTouch(session, hudDisplay, pick, point, viewportW, touchX, touchY)
+        val layers = buildVisibleHudLayers(viewportW, viewportH)
+        if (layers.isEmpty()) return false
+        val hit = HudPicker.pickMulti(
+            layersBackToFront = layers,
+            viewportW = viewportW,
+            viewportH = viewportH,
+            touchX = touchX,
+            touchY = touchY,
+            facesFor = { o -> cpuFacesForPick(o, 0f) },
+        ) ?: return false
+        Hud.sendHudTouch(session, hudDisplay, hit.pick, hit.point, viewportW, touchX, touchY)
         return true
+    }
+
+    /** Project accessibility nodes for all currently visible HUDs. */
+    fun hudA11yNodes(session: ViewerSession, viewportW: Int, viewportH: Int): List<PcHudA11yNode> {
+        if (!showHudAttachments) return emptyList()
+        val layers = buildVisibleHudLayers(viewportW, viewportH)
+        if (layers.isEmpty()) return emptyList()
+        return PcWorldSurfaceA11y.hudA11yNodes(
+            layersBackToFront = layers,
+            viewWidth = viewportW,
+            viewHeight = viewportH,
+            nameOf = { id -> session.propertiesStore[id]?.name },
+        )
+    }
+
+    /** Activate a HUD accessibility node by running real CPU ray picking at its centre. */
+    fun activateHudA11yPrim(
+        session: ViewerSession,
+        localId: Long,
+        centerX: Int,
+        centerY: Int,
+        viewportW: Int,
+        viewportH: Int,
+    ): Boolean {
+        if (!showHudAttachments) return false
+        val layers = buildVisibleHudLayers(viewportW, viewportH)
+        if (layers.isEmpty()) return false
+        val activation = PcWorldSurfaceA11y.resolveHudActivation(
+            localId = localId,
+            layersBackToFront = layers,
+            centerX = centerX,
+            centerY = centerY,
+            viewWidth = viewportW,
+            viewHeight = viewportH,
+            facesFor = { o -> cpuFacesForPick(o, 0f) },
+        )
+        if (activation !is PcHudActivation.Touch) return false
+        val ownerLayer = layers.asReversed().firstOrNull { layer ->
+            layer.members.any { it.localId == localId }
+        } ?: return false
+        return Hud.sendHudTouch(session, hudDisplay, activation.pick, ownerLayer.point, viewportW, centerX, centerY)
     }
 
     // ------------------------------------------------------------------ terrain
@@ -3733,13 +3856,14 @@ class SceneRenderer(
             if (s.kind != app.linkpoint.core.scene.SculptKind.MESH) {
                 val key = "${s.assetId}:${s.type}"
                 waterPrimSculptCache[key]?.let { return it }
-                sculptRequest(s.assetId)
-                val image = sculptPeek(s.assetId) ?: return null
-                val built = listOf(Sculpt.build(image, s.type))
+                sculptRequest(s.assetId, s.type)
+                val face = sculptPeek(s.assetId, s.type) ?: return null
+                val built = listOf(face)
                 waterPrimSculptCache[key] = built
                 return built
             }
-            val lod = meshLodFor(distance, o.scale, lodFactor)
+            val detail = meshLodDetailFor(distance, o.scale, lodFactor)
+            val lod = MeshLod.lodName(detail)
             meshRequest(s.assetId, lod)
             return meshPeek(s.assetId, lod)?.faces
         }
@@ -3770,25 +3894,35 @@ class SceneRenderer(
                     val detail = meshLodDetailFor(kotlin.math.sqrt(distanceSq(pos, eye)), o.scale, lodFactor)
                     noteLodDetail(o.localId, detail)
                     val lod = MeshLod.lodName(detail)
-                    val key = sculpt.assetId to lod
-                    meshCache[key]?.let { return it }
+                    val key = GpuGeometryKey.Mesh(sculpt.assetId, lod)
+                    geometryStore.get(key)?.let { return it }
                     meshRequest(sculpt.assetId, lod)
                     val decoded = meshPeek(sculpt.assetId, lod)
-                    if (decoded != null) {
-                        return meshCache.getOrPut(key) {
-                            decoded.faces.map { GpuFace(it.faceIndex, uploadMesh(it.positions, it.normals, it.uvs, null, it.indices)) }
+                    if (decoded != null && tryClaimGeometryUploadSlot()) {
+                        val gpuBytes = GpuGeometryStore.facesBytes(decoded.faces)
+                        geometryStore.evictFor(gpuBytes)
+                        val uploaded = decoded.faces.map {
+                            GpuFace(it.faceIndex, uploadMesh(it.positions, it.normals, it.uvs, null, it.indices))
                         }
+                        geometryStore.record(key, uploaded, gpuBytes)
+                        meshUploaded(sculpt.assetId, lod)
+                        return uploaded
                     }
                 }
                 app.linkpoint.core.scene.SculptKind.SCULPT -> {
-                    sculptRequest(sculpt.assetId)
-                    val image = sculptPeek(sculpt.assetId)
-                    if (image != null) {
-                        val key = "${sculpt.assetId}:${sculpt.type}"
-                        return sculptCache.getOrPut(key) {
-                            val face = Sculpt.build(image, sculpt.type)
-                            listOf(GpuFace(0, uploadMesh(face.positions, face.normals, face.uvs, null, face.indices)))
-                        }
+                    val key = GpuGeometryKey.Sculpt(sculpt.assetId, sculpt.type)
+                    geometryStore.get(key)?.let { return it }
+                    sculptRequest(sculpt.assetId, sculpt.type)
+                    val face = sculptPeek(sculpt.assetId, sculpt.type)
+                    if (face != null && tryClaimGeometryUploadSlot()) {
+                        val gpuBytes = GpuGeometryStore.faceBytes(face)
+                        geometryStore.evictFor(gpuBytes)
+                        val uploaded = listOf(
+                            GpuFace(0, uploadMesh(face.positions, face.normals, face.uvs, null, face.indices)),
+                        )
+                        geometryStore.record(key, uploaded, gpuBytes)
+                        sculptUploaded(sculpt.assetId, sculpt.type)
+                        return uploaded
                     }
                 }
                 else -> Unit
@@ -4079,8 +4213,6 @@ class SceneRenderer(
     }
 
     private companion object {
-        const val MESH_CACHE_CAPACITY = 1024
-        const val SCULPT_CACHE_CAPACITY = 512
         const val AVATAR_CULL_RADIUS = 1.5f
         const val TREE_CULL_RADIUS = 5.0f
         val DEFAULT_FACE_COLOR = floatArrayOf(0.78f, 0.78f, 0.78f, 1f)
