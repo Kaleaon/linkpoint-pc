@@ -1908,15 +1908,15 @@ object SelfTest {
                     val arriving = t.current
                     t.completeTeleportSession("Ahern")
                     val completed = t.current
-                    initiating?.phase == PcTeleportPhase.INITIATING && initiating?.stepPercent == 15 &&
-                        initiating?.statusText?.contains("Ahern") == true &&
-                        initiating?.attemptId == 1L && initiating?.startedAt == 1_700_000_000_000L &&
-                        contacting?.phase == PcTeleportPhase.CONTACTING && contacting?.stepPercent == 40 &&
-                        preparing?.phase == PcTeleportPhase.PREPARING && preparing?.stepPercent == 65 &&
-                        arriving?.phase == PcTeleportPhase.ARRIVING && arriving?.stepPercent == 90 &&
-                        completed?.phase == PcTeleportPhase.COMPLETED && completed?.stepPercent == 100 &&
-                        completed?.statusText == "Arrived at destination" &&
-                        completed?.regionName == "Ahern" && completed?.completedAt == 1_700_000_000_000L
+                    initiating?.phase == PcTeleportPhase.INITIATING && initiating.stepPercent == 15 &&
+                        initiating.statusText.contains("Ahern") == true &&
+                        initiating.attemptId == 1L && initiating.startedAt == 1_700_000_000_000L &&
+                        contacting?.phase == PcTeleportPhase.CONTACTING && contacting.stepPercent == 40 &&
+                        preparing?.phase == PcTeleportPhase.PREPARING && preparing.stepPercent == 65 &&
+                        arriving?.phase == PcTeleportPhase.ARRIVING && arriving.stepPercent == 90 &&
+                        completed?.phase == PcTeleportPhase.COMPLETED && completed.stepPercent == 100 &&
+                        completed.statusText == "Arrived at destination" &&
+                        completed.regionName == "Ahern" && completed.completedAt == 1_700_000_000_000L
                 })
         }
         run {
@@ -1927,8 +1927,8 @@ object SelfTest {
                     t.failTeleportSession("Target region is full")
                     val failed = t.current
                     t.cancelTeleportSession()
-                    failed?.phase == PcTeleportPhase.FAILED && failed?.error == "Target region is full" &&
-                        failed?.statusText?.contains("Target region is full") == true &&
+                    failed?.phase == PcTeleportPhase.FAILED && failed.error == "Target region is full" &&
+                        failed.statusText.contains("Target region is full") == true &&
                         t.current == null
                 })
         }
@@ -1938,8 +1938,8 @@ object SelfTest {
                 run {
                     t.failTeleportSession("late message")
                     val fabricated = t.current
-                    fabricated?.phase == PcTeleportPhase.FAILED && fabricated?.error == "late message" &&
-                        fabricated?.destination == "Destination"
+                    fabricated?.phase == PcTeleportPhase.FAILED && fabricated.error == "late message" &&
+                        fabricated.destination == "Destination"
                 })
         }
         run {
@@ -1952,12 +1952,12 @@ object SelfTest {
                     val kept = t.current
                     val staleNoop = second.attemptId > first.attemptId &&
                         kept?.destination == "Second Target" &&
-                        kept?.phase == PcTeleportPhase.INITIATING && kept?.error == null
+                        kept.phase == PcTeleportPhase.INITIATING && kept.error == null
                     t.failTeleportSession("current lookup failed", attemptId = second.attemptId)
                     val failed = t.current
                     staleNoop && failed?.destination == "Second Target" &&
-                        failed?.phase == PcTeleportPhase.FAILED &&
-                        failed?.error == "current lookup failed"
+                        failed.phase == PcTeleportPhase.FAILED &&
+                        failed.error == "current lookup failed"
                 })
         }
         run {
@@ -1980,8 +1980,8 @@ object SelfTest {
                     t.retryTeleport(connected = false) { restarts++ }
                     val retried = t.current
                     retried?.destination == "Retry Target" &&
-                        retried?.phase == PcTeleportPhase.FAILED &&
-                        retried?.error == "Not connected to Second Life" && restarts == 0
+                        retried.phase == PcTeleportPhase.FAILED &&
+                        retried.error == "Not connected to Second Life" && restarts == 0
                 })
         }
         run {
@@ -1995,8 +1995,8 @@ object SelfTest {
                     val retried = t.current
                     restartedWith == "Retry Target" &&
                         retried?.destination == "Retry Target" &&
-                        retried?.phase == PcTeleportPhase.INITIATING &&
-                        retried?.attemptId == first.attemptId + 1L
+                        retried.phase == PcTeleportPhase.INITIATING &&
+                        retried.attemptId == first.attemptId + 1L
                 })
         }
         run {
@@ -2007,7 +2007,7 @@ object SelfTest {
                     t.retryTeleport(connected = true) { throw IllegalStateException("logout raced the retry") }
                     val failed = t.current
                     failed?.phase == PcTeleportPhase.FAILED &&
-                        failed?.error == "logout raced the retry"
+                        failed.error == "logout raced the retry"
                 })
         }
         run {
@@ -2020,7 +2020,7 @@ object SelfTest {
                     val kept = t.current
                     attempt > 0L && newer.attemptId > attempt &&
                         kept?.destination == "Newer Target" &&
-                        kept?.phase == PcTeleportPhase.INITIATING
+                        kept.phase == PcTeleportPhase.INITIATING
                 })
         }
         run {
@@ -2039,8 +2039,8 @@ object SelfTest {
                 run {
                     t.updateTeleportProgress(PcTeleportPhase.CONTACTING, 140, "Contacting...")
                     val cur = t.current
-                    cur?.phase == PcTeleportPhase.CONTACTING && cur?.stepPercent == 100 &&
-                        cur?.attemptId == 1L
+                    cur?.phase == PcTeleportPhase.CONTACTING && cur.stepPercent == 100 &&
+                        cur.attemptId == 1L
                 })
         }
 
@@ -2071,8 +2071,8 @@ object SelfTest {
                     t.updateTeleportProgress(PcTeleportPhase.ARRIVING, 90, "Arriving at destination...", regionName = "Ahern")
                     val resolved = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 1_700_000_000_000L)
                     unresolved?.destinationText == "Ahern" && resolved?.destinationText == "Ahern" &&
-                        unresolved?.phaseLabel == "Initiating…" && resolved?.phaseLabel == "Arriving…" &&
-                        resolved?.stepPercent == 90
+                        unresolved.phaseLabel == "Initiating…" && resolved.phaseLabel == "Arriving…" &&
+                        resolved.stepPercent == 90
                 })
         }
         run {
@@ -2091,9 +2091,9 @@ object SelfTest {
                     t.startTeleportSession("   ")
                     t.failTeleportSession("lookup failed")
                     val view = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 0L)
-                    view?.destinationText == "Unknown destination" && view?.retryEnabled == false &&
-                        view?.retryUnavailableReason == "Unknown destination" &&
-                        view?.dismissEnabled == true
+                    view?.destinationText == "Unknown destination" && view.retryEnabled == false &&
+                        view.retryUnavailableReason == "Unknown destination" &&
+                        view.dismissEnabled == true
                 })
         }
         run {
@@ -2105,10 +2105,10 @@ object SelfTest {
                     val later = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 1_700_000_000_000L + 65_000L)
                     t.completeTeleportSession("Ahern")
                     val done = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 1_700_000_000_000L + 65_000L)
-                    start?.attemptText == "Attempt #1" && start?.elapsedText == "0s" &&
+                    start?.attemptText == "Attempt #1" && start.elapsedText == "0s" &&
                         later?.elapsedText == "1m 05s" && done?.elapsedText == "0s" &&
-                        done?.phaseLabel == "Arrived" && done?.dismissEnabled == true &&
-                        done?.retryEnabled == false && done?.cancelEnabled == false
+                        done.phaseLabel == "Arrived" && done.dismissEnabled == true &&
+                        done.retryEnabled == false && done.cancelEnabled == false
                 })
         }
         run {
@@ -2126,13 +2126,13 @@ object SelfTest {
                     val failedConnected = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = true, now = 0L)
                     val failedDisconnected = TeleportPanel.viewFor(t.current, connected = false, restartAvailable = true, now = 0L)
                     val failedUnwired = TeleportPanel.viewFor(t.current, connected = true, restartAvailable = false, now = 0L)
-                    midFlight?.retryEnabled == false && midFlight?.cancelEnabled == true &&
-                        failedConnected?.retryEnabled == true && failedConnected?.retryUnavailableReason == null &&
+                    midFlight?.retryEnabled == false && midFlight.cancelEnabled == true &&
+                        failedConnected?.retryEnabled == true && failedConnected.retryUnavailableReason == null &&
                         failedDisconnected?.retryEnabled == false &&
-                        failedDisconnected?.retryUnavailableReason == "Not connected" &&
+                        failedDisconnected.retryUnavailableReason == "Not connected" &&
                         failedUnwired?.retryEnabled == false &&
-                        failedUnwired?.retryUnavailableReason == "Retry launch not wired yet" &&
-                        failedConnected?.cancelEnabled == false
+                        failedUnwired.retryUnavailableReason == "Retry launch not wired yet" &&
+                        failedConnected.cancelEnabled == false
                 })
         }
         run {
@@ -2147,7 +2147,7 @@ object SelfTest {
                     retrying.retry()
                     val retried = t.current
                     restartedWith == "Retry Target" && retried?.phase == PcTeleportPhase.INITIATING &&
-                        retried?.attemptId == first.attemptId + 1L && c.view(0L)?.retryEnabled == false
+                        retried.attemptId == first.attemptId + 1L && c.view(0L)?.retryEnabled == false
                 })
         }
         run {
@@ -2186,7 +2186,7 @@ object SelfTest {
                             t.startTeleportSession("Dismiss Target")
                             t.failTeleportSession("Target region is full")
                             val failed = c.view(0L)
-                            failed?.dismissEnabled == true && failed?.cancelEnabled == false &&
+                            failed?.dismissEnabled == true && failed.cancelEnabled == false &&
                                 run { c.dismiss(); t.current == null }
                         }
                 })
@@ -2201,13 +2201,13 @@ object SelfTest {
                     c.lookupFailed("stale lookup failed", attempt)
                     val kept = c.view(0L)
                     val staleSilent = kept?.destinationText == "Newer Target" &&
-                        kept?.phase == PcTeleportPhase.INITIATING && kept?.errorText == null
+                        kept.phase == PcTeleportPhase.INITIATING && kept.errorText == null
                     val currentAttempt = t.current?.attemptId ?: 0L
                     c.lookupFailed("current lookup failed", currentAttempt)
                     val failed = c.view(0L)
                     staleSilent && failed?.phase == PcTeleportPhase.FAILED &&
-                        failed?.errorText == "current lookup failed" &&
-                        failed?.statusText?.contains("current lookup failed") == true
+                        failed.errorText == "current lookup failed" &&
+                        failed.statusText.contains("current lookup failed") == true
                 })
         }
         run {
@@ -2226,7 +2226,7 @@ object SelfTest {
                     inFlight?.errorText == null &&
                         inFlight?.statusText == "Contacting destination region..." &&
                         failed?.errorText == "Target region is full" &&
-                        failed?.statusText?.contains("Target region is full") == true
+                        failed.statusText.contains("Target region is full") == true
                 })
         }
 
@@ -6005,7 +6005,7 @@ object SelfTest {
             check("settingstheme c349: accent badge — bg is blend(surf2, accent, 0.24), border 1.0 accent@0.55",
                 PcSettingsThemeStyle.accentBadgeStyle(accent349, colors349, PcLayoutPacks.POLISHED).let {
                     it.background == PcColorContrast.blend(colors349.surf2, accent349, 0.24f) &&
-                        it.border?.widthPx == 1f && it.border?.color == PcNavChromeGeometry.withAlpha(accent349, 0.55f)
+                        it.border?.widthPx == 1f && it.border.color == PcNavChromeGeometry.withAlpha(accent349, 0.55f)
                 })
             // Accent badge: TOP_PIVOT draws no border (Android's null-border branch).
             check("settingstheme c349: accent badge has no border for TOP_PIVOT (METRO)",
@@ -6357,31 +6357,31 @@ object SelfTest {
                     it.title == "Layout Pack (21)" &&
                         it.subtitle.contains("64 colour presets") && !it.crtSwitchVisible && it.crtSwitch == null &&
                         // POLISHED is BOTTOM_DOCK, which supports glass — its switch is present.
-                        it.glassSwitchVisible && it.glassSwitch != null && it.glassSwitch!!.checked
+                        it.glassSwitchVisible && it.glassSwitch != null && it.glassSwitch.checked
                 } &&
                     PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.TERMINAL, colors350, true).let {
                         !it.glassSwitchVisible && it.glassSwitch == null
                     } &&
                     PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.PIP_BOY, colors350, true).let {
                         it.crtSwitchVisible && it.crtSwitch != null &&
-                            it.crtSwitch!!.title == "CRT scanlines & phosphor vignette" &&
-                            it.crtSwitch!!.summary == "Subtle retro CRT texture over Pip-Boy chrome" &&
-                            it.crtSwitch!!.testTag == "appearance_crt_scanlines_switch" &&
-                            it.crtSwitch!!.surface == colors350.surf &&
-                            it.crtSwitch!!.border.widthPx == 1f &&
-                            it.crtSwitch!!.border.color == PcNavChromeGeometry.withAlpha(colors350.pri, 0.55f) &&
-                            it.crtSwitch!!.checked
+                            it.crtSwitch.title == "CRT scanlines & phosphor vignette" &&
+                            it.crtSwitch.summary == "Subtle retro CRT texture over Pip-Boy chrome" &&
+                            it.crtSwitch.testTag == "appearance_crt_scanlines_switch" &&
+                            it.crtSwitch.surface == colors350.surf &&
+                            it.crtSwitch.border.widthPx == 1f &&
+                            it.crtSwitch.border.color == PcNavChromeGeometry.withAlpha(colors350.pri, 0.55f) &&
+                            it.crtSwitch.checked
                     } &&
                     PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.PIP_BOY, colors350, false).crtSwitch?.checked == false &&
                     PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.LIQUID_GLASS, colors350, true).let {
                         it.glassSwitchVisible && it.glassSwitch != null &&
-                            it.glassSwitch!!.title == "Refractive glass & specular blur" &&
-                            it.glassSwitch!!.summary == "Translucent glass chrome on glass-capable packs — WinUI treatment, never an AGSL shader" &&
-                            it.glassSwitch!!.testTag == "appearance_glass_effects_switch" &&
-                            it.glassSwitch!!.surface == colors350.surf &&
-                            it.glassSwitch!!.border.widthPx == 1f &&
-                            it.glassSwitch!!.border.color == PcNavChromeGeometry.withAlpha(colors350.pri, 0.55f) &&
-                            it.glassSwitch!!.checked
+                            it.glassSwitch.title == "Refractive glass & specular blur" &&
+                            it.glassSwitch.summary == "Translucent glass chrome on glass-capable packs — WinUI treatment, never an AGSL shader" &&
+                            it.glassSwitch.testTag == "appearance_glass_effects_switch" &&
+                            it.glassSwitch.surface == colors350.surf &&
+                            it.glassSwitch.border.widthPx == 1f &&
+                            it.glassSwitch.border.color == PcNavChromeGeometry.withAlpha(colors350.pri, 0.55f) &&
+                            it.glassSwitch.checked
                     } &&
                     PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.LIQUID_GLASS, colors350, true, false).glassSwitch?.checked == false)
             // Section order: the R2 additions come first in both Android variants.
@@ -8628,7 +8628,7 @@ object SelfTest {
             check("voice install: a Linden grid key passes through for STUN defaults", c1.gridKey == "agni")
 
             val c2 = newController()
-            val failed = installVoiceEngine(c2, "agni") { throw LinkageError("native library failed to load (probe)") }
+            val failed: Any? = installVoiceEngine(c2, "agni") { throw LinkageError("native library failed to load (probe)") }
             check(
                 "voice install: a failing engine factory disables voice and never propagates",
                 failed == null && c2.engine == null,
@@ -8769,8 +8769,8 @@ object SelfTest {
             val parsed = parseUpdateManifest(
                 """{"version":"6.1.0","downloadUrl":"$validDownloadUrl","sha256":"$digest"}""",
             )
-            check("update: manifest parses", parsed?.version == "6.1.0" && parsed?.sha256 == digest &&
-                parsed?.downloadUrl == validDownloadUrl)
+            check("update: manifest parses", parsed?.version == "6.1.0" && parsed.sha256 == digest &&
+                parsed.downloadUrl == validDownloadUrl)
             check("update: garbage manifest refused", parseUpdateManifest("not json") == null)
             check("update: missing field refused",
                 parseUpdateManifest("""{"version":"6.1.0","sha256":"$digest"}""") == null)
@@ -9632,7 +9632,6 @@ object SelfTest {
                     near(fallbackEnv.state.sunDiffuse, fbDiffuse),
             )
         }
-
     }
 
     private fun runMilestone601AndU64ToU69Checks() {
@@ -13098,7 +13097,7 @@ object SelfTest {
         val payloadXml = Llsd.toXml(ObjectMedia.requestPayload(Uuid(1L, 2L), version1))
         val payloadBack = Llsd.parseXml(payloadXml).asLlsdMap()
         check("om: requestPayload {object_id, media_version} round-trips through the base LLSD XML (uuid survives as a Uuid)",
-            payloadBack?.get("object_id") == Uuid(1L, 2L) && payloadBack?.get("media_version") == version1)
+            payloadBack?.get("object_id") == Uuid(1L, 2L) && payloadBack.get("media_version") == version1)
         // ---- Trunk vector 9 (bridge form): the tracker carries the version a Full update supplies ----
         val tracker = ObjectMediaTracker()
         tracker.noteObject(objId, version1)
@@ -13221,7 +13220,7 @@ object SelfTest {
                 val ok = kotlinx.coroutines.runBlocking { t.fetchObjectMedia(stub, "https://sim.test/ObjectMedia", objId, version1) }
                 val payload = Llsd.parseXml(postedBody).asLlsdMap()
                 ok && postedUrl == "https://sim.test/ObjectMedia" &&
-                    payload?.get("object_id") == objId && payload?.get("media_version") == version1 &&
+                    payload?.get("object_id") == objId && payload.get("media_version") == version1 &&
                     t.tracked(objId)?.mediaTextureIds?.size == 2 &&
                     t.tracked(objId)?.mediaTextureIds?.get(0) != ObjectMedia.NULL_ID &&
                     t.mediaUrl(objId, 0) == "https://example.com/now" &&
@@ -13353,8 +13352,8 @@ object SelfTest {
             run {
                 val xml = Llsd.toXml(MediaPlayback.navigatePayload(objectId, 2, "https://example.com/page"))
                 val back = Llsd.parseXml(xml).asLlsdMap()
-                back?.get("object_id") == objectId && back?.get("current_url") == "https://example.com/page" &&
-                    back?.get("texture_index") == 2
+                back?.get("object_id") == objectId && back.get("current_url") == "https://example.com/page" &&
+                    back.get("texture_index") == 2
             })
         // ---- Trunk test 12: permitsInteract follows the bits ----
         check("mp: permitsInteract — ALL allows anyone, OWNER/GROUP need the relation, 0 allows nobody",
@@ -13638,7 +13637,7 @@ object SelfTest {
                 val playback = MediaPlaybackSession(tracker, http = stub, scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
                 playback.startObjectMedia(objId, tracker.entries(objId))
                 val bounced = playback.onMediaLocationChanged(objId, 0, "https://evil.example/x", isOwner = false, isGroupMember = false)
-                val bouncedOk = bounced is MediaNavigateResult.BounceBack && (bounced as MediaNavigateResult.BounceBack).url == "https://example.com/page"
+                val bouncedOk = bounced is MediaNavigateResult.BounceBack && bounced.url == "https://example.com/page"
                 val noImpl = playback.onMediaLocationChanged(Uuid(9L, 9L), 0, "https://example.com/x", isOwner = false, isGroupMember = false) == MediaNavigateResult.Failed
                 bouncedOk && noImpl
             })
@@ -13672,8 +13671,8 @@ object SelfTest {
                 }
                 val payload = Llsd.parseXml(postedBody).asLlsdMap()
                 postedUrl == "https://sim.test/ObjectMediaNavigate" &&
-                    payload?.get("object_id") == objId && payload?.get("current_url") == "https://example.com/new" &&
-                    payload?.get("texture_index") == 0 && !payload.containsKey("verb") &&
+                    payload?.get("object_id") == objId && payload.get("current_url") == "https://example.com/new" &&
+                    payload.get("texture_index") == 0 && !payload.containsKey("verb") &&
                     tracker.mediaUrl(objId, 0) == "https://example.com/new"
             })
         // ---- Bridge: fetchObjectMedia wrapper starts the impls ----
@@ -14352,9 +14351,9 @@ object SelfTest {
         check("theme c370: glass switch row — visible for glass-capable packs, strings + testTag verbatim, checked follows the toggle",
             PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.FRUTIGER_AERO, colors370, true, true).let {
                 it.glassSwitchVisible && it.glassSwitch != null &&
-                    it.glassSwitch!!.title == "Refractive glass & specular blur" &&
-                    it.glassSwitch!!.summary == "Translucent glass chrome on glass-capable packs — WinUI treatment, never an AGSL shader" &&
-                    it.glassSwitch!!.testTag == "appearance_glass_effects_switch" && it.glassSwitch!!.checked
+                    it.glassSwitch.title == "Refractive glass & specular blur" &&
+                    it.glassSwitch.summary == "Translucent glass chrome on glass-capable packs — WinUI treatment, never an AGSL shader" &&
+                    it.glassSwitch.testTag == "appearance_glass_effects_switch" && it.glassSwitch.checked
             } &&
                 PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.PSP_XMB, colors370, true, false).let {
                     it.glassSwitchVisible && it.glassSwitch?.checked == false
@@ -15476,9 +15475,9 @@ object SelfTest {
         check("u66 director: the lock steers rotation only — the camera never translates with its target (D66.5/D66.4)",
             run {
                 val clock = FakeDirectorClock()
-                val target = Vec3(0f, 10f, 0f)
+                val targetPos = Vec3(0f, 10f, 0f)
                 val resolver = object : DirectorLockResolver {
-                    override fun resolveTarget(t: DirectorLockTarget): Vec3? = target
+                    override fun resolveTarget(target: DirectorLockTarget): Vec3? = targetPos
                 }
                 val m = machine(clock, resolver = resolver)
                 val locked = track().copy(keyframes = track().keyframes.mapIndexed { i, kf ->
@@ -15493,7 +15492,7 @@ object SelfTest {
                 // At 1 s into segment 0 the path is where the sampler
                 // puts it — the lock must not have moved it, only turned
                 // it (rotation-only, D66.4): compare against the sampler.
-                val sampled = DirectorSampler.sampleAt(locked, 1.0, { target })!!
+                val sampled = DirectorSampler.sampleAt(locked, 1.0, { targetPos })!!
                 frame != null && vecClose(frame.position, sampled.position) &&
                     frame.rotation.rotate(Vec3(1f, 0f, 0f)).y > 0f
             })
@@ -15580,6 +15579,7 @@ object SelfTest {
         check("u66 director: persistence round-trips through LLSD XML (name, keyframes, lock, format, lens, isolation)",
             run {
                 val xml = Llsd.toXml(DirectorPersistence.saveTrack(lockedTrack))
+                @Suppress("UNCHECKED_CAST")
                 val record = Llsd.parseXml(xml) as? Map<String, Any?>
                 val loaded = record?.let { DirectorPersistence.loadTrack(it) }
                 loaded != null && loaded.name == "Test Track" && loaded.keyframes.size == 4 &&
@@ -15593,8 +15593,10 @@ object SelfTest {
                 val wrongFormat = DirectorPersistence.loadTrack(base + ("format" to "linkpoint-pose")) == null
                 val version2 = DirectorPersistence.loadTrack(base + ("version" to 2)) == null
                 val badLock = run {
+                    @Suppress("UNCHECKED_CAST")
                     val kf0 = (base["keyframes"] as List<Map<String, Any?>>)[0].toMutableMap()
                     kf0["lock"] = mapOf("kind" to "avatar", "id" to avatarId.toString())
+                    @Suppress("UNCHECKED_CAST")
                     val kfs = (base["keyframes"] as List<Map<String, Any?>>).toMutableList()
                     kfs[0] = kf0
                     DirectorPersistence.loadTrack(base + ("keyframes" to kfs)) == null
@@ -17396,10 +17398,10 @@ object SelfTest {
         ]}"""
         val parsed = parsePcReleaseJson(payload)
         check("update c76-2: PC payload parses with tag + name",
-            parsed?.tag == "v6.0.5" && parsed?.name == "Linkpoint PC v6.0.5")
+            parsed?.tag == "v6.0.5" && parsed.name == "Linkpoint PC v6.0.5")
         check("update c76-2: the zip asset is selected with size + lowercased sha",
             parsed?.zip?.name == "linkpoint-pc-app-6.0.5.zip" &&
-                parsed?.zip?.sizeBytes == 45927654L && parsed?.zip?.sha256 == digestHex)
+                parsed.zip.sizeBytes == 45927654L && parsed.zip.sha256 == digestHex)
         check("update c76-2: no .apk asset is ever selected",
             parsed?.zip?.name?.endsWith(".apk") != true)
         check("update c76-2: the release converts to a verifiable manifest shape",
@@ -18983,7 +18985,7 @@ object SelfTest {
                 result != null && result.launched &&
                     openedUrl?.startsWith("https://github.com/Kaleaon/linkpoint-pc/issues/new?title=") == true)
             c84("send (V8): the full Markdown is copied to the clipboard",
-                clipboardText != null && clipboardText!!.contains("Linkpoint Bug Report (Windows)"))
+                clipboardText != null && clipboardText.contains("Linkpoint Bug Report (Windows)"))
             c84("send (V8): the sent id is in BOTH the sent and acknowledged sets",
                 marker != null && marker in BugReports.promptGitHubSentIds() &&
                     marker in BugReports.promptAcknowledgedIds())
@@ -20204,7 +20206,7 @@ object SelfTest {
                         val t = cube.unpackTexel(0, face, x, y)
                         val lum = 0.2126 * t[0] + 0.7152 * t[1] + 0.0722 * t[2]
                         if (lum > best) {
-                            best = lum.toDouble()
+                            best = lum
                             bestDir = cube.texelDirection(face, x, y)
                         }
                     }
@@ -23157,8 +23159,8 @@ object SelfTest {
                     s.panels["friends"]?.widthDp == 240 &&
                     radar?.slot == LpDockSlot.FLOATING &&
                     radar.floatRectDp != null &&
-                    radar.floatRectDp!!.xDp + radar.floatRectDp!!.widthDp <= 700 &&
-                    radar.floatRectDp!!.yDp + radar.floatRectDp!!.heightDp <= 1080
+                    radar.floatRectDp.xDp + radar.floatRectDp.widthDp <= 700 &&
+                    radar.floatRectDp.yDp + radar.floatRectDp.heightDp <= 1080
             })
 
         // V-O1-13: floating clamp — a rect placed half off-viewport is
@@ -24014,7 +24016,7 @@ object SelfTest {
             run {
                 val (w, _) = o2Window(model.defaultState("polished", vp))
                 val root = w.dockedRoot
-                root is JLayeredPane &&
+                JLayeredPane::class.java.isInstance(root) &&
                     root.components.any { it.name == "world_3d" } &&
                     root.components.none { it is JTabbedPane } &&
                     root.components.size >= 4
@@ -24139,7 +24141,7 @@ object SelfTest {
                 // up during the selftest).
                 val headedOk = if (headless) true else run {
                     val handle = SwingDialogHandle(null, "Offers")
-                    val ok = handle.dialog() is JDialog && !handle.visible
+                    val ok = JDialog::class.java.isInstance(handle.dialog()) && !handle.visible
                     handle.dispose()
                     ok
                 }
@@ -26655,7 +26657,7 @@ object SelfTest {
             sound.channels == 1 && sound.sampleRateHz == 44100 && sound.bitsPerSample == 16 &&
                 sound.durationSec == 1.0f && sound.warning == null &&
                 anim.jointCount == 2 && anim.frameCount == 60 &&
-                anim.durationSec != null && abs(anim.durationSec!! - 2.0f) < 0.01f && anim.warning == null)
+                anim.durationSec != null && abs(anim.durationSec - 2.0f) < 0.01f && anim.warning == null)
 
         // c120-4: next-owner permission mask enforces copy-or-transfer
         // (trunk nextOwnerPermissionsMaskEnforcesCopyOrTransfer).
@@ -28552,7 +28554,7 @@ object SelfTest {
                 check("wiring: PcTeleportPanel parses SLurl via slurlTeleportTarget and starts epoch-guarded attempt",
                     tpPanel.submitDestination("secondlife://Morris/128/64/30") &&
                         startedTarget?.region == "Morris" &&
-                        startedTarget?.x == 128 && startedTarget?.y == 64 && startedTarget?.z == 30 &&
+                        startedTarget.x == 128 && startedTarget.y == 64 && startedTarget.z == 30 &&
                         startedAttempt == 1L &&
                         controller.view(nowMs + 5_000L)?.phase == PcTeleportPhase.INITIATING)
                 val staleAttempt = startedAttempt

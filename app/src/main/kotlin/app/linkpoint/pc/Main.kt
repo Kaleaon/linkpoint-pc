@@ -29,7 +29,6 @@ import app.linkpoint.core.model.PendingOffer
 import app.linkpoint.core.model.ViewerNotice
 import app.linkpoint.core.mute.MuteFlags
 import app.linkpoint.core.net.Http
-import app.linkpoint.core.net.UrlConnectionHttp
 import app.linkpoint.core.render.RenderSettings
 import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.tools.Ics
@@ -1189,7 +1188,7 @@ class LoginWindow(
                 }
             }
             frame.layeredPane.add(crtOverlay, JLayeredPane.PALETTE_LAYER)
-            crtOverlay!!.setBounds(0, 0, frame.layeredPane.width, frame.layeredPane.height)
+            crtOverlay.setBounds(0, 0, frame.layeredPane.width, frame.layeredPane.height)
             frame.layeredPane.revalidate()
             frame.layeredPane.repaint()
         }
@@ -5755,7 +5754,6 @@ class SessionWindow(
                             ConnectionState.CONNECTING -> "Connecting to the region…"
                             ConnectionState.LOGGING_OUT -> "Logging out…"
                             ConnectionState.DISCONNECTED -> "Disconnected."
-                            else -> "Reconnecting…"
                         }
                     }
                     updateHeader()
