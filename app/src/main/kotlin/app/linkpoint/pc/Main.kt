@@ -4525,8 +4525,25 @@ class SessionWindow(
                 override val drawDistanceMeters: Int
                     get() = AppConfig.load().drawDistance
                 override fun setDrawDistanceMeters(meters: Int) {
-                    AppConfig.load().copy(drawDistance = LodUi.clampDrawDistance(meters)).save()
-                    view3d?.applyDrawDistanceMeters(meters.toFloat())
+                    val clamped = LodUi.clampDrawDistance(meters)
+                    AppConfig.load().copy(drawDistance = clamped).save()
+                    view3d?.applyDrawDistanceMeters(clamped.toFloat())
+                    SwingUtilities.invokeLater {
+                        drawDistanceSlider.value = clamped
+                        drawDistanceValueLabel.text = "$clamped m"
+                    }
+                }
+                override val renderVolumeLodFactor: Float
+                    get() = AppConfig.load().renderVolumeLodFactor
+                override fun setRenderVolumeLodFactor(factor: Float) {
+                    val clamped = LodUi.clampLodFactor(factor)
+                    val saved = AppConfig.load().copy(renderVolumeLodFactor = clamped)
+                    saved.save()
+                    view3d?.applyLodSettings(saved.toLodSettings())
+                    SwingUtilities.invokeLater {
+                        lodFactorSlider.value = kotlin.math.round(clamped * 100f).toInt().coerceIn(1, 400)
+                        lodFactorValueLabel.text = LodUi.formatLodFactor(clamped)
+                    }
                 }
                 override val maxAvatarComplexity: Int
                     get() = AppConfig.load().maxAvatarComplexity
@@ -7498,6 +7515,7 @@ class SessionWindow(
         )
         saved.save()
         view3d?.applyLodSettings(settings)
+        pcQuickPrefsPanel?.refresh()
         statusLabel.text = "LOD settings applied and saved for this account. The avatar LOD factor stays off — no avatar LOD resolver exists yet."
     }
 
@@ -7681,6 +7699,7 @@ class SessionWindow(
         view3d?.applyShadowDetail(saved.shadowDetail)
         view3d?.applyGlowOn(saved.glowOn)
         view3d?.applyRenderSettings(saved.toRenderSettings())
+        pcQuickPrefsPanel?.refresh()
         statusLabel.text = "$sourceLabel applied and saved for this account " +
             "(${saved.drawDistance} m draw · ${saved.maxDrawnObjects} objs · " +
             "${LodUi.formatLodFactor(saved.renderVolumeLodFactor)}x LOD · shadow ${saved.shadowDetail} · glow ${if (saved.glowOn) "on" else "off"})."

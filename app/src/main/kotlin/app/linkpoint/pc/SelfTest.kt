@@ -8626,11 +8626,13 @@ object SelfTest {
                 pcHoverResetEnabled(0.005f) && !pcHoverResetEnabled(0.004f) &&
                     !pcHoverResetEnabled(0f) &&
                     pcFormatHoverHeight(0.2f) == "+0.20 m" && pcFormatHoverHeight(-0.1f) == "-0.10 m")
-            // Draw distance: Android's slider range 64–256 m, whole metres.
-            check("quickprefs c344: draw distance snaps to whole metres inside 64–256",
-                pcQuickDrawDistanceMeters(100.6f) == 101 && pcQuickDrawDistanceMeters(64f) == 64 &&
-                    pcQuickDrawDistanceMeters(256f) == 256 && pcQuickDrawDistanceMeters(300f) == 256 &&
-                    pcQuickDrawDistanceMeters(10f) == 64)
+            // Draw distance: desktop slider range 16–512 m aligned with LodUi, whole metres.
+            check("quickprefs c344: draw distance snaps to whole metres inside 16–512",
+                QUICK_DRAW_DISTANCE_MIN_METERS == LodUi.DRAW_DISTANCE_MIN.toFloat() &&
+                    QUICK_DRAW_DISTANCE_MAX_METERS == LodUi.DRAW_DISTANCE_MAX.toFloat() &&
+                    pcQuickDrawDistanceMeters(100.6f) == 101 && pcQuickDrawDistanceMeters(16f) == 16 &&
+                    pcQuickDrawDistanceMeters(512f) == 512 && pcQuickDrawDistanceMeters(600f) == 512 &&
+                    pcQuickDrawDistanceMeters(10f) == 16)
             // Max avatar complexity: Android's 5k snap + 20k–350k clamp + "120k ARC" label.
             check("quickprefs c344: complexity snaps to 5k steps inside 20k–350k, label is Nk ARC",
                 pcSnapMaxComplexity(123456f) == 125_000 && pcSnapMaxComplexity(20000f) == 20_000 &&
@@ -8747,6 +8749,7 @@ object SelfTest {
         runRenderLoopModernizationChecks()
         runTeleportNavigationChecks()
         runSettingsTabScrollChecks()
+        runQuickPrefsDesktopChecks()
         runAlertEngineChecks()
         runAppConfigAsyncCacheChecks()
         runAvatarPanelsAndCameraConstraintsChecks()
@@ -17151,6 +17154,7 @@ object SelfTest {
                 private var _movement: PcMovementControlStyle = PcMovementControlStyle.DPAD
                 private var _joystick: PcJoystickHorizontalMode = PcJoystickHorizontalMode.TURN
                 private var _draw: Int = 128
+                private var _lodFactor: Float = LodUi.LOD_FACTOR_DEFAULT
                 private var _complexity: Int = QUICK_MAX_COMPLEXITY_DEFAULT
                 private var _glow: Boolean = false
                 private var _battery: Boolean = false
@@ -17164,6 +17168,8 @@ object SelfTest {
                 override fun resetCamera() {}
                 override val drawDistanceMeters: Int get() = _draw
                 override fun setDrawDistanceMeters(meters: Int) { _draw = meters }
+                override val renderVolumeLodFactor: Float get() = _lodFactor
+                override fun setRenderVolumeLodFactor(factor: Float) { _lodFactor = factor }
                 override val maxAvatarComplexity: Int get() = _complexity
                 override fun setMaxAvatarComplexity(arc: Int) { _complexity = arc }
                 override val glowOn: Boolean get() = _glow
@@ -18726,7 +18732,7 @@ object SelfTest {
     }
     fun lodHttp(asset: ByteArray, gets: IntArray, status: Int = 200): Http = object : Http {
         override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
-            if (url.contains("mesh_id=")) { gets[0]++; return HttpResponse(status, asset) }
+            if (url.contains("mesh_id=")) { synchronized(gets) { gets[0]++ }; return HttpResponse(status, asset) }
             return HttpResponse(404, ByteArray(0))
         }
         override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
@@ -30801,6 +30807,103 @@ object SelfTest {
         }
         check("preferences: PcDockedSessionWindow raises Settings at 720x540 dp across all six core layout packs",
             dockedAllMatch)
+    }
+
+    /** Verify Quick-Prefs desktop graphics sliders (16–512 m draw distance,
+     *  0.01–4.00 Mesh LOD + 1.00 Reset) and live-first section ordering. */
+    private fun runQuickPrefsDesktopChecks() {
+        var draw = 384
+        var lod = 2.25f
+        var complexity = QUICK_MAX_COMPLEXITY_DEFAULT
+        var glow = false
+        var battery = false
+        var presence = PcPresenceStatus.ONLINE
+        var movement = PcMovementControlStyle.DPAD
+        var joystick = PcJoystickHorizontalMode.TURN
+        val host = object : PcQuickPrefsHost {
+            override val presenceStatus: PcPresenceStatus get() = presence
+            override fun setPresenceStatus(status: PcPresenceStatus) { presence = status }
+            override val movementStyle: PcMovementControlStyle get() = movement
+            override fun setMovementControlStyle(style: PcMovementControlStyle) { movement = style }
+            override val joystickMode: PcJoystickHorizontalMode get() = joystick
+            override fun setJoystickHorizontalMode(mode: PcJoystickHorizontalMode) { joystick = mode }
+            override fun applyCameraPreset(preset: PcQuickCameraPreset) {}
+            override fun resetCamera() {}
+            override val drawDistanceMeters: Int get() = draw
+            override fun setDrawDistanceMeters(meters: Int) { draw = meters }
+            override val renderVolumeLodFactor: Float get() = lod
+            override fun setRenderVolumeLodFactor(factor: Float) { lod = factor }
+            override val maxAvatarComplexity: Int get() = complexity
+            override fun setMaxAvatarComplexity(arc: Int) { complexity = arc }
+            override val glowOn: Boolean get() = glow
+            override fun setGlowOn(on: Boolean) { glow = on }
+            override val batterySaverEnabled: Boolean get() = battery
+            override fun setBatterySaverEnabled(on: Boolean) { battery = on }
+        }
+        var drawOk = false
+        var lodOk = false
+        var orderOk = false
+        javax.swing.SwingUtilities.invokeAndWait {
+            val panel = PcQuickPrefsPanel(host)
+            val all = mutableListOf<java.awt.Component>()
+            fun walk(c: java.awt.Component) {
+                all += c
+                if (c is java.awt.Container) c.components.forEach(::walk)
+            }
+            walk(panel)
+            val drawSlider = all.filterIsInstance<javax.swing.JSlider>()
+                .firstOrNull { it.name == "quick_prefs_draw_distance_slider" }
+            val lodSlider = all.filterIsInstance<javax.swing.JSlider>()
+                .firstOrNull { it.name == "quick_prefs_lod_factor_slider" }
+            val lodReset = all.filterIsInstance<javax.swing.JButton>()
+                .firstOrNull { it.name == "quick_prefs_lod_reset_button" }
+            val complexitySlider = all.filterIsInstance<javax.swing.JSlider>()
+                .firstOrNull { it.name == "quick_prefs_complexity_slider" }
+
+            if (drawSlider != null) {
+                val initRangeOk = drawSlider.minimum == 16 && drawSlider.maximum == 512 && drawSlider.value == 384
+                drawSlider.value = 512
+                val writeMaxOk = draw == 512
+                drawSlider.value = 16
+                val writeMinOk = draw == 16
+                draw = 448
+                panel.refresh()
+                val refreshOk = drawSlider.value == 448
+                drawOk = initRangeOk && writeMaxOk && writeMinOk && refreshOk
+            }
+
+            if (lodSlider != null && lodReset != null) {
+                val initLodOk = lodSlider.minimum == 1 && lodSlider.maximum == 400 && lodSlider.value == 225
+                lodSlider.value = 350
+                val writeLodOk = kotlin.math.abs(lod - 3.50f) < 1e-4f
+                lodReset.doClick()
+                val resetOk = kotlin.math.abs(lod - 1.00f) < 1e-4f && lodSlider.value == 100
+                lod = 0.75f
+                panel.refresh()
+                val refreshLodOk = lodSlider.value == 75
+                lodOk = initLodOk && writeLodOk && resetOk && refreshLodOk
+            }
+
+            val labelIndex = { text: String ->
+                all.indexOfFirst { it is JLabel && it.text == text }
+            }
+            val gfxIdx = labelIndex("Graphics & Performance")
+            val camIdx = labelIndex("Camera Presets")
+            val presenceIdx = labelIndex("Presence")
+            val moveIdx = labelIndex("Movement & Controls")
+            val unavailableIdx = labelIndex("Unavailable & Stored-Only Controls")
+            val skyIdx = labelIndex("Sky & Lighting")
+            val compIdx = if (complexitySlider != null) all.indexOf(complexitySlider) else -1
+            orderOk = gfxIdx in 0 until camIdx &&
+                camIdx < presenceIdx &&
+                presenceIdx < moveIdx &&
+                moveIdx < unavailableIdx &&
+                unavailableIdx < compIdx &&
+                compIdx < skyIdx
+        }
+        check("quickprefs desktop: draw distance slider spans 16–512 m and syncs bidirectionally", drawOk)
+        check("quickprefs desktop: Mesh LOD slider spans 0.01–4.00, writes renderVolumeLodFactor, and Reset restores 1.00", lodOk)
+        check("quickprefs desktop: live Graphics/Camera/Presence/Movement sections precede blocked/stored-only controls", orderOk)
     }
 
     /** Headless verification for the in-app alert engine: watermarks, friend diffs,

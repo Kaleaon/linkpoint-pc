@@ -34,6 +34,7 @@ import javax.swing.JToggleButton
 import javax.swing.SwingUtilities
 import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -1466,15 +1467,15 @@ class View3DPanel(
 
     /**
      * Apply a Quick-Prefs draw-distance change to the live renderer
-     * (mirror cycle 344 — Android's drawer slider, 64–256 m): the
-     * value lands in the renderer's field and takes effect on the
+     * (16–512 m, aligned with [LodUi.clampDrawDistance] and [AppConfig]):
+     * the value lands in the renderer's field and takes effect on the
      * next frame, exactly like [applyLodSettings] but for the one
      * value (the Settings LOD row still owns the full triple).
      * Safe before the first frame: the field applies whenever the
      * next frame runs.
      */
     fun applyDrawDistanceMeters(meters: Float) {
-        renderer.drawDistance = pcQuickDrawDistanceMeters(meters)
+        renderer.drawDistance = LodUi.clampDrawDistance(meters.roundToInt())
     }
 
     /**
