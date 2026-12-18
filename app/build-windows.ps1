@@ -139,8 +139,6 @@ if ($LASTEXITCODE -ne 0) { throw "jar resources update failed ($LASTEXITCODE)" }
 Write-Host "Built $jarPath"
 
 # Compile the Windows XInput JNI bridge DLL into $OutDir (app/build).
-# Keep $OutDir off java.library.path during --selftest below so SelfTest's
-# !XInputGamepadPoller().available check continues to pass.
 $xinputSrc = Join-Path $AppDir "src\main\native\xinput-bridge.c"
 $xinputDll = Join-Path $OutDir "linkpoint-xinput.dll"
 $xinputObj = Join-Path $OutDir "xinput-bridge.obj"
@@ -154,12 +152,12 @@ if (-not (Test-Path $jniInclude) -or -not (Test-Path $jniWin32Include)) {
 }
 Initialize-MsvcEnvironment
 Write-Host "Building $xinputDll ..."
-& cl.exe /LD /W4 /nologo /I $jniInclude /I $jniWin32Include $xinputSrc "/Fo:$xinputObj" "/Fe:$xinputDll" /link "/IMPLIB:$xinputLib"
+& cl.exe /nologo /LD /O2 /W4 /I $jniInclude /I $jniWin32Include $xinputSrc "/Fo:$xinputObj" "/Fe:$xinputDll" /link "/IMPLIB:$xinputLib"
 if ($LASTEXITCODE -ne 0) { throw "cl.exe failed compiling xinput-bridge.c ($LASTEXITCODE)" }
 if (-not (Test-Path $xinputDll)) { throw "linkpoint-xinput.dll was not produced at $xinputDll" }
 Write-Host "Built $xinputDll"
 
 Write-Host "Running selftest (no network)..."
-java -cp "$jarPath;$cp" app.linkpoint.pc.MainKt --selftest
+java "-Djava.library.path=$OutDir" -cp "$jarPath;$cp" app.linkpoint.pc.MainKt --selftest
 if ($LASTEXITCODE -ne 0) { throw "selftest failed ($LASTEXITCODE)" }
 Write-Host "Selftest passed."

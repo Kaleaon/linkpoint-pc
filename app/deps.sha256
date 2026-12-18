@@ -28,6 +28,13 @@ ae658e15933e691b2ddba940a6e24b41a38ad6f02fd458e5e3b3ea91e222a6ab  lwjgl-stb-3.3.
 2093ee9a645689d43efd8c4f58ddd424f92a242813d93714642a3a2b45fdbf3e  lwjgl-jawt-3.3.6.jar  org/lwjgl/lwjgl-jawt/3.3.6/lwjgl-jawt-3.3.6.jar
 c86a36883aceb0d47f23d2c2701728320a942f429e3a327e4a2713a4b75d987e  lwjgl3-awt-0.2.1.jar  org/lwjglx/lwjgl3-awt/0.2.1/lwjgl3-awt-0.2.1.jar
 
+# JOrbis (streaming Ogg Vorbis decoder for parcel music streams)
+92508c4ad6af76c2e86052844b958f950fe72579bbb53edd0fda0f16a4c40227  jorbis-0.0.17.4.jar  com/googlecode/soundlibs/jorbis/0.0.17.4/jorbis-0.0.17.4.jar
+
+# JLayer (pure-Java MP3 decoder for parcel music streams)
+850508c837454a1b06017c32a36876fae516de1e89a829f725fee1e6dcc52000  jlayer-1.0.1.jar  javazoom/jlayer/1.0.1/jlayer-1.0.1.jar
+
+
 # webrtc-java (voice media engine + Windows x86_64 natives)
 a4e2ef7b86baa8903b701ddbc889fbab246d48d6a3a7164c1c96db32787a6468  webrtc-java-1.0.2.jar  dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2.jar
 8a8107f184e5ef6ca39e523b6207fbef99a32d5fc296e8befc1a72e8204ad25d  webrtc-java-1.0.2-windows-x86_64.jar  dev/onvoid/webrtc/webrtc-java/1.0.2/webrtc-java-1.0.2-windows-x86_64.jar

@@ -35,6 +35,7 @@ env:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
       - name: Resolve version
         id: ver
@@ -98,7 +99,7 @@ jobs:
           Expand-Archive kotlin.zip -DestinationPath . -Force
           "KOTLINC=$PWD\kotlinc\bin\kotlinc.bat" >> $env:GITHUB_ENV
 
-      - name: Set up MSVC developer environment (x64)
+      - name: Set up x64 MSVC toolchain
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
