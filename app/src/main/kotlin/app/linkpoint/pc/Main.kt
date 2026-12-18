@@ -2576,12 +2576,6 @@ class SessionWindow(
     // at login with nothing to purge; the line still shows the pending
     // state honestly while the flag is set.
     private val languagePurgeLabel = JLabel(PcStrings.desktop(LANGUAGE_PURGE_LINE))
-    private val localizedTabKeys = mutableMapOf<java.awt.Component, () -> String>()
-
-    private fun addLocalizedTab(titleFn: () -> String, component: java.awt.Component) {
-        localizedTabKeys[component] = titleFn
-        tabs.addTab(titleFn(), component)
-    }
 
     // Text mode tab (U-60): the object/landmark/gesture verb UI —
     // created in show().
@@ -7544,13 +7538,6 @@ class SessionWindow(
         languagePublicBox.text = PcStrings.desktop("Share my language with scripts (llGetAgentLanguage)")
         languageApplyButton.text = PcStrings.desktop("Apply language settings")
         languagePurgeLabel.text = PcStrings.desktop(LANGUAGE_PURGE_LINE)
-        for (i in 0 until tabs.tabCount) {
-            val comp = tabs.getComponentAt(i)
-            val titleFn = localizedTabKeys[comp]
-            if (titleFn != null) {
-                tabs.setTitleAt(i, titleFn())
-            }
-        }
         frame.rootPane?.revalidate()
         frame.rootPane?.repaint()
     }

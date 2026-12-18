@@ -3,8 +3,6 @@ package app.linkpoint.pc
 import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.Vec3
 import kotlin.math.cos
-import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
@@ -346,6 +344,3 @@ fun distanceSq(a: Vec3, b: Vec3): Float {
     val dx = a.x - b.x; val dy = a.y - b.y; val dz = a.z - b.z
     return dx * dx + dy * dy + dz * dz
 }
-
-/** Clamp helper kept here so the renderer and the selftest share it. */
-fun clampF(v: Float, lo: Float, hi: Float): Float = max(lo, min(hi, v))
