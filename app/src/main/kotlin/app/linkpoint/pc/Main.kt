@@ -1866,6 +1866,11 @@ class SessionWindow(
     )
     private val headerLabel = JLabel(PcStrings.desktop("Connecting…"))
     private val statusLabel = SwingSafeText.disableHtml(PcAccessibleControls.accessibleStatusLabel(" "))
+    private val connectionRecovery = ConnectionRecoveryController()
+    private val connectionBanner = ConnectionBannerPanel(
+        onReconnect = { reconnectSession() },
+        onReturnToLogin = { logoutToLogin() },
+    )
     private val refreshBalanceButton = JButton(PcStrings.desktop("Refresh L$"))
     // L$ payments (mirror cycle 77): the tappable balance pill — opens
     // the L$ Balance & Payments dialog (live balance, sent payments,
@@ -2078,6 +2083,7 @@ class SessionWindow(
     private var tornOffPartners: Set<Uuid> = emptySet()
     private val tornOffFrames = mutableMapOf<Uuid, JFrame>()
     private val tornOffPanes = mutableMapOf<Uuid, JTextPane>()
+    private val tornOffSendControls = mutableMapOf<Uuid, Pair<JTextField, JButton>>()
     private val tornOffAnnouncers = mutableMapOf<Uuid, PcChatAnnouncer>()
     private val tornOffTranscriptStates = mutableMapOf<Uuid, IncrementalTranscriptState<Uuid>>()
     private val imDetachButton = JButton(PcStrings.desktop("Detach conversation"))
@@ -4250,6 +4256,9 @@ class SessionWindow(
             val panel3dConfig = AppConfig.load()
             view3d = panel3d
             panel3d.onFpsSample = { fps -> onAdaptiveFpsSample(fps) }
+            panel3d.onContinueIn2DMode = {
+                selectSessionPanel("chat")
+            }
             armAdaptiveQuality(panel3dConfig)
             // Mesh LOD (design §6, mirror cycle 14): the stored LOD
             // values apply to the fresh renderer before the first
@@ -4869,7 +4878,10 @@ class SessionWindow(
         // the session window header — the bridge's About surface (same
         // wording as the login form and Android's Settings header).
         north.add(JLabel("<html>${TpvCompliance.NOT_AFFILIATED_DISCLOSURE}</html>"), BorderLayout.CENTER)
-        north.add(soundStrip, BorderLayout.SOUTH)
+        val northSouth = JPanel(BorderLayout())
+        northSouth.add(soundStrip, BorderLayout.NORTH)
+        northSouth.add(connectionBanner, BorderLayout.SOUTH)
+        north.add(northSouth, BorderLayout.SOUTH)
 
         frame.defaultCloseOperation = JFrame.DO_NOTHING_ON_CLOSE
         frame.addWindowListener(object : java.awt.event.WindowAdapter() {
@@ -4940,6 +4952,7 @@ class SessionWindow(
         }
 
         wireActions()
+        applySessionControlsEnabled(session.state.value == ConnectionState.CONNECTED)
         collectSession()
         // U-55 (mirror cycle 56): the XInput gamepad adapter over the
         // core input surface (GameControl.kt) — created after
@@ -5594,6 +5607,7 @@ class SessionWindow(
             }
             if (!confirmed) return
         }
+        connectionBanner.applyState(connectionRecovery.onLoggingOut())
         teardownSession { kotlin.system.exitProcess(0) }
     }
 
@@ -5658,6 +5672,7 @@ class SessionWindow(
             detachedFrames.forEach { runCatching { it.dispose() } }
             tornOffFrames.clear()
             tornOffPanes.clear()
+            tornOffSendControls.clear()
             tornOffPartners = emptySet()
         }
         if (SwingUtilities.isEventDispatchThread()) {
@@ -5685,9 +5700,9 @@ class SessionWindow(
             }
             if (!confirmed) return
         }
+        connectionBanner.applyState(connectionRecovery.onLoggingOut())
         logoutButton.isEnabled = false
-        sayButton.isEnabled = false
-        chatRangeCombo.isEnabled = false
+        applySessionControlsEnabled(false)
         statusLabel.text = "Logging out…"
         teardownSession {
             frame.dispose()
@@ -5870,87 +5885,7 @@ class SessionWindow(
             RecordingConsentStore.loadConsent(sessionConfig.gridKey, sessionConfig.username),
         )
         updateRecordingConsentPill()
-        appScope.launch {
-            try {
-                session.connect(loginResult)
-                // U-56: connect() clears the first-run flag (D56.3) —
-                // persist the transition so the next start is no longer
-                // a first run. The mode itself is untouched by the
-                // transition and is never re-written here beyond the
-                // save. The grid's first_login flag is read into
-                // session.loginFirstLogin by the same call — refresh
-                // the mode section's line so the two flags are visible
-                // side by side, never conflated.
-                val postConnectAccount = AppConfig.load()
-                ViewerModeStore.save(session, gridKey, postConnectAccount.username)
-                SwingUtilities.invokeLater {
-                    modeFirstRunLabel.text = formatFirstRunLine(session.viewerMode.value.firstRun)
-                    modeFirstLoginLabel.text = formatFirstLoginLine(session.loginFirstLogin.value)
-                }
-                // U-51: the permanent Asset Blacklist loads AFTER login,
-                // from the shell's per-account file (connect() clears the
-                // properties store + derender store, never the blacklist
-                // — the core's rule; the shell owns the file). A missing
-                // file is the normal first-run state: an empty set.
-                AssetBlacklistStore.loadInto(session, gridKey, postConnectAccount.username)
-                SwingUtilities.invokeLater { assetBlacklistPanel?.refresh() }
-                // U-52: the per-account AO set loads AFTER login, from the
-                // shell's per-account file (same pattern as the blacklist:
-                // a missing or unparsable file is the normal first-run
-                // state — no set selected, never a login failure).
-                AnimationOverrideStore.loadInto(session, gridKey, postConnectAccount.username)
-                SwingUtilities.invokeLater { animationOverridePanel?.refresh() }
-                // Mirror cycle 339: the client-side AO profile loads
-                // AFTER login, from AppConfig's per-account
-                // `ao_profile_<slug>` entry (Android ViewerHost :438)
-                // — a missing entry is the normal first-run state
-                // (default profile, AO off). The host also resets its
-                // controller so a reconnect never inherits a stale
-                // "playing" belief from a dropped session.
-                pcAoHost?.onLogin()
-                SwingUtilities.invokeLater { pcAoPanel?.refresh() }
-                // Mirror cycle 344: the Quick-Prefs panel re-reads
-                // the host after login (stored movement / graphics
-                // values + ONLINE presence), like the AO panel above.
-                SwingUtilities.invokeLater { pcQuickPrefsPanel?.refresh() }
-                // Mirror cycle 343: the presence messages load AFTER
-                // login, from AppConfig's global presence_* fields
-                // (Android ViewerHost restores them into the session;
-                // the status itself always starts ONLINE).
-                pcPresenceHost?.onLogin()
-                // U-53: the per-account photo settings load AFTER login, from
-                // the shell's per-account file (same pattern as the AO set:
-                // a missing file reads DEFAULT, a bad value drops that
-                // effect to its default — never a login failure). The pose
-                // files stay on disk until the user loads one: no live pose
-                // is applied at login, and the in-session presets start empty.
-                PhotoSettingsStore.loadInto(session, gridKey, postConnectAccount.username)
-                SwingUtilities.invokeLater { photoToolsPanel?.refresh(); poserPanel?.refresh() }
-                // U-54: cross-device chat history — the shell-owned gates
-                // + archives load AFTER login, from the shell's
-                // per-account files (same pattern as the blacklist: a
-                // missing file is the normal first-run state — no consent
-                // file means consent on, no state file means no cutoff, no
-                // archives means no rows — never a login failure). The
-                // state loads before the archives so rows at or below
-                // the deletion cutoff are suppressed at load; the
-                // consent toggle follows the stored value.
-                ChatHistoryConsentStore.applyTo(session, gridKey, postConnectAccount.username)
-                ChatHistoryArchiveStore.loadStateInto(session, gridKey, postConnectAccount.username)
-                ChatHistoryArchiveStore.loadInto(session, gridKey, postConnectAccount.username)
-                SwingUtilities.invokeLater {
-                    transcriptConsentCheck.isSelected = session.chatHistoryStore.transcriptConsent
-                }
-                macroConsolePanel?.runAutomationFile()
-            } catch (e: Exception) {
-                SwingUtilities.invokeLater {
-                    statusLabel.announceError(
-                        "Connection failed: ${e.message ?: e.javaClass.simpleName}",
-                        assertive = true,
-                    )
-                }
-            }
-        }
+        connectSession()
         sessionScope.launch {
             session.soundEvents.collect { e -> soundScene?.onEvent(e) }
         }
@@ -5962,6 +5897,7 @@ class SessionWindow(
         }
         sessionScope.launch {
             session.state.collect { state ->
+                val bannerState = connectionRecovery.onConnectionState(state)
                 SwingUtilities.invokeLater {
                     if (state == ConnectionState.DISCONNECTED) {
                         statusLabel.announceError("Disconnected.", assertive = true)
@@ -5971,9 +5907,11 @@ class SessionWindow(
                             ConnectionState.CONNECTING -> "Connecting to the region…"
                             ConnectionState.LOGGING_OUT -> "Logging out…"
                             ConnectionState.DISCONNECTED -> "Disconnected."
-                            else -> "Reconnecting…"
+                            else -> "Reconnecting to the region…"
                         }
                     }
+                    connectionBanner.applyState(bannerState)
+                    applySessionControlsEnabled(state == ConnectionState.CONNECTED)
                     updateHeader()
                     // Mirror cycle 339: a dropped session stops any
                     // active client-side AO override cleanly (Android
@@ -6025,6 +5963,7 @@ class SessionWindow(
                 }
                 updateHeader()
                 minimapPanel?.updateRegion(region)
+                teleportPanel?.refresh()
             }
         } }
         sessionScope.launch { session.teleportSession.collect { tpState ->
@@ -6677,14 +6616,22 @@ class SessionWindow(
         val win = JFrame("Linkpoint — IM with $name")
         attachChatLinks(pane, win)
         val send = JButton(PcStrings.base("common.send"))
+        val initiallyConnected = session.state.value == ConnectionState.CONNECTED
+        field.isEnabled = initiallyConnected
+        send.isEnabled = initiallyConnected
         val sendAction = {
-            val text = field.text
-            if (text.isNotBlank()) {
-                try {
-                    session.sendInstantMessage(partner, text)
-                    field.text = ""
-                } catch (e: Exception) {
-                    statusLabel.text = "Could not send IM: ${e.message ?: "not connected"}"
+            if (session.state.value != ConnectionState.CONNECTED) {
+                statusLabel.text = "Not connected to the region."
+            } else {
+                val text = field.text
+                if (text.isNotBlank()) {
+                    try {
+                        session.sendInstantMessage(partner, text)
+                        field.text = ""
+                    } catch (e: Exception) {
+                        AppLog.error("sendInstantMessage failed", e)
+                        statusLabel.text = "Could not send IM: not connected."
+                    }
                 }
             }
         }
@@ -6704,12 +6651,14 @@ class SessionWindow(
                 tornOffPartners = TornOffConversations.reattach(tornOffPartners, partner)
                 tornOffFrames.remove(partner)
                 tornOffPanes.remove(partner)
+                tornOffSendControls.remove(partner)
                 tornOffAnnouncers.remove(partner)?.stop()
                 tornOffTranscriptStates.remove(partner)
             }
         })
         tornOffFrames[partner] = win
         tornOffPanes[partner] = pane
+        tornOffSendControls[partner] = field to send
         tornOffAnnouncers[partner] = paneAnnouncer
         win.isVisible = true
         renderTornOffTranscripts()
@@ -8053,6 +8002,84 @@ class SessionWindow(
         presenceButton.toolTipText = "Presence — ${status.label}. Click for presence & saved accounts"
     }
 
+    private fun connectSession() {
+        appScope.launch {
+            try {
+                session.connect(loginResult)
+                // U-56: connect() clears the first-run flag (D56.3) —
+                // persist the transition so the next start is no longer
+                // a first run.
+                val postConnectAccount = AppConfig.load()
+                ViewerModeStore.save(session, gridKey, postConnectAccount.username)
+                SwingUtilities.invokeLater {
+                    modeFirstRunLabel.text = formatFirstRunLine(session.viewerMode.value.firstRun)
+                    modeFirstLoginLabel.text = formatFirstLoginLine(session.loginFirstLogin.value)
+                }
+                // U-51: permanent Asset Blacklist loads AFTER login.
+                AssetBlacklistStore.loadInto(session, gridKey, postConnectAccount.username)
+                SwingUtilities.invokeLater { assetBlacklistPanel?.refresh() }
+                // U-52: per-account AO set loads AFTER login.
+                AnimationOverrideStore.loadInto(session, gridKey, postConnectAccount.username)
+                SwingUtilities.invokeLater { animationOverridePanel?.refresh() }
+                // Mirror cycle 339: client-side AO profile loads AFTER login.
+                pcAoHost?.onLogin()
+                SwingUtilities.invokeLater { pcAoPanel?.refresh() }
+                // Mirror cycle 344: Quick-Prefs refreshes after login.
+                SwingUtilities.invokeLater { pcQuickPrefsPanel?.refresh() }
+                // Mirror cycle 343: presence messages load AFTER login.
+                pcPresenceHost?.onLogin()
+                // U-53: per-account photo settings load AFTER login.
+                PhotoSettingsStore.loadInto(session, gridKey, postConnectAccount.username)
+                SwingUtilities.invokeLater { photoToolsPanel?.refresh(); poserPanel?.refresh() }
+                // U-54: cross-device chat history loads AFTER login.
+                ChatHistoryConsentStore.applyTo(session, gridKey, postConnectAccount.username)
+                ChatHistoryArchiveStore.loadStateInto(session, gridKey, postConnectAccount.username)
+                ChatHistoryArchiveStore.loadInto(session, gridKey, postConnectAccount.username)
+                SwingUtilities.invokeLater {
+                    transcriptConsentCheck.isSelected = session.chatHistoryStore.transcriptConsent
+                }
+                macroConsolePanel?.runAutomationFile()
+            } catch (e: Exception) {
+                AppLog.error("session.connect failed", e)
+                val plain = plainConnectionError(e)
+                val bannerState = connectionRecovery.onConnectFailure(plain)
+                SwingUtilities.invokeLater {
+                    statusLabel.announceError(plain, assertive = true)
+                    connectionBanner.applyState(bannerState)
+                    applySessionControlsEnabled(false)
+                }
+            }
+        }
+    }
+
+    private fun reconnectSession() {
+        if (!connectionRecovery.tryBeginReconnect(session.state.value)) return
+        connectionBanner.applyState(connectionRecovery.state)
+        statusLabel.text = "Reconnecting to the region…"
+        connectSession()
+    }
+
+    private fun applySessionControlsEnabled(connected: Boolean) {
+        sayField.isEnabled = connected
+        sayButton.isEnabled = connected
+        chatRangeCombo.isEnabled = connected
+        imField.isEnabled = connected
+        imSendButton.isEnabled = connected
+        groupChatField.isEnabled = connected
+        groupChatSendButton.isEnabled = connected
+        val tip = if (connected) null else "Connect to a region to send messages."
+        sayButton.toolTipText = tip
+        imSendButton.toolTipText = tip
+        groupChatSendButton.toolTipText = tip
+        for ((field, send) in tornOffSendControls.values) {
+            field.isEnabled = connected
+            send.isEnabled = connected
+            send.toolTipText = tip
+        }
+        macroConsolePanel?.setConnected(connected)
+        teleportPanel?.setConnected(connected)
+    }
+
     private fun selectedChatRange(): LocalChatRange =
         LocalChatRange.entries.getOrElse(chatRangeCombo.selectedIndex) { LocalChatRange.SAY }
 
@@ -8098,6 +8125,10 @@ class SessionWindow(
 
     private fun say(rangeOverride: LocalChatRange? = null) {
         if (!sayButton.isEnabled) return
+        if (session.state.value != ConnectionState.CONNECTED) {
+            statusLabel.text = "Not connected to the region."
+            return
+        }
         val text = sayField.text
         val effectiveRange = rangeOverride ?: selectedChatRange()
         val dispatch = LocalChatComposer.parse(
@@ -8181,6 +8212,10 @@ class SessionWindow(
     }
 
     private fun sendIm() {
+        if (session.state.value != ConnectionState.CONNECTED) {
+            statusLabel.text = "Not connected to the region."
+            return
+        }
         val partner = selectedPartner
         val text = imField.text
         if (partner == null) {
@@ -8196,11 +8231,16 @@ class SessionWindow(
             }
             imField.text = ""
         } catch (e: Exception) {
-            statusLabel.text = "Could not send IM: ${e.message ?: "not connected"}"
+            AppLog.error("sendInstantMessage failed", e)
+            statusLabel.text = "Could not send IM: not connected."
         }
     }
 
     private fun sendGroupChat() {
+        if (session.state.value != ConnectionState.CONNECTED) {
+            statusLabel.text = "Not connected to the region."
+            return
+        }
         val group = selectedGroup
         val text = groupChatField.text
         if (group == null) {
@@ -8216,7 +8256,8 @@ class SessionWindow(
             session.sendGroupChat(group, text)
             groupChatField.text = ""
         } catch (e: Exception) {
-            statusLabel.text = "Could not send group chat: ${e.message ?: "not connected"}"
+            AppLog.error("sendGroupChat failed", e)
+            statusLabel.text = "Could not send group chat: not connected."
         }
     }
 
