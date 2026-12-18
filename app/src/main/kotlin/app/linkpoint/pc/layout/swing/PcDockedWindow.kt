@@ -33,6 +33,8 @@ import app.linkpoint.pc.PcAccentBarKind
 import app.linkpoint.pc.PcDesignPackShells
 import app.linkpoint.pc.PcLayoutPack
 import app.linkpoint.pc.PcLayoutPacks
+import app.linkpoint.pc.PcMoreHubPanel
+import app.linkpoint.pc.PcMoreHubRouting
 import app.linkpoint.pc.PcNavChrome
 import app.linkpoint.pc.PcNavChromeGeometry
 import app.linkpoint.pc.PcPalettes
@@ -426,11 +428,16 @@ class PcDockedSessionWindow(
     private val dialogFactory: (owner: Window?, title: String) -> DialogHandle =
         { w, t -> SwingDialogHandle(w, t) },
     private val onRaiseGroups: () -> Unit = {},
+    private val moreHubFactory: ((onSelectPanel: (String) -> Unit, onClosePopover: () -> Unit) -> JComponent)? = null,
+    initialShowDeveloperPreviewPanels: Boolean = false,
     initialViewerMode: ViewerMode = ViewerMode.Extended,
     private val onRequestExtendedMode: (() -> Unit)? = null,
 ) {
     var state: LpLayoutState = initialState
         private set
+
+    /** Whether unwired read-only O4 panels (Outfits, Offline Grid, Grid Console) appear in default navigation. */
+    var showDeveloperPreviewPanels: Boolean = initialShowDeveloperPreviewPanels
 
     /** Active viewer mode controlling which power-user panels are offered
      *  in the launcher and allowed to remain open. */
@@ -467,6 +474,16 @@ class PcDockedSessionWindow(
     private var chatCards: CardLayout? = null
     private var chatCardsPanel: JPanel? = null
     private var chatPanel: JPanel? = null
+    private var chatImButton: JButton? = null
+    private var chatGroupButton: JButton? = null
+    private var chatImUnreadCount: Int = 0
+    private var chatGroupUnreadCount: Int = 0
+
+    /** Live display titles per panel id (seeded from [titles], updated for unread/offer badges). */
+    private val dynamicTitles: MutableMap<String, String> = titles.toMutableMap()
+
+    /** Optional lightweight toast stack overlay hosted in POPUP_LAYER across renders. */
+    private var toastOverlay: JComponent? = null
 
     /** Movable nav-chrome host adapter (O5 §4.2). */
     val chromeHost: PcChromeHost = PcChromeHost(onRaisePanel = { id -> raisePanel(id) })
@@ -491,24 +508,32 @@ class PcDockedSessionWindow(
 
     // ---- Panel construction (lazy + guarded, D-O2-9) ----
 
+    private fun resolvePanelId(id: String): String =
+        if (id == "ao_client" && !panelBuilders.containsKey("ao_client") && panelBuilders.containsKey("animation_override")) {
+            "animation_override"
+        } else {
+            id
+        }
+
     /** Build (once) or return the cached component for [id]; a
      *  throwing builder yields the honest placeholder in its slot and
      *  a log line, and the window still opens (the M5.1 lesson). */
     fun panelComponent(id: String): JComponent {
-        built[id]?.let { return it }
-        val def = LpLayoutModel.def(id)
-        val title = titles[id] ?: def?.title ?: id
+        val resolvedId = resolvePanelId(id)
+        built[resolvedId]?.let { return it }
+        val def = LpLayoutModel.def(resolvedId)
+        val title = dynamicTitles[resolvedId] ?: def?.title ?: resolvedId
         val component = try {
-            panelBuilders[id]?.invoke()
+            panelBuilders[resolvedId]?.invoke()
                 ?: JLabel("The $title panel is not available in this build.")
         } catch (t: Throwable) {
-            AppLog.error("docked layout: panel $id failed to build; showing a placeholder", t)
+            AppLog.error("docked layout: panel $resolvedId failed to build; showing a placeholder", t)
             JLabel(
                 "<html>The $title panel could not start — see linkpoint-pc.log next to the app. " +
                     "Everything else works.</html>",
             )
         }
-        built[id] = component
+        built[resolvedId] = component
         return component
     }
 
@@ -531,8 +556,9 @@ class PcDockedSessionWindow(
         baseComponent = base
         base.setBounds(0, 0, vp.width, vp.height)
         if (base.parent != dockedRoot) dockedRoot.add(base, JLayeredPane.DEFAULT_LAYER)
-        // Remove every non-BASE child; the docks are rebuilt below.
-        dockedRoot.components.filter { it !== base }.forEach { dockedRoot.remove(it) }
+        // Remove every non-BASE child except a mounted toast overlay; the docks are rebuilt below.
+        val overlay = toastOverlay
+        dockedRoot.components.filter { it !== base && it !== overlay }.forEach { dockedRoot.remove(it) }
 
         if (!s.zen) {
             // Side docks: one vertical stack per side. The stack is a
@@ -548,8 +574,17 @@ class PcDockedSessionWindow(
             renderSideDock(LpDockSlot.RIGHT, vp)
             renderBottomDock()
             renderMinimapCorner(vp, geometry.minimapSizeDp, geometry.chatBarHeightDp)
-            renderPanelsLauncher()
+            renderPanelsLauncher(vp)
             renderChromeHost(vp, geometry)
+        }
+        if (overlay != null) {
+            overlay.setBounds(0, 0, vp.width, vp.height)
+            if (overlay.parent != dockedRoot) {
+                dockedRoot.add(overlay, JLayeredPane.POPUP_LAYER)
+            } else {
+                dockedRoot.setLayer(overlay, JLayeredPane.POPUP_LAYER)
+                dockedRoot.moveToFront(overlay)
+            }
         }
         dockedRoot.revalidate()
         dockedRoot.repaint()
@@ -665,10 +700,13 @@ class PcDockedSessionWindow(
         val switcher = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT)).apply {
             val localBtn = JButton(PcStrings.desktop("LOCAL"))
             localBtn.addActionListener { cards.show(cardsPanel, "LOCAL") }
-            val imBtn = JButton("IM")
+            val imBtn = JButton(if (chatImUnreadCount > 0) "IM ($chatImUnreadCount)" else "IM")
             imBtn.addActionListener { cards.show(cardsPanel, "IM") }
-            val groupBtn = JButton(PcStrings.desktop("GROUP"))
+            val groupBase = PcStrings.desktop("GROUP")
+            val groupBtn = JButton(if (chatGroupUnreadCount > 0) "$groupBase ($chatGroupUnreadCount)" else groupBase)
             groupBtn.addActionListener { cards.show(cardsPanel, "GROUP") }
+            chatImButton = imBtn
+            chatGroupButton = groupBtn
             add(localBtn)
             add(imBtn)
             add(groupBtn)
@@ -725,29 +763,15 @@ class PcDockedSessionWindow(
         "text_mode",
         // Pass 3 (O4 new-code panels): every remaining registry panel
         // now has a builder, so the legacy strip is empty in docked
-        // mode. asset_upload joins via its new registry entry.
+        // mode. asset_upload joins via its new registry entry;
+        // quick_prefs and ao_client route cleanly without claiming the
+        // 240-dp legacy strip.
         "notices", "teleport", "objects", "parcel", "outfits",
         "cache", "diagnostics", "offline_grid", "grid_console",
         "asset_upload", "chat_logs", "ao_client", "quick_prefs", "snapshot",
         "body_shape", "animation_explorer", "gestures",
     )
 
-    /**
-     * The MORE · LEGACY strip (D-O2-4): a JTabbedPane holding every
-     * panel that has not migrated yet in O4, in registry order, plus
-     * any builder id with no registry entry (bridge extras added
-     * after O1). The strip is labelled so Joe can see what is still
-     * tabbed; it shrinks panel by panel as O4 lands and disappears
-     * with the last panel. Panels that were never tabs (Notices,
-     * Teleport, Objects, Parcel, Cache, Diagnostics) are NOT here —
-     * they stay where they are today until their O4 migration reads
-     * their host (G-O2-1).
-     */
-    /** The PANELS launcher button, rebuilt on every render (its
-     *  menu is built on click from the live state). Top-left of the
-     *  docked root, above the BASE layer — the one affordance that
-     *  opens every migrated panel, so a panel that leaves the legacy
-     *  strip is always reachable (pass 2). */
     /** Build the PANELS popup menu for the current state and viewer mode.
      *  In Simplified mode, appends a footer item that switches live to
      *  Extended mode so power-user tools are always one click away. */
@@ -760,7 +784,7 @@ class PcDockedSessionWindow(
             for (id in ids) {
                 val def = LpLayoutModel.def(id)
                 val catalogTitle = LpLayoutModel.catalogEntry(id)?.title
-                val title = titles[id] ?: catalogTitle ?: def?.title ?: id
+                val title = dynamicTitles[id] ?: catalogTitle ?: def?.title ?: id
                 val open = state.panels[id]?.open == true
                 val item = javax.swing.JMenuItem(if (open) "Close $title" else title)
                 item.addActionListener { togglePanelFromLauncher(id) }
@@ -781,11 +805,28 @@ class PcDockedSessionWindow(
         return menu
     }
 
-    private fun renderPanelsLauncher() {
+    /** The PANELS launcher button, rebuilt on every render. Opens the
+     *  categorized [PcMoreHubPanel] popover (4 quick tiles + 3 sections)
+     *  instead of a flat 33-item menu. */
+    private fun renderPanelsLauncher(vp: LpViewport) {
         val button = JButton(PcStrings.desktop("PANELS ▾"))
+        button.name = "docked_panels_launcher"
         button.toolTipText = PcStrings.desktop("Open or close panels")
         button.addActionListener {
-            val menu = buildPanelsLauncherMenu()
+            val menu = javax.swing.JPopupMenu()
+            menu.name = "docked_panels_popover"
+            val hub: JComponent = moreHubFactory?.invoke(
+                { id -> raisePanel(id) },
+                { menu.isVisible = false },
+            ) ?: PcMoreHubPanel(
+                initialShowDeveloperPreviewPanels = showDeveloperPreviewPanels,
+                availablePanelIds = panelBuilders.keys - viewerModeHiddenPanelIds(viewerMode),
+                onNavigatePanel = { id -> raisePanel(id) },
+                onDeveloperPreviewChanged = { enabled -> showDeveloperPreviewPanels = enabled },
+                onDismissAfterAction = { menu.isVisible = false },
+            )
+            hub.preferredSize = java.awt.Dimension(440, (vp.height - 80).coerceIn(320, 520))
+            menu.add(hub)
             menu.show(button, 0, button.height)
         }
         button.setBounds(6, 6, 110, 26)
@@ -834,7 +875,11 @@ class PcDockedSessionWindow(
     private fun syncDialogVisibility() {
         floating.forEach { (id, handle) ->
             val ps = state.panels[id]
-            handle.visible = !state.zen && ps?.open == true && ps.slot == LpDockSlot.FLOATING
+            if (ps != null) {
+                handle.visible = !state.zen && ps.open && ps.slot == LpDockSlot.FLOATING
+            } else if (state.zen) {
+                handle.visible = false
+            }
         }
     }
 
@@ -842,15 +887,18 @@ class PcDockedSessionWindow(
      * The panels the PANELS launcher offers: every migrated panel
      * (the [buildLegacyStrip] set) that has a builder in this window
      * and is allowed by the active [viewerMode], in registry order,
-     * bridge extras last. Pure bookkeeping over [panelBuilders] + the
-     * registry — selftest-pinned.
+     * bridge extras last. Unwired read-only O4 panels (`outfits`,
+     * `offline_grid`, `grid_console`) are hidden unless
+     * [showDeveloperPreviewPanels] is enabled.
      */
     fun panelLauncherEntries(): List<String> {
         val migrated = migratedPanelIds()
         val hidden = viewerModeHiddenPanelIds(viewerMode)
         val registryOrder = LpLayoutModel.ALL_PANEL_DEFS.map { it.id }.filter { it in migrated && it !in hidden }
         val extras = panelBuilders.keys.filter { it in migrated && it !in hidden && LpLayoutModel.def(it) == null }
-        return (registryOrder + extras).filter { it in panelBuilders }
+        return (registryOrder + extras)
+            .filter { it in panelBuilders }
+            .filter { showDeveloperPreviewPanels || !PcMoreHubRouting.isDeveloperPreviewPanel(it) }
     }
 
     /**
@@ -912,19 +960,26 @@ class PcDockedSessionWindow(
             showChatMode("chat.im")
             return
         }
-        val ps = state.panels[id]
-        if (ps?.open == true) closePanel(id) else raisePanel(id)
+        val resolvedId = resolvePanelId(id)
+        val ps = state.panels[resolvedId]
+        if (ps != null) {
+            if (ps.open) closePanel(resolvedId) else raisePanel(resolvedId)
+        } else {
+            val handle = floating[resolvedId]
+            if (handle?.visible == true) closeFloating(resolvedId) else raisePanel(resolvedId)
+        }
     }
 
     /** Open a panel (restores its previous slot — O1 V-O1-3). */
-    fun openPanel(id: String) = transition(LpLayoutModel.openPanel(state, id))
+    fun openPanel(id: String) = transition(LpLayoutModel.openPanel(state, resolvePanelId(id)))
 
     /** Close a panel (moves it to HIDDEN, keeps placement — O1 V-O1-3).
      *  A floating panel closes through its dialog (hide, keep the
      *  handle for reopening); a docked panel closes in the model. */
     fun closePanel(id: String) {
-        if (floating.containsKey(id)) closeFloating(id)
-        else transition(LpLayoutModel.closePanel(state, id))
+        val resolvedId = resolvePanelId(id)
+        if (floating.containsKey(resolvedId)) closeFloating(resolvedId)
+        else transition(LpLayoutModel.closePanel(state, resolvedId))
     }
 
     /** Float a panel at a rect (clamped to the viewport — O1 V-O1-13). */
@@ -1037,10 +1092,13 @@ class PcDockedSessionWindow(
      *  component re-attached (it was re-parented into its dock while
      *  the dialog was hidden — D-O2-10). */
     fun openFloating(id: String): DialogHandle? {
-        val def = LpLayoutModel.def(id) ?: return null
-        if (!def.canFloat) return null
-        val component = panelComponent(id)
-        floating[id]?.let { handle ->
+        val resolvedId = resolvePanelId(id)
+        val def = LpLayoutModel.def(resolvedId)
+        val isExtraDrawer = def == null && resolvedId in panelBuilders && resolvedId in migratedPanelIds()
+        if (def != null && !def.canFloat) return null
+        if (def == null && !isExtraDrawer) return null
+        val component = panelComponent(resolvedId)
+        floating[resolvedId]?.let { handle ->
             if (handle is SwingDialogHandle) {
                 handle.dialog().contentPane.removeAll()
                 handle.dialog().contentPane.add(wrapFloatingContent(component), BorderLayout.CENTER)
@@ -1048,10 +1106,11 @@ class PcDockedSessionWindow(
             handle.visible = true
             return handle
         }
-        val rect = state.panels[id]?.floatRectDp
-            ?: LpLayoutModel.panelRect(state, def)?.let { LpRect(it.xDp, it.yDp, it.widthDp, it.heightDp) }
-            ?: LpLayoutModel.defaultFloatingRectFor(def, LpLayoutModel.geometryFor(state.packKey), state.viewport)
-        val title = titles[id] ?: def.title
+        val rect = state.panels[resolvedId]?.floatRectDp
+            ?: def?.let { d -> LpLayoutModel.panelRect(state, d)?.let { LpRect(it.xDp, it.yDp, it.widthDp, it.heightDp) } }
+            ?: def?.let { d -> LpLayoutModel.defaultFloatingRectFor(d, LpLayoutModel.geometryFor(state.packKey), state.viewport) }
+            ?: LpRect(100, 100, 480, 360)
+        val title = dynamicTitles[resolvedId] ?: def?.title ?: resolvedId
         val handle = dialogFactory(owner, title)
         handle.setOnUserClose { closeFloating(id) }
         handle.setBoundsDp(rect.xDp, rect.yDp, rect.widthDp, rect.heightDp)
@@ -1059,7 +1118,7 @@ class PcDockedSessionWindow(
             handle.dialog().contentPane.add(wrapFloatingContent(component), BorderLayout.CENTER)
         }
         handle.visible = true
-        floating[id] = handle
+        floating[resolvedId] = handle
         return handle
     }
 
@@ -1075,8 +1134,11 @@ class PcDockedSessionWindow(
     /** Close a floating dialog to HIDDEN (never disposes the panel —
      *  the handle stays in the map, hidden, for reopening). */
     fun closeFloating(id: String) {
-        floating[id]?.visible = false
-        transition(LpLayoutModel.closePanel(state, id))
+        val resolvedId = resolvePanelId(id)
+        floating[resolvedId]?.visible = false
+        if (state.panels.containsKey(resolvedId)) {
+            transition(LpLayoutModel.closePanel(state, resolvedId))
+        }
     }
 
     /** Dispose every floating dialog with the frame (D-O2-8/D-O2-10). */
@@ -1089,19 +1151,25 @@ class PcDockedSessionWindow(
      *  panels are already visible, legacy-strip panels are selected
      *  in the strip by Main.kt through [legacyStripTabIndex]. */
     fun raisePanel(id: String) {
-        if (id in viewerModeHiddenPanelIds(viewerMode)) return
-        if (id == "chat.im") {
+        val resolvedId = resolvePanelId(id)
+        if (id in viewerModeHiddenPanelIds(viewerMode) || resolvedId in viewerModeHiddenPanelIds(viewerMode)) return
+        if (resolvedId == "chat.im") {
             showChatMode("chat.im")
             return
         }
-        if (LpLayoutModel.def(id) == null) return
-        val panelState = state.panels[id]
-        if (panelState == null || !panelState.open) openPanel(id)
+        val panelState = state.panels[resolvedId]
+        if (panelState == null) {
+            if (resolvedId in panelBuilders && resolvedId in migratedPanelIds()) {
+                openFloating(resolvedId)
+            }
+            return
+        }
+        if (!panelState.open) openPanel(resolvedId)
         // Re-read the state: openPanel() replaced it, so the captured
         // panelState still reads HIDDEN for a freshly opened floating
         // panel — without this, the first raise of a closed floating
         // panel opens it in the model but shows no dialog (V-O2-12).
-        if (state.panels[id]?.slot == LpDockSlot.FLOATING) openFloating(id)
+        if (state.panels[resolvedId]?.slot == LpDockSlot.FLOATING) openFloating(resolvedId)
     }
 
     /** The legacy strip's tab index for [id], or -1 when the panel is
@@ -1123,6 +1191,55 @@ class PcDockedSessionWindow(
     /** The live floating handle for [id], if any. */
     fun floatingHandle(id: String): DialogHandle? = floating[id]
 
+    /** Update the display title for [id] across the PANELS launcher and any live floating dialog. */
+    fun setPanelTitle(id: String, newTitle: String) {
+        dynamicTitles[id] = newTitle
+        floating[id]?.setTitle(newTitle)
+    }
+
+    /** Current display title for [id] (including any live badge count). */
+    fun panelTitle(id: String): String =
+        dynamicTitles[id] ?: LpLayoutModel.catalogEntry(id)?.title ?: LpLayoutModel.def(id)?.title ?: id
+
+    /** Update unread badge labels on the docked Chat panel's `IM` and `GROUP` switcher buttons. */
+    fun setChatModeBadges(imUnread: Int, groupUnread: Int) {
+        chatImUnreadCount = imUnread.coerceAtLeast(0)
+        chatGroupUnreadCount = groupUnread.coerceAtLeast(0)
+        chatImButton?.text = if (chatImUnreadCount > 0) "IM ($chatImUnreadCount)" else "IM"
+        val groupBase = PcStrings.desktop("GROUP")
+        chatGroupButton?.text = if (chatGroupUnreadCount > 0) "$groupBase ($chatGroupUnreadCount)" else groupBase
+    }
+
+    /** Current `IM` switcher button text (test seam). */
+    fun chatImButtonText(): String? = chatImButton?.text
+
+    /** Current `GROUP` switcher button text (test seam). */
+    fun chatGroupButtonText(): String? = chatGroupButton?.text
+
+    /**
+     * Mount (or remove when null) a lightweight toast overlay in [JLayeredPane.POPUP_LAYER]
+     * of [dockedRoot]. Preserved across [render] without re-parenting `world_3d`.
+     */
+    fun setToastOverlay(overlay: JComponent?) {
+        val prev = toastOverlay
+        if (prev != null && prev !== overlay && prev.parent == dockedRoot) {
+            dockedRoot.remove(prev)
+        }
+        toastOverlay = overlay
+        if (overlay != null) {
+            val vp = state.viewport
+            overlay.setBounds(0, 0, vp.width, vp.height)
+            if (overlay.parent != dockedRoot) {
+                dockedRoot.add(overlay, JLayeredPane.POPUP_LAYER)
+            } else {
+                dockedRoot.setLayer(overlay, JLayeredPane.POPUP_LAYER)
+                dockedRoot.moveToFront(overlay)
+            }
+        }
+        dockedRoot.revalidate()
+        dockedRoot.repaint()
+    }
+
     companion object {
         /** The header-strip height the model reserves (48 dp, O1). */
         const val HEADER_STRIP_DP: Int = LpLayoutModel.HEADER_STRIP_DP
@@ -1131,6 +1248,10 @@ class PcDockedSessionWindow(
          *  adapter choice — the model holds no strip rect; see
          *  [renderSideDock]). */
         const val STRIP_HEIGHT_DP: Int = 240
+
+        /** Default floating dialog dimensions for the categorized Settings panel (matches LpLayoutModel). */
+        const val SETTINGS_FLOAT_DEFAULT_WIDTH_DP: Int = 720
+        const val SETTINGS_FLOAT_DEFAULT_HEIGHT_DP: Int = 540
 
         /** The layout state's file, next to the app (the bridge's
          *  store; O-5 stays open — the schema is store-agnostic). Kept
