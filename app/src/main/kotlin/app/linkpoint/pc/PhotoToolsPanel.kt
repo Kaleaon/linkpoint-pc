@@ -218,6 +218,7 @@ class PhotoToolsPanel(
     private val session: ViewerSession,
     private val gridKey: String,
     private val username: String,
+    private val canSetEnvironment: () -> Boolean = { true },
     private val onStatus: (String) -> Unit = {},
 ) : JPanel(BorderLayout()) {
 
@@ -384,6 +385,10 @@ class PhotoToolsPanel(
             )
         } catch (e: IllegalArgumentException) {
             onStatus("Photo settings NOT applied: ${e.message}")
+            return
+        }
+        if (!canSetEnvironment()) {
+            onStatus(PcRlvaUiGates.ENV_LOCKED_MESSAGE)
             return
         }
         session.setPhotoSettings(settings)

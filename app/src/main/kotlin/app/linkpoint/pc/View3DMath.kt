@@ -192,6 +192,32 @@ class OrbitCamera {
     var pitch: Float = 0.45f
     var distance: Float = 35f
 
+    /** Optional RLVa camera distance bounds (`@camdistmin` / `@camdistmax`). */
+    @Volatile
+    var minDistanceLimit: Float? = null
+        private set
+
+    @Volatile
+    var maxDistanceLimit: Float? = null
+        private set
+
+    fun applyDistanceLimits(minMeters: Float?, maxMeters: Float?) {
+        minDistanceLimit = minMeters
+        maxDistanceLimit = maxMeters
+        clampDistance()
+    }
+
+    fun clampDistance() {
+        distance = clampDistanceValue(distance)
+    }
+
+    fun clampDistanceValue(requestedMeters: Float): Float =
+        if (minDistanceLimit != null || maxDistanceLimit != null) {
+            PcRlvaUiGates.clampCameraDistance(requestedMeters, minDistanceLimit, maxDistanceLimit)
+        } else {
+            requestedMeters.coerceIn(1.5f, 500f)
+        }
+
     /**
      * True while in first-person Mouselook mode: [eye] sits directly at
      * [target] (the avatar head) and [viewMatrix] looks forward along
@@ -249,7 +275,7 @@ class OrbitCamera {
     }
 
     fun zoomBy(factor: Float) {
-        distance = (distance * factor).coerceIn(1.5f, 500f)
+        distance = clampDistanceValue(distance * factor)
     }
 
     /**
@@ -257,7 +283,7 @@ class OrbitCamera {
      * (U-61 live-camera drive): distance / pitch / yaw are derived from
      * the eye–target vector, the inverse of [eye]. The pitch and distance
      * clamps are the same ones [orbit] / [zoomBy] enforce ([0.02, 1.52]
-     * rad, [1.5, 500] m), so a preset whose eye sits level with its focus
+     * rad, [1.5, 500] m or active RLVa bounds), so a preset whose eye sits level with its focus
      * (pitch 0, e.g. Front View) lands at the 0.02 floor instead of a
      * degenerate flat view; a zero-length vector leaves the camera alone.
      * Pure — the selftest checks the eye()/target round-trip directly.
@@ -267,7 +293,7 @@ class OrbitCamera {
         val d = offset.length()
         if (d < 1e-6f) return
         this.target = target
-        distance = d.coerceIn(1.5f, 500f)
+        distance = clampDistanceValue(d)
         pitch = asin((offset.z / d).coerceIn(-1f, 1f)).coerceIn(0.02f, 1.52f)
         yaw = atan2(offset.x, -offset.y)
     }

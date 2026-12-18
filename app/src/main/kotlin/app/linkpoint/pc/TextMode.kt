@@ -179,6 +179,7 @@ class GrabState {
 class TextModePanel(
     private val session: ViewerSession,
     private val scope: CoroutineScope,
+    private val rlvaGates: PcRlvaGateProvider? = null,
     private val onStatus: (String) -> Unit,
 ) : JPanel(BorderLayout()) {
     private val objectModel = DefaultListModel<SimObject>()
@@ -356,6 +357,36 @@ class TextModePanel(
     }
 
     private fun touch(obj: SimObject) {
+        val maxTouch = rlvaGates?.maxTouchDistanceMeters()
+        if (maxTouch != null) {
+            val selfId = session.selfId
+            val attachment = session.attachments.attachmentByLocalId(obj.localId)
+                ?: obj.fullId?.let { session.attachments.attachmentByObjectId(it) }
+            val isSelfAttached = attachment != null && selfId != null && attachment.agentId == selfId
+            val attachPoint = attachment?.point?.id ?: 0
+            val selfPos = selfId?.let { id ->
+                session.scene.findByFullId(id)?.let { session.scene.worldTransform(it)?.first }
+            }
+            val objPos = session.scene.worldTransform(obj)?.first
+            val distance = if (selfPos != null && objPos != null) {
+                val dx = objPos.x - selfPos.x
+                val dy = objPos.y - selfPos.y
+                val dz = objPos.z - selfPos.z
+                kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+            } else {
+                null
+            }
+            val check = PcRlvaUiGates.checkTouchDistance(
+                distanceMeters = distance,
+                maxTouchDistanceMeters = maxTouch,
+                attachmentPoint = attachPoint,
+                isSelfAttached = isSelfAttached,
+            )
+            if (!check.allowed) {
+                onStatus(check.reason ?: "Touch blocked by RLVa")
+                return
+            }
+        }
         // Text mode has no pick: the surface is always ZERO, never
         // invented UV data (spec §13). touchObject sends the grab
         // and, 50 ms later, the matching de-grab (the ClickObject

@@ -755,6 +755,8 @@ object SelfTest {
         check("release with nothing held returns null", grab.release() == null)
 
         // ---- E-3 punctual lights (design §6; mirror of Android LightParamsTest + NearbyLightsTest) ----
+        // Local function to keep SelfTest.run() well under the JVM 64 KiB method limit.
+        fun runE3AndTeleportChecks() {
         // Wire order is colour, radius, CUTOFF, falloff — cutoff 45 before
         // falloff 0.75 pins the order; swapped, they read back swapped.
         // No live feed exists yet (the base decodes no 0x20/0x40 payloads),
@@ -2232,8 +2234,12 @@ object SelfTest {
                         failed?.statusText?.contains("Target region is full") == true
                 })
         }
+        }
+        runE3AndTeleportChecks()
 
         // ---- U-61: camera presets + LEAP-style camera API (pure + session verbs; no network) ----
+        // Local function so SelfTest.run() stays comfortably under the JVM 64 KiB method limit.
+        fun runU61CameraPresetChecks() {
         // Pinned against base remote main fe95aaba (local c32d129, tree
         // 9e63fb91): official viewer preset files at cf586871 + Penny
         // Patton over-the-shoulder table. The bridge port
@@ -2685,6 +2691,8 @@ object SelfTest {
         check("camera: Filament spec constants match the bridge port",
             FilamentCameraSpec.DEFAULT_FOV_RADIANS == BridgeCameraPresets.DEFAULT_FOV_RADIANS &&
                 FilamentCameraSpec.DEFAULT_ACTIVE_NAME == BridgeCameraPresets.DEFAULT_ACTIVE_NAME)
+        }
+        runU61CameraPresetChecks()
 
         // ---- U-62: parcel/group voice moderation + AI noise suppression (bridge-app piece; no network) ----
         // T1 enablement matrix (voice-moderation-menu-spec.md §10): the
@@ -3075,7 +3083,8 @@ object SelfTest {
         }
 
         // ---- Milestone 4: sound + voice (fake line / stub cap, no network, no audio hardware) ----
-        run {
+        // Local function to keep SelfTest.run() comfortably under the JVM 64 KiB method limit.
+        fun runMilestone4SoundAndVoiceChecks() {
             // PCM maths.
             val g1 = shortArrayOf(10000, -10000, 20000, -20000)
             PcmMath.applyStereoGain(g1, 0.5f, 0.25f)
@@ -3153,6 +3162,7 @@ object SelfTest {
                 !cfgBack.soundEnabled && cfgBack.soundVolume == 33 && cfgBack.inputDevice == "Mic X" && cfgBack.outputDevice == "Speakers Y",
             )
         }
+        runMilestone4SoundAndVoiceChecks()
 
         // ---- Milestone 5: voice engine adapter (translations + gate + plumbing; no natives, no network) ----
         // Extracted to runMilestone5VoiceEngineChecks() (below): run() is at
@@ -5692,9 +5702,9 @@ object SelfTest {
                     tools[1].enabled && tools[1].dockedRegistryId == "search" && tools[1].tabTitle == "Search" &&
                     tools[2].enabled && tools[2].dockedRegistryId == "photo_tools" && tools[2].tabTitle == "Photo tools" &&
                     tools[3].enabled && tools[3].dockedRegistryId == "text_mode" && tools[3].tabTitle == "Text mode")
-            check("chrome c347: Quick-Touch and RLVa are disabled with reasons, not hidden and not faked live",
+            check("chrome c347: Quick-Touch is disabled with reason; RLVa is enabled in Tools menu",
                 !tools[4].enabled && tools[4].disabledReason != null &&
-                    !tools[5].enabled && tools[5].disabledReason != null)
+                    tools[5].enabled && tools[5].dockedRegistryId == "rlva" && tools[5].disabledReason == null)
             check("chrome c347: Inspect 3D appears only in developer mode (bridge has none, so it is hidden here)",
                 PcWorldToolsMenu.entries(developerMode = false).none { it.id == "inspect_3d" } &&
                     PcWorldToolsMenu.entries(developerMode = true).any { it.id == "inspect_3d" && it.developerOnly })
@@ -28244,6 +28254,327 @@ object SelfTest {
                 kotlin.math.abs(sphere.computeOverlayAlpha(3f) - 0.5f) < 1e-4f &&
                 kotlin.math.abs(overlay.radiusPx - 960f) < 1e-3f &&
                 overlay.edgeAlpha in 0.25f..0.94f)
+
+        // ---- PcRlvaEngine: full RlvaPolicy.h parity vectors ----
+        fun nearF(a: Float, b: Float): Boolean = kotlin.math.abs(a - b) < 1e-3f
+
+        // Disabled engine: strict no-op, everything allowed.
+        val off = PcRlvaEngine()
+        check("rlva-engine: disabled engine is strict no-op",
+            off.processCommand("o1", "Obj", "@showinv=n").isEmpty() &&
+                off.canOpenInventory() && off.canSetEnvironment() &&
+                off.maxCameraDistanceMeters() == null &&
+                !off.visionSphereState().active &&
+                off.activeCount() == 0)
+
+        val eng = PcRlvaEngine().apply { enabled = true }
+        check("rlva-engine: isRlvaCommand recognizes @-prefixed commands",
+            eng.isRlvaCommand("@sit=n") && !eng.isRlvaCommand("@") && !eng.isRlvaCommand("sit=n"))
+
+        // Shared-folder command effects + case-insensitive force.
+        val fx = eng.processCommand(
+            "o1", "Collar",
+            "@findfolder:outfits&&formal=77,attach:Outfits/Formal=FORCE," +
+                "attachover:Outfits/Casual=force,detach:Outfits/Formal=force," +
+                "attachall:A=force,attachallover:B=force,detachall:C=force," +
+                "getinvworn:Outfits=88,getinv=89",
+        )
+        check("rlva-engine: shared-folder command effects and case-insensitive force",
+            fx.size == 9 &&
+                fx[0] == PcRlvaEffect.FindSharedFolder(77, "outfits&&formal") &&
+                fx[1] == PcRlvaEffect.AttachSharedFolder("Outfits/Formal", recursive = false, replaceExisting = true) &&
+                fx[2] == PcRlvaEffect.AttachSharedFolder("Outfits/Casual", recursive = false, replaceExisting = false) &&
+                fx[3] == PcRlvaEffect.DetachSharedFolder("Outfits/Formal", recursive = false) &&
+                fx[4] == PcRlvaEffect.AttachSharedFolder("A", recursive = true, replaceExisting = true) &&
+                fx[5] == PcRlvaEffect.AttachSharedFolder("B", recursive = true, replaceExisting = false) &&
+                fx[6] == PcRlvaEffect.DetachSharedFolder("C", recursive = true) &&
+                fx[7] == PcRlvaEffect.QuerySharedFolder(88, "Outfits", includeWornState = true) &&
+                fx[8] == PcRlvaEffect.QuerySharedFolder(89, "", includeWornState = false) &&
+                eng.processCommand("o1", "", "@findfolder:x=0").isEmpty() &&
+                eng.processCommand("o1", "", "@findfolder:x=-3").isEmpty())
+
+        // Non-force attach/detach become normalized ancestor-prefix folder locks.
+        eng.processCommand("o1", "", "@attach:/Outfits/Formal/=n")
+        val lockPhase1 = !eng.canAttachSharedFolder("outfits/formal") &&
+            !eng.canAttachSharedFolder("Outfits/Formal/Sub") &&
+            eng.canAttachSharedFolder("outfits/casual") &&
+            eng.isFolderLocked("outfits/formal") &&
+            eng.canDetachSharedFolder("outfits/formal")
+        eng.processCommand("o1", "", "@detach:outfits=n")
+        val lockPhase2 = !eng.canDetachSharedFolder("outfits/casual")
+        eng.processCommand("o1", "", "@attach:outfits/formal=y,detach:outfits=y")
+        val lockPhase3 = eng.canAttachSharedFolder("outfits/formal") && eng.canDetachSharedFolder("outfits/casual")
+        eng.processCommand("o2", "", "@sharedwear=n")
+        val lockPhase4 = !eng.canAttachSharedFolder("anything")
+        eng.processCommand("o2", "", "@sharedwear=y,sharedunwear:locked=n")
+        val lockPhase5 = eng.canAttachSharedFolder("anything") &&
+            !eng.canDetachSharedFolder("locked/sub") &&
+            eng.canDetachSharedFolder("other")
+        check("rlva-engine: ancestor-prefix shared-folder locks match RlvaPolicy",
+            lockPhase1 && lockPhase2 && lockPhase3 && lockPhase4 && lockPhase5)
+
+        // Gates + explicit per-sender exception semantics.
+        eng.processCommand("o1", "", "@showinv=n,showworldmap=n,shownames=n,showloc=n,setenv=n,tplure=n")
+        val gatesLocked = !eng.canOpenInventory() && !eng.canOpenWorldMap() &&
+            !eng.canShowNames() && !eng.canShowLocation() &&
+            !eng.canSetEnvironment() && !eng.canAcceptTeleportLure() &&
+            !eng.canAcceptTeleportLure("sender-1")
+        eng.processCommand("o1", "", "@tplure:sender-1=add")
+        val lureEx = eng.canAcceptTeleportLure("sender-1") &&
+            !eng.canAcceptTeleportLure("sender-2") &&
+            eng.hasException("tplure", "SENDER-1") &&
+            !eng.hasException("tplure", "")
+        eng.processCommand("o1", "", "@sendim=n,sendim:friend=add,sendchat=n")
+        val imChatEx = eng.canSendIm("friend") && !eng.canSendIm("stranger") &&
+            !eng.canSendChat(0) && eng.canSendChat(5)
+        check("rlva-engine: gates and explicit per-sender exceptions match RlvaPolicy",
+            gatesLocked && lureEx && imChatEx)
+
+        // Camera and touch limits.
+        eng.processCommand("o1", "", "@camdistmin:2=n,camzoommin:1=n,camdistmax:5=n,camzoommax:9=n,fartouch=n")
+        val lim1 = nearF(eng.minCameraDistanceMeters() ?: -1f, 2.0f) &&
+            nearF(eng.maxCameraDistanceMeters() ?: -1f, 5.0f) &&
+            nearF(eng.maxTouchDistanceMeters() ?: -1f, 1.5f)
+        eng.processCommand("o3", "", "@camdistmax:0=n,fartouch:3=n")
+        val lim2 = nearF(eng.maxCameraDistanceMeters() ?: -1f, 0.0f) &&
+            nearF(eng.maxTouchDistanceMeters() ?: -1f, 1.5f)
+        eng.releaseObject("o3")
+        val lim3 = nearF(eng.maxCameraDistanceMeters() ?: -1f, 5.0f)
+        check("rlva-engine: camera and fartouch limits aggregate and release cleanly", lim1 && lim2 && lim3)
+
+        // CameraDistanceClamp + OrbitCamera + DirectorEditor clamp.
+        val camClamp = PcRlvaCameraClamp(distance = 8.0f)
+        camClamp.applyDistanceLimits(2.0f, 5.0f)
+        val cc1 = nearF(camClamp.distance, 5.0f)
+        camClamp.distance = 1.0f
+        camClamp.clampDistance()
+        val cc2 = nearF(camClamp.distance, 2.0f)
+        camClamp.zoom(-10.0f)
+        val cc3 = nearF(camClamp.distance, 2.0f) && camClamp.mode == PcRlvaCameraMode.ORBIT
+        camClamp.applyDistanceLimits(null, null)
+        val cc4 = nearF(camClamp.effectiveMinDistance(), 1.2f) && nearF(camClamp.effectiveMaxDistance(), 64.0f)
+        camClamp.distance = 1.25f
+        val cc5 = camClamp.zoom(-0.1f) && camClamp.mode == PcRlvaCameraMode.MOUSELOOK &&
+            camClamp.zoom(0.3f) && camClamp.mode == PcRlvaCameraMode.ORBIT && nearF(camClamp.distance, 2.5f)
+        camClamp.mode = PcRlvaCameraMode.MOUSELOOK
+        camClamp.applyDistanceLimits(null, 0.0f)
+        val cc6 = !camClamp.zoom(1.0f) && camClamp.mode == PcRlvaCameraMode.MOUSELOOK
+        val invertedClamp = PcRlvaCameraClamp().apply { applyDistanceLimits(10.0f, 4.0f) }
+        val cc7 = nearF(invertedClamp.effectiveMinDistance(), 4.0f) && nearF(invertedClamp.distance, 4.0f)
+        check("rlva-camera: PcRlvaCameraClamp matches RlvaPolicy CameraDistanceClamp vectors",
+            cc1 && cc2 && cc3 && cc4 && cc5 && cc6 && cc7)
+
+        val orbitCam = OrbitCamera().apply { distance = 35f }
+        orbitCam.applyDistanceLimits(2.0f, 5.0f)
+        val oc1 = nearF(orbitCam.distance, 5.0f)
+        orbitCam.zoomBy(10f)
+        val oc2 = nearF(orbitCam.distance, 5.0f)
+        orbitCam.zoomBy(0.05f)
+        val oc3 = nearF(orbitCam.distance, 2.0f)
+        orbitCam.lookFrom(Vec3(128f, 100f, 25f), Vec3(128f, 128f, 25f))
+        val oc4 = nearF(orbitCam.distance, 5.0f)
+        check("rlva-camera: OrbitCamera enforces RLVa distance clamp on limits, zoomBy, and lookFrom",
+            oc1 && oc2 && oc3 && oc4)
+
+        val dirCam = app.linkpoint.core.scene.CameraState(
+            position = app.linkpoint.core.scene.Vec3(128f, 108f, 25f),
+            rotation = app.linkpoint.core.scene.Quat.IDENTITY,
+            focus = app.linkpoint.core.scene.Vec3(128f, 128f, 25f),
+            fovRadians = 1.047f,
+            mode = app.linkpoint.core.scene.CameraMode.Flycam,
+        )
+        val dirClamped = clampDirectorCameraState(dirCam, 2.0f, 5.0f)
+        val dirDist = kotlin.math.abs(dirClamped.position.y - dirClamped.focus.y)
+        check("rlva-camera: DirectorEditor clampDirectorCameraState enforces RLVa distance limits",
+            nearF(dirDist, 5.0f) && clampDirectorCameraState(dirCam, null, null) == dirCam)
+
+        // Vision sphere params, activation, aggregation, clearing, and non-hit-test overlay.
+        val spEng = PcRlvaEngine().apply { enabled = true }
+        spEng.processCommand(
+            "o1", "",
+            "@setsphere_distmin:1=force,setsphere_distmax:5=force," +
+                "setsphere_valuemin:0.1=force,setsphere_valuemax:0.8=force," +
+                "setsphere_tint:0.2/0.3/0.4=force,setsphere_mode:9=force",
+        )
+        val spInactiveBefore = !spEng.visionSphereState().active
+        spEng.processCommand("o1", "", "@setsphere=n")
+        val sp1 = spEng.visionSphereState()
+        val spOv = PcRlvaUiGates.sphereOverlay(sp1, 5.0f, 800.0f, 600.0f)
+        val spActiveChecks = sp1.active && sp1.mode == 2 &&
+            nearF(sp1.tintRed, 0.2f) && nearF(sp1.tintBlue, 0.4f) &&
+            nearF(sp1.computeOverlayAlpha(1.0f), 0.1f) &&
+            nearF(sp1.computeOverlayAlpha(3.0f), 0.45f) &&
+            nearF(sp1.computeOverlayAlpha(5.0f), 0.8f) &&
+            nearF(sp1.computeOverlayAlpha(99.0f), 0.8f) &&
+            nearF(spOv.centerAlpha, 0.36f) && nearF(spOv.edgeAlpha, 0.8f) && nearF(spOv.radiusPx, 600.0f)
+        spEng.processCommand("o1", "", "@setsphere=y")
+        val spClearedY = !spEng.visionSphereState().active &&
+            nearF(spEng.visionSphereState().computeOverlayAlpha(5.0f), 0.0f)
+        spEng.processCommand("o1", "", "@setsphere:2/6=n")
+        val sp2 = spEng.visionSphereState()
+        spEng.processCommand("o2", "", "@setsphere:1/4=n,setsphere_valuemin:0.5=n,setsphere_tint:1/0/0=n")
+        val sp3 = spEng.visionSphereState()
+        val spAggChecks = nearF(sp2.distMinMeters, 2.0f) && nearF(sp2.distMaxMeters, 6.0f) &&
+            nearF(sp3.distMinMeters, 1.0f) && nearF(sp3.distMaxMeters, 4.0f) && nearF(sp3.valueMin, 0.5f)
+        spEng.processCommand("o1", "", "@clear:setsphere")
+        spEng.processCommand("o2", "", "@clear")
+        val spClearedAll = !spEng.visionSphereState().active
+        val cappedSphere = PcRlvaVisionSphereState(active = true, valueMax = 5.0f)
+        val sphereWidget = PcRlvaVisionSphereOverlay().apply {
+            setBounds(0, 0, 800, 600)
+            updateState(sp1, 5.0f)
+        }
+        check("rlva-sphere: vision sphere state, aggregation, cap, and non-hit-test overlay match RlvaPolicy",
+            spInactiveBefore && spActiveChecks && spClearedY && spAggChecks && spClearedAll &&
+                nearF(cappedSphere.computeOverlayAlpha(99.0f), 0.94f) &&
+                nearF(PcRlvaEngine.inactiveSphere().computeOverlayAlpha(3.0f), 0.0f) &&
+                sphereWidget.isVisible && !sphereWidget.contains(400, 300) &&
+                nearF(sphereWidget.currentOverlayGeometry(800f, 600f).radiusPx, 600f))
+
+        // #RLV tree, worn masks, findfolder, collectSharedFolderItems.
+        val rlvInv = PcRlvaInventory(
+            rootId = "root",
+            folders = listOf(
+                PcRlvaInventoryFolder("rlv", "root", "#RLV"),
+                PcRlvaInventoryFolder("outfits", "rlv", "Outfits"),
+                PcRlvaInventoryFolder("formal", "outfits", "Formal"),
+                PcRlvaInventoryFolder("casual", "outfits", "Casual"),
+                PcRlvaInventoryFolder("empty", "rlv", "Empty"),
+                PcRlvaInventoryFolder("secret", "rlv", ".secret"),
+                PcRlvaInventoryFolder("hidden", "secret", "Hidden"),
+            ),
+            itemsByFolder = mapOf(
+                "formal" to listOf(
+                    PcRlvaInventoryItem("i1", "Gown", 5, "i1"),
+                    PcRlvaInventoryItem("i2", "Hat", 6, "i2"),
+                    PcRlvaInventoryItem("i3", "Note", 7, "i3"),
+                ),
+                "casual" to listOf(PcRlvaInventoryItem("link1", "Jeans link", 5, "jeans")),
+                "outfits" to listOf(PcRlvaInventoryItem("i4", "Belt", 49, "i4")),
+            ),
+        )
+        val treeEng = PcRlvaEngine().apply { enabled = true }
+        val flatItems = treeEng.collectSharedFolderItems(rlvInv, "Outfits", recursive = false)
+        val deepItems = treeEng.collectSharedFolderItems(rlvInv, "Outfits", recursive = true)
+        check("rlva-tree: #RLV resolution, dot-folder exclusion, worn masks, findfolder, and collect match RlvaPolicy",
+            treeEng.findSharedRootFolder(rlvInv)?.id == "rlv" &&
+                treeEng.resolveSharedFolder(rlvInv, "outfits/formal")?.name == "Formal" &&
+                treeEng.resolveSharedFolder(rlvInv, "")?.id == "rlv" &&
+                treeEng.resolveSharedFolder(rlvInv, ".secret") == null &&
+                treeEng.resolveSharedFolder(rlvInv, ".secret/hidden") == null &&
+                treeEng.resolveSharedFolder(rlvInv, "nope") == null &&
+                treeEng.querySharedFolderReply(rlvInv, "", false, emptySet()) == "Empty,Outfits" &&
+                treeEng.querySharedFolderReply(rlvInv, "Outfits", false, emptySet()) == "Casual,Formal" &&
+                treeEng.querySharedFolderReply(rlvInv, "missing", false, emptySet()) == "" &&
+                treeEng.computeFolderWornMask(rlvInv, "formal", setOf("i1")) == "20" &&
+                treeEng.computeFolderWornMask(rlvInv, "formal", setOf("i1", "i2")) == "30" &&
+                treeEng.computeFolderWornMask(rlvInv, "formal", emptySet()) == "10" &&
+                treeEng.computeFolderWornMask(rlvInv, "empty", emptySet()) == "00" &&
+                treeEng.querySharedFolderReply(rlvInv, "Outfits", true, setOf("i1")) == "|12,Casual|10,Formal|20" &&
+                treeEng.computeFolderWornMask(rlvInv, "casual", setOf("jeans")) == "30" &&
+                treeEng.findSharedFolderPath(rlvInv, "outfits&&form") == "Outfits/Formal" &&
+                treeEng.findSharedFolderPath(rlvInv, "secret") == "" &&
+                treeEng.findSharedFolderPath(rlvInv, "") == "" &&
+                treeEng.findSharedFolderPath(rlvInv, "zzz") == "" &&
+                flatItems.size == 1 && flatItems[0].first == "outfits" && flatItems[0].second.id == "i4" &&
+                deepItems.size == 4 && deepItems[1].first == "outfits/casual" &&
+                PcRlvaEngine.formatSharedFolderReply(listOf("B", ".dot", "A"), false) == "A,B" &&
+                PcRlvaEngine.formatSharedFolderReply(listOf("B", "A"), true) == "|00,A|00,B|00" &&
+                PcRlvaEngine.attachmentPointForSharedAttach(true) == 0 &&
+                PcRlvaEngine.attachmentPointForSharedAttach(false) == 0x80)
+
+        // Version, status replies, audit flags, and clearAll.
+        val verEng = PcRlvaEngine().apply { enabled = true }
+        val vfx = verEng.processCommand("o1", "Obj", "@version=2222,versionnum=2223,showinv=n,getstatus=2224")
+        val vfxAll = verEng.processCommand("o9", "", "@getstatusall=1")
+        val audit = eng.auditFlags()
+        val hadActive = eng.activeCount() > 0 && eng.activeRestrictions().isNotEmpty()
+        eng.clearAll()
+        check("rlva-engine: version/status replies, auditFlags, and clearAll match RlvaPolicy",
+            vfx.size == 3 &&
+                vfx[0] == PcRlvaEffect.ReplyOnChannel(2222, PcRlvaEngine.RLV_VERSION_STRING) &&
+                vfx[1] == PcRlvaEffect.ReplyOnChannel(2223, PcRlvaEngine.RLVA_VERSION_NUM) &&
+                vfx[2] == PcRlvaEffect.ReplyOnChannel(2224, "/showinv") &&
+                vfxAll.size == 1 && vfxAll[0] == PcRlvaEffect.ReplyOnChannel(1, "/showinv") &&
+                "Inventory locked" in audit && "Env locked" in audit &&
+                hadActive && eng.canOpenInventory() && eng.activeCount() == 0 && eng.maxTouchDistanceMeters() == null)
+
+        // AppConfig opt-in RLVa persistence (default OFF, persists across restarts).
+        val rlvaCfgFile = kotlin.io.path.createTempFile("linkpoint-rlva-cfg-", ".properties").toFile()
+        try {
+            rlvaCfgFile.delete()
+            val freshCfg = AppConfig.load(rlvaCfgFile)
+            val savedOn = freshCfg.withRlvaEnabled(true).save(rlvaCfgFile, async = false)
+            AppConfig.invalidateCache(rlvaCfgFile)
+            val reloadedOn = AppConfig.load(rlvaCfgFile)
+            val savedOff = reloadedOn.withRlvaEnabled(false).save(rlvaCfgFile, async = false)
+            AppConfig.invalidateCache(rlvaCfgFile)
+            val reloadedOff = AppConfig.load(rlvaCfgFile)
+            check("rlva-config: AppConfig rlvaEnabled defaults OFF and round-trips",
+                !freshCfg.rlvaEnabled && savedOn && reloadedOn.rlvaEnabled && savedOff && !reloadedOff.rlvaEnabled)
+        } finally {
+            rlvaCfgFile.delete()
+        }
+
+        // PcBridgeRlvaSessionAdapter: llOwnerSay interception, query replies, #RLV dispatch, and locked-panel emergency clear.
+        val replies = ArrayList<Pair<Int, String>>()
+        val attached = ArrayList<Pair<String, Boolean>>()
+        val detached = ArrayList<String>()
+        val wornSet = HashSet<String>(setOf("i1"))
+        val testSink = object : PcRlvaEffectSink {
+            override fun inventorySnapshot(): PcRlvaInventory = rlvInv
+            override fun wornItemIds(): Set<String> = wornSet
+            override fun sendChannelReply(channel: Int, message: String) { replies.add(channel to message) }
+            override fun attachInventoryItem(item: PcRlvaInventoryItem, replaceExisting: Boolean) {
+                attached.add(item.id to replaceExisting)
+                wornSet.add(item.id)
+            }
+            override fun detachInventoryItem(item: PcRlvaInventoryItem) {
+                detached.add(item.id)
+                wornSet.remove(item.id)
+            }
+        }
+        val adapter = PcBridgeRlvaSessionAdapter(testSink, initialEnabled = true)
+        val objUuid = app.linkpoint.base.Uuid.random()
+        val chatSnap = listOf(
+            app.linkpoint.core.model.ChatEntry(
+                id = 101L,
+                kind = app.linkpoint.core.model.ChatKind.OBJECT_IM,
+                fromId = objUuid,
+                fromName = "Wardrobe HUD",
+                text = "@version=55,getinv:Outfits=56,getinvworn:Outfits=57,findfolder:outfits&&form=58,attach:Outfits/Formal=force,showinv=n,showworldmap=n",
+                chatType = PcRlvaEngine.CHAT_TYPE_OWNER_SAY,
+                timestampMs = 1L,
+            ),
+        )
+        val consumed1 = adapter.onChatSnapshot(chatSnap)
+        val consumed2 = adapter.onChatSnapshot(chatSnap) // deduped
+        val invHost = PcRlvaLockedPanelHost(
+            content = javax.swing.JLabel("Real Inventory"),
+            lockedTitle = PcRlvaEngine.INVENTORY_LOCKED_TITLE,
+            lockedMessage = PcRlvaEngine.INVENTORY_LOCKED_MESSAGE,
+            onEmergencyClear = { adapter.clearAll() },
+            onDisableRlva = { adapter.setEnabled(false) },
+        )
+        invHost.setLocked(!adapter.canOpenInventory())
+        val lockedBeforeClear = invHost.isLocked && !adapter.canOpenInventory() && !adapter.canOpenWorldMap()
+        invHost.emergencyClearButton.doClick()
+        invHost.setLocked(!adapter.canOpenInventory())
+        val unlockedAfterEmergencyClear = !invHost.isLocked && adapter.canOpenInventory() && adapter.canOpenWorldMap() && adapter.enabled
+        adapter.processCommandDirect(objUuid.toString(), "Collar", "@showinv=n")
+        invHost.setLocked(!adapter.canOpenInventory())
+        val relocked = invHost.isLocked
+        invHost.disableRlvaButton.doClick()
+        invHost.setLocked(!adapter.canOpenInventory())
+        val unlockedAfterDisable = !invHost.isLocked && !adapter.enabled && adapter.activeCount() == 0
+        check("rlva-adapter: llOwnerSay queries, #RLV attach dispatch, and locked-panel emergency clear/disable work",
+            consumed1 == setOf(101L) && consumed2.isEmpty() &&
+                replies.contains(55 to PcRlvaEngine.RLV_VERSION_STRING) &&
+                replies.contains(56 to "Casual,Formal") &&
+                replies.contains(57 to "|12,Casual|10,Formal|20") &&
+                replies.contains(58 to "Outfits/Formal") &&
+                attached.contains("i1" to true) && attached.contains("i2" to true) &&
+                lockedBeforeClear && unlockedAfterEmergencyClear && relocked && unlockedAfterDisable)
     }
 
     /** Bounded LRU prim-mesh cache regression checks and 10-frame two-pass
