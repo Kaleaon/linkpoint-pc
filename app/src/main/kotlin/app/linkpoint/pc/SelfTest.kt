@@ -19335,9 +19335,9 @@ object SelfTest {
     }
 
     /** A recording stub Http for the bug-report checks: answers [status] to every POST and keeps the bodies. */
-    private class StubBugReportHttp(var status: Int = 200) : Http {
-        val posts = ArrayList<Pair<String, ByteArray>>()
-        var throwOnPost: Boolean = false
+    private class StubBugReportHttp(@Volatile var status: Int = 200) : Http {
+        val posts: MutableList<Pair<String, ByteArray>> = java.util.concurrent.CopyOnWriteArrayList()
+        @Volatile var throwOnPost: Boolean = false
 
         override suspend fun get(
             url: String, headers: Map<String, String>, timeoutMs: Int,
