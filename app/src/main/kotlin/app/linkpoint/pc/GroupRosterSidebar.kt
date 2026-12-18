@@ -1,7 +1,6 @@
 package app.linkpoint.pc
 
 import app.linkpoint.base.Uuid
-import app.linkpoint.core.model.GroupSessionParticipant
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Component

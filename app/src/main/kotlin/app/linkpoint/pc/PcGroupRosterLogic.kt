@@ -1,7 +1,6 @@
 package app.linkpoint.pc
 
 import app.linkpoint.base.Uuid
-import app.linkpoint.core.model.GroupSessionParticipant
 
 /** Filter modes for the live group chat participant roster sidebar. */
 enum class PcGroupRosterFilter(val label: String) {

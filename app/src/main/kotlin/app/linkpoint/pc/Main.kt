@@ -20,11 +20,7 @@ import app.linkpoint.core.model.ChatKind
 import app.linkpoint.core.model.ConnectionState
 import app.linkpoint.core.model.Friend
 import app.linkpoint.core.model.GroupInfo
-import app.linkpoint.core.model.GroupModerationResult
 import app.linkpoint.core.model.GroupNoticeSummary
-import app.linkpoint.core.model.GroupParcelInfo
-import app.linkpoint.core.model.GroupRoleUpdateAction
-import app.linkpoint.core.model.GroupRoleUpdateType
 import app.linkpoint.core.model.NearbyAvatar
 import app.linkpoint.core.model.PendingOffer
 import app.linkpoint.core.model.ViewerNotice
@@ -2036,7 +2032,7 @@ class SessionWindow(
     private val friendContactSetsButton = JButton(PcStrings.desktop("Contact Sets…"))
     private val friendReportAbuseButton = JButton(PcStrings.desktop("Report Abuse…"))
     private val friendContactSetFilterCombo = JComboBox<String>()
-    private var contactSetsState: app.linkpoint.core.tools.ContactSetState =
+    private var contactSetsState: ContactSetState =
         PcContactSetsStore.load(pcChatLogAccountKey(gridKey, loginResult.fullName))
     private val friendUuidField = JTextField()
     private val friendMessageField = JTextField("Would you like to be my friend?")
@@ -2723,7 +2719,7 @@ class SessionWindow(
                 val c = super.getListCellRendererComponent(list, value, index, isSelected, cellHasFocus)
                 (value as? Friend)?.let { friend ->
                     val isBlocked = session.muteStore.entries.value.any { it.id == friend.id }
-                    val resolved = app.linkpoint.core.tools.ContactSets.resolve(contactSetsState, friend.id, isBlocked)
+                    val resolved = ContactSets.resolve(contactSetsState, friend.id, isBlocked)
                     val baseLine = friendLine(friend)
                     val setTag = resolved.primarySet?.let { " [${it.name}]" }.orEmpty()
                     val aliasPrefix = if (resolved.hasAlias) "${resolved.alias} — " else ""
@@ -6508,7 +6504,7 @@ class SessionWindow(
             null
         }
         val filtered = if (activeSet != null) {
-            app.linkpoint.core.tools.ContactSets.membersInSet(activeSet, friends, contactSetsState)
+            ContactSets.membersInSet(activeSet, friends, contactSetsState)
         } else {
             friends
         }
@@ -6551,7 +6547,7 @@ class SessionWindow(
                 name = a.name?.takeIf { it.isNotBlank() } ?: a.id.toString(),
                 distanceMeters = dist,
                 isFriend = a.id in friendIds,
-                contactSetName = app.linkpoint.core.tools.ContactSets.resolve(contactSetsState, a.id, false).primarySet?.name,
+                contactSetName = ContactSets.resolve(contactSetsState, a.id, false).primarySet?.name,
             )
         }
         val filtered = PcSocialSortFilter.filterAndSortRadar(

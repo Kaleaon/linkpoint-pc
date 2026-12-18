@@ -1,7 +1,5 @@
 package app.linkpoint.pc
 
-import app.linkpoint.core.tools.ContactSetState
-import app.linkpoint.core.tools.ContactSets
 import java.io.File
 
 /**

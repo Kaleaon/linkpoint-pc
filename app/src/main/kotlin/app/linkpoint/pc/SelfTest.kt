@@ -43,11 +43,6 @@ import app.linkpoint.core.im.mergeHistoryRows
 import app.linkpoint.core.im.parseTimeUuid
 import app.linkpoint.core.login.CredentialPrefill
 import app.linkpoint.core.login.Grid
-import app.linkpoint.core.model.AbuseReportCategory
-import app.linkpoint.core.model.AbuseReportConstants
-import app.linkpoint.core.model.GroupBanListState
-import app.linkpoint.core.model.GroupPowers
-import app.linkpoint.core.model.GroupSessionParticipant
 import app.linkpoint.core.login.JoinFlow
 import app.linkpoint.core.login.LoginClient
 import app.linkpoint.core.login.LoginRequest
@@ -29277,22 +29272,22 @@ object SelfTest {
         // 5. Contact Sets atomic persistence + resolution.
         val csDir = java.nio.file.Files.createTempDirectory("lp-contact-sets-test").toFile()
         try {
-            var csState = app.linkpoint.core.tools.ContactSetState.EMPTY
-            csState = app.linkpoint.core.tools.ContactSets.createSet(
-                csState, "VIP", app.linkpoint.core.tools.ContactSets.PALETTE_COLORS[2],
+            var csState = ContactSetState.EMPTY
+            csState = ContactSets.createSet(
+                csState, "VIP", ContactSets.PALETTE_COLORS[2],
                 notifyPresence = false, id = "vip-1", now = 1000L,
             )
-            csState = app.linkpoint.core.tools.ContactSets.addMember(csState, "vip-1", aliceId, now = 2000L)
-            csState = app.linkpoint.core.tools.ContactSets.setAlias(csState, aliceId, "Ali")
+            csState = ContactSets.addMember(csState, "vip-1", aliceId, now = 2000L)
+            csState = ContactSets.setAlias(csState, aliceId, "Ali")
             val savedOk = PcContactSetsStore.save("agni_tester", csState, csDir)
             val reloaded = PcContactSetsStore.load("agni_tester", csDir)
-            val resOk = app.linkpoint.core.tools.ContactSets.resolve(reloaded, aliceId, isBlocked = false)
-            val resBlocked = app.linkpoint.core.tools.ContactSets.resolve(reloaded, aliceId, isBlocked = true)
+            val resOk = ContactSets.resolve(reloaded, aliceId, isBlocked = false)
+            val resBlocked = ContactSets.resolve(reloaded, aliceId, isBlocked = true)
             check(
                 "contact-sets: atomic save/load round-trips sets & aliases and suppresses color when blocked",
                 savedOk && reloaded.sets.size == 1 &&
                     resOk.alias == "Ali" &&
-                    resOk.colorArgb == app.linkpoint.core.tools.ContactSets.PALETTE_COLORS[2] &&
+                    resOk.colorArgb == ContactSets.PALETTE_COLORS[2] &&
                     !resOk.shouldNotifyPresence &&
                     resBlocked.colorArgb == null,
             )
@@ -29300,20 +29295,20 @@ object SelfTest {
             csDir.deleteRecursively()
         }
 
-        // 6. Base wire builders smoke check.
+        // 6. Wire builders smoke check.
         check(
-            "group-wire: base builders emit expected SL message IDs",
-            Messages.groupRoleMembersRequest(selfId, selfId, groupId, aliceId).id == Msg.GroupRoleMembersRequest &&
-                Messages.placesQuery(selfId, selfId, aliceId, queryFlags = Messages.DFQ_GROUP_OWNED).id == Msg.PlacesQuery &&
-                Messages.setGroupContribution(selfId, selfId, groupId, 256).id == Msg.SetGroupContribution &&
-                Messages.groupAccountSummaryRequest(selfId, selfId, groupId, aliceId, 7, 0).id == Msg.GroupAccountSummaryRequest &&
-                Messages.groupAccountDetailsRequest(selfId, selfId, groupId, aliceId, 7, 0).id == Msg.GroupAccountDetailsRequest &&
-                Messages.groupAccountTransactionsRequest(selfId, selfId, groupId, aliceId, 7, 0).id == Msg.GroupAccountTransactionsRequest &&
-                Messages.userReport(
+            "group-wire: desktop builders emit expected SL message IDs",
+            PcGroupWire.groupRoleMembersRequest(selfId, selfId, groupId, aliceId).id == PcGroupWire.GroupRoleMembersRequest &&
+                PcGroupWire.placesQuery(selfId, selfId, aliceId, queryFlags = PcGroupWire.DFQ_GROUP_OWNED).id == PcGroupWire.PlacesQuery &&
+                PcGroupWire.setGroupContribution(selfId, selfId, groupId, 256).id == PcGroupWire.SetGroupContribution &&
+                PcGroupWire.groupAccountSummaryRequest(selfId, selfId, groupId, aliceId, 7, 0).id == PcGroupWire.GroupAccountSummaryRequest &&
+                PcGroupWire.groupAccountDetailsRequest(selfId, selfId, groupId, aliceId, 7, 0).id == PcGroupWire.GroupAccountDetailsRequest &&
+                PcGroupWire.groupAccountTransactionsRequest(selfId, selfId, groupId, aliceId, 7, 0).id == PcGroupWire.GroupAccountTransactionsRequest &&
+                PcGroupWire.userReport(
                     selfId, selfId, AbuseReportConstants.COMPLAINT_REPORT, AbuseReportCategory.OTHER.id,
                     Vec3(128f, 128f, 25f), 0, Uuid.ZERO, Uuid.ZERO, aliceId, "Sandbox", groupId,
                     "Summary", "Details", "Linkpoint",
-                ).id == Msg.UserReport,
+                ).id == PcGroupWire.UserReport,
         )
     }
 

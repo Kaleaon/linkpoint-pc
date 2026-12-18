@@ -1,9 +1,7 @@
 package app.linkpoint.pc
 
 import app.linkpoint.base.Uuid
-import app.linkpoint.core.model.GroupBanListState
 import app.linkpoint.core.model.GroupInfo
-import app.linkpoint.core.model.GroupPowers
 import app.linkpoint.core.model.GroupProfile
 
 /**

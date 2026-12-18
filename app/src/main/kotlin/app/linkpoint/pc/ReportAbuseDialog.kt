@@ -1,8 +1,5 @@
 package app.linkpoint.pc
 
-import app.linkpoint.core.model.AbuseReportCategory
-import app.linkpoint.core.model.AbuseReportRequest
-import app.linkpoint.core.model.AbuseReportResult
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Component

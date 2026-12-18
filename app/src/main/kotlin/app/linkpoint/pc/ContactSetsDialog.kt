@@ -2,9 +2,6 @@ package app.linkpoint.pc
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.model.Friend
-import app.linkpoint.core.tools.ContactSet
-import app.linkpoint.core.tools.ContactSetState
-import app.linkpoint.core.tools.ContactSets
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Component
