@@ -184,8 +184,8 @@ class Mat4(val m: FloatArray = FloatArray(16)) {
             for (col in 0 until 4) {
                 val c4 = col * 4
                 val b0 = b[c4]; val b1 = b[c4 + 1]; val b2 = b[c4 + 2]; val b3 = b[c4 + 3]
-                out[c4]     = a[0] * b0 + a[4] * b1 + a[8]  * b2 + a[12] * b3
-                out[c4 + 1] = a[1] * b0 + a[5] * b1 + a[9]  * b2 + a[13] * b3
+                out[c4] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3
+                out[c4 + 1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3
                 out[c4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3
                 out[c4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3
             }
@@ -278,8 +278,8 @@ class ViewFrustum {
 
     fun extractFromViewProj(m: FloatArray) {
         // Row r of column-major matrix m is (m[r], m[4 + r], m[8 + r], m[12 + r]).
-        val r0x = m[0]; val r0y = m[4]; val r0z = m[8];  val r0w = m[12]
-        val r1x = m[1]; val r1y = m[5]; val r1z = m[9];  val r1w = m[13]
+        val r0x = m[0]; val r0y = m[4]; val r0z = m[8]; val r0w = m[12]
+        val r1x = m[1]; val r1y = m[5]; val r1z = m[9]; val r1w = m[13]
         val r2x = m[2]; val r2y = m[6]; val r2z = m[10]; val r2w = m[14]
         val r3x = m[3]; val r3y = m[7]; val r3z = m[11]; val r3w = m[15]
 
