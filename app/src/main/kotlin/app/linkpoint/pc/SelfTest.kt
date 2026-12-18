@@ -8754,6 +8754,7 @@ object SelfTest {
         runAppConfigAsyncCacheChecks()
         runAvatarPanelsAndCameraConstraintsChecks()
         runParcelAudioAndSharedMediaChecks()
+        runWave2ParityChecks()
         runExternalUrlAllowlistChecks()
         runWorldAdminSuitesChecks()
         runParcelMusicAndMixerChecks()
@@ -20323,8 +20324,118 @@ object SelfTest {
                 doneView?.milestoneStates == listOf("Completed", "Completed", "Completed", "Completed") &&
                 failedView?.milestoneStates?.get(1) == "Failed")
 
-        // A90-19: the whole vector set ran (c84 V20 pattern).
-        a90("all 18 a11y vectors ran", a90Run == 18)
+        // A90-17: shared builders for text, password, combo, and spinner expose accessibleName
+        // (and spinner propagates to its inner DefaultEditor text field for Java Access Bridge).
+        val textInput = PcAccessibleControls.accessibleTextField("Region", "Ahern", 24)
+        val passInput = PcAccessibleControls.accessiblePasswordField("Password", 24)
+        val comboInput = PcAccessibleControls.accessibleComboBox("Grid", arrayOf("Second Life", "Aditi"))
+        val spinnerInput = PcAccessibleControls.accessibleSpinner(
+            "Max steps per run",
+            javax.swing.SpinnerNumberModel(1000, 1, 100000, 100),
+        )
+        val spinnerEditorName = (spinnerInput.editor as? javax.swing.JSpinner.DefaultEditor)
+            ?.textField?.accessibleContext?.accessibleName
+        a90("shared text/password/combo/spinner builders expose accessibleName (including spinner editor)",
+            textInput.accessibleContext.accessibleName == "Region" &&
+                textInput.text == "Ahern" &&
+                passInput.accessibleContext.accessibleName == "Password" &&
+                comboInput.accessibleContext.accessibleName == "Grid" &&
+                spinnerInput.accessibleContext.accessibleName == "Max steps per run" &&
+                spinnerEditorName == "Max steps per run")
+
+        // A90-18: accessibleSlider auto-updates accessibleDescription via ChangeListener.
+        val autoPercentSlider = PcAccessibleControls.accessibleSlider(
+            "Master volume",
+            0.8f,
+            0,
+            100,
+            PcSliderValueUnit.PERCENT,
+            initialSliderValue = 80,
+        )
+        autoPercentSlider.value = 35
+        val autoLodSlider = PcAccessibleControls.accessibleSlider(
+            "LOD factor",
+            1.0f,
+            1,
+            400,
+            PcSliderValueUnit.MULTIPLIER,
+            initialSliderValue = 100,
+            valueTransform = { it / 100f },
+        )
+        autoLodSlider.value = 225
+        a90("accessibleSlider automatically updates accessibleDescription with domain units on value change",
+            autoPercentSlider.accessibleContext.accessibleName == "Master volume" &&
+                autoPercentSlider.accessibleContext.accessibleDescription == "35%" &&
+                autoLodSlider.accessibleContext.accessibleName == "LOD factor" &&
+                autoLodSlider.accessibleContext.accessibleDescription == "2.25x")
+
+        // A90-19: accessibleFormRow (FlowLayout) binds labelFor and preserves trailing components.
+        val flowField = javax.swing.JTextField(12)
+        val trailingButton = javax.swing.JButton("Apply")
+        val flowRow = PcAccessibleControls.accessibleFormRow("Preset name:", flowField, trailingButton)
+        val flowLabel = flowRow.getComponent(0) as? javax.swing.JLabel
+        a90("FlowLayout accessibleFormRow binds labelFor and sets field accessibleName",
+            flowLabel?.labelFor === flowField &&
+                flowField.accessibleContext.accessibleName == "Preset name" &&
+                flowRow.componentCount == 3)
+
+        // A90-20: accessibleFormRow (GridBagLayout) supports labelTarget inside a wrapper panel
+        // (matching the login form's Saved profile -> profileCombo binding).
+        val gbForm = javax.swing.JPanel(java.awt.GridBagLayout())
+        val innerCombo = PcAccessibleControls.accessibleComboBox<String>("Saved profile")
+        val wrapperPanel = javax.swing.JPanel(java.awt.BorderLayout()).apply {
+            add(innerCombo, java.awt.BorderLayout.CENTER)
+            add(javax.swing.JButton("Save"), java.awt.BorderLayout.EAST)
+        }
+        val gbLabel = PcAccessibleControls.accessibleFormRow(
+            container = gbForm,
+            row = 0,
+            labelText = "Saved profile",
+            field = wrapperPanel,
+            labelTarget = innerCombo,
+        )
+        a90("GridBagLayout accessibleFormRow binds labelFor directly to labelTarget inside wrapper",
+            gbLabel.labelFor === innerCombo &&
+                gbLabel.labelFor !== wrapperPanel &&
+                innerCombo.accessibleContext.accessibleName == "Saved profile")
+
+        // A90-21: multi-part field helper assigns distinct accessible names (avoiding WCAG F86).
+        val rgbLabel = javax.swing.JLabel("Colour linear RGB:")
+        val rField = javax.swing.JTextField(6)
+        val gField = javax.swing.JTextField(6)
+        val bField = javax.swing.JTextField(6)
+        PcAccessibleControls.applyMultiPartLabels(
+            "Colour linear RGB",
+            listOf("Red" to rField, "Green" to gField, "Blue" to bField),
+            groupLabelComponent = rgbLabel,
+        )
+        val baseRgbLabel = javax.swing.JLabel("Base colour R/G/B:")
+        val rSpin = javax.swing.JSpinner(javax.swing.SpinnerNumberModel(100, 0, 100, 1))
+        val gSpin = javax.swing.JSpinner(javax.swing.SpinnerNumberModel(100, 0, 100, 1))
+        val bSpin = javax.swing.JSpinner(javax.swing.SpinnerNumberModel(100, 0, 100, 1))
+        val rgbPanel = PcAccessibleControls.accessibleMultiPartRow(
+            "Base colour",
+            "Red" to rSpin,
+            "Green" to gSpin,
+            "Blue" to bSpin,
+            groupLabelComponent = baseRgbLabel,
+        )
+        val rSpinEditorName = (rSpin.editor as? javax.swing.JSpinner.DefaultEditor)
+            ?.textField?.accessibleContext?.accessibleName
+        a90("multi-part field helpers assign distinct group+part names and bind first control",
+            rgbLabel.labelFor === rField &&
+                rField.accessibleContext.accessibleName == "Colour linear RGB, Red" &&
+                gField.accessibleContext.accessibleName == "Colour linear RGB, Green" &&
+                bField.accessibleContext.accessibleName == "Colour linear RGB, Blue" &&
+                baseRgbLabel.labelFor === rSpin &&
+                rSpin.accessibleContext.accessibleName == "Base colour, Red" &&
+                rSpinEditorName == "Base colour, Red" &&
+                gSpin.accessibleContext.accessibleName == "Base colour, Green" &&
+                bSpin.accessibleContext.accessibleName == "Base colour, Blue" &&
+                rgbPanel.componentCount == 3)
+
+        // A90-22: the whole vector set ran (c84 V20 pattern).
+        a90("all 23 a11y vectors ran", a90Run == 23)
     }
 
     private fun runAccessibleStatusAndChatAnnouncerChecks() {
@@ -31849,6 +31960,191 @@ object SelfTest {
                 runAppCdsWarmup() == 0)
         } finally {
             AppConfig.flush()
+            dir.deleteRecursively()
+        }
+    }
+
+    /** Wave 2 parity vectors: Notification Center + wire decoders + DND/debit caution,
+     *  grid-aware World Map + wire codecs + safe slash teleport, Offline Companion Hub
+     *  per-account/grid isolation, and LAN TCP nonce session-release handoff. */
+    private fun runWave2ParityChecks() {
+        val dir = java.nio.file.Files.createTempDirectory("linkpoint-wave2-parity").toFile()
+        try {
+            // ---- 1. Notification Center models, persistence, DND, LoadURL, debit caution ----
+            check("wave2 notif: wire IDs and limits match NotificationCenterPolicy.h",
+                PcNotificationPolicy.WIRE_ALERT_MESSAGE == 134 &&
+                    PcNotificationPolicy.WIRE_AGENT_ALERT_MESSAGE == 135 &&
+                    PcNotificationPolicy.WIRE_LOAD_URL == 194 &&
+                    PcNotificationPolicy.MAX_HISTORY == 200 &&
+                    PcNotificationPolicy.BADGE_CAP == 99)
+
+            var items = emptyList<PcNotificationRecord>()
+            for (i in 0 until 230) {
+                items = PcNotificationPolicy.addNotification(
+                    items,
+                    PcNotificationRecord(
+                        id = "n$i",
+                        category = if (i % 2 == 0) PcNotificationCategory.ALERTS else PcNotificationCategory.LINKS,
+                        kind = if (i % 2 == 0) PcNotificationKind.SIMULATOR_ALERT else PcNotificationKind.WEB_LINK,
+                        title = "Item $i",
+                        timestampMs = i.toLong(),
+                    ),
+                )
+            }
+            check("wave2 notif: 200-item cap keeps newest-first and badge caps at 99+",
+                items.size == 200 && items.first().id == "n229" && items.last().id == "n30" &&
+                    PcNotificationPolicy.badgeLabel(0) == null &&
+                    PcNotificationPolicy.badgeLabel(99) == "99" &&
+                    PcNotificationPolicy.badgeLabel(100) == "99+")
+
+            val notifStore = PcNotificationStore(File(dir, "notifications"))
+            val coordinator = PcNotificationCenterCoordinator(store = notifStore, clock = { 10_000L })
+            coordinator.restoreForAgent("agent-wave2")
+            coordinator.setDoNotDisturb(true)
+            val permOffer = PendingOffer.ScriptPermissions(
+                id = Uuid.random(),
+                fromId = Uuid.random(),
+                fromName = "Vendor Box",
+                text = "Pay vendor",
+                taskId = Uuid.random(),
+                itemId = Uuid.random(),
+                questions = PcNotificationPolicy.PERM_DEBIT,
+                experienceId = Uuid.ZERO,
+            )
+            val linkOffer = PendingOffer.LoadUrl(
+                id = Uuid.random(),
+                fromId = Uuid.random(),
+                fromName = "Info Board",
+                text = "Visit docs",
+                url = "https://example.org/docs",
+                objectId = Uuid.random(),
+                ownerIsGroup = false,
+            )
+            coordinator.ingestPendingOffers(listOf(permOffer, linkOffer), emptyList())
+            check("wave2 notif: DND suppresses non-caution banners but NEVER debit caution (0x0002 / 0x80000)",
+                PcNotificationPolicy.permissionSurface(listOf(0x0010), doNotDisturb = true) == PcPermissionSurface.NONE &&
+                    PcNotificationPolicy.permissionSurface(listOf(PcNotificationPolicy.PERM_DEBIT), doNotDisturb = true) == PcPermissionSurface.CAUTION_MODAL &&
+                    PcNotificationPolicy.permissionSurface(listOf(PcNotificationPolicy.PERM_PRIVILEGED_DEBIT), doNotDisturb = true) == PcPermissionSurface.CAUTION_MODAL &&
+                    offerRequiresCaution(permOffer) &&
+                    offerDetailText(permOffer, emptyList()).contains("L$ Debit Permission Warning"))
+
+            // Expire session-bound on logout, keep non-session-bound web link active across restart.
+            coordinator.expireAndClearOnLogout()
+            val restored = coordinator.restoreForAgent("agent-wave2")
+            check("wave2 notif: logout & restore expire session-bound permissions while preserving web links and DND",
+                restored.doNotDisturb &&
+                    restored.items.firstOrNull { it.kind == PcNotificationKind.SCRIPT_PERMISSION }?.status == PcNotificationStatus.EXPIRED &&
+                    restored.items.firstOrNull { it.kind == PcNotificationKind.WEB_LINK }?.status == PcNotificationStatus.UNREAD)
+
+            // LoadURL validation & GOTO_URL payload
+            val validUrl = PcNotificationPolicy.validateLoadUrl("  HTTPS://Example.COM:8443/path  ")
+            val badScheme = PcNotificationPolicy.validateLoadUrl("javascript:alert(1)")
+            val badWs = PcNotificationPolicy.validateLoadUrl("https://ex ample.com")
+            val (gotoPrompt, gotoUrl) = PcNotificationPolicy.parseGotoUrlPayload(
+                "Check https://example.org/help.",
+                ByteArray(0),
+            )
+            check("wave2 notif: LoadURL validation accepts http/https with host and rejects unsafe schemes/whitespace",
+                validUrl is PcLoadUrlValidation.Valid && validUrl.scheme == "https" && validUrl.host == "Example.COM" &&
+                    badScheme is PcLoadUrlValidation.Invalid &&
+                    badWs is PcLoadUrlValidation.Invalid &&
+                    gotoPrompt == "Check" && gotoUrl == "https://example.org/help")
+
+            // Wire decoders: AlertMessage (134), AgentAlertMessage (135), LoadURL (194), EventQueue
+            val alertPayload = byteArrayOf(
+                6, 'H'.code.toByte(), 'e'.code.toByte(), 'l'.code.toByte(), 'l'.code.toByte(), 'o'.code.toByte(), 0,
+                1,
+                2, 'k'.code.toByte(), 0,
+                2, 'v'.code.toByte(), 0,
+            )
+            val decodedAlert = PcNotificationPolicy.decodeAlertMessage(alertPayload)
+            val eqAlert = PcNotificationPolicy.decodeEventQueueAlert(
+                "AgentAlertMessage",
+                mapOf("AlertData" to listOf(mapOf("Message" to "Sim restart in 5m", "Modal" to 1))),
+            )
+            val eqBlank = PcNotificationPolicy.decodeEventQueueAlert("AlertMessage", mapOf("Message" to "   "))
+            check("wave2 notif: AlertMessage wire and EventQueue decoders parse valid alerts and drop blanks",
+                decodedAlert.message == "Hello" && decodedAlert.alertInfo["k"] == "v" &&
+                    eqAlert != null && eqAlert.modal && eqAlert.message == "Sim restart in 5m" &&
+                    eqBlank == null)
+
+            // ---- 2. Grid-aware World Map, codecs, tile URLs, tap & safe slash teleport ----
+            check("wave2 map: wire IDs match MapSearchTeleportPolicy.h",
+                PcWorldMapPolicy.WIRE_PARCEL_INFO_REQUEST == 54 &&
+                    PcWorldMapPolicy.WIRE_EVENT_INFO_REQUEST == 179 &&
+                    PcWorldMapPolicy.WIRE_MAP_BLOCK_REQUEST == 407 &&
+                    PcWorldMapPolicy.WIRE_MAP_NAME_REQUEST == 408 &&
+                    PcWorldMapPolicy.WIRE_MAP_BLOCK_REPLY == 409)
+
+            val noFallback = PcWorldMapPolicy.resolveTileUrl(1000, 1000, null, 1)
+            val emptyLoginMap = PcWorldMapPolicy.extractLoginMapServerUrl(emptyMap())
+            val customGridUrl = PcWorldMapPolicy.resolveTileUrl(1003, 1005, "https://maps.osgrid.example/", 3)
+            check("wave2 map: tile URL never falls back to Agni when map-server-url is absent and aligns zoom step",
+                noFallback == null && emptyLoginMap == null &&
+                    customGridUrl == "https://maps.osgrid.example/map-3-1000-1004-objects.jpg")
+
+            val mapStore = PcWorldMapStore()
+            val ahern = PcWorldMapBlock(x = 1000, y = 1000, name = "Ahern", access = 13, agents = 12)
+            val offlineSim = PcWorldMapBlock(x = 1001, y = 1000, name = "DownSim", access = 254, agents = 0)
+            val sentinel = PcWorldMapBlock(x = 0, y = 0, name = "", access = 255)
+            val merged = mapStore.merge(listOf(sentinel, ahern, offlineSim))
+            val onlineTap = PcWorldMapPolicy.resolveTap(1000.5f, 1000.5f, mapStore.blockAt(1000, 1000), 999, 999, null, null)
+            val offlineTap = PcWorldMapPolicy.resolveTap(1001.5f, 1000.5f, mapStore.blockAt(1001, 1000), 999, 999, null, null)
+            val waterTap = PcWorldMapPolicy.resolveTap(1002.5f, 1000.5f, null, 999, 999, null, null)
+            val mbReqBytes = PcWorldMapPolicy.encodeMapBlockRequest(Uuid.ZERO, Uuid.ZERO, minX = 10, maxX = 5, minY = -2, maxY = 70000)
+            val mnReqBytes = PcWorldMapPolicy.encodeMapNameRequest(Uuid.ZERO, Uuid.ZERO, "Ahern")
+            val piReqBytes = PcWorldMapPolicy.encodeParcelInfoRequest(Uuid.ZERO, Uuid.ZERO, Uuid.ZERO)
+            val eiReqBytes = PcWorldMapPolicy.encodeEventInfoRequest(Uuid.ZERO, Uuid.ZERO, 42)
+            check("wave2 map: merge drops (0,0) sentinel, tap gates offline/water, and wire encoders produce expected sizes",
+                merged == 2 && mapStore.searchByName("aher").singleOrNull()?.name == "Ahern" &&
+                    onlineTap.online && onlineTap.regionName == "Ahern" &&
+                    !offlineTap.online && !waterTap.online &&
+                    mbReqBytes.size == 49 && mnReqBytes.size > 41 && piReqBytes.size == 48 && eiReqBytes.size == 36)
+
+            check("wave2 map: TeleportPanel safe slash teleport delegates to PcWorldMapPolicy",
+                TeleportPanel.safeSlashTeleportAction(false, true, "Ahern", "Ahern") == PcSlashTeleportAction.NOT_HANDLED &&
+                    TeleportPanel.safeSlashTeleportAction(true, true, "Ahern", "Morris") == PcSlashTeleportAction.ASYNC_TELEPORT &&
+                    TeleportPanel.safeSlashTeleportAction(true, false, "Ahern", "ahern") == PcSlashTeleportAction.LOCAL_TELEPORT &&
+                    TeleportPanel.safeSlashTeleportFailure("Morris", " ").contains("Region lookup failed"))
+
+            // ---- 3. Offline Companion Hub per-account/per-grid isolation + LAN handoff ----
+            val chatStore = PcChatLogStore(File(dir, "chat_logs"))
+            val lmStore = PcOfflineLandmarkStore(File(dir, "offline_cache"))
+            val outfitStore = PcOfflineOutfitStore(File(dir, "offline_cache"))
+            chatStore.append("agni_Alice Resident", PcChatLogRecord(1000L, "local", "Local", "Alice", "Hello Agni", false))
+            chatStore.append("osgrid_Alice Resident", PcChatLogRecord(2000L, "local", "Local", "Alice", "Hello OSgrid", false))
+            lmStore.save("agni", "Alice Resident", listOf(PcOfflineLandmark("1", "Ahern Plaza", "Ahern", 128, 128, 25)))
+            outfitStore.save("agni", "Alice Resident", listOf(PcOfflineOutfit("Summer", wearableNames = listOf("Hat", "Shirt"), isCurrentWorn = true)))
+            val repo = PcOfflineCompanionRepository(chatStore, lmStore, outfitStore)
+            val agniSnap = repo.loadSnapshot(PcOfflineAccountKey("agni", "Second Life", "Alice Resident"))
+            val osgridSnap = repo.loadSnapshot(PcOfflineAccountKey("osgrid", "OSgrid", "Alice Resident"))
+            check("wave2 offline: per-account and per-grid isolation keeps Agni and OSgrid caches completely separate",
+                agniSnap.chatLogs.singleOrNull()?.message == "Hello Agni" &&
+                    osgridSnap.chatLogs.singleOrNull()?.message == "Hello OSgrid" &&
+                    agniSnap.landmarks.singleOrNull()?.toStartDestination() == "Ahern/128/128/25" &&
+                    osgridSnap.landmarks.isEmpty() &&
+                    agniSnap.outfits.singleOrNull()?.name == "Summer" &&
+                    osgridSnap.outfits.isEmpty())
+
+            // LAN handoff: successful TCP nonce release against loopback server + safe timeout degradation
+            val expectedKey = PcLanHandoffProtocol.accountKey("agni", "Alice Resident")
+            PcLanHandoffTestServer(expectedAccountKey = expectedKey).use { server ->
+                val peer = PcHandoffPeer("Pixel-9", "127.0.0.1", server.port, expectedKey, "agni")
+                val handoffCoord = PcLanHandoffCoordinator { _, _ -> peer }
+                val released = handoffCoord.tryReleaseActivePeer("agni", "Alice Resident", "Ahern", timeoutMs = 1_500)
+                check("wave2 handoff: TCP nonce release succeeds against active LAN peer",
+                    released is PcHandoffOutcome.Released &&
+                        server.lastReceivedRequest?.targetRegion == "Ahern" &&
+                        PcLanHandoffProtocol.buildMdnsPtrQuery().size > 20)
+            }
+            PcLanHandoffTestServer(expectedAccountKey = expectedKey, delayMs = 600L).use { slowServer ->
+                val slowPeer = PcHandoffPeer("Slow-Phone", "127.0.0.1", slowServer.port, expectedKey, "agni")
+                val handoffCoord = PcLanHandoffCoordinator { _, _ -> slowPeer }
+                val timedOut = handoffCoord.tryReleaseActivePeer("agni", "Alice Resident", "Ahern", timeoutMs = 150)
+                check("wave2 handoff: slow LAN peer degrades safely to TimedOut within timeout bounds",
+                    timedOut is PcHandoffOutcome.TimedOut)
+            }
+        } finally {
             dir.deleteRecursively()
         }
     }
