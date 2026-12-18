@@ -26,9 +26,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: winui-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -60,10 +65,23 @@ jobs:
           & $exe
           if ($LASTEXITCODE -ne 0) { throw "WinUI PolicyTests failed ($LASTEXITCODE)" }
 
+      - name: Cache NuGet packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/nuget-packages
+          key: ${{ runner.os }}-${{ matrix.platform }}-nuget-${{ hashFiles('winui/LinkpointWinUI/LinkpointWinUI.vcxproj') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.platform }}-nuget-
+            ${{ runner.os }}-nuget-
+
       - name: Restore NuGet packages (Windows App SDK + C++/WinRT, ${{ matrix.platform }})
+        env:
+          NUGET_PACKAGES: ${{ runner.temp }}/nuget-packages
         run: msbuild winui\LinkpointWinUI.sln -t:Restore -p:Configuration=Release -p:Platform=${{ matrix.platform }}
 
       - name: Build LinkpointWinUI and policy header check (Release, ${{ matrix.platform }}, /W4, NOMINMAX)
+        env:
+          NUGET_PACKAGES: ${{ runner.temp }}/nuget-packages
         run: msbuild winui\LinkpointWinUI.sln -m -p:Configuration=Release -p:Platform=${{ matrix.platform }}
 
       - name: Verify PolicyHeaderCheck compiled cleanly under /W4 and NOMINMAX

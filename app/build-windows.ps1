@@ -123,8 +123,18 @@ if ($LASTEXITCODE -ne 0) { throw "jar manifest update failed ($LASTEXITCODE)" }
 & $jarExe uf $jarPath -C (Join-Path $BaseSeed "src\commonMain\resources") .
 if ($LASTEXITCODE -ne 0) { throw "jar resources update failed ($LASTEXITCODE)" }
 
+$xinputSrc = Join-Path $AppDir "src\main\native\xinput-bridge.c"
+$xinputDll = Join-Path $OutDir "linkpoint-xinput.dll"
+$xinputObj = Join-Path $OutDir "xinput-bridge.obj"
+$jniInclude = Join-Path $env:JAVA_HOME "include"
+$jniWin32Include = Join-Path $env:JAVA_HOME "include\win32"
+Write-Host "Building $xinputDll"
+& cl.exe /nologo /LD /O2 /W3 "/I$jniInclude" "/I$jniWin32Include" $xinputSrc "/Fo:$xinputObj" "/Fe:$xinputDll"
+if ($LASTEXITCODE -ne 0) { throw "cl.exe failed ($LASTEXITCODE) while compiling $xinputSrc" }
+if (-not (Test-Path $xinputDll)) { throw "linkpoint-xinput.dll was not produced at $xinputDll" }
+
 Write-Host "Built $jarPath"
 Write-Host "Running selftest (no network)..."
-java -cp "$jarPath;$cp" app.linkpoint.pc.MainKt --selftest
+java "-Djava.library.path=$OutDir" -cp "$jarPath;$cp" app.linkpoint.pc.MainKt --selftest
 if ($LASTEXITCODE -ne 0) { throw "selftest failed ($LASTEXITCODE)" }
 Write-Host "Selftest passed."
