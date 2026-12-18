@@ -74,10 +74,6 @@ ALLOWLIST: dict[str, tuple[str, str]] = {
         "spec-seam",
         "Filament 1.81.0 version pin and material-version contract for future WinUI 3 shell.",
     ),
-    "PcMoreScreens.kt": (
-        "spec-seam",
-        "Android More-hub screen/section parity contract for future WinUI 3 shell.",
-    ),
 }
 
 COMMENT_AND_STRING_RE = re.compile(
