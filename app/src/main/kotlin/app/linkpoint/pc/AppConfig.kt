@@ -81,6 +81,18 @@ data class AppConfig(
     val alertToastsEnabled: Boolean = true,
     val alertSoundsEnabled: Boolean = true,
     val alertTaskbarFlashEnabled: Boolean = true,
+    val musicVolume: Int = AudioMixerState.DEFAULT_CHANNEL_VOLUME,
+    val musicMuted: Boolean = false,
+    val mediaVolume: Int = AudioMixerState.DEFAULT_CHANNEL_VOLUME,
+    val mediaMuted: Boolean = false,
+    val voiceVolume: Int = AudioMixerState.DEFAULT_VOICE_VOLUME,
+    val voiceMuted: Boolean = false,
+    val soundsVolume: Int = AudioMixerState.DEFAULT_CHANNEL_VOLUME,
+    val soundsMuted: Boolean = false,
+    val ambientVolume: Int = AudioMixerState.DEFAULT_CHANNEL_VOLUME,
+    val ambientMuted: Boolean = false,
+    val uiVolume: Int = AudioMixerState.DEFAULT_CHANNEL_VOLUME,
+    val uiMuted: Boolean = false,
     // Chat logs (mirror cycle 340): Android's `chat_logs_enabled`
     // pref (Prefs.kt, default true) — persist incoming/outgoing local
     // chat, IMs, and group messages to the per-account transcript
@@ -422,6 +434,45 @@ data class AppConfig(
     fun withGlassEffectsEnabled(enabled: Boolean): AppConfig =
         copy(glassEffectsEnabled = enabled)
 
+    /** Builds the 7-channel [AudioMixerState] from this config (`soundEnabled`/`soundVolume` map to Master). */
+    fun toAudioMixerState(): AudioMixerState = AudioMixerState(
+        masterVolume = soundVolume,
+        masterMuted = !soundEnabled,
+        musicVolume = musicVolume,
+        musicMuted = musicMuted,
+        mediaVolume = mediaVolume,
+        mediaMuted = mediaMuted,
+        voiceVolume = voiceVolume,
+        voiceMuted = voiceMuted,
+        soundsVolume = soundsVolume,
+        soundsMuted = soundsMuted,
+        ambientVolume = ambientVolume,
+        ambientMuted = ambientMuted,
+        uiVolume = uiVolume,
+        uiMuted = uiMuted,
+    ).clamped()
+
+    /** Returns a copy of this config with all 7 channels updated from [mixer]. */
+    fun withAudioMixerState(mixer: AudioMixerState): AppConfig {
+        val m = mixer.clamped()
+        return copy(
+            soundEnabled = !m.masterMuted,
+            soundVolume = m.masterVolume,
+            musicVolume = m.musicVolume,
+            musicMuted = m.musicMuted,
+            mediaVolume = m.mediaVolume,
+            mediaMuted = m.mediaMuted,
+            voiceVolume = m.voiceVolume,
+            voiceMuted = m.voiceMuted,
+            soundsVolume = m.soundsVolume,
+            soundsMuted = m.soundsMuted,
+            ambientVolume = m.ambientVolume,
+            ambientMuted = m.ambientMuted,
+            uiVolume = m.uiVolume,
+            uiMuted = m.uiMuted,
+        )
+    }
+
     /** The core's [AnimeshSettings] for this account's stored values. */
     fun toAnimeshSettings(): AnimeshSettings = AnimeshSettings(
         allowLeftClick = animeshAllowLeftClick,
@@ -554,6 +605,18 @@ data class AppConfig(
         p.setProperty("alert_toasts_enabled", alertToastsEnabled.toString())
         p.setProperty("alert_sounds_enabled", alertSoundsEnabled.toString())
         p.setProperty("alert_taskbar_flash_enabled", alertTaskbarFlashEnabled.toString())
+        p.setProperty("audio.music.volume", musicVolume.coerceIn(0, 100).toString())
+        p.setProperty("audio.music.muted", musicMuted.toString())
+        p.setProperty("audio.media.volume", mediaVolume.coerceIn(0, 100).toString())
+        p.setProperty("audio.media.muted", mediaMuted.toString())
+        p.setProperty("audio.voice.volume", voiceVolume.coerceIn(0, 100).toString())
+        p.setProperty("audio.voice.muted", voiceMuted.toString())
+        p.setProperty("audio.sounds.volume", soundsVolume.coerceIn(0, 100).toString())
+        p.setProperty("audio.sounds.muted", soundsMuted.toString())
+        p.setProperty("audio.ambient.volume", ambientVolume.coerceIn(0, 100).toString())
+        p.setProperty("audio.ambient.muted", ambientMuted.toString())
+        p.setProperty("audio.ui.volume", uiVolume.coerceIn(0, 100).toString())
+        p.setProperty("audio.ui.muted", uiMuted.toString())
         p.setProperty("chatLogsEnabled", chatLogsEnabled.toString())
         p.setProperty("presence_away_message", presenceAwayMessage)
         p.setProperty("presence_busy_message", presenceBusyMessage)
@@ -689,6 +752,24 @@ data class AppConfig(
             alertToastsEnabled = p.getProperty("alert_toasts_enabled", "true") != "false",
             alertSoundsEnabled = p.getProperty("alert_sounds_enabled", "true") != "false",
             alertTaskbarFlashEnabled = p.getProperty("alert_taskbar_flash_enabled", "true") != "false",
+            musicVolume = p.getProperty("audio.music.volume", AudioMixerState.DEFAULT_CHANNEL_VOLUME.toString())
+                ?.toIntOrNull()?.coerceIn(0, 100) ?: AudioMixerState.DEFAULT_CHANNEL_VOLUME,
+            musicMuted = p.getProperty("audio.music.muted", "false") == "true",
+            mediaVolume = p.getProperty("audio.media.volume", AudioMixerState.DEFAULT_CHANNEL_VOLUME.toString())
+                ?.toIntOrNull()?.coerceIn(0, 100) ?: AudioMixerState.DEFAULT_CHANNEL_VOLUME,
+            mediaMuted = p.getProperty("audio.media.muted", "false") == "true",
+            voiceVolume = p.getProperty("audio.voice.volume", AudioMixerState.DEFAULT_VOICE_VOLUME.toString())
+                ?.toIntOrNull()?.coerceIn(0, 100) ?: AudioMixerState.DEFAULT_VOICE_VOLUME,
+            voiceMuted = p.getProperty("audio.voice.muted", "false") == "true",
+            soundsVolume = p.getProperty("audio.sounds.volume", AudioMixerState.DEFAULT_CHANNEL_VOLUME.toString())
+                ?.toIntOrNull()?.coerceIn(0, 100) ?: AudioMixerState.DEFAULT_CHANNEL_VOLUME,
+            soundsMuted = p.getProperty("audio.sounds.muted", "false") == "true",
+            ambientVolume = p.getProperty("audio.ambient.volume", AudioMixerState.DEFAULT_CHANNEL_VOLUME.toString())
+                ?.toIntOrNull()?.coerceIn(0, 100) ?: AudioMixerState.DEFAULT_CHANNEL_VOLUME,
+            ambientMuted = p.getProperty("audio.ambient.muted", "false") == "true",
+            uiVolume = p.getProperty("audio.ui.volume", AudioMixerState.DEFAULT_CHANNEL_VOLUME.toString())
+                ?.toIntOrNull()?.coerceIn(0, 100) ?: AudioMixerState.DEFAULT_CHANNEL_VOLUME,
+            uiMuted = p.getProperty("audio.ui.muted", "false") == "true",
             chatLogsEnabled = p.getProperty("chatLogsEnabled", "true") != "false",
             presenceAwayMessage = p.getProperty(
                 "presence_away_message",
