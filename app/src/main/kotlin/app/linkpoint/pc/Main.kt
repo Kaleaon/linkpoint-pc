@@ -2165,6 +2165,7 @@ class SessionWindow(
     private var pcQuickPrefsPanel: PcQuickPrefsPanel? = null
     private var poserPanel: PoserPanel? = null
     private var photoToolsPanel: PhotoToolsPanel? = null
+    private var snapshotPanel: SnapshotPanel? = null
     private var profileTabIndex = -1
 
     // 3D view tab (Milestone 3): created in show(), stopped on logout/close.
@@ -3299,6 +3300,31 @@ class SessionWindow(
             session, gridKey, poserAccount.username,
         ) { msg -> statusLabel.text = msg }
         photoToolsPanel = photoTools
+        val snapshot = SnapshotPanel(
+            captureFrame = { includeHud, onCaptured ->
+                val v3d = view3d
+                if (v3d == null) {
+                    onCaptured(Result.failure(IllegalStateException("3D view is not available in this session.")))
+                } else {
+                    v3d.requestSnapshot(includeHud, onCaptured)
+                }
+            },
+            uploadSession = UnavailablePcAssetUploadSession,
+            scope = appScope,
+            initialShowHud = showHudBox.isSelected,
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+        snapshotPanel = snapshot
+        fun openSnapshotFloater() {
+            val v3d = view3d
+            if (v3d != null && v3d.isViewportShowing()) {
+                val includeHud = snapshot.showHudCheckBox.isSelected
+                v3d.requestSnapshot(includeHud) { res ->
+                    res.onSuccess { captured -> snapshot.acceptCapturedSnapshot(captured) }
+                }
+            }
+            selectSessionPanel("snapshot")
+        }
 
         // ---- Material editor tab (mirror cycle 60, Phase 4 shell) -----------
         // The bridge side of the trunk's live material editor (LLMaterialEditor):
@@ -4382,10 +4408,13 @@ class SessionWindow(
             panel3d.onVoiceChipClick = { selectSessionPanel("voice") }
             panel3d.onToolsMenuEntry = { entry ->
                 val registryId = entry.dockedRegistryId
-                if (registryId != null) {
+                if (registryId == "snapshot") {
+                    openSnapshotFloater()
+                } else if (registryId != null) {
                     selectSessionPanel(registryId)
                 }
             }
+            panel3d.onSnapshotClick = { openSnapshotFloater() }
             panel3d.onToggleRenderStats = { toggleRenderStatsFromUi() }
             panel3d.applyRenderStatsOverlay(panel3dConfig.showRenderStats, perfMonitor = false)
             panel3d.hoverHeightMetersProvider = { pcQuickPrefsPanel?.currentHoverHeightMeters() ?: 0f }
@@ -4607,6 +4636,7 @@ class SessionWindow(
                 // crashing the docked window build.
                 "quick_prefs" to quickPrefsFallback,
                 "poser" to { poser },
+                "snapshot" to { snapshot },
                 "photo_tools" to { photoTools },
                 "material_editor" to { materialEditor },
                 "asset_upload" to { assetUpload },
@@ -4660,6 +4690,7 @@ class SessionWindow(
                 "search" to search,
                 "area_search" to areaSearch,
                 "camera" to cameraPanel,
+                "snapshot" to snapshot,
                 "photo_tools" to photoTools,
                 "chat" to localTab,
                 "chat.im" to imTab,

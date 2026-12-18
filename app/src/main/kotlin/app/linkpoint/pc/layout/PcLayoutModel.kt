@@ -257,6 +257,7 @@ object LpLayoutModel {
         extraDef("chat_logs", "CHAT LOGS"),
         extraDef("ao_client", "AO"),
         extraDef("quick_prefs", "QUICK-PREFS"),
+        extraDef("snapshot", "SNAPSHOT"),
     )
 
     /** Catalog-only bridge extras not in REGISTRY. Since chat_logs, ao_client,
@@ -281,6 +282,7 @@ object LpLayoutModel {
         LpPanelCatalogEntry("search", "Search", LpPanelCategory.WORLD),
         LpPanelCatalogEntry("area_search", "Area search", LpPanelCategory.WORLD, LpPanelModeVisibility.EXTENDED_ONLY),
         LpPanelCatalogEntry("camera", "Camera", LpPanelCategory.WORLD),
+        LpPanelCatalogEntry("snapshot", "Snapshot", LpPanelCategory.WORLD),
         LpPanelCatalogEntry("photo_tools", "Photo tools", LpPanelCategory.WORLD, LpPanelModeVisibility.EXTENDED_ONLY),
         // Communication
         LpPanelCatalogEntry("chat", "Local chat", LpPanelCategory.COMMUNICATION),

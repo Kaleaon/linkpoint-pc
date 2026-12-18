@@ -5685,16 +5685,17 @@ object SelfTest {
                 })
             // W5: the Tools menu — Camera/Search/Photo/Gestures raise tabs; Quick-Touch/RLVa are disabled with reasons; Inspect 3D is dev-only.
             val tools = PcWorldToolsMenu.entries()
-            check("chrome c347: Tools menu lists Camera, Search, Photo, Gestures, Quick-Touch, RLVa (Inspect 3D hidden — no developer mode)",
-                tools.map { it.id } == listOf("camera", "search", "photo", "gestures", "quick_touch", "rlva"))
-            check("chrome c347: Camera/Search/Photo/Gestures raise their tabs (camera/search/photo_tools/text_mode)",
+            check("chrome c347: Tools menu lists Camera, Search, Snapshot, Photo, Gestures, Quick-Touch, RLVa (Inspect 3D hidden — no developer mode)",
+                tools.map { it.id } == listOf("camera", "search", "snapshot", "photo", "gestures", "quick_touch", "rlva"))
+            check("chrome c347: Camera/Search/Snapshot/Photo/Gestures raise their tabs (camera/search/snapshot/photo_tools/text_mode)",
                 tools[0].enabled && tools[0].dockedRegistryId == "camera" && tools[0].tabTitle == "Camera" &&
                     tools[1].enabled && tools[1].dockedRegistryId == "search" && tools[1].tabTitle == "Search" &&
-                    tools[2].enabled && tools[2].dockedRegistryId == "photo_tools" && tools[2].tabTitle == "Photo tools" &&
-                    tools[3].enabled && tools[3].dockedRegistryId == "text_mode" && tools[3].tabTitle == "Text mode")
+                    tools[2].enabled && tools[2].dockedRegistryId == "snapshot" && tools[2].tabTitle == "Snapshot" &&
+                    tools[3].enabled && tools[3].dockedRegistryId == "photo_tools" && tools[3].tabTitle == "Photo tools" &&
+                    tools[4].enabled && tools[4].dockedRegistryId == "text_mode" && tools[4].tabTitle == "Text mode")
             check("chrome c347: Quick-Touch and RLVa are disabled with reasons, not hidden and not faked live",
-                !tools[4].enabled && tools[4].disabledReason != null &&
-                    !tools[5].enabled && tools[5].disabledReason != null)
+                !tools[5].enabled && tools[5].disabledReason != null &&
+                    !tools[6].enabled && tools[6].disabledReason != null)
             check("chrome c347: Inspect 3D appears only in developer mode (bridge has none, so it is hidden here)",
                 PcWorldToolsMenu.entries(developerMode = false).none { it.id == "inspect_3d" } &&
                     PcWorldToolsMenu.entries(developerMode = true).any { it.id == "inspect_3d" && it.developerOnly })
@@ -10649,6 +10650,7 @@ object SelfTest {
         runTeleportNavigationChecks()
         runSettingsTabScrollChecks()
         runAppConfigAsyncCacheChecks()
+        runSnapshotAndPostProcessChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -22948,7 +22950,7 @@ object SelfTest {
                     "3010", "3020", "3030", "3040",
                     "4020", "4030", "5010", "5020", "5030", "5040",
                 )
-                model.REGISTRY.size == 36 &&
+                model.REGISTRY.size == 37 &&
                     model.REGISTRY.filter { it.code != null }
                         .map { it.code!! }.sorted() == codes.sorted() &&
                     model.REGISTRY.filter { it.bridgeExtra }.all { it.code == null } &&
@@ -24407,11 +24409,11 @@ object SelfTest {
                 noticesPanelLines(listOf("Group A — Hello")).let {
                     it.first() == "NOTICES · 2040" && it.any { s -> s.contains("Hello") }
                 })
-        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs are registered (36 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
+        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs/snapshot are registered (37 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
             run {
                 val m = app.linkpoint.pc.layout.LpLayoutModel
-                m.REGISTRY.size == 36 && m.def("asset_upload") != null &&
-                    listOf("chat_logs", "ao_client", "quick_prefs").all { id ->
+                m.REGISTRY.size == 37 && m.def("asset_upload") != null &&
+                    listOf("chat_logs", "ao_client", "quick_prefs", "snapshot").all { id ->
                         val d = m.def(id)
                         d != null && d.bridgeExtra && d.code == null &&
                             d.defaultSlot == app.linkpoint.pc.layout.LpDockSlot.FLOATING &&
@@ -27423,7 +27425,8 @@ object SelfTest {
                 Triple(java.awt.event.KeyEvent.VK_ESCAPE, Triple(false, false, false), PcWorldAction.RESET_CAMERA),
                 Triple(java.awt.event.KeyEvent.VK_M, Triple(false, false, false), PcWorldAction.TOGGLE_MOUSELOOK),
                 Triple(java.awt.event.KeyEvent.VK_R, Triple(false, true, false), PcWorldAction.TOGGLE_RUN),
-                Triple(java.awt.event.KeyEvent.VK_S, Triple(true, true, false), PcWorldAction.SIT_OR_STAND),
+                Triple(java.awt.event.KeyEvent.VK_S, Triple(true, false, true), PcWorldAction.SIT_OR_STAND),
+                Triple(java.awt.event.KeyEvent.VK_S, Triple(true, true, false), PcWorldAction.TAKE_SNAPSHOT),
                 Triple(java.awt.event.KeyEvent.VK_ENTER, Triple(false, false, false), PcWorldAction.FOCUS_CHAT),
                 Triple(java.awt.event.KeyEvent.VK_V, Triple(false, false, true), PcWorldAction.TOGGLE_VOICE_MUTE),
                 Triple(java.awt.event.KeyEvent.VK_H, Triple(false, true, true), PcWorldAction.TOGGLE_HUD),
@@ -27905,16 +27908,17 @@ object SelfTest {
             "parcel", "outfits", "offline_grid", "grid_console",
         )
         sc("shared panel catalog completeness, AO placement under Avatar, and viewer-mode gating",
-            allCatalog.size == 37 &&
+            allCatalog.size == 38 &&
                 allCatalog.map { it.id }.distinct().size == allCatalog.size &&
                 LpLayoutModel.catalogEntry("animation_override")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("ao_client")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("chat_logs")?.category == app.linkpoint.pc.layout.LpPanelCategory.COMMUNICATION &&
+                LpLayoutModel.catalogEntry("snapshot")?.category == app.linkpoint.pc.layout.LpPanelCategory.WORLD &&
                 o4Ids.all { LpLayoutModel.catalogEntry(it) != null } &&
-                extCatalog.size == 37 &&
-                listOf("chat.im", "friends", "groups").all { id -> simplifiedCatalog.any { it.id == id } } &&
+                extCatalog.size == 38 &&
+                listOf("chat.im", "friends", "groups", "snapshot").all { id -> simplifiedCatalog.any { it.id == id } } &&
                 simplifiedCatalog.none { it.id in SIMPLIFIED_HIDDEN_PANEL_IDS } &&
-                simplifiedCatalog.size == 37 - SIMPLIFIED_HIDDEN_PANEL_IDS.size)
+                simplifiedCatalog.size == 38 - SIMPLIFIED_HIDDEN_PANEL_IDS.size)
 
         // S-2: PcCategorizedTabs enforces SCROLL_TAB_LAYOUT on outer tabs and all 6 sub-panes,
         // and selects panels/categories cleanly.
@@ -27937,7 +27941,7 @@ object SelfTest {
                     }
                 val selectedAo = catTabs.selectPanel("ao_client") &&
                     outer.getTitleAt(outer.selectedIndex) == "Avatar"
-                outerScroll && sixCats && allSubScroll && selectedTp && selectedAo && catTabs.panelCount() == 37
+                outerScroll && sixCats && allSubScroll && selectedTp && selectedAo && catTabs.panelCount() == 38
             })
 
         // S-3: Docked window supports Chat Logs (open/dock/float/close), SCROLL_TAB_LAYOUT on
@@ -28802,5 +28806,106 @@ object SelfTest {
             AppConfig.flush()
             dir.deleteRecursively()
         }
+    }
+
+    private fun runSnapshotAndPostProcessChecks() {
+        // 1. Keybind defaults: Ctrl+Shift+S -> TAKE_SNAPSHOT, Alt+Shift+S -> SIT_OR_STAND.
+        val defKeys = PcInputConfig.DEFAULT_SL_KEYS
+        val snapChord = PcKeyChord(java.awt.event.KeyEvent.VK_S, shift = true, ctrl = true)
+        val sitChord = PcKeyChord(java.awt.event.KeyEvent.VK_S, shift = true, alt = true)
+        check("snapshot-keybinds: Ctrl+Shift+S binds TAKE_SNAPSHOT and Alt+Shift+S binds SIT_OR_STAND by default",
+            defKeys[PcWorldAction.TAKE_SNAPSHOT] == listOf(snapChord) &&
+                defKeys[PcWorldAction.SIT_OR_STAND] == listOf(sitChord))
+
+        // 2. Legacy custom keybind file preservation: old k.SIT_OR_STAND=Ctrl+Shift+S stays SIT_OR_STAND until reset.
+        val legacyRaw = "v=1\nk.SIT_OR_STAND=${snapChord.serialize()}\n"
+        val parsedLegacy = PcInputConfig.parse(legacyRaw)
+        val legacyCtrl = PcWorldInputController(parsedLegacy).apply {
+            worldActive = true
+            viewportFocused = true
+        }
+        val legacyFired = ArrayList<PcWorldAction>()
+        legacyCtrl.onAction = { legacyFired += it }
+        legacyCtrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_S, down = true, shift = true, ctrl = true, alt = false)
+        legacyCtrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_S, down = false, shift = true, ctrl = true, alt = false)
+        check("snapshot-keybinds: legacy custom keybind file preserves SIT_OR_STAND on Ctrl+Shift+S without collision",
+            parsedLegacy.keyBindings[PcWorldAction.SIT_OR_STAND] == listOf(snapChord) &&
+                parsedLegacy.keyBindings[PcWorldAction.TAKE_SNAPSHOT].orEmpty().none { it == snapChord } &&
+                legacyFired == listOf(PcWorldAction.SIT_OR_STAND))
+
+        // 3. Pixel row flip + RGB channel order + PNG/JPEG round-trip encoding.
+        val w = 3
+        val h = 2
+        // Bottom-up OpenGL RGBA buffer:
+        //   row 0 (bottom): Red(255,0,0), Green(0,255,0), Blue(0,0,255)
+        //   row 1 (top):    White(255,255,255), Yellow(255,255,0), Cyan(0,255,255)
+        val rgba = byteArrayOf(
+            -1, 0, 0, -1, 0, -1, 0, -1, 0, 0, -1, -1,
+            -1, -1, -1, -1, -1, -1, 0, -1, 0, -1, -1, -1,
+        )
+        val upright = PcSnapshotCodec.flipRgbaRowsToBufferedImage(rgba, w, h, opaqueRgb = true)
+        val topRowOk = (upright.getRGB(0, 0) and 0xFFFFFF) == 0xFFFFFF &&
+            (upright.getRGB(1, 0) and 0xFFFFFF) == 0xFFFF00 &&
+            (upright.getRGB(2, 0) and 0xFFFFFF) == 0x00FFFF
+        val bottomRowOk = (upright.getRGB(0, 1) and 0xFFFFFF) == 0xFF0000 &&
+            (upright.getRGB(1, 1) and 0xFFFFFF) == 0x00FF00 &&
+            (upright.getRGB(2, 1) and 0xFFFFFF) == 0x0000FF
+        val snap = PcCapturedSnapshot(rgba, w, h, includeHud = false)
+        val pngBytes = PcSnapshotCodec.encodeSnapshot(snap, PcSnapshotFormat.PNG)
+        val jpgBytes = PcSnapshotCodec.encodeSnapshot(snap, PcSnapshotFormat.JPEG)
+        val pngDecoded = javax.imageio.ImageIO.read(pngBytes.inputStream())
+        val jpgDecoded = javax.imageio.ImageIO.read(jpgBytes.inputStream())
+        check("snapshot-codec: vertical row flip preserves upright RGB channel order and encodes valid PNG/JPEG",
+            topRowOk && bottomRowOk &&
+                pngDecoded != null && pngDecoded.width == w && pngDecoded.height == h &&
+                (pngDecoded.getRGB(0, 1) and 0xFFFFFF) == 0xFF0000 &&
+                jpgDecoded != null && jpgDecoded.width == w && jpgDecoded.height == h)
+
+        // 4. OpenGL 3.0 FBO fallback logs one warning and renders cleanly without crashing.
+        val warnings = ArrayList<String>()
+        val pipeline = PcPostProcessPipeline(logWarn = { warnings += it })
+        pipeline.onContextCreated(compileAndLink = { _, _ -> 0 }, openGl30Available = false)
+        val vignetteSettings = app.linkpoint.core.scene.PhotoSettings(
+            vignette = app.linkpoint.core.scene.VignetteSettings(enabled = true),
+        )
+        val bound1 = pipeline.beginSceneIfNeeded(vignetteSettings, 640, 480)
+        val bound2 = pipeline.beginSceneIfNeeded(vignetteSettings, 640, 480)
+        check("post-process: lacking OpenGL 3.0 FBO support logs one warning and falls back to direct backbuffer",
+            !pipeline.isSupported && pipeline.isFallbackActive && !bound1 && !bound2 && warnings.size == 1 &&
+                PcPostProcessPipeline.hasActivePostEffects(vignetteSettings) &&
+                !PcPostProcessPipeline.hasActivePostEffects(app.linkpoint.core.scene.PhotoSettings.DEFAULT))
+
+        // 5. SnapshotPanel graceful fallback when upload capability is absent vs enabled when present.
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val unavailPanel = SnapshotPanel(
+            captureFrame = { _, cb -> cb(Result.success(snap)) },
+            uploadSession = UnavailablePcAssetUploadSession,
+            scope = scope,
+        )
+        val fakeUploaded = java.util.concurrent.atomic.AtomicInteger(0)
+        val fakeUploadId = java.util.UUID.randomUUID()
+        val capableSession = object : PcAssetUploadSession {
+            override fun hasUploadCapability(): Boolean = true
+            override suspend fun uploadTexture(name: String, imageBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int): java.util.UUID {
+                if (imageBytes.isNotEmpty()) fakeUploaded.incrementAndGet()
+                return fakeUploadId
+            }
+            override suspend fun uploadMeshModel(name: String, llMeshBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
+            override suspend fun uploadSoundAsset(name: String, wavBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
+            override suspend fun uploadAnimationAsset(name: String, animBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
+            override suspend fun uploadMaterialAsset(name: String, gltfMaterialBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
+            override suspend fun uploadNotecardAsset(name: String, notecardBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
+            override suspend fun uploadScriptAsset(name: String, scriptBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
+        }
+        val capablePanel = SnapshotPanel(
+            captureFrame = { _, cb -> cb(Result.success(snap)) },
+            uploadSession = capableSession,
+            scope = scope,
+        )
+        check("snapshot-panel: upload button stays disabled with status note when capability absent, and reports capable when present",
+            !unavailPanel.canUploadToInventory() &&
+                !unavailPanel.uploadInventoryButton.isEnabled &&
+                unavailPanel.uploadNoteLabel.text.contains("NewFileAgentInventory") &&
+                capablePanel.canUploadToInventory())
     }
 }

@@ -174,6 +174,7 @@ enum class PcWorldAction(
     FOCUS_CHAT("Focus Local Chat", PcActionCategory.INTERFACE),
     TOGGLE_HUD("Hide / Show HUD", PcActionCategory.INTERFACE),
     OPEN_QUICK_MENU("Open Quick Menu", PcActionCategory.INTERFACE),
+    TAKE_SNAPSHOT("Take Snapshot", PcActionCategory.INTERFACE),
 }
 
 /** A keyboard chord: an AWT `VK_*` code + modifier flags (Android KeyChord, VK codes in place of Android codes). */
@@ -366,11 +367,12 @@ data class PcInputConfig(
             PcWorldAction.ORBIT_LEFT to listOf(PcKeyChord(KeyEvent.VK_LEFT, alt = true)),
             PcWorldAction.ORBIT_RIGHT to listOf(PcKeyChord(KeyEvent.VK_RIGHT, alt = true)),
             PcWorldAction.INTERACT_RETICLE to listOf(PcKeyChord(KeyEvent.VK_SPACE)),
-            PcWorldAction.SIT_OR_STAND to listOf(PcKeyChord(KeyEvent.VK_S, shift = true, ctrl = true)),
+            PcWorldAction.SIT_OR_STAND to listOf(PcKeyChord(KeyEvent.VK_S, shift = true, alt = true)),
             PcWorldAction.TOGGLE_VOICE_MUTE to listOf(PcKeyChord(KeyEvent.VK_V, alt = true)),
             PcWorldAction.FOCUS_CHAT to listOf(PcKeyChord(KeyEvent.VK_ENTER)),
             PcWorldAction.TOGGLE_HUD to listOf(PcKeyChord(KeyEvent.VK_H, ctrl = true, alt = true)),
             PcWorldAction.OPEN_QUICK_MENU to listOf(PcKeyChord(KeyEvent.VK_F, ctrl = true)),
+            PcWorldAction.TAKE_SNAPSHOT to listOf(PcKeyChord(KeyEvent.VK_S, shift = true, ctrl = true)),
         )
 
         /**
@@ -407,6 +409,7 @@ data class PcInputConfig(
             PcWorldAction.FOCUS_CHAT to 0,
             PcWorldAction.TOGGLE_HUD to 109, // BUTTON_SELECT
             PcWorldAction.OPEN_QUICK_MENU to 108, // BUTTON_START
+            PcWorldAction.TAKE_SNAPSHOT to 0,
         )
 
         val DEFAULT = PcInputConfig()
@@ -434,6 +437,7 @@ data class PcInputConfig(
             var pad = DEFAULT.gamepadEnabled
             val keys = DEFAULT_SL_KEYS.toMutableMap()
             val pads = DEFAULT_GAMEPAD_BUTTONS.toMutableMap()
+            val explicitKeyActions = HashSet<PcWorldAction>()
 
             for (line in raw.lineSequence()) {
                 val eq = line.indexOf('=')
@@ -450,11 +454,28 @@ data class PcInputConfig(
                     k == "pad" -> pad = v.toBooleanStrictOrNull() ?: pad
                     k.startsWith("k.") -> {
                         val act = resolveWorldAction(k.removePrefix("k.")) ?: continue
+                        explicitKeyActions += act
                         keys[act] = if (v.isEmpty()) emptyList() else v.split(',').mapNotNull { PcKeyChord.parse(it) }
                     }
                     k.startsWith("g.") -> {
                         val act = resolveWorldAction(k.removePrefix("g.")) ?: continue
                         pads[act] = v.toIntOrNull() ?: 0
+                    }
+                }
+            }
+            // Preserve existing custom/legacy keybind files: if an older file explicitly
+            // bound a chord (e.g. legacy k.SIT_OR_STAND=Ctrl+Shift+S) and did not contain
+            // a newer action (e.g. k.TAKE_SNAPSHOT), drop colliding default chords from
+            // the absent action so the user's saved binding stays intact until reset.
+            if (explicitKeyActions.isNotEmpty()) {
+                val claimedByFile = explicitKeyActions.flatMapTo(HashSet()) { keys[it].orEmpty() }
+                for (act in PcWorldAction.entries) {
+                    if (act !in explicitKeyActions) {
+                        val defaults = keys[act].orEmpty()
+                        val filtered = defaults.filterNot { it in claimedByFile }
+                        if (filtered.size != defaults.size) {
+                            keys[act] = filtered
+                        }
                     }
                 }
             }

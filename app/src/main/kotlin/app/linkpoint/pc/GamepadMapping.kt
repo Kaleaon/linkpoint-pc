@@ -435,6 +435,7 @@ object PcControllerMappingLabels {
         PcWorldAction.FOCUS_CHAT -> "Local Chat"
         PcWorldAction.TOGGLE_HUD -> "Hide HUD"
         PcWorldAction.OPEN_QUICK_MENU -> "Quick Menu"
+        PcWorldAction.TAKE_SNAPSHOT -> "Snapshot"
     }
 
     fun leftStickSummary(mode: PcLeftStickMode): String = when (mode) {

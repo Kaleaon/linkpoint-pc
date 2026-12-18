@@ -118,6 +118,15 @@ class SceneRenderer(
      * texture once a frame has landed.
      */
     private val mediaRegistry = MediaTextureRegistry()
+    private val postProcess = PcPostProcessPipeline()
+
+    /** True when the active GL context supports OpenGL 3.0+ post-processing FBOs. */
+    val postProcessSupported: Boolean
+        get() = postProcess.isSupported
+
+    /** True when post-processing fell back to direct backbuffer rendering. */
+    val postProcessFallbackActive: Boolean
+        get() = postProcess.isFallbackActive
     private val mediaGlTex = HashMap<Uuid, Int>()
     private var terrainGpu: GpuMesh? = null
     private var terrainCompTex = 0
@@ -1276,6 +1285,15 @@ class SceneRenderer(
         GL11.glCullFace(GL11.GL_BACK)
         glReady = litProg != 0 && terrainProg != 0
         if (!glReady) onError("3D shaders failed to compile — see the log.")
+        postProcess.onContextCreated(::linkProgram)
+    }
+
+    /**
+     * Release OpenGL post-processing FBO, texture, VBO, and shader resources.
+     * Must only be called on a valid current GL context while `glSurfaceCreated` is true.
+     */
+    fun releasePostProcessResources() {
+        postProcess.releaseGlResources()
     }
 
     private fun collectUniforms(prog: Int, into: MutableMap<String, Int>, names: List<String>) {
@@ -1718,7 +1736,14 @@ class SceneRenderer(
     fun refractionPassRightTargetSize(): Pair<Int, Int> =
         refractionPassRight.targetWidth to refractionPassRight.targetHeight
 
-    fun frame(session: ViewerSession, camera: OrbitCamera, width: Int, height: Int) {
+    fun frame(
+        session: ViewerSession,
+        camera: OrbitCamera,
+        width: Int,
+        height: Int,
+        includeHudOverride: Boolean? = null,
+        forceRender: Boolean = false,
+    ) {
         if (!glReady || width <= 0 || height <= 0) return
         // Render settings (mirror cycle 116): resolve this frame's
         // V-Sync decision + resolution profile from the live fields and
@@ -1742,7 +1767,7 @@ class SceneRenderer(
             PcFilamentRenderPolicy.resolveDynamicResolutionEnabled(dynamicResolutionEnabled, renderDebugFilter),
             drawDistance.toFloat(), maxDrawnObjects, batterySaverEnabled,
         )
-        if (!PcAdaptiveVSyncController.shouldRenderFrame(frameNowNs, lastRenderedFrameNanos, decision)) return
+        if (!forceRender && !PcAdaptiveVSyncController.shouldRenderFrame(frameNowNs, lastRenderedFrameNanos, decision)) return
         lastRenderedFrameNanos = frameNowNs
         // Eviction clock (design §6): one frame per render, so a burst
         // of arrivals does not stall one frame and last-used ages.
@@ -1786,6 +1811,8 @@ class SceneRenderer(
         // yet), so these calls cost size comparisons and no pixels.
         refractionPassLeftResize(width / 2, height)
         refractionPassRightResize(width - width / 2, height)
+        val photoSettings = session.photoSettings.value
+        val usingPostFbo = postProcess.beginSceneIfNeeded(photoSettings, width, height)
         GL11.glClearColor(horizon[0].toFloat(), horizon[1].toFloat(), horizon[2].toFloat(), 1f)
         GL11.glClear(GL11.GL_COLOR_BUFFER_BIT or GL11.GL_DEPTH_BUFFER_BIT)
 
@@ -1936,9 +1963,23 @@ class SceneRenderer(
         )
         GL11.glDepthMask(true)
         GL11.glDisable(GL11.GL_BLEND)
+        if (usingPostFbo) {
+            val sunScreen = PcPostProcessPipeline.projectSunToScreen(eye, sun, view, proj)
+            postProcess.endSceneAndComposite(
+                settings = photoSettings,
+                width = width,
+                height = height,
+                nearClip = 0.1f,
+                farClip = FAR_CLIP,
+                sunScreenX = sunScreen[0],
+                sunScreenY = sunScreen[1],
+                sunVisibility = sunScreen[2],
+                sunColor = sunColor,
+            )
+        }
         // HUD overlay pass (contract §4): after the whole world frame,
         // depth cleared (never colour), orthographic screen space.
-        drawHudOverlay(width, height, sun, sunColor, ambient, horizon)
+        drawHudOverlay(width, height, sun, sunColor, ambient, horizon, includeHudOverride)
 
         val regionName = session.region.value?.name ?: "…"
         lastStats = "Region $regionName — ${items.size} objects in view set" +
@@ -2215,8 +2256,9 @@ class SceneRenderer(
     private fun drawHudOverlay(
         width: Int, height: Int,
         sun: FloatArray, sunColor: DoubleArray, ambient: DoubleArray, horizon: DoubleArray,
+        includeHudOverride: Boolean? = null,
     ) {
-        if (!showHudAttachments) return
+        if (!(includeHudOverride ?: showHudAttachments)) return
         val rootId = hudDisplay.selectedRootLocalId ?: return
         val memberObjs = Hud.linksetMembers(hudItems.map { it.obj }, rootId)
         if (memberObjs.isEmpty()) return
