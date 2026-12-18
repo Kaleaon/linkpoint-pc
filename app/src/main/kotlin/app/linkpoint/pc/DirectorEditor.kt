@@ -64,9 +64,10 @@ import kotlin.math.abs
  * rows are present but disabled with their honest line
  * (`NEEDS THE 3D VIEW (M3)`): in-world path drawing, format bars +
  * rule-of-thirds overlay, isolation + green screen, the free camera,
- * and RECORD. The RLVa gate is allow-all until U-42
- * (`rlva_camera_gate` false) — the window never claims protection it
- * does not have (spec §6.4).
+ * and RECORD. The RLVa camera gate is live via [PcRlvaEngine] —
+ * active `camdistmin` / `camdistmax` bounds clamp camera distance on
+ * scrub, playback, and drive, and zero-distance locks refuse Director
+ * playback/scrub/lock actions.
  *
  * The dialog drives the session surface directly
  * (`setDirectorTrack` / `captureDirectorKeyframe` /
@@ -88,7 +89,17 @@ class DirectorEditorDialog(
     private val gridKey: String,
     private val username: String,
     private val onCameraApplied: (CameraState) -> Unit,
+    private val rlvaEngine: PcRlvaEngine = PcRlvaEngine(),
 ) : JDialog(owner, "DIRECTOR", false) {
+
+    private fun applyCameraClamped(state: CameraState) {
+        onCameraApplied(rlvaEngine.clampCameraState(state))
+    }
+
+    private fun checkRlvaCameraGate(action: String): String? {
+        val decision = rlvaEngine.directorCameraGate().check(action)
+        return (decision as? app.linkpoint.core.macro.EnforcementDecision.Deny)?.reason
+    }
 
     /** The working document — published to the session on every edit (the session is the live document; the file is the saved copy). */
     private var doc: DirectorTrack = DirectorTrack(name = "")
@@ -601,10 +612,14 @@ class DirectorEditorDialog(
     }
 
     private fun scrubTo(timeSeconds: Double) {
+        checkRlvaCameraGate("director-scrub")?.let { reason ->
+            statusLabel.text = "Scrub refused ($reason)."
+            return
+        }
         lastScrubTimeSeconds = timeSeconds.coerceIn(0.0, doc.totalDuration().coerceAtLeast(0.0))
         val ok = runCatching { session.scrubDirectorTo(timeSeconds) }.getOrDefault(false)
         if (ok) {
-            runCatching { session.cameraState.value }.onSuccess { onCameraApplied(it) }
+            runCatching { session.cameraState.value }.onSuccess { applyCameraClamped(it) }
             syncLiveViewFromSession()
         } else {
             statusLabel.text = "Scrub refused (RLVa gate or no track)."
@@ -710,6 +725,11 @@ class DirectorEditorDialog(
 
     /** The lock from the camera's focus, M2 shape: the self avatar at the chosen joint (Alt+click picking needs the M3 view). */
     private fun lockSelf() {
+        checkRlvaCameraGate("director-lock")?.let { reason ->
+            lockLabel.text = "LOCK REFUSED (RLVa gate)"
+            statusLabel.text = "Lock refused ($reason)."
+            return
+        }
         val joint = DirectorJoint.entries.getOrNull(jointCombo.selectedIndex) ?: return
         // agentId is private on the session; selfId is the public
         // accessor (null before login — the window only opens on a live
@@ -722,6 +742,11 @@ class DirectorEditorDialog(
     }
 
     private fun lockUuid() {
+        checkRlvaCameraGate("director-lock")?.let { reason ->
+            lockLabel.text = "LOCK REFUSED (RLVa gate)"
+            statusLabel.text = "Lock refused ($reason)."
+            return
+        }
         val id = runCatching { Uuid.fromString(lockUuidField.text.trim()) }.getOrNull()
         if (id == null) {
             statusLabel.text = "That is not a valid avatar/object UUID."
@@ -748,6 +773,10 @@ class DirectorEditorDialog(
     // ---- Playback (spec §9) --------------------------------------------------
 
     private fun play() {
+        checkRlvaCameraGate("director-play")?.let { reason ->
+            statusLabel.text = "Playback refused ($reason)."
+            return
+        }
         if (doc.name.isBlank()) {
             statusLabel.text = "NAME THE TRACK FIRST — PLAY stays blocked until the track has a name."
             return
@@ -770,7 +799,7 @@ class DirectorEditorDialog(
 
     private fun stopPlayback() {
         runCatching { session.stopDirectorPlayback() }
-        runCatching { session.cameraState.value }.onSuccess { onCameraApplied(it) }
+        runCatching { session.cameraState.value }.onSuccess { applyCameraClamped(it) }
         syncLiveViewFromSession()
         statusLabel.text = "Playback stopped — camera returned to the pre-play view."
     }
@@ -802,7 +831,7 @@ class DirectorEditorDialog(
         if (!isVisible) return
         val state = runCatching { session.directorState.value }.getOrNull() ?: return
         if (state == DirectorPlaybackState.IDLE) return
-        runCatching { session.cameraState.value }.onSuccess { onCameraApplied(it) }
+        runCatching { session.cameraState.value }.onSuccess { applyCameraClamped(it) }
     }
 
     // ---- Refresh / close ------------------------------------------------------
@@ -1024,9 +1053,10 @@ fun openDirectorEditor(
     session: ViewerSession,
     gridKey: String,
     username: String,
+    rlvaEngine: PcRlvaEngine = PcRlvaEngine(),
     onCameraApplied: (CameraState) -> Unit,
 ) {
     SwingUtilities.invokeLater {
-        DirectorEditorDialog(owner, session, gridKey, username, onCameraApplied).apply { isVisible = true }
+        DirectorEditorDialog(owner, session, gridKey, username, onCameraApplied, rlvaEngine).apply { isVisible = true }
     }
 }

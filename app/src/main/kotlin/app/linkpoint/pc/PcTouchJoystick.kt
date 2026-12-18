@@ -424,10 +424,11 @@ class PcJoystickMovementSink(
     /**
      * Feed the latest resolved state for this frame. [bodyYaw] seeds
      * the heading accumulator on engage (the session's current
-     * bodyYaw — the joystick turns FROM where the avatar faces, it
-     * never snaps it to zero). [onOrbitCamera] receives the yaw delta
-     * to apply to the view camera; [onDispatch] receives each
-     * `setMovement` call to make.
+     * bodyYaw — movement turns FROM where the avatar faces, it
+     * never snaps it to zero). [up] (-1/0/+1) and [fly] come from
+     * keyboard input alongside optional joystick state. [onOrbitCamera]
+     * receives the yaw delta to apply to the view camera; [onDispatch]
+     * receives each `setMovement` call to make.
      */
     fun tick(
         state: PcTouchJoystickState,
@@ -462,6 +463,7 @@ class PcJoystickMovementSink(
             engaged = true
             yaw = bodyYaw
             lastState = null
+            lastUp = 0
             lastDispatchMs = 0L
             lastYaw = bodyYaw
         }
