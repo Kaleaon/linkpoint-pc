@@ -69,6 +69,37 @@ internal fun sleepUnlessStopped(ms: Long): Boolean =
     }
 
 /**
+ * Compute how many milliseconds the render thread should sleep at the end of a
+ * frame to meet its pacing deadline.
+ *
+ * - When [batterySaverEnabled] is true, target [PcRenderOptimization.BATTERY_SAVER_FRAME_INTERVAL_NS]
+ *   (30 FPS) minus [PcRenderOptimization.BATTERY_SAVER_FRAME_TOLERANCE_NS].
+ * - When [vsyncEnabled] is true and battery saver is off, return `0L` so hardware
+ *   VSync (`swapInterval = 1`) paces the loop at the display refresh rate without
+ *   an artificial post-swap sleep that halves 60 Hz frame rates to 30 FPS.
+ * - When [vsyncEnabled] is false, sleep only for the remaining frame budget
+ *   toward [targetFps].
+ */
+internal fun computeFramePaceSleepMs(
+    elapsedNs: Long,
+    vsyncEnabled: Boolean,
+    batterySaverEnabled: Boolean,
+    targetFps: Float = 60f,
+): Long {
+    if (batterySaverEnabled) {
+        val remainingNs = PcRenderOptimization.BATTERY_SAVER_FRAME_INTERVAL_NS -
+            PcRenderOptimization.BATTERY_SAVER_FRAME_TOLERANCE_NS -
+            elapsedNs.coerceAtLeast(0L)
+        return if (remainingNs > 0L) (remainingNs / 1_000_000L).coerceAtLeast(1L) else 0L
+    }
+    if (vsyncEnabled) return 0L
+    val fps = targetFps.coerceIn(1f, 240f)
+    val budgetNs = (1_000_000_000.0 / fps.toDouble()).toLong()
+    val remainingNs = budgetNs - elapsedNs.coerceAtLeast(0L)
+    return if (remainingNs >= 1_000_000L) remainingNs / 1_000_000L else 0L
+}
+
+/**
  * Whether the GL canvas's native drawing surface may be freed at all.
  * Pure decision, covered by --selftest.
  *
@@ -500,7 +531,9 @@ class View3DPanel(
     @Volatile
     private var glSurfaceCreated = false
 
-    private val canvas: AWTGLCanvas = object : AWTGLCanvas(GLData().apply { swapInterval = 1 }) {
+    private val swapInterval = 1
+
+    private val canvas: AWTGLCanvas = object : AWTGLCanvas(GLData().apply { swapInterval = this@View3DPanel.swapInterval }) {
         private val disposeOnce = OnceOnly()
 
         override fun initGL() {
@@ -606,14 +639,17 @@ class View3DPanel(
         // second north row, hidden until the Cam toggle expands it.
         zoomOutButton.addActionListener {
             camera.distance = camera.clampDistanceValue(PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = false))
+            syncRlvaState()
         }
         zoomInButton.addActionListener {
             camera.distance = camera.clampDistanceValue(PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = true))
+            syncRlvaState()
         }
         cameraModeButton.addActionListener { cycleCameraMode() }
         cameraPresetApplyButton.addActionListener {
             val idx = cameraPresetCombo.selectedIndex.coerceIn(0, PcCameraSnapPreset.entries.lastIndex)
             applyCameraSnapPreset(PcCameraSnapPreset.entries[idx])
+            syncRlvaState()
         }
         hudScaleDownButton.addActionListener { stepHudScale(up = false) }
         hudScaleUpButton.addActionListener { stepHudScale(up = true) }
@@ -653,7 +689,10 @@ class View3DPanel(
         add(southStrip, BorderLayout.SOUTH)
 
         followButton.addActionListener { centreOnAvatar() }
-        resetButton.addActionListener { resetCameraRig() }
+        resetButton.addActionListener {
+            resetCameraRig()
+            syncRlvaState()
+        }
         worldInput.onAction = { action -> handleWorldAction(action) }
         installInput()
     }
@@ -1438,6 +1477,7 @@ class View3DPanel(
         }
         camera.lookFrom(state.position, state.focus)
         renderer.fovRadians = state.fovRadians
+        syncRlvaState()
     }
 
     private fun installInput() {
@@ -1527,19 +1567,17 @@ class View3DPanel(
             }
         })
         canvas.addMouseWheelListener { e: MouseWheelEvent ->
+            rlvaGates?.let { gates ->
+                camera.applyDistanceLimits(gates.minCameraDistanceMeters(), gates.maxCameraDistanceMeters())
+            }
             camera.zoomBy(if (e.wheelRotation > 0) 1.12f else 1f / 1.12f)
+            syncRlvaState()
         }
         canvas.addKeyListener(object : KeyAdapter() {
             override fun keyPressed(e: KeyEvent) {
-                // AWT delivers a keyPressed per auto-repeat with no
-                // repeat flag — a code already in the pressed set is
-                // a repeat (cycle 346, W2). The controller needs the
-                // flag so a held key's repeats never re-emit a tap
-                // pulse; the pressed set itself stays the camera's
-                // live path (applyKeys) and is untouched.
                 val repeat = e.keyCode in pressedKeys
                 pressedKeys += e.keyCode
-                worldInput.dispatchKeyDirect(
+                val consumed = worldInput.dispatchKeyDirect(
                     e.keyCode,
                     down = true,
                     shift = e.isShiftDown,
@@ -1547,17 +1585,19 @@ class View3DPanel(
                     alt = e.isAltDown,
                     repeat = repeat,
                 )
+                if (consumed) e.consume()
             }
 
             override fun keyReleased(e: KeyEvent) {
                 pressedKeys -= e.keyCode
-                worldInput.dispatchKeyDirect(
+                val consumed = worldInput.dispatchKeyDirect(
                     e.keyCode,
                     down = false,
                     shift = e.isShiftDown,
                     ctrl = e.isControlDown,
                     alt = e.isAltDown,
                 )
+                if (consumed) e.consume()
             }
         })
         canvas.addFocusListener(object : FocusAdapter() {
@@ -1571,6 +1611,7 @@ class View3DPanel(
                 worldInput.viewportFocused = false
                 pressedKeys.clear()
                 locomotionCoordinator.cancelAll()
+                joystickSink.release(locomotionCoordinator.isFlying) { dispatch -> dispatchMovement(dispatch) }
             }
         })
     }
@@ -1590,6 +1631,7 @@ class View3DPanel(
                 val dt = ((now - last).coerceAtMost(100)) / 1000f
                 last = now
                 if (canvas.isDisplayable && canvas.isShowing) {
+                    val frameStartNs = System.nanoTime()
                     if (!centredOnAvatar) centreOnAvatar()
                     applyUnifiedInput(dt)
                     rlvaGates?.let { gates ->
@@ -1658,7 +1700,17 @@ class View3DPanel(
                         }
                         onAoEvaluate?.invoke(lastAoLocomotion)
                     }
-                    if (!sleepUnlessStopped(10)) break
+                    val paceSleepMs = computeFramePaceSleepMs(
+                        elapsedNs = System.nanoTime() - frameStartNs,
+                        vsyncEnabled = swapInterval > 0,
+                        batterySaverEnabled = renderer.batterySaverEnabled,
+                        targetFps = renderer.lastVSyncDecision?.targetFps ?: 60f,
+                    )
+                    if (paceSleepMs > 0L) {
+                        if (!sleepUnlessStopped(paceSleepMs)) break
+                    } else if (Thread.interrupted()) {
+                        break
+                    }
                 } else {
                     if (!sleepUnlessStopped(120)) break
                 }
