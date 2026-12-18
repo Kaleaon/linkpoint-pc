@@ -10,15 +10,22 @@ import java.awt.FlowLayout
 import java.awt.Graphics
 import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
+import java.awt.event.ActionEvent
+import java.awt.event.FocusAdapter
+import java.awt.event.FocusEvent
+import java.awt.event.InputEvent
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.awt.event.MouseWheelEvent
 import java.awt.image.BufferedImage
+import javax.swing.AbstractAction
 import javax.swing.JButton
 import javax.swing.JDialog
 import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.JToggleButton
+import javax.swing.KeyStroke
 import javax.swing.Timer
 import javax.swing.WindowConstants
 
@@ -48,16 +55,16 @@ class PcTexturePreviewDialog(
     private val zoom = PcTextureZoom()
     private val canvas = TexturePreviewCanvas()
     private val canvasLiveRegion = PcLiveRegion(canvas, preserveName = true)
-    private val statusLabel = JLabel("Decoding J2K texture…")
+    private val statusLabel = JLabel(PcStrings.desktop("Decoding J2K texture…"))
     private val infoLabel = JLabel(" ")
     private val uuidLabel = JLabel(item.assetId?.toString() ?: "No asset UUID.")
-    private val copyButton = JButton("Copy UUID")
-    private val retryButton = JButton("Retry").apply { isVisible = false }
-    private val closeButton = JButton("Close")
+    private val copyButton = JButton(PcStrings.shell("social_profile_extras_copy_uuid"))
+    private val retryButton = JButton(PcStrings.base("common.retry")).apply { isVisible = false }
+    private val closeButton = JButton(PcStrings.base("common.close"))
     private val zoom1Button = JButton("1x")
     private val zoom2Button = JButton("2x")
     private val zoom4Button = JButton("4x")
-    private val alphaButton = JToggleButton("Alpha", true)
+    private val alphaButton = JToggleButton(PcStrings.desktop("Alpha"), true)
 
     private var pollTimer: Timer? = null
     private var waitedMs = 0
@@ -156,6 +163,13 @@ class PcTexturePreviewDialog(
 
         var dragX = 0
         var dragY = 0
+        canvas.isFocusable = true
+        canvas.accessibleContext.accessibleName = "Texture preview canvas"
+        canvas.toolTipText = "Drag or use arrow keys to pan; mouse wheel or +/- to zoom"
+        canvas.addFocusListener(object : FocusAdapter() {
+            override fun focusGained(e: FocusEvent) = canvas.repaint()
+            override fun focusLost(e: FocusEvent) = canvas.repaint()
+        })
         canvas.addMouseListener(object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
                 canvas.requestFocusInWindow()
@@ -178,6 +192,35 @@ class PcTexturePreviewDialog(
             zoom.applyGesture(factor, 0f, 0f)
             canvas.repaint()
         }
+        val panStep = 24f
+        canvas.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_LEFT, 0), "tex-pan-left")
+        canvas.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_RIGHT, 0), "tex-pan-right")
+        canvas.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_UP, 0), "tex-pan-up")
+        canvas.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_DOWN, 0), "tex-pan-down")
+        canvas.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_PLUS, 0), "tex-zoom-in")
+        canvas.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_ADD, 0), "tex-zoom-in")
+        canvas.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_EQUALS, 0), "tex-zoom-in")
+        canvas.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_EQUALS, InputEvent.SHIFT_DOWN_MASK), "tex-zoom-in")
+        canvas.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_MINUS, 0), "tex-zoom-out")
+        canvas.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_SUBTRACT, 0), "tex-zoom-out")
+        canvas.actionMap.put("tex-pan-left", object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent) { zoom.applyGesture(1f, panStep, 0f); canvas.repaint() }
+        })
+        canvas.actionMap.put("tex-pan-right", object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent) { zoom.applyGesture(1f, -panStep, 0f); canvas.repaint() }
+        })
+        canvas.actionMap.put("tex-pan-up", object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent) { zoom.applyGesture(1f, 0f, panStep); canvas.repaint() }
+        })
+        canvas.actionMap.put("tex-pan-down", object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent) { zoom.applyGesture(1f, 0f, -panStep); canvas.repaint() }
+        })
+        canvas.actionMap.put("tex-zoom-in", object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent) { zoom.applyGesture(1.15f, 0f, 0f); canvas.repaint() }
+        })
+        canvas.actionMap.put("tex-zoom-out", object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent) { zoom.applyGesture(1f / 1.15f, 0f, 0f); canvas.repaint() }
+        })
 
         pack()
         setLocationRelativeTo(owner)
