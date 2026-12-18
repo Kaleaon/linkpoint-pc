@@ -231,6 +231,24 @@ object TeleportPanel {
     fun slurlDestinationLabel(dest: PcSlurlDestination): String = dest.toDisplayLabel()
 
     /**
+     * Wave 2 world-map search & safe slash teleport bridge delegating to
+     * [PcWorldMapPolicy], matching `MapSearchTeleportPolicy.h`.
+     */
+    fun safeSlashTeleportAction(
+        connected: Boolean,
+        hasScope: Boolean,
+        currentRegion: String?,
+        destination: String,
+    ): PcSlashTeleportAction =
+        PcWorldMapPolicy.slashTeleportAction(connected, hasScope, currentRegion, destination)
+
+    fun safeSlashTeleportFailure(regionName: String, reason: String?): String =
+        PcWorldMapPolicy.slashTeleportFailureLine(regionName, reason)
+
+    fun safeSlashTeleportCouldNotStart(regionName: String): String =
+        PcWorldMapPolicy.slashTeleportCouldNotStartLine(regionName)
+
+    /**
      * Elapsed time from `startedAt` to `now` (in flight) or to
      * `completedAt` (COMPLETED). "12s" under a minute, "1m 05s"
      * above. A clock that runs backwards clamps to zero — never a

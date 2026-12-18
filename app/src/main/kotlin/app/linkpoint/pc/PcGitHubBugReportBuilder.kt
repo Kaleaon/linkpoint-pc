@@ -192,7 +192,11 @@ object PcGitHubBugReportBuilder {
             themeLabel = themeLabel,
         )
 
-        val fullBody = renderIssueBody(
+        fun issueBody(
+            stackSlice: String,
+            stackTruncated: Boolean,
+            includeLogTail: Boolean,
+        ): String = renderIssueBody(
             report = report,
             title = cleanTitle,
             detail = cleanDetail,
@@ -200,6 +204,12 @@ object PcGitHubBugReportBuilder {
             logTail = cleanTail,
             context = cleanContext,
             themeLabel = themeLabel,
+            stackSlice = stackSlice,
+            stackTruncated = stackTruncated,
+            includeLogTail = includeLogTail,
+        )
+
+        val fullBody = issueBody(
             stackSlice = cleanDetail,
             stackTruncated = false,
             includeLogTail = true,
@@ -210,14 +220,7 @@ object PcGitHubBugReportBuilder {
         }
 
         // First drop the log tail to preserve as much of the stack as possible.
-        val noTailFullStack = renderIssueBody(
-            report = report,
-            title = cleanTitle,
-            detail = cleanDetail,
-            notes = cleanNotes,
-            logTail = cleanTail,
-            context = cleanContext,
-            themeLabel = themeLabel,
+        val noTailFullStack = issueBody(
             stackSlice = cleanDetail,
             stackTruncated = false,
             includeLogTail = false,
@@ -232,14 +235,7 @@ object PcGitHubBugReportBuilder {
 
         // Binary-search the detail slice so the final percent-encoded URL fits strictly within safeBudget.
         if (cleanDetail.isNotBlank()) {
-            val emptyStackBody = renderIssueBody(
-                report = report,
-                title = cleanTitle,
-                detail = cleanDetail,
-                notes = cleanNotes,
-                logTail = cleanTail,
-                context = cleanContext,
-                themeLabel = themeLabel,
+            val emptyStackBody = issueBody(
                 stackSlice = "",
                 stackTruncated = true,
                 includeLogTail = false,
@@ -251,14 +247,7 @@ object PcGitHubBugReportBuilder {
                 while (low <= high) {
                     val mid = (low + high) ushr 1
                     val candidateSlice = safeSlice(cleanDetail, mid)
-                    val candidateBody = renderIssueBody(
-                        report = report,
-                        title = cleanTitle,
-                        detail = cleanDetail,
-                        notes = cleanNotes,
-                        logTail = cleanTail,
-                        context = cleanContext,
-                        themeLabel = themeLabel,
+                    val candidateBody = issueBody(
                         stackSlice = candidateSlice,
                         stackTruncated = true,
                         includeLogTail = false,
@@ -278,14 +267,7 @@ object PcGitHubBugReportBuilder {
                 } else {
                     rawSlice
                 }
-                val truncatedBody = renderIssueBody(
-                    report = report,
-                    title = cleanTitle,
-                    detail = cleanDetail,
-                    notes = cleanNotes,
-                    logTail = cleanTail,
-                    context = cleanContext,
-                    themeLabel = themeLabel,
+                val truncatedBody = issueBody(
                     stackSlice = alignedSlice,
                     stackTruncated = true,
                     includeLogTail = false,
@@ -298,14 +280,7 @@ object PcGitHubBugReportBuilder {
         }
 
         // Fallback when metadata/message alone exceeds a very tight budget: binary-search the body prefix directly.
-        val baseBody = renderIssueBody(
-            report = report,
-            title = cleanTitle,
-            detail = cleanDetail,
-            notes = cleanNotes,
-            logTail = cleanTail,
-            context = cleanContext,
-            themeLabel = themeLabel,
+        val baseBody = issueBody(
             stackSlice = "",
             stackTruncated = false,
             includeLogTail = false,
@@ -357,9 +332,8 @@ object PcGitHubBugReportBuilder {
         return "$os · Java ${System.getProperty("java.version")}"
     }
 
-    private fun renderIssueBody(
+    private fun StringBuilder.appendSharedSections(
         report: BugReport,
-        title: String,
         detail: String,
         notes: String,
         logTail: List<String>,
@@ -368,11 +342,7 @@ object PcGitHubBugReportBuilder {
         stackSlice: String,
         stackTruncated: Boolean,
         includeLogTail: Boolean,
-    ): String = buildString {
-        appendLine("## Crash / Bug Summary")
-        appendLine("- **Severity:** ${severityLabel(report.kind)}")
-        appendLine("- **Fingerprint:** `${fingerprint(report.kind, title, detail)}`")
-        appendLine("- **Timestamp:** ${Instant.ofEpochMilli(report.epochMs)}")
+    ) {
         appendLine()
         appendLine("## Environment")
         appendLine("- **App Version:** ${report.appVersion.ifBlank { "—" }} (Filament ${FilamentVersion.FILAMENT_VERSION})")
@@ -405,6 +375,35 @@ object PcGitHubBugReportBuilder {
                 appendLine("- $line")
             }
         }
+    }
+
+    private fun renderIssueBody(
+        report: BugReport,
+        title: String,
+        detail: String,
+        notes: String,
+        logTail: List<String>,
+        context: Map<String, String>,
+        themeLabel: String,
+        stackSlice: String,
+        stackTruncated: Boolean,
+        includeLogTail: Boolean,
+    ): String = buildString {
+        appendLine("## Crash / Bug Summary")
+        appendLine("- **Severity:** ${severityLabel(report.kind)}")
+        appendLine("- **Fingerprint:** `${fingerprint(report.kind, title, detail)}`")
+        appendLine("- **Timestamp:** ${Instant.ofEpochMilli(report.epochMs)}")
+        appendSharedSections(
+            report = report,
+            detail = detail,
+            notes = notes,
+            logTail = logTail,
+            context = context,
+            themeLabel = themeLabel,
+            stackSlice = stackSlice,
+            stackTruncated = stackTruncated,
+            includeLogTail = includeLogTail,
+        )
         appendLine()
         append("_Sanitized automatically by Linkpoint — passwords, auth tokens, session IDs, and capability URLs redacted._")
     }
@@ -424,33 +423,17 @@ object PcGitHubBugReportBuilder {
         appendLine("- **Severity:** ${severityLabel(report.kind)}")
         appendLine("- **Timestamp:** ${Instant.ofEpochMilli(report.epochMs)}")
         appendLine("- **Title:** $title")
-        appendLine()
-        appendLine("## Environment")
-        appendLine("- **App Version:** ${report.appVersion.ifBlank { "—" }} (Filament ${FilamentVersion.FILAMENT_VERSION})")
-        appendLine("- **Device:** ${deviceLine()}")
-        appendLine("- **Session:** ${sessionLine(context, themeLabel)}")
-        if (notes.isNotBlank()) {
-            appendLine()
-            appendLine("## User Notes")
-            appendLine(notes)
-        }
-        appendLine()
-        appendLine("## Error Message")
-        appendLine(detail.take(600).ifBlank { "—" })
-        if (detail.isNotBlank()) {
-            appendLine()
-            appendLine("## Stack Trace")
-            appendLine("```text")
-            appendLine(detail.trimEnd())
-            appendLine("```")
-        }
-        if (logTail.isNotEmpty()) {
-            appendLine()
-            appendLine("## Recent Log Tail")
-            for (line in logTail.takeLast(10)) {
-                appendLine("- $line")
-            }
-        }
+        appendSharedSections(
+            report = report,
+            detail = detail,
+            notes = notes,
+            logTail = logTail,
+            context = context,
+            themeLabel = themeLabel,
+            stackSlice = detail,
+            stackTruncated = false,
+            includeLogTail = true,
+        )
         appendLine()
         append("_Sanitized automatically by Linkpoint PC — passwords, auth tokens, session IDs, and capability URLs redacted from the GitHub payload._")
     }
