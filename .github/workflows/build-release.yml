@@ -27,7 +27,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   LINKPOINT_BASE_SHA: f9daa79233e24170bab1e42f5ded162a552152f5
@@ -35,6 +35,8 @@ env:
 jobs:
   build:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Resolve version
         id: ver
@@ -54,6 +56,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: linkpoint-pc
+          persist-credentials: false
 
       - name: Check out linkpoint-base (the shared core the app compiles against)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -61,6 +64,7 @@ jobs:
           repository: Kaleaon/linkpoint-base
           ref: ${{ env.LINKPOINT_BASE_SHA }}
           path: linkpoint-base
+          persist-credentials: false
 
       - name: Check the release version against the app version constant
         shell: pwsh
@@ -180,39 +184,98 @@ jobs:
           python linkpoint-pc\tools\audit-release-zip.py "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
           if ($LASTEXITCODE -ne 0) { throw "Release zip payload audit failed ($LASTEXITCODE)" }
 
+      - name: Upload release assets artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-assets-${{ steps.ver.outputs.version }}
+          path: |
+            linkpoint-pc/dist/linkpoint-pc-app-${{ steps.ver.outputs.version }}.zip
+            linkpoint-pc/dist/LinkpointPC-*.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release assets artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-assets-${{ needs.build.outputs.version }}
+          path: release-assets
+
+      - name: Verify release zip exists
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          zip="release-assets/linkpoint-pc-app-${RELEASE_VERSION}.zip"
+          if [ ! -f "$zip" ]; then
+            echo "ERROR: expected release zip not found: $zip" >&2
+            ls -la release-assets >&2 || true
+            exit 1
+          fi
+          echo "Verified release zip: $zip"
+
       - name: Publish the GitHub Release
-        shell: pwsh
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
           GITHUB_REPO: ${{ github.repository }}
         run: |
-          $v = $env:RELEASE_VERSION
-          $zip = "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
-          $assets = @($zip)
-          $installer = Get-ChildItem "linkpoint-pc\dist" -Filter "LinkpointPC-*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($installer) { $assets += $installer.FullName }
-          gh release create "v$v" $assets --repo $env:GITHUB_REPO --title "Linkpoint PC $v" --notes "Built on GitHub Actions (windows-latest). First install: download the LinkpointPC installer .exe and run it (per-user install, no admin needed). Manual path: download the zip, unzip, run LinkpointPC.exe. Installed copies can also use Check for Updates." --target main
+          set -euo pipefail
+          v="${RELEASE_VERSION}"
+          zip="release-assets/linkpoint-pc-app-${v}.zip"
+          assets=("$zip")
+          shopt -s nullglob
+          installers=(release-assets/LinkpointPC-*.exe)
+          shopt -u nullglob
+          if [ "${#installers[@]}" -gt 0 ]; then
+            assets+=("${installers[0]}")
+          fi
+          gh release create "v${v}" "${assets[@]}" \
+            --repo "${GITHUB_REPO}" \
+            --title "Linkpoint PC ${v}" \
+            --notes "Built on GitHub Actions (windows-latest). First install: download the LinkpointPC installer .exe and run it (per-user install, no admin needed). Manual path: download the zip, unzip, run LinkpointPC.exe. Installed copies can also use Check for Updates." \
+            --target main
+
+      - name: Check out linkpoint-pc (main)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          path: linkpoint-pc
 
       - name: Point update.json at the new release
-        shell: pwsh
+        shell: bash
         env:
-          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
           GITHUB_REPO: ${{ github.repository }}
         run: |
-          $v = $env:RELEASE_VERSION
-          $repo = $env:GITHUB_REPO
-          $zip = "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
-          $sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          $manifest = [ordered]@{
-            version     = $v
-            downloadUrl = "https://github.com/$repo/releases/download/v$v/linkpoint-pc-app-$v.zip"
-            sha256      = $sha
-          } | ConvertTo-Json
-          Set-Content -Path linkpoint-pc\update.json -Value $manifest -Encoding Ascii
+          set -euo pipefail
+          v="${RELEASE_VERSION}"
+          repo="${GITHUB_REPO}"
+          zip="release-assets/linkpoint-pc-app-${v}.zip"
+          sha="$(sha256sum "$zip" | awk '{print tolower($1)}')"
+          python3 - "$v" "$repo" "$sha" "linkpoint-pc/update.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          version, repo, sha, out_path = sys.argv[1:5]
+          manifest = {
+              "version": version,
+              "downloadUrl": f"https://github.com/{repo}/releases/download/v{version}/linkpoint-pc-app-{version}.zip",
+              "sha256": sha,
+          }
+          Path(out_path).write_text(json.dumps(manifest, indent=2) + "\n", encoding="ascii")
+          PY
           cd linkpoint-pc
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add update.json
-          git commit -m "update.json: serve $v"
+          git commit -m "update.json: serve ${v}"
           git push origin HEAD:main
