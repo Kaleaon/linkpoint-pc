@@ -191,6 +191,37 @@ class OrbitCamera {
     var yaw: Float = 0f
     var pitch: Float = 0.45f
     var distance: Float = 35f
+    var minDistanceLimit: Float?
+        get() = rlvaMinDistance
+        set(value) { rlvaMinDistance = value }
+
+    var maxDistanceLimit: Float?
+        get() = rlvaMaxDistance
+        set(value) { rlvaMaxDistance = value }
+
+    fun effectiveMaxDistance(
+        defaultMax: Float = if (disableCameraConstraints) UNLOCKED_MAX_DISTANCE else DEFAULT_MAX_DISTANCE,
+    ): Float =
+        rlvaMaxDistance?.coerceIn(0f, defaultMax) ?: defaultMax
+
+    fun effectiveMinDistance(
+        defaultMin: Float = if (disableCameraConstraints) UNLOCKED_MIN_DISTANCE else DEFAULT_MIN_DISTANCE,
+        defaultMax: Float = if (disableCameraConstraints) UNLOCKED_MAX_DISTANCE else DEFAULT_MAX_DISTANCE,
+    ): Float {
+        val hi = effectiveMaxDistance(defaultMax)
+        val lo = rlvaMinDistance?.coerceIn(0f, defaultMax) ?: defaultMin
+        return min(lo, hi)
+    }
+
+    fun clampDistance() {
+        distance = effectiveDistance(distance)
+    }
+
+    fun applyDistanceLimits(minMeters: Float?, maxMeters: Float?) {
+        rlvaMinDistance = minMeters
+        rlvaMaxDistance = maxMeters
+        clampDistance()
+    }
 
     /**
      * True while in first-person Mouselook mode: [eye] sits directly at
@@ -200,14 +231,81 @@ class OrbitCamera {
      */
     var mouselook: Boolean = false
 
+    /**
+     * When true, expands orbit distance, pitch, and target limits and bypasses
+     * simulator [constraintPlane]. Active RLVa distance limits ([rlvaMinDistance] /
+     * [rlvaMaxDistance]) are ALWAYS enforced regardless of this flag.
+     */
+    var disableCameraConstraints: Boolean = false
+
+    /** Optional active RLVa `@camdistmin` / `@camdistmax` bounds (always enforced). */
+    var rlvaMinDistance: Float? = null
+    var rlvaMaxDistance: Float? = null
+
+    /**
+     * Optional simulator camera collide plane `(nx, ny, nz, d)` where valid eye
+     * positions satisfy `nx*x + ny*y + nz*z + d >= 0`. Enforced unless
+     * [disableCameraConstraints] is true.
+     */
+    var constraintPlane: FloatArray? = null
+
+    fun effectiveDistance(requested: Float): Float {
+        val base = if (disableCameraConstraints) {
+            requested.coerceIn(UNLOCKED_MIN_DISTANCE, UNLOCKED_MAX_DISTANCE)
+        } else {
+            requested.coerceIn(DEFAULT_MIN_DISTANCE, DEFAULT_MAX_DISTANCE)
+        }
+        val minLim = rlvaMinDistance
+        val maxLim = rlvaMaxDistance
+        if (minLim == null && maxLim == null) return base
+        val hi = maxLim?.coerceAtLeast(0f) ?: Float.POSITIVE_INFINITY
+        val lo = (minLim?.coerceAtLeast(0f) ?: 0f).coerceAtMost(hi)
+        return base.coerceIn(lo, hi)
+    }
+
+    fun effectivePitch(requested: Float): Float = when {
+        mouselook -> pcCameraClampPitch(PcCameraMode.MOUSELOOK, requested)
+        disableCameraConstraints -> requested.coerceIn(UNLOCKED_MIN_PITCH, UNLOCKED_MAX_PITCH)
+        else -> requested.coerceIn(DEFAULT_MIN_PITCH, DEFAULT_MAX_PITCH)
+    }
+
+    fun clampTarget(v: Vec3): Vec3 = if (disableCameraConstraints) {
+        Vec3(
+            v.x.coerceIn(UNLOCKED_MIN_XY, UNLOCKED_MAX_XY),
+            v.y.coerceIn(UNLOCKED_MIN_XY, UNLOCKED_MAX_XY),
+            v.z.coerceIn(UNLOCKED_MIN_Z, UNLOCKED_MAX_Z),
+        )
+    } else {
+        Vec3(
+            v.x.coerceIn(DEFAULT_MIN_XY, DEFAULT_MAX_XY),
+            v.y.coerceIn(DEFAULT_MIN_XY, DEFAULT_MAX_XY),
+            v.z.coerceIn(DEFAULT_MIN_Z, DEFAULT_MAX_Z),
+        )
+    }
+
+    fun applyConstraintPlane(eyePos: Vec3): Vec3 {
+        if (disableCameraConstraints) return eyePos
+        val p = constraintPlane ?: return eyePos
+        if (p.size < 4) return eyePos
+        val nx = p[0]; val ny = p[1]; val nz = p[2]; val d = p[3]
+        val n2 = nx * nx + ny * ny + nz * nz
+        if (n2 < 1e-8f) return eyePos
+        val signedDist = nx * eyePos.x + ny * eyePos.y + nz * eyePos.z + d
+        if (signedDist >= 0f) return eyePos
+        val push = -signedDist / n2
+        return Vec3(eyePos.x + nx * push, eyePos.y + ny * push, eyePos.z + nz * push)
+    }
+
     fun eye(): Vec3 {
         if (mouselook) return target
+        val d = effectiveDistance(distance)
         val cp = cos(pitch)
-        return Vec3(
-            target.x + distance * cp * sin(yaw),
-            target.y - distance * cp * cos(yaw),
-            target.z + distance * sin(pitch),
+        val raw = Vec3(
+            target.x + d * cp * sin(yaw),
+            target.y - d * cp * cos(yaw),
+            target.z + d * sin(pitch),
         )
+        return applyConstraintPlane(raw)
     }
 
     /** Unit look direction in Mouselook mode (yaw = 0 looks +Y north, pitch < 0 looks up, pitch > 0 looks down). */
@@ -235,51 +333,69 @@ class OrbitCamera {
 
     fun orbit(dYaw: Float, dPitch: Float) {
         yaw += dYaw
-        pitch = if (mouselook) {
-            pcCameraClampPitch(PcCameraMode.MOUSELOOK, pitch + dPitch)
-        } else {
-            (pitch + dPitch).coerceIn(0.02f, 1.52f)
-        }
+        pitch = effectivePitch(pitch + dPitch)
     }
 
     /** Orbit with mode-aware pitch clamping from [PcCameraRigCoupling]. */
     fun orbit(dYaw: Float, dPitch: Float, mode: PcCameraMode) {
         yaw = pcCameraWrapAngle(yaw + dYaw)
-        pitch = pcCameraClampPitch(mode, pitch + dPitch)
+        pitch = if (disableCameraConstraints && mode != PcCameraMode.MOUSELOOK) {
+            (pitch + dPitch).coerceIn(UNLOCKED_MIN_PITCH, UNLOCKED_MAX_PITCH)
+        } else {
+            pcCameraClampPitch(mode, pitch + dPitch)
+        }
     }
 
     fun zoomBy(factor: Float) {
-        distance = (distance * factor).coerceIn(1.5f, 500f)
+        distance = effectiveDistance(distance * factor)
     }
 
     /**
      * Point the orbit camera so its eye sits at [eye] looking at [target]
      * (U-61 live-camera drive): distance / pitch / yaw are derived from
-     * the eye–target vector, the inverse of [eye]. The pitch and distance
-     * clamps are the same ones [orbit] / [zoomBy] enforce ([0.02, 1.52]
-     * rad, [1.5, 500] m), so a preset whose eye sits level with its focus
-     * (pitch 0, e.g. Front View) lands at the 0.02 floor instead of a
-     * degenerate flat view; a zero-length vector leaves the camera alone.
-     * Pure — the selftest checks the eye()/target round-trip directly.
+     * the eye–target vector, the inverse of [eye]. Respects both
+     * [disableCameraConstraints] and active RLVa distance bounds.
      */
     fun lookFrom(eye: Vec3, target: Vec3) {
         val offset = eye - target
         val d = offset.length()
         if (d < 1e-6f) return
         this.target = target
-        distance = d.coerceIn(1.5f, 500f)
-        pitch = asin((offset.z / d).coerceIn(-1f, 1f)).coerceIn(0.02f, 1.52f)
+        distance = effectiveDistance(d)
+        pitch = effectivePitch(asin((offset.z / d).coerceIn(-1f, 1f)))
         yaw = atan2(offset.x, -offset.y)
     }
 
     /** Move the target; amounts in metres along view-forward, view-right and world-up. */
     fun move(forward: Float, right: Float, up: Float) {
         val f = forward2d(); val r = right2d()
-        target = Vec3(
-            (target.x + f.x * forward + r.x * right).coerceIn(-80f, 336f),
-            (target.y + f.y * forward + r.y * right).coerceIn(-80f, 336f),
-            (target.z + up).coerceIn(0f, 400f),
+        target = clampTarget(
+            Vec3(
+                target.x + f.x * forward + r.x * right,
+                target.y + f.y * forward + r.y * right,
+                target.z + up,
+            ),
         )
+    }
+
+    companion object {
+        const val DEFAULT_MIN_DISTANCE: Float = 1.5f
+        const val DEFAULT_MAX_DISTANCE: Float = 500f
+        const val DEFAULT_MIN_PITCH: Float = 0.02f
+        const val DEFAULT_MAX_PITCH: Float = 1.52f
+        const val DEFAULT_MIN_XY: Float = -80f
+        const val DEFAULT_MAX_XY: Float = 336f
+        const val DEFAULT_MIN_Z: Float = 0f
+        const val DEFAULT_MAX_Z: Float = 400f
+
+        const val UNLOCKED_MIN_DISTANCE: Float = 0.25f
+        const val UNLOCKED_MAX_DISTANCE: Float = 4096f
+        const val UNLOCKED_MIN_PITCH: Float = -1.55f
+        const val UNLOCKED_MAX_PITCH: Float = 1.55f
+        const val UNLOCKED_MIN_XY: Float = -2048f
+        const val UNLOCKED_MAX_XY: Float = 2304f
+        const val UNLOCKED_MIN_Z: Float = -512f
+        const val UNLOCKED_MAX_Z: Float = 4096f
     }
 }
 

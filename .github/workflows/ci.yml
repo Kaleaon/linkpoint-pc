@@ -89,6 +89,9 @@ jobs:
       - name: Check the generated .resw catalogue against the core inventory
         run: python3 linkpoint-pc/winui/generate_resw.py --check-only --base-seed linkpoint-base
 
+      - name: Check generated canonical design tokens against canonical-tokens.json
+        run: python3 linkpoint-pc/tools/generate-design-tokens.py --check-only
+
       - name: Check Swing UI localization coverage (>= 95%)
         run: python3 linkpoint-pc/tools/check-swing-localization-coverage.py
 
@@ -126,6 +129,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: Kaleaon/linkpoint-base
+          ref: ${{ env.LINKPOINT_BASE_SHA }}
           path: linkpoint-base
 
       - name: Set up JDK 21
