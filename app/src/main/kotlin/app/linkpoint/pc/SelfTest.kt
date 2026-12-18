@@ -943,7 +943,7 @@ object SelfTest {
             })
         // Constructing the renderer is GL-free (init() does the GL work),
         // so the shader-string pins run here without a context.
-        val e3renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val e3renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         check("E-3: lit shader declares the punctual uniforms",
             e3renderer.litShaderHasPunctualUniforms())
         check("E-3: cutoff reaches no shader uniform (it has no renderer caller)",
@@ -1221,7 +1221,7 @@ object SelfTest {
                 e3specOnly.teardown() == 1 && e3specOnly.lightCount == 0)
         // Renderer wiring: construction is GL-free, the sync starts
         // empty, and clearLights leaves it empty (no live feed yet).
-        val e3renderer2 = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val e3renderer2 = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         e3renderer2.clearLights()
         check("E-3 remainder: the renderer starts with zero Filament lights and clearLights keeps it there",
             e3renderer2.filamentLightCount == 0 && e3renderer2.punctualLightCount == 0)
@@ -1396,7 +1396,7 @@ object SelfTest {
             AppConfig.fromProperties(shNeg).shadowDetail == 0)
         // Renderer wiring: construction is GL-free; the level defaults
         // to 2 and is settable; no winners before the first sync.
-        val ssRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val ssRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         check("spot shadows: the renderer defaults to shadow detail 2 with no winners before the first sync",
             ssRenderer.shadowDetail == SHADOW_DETAIL_DEFAULT &&
                 ssRenderer.lastSpotShadowWinners.isEmpty())
@@ -1607,7 +1607,7 @@ object SelfTest {
         // Renderer wiring: construction is GL-free; no projector
         // textures before the first sync, and clearLights leaves the
         // set empty (no live feed yet).
-        val pjRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val pjRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         check("spot projector: the renderer starts with no resident projector textures and clearLights keeps it there",
             pjRenderer.lastProjectorTextures.isEmpty() &&
                 pjRenderer.filamentLightCount == 0)
@@ -5104,9 +5104,11 @@ object SelfTest {
                     router.dragDelta(110, 110) == (10 to 10) && !router.ownsDrag() &&
                     router.release(nowMs = 1100) == PcPointerOwner.HUD && router.owner == PcPointerOwner.NONE &&
                     router.lastReleaseWasTap)
-            check("input c78: with a HUD shown, a left press owns the HUD even on a miss (S9, by state not region)",
-                router.press(1, hudHit = false, hudShown = true, shiftDown = false, x = 0, y = 0, nowMs = 2000) == PcPointerOwner.HUD &&
-                    run { router.release(nowMs = 2100); true })
+            check("input c78: with a HUD shown and not in edit mode, a missed left press falls through to WORLD_DRAG; edit mode captures HUD",
+                router.press(1, hudHit = false, hudShown = true, shiftDown = false, x = 0, y = 0, nowMs = 2000, hudEditMode = false) == PcPointerOwner.WORLD_DRAG &&
+                    run { router.release(nowMs = 2050); true } &&
+                    router.press(1, hudHit = false, hudShown = true, shiftDown = false, x = 0, y = 0, nowMs = 2100, hudEditMode = true) == PcPointerOwner.HUD &&
+                    run { router.release(nowMs = 2150); true })
             check("input c78: a world left press drags and reports deltas; a drag past the slop is not a tap",
                 router.press(1, hudHit = false, hudShown = false, shiftDown = false, x = 0, y = 0, nowMs = 3000) == PcPointerOwner.WORLD_DRAG &&
                     router.dragDelta(10, 5) == (10 to 5) && router.dragDelta(30, 5) == (20 to 0) &&
@@ -5202,12 +5204,12 @@ object SelfTest {
                         dir.delete()
                     }
                 })
-            check("controls c78: capability map is honest — pointer split and focus gates live, rebind UI and a11y activation not yet",
+            check("controls c78: capability map is honest — pointer split, focus gates, and HUD a11y activation live; rebind UI not yet",
                 CONTROLS_CAPABILITIES["controls_pointer_split"] == true &&
                     CONTROLS_CAPABILITIES["controls_viewport_focus_gates"] == true &&
                     CONTROLS_CAPABILITIES["controls_hud_a11y_nodes"] == true &&
                     CONTROLS_CAPABILITIES["controls_keyboard_rebind_ui"] == false &&
-                    CONTROLS_CAPABILITIES["controls_hud_a11y_activate"] == false)
+                    CONTROLS_CAPABILITIES["controls_hud_a11y_activate"] == true)
             // Collision-free virtual IDs (V6/T2): HUD and scene IDs for the same object never collide.
             check("a11y c78: virtual node IDs are distinct across objects and across HUD/scene namespaces (T2)",
                 PcVirtualNodeId.hudVirtualId(101) != PcVirtualNodeId.hudVirtualId(102) &&
@@ -5268,6 +5270,42 @@ object SelfTest {
                         PcWorldSurfaceA11y.resolveHudActivation(2, hudMembers, null) ==
                         PcHudActivation.FallbackPending(localId = 2, faceIndex = 0, u = 0.5f, v = 0.5f) &&
                         PcWorldSurfaceA11y.resolveHudActivation(99, hudMembers, null) == PcHudActivation.NoTarget
+                })
+            check("a11y multi-hud: hudA11yNodes projects all visible HUDs and resolveHudActivation runs real CPU ray picking",
+                hudBounds != null && run {
+                    val hud2Root = SimObject(localId = 20, state = 0x32, scale = Vec3(0.4f, 0.4f, 0.4f), text = "Second HUD")
+                    val hud2Bounds = Hud.linksetBounds(listOf(hud2Root))!!
+                    val layer1 = HudPicker.HudPickLayer(
+                        rootLocalId = 1,
+                        point = AttachmentPoint.HudCenter2,
+                        members = hudMembers,
+                        bounds = hudBounds,
+                        fit = Hud.fit(hudBounds, HudLayoutTransform(), AttachmentPoint.HudCenter2, 800f / 600f),
+                    )
+                    val layer2 = HudPicker.HudPickLayer(
+                        rootLocalId = 20,
+                        point = AttachmentPoint.HudCenter,
+                        members = listOf(hud2Root),
+                        bounds = hud2Bounds,
+                        fit = Hud.fit(hud2Bounds, HudLayoutTransform(), AttachmentPoint.HudCenter, 800f / 600f),
+                    )
+                    val nodes = PcWorldSurfaceA11y.hudA11yNodes(listOf(layer1, layer2), 800, 600)
+                    val targetNode = nodes.firstOrNull { it.localId == 20L }
+                    val activation = if (targetNode != null) {
+                        PcWorldSurfaceA11y.resolveHudActivation(
+                            localId = 20L,
+                            layersBackToFront = listOf(layer1, layer2),
+                            centerX = targetNode.centerXPx.toInt(),
+                            centerY = targetNode.centerYPx.toInt(),
+                            viewWidth = 800,
+                            viewHeight = 600,
+                        )
+                    } else null
+                    nodes.size == 3 &&
+                        targetNode != null &&
+                        activation is PcHudActivation.Touch &&
+                        activation.pick.localId == 20L &&
+                        activation.pick.faceIndex >= 0
                 })
             // Portable control numbers (S8/S11/V11/V12): D-pad step, zoom step, HUD scale step + clamp, HUD pan clamp.
             check("controls c78: D-pad step is 350 ms / 0.28 rad, opposing buttons cancel, strafe is not a D-pad axis (T3)",
@@ -6947,6 +6985,173 @@ object SelfTest {
                     PcMovementPad.styleChangeResetsJoystick(PcMovementControlStyle.JOYSTICK, PcMovementControlStyle.DPAD))
         }
 
+        fun runMoreHubSettingsAoChecks() {
+            // 1. Categorized More hub (G352-1): profile card, 4 quick tiles, 3 sections, accessible names & testTags,
+            //    secondary utilities in Viewer & System, and dev/preview panels hidden by default.
+            val navigated = mutableListOf<String>()
+            var updatesClicked = 0
+            var bugReportClicked = 0
+            var diagnosticsClicked = 0
+            var devToggleState = false
+            val hub = PcMoreHubPanel(
+                accountLabel = "Test Resident",
+                presenceStatus = PcPresenceStatus.ONLINE,
+                layoutPack = PcLayoutPacks.POLISHED,
+                themeColors = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED),
+                initialShowDeveloperPreviewPanels = false,
+                onNavigatePanel = { navigated.add(it) },
+                onCheckUpdates = { updatesClicked++ },
+                onSendBugReport = { bugReportClicked++ },
+                onOpenDiagnostics = { diagnosticsClicked++ },
+                onDeveloperPreviewChanged = { devToggleState = it },
+                initialUpdateStatusText = "Up to date",
+            )
+            fun collectButtons(root: java.awt.Container): List<javax.swing.AbstractButton> {
+                val out = mutableListOf<javax.swing.AbstractButton>()
+                for (child in root.components) {
+                    if (child is javax.swing.JScrollBar) continue
+                    if (child is javax.swing.AbstractButton) out.add(child)
+                    if (child is java.awt.Container) out.addAll(collectButtons(child))
+                }
+                return out
+            }
+            fun collectNames(root: java.awt.Container): Set<String> {
+                val out = mutableSetOf<String>()
+                root.name?.let(out::add)
+                for (child in root.components) {
+                    if (child is javax.swing.JScrollBar) continue
+                    child.name?.let(out::add)
+                    if (child is java.awt.Container) out.addAll(collectNames(child))
+                }
+                return out
+            }
+            val defaultButtons = collectButtons(hub)
+            val defaultNames = collectNames(hub)
+            check(
+                "more hub: renders profile card, quick tiles, 3 sections, and all controls are focusable with accessible names",
+                PcMoreScreens.PROFILE_TEST_TAG in defaultNames &&
+                    PcMoreScreens.QUICK_TILES_TEST_TAG in defaultNames &&
+                    "more_section_avatar_creation" in defaultNames &&
+                    "more_section_world_social" in defaultNames &&
+                    "more_section_viewer_system" in defaultNames &&
+                    defaultButtons.isNotEmpty() &&
+                    defaultButtons.all { it.isFocusable && !it.accessibleContext.accessibleName.isNullOrBlank() },
+            )
+            check(
+                "more hub: unwired O4 preview panels hidden by default and shown when dev preview toggled ON",
+                "more_item_outfits" !in defaultNames &&
+                    "more_item_offline_grid" !in defaultNames &&
+                    "more_item_grid_console" !in defaultNames &&
+                    run {
+                        hub.showDeveloperPreviewPanels = true
+                        val expandedNames = collectNames(hub)
+                        "more_item_outfits" in expandedNames &&
+                            "more_item_offline_grid" in expandedNames &&
+                            "more_item_grid_console" in expandedNames
+                    },
+            )
+            // Invoke utility buttons and a navigation tile.
+            val expandedButtons = collectButtons(hub)
+            expandedButtons.firstOrNull { it.name == PcMoreScreen.INVENTORY.testTag }?.doClick()
+            expandedButtons.firstOrNull { it.name == "more_action_check_updates" }?.doClick()
+            expandedButtons.firstOrNull { it.name == "more_action_send_bug_report" }?.doClick()
+            expandedButtons.firstOrNull { it.name == "more_action_diagnostics" }?.doClick()
+            check(
+                "more hub: tile and Viewer & System utility callbacks fire cleanly",
+                navigated.contains("inventory") &&
+                    updatesClicked == 1 &&
+                    bugReportClicked == 1 &&
+                    diagnosticsClicked == 1 &&
+                    !devToggleState,
+            )
+
+            // 3. Unified AO panel & coordinator: explicit engine selector enforces mutual exclusion.
+            var clientDisabledCount = 0
+            var firestormDisabledCount = 0
+            val coordinator = PcAoEngineCoordinator(
+                initialMode = PcAoEngineMode.CLIENT_SIDE,
+                disableClientAo = { clientDisabledCount++ },
+                disableFirestormAo = { firestormDisabledCount++ },
+            )
+            val unifiedAo = PcUnifiedAoPanel(
+                clientAoPanel = javax.swing.JPanel(),
+                firestormAoPanel = javax.swing.JPanel(),
+                coordinator = coordinator,
+            )
+            unifiedAo.selectEngine(PcAoEngineMode.FIRESTORM)
+            val afterFirestorm = unifiedAo.selectedEngine == PcAoEngineMode.FIRESTORM && clientDisabledCount == 1
+            unifiedAo.selectEngine(PcAoEngineMode.CLIENT_SIDE)
+            val afterClient = unifiedAo.selectedEngine == PcAoEngineMode.CLIENT_SIDE && firestormDisabledCount == 1
+            check(
+                "unified AO: switching engine parks the inactive engine (mutual exclusion)",
+                afterFirestorm && afterClient,
+            )
+
+            // 4. Docked window: 0-dp legacy strip with quick_prefs/ao_client, 640x520 settings float default,
+            //    ao_client alias -> animation_override, and dev/preview gating in panelLauncherEntries().
+            val dockedBuilders = buildMap<String, () -> javax.swing.JComponent> {
+                put("world_3d") { javax.swing.JPanel() }
+                put("chat") { javax.swing.JPanel() }
+                put("settings") { javax.swing.JPanel() }
+                put("offers") { javax.swing.JPanel() }
+                put("animation_override") { javax.swing.JPanel() }
+                put("quick_prefs") { javax.swing.JPanel() }
+                put("outfits") { javax.swing.JPanel() }
+                put("offline_grid") { javax.swing.JPanel() }
+                put("grid_console") { javax.swing.JPanel() }
+            }
+            val dialogSizes = mutableMapOf<String, Pair<Int, Int>>()
+            val fakeDialogFactory: (java.awt.Window?, String) -> app.linkpoint.pc.layout.swing.DialogHandle = { _, t ->
+                object : app.linkpoint.pc.layout.swing.DialogHandle {
+                    private var _title: String = t
+                    override val title: String get() = _title
+                    override var visible: Boolean = false
+                    override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {
+                        dialogSizes[_title] = width to height
+                    }
+                    override fun setTitle(title: String) { _title = title }
+                    override fun setOnUserClose(handler: () -> Unit) {}
+                    override fun dispose() { visible = false }
+                }
+            }
+            val docked = app.linkpoint.pc.layout.swing.PcDockedSessionWindow(
+                owner = null,
+                initialState = app.linkpoint.pc.layout.LpLayoutModel.defaultState(
+                    packKey = "polished",
+                    viewport = app.linkpoint.pc.layout.LpViewport(1280, 800),
+                ),
+                panelBuilders = dockedBuilders,
+                dialogFactory = fakeDialogFactory,
+            )
+            val geom = app.linkpoint.pc.layout.LpLayoutModel.geometryFor(docked.state.packKey)
+            val legacyStrip = docked.buildLegacyStrip()
+            val defaultLauncherIds = docked.panelLauncherEntries().toSet()
+            docked.showDeveloperPreviewPanels = true
+            val devLauncherIds = docked.panelLauncherEntries().toSet()
+            docked.showDeveloperPreviewPanels = false
+            docked.openFloating("settings")
+            val settingsSize = dialogSizes["SETTINGS"]
+            docked.openFloating("offers")
+            val offersSize = dialogSizes["OFFERS"]
+            docked.raisePanel("ao_client")
+            val aoRouted = docked.state.panels["animation_override"]?.open == true
+            docked.disposeFloatingDialogs()
+            check(
+                "docked window: legacy strip is empty (0 dp) with quick_prefs/ao_client, settings floats 720x540 while offers keeps 480x360, ao_client routes to animation_override, dev previews gated",
+                legacyStrip.tabCount == 0 &&
+                    "outfits" !in defaultLauncherIds &&
+                    "offline_grid" !in defaultLauncherIds &&
+                    "grid_console" !in defaultLauncherIds &&
+                    "outfits" in devLauncherIds &&
+                    "offline_grid" in devLauncherIds &&
+                    "grid_console" in devLauncherIds &&
+                    settingsSize == (app.linkpoint.pc.layout.swing.PcDockedSessionWindow.SETTINGS_FLOAT_DEFAULT_WIDTH_DP to
+                        app.linkpoint.pc.layout.swing.PcDockedSessionWindow.SETTINGS_FLOAT_DEFAULT_HEIGHT_DP) &&
+                    offersSize == (geom.floatingDefaultWidthDp to geom.floatingDefaultHeightDp) &&
+                    aoRouted,
+            )
+        }
+
         fun runMirrorCycle353DesignPackShellsChecks() {
             // ---- Design-pack shells + Root dispatch + CRT riders, R5 piece (Android a60b1d1c → d7557524) ----
             // Android source, pinned at d7557524 (blob SHAs recomputed this cycle via git rev-parse):
@@ -7697,7 +7902,7 @@ object SelfTest {
                         it.indexOf("lcars_tng") == 37 && it.indexOf("stargate_atlantis") == 39 &&
                         it.indexOf("material_design_dark") == 42 && it.indexOf("liquid_glass") == 43
                 })
-            check("palette c355: lcars_tng tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+            check("palette c355: lcars_tng tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("lcars_tng").let {
                     it.name == "LCARS — TNG" && !it.light && it.note == "lcars-tng, canonical TNG Okuda palette on pure black" &&
                         it.raw("bg") == 0xFF000000 && it.raw("surf") == 0xFF000000 && it.raw("ink") == 0xFFFFCC99 &&
@@ -7705,7 +7910,7 @@ object SelfTest {
                         it.raw("sec") == 0xFFCC99CC && it.raw("sec2") == 0xFFCF6A9D && it.raw("err") == 0xFFFF4040 &&
                         it.raw("sky1") == 0xFF333366 && it.raw("gnd2") == 0xFF000000 && it.c.size == 27
                 })
-            check("palette c355: stargate_atlantis tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+            check("palette c355: stargate_atlantis tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("stargate_atlantis").let {
                     it.name == "Stargate Atlantis" && !it.light && it.note == "stargate-atlantis, Atlantean blue glass and bronze" &&
                         it.raw("bg") == 0xFF0B1B2E && it.raw("surf") == 0xFF133355 && it.raw("ink") == 0xFFE8EFF7 &&
@@ -7713,7 +7918,7 @@ object SelfTest {
                         it.raw("sec") == 0xFF6FCFE8 && it.raw("sec2") == 0xFFE8D7A3 && it.raw("err") == 0xFFD99A98 &&
                         it.raw("sky1") == 0xFF1A4068 && it.raw("gnd2") == 0xFF0B1B2E && it.c.size == 27
                 })
-            check("palette c355: material_design_dark tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+            check("palette c355: material_design_dark tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("material_design_dark").let {
                     it.name == "Material Design 3 Dark" && !it.light && it.note == "material-design-dark, M3 baseline dark scheme, seed #6750A4" &&
                         it.raw("bg") == 0xFF141218 && it.raw("surf") == 0xFF141218 && it.raw("ink") == 0xFFE6E0E9 &&
@@ -7721,7 +7926,7 @@ object SelfTest {
                         it.raw("sec") == 0xFFCCC2DC && it.raw("sec2") == 0xFFEFB8C8 && it.raw("err") == 0xFFF2B8B5 &&
                         it.raw("sky1") == 0xFF4F378B && it.raw("gnd2") == 0xFF141218 && it.c.size == 27
                 })
-            check("palette c355: liquid_glass tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+            check("palette c355: liquid_glass tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("liquid_glass").let {
                     it.name == "Liquid Glass" && it.light && it.note == "liquid-glass, Apple Liquid Glass light, HIG system colours" &&
                         it.raw("bg") == 0xFFFFFFFF && it.raw("surf") == 0xFFFFFFFF && it.raw("ink") == 0xFF000000 &&
@@ -8447,11 +8652,13 @@ object SelfTest {
                 pcHoverResetEnabled(0.005f) && !pcHoverResetEnabled(0.004f) &&
                     !pcHoverResetEnabled(0f) &&
                     pcFormatHoverHeight(0.2f) == "+0.20 m" && pcFormatHoverHeight(-0.1f) == "-0.10 m")
-            // Draw distance: Android's slider range 64–256 m, whole metres.
-            check("quickprefs c344: draw distance snaps to whole metres inside 64–256",
-                pcQuickDrawDistanceMeters(100.6f) == 101 && pcQuickDrawDistanceMeters(64f) == 64 &&
-                    pcQuickDrawDistanceMeters(256f) == 256 && pcQuickDrawDistanceMeters(300f) == 256 &&
-                    pcQuickDrawDistanceMeters(10f) == 64)
+            // Draw distance: desktop slider range 16–512 m aligned with LodUi, whole metres.
+            check("quickprefs c344: draw distance snaps to whole metres inside 16–512",
+                QUICK_DRAW_DISTANCE_MIN_METERS == LodUi.DRAW_DISTANCE_MIN.toFloat() &&
+                    QUICK_DRAW_DISTANCE_MAX_METERS == LodUi.DRAW_DISTANCE_MAX.toFloat() &&
+                    pcQuickDrawDistanceMeters(100.6f) == 101 && pcQuickDrawDistanceMeters(16f) == 16 &&
+                    pcQuickDrawDistanceMeters(512f) == 512 && pcQuickDrawDistanceMeters(600f) == 512 &&
+                    pcQuickDrawDistanceMeters(10f) == 16)
             // Max avatar complexity: Android's 5k snap + 20k–350k clamp + "120k ARC" label.
             check("quickprefs c344: complexity snaps to 5k steps inside 20k–350k, label is Nk ARC",
                 pcSnapMaxComplexity(123456f) == 125_000 && pcSnapMaxComplexity(20000f) == 20_000 &&
@@ -8520,6 +8727,7 @@ object SelfTest {
         runMirrorCycle350AppearancePickerChecks()
         runMirrorCycle351RadarScreenChecks()
         runMirrorCycle352MoreScreensChecks()
+        runMoreHubSettingsAoChecks()
         runMirrorCycle353DesignPackShellsChecks()
         runMirrorCycle354NotecardLocomotionChecks()
         runMirrorCycle355PaletteParityChecks()
@@ -8562,15 +8770,19 @@ object SelfTest {
         runUnifiedInputAndPickingChecks()
         runSwingDocumentListenerChecks()
         runPersistenceChecks()
+        runRecoverySurfaceChecks()
         runPrimMeshCacheChecks()
         runRenderLoopModernizationChecks()
         runTeleportNavigationChecks()
         runSettingsTabScrollChecks()
+        runQuickPrefsDesktopChecks()
         runAlertEngineChecks()
         runAppConfigAsyncCacheChecks()
         runAvatarPanelsAndCameraConstraintsChecks()
         runExternalUrlAllowlistChecks()
+        runWorldAdminSuitesChecks()
         runParcelMusicAndMixerChecks()
+        runLoginLayoutFormStateModalChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -11981,8 +12193,28 @@ object SelfTest {
         val bridge = GameControlBridge(session, scope, pollerFactory = { fake })
         check("gamepad: the bridge starts with the gate closed and the poll loop stopped",
             !bridge.isGateOpen && !bridge.isPolling)
-        check("gamepad: the XInput poller is unavailable here (no JNI DLL on this VM)",
-            !XInputGamepadPoller().available)
+        val isWindows = System.getProperty("os.name", "").lowercase().contains("windows")
+        val xinputPoller = XInputGamepadPoller()
+        check(
+            if (isWindows) {
+                "gamepad: the XInput poller is available on Windows builds (linkpoint-xinput.dll loaded)"
+            } else {
+                "gamepad: the XInput poller is unavailable on non-Windows hosts"
+            },
+            xinputPoller.available == isWindows,
+        )
+        val unavailablePoller = object : GamepadPoller {
+            override val name = "Unavailable"
+            override val available = false
+            override fun poll(): XInputFrame? = null
+            override fun rumble(leftMotor: Int, rightMotor: Int) {}
+            override fun close() {}
+        }
+        val unavailableBridge = GameControlBridge(session, scope, pollerFactory = { unavailablePoller })
+        unavailableBridge.startPolling()
+        check("gamepad: bridge stays idle and starts no SwingTimer when poller.available is false",
+            !unavailableBridge.isPollerAvailable && !unavailableBridge.isPolling)
+        unavailableBridge.stop()
         bridge.applySettings(GameControlSettings.DEFAULT)
         check("gamepad: applySettings pushes the dead zones + send flag into the engine",
             session.gameControl.axisOptions.all { it.deadZone == GameControl.DEFAULT_DEAD_ZONE } &&
@@ -12168,6 +12400,29 @@ object SelfTest {
         check("gamepad c126: a trigger below the 0.5 threshold fires no one-shot action",
             fired.size == firedBefore)
 
+        // Unchanged packets (same cached XInputFrame / packetNumber returned by poller):
+        // held-trigger zoom keeps firing continuously, while one-shot actions stay edge-triggered.
+        bridge.mappingConfig = PcGamepadMappingConfig.DEFAULT
+        val unchangedZoomDeltas = ArrayList<Float>()
+        bridge.onZoomDelta = { unchangedZoomDeltas += it }
+        val heldZoomFrame = XInputFrame(0, 0, 0, 0, 0, 255, 0, packetNumber = 0L)
+        bridge.feedFrame(heldZoomFrame)
+        bridge.feedFrame(heldZoomFrame)
+        check("gamepad c126: held-trigger zoom continues across unchanged packets (including packetNumber 0)",
+            unchangedZoomDeltas == listOf(1f, 1f))
+        bridge.mappingConfig = PcGamepadMappingConfig.DEFAULT
+            .withGamepadButtonMapped(PcGamepadButtonId.Trigger(PcTriggerSide.RIGHT), PcWorldAction.TOGGLE_FLY)
+        val unchangedOneShot = ArrayList<PcWorldAction>()
+        bridge.onTriggerAction = { unchangedOneShot += it }
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 0, 0, packetNumber = 1L))
+        val heldOneShotFrame = XInputFrame(0, 0, 0, 0, 0, 255, 0, packetNumber = 2L)
+        bridge.feedFrame(heldOneShotFrame)
+        bridge.feedFrame(heldOneShotFrame)
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 0, 0, packetNumber = 3L))
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 255, 0, packetNumber = 4L))
+        check("gamepad c126: one-shot trigger action does not re-fire across unchanged packets",
+            unchangedOneShot == listOf(PcWorldAction.TOGGLE_FLY, PcWorldAction.TOGGLE_FLY))
+
         // The onFrame poll hook fires once per fed frame (§1).
         var framesSeen = 0
         bridge.onFrame = { framesSeen++ }
@@ -12284,7 +12539,7 @@ object SelfTest {
                 Amblit.resolveBind(golden.ambientColor, goldenSky.cloudShadow, 1.0).grey, 1e-9))
         // ---- Wiring (mirror cycle 59): the uniforms + term in LIT_FRAGMENT,
         // the iblIntensity consequence, the -0.0 trap, the projector term. ----
-        val amblitRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val amblitRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         check("amblit: the lit shader declares the three amblit uniforms (uAmblitGrey / uAmblitLightDir / uAmblitWeight — the precomputed 1−s, never uAmblitProbeScale)",
             amblitRenderer.litShaderHasAmblitUniforms())
         check("amblit: the term accumulates after the projector term and before the water fog (projector → amblit → water fog → haze), linearised-col additive, never emissive / ambientOcclusion",
@@ -12725,10 +12980,14 @@ object SelfTest {
             // Live switch Simplified -> Extended
             w.setViewerMode(ViewerMode.Extended)
             val extendedEntries = w.panelLauncherEntries()
+            w.showDeveloperPreviewPanels = true
+            val extendedDevEntries = w.panelLauncherEntries()
+            w.showDeveloperPreviewPanels = false
             val extendedMenuItems = w.buildPanelsLauncherMenu().components.filterIsInstance<javax.swing.JMenuItem>()
             check("viewer-mode: live switch to Extended reveals power-user panels, removes footer, and keeps world_3d intact",
-                listOf("poser", "material_editor", "automation", "asset_upload", "offline_grid", "grid_console")
+                listOf("poser", "material_editor", "automation", "asset_upload")
                     .all { it in extendedEntries } &&
+                    listOf("offline_grid", "grid_console").all { it in extendedDevEntries } &&
                     extendedMenuItems.none { it.text.contains("Switch to Extended") } &&
                     w.panelComponent("world_3d") === world3dComp &&
                     world3dComp.parent === w.dockedRoot)
@@ -14156,7 +14415,7 @@ object SelfTest {
                     "aero_aurora" in it && "xmb_wave" in it &&
                     "win95_classic" in it && "aqua_pinstripe" in it
             })
-        check("theme c370: winamp_classic tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+        check("theme c370: winamp_classic tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("winamp_classic").let {
                 it.name == "Winamp Classic LED" && !it.light && it.note == "winamp-classic, brushed gunmetal bevels with iconic neon green LED readout and EQ peaks" &&
                     it.raw("bg") == 0xFF0B0E12 && it.raw("surf") == 0xFF1A1F29 && it.raw("ink") == 0xFFE8FFF0 &&
@@ -14164,7 +14423,7 @@ object SelfTest {
                     it.raw("sec") == 0xFF6EC6FF && it.raw("sec2") == 0xFFFFC857 && it.raw("err") == 0xFFFF6B72 &&
                     it.raw("sky1") == 0xFF1E2B3D && it.raw("gnd2") == 0xFF0B0E12 && it.c.size == 27
             })
-        check("theme c370: aero_aurora tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+        check("theme c370: aero_aurora tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("aero_aurora").let {
                 it.name == "Aero Aurora Glass" && !it.light && it.note == "aero-aurora, luminous Vista/7 aurora cyan and spring-leaf highlights over midnight glass" &&
                     it.raw("bg") == 0xFF071522 && it.raw("surf") == 0xFF0F2438 && it.raw("ink") == 0xFFEAF8FF &&
@@ -14172,7 +14431,7 @@ object SelfTest {
                     it.raw("sec") == 0xFF6CEB9B && it.raw("sec2") == 0xFFFFD166 && it.raw("err") == 0xFFFF7582 &&
                     it.raw("sky1") == 0xFF134E6F && it.raw("gnd2") == 0xFF071522 && it.c.size == 27
             })
-        check("theme c370: xmb_wave tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+        check("theme c370: xmb_wave tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("xmb_wave").let {
                 it.name == "XMB Midnight Wave" && !it.light && it.note == "xmb-wave, serene PlayStation obsidian-indigo silk waves with ice-cyan and violet luminance" &&
                     it.raw("bg") == 0xFF0B1121 && it.raw("surf") == 0xFF131D36 && it.raw("ink") == 0xFFF0F5FF &&
@@ -14180,7 +14439,7 @@ object SelfTest {
                     it.raw("sec") == 0xFFC0B0FF && it.raw("sec2") == 0xFF6CE6B8 && it.raw("err") == 0xFFFF7A8C &&
                     it.raw("sky1") == 0xFF1F386E && it.raw("gnd2") == 0xFF0B1121 && it.c.size == 27
             })
-        check("theme c370: win95_classic tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+        check("theme c370: win95_classic tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("win95_classic").let {
                 it.name == "Windows 95 Classic" && it.light && it.note == "win95-classic, authentic 3D beveled desktop silver, royal navy titlebar, and classic teal" &&
                     it.raw("bg") == 0xFFDCE0E4 && it.raw("surf") == 0xFFEAECEF && it.raw("ink") == 0xFF0B0E12 &&
@@ -14188,7 +14447,7 @@ object SelfTest {
                     it.raw("sec") == 0xFF005C61 && it.raw("sec2") == 0xFF7A4400 && it.raw("err") == 0xFFAD1622 &&
                     it.raw("sky1") == 0xFF287D7D && it.raw("gnd2") == 0xFFB8BFC7 && it.c.size == 27
             })
-        check("theme c370: aqua_pinstripe tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+        check("theme c370: aqua_pinstripe tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("aqua_pinstripe").let {
                 it.name == "Mac OS Aqua Pinstripe" && it.light && it.note == "aqua-pinstripe, OS X brushed porcelain pinstripe chrome with sapphire liquid-gel buttons" &&
                     it.raw("bg") == 0xFFEDF1F7 && it.raw("surf") == 0xFFF8FAFD && it.raw("ink") == 0xFF141B26 &&
@@ -14689,7 +14948,7 @@ object SelfTest {
                 telemetryMd.contains("highlightClamp=`4.00`") &&
                 telemetryMd.contains("**Filament View Fog:** enabled=`false`, iblColor=`false`") &&
                 telemetryMd.contains("godRays=`true` (strength=`0.150`)"))
-        val renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         val liveTelemetry = renderer.renderPipelineTelemetry
         check("c369: the renderer starts with the default filter, no aurora frame, and honest-zero telemetry",
             renderer.renderDebugFilter == PcRenderDebugFilter() &&
@@ -14744,7 +15003,7 @@ object SelfTest {
         check("glow-face: the draw pass is decided by alpha alone — glow never moves a face between passes",
             glowFaceDrawPass(isTransparent = false) == GlowFaceDrawPass.OPAQUE &&
                 glowFaceDrawPass(isTransparent = true) == GlowFaceDrawPass.ALPHA)
-        val glowRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val glowRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         check("glow-face: the lit shader carries the uGlow additive after the BRDF (both-passes shape)",
             glowRenderer.litShaderHasGlowAdditive())
     }
@@ -15048,7 +15307,7 @@ object SelfTest {
                 LightParams(1f, 1f, 1f, 0.5f, 10f, 0.75f, 0f), 0f,
                 LightImageParams(pjTex, (PI / 2).toFloat(), 2f, 0.25f)),
         )).single()
-        val pjRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val pjRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         val ssCam = Vec3.ZERO
         val ssCamAt = Vec3(0f, 0f, -1f)
         fun ssSpot(
@@ -15232,7 +15491,7 @@ object SelfTest {
         check("water fog: the transparent pass underwater takes the term with the modified density",
             underParams.useWaterFog == 1f && underParams.density == 2.0.pow(0.25).toFloat() &&
                 underParams.ks == (1.0 / 0.85).toFloat() && underParams.waterHeight == 20f)
-        val fogRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val fogRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         check("water fog: the lit shader declares the fog uniforms",
             fogRenderer.litShaderHasWaterFogUniforms())
         check("water fog: the lit shader carries the fog term (gate, plane return, D/L math, 2.2 pair, one srgbToLinear on the fog colour)",
@@ -15859,8 +16118,123 @@ object SelfTest {
         val (hx2, hy2) = Hud.hudTouch(AttachmentPoint.HudTopRight, 1080, 0, 0)
         check("hud: touch — point 32, tap (0,0) -> hx=0.0, hy=1.0 (WIDTH normalizes both axes)",
             closeToF(hx2, 0f, 1e-4f) && closeToF(hy2, 1f, 1e-4f))
-        check("hud: picker is stubbed — pick() returns null, so no touch can be fabricated",
-            HudPicker.pick(listOf(rootPrim), bounds, fit, 1080, 1920, 540, 960) == null)
+        // ---- §6b: CPU ray picking, TE UV->ST, occlusion, and multi-HUD reconciliation ----
+        val centerPick = HudPicker.pick(listOf(rootPrim), bounds, fit, 1080, 1920, 540, 960)
+        check("hud: CPU ray picker hits parametric HUD prim at viewport centre with real face, UV, ST, normal, and binormal",
+            centerPick != null &&
+                centerPick.localId == 10L &&
+                centerPick.faceIndex >= 0 &&
+                centerPick.u in 0f..1f && centerPick.v in 0f..1f &&
+                closeToF(centerPick.normal.length(), 1f, 0.01f) &&
+                closeToF(centerPick.binormal.length(), 1f, 0.01f))
+        check("hud: CPU ray picker returns null on empty viewport space miss",
+            HudPicker.pick(listOf(rootPrim), bounds, fit, 1080, 1920, 10, 10) == null)
+        check("hud: CPU ray picker returns null when mesh/sculpt faces are still downloading (facesFor == null)",
+            HudPicker.pick(listOf(rootPrim), bounds, fit, 1080, 1920, 540, 960, facesFor = { null }) == null)
+
+        // Custom mesh face + TextureEntry TE transform (90-deg rotation, repeat (2, 3), offset (0.25, -0.1)).
+        val teFaceApp = app.linkpoint.core.scene.FaceAppearance(
+            textureId = Uuid.ZERO,
+            color = floatArrayOf(1f, 1f, 1f, 1f),
+            repeatU = 2f,
+            repeatV = 3f,
+            glow = 0f,
+            offsetU = 0.25f,
+            offsetV = -0.1f,
+            rotation = (kotlin.math.PI / 2.0).toFloat(),
+        )
+        val meshPrim = SimObject(
+            localId = 55L,
+            parentId = 0L,
+            scale = Vec3(0.5f, 0.5f, 1.0f),
+            textures = app.linkpoint.core.scene.TextureEntry(teFaceApp, mapOf(2 to teFaceApp)),
+        )
+        val quadFace = app.linkpoint.core.scene.MeshFace(
+            faceIndex = 2,
+            positions = floatArrayOf(
+                -0.5f, -0.5f, -0.5f,
+                -0.5f, 0.5f, -0.5f,
+                -0.5f, 0.5f, 0.5f,
+                -0.5f, -0.5f, 0.5f,
+            ),
+            normals = floatArrayOf(
+                -1f, 0f, 0f,
+                -1f, 0f, 0f,
+                -1f, 0f, 0f,
+                -1f, 0f, 0f,
+            ),
+            uvs = floatArrayOf(
+                0f, 0f,
+                1f, 0f,
+                1f, 1f,
+                0f, 1f,
+            ),
+            indices = intArrayOf(0, 1, 2, 0, 2, 3),
+        )
+        val meshBounds = Hud.linksetBounds(listOf(meshPrim))!!
+        val meshFit = Hud.fit(meshBounds, HudLayoutTransform())
+        val meshHit = HudPicker.pick(listOf(meshPrim), meshBounds, meshFit, 1000, 1000, 500, 500, facesFor = { listOf(quadFace) })
+        val (expectedS, expectedT) = HudPicker.teTransform(0.5f, 0.5f, teFaceApp)
+        check("hud: TE UV-to-ST conversion applies rotation, repeats, and offsets on mesh face hits",
+            meshHit != null &&
+                meshHit.localId == 55L &&
+                meshHit.faceIndex == 2 &&
+                closeToF(meshHit.u, 0.5f, 0.01f) &&
+                closeToF(meshHit.v, 0.5f, 0.01f) &&
+                closeToF(meshHit.s, expectedS, 0.01f) &&
+                closeToF(meshHit.t, expectedT, 0.01f) &&
+                vecClose(meshHit.normal, Vec3(-1f, 0f, 0f), 0.01f))
+        val (rotS, rotT) = HudPicker.teTransform(0.75f, 0.5f, teFaceApp)
+        check("hud: teTransform rotates (0.75, 0.5) by +90 deg around (0.5, 0.5) then scales/offsets",
+            closeToF(rotS, 0.75f, 1e-4f) && closeToF(rotT, 1.15f, 1e-4f))
+
+        // Front-to-back multi-HUD occlusion: two overlapping HUDs at HudCenter; front HUD wins.
+        val backHud = SimObject(localId = 101L, parentId = 0L, scale = Vec3(0.5f, 0.5f, 1.0f))
+        val frontHud = SimObject(localId = 202L, parentId = 0L, scale = Vec3(0.5f, 0.5f, 1.0f))
+        val backBounds = Hud.linksetBounds(listOf(backHud))!!
+        val frontBounds = Hud.linksetBounds(listOf(frontHud))!!
+        val backLayer = HudPicker.HudPickLayer(101L, AttachmentPoint.HudCenter, listOf(backHud), backBounds, Hud.fit(backBounds, HudLayoutTransform(), AttachmentPoint.HudCenter, 1f))
+        val frontLayer = HudPicker.HudPickLayer(202L, AttachmentPoint.HudCenter, listOf(frontHud), frontBounds, Hud.fit(frontBounds, HudLayoutTransform(), AttachmentPoint.HudCenter, 1f))
+        val multiHit = HudPicker.pickMulti(listOf(backLayer, frontLayer), 1000, 1000, 500, 500)
+        val reversedHit = HudPicker.pickMulti(listOf(frontLayer, backLayer), 1000, 1000, 500, 500)
+        check("hud: pickMulti hits front-most overlapping HUD and ignores HUDs behind it",
+            multiHit != null && multiHit.rootLocalId == 202L && multiHit.pick.localId == 202L &&
+                reversedHit != null && reversedHit.rootLocalId == 101L && reversedHit.pick.localId == 101L)
+
+        // Multi-HUD reconciliation: auto-show 1/2/3 HUDs, preserve manual hides, prune detached, independent transforms.
+        val multiState = HudDisplayState()
+        val loginCandidates = Hud.selectableHuds(
+            listOf(
+                Hud.HudCandidate(10L, "Body HUD"),
+                Hud.HudCandidate(20L, "#Internal"),
+                Hud.HudCandidate(30L, "AO HUD"),
+                Hud.HudCandidate(40L, "Texture HUD"),
+            ),
+        )
+        multiState.reconcileWornHuds(loginCandidates.map { it.rootLocalId })
+        check("hud: multi-HUD reconcile auto-shows all non-'#' HUDs at login in deterministic order",
+            multiState.visibleHudIds == listOf(10L, 30L, 40L) && multiState.activeEditHudId == 40L)
+        multiState.setScale(1.4f, 10L)
+        multiState.setOffset(0.25f, -0.15f, 10L)
+        multiState.setScale(0.75f, 30L)
+        multiState.setVisible(30L, false)
+        // Reconciling the same worn set must keep HUD 30 manually hidden.
+        multiState.reconcileWornHuds(listOf(10L, 30L, 40L))
+        check("hud: manual hide survives reconcile and per-HUD transforms remain independent",
+            multiState.visibleHudIds == listOf(10L, 40L) &&
+                multiState.isManuallyHidden(30L) &&
+                closeToF(multiState.transformFor(10L).scale, 1.4f) &&
+                closeToF(multiState.transformFor(10L).offsetX, 0.25f) &&
+                closeToF(multiState.transformFor(30L).scale, 0.75f) &&
+                closeToF(multiState.transformFor(40L).scale, 1.0f))
+        // Detaching HUD 40 removes only 40 and keeps 10 visible.
+        multiState.reconcileWornHuds(listOf(10L, 30L))
+        multiState.resetTransform(10L)
+        check("hud: detaching one HUD removes only that HUD and resetTransform resets only the target HUD",
+            multiState.visibleHudIds == listOf(10L) &&
+                closeToF(multiState.transformFor(10L).scale, 1.0f) &&
+                closeToF(multiState.transformFor(10L).offsetX, 0f) &&
+                closeToF(multiState.transformFor(30L).scale, 0.75f))
 
         // ---- §7: toggle ----
         check("hud: 'Show HUD Attachments' defaults ON in a fresh AppConfig",
@@ -16026,7 +16400,7 @@ object SelfTest {
             doubleArrayOf(0.0, 0.0, 1.0), doubleArrayOf(0.0, 0.0, 1.0), doubleArrayOf(0.0, 0.0, 1.0))
         check("water glint: the 8/255 roughness floor applies (roughness 0.0 == roughness 8/255)",
             floored.spec.contentEquals(atFloor.spec))
-        val glintRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val glintRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         check("water glint: the lit shader declares the glint / underwater-variant uniforms",
             glintRenderer.litShaderHasWaterGlintUniforms())
         check("water glint: the lit shader carries the GGX term (one definition, one gated call, punctual clamped to 10; no Blinn-Phong pow-220)",
@@ -16471,7 +16845,7 @@ object SelfTest {
             pickedH7.size == 4 &&
                 pickedH7.map { (it.rect[2] - it.rect[0]) * (it.rect[3] - it.rect[1]) } ==
                 listOf(36f, 25f, 16f, 9f))
-        val cutRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val cutRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         check("water prim H8: the lit shader declares the displacer uniforms (uTime, uDisplacerCount, 4 rects, 4 wakes)",
             cutRenderer.litShaderHasDisplacerCutUniforms())
         check("water prim H9: the lit shader carries the cut term (helper, 1 m wake band, k/10 slope to 0.15, 4 gated discards before the normal, wake on the one normal, no Z range)",
@@ -16546,7 +16920,7 @@ object SelfTest {
                     "sec", "onsec", "sec2", "bdg", "onbdg", "info", "outv", "ok", "err",
                     "warn", "sky1", "sky2", "gnd", "gnd2").all { it in pal.c }
             })
-        check("theme: ink palette tokens match Android values",
+        check("theme: ink palette tokens match canonical values",
             PcPalettes.byKey("ink").raw("bg") == 0xFF0A1112 && PcPalettes.byKey("ink").raw("pri") == 0xFF6CFF9A &&
                 PcPalettes.byKey("ink").raw("err") == 0xFFD37283)
         check("theme: lcars + paper palette tokens match canonical Android values",
@@ -16806,6 +17180,7 @@ object SelfTest {
                 private var _movement: PcMovementControlStyle = PcMovementControlStyle.DPAD
                 private var _joystick: PcJoystickHorizontalMode = PcJoystickHorizontalMode.TURN
                 private var _draw: Int = 128
+                private var _lodFactor: Float = LodUi.LOD_FACTOR_DEFAULT
                 private var _complexity: Int = QUICK_MAX_COMPLEXITY_DEFAULT
                 private var _glow: Boolean = false
                 private var _battery: Boolean = false
@@ -16819,6 +17194,8 @@ object SelfTest {
                 override fun resetCamera() {}
                 override val drawDistanceMeters: Int get() = _draw
                 override fun setDrawDistanceMeters(meters: Int) { _draw = meters }
+                override val renderVolumeLodFactor: Float get() = _lodFactor
+                override fun setRenderVolumeLodFactor(factor: Float) { _lodFactor = factor }
                 override val maxAvatarComplexity: Int get() = _complexity
                 override fun setMaxAvatarComplexity(arc: Int) { _complexity = arc }
                 override val glowOn: Boolean get() = _glow
@@ -18062,8 +18439,10 @@ object SelfTest {
         panelScope.cancel()
         check("session scope: cancelling a panel scope leaves the session scope active",
             scope.isActive && !panelScope.isActive)
-        // (5) A per-session window scope cancels its flow collectors and
-        // periodic loops cleanly on logout while leaving appScope active.
+        // (5) A per-session window scope cancels its flow collectors,
+        // periodic loops, and in-flight connect/UI-action coroutines cleanly
+        // on logout (without triggering error handlers on cancellation) while
+        // leaving appScope active, and repeated cancel() calls are idempotent.
         val windowSessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val collectorJob = windowSessionScope.launch { first.state.collect { } }
         val tickerJob = windowSessionScope.launch {
@@ -18071,13 +18450,29 @@ object SelfTest {
                 kotlinx.coroutines.delay(120)
             }
         }
+        val connectStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var spuriousConnectError = false
+        val connectJob = windowSessionScope.launch {
+            try {
+                connectStarted.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                spuriousConnectError = true
+            }
+        }
+        kotlinx.coroutines.runBlocking { connectStarted.await() }
         windowSessionScope.cancel()
+        val repeatedCancelSafe = runCatching { windowSessionScope.cancel() }.isSuccess
         kotlinx.coroutines.runBlocking {
             collectorJob.join()
             tickerJob.join()
+            connectJob.join()
         }
-        check("session scope: cancelling per-session scope stops collectors and loops while appScope stays active",
-            !windowSessionScope.isActive && collectorJob.isCancelled && tickerJob.isCancelled && scope.isActive)
+        check("session scope: cancelling per-session scope stops collectors, loops, and in-flight actions while appScope stays active",
+            !windowSessionScope.isActive && collectorJob.isCancelled && tickerJob.isCancelled &&
+                connectJob.isCancelled && !spuriousConnectError && repeatedCancelSafe && scope.isActive)
         // (6) PcChatLogHost implements Closeable, shuts down its pc-chat-log
         // executor thread, and safely ignores late noteChatEntries() calls.
         val chatLogTempDir = java.nio.file.Files.createTempDirectory("lp-chatlog-close-test").toFile()
@@ -18301,7 +18696,7 @@ object SelfTest {
         // Renderer wiring: construction is GL-free; no sun-shadow
         // options and no caster before the first sync; the level
         // defaults to 2 and is settable (Settings writes it).
-        val sunRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val sunRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         check("sun shadows: the renderer starts with no sun-shadow options and no caster",
             sunRenderer.lastSunShadowOptions == null && !sunRenderer.lastSunShadowCaster &&
                 sunRenderer.shadowDetail == SHADOW_DETAIL_DEFAULT)
@@ -18400,7 +18795,7 @@ object SelfTest {
     }
     fun lodHttp(asset: ByteArray, gets: IntArray, status: Int = 200): Http = object : Http {
         override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
-            if (url.contains("mesh_id=")) { gets[0]++; return HttpResponse(status, asset) }
+            if (url.contains("mesh_id=")) { synchronized(gets) { gets[0]++ }; return HttpResponse(status, asset) }
             return HttpResponse(404, ByteArray(0))
         }
         override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
@@ -18494,6 +18889,305 @@ object SelfTest {
                     asyncElapsedNs < syncElapsedNs)
         } finally { scope.cancel() }
     }
+    runBoundedGeometryCacheChecks()
+    }
+
+    private fun runBoundedGeometryCacheChecks() {
+        // Minimal two-LOD fixture builder (self-contained so this helper stays independent).
+        class GeomMeshB {
+            val out = java.io.ByteArrayOutputStream()
+            fun raw(vararg b: Int) = apply { b.forEach { out.write(it) } }
+            fun i32(v: Int) = apply { out.write(java.nio.ByteBuffer.allocate(4).putInt(v).array()) }
+            fun key(k: String) = apply { raw('k'.code).i32(k.length); out.write(k.toByteArray()) }
+            fun int(v: Int) = apply { raw('i'.code).i32(v) }
+            fun real(v: Double) = apply { raw('r'.code); out.write(java.nio.ByteBuffer.allocate(8).putDouble(v).array()) }
+            fun bin(b: ByteArray) = apply { raw('b'.code).i32(b.size); out.write(b) }
+            fun map(n: Int) = raw('{'.code).i32(n)
+            fun endMap() = raw('}'.code)
+            fun arr(n: Int) = raw('['.code).i32(n)
+            fun endArr() = raw(']'.code)
+            fun bytes() = out.toByteArray()
+        }
+        fun u16s(vararg v: Int): ByteArray {
+            val o = java.io.ByteArrayOutputStream()
+            for (x in v) { o.write(x and 0xFF); o.write(x ushr 8) }
+            return o.toByteArray()
+        }
+        fun deflate(b: ByteArray): ByteArray {
+            val d = java.util.zip.Deflater(); d.setInput(b); d.finish()
+            val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(1024)
+            while (!d.finished()) out.write(buf, 0, d.deflate(buf))
+            d.end(); return out.toByteArray()
+        }
+        fun submesh(tris: IntArray): ByteArray {
+            val verts = intArrayOf(0, 0, 0, 65535, 0, 0, 0, 65535, 0, 65535, 65535, 0)
+            return GeomMeshB().arr(1).map(5)
+                .key("Position").bin(u16s(*verts))
+                .key("Normal").bin(u16s(32768, 32768, 65535, 32768, 32768, 65535, 32768, 32768, 65535, 32768, 32768, 65535))
+                .key("TexCoord0").bin(u16s(0, 0, 65535, 0, 0, 65535, 65535, 65535))
+                .key("TriangleList").bin(u16s(*tris))
+                .key("PositionDomain").map(2)
+                .key("Min").arr(3).real(-0.5).real(-0.5).real(-0.5).endArr()
+                .key("Max").arr(3).real(0.5).real(0.5).real(0.5).endArr()
+                .endMap().endMap().endArr().bytes()
+        }
+        val asset = run {
+            val high = deflate(submesh(intArrayOf(0, 1, 2, 1, 3, 2)))
+            val low = deflate(submesh(intArrayOf(0, 1, 2)))
+            val header = GeomMeshB().map(2)
+                .key("high_lod").map(2).key("offset").int(0).key("size").int(high.size).endMap()
+                .key("lowest_lod").map(2).key("offset").int(high.size).key("size").int(low.size).endMap()
+                .endMap().bytes()
+            header + high + low
+        }
+        fun fakeHttp(gets: IntArray): Http = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+                if (url.contains("mesh_id=")) { synchronized(gets) { gets[0]++ }; return HttpResponse(200, asset) }
+                return HttpResponse(404, ByteArray(0))
+            }
+            override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                HttpResponse(404, ByteArray(0))
+        }
+
+        // 1. Async per-LOD decode without (id, null) duplicate + release() + clear().
+        run {
+            val gets = intArrayOf(0)
+            val id = Uuid(99L, 1L)
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val f = MeshLodFetcher(fakeHttp(gets), scope, { "http://sim.test/GetMesh2" })
+                val low = kotlinx.coroutines.runBlocking { f.request(id, "lowest_lod")!!.await().getOrThrow() }
+                check("mesh cache: request(id, lowest_lod) decodes only requested LOD without (id, null) entry",
+                    low.lod == "lowest_lod" &&
+                        gets[0] == 1 &&
+                        f.decodedEntryCount == 1 &&
+                        f.downloadEntryCount == 1 &&
+                        f.downloadBytes == asset.size.toLong() &&
+                        f.decodedBytes == GeometryEviction.cpuDecodedMeshBytes(low))
+                // release() drops decoded CPU faces while keeping raw download bytes for another LOD.
+                f.release(id, "lowest_lod")
+                check("mesh cache: release(id, lod) frees decoded CPU bytes while retaining raw download",
+                    f.decodedEntryCount == 0 &&
+                        f.decodedBytes == 0L &&
+                        f.downloadEntryCount == 1 &&
+                        f.downloadBytes == asset.size.toLong())
+                // Non-blocking peek after release returns null and schedules background decode without extra download.
+                val afterReleasePeek = f.peek(id, "high_lod")
+                val high = kotlinx.coroutines.runBlocking { f.request(id, "high_lod")!!.await().getOrThrow() }
+                check("mesh cache: peek after release is non-blocking and reuses cached download",
+                    afterReleasePeek == null && high.lod == "high_lod" && gets[0] == 1)
+                // clear() drops both caches and zeroes byte accounting.
+                f.clear()
+                check("mesh cache: clear() resets downloads and decoded caches to zero",
+                    f.downloadEntryCount == 0 && f.downloadBytes == 0L &&
+                        f.decodedEntryCount == 0 && f.decodedBytes == 0L)
+            } finally { scope.cancel() }
+        }
+
+        // 2. MeshLodFetcher bounded LRU eviction on downloads and decoded caches.
+        run {
+            val gets = intArrayOf(0)
+            val idA = Uuid(99L, 10L)
+            val idB = Uuid(99L, 11L)
+            val idC = Uuid(99L, 12L)
+            val sampleDecoded = app.linkpoint.core.scene.LlMesh.decode(asset, "lowest_lod")
+            val decodedSize = GeometryEviction.cpuDecodedMeshBytes(sampleDecoded)
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                // Budget holds at most 2 raw downloads and at most 2 decoded meshes.
+                val f = MeshLodFetcher(
+                    http = fakeHttp(gets),
+                    scope = scope,
+                    capability = { "http://sim.test/GetMesh2" },
+                    maxDownloadBytes = asset.size.toLong() * 2L,
+                    maxDecodedBytes = decodedSize * 2L,
+                )
+                kotlinx.coroutines.runBlocking {
+                    f.request(idA, "lowest_lod")!!.await().getOrThrow()
+                    f.request(idB, "lowest_lod")!!.await().getOrThrow()
+                    // Touch A via peek so B becomes LRU.
+                    f.peek(idA, "lowest_lod")
+                    f.request(idC, "lowest_lod")!!.await().getOrThrow()
+                }
+                check("mesh cache: bounded LRU eviction enforces download and decoded byte caps",
+                    f.downloadBytes <= asset.size.toLong() * 2L &&
+                        f.decodedBytes <= decodedSize * 2L &&
+                        f.decodedEntryCount <= 2 &&
+                        f.downloadEntryCount <= 2 &&
+                        f.peek(idA, "lowest_lod") != null &&
+                        f.peek(idC, "lowest_lod") != null)
+            } finally { scope.cancel() }
+        }
+
+        // 3. SculptGeometryWorker: off-thread Sculpt.build(), non-blocking peek, release, LRU eviction, clear.
+        run {
+            val sA = Uuid(99L, 20L)
+            val sB = Uuid(99L, 21L)
+            val sC = Uuid(99L, 22L)
+            val img = app.linkpoint.core.image.J2kImage(8, 8, 3, ByteArray(8 * 8 * 3) { 128.toByte() })
+            val images = HashMap<Uuid, app.linkpoint.core.image.J2kImage>()
+            val expectedFace = app.linkpoint.core.scene.Sculpt.build(img, 1)
+            val faceBytes = GeometryEviction.cpuFaceBytes(expectedFace)
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val worker = SculptGeometryWorker(
+                    imageRequest = { true },
+                    imagePeek = { images[it] },
+                    scope = scope,
+                    maxBuiltBytes = faceBytes * 2L,
+                )
+                // Pending image -> request returns null and peek is non-blocking null.
+                check("sculpt worker: pending image returns null without blocking",
+                    worker.request(sA, 1) == null && worker.peek(sA, 1) == null)
+                images[sA] = img
+                images[sB] = img
+                images[sC] = img
+                val builtA = kotlinx.coroutines.runBlocking { worker.request(sA, 1)!!.await().getOrThrow() }
+                check("sculpt worker: builds face off-thread and caches exact CPU bytes",
+                    builtA.vertexCount == expectedFace.vertexCount &&
+                        worker.peek(sA, 1) === builtA &&
+                        worker.builtEntryCount == 1 &&
+                        worker.builtBytes == faceBytes)
+                // LRU eviction with budget = 2 faces: add B, touch A, add C -> B evicted.
+                kotlinx.coroutines.runBlocking {
+                    worker.request(sB, 1)!!.await().getOrThrow()
+                    worker.peek(sA, 1)
+                    worker.request(sC, 1)!!.await().getOrThrow()
+                }
+                check("sculpt worker: bounded LRU eviction enforces built byte cap",
+                    worker.builtBytes <= faceBytes * 2L &&
+                        worker.builtEntryCount <= 2 &&
+                        worker.peek(sA, 1) != null &&
+                        worker.peek(sC, 1) != null &&
+                        worker.peek(sB, 1) == null)
+                // release() drops CPU bytes.
+                worker.release(sA, 1)
+                check("sculpt worker: release() drops built face and reclaims CPU bytes",
+                    worker.peek(sA, 1) == null && worker.builtBytes == faceBytes)
+                // clear() drops all remaining entries.
+                worker.clear()
+                check("sculpt worker: clear() drops all built faces and resets byte count",
+                    worker.builtEntryCount == 0 && worker.builtBytes == 0L)
+            } finally { scope.cancel() }
+        }
+
+        // 4. GpuGeometryStore: 96 MiB default, exact VBO+IBO accounting, frame-clock LRU, delete callback.
+        run {
+            check("gpu geometry store: default budget matches WinUI 96 MiB pool constant",
+                GpuGeometryStore.DEFAULT_BUDGET_BYTES == 96L * 1024 * 1024)
+            val face = MeshFace(
+                faceIndex = 0,
+                positions = FloatArray(9),
+                normals = FloatArray(9),
+                uvs = FloatArray(6),
+                indices = IntArray(3),
+            )
+            check("gpu geometry store: exact VBO + IBO byte accounting",
+                GpuGeometryStore.faceBytes(face) == (9L + 9L + 6L + 3L) * 4L &&
+                    GpuGeometryStore.facesBytes(listOf(face, face)) == (9L + 9L + 6L + 3L) * 8L)
+
+            val deleted = ArrayList<String>()
+            val store = GpuGeometryStore<String>(budgetBytes = 1000L) { deleted += it }
+            val k1 = GpuGeometryKey.Mesh(Uuid(99L, 30L), "high_lod")
+            val k2 = GpuGeometryKey.Sculpt(Uuid(99L, 31L), 1)
+            val k3 = GpuGeometryKey.Mesh(Uuid(99L, 32L), "low_lod")
+            val k4 = GpuGeometryKey.Mesh(Uuid(99L, 33L), "lowest_lod")
+
+            store.beginFrame() // frame 1
+            store.record(k1, "mesh1", 400L)
+            store.record(k2, "sculpt2", 400L)
+            store.beginFrame() // frame 2: touch k1 so k2 is older
+            store.get(k1)
+            val victims1 = store.evictFor(400L)
+            store.record(k3, "mesh3", 400L)
+            check("gpu geometry store: evicts LRU entry not used this frame and invokes delete callback",
+                victims1 == listOf(k2) &&
+                    deleted == listOf("sculpt2") &&
+                    store.get(k1) == "mesh1" &&
+                    store.get(k3) == "mesh3" &&
+                    store.get(k2) == null &&
+                    store.bytesUsed == 800L)
+
+            // Same frame: both k1 and k3 were used this frame, so evictFor protects them.
+            val victimsProtected = store.evictFor(500L)
+            check("gpu geometry store: protects entries used in the current frame",
+                victimsProtected.isEmpty() && store.entryCount == 2)
+
+            // Next frame: oversized entry evicts all eligible entries and is still admitted.
+            store.beginFrame() // frame 3
+            val victimsOversized = store.evictFor(1500L)
+            store.record(k4, "huge4", 1500L)
+            check("gpu geometry store: oversized entry evicts all eligible entries and is admitted",
+                victimsOversized.size == 2 &&
+                    deleted.containsAll(listOf("sculpt2", "mesh1", "mesh3")) &&
+                    store.entryCount == 1 &&
+                    store.bytesUsed == 1500L)
+
+            // Re-admission replaces old entry without double counting and deletes previous value.
+            store.record(k4, "huge4_v2", 600L)
+            check("gpu geometry store: re-admission replaces old value and updates bytes",
+                deleted.last() == "huge4" && store.bytesUsed == 600L && store.entryCount == 1)
+
+            // destroy() deletes held entries; clear() drops silently.
+            store.destroy()
+            check("gpu geometry store: destroy() invokes delete for remaining entries",
+                deleted.last() == "huge4_v2" && store.entryCount == 0 && store.bytesUsed == 0L)
+
+            val clearDeleted = ArrayList<String>()
+            val clearStore = GpuGeometryStore<String>(budgetBytes = 1000L) { clearDeleted += it }
+            clearStore.record(k1, "ctx", 200L)
+            clearStore.clear()
+            check("gpu geometry store: clear() drops accounting without invoking delete",
+                clearDeleted.isEmpty() && clearStore.entryCount == 0 && clearStore.bytesUsed == 0L)
+        }
+
+        // 5. AppConfig geometryBudgetMb default, clamping, and properties round-trip.
+        run {
+            val def = AppConfig()
+            val props = AppConfig(geometryBudgetMb = 128).toProperties()
+            val loaded = AppConfig.fromProperties(props)
+            val clampedLow = AppConfig.fromProperties(java.util.Properties().apply { setProperty("geometryBudgetMb", "1") })
+            val clampedHigh = AppConfig.fromProperties(java.util.Properties().apply { setProperty("geometryBudgetMb", "99999") })
+            check("geometry budget pref: defaults to 96 MiB, clamps 16..2048, and round-trips",
+                def.geometryBudgetMb == 96 &&
+                    def.geometryBudgetBytes() == 96L * 1024 * 1024 &&
+                    loaded.geometryBudgetMb == 128 &&
+                    clampedLow.geometryBudgetMb == AppConfig.GEOMETRY_BUDGET_MB_MIN &&
+                    clampedHigh.geometryBudgetMb == AppConfig.GEOMETRY_BUDGET_MB_MAX)
+        }
+
+        // 6. SceneRenderer per-frame upload cap and non-blocking cpuFacesForPick sculpt path.
+        run {
+            val requestedSculpts = ArrayList<Pair<Uuid, Int>>()
+            val r = SceneRenderer(
+                textureRequest = { },
+                texturePeek = { null },
+                textureUploaded = { },
+                meshRequest = { _, _ -> },
+                meshPeek = { _, _ -> null },
+                sculptRequest = { id, type -> requestedSculpts += id to type },
+                sculptPeek = { _, _ -> null },
+                onError = { },
+                maxGeometryUploadsPerFrame = 2,
+            )
+            val slot1 = r.tryClaimGeometryUploadSlot()
+            val slot2 = r.tryClaimGeometryUploadSlot()
+            val slot3 = r.tryClaimGeometryUploadSlot()
+            r.beginGeometryFrameForTest()
+            val slotAfterFrame = r.tryClaimGeometryUploadSlot()
+            val sculptId = Uuid(99L, 40L)
+            val sculptObj = SimObject(
+                localId = 777, fullId = Uuid(99L, 41L), parentId = 0,
+                position = Vec3(0f, 0f, 0f), rotation = Quat.IDENTITY,
+                params = PrimParams(), sculpt = SculptInfo(sculptId, 2), pcode = PCode.PRIM,
+            )
+            val pickPending = r.cpuFacesForPick(sculptObj, 5f)
+            check("renderer geometry cap: enforces per-frame upload limit, resets per frame, and requests sculpts non-blockingly",
+                slot1 && slot2 && !slot3 && slotAfterFrame &&
+                    r.geometryBudgetBytes == GpuGeometryStore.DEFAULT_BUDGET_BYTES &&
+                    pickPending == null &&
+                    requestedSculpts == listOf(sculptId to 2))
+        }
     }
 
     private fun runAccessibilityChecks() {
@@ -19263,6 +19957,73 @@ object SelfTest {
             // c84 call, so 58 must already have run when it evaluates.
             c84("trunk mapping (V20): all six trunk @Test names are mirrored above (58 checks before this one)",
                 c84Run == 58)
+
+            // Exact formatting assertions for distinct headers/footers, shared sections, and blank-field omissions.
+            val issueFooter =
+                "_Sanitized automatically by Linkpoint — passwords, auth tokens, session IDs, and capability URLs redacted._"
+            val fullFooter =
+                "_Sanitized automatically by Linkpoint PC — passwords, auth tokens, session IDs, and capability URLs redacted from the GitHub payload._"
+            val sanitizedShortTitle = PcGitHubSanitizer.sanitize(shortReport.title).take(160)
+            val sanitizedShortDetail = PcGitHubSanitizer.sanitize(shortReport.detail).take(64_000)
+            val expectedFp = PcGitHubBugReportBuilder.fingerprint(
+                shortReport.kind,
+                sanitizedShortTitle,
+                sanitizedShortDetail,
+            )
+            val expectedTs = java.time.Instant.ofEpochMilli(shortReport.epochMs).toString()
+            val expectedIssueHeader = buildString {
+                appendLine("## Crash / Bug Summary")
+                appendLine("- **Severity:** Fatal Crash")
+                appendLine("- **Fingerprint:** `$expectedFp`")
+                appendLine("- **Timestamp:** $expectedTs")
+            }
+            val expectedFullHeader = buildString {
+                appendLine("# Linkpoint Bug Report (Windows)")
+                appendLine()
+                appendLine("- **ID:** `${shortReport.id}` (fingerprint `$expectedFp`)")
+                appendLine("- **Severity:** Fatal Crash")
+                appendLine("- **Timestamp:** $expectedTs")
+                appendLine("- **Title:** $sanitizedShortTitle")
+            }
+            check(
+                "crash-popup builder formatting: issue body and full Markdown keep distinct headers",
+                payload.body.startsWith(expectedIssueHeader) &&
+                    payload.fullMarkdown.startsWith(expectedFullHeader),
+            )
+            check(
+                "crash-popup builder formatting: issue body and full Markdown keep distinct footers with no trailing newline",
+                payload.body.endsWith("\n\n$issueFooter") && !payload.body.endsWith("\n") &&
+                    payload.fullMarkdown.endsWith("\n\n$fullFooter") && !payload.fullMarkdown.endsWith("\n"),
+            )
+            val bodyShared = payload.body.removePrefix(expectedIssueHeader).removeSuffix("\n\n$issueFooter")
+            val fullShared = payload.fullMarkdown.removePrefix(expectedFullHeader).removeSuffix("\n\n$fullFooter")
+            check(
+                "crash-popup builder formatting: untruncated shared sections are byte-for-byte identical",
+                bodyShared == fullShared && bodyShared.startsWith("\n## Environment\n") &&
+                    bodyShared.contains("\n## User Notes\n") && bodyShared.contains("\n## Error Message\n") &&
+                    bodyShared.contains("\n## Stack Trace\n") && bodyShared.contains("\n## Recent Log Tail\n"),
+            )
+            val blankNotesPayload = PcGitHubBugReportBuilder.build(
+                shortReport,
+                additionalNotes = "   \n\t  ",
+                themeLabel = "polished/ink",
+            )
+            check(
+                "crash-popup builder formatting: blank notes omit User Notes in both body and fullMarkdown",
+                !blankNotesPayload.body.contains("## User Notes") &&
+                    !blankNotesPayload.fullMarkdown.contains("## User Notes"),
+            )
+            val minimalReport = shortReport.copy(detail = "   ", logTail = emptyList())
+            val minimalPayload = PcGitHubBugReportBuilder.build(minimalReport, additionalNotes = "")
+            check(
+                "crash-popup builder formatting: blank detail and empty logTail omit Stack Trace and Recent Log Tail",
+                minimalPayload.body.contains("## Error Message\n—\n") &&
+                    minimalPayload.fullMarkdown.contains("## Error Message\n—\n") &&
+                    !minimalPayload.body.contains("## Stack Trace") &&
+                    !minimalPayload.fullMarkdown.contains("## Stack Trace") &&
+                    !minimalPayload.body.contains("## Recent Log Tail") &&
+                    !minimalPayload.fullMarkdown.contains("## Recent Log Tail"),
+            )
         } finally {
             BugReports.reportsDir = savedDir
             AppLog.file = savedLogFile
@@ -20752,7 +21513,7 @@ object SelfTest {
         // C95-5: analytic fallback untouched (trunk consumer vector).
         run {
             c95("analytic fallback untouched: gate off keeps the flat normal + wake slope, displacer hook still pins the shape",
-                SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+                SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
                     .litShaderHasDisplacerCutTerm())
         }
 
@@ -20809,12 +21570,12 @@ object SelfTest {
 
         // C95-10: shader declarations (the lit program hook pins the whole scroll).
         c95("lit shader declares the scroll uniforms and carries the three trunk scroll lines, gated, in order",
-            SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+            SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
                 .litShaderHasWaterPrimNormalMapScroll())
 
         // C95-11: single-map deviation (D95-2 — the trunk's blend-0 collapse).
         c95("single map only: one normal-map sampler, no second map, no blend uniform, sampled exactly 3 times",
-            SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+            SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
                 .litShaderHasSingleNormalMap())
 
         // C95-12: the whole vector set ran (c84 V20 pattern).
@@ -20842,7 +21603,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         val w1 = floatArrayOf(1f, 2f, 3f)
         val w2 = floatArrayOf(0.5f, 0.25f, 0.125f)
         val w3 = floatArrayOf(2f, 1f, 0.5f)
@@ -20963,7 +21724,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         // The worked fragment: world (10, 20), 25 m from the eye,
         // looking straight down (viewDir.z = 1), S-scaled time 2.5.
         val px = PcWaterAnalytic.pixelAngle(1.05f, 720)
@@ -21122,7 +21883,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         // The worked fragment (C97): world (10, 20), 25 m from the eye,
         // looking straight down (viewDir.z = 1), S-scaled time 2.5; the
         // scroll directions are the resolved (1, 0.3) / (0.4, 0.75).
@@ -21402,7 +22163,7 @@ object SelfTest {
         // returns null (plan on a later sync, never the parametric
         // fallback).
         run {
-            val renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+            val renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
             val avatarObj = boxObj(pcode = PCode.AVATAR)
             val treeObj = boxObj(pcode = PCode.TREE)
             val parametric = renderer.cpuFacesForPick(boxObj(), 10f)
@@ -21420,7 +22181,7 @@ object SelfTest {
         // radius 0.5·√21, factor 1.0).
         run {
             var capturedLod: String? = null
-            val renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, lod -> capturedLod = lod; null }, { }, { null }, { })
+            val renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, lod -> capturedLod = lod; null }, { _, _ -> }, { _, _ -> null }, { })
             renderer.cpuFacesForPick(meshObj, 10f)
             val lod10 = capturedLod
             renderer.cpuFacesForPick(meshObj, 100f)
@@ -21480,7 +22241,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
 
         // C109-1: the caustics hook — the five trunk tests as one
         // shader contract (uniform declared + in the lookup list, the
@@ -21604,7 +22365,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
 
         // V111-1: the volumetric hook — the five trunk tests as one
         // shader contract (uniform declared + in the lookup list, the
@@ -21723,7 +22484,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
 
         // EEP defaults (eep.ts / Env.DEFAULT_WATER): scaleAbove 0.0299,
         // scaleBelow 0.2.
@@ -21894,7 +22655,7 @@ object SelfTest {
         // target, shader consumer gated — rewritten in cycle 118, when
         // the consumer landed), c117-18 the count check.
         // Same 64 KB reason for a separate function.
-        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
 
         // c117-1: water layer is bit 1 (trunk: waterLayerIsBitOne).
         c117("water layer is bit 1: WATER_LAYER 1, WATER_LAYER_MASK 0x02",
@@ -22104,7 +22865,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
 
         // EEP defaults (eep.ts / Env.DEFAULT_WATER): scaleAbove 0.0299,
         // scaleBelow 0.2.
@@ -22384,7 +23145,7 @@ object SelfTest {
         // pure state machine (PcStereoRefractionBind, the trunk
         // `lastStereoApplied` + `bindWaterRefractionMap` rules).
         // Same 64 KB reason for a separate function.
-        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
 
         // c119-1: eye-viewport split (trunk: surfaceChanged resizes
         // left to width/2, right to width-width/2; the pass halves
@@ -22587,7 +23348,7 @@ object SelfTest {
         // tone-mapping mode as c132-2 + c132-3, the half-res target
         // handling as c132-4. Same 64 KB reason for a separate
         // function.
-        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
 
         // c132-1: the refraction pass runs post-processing OFF (trunk:
         // `refractionPassDisablesPostProcessing` — the source-text pin
@@ -26474,7 +27235,7 @@ object SelfTest {
         // c116-21: renderer wiring — applyRenderSettings clamps +
         // normalises on a headless renderer; no vsync decision exists
         // before the first frame (no measurement claimed before one).
-        val c116renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val c116renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         c116renderer.applyRenderSettings(
             PcRenderOptimization.PcRenderSettings(
                 maxDrawnObjects = 9999, dynamicResolutionEnabled = false,
@@ -27485,10 +28246,325 @@ object SelfTest {
                 UploadAssetKind.MATERIAL.expectedUploadCostLinden == 0 && UploadAssetKind.MATERIAL.defaultFolderType == 57 &&
                 UploadAssetKind.TEXT.expectedUploadCostLinden == 0 && UploadAssetKind.TEXT.defaultFolderType == 7)
 
-        // c120-28: the whole vector set ran (count check: c120Run is 27
+        // c120-25: live DesktopCapabilityAssetUploadSession capability gating.
+        run {
+            var connected = false
+            var capUrl: String? = null
+            val dummyHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    HttpResponse(404, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    HttpResponse(404, ByteArray(0))
+            }
+            val live = DesktopCapabilityAssetUploadSession(
+                http = dummyHttp,
+                isConnected = { connected },
+                uploadCapUrl = { capUrl },
+            )
+            val disconnectedOk = !live.hasUploadCapability() && live.capabilityStatus() == PcUploadCapabilityStatus.DISCONNECTED
+            connected = true
+            val missingCapOk = !live.hasUploadCapability() && live.capabilityStatus() == PcUploadCapabilityStatus.CAPABILITY_UNAVAILABLE
+            capUrl = "   "
+            val blankCapOk = !live.hasUploadCapability() && live.capabilityStatus() == PcUploadCapabilityStatus.CAPABILITY_UNAVAILABLE
+            capUrl = "https://sim.example/cap/new-file-agent-inventory"
+            val readyOk = live.hasUploadCapability() && live.capabilityStatus() == PcUploadCapabilityStatus.READY
+            c120("live capability session: hasUploadCapability reflects CONNECTED + NewFileAgentInventory presence",
+                disconnectedOk && missingCapOk && blankCapOk && readyOk)
+        }
+
+        // c120-26: LLSD XML payload construction for all 7 upload verbs + name/description capping.
+        run {
+            val folderUuid = Uuid.fromString("11111111-2222-3333-4444-555555555555")
+            val specs = listOf(
+                PcNewFileAgentInventoryProtocol.VERB_TEXTURE to Triple("texture", "texture", 10),
+                PcNewFileAgentInventoryProtocol.VERB_MESH to Triple("mesh", "object", 10),
+                PcNewFileAgentInventoryProtocol.VERB_SOUND to Triple("sound", "sound", 10),
+                PcNewFileAgentInventoryProtocol.VERB_ANIMATION to Triple("animation", "animation", 10),
+                PcNewFileAgentInventoryProtocol.VERB_MATERIAL to Triple("material", "material", 0),
+                PcNewFileAgentInventoryProtocol.VERB_NOTECARD to Triple("notecard", "notecard", 0),
+                PcNewFileAgentInventoryProtocol.VERB_SCRIPT to Triple("lsltext", "script", 0),
+            )
+            val allValid = specs.all { (spec, expected) ->
+                val xml = PcNewFileAgentInventoryProtocol.buildRequestXml(
+                    spec = spec,
+                    name = "N".repeat(90),
+                    description = "D".repeat(200),
+                    folderId = folderUuid,
+                    nextOwnerMask = 581632,
+                )
+                val parsed = Llsd.parseXml(xml).asLlsdMap()
+                parsed != null &&
+                    parsed["folder_id"] == folderUuid &&
+                    parsed["asset_type"] == expected.first &&
+                    parsed["inventory_type"] == expected.second &&
+                    parsed["expected_upload_cost"] == expected.third &&
+                    (parsed["name"] as? String)?.length == 63 &&
+                    (parsed["description"] as? String)?.length == 127 &&
+                    parsed["everyone_mask"] == 0 &&
+                    parsed["group_mask"] == 0 &&
+                    parsed["next_owner_mask"] == 581632
+            }
+            c120("LLSD payload builder: all 7 verbs encode expected asset_type, inventory_type, cost, masks, and 63/127 char caps",
+                allValid)
+        }
+
+        // c120-27: folder resolution (explicit UUID, default typeDefault, mesh fallback to Objects 6, root fallback) & dropdown options.
+        run {
+            val rootId = Uuid.fromString("00000000-0000-0000-0000-000000000001")
+            val texId = Uuid.fromString("00000000-0000-0000-0000-000000000002")
+            val objId = Uuid.fromString("00000000-0000-0000-0000-000000000003")
+            val customId = Uuid.fromString("00000000-0000-0000-0000-000000000004")
+            val inv = app.linkpoint.core.model.InventoryState(
+                rootId = rootId,
+                folders = mapOf(
+                    rootId to InventoryFolder(rootId, null, "My Inventory", 8, 1),
+                    texId to InventoryFolder(texId, rootId, "Textures", 0, 1),
+                    objId to InventoryFolder(objId, rootId, "Objects", 6, 1),
+                    customId to InventoryFolder(customId, texId, "Props", -1, 1),
+                ),
+            )
+            val explicit = PcNewFileAgentInventoryProtocol.resolveFolderId(
+                inv, UUID.fromString(customId.toString()), defaultFolderType = 0,
+            )
+            val defaultTex = PcNewFileAgentInventoryProtocol.resolveFolderId(inv, null, defaultFolderType = 0)
+            val meshFallback = PcNewFileAgentInventoryProtocol.resolveFolderId(inv, null, defaultFolderType = 49, fallbackFolderType = 6)
+            val rootFallback = PcNewFileAgentInventoryProtocol.resolveFolderId(inv, null, defaultFolderType = 57)
+            val options = PcNewFileAgentInventoryProtocol.buildFolderOptions(inv, "Textures")
+            val hasNestedLabel = options.any { it.folderId == UUID.fromString(customId.toString()) && it.label == "Textures / Props" }
+            c120("folder resolution: explicit UUID wins; default resolves typeDefault (0->Textures, mesh 49->fallback Objects 6, missing 57->root); options build nested paths",
+                explicit == customId && defaultTex == texId && meshFallback == objId && rootFallback == rootId &&
+                    options.first().folderId == null && options.first().label == "Default (Textures)" && hasNestedLabel)
+        }
+
+        // c120-28: two-step NewFileAgentInventory mock HTTP flow across all 7 verbs.
+        run {
+            val rootId = Uuid.fromString("10000000-0000-0000-0000-000000000001")
+            val texId = Uuid.fromString("10000000-0000-0000-0000-000000000002")
+            val customFolder = UUID.fromString("10000000-0000-0000-0000-000000000099")
+            val inv = app.linkpoint.core.model.InventoryState(
+                rootId = rootId,
+                folders = mapOf(
+                    rootId to InventoryFolder(rootId, null, "My Inventory", 8, 1),
+                    texId to InventoryFolder(texId, rootId, "Textures", 0, 1),
+                ),
+            )
+            val calls = mutableListOf<Triple<String, String, ByteArray>>()
+            val expectedAssetId = UUID.fromString("aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb")
+            val mockHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    HttpResponse(404, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+                    calls.add(Triple(url, contentType, body))
+                    return if (url == "https://sim.example/cap/upload") {
+                        val resp = Llsd.toXml(mapOf("state" to "upload", "uploader" to "https://sim.example/uploader/token123"))
+                        HttpResponse(200, resp.encodeToByteArray())
+                    } else {
+                        val resp = Llsd.toXml(mapOf("state" to "complete", "new_asset" to Uuid.fromString(expectedAssetId.toString())))
+                        HttpResponse(200, resp.encodeToByteArray())
+                    }
+                }
+            }
+            val live = DesktopCapabilityAssetUploadSession(
+                http = mockHttp,
+                isConnected = { true },
+                uploadCapUrl = { "https://sim.example/cap/upload" },
+                inventoryState = { inv },
+                balanceProvider = { 500 },
+            )
+            val twoStepOk = kotlinx.coroutines.runBlocking {
+                val results = listOf(
+                    live.uploadTexture("Tex", byteArrayOf(1, 2, 3), "d", null, 581632),
+                    live.uploadMeshModel("Mesh", byteArrayOf(4, 5), "d", customFolder, 581632),
+                    live.uploadSoundAsset("Snd", byteArrayOf(6, 7), "d", null, 581632),
+                    live.uploadAnimationAsset("Anim", byteArrayOf(8, 9), "d", null, 581632),
+                    live.uploadMaterialAsset("Mat", byteArrayOf(10, 11), "d", null, 581632),
+                    live.uploadNotecardAsset("Note", byteArrayOf(12, 13), "d", null, 581632),
+                    live.uploadScriptAsset("Scr", byteArrayOf(14, 15), "d", null, 581632),
+                )
+                val step1TexMap = Llsd.parseXml(calls[0].third).asLlsdMap()
+                val step1MeshMap = Llsd.parseXml(calls[2].third).asLlsdMap()
+                results.all { it == expectedAssetId } &&
+                    calls.size == 14 &&
+                    calls[0].second == "application/llsd+xml" &&
+                    calls[1].first == "https://sim.example/uploader/token123" &&
+                    calls[1].second == "application/octet-stream" &&
+                    calls[1].third.contentEquals(byteArrayOf(1, 2, 3)) &&
+                    step1TexMap?.get("folder_id") == texId &&
+                    step1MeshMap?.get("folder_id") == Uuid.fromString(customFolder.toString()) &&
+                    step1MeshMap?.get("asset_type") == "mesh"
+            }
+            c120("two-step capability upload: all 7 verbs POST LLSD then binary to uploader URL and return new_asset UUID",
+                twoStepOk)
+        }
+
+        // c120-29: error handling for capability negotiation failure, format rejection, and insufficient L$ balance.
+        run {
+            val capErrHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse = HttpResponse(404, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    HttpResponse(503, Llsd.toXml(mapOf("state" to "error", "message" to "Sim busy")).encodeToByteArray())
+            }
+            val fmtRejectHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse = HttpResponse(404, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    if (url.endsWith("/cap")) {
+                        HttpResponse(200, Llsd.toXml(mapOf("state" to "upload", "uploader" to "https://sim.example/up")).encodeToByteArray())
+                    } else {
+                        HttpResponse(200, Llsd.toXml(mapOf("state" to "error", "error" to mapOf("message" to "Invalid image format", "identifier" to "BadFormat"))).encodeToByteArray())
+                    }
+            }
+            val serverFundsHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse = HttpResponse(404, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    HttpResponse(200, Llsd.toXml(mapOf("state" to "error", "message" to "Insufficient funds to upload")).encodeToByteArray())
+            }
+            var preflightCalls = 0
+            val countingHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse = HttpResponse(404, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+                    preflightCalls++
+                    return HttpResponse(200, ByteArray(0))
+                }
+            }
+            val errOk = kotlinx.coroutines.runBlocking {
+                val capErr = runCatching {
+                    DesktopCapabilityAssetUploadSession(capErrHttp, { true }, { "https://sim.example/cap" })
+                        .uploadNotecardAsset("n", byteArrayOf(1))
+                }.exceptionOrNull()?.message.orEmpty()
+                val fmtErr = runCatching {
+                    DesktopCapabilityAssetUploadSession(fmtRejectHttp, { true }, { "https://sim.example/cap" })
+                        .uploadTexture("t", byteArrayOf(1))
+                }.exceptionOrNull()?.message.orEmpty()
+                val srvFundsErr = runCatching {
+                    DesktopCapabilityAssetUploadSession(serverFundsHttp, { true }, { "https://sim.example/cap" })
+                        .uploadTexture("t", byteArrayOf(1))
+                }.exceptionOrNull()?.message.orEmpty()
+                val preFundsErr = runCatching {
+                    DesktopCapabilityAssetUploadSession(countingHttp, { true }, { "https://sim.example/cap" }, balanceProvider = { 5 })
+                        .uploadTexture("t", byteArrayOf(1))
+                }.exceptionOrNull()?.message.orEmpty()
+                capErr.contains("Capability negotiation failed") &&
+                    fmtErr.contains("Grid rejected the asset format") &&
+                    srvFundsErr.contains("Insufficient L$ balance") &&
+                    preFundsErr.contains("Insufficient L$ balance") &&
+                    preflightCalls == 0
+            }
+            c120("upload errors: surfaces actionable messages for capability failure, format rejection, and pre-flight/server insufficient L$ balance",
+                errOk)
+        }
+
+        // c120-30: PcAssetUploadState fee confirmation gating (paid cancel sends 0 HTTP, paid confirm sends upload & appends receipt, free bypasses prompt).
+        run {
+            val uploadedId = UUID.fromString("cccccccc-dddd-eeee-ffff-111111111111")
+            val customFolderId = UUID.fromString("22222222-3333-4444-5555-666666666666")
+            var httpPosts = 0
+            val mockHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse = HttpResponse(404, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+                    httpPosts++
+                    return if (url == "https://sim.example/cap") {
+                        HttpResponse(200, Llsd.toXml(mapOf("state" to "upload", "uploader" to "https://sim.example/up")).encodeToByteArray())
+                    } else {
+                        HttpResponse(200, Llsd.toXml(mapOf("state" to "complete", "new_asset" to Uuid.fromString(uploadedId.toString()))).encodeToByteArray())
+                    }
+                }
+            }
+            val liveSession = DesktopCapabilityAssetUploadSession(
+                http = mockHttp,
+                isConnected = { true },
+                uploadCapUrl = { "https://sim.example/cap" },
+                balanceProvider = { 250 },
+            )
+            val prompts = mutableListOf<PcUploadFeePrompt>()
+            var allowPaid = false
+            val gateOk = kotlinx.coroutines.runBlocking {
+                val state = PcAssetUploadState(
+                    session = liveSession,
+                    scope = this,
+                    gltfCache = null,
+                    balanceProvider = { 250 },
+                    confirmPaidUpload = { prompt ->
+                        prompts.add(prompt)
+                        allowPaid
+                    },
+                )
+                state.kind = UploadAssetKind.IMAGE
+                state.assetName = "BrickAlbedo"
+                state.rawBytes = pngBytes
+                state.inspection = L.inspectImage(pngBytes, "brick.png", 512, 512)
+                state.selectFolder(PcUploadFolderOption(customFolderId, "Textures / Props"))
+
+                // 1) Paid upload canceled -> prompt shown, 0 HTTP posts.
+                state.upload()
+                val canceledOk = prompts.size == 1 &&
+                    prompts[0].assetName == "BrickAlbedo" &&
+                    prompts[0].targetFolderName == "Textures / Props" &&
+                    prompts[0].expectedCostLinden == 10 &&
+                    prompts[0].currentBalanceLinden == 250 &&
+                    httpPosts == 0 &&
+                    state.receipts.isEmpty()
+
+                // 2) Paid upload confirmed -> 2 HTTP posts, receipt appended, status updated.
+                allowPaid = true
+                state.upload()
+                kotlinx.coroutines.yield()
+                var waitTicks = 0
+                while (state.uploading && waitTicks < 50) {
+                    kotlinx.coroutines.delay(5)
+                    waitTicks++
+                }
+                val confirmedOk = httpPosts == 2 &&
+                    state.receipts.size == 1 &&
+                    state.receipts[0].assetId == uploadedId &&
+                    state.receipts[0].name == "BrickAlbedo" &&
+                    (state.statusNotice?.contains(uploadedId.toString()) == true)
+
+                // 3) Free upload (Notecard) -> bypasses fee prompt completely.
+                val promptsBeforeFree = prompts.size
+                state.kind = UploadAssetKind.TEXT
+                state.assetName = "Readme"
+                state.rawBytes = "Hello".toByteArray()
+                state.inspection = L.inspectText("Hello".toByteArray(), "readme.txt")
+                state.upload()
+                waitTicks = 0
+                while (state.uploading && waitTicks < 50) {
+                    kotlinx.coroutines.delay(5)
+                    waitTicks++
+                }
+                val freeOk = prompts.size == promptsBeforeFree && httpPosts == 4 && state.receipts.size == 2
+
+                canceledOk && confirmedOk && freeOk
+            }
+            c120("fee confirmation gate: paid cancel sends 0 HTTP; paid confirm uploads and appends receipt; free asset bypasses prompt",
+                gateOk)
+        }
+
+        // c120-31: dynamic capabilityLine() reflects disconnected, missing-cap, and ready states.
+        run {
+            var status = PcUploadCapabilityStatus.DISCONNECTED
+            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+            val state = PcAssetUploadState(
+                session = UnavailablePcAssetUploadSession,
+                scope = scope,
+                gltfCache = null,
+                capabilityStatusProvider = { status },
+                balanceProvider = { 120 },
+            )
+            val discLine = state.capabilityLine()
+            status = PcUploadCapabilityStatus.CAPABILITY_UNAVAILABLE
+            val unavailLine = state.capabilityLine()
+            status = PcUploadCapabilityStatus.READY
+            val readyLine = state.capabilityLine()
+            c120("dynamic capability notice: distinguishes disconnected, missing capability, and ready states with balance",
+                discLine.contains("Disconnected") && discLine.contains(".glb") &&
+                    unavailLine.contains("NewFileAgentInventory") &&
+                    readyLine.contains("Grid Ready") && readyLine.contains("L$120"))
+        }
+
+        // c120-35: the whole vector set ran (count check: c120Run is 34
         // here — the argument evaluates before this call increments it,
         // the c112 R112-13 pattern).
-        c120("all 27 asset-upload vectors ran", c120Run == 27)
+        c120("all 34 asset-upload vectors ran", c120Run == 34)
     }
 
     /** Mirror cycle 455 — Android PR #113 HTTP response byte caps
@@ -28653,6 +29729,102 @@ object SelfTest {
         }
     }
 
+    /** Recovery surfaces: connection banner state machine, teleport recovery, and 3D circuit breaker. */
+    private fun runRecoverySurfaceChecks() {
+        val conn = ConnectionRecoveryController()
+        check("recovery: banner starts hidden", !conn.state.visible)
+        val failed = conn.onConnectFailure(plainConnectionError(java.net.SocketTimeoutException("Read timed out")))
+        check("recovery: connect failure shows banner with plain reason",
+            failed.visible && failed.reconnectEnabled && !failed.message.contains("SocketTimeoutException"))
+        val afterDisconnect = conn.onConnectionState(ConnectionState.DISCONNECTED)
+        check("recovery: disconnect preserves explicit connect failure reason",
+            afterDisconnect.visible && afterDisconnect.message == failed.message)
+        check("recovery: tryBeginReconnect blocks duplicate clicks while CONNECTING",
+            !conn.tryBeginReconnect(ConnectionState.CONNECTING))
+        check("recovery: tryBeginReconnect succeeds from DISCONNECTED and disables duplicate click",
+            conn.tryBeginReconnect(ConnectionState.DISCONNECTED) &&
+                !conn.state.reconnectEnabled &&
+                !conn.tryBeginReconnect(ConnectionState.DISCONNECTED))
+        val reconnected = conn.onConnectionState(ConnectionState.CONNECTED)
+        check("recovery: CONNECTED hides banner and resets reconnect state",
+            !reconnected.visible && !reconnected.reconnecting)
+        val dropped = conn.onConnectionState(ConnectionState.DISCONNECTED)
+        check("recovery: mid-session DISCONNECTED shows banner with plain copy",
+            dropped.visible && dropped.reconnectEnabled && dropped.message.contains("Disconnected"))
+        val recoveringState = ConnectionState.entries.firstOrNull { it.name == "RECOVERING" }
+        if (recoveringState != null) {
+            val recovering = conn.onConnectionState(recoveringState)
+            check("recovery: RECOVERING shows banner and blocks duplicate reconnect",
+                recovering.visible && recovering.reconnecting && !recovering.reconnectEnabled &&
+                    !conn.tryBeginReconnect(recoveringState))
+        }
+        val loggingOut = conn.onLoggingOut()
+        check("recovery: intentional logout hides banner and suppresses subsequent DISCONNECTED",
+            !loggingOut.visible && !conn.onConnectionState(ConnectionState.DISCONNECTED).visible)
+
+        // Teleport tracker + controller stale attemptId guard & retry gating
+        val tracker = TeleportSessionTracker(clock = { 1000L })
+        var connected = true
+        val restarted = mutableListOf<String>()
+        val controller = TeleportPanel.Controller(
+            tracker = tracker,
+            isConnected = { connected },
+            onRestart = { dest -> restarted.add(dest) },
+        )
+        val a1 = tracker.beginLookup("Ahern")
+        controller.lookupFailed("Region offline", a1)
+        val vFailed = controller.view(2000L)
+        check("recovery: teleport failure surfaces reason and enables Retry when connected",
+            vFailed != null && vFailed.phase == PcTeleportPhase.FAILED &&
+                vFailed.errorText == "Region offline" && vFailed.retryEnabled && vFailed.dismissEnabled)
+        connected = false
+        val vDisconnected = controller.view(2000L)
+        check("recovery: teleport Retry disables with clear reason when disconnected",
+            vDisconnected != null && !vDisconnected.retryEnabled && vDisconnected.retryUnavailableReason == "Not connected")
+        connected = true
+        controller.retry()
+        val a2 = tracker.current?.attemptId ?: -1L
+        check("recovery: teleport retry starts a newer attemptId and invokes restart",
+            a2 > a1 && restarted == listOf("Ahern") && tracker.current?.phase == PcTeleportPhase.INITIATING)
+        controller.lookupFailed("Stale error from attempt 1", a1)
+        check("recovery: stale attemptId failure never overwrites newer retry",
+            tracker.current?.attemptId == a2 && tracker.current?.phase == PcTeleportPhase.INITIATING)
+        controller.dismiss()
+        controller.lookupFailed("Stale error after dismiss", a2)
+        check("recovery: stale attemptId failure never resurrects dismissed panel",
+            tracker.current == null)
+
+        // 3D render health: transient warning auto-clears; 5 fatal faults trip circuit breaker
+        val health = View3DRenderHealthTracker(fatalThreshold = 5, warningClearFrames = 3)
+        health.noteWarning("Using fallback sky lighting")
+        check("recovery: transient warning displays in status summary without tripping breaker",
+            health.statusSummary("10 prims") == "Using fallback sky lighting" && !health.circuitTripped)
+        health.onFrameRendered(glReady = true)
+        health.onFrameRendered(glReady = true)
+        check("recovery: transient warning remains before threshold healthy frames",
+            health.transientWarning != null)
+        health.onFrameRendered(glReady = true)
+        check("recovery: transient warning auto-clears after 3 healthy frames and restores live stats",
+            health.transientWarning == null && health.statusSummary("10 prims") == "10 prims")
+
+        repeat(4) {
+            check("recovery: fewer than 5 consecutive faults do not trip breaker",
+                !health.onFrameException("3D error", "RuntimeException"))
+        }
+        check("recovery: 5th consecutive fault trips circuit breaker",
+            health.onFrameException("3D error", "RuntimeException") && health.circuitTripped)
+        health.resetForRetry()
+        check("recovery: resetForRetry clears circuit breaker and failure count",
+            !health.circuitTripped && health.consecutiveFailures == 0)
+
+        repeat(4) {
+            check("recovery: fewer than 5 glReady==false frames do not trip breaker",
+                !health.onFrameRendered(glReady = false))
+        }
+        check("recovery: 5th consecutive glReady==false trips circuit breaker",
+            health.onFrameRendered(glReady = false) && health.circuitTripped)
+    }
+
     private fun runSessionShellChecks() {
         var n = 0
         fun sc(name: String, ok: Boolean, detail: String = "") {
@@ -29224,7 +30396,7 @@ object SelfTest {
         val sr = SceneRenderer(
             textureRequest = {}, texturePeek = { null }, textureUploaded = {},
             meshRequest = { _, _ -> }, meshPeek = { _, _ -> null },
-            sculptRequest = {}, sculptPeek = { null },
+            sculptRequest = { _, _ -> }, sculptPeek = { _, _ -> null },
             onError = {},
         )
         val bufsBefore = sr.punctualLightBuffers()
@@ -29721,6 +30893,76 @@ object SelfTest {
                 staticHtmlLabel.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) != null)
     }
 
+    /** Regression checks for login layout clamping, start-location precedence,
+     *  password retention on failed validation, and serialized/guarded startup modals. */
+    private fun runLoginLayoutFormStateModalChecks() {
+        var n = 0
+        fun loginCheck(name: String, ok: Boolean, detail: String = "") {
+            n++
+            check("login fix $n: $name", ok, detail)
+        }
+
+        // 1. Screen-clamped login dimensions.
+        loginCheck(
+            "clampedLoginWindowSize keeps packed size on spacious screens and clamps to usable bounds on small/high-DPI screens",
+            clampedLoginWindowSize(560, 680, 1920, 1040) == java.awt.Dimension(560, 680) &&
+                clampedLoginWindowSize(560, 740, 1280, 620) == java.awt.Dimension(560, 620) &&
+                clampedLoginWindowSize(640, 740, 500, 480) == java.awt.Dimension(500, 480) &&
+                clampedLoginWindowSize(560, 680, 0, -10) == java.awt.Dimension(560, 680),
+        )
+
+        // 2. Start-location precedence: --slurl > preselectProfile > config.startLocation.
+        val slurl = "secondlife://Ahern/128/128/24"
+        val slurlStart = PcSlurlParser.parseUrl(slurl)?.toStartLocationUri()
+        loginCheck(
+            "initial start-location precedence preserves preselectProfile over config and --slurl over both",
+            slurlStart != null &&
+                resolveInitialLoginStart("last", "home", null) == "home" &&
+                resolveInitialLoginStart("home", "uri:Help&128&128&24", null) == "uri:Help&128&128&24" &&
+                resolveInitialLoginStart("last", "home", slurl) == slurlStart &&
+                resolveInitialLoginStart("home", null, null) == "home" &&
+                resolveInitialLoginStart("last", "home", "not-a-valid-slurl") == "home",
+        )
+
+        // 3. Password retention on failed validation: validation returns Invalid
+        // (so startLogin returns before clearing passwordField) for empty creds,
+        // unaccepted ToS, or invalid custom start; returns Valid only when all pass.
+        loginCheck(
+            "validateLoginSubmission rejects missing credentials, unaccepted ToS, and invalid custom start before password clear",
+            run {
+                val emptyUser = validateLoginSubmission("  ", "secret", Grid.AGNI, true, PcStartMode.LAST, "")
+                val emptyPass = validateLoginSubmission("Resident", "", Grid.AGNI, true, PcStartMode.LAST, "")
+                val noTos = validateLoginSubmission("Resident", "secret", Grid.AGNI, false, PcStartMode.LAST, "")
+                val badStart = validateLoginSubmission("Resident", "secret", Grid.AGNI, true, PcStartMode.CUSTOM, "")
+                val ok = validateLoginSubmission("  Resident  ", "secret", Grid.AGNI, true, PcStartMode.HOME, "")
+                emptyUser is PcLoginValidation.Invalid && !emptyUser.assertive &&
+                    emptyPass is PcLoginValidation.Invalid && !emptyPass.assertive &&
+                    noTos is PcLoginValidation.Invalid && noTos.assertive &&
+                    badStart is PcLoginValidation.Invalid && !badStart.assertive &&
+                    ok == PcLoginValidation.Valid("Resident", Grid.AGNI, "home")
+            },
+        )
+
+        // 4. Serialized startup modal order and guarded async update prompts.
+        loginCheck(
+            "startup modal order runs rollback, then crash prompt, then auto update, and guards async update prompts",
+            LOGIN_STARTUP_MODAL_ORDER == listOf(
+                PcStartupModalStep.ROLLBACK,
+                PcStartupModalStep.CRASH_PROMPT,
+                PcStartupModalStep.AUTO_UPDATE,
+            ) &&
+                canShowLoginUpdatePrompt(loginWorking = false, frameShowing = true) &&
+                !canShowLoginUpdatePrompt(loginWorking = true, frameShowing = true) &&
+                !canShowLoginUpdatePrompt(loginWorking = false, frameShowing = false) &&
+                !canShowLoginUpdatePrompt(loginWorking = true, frameShowing = false) &&
+                shouldShowUpdateGatePrompt(manual = true, canShowPrompt = false) &&
+                shouldShowUpdateGatePrompt(manual = false, canShowPrompt = true) &&
+                !shouldShowUpdateGatePrompt(manual = false, canShowPrompt = false),
+        )
+
+        loginCheck("all 4 login fix vectors ran", n == 4)
+    }
+
     /** Verify the Settings tab wraps its form in a JScrollPane at
      *  BorderLayout.CENTER with smooth vertical scrolling so lower sections
      *  stay reachable in both tabbed and docked floating windows. */
@@ -29927,6 +31169,103 @@ object SelfTest {
         }
         check("preferences: PcDockedSessionWindow raises Settings at 720x540 dp across all six core layout packs",
             dockedAllMatch)
+    }
+
+    /** Verify Quick-Prefs desktop graphics sliders (16–512 m draw distance,
+     *  0.01–4.00 Mesh LOD + 1.00 Reset) and live-first section ordering. */
+    private fun runQuickPrefsDesktopChecks() {
+        var draw = 384
+        var lod = 2.25f
+        var complexity = QUICK_MAX_COMPLEXITY_DEFAULT
+        var glow = false
+        var battery = false
+        var presence = PcPresenceStatus.ONLINE
+        var movement = PcMovementControlStyle.DPAD
+        var joystick = PcJoystickHorizontalMode.TURN
+        val host = object : PcQuickPrefsHost {
+            override val presenceStatus: PcPresenceStatus get() = presence
+            override fun setPresenceStatus(status: PcPresenceStatus) { presence = status }
+            override val movementStyle: PcMovementControlStyle get() = movement
+            override fun setMovementControlStyle(style: PcMovementControlStyle) { movement = style }
+            override val joystickMode: PcJoystickHorizontalMode get() = joystick
+            override fun setJoystickHorizontalMode(mode: PcJoystickHorizontalMode) { joystick = mode }
+            override fun applyCameraPreset(preset: PcQuickCameraPreset) {}
+            override fun resetCamera() {}
+            override val drawDistanceMeters: Int get() = draw
+            override fun setDrawDistanceMeters(meters: Int) { draw = meters }
+            override val renderVolumeLodFactor: Float get() = lod
+            override fun setRenderVolumeLodFactor(factor: Float) { lod = factor }
+            override val maxAvatarComplexity: Int get() = complexity
+            override fun setMaxAvatarComplexity(arc: Int) { complexity = arc }
+            override val glowOn: Boolean get() = glow
+            override fun setGlowOn(on: Boolean) { glow = on }
+            override val batterySaverEnabled: Boolean get() = battery
+            override fun setBatterySaverEnabled(on: Boolean) { battery = on }
+        }
+        var drawOk = false
+        var lodOk = false
+        var orderOk = false
+        javax.swing.SwingUtilities.invokeAndWait {
+            val panel = PcQuickPrefsPanel(host)
+            val all = mutableListOf<java.awt.Component>()
+            fun walk(c: java.awt.Component) {
+                all += c
+                if (c is java.awt.Container) c.components.forEach(::walk)
+            }
+            walk(panel)
+            val drawSlider = all.filterIsInstance<javax.swing.JSlider>()
+                .firstOrNull { it.name == "quick_prefs_draw_distance_slider" }
+            val lodSlider = all.filterIsInstance<javax.swing.JSlider>()
+                .firstOrNull { it.name == "quick_prefs_lod_factor_slider" }
+            val lodReset = all.filterIsInstance<javax.swing.JButton>()
+                .firstOrNull { it.name == "quick_prefs_lod_reset_button" }
+            val complexitySlider = all.filterIsInstance<javax.swing.JSlider>()
+                .firstOrNull { it.name == "quick_prefs_complexity_slider" }
+
+            if (drawSlider != null) {
+                val initRangeOk = drawSlider.minimum == 16 && drawSlider.maximum == 512 && drawSlider.value == 384
+                drawSlider.value = 512
+                val writeMaxOk = draw == 512
+                drawSlider.value = 16
+                val writeMinOk = draw == 16
+                draw = 448
+                panel.refresh()
+                val refreshOk = drawSlider.value == 448
+                drawOk = initRangeOk && writeMaxOk && writeMinOk && refreshOk
+            }
+
+            if (lodSlider != null && lodReset != null) {
+                val initLodOk = lodSlider.minimum == 1 && lodSlider.maximum == 400 && lodSlider.value == 225
+                lodSlider.value = 350
+                val writeLodOk = kotlin.math.abs(lod - 3.50f) < 1e-4f
+                lodReset.doClick()
+                val resetOk = kotlin.math.abs(lod - 1.00f) < 1e-4f && lodSlider.value == 100
+                lod = 0.75f
+                panel.refresh()
+                val refreshLodOk = lodSlider.value == 75
+                lodOk = initLodOk && writeLodOk && resetOk && refreshLodOk
+            }
+
+            val labelIndex = { text: String ->
+                all.indexOfFirst { it is JLabel && it.text == text }
+            }
+            val gfxIdx = labelIndex("Graphics & Performance")
+            val camIdx = labelIndex("Camera Presets")
+            val presenceIdx = labelIndex("Presence")
+            val moveIdx = labelIndex("Movement & Controls")
+            val unavailableIdx = labelIndex("Unavailable & Stored-Only Controls")
+            val skyIdx = labelIndex("Sky & Lighting")
+            val compIdx = if (complexitySlider != null) all.indexOf(complexitySlider) else -1
+            orderOk = gfxIdx in 0 until camIdx &&
+                camIdx < presenceIdx &&
+                presenceIdx < moveIdx &&
+                moveIdx < unavailableIdx &&
+                unavailableIdx < compIdx &&
+                compIdx < skyIdx
+        }
+        check("quickprefs desktop: draw distance slider spans 16–512 m and syncs bidirectionally", drawOk)
+        check("quickprefs desktop: Mesh LOD slider spans 0.01–4.00, writes renderVolumeLodFactor, and Reset restores 1.00", lodOk)
+        check("quickprefs desktop: live Graphics/Camera/Presence/Movement sections precede blocked/stored-only controls", orderOk)
     }
 
     /** Headless verification for the in-app alert engine: watermarks, friend diffs,
@@ -30364,6 +31703,201 @@ object SelfTest {
             AppConfig.flush()
             dir.deleteRecursively()
         }
+    }
+
+    /** Offline checks for Phase 1 & Phase 2 desktop Swing admin suites:
+     *  dirty-tracked parcel drafts, timed ban bounds/presets, land commerce
+     *  validators, permission gating, 4m parcel bounds, estate region & top
+     *  objects sorting, Experience Protocol codecs, and OfferCards prompts. */
+    private fun runWorldAdminSuitesChecks() {
+        val ownerId = Uuid(1001L, 1L)
+        val otherId = Uuid(1002L, 2L)
+        val groupId = Uuid(2001L, 1L)
+        val expId = Uuid(3001L, 1L)
+        val expId2 = Uuid(3002L, 2L)
+
+        // 1. Dirty-tracked PcParcelEditDraft reconciliation & conflict handling
+        val baseParcel = PcParcelSnapshot(
+            localId = 42,
+            name = "Jazz Lounge",
+            description = "Live music nightly",
+            areaSqm = 2048,
+            ownerId = ownerId,
+            musicUrl = "https://stream.example/jazz.mp3",
+            mediaUrl = "https://media.example/stage",
+            parcelFlags = PcParcelFlags.ALLOW_FLY or PcParcelFlags.ALLOW_VOICE_CHAT,
+            otherCleanTime = 15,
+            passPrice = 50,
+            passHours = 2.5f,
+            salePrice = 1500,
+        )
+        val edited = PcParcelEditDraft.fromParcel(baseParcel)
+            .withMusicUrl("https://stream.example/chill.mp3")
+            .withAutoReturnText("30")
+        check("parcel draft: tracks only modified fields as dirty",
+            edited.hasDirtyFields &&
+                edited.dirtyFields == setOf(PcParcelDraftField.MUSIC_URL, PcParcelDraftField.AUTO_RETURN) &&
+                edited.dirtyUpdateFlags() == PcParcelUpdateFlags.MUSIC_URL)
+
+        // Incoming server update on clean field syncs cleanly while preserving dirty edits.
+        val serverUpdate = baseParcel.copy(description = "Updated by co-owner", areaSqm = 4096)
+        val reconciled = edited.reconcile(serverUpdate)
+        check("parcel draft: incoming ParcelProperties preserves dirty edits and syncs clean fields",
+            reconciled.musicUrl == "https://stream.example/chill.mp3" &&
+                reconciled.autoReturnText == "30" &&
+                reconciled.description == "Updated by co-owner" &&
+                !reconciled.serverChangedWhileDirty)
+
+        // Incoming server update on a dirty field flags serverChangedWhileDirty without overwriting.
+        val serverConflict = serverUpdate.copy(musicUrl = "https://stream.example/rock.mp3")
+        val conflicted = reconciled.reconcile(serverConflict)
+        check("parcel draft: flags serverChangedWhileDirty when server modifies dirty field",
+            conflicted.serverChangedWhileDirty &&
+                conflicted.musicUrl == "https://stream.example/chill.mp3" &&
+                !conflicted.keepLocalEdits().serverChangedWhileDirty &&
+                conflicted.reloadServerValues().musicUrl == "https://stream.example/rock.mp3")
+
+        // Crossing onto another parcel while dirty defers switch in pendingParcelSwitch.
+        val neighbor = baseParcel.copy(localId = 99, name = "Neighbor Plaza")
+        val crossed = edited.reconcile(neighbor)
+        check("parcel draft: defers parcel switch while dirty and supports discard or keep",
+            crossed.localId == 42 &&
+                crossed.pendingParcelSwitch?.localId == 99 &&
+                crossed.keepEditingAfterParcelSwitch().pendingParcelSwitch == null &&
+                crossed.discardAndLoadPendingParcel().localId == 99)
+
+        // Clearing specific update flags clears only those dirty bits.
+        val afterMusicSave = edited.clearDirtyForUpdateFlags(PcParcelUpdateFlags.MUSIC_URL)
+        check("parcel draft: clearDirtyForUpdateFlags clears only confirmed fields",
+            !afterMusicSave.isDirty(PcParcelDraftField.MUSIC_URL) &&
+                afterMusicSave.isDirty(PcParcelDraftField.AUTO_RETURN) &&
+                !afterMusicSave.clearDirtyForAutoReturn().hasDirtyFields)
+
+        // 2. Timed parcel ban bounds (1..8766 hours), presets (1h, 24h, 7d), and upsert
+        check("parcel ban: presets match 1h, 24h, 7d and bounds enforce 1..8766",
+            PC_PARCEL_BAN_PRESETS.map { it.hours } == listOf(1, 24, 168) &&
+                parseParcelBanHours("0") == null &&
+                parseParcelBanHours("-5") == null &&
+                parseParcelBanHours("8767") == null &&
+                parseParcelBanHours("1") == 1 &&
+                parseParcelBanHours("24") == 24 &&
+                parseParcelBanHours("8766") == 8766)
+        val nowSec = 1_700_000_000L
+        val permExpiry = computeParcelBanExpiryEpochSeconds(PcParcelBanDurationMode.ALWAYS, 24, nowSec)
+        val tempExpiry = computeParcelBanExpiryEpochSeconds(PcParcelBanDurationMode.TEMPORARY, 24, nowSec)
+        val upserted = upsertParcelBanEntry(
+            listOf(PcParcelAccessEntry(otherId, permExpiry, "Disruptive Resident")),
+            otherId,
+            tempExpiry,
+            "Disruptive Resident",
+        )
+        check("parcel ban: permanent is 0, temporary adds hours*3600, upsert replaces existing entry",
+            permExpiry == 0 &&
+                tempExpiry == (nowSec + 24L * 3600L).toInt() &&
+                upserted.size == 1 && upserted.first().time == tempExpiry &&
+                formatParcelBanExpiryLabel(0, nowSec) == "Permanent" &&
+                formatParcelBanExpiryLabel(tempExpiry, nowSec).contains("1d"))
+
+        // 3. Permission gating
+        val disconnectedPerm = PcParcelPermissions.evaluate(ConnectionState.DISCONNECTED, baseParcel, null, ownerId, emptyList())
+        val ownerPerm = PcParcelPermissions.evaluate(ConnectionState.CONNECTED, baseParcel, null, ownerId, emptyList())
+        val strangerPerm = PcParcelPermissions.evaluate(ConnectionState.CONNECTED, baseParcel, null, otherId, emptyList())
+        val officerGroup = GroupInfo(groupId, "Venue Staff", true, powers = PcGroupLandPowers.LAND_OPTIONS or PcGroupLandPowers.LAND_SET_SALE_INFO or PcGroupLandPowers.LAND_DEED)
+        val groupParcel = baseParcel.copy(ownerId = null, groupId = groupId, isGroupOwned = true)
+        val groupPerm = PcParcelPermissions.evaluate(ConnectionState.CONNECTED, groupParcel, null, otherId, listOf(officerGroup))
+        check("parcel permissions: gates disconnected, stranger, owner, and group land officer accurately",
+            !disconnectedPerm.canEditMetadata && !disconnectedPerm.canSetSale &&
+                ownerPerm.canEditMetadata && ownerPerm.canManageAccess && ownerPerm.canReturnObjects && ownerPerm.canSetSale &&
+                !strangerPerm.canEditMetadata && !strangerPerm.canManageAccess && !strangerPerm.canSetSale &&
+                groupPerm.canEditMetadata && groupPerm.canSetSale && !groupPerm.canManageAccess)
+
+        // 4. Buy Land & Sell Land validators
+        val forSaleParcel = baseParcel.copy(parcelFlags = baseParcel.parcelFlags or PcParcelFlags.FOR_SALE, salePrice = 500)
+        val loadedCov = PcEstateCovenantInfo(estateName = "Test Estate", covenantText = "Be excellent.", loaded = true)
+        val unloadedCov = PcEstateCovenantInfo(estateName = "Test Estate", loaded = false)
+        check("buy land: enforces for-sale, covenant loaded/accepted, balance, and group deed powers",
+            PcParcelPurchaseValidator.validatePurchase(baseParcel, otherId, 1000, loadedCov, true, PcLandPurchaseOwnership.PERSONAL) is PcParcelPurchaseValidationResult.NotForSale &&
+                PcParcelPurchaseValidator.validatePurchase(forSaleParcel, otherId, 1000, unloadedCov, true, PcLandPurchaseOwnership.PERSONAL) is PcParcelPurchaseValidationResult.CovenantNotLoaded &&
+                PcParcelPurchaseValidator.validatePurchase(forSaleParcel, otherId, 1000, loadedCov, false, PcLandPurchaseOwnership.PERSONAL) is PcParcelPurchaseValidationResult.CovenantNotAccepted &&
+                (PcParcelPurchaseValidator.validatePurchase(forSaleParcel, otherId, 200, loadedCov, true, PcLandPurchaseOwnership.PERSONAL) as? PcParcelPurchaseValidationResult.InsufficientBalance)?.shortfall == 300 &&
+                PcParcelPurchaseValidator.validatePurchase(forSaleParcel, otherId, 1000, loadedCov, true, PcLandPurchaseOwnership.PERSONAL) is PcParcelPurchaseValidationResult.Valid &&
+                PcParcelPurchaseValidator.validatePurchase(forSaleParcel, otherId, 1000, loadedCov, true, PcLandPurchaseOwnership.GROUP, officerGroup) is PcParcelPurchaseValidationResult.Valid)
+
+        check("sell land: parses price, flags L\$0 public sale warning, requires buyer UUID when restricted",
+            PcParcelSaleValidator.parseSalePrice("1,250") == 1250 &&
+                PcParcelSaleValidator.parseSalePrice("-10") == null &&
+                (PcParcelSaleValidator.validateSale(baseParcel, ownerId, emptyList(), forSale = true, salePrice = 0) as? PcParcelSaleValidationResult.Valid)?.isFreePublicSale == true &&
+                PcParcelSaleValidator.validateSale(baseParcel, ownerId, emptyList(), forSale = true, salePrice = 500, specificBuyer = true, authBuyerId = null) is PcParcelSaleValidationResult.MissingAuthorizedBuyer &&
+                PcParcelSaleValidator.validateSale(baseParcel, otherId, emptyList(), forSale = true, salePrice = 500) is PcParcelSaleValidationResult.NotAuthorized &&
+                PcParcelSaleValidator.validateSale(baseParcel, ownerId, emptyList(), forSale = false, salePrice = null) is PcParcelSaleValidationResult.Valid)
+
+        // 5. Phase 2: 4m parcel selection bounds, terraform brush, estate region draft, top objects sort/filter
+        val snapped = PcParcelSelectionBounds.snapped(125.7f, 130.2f, 135.9f, 141.1f)
+        val retryBounds = parcelRetryBoundsForPosition(Vec3(10.3f, 22.9f, 30f))
+        val brush = PcTerraformBrush(PcTerraformTool.SMOOTH, sizeLevel = 99, strength = 2.5f).normalized()
+        check("parcel bounds & terraform: snaps to 4m grid and clamps terraform brush",
+            snapped.isValid && snapped.west == 124f && snapped.south == 128f &&
+                retryBounds.isValid && retryBounds.west == 8f && retryBounds.south == 20f &&
+                brush.sizeLevel == 3 && brush.strength == 1.0f)
+
+        check("estate region draft: validates agent limit 1..100, object bonus 0.01..10, sun hour 0..24",
+            PcEstateRegionDraft.parseAgentLimit("0") == null &&
+                PcEstateRegionDraft.parseAgentLimit("40") == 40 &&
+                PcEstateRegionDraft.parseAgentLimit("101") == null &&
+                PcEstateRegionDraft.parseObjectBonus("0") == null &&
+                PcEstateRegionDraft.parseObjectBonus("1.5") == 1.5f &&
+                PcEstateRegionDraft.parseSunHour("25") == null &&
+                PcEstateRegionDraft.parseSunHour("12.5") == 12.5f)
+
+        val stats = listOf(
+            PcLandStatEntry(10L, Uuid(1L, 1L), 10f, 20f, 30f, 0.250f, "Dance Floor", "Zara Resident"),
+            PcLandStatEntry(11L, Uuid(1L, 2L), 40f, 50f, 60f, 1.850f, "Lag Beacon", "Alice Resident"),
+            PcLandStatEntry(12L, Uuid(1L, 3L), 70f, 80f, 90f, 0.900f, "Alpha Greeter", "Alice Resident"),
+        )
+        val byScore = PcEstateTopObjectsState.filterAndSort(stats, "", PcLandStatSortOrder.SCORE_DESC)
+        val byName = PcEstateTopObjectsState.filterAndSort(stats, "", PcLandStatSortOrder.NAME_ASC)
+        val byOwnerFiltered = PcEstateTopObjectsState.filterAndSort(stats, "alice", PcLandStatSortOrder.SCORE_DESC)
+        check("estate top objects: sorts by score/name and filters by owner accurately",
+            byScore.map { it.taskLocalId } == listOf(11L, 12L, 10L) &&
+                byName.map { it.taskLocalId } == listOf(12L, 10L, 11L) &&
+                byOwnerFiltered.map { it.taskLocalId } == listOf(11L, 12L) &&
+                PcEstateTopObjectsState.formatCoordinates(10.4f, 20.6f, 30.1f) == "(10, 21, 30)")
+
+        // 6. Experience Protocol codecs, PcExperienceStore, and OfferCards Experience prompt helpers
+        val parsedPrompt = PcExperienceProtocol.parseExperiencePermissionRequest(
+            mapOf(
+                "experience_id" to expId.toString(),
+                "experience_name" to "Skyrail Transit",
+                "owner_name" to "Transit Authority",
+                "object_name" to "Station Terminal",
+                "description" to "Automated teleport rail across the continent.",
+                "message" to "Allow Skyrail Transit to teleport and animate your avatar?",
+            ),
+            receivedAtMs = 123_456L,
+        )
+        val parsedNotice = PcExperienceProtocol.parseExperienceMessage(
+            mapOf("experience_id" to expId.toString(), "Message" to "Welcome aboard Skyrail!", "Modal" to true),
+        )
+        val store = PcExperienceStore()
+        if (parsedPrompt != null) store.enqueuePrompt(parsedPrompt)
+        val afterAllow = store.resolvePrompt(expId, PcExperienceDecision.ALLOW)
+        val afterBlock = store.applyAction(expId, PcAgentExperienceAction.BLOCK)
+        val afterForget = store.applyAction(expId, PcAgentExperienceAction.FORGET)
+        store.applyAgentLists(PcAgentExperiencesLists(allowed = listOf(expId), blocked = listOf(expId2)))
+        val filteredExp = filterExperienceItems(store.state.itemsFor(PcExperienceListFilter.ALLOWED), "skyrail")
+
+        check("experience protocol & offer cards: parses prompts/notices, updates lists, encodes LLSD XML",
+            parsedPrompt != null &&
+                parsedPrompt.displayTitle == "Skyrail Transit" &&
+                parsedNotice != null && parsedNotice.modal &&
+                experienceOfferCardTitle(parsedPrompt) == "Experience Permission — Skyrail Transit" &&
+                experienceOfferActionLabels() == listOf("Allow", "Block", "Ignore") &&
+                experienceOfferDetailText(parsedPrompt).contains("Transit Authority") &&
+                afterAllow.pendingPrompts.isEmpty() && expId in afterAllow.allowedIds &&
+                afterAllow.lastUpdatePayloadXml?.contains(expId.toString()) == true &&
+                expId in afterBlock.blockedIds && expId !in afterBlock.allowedIds &&
+                expId !in afterForget.allowedIds && expId !in afterForget.blockedIds &&
+                filteredExp.size == 1)
     }
 
     /**
