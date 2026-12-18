@@ -5125,22 +5125,31 @@ class SessionWindow(
                     }
                 }
             } else if (offer is PendingOffer.LoadUrl) {
-                // No wire reply exists for a page offer: validate URL and
-                // require explicit host confirmation before browser launch.
-                val opened = PcNotificationCenterDialogs.confirmAndOpenWebLink(
-                    parent = frame,
-                    rawUrl = offer.url,
-                    senderName = offer.fromName,
-                    onBlocked = { reason -> statusLabel.text = "Blocked web link: $reason" },
-                )
-                if (opened) {
-                    runSessionAction("Web page offer accepted") {
-                        session.acceptOffer(offer)
-                        notificationCenter.resolveByReference(
-                            offerNotificationReferenceId(offer),
-                            PcNotificationStatus.RESOLVED,
-                            "Opened",
+                // No wire reply exists for a page offer: validate URL against
+                // the shared HTTP/HTTPS allowlist and require explicit host
+                // confirmation before browser launch (never log the URL).
+                when (val validated = validateExternalUrl(offer.url)) {
+                    is ExternalUrlValidation.Rejected -> {
+                        statusLabel.text = LOAD_URL_REJECTED_LINE
+                    }
+                    is ExternalUrlValidation.Valid -> {
+                        val opened = PcNotificationCenterDialogs.confirmAndOpenWebLink(
+                            parent = frame,
+                            rawUrl = validated.url,
+                            senderName = offer.fromName,
+                            onBlocked = { statusLabel.text = LOAD_URL_REJECTED_LINE },
+                            onLaunchFailed = { statusLabel.text = LOAD_URL_NO_BROWSER_LINE },
                         )
+                        if (opened) {
+                            runSessionAction("Web page offer accepted") {
+                                session.acceptOffer(offer)
+                                notificationCenter.resolveByReference(
+                                    offerNotificationReferenceId(offer),
+                                    PcNotificationStatus.RESOLVED,
+                                    "Opened",
+                                )
+                            }
+                        }
                     }
                 }
             } else {

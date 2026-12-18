@@ -4,10 +4,8 @@ import app.linkpoint.core.model.PendingOffer
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Component
-import java.awt.Desktop
 import java.awt.FlowLayout
 import java.awt.Font
-import java.net.URI
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -101,6 +99,7 @@ object PcNotificationCenterDialogs {
         senderName: String,
         onBlocked: (String) -> Unit = {},
         onOpened: (String) -> Unit = {},
+        onLaunchFailed: () -> Unit = {},
     ): Boolean {
         when (val validation = PcNotificationPolicy.validateLoadUrl(rawUrl)) {
             is PcLoadUrlValidation.Invalid -> {
@@ -132,11 +131,8 @@ object PcNotificationCenterDialogs {
                     cancelLabel,
                 )
                 if (choice != 0) return false
-                val ok = runCatching {
-                    Desktop.getDesktop().browse(URI(validation.url))
-                    true
-                }.getOrDefault(false)
-                if (ok) onOpened(validation.url)
+                val ok = openInBrowser(validation.url)
+                if (ok) onOpened(validation.url) else onLaunchFailed()
                 return ok
             }
         }
