@@ -29,6 +29,45 @@ $DepsDir = Join-Path $AppDir ".deps"
 $OutDir = Join-Path $AppDir "build"
 New-Item -ItemType Directory -Force $DepsDir, $OutDir | Out-Null
 
+function Initialize-MsvcEnvironment {
+    if (Get-Command cl.exe -ErrorAction SilentlyContinue) {
+        return
+    }
+    $vswhereCandidates = @(
+        (Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"),
+        (Join-Path $env:ProgramFiles "Microsoft Visual Studio\Installer\vswhere.exe")
+    ) | Where-Object { $_ -and (Test-Path $_) }
+    $vswhere = $vswhereCandidates | Select-Object -First 1
+    if (-not $vswhere) {
+        throw "cl.exe not found on PATH and vswhere.exe not found; run from an x64 Visual Studio Developer shell or install MSVC Build Tools"
+    }
+    $vsInstallPath = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+    if ($LASTEXITCODE -ne 0 -or -not $vsInstallPath) {
+        throw "vswhere.exe could not locate a Visual Studio installation with MSVC x64 tools"
+    }
+    $vcvars = Join-Path $vsInstallPath.Trim() "VC\Auxiliary\Build\vcvars64.bat"
+    if (-not (Test-Path $vcvars)) {
+        throw "vcvars64.bat not found at $vcvars"
+    }
+    Write-Host "Initializing MSVC x64 environment via $vcvars ..."
+    $cmdLine = "call `"$vcvars`" >nul && set"
+    $envLines = & cmd.exe /d /c $cmdLine
+    if ($LASTEXITCODE -ne 0) {
+        throw "vcvars64.bat failed ($LASTEXITCODE)"
+    }
+    foreach ($line in $envLines) {
+        $eq = $line.IndexOf('=')
+        if ($eq -gt 0) {
+            $varName = $line.Substring(0, $eq)
+            $varVal = $line.Substring($eq + 1)
+            [System.Environment]::SetEnvironmentVariable($varName, $varVal, "Process")
+        }
+    }
+    if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
+        throw "cl.exe still not found on PATH after running $vcvars"
+    }
+}
+
 # Dependency jars: verified against app/deps.sha256 (both fresh downloads and
 # pre-existing cached files in app/.deps).
 $ManifestPath = Join-Path $AppDir "deps.sha256"
@@ -98,6 +137,28 @@ if ($LASTEXITCODE -ne 0) { throw "jar manifest update failed ($LASTEXITCODE)" }
 if ($LASTEXITCODE -ne 0) { throw "jar resources update failed ($LASTEXITCODE)" }
 
 Write-Host "Built $jarPath"
+
+# Compile the Windows XInput JNI bridge DLL into $OutDir (app/build).
+# Keep $OutDir off java.library.path during --selftest below so SelfTest's
+# !XInputGamepadPoller().available check continues to pass.
+$xinputSrc = Join-Path $AppDir "src\main\native\xinput-bridge.c"
+$xinputDll = Join-Path $OutDir "linkpoint-xinput.dll"
+$xinputObj = Join-Path $OutDir "xinput-bridge.obj"
+$xinputLib = Join-Path $OutDir "linkpoint-xinput.lib"
+if (-not (Test-Path $xinputSrc)) { throw "Native XInput bridge source not found: $xinputSrc" }
+if (-not $env:JAVA_HOME) { throw "JAVA_HOME is not set; required for JNI headers" }
+$jniInclude = Join-Path $env:JAVA_HOME "include"
+$jniWin32Include = Join-Path $jniInclude "win32"
+if (-not (Test-Path $jniInclude) -or -not (Test-Path $jniWin32Include)) {
+    throw "JDK JNI headers not found under JAVA_HOME ($env:JAVA_HOME)"
+}
+Initialize-MsvcEnvironment
+Write-Host "Building $xinputDll ..."
+& cl.exe /LD /W4 /nologo /I $jniInclude /I $jniWin32Include $xinputSrc "/Fo:$xinputObj" "/Fe:$xinputDll" /link "/IMPLIB:$xinputLib"
+if ($LASTEXITCODE -ne 0) { throw "cl.exe failed compiling xinput-bridge.c ($LASTEXITCODE)" }
+if (-not (Test-Path $xinputDll)) { throw "linkpoint-xinput.dll was not produced at $xinputDll" }
+Write-Host "Built $xinputDll"
+
 Write-Host "Running selftest (no network)..."
 java -cp "$jarPath;$cp" app.linkpoint.pc.MainKt --selftest
 if ($LASTEXITCODE -ne 0) { throw "selftest failed ($LASTEXITCODE)" }
