@@ -102,29 +102,35 @@ class OmnifilterEditorDialog(
         isSelected = doc.enabled
         toolTipText = PcStrings.desktop("Shipped OFF — OFF means the matcher never runs: every message is delivered unfiltered.")
     }
-    private val setCombo = JComboBox<String>()
+    private val setCombo = PcAccessibleControls.accessibleComboBox<String>("Rule set")
     private val ruleListModel = DefaultListModel<String>()
     private val ruleList = JList(ruleListModel).apply {
         selectionMode = ListSelectionModel.SINGLE_SELECTION
     }
     private val errorLabel = JLabel()
     private val warningLabel = JLabel()
-    private val nameField = JTextField(24)
+    private val nameField = PcAccessibleControls.accessibleTextField("Name", columns = 24)
     private val enabledBox = JCheckBox(PcStrings.desktop("Enabled"))
-    private val senderField = JTextField(24)
-    private val senderMatchCombo = JComboBox(arrayOf("Exact", "Substring", "Regex"))
+    private val senderField = PcAccessibleControls.accessibleTextField("Sender", columns = 24)
+    private val senderMatchCombo = PcAccessibleControls.accessibleComboBox("Sender match mode", arrayOf("Exact", "Substring", "Regex"))
     private val senderAaBox = JCheckBox(PcStrings.desktop("Aa (case sensitive)"))
-    private val contentField = JTextField(24)
-    private val contentMatchCombo = JComboBox(arrayOf("Exact", "Substring", "Regex"))
+    private val contentField = PcAccessibleControls.accessibleTextField("Content", columns = 24)
+    private val contentMatchCombo = PcAccessibleControls.accessibleComboBox("Content match mode", arrayOf("Exact", "Substring", "Regex"))
     private val contentAaBox = JCheckBox(PcStrings.desktop("Aa (case sensitive)"))
-    private val regionField = JTextField(24)
-    private val ownerField = JTextField(24)
+    private val regionField = PcAccessibleControls.accessibleTextField("Region (exact, empty = any)", columns = 24)
+    private val ownerField = PcAccessibleControls.accessibleTextField("Owner UUID (exact, empty = any)", columns = 24)
     private val sourceBoxes: Map<MessageSourceType, JCheckBox> =
         OMNIFILTER_SOURCE_TYPES.associate { (type, label) -> type to JCheckBox(label) }
-    private val actionCombo = JComboBox(arrayOf("Chat Replace", "Button Reply", "Text Box Reply"))
-    private val actionValueField = JTextField(24)
+    private val actionCombo = PcAccessibleControls.accessibleComboBox("Action", arrayOf("Chat Replace", "Button Reply", "Text Box Reply"))
+    private val actionValueField = PcAccessibleControls.accessibleTextField("Value", columns = 24)
     private val actionHintLabel = JLabel()
-    private val delaySlider = JSlider(0, 30, 0).apply {
+    private val delaySlider = PcAccessibleControls.accessibleSlider(
+        "Reply Delay",
+        0f,
+        0,
+        30,
+        PcSliderValueUnit.INTEGER,
+    ).apply {
         majorTickSpacing = 10
         minorTickSpacing = 1
         paintTicks = true
@@ -220,7 +226,7 @@ class OmnifilterEditorDialog(
         val panel = JPanel(BorderLayout())
 
         val setRow = JPanel()
-        setRow.add(JLabel(PcStrings.desktop("Rule set:")))
+        setRow.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Rule set:"), setCombo))
         setRow.add(setCombo)
         val addSetButton = JButton(PcStrings.desktop("ADD SET")).apply {
             addActionListener { addRuleSet() }
@@ -270,9 +276,9 @@ class OmnifilterEditorDialog(
 
     private fun editorPanel(): JPanel {
         val panel = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
-        fun row(label: String, comp: java.awt.Component): JPanel {
+        fun row(label: String, comp: javax.swing.JComponent): JPanel {
             val row = JPanel(BorderLayout())
-            row.add(JLabel(label), BorderLayout.WEST)
+            row.add(PcAccessibleControls.accessibleLabel(label, comp), BorderLayout.WEST)
             row.add(comp, BorderLayout.CENTER)
             return row
         }
@@ -285,10 +291,10 @@ class OmnifilterEditorDialog(
         }
         panel.add(row("Name:", nameField))
         panel.add(enabledBox)
-        panel.add(JLabel(PcStrings.desktop("Sender:")))
+        panel.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Sender:"), senderField))
         panel.add(matchRow(senderField, senderMatchCombo, senderAaBox))
         panel.add(JLabel(OMNIFILTER_SENDER_REGEX_HINT))
-        panel.add(JLabel(PcStrings.desktop("Content:")))
+        panel.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Content:"), contentField))
         panel.add(matchRow(contentField, contentMatchCombo, contentAaBox))
         panel.add(JLabel(OMNIFILTER_CONTENT_REGEX_HINT))
         panel.add(row("Region (exact, empty = any):", regionField))
@@ -301,7 +307,7 @@ class OmnifilterEditorDialog(
         panel.add(row("Value:", actionValueField))
         panel.add(actionHintLabel)
         val delayRow = JPanel()
-        delayRow.add(JLabel(PcStrings.desktop("Reply Delay:")))
+        delayRow.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Reply Delay:"), delaySlider))
         delayRow.add(delaySlider)
         delayRow.add(delayLabel)
         panel.add(delayRow)

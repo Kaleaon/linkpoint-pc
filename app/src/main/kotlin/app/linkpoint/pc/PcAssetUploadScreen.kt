@@ -12,6 +12,7 @@ import javax.swing.JCheckBox
 import javax.swing.JComboBox
 import javax.swing.JFileChooser
 import javax.swing.JLabel
+import javax.swing.JOptionPane
 import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JTextArea
@@ -57,11 +58,32 @@ data class PcUploadedAssetReceipt(
     val convertedFromCollada: Boolean,
 )
 
+/** Details presented in the modal L$ fee confirmation dialog before paid uploads. */
+data class PcUploadFeePrompt(
+    val assetName: String,
+    val kind: UploadAssetKind,
+    val targetFolderName: String,
+    val expectedCostLinden: Int,
+    val currentBalanceLinden: Int?,
+)
+
 /** Mutable screen state for the upload studio; the panel renders it. */
 class PcAssetUploadState(
     private val session: PcAssetUploadSession,
     private val scope: CoroutineScope,
     private val gltfCache: PcDiskByteCache?,
+    private val capabilityStatusProvider: () -> PcUploadCapabilityStatus = {
+        when {
+            session is DesktopCapabilityAssetUploadSession -> session.capabilityStatus()
+            session.hasUploadCapability() -> PcUploadCapabilityStatus.READY
+            else -> PcUploadCapabilityStatus.CAPABILITY_UNAVAILABLE
+        }
+    },
+    private val foldersProvider: (defaultFolderLabel: String) -> List<PcUploadFolderOption> = { defaultLabel ->
+        listOf(PcUploadFolderOption(null, "Default ($defaultLabel)"))
+    },
+    private val balanceProvider: () -> Int? = { null },
+    private val confirmPaidUpload: (PcUploadFeePrompt) -> Boolean = { true },
     private val onChanged: () -> Unit = {},
 ) {
     var kind: UploadAssetKind = UploadAssetKind.MESH
@@ -81,13 +103,56 @@ class PcAssetUploadState(
     var permTransfer: Boolean = true
     var useCurrentFolder: Boolean = false
     var initialFolderId: UUID? = null
+    var selectedFolderId: UUID? = null
+    var selectedFolderLabel: String? = null
     var uploading: Boolean = false
     var uploadError: String? = null
     var receipts: List<PcUploadedAssetReceipt> = emptyList()
 
-    val targetFolderId: UUID? get() = if (useCurrentFolder) initialFolderId else null
-    val targetFolderName: String get() = kind.defaultFolderLabel
+    val defaultFolderLabel: String
+        get() = if (kind == UploadAssetKind.TEXT && (inspection as? AssetInspection.Text)?.isLslScript == true) {
+            "Scripts"
+        } else {
+            kind.defaultFolderLabel
+        }
+
+    val targetFolderId: UUID?
+        get() = selectedFolderId ?: if (useCurrentFolder) initialFolderId else null
+
+    val targetFolderName: String
+        get() = selectedFolderLabel?.takeIf { selectedFolderId != null } ?: defaultFolderLabel
+
     val hasUploadCap: Boolean get() = session.hasUploadCapability()
+    val capabilityStatus: PcUploadCapabilityStatus get() = capabilityStatusProvider()
+    val currentBalanceLinden: Int? get() = balanceProvider()
+
+    fun folderOptions(): List<PcUploadFolderOption> = foldersProvider(defaultFolderLabel)
+
+    fun selectFolder(option: PcUploadFolderOption?) {
+        if (option == null || option.folderId == null) {
+            selectedFolderId = null
+            selectedFolderLabel = null
+        } else {
+            selectedFolderId = option.folderId
+            selectedFolderLabel = option.label
+        }
+        onChanged()
+    }
+
+    fun refreshSessionState() {
+        val options = folderOptions()
+        val currentId = selectedFolderId
+        if (currentId != null) {
+            val match = options.firstOrNull { it.folderId == currentId }
+            if (match != null) {
+                selectedFolderLabel = match.label
+            } else {
+                selectedFolderId = null
+                selectedFolderLabel = null
+            }
+        }
+        onChanged()
+    }
 
     val payloadReady: Boolean
         get() = PcAssetUploadLogic.isReadyForGridUpload(kind, meshStage, inspection, rawBytes, parseError)
@@ -108,11 +173,16 @@ class PcAssetUploadState(
         else -> "Upload ${kind.shortLabel} to Grid (Free)"
     }
 
-    /** Capability pill line (trunk §8). */
-    fun capabilityLine(): String = when {
-        hasUploadCap -> "Grid Ready · NewFileAgentInventory active · Target: $targetFolderName"
-        else -> "Not connected to a grid — you can still convert .dae → glTF 2.0 and save .glb locally. " +
-            "(${UnavailablePcAssetUploadSession.UNAVAILABLE_REASON})"
+    /** Dynamic capability status notice reflecting live session readiness. */
+    fun capabilityLine(): String = when (capabilityStatus) {
+        PcUploadCapabilityStatus.READY -> {
+            val balSuffix = currentBalanceLinden?.let { " · Balance: L$$it" }.orEmpty()
+            "Grid Ready · NewFileAgentInventory active · Target: $targetFolderName$balSuffix"
+        }
+        PcUploadCapabilityStatus.DISCONNECTED ->
+            "Disconnected from grid — offline inspection, .dae → glTF 2.0 conversion, and local .glb save are available."
+        PcUploadCapabilityStatus.CAPABILITY_UNAVAILABLE ->
+            "Grid upload unavailable — this region does not advertise NewFileAgentInventory. Offline inspection, .dae → glTF 2.0 conversion, and local .glb save still work."
     }
 
     fun ingestFile(file: File, preferredKind: UploadAssetKind? = null) {
@@ -277,18 +347,40 @@ class PcAssetUploadState(
     fun upload() {
         val bytes = rawBytes ?: return
         val currentInspection = inspection
-        if (!payloadReady || uploading) return
+        if (!payloadReady || uploading || !hasUploadCap) return
+        val plan = PcUploadTriggerPlan(
+            name = PcUploadTriggerPlan.cleanName(assetName),
+            description = PcUploadTriggerPlan.cleanDescription(assetDesc),
+            targetFolderId = targetFolderId,
+            nextOwnerMask = nextOwnerMask(),
+        )
+        val destinationLabel = targetFolderName
+        val expectedCost = kind.expectedUploadCostLinden
+        if (expectedCost > 0) {
+            val balance = currentBalanceLinden
+            if (balance != null && balance < expectedCost) {
+                uploadError = "Insufficient L$ balance: uploading \"${plan.name}\" costs L$$expectedCost, but your current balance is L$$balance."
+                onChanged()
+                return
+            }
+            val prompt = PcUploadFeePrompt(
+                assetName = plan.name,
+                kind = kind,
+                targetFolderName = destinationLabel,
+                expectedCostLinden = expectedCost,
+                currentBalanceLinden = balance,
+            )
+            if (!confirmPaidUpload(prompt)) {
+                statusNotice = "Upload canceled."
+                onChanged()
+                return
+            }
+        }
         uploadError = null
         uploading = true
         onChanged()
         scope.launch {
             try {
-                val plan = PcUploadTriggerPlan(
-                    name = PcUploadTriggerPlan.cleanName(assetName),
-                    description = PcUploadTriggerPlan.cleanDescription(assetDesc),
-                    targetFolderId = targetFolderId,
-                    nextOwnerMask = nextOwnerMask(),
-                )
                 val assetId = when (kind) {
                     UploadAssetKind.MESH -> {
                         val mesh = currentInspection as? AssetInspection.Mesh
@@ -312,7 +404,7 @@ class PcAssetUploadState(
                 receipts = listOf(
                     PcUploadedAssetReceipt(kind, plan.name, assetId, wasCollada),
                 ) + receipts.take(PcUploadTriggerPlan.MAX_RECEIPTS - 1)
-                statusNotice = "Uploaded \"${plan.name}\" to $targetFolderName."
+                statusNotice = "Uploaded \"${plan.name}\" to $destinationLabel ($assetId)."
             } catch (e: Exception) {
                 uploadError = e.message ?: "Asset upload failed"
             } finally {
@@ -412,18 +504,51 @@ class PcAssetUploadPanel(
     session: PcAssetUploadSession,
     scope: CoroutineScope,
     gltfCache: PcDiskByteCache?,
+    capabilityStatusProvider: () -> PcUploadCapabilityStatus = {
+        when {
+            session is DesktopCapabilityAssetUploadSession -> session.capabilityStatus()
+            session.hasUploadCapability() -> PcUploadCapabilityStatus.READY
+            else -> PcUploadCapabilityStatus.CAPABILITY_UNAVAILABLE
+        }
+    },
+    foldersProvider: (defaultFolderLabel: String) -> List<PcUploadFolderOption> = { defaultLabel ->
+        listOf(PcUploadFolderOption(null, "Default ($defaultLabel)"))
+    },
+    balanceProvider: () -> Int? = { null },
     private val onStatus: (String) -> Unit,
 ) : JPanel(BorderLayout()) {
 
-    private val state = PcAssetUploadState(session, scope, gltfCache) {
-        SwingUtilities.invokeLater { refresh() }
+    private var updatingFolderBox = false
+    private var lastReportedStatus: String? = null
+
+    private val state: PcAssetUploadState = PcAssetUploadState(
+        session = session,
+        scope = scope,
+        gltfCache = gltfCache,
+        capabilityStatusProvider = capabilityStatusProvider,
+        foldersProvider = foldersProvider,
+        balanceProvider = balanceProvider,
+        confirmPaidUpload = { prompt -> showFeeConfirmationDialog(prompt) },
+    ) {
+        SwingUtilities.invokeLater {
+            refresh()
+            val notice = state.statusNotice
+            if (!notice.isNullOrBlank() && notice != lastReportedStatus) {
+                lastReportedStatus = notice
+                onStatus(notice)
+            }
+        }
     }
 
-    private val kindBox = JComboBox(UploadAssetKind.entries.map { it.shortLabel }.toTypedArray())
+    private val kindBox = PcAccessibleControls.accessibleComboBox(
+        "Asset category",
+        UploadAssetKind.entries.map { it.shortLabel }.toTypedArray(),
+    )
     private val pickButton = JButton(PcStrings.desktop("Pick file…"))
     private val fileLabel = JLabel(PcStrings.desktop("No file picked."))
-    private val nameField = JTextField(32)
-    private val descField = JTextField(32)
+    private val folderBox = PcAccessibleControls.accessibleComboBox<PcUploadFolderOption>("Target folder")
+    private val nameField = PcAccessibleControls.accessibleTextField("Asset name", columns = 32)
+    private val descField = PcAccessibleControls.accessibleTextField("Description", columns = 32)
     private val yUpBox = JCheckBox(PcStrings.desktop("Convert Z/X-up to Y-up"), true)
     private val unitScaleBox = JCheckBox(PcStrings.desktop("Apply Collada unit scale"), true)
     private val convertButton = JButton(PcStrings.shell("commerce_asset_upload_preview_c_convert_dae_gltf_2_0"))
@@ -445,6 +570,11 @@ class PcAssetUploadPanel(
             refresh()
         }
         pickButton.addActionListener { pickFile() }
+        folderBox.addActionListener {
+            if (!updatingFolderBox) {
+                state.selectFolder(folderBox.selectedItem as? PcUploadFolderOption)
+            }
+        }
         nameField.addActionListener { state.assetName = nameField.text; refresh() }
         descField.addActionListener { state.assetDesc = descField.text; refresh() }
         yUpBox.addActionListener {
@@ -484,7 +614,11 @@ class PcAssetUploadPanel(
             }
             refresh()
         }
-        uploadButton.addActionListener { state.upload() }
+        uploadButton.addActionListener {
+            state.assetName = nameField.text
+            state.assetDesc = descField.text
+            state.upload()
+        }
         pipelineArea.isEditable = false
         inspectionArea.isEditable = false
         receiptsArea.isEditable = false
@@ -496,27 +630,52 @@ class PcAssetUploadPanel(
             comps.forEach { p.add(it) }
             return p
         }
-        form.add(JLabel(PcStrings.desktop("1. Select Asset Category")))
+        form.add(row(PcAccessibleControls.accessibleLabel(PcStrings.desktop("1. Select Asset Category"), kindBox, "Asset category")))
         form.add(row(kindBox, pickButton, fileLabel))
-        form.add(JLabel(PcStrings.desktop("Grid upload is disabled in this bridge build — conversion and local .glb save work offline (O-C120-BASE).")))
-        form.add(row(JLabel(PcStrings.desktop("Asset name:")), nameField))
-        form.add(row(JLabel(PcStrings.desktop("Description:")), descField))
+        form.add(row(capabilityLabel))
+        form.add(PcAccessibleControls.accessibleFormRow(PcStrings.desktop("Target folder:"), folderBox))
+        form.add(PcAccessibleControls.accessibleFormRow(PcStrings.desktop("Asset name:"), nameField))
+        form.add(PcAccessibleControls.accessibleFormRow(PcStrings.desktop("Description:"), descField))
         form.add(row(yUpBox, unitScaleBox))
         form.add(row(convertButton, saveGlbButton))
-        form.add(JLabel(PcStrings.desktop("Next-owner permissions (Modify / Copy / Transfer; at least Copy or Transfer stays on):")))
+        form.add(row(JLabel(PcStrings.desktop("Next-owner permissions (Modify / Copy / Transfer; at least Copy or Transfer stays on):"))))
         form.add(row(modifyBox, copyBox, transferBox))
         form.add(row(uploadButton))
-        form.add(capabilityLabel)
-        form.add(statusLabel)
-        form.add(errorLabel)
-        form.add(JLabel(PcStrings.desktop("Conversion pipeline:")))
+        form.add(row(statusLabel))
+        form.add(row(errorLabel))
+        form.add(row(JLabel(PcStrings.desktop("Conversion pipeline:"))))
         form.add(JScrollPane(pipelineArea))
-        form.add(JLabel(PcStrings.desktop("Inspection:")))
+        form.add(row(JLabel(PcStrings.desktop("Inspection:"))))
         form.add(JScrollPane(inspectionArea))
-        form.add(JLabel(PcStrings.desktop("Receipts:")))
+        form.add(row(JLabel(PcStrings.desktop("Receipts:"))))
         form.add(JScrollPane(receiptsArea))
         add(JScrollPane(form), BorderLayout.CENTER)
         refresh()
+    }
+
+    /** Refresh capability readiness, target folder list, and balance from live session state. */
+    fun refreshSessionState() {
+        state.refreshSessionState()
+    }
+
+    private fun showFeeConfirmationDialog(prompt: PcUploadFeePrompt): Boolean {
+        val balanceText = prompt.currentBalanceLinden?.let { "L$$it" } ?: PcStrings.desktop("Unknown")
+        val message = PcStrings.desktop(
+            "Confirm paid asset upload?\n\n" +
+                "Asset: ${prompt.assetName}\n" +
+                "Category: ${prompt.kind.shortLabel}\n" +
+                "Target folder: ${prompt.targetFolderName}\n" +
+                "Expected upload fee: L$${prompt.expectedCostLinden}\n" +
+                "Current balance: $balanceText",
+        )
+        val choice = JOptionPane.showConfirmDialog(
+            this,
+            message,
+            PcStrings.desktop("Confirm Upload Fee (L$${prompt.expectedCostLinden})"),
+            JOptionPane.OK_CANCEL_OPTION,
+            JOptionPane.QUESTION_MESSAGE,
+        )
+        return choice == JOptionPane.OK_OPTION
     }
 
     private fun pickFile() {
@@ -548,7 +707,8 @@ class PcAssetUploadPanel(
 
     private fun refresh() {
         kindBox.selectedIndex = UploadAssetKind.entries.indexOf(state.kind)
-        fileLabel.text = if (state.fileName.isEmpty()) "No file picked." else state.fileName
+        fileLabel.text = if (state.fileName.isEmpty()) PcStrings.desktop("No file picked.") else state.fileName
+        syncFolderBox()
         if (nameField.text != state.assetName) nameField.text = state.assetName
         if (descField.text != state.assetDesc) descField.text = state.assetDesc
         yUpBox.isSelected = state.colladaOptions.convertToYUp
@@ -569,5 +729,25 @@ class PcAssetUploadPanel(
         pipelineArea.text = state.pipelineSummary()
         inspectionArea.text = state.inspectionSummary()
         receiptsArea.text = state.receiptsSummary()
+    }
+
+    private fun syncFolderBox() {
+        val options = state.folderOptions()
+        updatingFolderBox = true
+        try {
+            val needsRebuild = folderBox.itemCount != options.size ||
+                (0 until options.size).any { folderBox.getItemAt(it) != options[it] }
+            if (needsRebuild) {
+                folderBox.removeAllItems()
+                options.forEach { folderBox.addItem(it) }
+            }
+            val selectedId = state.selectedFolderId
+            val idx = if (selectedId == null) 0 else options.indexOfFirst { it.folderId == selectedId }.takeIf { it >= 0 } ?: 0
+            if (folderBox.itemCount > idx && folderBox.selectedIndex != idx) {
+                folderBox.selectedIndex = idx
+            }
+        } finally {
+            updatingFolderBox = false
+        }
     }
 }

@@ -14,12 +14,12 @@ import app.linkpoint.core.scene.AreaHit
 import app.linkpoint.core.scene.AreaQuery
 import java.awt.BorderLayout
 import java.awt.FlowLayout
-import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
 import java.awt.Insets
 import javax.swing.DefaultListModel
 import javax.swing.JButton
 import javax.swing.JComboBox
+import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JList
 import javax.swing.JPanel
@@ -193,23 +193,15 @@ fun parseMaxDistance(text: String): Float? =
 // ---- Shared panel layout and teleport status helpers ------------------------------
 
 private fun JPanel.installFormAndResultsScaffold(
-    rows: List<Pair<String, java.awt.Component>>,
+    rows: List<Pair<String, JComponent>>,
     buttons: List<java.awt.Component>,
     resultList: JList<*>,
     statusLabel: JLabel,
 ) {
     val form = JPanel(GridBagLayout())
+    val rowInsets = Insets(3, 6, 3, 6)
     rows.forEachIndexed { y, (label, field) ->
-        val c = GridBagConstraints()
-        c.insets = Insets(3, 6, 3, 6)
-        c.anchor = GridBagConstraints.WEST
-        c.gridx = 0
-        c.gridy = y
-        form.add(JLabel(label), c)
-        c.gridx = 1
-        c.fill = GridBagConstraints.HORIZONTAL
-        c.weightx = 1.0
-        form.add(field, c)
+        PcAccessibleControls.accessibleFormRow(form, y, label, field, insets = rowInsets)
     }
     val buttonBar = JPanel(FlowLayout(FlowLayout.LEFT))
     buttons.forEach { buttonBar.add(it) }
@@ -251,8 +243,8 @@ class SearchPanel(
 
     private val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    private val kindCombo = JComboBox(arrayOf("People", "Places", "Events"))
-    private val queryField = JTextField()
+    private val kindCombo = PcAccessibleControls.accessibleComboBox("Search", arrayOf("People", "Places", "Events"))
+    private val queryField = PcAccessibleControls.accessibleTextField("For")
     private val searchButton = JButton(PcStrings.base("common.search"))
     private val nextPageButton = JButton(PcStrings.desktop("Next page"))
     private val profileButton = JButton(PcStrings.desktop("View profile"))
@@ -491,7 +483,7 @@ class ProfilePanel(
 
     private val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    private val uuidField = JTextField()
+    private val uuidField = PcAccessibleControls.accessibleTextField("Avatar UUID")
     private val loadButton = JButton(PcStrings.desktop("Load profile"))
     private val payButton = JButton(PcStrings.desktop("Pay L$…"))
     private val profileArea = JTextArea()
@@ -508,7 +500,7 @@ class ProfilePanel(
 
     init {
         val form = JPanel(BorderLayout(6, 0))
-        form.add(JLabel(PcStrings.desktop("Avatar UUID:")), BorderLayout.WEST)
+        form.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Avatar UUID:"), uuidField), BorderLayout.WEST)
         form.add(uuidField, BorderLayout.CENTER)
         val formEast = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0))
         formEast.add(loadButton)
@@ -680,10 +672,10 @@ class AreaSearchPanel(
 
     private val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    private val nameField = JTextField()
-    private val ownerField = JTextField()
-    private val descField = JTextField()
-    private val withinField = JTextField()
+    private val nameField = PcAccessibleControls.accessibleTextField("Name contains")
+    private val ownerField = PcAccessibleControls.accessibleTextField("Owner contains")
+    private val descField = PcAccessibleControls.accessibleTextField("Description contains")
+    private val withinField = PcAccessibleControls.accessibleTextField("Within (m)")
     private val searchButton = JButton(PcStrings.desktop("Search area"))
     private val loadNamesButton = JButton(PcStrings.desktop("Load names"))
     private val derenderButton = JButton(PcStrings.desktop("Derender"))

@@ -180,6 +180,11 @@ reports, and `tools/check-winui-policy-headers.py` so no unwired WinUI
 remain the tag-triggered
 [`build-release.yml`](.github/workflows/build-release.yml) pipeline.
 
+To catch version drift, malformed JSON, and `.resw` mismatches before
+pushing, enable the tracked pre-commit hook with
+`git config core.hooksPath .githooks`. See [`AGENTS.md`](AGENTS.md) for
+the full local verification and CI-parity commands.
+
 ### Parity delivery policy (`app/` first)
 
 Because `LinkpointPC.exe` ships from `app/` while `winui/` remains an
