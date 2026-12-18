@@ -54,8 +54,8 @@ class PcPresenceDialog(
     parent: Component,
     private val host: PcPresenceHost,
 ) : JDialog(SwingUtilities.getWindowAncestor(parent) as? JFrame, "Presence & Auto-Response", true) {
-    private val awayField = JTextField(host.config.awayMessage, 40)
-    private val busyField = JTextField(host.config.busyMessage, 40)
+    private val awayField = PcAccessibleControls.accessibleTextField("Away auto-reply", host.config.awayMessage, 40)
+    private val busyField = PcAccessibleControls.accessibleTextField("Busy auto-reply", host.config.busyMessage, 40)
     private val declineBox = JCheckBox(PcStrings.desktop("Auto-decline teleports when Busy"), host.config.busyAutoDeclineTp)
 
     init {
@@ -80,9 +80,9 @@ class PcPresenceDialog(
             ),
         )
 
-        body.add(JLabel(PcStrings.shell("social_presence_and_logs_away_auto_reply")))
+        body.add(PcAccessibleControls.accessibleLabel(PcStrings.shell("social_presence_and_logs_away_auto_reply"), awayField))
         body.add(awayField)
-        body.add(JLabel(PcStrings.shell("social_presence_and_logs_busy_auto_reply")))
+        body.add(PcAccessibleControls.accessibleLabel(PcStrings.shell("social_presence_and_logs_busy_auto_reply"), busyField))
         body.add(busyField)
         body.add(declineBox)
         body.add(
