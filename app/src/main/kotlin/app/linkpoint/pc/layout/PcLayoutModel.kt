@@ -84,6 +84,8 @@ data class LpPanelDef(
     val canClose: Boolean,
     val canMinimise: Boolean,
     val bridgeExtra: Boolean,
+    val defaultFloatingWidthDp: Int? = null,
+    val defaultFloatingHeightDp: Int? = null,
 )
 
 /** Per-panel state. prevSlot/prevFloatRectDp remember where a closed
@@ -159,6 +161,10 @@ object LpLayoutModel {
      *  overflowed panels do not land exactly on top of each other. */
     const val FLOAT_CASCADE_DP = 24
 
+    /** Per-panel default floating bounds for the categorized Settings panel. */
+    const val SETTINGS_DEFAULT_FLOATING_WIDTH_DP = 720
+    const val SETTINGS_DEFAULT_FLOATING_HEIGHT_DP = 540
+
     // ---- Registry (spec §4.2 — the 22 design screens) ----
 
     private fun sideDef(
@@ -166,11 +172,15 @@ object LpLayoutModel {
         defaultOpen: Boolean, allowed: Set<LpDockSlot> = setOf(
             LpDockSlot.LEFT, LpDockSlot.RIGHT, LpDockSlot.FLOATING, LpDockSlot.HIDDEN,
         ),
+        defaultFloatingWidthDp: Int? = null,
+        defaultFloatingHeightDp: Int? = null,
     ) = LpPanelDef(
         id = id, code = code, title = title, defaultSlot = defaultSlot,
         allowedSlots = allowed, defaultOpen = defaultOpen,
         minWidthDp = 0, minHeightDp = 0, canFloat = true, canClose = true,
         canMinimise = true, bridgeExtra = false,
+        defaultFloatingWidthDp = defaultFloatingWidthDp,
+        defaultFloatingHeightDp = defaultFloatingHeightDp,
     )
 
     private fun extraDef(id: String, title: String) = LpPanelDef(
@@ -222,7 +232,11 @@ object LpLayoutModel {
         sideDef("profile", "3030", "PROFILE", LpDockSlot.FLOATING, false),
         sideDef("transactions", "3040", "TRANSACTIONS", LpDockSlot.FLOATING, false),
         sideDef("search", "4020", "SEARCH", LpDockSlot.FLOATING, false),
-        sideDef("settings", "4030", "SETTINGS", LpDockSlot.FLOATING, false),
+        sideDef(
+            "settings", "4030", "SETTINGS", LpDockSlot.FLOATING, false,
+            defaultFloatingWidthDp = SETTINGS_DEFAULT_FLOATING_WIDTH_DP,
+            defaultFloatingHeightDp = SETTINGS_DEFAULT_FLOATING_HEIGHT_DP,
+        ),
         // Pass 3 (O4 new-code panels): default FLOATING, not HIDDEN —
         // same reasoning as mute_list in pass 2: a HIDDEN default made
         // openPanel a no-op, so these panels could never be raised
@@ -528,7 +542,13 @@ object LpLayoutModel {
                 floatRectDp = null, stackIndex = 0,
             )
         }
-        val size = defaultSizeFor(panelDef, geometry)
+        val rawSize = defaultSizeFor(panelDef, geometry)
+        val size = if (panelDef.defaultSlot == LpDockSlot.FLOATING) {
+            rawSize.first.coerceIn(0, viewport.width.coerceAtLeast(1)) to
+                rawSize.second.coerceIn(0, viewport.height.coerceAtLeast(1))
+        } else {
+            rawSize
+        }
         // Canonical closed representation (V-O1-6): a closed panel's
         // slot is HIDDEN and it carries no float rect — the same shape
         // closePanel produces — so the persistence round-trip is exact.
@@ -554,9 +574,27 @@ object LpLayoutModel {
             geometry.sideDockMinWidthDp, geometry.sideDockMaxWidthDp,
         )
 
+    /** Default floating (width, height) in dp for [panelDef] under [geometry]:
+     *  honours the panel's per-panel default bounds when set, falling back to
+     *  the pack's floating default size. */
+    fun defaultFloatingSizeFor(panelDef: LpPanelDef, geometry: LpPackGeometry): Pair<Int, Int> =
+        (panelDef.defaultFloatingWidthDp ?: geometry.floatingDefaultWidthDp) to
+            (panelDef.defaultFloatingHeightDp ?: geometry.floatingDefaultHeightDp)
+
+    /** Default centred floating rect for [panelDef] under [geometry], clamped
+     *  to [viewport]. */
+    fun defaultFloatingRectFor(
+        panelDef: LpPanelDef,
+        geometry: LpPackGeometry,
+        viewport: LpViewport,
+    ): LpRect {
+        val (w, h) = defaultFloatingSizeFor(panelDef, geometry)
+        return centredFloatRect(w, h, viewport)
+    }
+
     /** Default (width, height) for a panel in a slot under a pack:
      *  side docks take the pack rail width, the chat bar its height,
-     *  floating panels the pack's floating default size. */
+     *  floating panels the panel's or pack's floating default size. */
     fun defaultSizeFor(panelDef: LpPanelDef, geometry: LpPackGeometry): Pair<Int, Int> =
         when (panelDef.defaultSlot) {
             LpDockSlot.LEFT, LpDockSlot.RIGHT ->
@@ -566,7 +604,7 @@ object LpLayoutModel {
             LpDockSlot.TOP ->
                 0 to geometry.dockBarHeightDp
             LpDockSlot.FLOATING ->
-                geometry.floatingDefaultWidthDp to geometry.floatingDefaultHeightDp
+                defaultFloatingSizeFor(panelDef, geometry)
             else -> 0 to 0
         }
 
@@ -603,10 +641,7 @@ object LpLayoutModel {
         val slot = current.prevSlot ?: panelDef.defaultSlot
         val rect = if (slot == LpDockSlot.FLOATING) {
             current.prevFloatRectDp
-                ?: centredFloatRect(
-                    state.geometry().floatingDefaultWidthDp,
-                    state.geometry().floatingDefaultHeightDp, state.viewport,
-                )
+                ?: defaultFloatingRectFor(panelDef, state.geometry(), state.viewport)
         } else {
             null
         }
@@ -926,9 +961,8 @@ object LpLayoutModel {
                 if (panelState.slot == LpDockSlot.RIGHT && panelState.open &&
                     panelDef.id != "world_3d"
                 ) {
-                    val rect = centredFloatRect(
-                        geometry.floatingDefaultWidthDp,
-                        geometry.floatingDefaultHeightDp, state.viewport,
+                    val rect = defaultFloatingRectFor(
+                        panelDef, geometry, state.viewport,
                     ).let {
                         it.copy(
                             xDp = (it.xDp + cascade * FLOAT_CASCADE_DP)
@@ -968,10 +1002,15 @@ object LpLayoutModel {
             var cascade = 0
             out = out.mapValues { (id, panelState) ->
                 if (panelState.slot == LpDockSlot.RIGHT && panelState.open && id != "world_3d") {
-                    val rect = centredFloatRect(
-                        geometry.floatingDefaultWidthDp,
-                        geometry.floatingDefaultHeightDp, viewport,
-                    ).let {
+                    val panelDef = def(id)
+                    val rect = (if (panelDef != null) {
+                        defaultFloatingRectFor(panelDef, geometry, viewport)
+                    } else {
+                        centredFloatRect(
+                            geometry.floatingDefaultWidthDp,
+                            geometry.floatingDefaultHeightDp, viewport,
+                        )
+                    }).let {
                         it.copy(
                             xDp = (it.xDp + cascade * FLOAT_CASCADE_DP)
                                 .coerceAtMost((viewport.width - it.widthDp).coerceAtLeast(0)),
@@ -1157,10 +1196,7 @@ object LpLayoutModel {
                 if (fx != null && fy != null && fw != null && fh != null) {
                     clampFloatRect(LpRect(fx, fy, fw, fh), viewport)
                 } else {
-                    centredFloatRect(
-                        geometry.floatingDefaultWidthDp,
-                        geometry.floatingDefaultHeightDp, viewport,
-                    )
+                    defaultFloatingRectFor(panelDef, geometry, viewport)
                 }
             } else {
                 null
