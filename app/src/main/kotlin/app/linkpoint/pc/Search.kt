@@ -12,6 +12,14 @@ import app.linkpoint.core.profile.ProfilePick
 import app.linkpoint.core.profile.ProfilePickDetail
 import app.linkpoint.core.scene.AreaHit
 import app.linkpoint.core.scene.AreaQuery
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import java.awt.BorderLayout
 import java.awt.FlowLayout
 import java.awt.GridBagConstraints
@@ -29,14 +37,6 @@ import javax.swing.JTextArea
 import javax.swing.JTextField
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 
 /**
  * Directory search, profiles/picks, and area search (Firestorm-parity chunk,
@@ -769,12 +769,12 @@ class AreaSearchPanel(
                 return@addActionListener
             }
             teleportButton.isEnabled = false
-            statusLabel.text = "Teleporting to ${region} (${pos.x.toInt()}, ${pos.y.toInt()}, ${pos.z.toInt()})…"
+            statusLabel.text = "Teleporting to $region (${pos.x.toInt()}, ${pos.y.toInt()}, ${pos.z.toInt()})…"
             panelScope.launch {
                 try {
                     session.teleport(region, pos.x, pos.y, pos.z)
                     SwingUtilities.invokeLater {
-                        statusLabel.text = "Teleporting to ${region} (${pos.x.toInt()}, ${pos.y.toInt()}, ${pos.z.toInt()})."
+                        statusLabel.text = "Teleporting to $region (${pos.x.toInt()}, ${pos.y.toInt()}, ${pos.z.toInt()})."
                     }
                 } catch (e: Exception) {
                     SwingUtilities.invokeLater {

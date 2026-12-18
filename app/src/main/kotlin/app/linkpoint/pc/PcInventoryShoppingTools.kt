@@ -214,7 +214,8 @@ object PcUnpackFlow {
             session.rezInventoryItem(item)
 
             var rezzedObj: SimObject? = null
-            for (attempt in 0 until 16) {
+            var rezAttempts = 0
+            while (rezAttempts++ < 16) {
                 delayMs(300L)
                 val candidates = session.sceneSnapshot().filter { obj ->
                     obj.localId !in beforeLocalIds && !obj.isAvatar && obj.parentId == 0L
@@ -247,7 +248,8 @@ object PcUnpackFlow {
 
             val objId = targetObj.fullId
             var contents = emptyList<PcTaskInventoryItem>()
-            for (attempt in 0 until 14) {
+            var fetchAttempts = 0
+            while (fetchAttempts++ < 14) {
                 delayMs(350L)
                 if (objId != null) {
                     val fetched = session.taskInventory(objId)

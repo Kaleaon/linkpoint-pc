@@ -96,16 +96,24 @@ inline std::string escapeXml(std::string_view text,
     out.reserve(text.size());
     for (char c : text) {
         switch (c) {
-            case '&': out += "&amp;"; break;
-            case '<': out += "&lt;"; break;
-            case '>': out += "&gt;"; break;
-            case '"':
-                out += escapeQuotes ? "&quot;" : "\"";
-                break;
-            case '\'':
-                out += escapeQuotes ? "&apos;" : "'";
-                break;
-            default: out += c; break;
+        case '&':
+            out += "&amp;";
+            break;
+        case '<':
+            out += "&lt;";
+            break;
+        case '>':
+            out += "&gt;";
+            break;
+        case '"':
+            out += escapeQuotes ? "&quot;" : "\"";
+            break;
+        case '\'':
+            out += escapeQuotes ? "&apos;" : "'";
+            break;
+        default:
+            out += c;
+            break;
         }
     }
     return out;
@@ -153,4 +161,4 @@ inline SelfTestResult xmlXxeSelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::xml_xxe
+} // namespace linkpoint::xml_xxe

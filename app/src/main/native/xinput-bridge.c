@@ -33,16 +33,16 @@
 #define LOAD_LIBRARY_SEARCH_SYSTEM32 0x00000800
 #endif
 
-typedef DWORD (WINAPI *XInputGetState_t)(DWORD, void *);
-typedef DWORD (WINAPI *XInputSetState_t)(DWORD, void *);
+typedef DWORD(WINAPI* XInputGetState_t)(DWORD, void*);
+typedef DWORD(WINAPI* XInputSetState_t)(DWORD, void*);
 
 /* XINPUT_GAMEPAD / XINPUT_STATE / XINPUT_VIBRATION, verbatim layout
  * (XInput.h) — declared here so no SDK header beyond windows.h is
  * needed. */
 typedef struct {
-    WORD  wButtons;
-    BYTE  bLeftTrigger;
-    BYTE  bRightTrigger;
+    WORD wButtons;
+    BYTE bLeftTrigger;
+    BYTE bRightTrigger;
     SHORT sThumbLX;
     SHORT sThumbLY;
     SHORT sThumbRX;
@@ -65,7 +65,7 @@ static XInputSetState_t g_setState = NULL;
 
 /* Loads an XInput DLL exclusively from System32 to prevent DLL search-order
  * hijacking from the application or working directory. */
-static HMODULE load_system_xinput(const char *name) {
+static HMODULE load_system_xinput(const char* name) {
     HMODULE mod = LoadLibraryExA(name, NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (mod != NULL) {
         return mod;
@@ -98,14 +98,13 @@ static int ensure_xinput(void) {
     static int tried = 0;
     if (tried) return g_getState != NULL;
     tried = 1;
-    static const char *names[] = {
-        "xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll", NULL
-    };
+    static const char* names[] = {
+        "xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll", NULL};
     for (int i = 0; names[i] != NULL; i++) {
         g_xinput = load_system_xinput(names[i]);
         if (g_xinput == NULL) continue;
-        g_getState = (XInputGetState_t)(void *)GetProcAddress(g_xinput, "XInputGetState");
-        g_setState = (XInputSetState_t)(void *)GetProcAddress(g_xinput, "XInputSetState");
+        g_getState = (XInputGetState_t)(void*)GetProcAddress(g_xinput, "XInputGetState");
+        g_setState = (XInputSetState_t)(void*)GetProcAddress(g_xinput, "XInputSetState");
         if (g_getState != NULL && g_setState != NULL) return 1;
         FreeLibrary(g_xinput);
         g_xinput = NULL;
@@ -121,7 +120,7 @@ static int ensure_xinput(void) {
  * Signature: ()[I
  */
 JNIEXPORT jintArray JNICALL
-Java_app_linkpoint_pc_XInputGamepadPoller_pollStateNative(JNIEnv *env, jobject thiz) {
+Java_app_linkpoint_pc_XInputGamepadPoller_pollStateNative(JNIEnv* env, jobject thiz) {
     (void)thiz;
     XINPUT_STATE_LL st;
     if (!ensure_xinput()) return NULL;
@@ -147,7 +146,7 @@ Java_app_linkpoint_pc_XInputGamepadPoller_pollStateNative(JNIEnv *env, jobject t
  * Signature: (II)Z
  */
 JNIEXPORT jboolean JNICALL
-Java_app_linkpoint_pc_XInputGamepadPoller_setVibrationNative(JNIEnv *env, jobject thiz, jint left, jint right) {
+Java_app_linkpoint_pc_XInputGamepadPoller_setVibrationNative(JNIEnv* env, jobject thiz, jint left, jint right) {
     (void)env;
     (void)thiz;
     XINPUT_VIBRATION_LL vib;

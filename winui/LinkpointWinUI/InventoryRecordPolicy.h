@@ -145,7 +145,7 @@ struct TelemetryEntry {
 
 struct FetchResult {
     bool ok = false;
-    std::string error;  // set when !ok
+    std::string error; // set when !ok
     // folder id -> kept item names, sorted by lowercased name.
     std::map<std::string, std::vector<std::string>> itemsByFolder;
     // Kept child-folder ids, in response order; a duplicate
@@ -390,7 +390,7 @@ inline SelfTestResult inventoryRecordSelfTest() {
     check(par.ok);
     check(par.skippedRecords == 1);
     check(par.childFolderIds == std::vector<std::string>{
-              "60000000-0000-4000-8000-000000000001"});
+                                    "60000000-0000-4000-8000-000000000001"});
     check(par.itemsByFolder[root] ==
           std::vector<std::string>{"Default Parent Item"});
 
@@ -510,7 +510,7 @@ inline SelfTestResult inventoryRecordSelfTest() {
     check(merge.replaceItems);
     check(merge.markLoaded);
     check(merge.prunedChildIds == std::vector<std::string>{
-              "a0000000-0000-4000-8000-000000000001"});
+                                      "a0000000-0000-4000-8000-000000000001"});
     MergeDecision noMerge = mergeDecision(missing, {goodChild});
     check(!noMerge.replaceItems);
     check(!noMerge.markLoaded);
@@ -525,4 +525,4 @@ inline SelfTestResult inventoryRecordSelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::inventory_record
+} // namespace linkpoint::inventory_record

@@ -132,12 +132,25 @@ inline std::string orBlank(const std::string& s, const char* fallback) {
 }
 
 // --- Record model -----------------------------------------------------
-enum class Category { Actionable, Links, Alerts };
+enum class Category { Actionable,
+                      Links,
+                      Alerts };
 enum class Kind {
-    ScriptPermission, WebLink, Offer, ScriptDialog, SimulatorAlert
+    ScriptPermission,
+    WebLink,
+    Offer,
+    ScriptDialog,
+    SimulatorAlert
 };
-enum class Status { Unread, Read, Resolved, Dismissed, Expired };
-enum class FilterTab { All, Actionable, Links, Alerts };
+enum class Status { Unread,
+                    Read,
+                    Resolved,
+                    Dismissed,
+                    Expired };
+enum class FilterTab { All,
+                       Actionable,
+                       Links,
+                       Alerts };
 
 struct Record {
     std::string id;
@@ -162,7 +175,9 @@ struct Record {
 inline bool isActive(const Record& r) {
     return r.status == Status::Unread || r.status == Status::Read;
 }
-inline bool isHistory(const Record& r) { return !isActive(r); }
+inline bool isHistory(const Record& r) {
+    return !isActive(r);
+}
 
 inline std::vector<Record> capped(std::vector<Record> items) {
     if (static_cast<int>(items.size()) > kMaxHistory)
@@ -185,8 +200,8 @@ inline std::vector<Record> filtered(const std::vector<Record>& items,
     if (tab == FilterTab::All) return items;
     const Category want = tab == FilterTab::Actionable
                               ? Category::Actionable
-                              : tab == FilterTab::Links ? Category::Links
-                                                        : Category::Alerts;
+                          : tab == FilterTab::Links ? Category::Links
+                                                    : Category::Alerts;
     std::vector<Record> out;
     for (const auto& r : items)
         if (r.category == want) out.push_back(r);
@@ -254,7 +269,7 @@ inline std::vector<Record> resolveByReference(std::vector<Record> items,
 struct RestoreResult {
     std::vector<Record> items;
     bool doNotDisturb = false;
-    bool changed = false;  // re-persist iff true
+    bool changed = false; // re-persist iff true
 };
 inline RestoreResult restore(
     const std::optional<std::pair<std::vector<Record>, bool>>& stored) {
@@ -307,15 +322,18 @@ inline bool offerIsSessionBound(bool isLure, bool isTeleportRequest) {
 // --- LoadURL validation -------------------------------------------------
 struct LoadUrlResult {
     bool valid = false;
-    std::string url;     // trimmed, as-is (valid only)
-    std::string scheme;  // lowercased (valid only)
-    std::string host;    // valid only
-    std::string reason;  // rejected only
+    std::string url;    // trimmed, as-is (valid only)
+    std::string scheme; // lowercased (valid only)
+    std::string host;   // valid only
+    std::string reason; // rejected only
 };
 inline LoadUrlResult validateLoadUrl(const std::optional<std::string>& raw) {
     LoadUrlResult out;
     const std::string t = ascii::trim(raw.value_or(""));
-    if (t.empty()) { out.reason = "Empty URL"; return out; }
+    if (t.empty()) {
+        out.reason = "Empty URL";
+        return out;
+    }
     for (char ch : t) {
         const auto c = static_cast<unsigned char>(ch);
         if (c <= 0x20 || c == 0x7F) {
@@ -412,15 +430,24 @@ inline bool isDebitRequest(int questions) {
 }
 inline std::vector<std::string> permissionLabels(int questions) {
     static const std::pair<int, const char*> kTable[] = {
-        {0x0002, "Debit L$"},        {0x0004, "Take Controls"},
-        {0x0008, "Remap Controls"},  {0x0010, "Animate Avatar"},
-        {0x0020, "Attach to Avatar"},{0x0040, "Release Ownership"},
-        {0x0080, "Change Links"},    {0x0100, "Change Joints"},
-        {0x0200, "Change Permissions"},{0x0400, "Track Camera"},
-        {0x0800, "Control Camera"},  {0x1000, "Teleport"},
-        {0x2000, "Experience"},      {0x4000, "Manage Estate"},
-        {0x8000, "Override Animations"},{0x10000, "Return Objects"},
-        {0x20000, "Force Sit Avatar"},{0x40000, "Change Environment"},
+        {0x0002, "Debit L$"},
+        {0x0004, "Take Controls"},
+        {0x0008, "Remap Controls"},
+        {0x0010, "Animate Avatar"},
+        {0x0020, "Attach to Avatar"},
+        {0x0040, "Release Ownership"},
+        {0x0080, "Change Links"},
+        {0x0100, "Change Joints"},
+        {0x0200, "Change Permissions"},
+        {0x0400, "Track Camera"},
+        {0x0800, "Control Camera"},
+        {0x1000, "Teleport"},
+        {0x2000, "Experience"},
+        {0x4000, "Manage Estate"},
+        {0x8000, "Override Animations"},
+        {0x10000, "Return Objects"},
+        {0x20000, "Force Sit Avatar"},
+        {0x40000, "Change Environment"},
         {0x80000, "Transfer L$ (Elevated)"},
     };
     std::vector<std::string> out;
@@ -499,7 +526,9 @@ inline std::optional<std::string> alertSystemLine(
 }
 
 // --- Do Not Disturb surface rules ---------------------------------------
-enum class PermissionSurface { None, Banner, CautionModal };
+enum class PermissionSurface { None,
+                               Banner,
+                               CautionModal };
 inline PermissionSurface permissionSurface(
     const std::vector<int>& pendingQuestions, bool doNotDisturb) {
     for (int q : pendingQuestions)
@@ -508,7 +537,9 @@ inline PermissionSurface permissionSurface(
         return PermissionSurface::None;
     return PermissionSurface::Banner;
 }
-inline bool offersBannerShown(bool doNotDisturb) { return !doNotDisturb; }
+inline bool offersBannerShown(bool doNotDisturb) {
+    return !doNotDisturb;
+}
 inline bool scriptDialogCardShown(bool doNotDisturb) {
     return !doNotDisturb;
 }
@@ -525,8 +556,11 @@ inline SelfTestResult notificationCenterSelfTest() {
     check(kImMessageBox == 1 && kImGotoUrl == 28 &&
           kImFromTaskAsAlert == 31);
     check(kMaxHistory == 200 && kBadgeCap == 99);
-    Record a; a.id = "a";
-    Record b; b.id = "b"; b.category = Category::Links;
+    Record a;
+    a.id = "a";
+    Record b;
+    b.id = "b";
+    b.category = Category::Links;
     b.kind = Kind::WebLink;
     check(isActive(a) && !isHistory(a));
     a.status = Status::Resolved;
@@ -536,13 +570,15 @@ inline SelfTestResult notificationCenterSelfTest() {
     auto items = addNotification({}, a);
     items = addNotification(items, b);
     check(items.size() == 2 && items[0].id == "b");
-    Record a2 = a; a2.title = "new";
+    Record a2 = a;
+    a2.title = "new";
     items = addNotification(items, a2);
     check(items.size() == 2 && items[0].id == "a" &&
           items[0].title == "new");
     std::vector<Record> many;
     for (int i = 0; i < 250; ++i) {
-        Record x; x.id = "n" + std::to_string(i);
+        Record x;
+        x.id = "n" + std::to_string(i);
         many = addNotification(many, x);
     }
     check(many.size() == 200 && many[0].id == "n249" &&
@@ -566,7 +602,8 @@ inline SelfTestResult notificationCenterSelfTest() {
           d[1].resolutionSummary ==
               std::optional<std::string>("Dismissed"));
     check(dismiss(d, "b")[1].status == Status::Dismissed);
-    Record kept = b; kept.resolutionSummary = "Declined";
+    Record kept = b;
+    kept.resolutionSummary = "Declined";
     check(dismiss({kept}, "b")[0].resolutionSummary ==
           std::optional<std::string>("Declined"));
     auto opened = markWebLinkOpened(d, "b");
@@ -575,18 +612,21 @@ inline SelfTestResult notificationCenterSelfTest() {
               std::optional<std::string>("Opened"));
     auto cleared = clearRead(m);
     check(cleared.size() == 1 && cleared[0].id == "b");
-    Record ref = a; ref.referenceId = "perm:t:i:2";
+    Record ref = a;
+    ref.referenceId = "perm:t:i:2";
     auto resolved = resolveByReference({ref}, "perm:t:i:2",
                                        Status::Resolved, "Denied");
     check(resolved[0].status == Status::Resolved &&
           resolved[0].resolutionSummary ==
               std::optional<std::string>("Denied"));
     check(resolveByReference(resolved, "perm:t:i:2", Status::Dismissed,
-                             "x")[0].status == Status::Resolved);
+                             "x")[0]
+              .status == Status::Resolved);
     check(resolveByReference({ref}, "other", Status::Resolved, "x")[0]
               .status == Status::Unread);
     // Restore / logout.
-    Record bound = a; bound.sessionBound = true;
+    Record bound = a;
+    bound.sessionBound = true;
     Record link = b;
     auto restored = restore(std::make_pair(
         std::vector<Record>{bound, link}, true));
@@ -598,9 +638,11 @@ inline SelfTestResult notificationCenterSelfTest() {
     check(unreadCount(restored.items) == 1);
     auto empty = restore(std::nullopt);
     check(empty.items.empty() && !empty.doNotDisturb && !empty.changed);
-    Record doneBound = bound; doneBound.status = Status::Resolved;
+    Record doneBound = bound;
+    doneBound.status = Status::Resolved;
     check(!restore(std::make_pair(std::vector<Record>{doneBound},
-                                  false)).changed);
+                                  false))
+               .changed);
     auto loggedOut = expireOnLogout({bound, link});
     check(loggedOut[0].status == Status::Expired &&
           loggedOut[0].resolutionSummary ==
@@ -716,4 +758,4 @@ inline SelfTestResult notificationCenterSelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::notification_center
+} // namespace linkpoint::notification_center

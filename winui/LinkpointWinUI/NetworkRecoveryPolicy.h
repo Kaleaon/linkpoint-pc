@@ -36,31 +36,39 @@ enum class ConnectionState {
     Disconnected,
     Connecting,
     Connected,
-    Reconnecting,  // new in PR72, between Connected and LoggingOut
+    Reconnecting, // new in PR72, between Connected and LoggingOut
     LoggingOut,
 };
 
-enum class RootSurface { Login, Connecting, Main };
+enum class RootSurface { Login,
+                         Connecting,
+                         Main };
 
 // DISCONNECTED -> login; CONNECTING/LOGGING_OUT -> connecting screen
 // (with Cancel); CONNECTED and RECONNECTING keep the main surface
 // mounted (scene/chat survive a handover).
 inline RootSurface rootSurface(ConnectionState s) {
     switch (s) {
-        case ConnectionState::Disconnected: return RootSurface::Login;
-        case ConnectionState::Connecting:
-        case ConnectionState::LoggingOut: return RootSurface::Connecting;
-        case ConnectionState::Connected:
-        case ConnectionState::Reconnecting: return RootSurface::Main;
+    case ConnectionState::Disconnected:
+        return RootSurface::Login;
+    case ConnectionState::Connecting:
+    case ConnectionState::LoggingOut:
+        return RootSurface::Connecting;
+    case ConnectionState::Connected:
+    case ConnectionState::Reconnecting:
+        return RootSurface::Main;
     }
     return RootSurface::Login;
 }
 
 inline std::string regionTitleFallback(ConnectionState s) {
     switch (s) {
-        case ConnectionState::Connected: return "\xE2\x80\x94";  // —
-        case ConnectionState::Reconnecting: return "Reconnecting\xE2\x80\xA6";
-        default: return "Connecting\xE2\x80\xA6";
+    case ConnectionState::Connected:
+        return "\xE2\x80\x94"; // —
+    case ConnectionState::Reconnecting:
+        return "Reconnecting\xE2\x80\xA6";
+    default:
+        return "Connecting\xE2\x80\xA6";
     }
 }
 
@@ -209,7 +217,11 @@ inline bool recordDisconnectNotice(bool userInitiatedLogout) {
 // The notice clears on: reaching CONNECTED, starting a login,
 // logout, and explicit dismiss. It survives the DISCONNECTED
 // transition itself (that is the point).
-enum class NoticeClearEvent { Connected, LoginStarted, Logout, Dismissed, Disconnected };
+enum class NoticeClearEvent { Connected,
+                              LoginStarted,
+                              Logout,
+                              Dismissed,
+                              Disconnected };
 inline bool clearsNotice(NoticeClearEvent e) {
     return e != NoticeClearEvent::Disconnected;
 }
@@ -252,8 +264,8 @@ inline constexpr const char* kIdRecoveryRetry = "error_recovery_retry_button";
 struct LoginCancelPlan {
     bool cancelJob = true;
     bool uiToIdle = true;
-    bool cancelConnection = false;   // only CONNECTING / LOGGING_OUT
-    bool markUserInitiated = false;  // suppresses the disconnect notice
+    bool cancelConnection = false;  // only CONNECTING / LOGGING_OUT
+    bool markUserInitiated = false; // suppresses the disconnect notice
     bool stopService = false;
 };
 
@@ -289,7 +301,9 @@ inline std::string loginTimeoutMessage(std::int64_t overallMs) {
 inline bool httpSchemeSupported(const std::string& scheme) {
     return scheme == "https" || scheme == "http";
 }
-inline bool deliverHttpResult(bool callerActive) { return callerActive; }
+inline bool deliverHttpResult(bool callerActive) {
+    return callerActive;
+}
 
 // --- Circuit rebind --------------------------------------------------------------
 // Replaces the UDP socket in place (fresh socket, 500 ms receive
@@ -365,13 +379,18 @@ inline RebindPlan rebindActiveTransportPlan(
 
 // --- EventQueue supervision --------------------------------------------------------
 
-enum class EventQueueExit { Cancelled, Gone404, MaxFailures };
+enum class EventQueueExit { Cancelled,
+                            Gone404,
+                            MaxFailures };
 
-inline constexpr int kEventQueueMaxTransientFailures = 15;  // was 5
+inline constexpr int kEventQueueMaxTransientFailures = 15; // was 5
 inline constexpr std::int64_t kEventQueueBaseBackoffMs = 1000;
 inline constexpr std::int64_t kEventQueuePollTimeoutMs = 100000;
 
-enum class EventQueueStatusAction { Gone404, HeldPollContinue, ThrowHttp, Deliver };
+enum class EventQueueStatusAction { Gone404,
+                                    HeldPollContinue,
+                                    ThrowHttp,
+                                    Deliver };
 
 // 404 = stale capability (exit); 499/502/503/504 = held poll timed
 // out / gateway reset: failures reset, ack preserved, poll again
@@ -476,7 +495,9 @@ inline constexpr const char* kCircuitTimeoutCode = "CIRCUIT_TIMEOUT";
 inline constexpr const char* kSilenceDisconnectReason =
     "The simulator stopped responding";
 
-enum class WatchdogAction { None, DisconnectNow, EnterReconnecting };
+enum class WatchdogAction { None,
+                            DisconnectNow,
+                            EnterReconnecting };
 inline WatchdogAction watchdogAction(ConnectionState s, bool silentPastTimeout,
                                      bool hasRecoveryManager) {
     if (s != ConnectionState::Connected || !silentPastTimeout)
@@ -558,7 +579,9 @@ inline constexpr std::int64_t kLogoutWaitMs = 5000;
 inline bool recoveryBannerVisible(bool online, bool retrying, ConnectionState s) {
     return !online || retrying || s == ConnectionState::Reconnecting;
 }
-inline bool recoveryRetryShown(bool online) { return online; }
+inline bool recoveryRetryShown(bool online) {
+    return online;
+}
 inline constexpr const char* kRecoveryReconnectingText =
     "Network disconnected. Reconnecting automatically\xE2\x80\xA6";
 inline constexpr const char* kRecoveryRetryingText = "Retrying failed requests\xE2\x80\xA6";
@@ -572,7 +595,8 @@ inline std::string recoveryAttemptsLine(int attempts) {
 inline constexpr const char* kRecoveryShowDetails = "Show technical details";
 inline constexpr const char* kRecoveryHideDetails = "Hide technical details";
 inline constexpr const char* kRecoveryViewChat = "View Chat";
-enum class SafeHomeAction { TeleportHome, FallbackChat };
+enum class SafeHomeAction { TeleportHome,
+                            FallbackChat };
 inline SafeHomeAction safeHomeAction(ConnectionState s) {
     return s == ConnectionState::Connected ? SafeHomeAction::TeleportHome
                                            : SafeHomeAction::FallbackChat;
@@ -588,16 +612,40 @@ inline SafeHomeAction safeHomeAction(ConnectionState s) {
 inline bool isSensitiveKey(const std::string& key) {
     const std::string lower = ascii::lowerAscii(key);
     static const char* const kExact[] = {
-        "password", "pass", "token", "mfatoken", "mfahash", "auth",
-        "authorization", "cookie", "secret", "credential", "credentials",
-        "email", "ssn", "seedcapability", "seed_capability", "capability",
-        "capurl", "cap_url", "sessionid", "session_id", "circuitcode",
+        "password",
+        "pass",
+        "token",
+        "mfatoken",
+        "mfahash",
+        "auth",
+        "authorization",
+        "cookie",
+        "secret",
+        "credential",
+        "credentials",
+        "email",
+        "ssn",
+        "seedcapability",
+        "seed_capability",
+        "capability",
+        "capurl",
+        "cap_url",
+        "sessionid",
+        "session_id",
+        "circuitcode",
         "circuit_code",
     };
-    for (const char* k : kExact) if (lower == k) return true;
+    for (const char* k : kExact)
+        if (lower == k) return true;
     static const char* const kContains[] = {
-        "pass", "token", "secret", "session", "capability", "cap_url",
-        "capurl", "seedcap",
+        "pass",
+        "token",
+        "secret",
+        "session",
+        "capability",
+        "cap_url",
+        "capurl",
+        "seedcap",
     };
     for (const char* k : kContains)
         if (lower.find(k) != std::string::npos) return true;
@@ -648,7 +696,7 @@ inline int runNetworkRecoveryPolicySelfTest() {
     check(t.monitor.generation == 0);
     t.onSnapshot(2002, true);
     check(t.monitor.online && t.monitor.generation == 1);
-    t.onSnapshot(1001, false);  // stale interface
+    t.onSnapshot(1001, false); // stale interface
     check(t.monitor.online && t.monitor.generation == 1);
     t.onSnapshot(2002, false);
     check(!t.monitor.online && t.monitor.generation == 1);
@@ -713,9 +761,11 @@ inline int runNetworkRecoveryPolicySelfTest() {
     check(r1.proceed && r1.circuitCode == 99 && r1.position[0] == 128.f &&
           r1.position[2] == 30.f && r1.restartCapsPreservingEnvironment);
     check(!rebindActiveTransportPlan(ConnectionState::Disconnected, true, true, 7, 99,
-                                     std::nullopt, "s").proceed);
+                                     std::nullopt, "s")
+               .proceed);
     check(!rebindActiveTransportPlan(ConnectionState::Connected, true, false, 7, 99,
-                                     std::nullopt, "s").proceed);
+                                     std::nullopt, "s")
+               .proceed);
     auto r2 = rebindActiveTransportPlan(
         ConnectionState::Reconnecting, true, true, 7, 99,
         std::array<float, 3>{10.f, 20.f, 30.f}, "  ");
@@ -803,4 +853,4 @@ inline int runNetworkRecoveryPolicySelfTest() {
     return failures;
 }
 
-}  // namespace linkpoint::network_recovery
+} // namespace linkpoint::network_recovery

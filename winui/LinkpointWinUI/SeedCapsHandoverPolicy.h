@@ -151,8 +151,8 @@ inline bool isCapabilityGoneStatus(int status) {
 
 // One link of an exception cause chain, as classified by the caller.
 struct CauseLink {
-    bool permanentFailure = false;   // PermanentFailureException
-    std::optional<int> httpStatus;   // HttpStatusException status
+    bool permanentFailure = false; // PermanentFailureException
+    std::optional<int> httpStatus; // HttpStatusException status
 };
 
 // isNonRetryable: any link in the chain decides.
@@ -169,8 +169,8 @@ inline bool isNonRetryable(const std::vector<CauseLink>& chain) {
 // ---- Retry-task failure policy (ErrorRecoveryManager.kt) ----
 
 struct RetryTaskPolicy {
-    int maxRetries = 3;                 // capped at 3 on enqueue
-    bool reportErrorOnFailure = true;   // PR #87 addition
+    int maxRetries = 3;               // capped at 3 on enqueue
+    bool reportErrorOnFailure = true; // PR #87 addition
 };
 
 inline int cappedMaxRetries(int requested) {
@@ -178,10 +178,10 @@ inline int cappedMaxRetries(int requested) {
 }
 
 struct RetryFailureDecision {
-    bool stopNow = false;          // no further attempts
-    bool logGoneTelemetry = false; // "<code>_GONE"
-    bool logExhaustedTelemetry = false;  // "<code>_EXHAUSTED"
-    bool raiseActiveError = false; // active-error / bug-report path
+    bool stopNow = false;               // no further attempts
+    bool logGoneTelemetry = false;      // "<code>_GONE"
+    bool logExhaustedTelemetry = false; // "<code>_EXHAUSTED"
+    bool raiseActiveError = false;      // active-error / bug-report path
 };
 
 // Non-retryable failure inside a retry task: stop at once, gone
@@ -204,9 +204,15 @@ inline RetryFailureDecision exhaustedFailure(const RetryTaskPolicy& task) {
 }
 
 // The silent tasks PR #87 pins (reportErrorOnFailure = false).
-inline RetryTaskPolicy environmentFetchRetry() { return {3, false}; }
-inline RetryTaskPolicy eventQueueRecoveryRetry() { return {3, false}; }
-inline RetryTaskPolicy circuitTimeoutRetry() { return {2, false}; }
+inline RetryTaskPolicy environmentFetchRetry() {
+    return {3, false};
+}
+inline RetryTaskPolicy eventQueueRecoveryRetry() {
+    return {3, false};
+}
+inline RetryTaskPolicy circuitTimeoutRetry() {
+    return {2, false};
+}
 inline constexpr const char* kEnvironmentCategory = "environment";
 inline constexpr const char* kEnvFetchCode = "ENV_FETCH";
 inline constexpr const char* kCapsCategory = "caps";
@@ -228,10 +234,10 @@ struct SeedState {
 
 // Caps decision on UDP rebind: never re-POST a consumed seed.
 enum class RebindCapsAction {
-    KeepExistingCaps,        // caps kept; EQ supervisor already running
-    RestartEventQueueOnly,   // reuseExistingCaps supervisor restart
-    FetchSeed,               // seed non-blank, unconsumed, no caps job
-    Nothing,                 // blank/consumed seed or caps job active
+    KeepExistingCaps,      // caps kept; EQ supervisor already running
+    RestartEventQueueOnly, // reuseExistingCaps supervisor restart
+    FetchSeed,             // seed non-blank, unconsumed, no caps job
+    Nothing,               // blank/consumed seed or caps job active
 };
 
 inline RebindCapsAction rebindCapsAction(bool capsNonEmpty,
@@ -308,10 +314,10 @@ inline constexpr const char* kCapsExpiredNotice =
     "The region's capabilities expired and could not be restored";
 
 enum class SeedGoneAction {
-    Ignore,                 // stale seed or session ending
-    ProbeWithBackoff,       // cycle 430 supervisor probing
-    DisconnectForRelogin,   // evicted caps: notice + teardown
-    EventQueueErrorNotice,  // evicted caps, no recovery manager
+    Ignore,                // stale seed or session ending
+    ProbeWithBackoff,      // cycle 430 supervisor probing
+    DisconnectForRelogin,  // evicted caps: notice + teardown
+    EventQueueErrorNotice, // evicted caps, no recovery manager
 };
 
 inline SeedGoneAction seedGoneAction(bool seedIsCurrent,
@@ -330,10 +336,10 @@ inline SeedGoneAction seedGoneAction(bool seedIsCurrent,
 // ---- Generic caps-fetch failure ----
 
 struct CapsFetchFailureDecision {
-    bool failFast = false;          // non-retryable: no retry at all
+    bool failFast = false; // non-retryable: no retry at all
     bool logCapsFetchGone = false;
-    bool showErrorNotice = false;   // only without a recovery manager
-    bool enqueueRetry = false;      // transient + unconsumed only
+    bool showErrorNotice = false; // only without a recovery manager
+    bool enqueueRetry = false;    // transient + unconsumed only
 };
 
 inline CapsFetchFailureDecision capsFetchFailure(
@@ -366,10 +372,10 @@ inline bool capsFetchRetryMayRun(bool seedIsCurrent,
 inline constexpr const char* kEnvFetchGoneCode = "ENV_FETCH_GONE";
 
 struct EnvFailureDecision {
-    bool clearEnvironmentBase = false;  // only when it still matches
+    bool clearEnvironmentBase = false; // only when it still matches
     bool logEnvFetchGone = false;
     bool enqueueSilentRetry = false;
-    bool disconnectSession = false;     // never, for environment alone
+    bool disconnectSession = false; // never, for environment alone
 };
 
 inline EnvFailureDecision extEnvironmentFailure(
@@ -392,11 +398,11 @@ inline std::string envUnavailableMessage(int status) {
 // ---- Voice SimulatorFeatures sourcing ----
 
 enum class FeaturesSource {
-    None,             // blank seed, nothing prefetched, no cap URL
-    PrefetchedInline, // from the seed response itself
-    CapUrlGet,        // GET the resolved SimulatorFeatures cap
-    SeedAlreadyFetched,  // consumed seed: no features, no re-POST
-    SeedPost,         // only an unfetched seed is POSTed
+    None,               // blank seed, nothing prefetched, no cap URL
+    PrefetchedInline,   // from the seed response itself
+    CapUrlGet,          // GET the resolved SimulatorFeatures cap
+    SeedAlreadyFetched, // consumed seed: no features, no re-POST
+    SeedPost,           // only an unfetched seed is POSTed
 };
 
 inline FeaturesSource featuresSource(bool hasPrefetched,
@@ -443,9 +449,9 @@ inline bool handoverProbeMayStart(bool alreadyInProgress,
 }
 
 enum class HandoverPhaseOutcome {
-    Answered,        // packet newer than the pre-rebind baseline
-    StateMovedOn,    // no longer in the probing state
-    Silent,          // probe window expired with no answer
+    Answered,     // packet newer than the pre-rebind baseline
+    StateMovedOn, // no longer in the probing state
+    Silent,       // probe window expired with no answer
 };
 
 inline HandoverPhaseOutcome handoverPhaseOutcome(
@@ -511,7 +517,7 @@ inline std::string handoverBreadcrumb(std::int64_t generation) {
 // Exact circuit-request notice while RECONNECTING is breadcrumb
 // noise: no alert sound, no bug report.
 inline bool suppressAsHandoverNoise(SessionState state,
-                                   const std::string& noticeText) {
+                                    const std::string& noticeText) {
     return state == SessionState::Reconnecting &&
            noticeText == kCircuitRequestError;
 }
@@ -756,4 +762,4 @@ inline SelfTestResult seedCapsHandoverSelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::seed_handover
+} // namespace linkpoint::seed_handover

@@ -2,10 +2,12 @@ package app.linkpoint.pc
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
-import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.mode.TextModeSettings
+import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.net.Messages
 import app.linkpoint.core.scene.SimObject
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import java.awt.BorderLayout
 import java.awt.FlowLayout
 import java.io.File
@@ -19,8 +21,6 @@ import javax.swing.JScrollPane
 import javax.swing.JTextField
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 
 /**
  * U-60 text-only client mode — the bridge app's shell-side piece.

@@ -1,5 +1,9 @@
 package app.linkpoint.pc
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
@@ -10,10 +14,6 @@ import javax.swing.JLabel
 import javax.swing.JOptionPane
 import javax.swing.JProgressBar
 import javax.swing.SwingUtilities
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * Self-update (Milestone 6), mirroring the TeleFlip design: a manifest on
@@ -400,8 +400,9 @@ object Updater {
                     zin.closeEntry()
                 }
             }
-            if (failureReason != null) {
-                abort(failureReason!!)
+            val reason = failureReason
+            if (reason != null) {
+                abort(reason)
             } else {
                 true
             }
@@ -1274,7 +1275,6 @@ object PcUpdateAttempts {
         AppLog.info("update $pending: unverified launch attempt $attempts")
         return updated
     }
-
 }
 
 /** V-O6-4 (spec S4.2 rule 4): a downloaded .exe must start with the MZ header. */

@@ -369,6 +369,7 @@ class OpenAlSoundBackend(
         val loop: Boolean,
     )
 
+    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
     private val lock = Object()
     private var deviceHandle: Long = 0L
     private var contextHandle: Long = 0L
@@ -609,7 +610,7 @@ class OpenAlSoundBackend(
             val resolution = resolveOpenAlDeviceName(desiredOutputDevice, available)
             if (resolution.fallbackUsed) {
                 AppLog.info(
-                    "sound: OpenAL device '${desiredOutputDevice}' not found in $available; falling back to system default",
+                    "sound: OpenAL device '$desiredOutputDevice' not found in $available; falling back to system default",
                 )
             }
             dev = al.openDevice(resolution.resolvedName)

@@ -1,16 +1,14 @@
 package app.linkpoint.pc
 
-import app.linkpoint.pc.AppConfig
-import app.linkpoint.pc.layout.LpDockSlot
-import app.linkpoint.pc.layout.LpLayoutModel
-import app.linkpoint.pc.layout.LpRect
-import app.linkpoint.pc.layout.LpViewport
-import app.linkpoint.pc.layout.LpViewportClass
-import app.linkpoint.pc.layout.swing.DialogHandle
-import app.linkpoint.pc.layout.swing.PcDockedLayoutSaver
-import app.linkpoint.pc.layout.swing.PcDockedSessionWindow
-import app.linkpoint.pc.layout.swing.SwingDialogHandle
+import app.linkpoint.base.Uuid
+import app.linkpoint.core.ViewerIdentity
+import app.linkpoint.core.ViewerSession
+import app.linkpoint.core.audio.Listener
+import app.linkpoint.core.audio.SoundEvent
+import app.linkpoint.core.audio.SoundFetcher
+import app.linkpoint.core.audio.SoundScene
 import app.linkpoint.core.cmdline.CmdLine
+import app.linkpoint.core.cmdline.CmdLineSettings
 import app.linkpoint.core.diagnostics.BugReport
 import app.linkpoint.core.diagnostics.BugReportJson
 import app.linkpoint.core.diagnostics.BugReportKind
@@ -18,7 +16,9 @@ import app.linkpoint.core.diagnostics.DiagnosticsReporter
 import app.linkpoint.core.diagnostics.LogBuffer
 import app.linkpoint.core.diagnostics.LpLog
 import app.linkpoint.core.diagnostics.ReportRedactor
-import app.linkpoint.core.cmdline.CmdLineSettings
+import app.linkpoint.core.env.Env
+import app.linkpoint.core.env.EnvSample
+import app.linkpoint.core.env.Sky
 import app.linkpoint.core.filter.FieldMatchKind
 import app.linkpoint.core.filter.FilterLogEntry
 import app.linkpoint.core.filter.MessageHaystack
@@ -28,7 +28,10 @@ import app.linkpoint.core.filter.MessageSourceType
 import app.linkpoint.core.filter.OmnifilterNotecard
 import app.linkpoint.core.filter.OmnifilterRuleSet
 import app.linkpoint.core.filter.OmnifilterSettings
-import app.linkpoint.core.ViewerIdentity
+import app.linkpoint.core.i18n.LanguagePreference
+import app.linkpoint.core.i18n.LanguageResolver
+import app.linkpoint.core.i18n.StringKeys
+import app.linkpoint.core.i18n.StringsTable
 import app.linkpoint.core.im.ChatHistoryCsv
 import app.linkpoint.core.im.ChatHistoryProtocol
 import app.linkpoint.core.im.ChatHistoryStore
@@ -41,46 +44,53 @@ import app.linkpoint.core.im.filterDuplicates
 import app.linkpoint.core.im.interleaveHistory
 import app.linkpoint.core.im.mergeHistoryRows
 import app.linkpoint.core.im.parseTimeUuid
+import app.linkpoint.core.image.TextureData
+import app.linkpoint.core.input.GameControl
+import app.linkpoint.core.input.GameControlAxisOptions
+import app.linkpoint.core.input.GameControlButton
+import app.linkpoint.core.input.GameControlMiscAction
+import app.linkpoint.core.input.GameControlMode
+import app.linkpoint.core.llsd.Llsd
+import app.linkpoint.core.llsd.LlsdBinary
+import app.linkpoint.core.llsd.asLlsdList
+import app.linkpoint.core.llsd.asLlsdMap
 import app.linkpoint.core.login.CredentialPrefill
 import app.linkpoint.core.login.Grid
 import app.linkpoint.core.login.JoinFlow
 import app.linkpoint.core.login.LoginClient
 import app.linkpoint.core.login.LoginRequest
+import app.linkpoint.core.macro.AllowAllMacroEnforcement
+import app.linkpoint.core.macro.EnforcementDecision
 import app.linkpoint.core.macro.MacroActions
 import app.linkpoint.core.macro.MacroCallbackKind
+import app.linkpoint.core.macro.MacroEnforcement
 import app.linkpoint.core.macro.MacroEngine
 import app.linkpoint.core.macro.MacroError
 import app.linkpoint.core.macro.MacroOutcome
 import app.linkpoint.core.macro.MacroRunResult
 import app.linkpoint.core.macro.MacroSettings
 import app.linkpoint.core.macro.MacroSource
+import app.linkpoint.core.mode.CameraOffset
+import app.linkpoint.core.mode.TextModeSettings
+import app.linkpoint.core.mode.ViewerMode
+import app.linkpoint.core.mode.ViewerModeState
 import app.linkpoint.core.model.ChatEntry
 import app.linkpoint.core.model.ChatKind
+import app.linkpoint.core.model.ConnectionState
 import app.linkpoint.core.model.Friend
 import app.linkpoint.core.model.GroupChatInvite
 import app.linkpoint.core.model.GroupInfo
 import app.linkpoint.core.model.GroupNotice
 import app.linkpoint.core.model.GroupNoticeAttachment
 import app.linkpoint.core.model.GroupNoticeSummary
-import app.linkpoint.core.mute.MuteType
 import app.linkpoint.core.model.InventoryFolder
 import app.linkpoint.core.model.InventoryItem
 import app.linkpoint.core.model.NearbyAvatar
 import app.linkpoint.core.model.PendingOffer
 import app.linkpoint.core.model.RegionInfo
-import app.linkpoint.core.ViewerSession
-import app.linkpoint.core.input.GameControl
-import app.linkpoint.core.input.GameControlAxisOptions
-import app.linkpoint.core.input.GameControlButton
-import app.linkpoint.core.input.GameControlMiscAction
-import app.linkpoint.core.input.GameControlMode
-import app.linkpoint.core.model.ConnectionState
 import app.linkpoint.core.money.MoneyTransactionType
+import app.linkpoint.core.mute.MuteType
 import app.linkpoint.core.net.AgentControl
-import app.linkpoint.core.mode.CameraOffset
-import app.linkpoint.core.mode.TextModeSettings
-import app.linkpoint.core.mode.ViewerMode
-import app.linkpoint.core.mode.ViewerModeState
 import app.linkpoint.core.net.Http
 import app.linkpoint.core.net.HttpResponse
 import app.linkpoint.core.net.Incoming
@@ -88,14 +98,6 @@ import app.linkpoint.core.net.Messages
 import app.linkpoint.core.net.Msg
 import app.linkpoint.core.net.WireReader
 import app.linkpoint.core.net.WireWriter
-import app.linkpoint.core.audio.Listener
-import app.linkpoint.core.audio.SoundEvent
-import app.linkpoint.core.audio.SoundFetcher
-import app.linkpoint.core.audio.SoundScene
-import app.linkpoint.core.env.Env
-import app.linkpoint.core.env.EnvSample
-import app.linkpoint.core.env.Sky
-import app.linkpoint.core.image.TextureData
 import app.linkpoint.core.render.JellyReason
 import app.linkpoint.core.render.RenderComplexityMode
 import app.linkpoint.core.render.RenderDecision
@@ -115,18 +117,29 @@ import app.linkpoint.core.render.jellyColor
 import app.linkpoint.core.render.shouldImpostor
 import app.linkpoint.core.render.shouldNotifyRegion
 import app.linkpoint.core.render.updateImpostorRendering
-import app.linkpoint.core.llsd.Llsd
-import app.linkpoint.core.llsd.asLlsdList
-import app.linkpoint.core.llsd.asLlsdMap
-import app.linkpoint.core.macro.AllowAllMacroEnforcement
-import app.linkpoint.core.macro.EnforcementDecision
-import app.linkpoint.core.macro.MacroEnforcement
 import app.linkpoint.core.scene.AlphaMode
+import app.linkpoint.core.scene.AnimConstraint
+import app.linkpoint.core.scene.AoAnimation
+import app.linkpoint.core.scene.AoEngine
+import app.linkpoint.core.scene.AoInventoryLayout
+import app.linkpoint.core.scene.AoSet
+import app.linkpoint.core.scene.AoSignaled
+import app.linkpoint.core.scene.AoState
+import app.linkpoint.core.scene.AoStateConfig
+import app.linkpoint.core.scene.AoStep
+import app.linkpoint.core.scene.AoToggle
+import app.linkpoint.core.scene.AoTrack
+import app.linkpoint.core.scene.AttachmentPoint
+import app.linkpoint.core.scene.AvatarSkeleton
+import app.linkpoint.core.scene.BlackAndWhiteSettings
+import app.linkpoint.core.scene.BuiltInAnimations
+import app.linkpoint.core.scene.CameraMode
+import app.linkpoint.core.scene.CameraPreset
+import app.linkpoint.core.scene.CameraPresetSettings
+import app.linkpoint.core.scene.CameraState
+import app.linkpoint.core.scene.CycleMode
+import app.linkpoint.core.scene.DepthOfFieldSettings
 import app.linkpoint.core.scene.DirectorCurve
-import app.linkpoint.core.scene.GltfMaterial
-import app.linkpoint.core.scene.MaterialOverride
-import app.linkpoint.core.scene.TextureSlot
-import app.linkpoint.core.scene.TextureTransform
 import app.linkpoint.core.scene.DirectorFormat
 import app.linkpoint.core.scene.DirectorFrameClock
 import app.linkpoint.core.scene.DirectorJoint
@@ -138,73 +151,49 @@ import app.linkpoint.core.scene.DirectorPlaybackMachine
 import app.linkpoint.core.scene.DirectorPlaybackState
 import app.linkpoint.core.scene.DirectorSampler
 import app.linkpoint.core.scene.DirectorTrack
-import app.linkpoint.core.scene.TextureEntry
 import app.linkpoint.core.scene.FaceAppearance
 import app.linkpoint.core.scene.FakeDirectorClock
+import app.linkpoint.core.scene.GltfMaterial
+import app.linkpoint.core.scene.JointPose
+import app.linkpoint.core.scene.LeapCameraApi
+import app.linkpoint.core.scene.LensFlareSettings
+import app.linkpoint.core.scene.LlMesh
+import app.linkpoint.core.scene.MaterialOverride
+import app.linkpoint.core.scene.MeshFace
+import app.linkpoint.core.scene.MotionBlurSettings
 import app.linkpoint.core.scene.OrbitController
 import app.linkpoint.core.scene.OrbitState
-import app.linkpoint.core.scene.rollOf
-import app.linkpoint.core.scene.CameraMode
-import app.linkpoint.core.scene.CameraPreset
-import app.linkpoint.core.scene.CameraPresetSettings
-import app.linkpoint.core.scene.CameraState
-import app.linkpoint.core.scene.LeapCameraApi
-import app.linkpoint.core.scene.PrimParams
-import app.linkpoint.core.scene.AoAnimation
-import app.linkpoint.core.scene.AoEngine
-import app.linkpoint.core.scene.AoInventoryLayout
-import app.linkpoint.core.scene.AoSet
-import app.linkpoint.core.scene.AoSignaled
-import app.linkpoint.core.scene.AoState
-import app.linkpoint.core.scene.AoStateConfig
-import app.linkpoint.core.scene.AoStep
-import app.linkpoint.core.scene.AoToggle
-import app.linkpoint.core.scene.AoTrack
-import app.linkpoint.core.scene.BuiltInAnimations
-import app.linkpoint.core.scene.CycleMode
-import app.linkpoint.core.scene.AttachmentPoint
-import app.linkpoint.core.scene.AvatarSkeleton
-import app.linkpoint.core.scene.BlackAndWhiteSettings
-import app.linkpoint.core.scene.DepthOfFieldSettings
-import app.linkpoint.core.scene.AnimConstraint
-import app.linkpoint.core.scene.JointPose
-import app.linkpoint.core.scene.LensFlareSettings
-import app.linkpoint.core.scene.MotionBlurSettings
-import app.linkpoint.core.scene.MeshFace
 import app.linkpoint.core.scene.PCode
 import app.linkpoint.core.scene.PhotoSettings
 import app.linkpoint.core.scene.Poser
 import app.linkpoint.core.scene.PrimMesh
+import app.linkpoint.core.scene.PrimParams
 import app.linkpoint.core.scene.PrimVolume
 import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.SceneStore
 import app.linkpoint.core.scene.SculptInfo
 import app.linkpoint.core.scene.ShadowDistanceSettings
 import app.linkpoint.core.scene.SimObject
+import app.linkpoint.core.scene.TextureEntry
+import app.linkpoint.core.scene.TextureSlot
+import app.linkpoint.core.scene.TextureTransform
 import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.scene.VignetteSettings
 import app.linkpoint.core.scene.mayaQuatXyz
-import app.linkpoint.core.i18n.LanguagePreference
-import app.linkpoint.core.i18n.LanguageResolver
-import app.linkpoint.core.i18n.StringKeys
-import app.linkpoint.core.i18n.StringsTable
+import app.linkpoint.core.scene.rollOf
 import app.linkpoint.core.voice.TrustRank
 import app.linkpoint.core.voice.VoiceModeration
 import app.linkpoint.core.voice.VoiceProcessingSettings
-import java.awt.BorderLayout
-import java.awt.GraphicsEnvironment
-import java.awt.event.KeyEvent
-import java.io.File
-import java.util.Properties
-import javax.swing.JComponent
-import javax.swing.JDialog
-import javax.swing.JLabel
-import javax.swing.JLayeredPane
-import javax.swing.JPanel
-import javax.swing.JScrollPane
-import javax.swing.JTabbedPane
-import javax.swing.ScrollPaneConstants
-import app.linkpoint.base.Uuid
+import app.linkpoint.pc.AppConfig
+import app.linkpoint.pc.layout.LpDockSlot
+import app.linkpoint.pc.layout.LpLayoutModel
+import app.linkpoint.pc.layout.LpRect
+import app.linkpoint.pc.layout.LpViewport
+import app.linkpoint.pc.layout.LpViewportClass
+import app.linkpoint.pc.layout.swing.DialogHandle
+import app.linkpoint.pc.layout.swing.PcDockedLayoutSaver
+import app.linkpoint.pc.layout.swing.PcDockedSessionWindow
+import app.linkpoint.pc.layout.swing.SwingDialogHandle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -215,19 +204,28 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.awt.BorderLayout
+import java.awt.GraphicsEnvironment
+import java.awt.event.KeyEvent
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.Properties
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+import javax.swing.JComponent
+import javax.swing.JDialog
+import javax.swing.JLabel
+import javax.swing.JLayeredPane
+import javax.swing.JPanel
+import javax.swing.JScrollPane
+import javax.swing.JTabbedPane
+import javax.swing.ScrollPaneConstants
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.acos
-import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.sqrt
-import kotlin.math.sqrt
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicLong
-import app.linkpoint.core.llsd.LlsdBinary
-import app.linkpoint.core.scene.LlMesh
 
 /**
  * Non-network self-checks for the bridge app: grid selection, name parsing,
@@ -275,9 +273,8 @@ object SelfTest {
         return page
     }
 
-
     /** A real Ogg Vorbis file (0.1 s 440 Hz mono sine, 22050 Hz, libvorbis q0) for the 6.0.4 decoder regression check. */
-    private val REAL_OGG_TONE_B64 =
+    private const val REAL_OGG_TONE_B64 =
             "T2dnUwACAAAAAAAAAAAx3G0SAAAAAPICz8oBHgF2b3JiaXMAAAAAASJWAAAAAAAAwF0AAAAAAACqAU9nZ1MAAAAAAAAAAAAAMdxt" +
             "EgEAAACYgZ4rDkD///////////////+aA3ZvcmJpcw0AAABMYXZmNjIuMTIuMTAyAQAAAB8AAABlbmNvZGVyPUxhdmM2Mi4yOC4x" +
             "MDIgbGlidm9yYmlzAQV2b3JiaXMiQkNWAQAIAACAIAoZxoDQkFUAABAAAEKIRsZQp5QEl4KFEEfEUIeQ81Bq6SB4SmHJmPQUaxBC" +
@@ -910,7 +907,7 @@ object SelfTest {
         check("E-3: spot attenuation is 1 dead ahead, 0 behind, squared at 45 degrees, 1 for points",
             closeTo(spotAttenuation(Vec3(0f, 0f, -10f), Vec3(0f, 0f, -1f), true), 1f) &&
                 closeTo(spotAttenuation(Vec3(0f, 0f, 10f), Vec3(0f, 0f, -1f), true), 0f) &&
-                closeTo(spotAttenuation(Vec3(0f, -7.07f, -7.07f), Vec3(0f, 0f, -1f), true), 0.5f, ) &&
+                closeTo(spotAttenuation(Vec3(0f, -7.07f, -7.07f), Vec3(0f, 0f, -1f), true), 0.5f,) &&
                 closeTo(spotAttenuation(Vec3(0f, 0f, 10f), Vec3(0f, 0f, -1f), false), 1f))
         val e3spotNear = NearbyLight(
             11, Vec3(0f, 0f, 0f), LightParams(1f, 1f, 1f, 1f, 10f, 0.75f, 0f), 0f,
@@ -3391,7 +3388,6 @@ object SelfTest {
                     noJsepSignaling.provision("https://sim/provision", emptyMap(), "OFFER")
                 } == null,
             )
-            val trickleBefore = signalingPosts.size
             val trickled = kotlinx.coroutines.runBlocking {
                 signaling.trickle(
                     "https://sim/sig", "vs-1",
@@ -11648,7 +11644,7 @@ object SelfTest {
             ChatHistoryCsv.rowToCsv(row(middleId, message = "middle", createdAt = middleAt)),
             // A bad dialog (99 is not a persisted direct dialog) —
             // the record drops, the file continues.
-            "bad,${middleId},${friend},Buddy Friend,never,99,$middleAt",
+            "bad,$middleId,$friend,Buddy Friend,never,99,$middleAt",
             ChatHistoryCsv.rowToCsv(row(olderId, message = "older", createdAt = olderAt)),
         ).joinToString("\n", prefix = ChatHistoryCsv.HEADER + "\n", postfix = "\n")
         val mixedRows = ChatHistoryCsv.parseCsvRecords(mixed).records
@@ -14915,7 +14911,7 @@ object SelfTest {
                         .contains("block-bob  Dropped LOCAL_CHAT from Bob")
             })
         check("u65: the rule summary truncates the needle at 48 chars and never renders a blank row",
-            omnifilterRuleSummary(u65rule().copy(name = "")) .startsWith("Untitled rule") &&
+            omnifilterRuleSummary(u65rule().copy(name = "")).startsWith("Untitled rule") &&
                 omnifilterRuleSummary(u65rule(sender = "A".repeat(60), content = "B".repeat(60))).length <=
                     "Untitled rule — ".length + 48 + " [TEXT REPLY]".length + 10)
         check("u65: new rules are created enabled, case-insensitive substring on both fields",
@@ -14941,7 +14937,6 @@ object SelfTest {
         check("u65: the WinUI position is spec-only — the bridge dialog is the parity reference, the native shell is not compiled here",
             WINUI_U65_POSITION.contains("UNVERIFIED-ON-WINDOWS") &&
                 WINUI_U65_POSITION.contains("MESSAGE RULES · OMNIFILTER"))
-
     }
 
     /**
@@ -16392,7 +16387,6 @@ object SelfTest {
             cutRenderer.litShaderHasDisplacerCutTerm())
     }
 
-
     /**
      * Mesh LOD policy checks (design §6; mirror of Android MeshLodTest +
      * MeshFetcherTest, sessions 234/235) — extracted verbatim from run()
@@ -17454,18 +17448,18 @@ object SelfTest {
             dedupedGroupChatEntries(boundaryEntries, groupA, selfId).map { it.id } == listOf(100L, 103L, 104L, 106L))
 
         // Fixed-dataset benchmark: 2,000 chat entries, 200 avatars, 30 groups, 100 nearby ticks.
-        val benchAvatars = List(200) { i -> Uuid.fromString(String.format("22220000-0000-4000-8000-%012x", i + 1)) }
+        val benchAvatars = List(200) { i -> Uuid.fromString(String.format(java.util.Locale.US, "22220000-0000-4000-8000-%012x", i + 1)) }
         val benchFriends = List(100) { i -> Friend(benchAvatars[i], "Friend $i", online = i % 2 == 0, 0, 0) }
         val benchNearby = List(200) { i -> NearbyAvatar(benchAvatars[i], "Nearby $i", i, i, 20, i.toDouble()) }
-        val benchGroups = List(30) { i -> GroupInfo(Uuid.fromString(String.format("33330000-0000-4000-8000-%012x", i + 1)), "Group $i", acceptNotices = true) }
+        val benchGroups = List(30) { i -> GroupInfo(Uuid.fromString(String.format(java.util.Locale.US, "33330000-0000-4000-8000-%012x", i + 1)), "Group $i", acceptNotices = true) }
         val benchGroupIds = benchGroups.mapTo(HashSet(30)) { it.id }
         val benchOpenGroups = benchGroups.take(10).mapTo(HashSet(10)) { it.id }
         val benchNotices = (0 until 60).associate { i ->
-            val nid = Uuid.fromString(String.format("44440000-0000-4000-8000-%012x", i + 1))
+            val nid = Uuid.fromString(String.format(java.util.Locale.US, "44440000-0000-4000-8000-%012x", i + 1))
             nid to GroupNotice(nid, benchGroups[i % 30].id, "Sender $i", "Subj $i", "Body $i", 1_700_000_000L + i, null)
         }
         val benchInvites = List(5) { i ->
-            GroupChatInvite(Uuid.fromString(String.format("55550000-0000-4000-8000-%012x", i + 1)), benchAvatars[i], "Inv $i", "Join")
+            GroupChatInvite(Uuid.fromString(String.format(java.util.Locale.US, "55550000-0000-4000-8000-%012x", i + 1)), benchAvatars[i], "Inv $i", "Join")
         }
         val benchEntries = ArrayList<ChatEntry>(2000)
         for (i in 0 until 2000) {
@@ -17477,7 +17471,7 @@ object SelfTest {
                     fromId = benchAvatars[i % 200],
                     fromName = "Avatar ${i % 200}",
                     text = "im $i",
-                    sessionId = Uuid.fromString(String.format("66660000-0000-4000-8000-%012x", i % 200)),
+                    sessionId = Uuid.fromString(String.format(java.util.Locale.US, "66660000-0000-4000-8000-%012x", i % 200)),
                     outgoing = i % 5 == 0,
                     timestampMs = 1_000_000L + i * 100L,
                 )
@@ -24438,7 +24432,6 @@ object SelfTest {
         o4("all 8 pass-3 vectors ran", n == 8)
     }
 
-
     // Modernization pass 2 (2026-12-04): chat modernisation (mentions,
     // group snooze, torn-off IM), inventory favourites/filter tabs,
     // minimap range rings + camera wedge, adaptive quality, whole-UI
@@ -25270,7 +25263,6 @@ object SelfTest {
         p2("all 20 pass-2 vectors ran", p2Run + 1 == 20)
     }
 
-
     private fun runO7ZenPersistenceChecks() {
         var o7Run = 0
         fun o7(name: String, ok: Boolean, detail: String = "") {
@@ -25378,7 +25370,6 @@ object SelfTest {
         // (Main.kt frame wiring, V-O7-1..6/9/10) extends the count.
         o7("all 4 slice-1 storage/rename vectors ran", o7Run == 4)
     }
-
 
     private fun runO5LayoutPackSwitchChecks() {
         var o5Run = 0

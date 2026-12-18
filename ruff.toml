@@ -1,0 +1,24 @@
+target-version = "py312"
+line-length = 120
+
+[lint]
+select = [
+    "E",    # pycodestyle errors
+    "F",    # Pyflakes
+    "W",    # pycodestyle warnings
+    "I",    # isort
+    "UP",   # pyupgrade
+    "B",    # flake8-bugbear
+    "SIM",  # flake8-simplify
+    "PERF", # Perflint
+    "PIE",  # flake8-pie
+]
+ignore = [
+    "E501",    # Line length is enforced by ruff format; long string literals stay intact
+    "PERF401", # Explicit list.append loops remain readable in verification scripts
+]
+
+[format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"

@@ -1,5 +1,8 @@
 package app.linkpoint.pc
 
+import app.linkpoint.base.Uuid
+import app.linkpoint.core.login.LoginClient
+import app.linkpoint.core.scene.AnimeshSettings
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
@@ -12,9 +15,6 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import kotlin.math.roundToInt
-import app.linkpoint.base.Uuid
-import app.linkpoint.core.login.LoginClient
-import app.linkpoint.core.scene.AnimeshSettings
 
 /**
  * Local settings for the bridge app, kept in a plain properties file next to the

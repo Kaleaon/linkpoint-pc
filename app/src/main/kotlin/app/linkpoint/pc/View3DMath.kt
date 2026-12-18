@@ -2,14 +2,14 @@ package app.linkpoint.pc
 
 import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.Vec3
+import kotlin.math.asin
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
-import kotlin.math.asin
-import kotlin.math.atan2
 
 /**
  * Pure 3D maths for the Milestone-3 view: column-major 4x4 matrices in the
@@ -123,9 +123,9 @@ class Mat4(val m: FloatArray = FloatArray(16)) {
             val x = q.x; val y = q.y; val z = q.z; val w = q.w
             val r = identity()
             // Row-major R stored column-major: m[col*4+row] = R[row][col].
-            r.m[0] = 1f - 2f * (y * y + z * z); r.m[4] = 2f * (x * y - z * w);     r.m[8] = 2f * (x * z + y * w)
-            r.m[1] = 2f * (x * y + z * w);     r.m[5] = 1f - 2f * (x * x + z * z); r.m[9] = 2f * (y * z - x * w)
-            r.m[2] = 2f * (x * z - y * w);     r.m[6] = 2f * (y * z + x * w);     r.m[10] = 1f - 2f * (x * x + y * y)
+            r.m[0] = 1f - 2f * (y * y + z * z); r.m[4] = 2f * (x * y - z * w); r.m[8] = 2f * (x * z + y * w)
+            r.m[1] = 2f * (x * y + z * w); r.m[5] = 1f - 2f * (x * x + z * z); r.m[9] = 2f * (y * z - x * w)
+            r.m[2] = 2f * (x * z - y * w); r.m[6] = 2f * (y * z + x * w); r.m[10] = 1f - 2f * (x * x + y * y)
             return r
         }
 
@@ -151,9 +151,9 @@ class Mat4(val m: FloatArray = FloatArray(16)) {
             val rgt = f.cross(up).normalized()
             val u = rgt.cross(f)
             val r = identity()
-            r.m[0] = rgt.x; r.m[4] = rgt.y; r.m[8] = rgt.z;  r.m[12] = -rgt.dot(eye)
-            r.m[1] = u.x;   r.m[5] = u.y;   r.m[9] = u.z;   r.m[13] = -u.dot(eye)
-            r.m[2] = -f.x;  r.m[6] = -f.y;  r.m[10] = -f.z; r.m[14] = f.dot(eye)
+            r.m[0] = rgt.x; r.m[4] = rgt.y; r.m[8] = rgt.z; r.m[12] = -rgt.dot(eye)
+            r.m[1] = u.x; r.m[5] = u.y; r.m[9] = u.z; r.m[13] = -u.dot(eye)
+            r.m[2] = -f.x; r.m[6] = -f.y; r.m[10] = -f.z; r.m[14] = f.dot(eye)
             return r
         }
 

@@ -42,7 +42,7 @@
 
 namespace linkpoint::mcp_relay {
 
-inline constexpr const char* kServerVersion = "1.1.0";  // was 1.0.0
+inline constexpr const char* kServerVersion = "1.1.0"; // was 1.0.0
 inline constexpr const char* kDefaultLoopbackHost = "127.0.0.1";
 inline constexpr int kDefaultPort = 8765;
 inline constexpr int kMaxBodyBytes = 64 * 1024;
@@ -54,92 +54,124 @@ inline constexpr std::size_t kClientNameMaxChars = 48;
 inline constexpr std::size_t kAuditValueMaxChars = 48;
 inline constexpr std::size_t kAuditSummaryMaxChars = 160;
 
-enum class AccessScope { Loopback, Lan, RemotePublic, InternetRelay };
-enum class PermissionProfile { SafeDefault, InteractiveAsk, FullAppTest };
+enum class AccessScope { Loopback,
+                         Lan,
+                         RemotePublic,
+                         InternetRelay };
+enum class PermissionProfile { SafeDefault,
+                               InteractiveAsk,
+                               FullAppTest };
 enum class ToolCategory {
-    ReadOnly, AppControl, Testing, Navigation, Social, WorldBuild, Other
+    ReadOnly,
+    AppControl,
+    Testing,
+    Navigation,
+    Social,
+    WorldBuild,
+    Other
 };
-enum class ToolPermission { Allow, Ask, Off };
+enum class ToolPermission { Allow,
+                            Ask,
+                            Off };
 
 inline const char* accessScopeName(AccessScope s) {
     switch (s) {
-        case AccessScope::Loopback: return "LOOPBACK";
-        case AccessScope::Lan: return "LAN";
-        case AccessScope::RemotePublic: return "REMOTE_PUBLIC";
-        case AccessScope::InternetRelay: return "INTERNET_RELAY";
+    case AccessScope::Loopback:
+        return "LOOPBACK";
+    case AccessScope::Lan:
+        return "LAN";
+    case AccessScope::RemotePublic:
+        return "REMOTE_PUBLIC";
+    case AccessScope::InternetRelay:
+        return "INTERNET_RELAY";
     }
     return "LOOPBACK";
 }
 inline const char* accessScopeLabel(AccessScope s) {
     switch (s) {
-        case AccessScope::Loopback: return "Device Only (127.0.0.1)";
-        case AccessScope::Lan: return "Private Wi-Fi / LAN";
-        case AccessScope::RemotePublic: return "Public / Tunnel Direct";
-        case AccessScope::InternetRelay: return "Internet WSS Relay";
+    case AccessScope::Loopback:
+        return "Device Only (127.0.0.1)";
+    case AccessScope::Lan:
+        return "Private Wi-Fi / LAN";
+    case AccessScope::RemotePublic:
+        return "Public / Tunnel Direct";
+    case AccessScope::InternetRelay:
+        return "Internet WSS Relay";
     }
     return "";
 }
 inline const char* accessScopeSummary(AccessScope s) {
     switch (s) {
-        case AccessScope::Loopback:
-            return "Reachable only on this PC.";
-        case AccessScope::Lan:
-            return "Reachable by laptops & MCP clients on your local "
-                   "Wi-Fi using Bearer token authentication.";
-        case AccessScope::RemotePublic:
-            return "Accepts internet requests forwarded via an HTTPS "
-                   "tunnel, VPN, or reverse proxy to your configured "
-                   "public URL.";
-        case AccessScope::InternetRelay:
-            return "Connects outbound over encrypted TLS WebSocket "
-                   "(wss://) so remote MCP clients work behind "
-                   "cellular CGNAT or firewalls.";
+    case AccessScope::Loopback:
+        return "Reachable only on this PC.";
+    case AccessScope::Lan:
+        return "Reachable by laptops & MCP clients on your local "
+               "Wi-Fi using Bearer token authentication.";
+    case AccessScope::RemotePublic:
+        return "Accepts internet requests forwarded via an HTTPS "
+               "tunnel, VPN, or reverse proxy to your configured "
+               "public URL.";
+    case AccessScope::InternetRelay:
+        return "Connects outbound over encrypted TLS WebSocket "
+               "(wss://) so remote MCP clients work behind "
+               "cellular CGNAT or firewalls.";
     }
     return "";
 }
 inline const char* permissionProfileName(PermissionProfile p) {
     switch (p) {
-        case PermissionProfile::SafeDefault: return "SAFE_DEFAULT";
-        case PermissionProfile::InteractiveAsk: return "INTERACTIVE_ASK";
-        case PermissionProfile::FullAppTest: return "FULL_APP_TEST";
+    case PermissionProfile::SafeDefault:
+        return "SAFE_DEFAULT";
+    case PermissionProfile::InteractiveAsk:
+        return "INTERACTIVE_ASK";
+    case PermissionProfile::FullAppTest:
+        return "FULL_APP_TEST";
     }
     return "";
 }
 inline const char* permissionProfileLabel(PermissionProfile p) {
     switch (p) {
-        case PermissionProfile::SafeDefault: return "Safe Default";
-        case PermissionProfile::InteractiveAsk: return "Guided (Ask)";
-        case PermissionProfile::FullAppTest:
-            return "Full App & Test Mode";
+    case PermissionProfile::SafeDefault:
+        return "Safe Default";
+    case PermissionProfile::InteractiveAsk:
+        return "Guided (Ask)";
+    case PermissionProfile::FullAppTest:
+        return "Full App & Test Mode";
     }
     return "";
 }
 inline const char* permissionProfileDescription(PermissionProfile p) {
     switch (p) {
-        case PermissionProfile::SafeDefault:
-            return "Read-only inspection allowed; movement, social, "
-                   "app control, and tests ask first; world-building "
-                   "off.";
-        case PermissionProfile::InteractiveAsk:
-            return "Read-only & diagnostics allowed; all mutating and "
-                   "navigation tools require live tap confirmation.";
-        case PermissionProfile::FullAppTest:
-            return "Allows MCP to drive UI navigation, "
-                   "graphics/settings, avatar controls, and full "
-                   "in-app test suites; world-building still asks.";
+    case PermissionProfile::SafeDefault:
+        return "Read-only inspection allowed; movement, social, "
+               "app control, and tests ask first; world-building "
+               "off.";
+    case PermissionProfile::InteractiveAsk:
+        return "Read-only & diagnostics allowed; all mutating and "
+               "navigation tools require live tap confirmation.";
+    case PermissionProfile::FullAppTest:
+        return "Allows MCP to drive UI navigation, "
+               "graphics/settings, avatar controls, and full "
+               "in-app test suites; world-building still asks.";
     }
     return "";
 }
 inline const char* toolCategoryLabel(ToolCategory c) {
     switch (c) {
-        case ToolCategory::ReadOnly: return "Read Only";
-        case ToolCategory::AppControl:
-            return "App Control & Navigation";
-        case ToolCategory::Testing: return "App Testing & QA";
-        case ToolCategory::Navigation: return "Navigation & Camera";
-        case ToolCategory::Social: return "Social";
-        case ToolCategory::WorldBuild: return "World Building";
-        case ToolCategory::Other: return "Other";
+    case ToolCategory::ReadOnly:
+        return "Read Only";
+    case ToolCategory::AppControl:
+        return "App Control & Navigation";
+    case ToolCategory::Testing:
+        return "App Testing & QA";
+    case ToolCategory::Navigation:
+        return "Navigation & Camera";
+    case ToolCategory::Social:
+        return "Social";
+    case ToolCategory::WorldBuild:
+        return "World Building";
+    case ToolCategory::Other:
+        return "Other";
     }
     return "";
 }
@@ -165,9 +197,15 @@ inline std::vector<long> numericOctets(const std::string& host) {
             ok = part.size() > 1;
         }
         for (; ok && i < part.size(); ++i) {
-            if (part[i] < '0' || part[i] > '9') { ok = false; break; }
+            if (part[i] < '0' || part[i] > '9') {
+                ok = false;
+                break;
+            }
             value = value * 10 + (part[i] - '0');
-            if (value > 1000000000L) { ok = false; break; }
+            if (value > 1000000000L) {
+                ok = false;
+                break;
+            }
         }
         if (ok) out.push_back(negative ? -value : value);
         if (dot == std::string::npos) break;
@@ -182,7 +220,8 @@ inline bool isLinkLocalIpv4(const std::string& host) {
 inline bool isPrivateLanIpv4(const std::string& host) {
     const std::vector<long> o = numericOctets(host);
     if (o.size() != 4) return false;
-    for (long v : o) if (v < 0 || v > 255) return false;
+    for (long v : o)
+        if (v < 0 || v > 255) return false;
     return o[0] == 10 || (o[0] == 172 && o[1] >= 16 && o[1] <= 31) ||
            (o[0] == 192 && o[1] == 168);
 }
@@ -203,15 +242,15 @@ struct UrlValidation {
     std::string host;
     int port = 0;
     bool isTls = false;
-    std::string reason;  // when !valid, exact Android string
+    std::string reason; // when !valid, exact Android string
 };
 
 struct ParsedUrl {
     bool malformed = false;
     std::string scheme;
     bool hasUserInfo = false;
-    std::string host;  // lowercased, brackets stripped
-    int port = -1;     // -1 absent (Kotlin URI.port)
+    std::string host; // lowercased, brackets stripped
+    int port = -1;    // -1 absent (Kotlin URI.port)
     std::string path;
 };
 inline ParsedUrl parseUrl(const std::string& raw) {
@@ -226,18 +265,21 @@ inline ParsedUrl parseUrl(const std::string& raw) {
         const bool ok = (c >= 'a' && c <= 'z') ||
                         (c >= '0' && c <= '9') || c == '+' || c == '-' ||
                         c == '.';
-        if (!ok) { p.malformed = true; return p; }
+        if (!ok) {
+            p.malformed = true;
+            return p;
+        }
     }
     std::string rest = raw.substr(colon + 1);
-    if (rest.rfind("//", 0) != 0) return p;  // no authority: host empty
+    if (rest.rfind("//", 0) != 0) return p; // no authority: host empty
     rest = rest.substr(2);
     const std::size_t slash = rest.find_first_of("/?#");
     std::string authority = rest.substr(0, slash);
     if (slash != std::string::npos && rest[slash] == '/') {
         const std::size_t q = rest.find_first_of("?#", slash);
         p.path = rest.substr(slash, q == std::string::npos
-                                         ? std::string::npos
-                                         : q - slash);
+                                        ? std::string::npos
+                                        : q - slash);
     }
     const std::size_t at = authority.rfind('@');
     if (at != std::string::npos) {
@@ -246,14 +288,20 @@ inline ParsedUrl parseUrl(const std::string& raw) {
     }
     if (!authority.empty() && authority[0] == '[') {
         const std::size_t close = authority.find(']');
-        if (close == std::string::npos) { p.malformed = true; return p; }
+        if (close == std::string::npos) {
+            p.malformed = true;
+            return p;
+        }
         p.host = ascii::lowerAscii(authority.substr(1, close - 1));
         if (close + 1 < authority.size() && authority[close + 1] == ':') {
             const std::string ps = authority.substr(close + 2);
             if (!ps.empty()) {
                 long v = 0;
                 for (char c : ps) {
-                    if (c < '0' || c > '9') { p.malformed = true; return p; }
+                    if (c < '0' || c > '9') {
+                        p.malformed = true;
+                        return p;
+                    }
                     v = v * 10 + (c - '0');
                 }
                 p.port = static_cast<int>(v);
@@ -269,9 +317,15 @@ inline ParsedUrl parseUrl(const std::string& raw) {
         if (!ps.empty()) {
             long v = 0;
             for (char c : ps) {
-                if (c < '0' || c > '9') { p.malformed = true; return p; }
+                if (c < '0' || c > '9') {
+                    p.malformed = true;
+                    return p;
+                }
                 v = v * 10 + (c - '0');
-                if (v > 1000000L) { p.malformed = true; return p; }
+                if (v > 1000000L) {
+                    p.malformed = true;
+                    return p;
+                }
             }
             p.port = static_cast<int>(v);
         }
@@ -370,7 +424,7 @@ inline bool verifyRawToken(const std::string& expected,
                            const std::string* rawToken) {
     if (rawToken == nullptr) return false;
     const std::string provided = ascii::trim(*rawToken);
-    if (provided.empty()) return false;  // isNullOrBlank on raw
+    if (provided.empty()) return false; // isNullOrBlank on raw
     if (provided.size() != expected.size()) return false;
     unsigned diff = 0;
     for (std::size_t i = 0; i < provided.size(); ++i)
@@ -474,7 +528,7 @@ struct ServerEndpoint {
     std::string advertisedHost;
     int port = kDefaultPort;
     AccessScope scope = AccessScope::Loopback;
-    std::string publicEndpointUrl;  // empty = none
+    std::string publicEndpointUrl; // empty = none
     std::string mcpUrl() const {
         if (scope == AccessScope::RemotePublic &&
             !ascii::trim(publicEndpointUrl).empty())
@@ -484,43 +538,52 @@ struct ServerEndpoint {
     }
 };
 enum class HttpGate {
-    HostForbidden,     // 403 {"error":"Invalid Host header"}
-    OriginForbidden,   // 403 cross-origin
-    RateLimited,       // 429 + Retry-After: 60
-    Unauthorized,      // 401
-    Health,            // GET /health -> 200 (authenticated)
-    Mcp,               // POST /mcp
-    NotFound           // 404 use POST /mcp
+    HostForbidden,   // 403 {"error":"Invalid Host header"}
+    OriginForbidden, // 403 cross-origin
+    RateLimited,     // 429 + Retry-After: 60
+    Unauthorized,    // 401
+    Health,          // GET /health -> 200 (authenticated)
+    Mcp,             // POST /mcp
+    NotFound         // 404 use POST /mcp
 };
 inline int httpGateStatus(HttpGate g) {
     switch (g) {
-        case HttpGate::HostForbidden: return 403;
-        case HttpGate::OriginForbidden: return 403;
-        case HttpGate::RateLimited: return 429;
-        case HttpGate::Unauthorized: return 401;
-        case HttpGate::Health: return 200;
-        case HttpGate::Mcp: return 200;
-        case HttpGate::NotFound: return 404;
+    case HttpGate::HostForbidden:
+        return 403;
+    case HttpGate::OriginForbidden:
+        return 403;
+    case HttpGate::RateLimited:
+        return 429;
+    case HttpGate::Unauthorized:
+        return 401;
+    case HttpGate::Health:
+        return 200;
+    case HttpGate::Mcp:
+        return 200;
+    case HttpGate::NotFound:
+        return 404;
     }
     return 500;
 }
 inline const char* httpGateBody(HttpGate g) {
     switch (g) {
-        case HttpGate::HostForbidden:
-            return "{\"error\":\"Invalid Host header\"}";
-        case HttpGate::OriginForbidden:
-            return "{\"error\":\"Cross-origin access is not "
-                   "permitted\"}";
-        case HttpGate::RateLimited:
-            return "{\"error\":\"Too many failed authentication "
-                   "attempts. Retry after cooldown.\"}";
-        case HttpGate::Unauthorized:
-            return "{\"error\":\"Missing or invalid Bearer token\"}";
-        case HttpGate::NotFound:
-            return "{\"error\":\"Use POST /mcp for MCP JSON-RPC 2.0 "
-                   "requests\"}";
-        case HttpGate::Health: return "";
-        case HttpGate::Mcp: return "";
+    case HttpGate::HostForbidden:
+        return "{\"error\":\"Invalid Host header\"}";
+    case HttpGate::OriginForbidden:
+        return "{\"error\":\"Cross-origin access is not "
+               "permitted\"}";
+    case HttpGate::RateLimited:
+        return "{\"error\":\"Too many failed authentication "
+               "attempts. Retry after cooldown.\"}";
+    case HttpGate::Unauthorized:
+        return "{\"error\":\"Missing or invalid Bearer token\"}";
+    case HttpGate::NotFound:
+        return "{\"error\":\"Use POST /mcp for MCP JSON-RPC 2.0 "
+               "requests\"}";
+    case HttpGate::Health:
+        return "";
+    case HttpGate::Mcp:
+        return "";
     }
     return "";
 }
@@ -561,14 +624,22 @@ inline std::string initializeInstructions(AccessScope scope) {
 
 // ---- Relay frame routing (parsed fields in, decision out) ----
 enum class RelayFrameKind {
-    MalformedJson, Ping, Pong, RelayAck, Envelope, DirectRpc
+    MalformedJson,
+    Ping,
+    Pong,
+    RelayAck,
+    Envelope,
+    DirectRpc
 };
-enum class RelayOutcome { ReplyText, Rejected, NoReply, Dispatch };
+enum class RelayOutcome { ReplyText,
+                          Rejected,
+                          NoReply,
+                          Dispatch };
 struct RelayFrameInput {
     RelayFrameKind kind = RelayFrameKind::DirectRpc;
     bool hasToken = false;
     std::string bearerToken;
-    std::string clientName;        // empty = absent
+    std::string clientName; // empty = absent
     bool hasCorrelationId = false;
     std::string correlationIdJson; // raw JSON of the id value
     bool hasRpcId = false;
@@ -578,11 +649,11 @@ struct RelayFrameInput {
 };
 struct RelayDecision {
     RelayOutcome outcome = RelayOutcome::NoReply;
-    std::string replyText;    // for ReplyText / Rejected-with-error
-    std::string reason;       // for Rejected
-    std::string clientName;   // for Dispatch
+    std::string replyText;  // for ReplyText / Rejected-with-error
+    std::string reason;     // for Rejected
+    std::string clientName; // for Dispatch
     bool wrapWithCorrelation = false;
-    bool stripTokenAndClientName = false;  // direct-frame body rule
+    bool stripTokenAndClientName = false; // direct-frame body rule
 };
 inline std::string resolveClientName(const std::string& raw,
                                      const std::string& fallback) {
@@ -619,63 +690,63 @@ inline RelayDecision decideRelayFrame(const RelayFrameInput& in,
     RelayDecision d;
     const std::string* tokenPtr = in.hasToken ? &in.bearerToken : nullptr;
     switch (in.kind) {
-        case RelayFrameKind::MalformedJson:
+    case RelayFrameKind::MalformedJson:
+        d.outcome = RelayOutcome::Rejected;
+        d.reason = "Malformed JSON frame";
+        d.replyText =
+            "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":"
+            "-32700,\"message\":\"Parse error: invalid JSON\"}}";
+        return d;
+    case RelayFrameKind::Ping:
+        d.outcome = RelayOutcome::ReplyText;
+        d.replyText = "{\"type\":\"pong\"}";
+        return d;
+    case RelayFrameKind::Pong:
+    case RelayFrameKind::RelayAck:
+        d.outcome = RelayOutcome::NoReply;
+        return d;
+    case RelayFrameKind::Envelope:
+        if (!verifyRawToken(expectedToken, tokenPtr)) {
             d.outcome = RelayOutcome::Rejected;
-            d.reason = "Malformed JSON frame";
-            d.replyText =
-                "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":"
-                "-32700,\"message\":\"Parse error: invalid JSON\"}}";
+            d.reason =
+                "Invalid or missing bearerToken in relay envelope";
+            d.replyText = envelopeErrorJson(
+                in.hasCorrelationId, in.correlationIdJson,
+                in.hasRpcId, in.rpcIdJson, -32001,
+                "Unauthorized: missing or invalid bearerToken");
             return d;
-        case RelayFrameKind::Ping:
-            d.outcome = RelayOutcome::ReplyText;
-            d.replyText = "{\"type\":\"pong\"}";
-            return d;
-        case RelayFrameKind::Pong:
-        case RelayFrameKind::RelayAck:
-            d.outcome = RelayOutcome::NoReply;
-            return d;
-        case RelayFrameKind::Envelope:
+        }
+        d.outcome = RelayOutcome::Dispatch;
+        d.clientName =
+            resolveClientName(in.clientName, in.defaultClientName);
+        d.wrapWithCorrelation = in.hasCorrelationId;
+        return d;
+    case RelayFrameKind::DirectRpc:
+        if (!in.allowUnenvelopedOnAuthenticatedSocket) {
             if (!verifyRawToken(expectedToken, tokenPtr)) {
                 d.outcome = RelayOutcome::Rejected;
-                d.reason =
-                    "Invalid or missing bearerToken in relay envelope";
-                d.replyText = envelopeErrorJson(
-                    in.hasCorrelationId, in.correlationIdJson,
-                    in.hasRpcId, in.rpcIdJson, -32001,
-                    "Unauthorized: missing or invalid bearerToken");
-                return d;
-            }
-            d.outcome = RelayOutcome::Dispatch;
-            d.clientName =
-                resolveClientName(in.clientName, in.defaultClientName);
-            d.wrapWithCorrelation = in.hasCorrelationId;
-            return d;
-        case RelayFrameKind::DirectRpc:
-            if (!in.allowUnenvelopedOnAuthenticatedSocket) {
-                if (!verifyRawToken(expectedToken, tokenPtr)) {
-                    d.outcome = RelayOutcome::Rejected;
-                    d.reason = "Unauthenticated relay frame rejected";
-                    d.replyText =
-                        "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":"
-                        "{\"code\":-32001,\"message\":\"Unauthorized: "
-                        "relay envelope with bearerToken required\"}}";
-                    return d;
-                }
-            } else if (in.hasToken &&
-                       !verifyRawToken(expectedToken, tokenPtr)) {
-                d.outcome = RelayOutcome::Rejected;
-                d.reason = "Invalid bearerToken on frame";
+                d.reason = "Unauthenticated relay frame rejected";
                 d.replyText =
                     "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":"
                     "{\"code\":-32001,\"message\":\"Unauthorized: "
-                    "invalid bearerToken\"}}";
+                    "relay envelope with bearerToken required\"}}";
                 return d;
             }
-            d.outcome = RelayOutcome::Dispatch;
-            d.clientName =
-                resolveClientName(in.clientName, in.defaultClientName);
-            d.stripTokenAndClientName = true;
+        } else if (in.hasToken &&
+                   !verifyRawToken(expectedToken, tokenPtr)) {
+            d.outcome = RelayOutcome::Rejected;
+            d.reason = "Invalid bearerToken on frame";
+            d.replyText =
+                "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":"
+                "{\"code\":-32001,\"message\":\"Unauthorized: "
+                "invalid bearerToken\"}}";
             return d;
+        }
+        d.outcome = RelayOutcome::Dispatch;
+        d.clientName =
+            resolveClientName(in.clientName, in.defaultClientName);
+        d.stripTokenAndClientName = true;
+        return d;
     }
     return d;
 }
@@ -690,24 +761,24 @@ struct ToolPolicyRow {
 inline ToolPermission profilePermission(PermissionProfile profile,
                                         const ToolPolicyRow& tool) {
     switch (profile) {
-        case PermissionProfile::SafeDefault:
-            return tool.defaultPermission;
-        case PermissionProfile::InteractiveAsk:
-            if (tool.category == ToolCategory::ReadOnly ||
-                tool.name == "stop_movement")
-                return ToolPermission::Allow;
-            if (tool.requireConfirmationFloor) return ToolPermission::Off;
-            return ToolPermission::Ask;
-        case PermissionProfile::FullAppTest:
-            return tool.requireConfirmationFloor ? ToolPermission::Ask
-                                                 : ToolPermission::Allow;
+    case PermissionProfile::SafeDefault:
+        return tool.defaultPermission;
+    case PermissionProfile::InteractiveAsk:
+        if (tool.category == ToolCategory::ReadOnly ||
+            tool.name == "stop_movement")
+            return ToolPermission::Allow;
+        if (tool.requireConfirmationFloor) return ToolPermission::Off;
+        return ToolPermission::Ask;
+    case PermissionProfile::FullAppTest:
+        return tool.requireConfirmationFloor ? ToolPermission::Ask
+                                             : ToolPermission::Allow;
     }
     return ToolPermission::Off;
 }
 struct ProfileAudit {
     std::string clientName = "User";
-    std::string action;   // PROFILE_<NAME>
-    std::string summary;  // Applied permission profile: <label>
+    std::string action;  // PROFILE_<NAME>
+    std::string summary; // Applied permission profile: <label>
     bool allowed = true;
     bool clearsSessionApprovedTools = true;
 };
@@ -766,7 +837,9 @@ inline std::string objectSchema(
     out += "}";
     return out;
 }
-inline std::string emptyObjectSchema() { return objectSchema({}); }
+inline std::string emptyObjectSchema() {
+    return objectSchema({});
+}
 
 struct CatalogTool {
     const char* name;
@@ -782,55 +855,18 @@ inline std::vector<CatalogTool> newCatalogTools() {
     using P = ToolPermission;
     return {
         {"get_app_state", C::ReadOnly, P::Allow, {}, {}},
-        {"get_app_diagnostics", C::ReadOnly, P::Allow,
-         {{"includeBreadcrumbs", "boolean"},
-          {"includeMeshScan", "boolean"}}, {}},
+        {"get_app_diagnostics", C::ReadOnly, P::Allow, {{"includeBreadcrumbs", "boolean"}, {"includeMeshScan", "boolean"}}, {}},
         {"list_saved_accounts", C::ReadOnly, P::Allow, {}, {}},
-        {"navigate_app", C::AppControl, P::Ask,
-         {{"tab", "string"}, {"moreScreen", "string"},
-          {"worldTool", "string"}, {"zenMode", "boolean"},
-          {"startupOverlay", "string"}}, {}},
-        {"manage_session", C::AppControl, P::Ask,
-         {{"action", "string"}, {"gridKey", "string"},
-          {"residentName", "string"}, {"password", "string"},
-          {"startLocation", "string"}, {"shareable", "boolean"}},
-         {"action"}},
-        {"configure_viewer_settings", C::AppControl, P::Ask,
-         {{"renderBackend", "string"}, {"graphicsPreset", "string"},
-          {"showRenderStats", "boolean"}, {"developerMode", "boolean"},
-          {"performanceMonitor", "boolean"},
-          {"drawDistanceMeters", "number"}, {"palette", "string"},
-          {"layout", "string"}, {"rlvaEnabled", "boolean"},
-          {"miniMapVisible", "boolean"}, {"aoEnabled", "boolean"},
-          {"localHoverHeight", "number"}}, {}},
-        {"capture_viewport_and_scene", C::Testing, P::Allow,
-         {{"includeScene", "boolean"}, {"includeSnapshot", "boolean"},
-          {"resolveMissingNames", "boolean"}}, {}},
-        {"run_app_test_suite", C::Testing, P::Ask,
-         {{"suite", "string"}, {"includeNetworkProbe", "boolean"},
-          {"restoreOriginalRoute", "boolean"}}, {}},
-        {"assert_app_state", C::Testing, P::Allow,
-         {{"expectedConnectionState", "string"},
-          {"expectedTab", "string"}, {"expectedMoreScreen", "string"},
-          {"expectedRegionContains", "string"},
-          {"expectedRenderBackend", "string"},
-          {"requireZeroShaderErrors", "boolean"},
-          {"requireNoActiveRecoveryError", "boolean"}}, {}},
-        {"control_movement", C::Navigation, P::Ask,
-         {{"action", "string"}, {"durationMs", "integer"},
-          {"fly", "boolean"}, {"hoverHeightMeters", "number"}},
-         {"action"}},
-        {"teleport_history_action", C::Navigation, P::Ask,
-         {{"action", "string"}, {"query", "string"},
-          {"regionName", "string"}, {"index", "integer"}}, {"action"}},
-        {"send_social_message", C::Social, P::Ask,
-         {{"mode", "string"}, {"targetUuid", "string"},
-          {"recipientName", "string"}, {"message", "string"},
-          {"presence", "string"}}, {"mode"}},
-        {"wear_or_detach_inventory", C::Social, P::Ask,
-         {{"action", "string"}, {"itemUuid", "string"},
-          {"folderUuid", "string"}, {"query", "string"},
-          {"replaceOutfit", "boolean"}}, {"action"}},
+        {"navigate_app", C::AppControl, P::Ask, {{"tab", "string"}, {"moreScreen", "string"}, {"worldTool", "string"}, {"zenMode", "boolean"}, {"startupOverlay", "string"}}, {}},
+        {"manage_session", C::AppControl, P::Ask, {{"action", "string"}, {"gridKey", "string"}, {"residentName", "string"}, {"password", "string"}, {"startLocation", "string"}, {"shareable", "boolean"}}, {"action"}},
+        {"configure_viewer_settings", C::AppControl, P::Ask, {{"renderBackend", "string"}, {"graphicsPreset", "string"}, {"showRenderStats", "boolean"}, {"developerMode", "boolean"}, {"performanceMonitor", "boolean"}, {"drawDistanceMeters", "number"}, {"palette", "string"}, {"layout", "string"}, {"rlvaEnabled", "boolean"}, {"miniMapVisible", "boolean"}, {"aoEnabled", "boolean"}, {"localHoverHeight", "number"}}, {}},
+        {"capture_viewport_and_scene", C::Testing, P::Allow, {{"includeScene", "boolean"}, {"includeSnapshot", "boolean"}, {"resolveMissingNames", "boolean"}}, {}},
+        {"run_app_test_suite", C::Testing, P::Ask, {{"suite", "string"}, {"includeNetworkProbe", "boolean"}, {"restoreOriginalRoute", "boolean"}}, {}},
+        {"assert_app_state", C::Testing, P::Allow, {{"expectedConnectionState", "string"}, {"expectedTab", "string"}, {"expectedMoreScreen", "string"}, {"expectedRegionContains", "string"}, {"expectedRenderBackend", "string"}, {"requireZeroShaderErrors", "boolean"}, {"requireNoActiveRecoveryError", "boolean"}}, {}},
+        {"control_movement", C::Navigation, P::Ask, {{"action", "string"}, {"durationMs", "integer"}, {"fly", "boolean"}, {"hoverHeightMeters", "number"}}, {"action"}},
+        {"teleport_history_action", C::Navigation, P::Ask, {{"action", "string"}, {"query", "string"}, {"regionName", "string"}, {"index", "integer"}}, {"action"}},
+        {"send_social_message", C::Social, P::Ask, {{"mode", "string"}, {"targetUuid", "string"}, {"recipientName", "string"}, {"message", "string"}, {"presence", "string"}}, {"mode"}},
+        {"wear_or_detach_inventory", C::Social, P::Ask, {{"action", "string"}, {"itemUuid", "string"}, {"folderUuid", "string"}, {"query", "string"}, {"replaceOutfit", "boolean"}}, {"action"}},
     };
 }
 inline std::vector<const char*> newCatalogResources() {
@@ -842,8 +878,8 @@ inline constexpr const char* kRunFullAppQaPromptName = "run_full_app_qa";
 // ---- Execution-result image content block ----
 struct ExecutionResult {
     std::string text;
-    std::string imageBase64;  // empty = none
-    std::string imageMimeType;  // empty = default image/jpeg
+    std::string imageBase64;   // empty = none
+    std::string imageMimeType; // empty = default image/jpeg
 };
 // Content array: text block always first; image block appended
 // only when imageBase64 is non-blank.
@@ -855,7 +891,10 @@ inline std::string imageMimeTypeOrDefault(const ExecutionResult& r) {
 }
 
 // ---- Self-test ----
-struct SelfTestResult { int checks = 0; int failures = 0; };
+struct SelfTestResult {
+    int checks = 0;
+    int failures = 0;
+};
 inline SelfTestResult runMcpRelayPolicySelfTest() {
     SelfTestResult r;
     const auto check = [&r](bool ok) {
@@ -963,7 +1002,7 @@ inline SelfTestResult runMcpRelayPolicySelfTest() {
     check(lim.isRateLimited("1.2.3.4", 1000));
     check(lim.isRateLimited("1.2.3.4", 60999));
     check(!lim.isRateLimited("1.2.3.4", 61000));
-    check(lim.buckets.empty());  // expired bucket cleared on check
+    check(lim.buckets.empty()); // expired bucket cleared on check
     check(!lim.isRateLimited("5.6.7.8", 1000));
     lim.recordAuthFailure("5.6.7.8", 1000);
     lim.recordAuthSuccess("5.6.7.8");
@@ -1069,7 +1108,7 @@ inline SelfTestResult runMcpRelayPolicySelfTest() {
     in.correlationIdJson = "\"c2\"";
     in.hasRpcId = true;
     in.rpcIdJson = "7";
-    d = decideRelayFrame(in, tok);  // no token
+    d = decideRelayFrame(in, tok); // no token
     check(d.outcome == RelayOutcome::Rejected);
     check(d.replyText.find("-32001") != std::string::npos);
     check(d.replyText.find("\"correlationId\":\"c2\"") !=
@@ -1211,4 +1250,4 @@ inline SelfTestResult runMcpRelayPolicySelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::mcp_relay
+} // namespace linkpoint::mcp_relay

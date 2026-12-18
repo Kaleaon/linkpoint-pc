@@ -42,9 +42,7 @@ SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 README_RE = re.compile(
     r"\*\*Current release: \[([^\]]+)\]\(https://github\.com/Kaleaon/linkpoint-pc/releases/tag/v([^)]+)\)\*\*"
 )
-SELFTEST_RE = re.compile(
-    r'"update: the running version is the shipped one", LINKPOINT_PC_VERSION == "([^"]+)"'
-)
+SELFTEST_RE = re.compile(r'"update: the running version is the shipped one", LINKPOINT_PC_VERSION == "([^"]+)"')
 ASSEMBLY_RE = re.compile(r'<assemblyIdentity version="([^"]+)"')
 
 
@@ -92,30 +90,26 @@ def main() -> int:
         if readme is None:
             problems.append("README.md: no current-release line found")
         elif readme.groups() != (version, version):
-            problems.append(
-                f"README.md current release is {readme.groups()!r} but the app reports {version!r}"
-            )
+            problems.append(f"README.md current release is {readme.groups()!r} but the app reports {version!r}")
         shipped = SELFTEST_RE.search(SELFTEST_KT.read_text(encoding="utf-8"))
         if shipped is None:
             problems.append("SelfTest.kt: shipped-one literal not found")
         elif shipped.group(1) != version:
-            problems.append(
-                f"SelfTest.kt shipped-one literal is {shipped.group(1)!r} but the app reports {version!r}"
-            )
+            problems.append(f"SelfTest.kt shipped-one literal is {shipped.group(1)!r} but the app reports {version!r}")
         assembly = ASSEMBLY_RE.search(APP_MANIFEST.read_text(encoding="utf-8"))
         if assembly is None:
             problems.append("app.manifest: no assemblyIdentity version found")
         elif assembly.group(1) != f"{version}.0":
-            problems.append(
-                f"app.manifest assemblyIdentity is {assembly.group(1)!r}, expected {version + '.0'!r}"
-            )
+            problems.append(f"app.manifest assemblyIdentity is {assembly.group(1)!r}, expected {version + '.0'!r}")
 
     if problems:
         for problem in problems:
             print(f"FAIL: {problem}")
         return 1
 
-    print(f"OK: update.json, README, SelfTest literal and app.manifest agree with the app version constant on {version}")
+    print(
+        f"OK: update.json, README, SelfTest literal and app.manifest agree with the app version constant on {version}"
+    )
     return 0
 
 

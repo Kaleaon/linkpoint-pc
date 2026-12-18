@@ -51,12 +51,24 @@ inline std::string jsonEscape(const std::string& s) {
     std::string out;
     for (char c : s) {
         switch (c) {
-            case '"': out += "\\\""; break;
-            case '\\': out += "\\\\"; break;
-            case '\n': out += "\\n"; break;
-            case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
-            default: out += c; break;
+        case '"':
+            out += "\\\"";
+            break;
+        case '\\':
+            out += "\\\\";
+            break;
+        case '\n':
+            out += "\\n";
+            break;
+        case '\r':
+            out += "\\r";
+            break;
+        case '\t':
+            out += "\\t";
+            break;
+        default:
+            out += c;
+            break;
         }
     }
     return out;
@@ -85,7 +97,7 @@ inline constexpr const char* kRelayRetryThreadName =
     "linkpoint-mcp-relay-retry";
 inline constexpr bool kRelayThreadsDaemon = true;
 inline constexpr int kRelayConnectTimeoutSec = 15;
-inline constexpr int kRelayReadTimeoutMs = 0;  // no read timeout
+inline constexpr int kRelayReadTimeoutMs = 0; // no read timeout
 inline constexpr int kRelayPingIntervalSec = 25;
 inline constexpr bool kRelayRetryOnConnectionFailure = true;
 inline constexpr int kRelayCloseCodeNormal = 1000;
@@ -158,7 +170,7 @@ inline std::string relayHelloFrame(const std::string& protocolVersion) {
 }
 
 struct RelayOpenDecision {
-    bool closeSocket = false;      // closed already: close(1000, ...)
+    bool closeSocket = false; // closed already: close(1000, ...)
     const char* closeReason = "";
     bool resetReconnectAttempt = false;
     bool sendHello = false;
@@ -179,7 +191,10 @@ inline RelayOpenDecision decideRelayOpen(bool closed) {
 // onMessage: dropped when closed, else handled on the worker pool;
 // ReplyText and Rejected-with-error-text are sent back, NoReply
 // sends nothing (frame routing itself is cycle 445).
-enum class RelayReplyAction { Drop, SendReply, SendError, SendNothing };
+enum class RelayReplyAction { Drop,
+                              SendReply,
+                              SendError,
+                              SendNothing };
 inline RelayReplyAction decideRelayReply(bool closed,
                                          mcp_relay::RelayOutcome o,
                                          bool hasErrorText) {
@@ -221,7 +236,7 @@ inline RelayReconnectDecision decideScheduleReconnect(
     d.state = RelayConnectionState{
         true, false, validatedUrl,
         status + " · retry in " + std::to_string(d.delaySec) + "s"};
-    return d;  // scheduler failure is swallowed (runCatching)
+    return d; // scheduler failure is swallowed (runCatching)
 }
 // onClosing: always close(1000, null); reconnect only if not closed.
 inline std::string relayClosingStatus(int code) {
@@ -271,15 +286,18 @@ inline constexpr const char* kActionKillSwitch =
 inline constexpr const char* kMcpChannelId = "mcp_bridge";
 inline constexpr const char* kMcpChannelName = "MCP Agent Server";
 
-enum class RuntimeStatusKind { Stopped, Starting, Running, Failed };
+enum class RuntimeStatusKind { Stopped,
+                               Starting,
+                               Running,
+                               Failed };
 struct RunningStatus {
     std::string endpointUrl;
     bool lanEnabled = false;
     int port = 0;
     AccessScope scope = AccessScope::Loopback;
     std::string localLoopbackUrl;
-    std::string publicEndpointUrl;  // empty = none
-    std::string relayUrl;           // empty = none
+    std::string publicEndpointUrl; // empty = none
+    std::string relayUrl;          // empty = none
 };
 // Running defaults: scope from lanEnabled, localLoopbackUrl =
 // endpointUrl, public/relay absent.
@@ -294,13 +312,21 @@ inline RunningStatus runningStatusDefaults(const std::string& endpointUrl,
     return r;
 }
 inline bool parseAccessScope(const std::string& raw, AccessScope& out) {
-    if (raw == "LOOPBACK") { out = AccessScope::Loopback; return true; }
-    if (raw == "LAN") { out = AccessScope::Lan; return true; }
+    if (raw == "LOOPBACK") {
+        out = AccessScope::Loopback;
+        return true;
+    }
+    if (raw == "LAN") {
+        out = AccessScope::Lan;
+        return true;
+    }
     if (raw == "REMOTE_PUBLIC") {
-        out = AccessScope::RemotePublic; return true;
+        out = AccessScope::RemotePublic;
+        return true;
     }
     if (raw == "INTERNET_RELAY") {
-        out = AccessScope::InternetRelay; return true;
+        out = AccessScope::InternetRelay;
+        return true;
     }
     return false;
 }
@@ -346,12 +372,12 @@ inline std::string serviceStartingText(AccessScope scope) {
 
 struct ServiceBindPlan {
     bool ok = false;
-    std::string error;  // thrown as IllegalArgumentException
+    std::string error; // thrown as IllegalArgumentException
     std::string advertisedHost;
     std::string bindAddress;
-    bool needsLanAddress = false;   // shell resolves; may throw
-    bool lanAddressOptional = false;  // REMOTE_PUBLIC host guess
-    std::string validatedPublicUrl;   // empty = none
+    bool needsLanAddress = false;    // shell resolves; may throw
+    bool lanAddressOptional = false; // REMOTE_PUBLIC host guess
+    std::string validatedPublicUrl;  // empty = none
     std::vector<std::string> allowedPublicHosts;
     bool startRelay = false;
     bool publishRelayOff = false;
@@ -380,32 +406,32 @@ inline ServiceBindPlan planServiceBind(AccessScope scope,
         p.allowedPublicHosts.push_back(check.host);
     }
     switch (scope) {
-        case AccessScope::Loopback:
-            p.advertisedHost = loopback;
-            p.bindAddress = loopback;
-            break;
-        case AccessScope::Lan:
-            p.needsLanAddress = true;
-            if (lanAddress.empty()) {
-                p.error =
-                    "No private Wi-Fi/LAN address found. Connect to "
-                    "Wi-Fi or use Device Only / WSS Relay mode.";
-                return p;
-            }
-            p.advertisedHost = lanAddress;
-            p.bindAddress = "0.0.0.0";
-            break;
-        case AccessScope::RemotePublic:
-            p.needsLanAddress = true;
-            p.lanAddressOptional = true;
-            p.advertisedHost = lanAddress.empty() ? loopback : lanAddress;
-            p.bindAddress = "0.0.0.0";
-            break;
-        case AccessScope::InternetRelay:
-            p.advertisedHost = loopback;
-            p.bindAddress = loopback;
-            p.startRelay = true;
-            break;
+    case AccessScope::Loopback:
+        p.advertisedHost = loopback;
+        p.bindAddress = loopback;
+        break;
+    case AccessScope::Lan:
+        p.needsLanAddress = true;
+        if (lanAddress.empty()) {
+            p.error =
+                "No private Wi-Fi/LAN address found. Connect to "
+                "Wi-Fi or use Device Only / WSS Relay mode.";
+            return p;
+        }
+        p.advertisedHost = lanAddress;
+        p.bindAddress = "0.0.0.0";
+        break;
+    case AccessScope::RemotePublic:
+        p.needsLanAddress = true;
+        p.lanAddressOptional = true;
+        p.advertisedHost = lanAddress.empty() ? loopback : lanAddress;
+        p.bindAddress = "0.0.0.0";
+        break;
+    case AccessScope::InternetRelay:
+        p.advertisedHost = loopback;
+        p.bindAddress = loopback;
+        p.startRelay = true;
+        break;
     }
     p.publishRelayOff = !p.startRelay;
     p.ok = true;
@@ -425,7 +451,7 @@ inline std::string reportedRelayUrl(const std::string& rawRelayUrl) {
     return ascii::trim(rawRelayUrl);
 }
 inline std::string localLoopbackUrl(const std::string& advertisedHost,
-                                     int port) {
+                                    int port) {
     return "http://" + advertisedHost + ":" + std::to_string(port) +
            "/mcp";
 }
@@ -433,16 +459,16 @@ inline std::string serviceModeLabel(AccessScope scope,
                                     const std::string& endpointUrl,
                                     const std::string& activeRelayUrl) {
     switch (scope) {
-        case AccessScope::Loopback:
-            return "Device only · " + endpointUrl;
-        case AccessScope::Lan:
-            return "Wi-Fi / LAN · " + endpointUrl;
-        case AccessScope::RemotePublic:
-            return "Internet Tunnel · " + endpointUrl;
-        case AccessScope::InternetRelay:
-            return "Internet WSS Relay · " +
-                   (activeRelayUrl.empty() ? std::string("Connecting")
-                                           : activeRelayUrl);
+    case AccessScope::Loopback:
+        return "Device only · " + endpointUrl;
+    case AccessScope::Lan:
+        return "Wi-Fi / LAN · " + endpointUrl;
+    case AccessScope::RemotePublic:
+        return "Internet Tunnel · " + endpointUrl;
+    case AccessScope::InternetRelay:
+        return "Internet WSS Relay · " +
+               (activeRelayUrl.empty() ? std::string("Connecting")
+                                       : activeRelayUrl);
     }
     return endpointUrl;
 }
@@ -482,7 +508,7 @@ struct McpEnablePlan {
     bool publishStopped = false;
     bool resetRelayState = false;
     bool includeScopeExtra = true;
-    bool includeLanExtra = true;  // derived scopeLanFlag(scope)
+    bool includeLanExtra = true; // derived scopeLanFlag(scope)
     bool includePublicUrlExtra = true;
     bool includeRelayUrlExtra = true;
     bool includePortExtra = true;
@@ -527,7 +553,7 @@ struct AppNavigationState {
     std::string activeMoreScreen; // empty = none
     std::int64_t pendingMoreId = 0;
     bool hasPendingMore = false;
-    std::string pendingMore;      // empty + hasPendingMore = clear
+    std::string pendingMore; // empty + hasPendingMore = clear
     std::string activeWorldTool = kDefaultWorldTool;
     std::int64_t pendingWorldToolId = 0;
     std::string pendingWorldTool;
@@ -600,7 +626,9 @@ inline bool consumePending(std::int64_t pendingId, bool hasPending,
 inline bool shouldMergeTeleportHistory(std::size_t incomingCount) {
     return incomingCount != 0;
 }
-enum class HistoryTeleportPlan { Ignore, Entry, Coordinates };
+enum class HistoryTeleportPlan { Ignore,
+                                 Entry,
+                                 Coordinates };
 inline HistoryTeleportPlan planHistoryTeleport(bool connected,
                                                bool entryTeleportOk) {
     if (!connected) return HistoryTeleportPlan::Ignore;
@@ -612,12 +640,17 @@ inline HistoryTeleportPlan planHistoryTeleport(bool connected,
 // runtime status. (Service internals are another sub-chunk.)
 
 // ---- McpAppTestRunner (+308) ----
-enum class TestStatus { Pass, Fail, Skip };
+enum class TestStatus { Pass,
+                        Fail,
+                        Skip };
 inline const char* testStatusName(TestStatus s) {
     switch (s) {
-        case TestStatus::Pass: return "PASS";
-        case TestStatus::Fail: return "FAIL";
-        case TestStatus::Skip: return "SKIP";
+    case TestStatus::Pass:
+        return "PASS";
+    case TestStatus::Fail:
+        return "FAIL";
+    case TestStatus::Skip:
+        return "SKIP";
     }
     return "FAIL";
 }
@@ -642,12 +675,12 @@ struct TestSuiteReport {
 // suite, name, status, durationMs, details.
 inline std::string testReportJson(const TestSuiteReport& r) {
     std::string out = "{\"suite\":" + jsonString(r.suite) +
-        ",\"allPassed\":" + (r.allPassed() ? "true" : "false") +
-        ",\"passedCount\":" + std::to_string(r.passedCount) +
-        ",\"failedCount\":" + std::to_string(r.failedCount) +
-        ",\"skippedCount\":" + std::to_string(r.skippedCount) +
-        ",\"durationMs\":" + std::to_string(r.durationMs) +
-        ",\"results\":[";
+                      ",\"allPassed\":" + (r.allPassed() ? "true" : "false") +
+                      ",\"passedCount\":" + std::to_string(r.passedCount) +
+                      ",\"failedCount\":" + std::to_string(r.failedCount) +
+                      ",\"skippedCount\":" + std::to_string(r.skippedCount) +
+                      ",\"durationMs\":" + std::to_string(r.durationMs) +
+                      ",\"results\":[";
     for (std::size_t i = 0; i < r.results.size(); ++i) {
         const TestCaseResult& c = r.results[i];
         if (i != 0) out += ",";
@@ -680,7 +713,10 @@ inline std::string normalizeSuiteKey(const std::string& suite) {
         ascii::lowerAscii(ascii::trim(suite));
     return key.empty() ? "all" : key;
 }
-struct PlannedCase { const char* suite; const char* name; };
+struct PlannedCase {
+    const char* suite;
+    const char* name;
+};
 // Case plan in run order. "shaders" selects the renderer suite;
 // the grid probe case exists only with includeNetworkProbe.
 inline std::vector<PlannedCase> planTestCases(
@@ -966,7 +1002,7 @@ struct LoginPlan {
     std::string error;
     bool remember = true;
     bool savePassword = false;
-    std::string mfaToken;  // always empty from MCP
+    std::string mfaToken; // always empty from MCP
     bool tosAccepted = true;
 };
 // login_saved gate order: disconnected, account match, saved
@@ -1058,7 +1094,9 @@ inline std::vector<const char*> viewerSettingFields() {
             "palette", "layout", "rlvaEnabled", "miniMapVisible",
             "aoEnabled", "localHoverHeight"};
 }
-enum class RenderBackendChoice { Filament, OpenGlEs, Unknown };
+enum class RenderBackendChoice { Filament,
+                                 OpenGlEs,
+                                 Unknown };
 inline RenderBackendChoice resolveRenderBackend(
     const std::string& raw) {
     const std::string key = ascii::lowerAscii(ascii::trim(raw));
@@ -1067,7 +1105,7 @@ inline RenderBackendChoice resolveRenderBackend(
     if (key == "gles" || key == "opengl_es" || key == "opengles" ||
         key == "lumiya")
         return RenderBackendChoice::OpenGlEs;
-    return RenderBackendChoice::Unknown;  // shell then tries
+    return RenderBackendChoice::Unknown; // shell then tries
     // backend key/name match before erroring
 }
 inline std::string renderBackendError(const std::string& raw) {
@@ -1125,8 +1163,8 @@ struct AssertExpectations {
 struct AssertActual {
     std::string connectionState;
     std::string tab;
-    std::string moreScreen;   // "NONE" when null
-    std::string regionName;   // em dash when none
+    std::string moreScreen; // "NONE" when null
+    std::string regionName; // em dash when none
     std::string renderBackendLabel;
     std::string renderBackendKey;
     std::string renderBackendName;
@@ -1358,7 +1396,10 @@ inline std::vector<const char*> savedAccountEntryKeys() {
 }
 
 // ---- Self-test ----
-struct SelfTestResult { int checks = 0; int failures = 0; };
+struct SelfTestResult {
+    int checks = 0;
+    int failures = 0;
+};
 inline SelfTestResult runMcpAppShellPolicySelfTest() {
     SelfTestResult r;
     const auto check = [&r](bool ok) {
@@ -1400,8 +1441,7 @@ inline SelfTestResult runMcpAppShellPolicySelfTest() {
 
     // Relay open/message/close decisions.
     RelayOpenDecision od = decideRelayOpen(true);
-    check(od.closeSocket && std::string(od.closeReason) ==
-                                "Service stopped" &&
+    check(od.closeSocket && std::string(od.closeReason) == "Service stopped" &&
           !od.sendHello && !od.publishConnected);
     od = decideRelayOpen(false);
     check(!od.closeSocket && od.resetReconnectAttempt && od.sendHello &&
@@ -1512,7 +1552,7 @@ inline SelfTestResult runMcpAppShellPolicySelfTest() {
                          "https://169.254.169.254/latest", "10.0.0.9");
     check(!bp.ok && !bp.error.empty());
     bp = planServiceBind(AccessScope::Lan, "https://bad.example", "10.0.0.9");
-    check(bp.ok && bp.validatedPublicUrl.empty());  // not validated
+    check(bp.ok && bp.validatedPublicUrl.empty()); // not validated
     bp = planServiceBind(AccessScope::InternetRelay, "", "");
     check(bp.ok && bp.startRelay && !bp.publishRelayOff &&
           bp.bindAddress == "127.0.0.1");
@@ -1574,7 +1614,7 @@ inline SelfTestResult runMcpAppShellPolicySelfTest() {
           nav.zenMode && nav.hasPendingZen && nav.pendingZen);
     NavigationRequest clear;
     clear.clearMoreScreen = true;
-    clear.moreScreen = "DIAGNOSTICS";  // clear wins
+    clear.moreScreen = "DIAGNOSTICS"; // clear wins
     requestAppNavigation(nav, 43, clear);
     check(nav.activeMoreScreen.empty() && nav.hasPendingMore &&
           nav.pendingMore.empty() && nav.pendingMoreId == 43);
@@ -1684,7 +1724,7 @@ inline SelfTestResult runMcpAppShellPolicySelfTest() {
           nd.request.moreScreen == "SETTINGS");
     nd = decideNavigateApp("", "NONE", "", false, false, "");
     check(nd.ok && nd.request.clearMoreScreen &&
-          nd.request.tab == "MORE");  // exact quirk
+          nd.request.tab == "MORE"); // exact quirk
     nd = decideNavigateApp("bogus", "", "", false, false, "");
     check(!nd.ok && nd.error ==
                         "Unknown tab 'BOGUS'. Use one of: CHAT, PEOPLE, "
@@ -1848,4 +1888,4 @@ inline SelfTestResult runMcpAppShellPolicySelfTest() {
     return r;
 }
 
-}  // namespace linkpoint::mcp_app_shell
+} // namespace linkpoint::mcp_app_shell

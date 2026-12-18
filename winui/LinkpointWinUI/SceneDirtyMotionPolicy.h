@@ -162,11 +162,14 @@ struct VersionTracker {
         if (changed) bumpStructural();
     }
 
-    enum class ChangeKind { Full, Motion, Killed, NeedsFull };
+    enum class ChangeKind { Full,
+                            Motion,
+                            Killed,
+                            NeedsFull };
     struct Change {
         ChangeKind kind;
-        bool texturesPresent = false;  // Motion only
-        bool removedPresent = false;   // Killed only
+        bool texturesPresent = false; // Motion only
+        bool removedPresent = false;  // Killed only
     };
     // One decoded simulator message: structural bumps coalesce to
     // at most one per message; version bumps once per message
@@ -177,17 +180,17 @@ struct VersionTracker {
         bool structuralChanged = false;
         for (const Change& c : changes) {
             switch (c.kind) {
-                case ChangeKind::Full:
-                    structuralChanged = true;
-                    break;
-                case ChangeKind::Motion:
-                    if (c.texturesPresent) structuralChanged = true;
-                    break;
-                case ChangeKind::Killed:
-                    if (c.removedPresent) structuralChanged = true;
-                    break;
-                case ChangeKind::NeedsFull:
-                    break;
+            case ChangeKind::Full:
+                structuralChanged = true;
+                break;
+            case ChangeKind::Motion:
+                if (c.texturesPresent) structuralChanged = true;
+                break;
+            case ChangeKind::Killed:
+                if (c.removedPresent) structuralChanged = true;
+                break;
+            case ChangeKind::NeedsFull:
+                break;
             }
         }
         if (structuralChanged) ++structuralVersion;
@@ -332,7 +335,9 @@ struct DirtySets {
 };
 
 // --- ViewerSession check planners ---------------------------------------------
-enum class MediaAction { Launch, Requeue, Skip };
+enum class MediaAction { Launch,
+                         Requeue,
+                         Skip };
 struct MediaCandidate {
     std::int64_t localId = 0;
     bool hasFullId = false;
@@ -378,8 +383,14 @@ inline MediaCheckPlan planMediaCheck(
     return plan;
 }
 
-enum class WaterEvent { Fetch, Clear, None };
-enum class WaterAction { Fetch, Requeue, Clear, None, Skip };
+enum class WaterEvent { Fetch,
+                        Clear,
+                        None };
+enum class WaterAction { Fetch,
+                         Requeue,
+                         Clear,
+                         None,
+                         Skip };
 struct WaterCandidate {
     std::int64_t localId = 0;
     bool hasFullId = false;
@@ -388,7 +399,7 @@ struct WaterCandidate {
     int attachmentPoint = 0;
     bool hasAttachmentRoot = false;
     bool isAvatar = false;
-    WaterEvent trackerEvent = WaterEvent::None;  // core-injected
+    WaterEvent trackerEvent = WaterEvent::None; // core-injected
 };
 // note() eligibility input: !attached && !isAvatar, where
 // attached = attachmentPoint != 0 || attachmentRoot != null.
@@ -397,7 +408,7 @@ inline bool waterNoteEligible(const WaterCandidate& c) {
     return !attached && !c.isAvatar;
 }
 struct WaterCheckPlan {
-    bool pruneKilledFirst = false;  // waterPrims intersect + tracker
+    bool pruneKilledFirst = false; // waterPrims intersect + tracker
     std::vector<std::pair<std::int64_t, WaterAction>> actions;
 };
 // No fullId, or neither marker nor marked -> skip. Fetch with no
@@ -436,10 +447,12 @@ inline void trackerRemoveAll(std::set<std::string>& marked,
 }
 
 // --- Frame sync decision --------------------------------------------------------
-enum class FrameSync { FullSync, PatchMotion, Idle };
+enum class FrameSync { FullSync,
+                       PatchMotion,
+                       Idle };
 struct FrameDecision {
     FrameSync sync = FrameSync::Idle;
-    bool posesAlreadyUpdated = false;  // full sync ran updatePoses(dt)
+    bool posesAlreadyUpdated = false; // full sync ran updatePoses(dt)
     bool forceSyncNext = false;
 };
 // Filament renderer: overflow forces sync; the sync-policy verdict
@@ -481,11 +494,11 @@ inline FrameDecision decidePeriodicFrame(bool forceSync,
 
 // --- Motion patch planning ------------------------------------------------------
 enum class PatchKind {
-    Skip,               // not drawn / gone / no world transform /
-                        // animated attachment (per-frame path owns it)
-    AvatarOrAnimesh,    // world transform, unit scale
-    Attachment,         // attachment world transform + its scale
-    Plain,              // world transform, abs(scale)
+    Skip,            // not drawn / gone / no world transform /
+                     // animated attachment (per-frame path owns it)
+    AvatarOrAnimesh, // world transform, unit scale
+    Attachment,      // attachment world transform + its scale
+    Plain,           // world transform, abs(scale)
 };
 struct PatchCandidate {
     bool drawn = false;
@@ -495,16 +508,16 @@ struct PatchCandidate {
     bool isAnimeshRigged = false;
     bool hasOwnerAvatar = false;
     bool inAnimatedDrawn = false;
-    bool attachmentResolvable = false;  // owner+root+transforms ok
+    bool attachmentResolvable = false; // owner+root+transforms ok
     bool isMesh = false;
     bool hasMeshLod = false;
-    bool lodWouldChange = false;  // core MeshLod selection injected
+    bool lodWouldChange = false; // core MeshLod selection injected
     bool hasTransparentFace = false;
 };
 struct PatchPlan {
     PatchKind kind = PatchKind::Skip;
     bool forceSyncNext = false;       // mesh LOD changed
-    bool invalidateDrawCache = false;  // transparent sort / LOD
+    bool invalidateDrawCache = false; // transparent sort / LOD
 };
 // Branch order is PR66's Filament patch; the transparent-face
 // invalidation is the GLES/retained-cache half. LOD is only
@@ -599,13 +612,13 @@ inline SelfTestResult runSceneDirtyMotionPolicySelfTest() {
     MotionDirtyBatch b = q.drain();
     check(!b.overflowed && b.localIds.size() == 3);
     check(q.drain().localIds.empty());
-    q.addAll({1, 2, 3, 4});  // 4th distinct overflows
+    q.addAll({1, 2, 3, 4}); // 4th distinct overflows
     check(q.overflowed() && q.size() == 0);
-    q.addAll({9});  // latched: no-op
+    q.addAll({9}); // latched: no-op
     check(q.overflowed() && q.size() == 0);
     b = q.drain();
     check(b.overflowed && b.localIds.empty());
-    check(!q.drain().overflowed);  // reset after drain
+    check(!q.drain().overflowed); // reset after drain
     q.addAll({5, 6, 7, 8});
     q.clear();
     check(!q.overflowed() && q.size() == 0);
@@ -638,7 +651,7 @@ inline SelfTestResult runSceneDirtyMotionPolicySelfTest() {
     check(v.version == 2 && v.structuralVersion == 1);
     check(v.processMessage({{CK::Full, false, false},
                             {CK::Full, false, false}}));
-    check(v.structuralVersion == 2);  // coalesced per message
+    check(v.structuralVersion == 2); // coalesced per message
     check(!v.processMessage({{CK::Killed, false, false}}));
     check(v.processMessage({{CK::Killed, false, true}}));
     check(!v.processMessage({{CK::NeedsFull, false, false}}));
@@ -668,7 +681,7 @@ inline SelfTestResult runSceneDirtyMotionPolicySelfTest() {
     ds.record(std::nullopt, o, {});
     check(ds.media.count(1) == 1 && ds.water.count(1) == 1);
     ds.clearAll();
-    ds.record(o, o, {});  // unchanged: nothing dirty
+    ds.record(o, o, {}); // unchanged: nothing dirty
     check(ds.media.empty() && ds.water.empty() && ds.killedFullIds.empty());
     ObjectSnapshot o2 = o;
     o2.mediaVersion = "2";
@@ -676,14 +689,14 @@ inline SelfTestResult runSceneDirtyMotionPolicySelfTest() {
     check(ds.media.count(1) == 1 && ds.water.empty());
     ds.clearAll();
     ObjectSnapshot o3 = o;
-    o3.fullId = "b";  // replaced identity: old killed, both dirty
+    o3.fullId = "b"; // replaced identity: old killed, both dirty
     ds.record(o, o3, {});
     check(ds.killedFullIds.count("a") == 1);
     check(ds.media.count(1) == 1 && ds.water.count(1) == 1);
     ds.clearAll();
     ObjectSnapshot bare;
     bare.localId = 2;
-    ds.record(std::nullopt, bare, {});  // no media/text: clean
+    ds.record(std::nullopt, bare, {}); // no media/text: clean
     check(ds.media.empty() && ds.water.empty());
     // Attachment-link change dirties text descendants to depth 8.
     ObjectSnapshot parent = o;
@@ -700,8 +713,8 @@ inline SelfTestResult runSceneDirtyMotionPolicySelfTest() {
     ds.clearAll();
     ds.record(parent, parent2, kids);
     check(ds.water.count(10) == 1);
-    check(ds.water.count(107) == 1);   // depth 8 reached
-    check(ds.water.count(108) == 0);   // depth 9 not walked
+    check(ds.water.count(107) == 1); // depth 8 reached
+    check(ds.water.count(108) == 0); // depth 9 not walked
     // Drain drops dead ids; requeue needs live object.
     ds.clearAll();
     ds.media = {1, 2, 3};
@@ -741,7 +754,7 @@ inline SelfTestResult runSceneDirtyMotionPolicySelfTest() {
     check(mp.actions[2].second == MediaAction::Skip);
     check(mp.actions[3].second == MediaAction::Requeue);
     mp = planMediaCheck(false, true, {mc, stale}, 50, 1);
-    check(mp.actions[1].second == MediaAction::Requeue);  // cap first
+    check(mp.actions[1].second == MediaAction::Requeue); // cap first
 
     // Water planner.
     WaterCandidate wc;
@@ -792,7 +805,7 @@ inline SelfTestResult runSceneDirtyMotionPolicySelfTest() {
     check(fd.sync == FrameSync::FullSync);
     fd = decidePeriodicFrame(false, 5, 5, kPeriodicResyncIntervalNs, 0,
                              empty);
-    check(fd.sync == FrameSync::Idle);  // strictly greater
+    check(fd.sync == FrameSync::Idle); // strictly greater
     fd = decidePeriodicFrame(false, 5, 5, 0, 0, over);
     check(fd.sync == FrameSync::FullSync);
 
@@ -834,13 +847,13 @@ inline SelfTestResult runSceneDirtyMotionPolicySelfTest() {
     check(faceIsTransparent(false, false, false, false, 0.5f));
     check(!faceIsTransparent(false, false, false, false, 1.0f));
     check(faceIsTransparent(false, true, true, false, 1.0f));
-    check(!faceIsTransparent(true, true, true, false, 1.0f));  // mask
+    check(!faceIsTransparent(true, true, true, false, 1.0f)); // mask
     check(faceIsTransparent(true, true, true, false, 0.5f));
-    check(!faceIsTransparent(true, true, true, true, 1.0f));  // BoM clear
+    check(!faceIsTransparent(true, true, true, true, 1.0f)); // BoM clear
 
     check(sourceReadsBareSceneVersion("val v = scene.version"));
     check(!sourceReadsBareSceneVersion("val v = scene.structuralVersion"));
     return r;
 }
 
-}  // namespace linkpoint::scene_dirty_motion
+} // namespace linkpoint::scene_dirty_motion

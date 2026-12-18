@@ -146,7 +146,6 @@ enum class PcDesignPackTab(val label: String) {
     MAP("Map"),
     WORLD("World"),
     MORE("More"),
-    ;
 }
 
 /**
@@ -159,7 +158,6 @@ enum class PcDesignPackShell(val testTagRoot: String) {
     STARGATE_COMMAND("shell_stargate_root"),
     LIQUID_GLASS("shell_liquid_glass_root"),
     M3_EXPRESSIVE("shell_m3_expressive_root"),
-    ;
 }
 
 /** The 12-argument call site every Root.kt dispatch branch passes to its shell. */

@@ -8,6 +8,8 @@ import app.linkpoint.core.macro.MacroOutcome
 import app.linkpoint.core.macro.MacroRunResult
 import app.linkpoint.core.macro.MacroSettings
 import app.linkpoint.core.macro.MacroSource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import java.awt.BorderLayout
 import java.awt.FlowLayout
 import java.awt.Font
@@ -19,8 +21,6 @@ import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JTextArea
 import javax.swing.SwingUtilities
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 
 /**
  * U-59 Lua scripting / automation — the bridge app's shell-side piece.
