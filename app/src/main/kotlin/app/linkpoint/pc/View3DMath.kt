@@ -191,6 +191,37 @@ class OrbitCamera {
     var yaw: Float = 0f
     var pitch: Float = 0.45f
     var distance: Float = 35f
+    var minDistanceLimit: Float?
+        get() = rlvaMinDistance
+        set(value) { rlvaMinDistance = value }
+
+    var maxDistanceLimit: Float?
+        get() = rlvaMaxDistance
+        set(value) { rlvaMaxDistance = value }
+
+    fun effectiveMaxDistance(
+        defaultMax: Float = if (disableCameraConstraints) UNLOCKED_MAX_DISTANCE else DEFAULT_MAX_DISTANCE,
+    ): Float =
+        rlvaMaxDistance?.coerceIn(0f, defaultMax) ?: defaultMax
+
+    fun effectiveMinDistance(
+        defaultMin: Float = if (disableCameraConstraints) UNLOCKED_MIN_DISTANCE else DEFAULT_MIN_DISTANCE,
+        defaultMax: Float = if (disableCameraConstraints) UNLOCKED_MAX_DISTANCE else DEFAULT_MAX_DISTANCE,
+    ): Float {
+        val hi = effectiveMaxDistance(defaultMax)
+        val lo = rlvaMinDistance?.coerceIn(0f, defaultMax) ?: defaultMin
+        return min(lo, hi)
+    }
+
+    fun clampDistance() {
+        distance = effectiveDistance(distance)
+    }
+
+    fun applyDistanceLimits(minMeters: Float?, maxMeters: Float?) {
+        rlvaMinDistance = minMeters
+        rlvaMaxDistance = maxMeters
+        clampDistance()
+    }
 
     /**
      * True while in first-person Mouselook mode: [eye] sits directly at
@@ -322,7 +353,8 @@ class OrbitCamera {
     /**
      * Point the orbit camera so its eye sits at [eye] looking at [target]
      * (U-61 live-camera drive): distance / pitch / yaw are derived from
-     * the eye–target vector, the inverse of [eye].
+     * the eye–target vector, the inverse of [eye]. Respects both
+     * [disableCameraConstraints] and active RLVa distance bounds.
      */
     fun lookFrom(eye: Vec3, target: Vec3) {
         val offset = eye - target
