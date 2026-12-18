@@ -180,7 +180,26 @@ jobs:
           python linkpoint-pc\tools\audit-release-zip.py "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
           if ($LASTEXITCODE -ne 0) { throw "Release zip payload audit failed ($LASTEXITCODE)" }
 
+      - name: Upload unsigned test build artifact
+        if: steps.signing.outputs.enabled != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linkpoint-pc-unsigned-${{ steps.ver.outputs.version }}
+          path: |
+            linkpoint-pc/dist/linkpoint-pc-app-${{ steps.ver.outputs.version }}.zip
+            linkpoint-pc/dist/LinkpointPC-*.exe
+          if-no-files-found: warn
+
+      - name: Notice unsigned build publication skipped
+        if: steps.signing.outputs.enabled != 'true'
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          Write-Host "::notice::Unsigned build ($($env:RELEASE_VERSION)): skipped GitHub Release publication and update.json update. Download the 'linkpoint-pc-unsigned-$($env:RELEASE_VERSION)' workflow artifact to inspect the test build."
+
       - name: Publish the GitHub Release
+        if: steps.signing.outputs.enabled == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -195,6 +214,7 @@ jobs:
           gh release create "v$v" $assets --repo $env:GITHUB_REPO --title "Linkpoint PC $v" --notes "Built on GitHub Actions (windows-latest). First install: download the LinkpointPC installer .exe and run it (per-user install, no admin needed). Manual path: download the zip, unzip, run LinkpointPC.exe. Installed copies can also use Check for Updates." --target main
 
       - name: Point update.json at the new release
+        if: steps.signing.outputs.enabled == 'true'
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
