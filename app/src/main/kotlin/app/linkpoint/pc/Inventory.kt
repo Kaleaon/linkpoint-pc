@@ -28,8 +28,10 @@ import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JLabel
 import javax.swing.JList
+import javax.swing.JMenuItem
 import javax.swing.JOptionPane
 import javax.swing.JPanel
+import javax.swing.JPopupMenu
 import javax.swing.JScrollPane
 import javax.swing.JSplitPane
 import javax.swing.JTextField
@@ -265,6 +267,7 @@ fun flattenFolderChoices(roots: List<InventoryTreeNode>): List<FolderChoice> {
  */
 enum class PcInventoryFilterTab(val label: String) {
     ALL("All"),
+    LIBRARY("Library"),
     WORN("Worn"),
     RECENT("Recent"),
     FAVOURITES("★ Favourites"),
@@ -278,9 +281,10 @@ enum class PcInventoryFilterTab(val label: String) {
 
 private val KNOWN_TAB_ASSET_TYPES: Set<Int> = setOf(0, 57, 6, 49, 5, 13, 1, 20, 21, 10)
 
-/** True when [item] belongs to [tab]'s family (ALL/WORN/RECENT/FAVOURITES handled by [filterInventoryTreeByTab]). */
+/** True when [item] belongs to [tab]'s family (ALL/LIBRARY/WORN/RECENT/FAVOURITES handled by [filterInventoryTreeByTab]). */
 fun inventoryItemMatchesTab(item: InventoryItem, tab: PcInventoryFilterTab): Boolean = when (tab) {
     PcInventoryFilterTab.ALL,
+    PcInventoryFilterTab.LIBRARY,
     PcInventoryFilterTab.WORN,
     PcInventoryFilterTab.RECENT,
     PcInventoryFilterTab.FAVOURITES, -> true
@@ -294,7 +298,8 @@ fun inventoryItemMatchesTab(item: InventoryItem, tab: PcInventoryFilterTab): Boo
 
 /**
  * Keep only items matching [tab] (and, for FAVOURITES/WORN/RECENT, only IDs in
- * the corresponding set); folders survive only on a kept item's path.
+ * the corresponding set; for LIBRARY, only the Library subtree); folders survive
+ * only on a kept item's path.
  */
 fun filterInventoryTreeByTab(
     roots: List<InventoryTreeNode>,
@@ -304,6 +309,9 @@ fun filterInventoryTreeByTab(
     recentItemIds: Set<Uuid> = emptySet(),
 ): List<InventoryTreeNode> {
     if (tab == PcInventoryFilterTab.ALL) return roots
+    if (tab == PcInventoryFilterTab.LIBRARY) {
+        return roots.filter { PcLibraryLogic.isLibraryRootNode(it) }
+    }
     fun keep(item: InventoryItem): Boolean = when (tab) {
         PcInventoryFilterTab.FAVOURITES -> item.id in favouriteIds
         PcInventoryFilterTab.WORN -> item.id in wornItemIds
@@ -336,6 +344,9 @@ fun filterInventoryTree(
     if (needle.isEmpty() && tab == PcInventoryFilterTab.ALL) return roots
     if (needle.isEmpty()) return filterInventoryTreeByTab(roots, tab, favouriteIds, wornItemIds, recentItemIds)
     if (tab == PcInventoryFilterTab.ALL) return filterInventoryTree(roots, needle)
+    if (tab == PcInventoryFilterTab.LIBRARY) {
+        return filterInventoryTree(roots.filter { PcLibraryLogic.isLibraryRootNode(it) }, needle)
+    }
     fun keepTab(item: InventoryItem): Boolean = when (tab) {
         PcInventoryFilterTab.FAVOURITES -> item.id in favouriteIds
         PcInventoryFilterTab.WORN -> item.id in wornItemIds
@@ -398,7 +409,6 @@ class PcRecentInventoryIndex(
     fun recentIds(): Set<Uuid> = recent.toSet()
 }
 
-const val FOLDER_TYPE_TRASH = 14
 const val FOLDER_TYPE_LOST_AND_FOUND = 16
 const val FOLDER_TYPE_CURRENT_OUTFIT = 46
 
@@ -532,6 +542,9 @@ class InventoryPanel(
     private val http: Http? = null,
     private val sessionId: Uuid? = null,
     private val seedCapability: String? = null,
+    private val soundPreviewController: PcSoundPreviewController? = null,
+    private val actionsSession: PcInventoryActionsSession? = null,
+    private val shareSession: PcShareSession? = null,
     private val onStatus: (String) -> Unit = {},
 ) : JPanel(BorderLayout()) {
 
@@ -543,7 +556,7 @@ class InventoryPanel(
 
     private val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    private val filterField = JTextField()
+    private val filterField = PcAccessibleControls.accessibleTextField("Filter")
     private val clearFilterButton = JButton(PcStrings.base("common.clear"))
     private val fetchFolderButton = JButton(PcStrings.desktop("Fetch folder"))
 
@@ -568,7 +581,25 @@ class InventoryPanel(
     private val deleteButton = JButton(PcStrings.shell("settings_outfits_appearance_delete_2"))
     private val restoreButton = JButton(PcStrings.desktop("Restore"))
     private val emptyTrashButton = JButton(PcStrings.desktop("Empty Trash"))
+    private val wearButton = JButton(PcStrings.desktop("Wear"))
+    private val addButton = JButton(PcStrings.desktop("Add"))
+    private val attachButton = JButton(PcStrings.desktop("Attach"))
+    private val detachButton = JButton(PcStrings.desktop("Detach"))
+    private val rezButton = JButton(PcStrings.desktop("Rez"))
+    private val previewButton = JButton(PcStrings.desktop("Preview"))
+    private val shareButton = JButton(PcStrings.desktop("Share…"))
+    private val findOriginalButton = JButton(PcStrings.desktop("Find Original"))
     private val statusLabel = PcAccessibleControls.accessibleStatusLabel(" ")
+
+    private val effectiveActionsSession: PcInventoryActionsSession =
+        actionsSession ?: PcInventoryActionsSessionAdapter(
+            session = session,
+            outfitsAdapter = PcOutfitsSessionAdapter(session),
+            http = http,
+        )
+    private val effectiveShareSession: PcShareSession =
+        shareSession ?: PcShareSessionAdapter(session)
+    private val tabButtons = LinkedHashMap<PcInventoryFilterTab, javax.swing.JToggleButton>()
 
     // Quick Unpacker + shopping tools: the unpack banner + Unpack Box button,
     // wired to PcUnpackProtocol over the session's active circuit.
@@ -609,7 +640,7 @@ class InventoryPanel(
 
     init {
         val filterRow = JPanel(BorderLayout(6, 0))
-        filterRow.add(JLabel(PcStrings.desktop("Filter:")), BorderLayout.WEST)
+        filterRow.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Filter:"), filterField), BorderLayout.WEST)
         filterRow.add(filterField, BorderLayout.CENTER)
         val filterRight = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0))
         filterRight.add(clearFilterButton)
@@ -681,8 +712,18 @@ class InventoryPanel(
         }
         // Double-click, Enter, and Open share PcInventoryActionLogic.primaryTapDecision:
         // texture preview, notecard editor, confirmed landmark teleport, and
-        // wearable/attachment wear-or-detach toggle.
+        // wearable/attachment wear-or-detach toggle or media preview.
         itemList.addMouseListener(object : MouseAdapter() {
+            private fun maybeShowPopup(e: MouseEvent) {
+                if (!e.isPopupTrigger) return
+                val idx = itemList.locationToIndex(e.point)
+                if (idx >= 0) itemList.selectedIndex = idx
+                val item = itemList.selectedValue ?: return
+                showItemContextMenu(item, e.component, e.x, e.y)
+            }
+
+            override fun mousePressed(e: MouseEvent) = maybeShowPopup(e)
+            override fun mouseReleased(e: MouseEvent) = maybeShowPopup(e)
             override fun mouseClicked(e: MouseEvent) {
                 if (e.clickCount != 2) return
                 val item = itemList.selectedValue ?: return
@@ -713,8 +754,17 @@ class InventoryPanel(
         val split = JSplitPane(JSplitPane.HORIZONTAL_SPLIT, leftPane, rightPane)
         split.dividerLocation = 280
 
-        val actions = JPanel(FlowLayout(FlowLayout.LEFT))
+        val actions = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
         actions.add(openButton)
+        actions.add(wearButton)
+        actions.add(addButton)
+        actions.add(attachButton)
+        actions.add(detachButton)
+        actions.add(rezButton)
+        actions.add(previewButton)
+        actions.add(shareButton)
+        actions.add(findOriginalButton)
+        actions.add(unpackButton)
         actions.add(newFolderButton)
         actions.add(newNotecardButton)
         actions.add(renameButton)
@@ -724,7 +774,6 @@ class InventoryPanel(
         actions.add(restoreButton)
         actions.add(emptyTrashButton)
         actions.add(favouriteButton)
-        actions.add(unpackButton)
         val south = JPanel(BorderLayout())
         south.add(unpackBanner, BorderLayout.NORTH)
         south.add(actions, BorderLayout.CENTER)
@@ -744,6 +793,7 @@ class InventoryPanel(
             }
             tabGroup.add(toggle)
             tabRow.add(toggle)
+            tabButtons[tab] = toggle
         }
         val north = JPanel(BorderLayout())
         north.add(filterRow, BorderLayout.NORTH)
@@ -794,6 +844,14 @@ class InventoryPanel(
         deleteButton.addActionListener { onDelete() }
         restoreButton.addActionListener { onRestore() }
         emptyTrashButton.addActionListener { onEmptyTrash() }
+        wearButton.addActionListener { itemList.selectedValue?.let { onWearOrAdd(it, replace = true) } }
+        addButton.addActionListener { itemList.selectedValue?.let { onWearOrAdd(it, replace = false) } }
+        attachButton.addActionListener { itemList.selectedValue?.let { onAttach(it) } }
+        detachButton.addActionListener { itemList.selectedValue?.let { onDetach(it) } }
+        rezButton.addActionListener { itemList.selectedValue?.let { onRez(it) } }
+        previewButton.addActionListener { itemList.selectedValue?.let { openMediaOrTexturePreview(it) } }
+        shareButton.addActionListener { itemList.selectedValue?.let { openShareDialog(it) } }
+        findOriginalButton.addActionListener { itemList.selectedValue?.let { findOriginalAndNavigate(it) } }
         unpackButton.addActionListener { onUnpackBox() }
         unpackDismissButton.addActionListener { unpackHost.dismiss() }
         favouriteButton.addActionListener {
@@ -1031,7 +1089,11 @@ class InventoryPanel(
         val item = selectedItems.firstOrNull()
         val trashId = findTrashFolder(currentState)?.id
         val anyProtectedFolder = selectedFolders.any { isProtectedSystemFolder(it, currentState.rootId) }
-        val inTrashSelection = when {
+        val inLibrary = filterTab == PcInventoryFilterTab.LIBRARY ||
+            PcLibraryLogic.isLibraryFolder(currentState, folderId) ||
+            selectedFolders.any { PcLibraryLogic.isLibraryFolder(currentState, it.id) } ||
+            selectedItems.any { PcLibraryLogic.isLibraryItem(currentState, it) }
+        val inTrashSelection = !inLibrary && when {
             selectedItems.isNotEmpty() -> selectedItems.all { isInsideTrash(currentState.folders, it.parentId, trashId) }
             selectedFolders.isNotEmpty() -> selectedFolders.all {
                 it.id != trashId && isInsideTrash(currentState.folders, it.parentId, trashId)
@@ -1041,15 +1103,34 @@ class InventoryPanel(
 
         openButton.isEnabled = item != null
         fetchFolderButton.isEnabled = folderId != null || currentState.rootId != null
-        newFolderButton.isEnabled = folderId != null || currentState.rootId != null
-        newNotecardButton.isEnabled = (folderId != null || currentState.rootId != null) && http != null
-        renameButton.isEnabled = selectedItems.size == 1 || (selectedItems.isEmpty() && folderId != null)
-        moveButton.isEnabled = hasFolders && (selectedItems.isNotEmpty() || (selectedFolders.isNotEmpty() && !anyProtectedFolder))
+        newFolderButton.isEnabled = !inLibrary && (folderId != null || currentState.rootId != null)
+        newNotecardButton.isEnabled = !inLibrary && (folderId != null || currentState.rootId != null)
+        renameButton.isEnabled = !inLibrary && (selectedItems.size == 1 || (selectedItems.isEmpty() && folderId != null))
+        moveButton.isEnabled = !inLibrary && hasFolders && (selectedItems.isNotEmpty() || (selectedFolders.isNotEmpty() && !anyProtectedFolder))
         copyItemButton.isEnabled = hasFolders && item != null
-        deleteButton.isEnabled = selectedItems.isNotEmpty() || (selectedFolders.isNotEmpty() && !anyProtectedFolder)
+        deleteButton.isEnabled = !inLibrary && (selectedItems.isNotEmpty() || (selectedFolders.isNotEmpty() && !anyProtectedFolder))
         restoreButton.isEnabled = inTrashSelection
         emptyTrashButton.isEnabled = trashId != null
         unpackButton.isEnabled = selectedItems.size == 1 && item != null && PcInventoryActionLogic.isUnpackable(item)
+        val isWearableOrObj = item != null && (
+            item.assetType == PcInventoryActionLogic.ASSET_CLOTHING ||
+                item.assetType == PcInventoryActionLogic.ASSET_BODY_PART ||
+                item.assetType == PcInventoryActionLogic.ASSET_OBJECT ||
+                PcFindOriginalLogic.isLink(item)
+            )
+        wearButton.isEnabled = isWearableOrObj
+        addButton.isEnabled = isWearableOrObj
+        attachButton.isEnabled = item != null && (item.assetType == PcInventoryActionLogic.ASSET_OBJECT || PcFindOriginalLogic.isLink(item))
+        detachButton.isEnabled = item != null && (item.assetType == PcInventoryActionLogic.ASSET_OBJECT || PcFindOriginalLogic.isLink(item))
+        rezButton.isEnabled = item != null && item.assetType == PcInventoryActionLogic.ASSET_OBJECT
+        previewButton.isEnabled = item != null && (
+            item.assetType == PcInventoryActionLogic.ASSET_TEXTURE ||
+                item.assetType == ASSET_SOUND ||
+                item.assetType == PcInventoryActionLogic.ASSET_ANIMATION ||
+                item.assetType == PcInventoryActionLogic.ASSET_GESTURE
+            )
+        shareButton.isEnabled = item != null && !inLibrary && !PcFindOriginalLogic.isLink(item)
+        findOriginalButton.isEnabled = item != null && PcFindOriginalLogic.isLink(item)
     }
 
     private fun activateItem(item: InventoryItem) {
@@ -1057,12 +1138,283 @@ class InventoryPanel(
             PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_TEXTURE_PREVIEW ->
                 openTexturePreview(item)
             PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_NOTECARD_READER ->
-                openNotecardEditor(item)
+                if (http != null) openNotecardEditor(item) else openNotecardDialog(PcNotecardEditMode.Edit(item, ""))
             PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_LANDMARK_TELEPORT_CONFIRM ->
-                confirmAndTeleportLandmark(item)
-            PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_ACTION_SHEET ->
-                onPrimaryWearableOrAttachmentToggle(item)
+                confirmLandmarkTeleport(item)
+            PcInventoryActionLogic.PcInventoryPrimaryTapDecision.OPEN_ACTION_SHEET -> {
+                when (item.assetType) {
+                    ASSET_SOUND,
+                    PcInventoryActionLogic.ASSET_ANIMATION,
+                    PcInventoryActionLogic.ASSET_GESTURE,
+                    -> openMediaPreview(item)
+                    PcInventoryActionLogic.ASSET_CLOTHING,
+                    PcInventoryActionLogic.ASSET_BODY_PART,
+                    PcInventoryActionLogic.ASSET_OBJECT,
+                    -> onPrimaryWearableOrAttachmentToggle(item)
+                    else -> showItemContextMenu(item, itemList, 16, 16)
+                }
+            }
         }
+    }
+
+    private fun showItemContextMenu(item: InventoryItem, invoker: Component, x: Int, y: Int) {
+        val inLibrary = PcLibraryLogic.isLibraryItem(currentState, item)
+        val menu = JPopupMenu()
+        val addMenu = { label: String, enabled: Boolean, action: () -> Unit ->
+            val mi = JMenuItem(label)
+            mi.isEnabled = enabled
+            mi.addActionListener { action() }
+            menu.add(mi)
+        }
+        val isWearableOrObj = item.assetType == PcInventoryActionLogic.ASSET_CLOTHING ||
+            item.assetType == PcInventoryActionLogic.ASSET_BODY_PART ||
+            item.assetType == PcInventoryActionLogic.ASSET_OBJECT ||
+            PcFindOriginalLogic.isLink(item)
+        addMenu("Wear", isWearableOrObj) { onWearOrAdd(item, replace = true) }
+        addMenu("Add", isWearableOrObj) { onWearOrAdd(item, replace = false) }
+        addMenu("Attach", item.assetType == PcInventoryActionLogic.ASSET_OBJECT || PcFindOriginalLogic.isLink(item)) { onAttach(item) }
+        addMenu("Detach", item.assetType == PcInventoryActionLogic.ASSET_OBJECT || PcFindOriginalLogic.isLink(item)) { onDetach(item) }
+        addMenu("Rez", item.assetType == PcInventoryActionLogic.ASSET_OBJECT) { onRez(item) }
+        addMenu("Unpack Box", PcInventoryActionLogic.isUnpackable(item)) { onUnpackBox() }
+        menu.addSeparator()
+        if (item.assetType == PcInventoryActionLogic.ASSET_NOTECARD) {
+            addMenu("Read / Edit Notecard", true) { openNotecardDialog(PcNotecardEditMode.Edit(item, "")) }
+        }
+        if (item.assetType == PcInventoryActionLogic.ASSET_LANDMARK) {
+            addMenu("Teleport to Landmark…", true) { confirmLandmarkTeleport(item) }
+        }
+        addMenu(
+            "Preview",
+            item.assetType == PcInventoryActionLogic.ASSET_TEXTURE ||
+                item.assetType == ASSET_SOUND ||
+                item.assetType == PcInventoryActionLogic.ASSET_ANIMATION ||
+                item.assetType == PcInventoryActionLogic.ASSET_GESTURE,
+        ) { openMediaOrTexturePreview(item) }
+        addMenu("Share…", !inLibrary && !PcFindOriginalLogic.isLink(item)) { openShareDialog(item) }
+        addMenu("Find Original", PcFindOriginalLogic.isLink(item)) { findOriginalAndNavigate(item) }
+        menu.show(invoker, x, y)
+    }
+
+    private fun confirmLandmarkTeleport(item: InventoryItem) {
+        val choice = JOptionPane.showConfirmDialog(
+            this,
+            "Teleport to landmark \"${item.name}\"?",
+            "Landmark Teleport",
+            JOptionPane.YES_NO_OPTION,
+            JOptionPane.QUESTION_MESSAGE,
+        )
+        if (choice != JOptionPane.YES_OPTION) return
+        panelScope.launch {
+            val res = effectiveActionsSession.teleportToLandmark(item)
+            SwingUtilities.invokeLater {
+                res.onSuccess { reportStatus("Teleporting to landmark \"${item.name}\"…") }
+                    .onFailure { e -> reportStatus("Landmark teleport failed: ${e.message ?: e.javaClass.simpleName}") }
+            }
+        }
+    }
+
+    private fun openNotecardDialog(mode: PcNotecardEditMode) {
+        PcNotecardDialog(
+            owner = SwingUtilities.getWindowAncestor(this),
+            actionsSession = effectiveActionsSession,
+            mode = mode,
+            onStatus = { reportStatus(it) },
+        ).isVisible = true
+    }
+
+    private fun openMediaPreview(item: InventoryItem) {
+        PcMediaPreviewDialog(
+            owner = SwingUtilities.getWindowAncestor(this),
+            item = item,
+            soundController = soundPreviewController,
+            actionsSession = effectiveActionsSession,
+            onStatus = { reportStatus(it) },
+        ).isVisible = true
+    }
+
+    private fun openMediaOrTexturePreview(item: InventoryItem) {
+        if (item.assetType == PcInventoryActionLogic.ASSET_TEXTURE) {
+            openTexturePreview(item)
+        } else {
+            openMediaPreview(item)
+        }
+    }
+
+    private fun openShareDialog(item: InventoryItem) {
+        PcInventoryShareDialog(
+            owner = SwingUtilities.getWindowAncestor(this),
+            shareSession = effectiveShareSession,
+            preselectedItem = item,
+            onStatus = { reportStatus(it) },
+        ).isVisible = true
+    }
+
+    private fun onWearOrAdd(item: InventoryItem, replace: Boolean) {
+        panelScope.launch {
+            val res = effectiveActionsSession.wearOrAddItem(item, replace = replace)
+            SwingUtilities.invokeLater {
+                res.onSuccess { reportStatus(it) }
+                    .onFailure { e -> reportStatus("Wear/Add failed: ${e.message ?: e.javaClass.simpleName}") }
+            }
+        }
+    }
+
+    private fun onAttach(item: InventoryItem) {
+        panelScope.launch {
+            val res = effectiveActionsSession.attachItem(item, point = 0)
+            SwingUtilities.invokeLater {
+                res.onSuccess { reportStatus("Attached \"${item.name}\".") }
+                    .onFailure { e -> reportStatus("Attach failed: ${e.message ?: e.javaClass.simpleName}") }
+            }
+        }
+    }
+
+    private fun onDetach(item: InventoryItem) {
+        val targetId = if (PcFindOriginalLogic.isLink(item)) (item.assetId ?: item.id) else item.id
+        panelScope.launch {
+            val res = effectiveActionsSession.detachItem(targetId)
+            SwingUtilities.invokeLater {
+                res.onSuccess { reportStatus("Detached \"${item.name}\".") }
+                    .onFailure { e -> reportStatus("Detach failed: ${e.message ?: e.javaClass.simpleName}") }
+            }
+        }
+    }
+
+    private fun onRez(item: InventoryItem) {
+        panelScope.launch {
+            val res = effectiveActionsSession.rezItem(item)
+            SwingUtilities.invokeLater {
+                res.onSuccess { reportStatus("Rezzed \"${item.name}\".") }
+                    .onFailure { e -> reportStatus("Could not rez \"${item.name}\": ${e.message ?: e.javaClass.simpleName}") }
+            }
+        }
+    }
+
+    private fun onNewNotecard() {
+        val folderId = selectedFolderId ?: currentState.rootId
+        if (folderId == null) {
+            reportStatus("Pick a personal folder first.")
+            return
+        }
+        if (PcLibraryLogic.isLibraryFolder(currentState, folderId)) {
+            reportStatus("Library folders are read-only.")
+            return
+        }
+        val client = http
+        if (client == null) {
+            openNotecardDialog(PcNotecardEditMode.Create(folderId))
+            return
+        }
+        val dialog = PcNotecardEditorDialog(
+            owner = SwingUtilities.getWindowAncestor(this),
+            mode = PcNotecardEditMode.Create(folderId),
+            scope = panelScope,
+            loadText = null,
+            onSave = { title, body ->
+                val capUrl = PcNotecardService.resolveUpdateNotecardCap(
+                    client,
+                    session.capabilities.value,
+                    seedCapability,
+                ) ?: error("Region did not grant UpdateNotecardAgentInventory capability.")
+                val beforeIds = session.inventory.value.items[folderId].orEmpty().map { it.id }.toSet()
+                session.createInventoryItem(
+                    folderId = folderId,
+                    assetType = PcInventoryActionLogic.ASSET_NOTECARD,
+                    invType = PcInventoryActionLogic.ASSET_NOTECARD,
+                    name = title,
+                    description = "",
+                )
+                session.fetchInventoryFolder(folderId)
+                val created = session.inventory.value.items[folderId].orEmpty()
+                    .firstOrNull { it.id !in beforeIds && it.name == title }
+                    ?: error("Created notecard \"$title\" was not returned by folder refresh.")
+                recentIndex.markRecent(created.id)
+                PcNotecardService.saveNotecardText(client, capUrl, created.id, body)
+                SwingUtilities.invokeLater { reportStatus("Created and saved notecard \"$title\".") }
+            },
+        )
+        dialog.isVisible = true
+    }
+
+    /**
+     * Resolve a link item via [PcFindOriginalLogic.resolveFindOriginal], switch
+     * to the appropriate tab, expand the target folder path, and highlight the
+     * original item (also invoked from [PcOutfitsPanel]).
+     */
+    fun findOriginalAndNavigate(item: InventoryItem) {
+        when (val res = PcFindOriginalLogic.resolveFindOriginal(currentState, item)) {
+            is PcFindOriginalResult.FoundItem -> {
+                navigateToItem(res.targetItem.parentId, res.targetItem.id)
+                reportStatus("Found original: \"${res.targetItem.name}\".")
+            }
+            is PcFindOriginalResult.FoundFolder -> {
+                navigateToFolder(res.targetFolder.id)
+                reportStatus("Found original folder: \"${res.targetFolder.name}\".")
+            }
+            is PcFindOriginalResult.BrokenLink -> reportStatus(res.reason)
+            is PcFindOriginalResult.NotALink -> {
+                navigateToItem(item.parentId, item.id)
+                reportStatus("Selected \"${item.name}\".")
+            }
+        }
+    }
+
+    /** Expand ancestor path, select [folderId], and highlight [itemId] if present. */
+    fun navigateToItem(folderId: Uuid, itemId: Uuid) {
+        navigateToFolder(folderId)
+        for (i in 0 until itemModel.size()) {
+            if (itemModel.getElementAt(i).id == itemId) {
+                itemList.selectedIndex = i
+                itemList.ensureIndexIsVisible(i)
+                break
+            }
+        }
+        updateDetailLabel()
+        updateButtons()
+    }
+
+    /** Switch to ALL (or LIBRARY if inside Library), expand ancestor path, and select [folderId]. */
+    fun navigateToFolder(folderId: Uuid) {
+        val targetTab = if (PcLibraryLogic.isLibraryFolder(currentState, folderId)) {
+            PcInventoryFilterTab.LIBRARY
+        } else {
+            PcInventoryFilterTab.ALL
+        }
+        if (filterTab != targetTab) {
+            filterTab = targetTab
+            tabButtons[targetTab]?.isSelected = true
+        }
+        if (filterField.text.isNotEmpty()) {
+            filterField.text = ""
+        }
+        selectedFolderId = folderId
+        rebuildTree()
+        val root = treeModel.root as? DefaultMutableTreeNode ?: return
+        val pathIds = PcFindOriginalLogic.folderAncestorPath(currentState.folders, folderId)
+        var cur = root
+        for (id in pathIds) {
+            var matched: DefaultMutableTreeNode? = null
+            for (i in 0 until cur.childCount) {
+                val child = cur.getChildAt(i) as? DefaultMutableTreeNode ?: continue
+                val entry = child.userObject as? FolderTreeEntry
+                if (entry?.folder?.id == id) {
+                    matched = child
+                    break
+                }
+            }
+            if (matched != null) {
+                val tp = treePathFor(matched)
+                folderTree.expandPath(tp)
+                cur = matched
+            }
+        }
+        if (cur !== root) {
+            val tp = treePathFor(cur)
+            folderTree.selectionPath = tp
+            folderTree.scrollPathToVisible(tp)
+        }
+        refreshItemList()
+        updateButtons()
     }
 
     /** Mirror cycle 342: Android's InventoryUnpackStatusBanner as a Swing strip. */
@@ -1167,49 +1519,6 @@ class InventoryPanel(
                 ) ?: error("Region did not grant UpdateNotecardAgentInventory capability.")
                 PcNotecardService.saveNotecardText(client, capUrl, item.id, body)
                 SwingUtilities.invokeLater { reportStatus("Saved notecard \"${item.name}\".") }
-            },
-        )
-        dialog.isVisible = true
-    }
-
-    /** Create a new notecard in the selected folder and upload its text. */
-    private fun onNewNotecard() {
-        val client = http
-        if (client == null) {
-            reportStatus("No HTTP client is wired for notecard saving.")
-            return
-        }
-        val folderId = selectedFolderId ?: currentState.rootId
-        if (folderId == null) {
-            reportStatus("Pick a folder first.")
-            return
-        }
-        val dialog = PcNotecardEditorDialog(
-            owner = SwingUtilities.getWindowAncestor(this),
-            mode = PcNotecardEditMode.Create(folderId),
-            scope = panelScope,
-            loadText = null,
-            onSave = { title, body ->
-                val capUrl = PcNotecardService.resolveUpdateNotecardCap(
-                    client,
-                    session.capabilities.value,
-                    seedCapability,
-                ) ?: error("Region did not grant UpdateNotecardAgentInventory capability.")
-                val beforeIds = session.inventory.value.items[folderId].orEmpty().map { it.id }.toSet()
-                session.createInventoryItem(
-                    folderId = folderId,
-                    assetType = PcInventoryActionLogic.ASSET_NOTECARD,
-                    invType = PcInventoryActionLogic.ASSET_NOTECARD,
-                    name = title,
-                    description = "",
-                )
-                session.fetchInventoryFolder(folderId)
-                val created = session.inventory.value.items[folderId].orEmpty()
-                    .firstOrNull { it.id !in beforeIds && it.name == title }
-                    ?: error("Created notecard \"$title\" was not returned by folder refresh.")
-                recentIndex.markRecent(created.id)
-                PcNotecardService.saveNotecardText(client, capUrl, created.id, body)
-                SwingUtilities.invokeLater { reportStatus("Created and saved notecard \"$title\".") }
             },
         )
         dialog.isVisible = true
@@ -1363,6 +1672,10 @@ class InventoryPanel(
             reportStatus("Pick a parent folder first.")
             return
         }
+        if (PcLibraryLogic.isLibraryFolder(currentState, parentId)) {
+            reportStatus("Library folders are read-only.")
+            return
+        }
         val parentName = currentState.folders[parentId]?.name?.ifBlank { parentId.toString() } ?: "Inventory"
         val name = JOptionPane.showInputDialog(
             this,
@@ -1379,6 +1692,10 @@ class InventoryPanel(
     private fun onRename() {
         val item = itemList.selectedValue
         if (item != null) {
+            if (PcLibraryLogic.isLibraryItem(currentState, item)) {
+                reportStatus("Library items are read-only.")
+                return
+            }
             val newName = JOptionPane.showInputDialog(
                 this,
                 "Rename item \"${item.name}\" to:",
@@ -1394,6 +1711,10 @@ class InventoryPanel(
         val folder = folderId?.let { currentState.folders[it] }
         if (folder == null) {
             reportStatus("Pick a folder or item to rename.")
+            return
+        }
+        if (PcLibraryLogic.isLibraryFolder(currentState, folder.id)) {
+            reportStatus("Library folders are read-only.")
             return
         }
         val newName = JOptionPane.showInputDialog(
@@ -1432,6 +1753,10 @@ class InventoryPanel(
     private fun onMove() {
         val items = itemList.selectedValuesList
         if (items.isNotEmpty()) {
+            if (items.any { PcLibraryLogic.isLibraryItem(currentState, it) }) {
+                reportStatus("Library items are read-only — use Copy item instead.")
+                return
+            }
             val prompt = if (items.size == 1) "Move \"${items.first().name}\" into:" else "Move ${items.size} items into:"
             val dest = pickDestinationFolder("Move item", prompt) ?: return
             val movable = items.filter { it.parentId != dest.id }
@@ -1453,6 +1778,10 @@ class InventoryPanel(
         }
         if (folders.any { isProtectedSystemFolder(it, currentState.rootId) }) {
             reportStatus("Cannot move a protected system folder.")
+            return
+        }
+        if (folders.any { PcLibraryLogic.isLibraryFolder(currentState, it.id) }) {
+            reportStatus("Library folders are read-only.")
             return
         }
         val first = folders.first()
@@ -1496,6 +1825,10 @@ class InventoryPanel(
         val trashId = trashFolder?.id
         val items = itemList.selectedValuesList
         if (items.isNotEmpty()) {
+            if (items.any { PcLibraryLogic.isLibraryItem(currentState, it) }) {
+                reportStatus("Library items are read-only.")
+                return
+            }
             val allInTrash = items.all { isInsideTrash(currentState.folders, it.parentId, trashId) }
             if (allInTrash || trashId == null) {
                 val prompt = if (items.size == 1) {
@@ -1536,6 +1869,10 @@ class InventoryPanel(
         }
         if (folders.any { isProtectedSystemFolder(it, currentState.rootId) }) {
             reportStatus("Cannot delete a protected system folder.")
+            return
+        }
+        if (folders.any { PcLibraryLogic.isLibraryFolder(currentState, it.id) }) {
+            reportStatus("Library folders are read-only.")
             return
         }
         val allInTrash = folders.all { isInsideTrash(currentState.folders, it.parentId, trashId) }
@@ -1636,6 +1973,10 @@ class InventoryPanel(
         val trashFolder = findTrashFolder(currentState)
         if (trashFolder == null) {
             reportStatus("Trash folder not found.")
+            return
+        }
+        if (PcLibraryLogic.isLibraryFolder(currentState, trashFolder.id)) {
+            reportStatus("Library folders are read-only.")
             return
         }
         val go = JOptionPane.showConfirmDialog(

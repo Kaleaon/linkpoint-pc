@@ -38,7 +38,6 @@ import kotlinx.coroutines.launch
  * preservation, and single-item wear/detach without a live network.
  */
 
-const val ASSET_LINK = 24
 const val FOLDER_TYPE_MY_OUTFITS = 48
 
 const val WEARABLE_TYPE_SHAPE = 0
@@ -421,7 +420,7 @@ fun ViewerSession.detachWornEntry(entry: PcWornEntry): String {
  * saved `My Outfits` folders, wired to Wear (Replace), Add to Outfit,
  * Detach, and Fetch actions.
  */
-class PcOutfitsPanel(
+class PcSessionOutfitsPanel(
     private val session: ViewerSession,
     private val onStatus: (String) -> Unit = {},
 ) : JPanel(BorderLayout(6, 6)) {
