@@ -65,6 +65,7 @@ import app.linkpoint.core.i18n.LanguageResolver
 import javax.swing.*
 import javax.swing.text.SimpleAttributeSet
 import javax.swing.text.StyleConstants
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -3429,12 +3430,12 @@ class SessionWindow(
                     .sortedBy { it.name.lowercase() }
             },
             onLoadAnimationsFolder = {
-                appScope.launch {
+                sessionScope.launch {
                     runCatching {
                         val inv = session.inventory.value
                         val animFolder = inv.folders.values.firstOrNull { it.typeDefault == 20 }
                         if (animFolder != null && animFolder.id !in inv.loaded) session.fetchInventoryFolder(animFolder.id)
-                    }
+                    }.onFailure { e -> if (e is CancellationException) throw e }
                 }
             },
         ) { msg -> statusLabel.text = msg }
@@ -4232,7 +4233,12 @@ class SessionWindow(
             addRow(gamepadGateLabel)
             addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(gamepadApplyButton) })
             addRow(gamepadMappingPanelLocal)
-            addNote("XInput only: build app/src/main/native/xinput-bridge.c on Windows for the linkpoint-xinput.dll — until then no controller is found. Collision rumble has no trigger yet (no collision event in the session).")
+            val xinputAvailabilityText = if (XInputGamepadPoller.isNativeAvailable) {
+                PcStrings.desktop("XInput runtime active — plug in an XInput controller to use gamepad input. Collision rumble has no trigger yet (no collision event in the session).")
+            } else {
+                PcStrings.desktop("XInput runtime unavailable on this host — gamepad polling is disabled. Collision rumble has no trigger yet (no collision event in the session).")
+            }
+            addNote(xinputAvailabilityText)
         }
 
         // ---- Chat and Privacy: In-app alerts & notifications ----------------------------
@@ -4519,8 +4525,25 @@ class SessionWindow(
                 override val drawDistanceMeters: Int
                     get() = AppConfig.load().drawDistance
                 override fun setDrawDistanceMeters(meters: Int) {
-                    AppConfig.load().copy(drawDistance = LodUi.clampDrawDistance(meters)).save()
-                    view3d?.applyDrawDistanceMeters(meters.toFloat())
+                    val clamped = LodUi.clampDrawDistance(meters)
+                    AppConfig.load().copy(drawDistance = clamped).save()
+                    view3d?.applyDrawDistanceMeters(clamped.toFloat())
+                    SwingUtilities.invokeLater {
+                        drawDistanceSlider.value = clamped
+                        drawDistanceValueLabel.text = "$clamped m"
+                    }
+                }
+                override val renderVolumeLodFactor: Float
+                    get() = AppConfig.load().renderVolumeLodFactor
+                override fun setRenderVolumeLodFactor(factor: Float) {
+                    val clamped = LodUi.clampLodFactor(factor)
+                    val saved = AppConfig.load().copy(renderVolumeLodFactor = clamped)
+                    saved.save()
+                    view3d?.applyLodSettings(saved.toLodSettings())
+                    SwingUtilities.invokeLater {
+                        lodFactorSlider.value = kotlin.math.round(clamped * 100f).toInt().coerceIn(1, 400)
+                        lodFactorValueLabel.text = LodUi.formatLodFactor(clamped)
+                    }
                 }
                 override val maxAvatarComplexity: Int
                     get() = AppConfig.load().maxAvatarComplexity
@@ -7492,6 +7515,7 @@ class SessionWindow(
         )
         saved.save()
         view3d?.applyLodSettings(settings)
+        pcQuickPrefsPanel?.refresh()
         statusLabel.text = "LOD settings applied and saved for this account. The avatar LOD factor stays off — no avatar LOD resolver exists yet."
     }
 
@@ -7675,6 +7699,7 @@ class SessionWindow(
         view3d?.applyShadowDetail(saved.shadowDetail)
         view3d?.applyGlowOn(saved.glowOn)
         view3d?.applyRenderSettings(saved.toRenderSettings())
+        pcQuickPrefsPanel?.refresh()
         statusLabel.text = "$sourceLabel applied and saved for this account " +
             "(${saved.drawDistance} m draw · ${saved.maxDrawnObjects} objs · " +
             "${LodUi.formatLodFactor(saved.renderVolumeLodFactor)}x LOD · shadow ${saved.shadowDetail} · glow ${if (saved.glowOn) "on" else "off"})."
@@ -8089,7 +8114,7 @@ class SessionWindow(
         LanguagePreferenceStore.savePreference(session.languagePreference.value, prefs.gridKey, prefs.username)
         // Public-only flip (D-U63-C4): the core alone would not POST.
         if (languageApplyNeedsRepost(oldPreference, preference, systemLanguage())) {
-            appScope.launch { session.updateAgentLanguage() }
+            sessionScope.launch { session.updateAgentLanguage() }
         }
         languagePurgeLabel.isVisible = session.languagePreference.value.purgeCacheOnNextStartup
         val resolved = PcStrings.setLanguage(code, systemLanguage())
@@ -8270,7 +8295,7 @@ class SessionWindow(
     }
 
     private fun connectSession() {
-        appScope.launch {
+        sessionScope.launch {
             try {
                 session.connect(loginResult)
                 // U-56: connect() clears the first-run flag (D56.3) —
@@ -8306,6 +8331,8 @@ class SessionWindow(
                     transcriptConsentCheck.isSelected = session.chatHistoryStore.transcriptConsent
                 }
                 macroConsolePanel?.runAutomationFile()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 AppLog.error("session.connect failed", e)
                 val plain = plainConnectionError(e)
@@ -8357,7 +8384,7 @@ class SessionWindow(
             onTeleport = { link ->
                 val dest = link.destination
                 statusLabel.text = "Teleporting to ${dest.toDisplayLabel()}…"
-                appScope.launch {
+                sessionScope.launch {
                     runCatching {
                         session.teleport(dest.region, dest.x.toFloat(), dest.y.toFloat(), dest.z.toFloat())
                     }.onSuccess {
@@ -8365,6 +8392,7 @@ class SessionWindow(
                             statusLabel.text = "Teleporting to ${dest.toDisplayLabel()}."
                         }
                     }.onFailure { e ->
+                        if (e is CancellationException) throw e
                         SwingUtilities.invokeLater {
                             statusLabel.text = "Teleport failed: ${e.message ?: e.javaClass.simpleName}"
                         }
@@ -8416,8 +8444,14 @@ class SessionWindow(
                 // onMessageSent): the line is sent — hand keyboard focus
                 // back to the 3D viewport (see onChatMessageSent).
                 onChatMessageSent()
-                appScope.launch {
-                    val result = runCatching { session.runMacroCommand(dispatch.rawText, MacroSource.CHAT_LINE) }.getOrNull()
+                sessionScope.launch {
+                    val result = try {
+                        session.runMacroCommand(dispatch.rawText, MacroSource.CHAT_LINE)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        null
+                    }
                     SwingUtilities.invokeLater {
                         if (result == null) {
                             statusLabel.text = "Could not run macro: not connected"
@@ -8436,8 +8470,9 @@ class SessionWindow(
                 // else is sent as chat on channel 0 (D65.15).
                 sayField.text = ""
                 onChatMessageSent()
-                appScope.launch {
+                sessionScope.launch {
                     runCatching { session.sendChatLine(dispatch.text) }.onFailure { e ->
+                        if (e is CancellationException) throw e
                         SwingUtilities.invokeLater {
                             statusLabel.text = "Could not send: ${e.message ?: "not connected"}"
                         }
@@ -8449,10 +8484,11 @@ class SessionWindow(
                 // and route through the core's channel-and-range sendChat verb.
                 sayField.text = ""
                 onChatMessageSent()
-                appScope.launch {
+                sessionScope.launch {
                     runCatching {
                         session.sendChat(dispatch.text, dispatch.range.chatType, dispatch.channel)
                     }.onFailure { e ->
+                        if (e is CancellationException) throw e
                         SwingUtilities.invokeLater {
                             statusLabel.text = "Could not send: ${e.message ?: "not connected"}"
                         }

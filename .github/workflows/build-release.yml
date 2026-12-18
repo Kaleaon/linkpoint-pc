@@ -103,6 +103,11 @@ jobs:
           Expand-Archive kotlin.zip -DestinationPath . -Force
           "KOTLINC=$PWD\kotlinc\bin\kotlinc.bat" >> $env:GITHUB_ENV
 
+      - name: Set up x64 MSVC toolchain
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
       - name: Build the jar and run the full selftest (native Windows build)
         shell: pwsh
         run: |

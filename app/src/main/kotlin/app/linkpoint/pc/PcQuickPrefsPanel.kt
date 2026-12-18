@@ -10,9 +10,11 @@ import javax.swing.JCheckBox
 import javax.swing.JLabel
 import javax.swing.JPanel
 import javax.swing.JScrollPane
+import javax.swing.JSeparator
 import javax.swing.JSlider
 import javax.swing.JToggleButton
 import javax.swing.SwingUtilities
+import kotlin.math.roundToInt
 
 /**
  * The Quick-Prefs drawer panel (mirror cycle 344 — the Swing
@@ -48,6 +50,8 @@ interface PcQuickPrefsHost {
     fun resetCamera()
     val drawDistanceMeters: Int
     fun setDrawDistanceMeters(meters: Int)
+    val renderVolumeLodFactor: Float
+    fun setRenderVolumeLodFactor(factor: Float)
     val maxAvatarComplexity: Int
     fun setMaxAvatarComplexity(arc: Int)
     val glowOn: Boolean
@@ -163,20 +167,52 @@ class PcQuickPrefsPanel(
         }
     }
 
-    // Graphics & Performance (Android sliders + toggles).
+    // Graphics & Performance (desktop live sliders + toggles).
     private val drawValueLabel = JLabel()
     private val drawSlider = JSlider(
         QUICK_DRAW_DISTANCE_MIN_METERS.toInt(),
         QUICK_DRAW_DISTANCE_MAX_METERS.toInt(),
-        QUICK_DRAW_DISTANCE_MIN_METERS.toInt(),
+        LodUi.DRAW_DISTANCE_DEFAULT,
     ).apply {
+        name = "quick_prefs_draw_distance_slider"
         addChangeListener {
+            val meters = pcQuickDrawDistanceMeters(value.toFloat())
+            drawValueLabel.text = "$meters m"
             if (!refreshing && !valueIsAdjusting) {
-                val meters = pcQuickDrawDistanceMeters(value.toFloat())
                 host.setDrawDistanceMeters(meters)
-                drawValueLabel.text = "$meters m"
                 onStatus("Draw distance: $meters m.")
             }
+        }
+    }
+    private val lodFactorValueLabel = JLabel(LodUi.formatLodFactor(LodUi.LOD_FACTOR_DEFAULT))
+    private val lodFactorSlider = JSlider(
+        (LodUi.LOD_FACTOR_MIN * 100f).roundToInt().coerceAtLeast(1),
+        (LodUi.LOD_FACTOR_MAX * 100f).roundToInt(),
+        (LodUi.LOD_FACTOR_DEFAULT * 100f).roundToInt(),
+    ).apply {
+        name = "quick_prefs_lod_factor_slider"
+        addChangeListener {
+            val factor = LodUi.clampLodFactor(value / 100f)
+            lodFactorValueLabel.text = LodUi.formatLodFactor(factor)
+            if (!refreshing && !valueIsAdjusting) {
+                host.setRenderVolumeLodFactor(factor)
+                onStatus("Mesh LOD factor: ${LodUi.formatLodFactor(factor)}.")
+            }
+        }
+    }
+    private val lodResetButton = JButton("Reset 1.00").apply {
+        name = "quick_prefs_lod_reset_button"
+        addActionListener {
+            val defaultFactor = LodUi.LOD_FACTOR_DEFAULT
+            refreshing = true
+            try {
+                lodFactorSlider.value = (defaultFactor * 100f).roundToInt().coerceIn(1, 400)
+                lodFactorValueLabel.text = LodUi.formatLodFactor(defaultFactor)
+            } finally {
+                refreshing = false
+            }
+            host.setRenderVolumeLodFactor(defaultFactor)
+            onStatus("Mesh LOD factor reset to ${LodUi.formatLodFactor(defaultFactor)}.")
         }
     }
     private val complexityValueLabel = JLabel()
@@ -185,11 +221,12 @@ class PcQuickPrefsPanel(
         QUICK_MAX_COMPLEXITY_MAX,
         QUICK_MAX_COMPLEXITY_DEFAULT,
     ).apply {
+        name = "quick_prefs_complexity_slider"
         addChangeListener {
+            val snapped = pcSnapMaxComplexity(value.toFloat())
+            complexityValueLabel.text = pcFormatMaxComplexity(snapped)
             if (!refreshing && !valueIsAdjusting) {
-                val snapped = pcSnapMaxComplexity(value.toFloat())
                 host.setMaxAvatarComplexity(snapped)
-                complexityValueLabel.text = pcFormatMaxComplexity(snapped)
                 onStatus("Max avatar complexity: ${pcFormatMaxComplexity(snapped)}.")
             }
         }
@@ -209,28 +246,34 @@ class PcQuickPrefsPanel(
 
     init {
         val body = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
+        // Live desktop controls first for instant access (Graphics, Camera, Presence, Movement).
+        body.add(section("Graphics & Performance"))
+        body.add(sliderRow("Draw Distance", drawSlider, drawValueLabel))
+        body.add(lodFactorRow())
+        body.add(checkRow(glowBox, null))
+        body.add(checkRow(batteryBox, null))
+        body.add(section("Camera Presets"))
+        body.add(cameraRow())
+        body.add(checkRow(disableCameraConstraintsBox, null))
         body.add(section("Presence"))
         body.add(chipRow(presenceButtons.values.toList(), "presence"))
         body.add(section("Movement & Controls"))
         body.add(chipRow(movementButtons.values.toList(), "movement"))
         axisButtons.values.forEach { axisRow.add(it) }
         body.add(axisRow)
+
+        // Engine-blocked rows and stored-only preferences grouped in a secondary section below.
+        body.add(JSeparator())
+        body.add(section("Unavailable & Stored-Only Controls"))
+        body.add(sliderRow("Max Avatar Complexity", complexitySlider, complexityValueLabel))
+        body.add(noteLabel("Complexity cap is stored; no live avatar-complexity resolver exists in the bridge renderer yet — it feeds preset matching now."))
         body.add(checkRow(alwaysRunBox, PcQuickPrefsAvailability.ALWAYS_RUN_BLOCKED_REASON))
         body.add(checkRow(flyBox, PcQuickPrefsAvailability.FLY_BLOCKED_REASON))
-        body.add(section("Hover Height"))
         body.add(hoverRow())
-        body.add(section("Camera Presets"))
-        body.add(cameraRow())
-        body.add(checkRow(disableCameraConstraintsBox, null))
+        body.add(mouselookRow())
         body.add(section("Sky & Lighting"))
         body.add(chipRow(skyButtons.values.toList(), "sky"))
         body.add(noteLabel(PcQuickPrefsAvailability.SKY_BLOCKED_REASON))
-        body.add(section("Graphics & Performance"))
-        body.add(sliderRow("Draw Distance", drawSlider, drawValueLabel))
-        body.add(sliderRow("Max Avatar Complexity", complexitySlider, complexityValueLabel))
-        body.add(noteLabel("Complexity cap is stored; no live avatar-complexity resolver exists in the bridge renderer yet — it feeds preset matching now."))
-        body.add(checkRow(glowBox, null))
-        body.add(checkRow(batteryBox, null))
         add(JScrollPane(body), BorderLayout.CENTER)
         refresh()
     }
@@ -284,8 +327,25 @@ class PcQuickPrefsPanel(
 
     private fun cameraRow(): JPanel =
         JPanel(FlowLayout(FlowLayout.LEFT)).apply {
-            cameraButtons.values.forEach { add(it) }
+            cameraButtons
+                .filterKeys { it != PcQuickCameraPreset.MOUSELOOK }
+                .values
+                .forEach { add(it) }
             add(cameraResetButton)
+        }
+
+    private fun mouselookRow(): JPanel =
+        JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            cameraButtons[PcQuickCameraPreset.MOUSELOOK]?.let { add(it) }
+            add(secondaryNoteLabel(PcQuickPrefsAvailability.MOUSELOOK_BLOCKED_REASON))
+        }
+
+    private fun lodFactorRow(): JPanel =
+        JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel("Mesh LOD (0.01–4.00)"))
+            add(lodFactorSlider)
+            add(lodFactorValueLabel)
+            add(lodResetButton)
         }
 
     private fun sliderRow(label: String, slider: JSlider, valueLabel: JLabel): JPanel =
@@ -314,11 +374,12 @@ class PcQuickPrefsPanel(
             axisButtons[host.joystickMode]?.isSelected = true
             cameraButtons[activeCameraPreset]?.isSelected = true
             disableCameraConstraintsBox.isSelected = host.disableCameraConstraints
-            drawSlider.value = host.drawDistanceMeters.coerceIn(
-                QUICK_DRAW_DISTANCE_MIN_METERS.toInt(),
-                QUICK_DRAW_DISTANCE_MAX_METERS.toInt(),
-            )
-            drawValueLabel.text = "${host.drawDistanceMeters} m"
+            val clampedDraw = LodUi.clampDrawDistance(host.drawDistanceMeters)
+            drawSlider.value = clampedDraw
+            drawValueLabel.text = "$clampedDraw m"
+            val clampedLod = LodUi.clampLodFactor(host.renderVolumeLodFactor)
+            lodFactorSlider.value = (clampedLod * 100f).roundToInt().coerceIn(1, 400)
+            lodFactorValueLabel.text = LodUi.formatLodFactor(clampedLod)
             complexitySlider.value = host.maxAvatarComplexity.coerceIn(
                 QUICK_MAX_COMPLEXITY_MIN,
                 QUICK_MAX_COMPLEXITY_MAX,

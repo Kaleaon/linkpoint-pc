@@ -34,6 +34,7 @@ import javax.swing.JToggleButton
 import javax.swing.SwingUtilities
 import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -155,6 +156,7 @@ class View3DPanel(
     // MeshLodFetcher.kt; it deletes when the base lands its own).
     private val meshFetcher = MeshLodFetcher(http, scope, { session.capabilities.value["GetMesh2"] ?: session.capabilities.value["GetMesh"] })
     private val sculptFetcher = SculptFetcher(http, scope, { session.capabilities.value["GetTexture"] })
+    private val sculptGeometryWorker = SculptGeometryWorker(sculptFetcher, scope)
 
     val camera = OrbitCamera()
 
@@ -516,8 +518,8 @@ class View3DPanel(
         textureUploaded = { textureFetcher.release(it) },
         meshRequest = { id, lod -> meshFetcher.request(id, lod) },
         meshPeek = { id, lod -> meshFetcher.peek(id, lod) },
-        sculptRequest = { sculptFetcher.request(it) },
-        sculptPeek = { sculptFetcher.peek(it) },
+        sculptRequest = { id, type -> sculptGeometryWorker.request(id, type) },
+        sculptPeek = { id, type -> sculptGeometryWorker.peek(id, type) },
         onError = { noteRenderError(it) },
         mediaPlayback = mediaPlayback,
         // Killer Frost water prims (mirror cycle 85): the tracker offers
@@ -529,6 +531,9 @@ class View3DPanel(
         // simply stays plan-less and renders normally.
         waterPrimFetch = { id -> scope.launch { runCatching { session.requestObjectProperties(listOf(id)) } } },
         onWarning = { noteRenderWarning(it) },
+        meshUploaded = { id, lod -> meshFetcher.release(id, lod) },
+        sculptUploaded = { id, type -> sculptGeometryWorker.release(id, type) },
+        geometryBudgetBytes = AppConfig.load().geometryBudgetBytes(),
     )
 
     /**
@@ -1466,15 +1471,15 @@ class View3DPanel(
 
     /**
      * Apply a Quick-Prefs draw-distance change to the live renderer
-     * (mirror cycle 344 — Android's drawer slider, 64–256 m): the
-     * value lands in the renderer's field and takes effect on the
+     * (16–512 m, aligned with [LodUi.clampDrawDistance] and [AppConfig]):
+     * the value lands in the renderer's field and takes effect on the
      * next frame, exactly like [applyLodSettings] but for the one
      * value (the Settings LOD row still owns the full triple).
      * Safe before the first frame: the field applies whenever the
      * next frame runs.
      */
     fun applyDrawDistanceMeters(meters: Float) {
-        renderer.drawDistance = pcQuickDrawDistanceMeters(meters)
+        renderer.drawDistance = LodUi.clampDrawDistance(meters.roundToInt())
     }
 
     /**
@@ -1859,6 +1864,11 @@ class View3DPanel(
                 runCatching { thread.join(1_000) }
             }
         }
+        // Release session mesh and sculpt CPU caches after the render loop
+        // exits (leaving AWT canvas disposal solely to removeNotify below).
+        meshFetcher.clear()
+        sculptGeometryWorker.clear()
+        sculptFetcher.clear()
         // Deliberately NO canvas dispose here (6.0.3). 6.0.1 funnelled
         // an explicit disposeCanvas() through the OnceOnly guard, which
         // fixed 6.0.0's double-dispose Java NPE — but on Joe's PC the
