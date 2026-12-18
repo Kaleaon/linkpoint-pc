@@ -52,6 +52,8 @@ data class PcGroupConversation(
     val isActive: Boolean,
     /** Pushed full notices waiting in this group (the trunk's notice-count chip). */
     val noticeCount: Int,
+    /** Unread non-snoozed messages waiting in this group. */
+    val unreadCount: Int = 0,
 )
 
 /**
@@ -66,6 +68,7 @@ fun mergeGroupConversations(
     openGroups: Set<Uuid>,
     notices: Map<Uuid, GroupNotice>,
     invites: List<GroupChatInvite>,
+    unreadCounts: Map<Uuid, Int> = emptyMap(),
 ): List<PcGroupConversation> {
     val byId = LinkedHashMap<Uuid, GroupInfo>(groups.size + openGroups.size + invites.size)
     for (group in groups) {
@@ -121,6 +124,7 @@ fun mergeGroupConversations(
             lastTimestampMs = last?.timestampMs ?: 0L,
             isActive = active,
             noticeCount = noticeCounts[g.id] ?: 0,
+            unreadCount = (unreadCounts[g.id] ?: 0).coerceAtLeast(0),
         )
     }
 }
@@ -152,8 +156,8 @@ fun groupInviteLine(invite: GroupChatInvite): String {
 
 /**
  * Render one row in the Groups tab list, showing the active-group badge
- * (`[Active]`), open chat session badge (`[Live]`), notice count, snooze tag,
- * and preview or notice preference. Pure; covered by --selftest.
+ * (`[Active]`), open chat session badge (`[Live]`), unread count, notice count,
+ * snooze tag, and preview or notice preference. Pure; covered by --selftest.
  */
 fun formatGroupListRow(
     info: GroupInfo,
@@ -167,8 +171,9 @@ fun formatGroupListRow(
         "$activeTag${info.name}$snoozedTag — group notices ${if (info.acceptNotices) "on" else "off"}"
     } else {
         val live = if (row.isActive) "[Live] " else ""
+        val unread = if (row.unreadCount > 0) " (${row.unreadCount} new)" else ""
         val notices = if (row.noticeCount > 0) " (${row.noticeCount} notices)" else ""
-        "$activeTag$live${row.name}$notices$snoozedTag — ${row.preview}"
+        "$activeTag$live${row.name}$unread$notices$snoozedTag — ${row.preview}"
     }
 }
 

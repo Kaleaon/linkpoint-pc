@@ -2210,12 +2210,40 @@ class SessionWindow(
     // 3D view tab (Milestone 3): created in show(), stopped on logout/close.
     private var view3d: View3DPanel? = null
 
-    // Sound (Milestone 4 Phase A): the core's SoundScene over the app's OpenAL Soft backend.
+    // Sound (Milestone 4 Phase A): OpenAL Soft backend + pure-JVM parcel music & 7-channel audio mixer.
     private var soundScene: SoundScene? = null
     private var soundBackend: OpenAlSoundBackend? = null
-    private val soundEnabledBox = JCheckBox(PcStrings.desktop("Sound"))
-    private val soundVolumeSlider = JSlider(0, 100, 80)
+    private var parcelMusicPlayer: ParcelMusicPlayer? = null
+    private var parcelPanelComp: PcParcelPanel? = null
+    @Volatile private var audioMixerState: AudioMixerState = AudioMixerState()
+    private var audioMixerPopover: AudioMixerPopover? = null
+    private var syncingAudioControls = false
+    private val masterMuteButton = JButton(PcStrings.desktop("Audio On"))
+    private val musicToggleButton = JButton(PcStrings.desktop("Play Music"))
+    private val mediaToggleButton = JButton(PcStrings.desktop("Media On"))
+    private val mixerPopoverButton = JButton(PcStrings.desktop("Mixer ▾"))
+    private val musicTitleLabel = SwingSafeText.plainLabel("")
     private val soundStatusLabel = PcAccessibleControls.accessibleStatusLabel(" ")
+
+    // In-app alert engine: unread badges, clickable toast overlay, synthesized PCM chimes,
+    // taskbar attention flash, and per-category Settings toggles.
+    private val alertCoordinator = PcAlertCoordinator()
+    @Volatile
+    private var alertPrefs: PcAlertPrefs = PcAlertPrefs.fromConfig(AppConfig.load())
+    private val alertChimePlayer = PcAlertChimePlayer(
+        pcmSink = { clip, gain, _ -> soundBackend?.playOneShotPcm(clip, gain) == true },
+        soundEnabled = { !audioMixerState.isEffectivelyMuted(AudioChannel.UI) },
+        soundVolume = { (audioMixerState.effectiveGain(AudioChannel.UI) * 100f).toInt().coerceIn(0, 100) },
+        outputDevice = { AppConfig.load().outputDevice.takeIf { it.isNotBlank() } },
+    )
+    private var alertToastOverlay: PcAlertToastOverlay? = null
+    private val alertImBox = JCheckBox(PcStrings.desktop("Instant message (1:1 IM) alerts"))
+    private val alertGroupBox = JCheckBox(PcStrings.desktop("Group chat alerts (honors per-group snooze)"))
+    private val alertOfferBox = JCheckBox(PcStrings.desktop("Offer & invitation alerts (teleport, inventory, friendship, group)"))
+    private val alertFriendOnlineBox = JCheckBox(PcStrings.desktop("Friend online / offline alerts"))
+    private val alertToastsBox = JCheckBox(PcStrings.desktop("Show in-app toast popups"))
+    private val alertSoundsBox = JCheckBox(PcStrings.desktop("Play UI alert chimes (uses master sound & volume)"))
+    private val alertTaskbarFlashBox = JCheckBox(PcStrings.desktop("Flash taskbar button when window is unfocused"))
 
     // Animesh settings (U-58): the official viewer's AnimatedObjects*
     // settings, persisted per account in AppConfig and applied to the
@@ -2696,6 +2724,7 @@ class SessionWindow(
             // U-54: same prioritized history sync as openConversation.
             runCatching { session.requestChatHistory(s.partnerId) }
             renderImTranscript()
+            refreshAlertBadges()
         }
         imTranscript.isEditable = false
         imTranscript.accessibleContext.accessibleName = "Instant message transcript"
@@ -3014,6 +3043,11 @@ class SessionWindow(
         groupsList.addListSelectionListener { e ->
             if (e.valueIsAdjusting) return@addListSelectionListener
             selectedGroup = groupsList.selectedValue?.id
+            if (alertCoordinator.clearGroupUnread(selectedGroup)) {
+                rebuildGroupRows()
+            } else {
+                refreshAlertBadges()
+            }
             renderGroupTranscript()
             renderNotices()
             renderGroupInfo()
@@ -4165,6 +4199,42 @@ class SessionWindow(
             addNote("XInput only: build app/src/main/native/xinput-bridge.c on Windows for the linkpoint-xinput.dll — until then no controller is found. Collision rumble has no trigger yet (no collision event in the session).")
         }
 
+        // ---- Chat and Privacy: In-app alerts & notifications ----------------------------
+        val alertCfg = AppConfig.load()
+        alertPrefs = PcAlertPrefs.fromConfig(alertCfg)
+        alertImBox.isSelected = alertCfg.alertImEnabled
+        alertGroupBox.isSelected = alertCfg.alertGroupEnabled
+        alertOfferBox.isSelected = alertCfg.alertOfferEnabled
+        alertFriendOnlineBox.isSelected = alertCfg.alertFriendOnlineEnabled
+        alertToastsBox.isSelected = alertCfg.alertToastsEnabled
+        alertSoundsBox.isSelected = alertCfg.alertSoundsEnabled
+        alertTaskbarFlashBox.isSelected = alertCfg.alertTaskbarFlashEnabled
+        val alertToggleBoxes = listOf(
+            alertImBox,
+            alertGroupBox,
+            alertOfferBox,
+            alertFriendOnlineBox,
+            alertToastsBox,
+            alertSoundsBox,
+            alertTaskbarFlashBox,
+        )
+        alertToggleBoxes.forEach { box -> box.addActionListener { saveAlertPrefsFromUi() } }
+        preferenceSections += buildPreferenceSection(
+            id = "alerts",
+            category = PcPreferenceCategory.CHAT_PRIVACY,
+            title = PcStrings.desktop("Alerts & notifications"),
+            keywords = listOf("alerts", "notifications", "im", "group", "offer", "friend", "toast", "sound", "chime", "taskbar", "flash", "badge", "busy"),
+        ) {
+            addRow(alertImBox)
+            addRow(alertGroupBox)
+            addRow(alertOfferBox)
+            addRow(alertFriendOnlineBox)
+            addRow(alertToastsBox)
+            addRow(alertSoundsBox)
+            addRow(alertTaskbarFlashBox)
+            addNote(PcStrings.desktop("Changes apply immediately and are saved automatically. Presence set to Busy suppresses toasts, chimes, and taskbar flashes while keeping unread badges accurate."))
+        }
+
         // ---- Chat and Privacy: Message rules + chat commands (U-65, mirror cycle 30) ----
         val u65Account = AppConfig.load()
         omnifilterBox.isSelected = OmnifilterStore.loadSettings(u65Account.gridKey, u65Account.username).enabled
@@ -4513,22 +4583,37 @@ class SessionWindow(
         cameraPanelRef = cameraPanel
         view3d?.onCameraModeChanged = { cameraPanel.refreshCameraMode() }
 
-        // ---- Sound (M4 Phase A): the core's SoundScene over the app's backend ---------
+        // ---- Sound (M4 Phase A) + 7-channel audio mixer + parcel music player --------
         val prefs = AppConfig.load()
+        audioMixerState = prefs.toAudioMixerState()
         val soundFetcher = SoundFetcher(http, appScope, { session.capabilities.value["ViewerAsset"] })
         val backend = OpenAlSoundBackend(
             soundFetcher,
             initialOutputDevice = prefs.outputDevice.takeIf { it.isNotBlank() },
+            categoryGain = { cat ->
+                when (cat) {
+                    SoundCategory.SOUNDS -> audioMixerState.categoryRelativeGain(AudioChannel.SOUNDS)
+                    SoundCategory.AMBIENT -> audioMixerState.categoryRelativeGain(AudioChannel.AMBIENT)
+                    SoundCategory.UI -> audioMixerState.effectiveGain(AudioChannel.UI)
+                }
+            },
         )
         val scene = SoundScene(backend, soundFetcher)
         backend.onFinished = { ch -> scene.onChannelFinished(ch) }
-        scene.masterVolume = prefs.soundVolume / 100f
-        scene.enabled = prefs.soundEnabled
+        val musicPlayer = ParcelMusicPlayer(
+            outputDevice = { AppConfig.load().outputDevice.takeIf { it.isNotBlank() } },
+        )
+        musicPlayer.onStateChanged = { snap ->
+            SwingUtilities.invokeLater { updateMusicUi(snap) }
+        }
         soundBackend = backend
         soundScene = scene
-        soundEnabledBox.isSelected = prefs.soundEnabled
-        soundVolumeSlider.value = prefs.soundVolume
-        soundStatusLabel.text = soundStatusText()
+        parcelMusicPlayer = musicPlayer
+        audioMixerPopover = AudioMixerPopover(audioMixerState) { next, commitPersist ->
+            applyAudioMixerState(next, commitPersist)
+        }
+        applyAudioMixerState(audioMixerState, commitPersist = false)
+        updateMusicUi(musicPlayer.currentSnapshot)
 
         // ---- Voice tab (M4 Phase B, engine wired in M5, deferred in M5.1) ---------------
         // The panel is built WITHOUT an engine. The engine — the app's half
@@ -4549,6 +4634,7 @@ class SessionWindow(
             AppConfig.load().copy(inputDevice = input ?: "", outputDevice = output ?: "").save()
             soundBackend?.setOutputDevice(output?.takeIf { it.isNotBlank() })
             voiceEngine?.applyDeviceChoices()
+            parcelMusicPlayer?.onOutputDeviceChanged()
         }
         voicePanel = voice
 
@@ -4604,9 +4690,20 @@ class SessionWindow(
             host.add(rows, java.awt.BorderLayout.CENTER)
         }
         val objectsPanel = PcInfoPanel { objectsPanelLines(session.scene.snapshot()) }
-        val parcelPanel = PcInfoPanel {
-            parcelPanelLines(session.parcel.value, session.region.value?.name ?: "")
-        }
+        val parcelPanel = PcParcelPanel(
+            parcelProvider = { session.parcel.value },
+            regionProvider = { session.region.value?.name ?: "" },
+            musicSnapshotProvider = { parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot() },
+            onPlayMusic = { url ->
+                if (audioMixerState.musicMuted) {
+                    applyAudioMixerState(audioMixerState.withMuted(AudioChannel.MUSIC, false), commitPersist = true)
+                }
+                parcelMusicPlayer?.play(url)
+            },
+            onStopMusic = { parcelMusicPlayer?.stop() },
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+        parcelPanelComp = parcelPanel
         val outfitsPanel = PcInfoPanel {
             val inv = session.inventory.value
             val names = inv.items.values.flatten().associate { it.id to it.name }
@@ -4896,17 +4993,16 @@ class SessionWindow(
                 updateStatusLiveRegion.announce(statusText, assertive = false)
             }
         }
-        val soundStrip = JPanel(FlowLayout(FlowLayout.LEFT))
-        soundStrip.add(soundEnabledBox)
-        soundStrip.add(JLabel(PcStrings.desktop("Volume")))
-        soundVolumeSlider.preferredSize = Dimension(140, 24)
-        soundStrip.add(soundVolumeSlider)
-        // Mirror cycle 90 (PR #12 ThemedLabeledSlider): the volume
-        // slider announces its label + domain-formatted value.
-        PcAccessibleControls.updateSliderAnnouncement(
-            soundVolumeSlider, "Master volume", soundVolumeSlider.value / 100f,
-            PcSliderValueUnit.PERCENT,
-        )
+        val soundStrip = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
+        masterMuteButton.toolTipText = PcStrings.desktop("Mute or unmute all viewer audio (Master)")
+        musicToggleButton.toolTipText = PcStrings.desktop("Play or pause parcel music stream")
+        mediaToggleButton.toolTipText = PcStrings.desktop("Mute or unmute parcel media audio")
+        mixerPopoverButton.toolTipText = PcStrings.desktop("Open 7-channel audio mixer (Master, Music, Media, Voice, Sounds, Ambient, UI)")
+        soundStrip.add(masterMuteButton)
+        soundStrip.add(musicToggleButton)
+        soundStrip.add(mediaToggleButton)
+        soundStrip.add(mixerPopoverButton)
+        soundStrip.add(musicTitleLabel)
         soundStrip.add(soundStatusLabel)
         val north = JPanel(BorderLayout())
         north.add(header, BorderLayout.NORTH)
@@ -4927,6 +5023,24 @@ class SessionWindow(
         // O2: the docked root replaces the tab strip as CENTER when the
         // flag is on; `tabs` stays populated-but-unshown.
         frame.add(dockedWindow?.dockedRoot ?: tabs, BorderLayout.CENTER)
+        // Lightweight toast overlay in POPUP_LAYER of dockedRoot or frame.layeredPane;
+        // never re-parents or resizes the heavyweight 3D canvas.
+        val toastOverlay = PcAlertToastOverlay(onToastClick = { event -> handleAlertToastClick(event) })
+        alertToastOverlay = toastOverlay
+        val liveDocked = dockedWindow
+        if (liveDocked != null) {
+            liveDocked.setToastOverlay(toastOverlay)
+        } else {
+            val lp = frame.layeredPane
+            toastOverlay.setBounds(0, 0, lp.width.coerceAtLeast(1), lp.height.coerceAtLeast(1))
+            lp.add(toastOverlay, javax.swing.JLayeredPane.POPUP_LAYER)
+            lp.addComponentListener(object : java.awt.event.ComponentAdapter() {
+                override fun componentResized(e: java.awt.event.ComponentEvent?) {
+                    toastOverlay.setBounds(0, 0, lp.width, lp.height)
+                    toastOverlay.revalidate()
+                }
+            })
+        }
         val southBar = JPanel(BorderLayout())
         southBar.add(statusLabel, BorderLayout.CENTER)
         val southUpdateBar = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 0))
@@ -5027,6 +5141,10 @@ class SessionWindow(
             }
             if (engine != null) {
                 voiceEngine = engine
+                engine.setPlayoutVolume(
+                    audioMixerState.effectiveGain(AudioChannel.VOICE),
+                    audioMixerState.isEffectivelyMuted(AudioChannel.VOICE),
+                )
                 voicePanel?.setEngine(engine)
                 AppLog.info("voice engine installed")
             } else {
@@ -5401,6 +5519,7 @@ class SessionWindow(
                 GroupSnooze.save(groupSnoozes, gridKey, loginResult.fullName)
                 statusLabel.text = "Group snooze off — notifications for this group are live again."
                 groupsList.repaint()
+                refreshAlertBadges()
             } else {
                 val choice = JOptionPane.showInputDialog(
                     frame, "Snooze this group's notifications for:", "Snooze group",
@@ -5415,8 +5534,13 @@ class SessionWindow(
                     }
                     groupSnoozes = GroupSnooze.snooze(groupSnoozes, g, duration, System.currentTimeMillis())
                     GroupSnooze.save(groupSnoozes, gridKey, loginResult.fullName)
+                    if (alertCoordinator.clearGroupUnread(g)) {
+                        rebuildGroupRows()
+                    } else {
+                        groupsList.repaint()
+                        refreshAlertBadges()
+                    }
                     statusLabel.text = "Group snoozed ($choice) — its chat still shows here, it just won't raise notifications."
-                    groupsList.repaint()
                 }
             }
         }
@@ -5580,24 +5704,41 @@ class SessionWindow(
                 runCatching { session.sendTyping(partner, false) }
             }
         }
-        soundEnabledBox.addActionListener {
-            val on = soundEnabledBox.isSelected
-            soundScene?.enabled = on
-            if (!on) soundScene?.stopAll()
-            AppConfig.load().copy(soundEnabled = on).save()
-            soundStatusLabel.text = soundStatusText()
+        masterMuteButton.addActionListener {
+            if (syncingAudioControls) return@addActionListener
+            applyAudioMixerState(audioMixerState.withMuted(AudioChannel.MASTER, !audioMixerState.masterMuted), commitPersist = true)
         }
-        soundVolumeSlider.addChangeListener {
-            soundScene?.masterVolume = soundVolumeSlider.value / 100f
-            // Mirror cycle 90 (PR #12): the announced value tracks the
-            // slider while dragging, not only on release.
-            PcAccessibleControls.updateSliderAnnouncement(
-                soundVolumeSlider, "Master volume", soundVolumeSlider.value / 100f,
-                PcSliderValueUnit.PERCENT,
-            )
-            if (!soundVolumeSlider.valueIsAdjusting) {
-                AppConfig.load().copy(soundVolume = soundVolumeSlider.value).save()
+        musicToggleButton.addActionListener {
+            if (syncingAudioControls) return@addActionListener
+            val snap = parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot()
+            val active = snap.state == ParcelMusicState.PLAYING ||
+                snap.state == ParcelMusicState.CONNECTING ||
+                snap.state == ParcelMusicState.BUFFERING ||
+                snap.state == ParcelMusicState.RECONNECTING
+            if (!active) {
+                if (audioMixerState.musicMuted) {
+                    applyAudioMixerState(audioMixerState.withMuted(AudioChannel.MUSIC, false), commitPersist = true)
+                }
+                val url = session.parcel.value?.musicUrl?.trim().orEmpty()
+                if (url.isNotEmpty()) {
+                    parcelMusicPlayer?.play(url)
+                } else {
+                    parcelMusicPlayer?.play()
+                }
+            } else {
+                parcelMusicPlayer?.pause()
             }
+            updateMusicUi(parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot())
+        }
+        mediaToggleButton.addActionListener {
+            if (syncingAudioControls) return@addActionListener
+            applyAudioMixerState(audioMixerState.withMuted(AudioChannel.MEDIA, !audioMixerState.mediaMuted), commitPersist = true)
+        }
+        mixerPopoverButton.addActionListener {
+            val pop = audioMixerPopover ?: return@addActionListener
+            pop.syncFromState(audioMixerState)
+            PcTheme.applyTo(pop)
+            pop.show(mixerPopoverButton, 0, mixerPopoverButton.height)
         }
         logoutButton.addActionListener { logoutToLogin() }
     }
@@ -5673,22 +5814,19 @@ class SessionWindow(
             }
             if (!confirmed) return
         }
-        teardownSession()
-        appScope.launch {
-            runCatching { session.logout() }
-            AppConfig.flush()
-            SwingUtilities.invokeLater { kotlin.system.exitProcess(0) }
-        }
+        teardownSession { kotlin.system.exitProcess(0) }
     }
 
     /**
      * Shared session teardown called by both [logoutToLogin] and
-     * `windowClosing`. Saves durable chat history archives before host
+     * [requestCloseWindow]. Saves durable chat history archives before host
      * teardown and `session.logout()`, cancels [sessionScope] (leaving
      * process-global [appScope] active), closes background host executors,
-     * detaches the update status listener, and disposes detached IM frames.
+     * detaches the update status listener, disposes detached IM frames, and
+     * launches `session.logout()` and `AppConfig.flush()` on [appScope]
+     * before invoking [onLoggedOut] on the EDT.
      */
-    private fun teardownSession() {
+    private fun teardownSession(onLoggedOut: () -> Unit) {
         disconnectDialogGate.markUserInitiatedLogout()
         minimapTimer?.stop()
         gameControlBridge?.stop()
@@ -5711,6 +5849,10 @@ class SessionWindow(
         groupAnnouncerGroup = null
         tornOffAnnouncers.values.forEach { it.stop() }
         tornOffAnnouncers.clear()
+        alertToastOverlay?.dispose()
+        alertToastOverlay = null
+        alertChimePlayer.close()
+        alertCoordinator.reset()
         stopAudio()
         // U-67 (T17): the session flag is cleared with the session.
         // The store key persists — the next login re-pushes it.
@@ -5743,6 +5885,11 @@ class SessionWindow(
         } else {
             SwingUtilities.invokeLater(disposeDetached)
         }
+        appScope.launch {
+            runCatching { session.logout() }
+            AppConfig.flush()
+            SwingUtilities.invokeLater { onLoggedOut() }
+        }
     }
 
     /**
@@ -5762,13 +5909,9 @@ class SessionWindow(
         sayButton.isEnabled = false
         chatRangeCombo.isEnabled = false
         statusLabel.text = "Logging out…"
-        teardownSession()
-        appScope.launch {
-            runCatching { session.logout() }
-            SwingUtilities.invokeLater {
-                frame.dispose()
-                LoginWindow(preselectProfile = preselect, autoLogin = autoLogin).show()
-            }
+        teardownSession {
+            frame.dispose()
+            LoginWindow(preselectProfile = preselect, autoLogin = autoLogin).show()
         }
     }
 
@@ -5783,11 +5926,77 @@ class SessionWindow(
         logoutToLogin(profile, autoLogin = canAutoLogin)
     }
 
+    private fun applyAudioMixerState(next: AudioMixerState, commitPersist: Boolean) {
+        val clamped = next.clamped()
+        audioMixerState = clamped
+        val masterGain = clamped.effectiveGain(AudioChannel.MASTER)
+        val masterOn = !clamped.masterMuted
+        soundScene?.masterVolume = masterGain
+        soundScene?.enabled = masterOn
+        if (!masterOn) soundScene?.stopAll()
+        soundBackend?.refreshCategoryGains()
+
+        parcelMusicPlayer?.setGain(clamped.effectiveGain(AudioChannel.MUSIC))
+        parcelMusicPlayer?.setEnabled(masterOn && !clamped.musicMuted)
+
+        voiceEngine?.setPlayoutVolume(
+            clamped.effectiveGain(AudioChannel.VOICE),
+            clamped.isEffectivelyMuted(AudioChannel.VOICE),
+        )
+
+        syncingAudioControls = true
+        try {
+            masterMuteButton.text = if (clamped.masterMuted) "Muted" else "Audio On"
+            mediaToggleButton.text = if (clamped.mediaMuted) "Media Off" else "Media On"
+            audioMixerPopover?.syncFromState(clamped)
+        } finally {
+            syncingAudioControls = false
+        }
+        soundStatusLabel.text = soundStatusText()
+        if (commitPersist) {
+            AppConfig.load().withAudioMixerState(clamped).save()
+        }
+    }
+
+    private fun updateMusicUi(snap: ParcelMusicSnapshot) {
+        val active = snap.state == ParcelMusicState.PLAYING ||
+            snap.state == ParcelMusicState.CONNECTING ||
+            snap.state == ParcelMusicState.BUFFERING ||
+            snap.state == ParcelMusicState.RECONNECTING
+        val hasUrl = snap.url.isNotBlank() || StreamUrlValidator.isValid(session.parcel.value?.musicUrl)
+        syncingAudioControls = true
+        try {
+            musicToggleButton.isEnabled = active || hasUrl
+            musicToggleButton.text = when (snap.state) {
+                ParcelMusicState.PLAYING -> "Pause Music"
+                ParcelMusicState.CONNECTING, ParcelMusicState.BUFFERING, ParcelMusicState.RECONNECTING -> "Stop Music"
+                else -> "Play Music"
+            }
+        } finally {
+            syncingAudioControls = false
+        }
+        val title = snap.displayTitle
+        val shortTitle = when {
+            title.isNotBlank() -> {
+                val clipped = if (title.length > 48) title.take(47) + "…" else title
+                "♪ $clipped"
+            }
+            snap.state == ParcelMusicState.CONNECTING -> "♪ Connecting…"
+            snap.state == ParcelMusicState.BUFFERING -> "♪ Buffering…"
+            snap.state == ParcelMusicState.RECONNECTING -> "♪ Reconnecting…"
+            snap.state == ParcelMusicState.ERROR -> "♪ ${snap.errorMessage.take(48)}"
+            else -> ""
+        }
+        musicTitleLabel.text = shortTitle
+        musicTitleLabel.toolTipText = title.takeIf { it.isNotBlank() } ?: snap.errorMessage.takeIf { it.isNotBlank() }
+        parcelPanelComp?.refresh()
+    }
+
     private fun soundStatusText(): String {
         val scene = soundScene ?: return " "
-        if (!scene.enabled) return "Sound off"
+        if (!scene.enabled) return "Master muted"
         val n = soundBackend?.activeCount ?: 0
-        return if (n == 0) "Sound on" else "Sound on · $n playing"
+        return if (n == 0) "Sound on (${audioMixerState.masterVolume}%)" else "Sound on (${audioMixerState.masterVolume}%) · $n playing"
     }
 
     /** One sound-scene evaluation: the listener stands where the avatar stands, facing its way. */
@@ -5803,6 +6012,7 @@ class SessionWindow(
     }
 
     private fun stopAudio() {
+        runCatching { parcelMusicPlayer?.shutdown() }
         voicePanel?.stop()
         runCatching { soundScene?.stopAll() }
         runCatching { soundBackend?.shutdown() }
@@ -5998,6 +6208,7 @@ class SessionWindow(
                     // presence reply history + resets the status to
                     // ONLINE (same session-local rule as the chat log).
                     if (state == ConnectionState.DISCONNECTED) pcPresenceHost?.onDisconnected()
+                    if (state == ConnectionState.DISCONNECTED) parcelMusicPlayer?.stop()
                     if (disconnectDialogGate.onConnectionState(state)) {
                         showDisconnectDialog("Connection to the region was lost.")
                     }
@@ -6039,6 +6250,15 @@ class SessionWindow(
         sessionScope.launch { session.teleportSession.collect { tpState ->
             teleportNav?.onCoreTeleportSession(tpState)
         } }
+        sessionScope.launch {
+            session.parcel.collect { parcel ->
+                parcelMusicPlayer?.onParcelChanged(parcel?.musicUrl)
+                SwingUtilities.invokeLater {
+                    parcelPanelComp?.refresh()
+                    updateMusicUi(parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot())
+                }
+            }
+        }
         sessionScope.launch { session.balance.collect { SwingUtilities.invokeLater { updateHeader() } } }
         sessionScope.launch {
             session.chat.collect { entries ->
@@ -6059,6 +6279,23 @@ class SessionWindow(
                     gameControlBridge?.noteChatEntries(entries)
                     val snapshot = session.chat.value
                     val groupIds = currentGroupIds()
+                    val knownGroupIds = knownGroupIdsForAlerts(groupIds)
+                    val groupNames = session.groups.value.associate { it.id to it.name }
+                    val activeGroup = if (groupsList.isShowing) selectedGroup else null
+                    val activeIm = if (imTranscript.isShowing) selectedPartner else null
+                    val chatAlerts = alertCoordinator.onChatSnapshot(
+                        entries = entries,
+                        selfId = session.selfId,
+                        knownGroupIds = knownGroupIds,
+                        groupNames = groupNames,
+                        groupSnoozes = groupSnoozes,
+                        activeGroupId = activeGroup,
+                        activeImPartnerId = activeIm,
+                        prefs = alertPrefs,
+                        presenceStatus = pcPresenceHost?.status ?: PcPresenceStatus.ONLINE,
+                        windowFocused = frame.isFocused,
+                        nowMs = System.currentTimeMillis(),
+                    )
                     val groupedOneToOne = groupedOneToOneImConversations(snapshot, groupIds)
                     updateConversationList(groupedOneToOne)
                     renderImTranscript(groupedOneToOne)
@@ -6069,6 +6306,8 @@ class SessionWindow(
                         rebuildGroupRows()
                         renderGroupTranscript()
                     }
+                    dispatchAlertDispatches(chatAlerts)
+                    refreshAlertBadges()
                 }
             }
         }
@@ -6077,6 +6316,7 @@ class SessionWindow(
                 SwingUtilities.invokeLater {
                     conversationList.repaint()
                     refreshImTypingLabel()
+                    refreshAlertBadges()
                 }
             }
         }
@@ -6093,9 +6333,17 @@ class SessionWindow(
         sessionScope.launch {
             session.friends.collect { friends ->
                 SwingUtilities.invokeLater {
+                    val friendAlerts = alertCoordinator.onFriendsSnapshot(
+                        friends = friends,
+                        prefs = alertPrefs,
+                        presenceStatus = pcPresenceHost?.status ?: PcPresenceStatus.ONLINE,
+                        windowFocused = frame.isFocused,
+                        nowMs = System.currentTimeMillis(),
+                    )
                     rebuildFriends(friends)
                     minimapPanel?.updateFriends(friends)
                     refreshConversationTitles()
+                    dispatchAlertDispatches(friendAlerts)
                 }
             }
         }
@@ -6110,7 +6358,17 @@ class SessionWindow(
         }
         sessionScope.launch {
             session.offers.collect { offers ->
-                SwingUtilities.invokeLater { rebuildOffers(offers) }
+                SwingUtilities.invokeLater {
+                    val offerAlerts = alertCoordinator.onOffersSnapshot(
+                        offers = offers,
+                        prefs = alertPrefs,
+                        presenceStatus = pcPresenceHost?.status ?: PcPresenceStatus.ONLINE,
+                        windowFocused = frame.isFocused,
+                        nowMs = System.currentTimeMillis(),
+                    )
+                    rebuildOffers(offers)
+                    dispatchAlertDispatches(offerAlerts)
+                }
             }
         }
         sessionScope.launch {
@@ -6306,16 +6564,138 @@ class SessionWindow(
     private fun openConversation(partner: Uuid) {
         manualPartners += partner
         selectedPartner = partner
+        // Mark the conversation active/read in the core immediately so opening
+        // from a toast or Friends/Nearby clears its unread badge at once.
+        val sessionKey = session.selfId?.let { app.linkpoint.core.net.Messages.imSessionId(it, partner) }
+        if (sessionKey != null) {
+            runCatching { session.setActiveConversation(sessionKey) }
+        }
         // U-54: opening a conversation asks for its history first —
         // the prioritized sync, so the newest rows arrive without
         // waiting for the hourly list refresh. No-op when the caps are
         // absent or history is gated off; never a login failure.
         runCatching { session.requestChatHistory(partner) }
         rebuildConversations()
+        refreshAlertBadges()
         // O2: in docked mode the Messages tab is the Chat panel's IM
         // mode, not a tab selection.
         selectSessionPanel("chat.im")
         imField.requestFocusInWindow()
+    }
+
+    private fun knownGroupIdsForAlerts(groupIds: Set<Uuid> = currentGroupIds()): Set<Uuid> {
+        val known = HashSet<Uuid>(groupIds.size + openGroups.size)
+        known.addAll(groupIds)
+        known.addAll(openGroups)
+        for (notice in session.groupStore.notices.value.values) {
+            known.add(notice.groupId)
+        }
+        for (invite in session.groupStore.invites.value) {
+            known.add(invite.sessionId)
+        }
+        return known
+    }
+
+    private fun saveAlertPrefsFromUi() {
+        val updated = AppConfig.load().copy(
+            alertImEnabled = alertImBox.isSelected,
+            alertGroupEnabled = alertGroupBox.isSelected,
+            alertOfferEnabled = alertOfferBox.isSelected,
+            alertFriendOnlineEnabled = alertFriendOnlineBox.isSelected,
+            alertToastsEnabled = alertToastsBox.isSelected,
+            alertSoundsEnabled = alertSoundsBox.isSelected,
+            alertTaskbarFlashEnabled = alertTaskbarFlashBox.isSelected,
+        )
+        updated.save()
+        alertPrefs = PcAlertPrefs.fromConfig(updated)
+    }
+
+    private fun dispatchAlertDispatches(dispatches: List<PcAlertDispatch>) {
+        if (dispatches.isEmpty()) return
+        for (d in dispatches) {
+            if (d.showToast) {
+                alertToastOverlay?.showToast(d.event)
+            }
+            if (d.playChime) {
+                alertChimePlayer.playAsync(d.event.category)
+            }
+            if (d.flashTaskbar) {
+                requestTaskbarAttention()
+            }
+        }
+    }
+
+    private fun requestTaskbarAttention() {
+        if (frame.isFocused) return
+        runCatching {
+            if (java.awt.Taskbar.isTaskbarSupported()) {
+                val tb = java.awt.Taskbar.getTaskbar()
+                if (tb.isSupported(java.awt.Taskbar.Feature.USER_ATTENTION_WINDOW)) {
+                    tb.requestWindowUserAttention(frame)
+                }
+            }
+        }
+    }
+
+    private fun handleAlertToastClick(event: PcAlertEvent) {
+        if (frame.extendedState and java.awt.Frame.ICONIFIED != 0) {
+            frame.extendedState = frame.extendedState and java.awt.Frame.ICONIFIED.inv()
+        }
+        frame.toFront()
+        when (val target = event.target) {
+            is PcAlertTarget.Im -> openConversation(target.partnerId)
+            is PcAlertTarget.Group -> openGroupConversation(target.groupId)
+            is PcAlertTarget.Offer -> focusOffer(target.offerId)
+            is PcAlertTarget.Friend -> focusFriend(target.friendId)
+        }
+    }
+
+    private fun openGroupConversation(groupId: Uuid) {
+        selectedGroup = groupId
+        val idx = (0 until groupsModel.size()).firstOrNull { groupsModel.getElementAt(it).id == groupId }
+        if (idx != null) {
+            groupsList.selectedIndex = idx
+            groupsList.ensureIndexIsVisible(idx)
+        }
+        alertCoordinator.clearGroupUnread(groupId)
+        rebuildGroupRows()
+        renderGroupTranscript()
+        renderNotices()
+        selectSessionPanel("groups")
+    }
+
+    private fun focusOffer(offerId: Uuid) {
+        val idx = (0 until offersModel.size()).firstOrNull { offersModel.getElementAt(it).id == offerId }
+        if (idx != null) {
+            offersList.selectedIndex = idx
+            offersList.ensureIndexIsVisible(idx)
+            updateOfferDetail()
+        }
+        selectSessionPanel("offers")
+    }
+
+    private fun focusFriend(friendId: Uuid) {
+        val idx = (0 until friendsModel.size()).firstOrNull { friendsModel.getElementAt(it).id == friendId }
+        if (idx != null) {
+            friendsList.selectedIndex = idx
+            friendsList.ensureIndexIsVisible(idx)
+        }
+        selectSessionPanel("friends")
+    }
+
+    private fun refreshAlertBadges() {
+        val badges = PcAlertBadges(
+            imUnread = runCatching { session.totalUnreadCount }.getOrDefault(0),
+            groupUnread = alertCoordinator.totalGroupUnread(),
+            offerCount = offersModel.size(),
+        )
+        categorizedTabs?.setPanelTitle("chat.im", badges.messagesTabTitle)
+        categorizedTabs?.setPanelTitle("groups", badges.groupsTabTitle)
+        categorizedTabs?.setPanelTitle("offers", badges.offersTabTitle)
+        dockedWindow?.setChatModeBadges(badges.imUnread, badges.groupUnread)
+        dockedWindow?.setPanelTitle("chat.im", badges.messagesTabTitle)
+        dockedWindow?.setPanelTitle("groups", badges.groupsTabTitle)
+        dockedWindow?.setPanelTitle("offers", badges.offersTabTitle)
     }
 
     private fun currentGroupIds(): Set<Uuid> =
@@ -8004,8 +8384,8 @@ class SessionWindow(
         }
         val offersTitle = if (offers.isEmpty()) "Offers" else "Offers (${offers.size})"
         categorizedTabs?.setPanelTitle("offers", offersTitle)
-        // O2: the Offers title also updates its floating dialog.
-        dockedWindow?.floatingHandle("offers")?.setTitle(offersTitle)
+        // O2: the Offers title also updates the PANELS launcher and its floating dialog.
+        dockedWindow?.setPanelTitle("offers", offersTitle)
         updateOfferDetail()
     }
 
@@ -8455,8 +8835,10 @@ class SessionWindow(
             openGroups,
             session.groupStore.notices.value,
             session.groupStore.invites.value,
+            alertCoordinator.groupUnreadCounts(),
         ).associateBy { it.groupId }
         groupsList.repaint()
+        refreshAlertBadges()
     }
 
     /** Mirror cycle 82 (PR #5): the pending chat-invitation strip. */
