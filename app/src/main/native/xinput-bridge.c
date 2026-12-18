@@ -15,8 +15,10 @@
  * adapter idles. UNVERIFIED-ON-WINDOWS until Joe runs it on his PC.
  *
  * JNI surface (must match the Kotlin declarations exactly):
- * - pollStateNative(): int[] { lx, ly, rx, ry, lt, rt, buttons, packet }
- *   or null when no controller is connected on port 0.
+ * - pollStateNative(out, lastPacket): int status code:
+ *     0 = no controller connected on port 0 (or XInput unavailable)
+ *     1 = dwPacketNumber unchanged (lastPacket >= 0 && dwPacketNumber == lastPacket)
+ *     2 = updated; out[0..7] populated with { lx, ly, rx, ry, lt, rt, buttons, packet }
  * - setVibrationNative(left, right): boolean, false when no controller.
  *
  * Only controller 0 (the first XInput device) is polled — the viewer
@@ -117,27 +119,30 @@ static int ensure_xinput(void) {
 /*
  * Class:     app_linkpoint_pc_XInputGamepadPoller
  * Method:    pollStateNative
- * Signature: ()[I
+ * Signature: ([IJ)I
  */
-JNIEXPORT jintArray JNICALL
-Java_app_linkpoint_pc_XInputGamepadPoller_pollStateNative(JNIEnv* env, jobject thiz) {
+JNIEXPORT jint JNICALL
+Java_app_linkpoint_pc_XInputGamepadPoller_pollStateNative(
+    JNIEnv* env, jobject thiz, jintArray out, jlong lastPacket) {
     (void)thiz;
     XINPUT_STATE_LL st;
-    if (!ensure_xinput()) return NULL;
-    if (g_getState(0, &st) != ERROR_SUCCESS) return NULL;
-    jint out[8];
-    out[0] = st.Gamepad.sThumbLX;
-    out[1] = st.Gamepad.sThumbLY;
-    out[2] = st.Gamepad.sThumbRX;
-    out[3] = st.Gamepad.sThumbRY;
-    out[4] = st.Gamepad.bLeftTrigger;
-    out[5] = st.Gamepad.bRightTrigger;
-    out[6] = st.Gamepad.wButtons;
-    out[7] = (jint)st.dwPacketNumber;
-    jintArray arr = (*env)->NewIntArray(env, 8);
-    if (arr == NULL) return NULL;
-    (*env)->SetIntArrayRegion(env, arr, 0, 8, out);
-    return arr;
+    if (out == NULL || (*env)->GetArrayLength(env, out) < 8) return 0;
+    if (!ensure_xinput()) return 0;
+    if (g_getState(0, &st) != ERROR_SUCCESS) return 0;
+    if (lastPacket >= 0 && (jlong)(uint64_t)st.dwPacketNumber == lastPacket) {
+        return 1;
+    }
+    jint buf[8];
+    buf[0] = st.Gamepad.sThumbLX;
+    buf[1] = st.Gamepad.sThumbLY;
+    buf[2] = st.Gamepad.sThumbRX;
+    buf[3] = st.Gamepad.sThumbRY;
+    buf[4] = st.Gamepad.bLeftTrigger;
+    buf[5] = st.Gamepad.bRightTrigger;
+    buf[6] = st.Gamepad.wButtons;
+    buf[7] = (jint)st.dwPacketNumber;
+    (*env)->SetIntArrayRegion(env, out, 0, 8, buf);
+    return 2;
 }
 
 /*

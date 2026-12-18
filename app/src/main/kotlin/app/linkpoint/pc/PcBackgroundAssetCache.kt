@@ -243,6 +243,7 @@ class PcBackgroundAssetCacheEngine(
         while (pendingWrites.isNotEmpty()) {
             delay(5L)
         }
+        publishTelemetry()
     }
 
     /** Detach hooks and cancel background coroutines cleanly. */

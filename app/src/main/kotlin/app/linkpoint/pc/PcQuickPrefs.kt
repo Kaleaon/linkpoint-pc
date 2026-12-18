@@ -157,18 +157,15 @@ fun pcHoverResetEnabled(hoverHeight: Float): Boolean =
 fun pcFormatHoverHeight(hoverHeight: Float): String =
     String.format(java.util.Locale.US, "%+.2f m", hoverHeight)
 
-// ---- Draw distance (Android drawer slider) ----
+// ---- Draw distance (desktop slider aligned with LodUi 16–512 m) ----
 
-/** The draw-distance slider range (Android: valueRange 64f..256f). */
-const val QUICK_DRAW_DISTANCE_MIN_METERS = 64f
-const val QUICK_DRAW_DISTANCE_MAX_METERS = 256f
+/** The draw-distance slider range, aligned with [LodUi.DRAW_DISTANCE_MIN]..[LodUi.DRAW_DISTANCE_MAX] (16–512 m). */
+const val QUICK_DRAW_DISTANCE_MIN_METERS = LodUi.DRAW_DISTANCE_MIN.toFloat()
+const val QUICK_DRAW_DISTANCE_MAX_METERS = LodUi.DRAW_DISTANCE_MAX.toFloat()
 
-/** Android's draw-distance slider: metres, rounded to whole metres, inside 64–256. */
+/** Quick-Prefs draw-distance slider: whole metres, clamped to [LodUi.DRAW_DISTANCE_MIN]–[LodUi.DRAW_DISTANCE_MAX] (16–512 m). */
 fun pcQuickDrawDistanceMeters(meters: Float): Int =
-    meters.roundToInt().coerceIn(
-        QUICK_DRAW_DISTANCE_MIN_METERS.toInt(),
-        QUICK_DRAW_DISTANCE_MAX_METERS.toInt(),
-    )
+    LodUi.clampDrawDistance(meters.roundToInt())
 
 // ---- Max avatar complexity (Android drawer slider) ----
 
