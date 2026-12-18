@@ -15,6 +15,7 @@ import java.io.File
 import javax.swing.BoxLayout
 import javax.swing.DefaultListModel
 import javax.swing.JButton
+import javax.swing.JCheckBox
 import javax.swing.JLabel
 import javax.swing.JList
 import javax.swing.JPanel
@@ -464,6 +465,8 @@ class CameraPanel(
     private val onCameraApplied: (CameraState) -> Unit = {},
     private val onModeSelected: (CameraMode) -> Unit = {},
     private val onStatus: (String) -> Unit,
+    initialDisableCameraConstraints: Boolean = false,
+    private val onDisableCameraConstraintsChanged: (Boolean) -> Unit = {},
 ) : JPanel(BorderLayout()) {
     private val presetModel = DefaultListModel<String>()
     private val presetList = JList(presetModel)
@@ -484,6 +487,10 @@ class CameraPanel(
     private val fovValueLabel = JLabel(" ")
     private val sliderStatusLabel = JLabel(" ")
     private val modeLabel = JLabel(" ")
+    private val disableConstraintsBox = JCheckBox(
+        PcStrings.desktop("Disable camera constraints (RLVa limits still enforced)"),
+        initialDisableCameraConstraints,
+    )
     private var updatingSliders = false
 
     init {
@@ -588,6 +595,15 @@ class CameraPanel(
         modePane.add(mouselookButton)
         modePane.add(flycamButton)
         modePane.add(orbitButton)
+        disableConstraintsBox.addActionListener {
+            val enabled = disableConstraintsBox.isSelected
+            onDisableCameraConstraintsChanged(enabled)
+            onStatus(
+                if (enabled) PcStrings.desktop("Camera constraints disabled (RLVa limits still enforced).")
+                else PcStrings.desktop("Camera constraints enabled."),
+            )
+        }
+        modePane.add(disableConstraintsBox)
         add(modePane)
 
         // ---- LEAP getCamera read-out (read-only) ----
@@ -607,6 +623,13 @@ class CameraPanel(
         refreshReadout()
         updateSaveState()
         syncSlidersFromEditor()
+    }
+
+    /** Keep the Disable Camera Constraints checkbox synced when toggled from Quick-Prefs or Settings. */
+    fun setDisableCameraConstraints(disabled: Boolean) {
+        if (disableConstraintsBox.isSelected != disabled) {
+            disableConstraintsBox.isSelected = disabled
+        }
     }
 
     /** The selected preset name, or the active preset when nothing is selected. */
