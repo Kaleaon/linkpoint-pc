@@ -191,7 +191,7 @@ class PcInfoPanel(
         area.wrapStyleWord = true
         add(JScrollPane(area), BorderLayout.CENTER)
         val bar = JPanel(FlowLayout(FlowLayout.RIGHT))
-        val refreshButton = JButton("Refresh")
+        val refreshButton = JButton(PcStrings.shell("commerce_linden_payment_modal_refresh"))
         refreshButton.addActionListener { refresh() }
         bar.add(refreshButton)
         add(bar, BorderLayout.SOUTH)
@@ -201,6 +201,193 @@ class PcInfoPanel(
     fun refresh() {
         area.text = linesProvider().joinToString("\n")
         area.caretPosition = 0
+    }
+}
+
+/**
+ * Interactive Parcel panel (1050): displays parcel metadata plus Music
+ * Play/Stop, Copy Music URL, stream Now Playing readout, and Open Media in
+ * Browser / Copy Media URL actions.
+ */
+class PcParcelPanel(
+    private val parcelProvider: () -> ParcelInfo?,
+    private val regionProvider: () -> String,
+    private val musicSnapshotProvider: () -> ParcelMusicSnapshot = { ParcelMusicSnapshot() },
+    private val onPlayMusic: (String) -> Unit = {},
+    private val onStopMusic: () -> Unit = {},
+    private val onOpenMediaUrl: (java.net.URI) -> Unit = { uri -> openExternalBrowser(uri) },
+    private val onCopyText: (String) -> Unit = { text -> copyToClipboard(text) },
+    private val onStatus: (String) -> Unit = {},
+) : JPanel(BorderLayout(0, 6)) {
+
+    private val area = JTextArea()
+    private val musicPlayStopButton = JButton(PcStrings.desktop("Play Music"))
+    private val copyMusicUrlButton = JButton(PcStrings.desktop("Copy Music URL"))
+    private val openMediaButton = JButton(PcStrings.desktop("Open Media in Browser"))
+    private val copyMediaUrlButton = JButton(PcStrings.desktop("Copy Media URL"))
+    private val refreshButton = JButton(PcStrings.shell("commerce_linden_payment_modal_refresh"))
+    private val streamStatusLabel = SwingSafeText.plainLabel("Music: idle")
+
+    init {
+        area.isEditable = false
+        area.lineWrap = true
+        area.wrapStyleWord = true
+        add(JScrollPane(area), BorderLayout.CENTER)
+
+        val south = JPanel()
+        south.layout = BoxLayout(south, BoxLayout.Y_AXIS)
+        south.border = BorderFactory.createEmptyBorder(4, 6, 4, 6)
+
+        val statusRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
+        statusRow.alignmentX = LEFT_ALIGNMENT
+        statusRow.add(streamStatusLabel)
+        south.add(statusRow)
+
+        val musicRow = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
+        musicRow.alignmentX = LEFT_ALIGNMENT
+        musicRow.add(musicPlayStopButton)
+        musicRow.add(copyMusicUrlButton)
+        south.add(musicRow)
+
+        val mediaRow = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
+        mediaRow.alignmentX = LEFT_ALIGNMENT
+        mediaRow.add(openMediaButton)
+        mediaRow.add(copyMediaUrlButton)
+        mediaRow.add(refreshButton)
+        south.add(mediaRow)
+
+        add(south, BorderLayout.SOUTH)
+
+        musicPlayStopButton.addActionListener {
+            val snap = musicSnapshotProvider()
+            val active = snap.state == ParcelMusicState.PLAYING ||
+                snap.state == ParcelMusicState.CONNECTING ||
+                snap.state == ParcelMusicState.BUFFERING ||
+                snap.state == ParcelMusicState.RECONNECTING
+            if (active) {
+                onStopMusic()
+            } else {
+                val url = parcelProvider()?.musicUrl?.trim().orEmpty()
+                if (StreamUrlValidator.isValid(url)) {
+                    onPlayMusic(url)
+                } else {
+                    onStatus("Parcel music URL is missing or not an HTTP/HTTPS stream.")
+                }
+            }
+            refresh()
+        }
+
+        copyMusicUrlButton.addActionListener {
+            val url = parcelProvider()?.musicUrl?.trim().orEmpty()
+            if (url.isNotEmpty()) {
+                onCopyText(url)
+                onStatus("Copied parcel music URL to clipboard.")
+            }
+        }
+
+        openMediaButton.addActionListener {
+            val url = parcelProvider()?.mediaUrl?.trim().orEmpty()
+            val validated = StreamUrlValidator.validate(url)
+            if (validated.isSuccess) {
+                onOpenMediaUrl(validated.getOrThrow())
+                onStatus("Opening parcel media URL in browser…")
+            } else {
+                onStatus("Blocked parcel media URL: ${validated.exceptionOrNull()?.message ?: "invalid URL"}")
+            }
+        }
+
+        copyMediaUrlButton.addActionListener {
+            val url = parcelProvider()?.mediaUrl?.trim().orEmpty()
+            if (url.isNotEmpty()) {
+                onCopyText(url)
+                onStatus("Copied parcel media URL to clipboard.")
+            }
+        }
+
+        refreshButton.addActionListener { refresh() }
+        refresh()
+    }
+
+    fun refresh() {
+        val parcel = parcelProvider()
+        val region = regionProvider()
+        val snap = musicSnapshotProvider()
+        val lines = parcelPanelLines(parcel, region).toMutableList()
+        if (snap.displayTitle.isNotBlank()) {
+            lines += "Now playing: ${snap.displayTitle}"
+        }
+        area.text = lines.joinToString("\n")
+        area.caretPosition = 0
+
+        val musicUrl = parcel?.musicUrl?.trim().orEmpty()
+        val validMusic = StreamUrlValidator.isValid(musicUrl)
+        val active = snap.state == ParcelMusicState.PLAYING ||
+            snap.state == ParcelMusicState.CONNECTING ||
+            snap.state == ParcelMusicState.BUFFERING ||
+            snap.state == ParcelMusicState.RECONNECTING
+        musicPlayStopButton.text = if (active) "Stop Music" else "Play Music"
+        musicPlayStopButton.isEnabled = active || validMusic
+        musicPlayStopButton.toolTipText = when {
+            active -> "Stop parcel music stream"
+            validMusic -> "Play parcel music stream: $musicUrl"
+            musicUrl.isBlank() -> "This parcel has no music stream URL"
+            else -> "Blocked non-HTTP(S) music URL"
+        }
+        copyMusicUrlButton.isEnabled = musicUrl.isNotEmpty()
+
+        val mediaUrl = parcel?.mediaUrl?.trim().orEmpty()
+        val validMedia = StreamUrlValidator.isValid(mediaUrl)
+        openMediaButton.isEnabled = validMedia
+        openMediaButton.toolTipText = when {
+            validMedia -> "Open parcel media URL in your system browser"
+            mediaUrl.isBlank() -> "This parcel has no media URL"
+            else -> "Blocked non-HTTP(S) media URL"
+        }
+        copyMediaUrlButton.isEnabled = mediaUrl.isNotEmpty()
+
+        streamStatusLabel.text = formatStreamStatus(snap)
+        streamStatusLabel.toolTipText = snap.displayTitle.takeIf { it.isNotBlank() } ?: snap.errorMessage.takeIf { it.isNotBlank() }
+    }
+
+    /** Exposed for headless selftest assertions. */
+    val playStopButtonForTest: JButton get() = musicPlayStopButton
+    val copyMusicButtonForTest: JButton get() = copyMusicUrlButton
+    val openMediaButtonForTest: JButton get() = openMediaButton
+    val streamStatusLabelForTest: JLabel get() = streamStatusLabel
+
+    companion object {
+        fun formatStreamStatus(snap: ParcelMusicSnapshot): String = when (snap.state) {
+            ParcelMusicState.PLAYING ->
+                if (snap.displayTitle.isNotBlank()) "Playing: ${snap.displayTitle}" else "Playing parcel music"
+            ParcelMusicState.CONNECTING -> "Connecting to parcel music stream…"
+            ParcelMusicState.BUFFERING -> "Buffering parcel music stream…"
+            ParcelMusicState.RECONNECTING -> "Reconnecting (attempt ${snap.retryAttempt}/${ParcelMusicPlayer.MAX_RECONNECT_ATTEMPTS})…"
+            ParcelMusicState.PAUSED -> "Music paused"
+            ParcelMusicState.ERROR -> "Music error: ${snap.errorMessage.ifBlank { "stream unavailable" }}"
+            ParcelMusicState.STOPPED -> if (snap.url.isNotBlank()) "Music stopped" else "Music: none"
+        }
+
+        private fun copyToClipboard(text: String) {
+            runCatching {
+                val sel = java.awt.datatransfer.StringSelection(text)
+                java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(sel, null)
+            }
+        }
+
+        private fun openExternalBrowser(uri: java.net.URI) {
+            Thread({
+                runCatching {
+                    if (java.awt.Desktop.isDesktopSupported()) {
+                        val desktop = java.awt.Desktop.getDesktop()
+                        if (desktop.isSupported(java.awt.Desktop.Action.BROWSE)) {
+                            desktop.browse(uri)
+                        }
+                    }
+                }.onFailure { e ->
+                    AppLog.error("parcel panel: failed to open media URL in browser", e)
+                }
+            }, "linkpoint-open-media-browser").apply { isDaemon = true }.start()
+        }
     }
 }
 
@@ -277,19 +464,19 @@ class PcTeleportPanel(
         currentRegion = currentRegion,
     )
 
-    private val backButton = JButton("Back")
-    private val forwardButton = JButton("Forward")
+    private val backButton = JButton(PcStrings.desktop("Back"))
+    private val forwardButton = JButton(PcStrings.desktop("Forward"))
     private val regionField = JTextField(24).apply {
-        toolTipText = "Region name, Region/x/y/z, secondlife:// or hop:// SLurl"
+        toolTipText = PcStrings.desktop("Region name, Region/x/y/z, secondlife:// or hop:// SLurl")
     }
-    private val goButton = JButton("Teleport")
-    private val homeButton = JButton("Teleport home")
-    private val setHomeButton = JButton("Set Home")
+    private val goButton = JButton(PcStrings.base("screen.teleport"))
+    private val homeButton = JButton(PcStrings.base("teleport.teleport_home"))
+    private val setHomeButton = JButton(PcStrings.desktop("Set Home"))
 
     // Mounted TeleportPanel.Controller progress strip
     private val progressCard = JPanel(BorderLayout(6, 4)).apply {
         border = BorderFactory.createCompoundBorder(
-            BorderFactory.createTitledBorder("Teleport progress"),
+            BorderFactory.createTitledBorder(PcStrings.desktop("Teleport progress")),
             BorderFactory.createEmptyBorder(4, 6, 4, 6),
         )
         isVisible = false
@@ -301,16 +488,16 @@ class PcTeleportPanel(
     private val progressBar = JProgressBar(0, 100).apply { isStringPainted = true }
     private val elapsedLabel = JLabel("")
     private val attemptLabel = JLabel("")
-    private val cancelButton = JButton("Cancel")
-    private val retryButton = JButton("Retry")
-    private val dismissButton = JButton("Dismiss")
+    private val cancelButton = JButton(PcStrings.base("common.cancel"))
+    private val retryButton = JButton(PcStrings.base("common.retry"))
+    private val dismissButton = JButton(PcStrings.desktop("Dismiss"))
 
     // History list
     private val historyModel = DefaultListModel<String>()
     private val historyList = JList(historyModel).apply {
         selectionMode = ListSelectionModel.SINGLE_SELECTION
     }
-    private val historyTeleportButton = JButton("Teleport")
+    private val historyTeleportButton = JButton(PcStrings.base("screen.teleport"))
     private var displayedHistory: List<TeleportLocation> = emptyList()
 
     // Favorites list
@@ -318,9 +505,9 @@ class PcTeleportPanel(
     private val favoritesList = JList(favoritesModel).apply {
         selectionMode = ListSelectionModel.SINGLE_SELECTION
     }
-    private val addFavoriteButton = JButton("Add Current Location")
-    private val favoriteTeleportButton = JButton("Teleport")
-    private val removeFavoriteButton = JButton("Remove")
+    private val addFavoriteButton = JButton(PcStrings.desktop("Add Current Location"))
+    private val favoriteTeleportButton = JButton(PcStrings.base("screen.teleport"))
+    private val removeFavoriteButton = JButton(PcStrings.shell("shell_more_remove"))
     private var displayedFavorites: List<TeleportLocation> = emptyList()
 
     // Landmarks list
@@ -328,8 +515,8 @@ class PcTeleportPanel(
     private val landmarksList = JList(landmarksModel).apply {
         selectionMode = ListSelectionModel.SINGLE_SELECTION
     }
-    private val refreshLandmarksButton = JButton("Refresh")
-    private val landmarkTeleportButton = JButton("Teleport")
+    private val refreshLandmarksButton = JButton(PcStrings.base("common.refresh"))
+    private val landmarkTeleportButton = JButton(PcStrings.base("screen.teleport"))
     private var displayedLandmarks: List<InventoryItem> = emptyList()
 
     private val statusLabel = JLabel("")
@@ -352,14 +539,14 @@ class PcTeleportPanel(
         navRow.alignmentX = LEFT_ALIGNMENT
         navRow.add(backButton)
         navRow.add(forwardButton)
-        navRow.add(JLabel("Destination:"))
+        navRow.add(JLabel(PcStrings.desktop("Destination:")))
         navRow.add(regionField)
         navRow.add(goButton)
         north.add(navRow)
 
         val homeRow = JPanel(FlowLayout(FlowLayout.LEFT, 4, 2))
         homeRow.alignmentX = LEFT_ALIGNMENT
-        homeRow.add(JLabel("Home:"))
+        homeRow.add(JLabel(PcStrings.desktop("Home:")))
         homeRow.add(homeButton)
         homeRow.add(setHomeButton)
         setHomeButton.isEnabled = coordinator.canSetHome
@@ -407,7 +594,7 @@ class PcTeleportPanel(
         val historyButtons = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
         historyButtons.add(historyTeleportButton)
         historyTab.add(historyButtons, BorderLayout.SOUTH)
-        tabs.addTab("Recent History", historyTab)
+        tabs.addTab(PcStrings.desktop("Recent History"), historyTab)
 
         val favoritesTab = JPanel(BorderLayout(0, 4))
         favoritesTab.add(JScrollPane(favoritesList), BorderLayout.CENTER)
@@ -416,7 +603,7 @@ class PcTeleportPanel(
         favoritesButtons.add(favoriteTeleportButton)
         favoritesButtons.add(removeFavoriteButton)
         favoritesTab.add(favoritesButtons, BorderLayout.SOUTH)
-        tabs.addTab("Favorites", favoritesTab)
+        tabs.addTab(PcStrings.desktop("Favorites"), favoritesTab)
 
         val landmarksTab = JPanel(BorderLayout(0, 4))
         landmarksTab.add(JScrollPane(landmarksList), BorderLayout.CENTER)
@@ -424,7 +611,7 @@ class PcTeleportPanel(
         landmarksButtons.add(refreshLandmarksButton)
         landmarksButtons.add(landmarkTeleportButton)
         landmarksTab.add(landmarksButtons, BorderLayout.SOUTH)
-        tabs.addTab("Landmarks", landmarksTab)
+        tabs.addTab(PcStrings.desktop("Landmarks"), landmarksTab)
 
         tabs.preferredSize = Dimension(520, 220)
         add(tabs, BorderLayout.CENTER)
