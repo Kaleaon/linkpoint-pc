@@ -45,7 +45,7 @@ python3 tools/check-module-reachability.py
 python3 tools/check-winui-policy-headers.py
 python3 tools/check-winui-policy-headers.py --base-ref origin/main
 
-# 5. UNVERIFIED-ON-WINDOWS marker count audit
+# 5. Unverified-on-Windows marker count audit
 python3 tools/audit-unverified-windows.py
 
 # 6. WinUI C++ policy tests, manifest audit, and localization scan
@@ -53,6 +53,9 @@ python3 winui/verify_winui.py
 
 # 7. Generated .resw catalogue check against linkpoint-base core inventory
 python3 winui/generate_resw.py --check-only --base-seed ../base-seed
+
+# 8. Generated canonical design tokens check against canonical-tokens.json
+python3 tools/generate-design-tokens.py --check-only
 ```
 
 ---
