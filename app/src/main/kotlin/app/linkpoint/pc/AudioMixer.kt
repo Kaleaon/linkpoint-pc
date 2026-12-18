@@ -166,7 +166,7 @@ class AudioMixerPopover(
         val panel = JPanel(GridBagLayout())
         panel.border = BorderFactory.createEmptyBorder(8, 10, 8, 10)
 
-        val header = JLabel("Audio Mixer")
+        val header = JLabel(PcStrings.desktop("Audio Mixer"))
         header.font = header.font.deriveFont(java.awt.Font.BOLD)
         val headerGbc = GridBagConstraints().apply {
             gridx = 0
@@ -179,16 +179,16 @@ class AudioMixerPopover(
 
         AudioChannel.entries.forEachIndexed { index, channel ->
             val row = index + 1
-            val nameLabel = JLabel(channel.label).apply {
+            val nameLabel = JLabel(PcStrings.desktop(channel.label)).apply {
                 preferredSize = Dimension(64, 22)
             }
-            val muteBox = JCheckBox("Mute", state.isMuted(channel)).apply {
-                toolTipText = "Mute ${channel.label}"
-                accessibleContext.accessibleName = "Mute ${channel.label}"
+            val muteBox = JCheckBox(PcStrings.desktop("Mute"), state.isMuted(channel)).apply {
+                toolTipText = PcStrings.desktop("Mute ${channel.label}")
+                accessibleContext.accessibleName = PcStrings.desktop("Mute ${channel.label}")
             }
             val slider = JSlider(0, 100, state.volume(channel)).apply {
                 preferredSize = Dimension(150, 24)
-                toolTipText = "${channel.label} volume"
+                toolTipText = PcStrings.desktop("${channel.label} volume")
             }
             PcAccessibleControls.updateSliderAnnouncement(
                 slider,

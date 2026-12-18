@@ -97,9 +97,9 @@ SLN_PROJECT_RE = re.compile(
     re.MULTILINE,
 )
 
-EXPECTED_UNREGISTERED_RESW_LOCALES = frozenset({"fr", "ja"})
-EXPECTED_EN_RESW_COUNT = 1105
-EXPECTED_BASE_RESW_COUNT = 346
+EXPECTED_UNREGISTERED_RESW_LOCALES: frozenset[str] = frozenset()
+EXPECTED_REGISTERED_RESW_LOCALES = frozenset({"en", "fr", "ja"})
+EXPECTED_RESW_COUNT = 1105
 EXPECTED_MANIFEST_STRINGS = 738
 EXPECTED_MANIFEST_PLURALS = 8
 MIN_LOCALIZATION_COVERAGE = 0.95
@@ -579,7 +579,7 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
                 f".vcxproj {sorted(vcxproj_configs)}"
             )
 
-    # 10. fr/ja PRIResource deferral pin.
+    # 10. All en/fr/ja Strings/*/Resources.resw locales must be registered as PRIResource.
     strings_dir = winui_dir / "Strings"
     if not strings_dir.is_dir():
         problems.append("manifest: missing winui/Strings directory")
@@ -605,8 +605,11 @@ def check_manifests(root: Path) -> tuple[list[str], str]:
                 f"manifest: unregistered Strings/*/Resources.resw locales are "
                 f"{sorted(unregistered_locales)}, expected {sorted(EXPECTED_UNREGISTERED_RESW_LOCALES)}"
             )
-        if "en" not in registered_locales:
-            problems.append("manifest: Strings/en/Resources.resw is not registered as PRIResource")
+        missing_locales = EXPECTED_REGISTERED_RESW_LOCALES - registered_locales
+        if missing_locales:
+            problems.append(
+                f"manifest: expected PRIResource locales missing: {sorted(missing_locales)}"
+            )
 
     # 11. Absence of stray CMake / props / targets / nuget manifests under winui/.
     stray_names = {"cmakelists.txt", "directory.build.props", "directory.build.targets", "nuget.config"}
@@ -728,11 +731,8 @@ def check_localization(root: Path) -> tuple[list[str], str]:
 
     # 2. Validate .resw counts, plural pairs, and absence of unconverted %N$ specifiers.
     resw_by_lang: dict[str, dict[str, str]] = {}
-    for lang, expected_count in (
-        ("en", EXPECTED_EN_RESW_COUNT),
-        ("fr", EXPECTED_BASE_RESW_COUNT),
-        ("ja", EXPECTED_BASE_RESW_COUNT),
-    ):
+    for lang in ("en", "fr", "ja"):
+        expected_count = EXPECTED_RESW_COUNT
         resw_path = strings_dir / lang / "Resources.resw"
         if not resw_path.is_file():
             problems.append(f"localization: missing {resw_path.relative_to(root)}")
@@ -757,20 +757,23 @@ def check_localization(root: Path) -> tuple[list[str], str]:
         if set(resw_by_lang["fr"]) != set(resw_by_lang["ja"]):
             problems.append("localization: fr and ja Resources.resw key sets diverge")
         if en_catalog:
-            missing_in_en = set(resw_by_lang["fr"]) - set(en_catalog)
-            if missing_in_en:
+            if set(resw_by_lang["fr"]) != set(en_catalog):
+                missing_in_fr = set(en_catalog) - set(resw_by_lang["fr"])
+                extra_in_fr = set(resw_by_lang["fr"]) - set(en_catalog)
                 problems.append(
-                    f"localization: {len(missing_in_en)} base fr/ja keys missing from en "
-                    f"(e.g. {sorted(missing_in_en)[:3]})"
+                    f"localization: fr/ja Resources.resw key sets diverge from en "
+                    f"(missing={len(missing_in_fr)}, extra={len(extra_in_fr)})"
                 )
 
     for pkey in plural_keys:
         for suffix in ("one", "other"):
             full_key = f"{pkey}.{suffix}"
-            if en_catalog and full_key not in en_catalog:
-                problems.append(
-                    f"localization: missing plural variant {full_key!r} in Strings/en/Resources.resw"
-                )
+            for lang in ("en", "fr", "ja"):
+                lang_catalog = resw_by_lang.get(lang, {})
+                if lang_catalog and full_key not in lang_catalog:
+                    problems.append(
+                        f"localization: missing plural variant {full_key!r} in Strings/{lang}/Resources.resw"
+                    )
 
     # 3. Scan WinUI XAML and C++ UI files for localized call sites vs hardcoded literals.
     localized_calls = 0
