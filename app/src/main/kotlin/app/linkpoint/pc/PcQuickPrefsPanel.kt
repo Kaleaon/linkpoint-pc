@@ -58,6 +58,8 @@ interface PcQuickPrefsHost {
     fun setGlowOn(on: Boolean)
     val batterySaverEnabled: Boolean
     fun setBatterySaverEnabled(on: Boolean)
+    val disableCameraConstraints: Boolean get() = false
+    fun setDisableCameraConstraints(disabled: Boolean) {}
 }
 
 class PcQuickPrefsPanel(
@@ -142,6 +144,18 @@ class PcQuickPrefsPanel(
             host.resetCamera()
             onStatus("Camera reset — Rear view (pitch 0.32, 7.5 m).")
             refresh()
+        }
+    }
+    private val disableCameraConstraintsBox = JCheckBox(PcStrings.desktop("Disable Camera Constraints")).apply {
+        toolTipText = PcStrings.desktop("Unlock orbit distance, pitch, and target bounds (RLVa distance limits still apply)")
+        addActionListener {
+            if (!refreshing) {
+                host.setDisableCameraConstraints(isSelected)
+                onStatus(
+                    if (isSelected) "Camera constraints disabled (RLVa limits still enforced)."
+                    else "Camera constraints enabled.",
+                )
+            }
         }
     }
 
@@ -240,6 +254,7 @@ class PcQuickPrefsPanel(
         body.add(checkRow(batteryBox, null))
         body.add(section("Camera Presets"))
         body.add(cameraRow())
+        body.add(checkRow(disableCameraConstraintsBox, null))
         body.add(section("Presence"))
         body.add(chipRow(presenceButtons.values.toList(), "presence"))
         body.add(section("Movement & Controls"))
@@ -358,6 +373,7 @@ class PcQuickPrefsPanel(
             axisRow.isVisible = host.movementStyle == PcMovementControlStyle.JOYSTICK
             axisButtons[host.joystickMode]?.isSelected = true
             cameraButtons[activeCameraPreset]?.isSelected = true
+            disableCameraConstraintsBox.isSelected = host.disableCameraConstraints
             val clampedDraw = LodUi.clampDrawDistance(host.drawDistanceMeters)
             drawSlider.value = clampedDraw
             drawValueLabel.text = "$clampedDraw m"

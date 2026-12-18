@@ -1271,6 +1271,11 @@ class View3DPanel(
         renderer.glowOn = on
     }
 
+    /** Apply the persisted Disable Camera Constraints toggle to the live [OrbitCamera]. */
+    fun applyDisableCameraConstraints(disabled: Boolean) {
+        camera.disableCameraConstraints = disabled
+    }
+
     /**
      * Apply a Quick-Prefs draw-distance change to the live renderer
      * (16–512 m, aligned with [LodUi.clampDrawDistance] and [AppConfig]):
@@ -1457,15 +1462,9 @@ class View3DPanel(
         }
         canvas.addKeyListener(object : KeyAdapter() {
             override fun keyPressed(e: KeyEvent) {
-                // AWT delivers a keyPressed per auto-repeat with no
-                // repeat flag — a code already in the pressed set is
-                // a repeat (cycle 346, W2). The controller needs the
-                // flag so a held key's repeats never re-emit a tap
-                // pulse; the pressed set itself stays the camera's
-                // live path (applyKeys) and is untouched.
                 val repeat = e.keyCode in pressedKeys
                 pressedKeys += e.keyCode
-                worldInput.dispatchKeyDirect(
+                val consumed = worldInput.dispatchKeyDirect(
                     e.keyCode,
                     down = true,
                     shift = e.isShiftDown,
@@ -1473,17 +1472,19 @@ class View3DPanel(
                     alt = e.isAltDown,
                     repeat = repeat,
                 )
+                if (consumed) e.consume()
             }
 
             override fun keyReleased(e: KeyEvent) {
                 pressedKeys -= e.keyCode
-                worldInput.dispatchKeyDirect(
+                val consumed = worldInput.dispatchKeyDirect(
                     e.keyCode,
                     down = false,
                     shift = e.isShiftDown,
                     ctrl = e.isControlDown,
                     alt = e.isAltDown,
                 )
+                if (consumed) e.consume()
             }
         })
         canvas.addFocusListener(object : FocusAdapter() {
@@ -1497,6 +1498,7 @@ class View3DPanel(
                 worldInput.viewportFocused = false
                 pressedKeys.clear()
                 locomotionCoordinator.cancelAll()
+                joystickSink.release(locomotionCoordinator.isFlying) { dispatch -> dispatchMovement(dispatch) }
             }
         })
     }
