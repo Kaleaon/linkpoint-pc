@@ -568,6 +568,8 @@ fun streamingDiagnosticsLines(
  *   and epoch-guarded Retry.
  * - Tabbed Recent History, Favorites (Add Current Location, Teleport, Remove),
  *   and Inventory Landmarks (`session.landmarks()`).
+ * - Supports connection gating via [setConnected] so teleport launch controls
+ *   disable cleanly while disconnected and show the retry-unavailable reason.
  */
 class PcTeleportPanel(
     private val coordinator: TeleportNavigationCoordinator,
@@ -601,6 +603,7 @@ class PcTeleportPanel(
         currentRegion = currentRegion,
     )
 
+    private var connected: Boolean = true
     private val backButton = JButton(PcStrings.desktop("Back"))
     private val forwardButton = JButton(PcStrings.desktop("Forward"))
     private val regionField = JTextField(24).apply {
@@ -621,7 +624,14 @@ class PcTeleportPanel(
     private val phaseHeadingLabel = JLabel("")
     private val progressDestinationLabel = JLabel("")
     private val progressStatusLabel = JLabel("")
-    private val progressErrorLabel = JLabel("").apply { foreground = Color(0xB0, 0x00, 0x20) }
+    private val progressErrorLabel = JLabel("").apply {
+        foreground = PcTheme.chatTextColor(PcTheme.colors.err)
+        font = font.deriveFont(Font.BOLD)
+    }
+    private val retryReasonLabel = JLabel("").apply {
+        foreground = PcTheme.colors.ink2
+        isVisible = false
+    }
     private val progressBar = JProgressBar(0, 100).apply { isStringPainted = true }
     private val elapsedLabel = JLabel("")
     private val attemptLabel = JLabel("")
@@ -711,6 +721,8 @@ class PcTeleportPanel(
         progressBody.add(progressStatusLabel)
         progressBody.add(progressBar)
         progressBody.add(progressErrorLabel)
+        retryReasonLabel.alignmentX = LEFT_ALIGNMENT
+        progressBody.add(retryReasonLabel)
         progressCard.add(progressBody, BorderLayout.CENTER)
 
         val progressActions = JPanel(FlowLayout(FlowLayout.LEFT, 6, 0))
@@ -860,6 +872,10 @@ class PcTeleportPanel(
 
     /** Parse the destination field via [TeleportPanel.slurlTeleportTarget] and start an epoch-guarded attempt. */
     fun submitDestination(rawInput: String = regionField.text): Boolean {
+        if (!connected) {
+            reportStatus("Not connected to a region.")
+            return false
+        }
         val raw = rawInput.trim()
         if (raw.isEmpty()) {
             reportStatus("Type a region name, Region/x/y/z, or SLurl first.")
@@ -874,6 +890,34 @@ class PcTeleportPanel(
                 reportStatus(res.reason)
                 false
             }
+        }
+    }
+
+    /** Enable or disable teleport launch controls and refresh controller-gated Retry state. */
+    fun setConnected(isConnected: Boolean) {
+        val update = {
+            connected = isConnected
+            regionField.isEnabled = isConnected
+            goButton.isEnabled = isConnected
+            homeButton.isEnabled = isConnected
+            setHomeButton.isEnabled = isConnected && coordinator.canSetHome
+            val tip = if (isConnected) null else "Connect to a region to teleport."
+            goButton.toolTipText = tip
+            homeButton.toolTipText = tip
+            refreshAll()
+        }
+        if (SwingUtilities.isEventDispatchThread()) update() else SwingUtilities.invokeLater(update)
+    }
+
+    /** Re-read region name, navigation lists, and progress view on the EDT. */
+    fun refresh() = refreshView()
+
+    /** Refresh UI controls from [TeleportNavigationCoordinator] on the Swing EDT. */
+    fun refreshView() {
+        if (SwingUtilities.isEventDispatchThread()) {
+            refreshAll()
+        } else {
+            SwingUtilities.invokeLater { refreshAll() }
         }
     }
 
@@ -920,25 +964,26 @@ class PcTeleportPanel(
             items.forEach { item ->
                 landmarksModel.addElement(item.name.ifBlank { item.id.toString() })
             }
-            landmarkTeleportButton.isEnabled = landmarksList.selectedIndex in displayedLandmarks.indices
+            landmarkTeleportButton.isEnabled = connected && landmarksList.selectedIndex in displayedLandmarks.indices
         }
     }
 
     fun refreshAll() {
-        backButton.isEnabled = coordinator.history.canGoBack
-        forwardButton.isEnabled = coordinator.history.canGoForward
+        backButton.isEnabled = connected && coordinator.history.canGoBack
+        forwardButton.isEnabled = connected && coordinator.history.canGoForward
 
         displayedHistory = coordinator.history.recentEntries()
         historyModel.clear()
         displayedHistory.forEach { historyModel.addElement(it.toDisplayLabel()) }
-        historyTeleportButton.isEnabled = historyList.selectedIndex in displayedHistory.indices
+        historyTeleportButton.isEnabled = connected && historyList.selectedIndex in displayedHistory.indices
 
         displayedFavorites = coordinator.favorites
         favoritesModel.clear()
         displayedFavorites.forEach { favoritesModel.addElement(it.toDisplayLabel()) }
         val favSel = favoritesList.selectedIndex in displayedFavorites.indices
-        favoriteTeleportButton.isEnabled = favSel
+        favoriteTeleportButton.isEnabled = connected && favSel
         removeFavoriteButton.isEnabled = favSel
+        landmarkTeleportButton.isEnabled = connected && landmarksList.selectedIndex in displayedLandmarks.indices
 
         val region = currentRegion().ifBlank { "not connected" }
         if (statusLabel.text.isBlank() || statusLabel.text.startsWith("Current region:")) {
@@ -967,9 +1012,17 @@ class PcTeleportPanel(
         attemptLabel.isVisible = view.attemptText != null
         progressErrorLabel.text = view.errorText ?: ""
         progressErrorLabel.isVisible = !view.errorText.isNullOrBlank()
+        val isFailed = view.phase == PcTeleportPhase.FAILED
+        val reason = view.retryUnavailableReason
+        retryReasonLabel.text = if (isFailed && !view.retryEnabled && !reason.isNullOrBlank()) {
+            "Retry unavailable: $reason"
+        } else {
+            ""
+        }
+        retryReasonLabel.isVisible = retryReasonLabel.text.isNotEmpty()
         cancelButton.isEnabled = view.cancelEnabled
         retryButton.isEnabled = view.retryEnabled
-        retryButton.toolTipText = view.retryUnavailableReason ?: "Retry teleport"
+        retryButton.toolTipText = reason ?: "Retry teleport"
         dismissButton.isEnabled = view.dismissEnabled
 
         if (TeleportPanel.isInFlight(view.phase)) {
