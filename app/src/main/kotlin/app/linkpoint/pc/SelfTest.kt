@@ -10649,6 +10649,7 @@ object SelfTest {
         runTeleportNavigationChecks()
         runSettingsTabScrollChecks()
         runAppConfigAsyncCacheChecks()
+        runAvatarPanelsAndCameraConstraintsChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -22948,7 +22949,7 @@ object SelfTest {
                     "3010", "3020", "3030", "3040",
                     "4020", "4030", "5010", "5020", "5030", "5040",
                 )
-                model.REGISTRY.size == 36 &&
+                model.REGISTRY.size == 39 &&
                     model.REGISTRY.filter { it.code != null }
                         .map { it.code!! }.sorted() == codes.sorted() &&
                     model.REGISTRY.filter { it.bridgeExtra }.all { it.code == null } &&
@@ -24407,10 +24408,10 @@ object SelfTest {
                 noticesPanelLines(listOf("Group A — Hello")).let {
                     it.first() == "NOTICES · 2040" && it.any { s -> s.contains("Hello") }
                 })
-        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs are registered (36 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
+        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs/body_shape/animation_explorer/gestures are registered (39 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
             run {
                 val m = app.linkpoint.pc.layout.LpLayoutModel
-                m.REGISTRY.size == 36 && m.def("asset_upload") != null &&
+                m.REGISTRY.size == 39 && m.def("asset_upload") != null &&
                     listOf("chat_logs", "ao_client", "quick_prefs").all { id ->
                         val d = m.def(id)
                         d != null && d.bridgeExtra && d.code == null &&
@@ -27905,16 +27906,19 @@ object SelfTest {
             "parcel", "outfits", "offline_grid", "grid_console",
         )
         sc("shared panel catalog completeness, AO placement under Avatar, and viewer-mode gating",
-            allCatalog.size == 37 &&
+            allCatalog.size == 40 &&
                 allCatalog.map { it.id }.distinct().size == allCatalog.size &&
                 LpLayoutModel.catalogEntry("animation_override")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("ao_client")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                LpLayoutModel.catalogEntry("body_shape")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                LpLayoutModel.catalogEntry("animation_explorer")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                LpLayoutModel.catalogEntry("gestures")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("chat_logs")?.category == app.linkpoint.pc.layout.LpPanelCategory.COMMUNICATION &&
                 o4Ids.all { LpLayoutModel.catalogEntry(it) != null } &&
-                extCatalog.size == 37 &&
+                extCatalog.size == 40 &&
                 listOf("chat.im", "friends", "groups").all { id -> simplifiedCatalog.any { it.id == id } } &&
                 simplifiedCatalog.none { it.id in SIMPLIFIED_HIDDEN_PANEL_IDS } &&
-                simplifiedCatalog.size == 37 - SIMPLIFIED_HIDDEN_PANEL_IDS.size)
+                simplifiedCatalog.size == 40 - SIMPLIFIED_HIDDEN_PANEL_IDS.size)
 
         // S-2: PcCategorizedTabs enforces SCROLL_TAB_LAYOUT on outer tabs and all 6 sub-panes,
         // and selects panels/categories cleanly.
@@ -27937,7 +27941,7 @@ object SelfTest {
                     }
                 val selectedAo = catTabs.selectPanel("ao_client") &&
                     outer.getTitleAt(outer.selectedIndex) == "Avatar"
-                outerScroll && sixCats && allSubScroll && selectedTp && selectedAo && catTabs.panelCount() == 37
+                outerScroll && sixCats && allSubScroll && selectedTp && selectedAo && catTabs.panelCount() == 40
             })
 
         // S-3: Docked window supports Chat Logs (open/dock/float/close), SCROLL_TAB_LAYOUT on
@@ -28801,6 +28805,182 @@ object SelfTest {
         } finally {
             AppConfig.flush()
             dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * Headless checks for Body Shape Studio, Animation Explorer, Gestures Manager/Editor,
+     * Poser `.anim` v1.0 export & fee-confirmed upload, and Camera Constraints + RLVa clamping.
+     */
+    private fun runAvatarPanelsAndCameraConstraintsChecks() {
+        // 1. Catalog registration & PcMoreScreen.GESTURES routing
+        check("avatar panels: body_shape, animation_explorer, gestures registered under AVATAR and GESTURES routed",
+            LpLayoutModel.catalogEntry("body_shape")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                LpLayoutModel.catalogEntry("animation_explorer")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                LpLayoutModel.catalogEntry("gestures")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                PcMoreScreenRoute.panelIdFor(PcMoreScreen.GESTURES) == "gestures")
+
+        // 2. Body Shape Studio: VisualParams catalog, draft undo/redo/compare/revert, LLWearable v22 round-trip
+        val heightParam = app.linkpoint.core.scene.VisualParams.byId(33)!!
+        val initialDraft = PcBodyShapeDraftState(shapeName = "Test Shape")
+        val edited1 = initialDraft.withParam(33, 1.25f)
+        val edited2 = edited1.withParam(33, -0.5f)
+        val undone = edited2.undo()
+        val redone = undone.redo()
+        val comparing = redone.toggleCompare(true)
+        val reverted = redone.revertAll()
+        val wearableText = PcWearableCodec.serializeShape("Test Shape", redone.currentWeights)
+        val parsedWeights = PcWearableCodec.parseShapeWeights(wearableText)
+        check("body shape: VisualParams filtering, undo/redo, compare, revert, and LLWearable v22 round-trip",
+            PcShapeCatalog.shapeParams.isNotEmpty() &&
+                PcShapeCatalog.filter(null, "height").any { it.id == 33 } &&
+                edited2.isDirty && edited2.canUndo && !edited2.canRedo &&
+                kotlin.math.abs(undone.weightFor(heightParam) - 1.25f) < 1e-4f && undone.canRedo &&
+                kotlin.math.abs(redone.weightFor(heightParam) - (-0.5f)) < 1e-4f &&
+                kotlin.math.abs(comparing.weightFor(heightParam) - heightParam.defaultWeight) < 1e-4f &&
+                !reverted.isDirty &&
+                parsedWeights != null &&
+                kotlin.math.abs((parsedWeights[33] ?: 0f) - (-0.5f)) < 1e-3f)
+
+        // 3. Animation Explorer: active->recent transition, Hide Owned filter, search, blacklist sync
+        val tracker = PcAnimationExplorerTracker()
+        val ownAnimId = Uuid(101L, 1L)
+        val foreignAnimId = Uuid(202L, 2L)
+        tracker.updateActive(
+            listOf(
+                PcAnimationEntry(ownAnimId, "AO Stand", 4, sourceObjectName = "Client AO", ownerName = "You", isOwnedBySelf = true),
+                PcAnimationEntry(foreignAnimId, "Trap Dance", 6, sourceObjectName = "Dance Ball", ownerName = "DJ Resident", isOwnedBySelf = false),
+            ),
+            nowMs = 1000L,
+        )
+        val activeAll = tracker.filtered(PcAnimationExplorerTab.ACTIVE, hideOwned = false)
+        val activeHiddenOwned = tracker.filtered(PcAnimationExplorerTab.ACTIVE, hideOwned = true)
+        tracker.setBlacklisted(foreignAnimId, true)
+        val blacklistedEntry = tracker.filtered(PcAnimationExplorerTab.ACTIVE, hideOwned = true, query = "dance").firstOrNull()
+        tracker.updateActive(listOf(activeAll.first()), nowMs = 2000L)
+        val recentForeign = tracker.filtered(PcAnimationExplorerTab.RECENT, hideOwned = true)
+        check("animation explorer: active/recent tracking, hide-owned filter, search, and blacklist flag",
+            activeAll.size == 2 &&
+                activeHiddenOwned.size == 1 && activeHiddenOwned.first().animId == foreignAnimId &&
+                blacklistedEntry?.isBlacklisted == true &&
+                recentForeign.size == 1 && recentForeign.first().animId == foreignAnimId && !recentForeign.first().isActive)
+
+        // 4. Gestures Manager & Editor: LLGesture v2 serialize/parse round-trip, validator, active/inactive partition
+        val sampleGesture = app.linkpoint.core.scene.Gesture(
+            triggerKey = 65,
+            triggerKeyMask = 0L,
+            trigger = "/cheer",
+            replaceWith = "hooray!",
+            steps = listOf(
+                app.linkpoint.core.scene.GestureStep.Animation(Uuid(301L, 1L), "CheerAnim", start = true),
+                app.linkpoint.core.scene.GestureStep.Sound(Uuid(302L, 2L), "CheerSound"),
+                app.linkpoint.core.scene.GestureStep.Wait(0.75f, forTime = true, forAnimation = false),
+                app.linkpoint.core.scene.GestureStep.Chat("Go team!"),
+            ),
+        )
+        val gestureBytes = PcGestureCodec.serialize(sampleGesture)
+        val parsedGesture = app.linkpoint.core.scene.Gesture.parse(gestureBytes)
+        val validCheck = PcGestureValidator.validate("Cheer Gesture", sampleGesture)
+        val invalidCheck = PcGestureValidator.validate("", sampleGesture.copy(steps = emptyList()))
+        val g1 = PcGestureItemEntry(Uuid(401L, 1L), Uuid(401L, 2L), "Wave", "/wave")
+        val g2 = PcGestureItemEntry(Uuid(402L, 1L), Uuid(402L, 2L), "Dance", "/dance")
+        val (activeGestures, inactiveGestures) = PcGestureListLogic.partition(listOf(g1, g2), setOf(g1.itemId))
+        check("gestures: LLGesture v2 round-trip, step validation, and active/inactive partitioning",
+            parsedGesture != null &&
+                parsedGesture.trigger == "/cheer" &&
+                parsedGesture.replaceWith == "hooray!" &&
+                parsedGesture.steps.size == 4 &&
+                validCheck.valid && !invalidCheck.valid && invalidCheck.errors.size >= 2 &&
+                activeGestures.map { it.itemId } == listOf(g1.itemId) &&
+                inactiveGestures.map { it.itemId } == listOf(g2.itemId))
+
+        // 5. Poser .anim v1.0 export & two-step fee-confirmed upload guard
+        val badOpts = PcPoseAnimExportOptions(name = "", priority = 9, easeInSeconds = -1f)
+        val goodOpts = PcPoseAnimExportOptions(
+            name = "Victory Pose",
+            priority = 4,
+            loop = true,
+            easeInSeconds = 0.4f,
+            easeOutSeconds = 0.6f,
+            handPose = PcHandPosePreset.PEACE_RIGHT,
+            playInWorldAfterUpload = true,
+        )
+        val poseOverrides = mapOf(
+            "mShoulderLeft" to app.linkpoint.core.scene.JointOverride(
+                rotationDelta = app.linkpoint.core.scene.Quat.aroundZ(0.5f),
+            ),
+            "mPelvis" to app.linkpoint.core.scene.JointOverride(
+                positionDelta = app.linkpoint.core.scene.Vec3(0f, 0f, 0.15f),
+            ),
+        )
+        val animBytes = PcPoseAnimCompiler.compile(poseOverrides, goodOpts)
+        val decodedAnim = animBytes?.let { app.linkpoint.core.scene.KeyframeMotion.decode(it, allowInvalidJoints = false) }
+        var uploadCalls = 0
+        val pubController = PcPosePublishController(
+            quoteProvider = { _, _ -> PcPoseUploadQuote(10, available = true, message = "L$10") },
+            uploader = { opts, _ -> uploadCalls++; Result.success("Uploaded ${opts.name}") },
+        )
+        val quoteRes = pubController.requestQuote(poseOverrides, goodOpts)
+        val refusedUnconfirmed = pubController.confirmUpload(userConfirmedFee = false)
+        val confirmedUpload = pubController.confirmUpload(userConfirmedFee = true)
+        check("poser publish: .anim v1.0 compile/decode round-trip and explicit fee-confirmation upload guard",
+            badOpts.validate().size >= 3 &&
+                goodOpts.validate().isEmpty() &&
+                decodedAnim != null &&
+                decodedAnim.basePriority == 4 &&
+                decodedAnim.loop &&
+                decodedAnim.handPose == PcHandPosePreset.PEACE_RIGHT.index &&
+                decodedAnim.joints.size == 2 &&
+                quoteRes.isSuccess && quoteRes.getOrNull()?.feeLindenDollars == 10 &&
+                refusedUnconfirmed.isFailure &&
+                confirmedUpload.isSuccess &&
+                uploadCalls == 1)
+
+        // 6. Camera constraints: AppConfig persistence, OrbitCamera unlock, constraintPlane bypass, and RLVa enforcement
+        val camDir = java.nio.file.Files.createTempDirectory("lp-cam-constraints").toFile()
+        try {
+            val cfgFile = File(camDir, "cam.properties")
+            val savedCfg = AppConfig(deviceId = "cam-dev", disableCameraConstraints = true)
+            savedCfg.save(cfgFile, async = false)
+            AppConfig.invalidateCache(cfgFile)
+            val loadedCfg = AppConfig.load(cfgFile)
+
+            val cam = OrbitCamera()
+            cam.constraintPlane = floatArrayOf(0f, 0f, 1f, -10f) // z >= 10
+            cam.distance = 35f
+            cam.zoomBy(100f)
+            val defaultMaxDist = cam.distance
+            cam.orbit(0f, -5f)
+            val defaultMinPitch = cam.pitch
+            cam.target = app.linkpoint.core.scene.Vec3(128f, 128f, 2f)
+            val constrainedEyeZ = cam.eye().z
+
+            cam.disableCameraConstraints = true
+            cam.zoomBy(100f)
+            val unlockedDist = cam.distance
+            cam.orbit(0f, -5f)
+            val unlockedPitch = cam.pitch
+            cam.target = app.linkpoint.core.scene.Vec3(128f, 128f, 2f)
+            val unlockedEyeZ = cam.eye().z
+
+            // RLVa distance cap MUST still apply even when disableCameraConstraints is true
+            cam.rlvaMinDistance = 2f
+            cam.rlvaMaxDistance = 12f
+            cam.zoomBy(10f)
+            val rlvaClampedDist = cam.distance
+
+            check("camera constraints: AppConfig persistence, OrbitCamera unlock/plane bypass, and RLVa enforcement",
+                loadedCfg.disableCameraConstraints &&
+                    defaultMaxDist == OrbitCamera.DEFAULT_MAX_DISTANCE &&
+                    defaultMinPitch == OrbitCamera.DEFAULT_MIN_PITCH &&
+                    constrainedEyeZ >= 9.99f &&
+                    unlockedDist > OrbitCamera.DEFAULT_MAX_DISTANCE &&
+                    unlockedPitch < 0f &&
+                    unlockedEyeZ < 10f &&
+                    rlvaClampedDist <= 12.001f && rlvaClampedDist >= 2f)
+        } finally {
+            AppConfig.flush()
+            camDir.deleteRecursively()
         }
     }
 }
