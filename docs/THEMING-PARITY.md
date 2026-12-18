@@ -26,26 +26,40 @@ Android has had the full design system since the layout-pack landing:
   (`Theme.kt` + `ColorContrast.kt`): text 4.5, chrome 3.0, and the
   LCARS void rule (pure-black background, light-palette ink swap).
 
-This tree now carries the full **56 × 17 = 952** Android theme catalog
-(all 56 palettes including the 6 A2 palettes, all 17 layout packs
-including `ORBITAL` and `COMPACT`, all 12 `FEATURED_COMBOS` including
-`metro_zune_hd`, all 17 `LpLayoutModel.GEOMETRY` entries, all 17
-`PcAppearancePicker` wireframes, the upgraded Swing `AppearancePanel`,
-and the `PcChromeHost` docked chrome adapter).
+This tree now carries the full **64 × 21 = 1,344** canonical Android theme
+catalog generated directly from schema v4 `canonical-tokens.json` (pinned to
+`linkpoint-android` `06c0d6bdc6ad4a9395103ac1417830a84d006a40` / upstream
+`linkpoint-design` `193e7795`): all 64 canonical palettes, all 21 layout packs
+(including `SWISS`, `BRUTALIST`, `SKEUOMORPH`, and `CYBERPUNK`), 60 palette
+aliases, 16 layout aliases, all 13 `FEATURED_COMBOS` led by
+`cyberpunk_vaporwave`, all 21 `LpLayoutModel.GEOMETRY` entries, all 21
+`PcAppearancePicker` wireframes, the upgraded Swing `AppearancePanel` with the
+interactive **Custom Theme Studio**, and the `PcChromeHost` docked chrome
+adapter.
+
+## Canonical Token Codegen Pipeline
+
+- **Source of truth:** `app/src/main/design-tokens/canonical-tokens.json` (schema v4).
+- **Generator:** `tools/generate-design-tokens.py` (Python 3 stdlib only, works cleanly with standalone `kotlinc` builds in `app/build.sh` and `app/build-windows.ps1`).
+- **Generated files:**
+  - `app/src/main/kotlin/app/linkpoint/pc/GeneratedCanonicalPalettes.kt` (`CanonicalPalettes`: 64 palettes, 60 aliases, 64 family assignments)
+  - `app/src/main/kotlin/app/linkpoint/pc/GeneratedCanonicalLayoutPacks.kt` (`CanonicalLayoutPacks`: 21 layout packs, 16 aliases)
+- **CI drift gate:** `.github/workflows/ci.yml` runs `python3 linkpoint-pc/tools/generate-design-tokens.py --check-only` on every pull request and fails if generated Kotlin drifts from `canonical-tokens.json`.
 
 ## What the Windows bridge now carries (1:1)
 
 | Piece | Android | Windows bridge now |
 |---|---|---|
-| Colour packs | 56 in `Palettes.ALL` (Android 853f4c00) | 56 in `PcPalettes.ALL` — same keys, names, light flags, notes, families (`17/13/13/13`), and all token values verbatim |
-| Layout packs | 17 in `LayoutPacks.ALL` | 17 in `PcLayoutPacks.ALL` — same keys, names, subtitles, nav-chrome kinds, corner radii, border widths, void flag, header case, font families, spacing, letter spacing; all 17 have dedicated `LpPackGeometry` entries in `PcLayoutModel.kt` |
-| Palette families | 5 (`PaletteFamily`) | 5 (`PcPaletteFamily`) — same grouping rule (`17/13/13/13` across the 4 concrete groups) |
-| Contrast | `ColorContrast` (Compose) | `PcColorContrast` — same WCAG math ported to `java.awt.Color` (all 56 × 17 = 952 pairs verified: text ≥ 4.5, chrome ≥ 3.0) |
-| Scheme resolution | `buildLinkpointColorScheme` + extra tokens, void rule | `PcTheme.resolve` — same void rule and contrast floors |
-| Picker | Bottom sheet from login + header + Settings | Upgraded `AppearancePanel` (live design preview card, all 12 `FEATURED_COMBOS` chips, direct `Graphics2D` wireframes for all 17 packs, conditional CRT & glass switches, `PcMovementPad` reset to `NEUTRAL`) reachable from Login and Settings (`Appearance Studio…`) |
+| Colour packs | 64 in `CanonicalPalettes` (schema v4) | 64 in `PcPalettes.ALL` — generated verbatim from `canonical-tokens.json`, 60 canonical aliases, family partition `18/10/19/17` |
+| Layout packs | 21 in `CanonicalLayoutPacks` (schema v4) | 21 in `PcLayoutPacks.ALL` — generated verbatim from `canonical-tokens.json`, 16 canonical aliases, all 21 have dedicated `LpLayoutModel.GEOMETRY` entries and `PcNavChrome` branches |
+| Palette families | 5 (`PaletteFamily`) | 5 (`PcPaletteFamily`) — canonical grouping (`18/10/19/17` across the 4 concrete groups) |
+| Contrast | `ColorContrast` (Compose) | `PcColorContrast` — same WCAG math ported to `java.awt.Color` (all 64 × 21 = 1,344 pairs verified: text ≥ 4.5, chrome ≥ 3.0) |
+| Scheme resolution | `buildLinkpointColorScheme` + extra tokens, void rule | `PcTheme.resolve` — same void rule, contrast floors, and active `PcCustomTheme` override via `PcCustomThemeCodec.mergeWithPalette` |
+| Custom Theme Studio | `CustomTheme.kt` + `CustomThemeStudioSection.kt` | Pure-Kotlin v1 codec (`PcCustomTheme.kt`: 15 editable tokens, derived surface tokens, 34 WCAG AA contrast pairs, 500 KB JSON validator, `linkpoint://theme/` base64url share links) + interactive Swing studio tab in `AppearancePanel` |
+| Picker | Bottom sheet from login + header + Settings | Upgraded `AppearancePanel` (live design preview card, all 13 `FEATURED_COMBOS` chips led by `cyberpunk_vaporwave`, direct `Graphics2D` wireframes for all 21 packs, conditional CRT & glass switches, Custom Theme Studio tab, `PcMovementPad` reset to `NEUTRAL`) reachable from Login and Settings (`Appearance Studio…`) |
 | Docked chrome | Adaptive nav chrome (TOP / LEFT / BOTTOM) + Pip-Boy CRT overlay | `PcChromeHost` in `PcDockedSessionWindow` — movable TOP/LEFT/BOTTOM nav strip driven by `chromePlacementFor(pack)`, pack header styling, optional Pip-Boy CRT overlay (never recolours the 3D OpenGL canvas) |
-| Persistence | Prefs `palette` / `layout`, defaults `ink` / `polished` | AppConfig properties `palette` / `layout` / `crtEffectsEnabled` / `glassEffectsEnabled`, same defaults, unknown keys fall back the same way |
-| Tests | Android theme unit tests | `SelfTest.runThemeChecks`, `runMirrorCycle350/355/370`, `runO5LayoutPackSwitchChecks` — key/token spot-pins, 56×17 contrast sweep, void rule, wireframes, persistence, and headless `PcChromeHost` checks |
+| Persistence | Prefs `palette` / `layout` / `custom_theme_json` / `custom_theme_active` | AppConfig properties `palette` / `layout` / `custom_theme_json` / `custom_theme_active` / `crt_effects_enabled` / `glass_effects_enabled`, canonical alias normalization, fail-open on corrupt custom theme JSON |
+| Tests | Android theme + custom theme unit tests | `SelfTest.runThemeChecks`, `runCustomThemeChecks`, `runMirrorCycle350/355/370`, `runO5LayoutPackSwitchChecks` — 64×21 contrast sweep, 60+16 alias normalization, 13 featured combos, custom theme validation/contrast/share-link/persistence checks |
 
 ## Parity with other viewers
 
