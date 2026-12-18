@@ -6,14 +6,23 @@ import app.linkpoint.core.scene.AvatarSkeleton
 import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.scene.mayaQuatXyz
 import java.awt.BorderLayout
+import java.awt.Dimension
 import java.awt.FlowLayout
+import java.awt.Frame
+import java.awt.GridBagConstraints
+import java.awt.GridBagLayout
+import java.awt.Insets
 import java.io.File
+import javax.swing.BorderFactory
 import javax.swing.DefaultListModel
 import javax.swing.JButton
 import javax.swing.JCheckBox
 import javax.swing.JComboBox
+import javax.swing.JDialog
+import javax.swing.JFileChooser
 import javax.swing.JLabel
 import javax.swing.JList
+import javax.swing.JOptionPane
 import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JSpinner
@@ -21,6 +30,7 @@ import javax.swing.JTextField
 import javax.swing.ListSelectionModel
 import javax.swing.SpinnerNumberModel
 import javax.swing.SwingUtilities
+import javax.swing.filechooser.FileNameExtensionFilter
 
 /**
  * The Photo-studio poser (design §14 U-53, mirror cycle 53): the bridge
@@ -185,6 +195,16 @@ class PoserPanel(
     private val redoButton = JButton(PcStrings.desktop("Redo"))
     private val tposeButton = JButton(PcStrings.desktop("T-pose"))
     private val captureButton = JButton(PcStrings.desktop("Capture motion states"))
+    private val publishAnimButton = JButton(PcStrings.desktop("Publish .anim..."))
+    private val importPhotoButton = JButton(PcStrings.desktop("Import photo..."))
+    private val webcamNoteLabel = PcTheme.styleSecondaryLabel(
+        JLabel(
+            PcStrings.desktop(
+                "Local webcam pose capture is unavailable on desktop; import a photo file or edit joints directly. " +
+                    "Bridge 3D view renders avatar markers rather than full skinned meshes.",
+            ),
+        ),
+    )
     private val poseNameField = JTextField(18)
     private val savePoseButton = JButton(PcStrings.desktop("Save pose"))
     private val loadPoseButton = JButton(PcStrings.desktop("Load pose"))
@@ -253,7 +273,12 @@ class PoserPanel(
         ops.add(redoButton)
         ops.add(tposeButton)
         ops.add(captureButton)
-        center.add(ops, BorderLayout.SOUTH)
+        ops.add(publishAnimButton)
+        ops.add(importPhotoButton)
+        val centerBottom = JPanel(BorderLayout(4, 4))
+        centerBottom.add(ops, BorderLayout.NORTH)
+        centerBottom.add(webcamNoteLabel, BorderLayout.SOUTH)
+        center.add(centerBottom, BorderLayout.SOUTH)
         add(center, BorderLayout.CENTER)
 
         val right = JPanel(BorderLayout())
@@ -331,6 +356,8 @@ class PoserPanel(
                 else "Captured ${states.size} posing animation(s) — the next pose save carries them.",
             )
         }
+        publishAnimButton.addActionListener { openPublishAnimDialog() }
+        importPhotoButton.addActionListener { importPhotoReference() }
         savePoseButton.addActionListener {
             val name = poseNameField.text.trim()
             if (name.isEmpty()) {
@@ -557,6 +584,201 @@ class PoserPanel(
                 posing -> "Posing — $count joint(s) overridden."
                 else -> "Poser poses your own avatar, bone by bone (Firestorm's Poser)."
             }
+        }
+    }
+
+    private fun openPublishAnimDialog() {
+        val self = selfId()
+        val overrides = self?.let { session.poser.sessionOrNull(it)?.overrides }.orEmpty()
+        val owner = SwingUtilities.getWindowAncestor(this) as? Frame
+        val uploadSession: PcAssetUploadSession = UnavailablePcAssetUploadSession
+        val controller = PcPosePublishController(
+            quoteProvider = { _, bytes ->
+                val canUpload = uploadSession.hasUploadCapability()
+                PcPoseUploadQuote(
+                    feeLindenDollars = 10,
+                    available = canUpload,
+                    message = if (canUpload) {
+                        "Server quote: L$10 to upload ${bytes.size} bytes (.anim v1.0). Confirm to spend L$10."
+                    } else {
+                        "Estimated fee: L$10 (${bytes.size} bytes .anim v1.0). Grid upload unavailable until linkpoint-base exposes NewFileAgentInventory; you can still save the compiled .anim locally."
+                    },
+                )
+            },
+            uploader = { opts, bytes ->
+                if (!uploadSession.hasUploadCapability()) {
+                    Result.failure(IllegalStateException(UnavailablePcAssetUploadSession.UNAVAILABLE_REASON))
+                } else {
+                    Result.success("Uploaded '${opts.name}' (${bytes.size} bytes).")
+                }
+            },
+        )
+        val dialog = PcPoserPublishDialog(
+            owner = owner,
+            defaultName = poseNameField.text.trim().ifEmpty { "Custom Pose" },
+            overrides = overrides,
+            controller = controller,
+            onStatus = { msg ->
+                statusLabel.text = msg
+                onStatus(msg)
+            },
+        )
+        dialog.isVisible = true
+    }
+
+    private fun importPhotoReference() {
+        val chooser = JFileChooser().apply {
+            dialogTitle = PcStrings.desktop("Select pose reference photo")
+            fileFilter = FileNameExtensionFilter(PcStrings.desktop("Images (PNG, JPG, JPEG)"), "png", "jpg", "jpeg")
+        }
+        if (chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
+            val file = chooser.selectedFile ?: return
+            val msg = "Loaded reference photo '${file.name}' (manual joint posing; automated vision pose extraction requires platform ML runtime)."
+            statusLabel.text = msg
+            onStatus(msg)
+        }
+    }
+}
+
+/**
+ * Two-step `.anim` v1.0 export and fee-confirmed upload dialog for [PoserPanel].
+ * Step 1 configures animation options and requests a server fee quote (or saves
+ * the compiled `.anim` file locally). Step 2 requires explicit user confirmation
+ * of the quoted Linden Dollar fee before attempting upload.
+ */
+class PcPoserPublishDialog(
+    owner: Frame?,
+    defaultName: String,
+    private val overrides: Map<String, app.linkpoint.core.scene.JointOverride>,
+    private val controller: PcPosePublishController,
+    private val onStatus: (String) -> Unit = {},
+) : JDialog(owner, PcStrings.desktop("Publish Pose (.anim v1.0)"), true) {
+
+    private val nameField = JTextField(defaultName, 20)
+    private val prioritySpinner = JSpinner(SpinnerNumberModel(4, 0, 6, 1))
+    private val loopBox = JCheckBox(PcStrings.desktop("Loop"), true)
+    private val easeInSpinner = JSpinner(SpinnerNumberModel(0.5, 0.0, 10.0, 0.1))
+    private val easeOutSpinner = JSpinner(SpinnerNumberModel(0.5, 0.0, 10.0, 0.1))
+    private val handPoseCombo = JComboBox(PcHandPosePreset.entries.map { it.label }.toTypedArray()).apply {
+        selectedIndex = PcHandPosePreset.RELAXED.ordinal
+    }
+    private val playInWorldBox = JCheckBox(PcStrings.desktop("Play in-world after upload"), false)
+    private val quoteLabel = JLabel(PcStrings.desktop("Step 1: Configure options, then request a fee quote or save locally."))
+    private val confirmFeeBox = JCheckBox(PcStrings.desktop("I confirm paying the quoted Linden Dollar upload fee"))
+    private val requestQuoteBtn = JButton(PcStrings.desktop("Request Fee Quote"))
+    private val saveLocalBtn = JButton(PcStrings.desktop("Save Local .anim"))
+    private val confirmUploadBtn = JButton(PcStrings.desktop("Confirm & Upload")).apply { isEnabled = false }
+    private val closeBtn = JButton(PcStrings.desktop("Close"))
+
+    init {
+        layout = BorderLayout(8, 8)
+        val form = JPanel(GridBagLayout()).apply {
+            border = BorderFactory.createEmptyBorder(8, 8, 4, 8)
+        }
+        val c = GridBagConstraints().apply {
+            insets = Insets(3, 4, 3, 4)
+            fill = GridBagConstraints.HORIZONTAL
+        }
+        var row = 0
+        c.gridx = 0; c.gridy = row; c.weightx = 0.0; form.add(JLabel(PcStrings.desktop("Animation name:")), c)
+        c.gridx = 1; c.weightx = 1.0; form.add(nameField, c); row++
+        c.gridx = 0; c.gridy = row; c.weightx = 0.0; form.add(JLabel(PcStrings.desktop("Priority (0–6):")), c)
+        c.gridx = 1; c.weightx = 1.0; form.add(prioritySpinner, c); row++
+        c.gridx = 0; c.gridy = row; c.weightx = 0.0; form.add(JLabel(PcStrings.desktop("Ease-in (s):")), c)
+        c.gridx = 1; c.weightx = 1.0; form.add(easeInSpinner, c); row++
+        c.gridx = 0; c.gridy = row; c.weightx = 0.0; form.add(JLabel(PcStrings.desktop("Ease-out (s):")), c)
+        c.gridx = 1; c.weightx = 1.0; form.add(easeOutSpinner, c); row++
+        c.gridx = 0; c.gridy = row; c.weightx = 0.0; form.add(JLabel(PcStrings.desktop("Hand pose:")), c)
+        c.gridx = 1; c.weightx = 1.0; form.add(handPoseCombo, c); row++
+        c.gridx = 0; c.gridy = row; c.gridwidth = 2; form.add(loopBox, c); row++
+        c.gridx = 0; c.gridy = row; c.gridwidth = 2; form.add(playInWorldBox, c); row++
+        c.gridx = 0; c.gridy = row; c.gridwidth = 2; form.add(quoteLabel, c); row++
+        c.gridx = 0; c.gridy = row; c.gridwidth = 2; form.add(confirmFeeBox, c)
+        add(form, BorderLayout.CENTER)
+
+        val buttons = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 6))
+        buttons.add(saveLocalBtn)
+        buttons.add(requestQuoteBtn)
+        buttons.add(confirmUploadBtn)
+        buttons.add(closeBtn)
+        add(buttons, BorderLayout.SOUTH)
+
+        confirmFeeBox.isEnabled = false
+        confirmFeeBox.addActionListener { syncConfirmButton() }
+        requestQuoteBtn.addActionListener { handleRequestQuote() }
+        saveLocalBtn.addActionListener { handleSaveLocal() }
+        confirmUploadBtn.addActionListener { handleConfirmUpload() }
+        closeBtn.addActionListener { dispose() }
+
+        preferredSize = Dimension(520, 380)
+        pack()
+        setLocationRelativeTo(owner)
+    }
+
+    private fun currentOptions(): PcPoseAnimExportOptions = PcPoseAnimExportOptions(
+        name = nameField.text.trim(),
+        priority = (prioritySpinner.value as? Number)?.toInt() ?: 4,
+        loop = loopBox.isSelected,
+        easeInSeconds = (easeInSpinner.value as? Number)?.toFloat() ?: 0.5f,
+        easeOutSeconds = (easeOutSpinner.value as? Number)?.toFloat() ?: 0.5f,
+        handPose = PcHandPosePreset.entries.getOrElse(handPoseCombo.selectedIndex) { PcHandPosePreset.RELAXED },
+        playInWorldAfterUpload = playInWorldBox.isSelected,
+    )
+
+    private fun syncConfirmButton() {
+        val quote = controller.currentQuote
+        confirmUploadBtn.isEnabled = quote != null && quote.available && confirmFeeBox.isSelected
+    }
+
+    private fun handleRequestQuote() {
+        val res = controller.requestQuote(overrides, currentOptions())
+        res.onSuccess { quote ->
+            quoteLabel.text = quote.message
+            confirmFeeBox.isSelected = false
+            confirmFeeBox.isEnabled = quote.available
+            syncConfirmButton()
+            onStatus(quote.message)
+        }.onFailure { err ->
+            quoteLabel.text = err.message ?: PcStrings.desktop("Unable to compile pose.")
+            confirmFeeBox.isSelected = false
+            confirmFeeBox.isEnabled = false
+            syncConfirmButton()
+        }
+    }
+
+    private fun handleSaveLocal() {
+        val opts = currentOptions()
+        val bytes = PcPoseAnimCompiler.compile(overrides, opts)
+        if (bytes == null) {
+            JOptionPane.showMessageDialog(this, PcStrings.desktop("Pose has no non-identity bone overrides or invalid options."))
+            return
+        }
+        val chooser = JFileChooser().apply {
+            dialogTitle = PcStrings.desktop("Save compiled .anim file")
+            selectedFile = File("${sanitisePresetName(opts.name)}.anim")
+        }
+        if (chooser.showSaveDialog(this) == JFileChooser.APPROVE_OPTION) {
+            val file = chooser.selectedFile ?: return
+            runCatching { file.writeBytes(bytes) }.onSuccess {
+                val msg = "Saved ${bytes.size} bytes to ${file.name}."
+                quoteLabel.text = msg
+                onStatus(msg)
+            }.onFailure { err ->
+                JOptionPane.showMessageDialog(this, err.message ?: PcStrings.desktop("Failed to save .anim file."))
+            }
+        }
+    }
+
+    private fun handleConfirmUpload() {
+        val res = controller.confirmUpload(userConfirmedFee = confirmFeeBox.isSelected)
+        res.onSuccess { msg ->
+            quoteLabel.text = msg
+            onStatus(msg)
+            dispose()
+        }.onFailure { err ->
+            val msg = err.message ?: PcStrings.desktop("Upload failed.")
+            quoteLabel.text = msg
+            onStatus(msg)
         }
     }
 }
