@@ -175,6 +175,11 @@ jobs:
             Remove-Item -Path $zip -Force -ErrorAction SilentlyContinue
           }
 
+      - name: Set up x64 MSVC toolchain
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
       - name: Build and run the full selftest on Windows
         shell: pwsh
         run: |
