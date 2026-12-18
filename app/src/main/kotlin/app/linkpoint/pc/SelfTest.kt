@@ -19200,6 +19200,73 @@ object SelfTest {
             // c84 call, so 58 must already have run when it evaluates.
             c84("trunk mapping (V20): all six trunk @Test names are mirrored above (58 checks before this one)",
                 c84Run == 58)
+
+            // Exact formatting assertions for distinct headers/footers, shared sections, and blank-field omissions.
+            val issueFooter =
+                "_Sanitized automatically by Linkpoint — passwords, auth tokens, session IDs, and capability URLs redacted._"
+            val fullFooter =
+                "_Sanitized automatically by Linkpoint PC — passwords, auth tokens, session IDs, and capability URLs redacted from the GitHub payload._"
+            val sanitizedShortTitle = PcGitHubSanitizer.sanitize(shortReport.title).take(160)
+            val sanitizedShortDetail = PcGitHubSanitizer.sanitize(shortReport.detail).take(64_000)
+            val expectedFp = PcGitHubBugReportBuilder.fingerprint(
+                shortReport.kind,
+                sanitizedShortTitle,
+                sanitizedShortDetail,
+            )
+            val expectedTs = java.time.Instant.ofEpochMilli(shortReport.epochMs).toString()
+            val expectedIssueHeader = buildString {
+                appendLine("## Crash / Bug Summary")
+                appendLine("- **Severity:** Fatal Crash")
+                appendLine("- **Fingerprint:** `$expectedFp`")
+                appendLine("- **Timestamp:** $expectedTs")
+            }
+            val expectedFullHeader = buildString {
+                appendLine("# Linkpoint Bug Report (Windows)")
+                appendLine()
+                appendLine("- **ID:** `${shortReport.id}` (fingerprint `$expectedFp`)")
+                appendLine("- **Severity:** Fatal Crash")
+                appendLine("- **Timestamp:** $expectedTs")
+                appendLine("- **Title:** $sanitizedShortTitle")
+            }
+            check(
+                "crash-popup builder formatting: issue body and full Markdown keep distinct headers",
+                payload.body.startsWith(expectedIssueHeader) &&
+                    payload.fullMarkdown.startsWith(expectedFullHeader),
+            )
+            check(
+                "crash-popup builder formatting: issue body and full Markdown keep distinct footers with no trailing newline",
+                payload.body.endsWith("\n\n$issueFooter") && !payload.body.endsWith("\n") &&
+                    payload.fullMarkdown.endsWith("\n\n$fullFooter") && !payload.fullMarkdown.endsWith("\n"),
+            )
+            val bodyShared = payload.body.removePrefix(expectedIssueHeader).removeSuffix("\n\n$issueFooter")
+            val fullShared = payload.fullMarkdown.removePrefix(expectedFullHeader).removeSuffix("\n\n$fullFooter")
+            check(
+                "crash-popup builder formatting: untruncated shared sections are byte-for-byte identical",
+                bodyShared == fullShared && bodyShared.startsWith("\n## Environment\n") &&
+                    bodyShared.contains("\n## User Notes\n") && bodyShared.contains("\n## Error Message\n") &&
+                    bodyShared.contains("\n## Stack Trace\n") && bodyShared.contains("\n## Recent Log Tail\n"),
+            )
+            val blankNotesPayload = PcGitHubBugReportBuilder.build(
+                shortReport,
+                additionalNotes = "   \n\t  ",
+                themeLabel = "polished/ink",
+            )
+            check(
+                "crash-popup builder formatting: blank notes omit User Notes in both body and fullMarkdown",
+                !blankNotesPayload.body.contains("## User Notes") &&
+                    !blankNotesPayload.fullMarkdown.contains("## User Notes"),
+            )
+            val minimalReport = shortReport.copy(detail = "   ", logTail = emptyList())
+            val minimalPayload = PcGitHubBugReportBuilder.build(minimalReport, additionalNotes = "")
+            check(
+                "crash-popup builder formatting: blank detail and empty logTail omit Stack Trace and Recent Log Tail",
+                minimalPayload.body.contains("## Error Message\n—\n") &&
+                    minimalPayload.fullMarkdown.contains("## Error Message\n—\n") &&
+                    !minimalPayload.body.contains("## Stack Trace") &&
+                    !minimalPayload.fullMarkdown.contains("## Stack Trace") &&
+                    !minimalPayload.body.contains("## Recent Log Tail") &&
+                    !minimalPayload.fullMarkdown.contains("## Recent Log Tail"),
+            )
         } finally {
             BugReports.reportsDir = savedDir
             AppLog.file = savedLogFile
