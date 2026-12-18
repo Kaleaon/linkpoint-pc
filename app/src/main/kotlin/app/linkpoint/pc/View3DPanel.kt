@@ -10,7 +10,10 @@ import app.linkpoint.core.scene.CameraState
 import app.linkpoint.core.scene.SculptFetcher
 import app.linkpoint.core.scene.Vec3
 import java.awt.BorderLayout
+import java.awt.CardLayout
 import java.awt.FlowLayout
+import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
 import java.awt.event.FocusAdapter
 import java.awt.event.FocusEvent
 import java.awt.event.KeyAdapter
@@ -69,6 +72,37 @@ internal fun sleepUnlessStopped(ms: Long): Boolean =
     }
 
 /**
+ * Compute how many milliseconds the render thread should sleep at the end of a
+ * frame to meet its pacing deadline.
+ *
+ * - When [batterySaverEnabled] is true, target [PcRenderOptimization.BATTERY_SAVER_FRAME_INTERVAL_NS]
+ *   (30 FPS) minus [PcRenderOptimization.BATTERY_SAVER_FRAME_TOLERANCE_NS].
+ * - When [vsyncEnabled] is true and battery saver is off, return `0L` so hardware
+ *   VSync (`swapInterval = 1`) paces the loop at the display refresh rate without
+ *   an artificial post-swap sleep that halves 60 Hz frame rates to 30 FPS.
+ * - When [vsyncEnabled] is false, sleep only for the remaining frame budget
+ *   toward [targetFps].
+ */
+internal fun computeFramePaceSleepMs(
+    elapsedNs: Long,
+    vsyncEnabled: Boolean,
+    batterySaverEnabled: Boolean,
+    targetFps: Float = 60f,
+): Long {
+    if (batterySaverEnabled) {
+        val remainingNs = PcRenderOptimization.BATTERY_SAVER_FRAME_INTERVAL_NS -
+            PcRenderOptimization.BATTERY_SAVER_FRAME_TOLERANCE_NS -
+            elapsedNs.coerceAtLeast(0L)
+        return if (remainingNs > 0L) (remainingNs / 1_000_000L).coerceAtLeast(1L) else 0L
+    }
+    if (vsyncEnabled) return 0L
+    val fps = targetFps.coerceIn(1f, 240f)
+    val budgetNs = (1_000_000_000.0 / fps.toDouble()).toLong()
+    val remainingNs = budgetNs - elapsedNs.coerceAtLeast(0L)
+    return if (remainingNs >= 1_000_000L) remainingNs / 1_000_000L else 0L
+}
+
+/**
  * Whether the GL canvas's native drawing surface may be freed at all.
  * Pure decision, covered by --selftest.
  *
@@ -107,7 +141,10 @@ class View3DPanel(
      * 3D view then draws every face diffuse-only, exactly as before.
      */
     mediaPlayback: MediaPlaybackSession? = null,
+    private val rlvaEngine: PcRlvaEngine = PcRlvaEngine(),
 ) : JPanel(BorderLayout()) {
+
+    val visionSphereOverlay = PcRlvaVisionSphereOverlay()
 
     private val textureFetcher = TextureFetcher(http, scope, { session.capabilities.value["GetTexture"] })
     // Mesh LOD (design §6, mirror cycle 13): the bridge-side
@@ -282,7 +319,21 @@ class View3DPanel(
         SwingUtilities.invokeLater { aoChipButton.text = text }
     }
 
-    @Volatile private var rendererError: String? = null
+    private val renderHealth = View3DRenderHealthTracker()
+    /**
+     * Callback invoked when the user chooses "Continue in 2D / Chat Mode"
+     * from the 3D recovery overlay. Main wires this to focus Local chat
+     * in both docked and tabbed layouts.
+     */
+    var onContinueIn2DMode: (() -> Unit)? = null
+
+    private val centerCards = CardLayout()
+    private val centerHost = JPanel(centerCards)
+    private val recoveryOverlay = View3DRecoveryOverlayPanel(
+        onRetry3D = { retry3DView() },
+        onContinue2D = { continueIn2DMode() },
+        onCopyDiagnostics = { copyDiagnosticsToClipboard() },
+    )
 
     /**
      * World input focus + single-pointer routing (mirror cycle 78 —
@@ -454,20 +505,36 @@ class View3DPanel(
         // Failures (not connected, timeout) are swallowed — the prim
         // simply stays plan-less and renders normally.
         waterPrimFetch = { id -> scope.launch { runCatching { session.requestObjectProperties(listOf(id)) } } },
+        onWarning = { noteRenderWarning(it) },
     )
 
     /**
-     * Record a render failure for the status strip, and write the FIRST
-     * one this session to AppLog. Before 6.0.3 render errors lived only
-     * in this tab's status label and never reached linkpoint-pc.log, so
-     * a permanently broken 3D view left a perfectly clean log — the
-     * missing-Windlight-preset failure hid exactly that way, behind a
-     * logout log with no 3D lines at all.
+     * Record a non-fatal transient warning (e.g. fallback sky sampling)
+     * that will auto-clear after consecutive healthy frames without
+     * tripping the fatal render circuit breaker.
+     */
+    private fun noteRenderWarning(message: String) {
+        renderHealth.noteWarning(message)
+    }
+
+    /**
+     * Record a fatal render error for the recovery overlay, and write
+     * the FIRST one this session to AppLog (plus every distinct render
+     * exception logged from the render loop).
      */
     private fun noteRenderError(message: String, cause: Throwable? = null) {
-        rendererError = message
+        val rawDetail = buildString {
+            append(message)
+            if (cause != null) {
+                append(" (")
+                append(cause.javaClass.simpleName)
+                cause.message?.takeIf { it.isNotBlank() }?.let { append(": ").append(it) }
+                append(")")
+            }
+        }
+        renderHealth.noteFatalError(message, rawDetail)
         errorLogOnce.run {
-            AppLog.error("3D view render error (first this session): $message", cause ?: RuntimeException(message))
+            AppLog.error("3D view render error (first this session): $rawDetail", cause ?: RuntimeException(message))
         }
     }
 
@@ -480,7 +547,9 @@ class View3DPanel(
     @Volatile
     private var glSurfaceCreated = false
 
-    private val canvas: AWTGLCanvas = object : AWTGLCanvas(GLData().apply { swapInterval = 1 }) {
+    private val swapInterval = 1
+
+    private val canvas: AWTGLCanvas = object : AWTGLCanvas(GLData().apply { swapInterval = this@View3DPanel.swapInterval }) {
         private val disposeOnce = OnceOnly()
 
         override fun initGL() {
@@ -584,12 +653,19 @@ class View3DPanel(
         toolbar.add(joystickPadWrap)
         // Mirror cycle 347, W7: the camera cluster strip is the
         // second north row, hidden until the Cam toggle expands it.
-        zoomOutButton.addActionListener { camera.distance = PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = false) }
-        zoomInButton.addActionListener { camera.distance = PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = true) }
+        zoomOutButton.addActionListener {
+            camera.distance = PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = false)
+            syncRlvaCameraAndSphere()
+        }
+        zoomInButton.addActionListener {
+            camera.distance = PcCamClusterState.zoomStepDistance(camera.distance, zoomIn = true)
+            syncRlvaCameraAndSphere()
+        }
         cameraModeButton.addActionListener { cycleCameraMode() }
         cameraPresetApplyButton.addActionListener {
             val idx = cameraPresetCombo.selectedIndex.coerceIn(0, PcCameraSnapPreset.entries.lastIndex)
             applyCameraSnapPreset(PcCameraSnapPreset.entries[idx])
+            syncRlvaCameraAndSphere()
         }
         hudScaleDownButton.addActionListener { stepHudScale(up = false) }
         hudScaleUpButton.addActionListener { stepHudScale(up = true) }
@@ -610,7 +686,15 @@ class View3DPanel(
             add(camStrip)
         }
         add(northBox, BorderLayout.NORTH)
-        add(canvas, BorderLayout.CENTER)
+        val viewportLayer = javax.swing.JLayeredPane().apply {
+            layout = javax.swing.OverlayLayout(this)
+            add(visionSphereOverlay, javax.swing.JLayeredPane.PALETTE_LAYER)
+            add(canvas, javax.swing.JLayeredPane.DEFAULT_LAYER)
+        }
+        centerHost.add(viewportLayer, CARD_CANVAS)
+        centerHost.add(recoveryOverlay, CARD_RECOVERY)
+        centerCards.show(centerHost, CARD_CANVAS)
+        add(centerHost, BorderLayout.CENTER)
         val southStrip = JPanel(BorderLayout())
         southStrip.add(lodDebugLabel, BorderLayout.NORTH)
         southStrip.add(renderStatsStripLabel, BorderLayout.CENTER)
@@ -618,8 +702,15 @@ class View3DPanel(
         add(southStrip, BorderLayout.SOUTH)
 
         followButton.addActionListener { centreOnAvatar() }
-        resetButton.addActionListener { resetCameraRig() }
+        resetButton.addActionListener {
+            resetCameraRig()
+            syncRlvaCameraAndSphere()
+        }
         worldInput.onAction = { action -> handleWorldAction(action) }
+        rlvaEngine.addChangeListener {
+            SwingUtilities.invokeLater { syncRlvaCameraAndSphere() }
+        }
+        syncRlvaCameraAndSphere()
         installInput()
     }
 
@@ -1365,9 +1456,23 @@ class View3DPanel(
      * run (it only centres once, at startup). No-op-safe when called
      * before the first frame; the FoV applies on the next frame.
      */
+    fun syncRlvaCameraAndSphere() {
+        camera.applyDistanceLimits(
+            rlvaEngine.minCameraDistanceMeters(),
+            rlvaEngine.maxCameraDistanceMeters(),
+        )
+        visionSphereOverlay.update(rlvaEngine.visionSphereState(), camera.distance)
+    }
+
     fun applyCameraState(state: CameraState) {
-        camera.lookFrom(state.position, state.focus)
-        renderer.fovRadians = state.fovRadians
+        val clamped = rlvaEngine.clampCameraState(state)
+        camera.applyDistanceLimits(
+            rlvaEngine.minCameraDistanceMeters(),
+            rlvaEngine.maxCameraDistanceMeters(),
+        )
+        camera.lookFrom(clamped.position, clamped.focus)
+        renderer.fovRadians = clamped.fovRadians
+        visionSphereOverlay.update(rlvaEngine.visionSphereState(), camera.distance)
     }
 
     private fun installInput() {
@@ -1457,19 +1562,18 @@ class View3DPanel(
             }
         })
         canvas.addMouseWheelListener { e: MouseWheelEvent ->
+            camera.applyDistanceLimits(
+                rlvaEngine.minCameraDistanceMeters(),
+                rlvaEngine.maxCameraDistanceMeters(),
+            )
             camera.zoomBy(if (e.wheelRotation > 0) 1.12f else 1f / 1.12f)
+            visionSphereOverlay.update(rlvaEngine.visionSphereState(), camera.distance)
         }
         canvas.addKeyListener(object : KeyAdapter() {
             override fun keyPressed(e: KeyEvent) {
-                // AWT delivers a keyPressed per auto-repeat with no
-                // repeat flag — a code already in the pressed set is
-                // a repeat (cycle 346, W2). The controller needs the
-                // flag so a held key's repeats never re-emit a tap
-                // pulse; the pressed set itself stays the camera's
-                // live path (applyKeys) and is untouched.
                 val repeat = e.keyCode in pressedKeys
                 pressedKeys += e.keyCode
-                worldInput.dispatchKeyDirect(
+                val consumed = worldInput.dispatchKeyDirect(
                     e.keyCode,
                     down = true,
                     shift = e.isShiftDown,
@@ -1477,17 +1581,19 @@ class View3DPanel(
                     alt = e.isAltDown,
                     repeat = repeat,
                 )
+                if (consumed) e.consume()
             }
 
             override fun keyReleased(e: KeyEvent) {
                 pressedKeys -= e.keyCode
-                worldInput.dispatchKeyDirect(
+                val consumed = worldInput.dispatchKeyDirect(
                     e.keyCode,
                     down = false,
                     shift = e.isShiftDown,
                     ctrl = e.isControlDown,
                     alt = e.isAltDown,
                 )
+                if (consumed) e.consume()
             }
         })
         canvas.addFocusListener(object : FocusAdapter() {
@@ -1501,6 +1607,7 @@ class View3DPanel(
                 worldInput.viewportFocused = false
                 pressedKeys.clear()
                 locomotionCoordinator.cancelAll()
+                joystickSink.release(locomotionCoordinator.isFlying) { dispatch -> dispatchMovement(dispatch) }
             }
         })
     }
@@ -1520,15 +1627,48 @@ class View3DPanel(
                 val dt = ((now - last).coerceAtMost(100)) / 1000f
                 last = now
                 if (canvas.isDisplayable && canvas.isShowing) {
+                    val frameStartNs = System.nanoTime()
                     if (!centredOnAvatar) centreOnAvatar()
+                    camera.applyDistanceLimits(
+                        rlvaEngine.minCameraDistanceMeters(),
+                        rlvaEngine.maxCameraDistanceMeters(),
+                    )
                     applyUnifiedInput(dt)
                     tickPredictivePreloader(now)
+                    SwingUtilities.invokeLater {
+                        visionSphereOverlay.update(rlvaEngine.visionSphereState(), camera.distance)
+                    }
                     try {
                         canvas.render()
                         glSurfaceCreated = true
+                        val tripped = renderHealth.onFrameRendered(renderer.isGlReady)
+                        if (tripped) {
+                            running = false
+                            worldInput.worldActive = false
+                            showRecoveryOverlay(
+                                renderHealth.fatalMessage
+                                    ?: "3D graphics shaders could not be initialized on this device.",
+                            )
+                            break
+                        }
+                        if (!renderer.isGlReady) {
+                            if (!sleepUnlessStopped(250)) break
+                            continue
+                        }
                     } catch (t: Throwable) {
-                        noteRenderError("3D render error: ${t.message ?: t.javaClass.simpleName}", t)
+                        val plain = plainRenderError(t)
+                        val diag = "${t.javaClass.simpleName}: ${t.message ?: "no detail"}"
+                        AppLog.error("3D view render exception: $diag", t)
+                        noteRenderError(plain, t)
+                        val tripped = renderHealth.onFrameException(plain, diag)
+                        if (tripped) {
+                            running = false
+                            worldInput.worldActive = false
+                            showRecoveryOverlay(plain)
+                            break
+                        }
                         if (!sleepUnlessStopped(250)) break
+                        continue
                     }
                     frames++
                     if (now - fpsStamp >= 500) {
@@ -1536,7 +1676,7 @@ class View3DPanel(
                         onFpsSample?.invoke(fps)
                         frames = 0
                         fpsStamp = now
-                        val stats = rendererError ?: renderer.lastStats
+                        val stats = renderHealth.statusSummary(renderer.lastStats)
                         val preloadTelemetry = texturePreloader.telemetry.value
                         val overlay = resolvePcRenderStatsOverlay(perfMonitorVisible, showRenderStats)
                         updateLodDebugLabel()
@@ -1580,7 +1720,17 @@ class View3DPanel(
                         }
                         onAoEvaluate?.invoke(lastAoLocomotion)
                     }
-                    if (!sleepUnlessStopped(10)) break
+                    val paceSleepMs = computeFramePaceSleepMs(
+                        elapsedNs = System.nanoTime() - frameStartNs,
+                        vsyncEnabled = swapInterval > 0,
+                        batterySaverEnabled = renderer.batterySaverEnabled,
+                        targetFps = renderer.lastVSyncDecision?.targetFps ?: 60f,
+                    )
+                    if (paceSleepMs > 0L) {
+                        if (!sleepUnlessStopped(paceSleepMs)) break
+                    } else if (Thread.interrupted()) {
+                        break
+                    }
                 } else {
                     if (!sleepUnlessStopped(120)) break
                 }
@@ -1622,5 +1772,59 @@ class View3DPanel(
         // the session frame disposes the component — landing in the
         // gated disposeCanvas override above: exactly once, and only
         // when a surface actually exists.
+    }
+
+    private fun showRecoveryOverlay(plainReason: String) {
+        SwingUtilities.invokeLater {
+            recoveryOverlay.setReason(plainReason)
+            centerCards.show(centerHost, CARD_RECOVERY)
+            statusLabel.text = "3D view paused — recovery options available"
+            centerHost.revalidate()
+            centerHost.repaint()
+        }
+    }
+
+    private fun retry3DView() {
+        stop()
+        renderHealth.resetForRetry()
+        SwingUtilities.invokeLater {
+            centerCards.show(centerHost, CARD_CANVAS)
+            statusLabel.text = "Retrying 3D view…"
+            centerHost.revalidate()
+            centerHost.repaint()
+            start()
+        }
+    }
+
+    private fun continueIn2DMode() {
+        stop()
+        SwingUtilities.invokeLater {
+            recoveryOverlay.setFeedback("Switched to 2D / Chat mode. You can retry 3D anytime.")
+            statusLabel.text = "2D / Chat mode active"
+            onContinueIn2DMode?.invoke()
+        }
+    }
+
+    private fun copyDiagnosticsToClipboard() {
+        val report = format3dDiagnostics(
+            version = LINKPOINT_PC_VERSION,
+            regionName = session.region.value?.name ?: "",
+            failureCount = renderHealth.consecutiveFailures,
+            lastError = renderHealth.lastDiagnostics.ifBlank { renderHealth.fatalMessage.orEmpty() },
+            logFilePath = AppLog.file.absolutePath,
+        )
+        runCatching {
+            Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(report), null)
+        }.onSuccess {
+            recoveryOverlay.setFeedback("Diagnostics copied to clipboard.")
+        }.onFailure { err ->
+            AppLog.error("Failed to copy 3D diagnostics to clipboard", err)
+            recoveryOverlay.setFeedback("Could not access clipboard. Full log saved at ${AppLog.file.name}.")
+        }
+    }
+
+    companion object {
+        private const val CARD_CANVAS = "canvas"
+        private const val CARD_RECOVERY = "recovery"
     }
 }
