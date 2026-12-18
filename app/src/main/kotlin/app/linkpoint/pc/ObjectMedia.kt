@@ -354,6 +354,7 @@ class ObjectMediaTracker {
             val r = http.post(
                 capUrl, Llsd.toXml(ObjectMedia.requestPayload(fullId, versionRaw)).toByteArray(),
                 "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 30_000,
+                PcBoundedHttp.MAX_CAPABILITY_RESPONSE_BYTES,
             )
             if (!r.ok) throw java.io.IOException("ObjectMedia cap answered HTTP ${r.status}")
             val root = Llsd.parseXml(r.body).asLlsdMap() ?: return false

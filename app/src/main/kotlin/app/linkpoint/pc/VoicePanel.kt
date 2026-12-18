@@ -609,6 +609,26 @@ class VoicePanel(
             "No voice engine is installed in this build — joins are refused, never faked."
     }
 
+    private var pttKeyboardOpen: Boolean = false
+
+    /**
+     * Toggle microphone mute from keyboard (`TOGGLE_VOICE_MUTE` / Alt+V).
+     * In push-to-talk mode this toggles PTT transmission; in open-mic mode
+     * it toggles [micMuteBox] and pushes the mute state to the session.
+     */
+    fun toggleVoiceMute() {
+        SwingUtilities.invokeLater {
+            if (pttModeBox.isSelected) {
+                pttKeyboardOpen = !pttKeyboardOpen
+                session.voice.setMicrophoneMuted(!pttKeyboardOpen)
+            } else {
+                pttKeyboardOpen = false
+                micMuteBox.isSelected = !micMuteBox.isSelected
+                session.voice.setMicrophoneMuted(micMuteBox.isSelected)
+            }
+        }
+    }
+
     /** Install the media engine after login (called by the session window). */
     fun setEngine(installed: WebRtcVoiceEngine) {
         engine = installed
