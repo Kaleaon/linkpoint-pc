@@ -2178,11 +2178,19 @@ class SessionWindow(
     // 3D view tab (Milestone 3): created in show(), stopped on logout/close.
     private var view3d: View3DPanel? = null
 
-    // Sound (Milestone 4 Phase A): the core's SoundScene over the app's OpenAL Soft backend.
+    // Sound (Milestone 4 Phase A): OpenAL Soft backend + pure-JVM parcel music & 7-channel audio mixer.
     private var soundScene: SoundScene? = null
     private var soundBackend: OpenAlSoundBackend? = null
-    private val soundEnabledBox = JCheckBox(PcStrings.desktop("Sound"))
-    private val soundVolumeSlider = JSlider(0, 100, 80)
+    private var parcelMusicPlayer: ParcelMusicPlayer? = null
+    private var parcelPanelComp: PcParcelPanel? = null
+    @Volatile private var audioMixerState: AudioMixerState = AudioMixerState()
+    private var audioMixerPopover: AudioMixerPopover? = null
+    private var syncingAudioControls = false
+    private val masterMuteButton = JButton(PcStrings.desktop("Audio On"))
+    private val musicToggleButton = JButton(PcStrings.desktop("Play Music"))
+    private val mediaToggleButton = JButton(PcStrings.desktop("Media On"))
+    private val mixerPopoverButton = JButton(PcStrings.desktop("Mixer ▾"))
+    private val musicTitleLabel = SwingSafeText.plainLabel("")
     private val soundStatusLabel = PcAccessibleControls.accessibleStatusLabel(" ")
 
     // Animesh settings (U-58): the official viewer's AnimatedObjects*
@@ -4371,22 +4379,37 @@ class SessionWindow(
         cameraPanelRef = cameraPanel
         view3d?.onCameraModeChanged = { cameraPanel.refreshCameraMode() }
 
-        // ---- Sound (M4 Phase A): the core's SoundScene over the app's backend ---------
+        // ---- Sound (M4 Phase A) + 7-channel audio mixer + parcel music player --------
         val prefs = AppConfig.load()
+        audioMixerState = prefs.toAudioMixerState()
         val soundFetcher = SoundFetcher(http, appScope, { session.capabilities.value["ViewerAsset"] })
         val backend = OpenAlSoundBackend(
             soundFetcher,
             initialOutputDevice = prefs.outputDevice.takeIf { it.isNotBlank() },
+            categoryGain = { cat ->
+                when (cat) {
+                    SoundCategory.SOUNDS -> audioMixerState.categoryRelativeGain(AudioChannel.SOUNDS)
+                    SoundCategory.AMBIENT -> audioMixerState.categoryRelativeGain(AudioChannel.AMBIENT)
+                    SoundCategory.UI -> audioMixerState.effectiveGain(AudioChannel.UI)
+                }
+            },
         )
         val scene = SoundScene(backend, soundFetcher)
         backend.onFinished = { ch -> scene.onChannelFinished(ch) }
-        scene.masterVolume = prefs.soundVolume / 100f
-        scene.enabled = prefs.soundEnabled
+        val musicPlayer = ParcelMusicPlayer(
+            outputDevice = { AppConfig.load().outputDevice.takeIf { it.isNotBlank() } },
+        )
+        musicPlayer.onStateChanged = { snap ->
+            SwingUtilities.invokeLater { updateMusicUi(snap) }
+        }
         soundBackend = backend
         soundScene = scene
-        soundEnabledBox.isSelected = prefs.soundEnabled
-        soundVolumeSlider.value = prefs.soundVolume
-        soundStatusLabel.text = soundStatusText()
+        parcelMusicPlayer = musicPlayer
+        audioMixerPopover = AudioMixerPopover(audioMixerState) { next, commitPersist ->
+            applyAudioMixerState(next, commitPersist)
+        }
+        applyAudioMixerState(audioMixerState, commitPersist = false)
+        updateMusicUi(musicPlayer.currentSnapshot)
 
         // ---- Voice tab (M4 Phase B, engine wired in M5, deferred in M5.1) ---------------
         // The panel is built WITHOUT an engine. The engine — the app's half
@@ -4407,6 +4430,7 @@ class SessionWindow(
             AppConfig.load().copy(inputDevice = input ?: "", outputDevice = output ?: "").save()
             soundBackend?.setOutputDevice(output?.takeIf { it.isNotBlank() })
             voiceEngine?.applyDeviceChoices()
+            parcelMusicPlayer?.onOutputDeviceChanged()
         }
         voicePanel = voice
 
@@ -4462,9 +4486,20 @@ class SessionWindow(
             host.add(rows, java.awt.BorderLayout.CENTER)
         }
         val objectsPanel = PcInfoPanel { objectsPanelLines(session.scene.snapshot()) }
-        val parcelPanel = PcInfoPanel {
-            parcelPanelLines(session.parcel.value, session.region.value?.name ?: "")
-        }
+        val parcelPanel = PcParcelPanel(
+            parcelProvider = { session.parcel.value },
+            regionProvider = { session.region.value?.name ?: "" },
+            musicSnapshotProvider = { parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot() },
+            onPlayMusic = { url ->
+                if (audioMixerState.musicMuted) {
+                    applyAudioMixerState(audioMixerState.withMuted(AudioChannel.MUSIC, false), commitPersist = true)
+                }
+                parcelMusicPlayer?.play(url)
+            },
+            onStopMusic = { parcelMusicPlayer?.stop() },
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+        parcelPanelComp = parcelPanel
         val outfitsPanel = PcInfoPanel {
             val inv = session.inventory.value
             val names = inv.items.values.flatten().associate { it.id to it.name }
@@ -4754,17 +4789,16 @@ class SessionWindow(
                 updateStatusLiveRegion.announce(statusText, assertive = false)
             }
         }
-        val soundStrip = JPanel(FlowLayout(FlowLayout.LEFT))
-        soundStrip.add(soundEnabledBox)
-        soundStrip.add(JLabel(PcStrings.desktop("Volume")))
-        soundVolumeSlider.preferredSize = Dimension(140, 24)
-        soundStrip.add(soundVolumeSlider)
-        // Mirror cycle 90 (PR #12 ThemedLabeledSlider): the volume
-        // slider announces its label + domain-formatted value.
-        PcAccessibleControls.updateSliderAnnouncement(
-            soundVolumeSlider, "Master volume", soundVolumeSlider.value / 100f,
-            PcSliderValueUnit.PERCENT,
-        )
+        val soundStrip = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
+        masterMuteButton.toolTipText = PcStrings.desktop("Mute or unmute all viewer audio (Master)")
+        musicToggleButton.toolTipText = PcStrings.desktop("Play or pause parcel music stream")
+        mediaToggleButton.toolTipText = PcStrings.desktop("Mute or unmute parcel media audio")
+        mixerPopoverButton.toolTipText = PcStrings.desktop("Open 7-channel audio mixer (Master, Music, Media, Voice, Sounds, Ambient, UI)")
+        soundStrip.add(masterMuteButton)
+        soundStrip.add(musicToggleButton)
+        soundStrip.add(mediaToggleButton)
+        soundStrip.add(mixerPopoverButton)
+        soundStrip.add(musicTitleLabel)
         soundStrip.add(soundStatusLabel)
         val north = JPanel(BorderLayout())
         north.add(header, BorderLayout.NORTH)
@@ -4885,6 +4919,10 @@ class SessionWindow(
             }
             if (engine != null) {
                 voiceEngine = engine
+                engine.setPlayoutVolume(
+                    audioMixerState.effectiveGain(AudioChannel.VOICE),
+                    audioMixerState.isEffectivelyMuted(AudioChannel.VOICE),
+                )
                 voicePanel?.setEngine(engine)
                 AppLog.info("voice engine installed")
             } else {
@@ -5359,24 +5397,41 @@ class SessionWindow(
                 runCatching { session.sendTyping(partner, false) }
             }
         }
-        soundEnabledBox.addActionListener {
-            val on = soundEnabledBox.isSelected
-            soundScene?.enabled = on
-            if (!on) soundScene?.stopAll()
-            AppConfig.load().copy(soundEnabled = on).save()
-            soundStatusLabel.text = soundStatusText()
+        masterMuteButton.addActionListener {
+            if (syncingAudioControls) return@addActionListener
+            applyAudioMixerState(audioMixerState.withMuted(AudioChannel.MASTER, !audioMixerState.masterMuted), commitPersist = true)
         }
-        soundVolumeSlider.addChangeListener {
-            soundScene?.masterVolume = soundVolumeSlider.value / 100f
-            // Mirror cycle 90 (PR #12): the announced value tracks the
-            // slider while dragging, not only on release.
-            PcAccessibleControls.updateSliderAnnouncement(
-                soundVolumeSlider, "Master volume", soundVolumeSlider.value / 100f,
-                PcSliderValueUnit.PERCENT,
-            )
-            if (!soundVolumeSlider.valueIsAdjusting) {
-                AppConfig.load().copy(soundVolume = soundVolumeSlider.value).save()
+        musicToggleButton.addActionListener {
+            if (syncingAudioControls) return@addActionListener
+            val snap = parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot()
+            val active = snap.state == ParcelMusicState.PLAYING ||
+                snap.state == ParcelMusicState.CONNECTING ||
+                snap.state == ParcelMusicState.BUFFERING ||
+                snap.state == ParcelMusicState.RECONNECTING
+            if (!active) {
+                if (audioMixerState.musicMuted) {
+                    applyAudioMixerState(audioMixerState.withMuted(AudioChannel.MUSIC, false), commitPersist = true)
+                }
+                val url = session.parcel.value?.musicUrl?.trim().orEmpty()
+                if (url.isNotEmpty()) {
+                    parcelMusicPlayer?.play(url)
+                } else {
+                    parcelMusicPlayer?.play()
+                }
+            } else {
+                parcelMusicPlayer?.pause()
             }
+            updateMusicUi(parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot())
+        }
+        mediaToggleButton.addActionListener {
+            if (syncingAudioControls) return@addActionListener
+            applyAudioMixerState(audioMixerState.withMuted(AudioChannel.MEDIA, !audioMixerState.mediaMuted), commitPersist = true)
+        }
+        mixerPopoverButton.addActionListener {
+            val pop = audioMixerPopover ?: return@addActionListener
+            pop.syncFromState(audioMixerState)
+            PcTheme.applyTo(pop)
+            pop.show(mixerPopoverButton, 0, mixerPopoverButton.height)
         }
         logoutButton.addActionListener { logoutToLogin() }
     }
@@ -5562,11 +5617,77 @@ class SessionWindow(
         logoutToLogin(profile, autoLogin = canAutoLogin)
     }
 
+    private fun applyAudioMixerState(next: AudioMixerState, commitPersist: Boolean) {
+        val clamped = next.clamped()
+        audioMixerState = clamped
+        val masterGain = clamped.effectiveGain(AudioChannel.MASTER)
+        val masterOn = !clamped.masterMuted
+        soundScene?.masterVolume = masterGain
+        soundScene?.enabled = masterOn
+        if (!masterOn) soundScene?.stopAll()
+        soundBackend?.refreshCategoryGains()
+
+        parcelMusicPlayer?.setGain(clamped.effectiveGain(AudioChannel.MUSIC))
+        parcelMusicPlayer?.setEnabled(masterOn && !clamped.musicMuted)
+
+        voiceEngine?.setPlayoutVolume(
+            clamped.effectiveGain(AudioChannel.VOICE),
+            clamped.isEffectivelyMuted(AudioChannel.VOICE),
+        )
+
+        syncingAudioControls = true
+        try {
+            masterMuteButton.text = if (clamped.masterMuted) "Muted" else "Audio On"
+            mediaToggleButton.text = if (clamped.mediaMuted) "Media Off" else "Media On"
+            audioMixerPopover?.syncFromState(clamped)
+        } finally {
+            syncingAudioControls = false
+        }
+        soundStatusLabel.text = soundStatusText()
+        if (commitPersist) {
+            AppConfig.load().withAudioMixerState(clamped).save()
+        }
+    }
+
+    private fun updateMusicUi(snap: ParcelMusicSnapshot) {
+        val active = snap.state == ParcelMusicState.PLAYING ||
+            snap.state == ParcelMusicState.CONNECTING ||
+            snap.state == ParcelMusicState.BUFFERING ||
+            snap.state == ParcelMusicState.RECONNECTING
+        val hasUrl = snap.url.isNotBlank() || StreamUrlValidator.isValid(session.parcel.value?.musicUrl)
+        syncingAudioControls = true
+        try {
+            musicToggleButton.isEnabled = active || hasUrl
+            musicToggleButton.text = when (snap.state) {
+                ParcelMusicState.PLAYING -> "Pause Music"
+                ParcelMusicState.CONNECTING, ParcelMusicState.BUFFERING, ParcelMusicState.RECONNECTING -> "Stop Music"
+                else -> "Play Music"
+            }
+        } finally {
+            syncingAudioControls = false
+        }
+        val title = snap.displayTitle
+        val shortTitle = when {
+            title.isNotBlank() -> {
+                val clipped = if (title.length > 48) title.take(47) + "…" else title
+                "♪ $clipped"
+            }
+            snap.state == ParcelMusicState.CONNECTING -> "♪ Connecting…"
+            snap.state == ParcelMusicState.BUFFERING -> "♪ Buffering…"
+            snap.state == ParcelMusicState.RECONNECTING -> "♪ Reconnecting…"
+            snap.state == ParcelMusicState.ERROR -> "♪ ${snap.errorMessage.take(48)}"
+            else -> ""
+        }
+        musicTitleLabel.text = shortTitle
+        musicTitleLabel.toolTipText = title.takeIf { it.isNotBlank() } ?: snap.errorMessage.takeIf { it.isNotBlank() }
+        parcelPanelComp?.refresh()
+    }
+
     private fun soundStatusText(): String {
         val scene = soundScene ?: return " "
-        if (!scene.enabled) return "Sound off"
+        if (!scene.enabled) return "Master muted"
         val n = soundBackend?.activeCount ?: 0
-        return if (n == 0) "Sound on" else "Sound on · $n playing"
+        return if (n == 0) "Sound on (${audioMixerState.masterVolume}%)" else "Sound on (${audioMixerState.masterVolume}%) · $n playing"
     }
 
     /** One sound-scene evaluation: the listener stands where the avatar stands, facing its way. */
@@ -5582,6 +5703,7 @@ class SessionWindow(
     }
 
     private fun stopAudio() {
+        runCatching { parcelMusicPlayer?.shutdown() }
         voicePanel?.stop()
         runCatching { soundScene?.stopAll() }
         runCatching { soundBackend?.shutdown() }
@@ -5777,6 +5899,7 @@ class SessionWindow(
                     // presence reply history + resets the status to
                     // ONLINE (same session-local rule as the chat log).
                     if (state == ConnectionState.DISCONNECTED) pcPresenceHost?.onDisconnected()
+                    if (state == ConnectionState.DISCONNECTED) parcelMusicPlayer?.stop()
                     if (disconnectDialogGate.onConnectionState(state)) {
                         showDisconnectDialog("Connection to the region was lost.")
                     }
@@ -5818,6 +5941,15 @@ class SessionWindow(
         sessionScope.launch { session.teleportSession.collect { tpState ->
             teleportNav?.onCoreTeleportSession(tpState)
         } }
+        sessionScope.launch {
+            session.parcel.collect { parcel ->
+                parcelMusicPlayer?.onParcelChanged(parcel?.musicUrl)
+                SwingUtilities.invokeLater {
+                    parcelPanelComp?.refresh()
+                    updateMusicUi(parcelMusicPlayer?.currentSnapshot ?: ParcelMusicSnapshot())
+                }
+            }
+        }
         sessionScope.launch { session.balance.collect { SwingUtilities.invokeLater { updateHeader() } } }
         sessionScope.launch {
             session.chat.collect { entries ->
