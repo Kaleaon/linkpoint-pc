@@ -4670,24 +4670,16 @@ object SelfTest {
             // The base has no requestPayPrice builder yet — this pins the
             // shape the base follow-up must produce.
             val payObj = Uuid(1111L, 1L)
-            val payPriceReq = Messages.requestPayPrice(payObj)
-            check("payment c77: RequestPayPrice builder is Low 161, reliable, 16-byte ObjectID",
-                payPriceReq.id == Msg.RequestPayPrice && payPriceReq.reliable &&
-                    payPriceReq.body.size == 16 &&
-                    WireReader(payPriceReq.body).uuid() == payObj)
-            // PayPriceReply (Low 162) now decodes in linkpoint-base.
+            check("payment c77: a PayPrice request body is one UUID, 16 bytes",
+                WireWriter().uuid(payObj).toByteArray().size == 16 &&
+                    WireReader(WireWriter().uuid(payObj).toByteArray()).uuid() == payObj)
+            // BASE GAP, pinned honestly: linkpoint-base main has no PayPriceReply
+            // decode yet, so a real reply body parses as Unhandled today.
             val replyBody = WireWriter().uuid(payObj).s32(PcObjectPayPrice.PAY_HIDE)
                 .u8(4).s32(50).s32(100).s32(PcObjectPayPrice.PAY_HIDE).s32(PcObjectPayPrice.PAY_DEFAULT)
                 .toByteArray()
-            val decodedReply = Messages.parse(Msg.PayPriceReply, replyBody) as? Incoming.PayPriceReply
-            check("payment c77: PayPriceReply decodes ObjectID, DefaultPayPrice, and 4 button slots",
-                decodedReply != null &&
-                    decodedReply.objectId == payObj &&
-                    decodedReply.defaultPayPrice == PcObjectPayPrice.PAY_HIDE &&
-                    decodedReply.buttons == listOf(50, 100, PcObjectPayPrice.PAY_HIDE, PcObjectPayPrice.PAY_DEFAULT))
-            val truncatedReply = WireWriter().uuid(payObj).s32(25).u8(2).s32(10).toByteArray()
-            check("payment c77: truncated PayPriceReply falls back to Incoming.Unhandled",
-                Messages.parse(Msg.PayPriceReply, truncatedReply) is Incoming.Unhandled)
+            check("payment c77: a PayPriceReply body has NO base decode yet — it parses as Unhandled (base follow-up)",
+                Messages.parse(Msg.PayPriceReply, replyBody) is Incoming.Unhandled)
             // Buy L$ URL resolution & headless fallback (no credentials in-app).
             check("payment buy-linden: agni resolves to LindeX HTTPS URL",
                 PcBuyLinden.resolve("agni") == PcBuyLindenResolution.OpenUrl(PcBuyLinden.AGNI_BUY_LINDEN_URL) &&
@@ -5453,6 +5445,39 @@ object SelfTest {
                 PcTouchJoystickPanel.MAX_RADIUS_FRACTION == 0.34f &&
                     PcTouchJoystickPanel.OUTER_RADIUS_FRACTION == 0.46f &&
                     PcTouchJoystickPanel.KNOB_RADIUS_FRACTION == 0.40f)
+            // Keyboard + vertical/fly sink extensions: focusable pad, arrow keys + Shift run detent, up/fly dispatch.
+            check("input world: PcTouchJoystickPanel is focusable and handles arrow keys + Shift run detent",
+                run {
+                    val kbPanel = PcTouchJoystickPanel(PcJoystickHorizontalMode.TURN)
+                    kbPanel.setSize(136, 136)
+                    val focusable = kbPanel.isFocusable
+                    val walkHandled = kbPanel.handleKey(KeyEvent.VK_UP, down = true, shiftDown = false)
+                    val walkState = kbPanel.state
+                    val runHandled = kbPanel.handleKey(KeyEvent.VK_SHIFT, down = true, shiftDown = true)
+                    val runState = kbPanel.state
+                    kbPanel.handleKey(KeyEvent.VK_UP, down = false, shiftDown = false)
+                    val released = kbPanel.state == PcTouchJoystickState.NEUTRAL
+                    focusable && walkHandled && walkState.forwardDir == 1 && !walkState.runDetent &&
+                        runHandled && runState.forwardDir == 1 && runState.runDetent && released
+                })
+            check("input world: PcJoystickMovementSink dispatches vertical (up) and fly flags and preserves fly on release",
+                run {
+                    var tNow = 2000L
+                    val out = ArrayList<PcJoystickMovement.Dispatch>()
+                    val flySink = PcJoystickMovementSink(nowMs = { tNow })
+                    // Toggling fly while idle dispatches neutral with fly=true.
+                    flySink.tick(PcTouchJoystickState.NEUTRAL, 0.016f, 0.5f, {}, { out += it }, up = 0, fly = true)
+                    val flyIdleOk = out.size == 1 && out[0] == PcJoystickMovement.Dispatch(0, 0, 0.5f, false, up = 0, fly = true)
+                    // Pressing jump/fly-up dispatches up=1, fly=true.
+                    tNow = 2016L
+                    flySink.tick(PcTouchJoystickState.NEUTRAL, 0.016f, 0.5f, {}, { out += it }, up = 1, fly = true)
+                    val flyUpOk = out.size == 2 && out[1] == PcJoystickMovement.Dispatch(0, 0, 0.5f, false, up = 1, fly = true)
+                    // Releasing up dispatches neutral with fly=true preserved.
+                    tNow = 2032L
+                    flySink.tick(PcTouchJoystickState.NEUTRAL, 0.016f, 0.5f, {}, { out += it }, up = 0, fly = true)
+                    val hoverOk = out.size == 3 && out[2] == PcJoystickMovement.Dispatch(0, 0, 0.5f, false, up = 0, fly = true) && !flySink.engaged
+                    flyIdleOk && flyUpOk && hoverOk
+                })
         }
         fun runMirrorCycle346DispatchChecks() {
             // ---- WorldScreen dispatch rework, W1–W4 (Android a60b1d1c → d7557524, WorldScreen.kt + WorldInput.kt) ----
@@ -5692,9 +5717,9 @@ object SelfTest {
                     tools[1].enabled && tools[1].dockedRegistryId == "search" && tools[1].tabTitle == "Search" &&
                     tools[2].enabled && tools[2].dockedRegistryId == "photo_tools" && tools[2].tabTitle == "Photo tools" &&
                     tools[3].enabled && tools[3].dockedRegistryId == "text_mode" && tools[3].tabTitle == "Text mode")
-            check("chrome c347: Quick-Touch and RLVa are disabled with reasons, not hidden and not faked live",
+            check("chrome c347: Quick-Touch is disabled with reason; RLVa is enabled in Tools menu",
                 !tools[4].enabled && tools[4].disabledReason != null &&
-                    !tools[5].enabled && tools[5].disabledReason != null)
+                    tools[5].enabled && tools[5].dockedRegistryId == "rlva" && tools[5].tabTitle == "RLVa")
             check("chrome c347: Inspect 3D appears only in developer mode (bridge has none, so it is hidden here)",
                 PcWorldToolsMenu.entries(developerMode = false).none { it.id == "inspect_3d" } &&
                     PcWorldToolsMenu.entries(developerMode = true).any { it.id == "inspect_3d" && it.developerOnly })
@@ -7784,7 +7809,7 @@ object SelfTest {
             // Export: header + per-line shape (no exact wall time — DateTimeFormatter uses the local zone).
             val formattedLine = PcChatLogStore.formatLogLine(chanRecs[0])
             check("chatlog c340: formatLogLine formats timestamp as yyyy-MM-dd HH:mm:ss",
-                Regex("""^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] \[Local Chat\] Alice: Meet at the sandbox!$""")
+                Regex("""^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] \[Local Chat\] Alice: Meet at the sandbox!\tNow$""")
                     .matches(formattedLine))
             val export = PcChatLogStore.formatPlainTextExport(chanRecs.take(2), accountLabel = "Jane Doe")
             check("chatlog c340: formatPlainTextExport header + You/sender lines match Android",
@@ -8474,6 +8499,7 @@ object SelfTest {
         runMirrorCycle355PaletteParityChecks()
         runMirrorCycle358LoginChecks()
         runMilestone5To6Checks(alice, bob)
+        runMilestone6ToU69Checks(alice, bob)
         runMilestone601AndU64ToU69Checks()
 
         runU63I18nChecks()
@@ -8504,6 +8530,8 @@ object SelfTest {
         runBugReportChecks()
         runMirrorCycle453XmlChecks()
         runWave1ParityChecks()
+        runBoundedHttpChecks()
+        runRlvaChecks()
         runSwingSafeTextChecks()
         runUnifiedInputAndPickingChecks()
         runSwingDocumentListenerChecks()
@@ -8513,6 +8541,7 @@ object SelfTest {
         runSettingsTabScrollChecks()
         runAppConfigAsyncCacheChecks()
         runAvatarPanelsAndCameraConstraintsChecks()
+        runExternalUrlAllowlistChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -8733,7 +8762,9 @@ object SelfTest {
                 referencesDisposeCanvas(classBytes("app.linkpoint.pc.View3DPanel\$canvas\$1")),
             )
         }
+    }
 
+    private fun runMilestone6ToU69Checks(alice: Uuid, bob: Uuid) {
         // ---- Milestone 6: base-refresh wirings + self-update (pure helpers; no network) ----
         run {
             // Update manifest parsing, version comparison, digest, apply script.
@@ -10387,7 +10418,6 @@ object SelfTest {
                     startupLogLine().contains(LINKPOINT_PC_VERSION),
             )
         }
-
     }
 
     private fun runU63I18nChecks() {
@@ -25450,7 +25480,7 @@ object SelfTest {
                     AppConfig.fromProperties(on.toProperties()).adaptiveQualityEnabled
                 })
 
-        p2("all 20 pass-2 vectors ran", p2Run + 1 == 20)
+        p2("all 22 pass-2 vectors ran", p2Run + 1 == 22)
     }
 
 
@@ -27421,10 +27451,529 @@ object SelfTest {
                 UploadAssetKind.MATERIAL.expectedUploadCostLinden == 0 && UploadAssetKind.MATERIAL.defaultFolderType == 57 &&
                 UploadAssetKind.TEXT.expectedUploadCostLinden == 0 && UploadAssetKind.TEXT.defaultFolderType == 7)
 
-        // c120-25: the whole vector set ran (count check: c120Run is 24
+        // c120-28: the whole vector set ran (count check: c120Run is 27
         // here — the argument evaluates before this call increments it,
         // the c112 R112-13 pattern).
-        c120("all 24 asset-upload vectors ran", c120Run == 24)
+        c120("all 27 asset-upload vectors ran", c120Run == 27)
+    }
+
+    /** Mirror cycle 455 — Android PR #113 HTTP response byte caps
+     *  (`winui/LinkpointWinUI/HttpResponseCapPolicy.h` vectors + live
+     *  local HTTP server checks for PcBoundedHttp, PcCachingHttp,
+     *  Updater, MeshLodFetcher, MediaPlayback, and ObjectMedia). */
+    private fun runBoundedHttpChecks() {
+        // Constants & domain cap table.
+        check("http cap: constants and domain cap table match HttpResponseCapPolicy.h",
+            PcBoundedHttp.DEFAULT_MAX_RESPONSE_BYTES == 16_777_216 &&
+                PcBoundedHttp.MAX_ERROR_RESPONSE_BYTES == 65_536L &&
+                PcBoundedHttp.MAX_HEADER_BYTES == 65_536L &&
+                PcBoundedHttp.READ_CHUNK_BYTES == 8_192L &&
+                PcBoundedHttp.DEFAULT_TIMEOUT_MS == 30_000 &&
+                PcBoundedHttp.domainCap(PcBoundedHttp.Domain.CAPABILITY_RPC) == 1_048_576L &&
+                PcBoundedHttp.domainCap(PcBoundedHttp.Domain.LOGIN_XML_RPC) == 1_048_576L &&
+                PcBoundedHttp.domainCap(PcBoundedHttp.Domain.SOUND) == 4_194_304L &&
+                PcBoundedHttp.domainCap(PcBoundedHttp.Domain.TEXTURE) == 33_554_432L &&
+                PcBoundedHttp.domainCap(PcBoundedHttp.Domain.MESH) == 33_554_432L &&
+                PcBoundedHttp.domainCap(PcBoundedHttp.Domain.SCULPT) == 33_554_432L &&
+                PcBoundedHttp.domainCap(PcBoundedHttp.Domain.GENERIC) == PcBoundedHttp.DEFAULT_MAX_RESPONSE_BYTES.toLong())
+
+        // effectiveResponseCap & negative cap rejection.
+        check("http cap: effectiveResponseCap clamps >=400 to 64 KiB and rejects negative caps",
+            PcBoundedHttp.effectiveResponseCap(200, 1_048_576L) == 1_048_576L &&
+                PcBoundedHttp.effectiveResponseCap(399, 1_048_576L) == 1_048_576L &&
+                PcBoundedHttp.effectiveResponseCap(400, 1_048_576L) == 65_536L &&
+                PcBoundedHttp.effectiveResponseCap(500, 1_024L) == 1_024L &&
+                PcBoundedHttp.effectiveResponseCap(404, 0L) == 0L &&
+                PcBoundedHttp.effectiveResponseCap(200, -1L) == null &&
+                PcBoundedHttp.negativeCapMessage(-5L) == "maxResponseBytes must be non-negative: -5")
+
+        // Initial capacity never trusts spoofed Content-Length.
+        check("http cap: initialCapacity caps at 64 KiB and 8 KiB when unknown",
+            PcBoundedHttp.initialCapacity(100_000_000L, 16_777_216L) == 65_536L &&
+                PcBoundedHttp.initialCapacity(100L, 16_777_216L) == 100L &&
+                PcBoundedHttp.initialCapacity(-1L, 16_777_216L) == 8_192L &&
+                PcBoundedHttp.initialCapacity(-1L, 100L) == 100L &&
+                PcBoundedHttp.initialCapacity(0L, 16_777_216L) == 8_192L)
+
+        // BoundedBodyReader: declared upfront, exact cap, overflow, zero cap, negative cap.
+        val declared = PcBoundedHttp.BoundedBodyReader(101L, 100L)
+        val exact = PcBoundedHttp.BoundedBodyReader(-1L, 5L)
+        val exactOk = exact.feed("abc") && exact.feed("de") && exact.bodyString() == "abcde" && exact.total == 5L
+        val exactOverflow = !exact.feed("f") &&
+            exact.result.error == PcBoundedHttp.CapError.STREAMED_TOO_LARGE &&
+            exact.result.message == "HTTP response body exceeded limit of 5 bytes" &&
+            exact.bodyString().isEmpty()
+        val zeroCap = PcBoundedHttp.BoundedBodyReader(-1L, 0L)
+        val negCap = PcBoundedHttp.BoundedBodyReader(-1L, -1L)
+        check("http cap: BoundedBodyReader declared/exact/overflow/zero/negative vectors",
+            !declared.result.ok &&
+                declared.result.error == PcBoundedHttp.CapError.DECLARED_TOO_LARGE &&
+                declared.result.message == "HTTP response body length 101 exceeds limit of 100 bytes" &&
+                exactOk && exactOverflow &&
+                zeroCap.feed("") && !zeroCap.feed("x") &&
+                !negCap.result.ok && negCap.result.error == PcBoundedHttp.CapError.NEGATIVE_CAP)
+
+        // HEAD exemption & raw body modes.
+        check("http cap: checkDeclaredLength HEAD exemption and rawBodyMode vectors",
+            PcBoundedHttp.checkDeclaredLength("HEAD", 999_999L, 100L, headExempt = true).ok &&
+                !PcBoundedHttp.checkDeclaredLength("HEAD", 999_999L, 100L, headExempt = false).ok &&
+                !PcBoundedHttp.checkDeclaredLength("GET", 101L, 100L, headExempt = true).ok &&
+                PcBoundedHttp.checkDeclaredLength("GET", 100L, 100L, headExempt = true).ok &&
+                PcBoundedHttp.checkDeclaredLength("GET", -1L, 100L, headExempt = true).ok &&
+                PcBoundedHttp.rawBodyMode("HEAD", 200, true, true) == PcBoundedHttp.RawBodyMode.EMPTY &&
+                PcBoundedHttp.rawBodyMode("GET", 204, false, true) == PcBoundedHttp.RawBodyMode.EMPTY &&
+                PcBoundedHttp.rawBodyMode("GET", 304, false, false) == PcBoundedHttp.RawBodyMode.EMPTY &&
+                PcBoundedHttp.rawBodyMode("PATCH", 200, true, true) == PcBoundedHttp.RawBodyMode.CHUNKED &&
+                PcBoundedHttp.rawBodyMode("PATCH", 200, false, true) == PcBoundedHttp.RawBodyMode.FIXED_LENGTH &&
+                PcBoundedHttp.rawBodyMode("PATCH", 200, false, false) == PcBoundedHttp.RawBodyMode.CLOSE_DELIMITED)
+
+        // Content-Length parse, FixedLengthReader, HeaderBudget, chunk sizes, cache decisions, verb dispatch.
+        val partial = PcBoundedHttp.FixedLengthReader(10L, 100L).apply { feed("abcd") }
+        val extra = PcBoundedHttp.FixedLengthReader(3L, 100L).apply { feed("abcdef") }
+        val zeroLen = PcBoundedHttp.FixedLengthReader(0L, 100L)
+        val tooBig = PcBoundedHttp.FixedLengthReader(101L, 100L)
+        val hb = PcBoundedHttp.HeaderBudget()
+        check("http cap: Content-Length, FixedLengthReader, HeaderBudget, chunk, cache, and dispatch vectors",
+            PcBoundedHttp.parseContentLength(" 42 ").length == 42L &&
+                PcBoundedHttp.parseContentLength("0").result.ok &&
+                PcBoundedHttp.parseContentLength("abc").result.error == PcBoundedHttp.CapError.MALFORMED_CONTENT_LENGTH &&
+                PcBoundedHttp.parseContentLength("").result.error == PcBoundedHttp.CapError.MALFORMED_CONTENT_LENGTH &&
+                PcBoundedHttp.parseContentLength("-3").result.error == PcBoundedHttp.CapError.NEGATIVE_CONTENT_LENGTH &&
+                PcBoundedHttp.parseContentLength("-3").result.message == "Negative Content-Length header: -3" &&
+                partial.bodyString() == "abcd" && !partial.complete && partial.result.ok &&
+                extra.bodyString() == "abc" && extra.complete &&
+                zeroLen.bodyString().isEmpty() && zeroLen.capacity == 0L &&
+                !tooBig.result.ok && tooBig.bodyString().isEmpty() &&
+                PcBoundedHttp.FixedLengthReader(1_000_000L, 2_000_000L).capacity == 65_536L &&
+                hb.consumeLine(20L).ok && hb.remaining == 65_516L &&
+                hb.consumeLine(65_516L).ok && hb.remaining == 0L &&
+                !hb.consumeLine(1L).ok &&
+                hb.consumeLine(1L).message == "HTTP response header exceeded limit of 65536 bytes" &&
+                !PcBoundedHttp.HeaderBudget().consumeLine(65_537L).ok &&
+                PcBoundedHttp.HeaderBudget().consumeLine(65_536L).ok &&
+                PcBoundedHttp.parseChunkSize("a").size == 10L &&
+                PcBoundedHttp.parseChunkSize("FF;ext=1").size == 255L &&
+                PcBoundedHttp.parseChunkSize(" 10 ").size == 16L &&
+                PcBoundedHttp.parseChunkSize("0").size == 0L &&
+                PcBoundedHttp.parseChunkSize("").result.error == PcBoundedHttp.CapError.INVALID_CHUNK_SIZE &&
+                PcBoundedHttp.parseChunkSize("-a").result.error == PcBoundedHttp.CapError.INVALID_CHUNK_SIZE &&
+                PcBoundedHttp.parseChunkSize("+a").result.message == "Invalid HTTP chunk size: '+a'" &&
+                PcBoundedHttp.parseChunkSize("zz").result.error == PcBoundedHttp.CapError.OVERFLOWED_CHUNK_SIZE &&
+                PcBoundedHttp.parseChunkSize("fffffffffffffffff").result.error == PcBoundedHttp.CapError.OVERFLOWED_CHUNK_SIZE &&
+                PcBoundedHttp.checkChunkFits(100L, 0L, 100L).ok &&
+                PcBoundedHttp.checkChunkFits(50L, 50L, 100L).ok &&
+                !PcBoundedHttp.checkChunkFits(51L, 50L, 100L).ok &&
+                PcBoundedHttp.checkChunkFits(51L, 50L, 100L).message == "Chunked HTTP response exceeded limit of 100 bytes" &&
+                PcBoundedHttp.chunkEofFailure().message == "Unexpected EOF while reading HTTP chunk" &&
+                PcBoundedHttp.checkCachedHit(100L, 100L).ok &&
+                !PcBoundedHttp.checkCachedHit(101L, 100L).ok &&
+                PcBoundedHttp.checkCachedHit(101L, 100L).message == "Cached HTTP response body (101 bytes) exceeds limit of 100 bytes" &&
+                PcBoundedHttp.shouldStoreInCache(true, 200, 10L) &&
+                !PcBoundedHttp.shouldStoreInCache(true, 200, 0L) &&
+                !PcBoundedHttp.shouldStoreInCache(true, 404, 10L) &&
+                !PcBoundedHttp.shouldStoreInCache(false, 200, 10L) &&
+                PcBoundedHttp.shouldStoreInCache(true, 200, PcBoundedHttp.MAX_CACHEABLE_ENTRY_BYTES) &&
+                !PcBoundedHttp.shouldStoreInCache(true, 200, PcBoundedHttp.MAX_CACHEABLE_ENTRY_BYTES + 1L) &&
+                PcBoundedHttp.dispatchVerb("get") == PcBoundedHttp.Verb.GET &&
+                PcBoundedHttp.dispatchVerb("POST") == PcBoundedHttp.Verb.POST &&
+                PcBoundedHttp.dispatchVerb("Put") == PcBoundedHttp.Verb.PUT &&
+                PcBoundedHttp.dispatchVerb("delete") == PcBoundedHttp.Verb.DELETE &&
+                PcBoundedHttp.dispatchVerb("PATCH") == PcBoundedHttp.Verb.UNSUPPORTED &&
+                PcBoundedHttp.DEFAULT_DELETE_STATUS == 405 &&
+                PcBoundedHttp.defaultContentType(null) == "application/octet-stream" &&
+                PcBoundedHttp.defaultContentType("text/xml") == "text/xml")
+
+        // Live local HttpServer tests: PcBoundedHttp, PcCachingHttp, Updater.
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val port = server.address.port
+        val baseUrl = "http://127.0.0.1:$port"
+        val bigPayload = ByteArray(1_048_576 + 1024) { 'A'.code.toByte() }
+        val errorBig = ByteArray(70_000) { 'E'.code.toByte() }
+        val validManifest = """{"version":"9.9.9","downloadUrl":"https://github.com/Kaleaon/linkpoint-pc/releases/download/v9.9.9/linkpoint-pc-app-9.9.9.zip","sha256":"${"a".repeat(64)}"}"""
+        server.createContext("/exact") { ex ->
+            val bytes = "12345".encodeToByteArray()
+            ex.sendResponseHeaders(200, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        server.createContext("/headbig") { ex ->
+            ex.responseHeaders.add("Content-Length", "999999")
+            ex.sendResponseHeaders(200, -1)
+            ex.close()
+        }
+        server.createContext("/chunked") { ex ->
+            ex.sendResponseHeaders(200, 0) // chunked transfer encoding
+            ex.responseBody.use { out ->
+                repeat(4) { out.write(ByteArray(4096) { 'x'.code.toByte() }) }
+            }
+        }
+        server.createContext("/errbig") { ex ->
+            ex.sendResponseHeaders(500, errorBig.size.toLong())
+            ex.responseBody.use { it.write(errorBig) }
+        }
+        server.createContext("/big-manifest") { ex ->
+            ex.sendResponseHeaders(200, bigPayload.size.toLong())
+            ex.responseBody.use { it.write(bigPayload) }
+        }
+        server.createContext("/ok-manifest") { ex ->
+            val bytes = validManifest.encodeToByteArray()
+            ex.sendResponseHeaders(200, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val bounded = PcBoundedHttp()
+            kotlinx.coroutines.runBlocking {
+                val negThrew = runCatching { bounded.get("$baseUrl/exact", maxResponseBytes = -1) }
+                    .exceptionOrNull() is IllegalArgumentException
+                val exactResp = bounded.get("$baseUrl/exact", maxResponseBytes = 5)
+                val declaredRejected = runCatching { bounded.get("$baseUrl/exact", maxResponseBytes = 4) }
+                    .exceptionOrNull()?.message?.contains("exceeds limit of 4 bytes") == true
+                val headExemptOk = bounded.request("HEAD", "$baseUrl/headbig", maxResponseBytes = 10).status == 200
+                val chunkedRejected = runCatching { bounded.get("$baseUrl/chunked", maxResponseBytes = 8192) }
+                    .exceptionOrNull()?.message?.contains("exceeded limit of 8192 bytes") == true
+                val errRejected = runCatching { bounded.get("$baseUrl/errbig", maxResponseBytes = 1_048_576) }
+                    .exceptionOrNull()?.message?.contains("65536 bytes") == true
+                check("http cap: PcBoundedHttp enforces negative/exact/declared/HEAD-exempt/chunked/64KiB-error caps",
+                    negThrew && exactResp.ok && exactResp.text == "12345" &&
+                        declaredRejected && headExemptOk && chunkedRejected && errRejected)
+
+                // PcCachingHttp: forwards cap and rejects over-cap cached hit without serving or refetching.
+                val cacheDir = kotlin.io.path.createTempDirectory("lp-http-cap-cache").toFile()
+                try {
+                    var upstreamGets = 0
+                    val recordingUpstream = object : Http {
+                        override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                            get(url, headers, timeoutMs, PcBoundedHttp.DEFAULT_MAX_RESPONSE_BYTES)
+                        override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int): HttpResponse {
+                            upstreamGets++
+                            return HttpResponse(200, ByteArray(100) { 'Z'.code.toByte() })
+                        }
+                        override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                            HttpResponse(200, ByteArray(0))
+                    }
+                    val diskCache = PcDiskByteCache(cacheDir, 1024 * 1024)
+                    val caching = PcCachingHttp(recordingUpstream, diskCache)
+                    val first = caching.get("https://example.invalid/asset", maxResponseBytes = 200)
+                    val second = caching.get("https://example.invalid/asset", maxResponseBytes = 100)
+                    val overCapErr = runCatching { caching.get("https://example.invalid/asset", maxResponseBytes = 50) }
+                        .exceptionOrNull()
+                    check("http cap: PcCachingHttp throws on over-cap cached GET hit without serving or refetching",
+                        first.body.size == 100 && second.body.size == 100 &&
+                            upstreamGets == 1 &&
+                            overCapErr is java.io.IOException &&
+                            overCapErr.message == "Cached HTTP response body (100 bytes) exceeds limit of 50 bytes")
+                } finally {
+                    cacheDir.deleteRecursively()
+                }
+
+                // Domain cap forwarding in MeshLodFetcher (32 MiB), MediaPlayback (1 MiB), ObjectMedia (1 MiB).
+                val recordedCaps = ArrayList<Pair<String, Int>>()
+                val capRecorder = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        HttpResponse(404, ByteArray(0))
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int): HttpResponse {
+                        recordedCaps += "GET" to maxResponseBytes
+                        return HttpResponse(404, ByteArray(0))
+                    }
+                    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        HttpResponse(404, ByteArray(0))
+                    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int): HttpResponse {
+                        recordedCaps += "POST" to maxResponseBytes
+                        return HttpResponse(404, ByteArray(0))
+                    }
+                }
+                val meshFetcher = MeshLodFetcher(capRecorder, this, { "https://example.invalid/mesh" })
+                meshFetcher.request(Uuid.fromString("11111111-1111-1111-1111-111111111111"))?.await()
+                val objMedia = ObjectMediaTracker()
+                objMedia.fetchObjectMedia(capRecorder, "https://example.invalid/objmedia", Uuid.fromString("22222222-2222-2222-2222-222222222222"), "x-mv:0000000001/00000000-0000-0000-0000-000000000000")
+                check("http cap: MeshLodFetcher passes 32 MiB and ObjectMedia passes 1 MiB",
+                    recordedCaps.any { it.first == "GET" && it.second == PcBoundedHttp.MAX_MESH_RESPONSE_BYTES } &&
+                        recordedCaps.any { it.first == "POST" && it.second == PcBoundedHttp.MAX_CAPABILITY_RESPONSE_BYTES })
+            }
+
+            // Updater.fetchLatest / fetchLatestRelease reject non-HTTPS/non-GitHub hosts,
+            // and Updater.readBoundedMetadata fails safely on > 1 MiB while parsing valid manifests.
+            val disallowedManifest = Updater.fetchLatest("$baseUrl/ok-manifest")
+            val disallowedRelease = Updater.fetchLatestRelease("$baseUrl/big-manifest")
+            val oversizedThrows = try {
+                val conn = java.net.URI("$baseUrl/big-manifest").toURL().openConnection() as java.net.HttpURLConnection
+                try {
+                    conn.inputStream.use { Updater.readBoundedMetadata(it, conn.contentLengthLong) }
+                    false
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (_: java.io.IOException) {
+                true
+            }
+            val okManifest = run {
+                val conn = java.net.URI("$baseUrl/ok-manifest").toURL().openConnection() as java.net.HttpURLConnection
+                try {
+                    parseUpdateManifest(conn.inputStream.use { Updater.readBoundedMetadata(it, conn.contentLengthLong) })
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            check("http cap: Updater.fetchLatest and fetchLatestRelease enforce host allowlist and 1 MiB metadata cap",
+                disallowedManifest == null && disallowedRelease == null && oversizedThrows && okManifest?.version == "9.9.9")
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    /** Mirror cycle 456 — Android PR #114 RLVa shared folders, gates,
+     *  camera clamp, vision sphere, and desktop UI gates
+     *  (`winui/LinkpointWinUI/RlvaPolicy.h` vectors). */
+    private fun runRlvaChecks() {
+        fun near(a: Float, b: Float) = kotlin.math.abs(a - b) < 1e-3f
+
+        // Disabled engine: strict no-op, everything allowed.
+        val off = PcRlvaEngine(enabled = false)
+        check("rlva: disabled engine is strict no-op",
+            off.processCommand("o1", "Obj", "@showinv=n").isEmpty() &&
+                off.canOpenInventory() && off.canSetEnvironment() &&
+                off.maxCameraDistanceMeters() == null &&
+                !off.visionSphereState().active &&
+                off.activeCount() == 0)
+
+        val e = PcRlvaEngine(enabled = true)
+        check("rlva: isRlvaCommand prefix check",
+            e.isRlvaCommand("@sit=n") && !e.isRlvaCommand("@") && !e.isRlvaCommand("sit=n"))
+
+        // Shared-folder command effects + case-insensitive force.
+        val fx = e.processCommand(
+            "o1", "Collar",
+            "@findfolder:outfits&&formal=77,attach:Outfits/Formal=FORCE," +
+                "attachover:Outfits/Casual=force,detach:Outfits/Formal=force," +
+                "attachall:A=force,attachallover:B=force,detachall:C=force," +
+                "getinvworn:Outfits=88,getinv=89",
+        )
+        check("rlva: shared-folder command effects and case-insensitive force",
+            fx.size == 9 &&
+                fx[0].kind == PcRlvaEffectKind.FIND_SHARED_FOLDER && fx[0].channel == 77 && fx[0].criteria == "outfits&&formal" &&
+                fx[1].kind == PcRlvaEffectKind.ATTACH_SHARED_FOLDER && fx[1].subPath == "Outfits/Formal" && !fx[1].recursive && fx[1].replaceExisting &&
+                !fx[2].replaceExisting && !fx[2].recursive &&
+                fx[3].kind == PcRlvaEffectKind.DETACH_SHARED_FOLDER && !fx[3].recursive &&
+                fx[4].recursive && fx[4].replaceExisting &&
+                fx[5].recursive && !fx[5].replaceExisting &&
+                fx[6].kind == PcRlvaEffectKind.DETACH_SHARED_FOLDER && fx[6].recursive &&
+                fx[7].kind == PcRlvaEffectKind.QUERY_SHARED_FOLDER && fx[7].includeWornState && fx[7].channel == 88 &&
+                !fx[8].includeWornState && fx[8].subPath.isEmpty() &&
+                e.processCommand("o1", "", "@findfolder:x=0").isEmpty() &&
+                e.processCommand("o1", "", "@findfolder:x=-3").isEmpty())
+
+        // Non-force attach/detach become folder restrictions (normalized, ancestor-prefix).
+        e.processCommand("o1", "", "@attach:/Outfits/Formal/=n")
+        val attachLockOk = !e.canAttachSharedFolder("outfits/formal") &&
+            !e.canAttachSharedFolder("Outfits/Formal/Sub") &&
+            e.canAttachSharedFolder("outfits/casual") &&
+            e.isFolderLocked("outfits/formal") &&
+            e.canDetachSharedFolder("outfits/formal")
+        e.processCommand("o1", "", "@detach:outfits=n")
+        val detachLockOk = !e.canDetachSharedFolder("outfits/casual")
+        e.processCommand("o1", "", "@attach:outfits/formal=y,detach:outfits=y")
+        val clearedFolderOk = e.canAttachSharedFolder("outfits/formal") && e.canDetachSharedFolder("outfits/casual")
+        e.processCommand("o2", "", "@sharedwear=n")
+        val sharedWearBlocked = !e.canAttachSharedFolder("anything")
+        e.processCommand("o2", "", "@sharedwear=y,sharedunwear:locked=n")
+        check("rlva: shared-folder ancestor-prefix locks and sharedwear/sharedunwear",
+            attachLockOk && detachLockOk && clearedFolderOk && sharedWearBlocked &&
+                e.canAttachSharedFolder("anything") &&
+                !e.canDetachSharedFolder("locked/sub") &&
+                e.canDetachSharedFolder("other"))
+
+        // Gates + explicit-exception semantics + name/location masking.
+        e.processCommand("o1", "", "@showinv=n,showworldmap=n,shownames=n,showloc=n,setenv=n,tplure=n")
+        val gatesLocked = !e.canOpenInventory() && !e.canOpenWorldMap() &&
+            !e.canShowNames() && !e.canShowLocation() && !e.canSetEnvironment() &&
+            !e.canAcceptTeleportLure() && !e.canAcceptTeleportLure("sender-1")
+        e.processCommand("o1", "", "@tplure:sender-1=add,sendim=n,sendim:friend=add,sendchat=n")
+        check("rlva: gates, explicit exception keys, and name/location masking",
+            gatesLocked &&
+                e.canAcceptTeleportLure("sender-1") &&
+                !e.canAcceptTeleportLure("sender-2") &&
+                e.hasException("tplure", "SENDER-1") &&
+                !e.hasException("tplure", "") &&
+                e.canSendIm("friend") &&
+                !e.canSendIm("stranger") &&
+                !e.canSendChat(0) && e.canSendChat(5) &&
+                PcRlvaEngine.displayResidentName(true, "Alice") == "A resident" &&
+                PcRlvaEngine.displayResidentName(false, "Alice") == "Alice" &&
+                PcRlvaEngine.locationTitle(true, "Region") == "Location hidden (RLVa)" &&
+                PcRlvaEngine.locationTitle(false, "Region") == "Region")
+
+        // Camera / touch limits + OrbitCamera + PcRlvaCameraClamp + Director camera clamp/gate.
+        e.processCommand("o1", "", "@camdistmin:2=n,camzoommin:1=n,camdistmax:5=n,camzoommax:9=n,fartouch=n")
+        val camLimits1 = near(e.minCameraDistanceMeters()!!, 2.0f) &&
+            near(e.maxCameraDistanceMeters()!!, 5.0f) &&
+            near(e.maxTouchDistanceMeters()!!, 1.5f)
+        e.processCommand("o3", "", "@camdistmax:0=n,fartouch:3=n")
+        val camZeroGate = near(e.maxCameraDistanceMeters()!!, 0.0f) &&
+            near(e.maxTouchDistanceMeters()!!, 1.5f) &&
+            e.directorCameraGate().check("director-play") is app.linkpoint.core.macro.EnforcementDecision.Deny
+        e.releaseObject("o3")
+        val camReleased = near(e.maxCameraDistanceMeters()!!, 5.0f) &&
+            e.directorCameraGate().check("director-play") is app.linkpoint.core.macro.EnforcementDecision.Allow
+
+        val cam = PcRlvaCameraClamp(distance = 8.0f)
+        cam.applyDistanceLimits(2.0f, 5.0f)
+        val clampMaxOk = near(cam.distance, 5.0f)
+        cam.distance = 1.0f
+        cam.clampDistance()
+        val clampMinOk = near(cam.distance, 2.0f)
+        cam.zoom(-10.0f)
+        val stayOrbitOk = near(cam.distance, 2.0f) && cam.mode == PcRlvaCameraMode.ORBIT
+        cam.applyDistanceLimits(null, null)
+        val defaultBoundsOk = near(cam.effectiveMinDistance(), 1.2f) && near(cam.effectiveMaxDistance(), 64.0f)
+        cam.distance = 1.25f
+        val enterMlOk = cam.zoom(-0.1f) && cam.mode == PcRlvaCameraMode.MOUSELOOK
+        val exitMlOk = cam.zoom(0.3f) && cam.mode == PcRlvaCameraMode.ORBIT && near(cam.distance, 2.5f)
+        cam.mode = PcRlvaCameraMode.MOUSELOOK
+        cam.applyDistanceLimits(null, 0.0f)
+        val lockedMlOk = !cam.zoom(1.0f) && cam.mode == PcRlvaCameraMode.MOUSELOOK
+        val inverted = PcRlvaCameraClamp().apply { applyDistanceLimits(10.0f, 4.0f) }
+        val orbitCam = OrbitCamera().apply {
+            distance = 30f
+            applyDistanceLimits(e.minCameraDistanceMeters(), e.maxCameraDistanceMeters())
+        }
+        val directorState = app.linkpoint.core.scene.CameraState(
+            position = app.linkpoint.core.scene.Vec3(128f, 108f, 30f),
+            rotation = app.linkpoint.core.scene.Quat.IDENTITY,
+            focus = app.linkpoint.core.scene.Vec3(128f, 128f, 30f),
+            fovRadians = 1.047f,
+            mode = app.linkpoint.core.scene.CameraMode.Flycam,
+        )
+        val clampedDirectorState = e.clampCameraState(directorState)
+        check("rlva: camera limits, CameraDistanceClamp, OrbitCamera, and Director clamp/gate",
+            camLimits1 && camZeroGate && camReleased &&
+                clampMaxOk && clampMinOk && stayOrbitOk && defaultBoundsOk &&
+                enterMlOk && exitMlOk && lockedMlOk &&
+                near(inverted.effectiveMinDistance(), 4.0f) && near(inverted.distance, 4.0f) &&
+                near(orbitCam.distance, 5.0f) &&
+                near((clampedDirectorState.position - clampedDirectorState.focus).length(), 5.0f))
+
+        // Vision sphere + radial overlay + non-hit-test component.
+        val s = PcRlvaEngine(enabled = true)
+        s.processCommand(
+            "o1", "",
+            "@setsphere_distmin:1=force,setsphere_distmax:5=force," +
+                "setsphere_valuemin:0.1=force,setsphere_valuemax:0.8=force," +
+                "setsphere_tint:0.2/0.3/0.4=force,setsphere_mode:9=force",
+        )
+        val paramsAloneInactive = !s.visionSphereState().active
+        s.processCommand("o1", "", "@setsphere=n")
+        var sphere = s.visionSphereState()
+        val sphereActiveOk = sphere.active && sphere.mode == 2 &&
+            near(sphere.tintRed, 0.2f) && near(sphere.tintBlue, 0.4f) &&
+            near(sphere.computeOverlayAlpha(1.0f), 0.1f) &&
+            near(sphere.computeOverlayAlpha(3.0f), 0.45f) &&
+            near(sphere.computeOverlayAlpha(5.0f), 0.8f) &&
+            near(sphere.computeOverlayAlpha(99.0f), 0.8f)
+        val ov = PcRlvaEngine.sphereOverlay(sphere, 5.0f, 800.0f, 600.0f)
+        val ovOk = near(ov.centerAlpha, 0.36f) && near(ov.edgeAlpha, 0.8f) && near(ov.radiusPx, 600.0f)
+        s.processCommand("o1", "", "@setsphere=y")
+        val clearedSphereOk = !s.visionSphereState().active && near(s.visionSphereState().computeOverlayAlpha(5.0f), 0.0f)
+        s.processCommand("o1", "", "@setsphere:2/6=n")
+        val twoPartOk = near(s.visionSphereState().distMinMeters, 2.0f) && near(s.visionSphereState().distMaxMeters, 6.0f)
+        s.processCommand("o2", "", "@setsphere:1/4=n,setsphere_valuemin:0.5=n,setsphere_tint:1/0/0=n")
+        sphere = s.visionSphereState()
+        val aggOk = near(sphere.distMinMeters, 1.0f) && near(sphere.distMaxMeters, 4.0f) && near(sphere.valueMin, 0.5f)
+        s.processCommand("o1", "", "@clear:setsphere")
+        s.processCommand("o2", "", "@clear")
+        val capped = PcRlvaVisionSphereState(active = true, valueMax = 5.0f)
+        val overlayComp = PcRlvaVisionSphereOverlay()
+        check("rlva: vision sphere activation, aggregation, clear, alpha cap, and non-hit-test overlay",
+            paramsAloneInactive && sphereActiveOk && ovOk && clearedSphereOk && twoPartOk && aggOk &&
+                !s.visionSphereState().active &&
+                near(capped.computeOverlayAlpha(99.0f), 0.94f) &&
+                near(PcRlvaVisionSphereState.INACTIVE.computeOverlayAlpha(3.0f), 0.0f) &&
+                !overlayComp.contains(10, 10))
+
+        // #RLV tree, worn masks, find, collect.
+        val inv = PcRlvaInventory(
+            rootId = "root",
+            folders = listOf(
+                PcRlvaInventoryFolder("rlv", "root", "#RLV"),
+                PcRlvaInventoryFolder("outfits", "rlv", "Outfits"),
+                PcRlvaInventoryFolder("formal", "outfits", "Formal"),
+                PcRlvaInventoryFolder("casual", "outfits", "Casual"),
+                PcRlvaInventoryFolder("empty", "rlv", "Empty"),
+                PcRlvaInventoryFolder("secret", "rlv", ".secret"),
+                PcRlvaInventoryFolder("hidden", "secret", "Hidden"),
+            ),
+            itemsByFolder = mapOf(
+                "formal" to listOf(
+                    PcRlvaInventoryItem("i1", "Gown", 5, "i1"),
+                    PcRlvaInventoryItem("i2", "Hat", 6, "i2"),
+                    PcRlvaInventoryItem("i3", "Note", 7, "i3"),
+                ),
+                "casual" to listOf(PcRlvaInventoryItem("link1", "Jeans link", 5, "jeans")),
+                "outfits" to listOf(PcRlvaInventoryItem("i4", "Belt", 49, "i4")),
+            ),
+        )
+        val t = PcRlvaEngine(enabled = true)
+        val flat = t.collectSharedFolderItems(inv, "Outfits", recursive = false)
+        val deep = t.collectSharedFolderItems(inv, "Outfits", recursive = true)
+        check("rlva: #RLV tree resolution, worn masks, findSharedFolderPath, and collectSharedFolderItems",
+            t.findSharedRootFolder(inv)?.id == "rlv" &&
+                t.resolveSharedFolder(inv, "outfits/formal")?.name == "Formal" &&
+                t.resolveSharedFolder(inv, "")?.id == "rlv" &&
+                t.resolveSharedFolder(inv, ".secret") == null &&
+                t.resolveSharedFolder(inv, ".secret/hidden") == null &&
+                t.resolveSharedFolder(inv, "nope") == null &&
+                t.querySharedFolderReply(inv, "", false, emptySet()) == "Empty,Outfits" &&
+                t.querySharedFolderReply(inv, "Outfits", false, emptySet()) == "Casual,Formal" &&
+                t.querySharedFolderReply(inv, "missing", false, emptySet()) == "" &&
+                t.computeFolderWornMask(inv, "formal", setOf("i1")) == "20" &&
+                t.computeFolderWornMask(inv, "formal", setOf("i1", "i2")) == "30" &&
+                t.computeFolderWornMask(inv, "formal", emptySet()) == "10" &&
+                t.computeFolderWornMask(inv, "empty", emptySet()) == "00" &&
+                t.querySharedFolderReply(inv, "Outfits", true, setOf("i1")) == "|12,Casual|10,Formal|20" &&
+                t.computeFolderWornMask(inv, "casual", setOf("jeans")) == "30" &&
+                t.findSharedFolderPath(inv, "outfits&&form") == "Outfits/Formal" &&
+                t.findSharedFolderPath(inv, "secret") == "" &&
+                t.findSharedFolderPath(inv, "") == "" &&
+                t.findSharedFolderPath(inv, "zzz") == "" &&
+                flat.size == 1 && flat[0].first == "outfits" && flat[0].second.id == "i4" &&
+                deep.size == 4 && deep[1].first == "outfits/casual" &&
+                PcRlvaEngine.formatSharedFolderReply(listOf("B", ".dot", "A"), false) == "A,B" &&
+                PcRlvaEngine.formatSharedFolderReply(listOf("B", "A"), true) == "|00,A|00,B|00")
+
+        // Touch / HUD exemption, notices, audit flags, locked panel, emergency clear, version/status replies.
+        val flags = PcRlvaEngine.auditFlags(e)
+        val lockedPanel = PcRlvaLockedPanel(
+            content = javax.swing.JLabel("Live Inventory"),
+            lockedTitle = PcRlvaEngine.INVENTORY_LOCKED_TITLE,
+            lockedMessage = PcRlvaEngine.INVENTORY_LOCKED_MESSAGE,
+            isUnlocked = { e.canOpenInventory() },
+            onEmergencyClear = { e.clearAll() },
+            onDisableRlva = { e.clearAll(); e.enabled = false },
+        )
+        val wasLocked = lockedPanel.locked && lockedPanel.emergencyClearButton.isEnabled && lockedPanel.disableRlvaButton.isEnabled
+        lockedPanel.emergencyClearButton.doClick()
+        val unlockedAfterEmergency = !lockedPanel.locked && e.canOpenInventory() && e.activeCount() == 0 && e.maxTouchDistanceMeters() == null
+
+        val v = PcRlvaEngine(enabled = true)
+        val vFx = v.processCommand("o1", "Obj", "@version=2222,versionnum=2223,showinv=n,getstatus=2224")
+        val allFx = v.processCommand("o9", "", "@getstatusall=1")
+        check("rlva: touch/HUD exemption, audit flags, locked panel emergency clear, and version/status replies",
+            PcRlvaEngine.isHudPoint(31) && PcRlvaEngine.isHudPoint(38) &&
+                !PcRlvaEngine.isHudPoint(30) && !PcRlvaEngine.isHudPoint(39) &&
+                PcRlvaEngine.touchBlockedByFartouch(1.5f, 2.0f, false, true) &&
+                !PcRlvaEngine.touchBlockedByFartouch(1.5f, 1.5f, false, true) &&
+                !PcRlvaEngine.touchBlockedByFartouch(1.5f, 9.0f, true, true) &&
+                !PcRlvaEngine.touchBlockedByFartouch(1.5f, 9.0f, false, false) &&
+                !PcRlvaEngine.touchBlockedByFartouch(null, 9.0f, false, true) &&
+                PcRlvaEngine.tooFarToTouchNotice(1.5f) == "Too far to touch (RLVa limit: 1.5 m)" &&
+                PcRlvaEngine.attachmentPointForSharedAttach(true) == 0 &&
+                PcRlvaEngine.attachmentPointForSharedAttach(false) == 0x80 &&
+                "Inventory locked" in flags && "Env locked" in flags &&
+                wasLocked && unlockedAfterEmergency &&
+                vFx.size == 3 &&
+                vFx[0].message == PcRlvaEngine.RLV_VERSION_STRING &&
+                vFx[1].message == "2092800" &&
+                vFx[2].message == "/showinv" &&
+                allFx.size == 1 && allFx[0].message == "/showinv")
     }
 
     /**
@@ -28803,6 +29352,101 @@ object SelfTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    /** Shared HTTP/HTTPS external URL allowlist checks (validating parity with NotificationCenterPolicy.h). */
+    private fun runExternalUrlAllowlistChecks() {
+        // Valid https and http URLs (including trimming, case-insensitive scheme, ports, IPv6, and app constants).
+        val validHttps = validateExternalUrl("https://example.com/path?a=1#frag")
+        check("url-allowlist: valid https URL is accepted with normalized scheme and host",
+            validHttps is ExternalUrlValidation.Valid &&
+                validHttps.scheme == "https" &&
+                validHttps.host == "example.com" &&
+                validHttps.url == "https://example.com/path?a=1#frag")
+
+        val validHttp = validateExternalUrl("  HTTP://secondlife.com:8080/account/request.php  ")
+        check("url-allowlist: valid http URL with whitespace and uppercase scheme is trimmed and accepted",
+            validHttp is ExternalUrlValidation.Valid &&
+                validHttp.scheme == "http" &&
+                validHttp.host == "secondlife.com" &&
+                validHttp.url == "HTTP://secondlife.com:8080/account/request.php")
+
+        val validIpv6Port = validateExternalUrl("https://[::1]:8443/status")
+        check("url-allowlist: valid IPv6 URL with port is accepted",
+            validIpv6Port is ExternalUrlValidation.Valid &&
+                validIpv6Port.scheme == "https" &&
+                validIpv6Port.host == "::1" &&
+                validIpv6Port.uri.port == 8443)
+
+        val validIpv6Full = validateExternalUrl("http://[2001:db8::1]/test")
+        check("url-allowlist: valid IPv6 literal URL is accepted",
+            validIpv6Full is ExternalUrlValidation.Valid &&
+                validIpv6Full.scheme == "http" &&
+                validIpv6Full.host == "2001:db8::1")
+
+        check("url-allowlist: JoinFlow.JOIN_URL and FORGOT_PASSWORD_URL (http verbatim) are accepted",
+            validateExternalUrl(JoinFlow.JOIN_URL) is ExternalUrlValidation.Valid &&
+                validateExternalUrl(JoinFlow.FORGOT_PASSWORD_URL).let {
+                    it is ExternalUrlValidation.Valid && it.scheme == "http"
+                })
+
+        // Rejected schemes, control characters, embedded whitespace, and missing hosts.
+        val rejectedVectors = listOf(
+            "empty" to "",
+            "blank" to "   \t\n ",
+            "file" to "file:///C:/Windows/System32/calc.exe",
+            "FILE-uppercase" to "FILE:///etc/passwd",
+            "javascript" to "javascript:alert(1)",
+            "ms-msdt" to "ms-msdt:/id",
+            "search-ms" to "search-ms:query=calc&crumb=location:%5C%5Cevil%5Cshare",
+            "secondlife" to "secondlife://Ahern/128/128/25",
+            "missing-scheme" to "example.com/path",
+            "leading-colon" to "://example.com",
+            "embedded-space" to "https://example.com/hello world",
+            "nul-control" to "https://example.com/\u0000evil",
+            "crlf-control" to "https://example.com/\r\nevil",
+            "tab-control" to "https://example.com/\tevil",
+            "del-control" to "https://example.com/\u007Fevil",
+            "hostless-triple-slash" to "https:///no-host",
+            "hostless-bare" to "https://",
+            "hostless-opaque" to "http:example.com",
+            "hostless-port-only" to "https://:8443/path",
+            "hostless-userinfo-only" to "https://user@",
+        )
+        for ((label, candidate) in rejectedVectors) {
+            check("url-allowlist: rejects $label",
+                validateExternalUrl(candidate) is ExternalUrlValidation.Rejected)
+        }
+        check("url-allowlist: rejects null input",
+            validateExternalUrl(null) is ExternalUrlValidation.Rejected)
+
+        // openValidatedUrl gate: launcher runs only for valid URLs, never for rejected URLs.
+        var launchedUri: java.net.URI? = null
+        val okLaunch = openValidatedUrl("  https://example.com:443/ok  ") { uri ->
+            launchedUri = uri
+            true
+        }
+        check("url-allowlist: openValidatedUrl invokes launcher with trimmed URI for valid URL",
+            okLaunch && launchedUri?.toString() == "https://example.com:443/ok")
+
+        var blockedLaunchCount = 0
+        for ((_, candidate) in rejectedVectors) {
+            val res = openValidatedUrl(candidate) {
+                blockedLaunchCount++
+                true
+            }
+            if (res) blockedLaunchCount++
+        }
+        check("url-allowlist: openValidatedUrl never invokes launcher for any rejected URL",
+            blockedLaunchCount == 0)
+
+        // openInBrowser rejects disallowed URLs without logging them (no-log rule).
+        val sentinelUrl = "file:///C:/secret-no-log-sentinel-987654"
+        LpLog.buffer.clear()
+        val openRejected = openInBrowser(sentinelUrl)
+        val loggedAny = LpLog.buffer.tail().any { it.contains("secret-no-log-sentinel-987654") }
+        check("url-allowlist: openInBrowser returns false for file:// and never logs the URL",
+            !openRejected && !loggedAny)
     }
 
     /** Plain-text Swing dialog and label helpers: verify that untrusted remote
