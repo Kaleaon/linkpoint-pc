@@ -236,6 +236,8 @@ class PcChromeHost(
 
         PcNavChrome.LCARS_SPLIT_FRAME,
         PcNavChrome.LEFT_RAIL,
+        PcNavChrome.SWISS_GRID,
+        PcNavChrome.CYBERPUNK,
         -> PcChromeSlot.LEFT
 
         PcNavChrome.BOTTOM_DOCK,
@@ -249,6 +251,8 @@ class PcChromeHost(
         PcNavChrome.FRUTIGER_AERO,
         PcNavChrome.PSP_XMB,
         PcNavChrome.MAC_AQUA,
+        PcNavChrome.BRUTALIST,
+        PcNavChrome.SKEUOMORPH,
         -> PcChromeSlot.BOTTOM
     }
 

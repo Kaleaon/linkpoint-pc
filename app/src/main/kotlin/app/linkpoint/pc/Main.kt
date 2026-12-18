@@ -441,7 +441,7 @@ fun main(args: Array<String>) {
     }
     val startupA11y = AccessibilityStore.loadSettings(startupConfig.gridKey, startupConfig.username)
     PcUiFontScale.currentScale = startupA11y.textScale
-    PcTheme.apply(startupConfig.paletteKey, startupConfig.layoutKey)
+    PcTheme.apply(startupConfig.paletteKey, startupConfig.layoutKey, startupConfig.activeCustomTheme())
     // Streaming cache (mirror cycle 75, C3): build the manager from the
     // stored prefs and expose an opt-in caching wrapper for explicitly
     // public, unauthenticated callers (map tiles, playlists, public web
@@ -4019,7 +4019,7 @@ class SessionWindow(
                 docked.switchPack(lay.key, pal.key)
             }
             docked?.setCrtEffectsEnabled(updatedConfig.crtEffectsEnabled)
-            PcTheme.apply(pal.key, lay.key)
+            PcTheme.apply(pal.key, lay.key, updatedConfig.activeCustomTheme())
             PcTheme.applyTo(frame)
             packSubtitleLabel.text = lay.subtitle
             // Keep the header quick-switcher in sync (D-O5-5); setting
@@ -4055,7 +4055,7 @@ class SessionWindow(
                     }
                     d.setCrtEffectsEnabled(updated.crtEffectsEnabled)
                 }
-                PcTheme.apply(updated.paletteKey, updated.layoutKey)
+                PcTheme.apply(updated.paletteKey, updated.layoutKey, updated.activeCustomTheme())
                 PcTheme.applyTo(frame)
             }
         }
@@ -6617,7 +6617,7 @@ class SessionWindow(
         accessibilitySettings = settings
         AccessibilityStore.saveSettings(settings, account.gridKey, account.username)
         PcUiFontScale.applyToAllWindows(settings.textScale)
-        PcTheme.apply(account.paletteKey, account.layoutKey)
+        PcTheme.apply(account.paletteKey, account.layoutKey, account.activeCustomTheme())
         applyTextScaleToChatPanes()
         if (comfortFovTouched) {
             comfortFovTouched = false
@@ -6822,7 +6822,7 @@ class SessionWindow(
         val scale = accessibilitySettings.textScale
         val previousScale = PcUiFontScale.currentScale
         runCatching { PcUiFontScale.applyToAllWindows(scale) }
-        PcTheme.apply(account.paletteKey, account.layoutKey)
+        PcTheme.apply(account.paletteKey, account.layoutKey, account.activeCustomTheme())
         runCatching { PcUiFontScale.applyToTree(frame, scale, previousScale) }
         val base = chatBaseFontSize ?: run {
             val size = PcUiFontScale.baseSizeOf(localChatPane, assumedCurrentScale = previousScale)
