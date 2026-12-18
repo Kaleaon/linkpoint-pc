@@ -257,6 +257,9 @@ object LpLayoutModel {
         extraDef("chat_logs", "CHAT LOGS"),
         extraDef("ao_client", "AO"),
         extraDef("quick_prefs", "QUICK-PREFS"),
+        extraDef("body_shape", "BODY SHAPE STUDIO"),
+        extraDef("animation_explorer", "ANIMATION EXPLORER"),
+        extraDef("gestures", "GESTURES"),
     )
 
     /** Catalog-only bridge extras not in REGISTRY. Since chat_logs, ao_client,
@@ -298,6 +301,9 @@ object LpLayoutModel {
         // Avatar
         LpPanelCatalogEntry("inventory", "Inventory", LpPanelCategory.AVATAR),
         LpPanelCatalogEntry("outfits", "Outfits", LpPanelCategory.AVATAR),
+        LpPanelCatalogEntry("body_shape", "Body Shape Studio", LpPanelCategory.AVATAR),
+        LpPanelCatalogEntry("animation_explorer", "Animation Explorer", LpPanelCategory.AVATAR),
+        LpPanelCatalogEntry("gestures", "Gestures", LpPanelCategory.AVATAR),
         LpPanelCatalogEntry("animation_override", "Animation override", LpPanelCategory.AVATAR, LpPanelModeVisibility.EXTENDED_ONLY),
         LpPanelCatalogEntry("ao_client", "AO — client-side", LpPanelCategory.AVATAR, LpPanelModeVisibility.EXTENDED_ONLY),
         LpPanelCatalogEntry("poser", "Poser", LpPanelCategory.AVATAR, LpPanelModeVisibility.EXTENDED_ONLY),
@@ -443,24 +449,50 @@ object LpLayoutModel {
             panelGapDp = 8, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
             sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
         ),
+        "swiss" to LpPackGeometry(
+            packKey = "swiss", dockRailWidthDp = 280, dockBarHeightDp = 52,
+            chatBarHeightDp = 116, toolbarHeightDp = 52, minimapSizeDp = 192,
+            panelGapDp = 12, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
+            sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
+        ),
+        "brutalist" to LpPackGeometry(
+            packKey = "brutalist", dockRailWidthDp = 288, dockBarHeightDp = 48,
+            chatBarHeightDp = 124, toolbarHeightDp = 48, minimapSizeDp = 184,
+            panelGapDp = 4, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
+            sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
+            minMetadataDp = 12,
+        ),
+        "skeuomorph" to LpPackGeometry(
+            packKey = "skeuomorph", dockRailWidthDp = 312, dockBarHeightDp = 56,
+            chatBarHeightDp = 120, toolbarHeightDp = 56, minimapSizeDp = 192,
+            panelGapDp = 8, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
+            sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
+        ),
+        "cyberpunk" to LpPackGeometry(
+            packKey = "cyberpunk", dockRailWidthDp = 296, dockBarHeightDp = 50,
+            chatBarHeightDp = 128, toolbarHeightDp = 50, minimapSizeDp = 192,
+            panelGapDp = 4, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
+            sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
+            minMetadataDp = 12,
+        ),
     )
 
-    /** Geometry for a pack key; unknown keys resolve to the polished
+    /** Geometry for a pack key (normalizing canonical aliases); unknown keys resolve to the polished
      *  default (D-O1-10/D-O1-11 — the model never throws on a pack). */
-    fun geometryFor(packKey: String): LpPackGeometry =
-        GEOMETRY[packKey] ?: GEOMETRY[PcLayoutPacks.DEFAULT.key]!!
+    fun geometryFor(packKey: String): LpPackGeometry {
+        val canonical = PcLayoutPacks.resolveKey(packKey) ?: packKey
+        return GEOMETRY[canonical] ?: GEOMETRY[PcLayoutPacks.DEFAULT.key]!!
+    }
 
     /** Resolved pack key for a possibly-unknown key (D-O1-10). */
     fun resolvedPackKey(packKey: String): String =
         PcLayoutPacks.byKey(packKey).key
 
-    /** Resolved palette key (V-O1-2): a known key is adopted; an
+    /** Resolved palette key (V-O1-2): a known key or canonical alias is adopted; an
      *  unknown key leaves the current palette unchanged — palette is
      *  orthogonal to layout, the loader never clobbers it. */
-    fun resolvedPaletteKey(paletteKey: String?, currentPaletteKey: String): String {
-        val key = paletteKey?.takeIf { it.isNotBlank() } ?: return currentPaletteKey
-        return if (PcPalettes.ALL.any { it.key == key }) key else currentPaletteKey
-    }
+    fun resolvedPaletteKey(paletteKey: String?, currentPaletteKey: String): String =
+        PcPalettes.resolveKey(paletteKey) ?: currentPaletteKey
 
     // ---- Viewport ----
 
