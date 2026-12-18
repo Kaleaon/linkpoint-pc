@@ -308,6 +308,8 @@ class WebRtcVoiceEngine(
 
     @Volatile
     private var localTrack: AudioTrack? = null
+    @Volatile private var desiredPlayoutGain: Float = 1f
+    @Volatile private var desiredPlayoutMuted: Boolean = false
 
     override fun createPeerConnection(iceServers: List<IceServerConfig>): VoicePeerConnection {
         // First use is where the WebRTC natives actually load (the
@@ -328,6 +330,19 @@ class WebRtcVoiceEngine(
     fun applyDeviceChoices() {
         val module = deviceModule ?: return
         applyDevices(module)
+        applyPlayoutVolume(module)
+    }
+
+    /**
+     * Updates the WebRTC voice playout gain (`0f..1f`) and mute state.
+     * Stored immediately so it takes effect when the native ADM is created,
+     * and applied live when an ADM is active; safely no-ops when natives are absent.
+     */
+    fun setPlayoutVolume(gain: Float, muted: Boolean) {
+        desiredPlayoutGain = gain.coerceIn(0f, 1f)
+        desiredPlayoutMuted = muted
+        val module = deviceModule ?: return
+        applyPlayoutVolume(module)
     }
 
     /**
@@ -348,6 +363,7 @@ class WebRtcVoiceEngine(
             factory?.let { return it }
             val module = createAudioDeviceModule()
             applyDevices(module)
+            applyPlayoutVolume(module)
             // U-62/U-32 (mirror cycle 69): the factory gets the
             // viewer's APM plan via an AudioProcessing instance, so
             // the echo canceller / AGC / noise suppression the user
@@ -477,6 +493,21 @@ class WebRtcVoiceEngine(
             } catch (t: Throwable) {
                 AppLog.error("voice engine: applying the chosen speakers failed", t)
             }
+        }
+    }
+
+    private fun applyPlayoutVolume(module: AudioDeviceModuleBase) {
+        try {
+            val muted = desiredPlayoutMuted || desiredPlayoutGain <= 0f
+            module.setSpeakerMute(muted)
+            if (!muted) {
+                val minVol = module.minSpeakerVolume
+                val maxVol = module.maxSpeakerVolume
+                val target = AudioMixerMath.scalePlayoutVolume(desiredPlayoutGain, minVol, maxVol)
+                module.setSpeakerVolume(target)
+            }
+        } catch (t: Throwable) {
+            AppLog.error("voice engine: applying playout volume failed", t)
         }
     }
 
