@@ -1,6 +1,7 @@
 package app.linkpoint.pc
 
 import app.linkpoint.core.scene.AttachmentPoint
+import app.linkpoint.core.scene.MeshFace
 import app.linkpoint.core.scene.SimObject
 import app.linkpoint.core.scene.Vec3
 import java.awt.event.KeyEvent
@@ -930,6 +931,7 @@ class PcPointerRouter {
         nowMs: Long = System.currentTimeMillis(),
         altDown: Boolean = false,
         ctrlDown: Boolean = false,
+        hudEditMode: Boolean = false,
     ): PcPointerOwner {
         lastPressButton = button
         anchorX = x; anchorY = y; lastX = x; lastY = y
@@ -938,7 +940,7 @@ class PcPointerRouter {
         lastReleaseWasTap = false
         lastReleaseWasRightTap = false
         owner = when {
-            button == 1 && (hudShown || hudHit) -> PcPointerOwner.HUD
+            button == 1 && (hudHit || (hudShown && hudEditMode)) -> PcPointerOwner.HUD
             button == 1 && ctrlDown && altDown && shiftDown -> PcPointerOwner.WORLD_PAN
             button == 1 && altDown -> PcPointerOwner.WORLD_ALT_ORBIT
             button == 3 -> PcPointerOwner.WORLD_PAN
@@ -1350,6 +1352,39 @@ object PcWorldSurfaceA11y {
     }
 
     /**
+     * Project 2D screen-reader nodes for ALL visible HUD layers (back-to-front),
+     * matching Android `SharedHudPassCoordinator.virtualNodes`: front layers
+     * receive higher `hitPriority` (`orderIndex * 20f`) so overlapping controls
+     * sort front-most first.
+     */
+    fun hudA11yNodes(
+        layersBackToFront: List<HudPicker.HudPickLayer>,
+        viewWidth: Int,
+        viewHeight: Int,
+        nameOf: (app.linkpoint.base.Uuid) -> String? = { null },
+    ): List<PcHudA11yNode> {
+        if (layersBackToFront.isEmpty() || viewWidth <= 0 || viewHeight <= 0) return emptyList()
+        val out = ArrayList<PcHudA11yNode>()
+        for ((orderIndex, layer) in layersBackToFront.withIndex()) {
+            val layerNodes = virtualNodes(
+                members = layer.members,
+                rootLocalId = layer.rootLocalId,
+                bounds = layer.bounds,
+                fit = layer.fit,
+                viewWidth = viewWidth,
+                viewHeight = viewHeight,
+                nameOf = nameOf,
+            )
+            val priorityBoost = orderIndex * 20f
+            for (node in layerNodes) {
+                out += if (priorityBoost != 0f) node.copy(hitPriority = node.hitPriority + priorityBoost) else node
+            }
+        }
+        out.sortWith(compareBy({ it.top / 24 }, { it.left }, { -it.hitPriority }))
+        return out
+    }
+
+    /**
      * The HUD touch position for an a11y activation of [localId] at
      * its node's centre (Android
      * HudRenderer.activateVirtualPrim's fallback: centre UV when no
@@ -1380,6 +1415,41 @@ object PcWorldSurfaceA11y {
         if (members.none { it.localId == localId }) return PcHudActivation.NoTarget
         if (pick != null) return PcHudActivation.Touch(pick)
         return PcHudActivation.FallbackPending(localId)
+    }
+
+    /**
+     * Resolve a screen-reader HUD activation across all visible HUD layers
+     * by running real CPU ray picking ([HudPicker.pick]) at `(centerX, centerY)`.
+     * Preserves full linkset parent-chain transforms while filtering hits to
+     * [localId]. Returns [PcHudActivation.Touch] when the ray hits a valid face,
+     * [PcHudActivation.FallbackPending] when the target prim exists but geometry
+     * is still streaming or hollow at centre, and [PcHudActivation.NoTarget]
+     * when [localId] is not in any visible HUD layer.
+     */
+    fun resolveHudActivation(
+        localId: Long,
+        layersBackToFront: List<HudPicker.HudPickLayer>,
+        centerX: Int,
+        centerY: Int,
+        viewWidth: Int,
+        viewHeight: Int,
+        facesFor: (SimObject) -> List<MeshFace>? = { HudPicker.defaultFacesFor(it) },
+    ): PcHudActivation {
+        val ownerLayer = layersBackToFront.asReversed().firstOrNull { layer ->
+            layer.members.any { it.localId == localId }
+        } ?: return PcHudActivation.NoTarget
+        val pick = HudPicker.pick(
+            members = ownerLayer.members,
+            bounds = ownerLayer.bounds,
+            fit = ownerLayer.fit,
+            viewportW = viewWidth,
+            viewportH = viewHeight,
+            touchX = centerX,
+            touchY = centerY,
+            facesFor = facesFor,
+            targetLocalId = localId,
+        )
+        return resolveHudActivation(localId, ownerLayer.members, pick)
     }
 
     /**
@@ -1596,6 +1666,6 @@ val CONTROLS_CAPABILITIES: Map<String, Boolean> = mapOf(
     "controls_viewport_focus_gates" to true,
     "controls_pointer_split" to true,
     "controls_hud_a11y_nodes" to true, // model only — the bridge has no screen-reader host; WinUI renders them as UIA
-    "controls_hud_a11y_activate" to false, // needs a real FaceIndex + ST from HudPicker (stubbed)
+    "controls_hud_a11y_activate" to true, // live CPU ray picker via HudPicker.pick across all visible HUDs
     "controls_gamepad_table" to true, // stored for format parity; actuated via GameControl (U-55), not this table
 )
