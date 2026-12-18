@@ -486,7 +486,7 @@ class PcTeleportPanel(
     private var connected: Boolean = true
     private val backButton = JButton(PcStrings.desktop("Back"))
     private val forwardButton = JButton(PcStrings.desktop("Forward"))
-    private val regionField = JTextField(24).apply {
+    private val regionField = PcAccessibleControls.accessibleTextField("Destination", columns = 24).apply {
         toolTipText = PcStrings.desktop("Region name, Region/x/y/z, secondlife:// or hop:// SLurl")
     }
     private val goButton = JButton(PcStrings.base("screen.teleport"))
@@ -566,7 +566,7 @@ class PcTeleportPanel(
         navRow.alignmentX = LEFT_ALIGNMENT
         navRow.add(backButton)
         navRow.add(forwardButton)
-        navRow.add(JLabel(PcStrings.desktop("Destination:")))
+        navRow.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Destination:"), regionField))
         navRow.add(regionField)
         navRow.add(goButton)
         north.add(navRow)

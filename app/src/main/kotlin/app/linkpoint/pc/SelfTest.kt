@@ -20323,8 +20323,118 @@ object SelfTest {
                 doneView?.milestoneStates == listOf("Completed", "Completed", "Completed", "Completed") &&
                 failedView?.milestoneStates?.get(1) == "Failed")
 
-        // A90-19: the whole vector set ran (c84 V20 pattern).
-        a90("all 18 a11y vectors ran", a90Run == 18)
+        // A90-17: shared builders for text, password, combo, and spinner expose accessibleName
+        // (and spinner propagates to its inner DefaultEditor text field for Java Access Bridge).
+        val textInput = PcAccessibleControls.accessibleTextField("Region", "Ahern", 24)
+        val passInput = PcAccessibleControls.accessiblePasswordField("Password", 24)
+        val comboInput = PcAccessibleControls.accessibleComboBox("Grid", arrayOf("Second Life", "Aditi"))
+        val spinnerInput = PcAccessibleControls.accessibleSpinner(
+            "Max steps per run",
+            javax.swing.SpinnerNumberModel(1000, 1, 100000, 100),
+        )
+        val spinnerEditorName = (spinnerInput.editor as? javax.swing.JSpinner.DefaultEditor)
+            ?.textField?.accessibleContext?.accessibleName
+        a90("shared text/password/combo/spinner builders expose accessibleName (including spinner editor)",
+            textInput.accessibleContext.accessibleName == "Region" &&
+                textInput.text == "Ahern" &&
+                passInput.accessibleContext.accessibleName == "Password" &&
+                comboInput.accessibleContext.accessibleName == "Grid" &&
+                spinnerInput.accessibleContext.accessibleName == "Max steps per run" &&
+                spinnerEditorName == "Max steps per run")
+
+        // A90-18: accessibleSlider auto-updates accessibleDescription via ChangeListener.
+        val autoPercentSlider = PcAccessibleControls.accessibleSlider(
+            "Master volume",
+            0.8f,
+            0,
+            100,
+            PcSliderValueUnit.PERCENT,
+            initialSliderValue = 80,
+        )
+        autoPercentSlider.value = 35
+        val autoLodSlider = PcAccessibleControls.accessibleSlider(
+            "LOD factor",
+            1.0f,
+            1,
+            400,
+            PcSliderValueUnit.MULTIPLIER,
+            initialSliderValue = 100,
+            valueTransform = { it / 100f },
+        )
+        autoLodSlider.value = 225
+        a90("accessibleSlider automatically updates accessibleDescription with domain units on value change",
+            autoPercentSlider.accessibleContext.accessibleName == "Master volume" &&
+                autoPercentSlider.accessibleContext.accessibleDescription == "35%" &&
+                autoLodSlider.accessibleContext.accessibleName == "LOD factor" &&
+                autoLodSlider.accessibleContext.accessibleDescription == "2.25x")
+
+        // A90-19: accessibleFormRow (FlowLayout) binds labelFor and preserves trailing components.
+        val flowField = javax.swing.JTextField(12)
+        val trailingButton = javax.swing.JButton("Apply")
+        val flowRow = PcAccessibleControls.accessibleFormRow("Preset name:", flowField, trailingButton)
+        val flowLabel = flowRow.getComponent(0) as? javax.swing.JLabel
+        a90("FlowLayout accessibleFormRow binds labelFor and sets field accessibleName",
+            flowLabel?.labelFor === flowField &&
+                flowField.accessibleContext.accessibleName == "Preset name" &&
+                flowRow.componentCount == 3)
+
+        // A90-20: accessibleFormRow (GridBagLayout) supports labelTarget inside a wrapper panel
+        // (matching the login form's Saved profile -> profileCombo binding).
+        val gbForm = javax.swing.JPanel(java.awt.GridBagLayout())
+        val innerCombo = PcAccessibleControls.accessibleComboBox<String>("Saved profile")
+        val wrapperPanel = javax.swing.JPanel(java.awt.BorderLayout()).apply {
+            add(innerCombo, java.awt.BorderLayout.CENTER)
+            add(javax.swing.JButton("Save"), java.awt.BorderLayout.EAST)
+        }
+        val gbLabel = PcAccessibleControls.accessibleFormRow(
+            container = gbForm,
+            row = 0,
+            labelText = "Saved profile",
+            field = wrapperPanel,
+            labelTarget = innerCombo,
+        )
+        a90("GridBagLayout accessibleFormRow binds labelFor directly to labelTarget inside wrapper",
+            gbLabel.labelFor === innerCombo &&
+                gbLabel.labelFor !== wrapperPanel &&
+                innerCombo.accessibleContext.accessibleName == "Saved profile")
+
+        // A90-21: multi-part field helper assigns distinct accessible names (avoiding WCAG F86).
+        val rgbLabel = javax.swing.JLabel("Colour linear RGB:")
+        val rField = javax.swing.JTextField(6)
+        val gField = javax.swing.JTextField(6)
+        val bField = javax.swing.JTextField(6)
+        PcAccessibleControls.applyMultiPartLabels(
+            "Colour linear RGB",
+            listOf("Red" to rField, "Green" to gField, "Blue" to bField),
+            groupLabelComponent = rgbLabel,
+        )
+        val baseRgbLabel = javax.swing.JLabel("Base colour R/G/B:")
+        val rSpin = javax.swing.JSpinner(javax.swing.SpinnerNumberModel(100, 0, 100, 1))
+        val gSpin = javax.swing.JSpinner(javax.swing.SpinnerNumberModel(100, 0, 100, 1))
+        val bSpin = javax.swing.JSpinner(javax.swing.SpinnerNumberModel(100, 0, 100, 1))
+        val rgbPanel = PcAccessibleControls.accessibleMultiPartRow(
+            "Base colour",
+            "Red" to rSpin,
+            "Green" to gSpin,
+            "Blue" to bSpin,
+            groupLabelComponent = baseRgbLabel,
+        )
+        val rSpinEditorName = (rSpin.editor as? javax.swing.JSpinner.DefaultEditor)
+            ?.textField?.accessibleContext?.accessibleName
+        a90("multi-part field helpers assign distinct group+part names and bind first control",
+            rgbLabel.labelFor === rField &&
+                rField.accessibleContext.accessibleName == "Colour linear RGB, Red" &&
+                gField.accessibleContext.accessibleName == "Colour linear RGB, Green" &&
+                bField.accessibleContext.accessibleName == "Colour linear RGB, Blue" &&
+                baseRgbLabel.labelFor === rSpin &&
+                rSpin.accessibleContext.accessibleName == "Base colour, Red" &&
+                rSpinEditorName == "Base colour, Red" &&
+                gSpin.accessibleContext.accessibleName == "Base colour, Green" &&
+                bSpin.accessibleContext.accessibleName == "Base colour, Blue" &&
+                rgbPanel.componentCount == 3)
+
+        // A90-22: the whole vector set ran (c84 V20 pattern).
+        a90("all 23 a11y vectors ran", a90Run == 23)
     }
 
     private fun runAccessibleStatusAndChatAnnouncerChecks() {
