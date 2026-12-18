@@ -8513,6 +8513,7 @@ object SelfTest {
         runSettingsTabScrollChecks()
         runAppConfigAsyncCacheChecks()
         runAvatarPanelsAndCameraConstraintsChecks()
+        runExternalUrlAllowlistChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -28771,6 +28772,101 @@ object SelfTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    /** Shared HTTP/HTTPS external URL allowlist checks (validating parity with NotificationCenterPolicy.h). */
+    private fun runExternalUrlAllowlistChecks() {
+        // Valid https and http URLs (including trimming, case-insensitive scheme, ports, IPv6, and app constants).
+        val validHttps = validateExternalUrl("https://example.com/path?a=1#frag")
+        check("url-allowlist: valid https URL is accepted with normalized scheme and host",
+            validHttps is ExternalUrlValidation.Valid &&
+                validHttps.scheme == "https" &&
+                validHttps.host == "example.com" &&
+                validHttps.url == "https://example.com/path?a=1#frag")
+
+        val validHttp = validateExternalUrl("  HTTP://secondlife.com:8080/account/request.php  ")
+        check("url-allowlist: valid http URL with whitespace and uppercase scheme is trimmed and accepted",
+            validHttp is ExternalUrlValidation.Valid &&
+                validHttp.scheme == "http" &&
+                validHttp.host == "secondlife.com" &&
+                validHttp.url == "HTTP://secondlife.com:8080/account/request.php")
+
+        val validIpv6Port = validateExternalUrl("https://[::1]:8443/status")
+        check("url-allowlist: valid IPv6 URL with port is accepted",
+            validIpv6Port is ExternalUrlValidation.Valid &&
+                validIpv6Port.scheme == "https" &&
+                validIpv6Port.host == "::1" &&
+                validIpv6Port.uri.port == 8443)
+
+        val validIpv6Full = validateExternalUrl("http://[2001:db8::1]/test")
+        check("url-allowlist: valid IPv6 literal URL is accepted",
+            validIpv6Full is ExternalUrlValidation.Valid &&
+                validIpv6Full.scheme == "http" &&
+                validIpv6Full.host == "2001:db8::1")
+
+        check("url-allowlist: JoinFlow.JOIN_URL and FORGOT_PASSWORD_URL (http verbatim) are accepted",
+            validateExternalUrl(JoinFlow.JOIN_URL) is ExternalUrlValidation.Valid &&
+                validateExternalUrl(JoinFlow.FORGOT_PASSWORD_URL).let {
+                    it is ExternalUrlValidation.Valid && it.scheme == "http"
+                })
+
+        // Rejected schemes, control characters, embedded whitespace, and missing hosts.
+        val rejectedVectors = listOf(
+            "empty" to "",
+            "blank" to "   \t\n ",
+            "file" to "file:///C:/Windows/System32/calc.exe",
+            "FILE-uppercase" to "FILE:///etc/passwd",
+            "javascript" to "javascript:alert(1)",
+            "ms-msdt" to "ms-msdt:/id",
+            "search-ms" to "search-ms:query=calc&crumb=location:%5C%5Cevil%5Cshare",
+            "secondlife" to "secondlife://Ahern/128/128/25",
+            "missing-scheme" to "example.com/path",
+            "leading-colon" to "://example.com",
+            "embedded-space" to "https://example.com/hello world",
+            "nul-control" to "https://example.com/\u0000evil",
+            "crlf-control" to "https://example.com/\r\nevil",
+            "tab-control" to "https://example.com/\tevil",
+            "del-control" to "https://example.com/\u007Fevil",
+            "hostless-triple-slash" to "https:///no-host",
+            "hostless-bare" to "https://",
+            "hostless-opaque" to "http:example.com",
+            "hostless-port-only" to "https://:8443/path",
+            "hostless-userinfo-only" to "https://user@",
+        )
+        for ((label, candidate) in rejectedVectors) {
+            check("url-allowlist: rejects $label",
+                validateExternalUrl(candidate) is ExternalUrlValidation.Rejected)
+        }
+        check("url-allowlist: rejects null input",
+            validateExternalUrl(null) is ExternalUrlValidation.Rejected)
+
+        // openValidatedUrl gate: launcher runs only for valid URLs, never for rejected URLs.
+        var launchedUri: java.net.URI? = null
+        val okLaunch = openValidatedUrl("  https://example.com:443/ok  ") { uri ->
+            launchedUri = uri
+            true
+        }
+        check("url-allowlist: openValidatedUrl invokes launcher with trimmed URI for valid URL",
+            okLaunch && launchedUri?.toString() == "https://example.com:443/ok")
+
+        var blockedLaunchCount = 0
+        for ((_, candidate) in rejectedVectors) {
+            val res = openValidatedUrl(candidate) {
+                blockedLaunchCount++
+                true
+            }
+            if (res) blockedLaunchCount++
+        }
+        check("url-allowlist: openValidatedUrl never invokes launcher for any rejected URL",
+            blockedLaunchCount == 0)
+
+        // openInBrowser rejects disallowed URLs without logging them (no-log rule).
+        val sentinelUrl = "file:///C:/secret-no-log-sentinel-987654"
+        LpLog.buffer.clear()
+        val openRejected = openInBrowser(sentinelUrl)
+        val loggedAny = LpLog.buffer.tail().any { it.contains("secret-no-log-sentinel-987654") }
+        check("url-allowlist: openInBrowser returns false for file:// and never logs the URL",
+            !openRejected && !loggedAny)
     }
 
     /** Plain-text Swing dialog and label helpers: verify that untrusted remote
