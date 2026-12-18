@@ -17646,13 +17646,14 @@ object SelfTest {
                     saveConfig = { cfg = it },
                     launchApplyScript = { _, _ -> failEvents += "launch-failed"; false },
                     exitApp = { code -> failEvents += "exit:$code" },
+                    showErrorMessage = { _, _, _ -> failEvents += "error-dialog" },
                 )
                 failCtl.setReadyToInstallForTest(
                     PcUpdateState.ReadyToInstall(rel606, "6.0.7", tmpDir, stagingDir, zipFile),
                 )
                 failCtl.applyNow(null)
                 check("update staging: failed apply-script launch does not call exitApp",
-                    failEvents == listOf("launch-failed"))
+                    failEvents == listOf("launch-failed", "error-dialog"))
 
                 // Deferred install on exit uses no-relaunch script and preserves rollback/pending markers.
                 var deferredScript = ""

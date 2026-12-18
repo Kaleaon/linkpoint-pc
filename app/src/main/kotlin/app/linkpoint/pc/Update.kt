@@ -822,6 +822,11 @@ class PcUpdateController(
         kotlin.system.exitProcess(it)
     },
     private val logoutTimeoutMs: Long = UPDATE_LOGOUT_TIMEOUT_MS,
+    private val showErrorMessage: (java.awt.Component?, String, String) -> Unit = { owner, message, title ->
+        if (!java.awt.GraphicsEnvironment.isHeadless()) {
+            JOptionPane.showMessageDialog(owner, message, title, JOptionPane.ERROR_MESSAGE)
+        }
+    },
 ) {
     @Volatile
     var state: PcUpdateState = PcUpdateState.Idle
@@ -973,15 +978,13 @@ class PcUpdateController(
                 exitApp(0)
             } else {
                 applyInProgress.set(false)
-                if (!java.awt.GraphicsEnvironment.isHeadless()) {
-                    JOptionPane.showMessageDialog(
-                        owner,
-                        "The update is downloaded, but the install script could not be started.\n" +
-                            "Linkpoint will stay on $LINKPOINT_PC_VERSION. The staged update is kept in\n" +
-                            "the update-staging folder — see linkpoint-pc.log for the launch error.",
-                        "Update not applied", JOptionPane.ERROR_MESSAGE,
-                    )
-                }
+                showErrorMessage(
+                    owner,
+                    "The update is downloaded, but the install script could not be started.\n" +
+                        "Linkpoint will stay on $LINKPOINT_PC_VERSION. The staged update is kept in\n" +
+                        "the update-staging folder — see linkpoint-pc.log for the launch error.",
+                    "Update not applied",
+                )
             }
         }
         val hook = sessionShutdownHook
