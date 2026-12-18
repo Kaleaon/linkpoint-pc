@@ -3,6 +3,7 @@ package app.linkpoint.pc
 import app.linkpoint.core.scene.Quat
 import app.linkpoint.core.scene.Vec3
 import kotlin.math.cos
+import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
