@@ -26,9 +26,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: winui-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - name: Check out linkpoint-pc
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

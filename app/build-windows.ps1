@@ -101,6 +101,7 @@ if ($LASTEXITCODE -ne 0) { throw "jar resources update failed ($LASTEXITCODE)" }
 # without the VC++ redistributable can load linkpoint-xinput.dll).
 $xinputSrc = Join-Path $AppDir "src\main\native\xinput-bridge.c"
 $xinputDll = Join-Path $OutDir "linkpoint-xinput.dll"
+$xinputObj = Join-Path $OutDir "xinput-bridge.obj"
 $jniInclude = Join-Path $env:JAVA_HOME "include"
 $jniWinInclude = Join-Path $jniInclude "win32"
 if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
@@ -109,10 +110,11 @@ if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
 if (-not (Test-Path $xinputSrc)) {
     throw "Native XInput source not found: $xinputSrc"
 }
+Write-Host "Building $xinputDll"
 Push-Location $OutDir
 try {
-    & cl.exe /nologo /LD /O2 /MT /I $jniInclude /I $jniWinInclude $xinputSrc /Fe:linkpoint-xinput.dll
-    if ($LASTEXITCODE -ne 0) { throw "cl.exe failed compiling xinput-bridge.c ($LASTEXITCODE)" }
+    & cl.exe /nologo /LD /O2 /MT /W3 /I $jniInclude /I $jniWinInclude $xinputSrc "/Fo:$xinputObj" "/Fe:$xinputDll"
+    if ($LASTEXITCODE -ne 0) { throw "cl.exe failed ($LASTEXITCODE) while compiling $xinputSrc" }
 } finally {
     Pop-Location
 }

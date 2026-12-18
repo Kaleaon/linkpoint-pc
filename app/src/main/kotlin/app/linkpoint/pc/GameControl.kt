@@ -13,6 +13,7 @@ import app.linkpoint.core.model.ChatKind
 import java.awt.Component
 import java.awt.MouseInfo
 import java.io.File
+import java.util.EnumSet
 import javax.swing.SwingUtilities
 import javax.swing.Timer as SwingTimer
 import kotlinx.coroutines.CoroutineScope
@@ -155,9 +156,9 @@ data class CanonicalGamepadInput(
     }
 }
 
-/** The XInput button word → canonical button set (the table in the file KDoc). Pure; covered by --selftest. */
-fun xinputButtonsToCanonical(word: Int): Set<GameControlButton> {
-    val out = HashSet<GameControlButton>()
+/** Populates [out] with the canonical buttons set in the XInput button word. */
+internal fun populateXInputButtonsToCanonical(word: Int, out: MutableSet<GameControlButton>) {
+    if (word == 0) return
     if (word and XInputButtons.DPAD_UP != 0) out += GameControlButton.DPAD_UP
     if (word and XInputButtons.DPAD_DOWN != 0) out += GameControlButton.DPAD_DOWN
     if (word and XInputButtons.DPAD_LEFT != 0) out += GameControlButton.DPAD_LEFT
@@ -173,6 +174,12 @@ fun xinputButtonsToCanonical(word: Int): Set<GameControlButton> {
     if (word and XInputButtons.B != 0) out += GameControlButton.EAST
     if (word and XInputButtons.X != 0) out += GameControlButton.WEST
     if (word and XInputButtons.Y != 0) out += GameControlButton.NORTH
+}
+
+/** The XInput button word → canonical button set (the table in the file KDoc). Pure; covered by --selftest. */
+fun xinputButtonsToCanonical(word: Int): Set<GameControlButton> {
+    val out = HashSet<GameControlButton>()
+    populateXInputButtonsToCanonical(word, out)
     return out
 }
 
@@ -306,17 +313,36 @@ interface GamepadPoller {
  */
 class XInputGamepadPoller : GamepadPoller {
     override val name: String = "XInput"
-    override val available: Boolean = loadLibrary()
+    override val available: Boolean = isNativeAvailable
+
+    private val pollBuffer = IntArray(8)
+    private var lastPacket: Long = -1L
+    private var lastFrame: XInputFrame? = null
 
     override fun poll(): XInputFrame? {
         if (!available) return null
-        val raw = runCatching { pollStateNative() }.getOrNull() ?: return null
-        if (raw.size < 8) return null
-        return XInputFrame(
-            thumbLX = raw[0], thumbLY = raw[1], thumbRX = raw[2], thumbRY = raw[3],
-            leftTrigger = raw[4], rightTrigger = raw[5], buttons = raw[6],
-            packetNumber = raw[7].toLong(),
-        )
+        val status = runCatching { pollStateNative(pollBuffer, lastPacket) }.getOrDefault(POLL_DISCONNECTED)
+        return when (status) {
+            POLL_UNCHANGED -> lastFrame
+            POLL_UPDATED -> {
+                val packet = pollBuffer[7].toLong() and 0xFFFFFFFFL
+                lastPacket = packet
+                val frame = XInputFrame(
+                    thumbLX = pollBuffer[0], thumbLY = pollBuffer[1],
+                    thumbRX = pollBuffer[2], thumbRY = pollBuffer[3],
+                    leftTrigger = pollBuffer[4], rightTrigger = pollBuffer[5],
+                    buttons = pollBuffer[6],
+                    packetNumber = packet,
+                )
+                lastFrame = frame
+                frame
+            }
+            else -> {
+                lastPacket = -1L
+                lastFrame = null
+                null
+            }
+        }
     }
 
     override fun rumble(leftMotor: Int, rightMotor: Int) {
@@ -328,22 +354,35 @@ class XInputGamepadPoller : GamepadPoller {
 
     override fun close() {
         rumble(0, 0)
+        lastPacket = -1L
+        lastFrame = null
     }
 
     /** Invokes both JNI entry points directly without catching UnsatisfiedLinkError (used by --selftest). */
     internal fun verifyNativeEntryPoints() {
-        pollStateNative()
+        pollStateNative(pollBuffer, -1L)
         setVibrationNative(0, 0)
     }
 
-    /** One XINPUT_STATE as [lx, ly, rx, ry, lt, rt, buttons, packet], or null when no controller is connected. */
-    private external fun pollStateNative(): IntArray?
+    /**
+     * Polls controller 0 into caller-owned [out] (`[lx, ly, rx, ry, lt, rt, buttons, packet]`).
+     * Returns [POLL_DISCONNECTED] (0) when disconnected/unavailable, [POLL_UNCHANGED] (1) when
+     * `lastPacket >= 0` and `dwPacketNumber == lastPacket`, or [POLL_UPDATED] (2) when [out]
+     * was populated with a fresh packet.
+     */
+    private external fun pollStateNative(out: IntArray, lastPacket: Long): Int
 
     /** XInputSetState vibration; returns false when no controller is connected. */
     private external fun setVibrationNative(leftMotor: Int, rightMotor: Int): Boolean
 
     companion object {
+        private const val POLL_DISCONNECTED = 0
+        private const val POLL_UNCHANGED = 1
+        private const val POLL_UPDATED = 2
+
         internal const val NATIVE_DLL_NAME = "linkpoint-xinput.dll"
+
+        val isNativeAvailable: Boolean by lazy { loadLibrary() }
 
         internal fun candidateDllFiles(
             codeSourceLocation: File? = runCatching {
@@ -415,7 +454,19 @@ class GameControlBridge(
      * before the Settings wiring is ever opened. [feedFrame]
      * consults it for the trigger-bound actions (below).
      */
+    private val leftTriggerId = PcGamepadButtonId.Trigger(PcTriggerSide.LEFT)
+    private val rightTriggerId = PcGamepadButtonId.Trigger(PcTriggerSide.RIGHT)
+    private var cachedLeftTriggerAction: PcWorldAction? =
+        PcGamepadMappingConfig.DEFAULT.actionForGamepadButton(leftTriggerId)
+    private var cachedRightTriggerAction: PcWorldAction? =
+        PcGamepadMappingConfig.DEFAULT.actionForGamepadButton(rightTriggerId)
+
     var mappingConfig: PcGamepadMappingConfig = PcGamepadMappingConfig.DEFAULT
+        set(value) {
+            field = value
+            cachedLeftTriggerAction = value.actionForGamepadButton(leftTriggerId)
+            cachedRightTriggerAction = value.actionForGamepadButton(rightTriggerId)
+        }
 
     /**
      * Per-frame poll hook (mirror cycle 126, §1): invoked from
@@ -449,8 +500,13 @@ class GameControlBridge(
     var lastTriggerZoomDelta: Float = 0f
         private set
 
-    /** Trigger sides past [TRIGGER_PRESS_THRESHOLD] on the previous frame (the one-shot edge state). */
-    private var prevTriggerPressed: Set<PcTriggerSide> = emptySet()
+    /** Whether each trigger was past [TRIGGER_PRESS_THRESHOLD] on the previous frame (one-shot edge state). */
+    private var prevLeftTriggerPressed: Boolean = false
+    private var prevRightTriggerPressed: Boolean = false
+
+    /** Reusable per-tick feed buffers to avoid EDT allocations. */
+    private val fedAxesBuffer = MutableList(GameControl.AXIS_COUNT) { 0f }
+    private val buttonsBuffer = EnumSet.noneOf(GameControlButton::class.java)
 
     private val poller: GamepadPoller = pollerFactory()
     private var gateJob: Job? = null
@@ -518,7 +574,8 @@ class GameControlBridge(
         runCatching { poller.close() }
     }
 
-    private fun startPolling() {
+    internal fun startPolling() {
+        if (!poller.available) return
         if (!settings.enabled) return
         if (pollTimer?.isRunning == true) return
         pollTimer = SwingTimer(POLL_MS) { tick() }.apply { start() }
@@ -578,16 +635,22 @@ class GameControlBridge(
      * this follow-up's §4 (which is trigger-only).
      */
     fun feedFrame(frame: XInputFrame) {
-        val canonical = xinputFrameToCanonical(frame)
-        val scaled = applyGameControlSensitivity(canonical.axes, settings.sensitivity)
+        val sensitivity = settings.sensitivity
         val ltMagnitude = (frame.leftTrigger / 255f).coerceIn(0f, 1f)
         val rtMagnitude = (frame.rightTrigger / 255f).coerceIn(0f, 1f)
-        val ltAction = mappingConfig.actionForGamepadButton(PcGamepadButtonId.Trigger(PcTriggerSide.LEFT))
-        val rtAction = mappingConfig.actionForGamepadButton(PcGamepadButtonId.Trigger(PcTriggerSide.RIGHT))
-        val fedAxes = scaled.toMutableList()
-        if (ltAction != null) fedAxes[GameControlAxis.LEFT_TRIGGER.index] = 0f
-        if (rtAction != null) fedAxes[GameControlAxis.RIGHT_TRIGGER.index] = 0f
-        session.feedGameControlInput(fedAxes, canonical.buttons)
+        val ltAction = cachedLeftTriggerAction
+        val rtAction = cachedRightTriggerAction
+        fedAxesBuffer[0] = ((frame.thumbLX / 32768f).coerceIn(-1f, 1f) * sensitivity).coerceIn(-1f, 1f)
+        fedAxesBuffer[1] = ((-frame.thumbLY / 32768f).coerceIn(-1f, 1f) * sensitivity).coerceIn(-1f, 1f)
+        fedAxesBuffer[2] = ((frame.thumbRX / 32768f).coerceIn(-1f, 1f) * sensitivity).coerceIn(-1f, 1f)
+        fedAxesBuffer[3] = ((-frame.thumbRY / 32768f).coerceIn(-1f, 1f) * sensitivity).coerceIn(-1f, 1f)
+        fedAxesBuffer[GameControlAxis.LEFT_TRIGGER.index] =
+            if (ltAction != null) 0f else (ltMagnitude * sensitivity).coerceIn(-1f, 1f)
+        fedAxesBuffer[GameControlAxis.RIGHT_TRIGGER.index] =
+            if (rtAction != null) 0f else (rtMagnitude * sensitivity).coerceIn(-1f, 1f)
+        buttonsBuffer.clear()
+        populateXInputButtonsToCanonical(frame.buttons, buttonsBuffer)
+        session.feedGameControlInput(fedAxesBuffer, buttonsBuffer)
         handleMiscActions(session.gameControlActions.value.miscBits)
         if (session.gameControl.mode == GameControlMode.CURSOR) feedCursorPosition()
         // ---- Trigger-bound actuation (mirror cycle 126, §4) ----
@@ -598,15 +661,16 @@ class GameControlBridge(
         if (rtAction == PcWorldAction.ZOOM_OUT) zoomDelta -= rtMagnitude
         lastTriggerZoomDelta = zoomDelta
         if (zoomDelta != 0f) onZoomDelta?.invoke(zoomDelta)
-        val pressed = buildSet {
-            if (ltMagnitude >= TRIGGER_PRESS_THRESHOLD) add(PcTriggerSide.LEFT)
-            if (rtMagnitude >= TRIGGER_PRESS_THRESHOLD) add(PcTriggerSide.RIGHT)
+        val leftPressed = ltMagnitude >= TRIGGER_PRESS_THRESHOLD
+        val rightPressed = rtMagnitude >= TRIGGER_PRESS_THRESHOLD
+        if (leftPressed && !prevLeftTriggerPressed && ltAction != null && !ltAction.isHold) {
+            onTriggerAction?.invoke(ltAction)
         }
-        for (side in pressed - prevTriggerPressed) {
-            val action = if (side == PcTriggerSide.LEFT) ltAction else rtAction
-            if (action != null && !action.isHold) onTriggerAction?.invoke(action)
+        if (rightPressed && !prevRightTriggerPressed && rtAction != null && !rtAction.isHold) {
+            onTriggerAction?.invoke(rtAction)
         }
-        prevTriggerPressed = pressed
+        prevLeftTriggerPressed = leftPressed
+        prevRightTriggerPressed = rightPressed
         onFrame?.invoke(frame)
     }
 

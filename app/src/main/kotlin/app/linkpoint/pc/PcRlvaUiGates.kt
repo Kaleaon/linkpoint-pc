@@ -38,15 +38,19 @@ data class PcRlvaVisionSphereState(
         val vMax = valueMax.coerceIn(0f, 1f)
         return (vMin + (vMax - vMin) * t).coerceIn(0f, 0.94f)
     }
+
+    companion object {
+        val INACTIVE = PcRlvaVisionSphereState()
+    }
 }
 
 data class PcRlvaSphereOverlay(
-    val centerAlpha: Float,
-    val edgeAlpha: Float,
-    val radiusPx: Float,
-    val tintRed: Float,
-    val tintGreen: Float,
-    val tintBlue: Float,
+    val centerAlpha: Float = 0f,
+    val edgeAlpha: Float = 0f,
+    val radiusPx: Float = 0f,
+    val tintRed: Float = 0f,
+    val tintGreen: Float = 0f,
+    val tintBlue: Float = 0f,
 )
 
 data class PcRlvaTouchCheck(
