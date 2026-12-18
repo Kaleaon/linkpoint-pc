@@ -540,12 +540,15 @@ class PcAssetUploadPanel(
         }
     }
 
-    private val kindBox = JComboBox(UploadAssetKind.entries.map { it.shortLabel }.toTypedArray())
+    private val kindBox = PcAccessibleControls.accessibleComboBox(
+        "Asset category",
+        UploadAssetKind.entries.map { it.shortLabel }.toTypedArray(),
+    )
     private val pickButton = JButton(PcStrings.desktop("Pick file…"))
     private val fileLabel = JLabel(PcStrings.desktop("No file picked."))
-    private val folderBox = JComboBox<PcUploadFolderOption>()
-    private val nameField = JTextField(32)
-    private val descField = JTextField(32)
+    private val folderBox = PcAccessibleControls.accessibleComboBox<PcUploadFolderOption>("Target folder")
+    private val nameField = PcAccessibleControls.accessibleTextField("Asset name", columns = 32)
+    private val descField = PcAccessibleControls.accessibleTextField("Description", columns = 32)
     private val yUpBox = JCheckBox(PcStrings.desktop("Convert Z/X-up to Y-up"), true)
     private val unitScaleBox = JCheckBox(PcStrings.desktop("Apply Collada unit scale"), true)
     private val convertButton = JButton(PcStrings.shell("commerce_asset_upload_preview_c_convert_dae_gltf_2_0"))
@@ -627,12 +630,12 @@ class PcAssetUploadPanel(
             comps.forEach { p.add(it) }
             return p
         }
-        form.add(row(JLabel(PcStrings.desktop("1. Select Asset Category"))))
+        form.add(row(PcAccessibleControls.accessibleLabel(PcStrings.desktop("1. Select Asset Category"), kindBox, "Asset category")))
         form.add(row(kindBox, pickButton, fileLabel))
         form.add(row(capabilityLabel))
-        form.add(row(JLabel(PcStrings.desktop("Target folder:")), folderBox))
-        form.add(row(JLabel(PcStrings.desktop("Asset name:")), nameField))
-        form.add(row(JLabel(PcStrings.desktop("Description:")), descField))
+        form.add(PcAccessibleControls.accessibleFormRow(PcStrings.desktop("Target folder:"), folderBox))
+        form.add(PcAccessibleControls.accessibleFormRow(PcStrings.desktop("Asset name:"), nameField))
+        form.add(PcAccessibleControls.accessibleFormRow(PcStrings.desktop("Description:"), descField))
         form.add(row(yUpBox, unitScaleBox))
         form.add(row(convertButton, saveGlbButton))
         form.add(row(JLabel(PcStrings.desktop("Next-owner permissions (Modify / Copy / Transfer; at least Copy or Transfer stays on):"))))
