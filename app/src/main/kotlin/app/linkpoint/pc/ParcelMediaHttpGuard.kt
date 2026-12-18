@@ -510,6 +510,7 @@ data class StreamMeta(
 
 /** Pure ICY header and `StreamTitle='...';` metadata parser. */
 object IcyMetadataParser {
+    private const val STREAM_TITLE_KEY = "StreamTitle='"
     private val STREAM_TITLE_RE = Regex("""StreamTitle\s*=\s*'([^']*)'""", RegexOption.IGNORE_CASE)
 
     /** Parse ICY HTTP response headers (`icy-name`, `icy-genre`, `icy-br`). */
@@ -519,6 +520,39 @@ object IcyMetadataParser {
         val genre = lower["icy-genre"]?.ifBlank { null }
         val br = lower["icy-br"]?.toIntOrNull()?.takeIf { it > 0 }
         return StreamMeta(station = station, genre = genre, bitrateKbps = br)
+    }
+
+    /** Extract raw `StreamTitle='...'` string (preserving apostrophes inside titles). */
+    fun parseStreamTitle(rawMetadata: String): String? {
+        if (rawMetadata.isEmpty()) return null
+        val cleaned = rawMetadata.trimEnd('\u0000').trim()
+        val startIdx = cleaned.indexOf(STREAM_TITLE_KEY, ignoreCase = true)
+        if (startIdx < 0) return null
+        val valueStart = startIdx + STREAM_TITLE_KEY.length
+        // ICY terminates fields with `';` — prefer that delimiter so titles
+        // containing apostrophes (e.g. `Don't Stop`) remain intact.
+        val endPair = cleaned.indexOf("';", valueStart)
+        val endIdx = when {
+            endPair >= 0 -> endPair
+            else -> cleaned.lastIndexOf('\'').takeIf { it >= valueStart } ?: cleaned.length
+        }
+        val title = cleaned.substring(valueStart, endIdx).trim()
+        return title.takeIf { it.isNotEmpty() }
+    }
+
+    /** Parses `.m3u` or `.pls` playlist bodies and returns the first valid HTTP(S) stream URL. */
+    fun extractFirstPlaylistStreamUrl(body: String): String? {
+        for (rawLine in body.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) continue
+            val candidate = if (line.startsWith("File", ignoreCase = true) && line.contains('=')) {
+                line.substringAfter('=').trim()
+            } else {
+                line
+            }
+            if (StreamUrlValidator.isValid(candidate)) return candidate
+        }
+        return null
     }
 
     /** Parse an in-band ICY metadata block (e.g. `StreamTitle='Artist - Track';StreamUrl='';`). */
