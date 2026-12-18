@@ -8473,6 +8473,59 @@ object SelfTest {
         runMirrorCycle354NotecardLocomotionChecks()
         runMirrorCycle355PaletteParityChecks()
         runMirrorCycle358LoginChecks()
+        runMilestone5To6Checks(alice, bob)
+        runMilestone601AndU64ToU69Checks()
+
+        runU63I18nChecks()
+
+        runMinimapChecks()
+        runGlowChecks()
+        runMirrorCycle369MaterialsChecks()
+        runMirrorCycle370ThemeDataChecks()
+        runMirrorCycle414SkyWorldDomainChecks()
+        runMirrorCycle415CameraCouplingChecks()
+        runMirrorCycle416RenderStatsChecks()
+        runGlowFaceChecks()
+        runU65Checks()
+        runAssetBlacklistChecks()
+        runAnimationOverrideChecks()
+        runPoserChecks()
+        runPhotoToolsChecks()
+        runShAmbientChecks()
+        runChatHistoryChecks()
+        runGameControlChecks()
+        runMirrorCycle126GamepadFollowupChecks()
+        runAmblitChecks()
+        runMaterialEditorChecks()
+        runViewerModeChecks()
+        runRenderComplexityChecks()
+        runObjectMediaChecks()
+        runMediaPlaybackChecks()
+        runBugReportChecks()
+        runMirrorCycle453XmlChecks()
+        runWave1ParityChecks()
+        runSwingSafeTextChecks()
+        runUnifiedInputAndPickingChecks()
+        runSwingDocumentListenerChecks()
+        runPersistenceChecks()
+        runPrimMeshCacheChecks()
+        runTeleportNavigationChecks()
+        runSettingsTabScrollChecks()
+        runAppConfigAsyncCacheChecks()
+        runAvatarPanelsAndCameraConstraintsChecks()
+        runExternalUrlAllowlistChecks()
+
+        println("================================")
+        return if (failures == 0) {
+            println("ALL CHECKS PASSED")
+            0
+        } else {
+            println("SELFTEST FAILED: $failures check(s) failed")
+            1
+        }
+    }
+
+    private fun runMilestone5To6Checks(alice: Uuid, bob: Uuid) {
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the
@@ -9554,6 +9607,9 @@ object SelfTest {
             )
         }
 
+    }
+
+    private fun runMilestone601AndU64ToU69Checks() {
         // ---- Milestone 6.0.1: logout teardown is quiet (Joe's 6.0.0 log) ----
         run {
             check("teardown: an uninterrupted sleep completes", sleepUnlessStopped(30))
@@ -10333,6 +10389,9 @@ object SelfTest {
             )
         }
 
+    }
+
+    private fun runU63I18nChecks() {
         // ---- U-63: i18n — English / French / Japanese UI (bridge-app piece; no network) ----
         // Scripted vectors only, against the landed core surface
         // (linkpoint-base b72d1104). No live leg is claimed: the
@@ -10628,51 +10687,6 @@ object SelfTest {
         check("u63: the status grid line is 'told now' in-session, 'told when you connect' pre-login (K-LANG-5)",
             languageStatusGridLine(true) == "The grid is told now." &&
                 languageStatusGridLine(false) == "The grid is told when you connect.")
-
-        runMinimapChecks()
-        runGlowChecks()
-        runMirrorCycle369MaterialsChecks()
-        runMirrorCycle370ThemeDataChecks()
-        runMirrorCycle414SkyWorldDomainChecks()
-        runMirrorCycle415CameraCouplingChecks()
-        runMirrorCycle416RenderStatsChecks()
-        runGlowFaceChecks()
-        runU65Checks()
-        runAssetBlacklistChecks()
-        runAnimationOverrideChecks()
-        runPoserChecks()
-        runPhotoToolsChecks()
-        runShAmbientChecks()
-        runChatHistoryChecks()
-        runGameControlChecks()
-        runMirrorCycle126GamepadFollowupChecks()
-        runAmblitChecks()
-        runMaterialEditorChecks()
-        runViewerModeChecks()
-        runRenderComplexityChecks()
-        runObjectMediaChecks()
-        runMediaPlaybackChecks()
-        runBugReportChecks()
-        runMirrorCycle453XmlChecks()
-        runWave1ParityChecks()
-        runSwingSafeTextChecks()
-        runUnifiedInputAndPickingChecks()
-        runSwingDocumentListenerChecks()
-        runPersistenceChecks()
-        runPrimMeshCacheChecks()
-        runTeleportNavigationChecks()
-        runSettingsTabScrollChecks()
-        runAppConfigAsyncCacheChecks()
-        runAvatarPanelsAndCameraConstraintsChecks()
-
-        println("================================")
-        return if (failures == 0) {
-            println("ALL CHECKS PASSED")
-            0
-        } else {
-            println("SELFTEST FAILED: $failures check(s) failed")
-            1
-        }
     }
 
     /** Mirror cycle 453 — Android PR #90 (90d3ee76) XmlSupport XXE
@@ -28827,6 +28841,101 @@ object SelfTest {
         }
     }
 
+    /** Shared HTTP/HTTPS external URL allowlist checks (validating parity with NotificationCenterPolicy.h). */
+    private fun runExternalUrlAllowlistChecks() {
+        // Valid https and http URLs (including trimming, case-insensitive scheme, ports, IPv6, and app constants).
+        val validHttps = validateExternalUrl("https://example.com/path?a=1#frag")
+        check("url-allowlist: valid https URL is accepted with normalized scheme and host",
+            validHttps is ExternalUrlValidation.Valid &&
+                validHttps.scheme == "https" &&
+                validHttps.host == "example.com" &&
+                validHttps.url == "https://example.com/path?a=1#frag")
+
+        val validHttp = validateExternalUrl("  HTTP://secondlife.com:8080/account/request.php  ")
+        check("url-allowlist: valid http URL with whitespace and uppercase scheme is trimmed and accepted",
+            validHttp is ExternalUrlValidation.Valid &&
+                validHttp.scheme == "http" &&
+                validHttp.host == "secondlife.com" &&
+                validHttp.url == "HTTP://secondlife.com:8080/account/request.php")
+
+        val validIpv6Port = validateExternalUrl("https://[::1]:8443/status")
+        check("url-allowlist: valid IPv6 URL with port is accepted",
+            validIpv6Port is ExternalUrlValidation.Valid &&
+                validIpv6Port.scheme == "https" &&
+                validIpv6Port.host == "::1" &&
+                validIpv6Port.uri.port == 8443)
+
+        val validIpv6Full = validateExternalUrl("http://[2001:db8::1]/test")
+        check("url-allowlist: valid IPv6 literal URL is accepted",
+            validIpv6Full is ExternalUrlValidation.Valid &&
+                validIpv6Full.scheme == "http" &&
+                validIpv6Full.host == "2001:db8::1")
+
+        check("url-allowlist: JoinFlow.JOIN_URL and FORGOT_PASSWORD_URL (http verbatim) are accepted",
+            validateExternalUrl(JoinFlow.JOIN_URL) is ExternalUrlValidation.Valid &&
+                validateExternalUrl(JoinFlow.FORGOT_PASSWORD_URL).let {
+                    it is ExternalUrlValidation.Valid && it.scheme == "http"
+                })
+
+        // Rejected schemes, control characters, embedded whitespace, and missing hosts.
+        val rejectedVectors = listOf(
+            "empty" to "",
+            "blank" to "   \t\n ",
+            "file" to "file:///C:/Windows/System32/calc.exe",
+            "FILE-uppercase" to "FILE:///etc/passwd",
+            "javascript" to "javascript:alert(1)",
+            "ms-msdt" to "ms-msdt:/id",
+            "search-ms" to "search-ms:query=calc&crumb=location:%5C%5Cevil%5Cshare",
+            "secondlife" to "secondlife://Ahern/128/128/25",
+            "missing-scheme" to "example.com/path",
+            "leading-colon" to "://example.com",
+            "embedded-space" to "https://example.com/hello world",
+            "nul-control" to "https://example.com/\u0000evil",
+            "crlf-control" to "https://example.com/\r\nevil",
+            "tab-control" to "https://example.com/\tevil",
+            "del-control" to "https://example.com/\u007Fevil",
+            "hostless-triple-slash" to "https:///no-host",
+            "hostless-bare" to "https://",
+            "hostless-opaque" to "http:example.com",
+            "hostless-port-only" to "https://:8443/path",
+            "hostless-userinfo-only" to "https://user@",
+        )
+        for ((label, candidate) in rejectedVectors) {
+            check("url-allowlist: rejects $label",
+                validateExternalUrl(candidate) is ExternalUrlValidation.Rejected)
+        }
+        check("url-allowlist: rejects null input",
+            validateExternalUrl(null) is ExternalUrlValidation.Rejected)
+
+        // openValidatedUrl gate: launcher runs only for valid URLs, never for rejected URLs.
+        var launchedUri: java.net.URI? = null
+        val okLaunch = openValidatedUrl("  https://example.com:443/ok  ") { uri ->
+            launchedUri = uri
+            true
+        }
+        check("url-allowlist: openValidatedUrl invokes launcher with trimmed URI for valid URL",
+            okLaunch && launchedUri?.toString() == "https://example.com:443/ok")
+
+        var blockedLaunchCount = 0
+        for ((_, candidate) in rejectedVectors) {
+            val res = openValidatedUrl(candidate) {
+                blockedLaunchCount++
+                true
+            }
+            if (res) blockedLaunchCount++
+        }
+        check("url-allowlist: openValidatedUrl never invokes launcher for any rejected URL",
+            blockedLaunchCount == 0)
+
+        // openInBrowser rejects disallowed URLs without logging them (no-log rule).
+        val sentinelUrl = "file:///C:/secret-no-log-sentinel-987654"
+        LpLog.buffer.clear()
+        val openRejected = openInBrowser(sentinelUrl)
+        val loggedAny = LpLog.buffer.tail().any { it.contains("secret-no-log-sentinel-987654") }
+        check("url-allowlist: openInBrowser returns false for file:// and never logs the URL",
+            !openRejected && !loggedAny)
+    }
+
     /** Plain-text Swing dialog and label helpers: verify that untrusted remote
      *  strings (script dialog messages/buttons, MFA prompts, login status
      *  lines) never trigger BasicHTML rendering or outbound requests, while
@@ -28954,6 +29063,192 @@ object SelfTest {
         val wrapperLayout = viewportWrapper?.layout as? BorderLayout
         check("settings tab: anchors settingsForm at BorderLayout.NORTH inside the scroll viewport",
             wrapperLayout?.getLayoutComponent(BorderLayout.NORTH) === form)
+        runPreferencesPanelChecks()
+    }
+
+    /** Verify PcPreferencesPanel category registration, Viewer Mode pinning,
+     *  live search filtering + empty-state reset, smooth scrolling, and
+     *  per-panel 720x540 dp default floating bounds across all layout packs. */
+    private fun runPreferencesPanelChecks() {
+        val sampleSections = listOf(
+            buildPreferenceSection(
+                id = "viewer_mode",
+                category = PcPreferenceCategory.GENERAL,
+                title = "Viewer mode (Simplified / Extended)",
+                keywords = listOf("simplified", "extended", "onboarding"),
+            ) {
+                addRow(JLabel("Viewer mode:"))
+                addRow(javax.swing.JButton("Apply viewer mode"))
+            },
+            buildPreferenceSection(
+                id = "appearance",
+                category = PcPreferenceCategory.GENERAL,
+                title = "Appearance — theme & layout",
+                keywords = listOf("palette", "layout"),
+            ) {
+                addRow(JLabel("Colour pack:"))
+            },
+            buildPreferenceSection(
+                id = "mesh_lod",
+                category = PcPreferenceCategory.GRAPHICS,
+                title = "Level of detail (mesh LOD)",
+                keywords = listOf("lod", "draw distance"),
+            ) {
+                addRow(JLabel("LOD factor (0.01–4.00):"))
+            },
+            buildPreferenceSection(
+                id = "voice_processing",
+                category = PcPreferenceCategory.AUDIO_VOICE,
+                title = "Voice processing (noise suppression)",
+                keywords = listOf("voice", "webrtc"),
+            ) {
+                addRow(javax.swing.JCheckBox("Echo cancellation"))
+            },
+            buildPreferenceSection(
+                id = "movement",
+                category = PcPreferenceCategory.CONTROLS_INPUT,
+                title = "Movement (joystick)",
+                keywords = listOf("joystick", "strafe"),
+            ) {
+                addRow(JLabel("Movement control:"))
+            },
+            buildPreferenceSection(
+                id = "recording_consent",
+                category = PcPreferenceCategory.CHAT_PRIVACY,
+                title = "Privacy (recording consent)",
+                keywords = listOf("privacy", "consent"),
+            ) {
+                addRow(javax.swing.JCheckBox("Disable voice recording consent"))
+            },
+            buildPreferenceSection(
+                id = "disk_cache",
+                category = PcPreferenceCategory.ADVANCED_CACHE,
+                title = "Cache — disk cache (streaming cache)",
+                keywords = listOf("cache", "disk", "limit"),
+            ) {
+                addRow(JLabel("Total cache limit (MB):"))
+            },
+        )
+
+        val panel = PcPreferencesPanel(sampleSections)
+
+        // 1. Category registration & initial General selection with Viewer Mode pinned first.
+        check("preferences: registers all six categories in canonical order",
+            panel.categories.map { it.displayName } == listOf(
+                "General",
+                "Graphics",
+                "Audio and Voice",
+                "Controls and Input",
+                "Chat and Privacy",
+                "Advanced and Cache",
+            ))
+        check("preferences: defaults to General category with Viewer Mode pinned at top",
+            panel.selectedCategory == PcPreferenceCategory.GENERAL &&
+                panel.visibleSectionIds().firstOrNull() == "viewer_mode" &&
+                panel.visibleSectionIds() == listOf("viewer_mode", "appearance"))
+
+        // 2. JSplitPane layout & smooth scrolling.
+        check("preferences: uses horizontal JSplitPane with category rail left and JScrollPane right",
+            panel.splitPane.orientation == javax.swing.JSplitPane.HORIZONTAL_SPLIT &&
+                panel.splitPane.rightComponent === panel.contentScrollPane &&
+                panel.contentScrollPane.verticalScrollBar.unitIncrement >= 16)
+
+        // 3. Category switching.
+        panel.selectedCategory = PcPreferenceCategory.GRAPHICS
+        check("preferences: switching to Graphics shows Graphics sections only",
+            panel.visibleSectionIds() == listOf("mesh_lod") && !panel.isEmptyStateVisible())
+        panel.selectedCategory = PcPreferenceCategory.GENERAL
+
+        // 4. Live search by title, keyword, and descendant control label.
+        panel.searchField.text = "LOD"
+        check("preferences: live search 'LOD' filters across categories to mesh_lod",
+            panel.visibleSectionIds() == listOf("mesh_lod") && !panel.isEmptyStateVisible())
+
+        panel.searchField.text = "cache"
+        check("preferences: live search 'cache' filters across categories to disk_cache",
+            panel.visibleSectionIds() == listOf("disk_cache") && !panel.isEmptyStateVisible())
+
+        panel.searchField.text = "Echo cancellation"
+        check("preferences: live search matches descendant control labels",
+            panel.visibleSectionIds() == listOf("voice_processing") && !panel.isEmptyStateVisible())
+
+        // 5. Clearing search restores the active category view.
+        panel.searchField.text = ""
+        check("preferences: clearing search restores active General category view",
+            panel.visibleSectionIds() == listOf("viewer_mode", "appearance") && !panel.isEmptyStateVisible())
+
+        // 6. Unmatched query shows empty state and Reset button restores active category.
+        panel.searchField.text = "zzzz_unmatched_preference_query"
+        check("preferences: unmatched search shows empty state",
+            panel.isEmptyStateVisible() && panel.visibleSectionIds().isEmpty())
+        panel.resetSearchButton.doClick()
+        check("preferences: empty-state Reset button clears query and restores active category",
+            panel.searchField.text.isEmpty() &&
+                !panel.isEmptyStateVisible() &&
+                panel.visibleSectionIds() == listOf("viewer_mode", "appearance"))
+
+        // 7. Per-panel default floating bounds for Settings (720x540 dp) across all layout packs.
+        val settingsDef = LpLayoutModel.def("settings")
+        check("preferences: settings panel def declares 720x540 dp default floating bounds",
+            settingsDef != null &&
+                settingsDef.defaultFloatingWidthDp == 720 &&
+                settingsDef.defaultFloatingHeightDp == 540)
+
+        val coreSixPacks = listOf("polished", "terminal", "lcars", "metro", "rule_rail", "press")
+        val allPacksToCheck = (coreSixPacks + PcLayoutPacks.ALL.map { it.key }).distinct()
+        val wideVp = LpViewport(1280, 800)
+        val allWideMatch = allPacksToCheck.all { packKey ->
+            val opened = LpLayoutModel.openPanel(LpLayoutModel.defaultState(packKey, wideVp), "settings")
+            val rect = opened.panels["settings"]?.floatRectDp
+            rect != null && rect.widthDp == 720 && rect.heightDp == 540 &&
+                rect.xDp == (wideVp.width - 720) / 2 && rect.yDp == (wideVp.height - 540) / 2
+        }
+        check("preferences: default Settings floating bounds are 720x540 dp centred across all layout packs",
+            allWideMatch)
+
+        val smallVp = LpViewport(640, 480)
+        val allClampedMatch = coreSixPacks.all { packKey ->
+            val opened = LpLayoutModel.openPanel(LpLayoutModel.defaultState(packKey, smallVp), "settings")
+            val rect = opened.panels["settings"]?.floatRectDp
+            rect != null && rect.widthDp == 640 && rect.heightDp == 480 && rect.xDp == 0 && rect.yDp == 0
+        }
+        check("preferences: Settings floating bounds clamp cleanly to smaller viewports across all six core packs",
+            allClampedMatch)
+
+        // 8. PcDockedSessionWindow.raisePanel("settings") applies 720x540 dp bounds across all six core packs.
+        val dockedAllMatch = coreSixPacks.all { packKey ->
+            var lastBounds: LpRect? = null
+            val fakeDialogFactory: (java.awt.Window?, String) -> DialogHandle = { _, title ->
+                object : DialogHandle {
+                    override var visible: Boolean = false
+                    override val title: String = title
+                    override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {
+                        lastBounds = LpRect(x, y, width, height)
+                    }
+                    override fun setTitle(title: String) {}
+                    override fun setOnUserClose(handler: () -> Unit) {}
+                    override fun dispose() { visible = false }
+                }
+            }
+            val w = PcDockedSessionWindow(
+                owner = null,
+                initialState = LpLayoutModel.defaultState(packKey, wideVp),
+                panelBuilders = mapOf(
+                    "world_3d" to { JPanel() },
+                    "settings" to { PcPreferencesPanel(sampleSections) },
+                    "offers" to { JPanel() },
+                ),
+                titles = mapOf("settings" to "Settings", "offers" to "Offers"),
+                onStateChange = {},
+                onRaiseGroups = {},
+                dialogFactory = fakeDialogFactory,
+            )
+            w.raisePanel("settings")
+            val b = lastBounds
+            b != null && b.widthDp == 720 && b.heightDp == 540
+        }
+        check("preferences: PcDockedSessionWindow raises Settings at 720x540 dp across all six core layout packs",
+            dockedAllMatch)
     }
 
     /** Verify AppConfig canonical-path snapshot caching, coalesced async
