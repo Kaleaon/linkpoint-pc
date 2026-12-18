@@ -147,7 +147,12 @@ class MeshLodFetcher(
             gate.withPermit {
                 val result = runCatching {
                     val sep = if (cap.contains('?')) '&' else '?'
-                    val r = http.get("$cap${sep}mesh_id=$id", mapOf("Accept" to "application/vnd.ll.mesh"), 60_000)
+                    val r = http.get(
+                        "$cap${sep}mesh_id=$id",
+                        mapOf("Accept" to "application/vnd.ll.mesh"),
+                        60_000,
+                        PcBoundedHttp.MAX_MESH_RESPONSE_BYTES,
+                    )
                     if (!r.ok) throw HttpException("Mesh $id: HTTP ${r.status}", r.status)
                     r.body
                 }
