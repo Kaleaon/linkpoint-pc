@@ -384,7 +384,7 @@ class InventoryPanel(
 
     private val panelScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    private val filterField = JTextField()
+    private val filterField = PcAccessibleControls.accessibleTextField("Filter")
     private val clearFilterButton = JButton(PcStrings.base("common.clear"))
     private val fetchFolderButton = JButton(PcStrings.desktop("Fetch folder"))
 
@@ -443,7 +443,7 @@ class InventoryPanel(
 
     init {
         val filterRow = JPanel(BorderLayout(6, 0))
-        filterRow.add(JLabel(PcStrings.desktop("Filter:")), BorderLayout.WEST)
+        filterRow.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Filter:"), filterField), BorderLayout.WEST)
         filterRow.add(filterField, BorderLayout.CENTER)
         val filterRight = JPanel(FlowLayout(FlowLayout.RIGHT, 4, 0))
         filterRight.add(clearFilterButton)
