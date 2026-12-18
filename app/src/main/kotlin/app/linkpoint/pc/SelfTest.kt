@@ -18343,7 +18343,7 @@ object SelfTest {
     }
     fun lodHttp(asset: ByteArray, gets: IntArray, status: Int = 200): Http = object : Http {
         override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
-            if (url.contains("mesh_id=")) { gets[0]++; return HttpResponse(status, asset) }
+            if (url.contains("mesh_id=")) { synchronized(gets) { gets[0]++ }; return HttpResponse(status, asset) }
             return HttpResponse(404, ByteArray(0))
         }
         override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
