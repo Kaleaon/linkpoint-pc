@@ -1368,6 +1368,11 @@ class View3DPanel(
         renderer.glowOn = on
     }
 
+    /** Apply the persisted Disable Camera Constraints toggle to the live [OrbitCamera]. */
+    fun applyDisableCameraConstraints(disabled: Boolean) {
+        camera.disableCameraConstraints = disabled
+    }
+
     /**
      * Apply a Quick-Prefs draw-distance change to the live renderer
      * (mirror cycle 344 — Android's drawer slider, 64–256 m): the
