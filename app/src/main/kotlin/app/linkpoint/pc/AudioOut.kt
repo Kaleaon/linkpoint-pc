@@ -199,6 +199,13 @@ internal fun resolveOpenAlDeviceName(requested: String?, availableDevices: List<
     return DeviceResolution(null, fallbackUsed = true)
 }
 
+/** Sound categories routed through [OpenAlSoundBackend] for independent mixer gains. */
+enum class SoundCategory {
+    SOUNDS,
+    AMBIENT,
+    UI,
+}
+
 /**
  * Low-level OpenAL Soft operations seam so `--selftest` can exercise [OpenAlSoundBackend]
  * (buffer LRU cache, source pooling, gain/pan updates, device switching, error handling)
@@ -345,6 +352,7 @@ class OpenAlSoundBackend(
     private val maxCacheBytes: Long = DEFAULT_CACHE_BUDGET_BYTES,
     private val sourcePoolSize: Int = DEFAULT_SOURCE_POOL_SIZE,
     private val pollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS,
+    private val categoryGain: (SoundCategory) -> Float = { 1f },
 ) : SoundBackend {
 
     companion object {
@@ -367,7 +375,13 @@ class OpenAlSoundBackend(
         val source: Int,
         val bufferHandle: Int,
         val loop: Boolean,
+        val category: SoundCategory,
+        var baseLeft: Float,
+        var baseRight: Float,
+        val notifyFinished: Boolean = true,
     )
+
+    private val nextUiChannelId = java.util.concurrent.atomic.AtomicInteger(-1)
 
     private val lock = Object()
     private var deviceHandle: Long = 0L
@@ -444,6 +458,7 @@ class OpenAlSoundBackend(
         var notifyFinishedImmediate = false
         var polledFinishedCount = 0
         var polledFinishedCopy: IntArray? = null
+        val category = if (loop) SoundCategory.AMBIENT else SoundCategory.SOUNDS
 
         synchronized(lock) {
             if (shutDown) {
@@ -477,8 +492,9 @@ class OpenAlSoundBackend(
             }
 
             try {
-                val l = left.coerceIn(0f, 1f)
-                val r = right.coerceIn(0f, 1f)
+                val catScale = categoryGain(category).coerceIn(0f, 1f)
+                val l = (left.coerceIn(0f, 1f) * catScale).coerceIn(0f, 1f)
+                val r = (right.coerceIn(0f, 1f) * catScale).coerceIn(0f, 1f)
                 val gain = max(l, r)
                 val sum = l + r
                 val pan = if (sum > 1e-6f) ((r - l) / sum).coerceIn(-1f, 1f) else 0f
@@ -488,7 +504,7 @@ class OpenAlSoundBackend(
                 al.playSource(source)
 
                 incrementBufferRefLocked(cached.handle)
-                putActiveChannelLocked(ActiveChannel(channel, source, cached.handle, loop))
+                putActiveChannelLocked(ActiveChannel(channel, source, cached.handle, loop, category, left, right))
                 if (!loop) {
                     oneShotActiveCount++
                     ensurePollerStartedLocked()
@@ -509,14 +525,120 @@ class OpenAlSoundBackend(
         }
     }
 
+    /** Plays a one-shot UI sound clip scaled by [SoundCategory.UI] gain. */
+    fun playUiSound(ogg: ByteArray, gain: Float = 1f) {
+        val uiScale = categoryGain(SoundCategory.UI).coerceIn(0f, 1f)
+        val clampedGain = gain.coerceIn(0f, 1f)
+        if (uiScale <= 0f || clampedGain <= 0f) return
+
+        var polledFinishedCount = 0
+        var polledFinishedCopy: IntArray? = null
+
+        synchronized(lock) {
+            if (shutDown) return
+            if (!ensureInitializedLocked()) return
+
+            polledFinishedCount = pollFinishedLocked()
+            if (polledFinishedCount > 0) {
+                polledFinishedCopy = finishedScratch.copyOf(polledFinishedCount)
+            }
+
+            val pcm = try {
+                decoder.decode(ogg)
+            } catch (t: Throwable) {
+                if (isNativeLinkError(t)) {
+                    handleNativeFailureLocked("stb_vorbis native decode unavailable", t)
+                } else {
+                    AppLog.error("sound: Vorbis decode failed for UI sound", t)
+                }
+                return@synchronized
+            }
+            if (pcm.frames <= 0) return@synchronized
+
+            val source = if (freeSources.isNotEmpty()) freeSources.removeFirst() else -1
+            if (source < 0) return@synchronized
+
+            var bufferHandle = 0
+            try {
+                bufferHandle = al.genBuffer()
+                if (bufferHandle == 0) {
+                    freeSources.addLast(source)
+                    return@synchronized
+                }
+                al.bufferDataFromStereoPcm(bufferHandle, pcm.samples, pcm.sampleRate)
+                val scaledGain = (clampedGain * uiScale).coerceIn(0f, 1f)
+                al.configureSource(source, bufferHandle, false, scaledGain, 0f, -1f)
+                al.playSource(source)
+
+                val id = nextUiChannelId.getAndDecrement()
+                incrementBufferRefLocked(bufferHandle)
+                evictedPendingDelete.add(bufferHandle)
+                putActiveChannelLocked(
+                    ActiveChannel(
+                        channelId = id,
+                        source = source,
+                        bufferHandle = bufferHandle,
+                        loop = false,
+                        category = SoundCategory.UI,
+                        baseLeft = clampedGain,
+                        baseRight = clampedGain,
+                        notifyFinished = false,
+                    ),
+                )
+                oneShotActiveCount++
+                ensurePollerStartedLocked()
+                lock.notifyAll()
+            } catch (t: Throwable) {
+                if (bufferHandle != 0) runCatching { al.deleteBuffer(bufferHandle) }
+                freeSources.addLast(source)
+                handleNativeFailureLocked("playUiSound failed", t)
+            }
+        }
+
+        polledFinishedCopy?.let { arr ->
+            for (i in 0 until polledFinishedCount) onFinished(arr[i])
+        }
+    }
+
+    /** Re-applies current [categoryGain] levels to all active OpenAL sources. */
+    fun refreshCategoryGains() {
+        synchronized(lock) {
+            if (!initialized || unavailable || shutDown) return
+            var i = 0
+            val n = activeSlots.size
+            while (i < n) {
+                val active = activeSlots[i]
+                if (active != null) {
+                    val catScale = categoryGain(active.category).coerceIn(0f, 1f)
+                    val l = (active.baseLeft.coerceIn(0f, 1f) * catScale).coerceIn(0f, 1f)
+                    val r = (active.baseRight.coerceIn(0f, 1f) * catScale).coerceIn(0f, 1f)
+                    val gain = max(l, r)
+                    val sum = l + r
+                    val pan = if (sum > 1e-6f) ((r - l) / sum).coerceIn(-1f, 1f) else 0f
+                    val posZ = -sqrt(max(0f, 1f - pan * pan))
+                    try {
+                        al.updateSourceGainPan(active.source, gain, pan, posZ)
+                    } catch (t: Throwable) {
+                        handleNativeFailureLocked("refreshCategoryGains failed on channel ${active.channelId}", t)
+                        return
+                    }
+                }
+                i++
+            }
+        }
+    }
+
     override fun setVolume(channel: Int, left: Float, right: Float) {
         synchronized(lock) {
             if (!initialized || unavailable || shutDown) return
             val slotIdx = findActiveSlotLocked(channel)
             if (slotIdx < 0) return
             val active = activeSlots[slotIdx] ?: return
-            val l = left.coerceIn(0f, 1f)
-            val r = right.coerceIn(0f, 1f)
+            active.baseLeft = left
+            active.baseRight = right
+            val catScale = categoryGain(active.category).coerceIn(0f, 1f)
+            val l = (left.coerceIn(0f, 1f) * catScale).coerceIn(0f, 1f)
+            val r = (right.coerceIn(0f, 1f) * catScale).coerceIn(0f, 1f)
             val gain = max(l, r)
             val sum = l + r
             val pan = if (sum > 1e-6f) ((r - l) / sum).coerceIn(-1f, 1f) else 0f
@@ -556,9 +678,9 @@ class OpenAlSoundBackend(
                     val arr = IntArray(activeChannelCount)
                     var outIdx = 0
                     for (slot in activeSlots) {
-                        if (slot != null && outIdx < arr.size) arr[outIdx++] = slot.channelId
+                        if (slot != null && slot.notifyFinished && outIdx < arr.size) arr[outIdx++] = slot.channelId
                     }
-                    interruptedChannels = arr
+                    if (outIdx > 0) interruptedChannels = arr.copyOf(outIdx)
                 }
                 teardownDeviceLocked()
                 ensureInitializedLocked()
@@ -744,7 +866,7 @@ class OpenAlSoundBackend(
                     runCatching { al.detachBuffer(active.source) }
                     decrementBufferRefLocked(active.bufferHandle)
                     freeSources.addLast(active.source)
-                    if (count < finishedScratch.size) {
+                    if (active.notifyFinished && count < finishedScratch.size) {
                         finishedScratch[count++] = active.channelId
                     }
                 }

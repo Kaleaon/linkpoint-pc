@@ -129,6 +129,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: Kaleaon/linkpoint-base
+          ref: ${{ env.LINKPOINT_BASE_SHA }}
           path: linkpoint-base
 
       - name: Set up JDK 21
