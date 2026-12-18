@@ -121,15 +121,32 @@ fun outfitsPanelLines(
     return lines
 }
 
-/** Offline Grid panel (5030): what the viewer knows while offline. */
-fun offlineGridLines(gridKey: String, regionName: String, connected: Boolean): List<String> = listOf(
-    "OFFLINE GRID · 5030",
-    if (connected) "Status: connected to $gridKey${if (regionName.isNotBlank()) " — $regionName" else ""}."
-    else "Status: not connected.",
-    "When a grid is unreachable the login window stays up and names the failure — " +
-        "there is no separate offline world in the bridge, and this panel does not invent one.",
-    "Saved login profiles and grids live on the login window (LOGIN · 4010).",
-)
+/** Offline Grid / Offline Companion Hub summary lines (5030). */
+fun offlineGridLines(
+    gridKey: String,
+    regionName: String,
+    connected: Boolean,
+    cachedChatLines: Int? = null,
+    cachedLandmarks: Int? = null,
+    cachedOutfits: Int? = null,
+): List<String> = buildList {
+    add("OFFLINE GRID · 5030")
+    add(
+        if (connected) "Status: connected to $gridKey${if (regionName.isNotBlank()) " — $regionName" else ""}."
+        else "Status: not connected.",
+    )
+    add(
+        "When a grid is unreachable the login window stays up and names the failure — " +
+            "there is no separate offline world in the bridge, and this panel does not invent one.",
+    )
+    add("Saved login profiles and grids live on the login window (LOGIN · 4010).")
+    if (cachedChatLines != null || cachedLandmarks != null || cachedOutfits != null) {
+        add(
+            "Offline Companion Hub cache: ${cachedChatLines ?: 0} chat log lines, " +
+                "${cachedLandmarks ?: 0} landmarks, ${cachedOutfits ?: 0} outfits.",
+        )
+    }
+}
 
 /** Grid Console panel (5040) lines, per o4-grid-console-panel-spec.md:
  *  diagnostics values + session state + capability names + log tail.
