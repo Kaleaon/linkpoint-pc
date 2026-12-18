@@ -2,9 +2,6 @@ package app.linkpoint.pc
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
-import app.linkpoint.core.model.TaskInventoryItem
-import app.linkpoint.core.scene.BuyObjectResult
-import app.linkpoint.core.scene.ObjectPermissionsField
 import app.linkpoint.core.scene.ObjectProperties
 import java.awt.BorderLayout
 import java.awt.Color

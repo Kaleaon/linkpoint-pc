@@ -2,14 +2,8 @@ package app.linkpoint.pc
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.ViewerSession
-import app.linkpoint.core.model.TaskInventoryItem
 import app.linkpoint.core.scene.FaceAppearance
-import app.linkpoint.core.scene.FlexibleParams
-import app.linkpoint.core.scene.LightParams
-import app.linkpoint.core.scene.ObjectPermissionsField
-import app.linkpoint.core.scene.ObjectPhysicsData
 import app.linkpoint.core.scene.PrimParams
-import app.linkpoint.core.scene.PrimPreset
 import app.linkpoint.core.scene.SimObject
 import java.awt.BorderLayout
 import java.awt.Dimension
@@ -734,7 +728,7 @@ class BuildStudioPanel(
         val obj = selectedObject() ?: return
         runCatching {
             val light = if (lightEnabledBox.isSelected) {
-                LightParams(
+                PcLightParams(
                     intensity = (lightIntensitySpin.value as Number).toFloat(),
                     radius = (lightRadiusSpin.value as Number).toFloat(),
                     falloff = (lightFalloffSpin.value as Number).toFloat(),

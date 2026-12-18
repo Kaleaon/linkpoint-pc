@@ -2,10 +2,6 @@ package app.linkpoint.pc
 
 import app.linkpoint.base.Uuid
 import app.linkpoint.core.scene.FaceAppearance
-import app.linkpoint.core.scene.FlexibleParams
-import app.linkpoint.core.scene.LightParams
-import app.linkpoint.core.scene.ObjectPermissionsField
-import app.linkpoint.core.scene.ObjectPhysicsData
 import app.linkpoint.core.scene.ObjectProperties
 import app.linkpoint.core.scene.PrimParams
 import app.linkpoint.core.scene.Quat
@@ -241,7 +237,7 @@ object BuildStudioLogic {
     }
 
     /** Clamp light, flexible, and physics feature models. */
-    fun clampLight(params: LightParams): LightParams = params.clamped()
+    fun clampLight(params: PcLightParams): PcLightParams = params.clamped()
     fun clampFlexible(params: FlexibleParams): FlexibleParams = params.clamped()
     fun clampPhysics(data: ObjectPhysicsData): ObjectPhysicsData = data.clamped()
 }
