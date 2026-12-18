@@ -105,6 +105,7 @@ Set `SKIP_SELFTEST=1` to compile and run the warning gate without executing `--s
 
 ```bash
 python3 winui/generate_resw.py --check-only --base-seed /path/to/linkpoint-base
+python3 tools/generate-design-tokens.py --check-only
 python3 tools/check-swing-localization-coverage.py
 python3 tools/check-release-consistency.py
 python3 tools/check-module-reachability.py
