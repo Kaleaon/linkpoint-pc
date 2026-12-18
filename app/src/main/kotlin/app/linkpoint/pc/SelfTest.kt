@@ -30314,7 +30314,7 @@ object SelfTest {
         check("audio mixer popover: exposes all 7 channels and propagates slider/mute changes",
             AudioChannel.entries.all { popover.sliderFor(it) != null && popover.muteBoxFor(it) != null } &&
                 lastMixed?.musicVolume == 35 &&
-                lastMixed?.voiceMuted == true)
+                lastMixed.voiceMuted)
 
         var playedUrl = ""
         var openedMedia: java.net.URI? = null

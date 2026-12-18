@@ -13,6 +13,7 @@ int __stdcall wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     ::winrt::Microsoft::UI::Xaml::Application::Start(
         [](auto&&) { ::winrt::make<::winrt::LinkpointWinUI::implementation::App>(); });
+    return 0;
 }
 
 namespace winrt::LinkpointWinUI::implementation {
