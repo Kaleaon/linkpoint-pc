@@ -180,6 +180,7 @@ class TextModePanel(
     private val session: ViewerSession,
     private val scope: CoroutineScope,
     private val onStatus: (String) -> Unit,
+    private val rlvaEngine: PcRlvaEngine = PcRlvaEngine(),
 ) : JPanel(BorderLayout()) {
     private val objectModel = DefaultListModel<SimObject>()
     private val objectList = JList(objectModel)
@@ -356,6 +357,21 @@ class TextModePanel(
     }
 
     private fun touch(obj: SimObject) {
+        // RLVa @fartouch pre-check: HUD points 31..38 and self-attached
+        // objects are exempt; unknown positions are not blocked.
+        val maxTouch = rlvaEngine.maxTouchDistanceMeters()
+        if (maxTouch != null) {
+            val selfObj = session.selfId?.let { session.scene.findByFullId(it) }
+            val selfAttached = selfObj != null && obj.parentId != 0L && obj.parentId == selfObj.localId
+            val hudOrSelf = selfAttached ||
+                (obj.pcode == app.linkpoint.core.scene.PCode.PRIM && PcRlvaEngine.isHudPoint(obj.state))
+            val positionsKnown = selfObj != null
+            val dist = if (selfObj != null) (obj.position - selfObj.position).length() else 0f
+            if (PcRlvaEngine.touchBlockedByFartouch(maxTouch, dist, hudOrSelf, positionsKnown)) {
+                onStatus(PcRlvaEngine.tooFarToTouchNotice(maxTouch))
+                return
+            }
+        }
         // Text mode has no pick: the surface is always ZERO, never
         // invented UV data (spec §13). touchObject sends the grab
         // and, 50 ms later, the matching de-grab (the ClickObject
