@@ -8537,11 +8537,13 @@ object SelfTest {
         runSwingDocumentListenerChecks()
         runPersistenceChecks()
         runPrimMeshCacheChecks()
+        runRenderLoopModernizationChecks()
         runTeleportNavigationChecks()
         runSettingsTabScrollChecks()
         runAppConfigAsyncCacheChecks()
         runAvatarPanelsAndCameraConstraintsChecks()
         runExternalUrlAllowlistChecks()
+        runParcelMusicAndMixerChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -29370,6 +29372,137 @@ object SelfTest {
     }
 
     /**
+     * Render-loop modernization checks: deadline-based frame pacer, bounded LRU
+     * mesh/sculpt caches, in-place Mat4 writers, Gribb-Hartmann ViewFrustum
+     * culling, and reusable off-heap punctual-light FloatBuffers.
+     */
+    private fun runRenderLoopModernizationChecks() {
+        // 1. Deadline-based frame pacer (replaces unconditional 10 ms post-VSync sleep).
+        check("frame pacer: VSync enabled + battery saver off sleeps 0 ms (no artificial 30 FPS cap)",
+            computeFramePaceSleepMs(elapsedNs = 2_000_000L, vsyncEnabled = true, batterySaverEnabled = false) == 0L &&
+                computeFramePaceSleepMs(elapsedNs = 16_000_000L, vsyncEnabled = true, batterySaverEnabled = false) == 0L)
+        val bsSleepFast = computeFramePaceSleepMs(elapsedNs = 5_000_000L, vsyncEnabled = true, batterySaverEnabled = true)
+        val bsSleepOver = computeFramePaceSleepMs(elapsedNs = 35_000_000L, vsyncEnabled = true, batterySaverEnabled = true)
+        check("frame pacer: battery saver sleeps remaining budget toward 30 FPS and 0 when past deadline",
+            bsSleepFast in 24L..28L && bsSleepOver == 0L)
+        val noVsyncFast = computeFramePaceSleepMs(elapsedNs = 4_000_000L, vsyncEnabled = false, batterySaverEnabled = false, targetFps = 60f)
+        val noVsyncOver = computeFramePaceSleepMs(elapsedNs = 20_000_000L, vsyncEnabled = false, batterySaverEnabled = false, targetFps = 60f)
+        check("frame pacer: VSync disabled sleeps remaining 60 Hz budget and 0 when past deadline",
+            noVsyncFast in 11L..13L && noVsyncOver == 0L)
+
+        // 2. BoundedGpuCache for meshCache (Pair<Uuid, String>) and sculptCache (String).
+        val evictedMeshes = ArrayList<String>()
+        val meshLru = BoundedGpuCache<Pair<Uuid, String>, List<String>>(maxEntries = 2) { faces ->
+            evictedMeshes.addAll(faces)
+        }
+        val u1 = Uuid.parse("00000000-0000-0000-0000-000000000001")!!
+        val u2 = Uuid.parse("00000000-0000-0000-0000-000000000002")!!
+        val u3 = Uuid.parse("00000000-0000-0000-0000-000000000003")!!
+        meshLru[u1 to "high"] = listOf("m1_f0", "m1_f1")
+        meshLru[u2 to "high"] = listOf("m2_f0")
+        // Touch u1 so u2 becomes LRU.
+        meshLru[u1 to "high"]
+        meshLru[u3 to "medium"] = listOf("m3_f0")
+        check("mesh cache LRU: evicts least-recently-used mesh and frees every face via onEvict",
+            meshLru.size == 2 && evictedMeshes == listOf("m2_f0") && meshLru[u2 to "high"] == null)
+        meshLru.destroy()
+        check("mesh cache destroy: frees all remaining mesh faces via onEvict",
+            meshLru.size == 0 && evictedMeshes.containsAll(listOf("m2_f0", "m1_f0", "m1_f1", "m3_f0")) &&
+                evictedMeshes.size == 4)
+
+        val evictedSculpts = ArrayList<Int>()
+        val sculptLru = BoundedGpuCache<String, Int>(maxEntries = 2) { evictedSculpts += it }
+        sculptLru["s1:1"] = 101
+        sculptLru["s2:1"] = 102
+        sculptLru["s3:2"] = 103
+        check("sculpt cache LRU: evicts eldest sculpt entry via onEvict",
+            sculptLru.size == 2 && evictedSculpts == listOf(101))
+        sculptLru.destroy()
+        check("sculpt cache destroy: frees remaining sculpt entries",
+            sculptLru.size == 0 && evictedSculpts == listOf(101, 102, 103))
+
+        // 3. In-place Mat4.writeModel & Mat4.writeNormalMatrix parity within 1e-5f.
+        val scratchM = FloatArray(16)
+        val scratchN = FloatArray(9)
+        val testCases = listOf(
+            Triple(Vec3(12f, -34.5f, 78.25f), Quat.IDENTITY, Vec3(1f, 1f, 1f)),
+            Triple(Vec3(128f, 64f, 22f), Quat(0.25f, -0.5f, 0.5f, 0.6614378f), Vec3(2.5f, 0.5f, 4.0f)),
+            Triple(Vec3(-5f, 10f, 3f), Quat(0f, 0f, kotlin.math.sin(0.6f), kotlin.math.cos(0.6f)), Vec3(0.2f, 3.3f, 1.7f)),
+            Triple(Vec3(0f, 0f, 0f), Quat.IDENTITY, Vec3(0f, 1f, 1f)), // singular normal-matrix fallback
+        )
+        var mathMatch = true
+        for ((pos, rot, scale) in testCases) {
+            val refM = Mat4.translation(pos) * Mat4.rotation(rot) * Mat4.scaling(scale)
+            Mat4.writeModel(pos, rot, scale, scratchM)
+            for (i in 0 until 16) {
+                if (kotlin.math.abs(refM.m[i] - scratchM[i]) > 1e-5f) mathMatch = false
+            }
+            val refN = Mat4.normalMatrix(refM)
+            Mat4.writeNormalMatrix(scratchM, scratchN)
+            for (i in 0 until 9) {
+                if (kotlin.math.abs(refN[i] - scratchN[i]) > 1e-5f) mathMatch = false
+            }
+        }
+        check("in-place Mat4 writers: writeModel and writeNormalMatrix match reference within 1e-5f", mathMatch)
+
+        val refMul = Mat4.perspective(1.05f, 16f / 9f, 0.1f, 1200f) *
+            Mat4.lookAt(Vec3(0f, -10f, 2f), Vec3(0f, 0f, 2f), Vec3(0f, 0f, 1f))
+        val scratchVp = FloatArray(16)
+        val projM = Mat4.perspective(1.05f, 16f / 9f, 0.1f, 1200f)
+        val viewM = Mat4.lookAt(Vec3(0f, -10f, 2f), Vec3(0f, 0f, 2f), Vec3(0f, 0f, 1f))
+        Mat4.writeMultiply(projM.m, viewM.m, scratchVp)
+        val mulMatch = (0 until 16).all { kotlin.math.abs(refMul.m[it] - scratchVp[it]) <= 1e-5f }
+        check("in-place Mat4.writeMultiply matches Mat4.times within 1e-5f", mulMatch)
+
+        // 4. ViewFrustum plane extraction and sphere/AABB culling.
+        val frustum = ViewFrustum()
+        frustum.extractFromViewProj(scratchVp)
+        check("view frustum: point directly in front of camera is visible (sphere & AABB)",
+            frustum.intersectsSphere(0f, 10f, 2f, 1f) &&
+                frustum.intersectsAabb(-1f, 9f, 1f, 1f, 11f, 3f))
+        check("view frustum: point behind camera is culled (sphere & AABB)",
+            !frustum.intersectsSphere(0f, -25f, 2f, 1f) &&
+                !frustum.intersectsAabb(-1f, -26f, 1f, 1f, -24f, 3f))
+        check("view frustum: point far to the left/right is culled",
+            !frustum.intersectsSphere(-100f, 10f, 2f, 1f) &&
+                !frustum.intersectsSphere(100f, 10f, 2f, 1f))
+        check("view frustum: point beyond far clip is culled",
+            !frustum.intersectsSphere(0f, 1500f, 2f, 1f))
+        check("view frustum: large sphere straddling near plane remains visible",
+            frustum.intersectsSphere(0f, -10.5f, 2f, 2f))
+
+        // 5. SceneRenderer pooled punctual-light FloatBuffers reuse without reallocation.
+        val sr = SceneRenderer(
+            textureRequest = {}, texturePeek = { null }, textureUploaded = {},
+            meshRequest = { _, _ -> }, meshPeek = { _, _ -> null },
+            sculptRequest = {}, sculptPeek = { null },
+            onError = {},
+        )
+        val bufsBefore = sr.punctualLightBuffers()
+        val sampleLight = ForwardLight(
+            position = Vec3(10f, 20f, 30f),
+            colorR = 0.8f, colorG = 0.6f, colorB = 0.4f,
+            size = 12f, falloff = 1.5f,
+            isSpot = true, spotDir = Vec3(0f, 1f, 0f),
+        )
+        sr.fillPunctualLightBuffers(listOf(sampleLight))
+        sr.fillPunctualLightBuffers(listOf(sampleLight))
+        val bufsAfter = sr.punctualLightBuffers()
+        val sameRefs = (0 until 6).all { bufsBefore[it] === bufsAfter[it] }
+        val posBuf = bufsAfter[0]
+        val colBuf = bufsAfter[1]
+        val sizeBuf = bufsAfter[2]
+        val spotBuf = bufsAfter[4]
+        val dirBuf = bufsAfter[5]
+        val dataOk = posBuf.get(0) == 10f && posBuf.get(1) == 20f && posBuf.get(2) == 30f &&
+            posBuf.get(3) == 0f && // slot 1 zero-padded
+            colBuf.get(0) == 0.8f && sizeBuf.get(0) == 12f && spotBuf.get(0) == 1f &&
+            dirBuf.get(1) == 1f && dirBuf.get(5) == -1f // slot 1 default spotDir.z = -1
+        check("punctual lights: fillPunctualLightBuffers reuses the same 6 off-heap FloatBuffers with exact values",
+            sameRefs && dataOk)
+    }
+
+    /**
      * Unified teleport navigation checks: history cursor navigation,
      * favorites serialization + atomic persistence, corrupt-file recovery
      * without deletion, SLurl dispatch, epoch-guarded retry/cancel/dismiss,
@@ -30277,5 +30410,404 @@ object SelfTest {
             AppConfig.flush()
             camDir.deleteRecursively()
         }
+    }
+
+    /** Non-network checks for AudioMixerState, AppConfig 7-channel persistence,
+     *  StreamUrlValidator, ICY metadata demux, ParcelMusicPlayer state transitions,
+     *  JavaSoundBackend category gains, WebRtcVoiceEngine fallback, and PcParcelPanel. */
+    private fun runParcelMusicAndMixerChecks() {
+        // 1. AudioMixerState math
+        val defMixer = AudioMixerState()
+        check("audio mixer: defaults match expected 7-channel levels and unmuted flags",
+            defMixer.masterVolume == 80 && !defMixer.masterMuted &&
+                defMixer.musicVolume == 80 && !defMixer.musicMuted &&
+                defMixer.mediaVolume == 80 && !defMixer.mediaMuted &&
+                defMixer.voiceVolume == 100 && !defMixer.voiceMuted &&
+                defMixer.soundsVolume == 80 && !defMixer.soundsMuted &&
+                defMixer.ambientVolume == 80 && !defMixer.ambientMuted &&
+                defMixer.uiVolume == 80 && !defMixer.uiMuted)
+
+        val balanced = defMixer
+            .withVolume(AudioChannel.MASTER, 50)
+            .withVolume(AudioChannel.MUSIC, 60)
+            .withVolume(AudioChannel.AMBIENT, 40)
+            .withVolume(AudioChannel.VOICE, 100)
+        check("audio mixer: effectiveGain multiplies Master by channel level",
+            kotlin.math.abs(balanced.effectiveGain(AudioChannel.MASTER) - 0.5f) < 0.001f &&
+                kotlin.math.abs(balanced.effectiveGain(AudioChannel.MUSIC) - 0.30f) < 0.001f &&
+                kotlin.math.abs(balanced.effectiveGain(AudioChannel.AMBIENT) - 0.20f) < 0.001f &&
+                kotlin.math.abs(balanced.effectiveGain(AudioChannel.VOICE) - 0.50f) < 0.001f)
+
+        val masterMuted = balanced.withMuted(AudioChannel.MASTER, true)
+        check("audio mixer: muting Master silences all 7 channels together",
+            AudioChannel.entries.all { ch ->
+                masterMuted.effectiveGain(ch) == 0f && masterMuted.isEffectivelyMuted(ch)
+            } && masterMuted.categoryRelativeGain(AudioChannel.SOUNDS) == 0f &&
+                masterMuted.categoryRelativeGain(AudioChannel.AMBIENT) == 0f)
+
+        val musicMutedOnly = balanced.withMuted(AudioChannel.MUSIC, true)
+        check("audio mixer: muting Music silences Music without muting Voice or Sounds",
+            musicMutedOnly.effectiveGain(AudioChannel.MUSIC) == 0f &&
+                musicMutedOnly.effectiveGain(AudioChannel.VOICE) > 0f &&
+                musicMutedOnly.effectiveGain(AudioChannel.SOUNDS) > 0f)
+
+        check("audio mixer: scalePlayoutVolume maps 0..1 safely into native min..max",
+            AudioMixerMath.scalePlayoutVolume(0f, 0, 255) == 0 &&
+                AudioMixerMath.scalePlayoutVolume(1f, 0, 255) == 255 &&
+                AudioMixerMath.scalePlayoutVolume(0.5f, 0, 200) == 100 &&
+                AudioMixerMath.scalePlayoutVolume(0.5f, 10, 10) == 10 &&
+                AudioMixerMath.scalePlayoutVolume(0.5f, 20, 10) == 20)
+
+        // 2. AppConfig 7-channel round-trip persistence + legacy compatibility
+        val customMixer = AudioMixerState(
+            masterVolume = 72, masterMuted = false,
+            musicVolume = 45, musicMuted = true,
+            mediaVolume = 30, mediaMuted = false,
+            voiceVolume = 95, voiceMuted = true,
+            soundsVolume = 66, soundsMuted = false,
+            ambientVolume = 25, ambientMuted = true,
+            uiVolume = 55, uiMuted = false,
+        )
+        val cfgWithMixer = AppConfig().withAudioMixerState(customMixer)
+        val roundTripped = AppConfig.fromProperties(cfgWithMixer.toProperties())
+        check("audio mixer config: all 7 channels and mute flags round-trip through AppConfig",
+            roundTripped.toAudioMixerState() == customMixer &&
+                roundTripped.soundVolume == 72 &&
+                roundTripped.soundEnabled)
+
+        val corruptProps = java.util.Properties().apply {
+            setProperty("soundVolume", "999")
+            setProperty("audio.music.volume", "-50")
+            setProperty("audio.voice.volume", "not-a-number")
+            setProperty("audio.ambient.muted", "true")
+        }
+        val clampedCfg = AppConfig.fromProperties(corruptProps).toAudioMixerState()
+        check("audio mixer config: corrupt/out-of-range values clamp safely fail-open",
+            clampedCfg.masterVolume == 100 &&
+                clampedCfg.musicVolume == 0 &&
+                clampedCfg.voiceVolume == AudioMixerState.DEFAULT_VOICE_VOLUME &&
+                clampedCfg.ambientMuted)
+
+        // 3. StreamUrlValidator blocks non-HTTP schemes
+        check("parcel music url: accepts http and https stream URLs",
+            StreamUrlValidator.isValid("http://stream.example.org:8000/live.mp3") &&
+                StreamUrlValidator.isValid("https://icecast.example.org/radio.ogg"))
+        check("parcel music url: blocks file:, javascript:, ftp:, data:, blank, and control chars",
+            !StreamUrlValidator.isValid("file:///etc/passwd") &&
+                !StreamUrlValidator.isValid("javascript:alert(1)") &&
+                !StreamUrlValidator.isValid("ftp://example.org/music.mp3") &&
+                !StreamUrlValidator.isValid("data:audio/mpeg;base64,AAA") &&
+                !StreamUrlValidator.isValid("") &&
+                !StreamUrlValidator.isValid("   ") &&
+                !StreamUrlValidator.isValid("http://example.org/a\r\nInjected: 1"))
+
+        // 4. ICY metadata parser + demux stream + playlist parser
+        check("icy metadata: extracts StreamTitle including apostrophes and strips NULs",
+            IcyMetadataParser.parseStreamTitle("StreamTitle='Journey - Don't Stop Believin'';StreamUrl='';\u0000\u0000") ==
+                "Journey - Don't Stop Believin'" &&
+                IcyMetadataParser.parseStreamTitle("StreamTitle='';") == null)
+
+        val audioChunk1 = byteArrayOf(1, 2, 3, 4)
+        val audioChunk2 = byteArrayOf(5, 6, 7, 8)
+        val metaText = "StreamTitle='Club Linkpoint - Midnight Synth';"
+        val paddedLen = ((metaText.length + 15) / 16) * 16
+        val metaBlock = ByteArray(1 + paddedLen)
+        metaBlock[0] = (paddedLen / 16).toByte()
+        metaText.toByteArray(java.nio.charset.StandardCharsets.UTF_8).copyInto(metaBlock, 1)
+        val wire = audioChunk1 + metaBlock + audioChunk2
+        val titles = mutableListOf<String>()
+        val demuxed = IcyDemuxInputStream(java.io.ByteArrayInputStream(wire), metaInterval = 4) { titles += it }
+            .use { it.readBytes() }
+        check("icy demux: strips inline metadata block and delivers clean audio bytes + title",
+            demuxed.contentEquals(audioChunk1 + audioChunk2) &&
+                titles == listOf("Club Linkpoint - Midnight Synth"))
+
+        val plsBody = "[playlist]\nFile1=file:///etc/passwd\nFile2=http://radio.example.org:8000/stream\n"
+        check("icy playlist: skips unsafe file: entries and picks first valid http stream",
+            IcyMetadataParser.extractFirstPlaylistStreamUrl(plsBody) == "http://radio.example.org:8000/stream")
+
+        // 5. ParcelMusicPlayer backoff math, URL blocking, reconnect cap, and parcel switching
+        check("parcel music backoff: exponential delays bounded at 16s",
+            ParcelMusicPlayer.reconnectDelayMs(1) == 1_000L &&
+                ParcelMusicPlayer.reconnectDelayMs(2) == 2_000L &&
+                ParcelMusicPlayer.reconnectDelayMs(3) == 4_000L &&
+                ParcelMusicPlayer.reconnectDelayMs(4) == 8_000L &&
+                ParcelMusicPlayer.reconnectDelayMs(5) == 16_000L &&
+                ParcelMusicPlayer.reconnectDelayMs(6) == 16_000L)
+
+        var openCalls = 0
+        val blockedPlayer = ParcelMusicPlayer(
+            lineFactory = LineFactory { _, _ ->
+                object : PcmLine {
+                    override fun write(bytes: ByteArray, off: Int, len: Int): Int = len
+                    override fun drain() {}
+                    override fun stop() {}
+                    override fun close() {}
+                }
+            },
+            streamOpener = StreamOpener { openCalls++; throw java.io.IOException("should not open") },
+            sleepFn = {},
+        )
+        blockedPlayer.onParcelChanged("file:///etc/passwd")
+        check("parcel music: non-HTTP URL enters ERROR state without opening any socket",
+            blockedPlayer.currentSnapshot.state == ParcelMusicState.ERROR && openCalls == 0)
+        blockedPlayer.shutdown()
+
+        var retryOpens = 0
+        val retryPlayer = ParcelMusicPlayer(
+            lineFactory = LineFactory { _, _ ->
+                object : PcmLine {
+                    override fun write(bytes: ByteArray, off: Int, len: Int): Int = len
+                    override fun drain() {}
+                    override fun stop() {}
+                    override fun close() {}
+                }
+            },
+            streamOpener = StreamOpener {
+                retryOpens++
+                throw java.io.IOException("simulated disconnect")
+            },
+            sleepFn = {},
+        )
+        retryPlayer.play("http://radio.example.org:8000/live.mp3")
+        val retryDeadline = System.currentTimeMillis() + 3_000
+        while (retryPlayer.activeWorkerCount > 0 && System.currentTimeMillis() < retryDeadline) {
+            Thread.sleep(10)
+        }
+        check("parcel music: bounded reconnect stops after MAX_RECONNECT_ATTEMPTS with no leaked worker",
+            retryPlayer.currentSnapshot.state == ParcelMusicState.ERROR &&
+                retryOpens == ParcelMusicPlayer.MAX_RECONNECT_ATTEMPTS + 1 &&
+                retryPlayer.activeWorkerCount == 0)
+        retryPlayer.shutdown()
+
+        // Parcel crossing: switching to empty URL stops active stream cleanly with no leaked worker
+        val streamGate = java.util.concurrent.CountDownLatch(1)
+        val closedFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+        val blockingPlayer = ParcelMusicPlayer(
+            lineFactory = LineFactory { _, _ ->
+                object : PcmLine {
+                    override fun write(bytes: ByteArray, off: Int, len: Int): Int = len
+                    override fun drain() {}
+                    override fun stop() {}
+                    override fun close() {}
+                }
+            },
+            streamOpener = StreamOpener {
+                val pipe = object : java.io.InputStream() {
+                    override fun read(): Int {
+                        streamGate.countDown()
+                        try {
+                            Thread.sleep(5_000)
+                        } catch (_: InterruptedException) {
+                            return -1
+                        }
+                        return -1
+                    }
+                }
+                OpenedAudioStream(
+                    stream = pipe,
+                    contentType = "audio/mpeg",
+                    stationName = "Test Station",
+                    closeable = java.io.Closeable { closedFlag.set(true) },
+                )
+            },
+            sleepFn = {},
+        )
+        blockingPlayer.onParcelChanged("http://club.example.org:8000/stream")
+        streamGate.await(2, java.util.concurrent.TimeUnit.SECONDS)
+        blockingPlayer.onParcelChanged("")
+        val stopDeadline = System.currentTimeMillis() + 2_000
+        while (blockingPlayer.activeWorkerCount > 0 && System.currentTimeMillis() < stopDeadline) {
+            Thread.sleep(10)
+        }
+        check("parcel music: crossing to empty musicUrl closes stream and exits worker cleanly",
+            blockingPlayer.currentSnapshot.state == ParcelMusicState.STOPPED &&
+                closedFlag.get() &&
+                blockingPlayer.activeWorkerCount == 0)
+        blockingPlayer.shutdown()
+
+        // Real Ogg Vorbis streaming + ICY metadata demux end-to-end (no network, no audio hardware)
+        val realOggBytes = java.util.Base64.getDecoder().decode(REAL_OGG_TONE_B64)
+        val oggMetaInterval = 256
+        val oggMetaTitle = "StreamTitle='Linkpoint Radio - Ogg Live';"
+        val oggMetaPadded = ((oggMetaTitle.length + 15) / 16) * 16
+        val oggMetaBlock = ByteArray(1 + oggMetaPadded)
+        oggMetaBlock[0] = (oggMetaPadded / 16).toByte()
+        oggMetaTitle.toByteArray(java.nio.charset.StandardCharsets.UTF_8).copyInto(oggMetaBlock, 1)
+        val oggWithIcy = java.io.ByteArrayOutputStream().apply {
+            var pos = 0
+            var sentMeta = false
+            while (pos < realOggBytes.size) {
+                val n = minOf(oggMetaInterval, realOggBytes.size - pos)
+                write(realOggBytes, pos, n)
+                pos += n
+                if (n == oggMetaInterval && !sentMeta) {
+                    write(oggMetaBlock)
+                    sentMeta = true
+                } else if (n == oggMetaInterval) {
+                    write(0)
+                }
+            }
+        }.toByteArray()
+        val oggBytesWritten = java.util.concurrent.atomic.AtomicInteger(0)
+        val seenOggTitles = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val oggStreamPlayer = ParcelMusicPlayer(
+            lineFactory = LineFactory { _, _ ->
+                object : PcmLine {
+                    override fun write(bytes: ByteArray, off: Int, len: Int): Int {
+                        oggBytesWritten.addAndGet(len)
+                        return len
+                    }
+                    override fun drain() {}
+                    override fun stop() {}
+                    override fun close() {}
+                }
+            },
+            streamOpener = StreamOpener {
+                OpenedAudioStream(
+                    stream = java.io.ByteArrayInputStream(oggWithIcy),
+                    contentType = "application/ogg",
+                    icyMetaInt = oggMetaInterval,
+                    stationName = "Linkpoint Radio",
+                )
+            },
+            sleepFn = {},
+        )
+        oggStreamPlayer.onStateChanged = { snap ->
+            if (snap.streamTitle.isNotBlank()) seenOggTitles += snap.streamTitle
+        }
+        oggStreamPlayer.setGain(0.5f)
+        oggStreamPlayer.play("https://radio.example.org/live.ogg")
+        val oggDeadline = System.currentTimeMillis() + 3_000
+        while (oggStreamPlayer.activeWorkerCount > 0 && System.currentTimeMillis() < oggDeadline) {
+            Thread.sleep(10)
+        }
+        check("parcel music: decodes real Ogg Vorbis stream with inline ICY metadata to PcmLine",
+            oggBytesWritten.get() > 1_000 &&
+                seenOggTitles.any { it == "Linkpoint Radio - Ogg Live" } &&
+                oggStreamPlayer.activeWorkerCount == 0)
+        oggStreamPlayer.shutdown()
+
+        // 6. OpenAlSoundBackend category gain routing (AMBIENT vs SOUNDS vs UI + live refresh)
+        val configuredGains = java.util.concurrent.CopyOnWriteArrayList<Float>()
+        val updatedGains = java.util.concurrent.CopyOnWriteArrayList<Float>()
+        val fakeFetcher = SoundFetcher(
+            http = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
+                    HttpResponse(200, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int) =
+                    HttpResponse(200, ByteArray(0))
+            },
+            scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default),
+            capability = { null },
+        )
+        var uiGainScale = 0.5f
+        val fakeCatAl = object : OpenAlApi {
+            private var nextId = 1
+            override fun enumerateOutputDevices(): List<String> = listOf("FakeDevice")
+            override fun openDevice(deviceName: String?): Long = 1L
+            override fun createContext(device: Long): Long = 2L
+            override fun makeContextCurrent(device: Long, context: Long): Boolean = true
+            override fun destroyContext(context: Long) {}
+            override fun closeDevice(device: Long) {}
+            override fun genBuffer(): Int = nextId++
+            override fun deleteBuffer(buffer: Int) {}
+            override fun bufferDataFromStereoPcm(buffer: Int, stereoSamples: ShortArray, sampleRate: Int) {}
+            override fun genSource(): Int = nextId++
+            override fun deleteSource(source: Int) {}
+            override fun configureSource(source: Int, buffer: Int, loop: Boolean, gain: Float, posX: Float, posZ: Float) {
+                configuredGains += gain
+            }
+            override fun updateSourceGainPan(source: Int, gain: Float, posX: Float, posZ: Float) {
+                updatedGains += gain
+            }
+            override fun playSource(source: Int) {}
+            override fun stopSource(source: Int) {}
+            override fun detachBuffer(source: Int) {}
+            override fun isSourcePlaying(source: Int): Boolean = true
+        }
+        val catBackend = OpenAlSoundBackend(
+            fetcher = fakeFetcher,
+            decoder = VorbisDecoder { DecodedPcm(44100, ShortArray(512) { 10_000 }) },
+            al = fakeCatAl,
+            categoryGain = { cat ->
+                when (cat) {
+                    SoundCategory.UI -> uiGainScale
+                    SoundCategory.AMBIENT -> 0.25f
+                    SoundCategory.SOUNDS -> 0.75f
+                }
+            },
+        )
+        catBackend.playUiSound(byteArrayOf(1, 2, 3), gain = 1f)
+        uiGainScale = 0.2f
+        catBackend.refreshCategoryGains()
+        check("sound backend: UI category gain scales OpenAL output and refreshes live",
+            configuredGains.isNotEmpty() &&
+                kotlin.math.abs(configuredGains.first() - 0.5f) < 0.01f &&
+                updatedGains.isNotEmpty() &&
+                kotlin.math.abs(updatedGains.first() - 0.2f) < 0.01f)
+        catBackend.shutdown()
+
+        // 7. WebRtcVoiceEngine playout volume safe fallback when natives are absent
+        val voiceFallbackOk = runCatching {
+            val engine = WebRtcVoiceEngine(
+                inputDeviceName = { null },
+                outputDeviceName = { null },
+            )
+            engine.setPlayoutVolume(0.6f, muted = false)
+            engine.setPlayoutVolume(0f, muted = true)
+            true
+        }.getOrDefault(false)
+        check("webrtc voice: setPlayoutVolume safely no-ops before native ADM init", voiceFallbackOk)
+
+        // 8. Swing UI: AudioMixerPopover + PcParcelPanel
+        var lastMixed: AudioMixerState? = null
+        val popover = AudioMixerPopover(defMixer) { next, _ -> lastMixed = next }
+        popover.sliderFor(AudioChannel.MUSIC)?.value = 35
+        popover.muteBoxFor(AudioChannel.VOICE)?.doClick()
+        check("audio mixer popover: exposes all 7 channels and propagates slider/mute changes",
+            AudioChannel.entries.all { popover.sliderFor(it) != null && popover.muteBoxFor(it) != null } &&
+                lastMixed?.musicVolume == 35 &&
+                lastMixed?.voiceMuted == true)
+
+        var playedUrl = ""
+        var openedMedia: java.net.URI? = null
+        val goodParcel = app.linkpoint.core.model.ParcelInfo(
+            localId = 1, name = "Jazz Club", description = "Live stream", areaSqm = 1024,
+            ownerId = null, maxPrims = 300, totalPrims = 120,
+            musicUrl = "https://stream.example.org/jazz.mp3",
+            mediaUrl = "https://media.example.org/stage",
+        )
+        val parcelUi = PcParcelPanel(
+            parcelProvider = { goodParcel },
+            regionProvider = { "Ahern" },
+            musicSnapshotProvider = {
+                ParcelMusicSnapshot(
+                    state = ParcelMusicState.PLAYING,
+                    url = goodParcel.musicUrl,
+                    streamTitle = "<html><b>Miles Davis</b></html>",
+                )
+            },
+            onPlayMusic = { playedUrl = it },
+            onOpenMediaUrl = { openedMedia = it },
+        )
+        parcelUi.openMediaButtonForTest.doClick()
+        check("parcel panel: enables valid HTTP(S) controls, opens media URI, and disables HTML in stream title",
+            parcelUi.playStopButtonForTest.isEnabled &&
+                parcelUi.playStopButtonForTest.text == "Stop Music" &&
+                parcelUi.openMediaButtonForTest.isEnabled &&
+                openedMedia?.toString() == "https://media.example.org/stage" &&
+                parcelUi.streamStatusLabelForTest.getClientProperty(SwingSafeText.HTML_DISABLE_KEY) == true)
+
+        val unsafeParcel = goodParcel.copy(musicUrl = "file:///etc/passwd", mediaUrl = "javascript:alert(1)")
+        val unsafeParcelUi = PcParcelPanel(
+            parcelProvider = { unsafeParcel },
+            regionProvider = { "Ahern" },
+            onPlayMusic = { playedUrl = it },
+        )
+        check("parcel panel: disables Play Music and Open Media for non-HTTP(S) URLs",
+            !unsafeParcelUi.playStopButtonForTest.isEnabled &&
+                !unsafeParcelUi.openMediaButtonForTest.isEnabled &&
+                playedUrl.isEmpty())
     }
 }
