@@ -5,10 +5,10 @@ import app.linkpoint.core.ViewerSession
 import app.linkpoint.core.money.TransactionHistoryEntry
 import app.linkpoint.core.money.TransactionHistoryTotals
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.Locale
-import java.util.TimeZone
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
@@ -120,6 +120,9 @@ class PcTransactionLedgerStore(
 
         private val FORMULA_PREFIXES = charArrayOf('=', '+', '-', '@')
 
+        private val ISO_UTC_FORMATTER: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).withZone(ZoneOffset.UTC)
+
         fun fromHistoryEntry(entry: TransactionHistoryEntry, counterpartyName: String?): PcLedgerRecord {
             val resolvedName = counterpartyName?.takeIf { it.isNotBlank() } ?: entry.counterpartId.toString()
             val typeLabel = entry.type?.name ?: "TYPE_${entry.transaction.transactionType}"
@@ -207,11 +210,8 @@ class PcTransactionLedgerStore(
             return TransactionHistoryTotals(earned, spent, count)
         }
 
-        fun formatTimestampIso(epochMs: Long): String {
-            val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
-            fmt.timeZone = TimeZone.getTimeZone("UTC")
-            return fmt.format(Date(epochMs))
-        }
+        fun formatTimestampIso(epochMs: Long): String =
+            ISO_UTC_FORMATTER.format(Instant.ofEpochMilli(epochMs))
 
         /**
          * Neutralize spreadsheet formula prefixes (`=`, `+`, `-`, `@`) in

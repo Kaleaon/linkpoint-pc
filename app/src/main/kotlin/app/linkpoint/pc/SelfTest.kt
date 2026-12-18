@@ -4774,6 +4774,11 @@ object SelfTest {
                         csv.contains("\"'+promo\nline2\"") &&
                         csv.contains("'@tip jar") &&
                         csv.contains("'-Bob"))
+                // Direct UTC second-precision ISO-8601 timestamp formatting (truncates sub-second millis).
+                check("payment ledger: formatTimestampIso emits UTC second-precision ISO-8601 and truncates millis",
+                    PcTransactionLedgerStore.formatTimestampIso(0L) == "1970-01-01T00:00:00Z" &&
+                        PcTransactionLedgerStore.formatTimestampIso(1_700_000_000_000L) == "2023-11-14T22:13:20Z" &&
+                        PcTransactionLedgerStore.formatTimestampIso(1_700_000_000_987L) == "2023-11-14T22:13:20Z")
             } finally {
                 ledgerDir.deleteRecursively()
             }
