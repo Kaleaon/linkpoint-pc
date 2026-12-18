@@ -166,6 +166,11 @@ jobs:
           path: linkpoint-pc/app/.deps
           key: maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256', 'linkpoint-pc/app/build-windows.ps1') }}
 
+      - name: Set up x64 MSVC toolchain
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
       - name: Build and run the full selftest on Windows
         shell: pwsh
         run: |
