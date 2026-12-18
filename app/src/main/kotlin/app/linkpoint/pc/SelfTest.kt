@@ -5088,9 +5088,11 @@ object SelfTest {
                     router.dragDelta(110, 110) == (10 to 10) && !router.ownsDrag() &&
                     router.release(nowMs = 1100) == PcPointerOwner.HUD && router.owner == PcPointerOwner.NONE &&
                     router.lastReleaseWasTap)
-            check("input c78: with a HUD shown, a left press owns the HUD even on a miss (S9, by state not region)",
-                router.press(1, hudHit = false, hudShown = true, shiftDown = false, x = 0, y = 0, nowMs = 2000) == PcPointerOwner.HUD &&
-                    run { router.release(nowMs = 2100); true })
+            check("input c78: with a HUD shown and not in edit mode, a missed left press falls through to WORLD_DRAG; edit mode captures HUD",
+                router.press(1, hudHit = false, hudShown = true, shiftDown = false, x = 0, y = 0, nowMs = 2000, hudEditMode = false) == PcPointerOwner.WORLD_DRAG &&
+                    run { router.release(nowMs = 2050); true } &&
+                    router.press(1, hudHit = false, hudShown = true, shiftDown = false, x = 0, y = 0, nowMs = 2100, hudEditMode = true) == PcPointerOwner.HUD &&
+                    run { router.release(nowMs = 2150); true })
             check("input c78: a world left press drags and reports deltas; a drag past the slop is not a tap",
                 router.press(1, hudHit = false, hudShown = false, shiftDown = false, x = 0, y = 0, nowMs = 3000) == PcPointerOwner.WORLD_DRAG &&
                     router.dragDelta(10, 5) == (10 to 5) && router.dragDelta(30, 5) == (20 to 0) &&
@@ -5186,12 +5188,12 @@ object SelfTest {
                         dir.delete()
                     }
                 })
-            check("controls c78: capability map is honest — pointer split and focus gates live, rebind UI and a11y activation not yet",
+            check("controls c78: capability map is honest — pointer split, focus gates, and HUD a11y activation live; rebind UI not yet",
                 CONTROLS_CAPABILITIES["controls_pointer_split"] == true &&
                     CONTROLS_CAPABILITIES["controls_viewport_focus_gates"] == true &&
                     CONTROLS_CAPABILITIES["controls_hud_a11y_nodes"] == true &&
                     CONTROLS_CAPABILITIES["controls_keyboard_rebind_ui"] == false &&
-                    CONTROLS_CAPABILITIES["controls_hud_a11y_activate"] == false)
+                    CONTROLS_CAPABILITIES["controls_hud_a11y_activate"] == true)
             // Collision-free virtual IDs (V6/T2): HUD and scene IDs for the same object never collide.
             check("a11y c78: virtual node IDs are distinct across objects and across HUD/scene namespaces (T2)",
                 PcVirtualNodeId.hudVirtualId(101) != PcVirtualNodeId.hudVirtualId(102) &&
@@ -5252,6 +5254,42 @@ object SelfTest {
                         PcWorldSurfaceA11y.resolveHudActivation(2, hudMembers, null) ==
                         PcHudActivation.FallbackPending(localId = 2, faceIndex = 0, u = 0.5f, v = 0.5f) &&
                         PcWorldSurfaceA11y.resolveHudActivation(99, hudMembers, null) == PcHudActivation.NoTarget
+                })
+            check("a11y multi-hud: hudA11yNodes projects all visible HUDs and resolveHudActivation runs real CPU ray picking",
+                hudBounds != null && run {
+                    val hud2Root = SimObject(localId = 20, state = 0x32, scale = Vec3(0.4f, 0.4f, 0.4f), text = "Second HUD")
+                    val hud2Bounds = Hud.linksetBounds(listOf(hud2Root))!!
+                    val layer1 = HudPicker.HudPickLayer(
+                        rootLocalId = 1,
+                        point = AttachmentPoint.HudCenter2,
+                        members = hudMembers,
+                        bounds = hudBounds,
+                        fit = Hud.fit(hudBounds, HudLayoutTransform(), AttachmentPoint.HudCenter2, 800f / 600f),
+                    )
+                    val layer2 = HudPicker.HudPickLayer(
+                        rootLocalId = 20,
+                        point = AttachmentPoint.HudCenter,
+                        members = listOf(hud2Root),
+                        bounds = hud2Bounds,
+                        fit = Hud.fit(hud2Bounds, HudLayoutTransform(), AttachmentPoint.HudCenter, 800f / 600f),
+                    )
+                    val nodes = PcWorldSurfaceA11y.hudA11yNodes(listOf(layer1, layer2), 800, 600)
+                    val targetNode = nodes.firstOrNull { it.localId == 20L }
+                    val activation = if (targetNode != null) {
+                        PcWorldSurfaceA11y.resolveHudActivation(
+                            localId = 20L,
+                            layersBackToFront = listOf(layer1, layer2),
+                            centerX = targetNode.centerXPx.toInt(),
+                            centerY = targetNode.centerYPx.toInt(),
+                            viewWidth = 800,
+                            viewHeight = 600,
+                        )
+                    } else null
+                    nodes.size == 3 &&
+                        targetNode != null &&
+                        activation is PcHudActivation.Touch &&
+                        activation.pick.localId == 20L &&
+                        activation.pick.faceIndex >= 0
                 })
             // Portable control numbers (S8/S11/V11/V12): D-pad step, zoom step, HUD scale step + clamp, HUD pan clamp.
             check("controls c78: D-pad step is 350 ms / 0.28 rad, opposing buttons cancel, strafe is not a D-pad axis (T3)",
@@ -5747,17 +5785,17 @@ object SelfTest {
             val accent348 = colors348.pri
             fun ratio348(fg: java.awt.Color, bg: java.awt.Color) = PcColorContrast.contrastRatio(fg, bg)
             // Pack corner pins the shape functions depend on (Android LayoutPacks.kt, verbatim).
-            check("navchrome c348: 4-new-pack corner radii match Android (PIP_BOY 2/3/4, STARGATE 4/6/10, LIQUID 16/22/28, M3 12/20/28)",
-                PcLayoutPacks.PIP_BOY.cornerSmall == 2 && PcLayoutPacks.PIP_BOY.cornerMedium == 3 && PcLayoutPacks.PIP_BOY.cornerLarge == 4 &&
+            check("navchrome c348: 4-new-pack corner radii match canonical tokens (PIP_BOY 2/2/2, STARGATE 4/6/10, LIQUID 14/18/22, M3 12/16/24)",
+                PcLayoutPacks.PIP_BOY.cornerSmall == 2 && PcLayoutPacks.PIP_BOY.cornerMedium == 2 && PcLayoutPacks.PIP_BOY.cornerLarge == 2 &&
                     PcLayoutPacks.STARGATE.cornerSmall == 4 && PcLayoutPacks.STARGATE.cornerMedium == 6 && PcLayoutPacks.STARGATE.cornerLarge == 10 &&
-                    PcLayoutPacks.LIQUID_GLASS.cornerSmall == 16 && PcLayoutPacks.LIQUID_GLASS.cornerMedium == 22 && PcLayoutPacks.LIQUID_GLASS.cornerLarge == 28 &&
-                    PcLayoutPacks.M3_EXPRESSIVE.cornerSmall == 12 && PcLayoutPacks.M3_EXPRESSIVE.cornerMedium == 20 && PcLayoutPacks.M3_EXPRESSIVE.cornerLarge == 28)
+                    PcLayoutPacks.LIQUID_GLASS.cornerSmall == 14 && PcLayoutPacks.LIQUID_GLASS.cornerMedium == 18 && PcLayoutPacks.LIQUID_GLASS.cornerLarge == 22 &&
+                    PcLayoutPacks.M3_EXPRESSIVE.cornerSmall == 12 && PcLayoutPacks.M3_EXPRESSIVE.cornerMedium == 16 && PcLayoutPacks.M3_EXPRESSIVE.cornerLarge == 24)
             // Panel shape: the 4 new packs + the asymmetric LCARS shape + the flat TOP_PIVOT.
-            check("navchrome c348: panel shape — PIP_BOY 2, STARGATE 6, LIQUID/M3 cornerLarge, BOTTOM_DOCK cornerLarge 22, LCARS 24/10/24/10, TOP_PIVOT rectangle",
+            check("navchrome c348: panel shape — PIP_BOY 2, STARGATE 6, LIQUID 22 / M3 24 cornerLarge, BOTTOM_DOCK cornerLarge 22, LCARS 24/10/24/10, TOP_PIVOT rectangle",
                 PcNavChromeGeometry.panelShape(PcNavChrome.PIP_BOY, PcLayoutPacks.PIP_BOY) == PcCornerRadii.uniform(2) &&
                     PcNavChromeGeometry.panelShape(PcNavChrome.STARGATE_COMMAND, PcLayoutPacks.STARGATE) == PcCornerRadii.uniform(6) &&
-                    PcNavChromeGeometry.panelShape(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS) == PcCornerRadii.uniform(28) &&
-                    PcNavChromeGeometry.panelShape(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE) == PcCornerRadii.uniform(28) &&
+                    PcNavChromeGeometry.panelShape(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS) == PcCornerRadii.uniform(22) &&
+                    PcNavChromeGeometry.panelShape(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE) == PcCornerRadii.uniform(24) &&
                     PcNavChromeGeometry.panelShape(PcNavChrome.BOTTOM_DOCK, PcLayoutPacks.POLISHED) == PcCornerRadii.uniform(22) &&
                     PcNavChromeGeometry.panelShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) == PcCornerRadii(24, 10, 24, 10) &&
                     PcNavChromeGeometry.panelShape(PcNavChrome.TOP_PIVOT, PcLayoutPacks.METRO) == PcCornerRadii.RECTANGLE)
@@ -5879,11 +5917,11 @@ object SelfTest {
                     PcNavChromeGeometry.sectionTitleMarker(PcNavChrome.BOTTOM_TERMINAL) == PcSectionTitleMarker.TERMINAL_PROMPT &&
                     PcNavChromeGeometry.sectionTitleMarker(PcNavChrome.BOTTOM_EDITORIAL) == PcSectionTitleMarker.EDITORIAL_DIVIDER)
             // Chat bar shape: PIP_BOY 2, STARGATE 4, LIQUID pill, M3 cornerLarge 28, LCARS 20/10/20/10, BOTTOM_DOCK cornerLarge 22.
-            check("navchrome c348: chat bar shape — PIP_BOY 2, STARGATE 4, LIQUID pill, M3 cornerLarge 28, LCARS 20/10/20/10, BOTTOM_DOCK 22",
+            check("navchrome c348: chat bar shape — PIP_BOY 2, STARGATE 4, LIQUID pill, M3 cornerLarge 24, LCARS 20/10/20/10, BOTTOM_DOCK 22",
                 PcNavChromeGeometry.chatBarShape(PcNavChrome.PIP_BOY, PcLayoutPacks.PIP_BOY) == PcCornerRadii.uniform(2) &&
                     PcNavChromeGeometry.chatBarShape(PcNavChrome.STARGATE_COMMAND, PcLayoutPacks.STARGATE) == PcCornerRadii.uniform(4) &&
                     PcNavChromeGeometry.chatBarShape(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS) == PcCornerRadii.PILL &&
-                    PcNavChromeGeometry.chatBarShape(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE) == PcCornerRadii.uniform(28) &&
+                    PcNavChromeGeometry.chatBarShape(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE) == PcCornerRadii.uniform(24) &&
                     PcNavChromeGeometry.chatBarShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) == PcCornerRadii(20, 10, 20, 10) &&
                     PcNavChromeGeometry.chatBarShape(PcNavChrome.BOTTOM_DOCK, PcLayoutPacks.POLISHED) == PcCornerRadii.uniform(22))
             // Chat feed shape: LIQUID 24, M3 20, STARGATE 4, PIP_BOY 2, LCARS 16/8/8/8, BOTTOM_DOCK cornerMedium 16.
@@ -6160,14 +6198,14 @@ object SelfTest {
                         PcAppearancePicker.wireframeColors(PcNavChrome.LIQUID_GLASS, true, colors350),
                     ) == PcNavChromeGeometry.withAlpha(colors350.pri, 0.45f))
             // Live preview card — PIP_BOY × pipboy_green: bracketed uppercased title, CRT badge, overlay rules.
-            check("appearance c350: live card PIP_BOY — title \"[ PIP-BOY · PIP-BOY 3000 GREEN ]\", CRT ON badge (ok), border 1.5 pri@0.65, corner 3, overlay iff enabled",
+            check("appearance c350: live card PIP_BOY — title \"[ PIP-BOY · PIP-BOY PHOSPHOR ]\", CRT ON badge (ok), border 1.5 pri@0.65, corner 2, overlay iff enabled",
                 PcAppearancePicker.liveDesignPreviewCard(PcLayoutPacks.PIP_BOY, PcPalettes.byKey("pipboy_green"), colors350, true).let {
-                    it.title == "[ PIP-BOY · PIP-BOY 3000 GREEN ]" &&
+                    it.title == "[ PIP-BOY · PIP-BOY PHOSPHOR ]" &&
                         it.subtitle == PcLayoutPacks.PIP_BOY.subtitle &&
                         it.familyBadgeText == "Terminal & Neon" &&
                         it.statusBadgeText == "CRT ON" &&
                         it.border.widthPx == 1.5f && it.border.color == PcNavChromeGeometry.withAlpha(colors350.pri, 0.65f) &&
-                        it.background == colors350.surf && it.cornerRadiusDp == 3 &&
+                        it.background == colors350.surf && it.cornerRadiusDp == 2 &&
                         it.wireframeWidthPx == 72 && it.wireframeHeightPx == 48 &&
                         it.crtOverlayVisible && it.isPipBoy
                 } &&
@@ -6198,7 +6236,7 @@ object SelfTest {
                     "m3_expressive_dark", "lcars_tng",
                 ) &&
                     PcAppearancePicker.FEATURED_COMBOS.map { it.label } == listOf(
-                        "Cyberpunk Vaporwave",
+                        "Cyberpunk",
                         "Liquid Glass", "Pip-Boy 3000", "Mojave Amber", "Zune Metro",
                         "Winamp 2.x", "Windows 95", "Frutiger Aero", "PSP XMB", "Mac OS Aqua",
                         "Stargate Atlantis", "M3 Expressive", "LCARS TNG",
@@ -6265,16 +6303,16 @@ object SelfTest {
                     ).let {
                         it.paletteResolved && it.palette.key == "pipboy_green" &&
                             it.swatches == listOf(
-                                java.awt.Color(0x04, 0x0D, 0x06), java.awt.Color(0x20, 0xFF, 0x6B),
-                                java.awt.Color(0x38, 0xE8, 0x9A),
+                                java.awt.Color(0x02, 0x12, 0x07), java.awt.Color(0x2B, 0xFF, 0x6A),
+                                java.awt.Color(0x25, 0x6B, 0x41),
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
                         PcAppearancePicker.FEATURED_COMBOS[3], "pipboy", "pipboy_amber", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.swatches == listOf(
-                            java.awt.Color(0x10, 0x0A, 0x03), java.awt.Color(0xFF, 0xB6, 0x42),
-                            java.awt.Color(0xFF, 0x96, 0x42),
+                            java.awt.Color(0x14, 0x0B, 0x02), java.awt.Color(0xFF, 0xB5, 0x2E),
+                            java.awt.Color(0x75, 0x5A, 0x24),
                         )
                     } &&
                     PcAppearancePicker.featuredComboChip(
@@ -6440,13 +6478,13 @@ object SelfTest {
             fun circle(op: PcRadarScopeOp) = op as PcRadarScopeCircle
             fun line(op: PcRadarScopeOp) = op as PcRadarScopeLine
             // Scope frame shape: LIQUID/M3 take cornerMedium, everything else cornerSmall.
-            check("radar c351: scope frame shape — LIQUID 22, M3 20, PIP_BOY 2, STARGATE 4, TERMINAL 2, LCARS 12, METRO 0",
-                PcRadarScreen.scopeFrame(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS, colors351).cornerRadiusPx == 22 &&
-                    PcRadarScreen.scopeFrame(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE, colors351).cornerRadiusPx == 20 &&
+            check("radar c351: scope frame shape — LIQUID 18, M3 16, PIP_BOY 2, STARGATE 4, TERMINAL 4, LCARS 999, METRO 0",
+                PcRadarScreen.scopeFrame(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS, colors351).cornerRadiusPx == 18 &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE, colors351).cornerRadiusPx == 16 &&
                     PcRadarScreen.scopeFrame(PcNavChrome.PIP_BOY, PcLayoutPacks.PIP_BOY, colors351).cornerRadiusPx == 2 &&
                     PcRadarScreen.scopeFrame(PcNavChrome.STARGATE_COMMAND, PcLayoutPacks.STARGATE, colors351).cornerRadiusPx == 4 &&
-                    PcRadarScreen.scopeFrame(PcNavChrome.BOTTOM_TERMINAL, PcLayoutPacks.TERMINAL, colors351).cornerRadiusPx == 2 &&
-                    PcRadarScreen.scopeFrame(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS, colors351).cornerRadiusPx == 12 &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.BOTTOM_TERMINAL, PcLayoutPacks.TERMINAL, colors351).cornerRadiusPx == 4 &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS, colors351).cornerRadiusPx == 999 &&
                     PcRadarScreen.scopeFrame(PcNavChrome.TOP_PIVOT, PcLayoutPacks.METRO, colors351).cornerRadiusPx == 0)
             // Scope frame surface: PIP_BOY + TERMINAL take background; LIQUID surf@0.78; M3 + the rest surf (G348-2 collapse).
             check("radar c351: scope frame surface — PIP_BOY/TERMINAL bg, LIQUID surf@0.78, M3/LCARS surf",
@@ -6749,35 +6787,35 @@ object SelfTest {
                     PcMoreScreens.hubSpacingDp(PcLayoutPacks.M3_EXPRESSIVE) == 14 &&
                     PcMoreScreens.hubSpacingDp(PcLayoutPacks.POLISHED) == 14 &&
                     PcMoreScreens.HUB_PADDING_DP == 12 && PcMoreScreens.HUB_MIN_SPACING_DP == 10)
-            // Profile shape: PIP_BOY 3, STARGATE 4, LIQUID 26, M3 24, else cornerLarge (POLISHED 22, TERMINAL 4, LCARS 28, METRO 0).
-            check("more c352: profile shape — PIP_BOY 3, STARGATE 4, LIQUID 26, M3 24, POLISHED 22, TERMINAL 4, LCARS 28, METRO 0",
+            // Profile shape: PIP_BOY 3, STARGATE 4, LIQUID 26, M3 24, else cornerLarge (POLISHED 22, TERMINAL 8, LCARS 28, METRO 0).
+            check("more c352: profile shape — PIP_BOY 3, STARGATE 4, LIQUID 26, M3 24, POLISHED 22, TERMINAL 8, LCARS 28, METRO 0",
                 PcMoreScreens.profileShape(PcLayoutPacks.PIP_BOY).topStart == 3 &&
                     PcMoreScreens.profileShape(PcLayoutPacks.STARGATE).topStart == 4 &&
                     PcMoreScreens.profileShape(PcLayoutPacks.LIQUID_GLASS).topStart == 26 &&
                     PcMoreScreens.profileShape(PcLayoutPacks.M3_EXPRESSIVE).topStart == 24 &&
                     PcMoreScreens.profileShape(PcLayoutPacks.POLISHED).topStart == 22 &&
-                    PcMoreScreens.profileShape(PcLayoutPacks.TERMINAL).topStart == 4 &&
+                    PcMoreScreens.profileShape(PcLayoutPacks.TERMINAL).topStart == 8 &&
                     PcMoreScreens.profileShape(PcLayoutPacks.LCARS).topStart == 28 &&
                     PcMoreScreens.profileShape(PcLayoutPacks.METRO).topStart == 0)
-            // Tile shape: PIP_BOY 2, STARGATE 4, LIQUID 20, M3 18, else cornerMedium (POLISHED 16, TERMINAL 2, LCARS 20, METRO 0).
-            check("more c352: tile shape — PIP_BOY 2, STARGATE 4, LIQUID 20, M3 18, POLISHED 16, TERMINAL 2, LCARS 20, METRO 0",
+            // Tile shape: PIP_BOY 2, STARGATE 4, LIQUID 20, M3 18, else cornerMedium (POLISHED 16, TERMINAL 4, LCARS 22, METRO 0).
+            check("more c352: tile shape — PIP_BOY 2, STARGATE 4, LIQUID 20, M3 18, POLISHED 16, TERMINAL 4, LCARS 22, METRO 0",
                 PcMoreScreens.tileShape(PcLayoutPacks.PIP_BOY).topStart == 2 &&
                     PcMoreScreens.tileShape(PcLayoutPacks.STARGATE).topStart == 4 &&
                     PcMoreScreens.tileShape(PcLayoutPacks.LIQUID_GLASS).topStart == 20 &&
                     PcMoreScreens.tileShape(PcLayoutPacks.M3_EXPRESSIVE).topStart == 18 &&
                     PcMoreScreens.tileShape(PcLayoutPacks.POLISHED).topStart == 16 &&
-                    PcMoreScreens.tileShape(PcLayoutPacks.TERMINAL).topStart == 2 &&
-                    PcMoreScreens.tileShape(PcLayoutPacks.LCARS).topStart == 20 &&
+                    PcMoreScreens.tileShape(PcLayoutPacks.TERMINAL).topStart == 4 &&
+                    PcMoreScreens.tileShape(PcLayoutPacks.LCARS).topStart == 22 &&
                     PcMoreScreens.tileShape(PcLayoutPacks.METRO).topStart == 0)
-            // Section shape: PIP_BOY 3, STARGATE 4, LIQUID 22, M3 20, else cornerMedium (POLISHED 16, TERMINAL 2, LCARS 20, METRO 0).
-            check("more c352: section shape — PIP_BOY 3, STARGATE 4, LIQUID 22, M3 20, POLISHED 16, TERMINAL 2, LCARS 20, METRO 0",
+            // Section shape: PIP_BOY 3, STARGATE 4, LIQUID 22, M3 20, else cornerMedium (POLISHED 16, TERMINAL 4, LCARS 22, METRO 0).
+            check("more c352: section shape — PIP_BOY 3, STARGATE 4, LIQUID 22, M3 20, POLISHED 16, TERMINAL 4, LCARS 22, METRO 0",
                 PcMoreScreens.sectionShape(PcLayoutPacks.PIP_BOY).topStart == 3 &&
                     PcMoreScreens.sectionShape(PcLayoutPacks.STARGATE).topStart == 4 &&
                     PcMoreScreens.sectionShape(PcLayoutPacks.LIQUID_GLASS).topStart == 22 &&
                     PcMoreScreens.sectionShape(PcLayoutPacks.M3_EXPRESSIVE).topStart == 20 &&
                     PcMoreScreens.sectionShape(PcLayoutPacks.POLISHED).topStart == 16 &&
-                    PcMoreScreens.sectionShape(PcLayoutPacks.TERMINAL).topStart == 2 &&
-                    PcMoreScreens.sectionShape(PcLayoutPacks.LCARS).topStart == 20 &&
+                    PcMoreScreens.sectionShape(PcLayoutPacks.TERMINAL).topStart == 4 &&
+                    PcMoreScreens.sectionShape(PcLayoutPacks.LCARS).topStart == 22 &&
                     PcMoreScreens.sectionShape(PcLayoutPacks.METRO).topStart == 0)
             // Profile surface: PIP_BOY bg, STARGATE surf, LIQUID surf2@0.78, M3/LCARS surf2 (surfaceContainerHigh collapse).
             check("more c352: profile surface — PIP_BOY bg, STARGATE surf, LIQUID surf2@0.78, M3 surf2, LCARS surf2",
@@ -6930,6 +6968,173 @@ object SelfTest {
                     PcMoreScreens.moreSettingsCrt(true, true, PcLayoutPacks.PIP_BOY, colors352) ==
                         PcMoreScreens.moreSettingsCrt(true, true, PcLayoutPacks.PIP_BOY, colors352) &&
                     PcMovementPad.styleChangeResetsJoystick(PcMovementControlStyle.JOYSTICK, PcMovementControlStyle.DPAD))
+        }
+
+        fun runMoreHubSettingsAoChecks() {
+            // 1. Categorized More hub (G352-1): profile card, 4 quick tiles, 3 sections, accessible names & testTags,
+            //    secondary utilities in Viewer & System, and dev/preview panels hidden by default.
+            val navigated = mutableListOf<String>()
+            var updatesClicked = 0
+            var bugReportClicked = 0
+            var diagnosticsClicked = 0
+            var devToggleState = false
+            val hub = PcMoreHubPanel(
+                accountLabel = "Test Resident",
+                presenceStatus = PcPresenceStatus.ONLINE,
+                layoutPack = PcLayoutPacks.POLISHED,
+                themeColors = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED),
+                initialShowDeveloperPreviewPanels = false,
+                onNavigatePanel = { navigated.add(it) },
+                onCheckUpdates = { updatesClicked++ },
+                onSendBugReport = { bugReportClicked++ },
+                onOpenDiagnostics = { diagnosticsClicked++ },
+                onDeveloperPreviewChanged = { devToggleState = it },
+                initialUpdateStatusText = "Up to date",
+            )
+            fun collectButtons(root: java.awt.Container): List<javax.swing.AbstractButton> {
+                val out = mutableListOf<javax.swing.AbstractButton>()
+                for (child in root.components) {
+                    if (child is javax.swing.JScrollBar) continue
+                    if (child is javax.swing.AbstractButton) out.add(child)
+                    if (child is java.awt.Container) out.addAll(collectButtons(child))
+                }
+                return out
+            }
+            fun collectNames(root: java.awt.Container): Set<String> {
+                val out = mutableSetOf<String>()
+                root.name?.let(out::add)
+                for (child in root.components) {
+                    if (child is javax.swing.JScrollBar) continue
+                    child.name?.let(out::add)
+                    if (child is java.awt.Container) out.addAll(collectNames(child))
+                }
+                return out
+            }
+            val defaultButtons = collectButtons(hub)
+            val defaultNames = collectNames(hub)
+            check(
+                "more hub: renders profile card, quick tiles, 3 sections, and all controls are focusable with accessible names",
+                PcMoreScreens.PROFILE_TEST_TAG in defaultNames &&
+                    PcMoreScreens.QUICK_TILES_TEST_TAG in defaultNames &&
+                    "more_section_avatar_creation" in defaultNames &&
+                    "more_section_world_social" in defaultNames &&
+                    "more_section_viewer_system" in defaultNames &&
+                    defaultButtons.isNotEmpty() &&
+                    defaultButtons.all { it.isFocusable && !it.accessibleContext.accessibleName.isNullOrBlank() },
+            )
+            check(
+                "more hub: unwired O4 preview panels hidden by default and shown when dev preview toggled ON",
+                "more_item_outfits" !in defaultNames &&
+                    "more_item_offline_grid" !in defaultNames &&
+                    "more_item_grid_console" !in defaultNames &&
+                    run {
+                        hub.showDeveloperPreviewPanels = true
+                        val expandedNames = collectNames(hub)
+                        "more_item_outfits" in expandedNames &&
+                            "more_item_offline_grid" in expandedNames &&
+                            "more_item_grid_console" in expandedNames
+                    },
+            )
+            // Invoke utility buttons and a navigation tile.
+            val expandedButtons = collectButtons(hub)
+            expandedButtons.firstOrNull { it.name == PcMoreScreen.INVENTORY.testTag }?.doClick()
+            expandedButtons.firstOrNull { it.name == "more_action_check_updates" }?.doClick()
+            expandedButtons.firstOrNull { it.name == "more_action_send_bug_report" }?.doClick()
+            expandedButtons.firstOrNull { it.name == "more_action_diagnostics" }?.doClick()
+            check(
+                "more hub: tile and Viewer & System utility callbacks fire cleanly",
+                navigated.contains("inventory") &&
+                    updatesClicked == 1 &&
+                    bugReportClicked == 1 &&
+                    diagnosticsClicked == 1 &&
+                    !devToggleState,
+            )
+
+            // 3. Unified AO panel & coordinator: explicit engine selector enforces mutual exclusion.
+            var clientDisabledCount = 0
+            var firestormDisabledCount = 0
+            val coordinator = PcAoEngineCoordinator(
+                initialMode = PcAoEngineMode.CLIENT_SIDE,
+                disableClientAo = { clientDisabledCount++ },
+                disableFirestormAo = { firestormDisabledCount++ },
+            )
+            val unifiedAo = PcUnifiedAoPanel(
+                clientAoPanel = javax.swing.JPanel(),
+                firestormAoPanel = javax.swing.JPanel(),
+                coordinator = coordinator,
+            )
+            unifiedAo.selectEngine(PcAoEngineMode.FIRESTORM)
+            val afterFirestorm = unifiedAo.selectedEngine == PcAoEngineMode.FIRESTORM && clientDisabledCount == 1
+            unifiedAo.selectEngine(PcAoEngineMode.CLIENT_SIDE)
+            val afterClient = unifiedAo.selectedEngine == PcAoEngineMode.CLIENT_SIDE && firestormDisabledCount == 1
+            check(
+                "unified AO: switching engine parks the inactive engine (mutual exclusion)",
+                afterFirestorm && afterClient,
+            )
+
+            // 4. Docked window: 0-dp legacy strip with quick_prefs/ao_client, 640x520 settings float default,
+            //    ao_client alias -> animation_override, and dev/preview gating in panelLauncherEntries().
+            val dockedBuilders = buildMap<String, () -> javax.swing.JComponent> {
+                put("world_3d") { javax.swing.JPanel() }
+                put("chat") { javax.swing.JPanel() }
+                put("settings") { javax.swing.JPanel() }
+                put("offers") { javax.swing.JPanel() }
+                put("animation_override") { javax.swing.JPanel() }
+                put("quick_prefs") { javax.swing.JPanel() }
+                put("outfits") { javax.swing.JPanel() }
+                put("offline_grid") { javax.swing.JPanel() }
+                put("grid_console") { javax.swing.JPanel() }
+            }
+            val dialogSizes = mutableMapOf<String, Pair<Int, Int>>()
+            val fakeDialogFactory: (java.awt.Window?, String) -> app.linkpoint.pc.layout.swing.DialogHandle = { _, t ->
+                object : app.linkpoint.pc.layout.swing.DialogHandle {
+                    private var _title: String = t
+                    override val title: String get() = _title
+                    override var visible: Boolean = false
+                    override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {
+                        dialogSizes[_title] = width to height
+                    }
+                    override fun setTitle(title: String) { _title = title }
+                    override fun setOnUserClose(handler: () -> Unit) {}
+                    override fun dispose() { visible = false }
+                }
+            }
+            val docked = app.linkpoint.pc.layout.swing.PcDockedSessionWindow(
+                owner = null,
+                initialState = app.linkpoint.pc.layout.LpLayoutModel.defaultState(
+                    packKey = "polished",
+                    viewport = app.linkpoint.pc.layout.LpViewport(1280, 800),
+                ),
+                panelBuilders = dockedBuilders,
+                dialogFactory = fakeDialogFactory,
+            )
+            val geom = app.linkpoint.pc.layout.LpLayoutModel.geometryFor(docked.state.packKey)
+            val legacyStrip = docked.buildLegacyStrip()
+            val defaultLauncherIds = docked.panelLauncherEntries().toSet()
+            docked.showDeveloperPreviewPanels = true
+            val devLauncherIds = docked.panelLauncherEntries().toSet()
+            docked.showDeveloperPreviewPanels = false
+            docked.openFloating("settings")
+            val settingsSize = dialogSizes["SETTINGS"]
+            docked.openFloating("offers")
+            val offersSize = dialogSizes["OFFERS"]
+            docked.raisePanel("ao_client")
+            val aoRouted = docked.state.panels["animation_override"]?.open == true
+            docked.disposeFloatingDialogs()
+            check(
+                "docked window: legacy strip is empty (0 dp) with quick_prefs/ao_client, settings floats 720x540 while offers keeps 480x360, ao_client routes to animation_override, dev previews gated",
+                legacyStrip.tabCount == 0 &&
+                    "outfits" !in defaultLauncherIds &&
+                    "offline_grid" !in defaultLauncherIds &&
+                    "grid_console" !in defaultLauncherIds &&
+                    "outfits" in devLauncherIds &&
+                    "offline_grid" in devLauncherIds &&
+                    "grid_console" in devLauncherIds &&
+                    settingsSize == (app.linkpoint.pc.layout.swing.PcDockedSessionWindow.SETTINGS_FLOAT_DEFAULT_WIDTH_DP to
+                        app.linkpoint.pc.layout.swing.PcDockedSessionWindow.SETTINGS_FLOAT_DEFAULT_HEIGHT_DP) &&
+                    offersSize == (geom.floatingDefaultWidthDp to geom.floatingDefaultHeightDp) &&
+                    aoRouted,
+            )
         }
 
         fun runMirrorCycle353DesignPackShellsChecks() {
@@ -7673,46 +7878,46 @@ object SelfTest {
             // TERMINAL_NEON, aero_aurora CONSOLE_AMBER, xmb_wave
             // METAL_JEWEL, win95_classic + aqua_pinstripe DAYLIGHT).
             val colors355 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
-            check("palette c355: 56 palettes × 17 packs = 952 combos",
-                PcPalettes.ALL.size == 56 && PcLayoutPacks.ALL.size == 17 &&
-                    PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 952)
-            check("palette c355: the 4 land in Android list order (solarpunk, lcars_tng, stargate_atlantis, material_design_dark, liquid_glass, pipboy_green)",
+            check("palette c355: 64 palettes × 21 packs = 1344 combos",
+                PcPalettes.ALL.size == 64 && PcLayoutPacks.ALL.size == 21 &&
+                    PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 1344)
+            check("palette c355: the 4 land in canonical list order (pipboy_green, solarpunk, lcars_tng, stargate_atlantis, material_design_dark, liquid_glass)",
                 PcPalettes.ALL.map { it.key }.let {
-                    it.indexOf("solarpunk") == 23 && it.indexOf("lcars_tng") == 26 &&
-                        it.indexOf("stargate_atlantis") == 29 && it.indexOf("material_design_dark") == 32 &&
-                        it.indexOf("liquid_glass") == 33 && it.indexOf("pipboy_green") == 35
+                    it.indexOf("pipboy_green") == 1 && it.indexOf("solarpunk") == 34 &&
+                        it.indexOf("lcars_tng") == 37 && it.indexOf("stargate_atlantis") == 39 &&
+                        it.indexOf("material_design_dark") == 42 && it.indexOf("liquid_glass") == 43
                 })
-            check("palette c355: lcars_tng tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+            check("palette c355: lcars_tng tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("lcars_tng").let {
                     it.name == "LCARS — TNG" && !it.light && it.note == "lcars-tng, canonical TNG Okuda palette on pure black" &&
                         it.raw("bg") == 0xFF000000 && it.raw("surf") == 0xFF000000 && it.raw("ink") == 0xFFFFCC99 &&
                         it.raw("pri") == 0xFFFF9900 && it.raw("onpri") == 0xFF000000 && it.raw("priC") == 0xFFFFCC99 &&
-                        it.raw("sec") == 0xFFCC99CC && it.raw("sec2") == 0xFFCC6699 && it.raw("err") == 0xFFFF4040 &&
-                        it.raw("sky1") == 0xFF333366 && it.raw("gnd2") == 0xFF000000 && it.c.size == 23
+                        it.raw("sec") == 0xFFCC99CC && it.raw("sec2") == 0xFFCF6A9D && it.raw("err") == 0xFFFF4040 &&
+                        it.raw("sky1") == 0xFF333366 && it.raw("gnd2") == 0xFF000000 && it.c.size == 27
                 })
-            check("palette c355: stargate_atlantis tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+            check("palette c355: stargate_atlantis tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("stargate_atlantis").let {
                     it.name == "Stargate Atlantis" && !it.light && it.note == "stargate-atlantis, Atlantean blue glass and bronze" &&
                         it.raw("bg") == 0xFF0B1B2E && it.raw("surf") == 0xFF133355 && it.raw("ink") == 0xFFE8EFF7 &&
                         it.raw("pri") == 0xFFC7A56A && it.raw("onpri") == 0xFF0B1B2E && it.raw("priC") == 0xFF8A6E3D &&
                         it.raw("sec") == 0xFF6FCFE8 && it.raw("sec2") == 0xFFE8D7A3 && it.raw("err") == 0xFFD99A98 &&
-                        it.raw("sky1") == 0xFF1A4068 && it.raw("gnd2") == 0xFF0B1B2E && it.c.size == 23
+                        it.raw("sky1") == 0xFF1A4068 && it.raw("gnd2") == 0xFF0B1B2E && it.c.size == 27
                 })
-            check("palette c355: material_design_dark tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+            check("palette c355: material_design_dark tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("material_design_dark").let {
                     it.name == "Material Design 3 Dark" && !it.light && it.note == "material-design-dark, M3 baseline dark scheme, seed #6750A4" &&
                         it.raw("bg") == 0xFF141218 && it.raw("surf") == 0xFF141218 && it.raw("ink") == 0xFFE6E0E9 &&
                         it.raw("pri") == 0xFFD0BCFF && it.raw("onpri") == 0xFF381E72 && it.raw("priC") == 0xFF4F378B &&
                         it.raw("sec") == 0xFFCCC2DC && it.raw("sec2") == 0xFFEFB8C8 && it.raw("err") == 0xFFF2B8B5 &&
-                        it.raw("sky1") == 0xFF4F378B && it.raw("gnd2") == 0xFF141218 && it.c.size == 23
+                        it.raw("sky1") == 0xFF4F378B && it.raw("gnd2") == 0xFF141218 && it.c.size == 27
                 })
-            check("palette c355: liquid_glass tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+            check("palette c355: liquid_glass tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("liquid_glass").let {
                     it.name == "Liquid Glass" && it.light && it.note == "liquid-glass, Apple Liquid Glass light, HIG system colours" &&
                         it.raw("bg") == 0xFFFFFFFF && it.raw("surf") == 0xFFFFFFFF && it.raw("ink") == 0xFF000000 &&
                         it.raw("pri") == 0xFF0E64F3 && it.raw("onpri") == 0xFFFFFFFF && it.raw("priC") == 0xFFE4EEFE &&
-                        it.raw("sec") == 0xFF564ADE && it.raw("sec2") == 0xFF008198 && it.raw("err") == 0xFFD9142A &&
-                        it.raw("sky1") == 0xFFE4EEFE && it.raw("gnd2") == 0xFFE5E5EA && it.c.size == 23
+                        it.raw("sec") == 0xFF564ADE && it.raw("sec2") == 0xFF00798F && it.raw("err") == 0xFFD9142A &&
+                        it.raw("sky1") == 0xFFE4EEFE && it.raw("gnd2") == 0xFFE5E5EA && it.c.size == 27
                 })
             check("palette c355: families partition 18/10/19/17 across all 64 canonical palettes",
                 PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 18 &&
@@ -8505,6 +8710,7 @@ object SelfTest {
         runMirrorCycle350AppearancePickerChecks()
         runMirrorCycle351RadarScreenChecks()
         runMirrorCycle352MoreScreensChecks()
+        runMoreHubSettingsAoChecks()
         runMirrorCycle353DesignPackShellsChecks()
         runMirrorCycle354NotecardLocomotionChecks()
         runMirrorCycle355PaletteParityChecks()
@@ -8546,14 +8752,18 @@ object SelfTest {
         runUnifiedInputAndPickingChecks()
         runSwingDocumentListenerChecks()
         runPersistenceChecks()
+        runRecoverySurfaceChecks()
         runPrimMeshCacheChecks()
         runRenderLoopModernizationChecks()
         runTeleportNavigationChecks()
         runSettingsTabScrollChecks()
+        runAlertEngineChecks()
         runAppConfigAsyncCacheChecks()
         runAvatarPanelsAndCameraConstraintsChecks()
         runExternalUrlAllowlistChecks()
+        runWorldAdminSuitesChecks()
         runParcelMusicAndMixerChecks()
+        runLoginLayoutFormStateModalChecks()
 
         println("================================")
         return if (failures == 0) {
@@ -11964,8 +12174,28 @@ object SelfTest {
         val bridge = GameControlBridge(session, scope, pollerFactory = { fake })
         check("gamepad: the bridge starts with the gate closed and the poll loop stopped",
             !bridge.isGateOpen && !bridge.isPolling)
-        check("gamepad: the XInput poller is unavailable here (no JNI DLL on this VM)",
-            !XInputGamepadPoller().available)
+        val isWindows = System.getProperty("os.name", "").lowercase().contains("windows")
+        val xinputPoller = XInputGamepadPoller()
+        check(
+            if (isWindows) {
+                "gamepad: the XInput poller is available on Windows builds (linkpoint-xinput.dll loaded)"
+            } else {
+                "gamepad: the XInput poller is unavailable on non-Windows hosts"
+            },
+            xinputPoller.available == isWindows,
+        )
+        val unavailablePoller = object : GamepadPoller {
+            override val name = "Unavailable"
+            override val available = false
+            override fun poll(): XInputFrame? = null
+            override fun rumble(leftMotor: Int, rightMotor: Int) {}
+            override fun close() {}
+        }
+        val unavailableBridge = GameControlBridge(session, scope, pollerFactory = { unavailablePoller })
+        unavailableBridge.startPolling()
+        check("gamepad: bridge stays idle and starts no SwingTimer when poller.available is false",
+            !unavailableBridge.isPollerAvailable && !unavailableBridge.isPolling)
+        unavailableBridge.stop()
         bridge.applySettings(GameControlSettings.DEFAULT)
         check("gamepad: applySettings pushes the dead zones + send flag into the engine",
             session.gameControl.axisOptions.all { it.deadZone == GameControl.DEFAULT_DEAD_ZONE } &&
@@ -12150,6 +12380,29 @@ object SelfTest {
         bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 100, 0))
         check("gamepad c126: a trigger below the 0.5 threshold fires no one-shot action",
             fired.size == firedBefore)
+
+        // Unchanged packets (same cached XInputFrame / packetNumber returned by poller):
+        // held-trigger zoom keeps firing continuously, while one-shot actions stay edge-triggered.
+        bridge.mappingConfig = PcGamepadMappingConfig.DEFAULT
+        val unchangedZoomDeltas = ArrayList<Float>()
+        bridge.onZoomDelta = { unchangedZoomDeltas += it }
+        val heldZoomFrame = XInputFrame(0, 0, 0, 0, 0, 255, 0, packetNumber = 0L)
+        bridge.feedFrame(heldZoomFrame)
+        bridge.feedFrame(heldZoomFrame)
+        check("gamepad c126: held-trigger zoom continues across unchanged packets (including packetNumber 0)",
+            unchangedZoomDeltas == listOf(1f, 1f))
+        bridge.mappingConfig = PcGamepadMappingConfig.DEFAULT
+            .withGamepadButtonMapped(PcGamepadButtonId.Trigger(PcTriggerSide.RIGHT), PcWorldAction.TOGGLE_FLY)
+        val unchangedOneShot = ArrayList<PcWorldAction>()
+        bridge.onTriggerAction = { unchangedOneShot += it }
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 0, 0, packetNumber = 1L))
+        val heldOneShotFrame = XInputFrame(0, 0, 0, 0, 0, 255, 0, packetNumber = 2L)
+        bridge.feedFrame(heldOneShotFrame)
+        bridge.feedFrame(heldOneShotFrame)
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 0, 0, packetNumber = 3L))
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 255, 0, packetNumber = 4L))
+        check("gamepad c126: one-shot trigger action does not re-fire across unchanged packets",
+            unchangedOneShot == listOf(PcWorldAction.TOGGLE_FLY, PcWorldAction.TOGGLE_FLY))
 
         // The onFrame poll hook fires once per fed frame (§1).
         var framesSeen = 0
@@ -12708,10 +12961,14 @@ object SelfTest {
             // Live switch Simplified -> Extended
             w.setViewerMode(ViewerMode.Extended)
             val extendedEntries = w.panelLauncherEntries()
+            w.showDeveloperPreviewPanels = true
+            val extendedDevEntries = w.panelLauncherEntries()
+            w.showDeveloperPreviewPanels = false
             val extendedMenuItems = w.buildPanelsLauncherMenu().components.filterIsInstance<javax.swing.JMenuItem>()
             check("viewer-mode: live switch to Extended reveals power-user panels, removes footer, and keeps world_3d intact",
-                listOf("poser", "material_editor", "automation", "asset_upload", "offline_grid", "grid_console")
+                listOf("poser", "material_editor", "automation", "asset_upload")
                     .all { it in extendedEntries } &&
+                    listOf("offline_grid", "grid_console").all { it in extendedDevEntries } &&
                     extendedMenuItems.none { it.text.contains("Switch to Extended") } &&
                     w.panelComponent("world_3d") === world3dComp &&
                     world3dComp.parent === w.dockedRoot)
@@ -14139,45 +14396,45 @@ object SelfTest {
                     "aero_aurora" in it && "xmb_wave" in it &&
                     "win95_classic" in it && "aqua_pinstripe" in it
             })
-        check("theme c370: winamp_classic tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+        check("theme c370: winamp_classic tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("winamp_classic").let {
                 it.name == "Winamp Classic LED" && !it.light && it.note == "winamp-classic, brushed gunmetal bevels with iconic neon green LED readout and EQ peaks" &&
                     it.raw("bg") == 0xFF0B0E12 && it.raw("surf") == 0xFF1A1F29 && it.raw("ink") == 0xFFE8FFF0 &&
                     it.raw("pri") == 0xFF42FF68 && it.raw("onpri") == 0xFF07140A && it.raw("priC") == 0xFF1A572A &&
                     it.raw("sec") == 0xFF6EC6FF && it.raw("sec2") == 0xFFFFC857 && it.raw("err") == 0xFFFF6B72 &&
-                    it.raw("sky1") == 0xFF1E2B3D && it.raw("gnd2") == 0xFF0B0E12 && it.c.size == 23
+                    it.raw("sky1") == 0xFF1E2B3D && it.raw("gnd2") == 0xFF0B0E12 && it.c.size == 27
             })
-        check("theme c370: aero_aurora tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+        check("theme c370: aero_aurora tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("aero_aurora").let {
                 it.name == "Aero Aurora Glass" && !it.light && it.note == "aero-aurora, luminous Vista/7 aurora cyan and spring-leaf highlights over midnight glass" &&
                     it.raw("bg") == 0xFF071522 && it.raw("surf") == 0xFF0F2438 && it.raw("ink") == 0xFFEAF8FF &&
                     it.raw("pri") == 0xFF56DCFF && it.raw("onpri") == 0xFF041420 && it.raw("priC") == 0xFF135578 &&
                     it.raw("sec") == 0xFF6CEB9B && it.raw("sec2") == 0xFFFFD166 && it.raw("err") == 0xFFFF7582 &&
-                    it.raw("sky1") == 0xFF134E6F && it.raw("gnd2") == 0xFF071522 && it.c.size == 23
+                    it.raw("sky1") == 0xFF134E6F && it.raw("gnd2") == 0xFF071522 && it.c.size == 27
             })
-        check("theme c370: xmb_wave tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+        check("theme c370: xmb_wave tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("xmb_wave").let {
                 it.name == "XMB Midnight Wave" && !it.light && it.note == "xmb-wave, serene PlayStation obsidian-indigo silk waves with ice-cyan and violet luminance" &&
                     it.raw("bg") == 0xFF0B1121 && it.raw("surf") == 0xFF131D36 && it.raw("ink") == 0xFFF0F5FF &&
                     it.raw("pri") == 0xFF7FD4FF && it.raw("onpri") == 0xFF081426 && it.raw("priC") == 0xFF1D4D7A &&
                     it.raw("sec") == 0xFFC0B0FF && it.raw("sec2") == 0xFF6CE6B8 && it.raw("err") == 0xFFFF7A8C &&
-                    it.raw("sky1") == 0xFF1F386E && it.raw("gnd2") == 0xFF0B1121 && it.c.size == 23
+                    it.raw("sky1") == 0xFF1F386E && it.raw("gnd2") == 0xFF0B1121 && it.c.size == 27
             })
-        check("theme c370: win95_classic tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+        check("theme c370: win95_classic tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("win95_classic").let {
                 it.name == "Windows 95 Classic" && it.light && it.note == "win95-classic, authentic 3D beveled desktop silver, royal navy titlebar, and classic teal" &&
                     it.raw("bg") == 0xFFDCE0E4 && it.raw("surf") == 0xFFEAECEF && it.raw("ink") == 0xFF0B0E12 &&
                     it.raw("pri") == 0xFF0B2C8A && it.raw("onpri") == 0xFFFFFFFF && it.raw("priC") == 0xFFC8D6F5 &&
                     it.raw("sec") == 0xFF005C61 && it.raw("sec2") == 0xFF7A4400 && it.raw("err") == 0xFFAD1622 &&
-                    it.raw("sky1") == 0xFF287D7D && it.raw("gnd2") == 0xFFB8BFC7 && it.c.size == 23
+                    it.raw("sky1") == 0xFF287D7D && it.raw("gnd2") == 0xFFB8BFC7 && it.c.size == 27
             })
-        check("theme c370: aqua_pinstripe tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+        check("theme c370: aqua_pinstripe tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("aqua_pinstripe").let {
                 it.name == "Mac OS Aqua Pinstripe" && it.light && it.note == "aqua-pinstripe, OS X brushed porcelain pinstripe chrome with sapphire liquid-gel buttons" &&
                     it.raw("bg") == 0xFFEDF1F7 && it.raw("surf") == 0xFFF8FAFD && it.raw("ink") == 0xFF141B26 &&
                     it.raw("pri") == 0xFF095CC2 && it.raw("onpri") == 0xFFFFFFFF && it.raw("priC") == 0xFFD1E5FF &&
                     it.raw("sec") == 0xFF3E5673 && it.raw("sec2") == 0xFF13706B && it.raw("err") == 0xFFB81D2B &&
-                    it.raw("sky1") == 0xFFC4DCF7 && it.raw("gnd2") == 0xFFCED7E3 && it.c.size == 23
+                    it.raw("sky1") == 0xFFC4DCF7 && it.raw("gnd2") == 0xFFCED7E3 && it.c.size == 27
             })
         check("theme c370: families partition 18/10/19/17 with the 5 classic-app + canonical keys in their Android families",
             PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 18 &&
@@ -14204,20 +14461,20 @@ object SelfTest {
                 PcLayoutPacks.WINAMP.cornerSmall == 0 && PcLayoutPacks.WINAMP.cornerMedium == 1 &&
                 PcLayoutPacks.WINAMP.cornerLarge == 2 && PcLayoutPacks.WINAMP.borderWidth == 1.5f &&
                 PcLayoutPacks.WINAMP.uppercaseHeaders && PcLayoutPacks.WINAMP.displayFontFamily == java.awt.Font.MONOSPACED &&
-                PcLayoutPacks.WINAMP.spacingUnit == 8 && PcLayoutPacks.WINAMP.headerLetterSpacing == 1.1f &&
+                PcLayoutPacks.WINAMP.spacingUnit == 8 && PcLayoutPacks.WINAMP.headerLetterSpacing == 0.9f &&
                 PcLayoutPacks.WIN95.cornerSmall == 0 && PcLayoutPacks.WIN95.cornerMedium == 0 &&
                 PcLayoutPacks.WIN95.cornerLarge == 0 && PcLayoutPacks.WIN95.borderWidth == 1.5f &&
-                !PcLayoutPacks.WIN95.uppercaseHeaders && PcLayoutPacks.WIN95.spacingUnit == 8 &&
+                !PcLayoutPacks.WIN95.uppercaseHeaders && PcLayoutPacks.WIN95.spacingUnit == 12 &&
                 PcLayoutPacks.WIN95.headerLetterSpacing == 0.0f &&
-                PcLayoutPacks.FRUTIGER_AERO.cornerSmall == 10 && PcLayoutPacks.FRUTIGER_AERO.cornerMedium == 14 &&
+                PcLayoutPacks.FRUTIGER_AERO.cornerSmall == 12 && PcLayoutPacks.FRUTIGER_AERO.cornerMedium == 16 &&
                 PcLayoutPacks.FRUTIGER_AERO.cornerLarge == 18 && PcLayoutPacks.FRUTIGER_AERO.borderWidth == 1f &&
-                PcLayoutPacks.FRUTIGER_AERO.spacingUnit == 10 && PcLayoutPacks.FRUTIGER_AERO.headerLetterSpacing == 0.2f &&
+                PcLayoutPacks.FRUTIGER_AERO.spacingUnit == 14 && PcLayoutPacks.FRUTIGER_AERO.headerLetterSpacing == 0.2f &&
                 PcLayoutPacks.PSP_XMB.cornerSmall == 8 && PcLayoutPacks.PSP_XMB.cornerMedium == 12 &&
-                PcLayoutPacks.PSP_XMB.cornerLarge == 16 && PcLayoutPacks.PSP_XMB.borderWidth == 0.75f &&
-                PcLayoutPacks.PSP_XMB.spacingUnit == 10 && PcLayoutPacks.PSP_XMB.headerLetterSpacing == 0.45f &&
+                PcLayoutPacks.PSP_XMB.cornerLarge == 16 && PcLayoutPacks.PSP_XMB.borderWidth == 0f &&
+                PcLayoutPacks.PSP_XMB.spacingUnit == 12 && PcLayoutPacks.PSP_XMB.headerLetterSpacing == 0.4f &&
                 PcLayoutPacks.MAC_AQUA.cornerSmall == 8 && PcLayoutPacks.MAC_AQUA.cornerMedium == 12 &&
                 PcLayoutPacks.MAC_AQUA.cornerLarge == 16 && PcLayoutPacks.MAC_AQUA.borderWidth == 1f &&
-                PcLayoutPacks.MAC_AQUA.spacingUnit == 10 && PcLayoutPacks.MAC_AQUA.headerLetterSpacing == 0.15f)
+                PcLayoutPacks.MAC_AQUA.spacingUnit == 12 && PcLayoutPacks.MAC_AQUA.headerLetterSpacing == 0.1f)
         check("theme c370: LIQUID_GLASS subtitle is the frosted-glass wording",
             PcLayoutPacks.LIQUID_GLASS.subtitle == "Frosted refractive AGSL glass capsules, specular rims & HUD lenses")
         // supportsGlassEffects truth table (Android NavChrome.supportsGlassEffects, 853f4c00 + ORBITAL_HUD).
@@ -15842,8 +16099,123 @@ object SelfTest {
         val (hx2, hy2) = Hud.hudTouch(AttachmentPoint.HudTopRight, 1080, 0, 0)
         check("hud: touch — point 32, tap (0,0) -> hx=0.0, hy=1.0 (WIDTH normalizes both axes)",
             closeToF(hx2, 0f, 1e-4f) && closeToF(hy2, 1f, 1e-4f))
-        check("hud: picker is stubbed — pick() returns null, so no touch can be fabricated",
-            HudPicker.pick(listOf(rootPrim), bounds, fit, 1080, 1920, 540, 960) == null)
+        // ---- §6b: CPU ray picking, TE UV->ST, occlusion, and multi-HUD reconciliation ----
+        val centerPick = HudPicker.pick(listOf(rootPrim), bounds, fit, 1080, 1920, 540, 960)
+        check("hud: CPU ray picker hits parametric HUD prim at viewport centre with real face, UV, ST, normal, and binormal",
+            centerPick != null &&
+                centerPick.localId == 10L &&
+                centerPick.faceIndex >= 0 &&
+                centerPick.u in 0f..1f && centerPick.v in 0f..1f &&
+                closeToF(centerPick.normal.length(), 1f, 0.01f) &&
+                closeToF(centerPick.binormal.length(), 1f, 0.01f))
+        check("hud: CPU ray picker returns null on empty viewport space miss",
+            HudPicker.pick(listOf(rootPrim), bounds, fit, 1080, 1920, 10, 10) == null)
+        check("hud: CPU ray picker returns null when mesh/sculpt faces are still downloading (facesFor == null)",
+            HudPicker.pick(listOf(rootPrim), bounds, fit, 1080, 1920, 540, 960, facesFor = { null }) == null)
+
+        // Custom mesh face + TextureEntry TE transform (90-deg rotation, repeat (2, 3), offset (0.25, -0.1)).
+        val teFaceApp = app.linkpoint.core.scene.FaceAppearance(
+            textureId = Uuid.ZERO,
+            color = floatArrayOf(1f, 1f, 1f, 1f),
+            repeatU = 2f,
+            repeatV = 3f,
+            glow = 0f,
+            offsetU = 0.25f,
+            offsetV = -0.1f,
+            rotation = (kotlin.math.PI / 2.0).toFloat(),
+        )
+        val meshPrim = SimObject(
+            localId = 55L,
+            parentId = 0L,
+            scale = Vec3(0.5f, 0.5f, 1.0f),
+            textures = app.linkpoint.core.scene.TextureEntry(teFaceApp, mapOf(2 to teFaceApp)),
+        )
+        val quadFace = app.linkpoint.core.scene.MeshFace(
+            faceIndex = 2,
+            positions = floatArrayOf(
+                -0.5f, -0.5f, -0.5f,
+                -0.5f, 0.5f, -0.5f,
+                -0.5f, 0.5f, 0.5f,
+                -0.5f, -0.5f, 0.5f,
+            ),
+            normals = floatArrayOf(
+                -1f, 0f, 0f,
+                -1f, 0f, 0f,
+                -1f, 0f, 0f,
+                -1f, 0f, 0f,
+            ),
+            uvs = floatArrayOf(
+                0f, 0f,
+                1f, 0f,
+                1f, 1f,
+                0f, 1f,
+            ),
+            indices = intArrayOf(0, 1, 2, 0, 2, 3),
+        )
+        val meshBounds = Hud.linksetBounds(listOf(meshPrim))!!
+        val meshFit = Hud.fit(meshBounds, HudLayoutTransform())
+        val meshHit = HudPicker.pick(listOf(meshPrim), meshBounds, meshFit, 1000, 1000, 500, 500, facesFor = { listOf(quadFace) })
+        val (expectedS, expectedT) = HudPicker.teTransform(0.5f, 0.5f, teFaceApp)
+        check("hud: TE UV-to-ST conversion applies rotation, repeats, and offsets on mesh face hits",
+            meshHit != null &&
+                meshHit.localId == 55L &&
+                meshHit.faceIndex == 2 &&
+                closeToF(meshHit.u, 0.5f, 0.01f) &&
+                closeToF(meshHit.v, 0.5f, 0.01f) &&
+                closeToF(meshHit.s, expectedS, 0.01f) &&
+                closeToF(meshHit.t, expectedT, 0.01f) &&
+                vecClose(meshHit.normal, Vec3(-1f, 0f, 0f), 0.01f))
+        val (rotS, rotT) = HudPicker.teTransform(0.75f, 0.5f, teFaceApp)
+        check("hud: teTransform rotates (0.75, 0.5) by +90 deg around (0.5, 0.5) then scales/offsets",
+            closeToF(rotS, 0.75f, 1e-4f) && closeToF(rotT, 1.15f, 1e-4f))
+
+        // Front-to-back multi-HUD occlusion: two overlapping HUDs at HudCenter; front HUD wins.
+        val backHud = SimObject(localId = 101L, parentId = 0L, scale = Vec3(0.5f, 0.5f, 1.0f))
+        val frontHud = SimObject(localId = 202L, parentId = 0L, scale = Vec3(0.5f, 0.5f, 1.0f))
+        val backBounds = Hud.linksetBounds(listOf(backHud))!!
+        val frontBounds = Hud.linksetBounds(listOf(frontHud))!!
+        val backLayer = HudPicker.HudPickLayer(101L, AttachmentPoint.HudCenter, listOf(backHud), backBounds, Hud.fit(backBounds, HudLayoutTransform(), AttachmentPoint.HudCenter, 1f))
+        val frontLayer = HudPicker.HudPickLayer(202L, AttachmentPoint.HudCenter, listOf(frontHud), frontBounds, Hud.fit(frontBounds, HudLayoutTransform(), AttachmentPoint.HudCenter, 1f))
+        val multiHit = HudPicker.pickMulti(listOf(backLayer, frontLayer), 1000, 1000, 500, 500)
+        val reversedHit = HudPicker.pickMulti(listOf(frontLayer, backLayer), 1000, 1000, 500, 500)
+        check("hud: pickMulti hits front-most overlapping HUD and ignores HUDs behind it",
+            multiHit != null && multiHit.rootLocalId == 202L && multiHit.pick.localId == 202L &&
+                reversedHit != null && reversedHit.rootLocalId == 101L && reversedHit.pick.localId == 101L)
+
+        // Multi-HUD reconciliation: auto-show 1/2/3 HUDs, preserve manual hides, prune detached, independent transforms.
+        val multiState = HudDisplayState()
+        val loginCandidates = Hud.selectableHuds(
+            listOf(
+                Hud.HudCandidate(10L, "Body HUD"),
+                Hud.HudCandidate(20L, "#Internal"),
+                Hud.HudCandidate(30L, "AO HUD"),
+                Hud.HudCandidate(40L, "Texture HUD"),
+            ),
+        )
+        multiState.reconcileWornHuds(loginCandidates.map { it.rootLocalId })
+        check("hud: multi-HUD reconcile auto-shows all non-'#' HUDs at login in deterministic order",
+            multiState.visibleHudIds == listOf(10L, 30L, 40L) && multiState.activeEditHudId == 40L)
+        multiState.setScale(1.4f, 10L)
+        multiState.setOffset(0.25f, -0.15f, 10L)
+        multiState.setScale(0.75f, 30L)
+        multiState.setVisible(30L, false)
+        // Reconciling the same worn set must keep HUD 30 manually hidden.
+        multiState.reconcileWornHuds(listOf(10L, 30L, 40L))
+        check("hud: manual hide survives reconcile and per-HUD transforms remain independent",
+            multiState.visibleHudIds == listOf(10L, 40L) &&
+                multiState.isManuallyHidden(30L) &&
+                closeToF(multiState.transformFor(10L).scale, 1.4f) &&
+                closeToF(multiState.transformFor(10L).offsetX, 0.25f) &&
+                closeToF(multiState.transformFor(30L).scale, 0.75f) &&
+                closeToF(multiState.transformFor(40L).scale, 1.0f))
+        // Detaching HUD 40 removes only 40 and keeps 10 visible.
+        multiState.reconcileWornHuds(listOf(10L, 30L))
+        multiState.resetTransform(10L)
+        check("hud: detaching one HUD removes only that HUD and resetTransform resets only the target HUD",
+            multiState.visibleHudIds == listOf(10L) &&
+                closeToF(multiState.transformFor(10L).scale, 1.0f) &&
+                closeToF(multiState.transformFor(10L).offsetX, 0f) &&
+                closeToF(multiState.transformFor(30L).scale, 0.75f))
 
         // ---- §7: toggle ----
         check("hud: 'Show HUD Attachments' defaults ON in a fresh AppConfig",
@@ -16529,9 +16901,9 @@ object SelfTest {
                     "sec", "onsec", "sec2", "bdg", "onbdg", "info", "outv", "ok", "err",
                     "warn", "sky1", "sky2", "gnd", "gnd2").all { it in pal.c }
             })
-        check("theme: ink palette tokens match Android values",
+        check("theme: ink palette tokens match canonical values",
             PcPalettes.byKey("ink").raw("bg") == 0xFF0A1112 && PcPalettes.byKey("ink").raw("pri") == 0xFF6CFF9A &&
-                PcPalettes.byKey("ink").raw("err") == 0xFFCF6679)
+                PcPalettes.byKey("ink").raw("err") == 0xFFD37283)
         check("theme: lcars + paper palette tokens match canonical Android values",
             PcPalettes.byKey("lcars").raw("pri") == 0xFFFF7722 && PcPalettes.byKey("lcars").raw("bg") == 0xFF000000 &&
                 PcPalettes.byKey("paper").light && PcPalettes.byKey("paper").raw("bg") == 0xFFF0F0EB)
@@ -16552,7 +16924,7 @@ object SelfTest {
             PcPalettes.byKey("metro").name == "Windows Phone Metro" &&
                 PcPalettes.byKey("metro_cyan").name == "Metro Cyan")
         check("theme: cycle-337 palette tokens match Android values (pipboy_green / lcars_picard)",
-            PcPalettes.byKey("pipboy_green").raw("pri") == 0xFF20FF6B && PcPalettes.byKey("pipboy_green").raw("bg") == 0xFF040D06 &&
+            PcPalettes.byKey("pipboy_green").raw("pri") == 0xFF2BFF6A && PcPalettes.byKey("pipboy_green").raw("bg") == 0xFF021207 &&
                 PcPalettes.byKey("lcars_picard").raw("bg") == 0xFF000000 && PcPalettes.byKey("lcars_picard").raw("pri") == 0xFFFF9C59 &&
                 PcPalettes.byKey("liquid_sky").light && PcPalettes.byKey("pipboy_manual").light &&
                 !PcPalettes.byKey("synthwave").light && PcPalettes.byKey("cyber_ice").raw("pri") == 0xFF5CEEFF)
@@ -16589,33 +16961,33 @@ object SelfTest {
                 PcLayoutPacks.BRUTALIST.navChrome == PcNavChrome.BRUTALIST &&
                 PcLayoutPacks.SKEUOMORPH.navChrome == PcNavChrome.SKEUOMORPH &&
                 PcLayoutPacks.CYBERPUNK.navChrome == PcNavChrome.CYBERPUNK &&
-                PcLayoutPacks.PIP_BOY.cornerSmall == 2 && PcLayoutPacks.PIP_BOY.cornerLarge == 4 &&
+                PcLayoutPacks.PIP_BOY.cornerSmall == 2 && PcLayoutPacks.PIP_BOY.cornerLarge == 2 &&
                 PcLayoutPacks.PIP_BOY.borderWidth == 1.5f && PcLayoutPacks.PIP_BOY.uppercaseHeaders &&
                 PcLayoutPacks.PIP_BOY.displayFontFamily == java.awt.Font.MONOSPACED &&
                 PcLayoutPacks.STARGATE.cornerSmall == 4 && PcLayoutPacks.STARGATE.cornerLarge == 10 &&
-                PcLayoutPacks.STARGATE.borderWidth == 1.25f && PcLayoutPacks.STARGATE.uppercaseHeaders &&
-                PcLayoutPacks.LIQUID_GLASS.cornerSmall == 16 && PcLayoutPacks.LIQUID_GLASS.cornerLarge == 28 &&
+                PcLayoutPacks.STARGATE.borderWidth == 1f && PcLayoutPacks.STARGATE.uppercaseHeaders &&
+                PcLayoutPacks.LIQUID_GLASS.cornerSmall == 14 && PcLayoutPacks.LIQUID_GLASS.cornerLarge == 22 &&
                 PcLayoutPacks.LIQUID_GLASS.borderWidth == 1f && !PcLayoutPacks.LIQUID_GLASS.uppercaseHeaders &&
-                PcLayoutPacks.M3_EXPRESSIVE.cornerSmall == 12 && PcLayoutPacks.M3_EXPRESSIVE.cornerLarge == 28 &&
+                PcLayoutPacks.M3_EXPRESSIVE.cornerSmall == 12 && PcLayoutPacks.M3_EXPRESSIVE.cornerLarge == 24 &&
                 PcLayoutPacks.M3_EXPRESSIVE.borderWidth == 1f && !PcLayoutPacks.M3_EXPRESSIVE.uppercaseHeaders &&
                 PcLayoutPacks.M3_EXPRESSIVE.headerLetterSpacing == 0.1f &&
                 PcLayoutPacks.WINAMP.cornerSmall == 0 && PcLayoutPacks.WINAMP.cornerMedium == 1 &&
                 PcLayoutPacks.WINAMP.cornerLarge == 2 && PcLayoutPacks.WINAMP.borderWidth == 1.5f &&
                 PcLayoutPacks.WINAMP.uppercaseHeaders && PcLayoutPacks.WINAMP.displayFontFamily == java.awt.Font.MONOSPACED &&
-                PcLayoutPacks.WINAMP.spacingUnit == 8 && PcLayoutPacks.WINAMP.headerLetterSpacing == 1.1f &&
+                PcLayoutPacks.WINAMP.spacingUnit == 8 && PcLayoutPacks.WINAMP.headerLetterSpacing == 0.9f &&
                 PcLayoutPacks.WIN95.cornerSmall == 0 && PcLayoutPacks.WIN95.cornerMedium == 0 &&
                 PcLayoutPacks.WIN95.cornerLarge == 0 && PcLayoutPacks.WIN95.borderWidth == 1.5f &&
-                !PcLayoutPacks.WIN95.uppercaseHeaders && PcLayoutPacks.WIN95.spacingUnit == 8 &&
+                !PcLayoutPacks.WIN95.uppercaseHeaders && PcLayoutPacks.WIN95.spacingUnit == 12 &&
                 PcLayoutPacks.WIN95.headerLetterSpacing == 0.0f &&
-                PcLayoutPacks.FRUTIGER_AERO.cornerSmall == 10 && PcLayoutPacks.FRUTIGER_AERO.cornerMedium == 14 &&
+                PcLayoutPacks.FRUTIGER_AERO.cornerSmall == 12 && PcLayoutPacks.FRUTIGER_AERO.cornerMedium == 16 &&
                 PcLayoutPacks.FRUTIGER_AERO.cornerLarge == 18 && PcLayoutPacks.FRUTIGER_AERO.borderWidth == 1f &&
-                PcLayoutPacks.FRUTIGER_AERO.spacingUnit == 10 && PcLayoutPacks.FRUTIGER_AERO.headerLetterSpacing == 0.2f &&
+                PcLayoutPacks.FRUTIGER_AERO.spacingUnit == 14 && PcLayoutPacks.FRUTIGER_AERO.headerLetterSpacing == 0.2f &&
                 PcLayoutPacks.PSP_XMB.cornerSmall == 8 && PcLayoutPacks.PSP_XMB.cornerMedium == 12 &&
-                PcLayoutPacks.PSP_XMB.cornerLarge == 16 && PcLayoutPacks.PSP_XMB.borderWidth == 0.75f &&
-                PcLayoutPacks.PSP_XMB.spacingUnit == 10 && PcLayoutPacks.PSP_XMB.headerLetterSpacing == 0.45f &&
+                PcLayoutPacks.PSP_XMB.cornerLarge == 16 && PcLayoutPacks.PSP_XMB.borderWidth == 0f &&
+                PcLayoutPacks.PSP_XMB.spacingUnit == 12 && PcLayoutPacks.PSP_XMB.headerLetterSpacing == 0.4f &&
                 PcLayoutPacks.MAC_AQUA.cornerSmall == 8 && PcLayoutPacks.MAC_AQUA.cornerMedium == 12 &&
                 PcLayoutPacks.MAC_AQUA.cornerLarge == 16 && PcLayoutPacks.MAC_AQUA.borderWidth == 1f &&
-                PcLayoutPacks.MAC_AQUA.spacingUnit == 10 && PcLayoutPacks.MAC_AQUA.headerLetterSpacing == 0.15f)
+                PcLayoutPacks.MAC_AQUA.spacingUnit == 12 && PcLayoutPacks.MAC_AQUA.headerLetterSpacing == 0.1f)
         check("theme: nav chrome kinds match Android",
             PcLayoutPacks.POLISHED.navChrome == PcNavChrome.BOTTOM_DOCK &&
                 PcLayoutPacks.LCARS.navChrome == PcNavChrome.LCARS_SPLIT_FRAME &&
@@ -18008,8 +18380,10 @@ object SelfTest {
         panelScope.cancel()
         check("session scope: cancelling a panel scope leaves the session scope active",
             scope.isActive && !panelScope.isActive)
-        // (5) A per-session window scope cancels its flow collectors and
-        // periodic loops cleanly on logout while leaving appScope active.
+        // (5) A per-session window scope cancels its flow collectors,
+        // periodic loops, and in-flight connect/UI-action coroutines cleanly
+        // on logout (without triggering error handlers on cancellation) while
+        // leaving appScope active, and repeated cancel() calls are idempotent.
         val windowSessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val collectorJob = windowSessionScope.launch { first.state.collect { } }
         val tickerJob = windowSessionScope.launch {
@@ -18017,13 +18391,29 @@ object SelfTest {
                 kotlinx.coroutines.delay(120)
             }
         }
+        val connectStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var spuriousConnectError = false
+        val connectJob = windowSessionScope.launch {
+            try {
+                connectStarted.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                spuriousConnectError = true
+            }
+        }
+        kotlinx.coroutines.runBlocking { connectStarted.await() }
         windowSessionScope.cancel()
+        val repeatedCancelSafe = runCatching { windowSessionScope.cancel() }.isSuccess
         kotlinx.coroutines.runBlocking {
             collectorJob.join()
             tickerJob.join()
+            connectJob.join()
         }
-        check("session scope: cancelling per-session scope stops collectors and loops while appScope stays active",
-            !windowSessionScope.isActive && collectorJob.isCancelled && tickerJob.isCancelled && scope.isActive)
+        check("session scope: cancelling per-session scope stops collectors, loops, and in-flight actions while appScope stays active",
+            !windowSessionScope.isActive && collectorJob.isCancelled && tickerJob.isCancelled &&
+                connectJob.isCancelled && !spuriousConnectError && repeatedCancelSafe && scope.isActive)
         // (6) PcChatLogHost implements Closeable, shuts down its pc-chat-log
         // executor thread, and safely ignores late noteChatEntries() calls.
         val chatLogTempDir = java.nio.file.Files.createTempDirectory("lp-chatlog-close-test").toFile()
@@ -19209,6 +19599,73 @@ object SelfTest {
             // c84 call, so 58 must already have run when it evaluates.
             c84("trunk mapping (V20): all six trunk @Test names are mirrored above (58 checks before this one)",
                 c84Run == 58)
+
+            // Exact formatting assertions for distinct headers/footers, shared sections, and blank-field omissions.
+            val issueFooter =
+                "_Sanitized automatically by Linkpoint — passwords, auth tokens, session IDs, and capability URLs redacted._"
+            val fullFooter =
+                "_Sanitized automatically by Linkpoint PC — passwords, auth tokens, session IDs, and capability URLs redacted from the GitHub payload._"
+            val sanitizedShortTitle = PcGitHubSanitizer.sanitize(shortReport.title).take(160)
+            val sanitizedShortDetail = PcGitHubSanitizer.sanitize(shortReport.detail).take(64_000)
+            val expectedFp = PcGitHubBugReportBuilder.fingerprint(
+                shortReport.kind,
+                sanitizedShortTitle,
+                sanitizedShortDetail,
+            )
+            val expectedTs = java.time.Instant.ofEpochMilli(shortReport.epochMs).toString()
+            val expectedIssueHeader = buildString {
+                appendLine("## Crash / Bug Summary")
+                appendLine("- **Severity:** Fatal Crash")
+                appendLine("- **Fingerprint:** `$expectedFp`")
+                appendLine("- **Timestamp:** $expectedTs")
+            }
+            val expectedFullHeader = buildString {
+                appendLine("# Linkpoint Bug Report (Windows)")
+                appendLine()
+                appendLine("- **ID:** `${shortReport.id}` (fingerprint `$expectedFp`)")
+                appendLine("- **Severity:** Fatal Crash")
+                appendLine("- **Timestamp:** $expectedTs")
+                appendLine("- **Title:** $sanitizedShortTitle")
+            }
+            check(
+                "crash-popup builder formatting: issue body and full Markdown keep distinct headers",
+                payload.body.startsWith(expectedIssueHeader) &&
+                    payload.fullMarkdown.startsWith(expectedFullHeader),
+            )
+            check(
+                "crash-popup builder formatting: issue body and full Markdown keep distinct footers with no trailing newline",
+                payload.body.endsWith("\n\n$issueFooter") && !payload.body.endsWith("\n") &&
+                    payload.fullMarkdown.endsWith("\n\n$fullFooter") && !payload.fullMarkdown.endsWith("\n"),
+            )
+            val bodyShared = payload.body.removePrefix(expectedIssueHeader).removeSuffix("\n\n$issueFooter")
+            val fullShared = payload.fullMarkdown.removePrefix(expectedFullHeader).removeSuffix("\n\n$fullFooter")
+            check(
+                "crash-popup builder formatting: untruncated shared sections are byte-for-byte identical",
+                bodyShared == fullShared && bodyShared.startsWith("\n## Environment\n") &&
+                    bodyShared.contains("\n## User Notes\n") && bodyShared.contains("\n## Error Message\n") &&
+                    bodyShared.contains("\n## Stack Trace\n") && bodyShared.contains("\n## Recent Log Tail\n"),
+            )
+            val blankNotesPayload = PcGitHubBugReportBuilder.build(
+                shortReport,
+                additionalNotes = "   \n\t  ",
+                themeLabel = "polished/ink",
+            )
+            check(
+                "crash-popup builder formatting: blank notes omit User Notes in both body and fullMarkdown",
+                !blankNotesPayload.body.contains("## User Notes") &&
+                    !blankNotesPayload.fullMarkdown.contains("## User Notes"),
+            )
+            val minimalReport = shortReport.copy(detail = "   ", logTail = emptyList())
+            val minimalPayload = PcGitHubBugReportBuilder.build(minimalReport, additionalNotes = "")
+            check(
+                "crash-popup builder formatting: blank detail and empty logTail omit Stack Trace and Recent Log Tail",
+                minimalPayload.body.contains("## Error Message\n—\n") &&
+                    minimalPayload.fullMarkdown.contains("## Error Message\n—\n") &&
+                    !minimalPayload.body.contains("## Stack Trace") &&
+                    !minimalPayload.fullMarkdown.contains("## Stack Trace") &&
+                    !minimalPayload.body.contains("## Recent Log Tail") &&
+                    !minimalPayload.fullMarkdown.contains("## Recent Log Tail"),
+            )
         } finally {
             BugReports.reportsDir = savedDir
             AppLog.file = savedLogFile
@@ -25911,14 +26368,14 @@ object SelfTest {
         c115("group order is the trunk's PRESET_GROUP_ORDER (terminal, console, metal, daylight)",
             PcPresetGroupStyle.GROUP_ORDER == listOf(tn, ca, mj, dl))
 
-        // c115-2: group sizes partition all 56 palettes, none in two groups.
+        // c115-2: group sizes partition all 64 canonical palettes, none in two groups.
         val grouped = PcPresetGroupStyle.GROUP_ORDER.flatMap { PcPresetGroupStyle.palettesIn(it) }
-        c115("group sizes 17/13/13/13 partition all 56 palettes exactly once",
-            PcPresetGroupStyle.palettesIn(tn).size == 17 &&
-                PcPresetGroupStyle.palettesIn(ca).size == 13 &&
-                PcPresetGroupStyle.palettesIn(mj).size == 13 &&
-                PcPresetGroupStyle.palettesIn(dl).size == 13 &&
-                grouped.size == 56 && grouped.map { it.key }.toSet().size == 56 &&
+        c115("group sizes 18/10/19/17 partition all 64 palettes exactly once",
+            PcPresetGroupStyle.palettesIn(tn).size == 18 &&
+                PcPresetGroupStyle.palettesIn(ca).size == 10 &&
+                PcPresetGroupStyle.palettesIn(mj).size == 19 &&
+                PcPresetGroupStyle.palettesIn(dl).size == 17 &&
+                grouped.size == 64 && grouped.map { it.key }.toSet().size == 64 &&
                 grouped.map { it.key }.toSet() == PcPalettes.ALL.map { it.key }.toSet())
 
         // c115-3: taglines are the trunk's presetGroupTagline verbatim.
@@ -27431,10 +27888,325 @@ object SelfTest {
                 UploadAssetKind.MATERIAL.expectedUploadCostLinden == 0 && UploadAssetKind.MATERIAL.defaultFolderType == 57 &&
                 UploadAssetKind.TEXT.expectedUploadCostLinden == 0 && UploadAssetKind.TEXT.defaultFolderType == 7)
 
-        // c120-28: the whole vector set ran (count check: c120Run is 27
+        // c120-25: live DesktopCapabilityAssetUploadSession capability gating.
+        run {
+            var connected = false
+            var capUrl: String? = null
+            val dummyHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    HttpResponse(404, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    HttpResponse(404, ByteArray(0))
+            }
+            val live = DesktopCapabilityAssetUploadSession(
+                http = dummyHttp,
+                isConnected = { connected },
+                uploadCapUrl = { capUrl },
+            )
+            val disconnectedOk = !live.hasUploadCapability() && live.capabilityStatus() == PcUploadCapabilityStatus.DISCONNECTED
+            connected = true
+            val missingCapOk = !live.hasUploadCapability() && live.capabilityStatus() == PcUploadCapabilityStatus.CAPABILITY_UNAVAILABLE
+            capUrl = "   "
+            val blankCapOk = !live.hasUploadCapability() && live.capabilityStatus() == PcUploadCapabilityStatus.CAPABILITY_UNAVAILABLE
+            capUrl = "https://sim.example/cap/new-file-agent-inventory"
+            val readyOk = live.hasUploadCapability() && live.capabilityStatus() == PcUploadCapabilityStatus.READY
+            c120("live capability session: hasUploadCapability reflects CONNECTED + NewFileAgentInventory presence",
+                disconnectedOk && missingCapOk && blankCapOk && readyOk)
+        }
+
+        // c120-26: LLSD XML payload construction for all 7 upload verbs + name/description capping.
+        run {
+            val folderUuid = Uuid.fromString("11111111-2222-3333-4444-555555555555")
+            val specs = listOf(
+                PcNewFileAgentInventoryProtocol.VERB_TEXTURE to Triple("texture", "texture", 10),
+                PcNewFileAgentInventoryProtocol.VERB_MESH to Triple("mesh", "object", 10),
+                PcNewFileAgentInventoryProtocol.VERB_SOUND to Triple("sound", "sound", 10),
+                PcNewFileAgentInventoryProtocol.VERB_ANIMATION to Triple("animation", "animation", 10),
+                PcNewFileAgentInventoryProtocol.VERB_MATERIAL to Triple("material", "material", 0),
+                PcNewFileAgentInventoryProtocol.VERB_NOTECARD to Triple("notecard", "notecard", 0),
+                PcNewFileAgentInventoryProtocol.VERB_SCRIPT to Triple("lsltext", "script", 0),
+            )
+            val allValid = specs.all { (spec, expected) ->
+                val xml = PcNewFileAgentInventoryProtocol.buildRequestXml(
+                    spec = spec,
+                    name = "N".repeat(90),
+                    description = "D".repeat(200),
+                    folderId = folderUuid,
+                    nextOwnerMask = 581632,
+                )
+                val parsed = Llsd.parseXml(xml).asLlsdMap()
+                parsed != null &&
+                    parsed["folder_id"] == folderUuid &&
+                    parsed["asset_type"] == expected.first &&
+                    parsed["inventory_type"] == expected.second &&
+                    parsed["expected_upload_cost"] == expected.third &&
+                    (parsed["name"] as? String)?.length == 63 &&
+                    (parsed["description"] as? String)?.length == 127 &&
+                    parsed["everyone_mask"] == 0 &&
+                    parsed["group_mask"] == 0 &&
+                    parsed["next_owner_mask"] == 581632
+            }
+            c120("LLSD payload builder: all 7 verbs encode expected asset_type, inventory_type, cost, masks, and 63/127 char caps",
+                allValid)
+        }
+
+        // c120-27: folder resolution (explicit UUID, default typeDefault, mesh fallback to Objects 6, root fallback) & dropdown options.
+        run {
+            val rootId = Uuid.fromString("00000000-0000-0000-0000-000000000001")
+            val texId = Uuid.fromString("00000000-0000-0000-0000-000000000002")
+            val objId = Uuid.fromString("00000000-0000-0000-0000-000000000003")
+            val customId = Uuid.fromString("00000000-0000-0000-0000-000000000004")
+            val inv = app.linkpoint.core.model.InventoryState(
+                rootId = rootId,
+                folders = mapOf(
+                    rootId to InventoryFolder(rootId, null, "My Inventory", 8, 1),
+                    texId to InventoryFolder(texId, rootId, "Textures", 0, 1),
+                    objId to InventoryFolder(objId, rootId, "Objects", 6, 1),
+                    customId to InventoryFolder(customId, texId, "Props", -1, 1),
+                ),
+            )
+            val explicit = PcNewFileAgentInventoryProtocol.resolveFolderId(
+                inv, UUID.fromString(customId.toString()), defaultFolderType = 0,
+            )
+            val defaultTex = PcNewFileAgentInventoryProtocol.resolveFolderId(inv, null, defaultFolderType = 0)
+            val meshFallback = PcNewFileAgentInventoryProtocol.resolveFolderId(inv, null, defaultFolderType = 49, fallbackFolderType = 6)
+            val rootFallback = PcNewFileAgentInventoryProtocol.resolveFolderId(inv, null, defaultFolderType = 57)
+            val options = PcNewFileAgentInventoryProtocol.buildFolderOptions(inv, "Textures")
+            val hasNestedLabel = options.any { it.folderId == UUID.fromString(customId.toString()) && it.label == "Textures / Props" }
+            c120("folder resolution: explicit UUID wins; default resolves typeDefault (0->Textures, mesh 49->fallback Objects 6, missing 57->root); options build nested paths",
+                explicit == customId && defaultTex == texId && meshFallback == objId && rootFallback == rootId &&
+                    options.first().folderId == null && options.first().label == "Default (Textures)" && hasNestedLabel)
+        }
+
+        // c120-28: two-step NewFileAgentInventory mock HTTP flow across all 7 verbs.
+        run {
+            val rootId = Uuid.fromString("10000000-0000-0000-0000-000000000001")
+            val texId = Uuid.fromString("10000000-0000-0000-0000-000000000002")
+            val customFolder = UUID.fromString("10000000-0000-0000-0000-000000000099")
+            val inv = app.linkpoint.core.model.InventoryState(
+                rootId = rootId,
+                folders = mapOf(
+                    rootId to InventoryFolder(rootId, null, "My Inventory", 8, 1),
+                    texId to InventoryFolder(texId, rootId, "Textures", 0, 1),
+                ),
+            )
+            val calls = mutableListOf<Triple<String, String, ByteArray>>()
+            val expectedAssetId = UUID.fromString("aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb")
+            val mockHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    HttpResponse(404, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+                    calls.add(Triple(url, contentType, body))
+                    return if (url == "https://sim.example/cap/upload") {
+                        val resp = Llsd.toXml(mapOf("state" to "upload", "uploader" to "https://sim.example/uploader/token123"))
+                        HttpResponse(200, resp.encodeToByteArray())
+                    } else {
+                        val resp = Llsd.toXml(mapOf("state" to "complete", "new_asset" to Uuid.fromString(expectedAssetId.toString())))
+                        HttpResponse(200, resp.encodeToByteArray())
+                    }
+                }
+            }
+            val live = DesktopCapabilityAssetUploadSession(
+                http = mockHttp,
+                isConnected = { true },
+                uploadCapUrl = { "https://sim.example/cap/upload" },
+                inventoryState = { inv },
+                balanceProvider = { 500 },
+            )
+            val twoStepOk = kotlinx.coroutines.runBlocking {
+                val results = listOf(
+                    live.uploadTexture("Tex", byteArrayOf(1, 2, 3), "d", null, 581632),
+                    live.uploadMeshModel("Mesh", byteArrayOf(4, 5), "d", customFolder, 581632),
+                    live.uploadSoundAsset("Snd", byteArrayOf(6, 7), "d", null, 581632),
+                    live.uploadAnimationAsset("Anim", byteArrayOf(8, 9), "d", null, 581632),
+                    live.uploadMaterialAsset("Mat", byteArrayOf(10, 11), "d", null, 581632),
+                    live.uploadNotecardAsset("Note", byteArrayOf(12, 13), "d", null, 581632),
+                    live.uploadScriptAsset("Scr", byteArrayOf(14, 15), "d", null, 581632),
+                )
+                val step1TexMap = Llsd.parseXml(calls[0].third).asLlsdMap()
+                val step1MeshMap = Llsd.parseXml(calls[2].third).asLlsdMap()
+                results.all { it == expectedAssetId } &&
+                    calls.size == 14 &&
+                    calls[0].second == "application/llsd+xml" &&
+                    calls[1].first == "https://sim.example/uploader/token123" &&
+                    calls[1].second == "application/octet-stream" &&
+                    calls[1].third.contentEquals(byteArrayOf(1, 2, 3)) &&
+                    step1TexMap?.get("folder_id") == texId &&
+                    step1MeshMap?.get("folder_id") == Uuid.fromString(customFolder.toString()) &&
+                    step1MeshMap?.get("asset_type") == "mesh"
+            }
+            c120("two-step capability upload: all 7 verbs POST LLSD then binary to uploader URL and return new_asset UUID",
+                twoStepOk)
+        }
+
+        // c120-29: error handling for capability negotiation failure, format rejection, and insufficient L$ balance.
+        run {
+            val capErrHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse = HttpResponse(404, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    HttpResponse(503, Llsd.toXml(mapOf("state" to "error", "message" to "Sim busy")).encodeToByteArray())
+            }
+            val fmtRejectHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse = HttpResponse(404, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    if (url.endsWith("/cap")) {
+                        HttpResponse(200, Llsd.toXml(mapOf("state" to "upload", "uploader" to "https://sim.example/up")).encodeToByteArray())
+                    } else {
+                        HttpResponse(200, Llsd.toXml(mapOf("state" to "error", "error" to mapOf("message" to "Invalid image format", "identifier" to "BadFormat"))).encodeToByteArray())
+                    }
+            }
+            val serverFundsHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse = HttpResponse(404, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                    HttpResponse(200, Llsd.toXml(mapOf("state" to "error", "message" to "Insufficient funds to upload")).encodeToByteArray())
+            }
+            var preflightCalls = 0
+            val countingHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse = HttpResponse(404, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+                    preflightCalls++
+                    return HttpResponse(200, ByteArray(0))
+                }
+            }
+            val errOk = kotlinx.coroutines.runBlocking {
+                val capErr = runCatching {
+                    DesktopCapabilityAssetUploadSession(capErrHttp, { true }, { "https://sim.example/cap" })
+                        .uploadNotecardAsset("n", byteArrayOf(1))
+                }.exceptionOrNull()?.message.orEmpty()
+                val fmtErr = runCatching {
+                    DesktopCapabilityAssetUploadSession(fmtRejectHttp, { true }, { "https://sim.example/cap" })
+                        .uploadTexture("t", byteArrayOf(1))
+                }.exceptionOrNull()?.message.orEmpty()
+                val srvFundsErr = runCatching {
+                    DesktopCapabilityAssetUploadSession(serverFundsHttp, { true }, { "https://sim.example/cap" })
+                        .uploadTexture("t", byteArrayOf(1))
+                }.exceptionOrNull()?.message.orEmpty()
+                val preFundsErr = runCatching {
+                    DesktopCapabilityAssetUploadSession(countingHttp, { true }, { "https://sim.example/cap" }, balanceProvider = { 5 })
+                        .uploadTexture("t", byteArrayOf(1))
+                }.exceptionOrNull()?.message.orEmpty()
+                capErr.contains("Capability negotiation failed") &&
+                    fmtErr.contains("Grid rejected the asset format") &&
+                    srvFundsErr.contains("Insufficient L$ balance") &&
+                    preFundsErr.contains("Insufficient L$ balance") &&
+                    preflightCalls == 0
+            }
+            c120("upload errors: surfaces actionable messages for capability failure, format rejection, and pre-flight/server insufficient L$ balance",
+                errOk)
+        }
+
+        // c120-30: PcAssetUploadState fee confirmation gating (paid cancel sends 0 HTTP, paid confirm sends upload & appends receipt, free bypasses prompt).
+        run {
+            val uploadedId = UUID.fromString("cccccccc-dddd-eeee-ffff-111111111111")
+            val customFolderId = UUID.fromString("22222222-3333-4444-5555-666666666666")
+            var httpPosts = 0
+            val mockHttp = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse = HttpResponse(404, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+                    httpPosts++
+                    return if (url == "https://sim.example/cap") {
+                        HttpResponse(200, Llsd.toXml(mapOf("state" to "upload", "uploader" to "https://sim.example/up")).encodeToByteArray())
+                    } else {
+                        HttpResponse(200, Llsd.toXml(mapOf("state" to "complete", "new_asset" to Uuid.fromString(uploadedId.toString()))).encodeToByteArray())
+                    }
+                }
+            }
+            val liveSession = DesktopCapabilityAssetUploadSession(
+                http = mockHttp,
+                isConnected = { true },
+                uploadCapUrl = { "https://sim.example/cap" },
+                balanceProvider = { 250 },
+            )
+            val prompts = mutableListOf<PcUploadFeePrompt>()
+            var allowPaid = false
+            val gateOk = kotlinx.coroutines.runBlocking {
+                val state = PcAssetUploadState(
+                    session = liveSession,
+                    scope = this,
+                    gltfCache = null,
+                    balanceProvider = { 250 },
+                    confirmPaidUpload = { prompt ->
+                        prompts.add(prompt)
+                        allowPaid
+                    },
+                )
+                state.kind = UploadAssetKind.IMAGE
+                state.assetName = "BrickAlbedo"
+                state.rawBytes = pngBytes
+                state.inspection = L.inspectImage(pngBytes, "brick.png", 512, 512)
+                state.selectFolder(PcUploadFolderOption(customFolderId, "Textures / Props"))
+
+                // 1) Paid upload canceled -> prompt shown, 0 HTTP posts.
+                state.upload()
+                val canceledOk = prompts.size == 1 &&
+                    prompts[0].assetName == "BrickAlbedo" &&
+                    prompts[0].targetFolderName == "Textures / Props" &&
+                    prompts[0].expectedCostLinden == 10 &&
+                    prompts[0].currentBalanceLinden == 250 &&
+                    httpPosts == 0 &&
+                    state.receipts.isEmpty()
+
+                // 2) Paid upload confirmed -> 2 HTTP posts, receipt appended, status updated.
+                allowPaid = true
+                state.upload()
+                kotlinx.coroutines.yield()
+                var waitTicks = 0
+                while (state.uploading && waitTicks < 50) {
+                    kotlinx.coroutines.delay(5)
+                    waitTicks++
+                }
+                val confirmedOk = httpPosts == 2 &&
+                    state.receipts.size == 1 &&
+                    state.receipts[0].assetId == uploadedId &&
+                    state.receipts[0].name == "BrickAlbedo" &&
+                    (state.statusNotice?.contains(uploadedId.toString()) == true)
+
+                // 3) Free upload (Notecard) -> bypasses fee prompt completely.
+                val promptsBeforeFree = prompts.size
+                state.kind = UploadAssetKind.TEXT
+                state.assetName = "Readme"
+                state.rawBytes = "Hello".toByteArray()
+                state.inspection = L.inspectText("Hello".toByteArray(), "readme.txt")
+                state.upload()
+                waitTicks = 0
+                while (state.uploading && waitTicks < 50) {
+                    kotlinx.coroutines.delay(5)
+                    waitTicks++
+                }
+                val freeOk = prompts.size == promptsBeforeFree && httpPosts == 4 && state.receipts.size == 2
+
+                canceledOk && confirmedOk && freeOk
+            }
+            c120("fee confirmation gate: paid cancel sends 0 HTTP; paid confirm uploads and appends receipt; free asset bypasses prompt",
+                gateOk)
+        }
+
+        // c120-31: dynamic capabilityLine() reflects disconnected, missing-cap, and ready states.
+        run {
+            var status = PcUploadCapabilityStatus.DISCONNECTED
+            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+            val state = PcAssetUploadState(
+                session = UnavailablePcAssetUploadSession,
+                scope = scope,
+                gltfCache = null,
+                capabilityStatusProvider = { status },
+                balanceProvider = { 120 },
+            )
+            val discLine = state.capabilityLine()
+            status = PcUploadCapabilityStatus.CAPABILITY_UNAVAILABLE
+            val unavailLine = state.capabilityLine()
+            status = PcUploadCapabilityStatus.READY
+            val readyLine = state.capabilityLine()
+            c120("dynamic capability notice: distinguishes disconnected, missing capability, and ready states with balance",
+                discLine.contains("Disconnected") && discLine.contains(".glb") &&
+                    unavailLine.contains("NewFileAgentInventory") &&
+                    readyLine.contains("Grid Ready") && readyLine.contains("L$120"))
+        }
+
+        // c120-35: the whole vector set ran (count check: c120Run is 34
         // here — the argument evaluates before this call increments it,
         // the c112 R112-13 pattern).
-        c120("all 27 asset-upload vectors ran", c120Run == 27)
+        c120("all 34 asset-upload vectors ran", c120Run == 34)
     }
 
     /** Mirror cycle 455 — Android PR #113 HTTP response byte caps
@@ -28342,6 +29114,102 @@ object SelfTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    /** Recovery surfaces: connection banner state machine, teleport recovery, and 3D circuit breaker. */
+    private fun runRecoverySurfaceChecks() {
+        val conn = ConnectionRecoveryController()
+        check("recovery: banner starts hidden", !conn.state.visible)
+        val failed = conn.onConnectFailure(plainConnectionError(java.net.SocketTimeoutException("Read timed out")))
+        check("recovery: connect failure shows banner with plain reason",
+            failed.visible && failed.reconnectEnabled && !failed.message.contains("SocketTimeoutException"))
+        val afterDisconnect = conn.onConnectionState(ConnectionState.DISCONNECTED)
+        check("recovery: disconnect preserves explicit connect failure reason",
+            afterDisconnect.visible && afterDisconnect.message == failed.message)
+        check("recovery: tryBeginReconnect blocks duplicate clicks while CONNECTING",
+            !conn.tryBeginReconnect(ConnectionState.CONNECTING))
+        check("recovery: tryBeginReconnect succeeds from DISCONNECTED and disables duplicate click",
+            conn.tryBeginReconnect(ConnectionState.DISCONNECTED) &&
+                !conn.state.reconnectEnabled &&
+                !conn.tryBeginReconnect(ConnectionState.DISCONNECTED))
+        val reconnected = conn.onConnectionState(ConnectionState.CONNECTED)
+        check("recovery: CONNECTED hides banner and resets reconnect state",
+            !reconnected.visible && !reconnected.reconnecting)
+        val dropped = conn.onConnectionState(ConnectionState.DISCONNECTED)
+        check("recovery: mid-session DISCONNECTED shows banner with plain copy",
+            dropped.visible && dropped.reconnectEnabled && dropped.message.contains("Disconnected"))
+        val recoveringState = ConnectionState.entries.firstOrNull { it.name == "RECOVERING" }
+        if (recoveringState != null) {
+            val recovering = conn.onConnectionState(recoveringState)
+            check("recovery: RECOVERING shows banner and blocks duplicate reconnect",
+                recovering.visible && recovering.reconnecting && !recovering.reconnectEnabled &&
+                    !conn.tryBeginReconnect(recoveringState))
+        }
+        val loggingOut = conn.onLoggingOut()
+        check("recovery: intentional logout hides banner and suppresses subsequent DISCONNECTED",
+            !loggingOut.visible && !conn.onConnectionState(ConnectionState.DISCONNECTED).visible)
+
+        // Teleport tracker + controller stale attemptId guard & retry gating
+        val tracker = TeleportSessionTracker(clock = { 1000L })
+        var connected = true
+        val restarted = mutableListOf<String>()
+        val controller = TeleportPanel.Controller(
+            tracker = tracker,
+            isConnected = { connected },
+            onRestart = { dest -> restarted.add(dest) },
+        )
+        val a1 = tracker.beginLookup("Ahern")
+        controller.lookupFailed("Region offline", a1)
+        val vFailed = controller.view(2000L)
+        check("recovery: teleport failure surfaces reason and enables Retry when connected",
+            vFailed != null && vFailed.phase == PcTeleportPhase.FAILED &&
+                vFailed.errorText == "Region offline" && vFailed.retryEnabled && vFailed.dismissEnabled)
+        connected = false
+        val vDisconnected = controller.view(2000L)
+        check("recovery: teleport Retry disables with clear reason when disconnected",
+            vDisconnected != null && !vDisconnected.retryEnabled && vDisconnected.retryUnavailableReason == "Not connected")
+        connected = true
+        controller.retry()
+        val a2 = tracker.current?.attemptId ?: -1L
+        check("recovery: teleport retry starts a newer attemptId and invokes restart",
+            a2 > a1 && restarted == listOf("Ahern") && tracker.current?.phase == PcTeleportPhase.INITIATING)
+        controller.lookupFailed("Stale error from attempt 1", a1)
+        check("recovery: stale attemptId failure never overwrites newer retry",
+            tracker.current?.attemptId == a2 && tracker.current?.phase == PcTeleportPhase.INITIATING)
+        controller.dismiss()
+        controller.lookupFailed("Stale error after dismiss", a2)
+        check("recovery: stale attemptId failure never resurrects dismissed panel",
+            tracker.current == null)
+
+        // 3D render health: transient warning auto-clears; 5 fatal faults trip circuit breaker
+        val health = View3DRenderHealthTracker(fatalThreshold = 5, warningClearFrames = 3)
+        health.noteWarning("Using fallback sky lighting")
+        check("recovery: transient warning displays in status summary without tripping breaker",
+            health.statusSummary("10 prims") == "Using fallback sky lighting" && !health.circuitTripped)
+        health.onFrameRendered(glReady = true)
+        health.onFrameRendered(glReady = true)
+        check("recovery: transient warning remains before threshold healthy frames",
+            health.transientWarning != null)
+        health.onFrameRendered(glReady = true)
+        check("recovery: transient warning auto-clears after 3 healthy frames and restores live stats",
+            health.transientWarning == null && health.statusSummary("10 prims") == "10 prims")
+
+        repeat(4) {
+            check("recovery: fewer than 5 consecutive faults do not trip breaker",
+                !health.onFrameException("3D error", "RuntimeException"))
+        }
+        check("recovery: 5th consecutive fault trips circuit breaker",
+            health.onFrameException("3D error", "RuntimeException") && health.circuitTripped)
+        health.resetForRetry()
+        check("recovery: resetForRetry clears circuit breaker and failure count",
+            !health.circuitTripped && health.consecutiveFailures == 0)
+
+        repeat(4) {
+            check("recovery: fewer than 5 glReady==false frames do not trip breaker",
+                !health.onFrameRendered(glReady = false))
+        }
+        check("recovery: 5th consecutive glReady==false trips circuit breaker",
+            health.onFrameRendered(glReady = false) && health.circuitTripped)
     }
 
     private fun runSessionShellChecks() {
@@ -29733,6 +30601,76 @@ object SelfTest {
                 staticHtmlLabel.getClientProperty(javax.swing.plaf.basic.BasicHTML.propertyKey) != null)
     }
 
+    /** Regression checks for login layout clamping, start-location precedence,
+     *  password retention on failed validation, and serialized/guarded startup modals. */
+    private fun runLoginLayoutFormStateModalChecks() {
+        var n = 0
+        fun loginCheck(name: String, ok: Boolean, detail: String = "") {
+            n++
+            check("login fix $n: $name", ok, detail)
+        }
+
+        // 1. Screen-clamped login dimensions.
+        loginCheck(
+            "clampedLoginWindowSize keeps packed size on spacious screens and clamps to usable bounds on small/high-DPI screens",
+            clampedLoginWindowSize(560, 680, 1920, 1040) == java.awt.Dimension(560, 680) &&
+                clampedLoginWindowSize(560, 740, 1280, 620) == java.awt.Dimension(560, 620) &&
+                clampedLoginWindowSize(640, 740, 500, 480) == java.awt.Dimension(500, 480) &&
+                clampedLoginWindowSize(560, 680, 0, -10) == java.awt.Dimension(560, 680),
+        )
+
+        // 2. Start-location precedence: --slurl > preselectProfile > config.startLocation.
+        val slurl = "secondlife://Ahern/128/128/24"
+        val slurlStart = PcSlurlParser.parseUrl(slurl)?.toStartLocationUri()
+        loginCheck(
+            "initial start-location precedence preserves preselectProfile over config and --slurl over both",
+            slurlStart != null &&
+                resolveInitialLoginStart("last", "home", null) == "home" &&
+                resolveInitialLoginStart("home", "uri:Help&128&128&24", null) == "uri:Help&128&128&24" &&
+                resolveInitialLoginStart("last", "home", slurl) == slurlStart &&
+                resolveInitialLoginStart("home", null, null) == "home" &&
+                resolveInitialLoginStart("last", "home", "not-a-valid-slurl") == "home",
+        )
+
+        // 3. Password retention on failed validation: validation returns Invalid
+        // (so startLogin returns before clearing passwordField) for empty creds,
+        // unaccepted ToS, or invalid custom start; returns Valid only when all pass.
+        loginCheck(
+            "validateLoginSubmission rejects missing credentials, unaccepted ToS, and invalid custom start before password clear",
+            run {
+                val emptyUser = validateLoginSubmission("  ", "secret", Grid.AGNI, true, PcStartMode.LAST, "")
+                val emptyPass = validateLoginSubmission("Resident", "", Grid.AGNI, true, PcStartMode.LAST, "")
+                val noTos = validateLoginSubmission("Resident", "secret", Grid.AGNI, false, PcStartMode.LAST, "")
+                val badStart = validateLoginSubmission("Resident", "secret", Grid.AGNI, true, PcStartMode.CUSTOM, "")
+                val ok = validateLoginSubmission("  Resident  ", "secret", Grid.AGNI, true, PcStartMode.HOME, "")
+                emptyUser is PcLoginValidation.Invalid && !emptyUser.assertive &&
+                    emptyPass is PcLoginValidation.Invalid && !emptyPass.assertive &&
+                    noTos is PcLoginValidation.Invalid && noTos.assertive &&
+                    badStart is PcLoginValidation.Invalid && !badStart.assertive &&
+                    ok == PcLoginValidation.Valid("Resident", Grid.AGNI, "home")
+            },
+        )
+
+        // 4. Serialized startup modal order and guarded async update prompts.
+        loginCheck(
+            "startup modal order runs rollback, then crash prompt, then auto update, and guards async update prompts",
+            LOGIN_STARTUP_MODAL_ORDER == listOf(
+                PcStartupModalStep.ROLLBACK,
+                PcStartupModalStep.CRASH_PROMPT,
+                PcStartupModalStep.AUTO_UPDATE,
+            ) &&
+                canShowLoginUpdatePrompt(loginWorking = false, frameShowing = true) &&
+                !canShowLoginUpdatePrompt(loginWorking = true, frameShowing = true) &&
+                !canShowLoginUpdatePrompt(loginWorking = false, frameShowing = false) &&
+                !canShowLoginUpdatePrompt(loginWorking = true, frameShowing = false) &&
+                shouldShowUpdateGatePrompt(manual = true, canShowPrompt = false) &&
+                shouldShowUpdateGatePrompt(manual = false, canShowPrompt = true) &&
+                !shouldShowUpdateGatePrompt(manual = false, canShowPrompt = false),
+        )
+
+        loginCheck("all 4 login fix vectors ran", n == 4)
+    }
+
     /** Verify the Settings tab wraps its form in a JScrollPane at
      *  BorderLayout.CENTER with smooth vertical scrolling so lower sections
      *  stay reachable in both tabbed and docked floating windows. */
@@ -29941,6 +30879,387 @@ object SelfTest {
             dockedAllMatch)
     }
 
+    /** Headless verification for the in-app alert engine: watermarks, friend diffs,
+     *  per-group unread counters, GroupSnooze gating, BUSY suppression, 1.5 s per-category
+     *  rate limits, AppConfig alert toggles, PCM chime playback via fake PcAlertPcmSink,
+     *  and docked-window badge / POPUP_LAYER toast overlay preservation. */
+    private fun runAlertEngineChecks() {
+        val selfId = Uuid.parse("11111111-1111-1111-1111-111111111111")!!
+        val aliceId = Uuid.parse("22222222-2222-2222-2222-222222222222")!!
+        val bobId = Uuid.parse("33333333-3333-3333-3333-333333333333")!!
+        val groupA = Uuid.parse("44444444-4444-4444-4444-444444444444")!!
+        val groupB = Uuid.parse("55555555-5555-5555-5555-555555555555")!!
+        val imSessionAlice = Messages.imSessionId(selfId, aliceId)
+        val allPrefs = PcAlertPrefs()
+        val groupsMap = mapOf(groupA to "Builders Guild", groupB to "Music Club")
+        val knownGroups = setOf(groupA, groupB)
+
+        val coord = PcAlertCoordinator(rateLimitMs = 1_500L)
+
+        // 1. Watermarks: initial login scrollback never triggers alerts.
+        val scrollback = listOf(
+            ChatEntry(1L, ChatKind.IM, aliceId, "Alice", "old offline IM", sessionId = imSessionAlice, timestampMs = 1_000L),
+            ChatEntry(2L, ChatKind.IM, bobId, "Bob", "old group chat", sessionId = groupA, timestampMs = 1_100L),
+        )
+        val initialDispatches = coord.onChatSnapshot(
+            entries = scrollback,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 10_000L,
+        )
+        check("alerts: initial login scrollback emits zero alerts and zero group unread",
+            initialDispatches.isEmpty() && coord.totalGroupUnread() == 0)
+
+        // 2. History, outgoing, and duplicate rows never alert; fresh 1:1 IM alerts.
+        val batch2 = scrollback + listOf(
+            ChatEntry(3L, ChatKind.IM, aliceId, "Alice", "history row", sessionId = imSessionAlice, history = true, timestampMs = 10_100L),
+            ChatEntry(4L, ChatKind.IM, selfId, "Me", "outgoing IM", sessionId = imSessionAlice, outgoing = true, timestampMs = 10_200L),
+            ChatEntry(5L, ChatKind.IM, aliceId, "Alice", "Hey, are you around?", sessionId = imSessionAlice, timestampMs = 10_300L),
+        )
+        val imDispatches = coord.onChatSnapshot(
+            entries = batch2,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 10_500L,
+        )
+        check("alerts: fresh 1:1 IM emits toast, chime, and taskbar flash when unfocused",
+            imDispatches.size == 1 &&
+                imDispatches[0].event.category == PcAlertCategory.IM &&
+                imDispatches[0].event.target == PcAlertTarget.Im(aliceId) &&
+                imDispatches[0].showToast &&
+                imDispatches[0].playChime &&
+                imDispatches[0].flashTaskbar)
+
+        // Repeating the same snapshot emits nothing.
+        val dupDispatches = coord.onChatSnapshot(
+            entries = batch2,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 12_500L,
+        )
+        check("alerts: duplicate chat snapshot emits zero alerts", dupDispatches.isEmpty())
+
+        // 3. Per-group unread counts + mergeGroupConversations propagation + clearing on select.
+        val batch3 = batch2 + listOf(
+            ChatEntry(6L, ChatKind.IM, bobId, "Bob", "Welcome to the build!", sessionId = groupA, timestampMs = 13_000L),
+        )
+        val grpDispatches = coord.onChatSnapshot(
+            entries = batch3,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 13_000L,
+        )
+        val mergedGroups = mergeGroupConversations(
+            groups = listOf(GroupInfo(groupA, "Builders Guild", true), GroupInfo(groupB, "Music Club", true)),
+            entries = batch3,
+            openGroups = setOf(groupA),
+            notices = emptyMap(),
+            invites = emptyList(),
+            unreadCounts = coord.groupUnreadCounts(),
+        )
+        check("alerts: non-snoozed group message increments unread count and propagates to mergeGroupConversations",
+            grpDispatches.size == 1 &&
+                grpDispatches[0].event.category == PcAlertCategory.GROUP &&
+                coord.groupUnreadCount(groupA) == 1 &&
+                coord.totalGroupUnread() == 1 &&
+                mergedGroups.first { it.groupId == groupA }.unreadCount == 1 &&
+                mergedGroups.first { it.groupId == groupB }.unreadCount == 0)
+
+        // 4. Rate limiting (1.5 s per category): rapid 2nd group message suppresses chime & flash,
+        //    while an IM in the same window still chimes; after 1.5 s group chimes again.
+        val batch4 = batch3 + listOf(
+            ChatEntry(7L, ChatKind.IM, bobId, "Bob", "Second message 400 ms later", sessionId = groupA, timestampMs = 13_400L),
+            ChatEntry(8L, ChatKind.IM, aliceId, "Alice", "Separate category IM", sessionId = imSessionAlice, timestampMs = 13_400L),
+        )
+        val rateDispatches = coord.onChatSnapshot(
+            entries = batch4,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 13_400L,
+        )
+        val rapidGroup = rateDispatches.firstOrNull { it.event.category == PcAlertCategory.GROUP }
+        val otherCatIm = rateDispatches.firstOrNull { it.event.category == PcAlertCategory.IM }
+        check("alerts: 1.5 s per-category rate limit suppresses rapid group chime/flash without blocking IM",
+            rapidGroup != null && rapidGroup.showToast && !rapidGroup.playChime && !rapidGroup.flashTaskbar &&
+                otherCatIm != null && otherCatIm.playChime && otherCatIm.flashTaskbar &&
+                coord.groupUnreadCount(groupA) == 2)
+
+        val batch5 = batch4 + listOf(
+            ChatEntry(9L, ChatKind.IM, bobId, "Bob", "After rate-limit window", sessionId = groupA, timestampMs = 15_000L),
+        )
+        val afterLimit = coord.onChatSnapshot(
+            entries = batch5,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 15_000L,
+        )
+        check("alerts: group chime & flash re-arm after 1.5 s",
+            afterLimit.size == 1 && afterLimit[0].playChime && afterLimit[0].flashTaskbar &&
+                coord.groupUnreadCount(groupA) == 3)
+
+        // Clearing unread count when resident selects group.
+        val cleared = coord.clearGroupUnread(groupA)
+        check("alerts: selecting group clears its unread count",
+            cleared && coord.groupUnreadCount(groupA) == 0 && coord.totalGroupUnread() == 0)
+
+        // 5. GroupSnooze gating: snoozed group never increments unread or dispatches alerts;
+        //    after snooze expires, messages alert again.
+        val snoozes = GroupSnooze.snooze(emptyMap(), groupA, GroupSnooze.ONE_HOUR_MS, 20_000L)
+        val batch6 = batch5 + listOf(
+            ChatEntry(10L, ChatKind.IM, bobId, "Bob", "Snoozed chatter", sessionId = groupA, timestampMs = 25_000L),
+        )
+        val snoozedDispatches = coord.onChatSnapshot(
+            entries = batch6,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = snoozes,
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 25_000L,
+        )
+        check("alerts: GroupSnooze suppresses group unread, toast, chime, and taskbar flash",
+            snoozedDispatches.isEmpty() && coord.groupUnreadCount(groupA) == 0)
+
+        val afterExpiryMs = 20_000L + GroupSnooze.ONE_HOUR_MS + 1_000L
+        val batch7 = batch6 + listOf(
+            ChatEntry(11L, ChatKind.IM, bobId, "Bob", "Post-snooze message", sessionId = groupA, timestampMs = afterExpiryMs),
+        )
+        val postSnoozeDispatches = coord.onChatSnapshot(
+            entries = batch7,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = snoozes,
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = afterExpiryMs,
+        )
+        check("alerts: expired GroupSnooze resumes group unread and alert delivery",
+            postSnoozeDispatches.size == 1 &&
+                postSnoozeDispatches[0].showToast &&
+                postSnoozeDispatches[0].playChime &&
+                coord.groupUnreadCount(groupA) == 1)
+
+        // 6. BUSY presence suppresses toasts, chimes, and flashes while keeping unread counts accurate.
+        val batch8 = batch7 + listOf(
+            ChatEntry(12L, ChatKind.IM, bobId, "Bob", "Message while BUSY", sessionId = groupB, timestampMs = afterExpiryMs + 2_000L),
+        )
+        val busyDispatches = coord.onChatSnapshot(
+            entries = batch8,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.BUSY,
+            windowFocused = false,
+            nowMs = afterExpiryMs + 2_000L,
+        )
+        check("alerts: BUSY suppresses toast, chime, and flash while keeping unread counts accurate",
+            busyDispatches.size == 1 &&
+                !busyDispatches[0].showToast &&
+                !busyDispatches[0].playChime &&
+                !busyDispatches[0].flashTaskbar &&
+                coord.groupUnreadCount(groupB) == 1)
+
+        // 7. Friend online / offline diffing after initial login load.
+        val initialFriends = listOf(
+            Friend(aliceId, "Alice Resident", online = false, rightsGiven = 1, rightsHas = 1),
+            Friend(bobId, "Bob Resident", online = true, rightsGiven = 1, rightsHas = 1),
+        )
+        val friendSeed = coord.onFriendsSnapshot(initialFriends, allPrefs, PcPresenceStatus.ONLINE, false, 30_000L)
+        val friendFlipped = listOf(
+            Friend(aliceId, "Alice Resident", online = true, rightsGiven = 1, rightsHas = 1),
+            Friend(bobId, "Bob Resident", online = false, rightsGiven = 1, rightsHas = 1),
+        )
+        val friendDiff = coord.onFriendsSnapshot(friendFlipped, allPrefs, PcPresenceStatus.ONLINE, false, 32_000L)
+        check("alerts: friends initial load is silent and subsequent flips emit online/offline",
+            friendSeed.isEmpty() &&
+                friendDiff.size == 2 &&
+                friendDiff.any { it.event.category == PcAlertCategory.FRIEND_ONLINE && it.event.target == PcAlertTarget.Friend(aliceId) } &&
+                friendDiff.any { it.event.category == PcAlertCategory.FRIEND_OFFLINE && it.event.target == PcAlertTarget.Friend(bobId) })
+
+        // 8. Offers deduping + offerCardTitle heading.
+        val offerId = Uuid.parse("66666666-6666-6666-6666-666666666666")!!
+        val lureOffer = PendingOffer.Lure(offerId, aliceId, "Alice Resident", "Come see the gallery!")
+        val offerFirst = coord.onOffersSnapshot(listOf(lureOffer), allPrefs, PcPresenceStatus.ONLINE, false, 35_000L)
+        val offerRepeat = coord.onOffersSnapshot(listOf(lureOffer), allPrefs, PcPresenceStatus.ONLINE, false, 38_000L)
+        check("alerts: offer emits once with offerCardTitle and never duplicates on repeat snapshot",
+            offerFirst.size == 1 &&
+                offerFirst[0].event.category == PcAlertCategory.OFFER &&
+                offerFirst[0].event.title == offerCardTitle(lureOffer) &&
+                offerFirst[0].event.target == PcAlertTarget.Offer(offerId) &&
+                offerRepeat.isEmpty())
+
+        // 9. AppConfig persistence round-trip for all 7 alert toggles + immediate gating.
+        val customCfg = AppConfig(
+            alertImEnabled = false,
+            alertGroupEnabled = true,
+            alertOfferEnabled = false,
+            alertFriendOnlineEnabled = false,
+            alertToastsEnabled = false,
+            alertSoundsEnabled = false,
+            alertTaskbarFlashEnabled = false,
+        )
+        val roundTripped = AppConfig.fromProperties(customCfg.toProperties())
+        val parsedPrefs = PcAlertPrefs.fromConfig(roundTripped)
+        check("alerts: AppConfig persists and reloads all 7 alert toggles",
+            !roundTripped.alertImEnabled &&
+                roundTripped.alertGroupEnabled &&
+                !roundTripped.alertOfferEnabled &&
+                !roundTripped.alertFriendOnlineEnabled &&
+                !roundTripped.alertToastsEnabled &&
+                !roundTripped.alertSoundsEnabled &&
+                !roundTripped.alertTaskbarFlashEnabled &&
+                !parsedPrefs.isCategoryEnabled(PcAlertCategory.IM) &&
+                parsedPrefs.isCategoryEnabled(PcAlertCategory.GROUP))
+
+        // 10. Distinct PCM chimes + fake LineFactory playback honoring soundEnabled, soundVolume, outputDevice.
+        val imClip = PcAlertChimeSynth.synthesize(PcAlertCategory.IM)
+        val grpClip = PcAlertChimeSynth.synthesize(PcAlertCategory.GROUP)
+        val offerClip = PcAlertChimeSynth.synthesize(PcAlertCategory.OFFER)
+        val friendClip = PcAlertChimeSynth.synthesize(PcAlertCategory.FRIEND_ONLINE)
+        check("alerts: PCM chime synth produces distinct non-silent waveforms per category",
+            PcmMath.rms(imClip.samples) > 0.05f &&
+                PcmMath.rms(grpClip.samples) > 0.05f &&
+                PcmMath.rms(offerClip.samples) > 0.05f &&
+                PcmMath.rms(friendClip.samples) > 0.05f &&
+                !imClip.samples.contentEquals(grpClip.samples) &&
+                !imClip.samples.contentEquals(offerClip.samples) &&
+                !imClip.samples.contentEquals(friendClip.samples))
+
+        val openedDevices = mutableListOf<String?>()
+        val playedGains = mutableListOf<Float>()
+        var playedSamplesTotal = 0
+        val fakeSink = PcAlertPcmSink { clip, gain, device ->
+            openedDevices += device
+            playedGains += gain
+            playedSamplesTotal += clip.samples.size
+            true
+        }
+        var masterSoundOn = true
+        var masterVolume = 75
+        val chimePlayer = PcAlertChimePlayer(
+            pcmSink = fakeSink,
+            soundEnabled = { masterSoundOn },
+            soundVolume = { masterVolume },
+            outputDevice = { "Headphones (Test)" },
+        )
+        try {
+            val played = chimePlayer.playSync(PcAlertCategory.OFFER)
+            masterSoundOn = false
+            val mutedPlay = chimePlayer.playSync(PcAlertCategory.IM)
+            check("alerts: chime player plays PCM via PcAlertPcmSink with gain/outputDevice and honors soundEnabled",
+                played && !mutedPlay &&
+                    openedDevices == listOf("Headphones (Test)") &&
+                    playedGains == listOf(0.75f) &&
+                    playedSamplesTotal == offerClip.samples.size)
+        } finally {
+            chimePlayer.close()
+        }
+
+        // 11. Docked layout badges (IM/GROUP buttons, PANELS launcher, floating dialog) and POPUP_LAYER toast overlay.
+        val world3dComp = JPanel().apply { name = "world_3d_sentinel" }
+        val builders = mapOf<String, () -> javax.swing.JComponent>(
+            "world_3d" to { world3dComp },
+            "chat" to { JPanel() },
+            "chat.im" to { JPanel() },
+            "groups" to { JPanel() },
+            "offers" to { JPanel() },
+        )
+        val createdHandles = mutableMapOf<String, String>()
+        val fakeDialogFactory: (java.awt.Window?, String) -> DialogHandle = { _, initialTitle ->
+            object : DialogHandle {
+                private var currentTitle: String = initialTitle
+                override val title: String get() = currentTitle
+                override var visible: Boolean = false
+                override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {}
+                override fun setTitle(title: String) {
+                    currentTitle = title
+                    createdHandles["lastTitle"] = title
+                }
+                override fun setOnUserClose(handler: () -> Unit) {}
+                override fun dispose() {}
+            }
+        }
+        val docked = PcDockedSessionWindow(
+            owner = null,
+            initialState = LpLayoutModel.defaultState("polished", LpViewport(1000, 700)),
+            panelBuilders = builders,
+            titles = mapOf("chat.im" to "Messages", "groups" to "Groups", "offers" to "Offers"),
+            dialogFactory = fakeDialogFactory,
+        )
+        docked.buildChatPanel()
+        docked.setChatModeBadges(imUnread = 2, groupUnread = 3)
+        docked.openFloating("offers")
+        docked.setPanelTitle("offers", "Offers (4)")
+        docked.setPanelTitle("groups", "Groups (3)")
+        val toastOverlay = PcAlertToastOverlay(onToastClick = {})
+        docked.setToastOverlay(toastOverlay)
+        docked.render()
+        val overlayKept = toastOverlay.parent === docked.dockedRoot &&
+            javax.swing.JLayeredPane.getLayer(toastOverlay) == javax.swing.JLayeredPane.POPUP_LAYER
+        val worldKept = world3dComp.parent === docked.dockedRoot
+        toastOverlay.dispose()
+        check("alerts: docked badges update IM/GROUP buttons, floating titles, and preserve POPUP_LAYER toast overlay",
+            docked.chatImButtonText() == "IM (2)" &&
+                docked.chatGroupButtonText() == "GROUP (3)" &&
+                docked.floatingHandle("offers")?.title == "Offers (4)" &&
+                docked.panelTitle("groups") == "Groups (3)" &&
+                overlayKept && worldKept)
+    }
+
     /** Verify AppConfig canonical-path snapshot caching, coalesced async
      *  background writes, synchronous flush, path isolation, and AppCDS warmup. */
     private fun runAppConfigAsyncCacheChecks() {
@@ -29995,6 +31314,201 @@ object SelfTest {
             AppConfig.flush()
             dir.deleteRecursively()
         }
+    }
+
+    /** Offline checks for Phase 1 & Phase 2 desktop Swing admin suites:
+     *  dirty-tracked parcel drafts, timed ban bounds/presets, land commerce
+     *  validators, permission gating, 4m parcel bounds, estate region & top
+     *  objects sorting, Experience Protocol codecs, and OfferCards prompts. */
+    private fun runWorldAdminSuitesChecks() {
+        val ownerId = Uuid(1001L, 1L)
+        val otherId = Uuid(1002L, 2L)
+        val groupId = Uuid(2001L, 1L)
+        val expId = Uuid(3001L, 1L)
+        val expId2 = Uuid(3002L, 2L)
+
+        // 1. Dirty-tracked PcParcelEditDraft reconciliation & conflict handling
+        val baseParcel = PcParcelSnapshot(
+            localId = 42,
+            name = "Jazz Lounge",
+            description = "Live music nightly",
+            areaSqm = 2048,
+            ownerId = ownerId,
+            musicUrl = "https://stream.example/jazz.mp3",
+            mediaUrl = "https://media.example/stage",
+            parcelFlags = PcParcelFlags.ALLOW_FLY or PcParcelFlags.ALLOW_VOICE_CHAT,
+            otherCleanTime = 15,
+            passPrice = 50,
+            passHours = 2.5f,
+            salePrice = 1500,
+        )
+        val edited = PcParcelEditDraft.fromParcel(baseParcel)
+            .withMusicUrl("https://stream.example/chill.mp3")
+            .withAutoReturnText("30")
+        check("parcel draft: tracks only modified fields as dirty",
+            edited.hasDirtyFields &&
+                edited.dirtyFields == setOf(PcParcelDraftField.MUSIC_URL, PcParcelDraftField.AUTO_RETURN) &&
+                edited.dirtyUpdateFlags() == PcParcelUpdateFlags.MUSIC_URL)
+
+        // Incoming server update on clean field syncs cleanly while preserving dirty edits.
+        val serverUpdate = baseParcel.copy(description = "Updated by co-owner", areaSqm = 4096)
+        val reconciled = edited.reconcile(serverUpdate)
+        check("parcel draft: incoming ParcelProperties preserves dirty edits and syncs clean fields",
+            reconciled.musicUrl == "https://stream.example/chill.mp3" &&
+                reconciled.autoReturnText == "30" &&
+                reconciled.description == "Updated by co-owner" &&
+                !reconciled.serverChangedWhileDirty)
+
+        // Incoming server update on a dirty field flags serverChangedWhileDirty without overwriting.
+        val serverConflict = serverUpdate.copy(musicUrl = "https://stream.example/rock.mp3")
+        val conflicted = reconciled.reconcile(serverConflict)
+        check("parcel draft: flags serverChangedWhileDirty when server modifies dirty field",
+            conflicted.serverChangedWhileDirty &&
+                conflicted.musicUrl == "https://stream.example/chill.mp3" &&
+                !conflicted.keepLocalEdits().serverChangedWhileDirty &&
+                conflicted.reloadServerValues().musicUrl == "https://stream.example/rock.mp3")
+
+        // Crossing onto another parcel while dirty defers switch in pendingParcelSwitch.
+        val neighbor = baseParcel.copy(localId = 99, name = "Neighbor Plaza")
+        val crossed = edited.reconcile(neighbor)
+        check("parcel draft: defers parcel switch while dirty and supports discard or keep",
+            crossed.localId == 42 &&
+                crossed.pendingParcelSwitch?.localId == 99 &&
+                crossed.keepEditingAfterParcelSwitch().pendingParcelSwitch == null &&
+                crossed.discardAndLoadPendingParcel().localId == 99)
+
+        // Clearing specific update flags clears only those dirty bits.
+        val afterMusicSave = edited.clearDirtyForUpdateFlags(PcParcelUpdateFlags.MUSIC_URL)
+        check("parcel draft: clearDirtyForUpdateFlags clears only confirmed fields",
+            !afterMusicSave.isDirty(PcParcelDraftField.MUSIC_URL) &&
+                afterMusicSave.isDirty(PcParcelDraftField.AUTO_RETURN) &&
+                !afterMusicSave.clearDirtyForAutoReturn().hasDirtyFields)
+
+        // 2. Timed parcel ban bounds (1..8766 hours), presets (1h, 24h, 7d), and upsert
+        check("parcel ban: presets match 1h, 24h, 7d and bounds enforce 1..8766",
+            PC_PARCEL_BAN_PRESETS.map { it.hours } == listOf(1, 24, 168) &&
+                parseParcelBanHours("0") == null &&
+                parseParcelBanHours("-5") == null &&
+                parseParcelBanHours("8767") == null &&
+                parseParcelBanHours("1") == 1 &&
+                parseParcelBanHours("24") == 24 &&
+                parseParcelBanHours("8766") == 8766)
+        val nowSec = 1_700_000_000L
+        val permExpiry = computeParcelBanExpiryEpochSeconds(PcParcelBanDurationMode.ALWAYS, 24, nowSec)
+        val tempExpiry = computeParcelBanExpiryEpochSeconds(PcParcelBanDurationMode.TEMPORARY, 24, nowSec)
+        val upserted = upsertParcelBanEntry(
+            listOf(PcParcelAccessEntry(otherId, permExpiry, "Disruptive Resident")),
+            otherId,
+            tempExpiry,
+            "Disruptive Resident",
+        )
+        check("parcel ban: permanent is 0, temporary adds hours*3600, upsert replaces existing entry",
+            permExpiry == 0 &&
+                tempExpiry == (nowSec + 24L * 3600L).toInt() &&
+                upserted.size == 1 && upserted.first().time == tempExpiry &&
+                formatParcelBanExpiryLabel(0, nowSec) == "Permanent" &&
+                formatParcelBanExpiryLabel(tempExpiry, nowSec).contains("1d"))
+
+        // 3. Permission gating
+        val disconnectedPerm = PcParcelPermissions.evaluate(ConnectionState.DISCONNECTED, baseParcel, null, ownerId, emptyList())
+        val ownerPerm = PcParcelPermissions.evaluate(ConnectionState.CONNECTED, baseParcel, null, ownerId, emptyList())
+        val strangerPerm = PcParcelPermissions.evaluate(ConnectionState.CONNECTED, baseParcel, null, otherId, emptyList())
+        val officerGroup = GroupInfo(groupId, "Venue Staff", true, powers = PcGroupLandPowers.LAND_OPTIONS or PcGroupLandPowers.LAND_SET_SALE_INFO or PcGroupLandPowers.LAND_DEED)
+        val groupParcel = baseParcel.copy(ownerId = null, groupId = groupId, isGroupOwned = true)
+        val groupPerm = PcParcelPermissions.evaluate(ConnectionState.CONNECTED, groupParcel, null, otherId, listOf(officerGroup))
+        check("parcel permissions: gates disconnected, stranger, owner, and group land officer accurately",
+            !disconnectedPerm.canEditMetadata && !disconnectedPerm.canSetSale &&
+                ownerPerm.canEditMetadata && ownerPerm.canManageAccess && ownerPerm.canReturnObjects && ownerPerm.canSetSale &&
+                !strangerPerm.canEditMetadata && !strangerPerm.canManageAccess && !strangerPerm.canSetSale &&
+                groupPerm.canEditMetadata && groupPerm.canSetSale && !groupPerm.canManageAccess)
+
+        // 4. Buy Land & Sell Land validators
+        val forSaleParcel = baseParcel.copy(parcelFlags = baseParcel.parcelFlags or PcParcelFlags.FOR_SALE, salePrice = 500)
+        val loadedCov = PcEstateCovenantInfo(estateName = "Test Estate", covenantText = "Be excellent.", loaded = true)
+        val unloadedCov = PcEstateCovenantInfo(estateName = "Test Estate", loaded = false)
+        check("buy land: enforces for-sale, covenant loaded/accepted, balance, and group deed powers",
+            PcParcelPurchaseValidator.validatePurchase(baseParcel, otherId, 1000, loadedCov, true, PcLandPurchaseOwnership.PERSONAL) is PcParcelPurchaseValidationResult.NotForSale &&
+                PcParcelPurchaseValidator.validatePurchase(forSaleParcel, otherId, 1000, unloadedCov, true, PcLandPurchaseOwnership.PERSONAL) is PcParcelPurchaseValidationResult.CovenantNotLoaded &&
+                PcParcelPurchaseValidator.validatePurchase(forSaleParcel, otherId, 1000, loadedCov, false, PcLandPurchaseOwnership.PERSONAL) is PcParcelPurchaseValidationResult.CovenantNotAccepted &&
+                (PcParcelPurchaseValidator.validatePurchase(forSaleParcel, otherId, 200, loadedCov, true, PcLandPurchaseOwnership.PERSONAL) as? PcParcelPurchaseValidationResult.InsufficientBalance)?.shortfall == 300 &&
+                PcParcelPurchaseValidator.validatePurchase(forSaleParcel, otherId, 1000, loadedCov, true, PcLandPurchaseOwnership.PERSONAL) is PcParcelPurchaseValidationResult.Valid &&
+                PcParcelPurchaseValidator.validatePurchase(forSaleParcel, otherId, 1000, loadedCov, true, PcLandPurchaseOwnership.GROUP, officerGroup) is PcParcelPurchaseValidationResult.Valid)
+
+        check("sell land: parses price, flags L\$0 public sale warning, requires buyer UUID when restricted",
+            PcParcelSaleValidator.parseSalePrice("1,250") == 1250 &&
+                PcParcelSaleValidator.parseSalePrice("-10") == null &&
+                (PcParcelSaleValidator.validateSale(baseParcel, ownerId, emptyList(), forSale = true, salePrice = 0) as? PcParcelSaleValidationResult.Valid)?.isFreePublicSale == true &&
+                PcParcelSaleValidator.validateSale(baseParcel, ownerId, emptyList(), forSale = true, salePrice = 500, specificBuyer = true, authBuyerId = null) is PcParcelSaleValidationResult.MissingAuthorizedBuyer &&
+                PcParcelSaleValidator.validateSale(baseParcel, otherId, emptyList(), forSale = true, salePrice = 500) is PcParcelSaleValidationResult.NotAuthorized &&
+                PcParcelSaleValidator.validateSale(baseParcel, ownerId, emptyList(), forSale = false, salePrice = null) is PcParcelSaleValidationResult.Valid)
+
+        // 5. Phase 2: 4m parcel selection bounds, terraform brush, estate region draft, top objects sort/filter
+        val snapped = PcParcelSelectionBounds.snapped(125.7f, 130.2f, 135.9f, 141.1f)
+        val retryBounds = parcelRetryBoundsForPosition(Vec3(10.3f, 22.9f, 30f))
+        val brush = PcTerraformBrush(PcTerraformTool.SMOOTH, sizeLevel = 99, strength = 2.5f).normalized()
+        check("parcel bounds & terraform: snaps to 4m grid and clamps terraform brush",
+            snapped.isValid && snapped.west == 124f && snapped.south == 128f &&
+                retryBounds.isValid && retryBounds.west == 8f && retryBounds.south == 20f &&
+                brush.sizeLevel == 3 && brush.strength == 1.0f)
+
+        check("estate region draft: validates agent limit 1..100, object bonus 0.01..10, sun hour 0..24",
+            PcEstateRegionDraft.parseAgentLimit("0") == null &&
+                PcEstateRegionDraft.parseAgentLimit("40") == 40 &&
+                PcEstateRegionDraft.parseAgentLimit("101") == null &&
+                PcEstateRegionDraft.parseObjectBonus("0") == null &&
+                PcEstateRegionDraft.parseObjectBonus("1.5") == 1.5f &&
+                PcEstateRegionDraft.parseSunHour("25") == null &&
+                PcEstateRegionDraft.parseSunHour("12.5") == 12.5f)
+
+        val stats = listOf(
+            PcLandStatEntry(10L, Uuid(1L, 1L), 10f, 20f, 30f, 0.250f, "Dance Floor", "Zara Resident"),
+            PcLandStatEntry(11L, Uuid(1L, 2L), 40f, 50f, 60f, 1.850f, "Lag Beacon", "Alice Resident"),
+            PcLandStatEntry(12L, Uuid(1L, 3L), 70f, 80f, 90f, 0.900f, "Alpha Greeter", "Alice Resident"),
+        )
+        val byScore = PcEstateTopObjectsState.filterAndSort(stats, "", PcLandStatSortOrder.SCORE_DESC)
+        val byName = PcEstateTopObjectsState.filterAndSort(stats, "", PcLandStatSortOrder.NAME_ASC)
+        val byOwnerFiltered = PcEstateTopObjectsState.filterAndSort(stats, "alice", PcLandStatSortOrder.SCORE_DESC)
+        check("estate top objects: sorts by score/name and filters by owner accurately",
+            byScore.map { it.taskLocalId } == listOf(11L, 12L, 10L) &&
+                byName.map { it.taskLocalId } == listOf(12L, 10L, 11L) &&
+                byOwnerFiltered.map { it.taskLocalId } == listOf(11L, 12L) &&
+                PcEstateTopObjectsState.formatCoordinates(10.4f, 20.6f, 30.1f) == "(10, 21, 30)")
+
+        // 6. Experience Protocol codecs, PcExperienceStore, and OfferCards Experience prompt helpers
+        val parsedPrompt = PcExperienceProtocol.parseExperiencePermissionRequest(
+            mapOf(
+                "experience_id" to expId.toString(),
+                "experience_name" to "Skyrail Transit",
+                "owner_name" to "Transit Authority",
+                "object_name" to "Station Terminal",
+                "description" to "Automated teleport rail across the continent.",
+                "message" to "Allow Skyrail Transit to teleport and animate your avatar?",
+            ),
+            receivedAtMs = 123_456L,
+        )
+        val parsedNotice = PcExperienceProtocol.parseExperienceMessage(
+            mapOf("experience_id" to expId.toString(), "Message" to "Welcome aboard Skyrail!", "Modal" to true),
+        )
+        val store = PcExperienceStore()
+        if (parsedPrompt != null) store.enqueuePrompt(parsedPrompt)
+        val afterAllow = store.resolvePrompt(expId, PcExperienceDecision.ALLOW)
+        val afterBlock = store.applyAction(expId, PcAgentExperienceAction.BLOCK)
+        val afterForget = store.applyAction(expId, PcAgentExperienceAction.FORGET)
+        store.applyAgentLists(PcAgentExperiencesLists(allowed = listOf(expId), blocked = listOf(expId2)))
+        val filteredExp = filterExperienceItems(store.state.itemsFor(PcExperienceListFilter.ALLOWED), "skyrail")
+
+        check("experience protocol & offer cards: parses prompts/notices, updates lists, encodes LLSD XML",
+            parsedPrompt != null &&
+                parsedPrompt.displayTitle == "Skyrail Transit" &&
+                parsedNotice != null && parsedNotice.modal &&
+                experienceOfferCardTitle(parsedPrompt) == "Experience Permission — Skyrail Transit" &&
+                experienceOfferActionLabels() == listOf("Allow", "Block", "Ignore") &&
+                experienceOfferDetailText(parsedPrompt).contains("Transit Authority") &&
+                afterAllow.pendingPrompts.isEmpty() && expId in afterAllow.allowedIds &&
+                afterAllow.lastUpdatePayloadXml?.contains(expId.toString()) == true &&
+                expId in afterBlock.blockedIds && expId !in afterBlock.allowedIds &&
+                expId !in afterForget.allowedIds && expId !in afterForget.blockedIds &&
+                filteredExp.size == 1)
     }
 
     /**
