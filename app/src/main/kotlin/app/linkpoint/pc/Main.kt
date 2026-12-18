@@ -2174,6 +2174,7 @@ class SessionWindow(
     private val friendImButton = JButton("IM")
     private val friendTeleportButton = JButton(PcStrings.desktop("Offer teleport"))
     private val friendPayButton = JButton(PcStrings.desktop("Pay L$…"))
+    private val friendShareButton = JButton(PcStrings.desktop("Share item…"))
     private val friendRemoveButton = JButton(PcStrings.desktop("Remove friend"))
     private val friendUuidField = PcAccessibleControls.accessibleTextField("Avatar UUID")
     private val friendMessageField = PcAccessibleControls.accessibleTextField("Message", "Would you like to be my friend?")
@@ -2238,6 +2239,7 @@ class SessionWindow(
     private val tornOffAnnouncers = mutableMapOf<Uuid, PcChatAnnouncer>()
     private val tornOffTranscriptStates = mutableMapOf<Uuid, IncrementalTranscriptState<Uuid>>()
     private val imDetachButton = JButton(PcStrings.desktop("Detach conversation"))
+    private val imShareButton = JButton(PcStrings.desktop("Share item…"))
     private var adaptiveQuality: PcAdaptiveQualityController? = null
     private val adaptiveQualityBox = JCheckBox(PcStrings.desktop("Adaptive quality (auto-lower preset on sustained low FPS, restore on headroom)"))
     // Mirror cycle 82 (PR #5): the conversation rows behind the groups
@@ -2342,6 +2344,9 @@ class SessionWindow(
     // Sound (Milestone 4 Phase A): OpenAL Soft backend + pure-JVM parcel music & 7-channel audio mixer.
     private var soundScene: SoundScene? = null
     private var soundBackend: OpenAlSoundBackend? = null
+    private var soundPreviewController: PcSoundPreviewController? = null
+    private var outfitsPanelComp: PcOutfitsPanel? = null
+    private var shareSessionAdapter: PcShareSession? = null
     private var parcelMusicPlayer: ParcelMusicPlayer? = null
     private var parcelPanelComp: PcParcelAdminPanel? = null
     @Volatile private var audioMixerState: AudioMixerState = AudioMixerState()
@@ -2932,6 +2937,7 @@ class SessionWindow(
         val historyRow = JPanel(FlowLayout(FlowLayout.LEFT))
         historyRow.add(transcriptConsentCheck)
         historyRow.add(imDetachButton)
+        historyRow.add(imShareButton)
         imLeft.add(historyRow, BorderLayout.NORTH)
         imLeft.add(JScrollPane(conversationList), BorderLayout.CENTER)
         imLeft.add(newImRow, BorderLayout.SOUTH)
@@ -2954,6 +2960,7 @@ class SessionWindow(
         friendActions.add(friendImButton)
         friendActions.add(friendTeleportButton)
         friendActions.add(friendPayButton)
+        friendActions.add(friendShareButton)
         friendActions.add(friendRemoveButton)
         val friendRequestForm = JPanel(GridBagLayout())
         fun frow(y: Int, label: String, field: JComponent, button: JButton?) {
@@ -3421,8 +3428,30 @@ class SessionWindow(
         muteTab.add(JScrollPane(muteList), BorderLayout.CENTER)
         muteTab.add(muteSouth, BorderLayout.SOUTH)
 
-        // ---- Inventory tab ------------------------------------------------------------
-        val inventory = InventoryPanel(session, http) { msg -> statusLabel.text = msg }
+        // ---- Desktop parity adapters + Inventory tab ----------------------------------
+        val sharedSoundFetcher = SoundFetcher(http, appScope, { session.capabilities.value["ViewerAsset"] })
+        val localSoundPreview = PcSoundPreviewController(
+            scope = appScope,
+            fetcher = sharedSoundFetcher,
+            outputDevice = { AppConfig.load().outputDevice.takeIf { it.isNotBlank() } },
+        )
+        soundPreviewController = localSoundPreview
+        val outfitsReconciler = PcAttachmentStateReconciler()
+        val outfitsAdapter = PcOutfitsSessionAdapter(session, outfitsReconciler)
+        val appearanceAdapter = PcAppearanceSessionAdapter(session)
+        val bomAdapter = PcBomSessionAdapter(session)
+        val inventoryActionsAdapter = PcInventoryActionsSessionAdapter(session, outfitsAdapter, http)
+        val shareAdapter = PcShareSessionAdapter(session)
+        shareSessionAdapter = shareAdapter
+
+        val inventory = InventoryPanel(
+            session = session,
+            http = http,
+            soundPreviewController = localSoundPreview,
+            actionsSession = inventoryActionsAdapter,
+            shareSession = shareAdapter,
+            onStatus = { msg -> statusLabel.text = msg },
+        )
         inventoryPanel = inventory
         val inventoryLocked = PcRlvaLockedPanel(
             content = inventory,
@@ -3449,6 +3478,15 @@ class SessionWindow(
             { msg -> statusLabel.text = msg },
             onPayResident = { id ->
                 openPaymentDialog(PcPaymentTarget.Resident(id, session.nameOf(id) ?: id.toString()))
+            },
+            onShareWithResident = { id, label ->
+                PcInventoryShareDialog(
+                    owner = frame,
+                    shareSession = shareAdapter,
+                    preselectedRecipientId = id,
+                    preselectedRecipientLabel = label,
+                    onStatus = { msg -> statusLabel.text = msg },
+                ).isVisible = true
             },
             onTeleportPick = { detail -> navCoordinator.teleportToPick(detail) },
         )
@@ -4768,7 +4806,7 @@ class SessionWindow(
         // ---- Sound (M4 Phase A) + 7-channel audio mixer + parcel music player --------
         val prefs = AppConfig.load()
         audioMixerState = prefs.toAudioMixerState()
-        val soundFetcher = SoundFetcher(http, appScope, { session.capabilities.value["ViewerAsset"] })
+        val soundFetcher = sharedSoundFetcher
         val backend = OpenAlSoundBackend(
             soundFetcher,
             initialOutputDevice = prefs.outputDevice.takeIf { it.isNotBlank() },
@@ -4888,11 +4926,17 @@ class SessionWindow(
             onStopMusic = { parcelMusicPlayer?.stop() },
         )
         parcelPanelComp = parcelPanel
-        val outfitsPanel = PcInfoPanel {
-            val inv = session.inventory.value
-            val names = inv.items.values.flatten().associate { it.id to it.name }
-            outfitsPanelLines(session.ownAppearance.wearables.value, inv, names)
-        }
+        val outfitsPanel = PcOutfitsPanel(
+            outfitsSession = outfitsAdapter,
+            appearanceSession = appearanceAdapter,
+            bomSession = bomAdapter,
+            onFindOriginal = { linkItem ->
+                selectSessionPanel("inventory")
+                inventory.findOriginalAndNavigate(linkItem)
+            },
+            onStatus = { msg -> statusLabel.text = msg },
+        )
+        outfitsPanelComp = outfitsPanel
         val offlineGridPanel = PcOfflineCompanionHubPanel(
             configProvider = { AppConfig.load() },
             onConnectAndTeleport = { req ->
@@ -5524,6 +5568,21 @@ class SessionWindow(
                 openPaymentDialog(PcPaymentTarget.Resident(f.id, session.nameOf(f.id) ?: f.name ?: f.id.toString()))
             }
         }
+        friendShareButton.addActionListener {
+            val f = friendsList.selectedValue
+            val adapter = shareSessionAdapter
+            if (f == null || adapter == null) {
+                statusLabel.text = "Pick a friend first."
+            } else {
+                PcInventoryShareDialog(
+                    owner = frame,
+                    shareSession = adapter,
+                    preselectedRecipientId = f.id,
+                    preselectedRecipientLabel = session.nameOf(f.id) ?: f.name ?: f.id.toString(),
+                    onStatus = { msg -> statusLabel.text = msg },
+                ).isVisible = true
+            }
+        }
         friendRequestButton.addActionListener {
             val id = parseUuid(friendUuidField.text)
             if (id == null) {
@@ -5833,6 +5892,21 @@ class SessionWindow(
                 statusLabel.text = "Pick or open a conversation first."
             } else {
                 detachConversation(partner)
+            }
+        }
+        imShareButton.addActionListener {
+            val partner = selectedPartner
+            val adapter = shareSessionAdapter
+            if (partner == null || adapter == null) {
+                statusLabel.text = "Pick or open a conversation first."
+            } else {
+                PcInventoryShareDialog(
+                    owner = frame,
+                    shareSession = adapter,
+                    preselectedRecipientId = partner,
+                    preselectedRecipientLabel = session.nameOf(partner) ?: partner.toString(),
+                    onStatus = { msg -> statusLabel.text = msg },
+                ).isVisible = true
             }
         }
         groupLeaveButton.addActionListener {
@@ -6323,6 +6397,8 @@ class SessionWindow(
     private fun stopAudio() {
         runCatching { parcelMusicPlayer?.shutdown() }
         voicePanel?.stop()
+        outfitsPanelComp?.stop()
+        runCatching { soundPreviewController?.stop() }
         runCatching { soundScene?.stopAll() }
         runCatching { soundBackend?.shutdown() }
     }
