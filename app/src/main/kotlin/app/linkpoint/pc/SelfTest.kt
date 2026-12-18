@@ -7876,7 +7876,7 @@ object SelfTest {
                         it.indexOf("lcars_tng") == 37 && it.indexOf("stargate_atlantis") == 39 &&
                         it.indexOf("material_design_dark") == 42 && it.indexOf("liquid_glass") == 43
                 })
-            check("palette c355: lcars_tng tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+            check("palette c355: lcars_tng tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("lcars_tng").let {
                     it.name == "LCARS — TNG" && !it.light && it.note == "lcars-tng, canonical TNG Okuda palette on pure black" &&
                         it.raw("bg") == 0xFF000000 && it.raw("surf") == 0xFF000000 && it.raw("ink") == 0xFFFFCC99 &&
@@ -7884,7 +7884,7 @@ object SelfTest {
                         it.raw("sec") == 0xFFCC99CC && it.raw("sec2") == 0xFFCF6A9D && it.raw("err") == 0xFFFF4040 &&
                         it.raw("sky1") == 0xFF333366 && it.raw("gnd2") == 0xFF000000 && it.c.size == 27
                 })
-            check("palette c355: stargate_atlantis tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+            check("palette c355: stargate_atlantis tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("stargate_atlantis").let {
                     it.name == "Stargate Atlantis" && !it.light && it.note == "stargate-atlantis, Atlantean blue glass and bronze" &&
                         it.raw("bg") == 0xFF0B1B2E && it.raw("surf") == 0xFF133355 && it.raw("ink") == 0xFFE8EFF7 &&
@@ -7892,7 +7892,7 @@ object SelfTest {
                         it.raw("sec") == 0xFF6FCFE8 && it.raw("sec2") == 0xFFE8D7A3 && it.raw("err") == 0xFFD99A98 &&
                         it.raw("sky1") == 0xFF1A4068 && it.raw("gnd2") == 0xFF0B1B2E && it.c.size == 27
                 })
-            check("palette c355: material_design_dark tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+            check("palette c355: material_design_dark tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("material_design_dark").let {
                     it.name == "Material Design 3 Dark" && !it.light && it.note == "material-design-dark, M3 baseline dark scheme, seed #6750A4" &&
                         it.raw("bg") == 0xFF141218 && it.raw("surf") == 0xFF141218 && it.raw("ink") == 0xFFE6E0E9 &&
@@ -7900,7 +7900,7 @@ object SelfTest {
                         it.raw("sec") == 0xFFCCC2DC && it.raw("sec2") == 0xFFEFB8C8 && it.raw("err") == 0xFFF2B8B5 &&
                         it.raw("sky1") == 0xFF4F378B && it.raw("gnd2") == 0xFF141218 && it.c.size == 27
                 })
-            check("palette c355: liquid_glass tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+            check("palette c355: liquid_glass tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("liquid_glass").let {
                     it.name == "Liquid Glass" && it.light && it.note == "liquid-glass, Apple Liquid Glass light, HIG system colours" &&
                         it.raw("bg") == 0xFFFFFFFF && it.raw("surf") == 0xFFFFFFFF && it.raw("ink") == 0xFF000000 &&
@@ -12164,8 +12164,28 @@ object SelfTest {
         val bridge = GameControlBridge(session, scope, pollerFactory = { fake })
         check("gamepad: the bridge starts with the gate closed and the poll loop stopped",
             !bridge.isGateOpen && !bridge.isPolling)
-        check("gamepad: the XInput poller is unavailable here (no JNI DLL on this VM)",
-            !XInputGamepadPoller().available)
+        val isWindows = System.getProperty("os.name", "").lowercase().contains("windows")
+        val xinputPoller = XInputGamepadPoller()
+        check(
+            if (isWindows) {
+                "gamepad: the XInput poller is available on Windows builds (linkpoint-xinput.dll loaded)"
+            } else {
+                "gamepad: the XInput poller is unavailable on non-Windows hosts"
+            },
+            xinputPoller.available == isWindows,
+        )
+        val unavailablePoller = object : GamepadPoller {
+            override val name = "Unavailable"
+            override val available = false
+            override fun poll(): XInputFrame? = null
+            override fun rumble(leftMotor: Int, rightMotor: Int) {}
+            override fun close() {}
+        }
+        val unavailableBridge = GameControlBridge(session, scope, pollerFactory = { unavailablePoller })
+        unavailableBridge.startPolling()
+        check("gamepad: bridge stays idle and starts no SwingTimer when poller.available is false",
+            !unavailableBridge.isPollerAvailable && !unavailableBridge.isPolling)
+        unavailableBridge.stop()
         bridge.applySettings(GameControlSettings.DEFAULT)
         check("gamepad: applySettings pushes the dead zones + send flag into the engine",
             session.gameControl.axisOptions.all { it.deadZone == GameControl.DEFAULT_DEAD_ZONE } &&
@@ -12350,6 +12370,29 @@ object SelfTest {
         bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 100, 0))
         check("gamepad c126: a trigger below the 0.5 threshold fires no one-shot action",
             fired.size == firedBefore)
+
+        // Unchanged packets (same cached XInputFrame / packetNumber returned by poller):
+        // held-trigger zoom keeps firing continuously, while one-shot actions stay edge-triggered.
+        bridge.mappingConfig = PcGamepadMappingConfig.DEFAULT
+        val unchangedZoomDeltas = ArrayList<Float>()
+        bridge.onZoomDelta = { unchangedZoomDeltas += it }
+        val heldZoomFrame = XInputFrame(0, 0, 0, 0, 0, 255, 0, packetNumber = 0L)
+        bridge.feedFrame(heldZoomFrame)
+        bridge.feedFrame(heldZoomFrame)
+        check("gamepad c126: held-trigger zoom continues across unchanged packets (including packetNumber 0)",
+            unchangedZoomDeltas == listOf(1f, 1f))
+        bridge.mappingConfig = PcGamepadMappingConfig.DEFAULT
+            .withGamepadButtonMapped(PcGamepadButtonId.Trigger(PcTriggerSide.RIGHT), PcWorldAction.TOGGLE_FLY)
+        val unchangedOneShot = ArrayList<PcWorldAction>()
+        bridge.onTriggerAction = { unchangedOneShot += it }
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 0, 0, packetNumber = 1L))
+        val heldOneShotFrame = XInputFrame(0, 0, 0, 0, 0, 255, 0, packetNumber = 2L)
+        bridge.feedFrame(heldOneShotFrame)
+        bridge.feedFrame(heldOneShotFrame)
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 0, 0, packetNumber = 3L))
+        bridge.feedFrame(XInputFrame(0, 0, 0, 0, 0, 255, 0, packetNumber = 4L))
+        check("gamepad c126: one-shot trigger action does not re-fire across unchanged packets",
+            unchangedOneShot == listOf(PcWorldAction.TOGGLE_FLY, PcWorldAction.TOGGLE_FLY))
 
         // The onFrame poll hook fires once per fed frame (§1).
         var framesSeen = 0
@@ -14343,7 +14386,7 @@ object SelfTest {
                     "aero_aurora" in it && "xmb_wave" in it &&
                     "win95_classic" in it && "aqua_pinstripe" in it
             })
-        check("theme c370: winamp_classic tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+        check("theme c370: winamp_classic tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("winamp_classic").let {
                 it.name == "Winamp Classic LED" && !it.light && it.note == "winamp-classic, brushed gunmetal bevels with iconic neon green LED readout and EQ peaks" &&
                     it.raw("bg") == 0xFF0B0E12 && it.raw("surf") == 0xFF1A1F29 && it.raw("ink") == 0xFFE8FFF0 &&
@@ -14351,7 +14394,7 @@ object SelfTest {
                     it.raw("sec") == 0xFF6EC6FF && it.raw("sec2") == 0xFFFFC857 && it.raw("err") == 0xFFFF6B72 &&
                     it.raw("sky1") == 0xFF1E2B3D && it.raw("gnd2") == 0xFF0B0E12 && it.c.size == 27
             })
-        check("theme c370: aero_aurora tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+        check("theme c370: aero_aurora tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("aero_aurora").let {
                 it.name == "Aero Aurora Glass" && !it.light && it.note == "aero-aurora, luminous Vista/7 aurora cyan and spring-leaf highlights over midnight glass" &&
                     it.raw("bg") == 0xFF071522 && it.raw("surf") == 0xFF0F2438 && it.raw("ink") == 0xFFEAF8FF &&
@@ -14359,7 +14402,7 @@ object SelfTest {
                     it.raw("sec") == 0xFF6CEB9B && it.raw("sec2") == 0xFFFFD166 && it.raw("err") == 0xFFFF7582 &&
                     it.raw("sky1") == 0xFF134E6F && it.raw("gnd2") == 0xFF071522 && it.c.size == 27
             })
-        check("theme c370: xmb_wave tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+        check("theme c370: xmb_wave tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("xmb_wave").let {
                 it.name == "XMB Midnight Wave" && !it.light && it.note == "xmb-wave, serene PlayStation obsidian-indigo silk waves with ice-cyan and violet luminance" &&
                     it.raw("bg") == 0xFF0B1121 && it.raw("surf") == 0xFF131D36 && it.raw("ink") == 0xFFF0F5FF &&
@@ -14367,7 +14410,7 @@ object SelfTest {
                     it.raw("sec") == 0xFFC0B0FF && it.raw("sec2") == 0xFF6CE6B8 && it.raw("err") == 0xFFFF7A8C &&
                     it.raw("sky1") == 0xFF1F386E && it.raw("gnd2") == 0xFF0B1121 && it.c.size == 27
             })
-        check("theme c370: win95_classic tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+        check("theme c370: win95_classic tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("win95_classic").let {
                 it.name == "Windows 95 Classic" && it.light && it.note == "win95-classic, authentic 3D beveled desktop silver, royal navy titlebar, and classic teal" &&
                     it.raw("bg") == 0xFFDCE0E4 && it.raw("surf") == 0xFFEAECEF && it.raw("ink") == 0xFF0B0E12 &&
@@ -14375,7 +14418,7 @@ object SelfTest {
                     it.raw("sec") == 0xFF005C61 && it.raw("sec2") == 0xFF7A4400 && it.raw("err") == 0xFFAD1622 &&
                     it.raw("sky1") == 0xFF287D7D && it.raw("gnd2") == 0xFFB8BFC7 && it.c.size == 27
             })
-        check("theme c370: aqua_pinstripe tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+        check("theme c370: aqua_pinstripe tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("aqua_pinstripe").let {
                 it.name == "Mac OS Aqua Pinstripe" && it.light && it.note == "aqua-pinstripe, OS X brushed porcelain pinstripe chrome with sapphire liquid-gel buttons" &&
                     it.raw("bg") == 0xFFEDF1F7 && it.raw("surf") == 0xFFF8FAFD && it.raw("ink") == 0xFF141B26 &&
@@ -16848,7 +16891,7 @@ object SelfTest {
                     "sec", "onsec", "sec2", "bdg", "onbdg", "info", "outv", "ok", "err",
                     "warn", "sky1", "sky2", "gnd", "gnd2").all { it in pal.c }
             })
-        check("theme: ink palette tokens match Android values",
+        check("theme: ink palette tokens match canonical values",
             PcPalettes.byKey("ink").raw("bg") == 0xFF0A1112 && PcPalettes.byKey("ink").raw("pri") == 0xFF6CFF9A &&
                 PcPalettes.byKey("ink").raw("err") == 0xFFD37283)
         check("theme: lcars + paper palette tokens match canonical Android values",

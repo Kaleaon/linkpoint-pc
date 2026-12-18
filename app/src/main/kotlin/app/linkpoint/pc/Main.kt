@@ -4233,7 +4233,12 @@ class SessionWindow(
             addRow(gamepadGateLabel)
             addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(gamepadApplyButton) })
             addRow(gamepadMappingPanelLocal)
-            addNote("XInput only: build app/src/main/native/xinput-bridge.c on Windows for the linkpoint-xinput.dll — until then no controller is found. Collision rumble has no trigger yet (no collision event in the session).")
+            val xinputAvailabilityText = if (XInputGamepadPoller.isNativeAvailable) {
+                PcStrings.desktop("XInput runtime active — plug in an XInput controller to use gamepad input. Collision rumble has no trigger yet (no collision event in the session).")
+            } else {
+                PcStrings.desktop("XInput runtime unavailable on this host — gamepad polling is disabled. Collision rumble has no trigger yet (no collision event in the session).")
+            }
+            addNote(xinputAvailabilityText)
         }
 
         // ---- Chat and Privacy: In-app alerts & notifications ----------------------------
