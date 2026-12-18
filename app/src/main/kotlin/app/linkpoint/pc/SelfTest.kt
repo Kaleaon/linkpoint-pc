@@ -939,7 +939,7 @@ object SelfTest {
             })
         // Constructing the renderer is GL-free (init() does the GL work),
         // so the shader-string pins run here without a context.
-        val e3renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val e3renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         check("E-3: lit shader declares the punctual uniforms",
             e3renderer.litShaderHasPunctualUniforms())
         check("E-3: cutoff reaches no shader uniform (it has no renderer caller)",
@@ -1217,7 +1217,7 @@ object SelfTest {
                 e3specOnly.teardown() == 1 && e3specOnly.lightCount == 0)
         // Renderer wiring: construction is GL-free, the sync starts
         // empty, and clearLights leaves it empty (no live feed yet).
-        val e3renderer2 = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val e3renderer2 = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         e3renderer2.clearLights()
         check("E-3 remainder: the renderer starts with zero Filament lights and clearLights keeps it there",
             e3renderer2.filamentLightCount == 0 && e3renderer2.punctualLightCount == 0)
@@ -1392,7 +1392,7 @@ object SelfTest {
             AppConfig.fromProperties(shNeg).shadowDetail == 0)
         // Renderer wiring: construction is GL-free; the level defaults
         // to 2 and is settable; no winners before the first sync.
-        val ssRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val ssRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         check("spot shadows: the renderer defaults to shadow detail 2 with no winners before the first sync",
             ssRenderer.shadowDetail == SHADOW_DETAIL_DEFAULT &&
                 ssRenderer.lastSpotShadowWinners.isEmpty())
@@ -1603,7 +1603,7 @@ object SelfTest {
         // Renderer wiring: construction is GL-free; no projector
         // textures before the first sync, and clearLights leaves the
         // set empty (no live feed yet).
-        val pjRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val pjRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         check("spot projector: the renderer starts with no resident projector textures and clearLights keeps it there",
             pjRenderer.lastProjectorTextures.isEmpty() &&
                 pjRenderer.filamentLightCount == 0)
@@ -12513,7 +12513,7 @@ object SelfTest {
                 Amblit.resolveBind(golden.ambientColor, goldenSky.cloudShadow, 1.0).grey, 1e-9))
         // ---- Wiring (mirror cycle 59): the uniforms + term in LIT_FRAGMENT,
         // the iblIntensity consequence, the -0.0 trap, the projector term. ----
-        val amblitRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val amblitRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         check("amblit: the lit shader declares the three amblit uniforms (uAmblitGrey / uAmblitLightDir / uAmblitWeight — the precomputed 1−s, never uAmblitProbeScale)",
             amblitRenderer.litShaderHasAmblitUniforms())
         check("amblit: the term accumulates after the projector term and before the water fog (projector → amblit → water fog → haze), linearised-col additive, never emissive / ambientOcclusion",
@@ -14922,7 +14922,7 @@ object SelfTest {
                 telemetryMd.contains("highlightClamp=`4.00`") &&
                 telemetryMd.contains("**Filament View Fog:** enabled=`false`, iblColor=`false`") &&
                 telemetryMd.contains("godRays=`true` (strength=`0.150`)"))
-        val renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         val liveTelemetry = renderer.renderPipelineTelemetry
         check("c369: the renderer starts with the default filter, no aurora frame, and honest-zero telemetry",
             renderer.renderDebugFilter == PcRenderDebugFilter() &&
@@ -14977,7 +14977,7 @@ object SelfTest {
         check("glow-face: the draw pass is decided by alpha alone — glow never moves a face between passes",
             glowFaceDrawPass(isTransparent = false) == GlowFaceDrawPass.OPAQUE &&
                 glowFaceDrawPass(isTransparent = true) == GlowFaceDrawPass.ALPHA)
-        val glowRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val glowRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         check("glow-face: the lit shader carries the uGlow additive after the BRDF (both-passes shape)",
             glowRenderer.litShaderHasGlowAdditive())
     }
@@ -15281,7 +15281,7 @@ object SelfTest {
                 LightParams(1f, 1f, 1f, 0.5f, 10f, 0.75f, 0f), 0f,
                 LightImageParams(pjTex, (PI / 2).toFloat(), 2f, 0.25f)),
         )).single()
-        val pjRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val pjRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         val ssCam = Vec3.ZERO
         val ssCamAt = Vec3(0f, 0f, -1f)
         fun ssSpot(
@@ -15465,7 +15465,7 @@ object SelfTest {
         check("water fog: the transparent pass underwater takes the term with the modified density",
             underParams.useWaterFog == 1f && underParams.density == 2.0.pow(0.25).toFloat() &&
                 underParams.ks == (1.0 / 0.85).toFloat() && underParams.waterHeight == 20f)
-        val fogRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val fogRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         check("water fog: the lit shader declares the fog uniforms",
             fogRenderer.litShaderHasWaterFogUniforms())
         check("water fog: the lit shader carries the fog term (gate, plane return, D/L math, 2.2 pair, one srgbToLinear on the fog colour)",
@@ -16374,7 +16374,7 @@ object SelfTest {
             doubleArrayOf(0.0, 0.0, 1.0), doubleArrayOf(0.0, 0.0, 1.0), doubleArrayOf(0.0, 0.0, 1.0))
         check("water glint: the 8/255 roughness floor applies (roughness 0.0 == roughness 8/255)",
             floored.spec.contentEquals(atFloor.spec))
-        val glintRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val glintRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         check("water glint: the lit shader declares the glint / underwater-variant uniforms",
             glintRenderer.litShaderHasWaterGlintUniforms())
         check("water glint: the lit shader carries the GGX term (one definition, one gated call, punctual clamped to 10; no Blinn-Phong pow-220)",
@@ -16819,7 +16819,7 @@ object SelfTest {
             pickedH7.size == 4 &&
                 pickedH7.map { (it.rect[2] - it.rect[0]) * (it.rect[3] - it.rect[1]) } ==
                 listOf(36f, 25f, 16f, 9f))
-        val cutRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val cutRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         check("water prim H8: the lit shader declares the displacer uniforms (uTime, uDisplacerCount, 4 rects, 4 wakes)",
             cutRenderer.litShaderHasDisplacerCutUniforms())
         check("water prim H9: the lit shader carries the cut term (helper, 1 m wake band, k/10 slope to 0.15, 4 gated discards before the normal, wake on the one normal, no Z range)",
@@ -18633,7 +18633,7 @@ object SelfTest {
         // Renderer wiring: construction is GL-free; no sun-shadow
         // options and no caster before the first sync; the level
         // defaults to 2 and is settable (Settings writes it).
-        val sunRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val sunRenderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         check("sun shadows: the renderer starts with no sun-shadow options and no caster",
             sunRenderer.lastSunShadowOptions == null && !sunRenderer.lastSunShadowCaster &&
                 sunRenderer.shadowDetail == SHADOW_DETAIL_DEFAULT)
@@ -18826,6 +18826,305 @@ object SelfTest {
                     asyncElapsedNs < syncElapsedNs)
         } finally { scope.cancel() }
     }
+    runBoundedGeometryCacheChecks()
+    }
+
+    private fun runBoundedGeometryCacheChecks() {
+        // Minimal two-LOD fixture builder (self-contained so this helper stays independent).
+        class GeomMeshB {
+            val out = java.io.ByteArrayOutputStream()
+            fun raw(vararg b: Int) = apply { b.forEach { out.write(it) } }
+            fun i32(v: Int) = apply { out.write(java.nio.ByteBuffer.allocate(4).putInt(v).array()) }
+            fun key(k: String) = apply { raw('k'.code).i32(k.length); out.write(k.toByteArray()) }
+            fun int(v: Int) = apply { raw('i'.code).i32(v) }
+            fun real(v: Double) = apply { raw('r'.code); out.write(java.nio.ByteBuffer.allocate(8).putDouble(v).array()) }
+            fun bin(b: ByteArray) = apply { raw('b'.code).i32(b.size); out.write(b) }
+            fun map(n: Int) = raw('{'.code).i32(n)
+            fun endMap() = raw('}'.code)
+            fun arr(n: Int) = raw('['.code).i32(n)
+            fun endArr() = raw(']'.code)
+            fun bytes() = out.toByteArray()
+        }
+        fun u16s(vararg v: Int): ByteArray {
+            val o = java.io.ByteArrayOutputStream()
+            for (x in v) { o.write(x and 0xFF); o.write(x ushr 8) }
+            return o.toByteArray()
+        }
+        fun deflate(b: ByteArray): ByteArray {
+            val d = java.util.zip.Deflater(); d.setInput(b); d.finish()
+            val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(1024)
+            while (!d.finished()) out.write(buf, 0, d.deflate(buf))
+            d.end(); return out.toByteArray()
+        }
+        fun submesh(tris: IntArray): ByteArray {
+            val verts = intArrayOf(0, 0, 0, 65535, 0, 0, 0, 65535, 0, 65535, 65535, 0)
+            return GeomMeshB().arr(1).map(5)
+                .key("Position").bin(u16s(*verts))
+                .key("Normal").bin(u16s(32768, 32768, 65535, 32768, 32768, 65535, 32768, 32768, 65535, 32768, 32768, 65535))
+                .key("TexCoord0").bin(u16s(0, 0, 65535, 0, 0, 65535, 65535, 65535))
+                .key("TriangleList").bin(u16s(*tris))
+                .key("PositionDomain").map(2)
+                .key("Min").arr(3).real(-0.5).real(-0.5).real(-0.5).endArr()
+                .key("Max").arr(3).real(0.5).real(0.5).real(0.5).endArr()
+                .endMap().endMap().endArr().bytes()
+        }
+        val asset = run {
+            val high = deflate(submesh(intArrayOf(0, 1, 2, 1, 3, 2)))
+            val low = deflate(submesh(intArrayOf(0, 1, 2)))
+            val header = GeomMeshB().map(2)
+                .key("high_lod").map(2).key("offset").int(0).key("size").int(high.size).endMap()
+                .key("lowest_lod").map(2).key("offset").int(high.size).key("size").int(low.size).endMap()
+                .endMap().bytes()
+            header + high + low
+        }
+        fun fakeHttp(gets: IntArray): Http = object : Http {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse {
+                if (url.contains("mesh_id=")) { synchronized(gets) { gets[0]++ }; return HttpResponse(200, asset) }
+                return HttpResponse(404, ByteArray(0))
+            }
+            override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                HttpResponse(404, ByteArray(0))
+        }
+
+        // 1. Async per-LOD decode without (id, null) duplicate + release() + clear().
+        run {
+            val gets = intArrayOf(0)
+            val id = Uuid(99L, 1L)
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val f = MeshLodFetcher(fakeHttp(gets), scope, { "http://sim.test/GetMesh2" })
+                val low = kotlinx.coroutines.runBlocking { f.request(id, "lowest_lod")!!.await().getOrThrow() }
+                check("mesh cache: request(id, lowest_lod) decodes only requested LOD without (id, null) entry",
+                    low.lod == "lowest_lod" &&
+                        gets[0] == 1 &&
+                        f.decodedEntryCount == 1 &&
+                        f.downloadEntryCount == 1 &&
+                        f.downloadBytes == asset.size.toLong() &&
+                        f.decodedBytes == GeometryEviction.cpuDecodedMeshBytes(low))
+                // release() drops decoded CPU faces while keeping raw download bytes for another LOD.
+                f.release(id, "lowest_lod")
+                check("mesh cache: release(id, lod) frees decoded CPU bytes while retaining raw download",
+                    f.decodedEntryCount == 0 &&
+                        f.decodedBytes == 0L &&
+                        f.downloadEntryCount == 1 &&
+                        f.downloadBytes == asset.size.toLong())
+                // Non-blocking peek after release returns null and schedules background decode without extra download.
+                val afterReleasePeek = f.peek(id, "high_lod")
+                val high = kotlinx.coroutines.runBlocking { f.request(id, "high_lod")!!.await().getOrThrow() }
+                check("mesh cache: peek after release is non-blocking and reuses cached download",
+                    afterReleasePeek == null && high.lod == "high_lod" && gets[0] == 1)
+                // clear() drops both caches and zeroes byte accounting.
+                f.clear()
+                check("mesh cache: clear() resets downloads and decoded caches to zero",
+                    f.downloadEntryCount == 0 && f.downloadBytes == 0L &&
+                        f.decodedEntryCount == 0 && f.decodedBytes == 0L)
+            } finally { scope.cancel() }
+        }
+
+        // 2. MeshLodFetcher bounded LRU eviction on downloads and decoded caches.
+        run {
+            val gets = intArrayOf(0)
+            val idA = Uuid(99L, 10L)
+            val idB = Uuid(99L, 11L)
+            val idC = Uuid(99L, 12L)
+            val sampleDecoded = app.linkpoint.core.scene.LlMesh.decode(asset, "lowest_lod")
+            val decodedSize = GeometryEviction.cpuDecodedMeshBytes(sampleDecoded)
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                // Budget holds at most 2 raw downloads and at most 2 decoded meshes.
+                val f = MeshLodFetcher(
+                    http = fakeHttp(gets),
+                    scope = scope,
+                    capability = { "http://sim.test/GetMesh2" },
+                    maxDownloadBytes = asset.size.toLong() * 2L,
+                    maxDecodedBytes = decodedSize * 2L,
+                )
+                kotlinx.coroutines.runBlocking {
+                    f.request(idA, "lowest_lod")!!.await().getOrThrow()
+                    f.request(idB, "lowest_lod")!!.await().getOrThrow()
+                    // Touch A via peek so B becomes LRU.
+                    f.peek(idA, "lowest_lod")
+                    f.request(idC, "lowest_lod")!!.await().getOrThrow()
+                }
+                check("mesh cache: bounded LRU eviction enforces download and decoded byte caps",
+                    f.downloadBytes <= asset.size.toLong() * 2L &&
+                        f.decodedBytes <= decodedSize * 2L &&
+                        f.decodedEntryCount <= 2 &&
+                        f.downloadEntryCount <= 2 &&
+                        f.peek(idA, "lowest_lod") != null &&
+                        f.peek(idC, "lowest_lod") != null)
+            } finally { scope.cancel() }
+        }
+
+        // 3. SculptGeometryWorker: off-thread Sculpt.build(), non-blocking peek, release, LRU eviction, clear.
+        run {
+            val sA = Uuid(99L, 20L)
+            val sB = Uuid(99L, 21L)
+            val sC = Uuid(99L, 22L)
+            val img = app.linkpoint.core.image.J2kImage(8, 8, 3, ByteArray(8 * 8 * 3) { 128.toByte() })
+            val images = HashMap<Uuid, app.linkpoint.core.image.J2kImage>()
+            val expectedFace = app.linkpoint.core.scene.Sculpt.build(img, 1)
+            val faceBytes = GeometryEviction.cpuFaceBytes(expectedFace)
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val worker = SculptGeometryWorker(
+                    imageRequest = { true },
+                    imagePeek = { images[it] },
+                    scope = scope,
+                    maxBuiltBytes = faceBytes * 2L,
+                )
+                // Pending image -> request returns null and peek is non-blocking null.
+                check("sculpt worker: pending image returns null without blocking",
+                    worker.request(sA, 1) == null && worker.peek(sA, 1) == null)
+                images[sA] = img
+                images[sB] = img
+                images[sC] = img
+                val builtA = kotlinx.coroutines.runBlocking { worker.request(sA, 1)!!.await().getOrThrow() }
+                check("sculpt worker: builds face off-thread and caches exact CPU bytes",
+                    builtA.vertexCount == expectedFace.vertexCount &&
+                        worker.peek(sA, 1) === builtA &&
+                        worker.builtEntryCount == 1 &&
+                        worker.builtBytes == faceBytes)
+                // LRU eviction with budget = 2 faces: add B, touch A, add C -> B evicted.
+                kotlinx.coroutines.runBlocking {
+                    worker.request(sB, 1)!!.await().getOrThrow()
+                    worker.peek(sA, 1)
+                    worker.request(sC, 1)!!.await().getOrThrow()
+                }
+                check("sculpt worker: bounded LRU eviction enforces built byte cap",
+                    worker.builtBytes <= faceBytes * 2L &&
+                        worker.builtEntryCount <= 2 &&
+                        worker.peek(sA, 1) != null &&
+                        worker.peek(sC, 1) != null &&
+                        worker.peek(sB, 1) == null)
+                // release() drops CPU bytes.
+                worker.release(sA, 1)
+                check("sculpt worker: release() drops built face and reclaims CPU bytes",
+                    worker.peek(sA, 1) == null && worker.builtBytes == faceBytes)
+                // clear() drops all remaining entries.
+                worker.clear()
+                check("sculpt worker: clear() drops all built faces and resets byte count",
+                    worker.builtEntryCount == 0 && worker.builtBytes == 0L)
+            } finally { scope.cancel() }
+        }
+
+        // 4. GpuGeometryStore: 96 MiB default, exact VBO+IBO accounting, frame-clock LRU, delete callback.
+        run {
+            check("gpu geometry store: default budget matches WinUI 96 MiB pool constant",
+                GpuGeometryStore.DEFAULT_BUDGET_BYTES == 96L * 1024 * 1024)
+            val face = MeshFace(
+                faceIndex = 0,
+                positions = FloatArray(9),
+                normals = FloatArray(9),
+                uvs = FloatArray(6),
+                indices = IntArray(3),
+            )
+            check("gpu geometry store: exact VBO + IBO byte accounting",
+                GpuGeometryStore.faceBytes(face) == (9L + 9L + 6L + 3L) * 4L &&
+                    GpuGeometryStore.facesBytes(listOf(face, face)) == (9L + 9L + 6L + 3L) * 8L)
+
+            val deleted = ArrayList<String>()
+            val store = GpuGeometryStore<String>(budgetBytes = 1000L) { deleted += it }
+            val k1 = GpuGeometryKey.Mesh(Uuid(99L, 30L), "high_lod")
+            val k2 = GpuGeometryKey.Sculpt(Uuid(99L, 31L), 1)
+            val k3 = GpuGeometryKey.Mesh(Uuid(99L, 32L), "low_lod")
+            val k4 = GpuGeometryKey.Mesh(Uuid(99L, 33L), "lowest_lod")
+
+            store.beginFrame() // frame 1
+            store.record(k1, "mesh1", 400L)
+            store.record(k2, "sculpt2", 400L)
+            store.beginFrame() // frame 2: touch k1 so k2 is older
+            store.get(k1)
+            val victims1 = store.evictFor(400L)
+            store.record(k3, "mesh3", 400L)
+            check("gpu geometry store: evicts LRU entry not used this frame and invokes delete callback",
+                victims1 == listOf(k2) &&
+                    deleted == listOf("sculpt2") &&
+                    store.get(k1) == "mesh1" &&
+                    store.get(k3) == "mesh3" &&
+                    store.get(k2) == null &&
+                    store.bytesUsed == 800L)
+
+            // Same frame: both k1 and k3 were used this frame, so evictFor protects them.
+            val victimsProtected = store.evictFor(500L)
+            check("gpu geometry store: protects entries used in the current frame",
+                victimsProtected.isEmpty() && store.entryCount == 2)
+
+            // Next frame: oversized entry evicts all eligible entries and is still admitted.
+            store.beginFrame() // frame 3
+            val victimsOversized = store.evictFor(1500L)
+            store.record(k4, "huge4", 1500L)
+            check("gpu geometry store: oversized entry evicts all eligible entries and is admitted",
+                victimsOversized.size == 2 &&
+                    deleted.containsAll(listOf("sculpt2", "mesh1", "mesh3")) &&
+                    store.entryCount == 1 &&
+                    store.bytesUsed == 1500L)
+
+            // Re-admission replaces old entry without double counting and deletes previous value.
+            store.record(k4, "huge4_v2", 600L)
+            check("gpu geometry store: re-admission replaces old value and updates bytes",
+                deleted.last() == "huge4" && store.bytesUsed == 600L && store.entryCount == 1)
+
+            // destroy() deletes held entries; clear() drops silently.
+            store.destroy()
+            check("gpu geometry store: destroy() invokes delete for remaining entries",
+                deleted.last() == "huge4_v2" && store.entryCount == 0 && store.bytesUsed == 0L)
+
+            val clearDeleted = ArrayList<String>()
+            val clearStore = GpuGeometryStore<String>(budgetBytes = 1000L) { clearDeleted += it }
+            clearStore.record(k1, "ctx", 200L)
+            clearStore.clear()
+            check("gpu geometry store: clear() drops accounting without invoking delete",
+                clearDeleted.isEmpty() && clearStore.entryCount == 0 && clearStore.bytesUsed == 0L)
+        }
+
+        // 5. AppConfig geometryBudgetMb default, clamping, and properties round-trip.
+        run {
+            val def = AppConfig()
+            val props = AppConfig(geometryBudgetMb = 128).toProperties()
+            val loaded = AppConfig.fromProperties(props)
+            val clampedLow = AppConfig.fromProperties(java.util.Properties().apply { setProperty("geometryBudgetMb", "1") })
+            val clampedHigh = AppConfig.fromProperties(java.util.Properties().apply { setProperty("geometryBudgetMb", "99999") })
+            check("geometry budget pref: defaults to 96 MiB, clamps 16..2048, and round-trips",
+                def.geometryBudgetMb == 96 &&
+                    def.geometryBudgetBytes() == 96L * 1024 * 1024 &&
+                    loaded.geometryBudgetMb == 128 &&
+                    clampedLow.geometryBudgetMb == AppConfig.GEOMETRY_BUDGET_MB_MIN &&
+                    clampedHigh.geometryBudgetMb == AppConfig.GEOMETRY_BUDGET_MB_MAX)
+        }
+
+        // 6. SceneRenderer per-frame upload cap and non-blocking cpuFacesForPick sculpt path.
+        run {
+            val requestedSculpts = ArrayList<Pair<Uuid, Int>>()
+            val r = SceneRenderer(
+                textureRequest = { },
+                texturePeek = { null },
+                textureUploaded = { },
+                meshRequest = { _, _ -> },
+                meshPeek = { _, _ -> null },
+                sculptRequest = { id, type -> requestedSculpts += id to type },
+                sculptPeek = { _, _ -> null },
+                onError = { },
+                maxGeometryUploadsPerFrame = 2,
+            )
+            val slot1 = r.tryClaimGeometryUploadSlot()
+            val slot2 = r.tryClaimGeometryUploadSlot()
+            val slot3 = r.tryClaimGeometryUploadSlot()
+            r.beginGeometryFrameForTest()
+            val slotAfterFrame = r.tryClaimGeometryUploadSlot()
+            val sculptId = Uuid(99L, 40L)
+            val sculptObj = SimObject(
+                localId = 777, fullId = Uuid(99L, 41L), parentId = 0,
+                position = Vec3(0f, 0f, 0f), rotation = Quat.IDENTITY,
+                params = PrimParams(), sculpt = SculptInfo(sculptId, 2), pcode = PCode.PRIM,
+            )
+            val pickPending = r.cpuFacesForPick(sculptObj, 5f)
+            check("renderer geometry cap: enforces per-frame upload limit, resets per frame, and requests sculpts non-blockingly",
+                slot1 && slot2 && !slot3 && slotAfterFrame &&
+                    r.geometryBudgetBytes == GpuGeometryStore.DEFAULT_BUDGET_BYTES &&
+                    pickPending == null &&
+                    requestedSculpts == listOf(sculptId to 2))
+        }
     }
 
     private fun runAccessibilityChecks() {
@@ -21151,7 +21450,7 @@ object SelfTest {
         // C95-5: analytic fallback untouched (trunk consumer vector).
         run {
             c95("analytic fallback untouched: gate off keeps the flat normal + wake slope, displacer hook still pins the shape",
-                SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+                SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
                     .litShaderHasDisplacerCutTerm())
         }
 
@@ -21208,12 +21507,12 @@ object SelfTest {
 
         // C95-10: shader declarations (the lit program hook pins the whole scroll).
         c95("lit shader declares the scroll uniforms and carries the three trunk scroll lines, gated, in order",
-            SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+            SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
                 .litShaderHasWaterPrimNormalMapScroll())
 
         // C95-11: single-map deviation (D95-2 — the trunk's blend-0 collapse).
         c95("single map only: one normal-map sampler, no second map, no blend uniform, sampled exactly 3 times",
-            SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+            SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
                 .litShaderHasSingleNormalMap())
 
         // C95-12: the whole vector set ran (c84 V20 pattern).
@@ -21241,7 +21540,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         val w1 = floatArrayOf(1f, 2f, 3f)
         val w2 = floatArrayOf(0.5f, 0.25f, 0.125f)
         val w3 = floatArrayOf(2f, 1f, 0.5f)
@@ -21362,7 +21661,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         // The worked fragment: world (10, 20), 25 m from the eye,
         // looking straight down (viewDir.z = 1), S-scaled time 2.5.
         val px = PcWaterAnalytic.pixelAngle(1.05f, 720)
@@ -21521,7 +21820,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         // The worked fragment (C97): world (10, 20), 25 m from the eye,
         // looking straight down (viewDir.z = 1), S-scaled time 2.5; the
         // scroll directions are the resolved (1, 0.3) / (0.4, 0.75).
@@ -21801,7 +22100,7 @@ object SelfTest {
         // returns null (plan on a later sync, never the parametric
         // fallback).
         run {
-            val renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+            val renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
             val avatarObj = boxObj(pcode = PCode.AVATAR)
             val treeObj = boxObj(pcode = PCode.TREE)
             val parametric = renderer.cpuFacesForPick(boxObj(), 10f)
@@ -21819,7 +22118,7 @@ object SelfTest {
         // radius 0.5·√21, factor 1.0).
         run {
             var capturedLod: String? = null
-            val renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, lod -> capturedLod = lod; null }, { }, { null }, { })
+            val renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, lod -> capturedLod = lod; null }, { _, _ -> }, { _, _ -> null }, { })
             renderer.cpuFacesForPick(meshObj, 10f)
             val lod10 = capturedLod
             renderer.cpuFacesForPick(meshObj, 100f)
@@ -21879,7 +22178,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
 
         // C109-1: the caustics hook — the five trunk tests as one
         // shader contract (uniform declared + in the lookup list, the
@@ -22003,7 +22302,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
 
         // V111-1: the volumetric hook — the five trunk tests as one
         // shader contract (uniform declared + in the lookup list, the
@@ -22122,7 +22421,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
 
         // EEP defaults (eep.ts / Env.DEFAULT_WATER): scaleAbove 0.0299,
         // scaleBelow 0.2.
@@ -22293,7 +22592,7 @@ object SelfTest {
         // target, shader consumer gated — rewritten in cycle 118, when
         // the consumer landed), c117-18 the count check.
         // Same 64 KB reason for a separate function.
-        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
 
         // c117-1: water layer is bit 1 (trunk: waterLayerIsBitOne).
         c117("water layer is bit 1: WATER_LAYER 1, WATER_LAYER_MASK 0x02",
@@ -22503,7 +22802,7 @@ object SelfTest {
             for (i in a.indices) if (!approx(a[i], b[i], eps)) return false
             return true
         }
-        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
 
         // EEP defaults (eep.ts / Env.DEFAULT_WATER): scaleAbove 0.0299,
         // scaleBelow 0.2.
@@ -22783,7 +23082,7 @@ object SelfTest {
         // pure state machine (PcStereoRefractionBind, the trunk
         // `lastStereoApplied` + `bindWaterRefractionMap` rules).
         // Same 64 KB reason for a separate function.
-        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
 
         // c119-1: eye-viewport split (trunk: surfaceChanged resizes
         // left to width/2, right to width-width/2; the pass halves
@@ -22986,7 +23285,7 @@ object SelfTest {
         // tone-mapping mode as c132-2 + c132-3, the half-res target
         // handling as c132-4. Same 64 KB reason for a separate
         // function.
-        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        fun renderer() = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
 
         // c132-1: the refraction pass runs post-processing OFF (trunk:
         // `refractionPassDisablesPostProcessing` — the source-text pin
@@ -26873,7 +27172,7 @@ object SelfTest {
         // c116-21: renderer wiring — applyRenderSettings clamps +
         // normalises on a headless renderer; no vsync decision exists
         // before the first frame (no measurement claimed before one).
-        val c116renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { }, { null }, { })
+        val c116renderer = SceneRenderer({ }, { null }, { }, { _, _ -> }, { _, _ -> null }, { _, _ -> }, { _, _ -> null }, { })
         c116renderer.applyRenderSettings(
             PcRenderOptimization.PcRenderSettings(
                 maxDrawnObjects = 9999, dynamicResolutionEnabled = false,
@@ -30034,7 +30333,7 @@ object SelfTest {
         val sr = SceneRenderer(
             textureRequest = {}, texturePeek = { null }, textureUploaded = {},
             meshRequest = { _, _ -> }, meshPeek = { _, _ -> null },
-            sculptRequest = {}, sculptPeek = { null },
+            sculptRequest = { _, _ -> }, sculptPeek = { _, _ -> null },
             onError = {},
         )
         val bufsBefore = sr.punctualLightBuffers()
