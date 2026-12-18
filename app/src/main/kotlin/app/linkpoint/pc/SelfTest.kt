@@ -28614,6 +28614,14 @@ object SelfTest {
             val blankPick = pickDetail.copy(simName = "  ")
             check("tpnav: ProfilePickDetail with blank simName returns Unavailable",
                 coord.teleportToPick(blankPick) is TeleportResolution.Unavailable)
+
+            // 6. TeleportResolution.toStatusMessage() formatting for Target and Unavailable.
+            check("tpnav: TeleportResolution.Target.toStatusMessage formats display label with ellipsis",
+                pickRes.toStatusMessage() == "Teleporting to Ahern (77, 88, 33)…")
+            val unavailableSample = TeleportResolution.Unavailable("Not connected to Second Life.")
+            check("tpnav: TeleportResolution.Unavailable.toStatusMessage returns reason unchanged",
+                unavailableSample.toStatusMessage() == "Not connected to Second Life." &&
+                    placeRes.toStatusMessage() == (placeRes as TeleportResolution.Unavailable).reason)
         } finally {
             dir.deleteRecursively()
         }
