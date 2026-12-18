@@ -12,9 +12,12 @@ import java.awt.BorderLayout
 import java.awt.Component
 import java.awt.Dimension
 import java.awt.FlowLayout
+import java.awt.event.ActionEvent
 import java.awt.event.HierarchyEvent
+import java.awt.event.KeyEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import javax.swing.AbstractAction
 import javax.swing.DefaultListCellRenderer
 import javax.swing.DefaultListModel
 import javax.swing.JButton
@@ -26,6 +29,7 @@ import javax.swing.JScrollPane
 import javax.swing.JSplitPane
 import javax.swing.JTextField
 import javax.swing.JTree
+import javax.swing.KeyStroke
 import javax.swing.ListSelectionModel
 import javax.swing.SwingUtilities
 import javax.swing.Timer
@@ -511,6 +515,17 @@ class InventoryPanel(
                 if (e.clickCount != 2) return
                 val item = itemList.selectedValue ?: return
                 activateItem(item)
+            }
+        })
+        itemList.inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "inventory-clear-item-selection")
+        itemList.actionMap.put("inventory-clear-item-selection", object : AbstractAction() {
+            override fun actionPerformed(e: ActionEvent) {
+                if (itemList.selectedIndex >= 0) {
+                    itemList.clearSelection()
+                    updateDetailLabel()
+                    updateButtons()
+                }
+                folderTree.requestFocusInWindow()
             }
         })
         PcAccessibleControls.bindListActivation(
