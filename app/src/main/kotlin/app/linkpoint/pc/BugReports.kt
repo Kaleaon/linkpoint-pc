@@ -120,17 +120,7 @@ object BugReports {
      * no real browser ever opens from a SelfTest.
      */
     @Volatile
-    var urlOpener: (String) -> Boolean = { url ->
-        runCatching {
-            val desktop = java.awt.Desktop.getDesktop()
-            if (desktop.isSupported(java.awt.Desktop.Action.BROWSE)) {
-                desktop.browse(java.net.URI(url))
-                true
-            } else {
-                false
-            }
-        }.getOrDefault(false)
-    }
+    var urlOpener: (String) -> Boolean = { url -> openInBrowser(url) }
 
     /** Writes text to the system clipboard (tests replace it with a capture). */
     @Volatile
