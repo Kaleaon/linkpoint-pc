@@ -6183,6 +6183,7 @@ class SessionWindow(
                     if (state == ConnectionState.DISCONNECTED) {
                         statusLabel.announceError("Disconnected.", assertive = true)
                     } else {
+                        @Suppress("REDUNDANT_ELSE_IN_WHEN")
                         statusLabel.text = when (state) {
                             ConnectionState.CONNECTED -> "Connected."
                             ConnectionState.CONNECTING -> "Connecting to the region…"

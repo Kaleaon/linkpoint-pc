@@ -28321,7 +28321,7 @@ object SelfTest {
                     calls[1].third.contentEquals(byteArrayOf(1, 2, 3)) &&
                     step1TexMap?.get("folder_id") == texId &&
                     step1MeshMap?.get("folder_id") == Uuid.fromString(customFolder.toString()) &&
-                    step1MeshMap?.get("asset_type") == "mesh"
+                    step1MeshMap["asset_type"] == "mesh"
             }
             c120("two-step capability upload: all 7 verbs POST LLSD then binary to uploader URL and return new_asset UUID",
                 twoStepOk)

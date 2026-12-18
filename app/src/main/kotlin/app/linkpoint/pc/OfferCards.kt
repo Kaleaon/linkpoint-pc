@@ -200,4 +200,3 @@ fun experienceOfferDetailText(prompt: PcExperiencePermissionPrompt): String {
     lines += "Allow grants this Experience permission and adds it to your Allowed list; Block denies it and adds it to your Blocked list; Ignore dismisses this prompt without changing your Experience lists."
     return lines.joinToString("\n")
 }
-
