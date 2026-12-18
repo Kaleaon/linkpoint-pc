@@ -236,6 +236,8 @@ class PcChromeHost(
 
         PcNavChrome.LCARS_SPLIT_FRAME,
         PcNavChrome.LEFT_RAIL,
+        PcNavChrome.SWISS_GRID,
+        PcNavChrome.CYBERPUNK,
         -> PcChromeSlot.LEFT
 
         PcNavChrome.BOTTOM_DOCK,
@@ -249,6 +251,8 @@ class PcChromeHost(
         PcNavChrome.FRUTIGER_AERO,
         PcNavChrome.PSP_XMB,
         PcNavChrome.MAC_AQUA,
+        PcNavChrome.BRUTALIST,
+        PcNavChrome.SKEUOMORPH,
         -> PcChromeSlot.BOTTOM
     }
 
@@ -725,6 +729,7 @@ class PcDockedSessionWindow(
         "notices", "teleport", "objects", "parcel", "outfits",
         "cache", "diagnostics", "offline_grid", "grid_console",
         "asset_upload", "chat_logs", "ao_client", "quick_prefs", "snapshot",
+        "body_shape", "animation_explorer", "gestures",
     )
 
     /**
