@@ -3912,7 +3912,7 @@ class SessionWindow(
             addRow(joystickModeRow)
             addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(movementApplyButton) })
             addRow(movementStatusLabel)
-            addNote("Touch Joystick shows the on-screen pad in the 3D view's toolbar — drag it with the mouse to walk, run (push to the outer ring), and turn or strafe. D-Pad is the default; the bridge has no on-screen D-pad UI yet (the WinUI 3 shell owns it), so D-Pad keeps today's keyboard/camera behaviour. Applies at once and is saved for this account.")
+            addNote(PcStrings.desktop("Keyboard WASD / arrow keys move, strafe (Shift+A/D), turn, jump/crouch (E/C), and fly (F) the avatar; Alt+arrows orbit the camera. Touch Joystick adds a focusable on-screen pad in the 3D view's toolbar (drag or use arrow keys + Shift to run). D-Pad is the default and hides the on-screen pad (the bridge has no on-screen D-pad UI yet; the WinUI 3 shell owns it). Applies at once and is saved for this account."))
         }
 
         // ---- Controls and Input: Gamepad + mapping visualizer (U-55, mirror cycles 56 & 126) ----
@@ -4739,6 +4739,7 @@ class SessionWindow(
         applyTextScaleToChatPanes()
         frame.preferredSize = Dimension(880, 560)
         frame.pack()
+        applyTextScaleToChatPanes()
         frame.setLocationRelativeTo(null)
         // Modernization 2026-12-04 (completes O2 as the default
         // experience): in docked mode the session window opens
