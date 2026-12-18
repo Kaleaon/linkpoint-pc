@@ -322,8 +322,7 @@ object PcWorldToolsMenu {
         )
         add(
             PcToolsMenuEntry(
-                "rlva", "RLVa", null, null, enabled = false,
-                disabledReason = "No RLVa panel on Windows — the RLVa gate is a check hook only (Omnifilter / Director).",
+                "rlva", "RLVa", "rlva", "RLVa", enabled = true,
             ),
         )
         if (developerMode) {
