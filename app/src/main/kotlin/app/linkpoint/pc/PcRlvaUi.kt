@@ -40,15 +40,15 @@ class PcRlvaDialog(
     owner: Frame?,
     private val engine: PcRlvaEngine,
     private val onStatus: (String) -> Unit = {},
-) : JDialog(owner, "RLVa Controls", false) {
+) : JDialog(owner, PcStrings.desktop("RLVa Controls"), false) {
 
-    private val enabledBox = JCheckBox("Enable RLVa", engine.enabled)
+    private val enabledBox = JCheckBox(PcStrings.desktop("Enable RLVa"), engine.enabled)
     private val statusSummary = JLabel(" ")
     private val auditFlagsLabel = JLabel(" ")
     private val restrictionsModel = DefaultListModel<String>()
     private val restrictionsList = JList(restrictionsModel)
-    val emergencyClearButton = JButton("Emergency Clear All")
-    val disableRlvaButton = JButton("Disable RLVa")
+    val emergencyClearButton = JButton(PcStrings.desktop("Emergency Clear All"))
+    val disableRlvaButton = JButton(PcStrings.desktop("Disable RLVa"))
 
     private val changeListener: () -> Unit = {
         SwingUtilities.invokeLater { refresh() }
@@ -74,7 +74,7 @@ class PcRlvaDialog(
 
         val scroll = JScrollPane(restrictionsList).apply {
             preferredSize = Dimension(460, 220)
-            border = BorderFactory.createTitledBorder("Active RLVa Restrictions")
+            border = BorderFactory.createTitledBorder(PcStrings.desktop("Active RLVa Restrictions"))
         }
         add(scroll, BorderLayout.CENTER)
 
@@ -152,8 +152,8 @@ class PcRlvaLockedPanel(
     private val onDisableRlva: () -> Unit,
 ) : JPanel(CardLayout()) {
 
-    val emergencyClearButton = JButton("Emergency Clear All")
-    val disableRlvaButton = JButton("Disable RLVa")
+    val emergencyClearButton = JButton(PcStrings.desktop("Emergency Clear All"))
+    val disableRlvaButton = JButton(PcStrings.desktop("Disable RLVa"))
     private val cardLayout = layout as CardLayout
 
     var locked: Boolean = false

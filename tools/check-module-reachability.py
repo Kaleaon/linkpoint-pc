@@ -70,10 +70,6 @@ ALLOWLIST: dict[str, tuple[str, str]] = {
         "spec-seam",
         "Filament 1.81.0 version pin and material-version contract for future WinUI 3 shell.",
     ),
-    "PcMoreScreens.kt": (
-        "spec-seam",
-        "Android More-hub screen/section parity contract for future WinUI 3 shell.",
-    ),
     "PcStreamingCache.kt": (
         "spec-seam",
         "Streaming media cache constants pinned for future WinUI 3 media pipeline.",
