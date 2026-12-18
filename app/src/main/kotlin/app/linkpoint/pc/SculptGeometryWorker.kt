@@ -46,6 +46,7 @@ class SculptGeometryWorker(
     private class BuiltEntry(
         val deferred: Deferred<Result<MeshFace>>,
         var bytes: Long = 0L,
+        var accounted: Boolean = false,
     )
 
     private val lock = Any()
@@ -80,6 +81,7 @@ class SculptGeometryWorker(
                     if (built[key] === entry) {
                         builtBytesUsed += size - entry.bytes
                         entry.bytes = size
+                        entry.accounted = true
                         evictBuiltLocked(protectKey = key)
                     }
                 }
@@ -139,7 +141,7 @@ class SculptGeometryWorker(
         while (builtBytesUsed > maxBuiltBytes && it.hasNext()) {
             val (key, entry) = it.next()
             if (key == protectKey) continue
-            if (!entry.deferred.isCompleted || entry.bytes <= 0L) continue
+            if (!entry.accounted || entry.bytes <= 0L) continue
             it.remove()
             builtBytesUsed -= entry.bytes
         }

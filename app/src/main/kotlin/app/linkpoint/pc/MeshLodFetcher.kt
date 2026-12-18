@@ -50,15 +50,18 @@ class MeshLodFetcher(
     private class DownloadEntry(
         val deferred: Deferred<Result<ByteArray>>,
         var bytes: Long = 0L,
+        var accounted: Boolean = false,
     )
 
     private class DecodedEntry(
         val deferred: Deferred<Result<LlMesh.Decoded>>,
         var bytes: Long = 0L,
+        var accounted: Boolean = false,
     )
 
     private val gate = Semaphore(maxConcurrent)
-    private val lock = Any()
+    private val downloadLock = Any()
+    private val decodeLock = Any()
     private val maxDownloadBytes: Long = maxDownloadBytes.coerceAtLeast(1L)
     private val maxDecodedBytes: Long = maxDecodedBytes.coerceAtLeast(1L)
 
@@ -71,33 +74,29 @@ class MeshLodFetcher(
     private var decodedBytesUsed: Long = 0L
 
     /** Number of raw download entries currently cached. */
-    val downloadEntryCount: Int get() = synchronized(lock) { downloads.size }
+    val downloadEntryCount: Int get() = synchronized(downloadLock) { downloads.size }
 
     /** Exact bytes currently held in the raw download cache. */
-    val downloadBytes: Long get() = synchronized(lock) { downloadBytesUsed }
+    val downloadBytes: Long get() = synchronized(downloadLock) { downloadBytesUsed }
 
     /** Number of per-LOD decoded entries currently cached. */
-    val decodedEntryCount: Int get() = synchronized(lock) { decoded.size }
+    val decodedEntryCount: Int get() = synchronized(decodeLock) { decoded.size }
 
     /** Exact CPU array bytes currently held in the decoded mesh cache. */
-    val decodedBytes: Long get() = synchronized(lock) { decodedBytesUsed }
+    val decodedBytes: Long get() = synchronized(decodeLock) { decodedBytesUsed }
 
     /** The decoded mesh at the requested LOD if it has arrived, null while pending, failed or unavailable. */
     fun peek(id: Uuid, preferredLod: String? = null): LlMesh.Decoded? {
         val key = id to preferredLod
-        val (entry, hasDownload) = synchronized(lock) {
-            val d = decoded[key]
-            if (d != null) {
-                d to false
-            } else {
-                null to downloads.containsKey(id)
-            }
-        }
+        val entry = synchronized(decodeLock) { decoded[key] }
         if (entry != null) {
             return if (entry.deferred.isCompleted) entry.deferred.getCompleted().getOrNull() else null
         }
         // No decode job yet: if the download already started, schedule the background decode without blocking.
-        if (hasDownload) request(id, preferredLod)
+        val existingDownload = synchronized(downloadLock) { downloads[id]?.deferred }
+        if (existingDownload != null) {
+            requestWithDownload(key, preferredLod, existingDownload)
+        }
         return null
     }
 
@@ -105,18 +104,27 @@ class MeshLodFetcher(
     fun request(id: Uuid, preferredLod: String? = null): Deferred<Result<LlMesh.Decoded>>? {
         val download = download(id) ?: return null
         val key = id to preferredLod
-        synchronized(lock) {
+        synchronized(decodeLock) {
             decoded[key]?.let { return it.deferred }
         }
+        return requestWithDownload(key, preferredLod, download)
+    }
+
+    private fun requestWithDownload(
+        key: Pair<Uuid, String?>,
+        preferredLod: String?,
+        download: Deferred<Result<ByteArray>>,
+    ): Deferred<Result<LlMesh.Decoded>> {
         lateinit var entry: DecodedEntry
         val job = scope.async(decodeDispatcher, start = CoroutineStart.LAZY) {
             val result = download.await().mapCatching { LlMesh.decode(it, preferredLod) }
             result.getOrNull()?.let { mesh ->
                 val size = GeometryEviction.cpuDecodedMeshBytes(mesh)
-                synchronized(lock) {
+                synchronized(decodeLock) {
                     if (decoded[key] === entry) {
                         decodedBytesUsed += size - entry.bytes
                         entry.bytes = size
+                        entry.accounted = true
                         evictDecodedLocked(protectKey = key)
                     }
                 }
@@ -124,7 +132,7 @@ class MeshLodFetcher(
             result
         }
         entry = DecodedEntry(job)
-        val winner = synchronized(lock) {
+        val winner = synchronized(decodeLock) {
             decoded[key]?.let { return@synchronized it.deferred }
             decoded[key] = entry
             null
@@ -138,7 +146,7 @@ class MeshLodFetcher(
     }
 
     private fun download(id: Uuid): Deferred<Result<ByteArray>>? {
-        synchronized(lock) {
+        synchronized(downloadLock) {
             downloads[id]?.let { return it.deferred }
         }
         val cap = capability() ?: return null
@@ -158,10 +166,11 @@ class MeshLodFetcher(
                 }
                 result.getOrNull()?.let { body ->
                     val size = body.size.toLong()
-                    synchronized(lock) {
+                    synchronized(downloadLock) {
                         if (downloads[id] === entry) {
                             downloadBytesUsed += size - entry.bytes
                             entry.bytes = size
+                            entry.accounted = true
                             evictDownloadsLocked(protectKey = id)
                         }
                     }
@@ -170,7 +179,7 @@ class MeshLodFetcher(
             }
         }
         entry = DownloadEntry(job)
-        val winner = synchronized(lock) {
+        val winner = synchronized(downloadLock) {
             downloads[id]?.let { return@synchronized it.deferred }
             downloads[id] = entry
             null
@@ -186,7 +195,7 @@ class MeshLodFetcher(
     /** Drop decoded CPU faces for ([id], [preferredLod]) after GPU upload while retaining raw bytes. */
     fun release(id: Uuid, preferredLod: String? = null) {
         val key = id to preferredLod
-        synchronized(lock) {
+        synchronized(decodeLock) {
             val entry = decoded[key] ?: return
             if (entry.deferred.isCompleted && entry.deferred.getCompleted().isSuccess) {
                 decoded.remove(key)
@@ -202,12 +211,12 @@ class MeshLodFetcher(
      * itself succeeded.
      */
     fun failure(id: Uuid): Throwable? {
-        val (decodeCandidates, raw) = synchronized(lock) {
-            val list = decoded.entries
+        val decodeCandidates = synchronized(decodeLock) {
+            decoded.entries
                 .filter { it.key.first == id }
                 .map { it.value.deferred }
-            list to downloads[id]?.deferred
         }
+        val raw = synchronized(downloadLock) { downloads[id]?.deferred }
         for (d in decodeCandidates) {
             if (d.isCompleted) {
                 d.getCompleted().exceptionOrNull()?.let { return it }
@@ -218,17 +227,20 @@ class MeshLodFetcher(
 
     /** Cancel in-flight jobs and drop all cached raw downloads and decoded faces. */
     fun clear() {
-        val toCancel = synchronized(lock) {
-            val jobs = ArrayList<Deferred<*>>(downloads.size + decoded.size)
-            for (e in downloads.values) jobs += e.deferred
-            for (e in decoded.values) jobs += e.deferred
+        val downloadJobs = synchronized(downloadLock) {
+            val jobs = downloads.values.map { it.deferred }
             downloads.clear()
-            decoded.clear()
             downloadBytesUsed = 0L
+            jobs
+        }
+        val decodeJobs = synchronized(decodeLock) {
+            val jobs = decoded.values.map { it.deferred }
+            decoded.clear()
             decodedBytesUsed = 0L
             jobs
         }
-        for (job in toCancel) job.cancel()
+        for (job in downloadJobs) job.cancel()
+        for (job in decodeJobs) job.cancel()
     }
 
     private fun evictDownloadsLocked(protectKey: Uuid) {
@@ -237,7 +249,7 @@ class MeshLodFetcher(
         while (downloadBytesUsed > maxDownloadBytes && it.hasNext()) {
             val (key, entry) = it.next()
             if (key == protectKey) continue
-            if (!entry.deferred.isCompleted || entry.bytes <= 0L) continue
+            if (!entry.accounted || entry.bytes <= 0L) continue
             it.remove()
             downloadBytesUsed -= entry.bytes
         }
@@ -249,7 +261,7 @@ class MeshLodFetcher(
         while (decodedBytesUsed > maxDecodedBytes && it.hasNext()) {
             val (key, entry) = it.next()
             if (key == protectKey) continue
-            if (!entry.deferred.isCompleted || entry.bytes <= 0L) continue
+            if (!entry.accounted || entry.bytes <= 0L) continue
             it.remove()
             decodedBytesUsed -= entry.bytes
         }
