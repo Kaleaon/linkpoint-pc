@@ -5735,18 +5735,18 @@ object SelfTest {
             val colors348 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
             val accent348 = colors348.pri
             fun ratio348(fg: java.awt.Color, bg: java.awt.Color) = PcColorContrast.contrastRatio(fg, bg)
-            // Pack corner pins the shape functions depend on (Android LayoutPacks.kt, verbatim).
-            check("navchrome c348: 4-new-pack corner radii match Android (PIP_BOY 2/3/4, STARGATE 4/6/10, LIQUID 16/22/28, M3 12/20/28)",
-                PcLayoutPacks.PIP_BOY.cornerSmall == 2 && PcLayoutPacks.PIP_BOY.cornerMedium == 3 && PcLayoutPacks.PIP_BOY.cornerLarge == 4 &&
+            // Pack corner pins the shape functions depend on (canonical-tokens.json).
+            check("navchrome c348: 4-new-pack corner radii match canonical tokens (PIP_BOY 2/2/2, STARGATE 4/6/10, LIQUID 14/18/22, M3 12/16/24)",
+                PcLayoutPacks.PIP_BOY.cornerSmall == 2 && PcLayoutPacks.PIP_BOY.cornerMedium == 2 && PcLayoutPacks.PIP_BOY.cornerLarge == 2 &&
                     PcLayoutPacks.STARGATE.cornerSmall == 4 && PcLayoutPacks.STARGATE.cornerMedium == 6 && PcLayoutPacks.STARGATE.cornerLarge == 10 &&
-                    PcLayoutPacks.LIQUID_GLASS.cornerSmall == 16 && PcLayoutPacks.LIQUID_GLASS.cornerMedium == 22 && PcLayoutPacks.LIQUID_GLASS.cornerLarge == 28 &&
-                    PcLayoutPacks.M3_EXPRESSIVE.cornerSmall == 12 && PcLayoutPacks.M3_EXPRESSIVE.cornerMedium == 20 && PcLayoutPacks.M3_EXPRESSIVE.cornerLarge == 28)
+                    PcLayoutPacks.LIQUID_GLASS.cornerSmall == 14 && PcLayoutPacks.LIQUID_GLASS.cornerMedium == 18 && PcLayoutPacks.LIQUID_GLASS.cornerLarge == 22 &&
+                    PcLayoutPacks.M3_EXPRESSIVE.cornerSmall == 12 && PcLayoutPacks.M3_EXPRESSIVE.cornerMedium == 16 && PcLayoutPacks.M3_EXPRESSIVE.cornerLarge == 24)
             // Panel shape: the 4 new packs + the asymmetric LCARS shape + the flat TOP_PIVOT.
             check("navchrome c348: panel shape — PIP_BOY 2, STARGATE 6, LIQUID/M3 cornerLarge, BOTTOM_DOCK cornerLarge 22, LCARS 24/10/24/10, TOP_PIVOT rectangle",
                 PcNavChromeGeometry.panelShape(PcNavChrome.PIP_BOY, PcLayoutPacks.PIP_BOY) == PcCornerRadii.uniform(2) &&
                     PcNavChromeGeometry.panelShape(PcNavChrome.STARGATE_COMMAND, PcLayoutPacks.STARGATE) == PcCornerRadii.uniform(6) &&
-                    PcNavChromeGeometry.panelShape(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS) == PcCornerRadii.uniform(28) &&
-                    PcNavChromeGeometry.panelShape(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE) == PcCornerRadii.uniform(28) &&
+                    PcNavChromeGeometry.panelShape(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS) == PcCornerRadii.uniform(22) &&
+                    PcNavChromeGeometry.panelShape(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE) == PcCornerRadii.uniform(24) &&
                     PcNavChromeGeometry.panelShape(PcNavChrome.BOTTOM_DOCK, PcLayoutPacks.POLISHED) == PcCornerRadii.uniform(22) &&
                     PcNavChromeGeometry.panelShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) == PcCornerRadii(24, 10, 24, 10) &&
                     PcNavChromeGeometry.panelShape(PcNavChrome.TOP_PIVOT, PcLayoutPacks.METRO) == PcCornerRadii.RECTANGLE)
@@ -5867,12 +5867,12 @@ object SelfTest {
                     PcNavChromeGeometry.sectionTitleMarker(PcNavChrome.LEFT_RAIL) == PcSectionTitleMarker.LEFT_RULE &&
                     PcNavChromeGeometry.sectionTitleMarker(PcNavChrome.BOTTOM_TERMINAL) == PcSectionTitleMarker.TERMINAL_PROMPT &&
                     PcNavChromeGeometry.sectionTitleMarker(PcNavChrome.BOTTOM_EDITORIAL) == PcSectionTitleMarker.EDITORIAL_DIVIDER)
-            // Chat bar shape: PIP_BOY 2, STARGATE 4, LIQUID pill, M3 cornerLarge 28, LCARS 20/10/20/10, BOTTOM_DOCK cornerLarge 22.
-            check("navchrome c348: chat bar shape — PIP_BOY 2, STARGATE 4, LIQUID pill, M3 cornerLarge 28, LCARS 20/10/20/10, BOTTOM_DOCK 22",
+            // Chat bar shape: PIP_BOY 2, STARGATE 4, LIQUID pill, M3 cornerLarge 24, LCARS 20/10/20/10, BOTTOM_DOCK cornerLarge 22.
+            check("navchrome c348: chat bar shape — PIP_BOY 2, STARGATE 4, LIQUID pill, M3 cornerLarge 24, LCARS 20/10/20/10, BOTTOM_DOCK 22",
                 PcNavChromeGeometry.chatBarShape(PcNavChrome.PIP_BOY, PcLayoutPacks.PIP_BOY) == PcCornerRadii.uniform(2) &&
                     PcNavChromeGeometry.chatBarShape(PcNavChrome.STARGATE_COMMAND, PcLayoutPacks.STARGATE) == PcCornerRadii.uniform(4) &&
                     PcNavChromeGeometry.chatBarShape(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS) == PcCornerRadii.PILL &&
-                    PcNavChromeGeometry.chatBarShape(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE) == PcCornerRadii.uniform(28) &&
+                    PcNavChromeGeometry.chatBarShape(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE) == PcCornerRadii.uniform(24) &&
                     PcNavChromeGeometry.chatBarShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) == PcCornerRadii(20, 10, 20, 10) &&
                     PcNavChromeGeometry.chatBarShape(PcNavChrome.BOTTOM_DOCK, PcLayoutPacks.POLISHED) == PcCornerRadii.uniform(22))
             // Chat feed shape: LIQUID 24, M3 20, STARGATE 4, PIP_BOY 2, LCARS 16/8/8/8, BOTTOM_DOCK cornerMedium 16.
@@ -6149,14 +6149,14 @@ object SelfTest {
                         PcAppearancePicker.wireframeColors(PcNavChrome.LIQUID_GLASS, true, colors350),
                     ) == PcNavChromeGeometry.withAlpha(colors350.pri, 0.45f))
             // Live preview card — PIP_BOY × pipboy_green: bracketed uppercased title, CRT badge, overlay rules.
-            check("appearance c350: live card PIP_BOY — title \"[ PIP-BOY · PIP-BOY 3000 GREEN ]\", CRT ON badge (ok), border 1.5 pri@0.65, corner 3, overlay iff enabled",
+            check("appearance c350: live card PIP_BOY — title \"[ PIP-BOY · PIP-BOY PHOSPHOR ]\", CRT ON badge (ok), border 1.5 pri@0.65, corner 2, overlay iff enabled",
                 PcAppearancePicker.liveDesignPreviewCard(PcLayoutPacks.PIP_BOY, PcPalettes.byKey("pipboy_green"), colors350, true).let {
-                    it.title == "[ PIP-BOY · PIP-BOY 3000 GREEN ]" &&
+                    it.title == "[ PIP-BOY · PIP-BOY PHOSPHOR ]" &&
                         it.subtitle == PcLayoutPacks.PIP_BOY.subtitle &&
                         it.familyBadgeText == "Terminal & Neon" &&
                         it.statusBadgeText == "CRT ON" &&
                         it.border.widthPx == 1.5f && it.border.color == PcNavChromeGeometry.withAlpha(colors350.pri, 0.65f) &&
-                        it.background == colors350.surf && it.cornerRadiusDp == 3 &&
+                        it.background == colors350.surf && it.cornerRadiusDp == 2 &&
                         it.wireframeWidthPx == 72 && it.wireframeHeightPx == 48 &&
                         it.crtOverlayVisible && it.isPipBoy
                 } &&
@@ -6187,7 +6187,7 @@ object SelfTest {
                     "m3_expressive_dark", "lcars_tng",
                 ) &&
                     PcAppearancePicker.FEATURED_COMBOS.map { it.label } == listOf(
-                        "Cyberpunk Vaporwave",
+                        "Cyberpunk",
                         "Liquid Glass", "Pip-Boy 3000", "Mojave Amber", "Zune Metro",
                         "Winamp 2.x", "Windows 95", "Frutiger Aero", "PSP XMB", "Mac OS Aqua",
                         "Stargate Atlantis", "M3 Expressive", "LCARS TNG",
@@ -6254,16 +6254,16 @@ object SelfTest {
                     ).let {
                         it.paletteResolved && it.palette.key == "pipboy_green" &&
                             it.swatches == listOf(
-                                java.awt.Color(0x04, 0x0D, 0x06), java.awt.Color(0x20, 0xFF, 0x6B),
-                                java.awt.Color(0x38, 0xE8, 0x9A),
+                                java.awt.Color(0x02, 0x12, 0x07), java.awt.Color(0x2B, 0xFF, 0x6A),
+                                java.awt.Color(0x25, 0x6B, 0x41),
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
                         PcAppearancePicker.FEATURED_COMBOS[3], "pipboy", "pipboy_amber", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.swatches == listOf(
-                            java.awt.Color(0x10, 0x0A, 0x03), java.awt.Color(0xFF, 0xB6, 0x42),
-                            java.awt.Color(0xFF, 0x96, 0x42),
+                            java.awt.Color(0x14, 0x0B, 0x02), java.awt.Color(0xFF, 0xB5, 0x2E),
+                            java.awt.Color(0x75, 0x5A, 0x24),
                         )
                     } &&
                     PcAppearancePicker.featuredComboChip(
@@ -6429,13 +6429,13 @@ object SelfTest {
             fun circle(op: PcRadarScopeOp) = op as PcRadarScopeCircle
             fun line(op: PcRadarScopeOp) = op as PcRadarScopeLine
             // Scope frame shape: LIQUID/M3 take cornerMedium, everything else cornerSmall.
-            check("radar c351: scope frame shape — LIQUID 22, M3 20, PIP_BOY 2, STARGATE 4, TERMINAL 2, LCARS 12, METRO 0",
-                PcRadarScreen.scopeFrame(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS, colors351).cornerRadiusPx == 22 &&
-                    PcRadarScreen.scopeFrame(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE, colors351).cornerRadiusPx == 20 &&
+            check("radar c351: scope frame shape — LIQUID 18, M3 16, PIP_BOY 2, STARGATE 4, TERMINAL 4, LCARS 999, METRO 0",
+                PcRadarScreen.scopeFrame(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS, colors351).cornerRadiusPx == 18 &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE, colors351).cornerRadiusPx == 16 &&
                     PcRadarScreen.scopeFrame(PcNavChrome.PIP_BOY, PcLayoutPacks.PIP_BOY, colors351).cornerRadiusPx == 2 &&
                     PcRadarScreen.scopeFrame(PcNavChrome.STARGATE_COMMAND, PcLayoutPacks.STARGATE, colors351).cornerRadiusPx == 4 &&
-                    PcRadarScreen.scopeFrame(PcNavChrome.BOTTOM_TERMINAL, PcLayoutPacks.TERMINAL, colors351).cornerRadiusPx == 2 &&
-                    PcRadarScreen.scopeFrame(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS, colors351).cornerRadiusPx == 12 &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.BOTTOM_TERMINAL, PcLayoutPacks.TERMINAL, colors351).cornerRadiusPx == 4 &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS, colors351).cornerRadiusPx == 999 &&
                     PcRadarScreen.scopeFrame(PcNavChrome.TOP_PIVOT, PcLayoutPacks.METRO, colors351).cornerRadiusPx == 0)
             // Scope frame surface: PIP_BOY + TERMINAL take background; LIQUID surf@0.78; M3 + the rest surf (G348-2 collapse).
             check("radar c351: scope frame surface — PIP_BOY/TERMINAL bg, LIQUID surf@0.78, M3/LCARS surf",
@@ -6738,35 +6738,35 @@ object SelfTest {
                     PcMoreScreens.hubSpacingDp(PcLayoutPacks.M3_EXPRESSIVE) == 14 &&
                     PcMoreScreens.hubSpacingDp(PcLayoutPacks.POLISHED) == 14 &&
                     PcMoreScreens.HUB_PADDING_DP == 12 && PcMoreScreens.HUB_MIN_SPACING_DP == 10)
-            // Profile shape: PIP_BOY 3, STARGATE 4, LIQUID 26, M3 24, else cornerLarge (POLISHED 22, TERMINAL 4, LCARS 28, METRO 0).
-            check("more c352: profile shape — PIP_BOY 3, STARGATE 4, LIQUID 26, M3 24, POLISHED 22, TERMINAL 4, LCARS 28, METRO 0",
+            // Profile shape: PIP_BOY 3, STARGATE 4, LIQUID 26, M3 24, else cornerLarge (POLISHED 22, TERMINAL 8, LCARS 28, METRO 0).
+            check("more c352: profile shape — PIP_BOY 3, STARGATE 4, LIQUID 26, M3 24, POLISHED 22, TERMINAL 8, LCARS 28, METRO 0",
                 PcMoreScreens.profileShape(PcLayoutPacks.PIP_BOY).topStart == 3 &&
                     PcMoreScreens.profileShape(PcLayoutPacks.STARGATE).topStart == 4 &&
                     PcMoreScreens.profileShape(PcLayoutPacks.LIQUID_GLASS).topStart == 26 &&
                     PcMoreScreens.profileShape(PcLayoutPacks.M3_EXPRESSIVE).topStart == 24 &&
                     PcMoreScreens.profileShape(PcLayoutPacks.POLISHED).topStart == 22 &&
-                    PcMoreScreens.profileShape(PcLayoutPacks.TERMINAL).topStart == 4 &&
+                    PcMoreScreens.profileShape(PcLayoutPacks.TERMINAL).topStart == 8 &&
                     PcMoreScreens.profileShape(PcLayoutPacks.LCARS).topStart == 28 &&
                     PcMoreScreens.profileShape(PcLayoutPacks.METRO).topStart == 0)
-            // Tile shape: PIP_BOY 2, STARGATE 4, LIQUID 20, M3 18, else cornerMedium (POLISHED 16, TERMINAL 2, LCARS 20, METRO 0).
-            check("more c352: tile shape — PIP_BOY 2, STARGATE 4, LIQUID 20, M3 18, POLISHED 16, TERMINAL 2, LCARS 20, METRO 0",
+            // Tile shape: PIP_BOY 2, STARGATE 4, LIQUID 20, M3 18, else cornerMedium (POLISHED 16, TERMINAL 4, LCARS 22, METRO 0).
+            check("more c352: tile shape — PIP_BOY 2, STARGATE 4, LIQUID 20, M3 18, POLISHED 16, TERMINAL 4, LCARS 22, METRO 0",
                 PcMoreScreens.tileShape(PcLayoutPacks.PIP_BOY).topStart == 2 &&
                     PcMoreScreens.tileShape(PcLayoutPacks.STARGATE).topStart == 4 &&
                     PcMoreScreens.tileShape(PcLayoutPacks.LIQUID_GLASS).topStart == 20 &&
                     PcMoreScreens.tileShape(PcLayoutPacks.M3_EXPRESSIVE).topStart == 18 &&
                     PcMoreScreens.tileShape(PcLayoutPacks.POLISHED).topStart == 16 &&
-                    PcMoreScreens.tileShape(PcLayoutPacks.TERMINAL).topStart == 2 &&
-                    PcMoreScreens.tileShape(PcLayoutPacks.LCARS).topStart == 20 &&
+                    PcMoreScreens.tileShape(PcLayoutPacks.TERMINAL).topStart == 4 &&
+                    PcMoreScreens.tileShape(PcLayoutPacks.LCARS).topStart == 22 &&
                     PcMoreScreens.tileShape(PcLayoutPacks.METRO).topStart == 0)
-            // Section shape: PIP_BOY 3, STARGATE 4, LIQUID 22, M3 20, else cornerMedium (POLISHED 16, TERMINAL 2, LCARS 20, METRO 0).
-            check("more c352: section shape — PIP_BOY 3, STARGATE 4, LIQUID 22, M3 20, POLISHED 16, TERMINAL 2, LCARS 20, METRO 0",
+            // Section shape: PIP_BOY 3, STARGATE 4, LIQUID 22, M3 20, else cornerMedium (POLISHED 16, TERMINAL 4, LCARS 22, METRO 0).
+            check("more c352: section shape — PIP_BOY 3, STARGATE 4, LIQUID 22, M3 20, POLISHED 16, TERMINAL 4, LCARS 22, METRO 0",
                 PcMoreScreens.sectionShape(PcLayoutPacks.PIP_BOY).topStart == 3 &&
                     PcMoreScreens.sectionShape(PcLayoutPacks.STARGATE).topStart == 4 &&
                     PcMoreScreens.sectionShape(PcLayoutPacks.LIQUID_GLASS).topStart == 22 &&
                     PcMoreScreens.sectionShape(PcLayoutPacks.M3_EXPRESSIVE).topStart == 20 &&
                     PcMoreScreens.sectionShape(PcLayoutPacks.POLISHED).topStart == 16 &&
-                    PcMoreScreens.sectionShape(PcLayoutPacks.TERMINAL).topStart == 2 &&
-                    PcMoreScreens.sectionShape(PcLayoutPacks.LCARS).topStart == 20 &&
+                    PcMoreScreens.sectionShape(PcLayoutPacks.TERMINAL).topStart == 4 &&
+                    PcMoreScreens.sectionShape(PcLayoutPacks.LCARS).topStart == 22 &&
                     PcMoreScreens.sectionShape(PcLayoutPacks.METRO).topStart == 0)
             // Profile surface: PIP_BOY bg, STARGATE surf, LIQUID surf2@0.78, M3/LCARS surf2 (surfaceContainerHigh collapse).
             check("more c352: profile surface — PIP_BOY bg, STARGATE surf, LIQUID surf2@0.78, M3 surf2, LCARS surf2",
@@ -7662,46 +7662,46 @@ object SelfTest {
             // TERMINAL_NEON, aero_aurora CONSOLE_AMBER, xmb_wave
             // METAL_JEWEL, win95_classic + aqua_pinstripe DAYLIGHT).
             val colors355 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
-            check("palette c355: 56 palettes × 17 packs = 952 combos",
-                PcPalettes.ALL.size == 56 && PcLayoutPacks.ALL.size == 17 &&
-                    PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 952)
-            check("palette c355: the 4 land in Android list order (solarpunk, lcars_tng, stargate_atlantis, material_design_dark, liquid_glass, pipboy_green)",
+            check("palette c355: 64 palettes × 21 packs = 1344 combos",
+                PcPalettes.ALL.size == 64 && PcLayoutPacks.ALL.size == 21 &&
+                    PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 1344)
+            check("palette c355: the 4 land in canonical list order (solarpunk, lcars_tng, stargate_atlantis, material_design_dark, liquid_glass, pipboy_green)",
                 PcPalettes.ALL.map { it.key }.let {
-                    it.indexOf("solarpunk") == 23 && it.indexOf("lcars_tng") == 26 &&
-                        it.indexOf("stargate_atlantis") == 29 && it.indexOf("material_design_dark") == 32 &&
-                        it.indexOf("liquid_glass") == 33 && it.indexOf("pipboy_green") == 35
+                    it.indexOf("solarpunk") == 34 && it.indexOf("lcars_tng") == 37 &&
+                        it.indexOf("stargate_atlantis") == 39 && it.indexOf("material_design_dark") == 42 &&
+                        it.indexOf("liquid_glass") == 43 && it.indexOf("pipboy_green") == 1
                 })
-            check("palette c355: lcars_tng tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+            check("palette c355: lcars_tng tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("lcars_tng").let {
                     it.name == "LCARS — TNG" && !it.light && it.note == "lcars-tng, canonical TNG Okuda palette on pure black" &&
                         it.raw("bg") == 0xFF000000 && it.raw("surf") == 0xFF000000 && it.raw("ink") == 0xFFFFCC99 &&
                         it.raw("pri") == 0xFFFF9900 && it.raw("onpri") == 0xFF000000 && it.raw("priC") == 0xFFFFCC99 &&
-                        it.raw("sec") == 0xFFCC99CC && it.raw("sec2") == 0xFFCC6699 && it.raw("err") == 0xFFFF4040 &&
-                        it.raw("sky1") == 0xFF333366 && it.raw("gnd2") == 0xFF000000 && it.c.size == 23
+                        it.raw("sec") == 0xFFCC99CC && it.raw("sec2") == 0xFFCF6A9D && it.raw("err") == 0xFFFF4040 &&
+                        it.raw("sky1") == 0xFF333366 && it.raw("gnd2") == 0xFF000000 && it.c.size == 27
                 })
-            check("palette c355: stargate_atlantis tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+            check("palette c355: stargate_atlantis tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("stargate_atlantis").let {
                     it.name == "Stargate Atlantis" && !it.light && it.note == "stargate-atlantis, Atlantean blue glass and bronze" &&
                         it.raw("bg") == 0xFF0B1B2E && it.raw("surf") == 0xFF133355 && it.raw("ink") == 0xFFE8EFF7 &&
                         it.raw("pri") == 0xFFC7A56A && it.raw("onpri") == 0xFF0B1B2E && it.raw("priC") == 0xFF8A6E3D &&
                         it.raw("sec") == 0xFF6FCFE8 && it.raw("sec2") == 0xFFE8D7A3 && it.raw("err") == 0xFFD99A98 &&
-                        it.raw("sky1") == 0xFF1A4068 && it.raw("gnd2") == 0xFF0B1B2E && it.c.size == 23
+                        it.raw("sky1") == 0xFF1A4068 && it.raw("gnd2") == 0xFF0B1B2E && it.c.size == 27
                 })
-            check("palette c355: material_design_dark tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+            check("palette c355: material_design_dark tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("material_design_dark").let {
                     it.name == "Material Design 3 Dark" && !it.light && it.note == "material-design-dark, M3 baseline dark scheme, seed #6750A4" &&
                         it.raw("bg") == 0xFF141218 && it.raw("surf") == 0xFF141218 && it.raw("ink") == 0xFFE6E0E9 &&
                         it.raw("pri") == 0xFFD0BCFF && it.raw("onpri") == 0xFF381E72 && it.raw("priC") == 0xFF4F378B &&
                         it.raw("sec") == 0xFFCCC2DC && it.raw("sec2") == 0xFFEFB8C8 && it.raw("err") == 0xFFF2B8B5 &&
-                        it.raw("sky1") == 0xFF4F378B && it.raw("gnd2") == 0xFF141218 && it.c.size == 23
+                        it.raw("sky1") == 0xFF4F378B && it.raw("gnd2") == 0xFF141218 && it.c.size == 27
                 })
-            check("palette c355: liquid_glass tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+            check("palette c355: liquid_glass tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("liquid_glass").let {
                     it.name == "Liquid Glass" && it.light && it.note == "liquid-glass, Apple Liquid Glass light, HIG system colours" &&
                         it.raw("bg") == 0xFFFFFFFF && it.raw("surf") == 0xFFFFFFFF && it.raw("ink") == 0xFF000000 &&
                         it.raw("pri") == 0xFF0E64F3 && it.raw("onpri") == 0xFFFFFFFF && it.raw("priC") == 0xFFE4EEFE &&
-                        it.raw("sec") == 0xFF564ADE && it.raw("sec2") == 0xFF008198 && it.raw("err") == 0xFFD9142A &&
-                        it.raw("sky1") == 0xFFE4EEFE && it.raw("gnd2") == 0xFFE5E5EA && it.c.size == 23
+                        it.raw("sec") == 0xFF564ADE && it.raw("sec2") == 0xFF00798F && it.raw("err") == 0xFFD9142A &&
+                        it.raw("sky1") == 0xFFE4EEFE && it.raw("gnd2") == 0xFFE5E5EA && it.c.size == 27
                 })
             check("palette c355: families partition 18/10/19/17 across all 64 canonical palettes",
                 PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 18 &&
@@ -14171,45 +14171,45 @@ object SelfTest {
                     "aero_aurora" in it && "xmb_wave" in it &&
                     "win95_classic" in it && "aqua_pinstripe" in it
             })
-        check("theme c370: winamp_classic tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+        check("theme c370: winamp_classic tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("winamp_classic").let {
                 it.name == "Winamp Classic LED" && !it.light && it.note == "winamp-classic, brushed gunmetal bevels with iconic neon green LED readout and EQ peaks" &&
                     it.raw("bg") == 0xFF0B0E12 && it.raw("surf") == 0xFF1A1F29 && it.raw("ink") == 0xFFE8FFF0 &&
                     it.raw("pri") == 0xFF42FF68 && it.raw("onpri") == 0xFF07140A && it.raw("priC") == 0xFF1A572A &&
                     it.raw("sec") == 0xFF6EC6FF && it.raw("sec2") == 0xFFFFC857 && it.raw("err") == 0xFFFF6B72 &&
-                    it.raw("sky1") == 0xFF1E2B3D && it.raw("gnd2") == 0xFF0B0E12 && it.c.size == 23
+                    it.raw("sky1") == 0xFF1E2B3D && it.raw("gnd2") == 0xFF0B0E12 && it.c.size == 27
             })
-        check("theme c370: aero_aurora tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+        check("theme c370: aero_aurora tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("aero_aurora").let {
                 it.name == "Aero Aurora Glass" && !it.light && it.note == "aero-aurora, luminous Vista/7 aurora cyan and spring-leaf highlights over midnight glass" &&
                     it.raw("bg") == 0xFF071522 && it.raw("surf") == 0xFF0F2438 && it.raw("ink") == 0xFFEAF8FF &&
                     it.raw("pri") == 0xFF56DCFF && it.raw("onpri") == 0xFF041420 && it.raw("priC") == 0xFF135578 &&
                     it.raw("sec") == 0xFF6CEB9B && it.raw("sec2") == 0xFFFFD166 && it.raw("err") == 0xFFFF7582 &&
-                    it.raw("sky1") == 0xFF134E6F && it.raw("gnd2") == 0xFF071522 && it.c.size == 23
+                    it.raw("sky1") == 0xFF134E6F && it.raw("gnd2") == 0xFF071522 && it.c.size == 27
             })
-        check("theme c370: xmb_wave tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+        check("theme c370: xmb_wave tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("xmb_wave").let {
                 it.name == "XMB Midnight Wave" && !it.light && it.note == "xmb-wave, serene PlayStation obsidian-indigo silk waves with ice-cyan and violet luminance" &&
                     it.raw("bg") == 0xFF0B1121 && it.raw("surf") == 0xFF131D36 && it.raw("ink") == 0xFFF0F5FF &&
                     it.raw("pri") == 0xFF7FD4FF && it.raw("onpri") == 0xFF081426 && it.raw("priC") == 0xFF1D4D7A &&
                     it.raw("sec") == 0xFFC0B0FF && it.raw("sec2") == 0xFF6CE6B8 && it.raw("err") == 0xFFFF7A8C &&
-                    it.raw("sky1") == 0xFF1F386E && it.raw("gnd2") == 0xFF0B1121 && it.c.size == 23
+                    it.raw("sky1") == 0xFF1F386E && it.raw("gnd2") == 0xFF0B1121 && it.c.size == 27
             })
-        check("theme c370: win95_classic tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+        check("theme c370: win95_classic tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("win95_classic").let {
                 it.name == "Windows 95 Classic" && it.light && it.note == "win95-classic, authentic 3D beveled desktop silver, royal navy titlebar, and classic teal" &&
                     it.raw("bg") == 0xFFDCE0E4 && it.raw("surf") == 0xFFEAECEF && it.raw("ink") == 0xFF0B0E12 &&
                     it.raw("pri") == 0xFF0B2C8A && it.raw("onpri") == 0xFFFFFFFF && it.raw("priC") == 0xFFC8D6F5 &&
                     it.raw("sec") == 0xFF005C61 && it.raw("sec2") == 0xFF7A4400 && it.raw("err") == 0xFFAD1622 &&
-                    it.raw("sky1") == 0xFF287D7D && it.raw("gnd2") == 0xFFB8BFC7 && it.c.size == 23
+                    it.raw("sky1") == 0xFF287D7D && it.raw("gnd2") == 0xFFB8BFC7 && it.c.size == 27
             })
-        check("theme c370: aqua_pinstripe tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
+        check("theme c370: aqua_pinstripe tokens match canonical (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("aqua_pinstripe").let {
                 it.name == "Mac OS Aqua Pinstripe" && it.light && it.note == "aqua-pinstripe, OS X brushed porcelain pinstripe chrome with sapphire liquid-gel buttons" &&
                     it.raw("bg") == 0xFFEDF1F7 && it.raw("surf") == 0xFFF8FAFD && it.raw("ink") == 0xFF141B26 &&
                     it.raw("pri") == 0xFF095CC2 && it.raw("onpri") == 0xFFFFFFFF && it.raw("priC") == 0xFFD1E5FF &&
                     it.raw("sec") == 0xFF3E5673 && it.raw("sec2") == 0xFF13706B && it.raw("err") == 0xFFB81D2B &&
-                    it.raw("sky1") == 0xFFC4DCF7 && it.raw("gnd2") == 0xFFCED7E3 && it.c.size == 23
+                    it.raw("sky1") == 0xFFC4DCF7 && it.raw("gnd2") == 0xFFCED7E3 && it.c.size == 27
             })
         check("theme c370: families partition 18/10/19/17 with the 5 classic-app + canonical keys in their Android families",
             PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 18 &&
@@ -14236,20 +14236,20 @@ object SelfTest {
                 PcLayoutPacks.WINAMP.cornerSmall == 0 && PcLayoutPacks.WINAMP.cornerMedium == 1 &&
                 PcLayoutPacks.WINAMP.cornerLarge == 2 && PcLayoutPacks.WINAMP.borderWidth == 1.5f &&
                 PcLayoutPacks.WINAMP.uppercaseHeaders && PcLayoutPacks.WINAMP.displayFontFamily == java.awt.Font.MONOSPACED &&
-                PcLayoutPacks.WINAMP.spacingUnit == 8 && PcLayoutPacks.WINAMP.headerLetterSpacing == 1.1f &&
+                PcLayoutPacks.WINAMP.spacingUnit == 8 && PcLayoutPacks.WINAMP.headerLetterSpacing == 0.9f &&
                 PcLayoutPacks.WIN95.cornerSmall == 0 && PcLayoutPacks.WIN95.cornerMedium == 0 &&
                 PcLayoutPacks.WIN95.cornerLarge == 0 && PcLayoutPacks.WIN95.borderWidth == 1.5f &&
-                !PcLayoutPacks.WIN95.uppercaseHeaders && PcLayoutPacks.WIN95.spacingUnit == 8 &&
+                !PcLayoutPacks.WIN95.uppercaseHeaders && PcLayoutPacks.WIN95.spacingUnit == 12 &&
                 PcLayoutPacks.WIN95.headerLetterSpacing == 0.0f &&
-                PcLayoutPacks.FRUTIGER_AERO.cornerSmall == 10 && PcLayoutPacks.FRUTIGER_AERO.cornerMedium == 14 &&
+                PcLayoutPacks.FRUTIGER_AERO.cornerSmall == 12 && PcLayoutPacks.FRUTIGER_AERO.cornerMedium == 16 &&
                 PcLayoutPacks.FRUTIGER_AERO.cornerLarge == 18 && PcLayoutPacks.FRUTIGER_AERO.borderWidth == 1f &&
-                PcLayoutPacks.FRUTIGER_AERO.spacingUnit == 10 && PcLayoutPacks.FRUTIGER_AERO.headerLetterSpacing == 0.2f &&
+                PcLayoutPacks.FRUTIGER_AERO.spacingUnit == 14 && PcLayoutPacks.FRUTIGER_AERO.headerLetterSpacing == 0.2f &&
                 PcLayoutPacks.PSP_XMB.cornerSmall == 8 && PcLayoutPacks.PSP_XMB.cornerMedium == 12 &&
-                PcLayoutPacks.PSP_XMB.cornerLarge == 16 && PcLayoutPacks.PSP_XMB.borderWidth == 0.75f &&
-                PcLayoutPacks.PSP_XMB.spacingUnit == 10 && PcLayoutPacks.PSP_XMB.headerLetterSpacing == 0.45f &&
+                PcLayoutPacks.PSP_XMB.cornerLarge == 16 && PcLayoutPacks.PSP_XMB.borderWidth == 0f &&
+                PcLayoutPacks.PSP_XMB.spacingUnit == 12 && PcLayoutPacks.PSP_XMB.headerLetterSpacing == 0.4f &&
                 PcLayoutPacks.MAC_AQUA.cornerSmall == 8 && PcLayoutPacks.MAC_AQUA.cornerMedium == 12 &&
                 PcLayoutPacks.MAC_AQUA.cornerLarge == 16 && PcLayoutPacks.MAC_AQUA.borderWidth == 1f &&
-                PcLayoutPacks.MAC_AQUA.spacingUnit == 10 && PcLayoutPacks.MAC_AQUA.headerLetterSpacing == 0.15f)
+                PcLayoutPacks.MAC_AQUA.spacingUnit == 12 && PcLayoutPacks.MAC_AQUA.headerLetterSpacing == 0.1f)
         check("theme c370: LIQUID_GLASS subtitle is the frosted-glass wording",
             PcLayoutPacks.LIQUID_GLASS.subtitle == "Frosted refractive AGSL glass capsules, specular rims & HUD lenses")
         // supportsGlassEffects truth table (Android NavChrome.supportsGlassEffects, 853f4c00 + ORBITAL_HUD).
@@ -16561,9 +16561,9 @@ object SelfTest {
                     "sec", "onsec", "sec2", "bdg", "onbdg", "info", "outv", "ok", "err",
                     "warn", "sky1", "sky2", "gnd", "gnd2").all { it in pal.c }
             })
-        check("theme: ink palette tokens match Android values",
+        check("theme: ink palette tokens match canonical values",
             PcPalettes.byKey("ink").raw("bg") == 0xFF0A1112 && PcPalettes.byKey("ink").raw("pri") == 0xFF6CFF9A &&
-                PcPalettes.byKey("ink").raw("err") == 0xFFCF6679)
+                PcPalettes.byKey("ink").raw("err") == 0xFFD37283)
         check("theme: lcars + paper palette tokens match canonical Android values",
             PcPalettes.byKey("lcars").raw("pri") == 0xFFFF7722 && PcPalettes.byKey("lcars").raw("bg") == 0xFF000000 &&
                 PcPalettes.byKey("paper").light && PcPalettes.byKey("paper").raw("bg") == 0xFFF0F0EB)
@@ -16583,8 +16583,8 @@ object SelfTest {
         check("theme: metro renamed Windows Phone Metro, metro_cyan keeps Metro Cyan",
             PcPalettes.byKey("metro").name == "Windows Phone Metro" &&
                 PcPalettes.byKey("metro_cyan").name == "Metro Cyan")
-        check("theme: cycle-337 palette tokens match Android values (pipboy_green / lcars_picard)",
-            PcPalettes.byKey("pipboy_green").raw("pri") == 0xFF20FF6B && PcPalettes.byKey("pipboy_green").raw("bg") == 0xFF040D06 &&
+        check("theme: cycle-337 palette tokens match canonical values (pipboy_green / lcars_picard)",
+            PcPalettes.byKey("pipboy_green").raw("pri") == 0xFF2BFF6A && PcPalettes.byKey("pipboy_green").raw("bg") == 0xFF021207 &&
                 PcPalettes.byKey("lcars_picard").raw("bg") == 0xFF000000 && PcPalettes.byKey("lcars_picard").raw("pri") == 0xFFFF9C59 &&
                 PcPalettes.byKey("liquid_sky").light && PcPalettes.byKey("pipboy_manual").light &&
                 !PcPalettes.byKey("synthwave").light && PcPalettes.byKey("cyber_ice").raw("pri") == 0xFF5CEEFF)
@@ -16621,33 +16621,33 @@ object SelfTest {
                 PcLayoutPacks.BRUTALIST.navChrome == PcNavChrome.BRUTALIST &&
                 PcLayoutPacks.SKEUOMORPH.navChrome == PcNavChrome.SKEUOMORPH &&
                 PcLayoutPacks.CYBERPUNK.navChrome == PcNavChrome.CYBERPUNK &&
-                PcLayoutPacks.PIP_BOY.cornerSmall == 2 && PcLayoutPacks.PIP_BOY.cornerLarge == 4 &&
+                PcLayoutPacks.PIP_BOY.cornerSmall == 2 && PcLayoutPacks.PIP_BOY.cornerLarge == 2 &&
                 PcLayoutPacks.PIP_BOY.borderWidth == 1.5f && PcLayoutPacks.PIP_BOY.uppercaseHeaders &&
                 PcLayoutPacks.PIP_BOY.displayFontFamily == java.awt.Font.MONOSPACED &&
                 PcLayoutPacks.STARGATE.cornerSmall == 4 && PcLayoutPacks.STARGATE.cornerLarge == 10 &&
-                PcLayoutPacks.STARGATE.borderWidth == 1.25f && PcLayoutPacks.STARGATE.uppercaseHeaders &&
-                PcLayoutPacks.LIQUID_GLASS.cornerSmall == 16 && PcLayoutPacks.LIQUID_GLASS.cornerLarge == 28 &&
+                PcLayoutPacks.STARGATE.borderWidth == 1f && PcLayoutPacks.STARGATE.uppercaseHeaders &&
+                PcLayoutPacks.LIQUID_GLASS.cornerSmall == 14 && PcLayoutPacks.LIQUID_GLASS.cornerLarge == 22 &&
                 PcLayoutPacks.LIQUID_GLASS.borderWidth == 1f && !PcLayoutPacks.LIQUID_GLASS.uppercaseHeaders &&
-                PcLayoutPacks.M3_EXPRESSIVE.cornerSmall == 12 && PcLayoutPacks.M3_EXPRESSIVE.cornerLarge == 28 &&
+                PcLayoutPacks.M3_EXPRESSIVE.cornerSmall == 12 && PcLayoutPacks.M3_EXPRESSIVE.cornerLarge == 24 &&
                 PcLayoutPacks.M3_EXPRESSIVE.borderWidth == 1f && !PcLayoutPacks.M3_EXPRESSIVE.uppercaseHeaders &&
                 PcLayoutPacks.M3_EXPRESSIVE.headerLetterSpacing == 0.1f &&
                 PcLayoutPacks.WINAMP.cornerSmall == 0 && PcLayoutPacks.WINAMP.cornerMedium == 1 &&
                 PcLayoutPacks.WINAMP.cornerLarge == 2 && PcLayoutPacks.WINAMP.borderWidth == 1.5f &&
                 PcLayoutPacks.WINAMP.uppercaseHeaders && PcLayoutPacks.WINAMP.displayFontFamily == java.awt.Font.MONOSPACED &&
-                PcLayoutPacks.WINAMP.spacingUnit == 8 && PcLayoutPacks.WINAMP.headerLetterSpacing == 1.1f &&
+                PcLayoutPacks.WINAMP.spacingUnit == 8 && PcLayoutPacks.WINAMP.headerLetterSpacing == 0.9f &&
                 PcLayoutPacks.WIN95.cornerSmall == 0 && PcLayoutPacks.WIN95.cornerMedium == 0 &&
                 PcLayoutPacks.WIN95.cornerLarge == 0 && PcLayoutPacks.WIN95.borderWidth == 1.5f &&
-                !PcLayoutPacks.WIN95.uppercaseHeaders && PcLayoutPacks.WIN95.spacingUnit == 8 &&
+                !PcLayoutPacks.WIN95.uppercaseHeaders && PcLayoutPacks.WIN95.spacingUnit == 12 &&
                 PcLayoutPacks.WIN95.headerLetterSpacing == 0.0f &&
-                PcLayoutPacks.FRUTIGER_AERO.cornerSmall == 10 && PcLayoutPacks.FRUTIGER_AERO.cornerMedium == 14 &&
+                PcLayoutPacks.FRUTIGER_AERO.cornerSmall == 12 && PcLayoutPacks.FRUTIGER_AERO.cornerMedium == 16 &&
                 PcLayoutPacks.FRUTIGER_AERO.cornerLarge == 18 && PcLayoutPacks.FRUTIGER_AERO.borderWidth == 1f &&
-                PcLayoutPacks.FRUTIGER_AERO.spacingUnit == 10 && PcLayoutPacks.FRUTIGER_AERO.headerLetterSpacing == 0.2f &&
+                PcLayoutPacks.FRUTIGER_AERO.spacingUnit == 14 && PcLayoutPacks.FRUTIGER_AERO.headerLetterSpacing == 0.2f &&
                 PcLayoutPacks.PSP_XMB.cornerSmall == 8 && PcLayoutPacks.PSP_XMB.cornerMedium == 12 &&
-                PcLayoutPacks.PSP_XMB.cornerLarge == 16 && PcLayoutPacks.PSP_XMB.borderWidth == 0.75f &&
-                PcLayoutPacks.PSP_XMB.spacingUnit == 10 && PcLayoutPacks.PSP_XMB.headerLetterSpacing == 0.45f &&
+                PcLayoutPacks.PSP_XMB.cornerLarge == 16 && PcLayoutPacks.PSP_XMB.borderWidth == 0f &&
+                PcLayoutPacks.PSP_XMB.spacingUnit == 12 && PcLayoutPacks.PSP_XMB.headerLetterSpacing == 0.4f &&
                 PcLayoutPacks.MAC_AQUA.cornerSmall == 8 && PcLayoutPacks.MAC_AQUA.cornerMedium == 12 &&
                 PcLayoutPacks.MAC_AQUA.cornerLarge == 16 && PcLayoutPacks.MAC_AQUA.borderWidth == 1f &&
-                PcLayoutPacks.MAC_AQUA.spacingUnit == 10 && PcLayoutPacks.MAC_AQUA.headerLetterSpacing == 0.15f)
+                PcLayoutPacks.MAC_AQUA.spacingUnit == 12 && PcLayoutPacks.MAC_AQUA.headerLetterSpacing == 0.1f)
         check("theme: nav chrome kinds match Android",
             PcLayoutPacks.POLISHED.navChrome == PcNavChrome.BOTTOM_DOCK &&
                 PcLayoutPacks.LCARS.navChrome == PcNavChrome.LCARS_SPLIT_FRAME &&
@@ -25943,14 +25943,14 @@ object SelfTest {
         c115("group order is the trunk's PRESET_GROUP_ORDER (terminal, console, metal, daylight)",
             PcPresetGroupStyle.GROUP_ORDER == listOf(tn, ca, mj, dl))
 
-        // c115-2: group sizes partition all 56 palettes, none in two groups.
+        // c115-2: group sizes partition all 64 canonical palettes, none in two groups.
         val grouped = PcPresetGroupStyle.GROUP_ORDER.flatMap { PcPresetGroupStyle.palettesIn(it) }
-        c115("group sizes 17/13/13/13 partition all 56 palettes exactly once",
-            PcPresetGroupStyle.palettesIn(tn).size == 17 &&
-                PcPresetGroupStyle.palettesIn(ca).size == 13 &&
-                PcPresetGroupStyle.palettesIn(mj).size == 13 &&
-                PcPresetGroupStyle.palettesIn(dl).size == 13 &&
-                grouped.size == 56 && grouped.map { it.key }.toSet().size == 56 &&
+        c115("group sizes 18/10/19/17 partition all 64 palettes exactly once",
+            PcPresetGroupStyle.palettesIn(tn).size == 18 &&
+                PcPresetGroupStyle.palettesIn(ca).size == 10 &&
+                PcPresetGroupStyle.palettesIn(mj).size == 19 &&
+                PcPresetGroupStyle.palettesIn(dl).size == 17 &&
+                grouped.size == 64 && grouped.map { it.key }.toSet().size == 64 &&
                 grouped.map { it.key }.toSet() == PcPalettes.ALL.map { it.key }.toSet())
 
         // c115-3: taglines are the trunk's presetGroupTagline verbatim.
