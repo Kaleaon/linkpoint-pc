@@ -725,6 +725,7 @@ class PcDockedSessionWindow(
         "notices", "teleport", "objects", "parcel", "outfits",
         "cache", "diagnostics", "offline_grid", "grid_console",
         "asset_upload", "chat_logs", "ao_client", "quick_prefs",
+        "body_shape", "animation_explorer", "gestures",
     )
 
     /**

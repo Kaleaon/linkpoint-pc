@@ -257,6 +257,9 @@ object LpLayoutModel {
         extraDef("chat_logs", "CHAT LOGS"),
         extraDef("ao_client", "AO"),
         extraDef("quick_prefs", "QUICK-PREFS"),
+        extraDef("body_shape", "BODY SHAPE STUDIO"),
+        extraDef("animation_explorer", "ANIMATION EXPLORER"),
+        extraDef("gestures", "GESTURES"),
     )
 
     /** Catalog-only bridge extras not in REGISTRY. Since chat_logs, ao_client,
@@ -298,6 +301,9 @@ object LpLayoutModel {
         // Avatar
         LpPanelCatalogEntry("inventory", "Inventory", LpPanelCategory.AVATAR),
         LpPanelCatalogEntry("outfits", "Outfits", LpPanelCategory.AVATAR),
+        LpPanelCatalogEntry("body_shape", "Body Shape Studio", LpPanelCategory.AVATAR),
+        LpPanelCatalogEntry("animation_explorer", "Animation Explorer", LpPanelCategory.AVATAR),
+        LpPanelCatalogEntry("gestures", "Gestures", LpPanelCategory.AVATAR),
         LpPanelCatalogEntry("animation_override", "Animation override", LpPanelCategory.AVATAR, LpPanelModeVisibility.EXTENDED_ONLY),
         LpPanelCatalogEntry("ao_client", "AO — client-side", LpPanelCategory.AVATAR, LpPanelModeVisibility.EXTENDED_ONLY),
         LpPanelCatalogEntry("poser", "Poser", LpPanelCategory.AVATAR, LpPanelModeVisibility.EXTENDED_ONLY),
