@@ -266,10 +266,10 @@ class PcMediaPreviewDialog(
 
     private val dialogScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val statusLabel = PcAccessibleControls.accessibleStatusLabel("Ready.")
-    private val playButton = JButton("Play")
-    private val stopButton = JButton("Stop")
-    private val muteCheck = JCheckBox("Mute local preview", soundController?.muted == true)
-    private val closeButton = JButton("Close")
+    private val playButton = JButton(PcStrings.desktop("Play"))
+    private val stopButton = JButton(PcStrings.desktop("Stop"))
+    private val muteCheck = JCheckBox(PcStrings.desktop("Mute local preview"), soundController?.muted == true)
+    private val closeButton = JButton(PcStrings.base("common.close"))
 
     private val soundListener: (PcSoundPreviewState) -> Unit = { st ->
         SwingUtilities.invokeLater { renderSoundState(st) }

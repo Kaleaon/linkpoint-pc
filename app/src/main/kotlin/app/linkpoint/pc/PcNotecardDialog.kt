@@ -55,15 +55,15 @@ class PcNotecardDialog(
 
     private val titleField = JTextField(editorState.title, 32)
     private val bodyArea = JTextArea(editorState.body)
-    private val byteCountLabel = JLabel("0 UTF-8 bytes")
+    private val byteCountLabel = JLabel(PcStrings.desktop("0 UTF-8 bytes"))
     private val statusLabel = PcAccessibleControls.accessibleStatusLabel(" ")
 
     private val attachmentModel = DefaultListModel<PcNotecardAttachment>()
     private val attachmentList = JList(attachmentModel)
-    private val copyAttachmentButton = JButton("Copy to Inventory")
+    private val copyAttachmentButton = JButton(PcStrings.desktop("Copy to Inventory"))
 
-    private val saveButton = JButton(if (editorState.isCreate) "Create Notecard" else "Save Notecard")
-    private val closeButton = JButton("Close")
+    private val saveButton = JButton(if (editorState.isCreate) PcStrings.desktop("Create Notecard") else PcStrings.desktop("Save Notecard"))
+    private val closeButton = JButton(PcStrings.base("common.close"))
 
     private val canModify: Boolean = when (mode) {
         is PcNotecardEditMode.Create -> true
@@ -77,7 +77,7 @@ class PcNotecardDialog(
 
         val north = JPanel(BorderLayout(6, 4))
         north.border = BorderFactory.createEmptyBorder(8, 10, 4, 10)
-        north.add(JLabel("Title:"), BorderLayout.WEST)
+        north.add(JLabel(PcStrings.desktop("Title:")), BorderLayout.WEST)
         titleField.isEditable = editorState.isCreate
         north.add(titleField, BorderLayout.CENTER)
         north.add(byteCountLabel, BorderLayout.EAST)
@@ -102,7 +102,7 @@ class PcNotecardDialog(
             }
         }
         val attachPanel = JPanel(BorderLayout(4, 4))
-        attachPanel.border = BorderFactory.createTitledBorder("Embedded Attachments")
+        attachPanel.border = BorderFactory.createTitledBorder(PcStrings.desktop("Embedded Attachments"))
         attachPanel.add(JScrollPane(attachmentList), BorderLayout.CENTER)
         copyAttachmentButton.isEnabled = false
         attachPanel.add(copyAttachmentButton, BorderLayout.SOUTH)

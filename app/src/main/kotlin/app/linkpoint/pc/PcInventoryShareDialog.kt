@@ -58,12 +58,12 @@ class PcInventoryShareDialog(
     private val recipientCombo = JComboBox<RecipientChoice>()
     private val recipientUuidField = JTextField(28)
     private val searchField = JTextField(24)
-    private val onlyTransferableCheck = JCheckBox("Transferable only", true)
+    private val onlyTransferableCheck = JCheckBox(PcStrings.desktop("Transferable only"), true)
     private val itemModel = DefaultListModel<InventoryItem>()
     private val itemList = JList(itemModel)
     private val validationLabel = PcAccessibleControls.accessibleStatusLabel(" ")
-    private val shareButton = JButton("Share Item")
-    private val closeButton = JButton("Close")
+    private val shareButton = JButton(PcStrings.desktop("Share Item"))
+    private val closeButton = JButton(PcStrings.base("common.close"))
 
     init {
         defaultCloseOperation = WindowConstants.DISPOSE_ON_CLOSE
@@ -74,7 +74,7 @@ class PcInventoryShareDialog(
         north.border = BorderFactory.createEmptyBorder(8, 10, 4, 10)
 
         val recipientRow = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
-        recipientRow.add(JLabel("Recipient:"))
+        recipientRow.add(JLabel(PcStrings.desktop("Recipient:")))
         val friends = shareSession.friends()
         if (preselectedRecipientId != null) {
             val label = preselectedRecipientLabel?.takeIf { it.isNotBlank() }
@@ -90,12 +90,12 @@ class PcInventoryShareDialog(
             }
         }
         recipientRow.add(recipientCombo)
-        recipientRow.add(JLabel("or UUID:"))
+        recipientRow.add(JLabel(PcStrings.desktop("or UUID:")))
         recipientRow.add(recipientUuidField)
         north.add(recipientRow, BorderLayout.NORTH)
 
         val filterRow = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
-        filterRow.add(JLabel("Search item / creator / UUID:"))
+        filterRow.add(JLabel(PcStrings.desktop("Search item / creator / UUID:")))
         filterRow.add(searchField)
         filterRow.add(onlyTransferableCheck)
         if (preselectedItem != null) {

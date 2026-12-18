@@ -75,22 +75,22 @@ class PcOutfitsPanel(
     // ---- Tab 1: Outfits & Lookbook ----
     private var pinnedIds: Set<Uuid> = PcPinnedOutfitsStore.load()
     private val lookbookSearchField = JTextField(18)
-    private val pinnedOnlyCheck = JCheckBox("Pinned only", false)
+    private val pinnedOnlyCheck = JCheckBox(PcStrings.desktop("Pinned only"), false)
     private val cardModel = DefaultListModel<PcOutfitCard>()
     private val cardList = JList(cardModel)
-    private val wearOutfitButton = JButton("Wear Outfit")
-    private val addOutfitButton = JButton("Add Outfit")
-    private val pinOutfitButton = JButton("Pin / Unpin")
-    private val captureThumbButton = JButton("Capture Thumbnail")
-    private val refreshLookbookButton = JButton("Refresh")
+    private val wearOutfitButton = JButton(PcStrings.desktop("Wear Outfit"))
+    private val addOutfitButton = JButton(PcStrings.desktop("Add Outfit"))
+    private val pinOutfitButton = JButton(PcStrings.desktop("Pin / Unpin"))
+    private val captureThumbButton = JButton(PcStrings.desktop("Capture Thumbnail"))
+    private val refreshLookbookButton = JButton(PcStrings.desktop("Refresh"))
 
     private val contentsTableModel = OutfitContentsTableModel()
     private val contentsTable = JTable(contentsTableModel)
-    private val itemWearButton = JButton("Wear")
-    private val itemAddButton = JButton("Add")
-    private val itemTakeOffButton = JButton("Take Off")
-    private val itemDetachButton = JButton("Detach")
-    private val batchRemoveButton = JButton("Remove Selected Links")
+    private val itemWearButton = JButton(PcStrings.desktop("Wear"))
+    private val itemAddButton = JButton(PcStrings.desktop("Add"))
+    private val itemTakeOffButton = JButton(PcStrings.desktop("Take Off"))
+    private val itemDetachButton = JButton(PcStrings.desktop("Detach"))
+    private val batchRemoveButton = JButton(PcStrings.desktop("Remove Selected Links"))
 
     // ---- Tab 2: Appearance Studio ----
     private val appearanceState = PcAppearanceStudioState(
@@ -103,28 +103,28 @@ class PcOutfitsPanel(
     private val appearanceSearchField = JTextField(18)
     private val slidersContainer = JPanel()
     private val hoverSlider = JSlider(-200, 200, (appearanceState.draftHoverHeight * 100f).toInt())
-    private val hoverValueLabel = JLabel("0.00 m")
-    private val saveAppearanceButton = JButton("Save Appearance")
-    private val resetAppearanceButton = JButton("Reset Draft")
+    private val hoverValueLabel = JLabel(PcStrings.desktop("0.00 m"))
+    private val saveAppearanceButton = JButton(PcStrings.desktop("Save Appearance"))
+    private val resetAppearanceButton = JButton(PcStrings.desktop("Reset Draft"))
 
     // ---- Tab 3: BoM Layers ----
     private val bomChannelModel = DefaultListModel<PcBomChannelDiagnostic>()
     private val bomChannelList = JList(bomChannelModel)
     private val bomLayerModel = DefaultListModel<PcBomLayerEntry>()
     private val bomLayerList = JList(bomLayerModel)
-    private val bomMoveUpButton = JButton("Move Up")
-    private val bomMoveDownButton = JButton("Move Down")
-    private val bomRemoveButton = JButton("Remove Layer")
-    private val bomAddWardrobeButton = JButton("Add from Wardrobe…")
-    private val bomDiagLabel = JLabel("Select a BoM channel to inspect its layer stack.")
+    private val bomMoveUpButton = JButton(PcStrings.desktop("Move Up"))
+    private val bomMoveDownButton = JButton(PcStrings.desktop("Move Down"))
+    private val bomRemoveButton = JButton(PcStrings.desktop("Remove Layer"))
+    private val bomAddWardrobeButton = JButton(PcStrings.desktop("Add from Wardrobe…"))
+    private val bomDiagLabel = JLabel(PcStrings.desktop("Select a BoM channel to inspect its layer stack."))
 
     private var lastTabIndex = 0
     private var revertingTab = false
 
     init {
-        tabs.addTab("Outfits & Lookbook", buildLookbookTab())
-        tabs.addTab("Appearance Studio", buildAppearanceTab())
-        tabs.addTab("BoM Layers", buildBomTab())
+        tabs.addTab(PcStrings.desktop("Outfits & Lookbook"), buildLookbookTab())
+        tabs.addTab(PcStrings.desktop("Appearance Studio"), buildAppearanceTab())
+        tabs.addTab(PcStrings.desktop("BoM Layers"), buildBomTab())
 
         tabs.addChangeListener {
             if (revertingTab) return@addChangeListener
@@ -188,7 +188,7 @@ class PcOutfitsPanel(
         root.border = BorderFactory.createEmptyBorder(6, 6, 6, 6)
 
         val topBar = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
-        topBar.add(JLabel("Search:"))
+        topBar.add(JLabel(PcStrings.desktop("Search:")))
         topBar.add(lookbookSearchField)
         topBar.add(pinnedOnlyCheck)
         topBar.add(refreshLookbookButton)
@@ -223,7 +223,7 @@ class PcOutfitsPanel(
         leftActions.add(pinOutfitButton)
         leftActions.add(captureThumbButton)
         val leftPane = JPanel(BorderLayout(4, 4))
-        leftPane.border = BorderFactory.createTitledBorder("Saved Outfits")
+        leftPane.border = BorderFactory.createTitledBorder(PcStrings.desktop("Saved Outfits"))
         leftPane.add(JScrollPane(cardList), BorderLayout.CENTER)
         leftPane.add(leftActions, BorderLayout.SOUTH)
 
@@ -235,7 +235,7 @@ class PcOutfitsPanel(
         rightActions.add(itemDetachButton)
         rightActions.add(batchRemoveButton)
         val rightPane = JPanel(BorderLayout(4, 4))
-        rightPane.border = BorderFactory.createTitledBorder("Outfit Contents")
+        rightPane.border = BorderFactory.createTitledBorder(PcStrings.desktop("Outfit Contents"))
         rightPane.add(JScrollPane(contentsTable), BorderLayout.CENTER)
         rightPane.add(rightActions, BorderLayout.SOUTH)
 
@@ -289,12 +289,12 @@ class PcOutfitsPanel(
         batchRemoveButton.addActionListener { runBatchRemoveSelectedLinks() }
 
         val popup = JPopupMenu()
-        val miWear = JMenuItem("Wear")
-        val miAdd = JMenuItem("Add")
-        val miTakeOff = JMenuItem("Take Off")
-        val miDetach = JMenuItem("Detach")
-        val miFindOrig = JMenuItem("Find Original")
-        val miRemove = JMenuItem("Remove from Outfit")
+        val miWear = JMenuItem(PcStrings.desktop("Wear"))
+        val miAdd = JMenuItem(PcStrings.desktop("Add"))
+        val miTakeOff = JMenuItem(PcStrings.desktop("Take Off"))
+        val miDetach = JMenuItem(PcStrings.desktop("Detach"))
+        val miFindOrig = JMenuItem(PcStrings.desktop("Find Original"))
+        val miRemove = JMenuItem(PcStrings.desktop("Remove from Outfit"))
         miWear.addActionListener { selectedContentRow()?.let { runItemWear(it, replace = true) } }
         miAdd.addActionListener { selectedContentRow()?.let { runItemWear(it, replace = false) } }
         miTakeOff.addActionListener { selectedContentRow()?.let { runItemTakeOff(it) } }
@@ -476,14 +476,14 @@ class PcOutfitsPanel(
         top.add(appearanceGateBanner)
 
         val filterRow = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
-        filterRow.add(JLabel("Category:"))
+        filterRow.add(JLabel(PcStrings.desktop("Category:")))
         filterRow.add(appearanceCategoryCombo)
-        filterRow.add(JLabel("Filter:"))
+        filterRow.add(JLabel(PcStrings.desktop("Filter:")))
         filterRow.add(appearanceSearchField)
         top.add(filterRow)
 
         val hoverRow = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
-        hoverRow.add(JLabel("Hover Height:"))
+        hoverRow.add(JLabel(PcStrings.desktop("Hover Height:")))
         hoverRow.add(hoverSlider)
         hoverRow.add(hoverValueLabel)
         top.add(hoverRow)
@@ -620,7 +620,7 @@ class PcOutfitsPanel(
             }
         }
         val leftPane = JPanel(BorderLayout(4, 4))
-        leftPane.border = BorderFactory.createTitledBorder("11 BoM Channels")
+        leftPane.border = BorderFactory.createTitledBorder(PcStrings.desktop("11 BoM Channels"))
         leftPane.add(JScrollPane(bomChannelList), BorderLayout.CENTER)
 
         bomLayerList.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -642,7 +642,7 @@ class PcOutfitsPanel(
         rightActions.add(bomAddWardrobeButton)
 
         val rightPane = JPanel(BorderLayout(4, 4))
-        rightPane.border = BorderFactory.createTitledBorder("Channel Layer Stack")
+        rightPane.border = BorderFactory.createTitledBorder(PcStrings.desktop("Channel Layer Stack"))
         rightPane.add(bomDiagLabel, BorderLayout.NORTH)
         rightPane.add(JScrollPane(bomLayerList), BorderLayout.CENTER)
         rightPane.add(rightActions, BorderLayout.SOUTH)
@@ -724,7 +724,7 @@ class PcOutfitsPanel(
 
         val filterField = JTextField(20)
         val top = JPanel(FlowLayout(FlowLayout.LEFT, 6, 4))
-        top.add(JLabel("Filter wardrobe:"))
+        top.add(JLabel(PcStrings.desktop("Filter wardrobe:")))
         top.add(filterField)
         dialog.add(top, BorderLayout.NORTH)
 
@@ -750,8 +750,8 @@ class PcOutfitsPanel(
         rebuild()
         dialog.add(JScrollPane(list), BorderLayout.CENTER)
 
-        val addBtn = JButton("Add Layer")
-        val cancelBtn = JButton("Cancel")
+        val addBtn = JButton(PcStrings.desktop("Add Layer"))
+        val cancelBtn = JButton(PcStrings.base("common.cancel"))
         val south = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 4))
         south.add(addBtn)
         south.add(cancelBtn)
