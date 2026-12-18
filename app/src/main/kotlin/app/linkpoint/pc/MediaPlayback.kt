@@ -583,6 +583,7 @@ class MediaPlaybackSession(
             val r = http.post(
                 capUrl, Llsd.toXml(MediaPlayback.navigatePayload(objectId, faceIndex, newUrl)).toByteArray(),
                 "application/llsd+xml", mapOf("Accept" to "application/llsd+xml"), 30_000,
+                PcBoundedHttp.MAX_CAPABILITY_RESPONSE_BYTES,
             )
             if (!r.ok) return
             val root = Llsd.parseXml(r.body).asLlsdMap() ?: return
