@@ -57,7 +57,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/kotlinc
-          key: kotlin-compiler-2.4.21
+          key: ${{ runner.os }}-kotlin-compiler-2.4.21
 
       - name: Install Kotlin compiler 2.4.21
         if: steps.kotlinc-cache.outputs.cache-hit != 'true'
@@ -78,6 +78,12 @@ jobs:
             exit 1
           fi
           unzip -q "$RUNNER_TEMP/kotlin.zip" -d "$RUNNER_TEMP"
+
+      - name: Cache Maven dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: linkpoint-pc/app/.deps
+          key: maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256', 'linkpoint-pc/app/build.sh') }}
 
       - name: Build and run the full selftest
         shell: bash
@@ -140,10 +146,10 @@ jobs:
 
       - name: Cache the Kotlin compiler
         id: kotlinc-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/kotlinc
-          key: windows-kotlin-compiler-2.4.21
+          key: ${{ runner.os }}-kotlin-compiler-2.4.21
 
       - name: Install Kotlin compiler 2.4.21
         if: steps.kotlinc-cache.outputs.cache-hit != 'true'
@@ -153,6 +159,17 @@ jobs:
           Invoke-WebRequest "https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-compiler-2.4.21.zip" -OutFile $zip
           Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP -Force
           Remove-Item $zip -Force
+
+      - name: Cache Maven dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: linkpoint-pc/app/.deps
+          key: maven-deps-${{ hashFiles('linkpoint-pc/app/deps.sha256', 'linkpoint-pc/app/build-windows.ps1') }}
+
+      - name: Set up x64 MSVC toolchain
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
 
       - name: Build and run the full selftest on Windows
         shell: pwsh

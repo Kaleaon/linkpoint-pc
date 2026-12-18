@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Tracked pre-commit hook for linkpoint-pc.
+# Activate once per clone with:
+#   git config core.hooksPath .githooks
+#
+# Runs fast, zero-external-dependency checks (bash, git, stdlib python3):
+#   1. Release-version consistency across Update.kt, update.json, README.md,
+#      SelfTest.kt, and winui/LinkpointWinUI/app.manifest.
+#   2. JSON syntax validation for all staged *.json files.
+#   3. .resw catalogue verification when localization/resource files are staged.
+#
+# Full Kotlin compilation and selftest (app/build.sh) are intentionally NOT
+# run here; see AGENTS.md for full CI-parity commands.
+set -euo pipefail
+
+if [ -n "${BASE_SEED:-}" ] && [ -d "$BASE_SEED" ]; then
+  BASE_SEED="$(cd "$BASE_SEED" && pwd)"
+fi
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+# 1. Release version consistency check (every commit).
+python3 tools/check-release-consistency.py
+
+# 2. Validate staged JSON files so malformed JSON never enters history.
+while IFS= read -r -d '' path; do
+  case "$path" in
+    *.json)
+      if ! git show ":$path" | python3 -m json.tool >/dev/null; then
+        echo "FAIL: staged JSON file is not valid JSON: $path" >&2
+        exit 1
+      fi
+      ;;
+  esac
+done < <(git diff --cached --name-only --diff-filter=ACMR -z)
+
+# 3. Verify generated .resw catalogues when localization/resource files are staged.
+needs_resw_check=0
+while IFS= read -r -d '' path; do
+  case "$path" in
+    winui/Strings/*|winui/app-shell-catalog-manifest.json|winui/generate_resw.py)
+      needs_resw_check=1
+      break
+      ;;
+  esac
+done < <(git diff --cached --name-only -z)
+
+if [ "$needs_resw_check" -eq 1 ]; then
+  if [ -n "${BASE_SEED:-}" ]; then
+    base_seed="$BASE_SEED"
+  else
+    base_seed="$(dirname "$REPO_ROOT")/base-seed"
+  fi
+
+  if [ ! -d "$base_seed" ] || [ ! -f "$base_seed/src/commonMain/kotlin/app/linkpoint/core/i18n/StringKeys.kt" ]; then
+    echo "FAIL: staged localization/resource changes require winui/generate_resw.py --check-only," >&2
+    echo "      but no valid linkpoint-base checkout was found at: $base_seed" >&2
+    echo "      Set BASE_SEED=/path/to/linkpoint-base or clone Kaleaon/linkpoint-base" >&2
+    echo "      to ../base-seed (see AGENTS.md) and retry the commit." >&2
+    exit 1
+  fi
+
+  python3 winui/generate_resw.py --check-only --base-seed "$base_seed"
+fi

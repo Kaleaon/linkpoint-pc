@@ -152,8 +152,167 @@ fun offerDetailText(offer: PendingOffer, groups: List<GroupInfo>): String = when
             "Text-box dialog from the object ${offer.fromName}\n\n${offer.text}\n\nType your reply and Accept to send it (max ${ScriptDialogs.MAX_REPLY_BYTES} UTF-8 bytes; empty text is not an answer). Decline dismisses the dialog without answering."
         else
             "Dialog from the object ${offer.fromName}\n\n${offer.text}\n\nButtons: ${offer.buttons.joinToString(", ")}\n\nAccept asks you to pick a button and answers with it; Decline dismisses the dialog without answering."
-    is PendingOffer.ScriptPermissions ->
-        "The object ${offer.fromName} asks for script permissions (bits ${offer.questions}).\n\n${offer.text}\n\nAccepting grants them; declining answers with no permissions granted."
+    is PendingOffer.ScriptPermissions -> {
+        val permLabels = PcNotificationPolicy.permissionLabels(offer.questions).joinToString(", ")
+        val cautionBanner = if (PcNotificationPolicy.requiresCaution(offer.questions)) {
+            "⚠ ${PcNotificationPolicy.permissionTitle(offer.questions)}\n${PcNotificationPolicy.permissionBody(offer.questions)}\n\n"
+        } else {
+            ""
+        }
+        "${cautionBanner}The object ${offer.fromName} asks for script permissions ($permLabels; bits 0x${offer.questions.toString(16)}).\n\n${offer.text}\n\nAccepting grants them; declining answers with no permissions granted."
+    }
     is PendingOffer.LoadUrl ->
-        "Offer to open a web page, from ${offer.fromName}\n\n${offer.text}\n\n${offer.url}\n\nAccepting opens the page in your browser; declining just dismisses the offer."
+        "Offer to open a web page, from ${offer.fromName}\n\n${offer.text}\n\n${offer.url}\n\nAccepting opens the page in your browser after host confirmation; declining just dismisses the offer."
 }
+
+/** Reference ID used to resolve a notification when [offer] is accepted, declined, or dismissed. */
+fun offerNotificationReferenceId(offer: PendingOffer): String = when (offer) {
+    is PendingOffer.ScriptPermissions ->
+        PcNotificationPolicy.scriptPermissionRefId(offer.taskId.toString(), offer.itemId.toString(), offer.questions)
+    is PendingOffer.ScriptDialog ->
+        PcNotificationPolicy.scriptDialogRefId(offer.objectId.toString(), offer.chatChannel, 0L)
+    else -> offer.id.toString()
+}
+
+/** Whether [offer] is session-bound and must expire on logout / restore from a previous session. */
+fun offerIsSessionBound(offer: PendingOffer): Boolean = when (offer) {
+    is PendingOffer.ScriptPermissions,
+    is PendingOffer.ScriptDialog,
+    is PendingOffer.Lure -> true
+    is PendingOffer.Friend,
+    is PendingOffer.Inventory,
+    is PendingOffer.GroupInvite,
+    is PendingOffer.LoadUrl -> false
+}
+
+/** Whether [offer] carries script debit / elevated permission bits (`0x0002` or `0x80000`). */
+fun offerRequiresCaution(offer: PendingOffer): Boolean =
+    offer is PendingOffer.ScriptPermissions && PcNotificationPolicy.requiresCaution(offer.questions)
+
+/** Project a live core [PendingOffer] into a persistent [PcNotificationRecord]. */
+fun offerToNotificationRecord(
+    offer: PendingOffer,
+    groups: List<GroupInfo>,
+    timestampMs: Long = System.currentTimeMillis(),
+): PcNotificationRecord {
+    val refId = offerNotificationReferenceId(offer)
+    return when (offer) {
+        is PendingOffer.ScriptPermissions -> {
+            val caution = PcNotificationPolicy.requiresCaution(offer.questions)
+            PcNotificationRecord(
+                id = "notif_perm:${offer.id}",
+                category = PcNotificationCategory.ACTIONABLE,
+                kind = PcNotificationKind.SCRIPT_PERMISSION,
+                title = PcNotificationPolicy.permissionTitle(offer.questions),
+                subtitle = offer.fromName.ifBlank { "Scripted Object" },
+                body = PcNotificationPolicy.permissionBody(offer.questions) +
+                    if (offer.text.isNotBlank()) "\n\n${offer.text}" else "",
+                timestampMs = timestampMs,
+                status = PcNotificationStatus.UNREAD,
+                requiresCaution = caution,
+                modal = caution,
+                senderId = offer.fromId.toString(),
+                senderName = offer.fromName.ifBlank { null },
+                senderIsObject = true,
+                referenceId = refId,
+                sessionBound = true,
+            )
+        }
+        is PendingOffer.ScriptDialog -> PcNotificationRecord(
+            id = "notif_dlg:${offer.id}",
+            category = PcNotificationCategory.ACTIONABLE,
+            kind = PcNotificationKind.SCRIPT_DIALOG,
+            title = "Script Dialog",
+            subtitle = offer.fromName.ifBlank { "Scripted Object" },
+            body = offer.text,
+            timestampMs = timestampMs,
+            status = PcNotificationStatus.UNREAD,
+            senderId = offer.objectId.toString(),
+            senderName = offer.fromName.ifBlank { null },
+            senderIsObject = true,
+            referenceId = refId,
+            sessionBound = true,
+        )
+        is PendingOffer.LoadUrl -> {
+            val validated = PcNotificationPolicy.validateLoadUrl(offer.url)
+            val host = (validated as? PcLoadUrlValidation.Valid)?.host
+            val safeUrl = (validated as? PcLoadUrlValidation.Valid)?.url ?: offer.url.trim()
+            PcNotificationRecord(
+                id = "notif_offer:${offer.id}",
+                category = PcNotificationCategory.LINKS,
+                kind = PcNotificationKind.WEB_LINK,
+                title = if (host != null) "Web Link ($host)" else "Blocked Web Link",
+                subtitle = offer.fromName.ifBlank { "Scripted Object" },
+                body = offer.text.ifBlank { safeUrl },
+                timestampMs = timestampMs,
+                status = PcNotificationStatus.UNREAD,
+                url = safeUrl,
+                host = host,
+                senderId = offer.fromId.toString(),
+                senderName = offer.fromName.ifBlank { null },
+                senderIsObject = true,
+                referenceId = refId,
+                sessionBound = false,
+            )
+        }
+        else -> PcNotificationRecord(
+            id = "notif_offer:${offer.id}",
+            category = PcNotificationCategory.ACTIONABLE,
+            kind = PcNotificationKind.OFFER,
+            title = offerCardTitle(offer),
+            subtitle = offer.fromName,
+            body = offerDetailText(offer, groups),
+            timestampMs = timestampMs,
+            status = PcNotificationStatus.UNREAD,
+            senderId = offer.fromId.toString(),
+            senderName = offer.fromName.ifBlank { null },
+            senderIsObject = offer is PendingOffer.Inventory && offer.fromTask,
+            referenceId = refId,
+            sessionBound = offerIsSessionBound(offer),
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ExperiencePermissionRequest offer cards
+// ---------------------------------------------------------------------------
+
+/** Card badge title for a live Second Life Experience permission prompt. */
+fun experienceOfferCardTitle(prompt: PcExperiencePermissionPrompt): String =
+    "Experience Permission — ${prompt.displayTitle}"
+
+/** Action button labels for a live Experience permission prompt (Allow / Block / Ignore). */
+fun experienceOfferActionLabels(): List<String> =
+    listOf(
+        PcExperienceDecision.ALLOW.label,
+        PcExperienceDecision.BLOCK.label,
+        PcExperienceDecision.IGNORE.label,
+    )
+
+/** Counter text for queued Experience permission prompts. */
+fun experienceOfferCounterText(selectedIndex: Int, total: Int): String =
+    if (total > 1) "${selectedIndex + 1} of $total" else ""
+
+/** Full detail text for an Experience permission card showing name, owner, description, and prompt message. */
+fun experienceOfferDetailText(prompt: PcExperiencePermissionPrompt): String {
+    val lines = mutableListOf<String>()
+    lines += "Experience: ${prompt.displayTitle}"
+    if (prompt.ownerName.isNotBlank()) {
+        lines += "Owner: ${prompt.ownerName}"
+    }
+    if (prompt.objectName.isNotBlank()) {
+        lines += "Object: ${prompt.objectName}"
+    }
+    if (prompt.description.isNotBlank()) {
+        lines += ""
+        lines += prompt.description
+    }
+    if (prompt.permissionMessage.isNotBlank()) {
+        lines += ""
+        lines += prompt.permissionMessage
+    }
+    lines += ""
+    lines += "Allow grants this Experience permission and adds it to your Allowed list; Block denies it and adds it to your Blocked list; Ignore dismisses this prompt without changing your Experience lists."
+    return lines.joinToString("\n")
+}
+
