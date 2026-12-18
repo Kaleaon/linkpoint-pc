@@ -269,7 +269,7 @@ object PcNavChromeGeometry {
             val bg = withAlpha(accent, 1f)
             activeAccentForeground(bg, colors) to bg
         }
-        PcNavChrome.BOTTOM_TERMINAL, PcNavChrome.PIP_BOY -> {
+        PcNavChrome.BOTTOM_TERMINAL, PcNavChrome.PIP_BOY, PcNavChrome.CYBERPUNK -> {
             val bg = PcColorContrast.blend(colors.bg, accent, 0.14f)
             PcColorContrast.ensureMinContrast(accent, bg, PcColorContrast.WCAG_AA_TEXT) to bg
         }
@@ -289,7 +289,7 @@ object PcNavChromeGeometry {
             val bg = PcColorContrast.blend(colors.surf2, accent, 0.10f)
             PcColorContrast.ensureMinContrast(colors.ink, bg, PcColorContrast.WCAG_AA_TEXT) to bg
         }
-        PcNavChrome.M3_EXPRESSIVE, PcNavChrome.MAC_AQUA -> {
+        PcNavChrome.M3_EXPRESSIVE, PcNavChrome.MAC_AQUA, PcNavChrome.SKEUOMORPH -> {
             // 853f4c00: MAC_AQUA joins M3_EXPRESSIVE on surfaceContainerHigh.
             val bg = colors.surf2
             PcColorContrast.ensureMinContrast(colors.ink, bg, PcColorContrast.WCAG_AA_TEXT) to bg
@@ -307,7 +307,8 @@ object PcNavChromeGeometry {
             val bg = colors.surf2
             PcColorContrast.ensureMinContrast(colors.ink, bg, PcColorContrast.WCAG_AA_TEXT) to bg
         }
-        PcNavChrome.LEFT_RAIL, PcNavChrome.BOTTOM_EDITORIAL, PcNavChrome.COMPACT_DOCK -> {
+        PcNavChrome.LEFT_RAIL, PcNavChrome.BOTTOM_EDITORIAL, PcNavChrome.COMPACT_DOCK,
+        PcNavChrome.SWISS_GRID, PcNavChrome.BRUTALIST -> {
             // Android groups LEFT_RAIL + BOTTOM_EDITORIAL + COMPACT_DOCK here (surfaceContainer).
             val bg = colors.surf
             PcColorContrast.ensureMinContrast(colors.ink, bg, PcColorContrast.WCAG_AA_TEXT) to bg
@@ -503,6 +504,46 @@ object PcNavChromeGeometry {
             dividerThicknessPx = 1f,
             dividerAccentAlpha = 0.45f,
         )
+        PcNavChrome.SWISS_GRID -> PcPanelHeaderChrome(
+            variant = PcPanelHeaderVariant.LEFT_RAIL_RULE,
+            titleCase = PcTitleCase.UPPER,
+            titleBold = true,
+            titleLetterSpacingSp = 1.2f,
+            accentBar = PcHeaderAccentBar(PcAccentBarKind.LEFT_RULE, widthPx = 3, heightPx = 0),
+            headerBandAccentAlpha = null,
+            dividerThicknessPx = 1f,
+            dividerAccentAlpha = null,
+        )
+        PcNavChrome.BRUTALIST -> PcPanelHeaderChrome(
+            variant = PcPanelHeaderVariant.TOP_PIVOT_STRIP,
+            titleCase = PcTitleCase.UPPER,
+            titleBold = true,
+            titleLetterSpacingSp = 1.0f,
+            accentBar = PcHeaderAccentBar(PcAccentBarKind.TOP_STRIP, widthPx = 0, heightPx = 3),
+            headerBandAccentAlpha = null,
+            dividerThicknessPx = 2f,
+            dividerAccentAlpha = null,
+        )
+        PcNavChrome.SKEUOMORPH -> PcPanelHeaderChrome(
+            variant = PcPanelHeaderVariant.POLISHED_CARD,
+            titleCase = PcTitleCase.AS_IS,
+            titleBold = true,
+            titleLetterSpacingSp = null,
+            accentBar = null,
+            headerBandAccentAlpha = null,
+            dividerThicknessPx = 1.5f,
+            dividerAccentAlpha = null,
+        )
+        PcNavChrome.CYBERPUNK -> PcPanelHeaderChrome(
+            variant = PcPanelHeaderVariant.TERMINAL_BRACKET,
+            titleCase = PcTitleCase.UPPER,
+            titleBold = true,
+            titleLetterSpacingSp = 1.4f,
+            accentBar = PcHeaderAccentBar(PcAccentBarKind.TOP_FULL_WIDTH, widthPx = 0, heightPx = 2),
+            headerBandAccentAlpha = 0.14f,
+            dividerThicknessPx = 1.5f,
+            dividerAccentAlpha = 0.7f,
+        )
     }
 
     // ---- ThemedToolPanel: shape / container / border / elevation ----
@@ -515,11 +556,13 @@ object PcNavChromeGeometry {
      * PSP_XMB 10.
      */
     fun panelShape(navChrome: PcNavChrome, pack: PcLayoutPack): PcCornerRadii = when (navChrome) {
-        PcNavChrome.TOP_PIVOT, PcNavChrome.WINAMP_CLASSIC, PcNavChrome.WIN95_CLASSIC -> PcCornerRadii.RECTANGLE
+        PcNavChrome.TOP_PIVOT, PcNavChrome.WINAMP_CLASSIC, PcNavChrome.WIN95_CLASSIC,
+        PcNavChrome.SWISS_GRID, PcNavChrome.BRUTALIST -> PcCornerRadii.RECTANGLE
         PcNavChrome.LCARS_SPLIT_FRAME -> PcCornerRadii(24, 10, 24, 10)
-        PcNavChrome.BOTTOM_TERMINAL, PcNavChrome.PIP_BOY -> PcCornerRadii.uniform(2)
+        PcNavChrome.BOTTOM_TERMINAL, PcNavChrome.PIP_BOY, PcNavChrome.CYBERPUNK -> PcCornerRadii.uniform(2)
         PcNavChrome.BOTTOM_EDITORIAL -> PcCornerRadii.uniform(2)
         PcNavChrome.LEFT_RAIL, PcNavChrome.STARGATE_COMMAND -> PcCornerRadii.uniform(6)
+        PcNavChrome.SKEUOMORPH -> PcCornerRadii.uniform(8)
         PcNavChrome.LIQUID_GLASS, PcNavChrome.M3_EXPRESSIVE, PcNavChrome.ORBITAL_HUD -> PcCornerRadii.uniform(pack.cornerLarge)
         PcNavChrome.FRUTIGER_AERO, PcNavChrome.MAC_AQUA -> PcCornerRadii.uniform(14)
         PcNavChrome.PSP_XMB -> PcCornerRadii.uniform(10)
@@ -531,13 +574,16 @@ object PcNavChromeGeometry {
     fun panelContainerColor(navChrome: PcNavChrome, colors: PcThemeColors): Color = when (navChrome) {
         PcNavChrome.LCARS_SPLIT_FRAME -> withAlpha(Color.BLACK, 0.94f)
         PcNavChrome.BOTTOM_TERMINAL, PcNavChrome.PIP_BOY -> withAlpha(colors.bg, 0.95f)
+        PcNavChrome.CYBERPUNK -> withAlpha(colors.bg, 0.94f)
         PcNavChrome.STARGATE_COMMAND -> withAlpha(surfaceContainerLow(colors), 0.95f)
         PcNavChrome.TOP_PIVOT -> withAlpha(colors.surf, 0.97f)
         PcNavChrome.LIQUID_GLASS -> withAlpha(colors.surf2, 0.85f)
         PcNavChrome.ORBITAL_HUD -> withAlpha(colors.surf2, 0.88f)
-        PcNavChrome.M3_EXPRESSIVE -> withAlpha(colors.surf2, 0.96f)
+        PcNavChrome.M3_EXPRESSIVE, PcNavChrome.SKEUOMORPH -> withAlpha(colors.surf2, 0.96f)
         PcNavChrome.BOTTOM_DOCK -> withAlpha(colors.surf2, 0.92f)
         PcNavChrome.LEFT_RAIL, PcNavChrome.BOTTOM_EDITORIAL, PcNavChrome.COMPACT_DOCK -> withAlpha(colors.surf, 0.96f)
+        PcNavChrome.SWISS_GRID -> withAlpha(colors.surf, 0.98f)
+        PcNavChrome.BRUTALIST -> withAlpha(colors.surf, 0.99f)
         // Cycle 370: surfaceContainer collapses to surf (G348-2), so
         // WINAMP / WIN95 / MAC_AQUA read surf; PSP_XMB reads the
         // surfaceContainerLow helper (also surf).
@@ -553,7 +599,7 @@ object PcNavChromeGeometry {
         when (navChrome) {
             PcNavChrome.BOTTOM_TERMINAL ->
                 PcChromeBorder(1f, withAlpha(accent, 0.7f), "accent@0.70")
-            PcNavChrome.PIP_BOY ->
+            PcNavChrome.PIP_BOY, PcNavChrome.CYBERPUNK ->
                 PcChromeBorder(1.5f, withAlpha(accent, 0.85f), "accent@0.85")
             PcNavChrome.STARGATE_COMMAND ->
                 PcChromeBorder(1.25f, withAlpha(accent, 0.65f), "accent@0.65")
@@ -565,8 +611,12 @@ object PcNavChromeGeometry {
                 PcChromeBorder(0.75f, withAlpha(colors.outv, 0.70f), "outlineVariant@0.70")
             PcNavChrome.M3_EXPRESSIVE ->
                 PcChromeBorder(1f, withAlpha(colors.outv, 0.5f), "outlineVariant@0.50")
-            PcNavChrome.LEFT_RAIL, PcNavChrome.BOTTOM_EDITORIAL ->
+            PcNavChrome.LEFT_RAIL, PcNavChrome.BOTTOM_EDITORIAL, PcNavChrome.SWISS_GRID ->
                 PcChromeBorder(1f, withAlpha(colors.outv, 1f), "outlineVariant")
+            PcNavChrome.BRUTALIST ->
+                PcChromeBorder(2f, withAlpha(colors.ink, 1f), "onSurface")
+            PcNavChrome.SKEUOMORPH ->
+                PcChromeBorder(1.5f, withAlpha(colors.outv, 0.85f), "outlineVariant@0.85")
             PcNavChrome.BOTTOM_DOCK ->
                 PcChromeBorder(1f, withAlpha(colors.outv, 0.55f), "outlineVariant@0.55")
             PcNavChrome.FRUTIGER_AERO ->
@@ -581,11 +631,12 @@ object PcNavChromeGeometry {
     /**
      * Android `elevatedChrome` — tonal 6 dp / shadow 8 dp.
      * Android elevates BOTTOM_DOCK, ORBITAL_HUD, LIQUID_GLASS,
-     * M3_EXPRESSIVE, FRUTIGER_AERO, MAC_AQUA.
+     * M3_EXPRESSIVE, FRUTIGER_AERO, MAC_AQUA, SKEUOMORPH.
      */
     fun panelElevated(navChrome: PcNavChrome): Boolean = when (navChrome) {
         PcNavChrome.BOTTOM_DOCK, PcNavChrome.ORBITAL_HUD, PcNavChrome.LIQUID_GLASS,
-        PcNavChrome.M3_EXPRESSIVE, PcNavChrome.FRUTIGER_AERO, PcNavChrome.MAC_AQUA -> true
+        PcNavChrome.M3_EXPRESSIVE, PcNavChrome.FRUTIGER_AERO, PcNavChrome.MAC_AQUA,
+        PcNavChrome.SKEUOMORPH -> true
         else -> false
     }
 
@@ -636,7 +687,8 @@ object PcNavChromeGeometry {
      * (cornerMedium), which has no Windows pack (gap G348-1).
      */
     fun hudChipShape(navChrome: PcNavChrome): PcCornerRadii = when (navChrome) {
-        PcNavChrome.TOP_PIVOT, PcNavChrome.WINAMP_CLASSIC, PcNavChrome.WIN95_CLASSIC -> PcCornerRadii.RECTANGLE
+        PcNavChrome.TOP_PIVOT, PcNavChrome.WINAMP_CLASSIC, PcNavChrome.WIN95_CLASSIC,
+        PcNavChrome.SWISS_GRID, PcNavChrome.BRUTALIST -> PcCornerRadii.RECTANGLE
         PcNavChrome.LCARS_SPLIT_FRAME,
         PcNavChrome.BOTTOM_DOCK,
         PcNavChrome.ORBITAL_HUD,
@@ -646,7 +698,8 @@ object PcNavChromeGeometry {
         PcNavChrome.MAC_AQUA,
         -> PcCornerRadii.PILL
         PcNavChrome.PSP_XMB, PcNavChrome.COMPACT_DOCK -> PcCornerRadii.uniform(10)
-        PcNavChrome.BOTTOM_TERMINAL, PcNavChrome.PIP_BOY -> PcCornerRadii.uniform(2)
+        PcNavChrome.SKEUOMORPH -> PcCornerRadii.uniform(6)
+        PcNavChrome.BOTTOM_TERMINAL, PcNavChrome.PIP_BOY, PcNavChrome.CYBERPUNK -> PcCornerRadii.uniform(2)
         PcNavChrome.LEFT_RAIL, PcNavChrome.BOTTOM_EDITORIAL, PcNavChrome.STARGATE_COMMAND ->
             PcCornerRadii.uniform(4)
     }
@@ -684,7 +737,7 @@ object PcNavChromeGeometry {
     ): PcChromeBorder? = when (navChrome) {
         PcNavChrome.BOTTOM_TERMINAL ->
             PcChromeBorder(1f, if (isActive) accent else colors.outv, if (isActive) "accent" else "outlineVariant")
-        PcNavChrome.PIP_BOY ->
+        PcNavChrome.PIP_BOY, PcNavChrome.CYBERPUNK ->
             PcChromeBorder(
                 1.5f,
                 if (isActive) accent else withAlpha(accent, 0.55f),
@@ -710,8 +763,12 @@ object PcNavChromeGeometry {
             PcChromeBorder(1f, if (isActive) accent else colors.outv, if (isActive) "accent" else "outlineVariant")
         PcNavChrome.LCARS_SPLIT_FRAME ->
             PcChromeBorder(1.5f, accent, "accent")
-        PcNavChrome.LEFT_RAIL, PcNavChrome.BOTTOM_EDITORIAL ->
+        PcNavChrome.LEFT_RAIL, PcNavChrome.BOTTOM_EDITORIAL, PcNavChrome.SWISS_GRID ->
             PcChromeBorder(1f, colors.outv, "outlineVariant")
+        PcNavChrome.BRUTALIST ->
+            PcChromeBorder(2f, colors.ink, "onSurface")
+        PcNavChrome.SKEUOMORPH ->
+            PcChromeBorder(1.5f, if (isActive) accent else colors.outv, if (isActive) "accent" else "outlineVariant")
         PcNavChrome.BOTTOM_DOCK ->
             PcChromeBorder(1f, if (isActive) accent else colors.outv, if (isActive) "accent" else "outlineVariant")
         PcNavChrome.FRUTIGER_AERO ->
@@ -772,12 +829,14 @@ object PcNavChromeGeometry {
      * FRUTIGER_AERO + MAC_AQUA pills, PSP_XMB 12.
      */
     fun chatBarShape(navChrome: PcNavChrome, pack: PcLayoutPack): PcCornerRadii = when (navChrome) {
-        PcNavChrome.TOP_PIVOT, PcNavChrome.WINAMP_CLASSIC, PcNavChrome.WIN95_CLASSIC -> PcCornerRadii.RECTANGLE
+        PcNavChrome.TOP_PIVOT, PcNavChrome.WINAMP_CLASSIC, PcNavChrome.WIN95_CLASSIC,
+        PcNavChrome.SWISS_GRID, PcNavChrome.BRUTALIST -> PcCornerRadii.RECTANGLE
         PcNavChrome.LCARS_SPLIT_FRAME -> PcCornerRadii(20, 10, 20, 10)
-        PcNavChrome.BOTTOM_TERMINAL, PcNavChrome.BOTTOM_EDITORIAL, PcNavChrome.PIP_BOY ->
+        PcNavChrome.BOTTOM_TERMINAL, PcNavChrome.BOTTOM_EDITORIAL, PcNavChrome.PIP_BOY, PcNavChrome.CYBERPUNK ->
             PcCornerRadii.uniform(2)
         PcNavChrome.STARGATE_COMMAND -> PcCornerRadii.uniform(4)
         PcNavChrome.LEFT_RAIL -> PcCornerRadii.uniform(6)
+        PcNavChrome.SKEUOMORPH -> PcCornerRadii.uniform(8)
         PcNavChrome.COMPACT_DOCK -> PcCornerRadii.uniform(pack.cornerMedium)
         PcNavChrome.LIQUID_GLASS, PcNavChrome.FRUTIGER_AERO, PcNavChrome.MAC_AQUA, PcNavChrome.ORBITAL_HUD -> PcCornerRadii.PILL
         PcNavChrome.PSP_XMB -> PcCornerRadii.uniform(12)

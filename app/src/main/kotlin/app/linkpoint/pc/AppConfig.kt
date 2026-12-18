@@ -221,6 +221,10 @@ data class AppConfig(
     // either changes independently of the other (Theme.kt).
     val paletteKey: String = "ink",
     val layoutKey: String = "polished",
+    // Custom Theme Studio (schema v1 JSON + active flag, Android Prefs parity):
+    // persisted fail-open so corrupt or oversized JSON never blocks startup.
+    val customThemeJson: String = "",
+    val customThemeActive: Boolean = false,
     // CRT scanline & phosphor vignette overlay (Android Prefs
     // "crt_effects_enabled", default true — mirror cycle 353, R5):
     // the host boolean behind the Pip-Boy overlay gate. Closes
@@ -334,6 +338,10 @@ data class AppConfig(
     val maxDrawnObjects: Int = PcRenderOptimization.DEFAULT_DRAWN_OBJECTS,
     val dynamicResolutionEnabled: Boolean = true,
     val batterySaverEnabled: Boolean = false,
+    // Disable camera constraints (Android PR #1718 parity): unlock orbit
+    // distance, pitch, target bounds, and simulator collide plane while
+    // continuing to enforce active RLVa camera distance limits.
+    val disableCameraConstraints: Boolean = false,
     // Max avatar complexity (mirror cycle 344 — Android a60b1d1c
     // QuickPrefsDrawer slider): the ARC cap before JellyDoll
     // fallback (20k..350k, 5k step, default 120_000), persisted
@@ -572,6 +580,8 @@ data class AppConfig(
         p.setProperty("mediaTentativeAutoPlay", mediaTentativeAutoPlay.toString())
         p.setProperty("palette", paletteKey)
         p.setProperty("layout", layoutKey)
+        p.setProperty("custom_theme_json", customThemeJson)
+        p.setProperty("custom_theme_active", customThemeActive.toString())
         p.setProperty("crt_effects_enabled", crtEffectsEnabled.toString())
         p.setProperty("glass_effects_enabled", glassEffectsEnabled.toString())
         p.setProperty("layout.docked.enabled", dockedLayoutEnabled.toString())
@@ -595,6 +605,7 @@ data class AppConfig(
         p.setProperty("max_drawn_objects", PcRenderOptimization.clampMaxObjects(maxDrawnObjects).toString())
         p.setProperty("dynamic_resolution_enabled", dynamicResolutionEnabled.toString())
         p.setProperty("battery_saver_enabled", batterySaverEnabled.toString())
+        p.setProperty("disable_camera_constraints", disableCameraConstraints.toString())
         p.setProperty("max_avatar_complexity", pcClampMaxComplexity(maxAvatarComplexity).toString())
         p.setProperty("adaptive_quality_enabled", adaptiveQualityEnabled.toString())
         p.setProperty("vsync_mode", PcVSyncMode.byKey(vsyncModeKey).key)
@@ -619,6 +630,13 @@ data class AppConfig(
         return p
     }
 
+    /**
+     * Returns the parsed active [PcCustomTheme] if [customThemeActive] is true and
+     * [customThemeJson] is valid, or null otherwise (fail-open).
+     */
+    fun activeCustomTheme(): PcCustomTheme? =
+        if (customThemeActive) PcCustomThemeCodec.parsePersistedOrNull(customThemeJson) else null
+
     companion object {
         val FILE: File
             get() = AppDataPaths.file("linkpoint-pc.properties")
@@ -635,7 +653,13 @@ data class AppConfig(
                 if (c.isLetterOrDigit() || c == '_' || c == '-' || c == '.') c else '_'
             }.joinToString("").ifBlank { "default" }
 
-        fun fromProperties(p: Properties): AppConfig = AppConfig(
+        fun fromProperties(p: Properties): AppConfig {
+            val rawCustomThemeJson = p.getProperty("custom_theme_json", "") ?: ""
+            val parsedCustomTheme = PcCustomThemeCodec.parsePersistedOrNull(rawCustomThemeJson)
+            val safeCustomThemeJson = if (parsedCustomTheme != null) rawCustomThemeJson else ""
+            val safeCustomThemeActive =
+                parsedCustomTheme != null && p.getProperty("custom_theme_active", "false") == "true"
+            return AppConfig(
             gridKey = p.getProperty("grid", "agni"),
             customUrl = p.getProperty("customUrl", ""),
             username = p.getProperty("username", ""),
@@ -701,6 +725,8 @@ data class AppConfig(
             mediaTentativeAutoPlay = p.getProperty("mediaTentativeAutoPlay", "true") != "false",
             paletteKey = PcPalettes.byKey(p.getProperty("palette", "ink")).key,
             layoutKey = PcLayoutPacks.byKey(p.getProperty("layout", "polished")).key,
+            customThemeJson = safeCustomThemeJson,
+            customThemeActive = safeCustomThemeActive,
             crtEffectsEnabled = p.getProperty("crt_effects_enabled", "true") != "false",
             glassEffectsEnabled = p.getProperty("glass_effects_enabled", "true") != "false",
             dockedLayoutEnabled = p.getProperty("layout.docked.enabled", "true") != "false",
@@ -744,6 +770,7 @@ data class AppConfig(
             ),
             dynamicResolutionEnabled = p.getProperty("dynamic_resolution_enabled", "true") != "false",
             batterySaverEnabled = p.getProperty("battery_saver_enabled", "false") == "true",
+            disableCameraConstraints = p.getProperty("disable_camera_constraints", "false") == "true",
             maxAvatarComplexity = pcClampMaxComplexity(
                 p.getProperty("max_avatar_complexity", QUICK_MAX_COMPLEXITY_DEFAULT.toString())?.toIntOrNull()
                     ?: QUICK_MAX_COMPLEXITY_DEFAULT,
@@ -785,6 +812,7 @@ data class AppConfig(
             },
             protocolAutoRegisterDone = p.getProperty("protocol_auto_register_done", "false") == "true",
         )
+        }
 
         private data class CachedConfig(
             val config: AppConfig,

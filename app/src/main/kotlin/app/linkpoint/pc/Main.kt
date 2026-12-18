@@ -545,7 +545,7 @@ fun main(args: Array<String>) {
     }
     val startupA11y = AccessibilityStore.loadSettings(startupConfig.gridKey, startupConfig.username)
     PcUiFontScale.currentScale = startupA11y.textScale
-    PcTheme.apply(startupConfig.paletteKey, startupConfig.layoutKey)
+    PcTheme.apply(startupConfig.paletteKey, startupConfig.layoutKey, startupConfig.activeCustomTheme())
     // Streaming cache (mirror cycle 75, C3): build the manager from the
     // stored prefs and expose an opt-in caching wrapper for explicitly
     // public, unauthenticated callers (map tiles, playlists, public web
@@ -2285,6 +2285,10 @@ class SessionWindow(
     // 3D view's orbit camera.
     private var pcQuickPrefsPanel: PcQuickPrefsPanel? = null
     private var poserPanel: PoserPanel? = null
+    private var bodyShapePanel: PcBodyShapePanel? = null
+    private var animationExplorerPanel: PcAnimationExplorerPanel? = null
+    private var gesturesPanel: PcGesturesPanel? = null
+    private var cameraPanelRef: CameraPanel? = null
     private var photoToolsPanel: PhotoToolsPanel? = null
     private var profileTabIndex = -1
 
@@ -2551,6 +2555,7 @@ class SessionWindow(
     private val maxDrawnObjectsValueLabel = JLabel(PcStrings.desktop("1000 objects"))
     private val dynamicResolutionBox = JCheckBox(PcStrings.desktop("Dynamic resolution (scale render resolution under GPU load)"))
     private val batterySaverBox = JCheckBox(PcStrings.desktop("Battery saver (50–72% render scale, 30 FPS cap)"))
+    private val disableCameraConstraintsBox = JCheckBox(PcStrings.desktop("Disable camera constraints (unlock orbit bounds; RLVa limits still enforced)"))
     private val vsyncGroup = ButtonGroup()
     private val vsyncButtons = ArrayList<JRadioButton>()
     private val predictivePreloadingBox = JCheckBox(PcStrings.desktop("Predictive texture preloading (preload low-res mipmaps before objects enter view)"))
@@ -3421,6 +3426,18 @@ class SessionWindow(
             session, gridKey, poserAccount.username,
         ) { msg -> statusLabel.text = msg }
         poserPanel = poser
+        val bodyShape = PcBodyShapePanel(
+            session, gridKey, poserAccount.username,
+        ) { msg -> statusLabel.text = msg }
+        bodyShapePanel = bodyShape
+        val animationExplorer = PcAnimationExplorerPanel(
+            session,
+        ) { msg -> statusLabel.text = msg }
+        animationExplorerPanel = animationExplorer
+        val gestures = PcGesturesPanel(
+            session, appScope, gridKey, poserAccount.username,
+        ) { msg -> statusLabel.text = msg }
+        gesturesPanel = gestures
         val photoTools = PhotoToolsPanel(
             session, gridKey, poserAccount.username,
         ) { msg -> statusLabel.text = msg }
@@ -3445,674 +3462,40 @@ class SessionWindow(
         // half is the M3 follow-up; the live upload leg is Joe-gated.
         val assetUpload = PcAssetUploadPanel(UnavailablePcAssetUploadSession, appScope, cacheManager.gltfAssets) { msg -> statusLabel.text = msg }
 
-        // ---- Settings tab: animesh (U-58) ---------------------------------------------
-        // The bridge app's first Settings tab section. The login form has
-        // no start-location control (cycle-1 finding) — that omission is
-        // NOT copied here: this tab only offers settings the core can
-        // actually apply, and every control states what it does. The
-        // animesh controls write through to the session immediately and
-        // persist per account in AppConfig (the core owns the shape and
-        // the defaults; the shell owns the file). Click-through and the
-        // offset/size clamps are enforced where the 3D view draws — M3
-        // catch-up, not this tab.
-        val animeshPrefs = AppConfig.load()
-        animeshLeftClickBox.isSelected = animeshPrefs.animeshAllowLeftClick
-        animeshOffsetSpinner.value = animeshPrefs.animeshMaxLegalOffset.toDouble()
-        animeshSizeSpinner.value = animeshPrefs.animeshMaxLegalSize.toDouble()
-        animeshDebugBox.isSelected = animeshPrefs.animeshDebug
-        val settingsForm = JPanel(GridBagLayout())
-        val sc = GridBagConstraints().apply {
-            fill = GridBagConstraints.HORIZONTAL
-            insets = Insets(4, 4, 4, 4)
-            weightx = 1.0
-        }
-        fun srow(y: Int, comp: JComponent) {
-            sc.gridx = 0; sc.gridy = y; sc.gridwidth = 2
-            settingsForm.add(comp, sc)
-        }
-        srow(0, JLabel(PcStrings.desktop("Animated objects (animesh)")))
-        srow(1, JLabel(PcStrings.desktop("Viewer defaults: left-click off, max offset 3.0 m, max size 64.0 m.")))
-        srow(2, animeshLeftClickBox)
-        sc.gridx = 0; sc.gridy = 3; sc.gridwidth = 1
-        settingsForm.add(JLabel(PcStrings.desktop("Max visual offset (m):")), sc)
-        sc.gridx = 1; sc.gridy = 3
-        settingsForm.add(animeshOffsetSpinner, sc)
-        sc.gridx = 0; sc.gridy = 4
-        settingsForm.add(JLabel(PcStrings.desktop("Max bounding-box size (m):")), sc)
-        sc.gridx = 1; sc.gridy = 4
-        settingsForm.add(animeshSizeSpinner, sc)
-        srow(5, animeshDebugBox)
-        val animeshButtons = JPanel(FlowLayout(FlowLayout.LEFT))
-        animeshButtons.add(animeshApplyButton)
-        animeshButtons.add(animeshDefaultsButton)
-        srow(6, animeshButtons)
-        srow(7, JLabel(PcStrings.desktop("Applies to this session immediately and is saved for this account.")))
+        // ---- Settings tab: categorized Preferences panel --------------------------
+        // Replaces the flat 194-row GridBagLayout form with a categorized,
+        // live-searchable, vertically scrollable PcPreferencesPanel shared
+        // across both docked (720x540 dp floating dialog) and tabbed (880x560)
+        // modes. Viewer Mode is pinned at the top of General so fresh installs
+        // can switch between Simplified and Extended mode immediately.
+        val preferenceSections = mutableListOf<PcPreferenceSection>()
 
-        // ---- Settings tab: macros (U-59) ------------------------------------------
-        // The second Settings tab section. The LSL channel is OFF by
-        // default and only turns on here, with an explicit tick; the
-        // prefix fields default to /lua (the Cool VL prefix, kept for
-        // familiarity). These settings are per-account and survive
-        // disconnect; the automation file itself lives on the Automation
-        // tab. No variables, conditionals, or loops exist in the DSL,
-        // and every macro action goes through the same enforcement
-        // points as the equivalent manual action — nothing here is a
-        // botting affordance.
-        val macroPrefs = MacroStore.loadSettings()
-        macroLslBox.isSelected = macroPrefs.acceptLslCommands
-        macroPrefixField.text = macroPrefs.commandPrefix
-        macroLslPrefixField.text = macroPrefs.lslCommandPrefix
-        macroScriptNameField.text = macroPrefs.automationScriptName
-        macroMaxStepsSpinner.value = macroPrefs.maxStepsPerRun
-        srow(8, JLabel(PcStrings.desktop("Automation scripts (macros)")))
-        srow(9, JLabel(PcStrings.desktop("Scripts are one command per line; the automation file runs once after login.")))
-        srow(10, macroLslBox)
-        sc.gridx = 0; sc.gridy = 11; sc.gridwidth = 1
-        settingsForm.add(JLabel(PcStrings.desktop("Chat-bar / console prefix:")), sc)
-        sc.gridx = 1; sc.gridy = 11
-        settingsForm.add(macroPrefixField, sc)
-        sc.gridx = 0; sc.gridy = 12
-        settingsForm.add(JLabel(PcStrings.desktop("In-world (llOwnerSay) prefix:")), sc)
-        sc.gridx = 1; sc.gridy = 12
-        settingsForm.add(macroLslPrefixField, sc)
-        sc.gridx = 0; sc.gridy = 13
-        settingsForm.add(JLabel(PcStrings.desktop("Automation file name:")), sc)
-        sc.gridx = 1; sc.gridy = 13
-        settingsForm.add(macroScriptNameField, sc)
-        sc.gridx = 0; sc.gridy = 14
-        settingsForm.add(JLabel(PcStrings.desktop("Max steps per run:")), sc)
-        sc.gridx = 1; sc.gridy = 14
-        settingsForm.add(macroMaxStepsSpinner, sc)
-        srow(15, macroApplyButton)
-        srow(16, JLabel(PcStrings.desktop("Saved for this account; the LSL channel stays OFF unless you tick the box.")))
-
-        // ---- Settings tab: text-only client mode (U-60) ------------------------------
-        // The third Settings tab section. The mode toggle is the window
-        // shape (spec §3): it applies at the NEXT login — the session
-        // window keeps its current shape until then, and the Settings
-        // tab says so instead of pretending a live switch. The
-        // no-asset-fetch gate is live: the fetchers re-read it per
-        // request, so it takes effect on the next fetch without a
-        // reconnect — while ObjectUpdate keeps flowing into the scene
-        // and the nearby list (D60.4). The WinUI 3 text-mode window
-        // (spec §1) translates this section, not a second settings
-        // store: same two values, same files.
-        val textPrefs = AppConfig.load()
-        textModeBox.isSelected = textPrefs.textMode
-        noAssetFetchBox.isSelected = TextModeStore.loadSettings().noAssetFetch
-        srow(17, JLabel(PcStrings.desktop("Text-only client mode")))
-        srow(18, JLabel(PcStrings.desktop("Chat, IM, friends, groups, inventory, search and the object verbs — without the 3D view.")))
-        srow(19, textModeBox)
-        srow(20, noAssetFetchBox)
-        srow(21, textModeApplyButton)
-        srow(22, JLabel(PcStrings.desktop("Text mode applies at your next login. The asset gate takes effect on the next fetch; the nearby list keeps flowing.")))
-
-        // ---- Settings tab: mesh LOD (design §6, mirror cycle 14) ------------------------
-        // The fourth Settings tab section. lodFactor is the viewer's
-        // RenderVolumeLODFactor (default 1.0): raising it holds higher
-        // LODs farther away, lowering it drops LODs sooner. It is NOT a
-        // quality preset and NOT draw distance (K-LOD-2). The avatar LOD
-        // factor stays DISABLED with the honest line — no avatar LOD
-        // resolver exists, and the control must NOT be wired to the mesh
-        // lodFactor (§3.2). Draw distance is the trunk's distance cull
-        // (default 192 m): objects beyond it are not drawn; frustum
-        // culling is a later chunk (G-LOD-6). The debug overlay toggle
-        // defaults OFF and is independent of telemetry verbosity (§4.1);
-        // the overlay shows the renderer's resolved details and never
-        // recomputes them (K-LOD-3), and its per-object card is
-        // specified-not-shipped until a selection surface exists
-        // (O-LOD-UI-3). The WinUI 3 Settings LOD section (SETTINGS ·
-        // 4030) + GFX-strip toggle translate this section.
-        val lodPrefs = AppConfig.load()
-        lodFactorSlider.value = (lodPrefs.renderVolumeLodFactor * 100).toInt().coerceIn(1, 400)
-        lodFactorValueLabel.text = LodUi.formatLodFactor(lodPrefs.renderVolumeLodFactor)
-        drawDistanceSlider.value = lodPrefs.drawDistance.coerceIn(16, 512)
-        drawDistanceValueLabel.text = "${lodPrefs.drawDistance} m"
-        showLodDebugBox.isSelected = lodPrefs.showLodDebug
-        showRenderStatsBox.isSelected = lodPrefs.showRenderStats
-        showRenderStatsBox.addActionListener { toggleRenderStatsFromUi() }
-        lodFactorSlider.addChangeListener {
-            lodFactorValueLabel.text = LodUi.formatLodFactor(lodFactorSlider.value / 100f)
-        }
-        drawDistanceSlider.addChangeListener {
-            drawDistanceValueLabel.text = "${drawDistanceSlider.value} m"
-        }
-        lodResetButton.addActionListener { lodFactorSlider.value = 100 }
-        srow(23, JLabel(PcStrings.desktop("Level of detail (mesh LOD)")))
-        srow(24, JLabel(PcStrings.desktop("Mesh LOD: how far away objects keep their detail. LOD factor 1.00 is the viewer default.")))
-        val lodFactorRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        lodFactorRow.add(JLabel(PcStrings.desktop("LOD factor (0.01–4.00):")))
-        lodFactorRow.add(lodFactorSlider)
-        lodFactorRow.add(lodFactorValueLabel)
-        lodFactorRow.add(lodResetButton)
-        srow(25, lodFactorRow)
-        srow(26, JLabel(PcStrings.desktop("Cap 4.00 is a Linkpoint choice, not viewer parity — the viewer's MAX_LOD_FACTOR is unpinned (O-LOD-UI-1).")))
-        val avatarLodRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        avatarLodRow.add(JLabel(PcStrings.desktop("Avatar LOD factor (0.50, viewer default):")))
-        avatarLodRow.add(avatarLodSlider)
-        avatarLodRow.add(JLabel("0.50"))
-        srow(27, avatarLodRow)
-        srow(28, JLabel(PcStrings.desktop("Avatar LOD is not modelled yet — no avatar LOD resolver exists, so this control stays off and is never wired to the mesh LOD factor.")))
-        val drawDistanceRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        drawDistanceRow.add(JLabel(PcStrings.desktop("Draw distance:")))
-        drawDistanceRow.add(drawDistanceSlider)
-        drawDistanceRow.add(drawDistanceValueLabel)
-        srow(29, drawDistanceRow)
-        srow(30, JLabel(PcStrings.desktop("Distance cull only — frustum culling is a later chunk. Draw distance removes objects; LOD factor degrades them.")))
-        val lodOverlayToggles = JPanel().apply {
-            layout = BoxLayout(this, BoxLayout.Y_AXIS)
-            add(showLodDebugBox)
-            add(showRenderStatsBox)
-        }
-        srow(31, lodOverlayToggles)
-        srow(32, JLabel(PcStrings.desktop("The overlay is off by default and never turns on with telemetry verbosity — the two toggles are independent.")))
-        srow(33, lodApplyButton)
-        srow(34, JLabel(PcStrings.desktop("Applies to the 3D view on the next frame and is saved for this account.")))
-
-        // ---- Settings tab: voice processing (U-62, mirror cycle 18) ------------------------
-        // The fifth Settings tab section. The three values are the
-        // official viewer's (VoiceEchoCancellation / VoiceAutomaticGain-
-        // Control, both default on; VoiceNoiseSuppressionLevel 0..4,
-        // default 4 = VeryHigh). They are handed to the voice engine at
-        // join and on Apply — the engine owns the audio processing
-        // (U-32's half), so these controls never fake DSP, and a corrupt
-        // settings file fails safe to the viewer defaults instead of
-        // silently disabling processing. The WinUI 3 Settings voice-
-        // processing section (SETTINGS · 4030) translates this section.
-        val voicePrefs = VoiceProcessingStore.loadSettings()
-        voiceEchoBox.isSelected = voicePrefs.echoCancellation
-        voiceAgcBox.isSelected = voicePrefs.automaticGainControl
-        voiceNsSlider.value = voicePrefs.noiseSuppressionLevel.coerceIn(0, 4)
-        voiceNsValueLabel.text = noiseSuppressionLabel(voiceNsSlider.value)
-        voiceNsSlider.addChangeListener {
-            voiceNsValueLabel.text = noiseSuppressionLabel(voiceNsSlider.value)
-        }
-        srow(35, JLabel(PcStrings.desktop("Voice processing (noise suppression)")))
-        srow(36, JLabel(PcStrings.desktop("Echo cancellation, gain control and noise suppression for voice. Handed to the voice engine at join and on Apply.")))
-        srow(37, voiceEchoBox)
-        srow(38, voiceAgcBox)
-        val voiceNsRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        voiceNsRow.add(JLabel(PcStrings.desktop("Noise suppression (0–4):")))
-        voiceNsRow.add(voiceNsSlider)
-        voiceNsRow.add(voiceNsValueLabel)
-        srow(39, voiceNsRow)
-        srow(40, JLabel(PcStrings.desktop("0 is off, 4 is VeryHigh (the viewer default). The engine applies these; this panel does no audio processing itself.")))
-        srow(41, voiceProcessingApplyButton)
-        srow(42, JLabel(PcStrings.desktop("Applies to the voice engine on the next join (and mid-session where the engine allows) and is saved for this account.")))
-
-        // ---- Settings tab: recording consent (U-67, mirror cycle 22) ------------------------
-        // The sixth Settings tab section — the new PRIVACY category
-        // (spec §2 D-U67-2). The toggle defaults OFF (consent TRUE);
-        // the scope line is always visible under it. The WinUI 3
-        // Settings · 4030 PRIVACY section translates this section at
-        // the voice milestone; the U-43 privacy-notice link joins it
-        // when U-43 lands (G-U67-5).
-        val recordingPrefs = AppConfig.load()
-        recordingConsentBox.isSelected = toggleFromConsent(
-            RecordingConsentStore.loadConsent(recordingPrefs.gridKey, recordingPrefs.username),
-        )
-        srow(43, JLabel(PcStrings.desktop("Privacy (recording consent)")))
-        srow(44, JLabel(RECORDING_CONSENT_SCOPE_LINE))
-        srow(45, recordingConsentBox)
-        srow(46, JLabel(PcStrings.desktop("Saved for this account; pushed to the session at login. Other viewers can't see it yet — no distribution channel exists.")))
-
-        // ---- Settings tab: motion smoothing (U-68, mirror cycle 23) ------------------------
-        // The seventh Settings tab section — Settings · 4030 GRAPHICS,
-        // MOTION SMOOTHING sub-section (spec §2/§4). The five rows show
-        // the shipped viewer defaults as display values only; every
-        // control is disabled, no file is written, and there is no Apply
-        // button — nothing here claims the values saved. The intended
-        // mapping (D-U68-1) is full strength 0–1 s, tapering 1–3 s, hard
-        // stop past 3 s; the taper curve shape is the core claim's pin
-        // (O-U68-4). The frame contract (spec §5) lives in
-        // MotionFrameContract: one lp_motion_tick() per rendered frame,
-        // no now argument — the core owns the clock. The bridge has no
-        // Filament view, so no live tick is wired here; the WinUI 3
-        // Filament renderer is the call site, at M3.
-        val motionDefaults = MotionSettings.SHIPPED_DEFAULTS
-        motionVelocityBox.isSelected = motionDefaults.velocityInterpolate
-        motionPingBox.isSelected = motionDefaults.pingInterpolate
-        motionInterpolationTimeField.text = motionDefaults.interpolationTime.toString()
-        motionPhaseOutField.text = motionDefaults.phaseOut.toString()
-        motionRegionCrossingField.text = motionDefaults.regionCrossingTime.toString()
-        srow(47, JLabel(PcStrings.desktop("Motion smoothing (interpolation)")))
-        srow(48, JLabel(MOTION_HONEST_LINE))
-        srow(49, motionVelocityBox)
-        srow(50, JLabel(MOTION_TOGGLE_HELP_LINE))
-        srow(51, motionPingBox)
-        sc.gridx = 0; sc.gridy = 52; sc.gridwidth = 1
-        settingsForm.add(JLabel(PcStrings.desktop("InterpolationTime (seconds):")), sc)
-        sc.gridx = 1; sc.gridy = 52
-        settingsForm.add(motionInterpolationTimeField, sc)
-        sc.gridx = 0; sc.gridy = 53
-        settingsForm.add(JLabel(PcStrings.desktop("InterpolationPhaseOut (seconds):")), sc)
-        sc.gridx = 1; sc.gridy = 53
-        settingsForm.add(motionPhaseOutField, sc)
-        sc.gridx = 0; sc.gridy = 54
-        settingsForm.add(JLabel(PcStrings.desktop("RegionCrossingInterpolationTime (seconds):")), sc)
-        sc.gridx = 1; sc.gridy = 54
-        settingsForm.add(motionRegionCrossingField, sc)
-        srow(55, JLabel(PcStrings.desktop("Shipped viewer defaults, shown only — nothing here is saved until the 3D view lands (M3). Full strength 0–1 s, tapering 1–3 s, hard stop past 3 s.")))
-        srow(56, JLabel(MotionFrameContract.contractLine()))
-
-        // ---- Settings tab: interface language (U-63, mirror cycle 24) ------------------------
-        // The eighth Settings tab section — Settings · 4030 LANGUAGE.
-        // The picker rows are System default (showing the resolved
-        // system language) plus one row per shipped catalogue
-        // (English (US), Français, 日本語). Apply writes the
-        // per-account store, then pushes the preference to the live
-        // session — the core sets the purge flag when the resolved
-        // language changes and launches the UpdateAgentLanguage POST.
-        // The WinUI 3 Settings · 4030 LANGUAGE section translates
-        // this section at M3, rendering from the generated .resw
-        // catalogue (winui/Strings/<lang>/Resources.resw).
-        val languageAccount = AppConfig.load()
-        val languageOptions = languagePickerOptions()
-        val storedLanguage = LanguagePreferenceStore.loadPreference(languageAccount.gridKey, languageAccount.username)
-        PcStrings.setLanguage(storedLanguage.language)
-        languagePickerBox.removeAllItems()
-        languageOptions.forEach { languagePickerBox.addItem(it.label) }
-        languagePickerBox.selectedIndex = pickerIndexForPreference(languageOptions, storedLanguage)
-        languagePublicBox.isSelected = storedLanguage.languageIsPublic
-        srow(57, languageSectionLabel)
-        srow(58, languageHonestLabel)
-        srow(59, languagePickerBox)
-        srow(60, languagePublicBox)
-        srow(61, languageApplyButton)
-        // Row 62 carries the scope line and, underneath it, the
-        // purge-pending line — one row, so no later section is
-        // renumbered. The purge line is visible only while the flag
-        // reads 1 (D-LANG-6); the stored preference at build time
-        // decides its initial state.
-        val languageScopePanel = JPanel().apply {
-            layout = BoxLayout(this, BoxLayout.Y_AXIS)
-            add(languageScopeLabel)
-            add(languagePurgeLabel)
-        }
-        languagePurgeLabel.isVisible = storedLanguage.purgeCacheOnNextStartup
-        srow(62, languageScopePanel)
-
-        // ---- Settings tab: shadow detail (design §6, E-3 spot shadows, mirror cycle 25) ------------------------
-        // The ninth Settings tab section — Settings · 4030 GRAPHICS.
-        // The viewer's RenderShadowDetail: 0 None, 1 Sun/Moon, 2
-        // Sun/Moon + Projectors (the viewer labels,
-        // SHADOW_DETAIL_LEVELS). Default 2 (viewer default); spot
-        // shadows run at 2, sun shadows (E-7, the 4-split CSM) at 1
-        // since mirror cycle 39. Takes effect on the next
-        // light sync, no restart. The WinUI 3 Settings shadow section
-        // (SETTINGS · 4030) translates this section at M3.
-        val shadowPrefs = AppConfig.load()
-        val shadowRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        for ((v, label, note) in SHADOW_DETAIL_LEVELS) {
-            val b = JRadioButton(label).apply {
-                toolTipText = note
-                isSelected = shadowPrefs.shadowDetail == v
-            }
-            shadowDetailGroup.add(b)
-            shadowDetailButtons.add(b)
-            shadowRow.add(b)
-        }
-        srow(63, JLabel(PcStrings.desktop("Shadow detail")))
-        srow(64, JLabel(PcStrings.desktop("Spot lights cast shadows at level 2 (the viewer default). Level 1 carries the sun shadows (4-split CSM, E-7).")))
-        srow(65, shadowRow)
-        srow(66, shadowDetailApplyButton)
-        // Row 67 carries the shadow honest line and, underneath it, the
-        // glow/bloom toggle + Apply — one row, so no later section is
-        // renumbered (the language-section precedent, row 62). Glow is
-        // the same GRAPHICS section (Settings · 4030): the viewer's
-        // RenderGlow, on by default; the other eleven RenderGlow*
-        // values stay at the viewer defaults in GlowSettings and are
-        // not surfaced (minLuminance is inert in the viewer and is
-        // never "fixed" — see Glow.kt).
-        val shadowHonestPanel = JPanel().apply {
-            layout = BoxLayout(this, BoxLayout.Y_AXIS)
-            add(JLabel(PcStrings.desktop("Applies to the 3D view on the next light sync and is saved for this account. The bridge renders no shadow maps — this gates the sun-shadow options + spot winner selection only.")))
-            glowOnBox.isSelected = shadowPrefs.glowOn
-            glowOnBox.toolTipText = "Filament built-in bloom (strength 0.325, resolution 512, 4 levels, ADD, 1.0 threshold). $GLOW_MISMATCH_LINE"
-            add(glowOnBox)
-            add(glowApplyButton)
-        }
-        srow(67, shadowHonestPanel)
-
-        // ---- Settings tab: asset streaming (U-69, mirror cycle 28) ------------------------
-        // The tenth Settings tab section — labels only, no controls.
-        // The WinUI spec adds NO Settings rows (§6/§9): the NETWORK
-        // bandwidth row keeps its honest line (gains the streaming
-        // pointer sentence) and the Cache rows keep theirs. The
-        // Diagnostics · 5020 STREAMING detail card is the M2-live
-        // surface in the WinUI shell; the bridge has no Diagnostics
-        // tab, so this section carries the spec's honest lines
-        // verbatim instead of a second card. No file is written, no
-        // priority is computed here, no rate or ETA is shown anywhere.
-        srow(68, JLabel(PcStrings.desktop("Asset streaming (U-69)")))
-        srow(69, JLabel(STREAMING_ON_DEMAND_HONEST_LIMIT))
-        srow(70, JLabel(PcStrings.desktop("Diagnostics · 5020 shows the queue: counts live in the WinUI shell, the frame-budget and on-demand rows stay NOT CONNECTED until the U-69 base claims land. No rate, no ETA, no percentage anywhere.")))
-        srow(71, JLabel(STREAMING_NETWORK_POINTER_LINE))
-        srow(72, JLabel(PcStrings.desktop("On-demand fetch (drag-drop / double-click) is contract-only in M2 — no drag handle, no fetch button. The M3 streaming pill reads \"STREAMING n pending\" and opens Diagnostics.")))
-        srow(73, JLabel(PcStrings.desktop("No file is written, no priority is computed here — the card displays the base's numbers; where the base has none yet, it says so.")))
-
-        // ---- Settings tab: message rules + chat commands (U-65, mirror cycle 30) ------------------------
-        // The eleventh Settings tab section — Settings · 4030
-        // chat-behaviour rows (spec §7). The toggles are LIVE in the
-        // bridge: Omnifilter ships OFF (D-U65-2) and CmdLine ships
-        // ON (survey); each toggle writes its per-account file
-        // immediately (`omnifilter-<slug>.xml` / `cmdline-<slug>.txt`
-        // next to the app, the U-62/U-63 precedent) and pushes to
-        // the session — the core owns the format and the tolerant
-        // parse, so a corrupt file fails safe to the defaults (OFF /
-        // ON). The WinUI 3 shell shows the same two rows
-        // visible-but-disabled in M2 with the honest lines below
-        // (D-U65-1/D-U65-4) — the bridge section carries them so the
-        // M2 position and the bridge-live position are never
-        // confused. The editor floater (FILTER button beside the
-        // composer) is the parity reference the WinUI floater
-        // translates at M3; the filter log lives in the floater,
-        // not here, and never in the Grid Console (spec §1).
-        val u65Account = AppConfig.load()
-        omnifilterBox.isSelected = OmnifilterStore.loadSettings(u65Account.gridKey, u65Account.username).enabled
-        cmdLineBox.isSelected = CmdLineStore.loadSettings(u65Account.gridKey, u65Account.username).enabled
-        srow(74, JLabel(PcStrings.desktop("Message rules + chat commands (U-65)")))
-        srow(75, JLabel(OMNIFILTER_BRIDGE_LIVE_LINE))
-        srow(76, omnifilterBox)
-        srow(77, cmdLineBox)
-        srow(78, JLabel("In M2 the WinUI shell shows these rows visible-but-disabled: \"$OMNIFILTER_M2_HONEST_LINE\" / \"$CMDLINE_M2_HONEST_LINE\""))
-        srow(79, JLabel(PcStrings.desktop("Rules are edited in the MESSAGE RULES floater (FILTER beside the composer); the filter log is its tab. CmdLine words are the 20 v1 words — deferred words (rezplat, /media, /music, /zoffset, trkpos, take/package) fall through to chat.")))
-
-        // ---- Settings tab: HUD attachments (HUD contract §7) -------------------
-        // The "Show HUD Attachments" master switch (viewer default ON).
-        // It applies live — the checkbox persists and pushes to the 3D
-        // view the moment it changes, no Apply button — and it is a
-        // render+pick gate, not per-HUD visibility: OFF means no
-        // overlay pass and no HUD hit-testing.
-        showHudBox.isSelected = AppConfig.load().showHudAttachments
-        showHudBox.addActionListener { applyShowHudFromUi() }
-        srow(80, JLabel(PcStrings.desktop("HUD attachments")))
-        srow(81, showHudBox)
-        srow(82, JLabel(PcStrings.desktop("Worn HUDs draw over the 3D view and take clicks before the camera does. Off: no HUD overlay, clicks pass to the world.")))
-
-        // ---- Settings tab: accessibility (U-74, mirror cycle 43) ------------------------
-        // The twelfth Settings tab section — Settings · 4030 ACCESSIBILITY
-        // (spec §2, the ninth category pill, D-U74-1). Text size, colourblind
-        // preset and reduce motion are LIVE in M2; high contrast is
-        // visible-but-disabled (no Ktheme variant minted); the remap row
-        // opens the keyboard-remap editor; comfort FOV offers Standard
-        // only until the narrow value is pinned; captions and screen-reader
-        // rows are honest/informational text, never toggles. The WinUI 3
-        // Settings · 4030 ACCESSIBILITY section translates this section at
-        // M3; the bridge is the parity reference, not a second settings
-        // shell. No session push exists yet — the U-74 base half / C-ABI
-        // claim has not landed, so the per-account file is the record
-        // until then (spec §6.2's login push is a follow-up).
-        val a11yAccount = AppConfig.load()
-        accessibilitySettings = AccessibilityStore.loadSettings(a11yAccount.gridKey, a11yAccount.username)
-        textScaleBox.removeAllItems()
-        TextScale.entries.forEach { textScaleBox.addItem(it.label) }
-        textScaleBox.selectedIndex = accessibilitySettings.textScale.ordinal
-        colourblindBox.removeAllItems()
-        ColourblindPreset.entries.forEach { colourblindBox.addItem(it.label) }
-        colourblindBox.selectedIndex = accessibilitySettings.colourblind.ordinal
-        highContrastBox.isSelected = false
-        highContrastBox.isEnabled = false
-        reduceMotionBox.isSelected = accessibilitySettings.reduceMotion
-        comfortFovBox.removeAllItems()
-        comfortFovBox.addItem("Standard (60°)")
-        comfortFovBox.selectedIndex = 0
-        comfortFovValueLabel.text = comfortFovLine()
-        val textScaleRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        textScaleRow.add(JLabel(PcStrings.desktop("Text size:")))
-        textScaleRow.add(textScaleBox)
-        val colourblindRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        colourblindRow.add(JLabel(PcStrings.desktop("Colourblind preset:")))
-        colourblindRow.add(colourblindBox)
-        val comfortFovRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        comfortFovRow.add(JLabel(PcStrings.desktop("Comfort field of view:")))
-        comfortFovRow.add(comfortFovBox)
-        srow(83, JLabel(PcStrings.desktop("Accessibility (U-74)")))
-        srow(84, textScaleRow)
-        srow(85, colourblindRow)
-        srow(86, highContrastBox)
-        srow(87, JLabel(HIGH_CONTRAST_DISABLED_LINE))
-        srow(88, reduceMotionBox)
-        srow(89, remapButton)
-        srow(90, comfortFovRow)
-        srow(91, comfortFovValueLabel)
-        srow(92, JLabel(COMFORT_FOV_NARROW_LINE))
-        srow(93, JLabel(LIVE_CAPTIONS_UNAVAILABLE_LINE))
-        srow(94, JLabel(SCREEN_READER_INFO_LINE))
-        srow(95, accessibilityApplyButton)
-        srow(96, JLabel(PcStrings.desktop("Saved for this account; the file is the record until the U-74 base half lands — nothing is pushed to a session yet.")))
-        // ---- Settings tab: gamepad (design §14 U-55, mirror cycle 56) ------------
-        // The XInput adapter's section (GameControl.kt): enable, sensitivity
-        // (0.5–2.0), one dead zone for all six axes (0–16384, viewer
-        // default 2048), stick-Y inversion, start mode, send-to-server,
-        // and the per-action rumble toggles. Saved for this account in
-        // AppConfig; Apply pushes them to the live bridge at once. The
-        // gate line shows the region's GameControlEnabled state — the
-        // adapter idles while the gate is closed. XInput needs the
-        // linkpoint-xinput.dll next to the app (see
-        // app/src/main/native/xinput-bridge.c); until it is built the
-        // section applies but no controller is found. The WinUI 3
-        // Settings · 4030 GAMEPAD section translates this section at M3.
-        val gamepadAccount = AppConfig.load()
-        val gamepadStored = gamepadAccount.toGameControlSettings()
-        gamepadEnableBox.isSelected = gamepadStored.enabled
-        gamepadSensitivitySlider.value = (gamepadStored.sensitivity * 10).toInt().coerceIn(5, 20)
-        gamepadDeadZoneSlider.value = gamepadStored.deadZones.firstOrNull() ?: 2048
-        gamepadInvertLeftYBox.isSelected = gamepadStored.invertMask and (1 shl 1) != 0
-        gamepadInvertRightYBox.isSelected = gamepadStored.invertMask and (1 shl 3) != 0
-        gamepadModeBox.selectedIndex = when (gamepadStored.mode) {
-            app.linkpoint.core.input.GameControlMode.MOUSELOOK -> 1
-            app.linkpoint.core.input.GameControlMode.FLYCAM -> 2
-            app.linkpoint.core.input.GameControlMode.CURSOR -> 3
-            else -> 0
-        }
-        gamepadSendBox.isSelected = gamepadStored.sendToServer
-        gamepadRumbleTeleportBox.isSelected = gamepadStored.rumbleTeleport
-        gamepadRumbleImBox.isSelected = gamepadStored.rumbleIm
-        gamepadRumbleCollisionBox.isSelected = gamepadStored.rumbleCollision
-        val gamepadSensitivityRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        gamepadSensitivityRow.add(JLabel(PcStrings.desktop("Sensitivity:")))
-        gamepadSensitivityRow.add(gamepadSensitivitySlider)
-        val gamepadDeadZoneRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        gamepadDeadZoneRow.add(JLabel(PcStrings.desktop("Dead zone (all axes):")))
-        gamepadDeadZoneRow.add(gamepadDeadZoneSlider)
-        val gamepadModeRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        gamepadModeRow.add(JLabel(PcStrings.desktop("Start mode:")))
-        gamepadModeRow.add(gamepadModeBox)
-        srow(97, JLabel(PcStrings.desktop("Gamepad (U-55)")))
-        srow(98, gamepadEnableBox)
-        srow(99, gamepadSensitivityRow)
-        srow(100, gamepadDeadZoneRow)
-        srow(101, gamepadInvertLeftYBox)
-        srow(102, gamepadInvertRightYBox)
-        srow(103, gamepadModeRow)
-        srow(104, gamepadSendBox)
-        srow(105, gamepadRumbleTeleportBox)
-        srow(106, gamepadRumbleImBox)
-        srow(107, gamepadRumbleCollisionBox)
-        srow(108, gamepadGateLabel)
-        srow(109, gamepadApplyButton)
-        // ---- Settings tab: gamepad mapping visualizer (mirror cycle 126, §1) ----
-        // The cycle-123 diagram panel, one row below the Apply button:
-        // preset chips, the 16-control diagram, the left-stick mode
-        // radios, restore, and the live status line. Every change
-        // persists at once (per account, the v=2 text in AppConfig)
-        // and pushes into the live bridge's mapping — Apply is the
-        // explicit save point for the slider/checkbox section above,
-        // and it re-stores the panel config too (see
-        // applyGamepadSettingsFromUi). The mapper session is active
-        // only while this panel is showing (the hierarchy listener
-        // below): while it is, polled frames are mapper telemetry,
-        // not world input. The XInput-only note moves into this row
-        // with the panel — the srow numbers below it do not shift.
-        val gamepadMappingPanelLocal = PcGamepadMappingPanel(gamepadAccount.toGamepadMappingConfig())
-        gamepadMappingPanelLocal.onConfigChanged = { cfg ->
-            AppConfig.load().copy(gamepadMapping = cfg.serialize()).save()
-            gameControlBridge?.mappingConfig = cfg
-        }
-        gamepadMappingPanelLocal.captureSource = { gamepadMapperSession.liveState.lastButton }
-        gamepadMappingPanelLocal.addHierarchyListener { e ->
-            if (e.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) {
-                if (gamepadMappingPanelLocal.isShowing) gamepadMapperSession.activate()
-                else gamepadMapperSession.deactivate()
-            }
-        }
-        gamepadMappingPanel = gamepadMappingPanelLocal
-        val gamepadMappingRow = JPanel(BorderLayout())
-        gamepadMappingRow.add(gamepadMappingPanelLocal, BorderLayout.CENTER)
-        gamepadMappingRow.add(JLabel(PcStrings.desktop("XInput only: build app/src/main/native/xinput-bridge.c on Windows for the linkpoint-xinput.dll — until then no controller is found. Collision rumble has no trigger yet (no collision event in the session).")), BorderLayout.SOUTH)
-        srow(110, gamepadMappingRow)
-
-        // ---- Settings tab: simplified / onboarding mode (U-56, mirror cycle 61) ----
-        // The thirteenth Settings tab section — the mode picker over the
-        // live session (ViewerMode.kt). Simplified is the fresh-install
-        // default (Scenegate's default); the draw distance flips live
-        // on Apply (the core re-sends AgentUpdate at once when
-        // connected — D56.6, far 64 m Simplified / 128 m Extended)
-        // while the menu layout (Messages / Friends / Groups hidden in
-        // Simplified) applies at the next login — Scenegate selects
-        // the XUI tree at startup, and this window builds its tabs
-        // once. There is NO Build equivalent to hide in this bridge
-        // (no build UI exists here at all); Advanced / Develop / Admin
-        // equivalents (Automation, Text mode, Settings) stay visible
-        // in both modes, as in Scenegate. The first-person DEFAULT
-        // camera mode is U-61's job — the readout below shows only the
-        // camera TUNING the mode carries (D56.4), never a mode switch.
-        // The WinUI 3 Settings · 4030 MODE section translates this
-        // section at M3; the bridge is the parity reference.
+        // ---- General: Viewer mode (U-56, mirror cycle 61) — pinned first ----
         val modeState = session.viewerMode.value
         modeBox.selectedIndex = if (modeState.mode == ViewerMode.Simplified) 0 else 1
         modeFirstRunLabel.text = formatFirstRunLine(modeState.firstRun)
         modeDefaultsLabel.text = formatViewerModeDefaults(modeState.mode)
         modeFirstLoginLabel.text = formatFirstLoginLine(session.loginFirstLogin.value)
-        val modeRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        modeRow.add(JLabel(PcStrings.desktop("Viewer mode:")))
-        modeRow.add(modeBox)
-        modeRow.add(modeApplyButton)
-        srow(111, JLabel(PcStrings.desktop("Viewer mode (Simplified / Extended)")))
-        srow(112, modeRow)
-        srow(113, modeFirstRunLabel)
-        srow(114, modeDefaultsLabel)
-        srow(115, modeFirstLoginLabel)
-        srow(116, JLabel(PcStrings.desktop("Simplified keeps chat, Messages, Friends, Groups, and core world tools visible while hiding advanced creator and diagnostic panels. Switching modes updates panels, tabs, and draw distance immediately without relogging.")))
+        val modeRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Viewer mode:")))
+            add(modeBox)
+            add(modeApplyButton)
+        }
         modeApplyButton.addActionListener { applyViewerModeFromUi() }
+        preferenceSections += buildPreferenceSection(
+            id = "viewer_mode",
+            category = PcPreferenceCategory.GENERAL,
+            title = "Viewer mode (Simplified / Extended)",
+            keywords = listOf("mode", "simplified", "extended", "onboarding", "panels", "tabs", "draw distance"),
+        ) {
+            addRow(modeRow)
+            addRow(modeFirstRunLabel)
+            addRow(modeDefaultsLabel)
+            addRow(modeFirstLoginLabel)
+            addNote("Simplified keeps chat, Messages, Friends, Groups, and core world tools visible while hiding advanced creator and diagnostic panels. Switching modes updates panels, tabs, and draw distance immediately without relogging.")
+        }
 
-        // ---- Settings tab: avatar rendering (U-57, mirror cycle 62) ----
-        // The fourteenth Settings tab section — the Catznip
-        // Render-Others-As switch + the official complexity controls
-        // over the live session (RenderComplexity.kt). The mode
-        // selector, the complexity-mode combo, the max-complexity
-        // spinner (0 = unlimited), the non-impostors spinner
-        // (0–66, 66 = unlimited per NON_IMPOSTORS_MAX_SLIDER) and
-        // the friends-only / friends-always-full / nearby-exceptions
-        // / colourise-jelly toggles all write through to the session
-        // on Apply and persist per account; the exceptions editor
-        // holds the core's `linkpoint-render-exceptions v1` text
-        // (one line per avatar: UUID + 0 normal / 1 never render /
-        // 2 always render). The WinUI 3 Settings · 4030 RENDER
-        // section translates this section at M3; the bridge is the
-        // parity reference.
-        val renderState = session.renderSettings.value
-        renderOthersBox.selectedItem = renderOthersModeLabel(renderState.othersMode)
-        renderComplexityModeBox.selectedItem = renderComplexityModeLabel(renderState.complexityMode)
-        renderMaxComplexitySpinner.value = renderState.maxComplexity
-        renderMaxNonImpostorsSpinner.value = renderState.maxNonImpostors
-        renderFriendsOnlyBox.isSelected = renderState.friendsOnly
-        renderFriendsAlwaysFullBox.isSelected = renderState.friendsAlwaysFull
-        renderNearbyExceptionsBox.isSelected = renderState.nearbyExceptions
-        renderColorizeJellyBox.isSelected = renderState.colorizeJellydolls
-        renderSettingsSummaryLabel.text = formatRenderSettingsSummary(renderState)
-        renderExceptionsArea.text = session.renderExceptionsText()
-        renderExceptionsNoteLabel.text = "One per line: <avatar UUID> <0 normal | 1 never render | 2 always render>. Unknown lines are dropped, never fatal."
-        val renderOthersRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        renderOthersRow.add(JLabel(PcStrings.desktop("Render others as:")))
-        renderOthersRow.add(renderOthersBox)
-        val renderComplexityRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        renderComplexityRow.add(JLabel(PcStrings.desktop("Complexity mode:")))
-        renderComplexityRow.add(renderComplexityModeBox)
-        renderComplexityRow.add(JLabel(PcStrings.desktop("Max complexity (0 = unlimited):")))
-        renderComplexityRow.add(renderMaxComplexitySpinner)
-        val renderNonImpostorsRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        renderNonImpostorsRow.add(JLabel(PcStrings.desktop("Non-impostors (0–66, 66 = unlimited):")))
-        renderNonImpostorsRow.add(renderMaxNonImpostorsSpinner)
-        val renderFriendsRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        renderFriendsRow.add(renderFriendsOnlyBox)
-        renderFriendsRow.add(renderFriendsAlwaysFullBox)
-        val renderNearbyRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        renderNearbyRow.add(renderNearbyExceptionsBox)
-        renderNearbyRow.add(renderColorizeJellyBox)
-        srow(117, JLabel(PcStrings.desktop("Avatar rendering (U-57)")))
-        srow(118, renderOthersRow)
-        srow(119, renderComplexityRow)
-        srow(120, renderNonImpostorsRow)
-        srow(121, renderFriendsRow)
-        srow(122, renderNearbyRow)
-        srow(123, renderSettingsSummaryLabel)
-        srow(124, renderSettingsApplyButton)
-        srow(125, JLabel(PcStrings.desktop("Render exceptions (per avatar)")))
-        srow(126, JScrollPane(renderExceptionsArea))
-        srow(127, renderExceptionsNoteLabel)
-        srow(128, renderExceptionsApplyButton)
-        renderSettingsApplyButton.addActionListener { applyRenderSettingsFromUi() }
-        renderExceptionsApplyButton.addActionListener { applyRenderExceptionsFromUi() }
-
-        // ---- Settings tab: bug reporting (mirror cycle 64) ---------------------
-        // The fifteenth Settings tab section — Joe's Dec 1, 2026 order:
-        // every shell captures crashes/errors/logs and sends them to
-        // Tinker immediately. The toggle + endpoint override are LIVE
-        // in the bridge: Apply writes the per-account store and
-        // rebuilds the reporter at once (BugReports.configure). The
-        // honest line says the endpoint is not deployed yet — until
-        // it is, reports queue on-device in bug-reports/ and flush
-        // retries at launch/login; nothing here claims a live
-        // delivery leg. The WinUI 3 Settings · 4030 PRIVACY section
-        // translates this section at M3.
-        val bugReportAccount = AppConfig.load()
-        bugReportsBox.isSelected = bugReportAccount.bugReportsOn
-        bugReportEndpointField.text = bugReportAccount.bugReportEndpoint
-        val bugReportEndpointRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        bugReportEndpointRow.add(JLabel(PcStrings.desktop("Reports endpoint (blank = default):")))
-        bugReportEndpointRow.add(bugReportEndpointField)
-        val bugReportButtons = JPanel(FlowLayout(FlowLayout.LEFT))
-        bugReportButtons.add(bugReportsApplyButton)
-        bugReportButtons.add(bugReportManualButton)
-        srow(129, JLabel(PcStrings.desktop("Bug reports (crash + error reporting)")))
-        srow(130, bugReportsBox)
-        srow(131, bugReportEndpointRow)
-        srow(132, JLabel(PcStrings.desktop("Reports go to Tinker. The reports endpoint is not deployed yet — until it is, reports queue on-device in bug-reports/ and send at launch or login.")))
-        srow(133, bugReportButtons)
-        bugReportsApplyButton.addActionListener { applyBugReportsSettingsFromUi() }
-        bugReportManualButton.addActionListener { sendManualBugReport() }
-
-        // ---- Settings tab: object media (mirror cycle 67) --------------------------
-        // The sixteenth Settings tab section — design §6, Phase 5
-        // playback: the viewer's ParcelMediaAutoPlayEnable /
-        // MediaTentativeAutoPlay toggles. The checkboxes are LIVE in the
-        // bridge: Apply writes the per-account store and the session
-        // reads the new values on the next entry arrival. The honest
-        // line says no video decoder exists yet — frames arrive through
-        // the playback queue, and a media face keeps its diffuse texture
-        // until its first frame lands. The WinUI 3 Settings · 4030
-        // PRIVACY section translates this section at M3.
-        val mediaAccount = AppConfig.load()
-        mediaAutoPlayBox.isSelected = mediaAccount.mediaAutoPlayEnable
-        mediaTentativeBox.isSelected = mediaAccount.mediaTentativeAutoPlay
-        srow(134, JLabel(PcStrings.desktop("Object media (MoaP) playback")))
-        srow(135, mediaAutoPlayBox)
-        srow(136, mediaTentativeBox)
-        srow(137, JLabel(PcStrings.desktop("No video decoder yet — frames arrive through the playback queue; a media face keeps its diffuse texture until its first frame lands.")))
-        srow(138, mediaApplyButton)
-        mediaApplyButton.addActionListener { applyMediaSettingsFromUi() }
-
-        // ---- Settings tab: appearance (design §7, Android parity) ----------------
-        // The seventeenth Settings tab section — Settings · 4030
-        // APPEARANCE. Android reaches the same picker from its login
-        // screen and viewer header (AppearanceBottomSheet); the bridge
-        // reaches it here and from the login window's APPEARANCE button.
-        // Colour pack ⊥ layout pack, live on selection (no Apply step,
-        // as on Android), persisted in AppConfig under the same key
-        // names Android's Prefs uses. The full swatch picker is
-        // AppearancePanel; these two rows are its in-tab form.
+        // ---- General: Appearance — theme & layout (design §7, Android parity) ----
         val appearanceAccount = AppConfig.load()
         val paletteCombo = JComboBox(PcPalettes.ALL.map { "${it.name} (${it.key})" }.toTypedArray())
         paletteCombo.selectedIndex = PcPalettes.ALL.indexOfFirst { it.key == appearanceAccount.paletteKey }.coerceAtLeast(0)
@@ -4124,7 +3507,6 @@ class SessionWindow(
         // header is built — the Settings combo works alone before then.
         var headerPackCombo: JComboBox<String>? = null
         val packSubtitleLabel = JLabel(PcLayoutPacks.byKey(appearanceAccount.layoutKey).subtitle)
-        val appearanceNote = JLabel(PcStrings.desktop("Theme applies live. In the docked window, the layout pack also re-geometries the panels — open panels stay open, each pack remembers its own layout. The 3D view and chat name colours keep their own colours."))
         fun applyAppearanceFromUi() {
             val pal = PcPalettes.ALL.getOrNull(paletteCombo.selectedIndex) ?: PcPalettes.ALL.first()
             val lay = PcLayoutPacks.ALL.getOrNull(layoutCombo.selectedIndex) ?: PcLayoutPacks.DEFAULT
@@ -4132,24 +3514,15 @@ class SessionWindow(
             updatedConfig.save()
             // Reset movement pad to NEUTRAL on every appearance change (cycle-346 §10.5 rule).
             view3d?.resetMovementPad()
-            // O5: geometry first, theme second (D-O5-10) — the docked
-            // window switches packs (load-or-default + transition)
-            // before the theme half runs, so a theme failure never
-            // leaves the geometry half-applied. In the tabbed window
-            // there is no dockedWindow, so this is the theme-only path
-            // (spec §3.2); a palette-only change no-ops the switch
-            // because the key is unchanged.
             val docked = dockedWindow
             if (docked != null && lay.key != docked.state.packKey) {
                 dockedLayoutSaver?.flush()
                 docked.switchPack(lay.key, pal.key)
             }
             docked?.setCrtEffectsEnabled(updatedConfig.crtEffectsEnabled)
-            PcTheme.apply(pal.key, lay.key)
+            PcTheme.apply(pal.key, lay.key, updatedConfig.activeCustomTheme())
             PcTheme.applyTo(frame)
             packSubtitleLabel.text = lay.subtitle
-            // Keep the header quick-switcher in sync (D-O5-5); setting
-            // the same index fires no event, so this cannot loop.
             headerPackCombo?.let { combo ->
                 val idx = PcLayoutPacks.ALL.indexOfFirst { it.key == lay.key }.coerceAtLeast(0)
                 if (combo.selectedIndex != idx) combo.selectedIndex = idx
@@ -4181,59 +3554,131 @@ class SessionWindow(
                     }
                     d.setCrtEffectsEnabled(updated.crtEffectsEnabled)
                 }
-                PcTheme.apply(updated.paletteKey, updated.layoutKey)
+                PcTheme.apply(updated.paletteKey, updated.layoutKey, updated.activeCustomTheme())
                 PcTheme.applyTo(frame)
             }
         }
-        srow(139, JLabel(PcTheme.headerText("Appearance — theme & layout")))
-        srow(140, JLabel(PcStrings.base("settings.colour_pack")))
-        srow(141, paletteCombo)
-        srow(142, JLabel(PcStrings.base("settings.layout_pack")))
-        srow(143, layoutCombo)
-        srow(144, openAppearanceStudioButton)
-        srow(145, appearanceNote)
-        srow(146, packSubtitleLabel)
+        preferenceSections += buildPreferenceSection(
+            id = "appearance",
+            category = PcPreferenceCategory.GENERAL,
+            title = PcTheme.headerText("Appearance — theme & layout"),
+            keywords = listOf("theme", "palette", "colour", "color", "layout", "pack", "skin", "lcars", "studio"),
+        ) {
+            addPair(PcStrings.base("settings.colour_pack"), paletteCombo)
+            addPair(PcStrings.base("settings.layout_pack"), layoutCombo)
+            addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(openAppearanceStudioButton) })
+            addNote("Theme applies live. In the docked window, the layout pack also re-geometries the panels — open panels stay open, each pack remembers its own layout. The 3D view and chat name colours keep their own colours.")
+            addRow(packSubtitleLabel)
+        }
 
-        // ---- Settings tab: disk cache (mirror cycle 75, C3) ---------------------
-        // The eighteenth Settings tab section — the bridge's disk cache
-        // (streaming cache infrastructure, Android 5de41303). The cycle-75
-        // spec said "insert after the bug-reports section", but the
-        // appearance section landed after that spec was written; this
-        // section appends after it instead (rows 145+) so no earlier row
-        // is renumbered. Total limit + per-bucket enables persist in
-        // AppConfig and apply to the live manager at once; the Downloads
-        // row (map tiles, playlists, web images) is LIVE through
-        // PcCachingHttp. Textures / meshes / sounds wait on the base
-        // commonMain cache port (O-C75-BASE) — their rows are not faked
-        // live here. The WinUI 3 Settings · 4030 Cache section
-        // translates this section at M3.
-        val cacheSection = PcCacheSettingsSection(cacheManager, scope = appScope) { msg -> statusLabel.text = msg }
-        val graphicsFirstRow = cacheSection.addRows(::srow, 147)
+        // ---- General: Interface language (U-63, mirror cycle 24) ----
+        val languageAccount = AppConfig.load()
+        val languageOptions = languagePickerOptions()
+        val storedLanguage = LanguagePreferenceStore.loadPreference(languageAccount.gridKey, languageAccount.username)
+        PcStrings.setLanguage(storedLanguage.language)
+        languagePickerBox.removeAllItems()
+        languageOptions.forEach { languagePickerBox.addItem(it.label) }
+        languagePickerBox.selectedIndex = pickerIndexForPreference(languageOptions, storedLanguage)
+        languagePublicBox.isSelected = storedLanguage.languageIsPublic
+        languagePurgeLabel.isVisible = storedLanguage.purgeCacheOnNextStartup
+        preferenceSections += buildPreferenceSection(
+            id = "language",
+            category = PcPreferenceCategory.GENERAL,
+            title = "Language (interface)",
+            keywords = listOf("locale", "translation", "english", "french", "japanese", "i18n"),
+        ) {
+            addNote(LANGUAGE_HONEST_LINE)
+            addRow(languagePickerBox)
+            addRow(languagePublicBox)
+            addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(languageApplyButton) })
+            addNote(LANGUAGE_SCOPE_LINE)
+            addRow(languagePurgeLabel)
+        }
 
-        // ---- Settings tab: graphics / render settings (design §6, mirror cycle 116) ---------------------
-        // The nineteenth Settings tab section — the trunk's
-        // GraphicsSettingsSection (Android 6bb511b5), translated to the
-        // Swing bridge panel. Draw distance + LOD factor are NOT
-        // duplicated here: they live in the LOD section above (D116-1 —
-        // the bridge's stored defaults 192 m / 1.0x differ from the
-        // trunk's 128 m / 1.25x, and the preset apply syncs those
-        // sliders instead of owning a second copy). The preset combo
-        // stages a preset; Apply writes the whole snapshot (complete,
-        // no partial apply — trap T116-4's sibling: a preset must never
-        // leave half its fields behind). Battery saver forces the
-        // 50–72% scale + 30 FPS cap in EVERY vsync mode, even with
-        // dynamic resolution off (T116-5); while it is on, the dyn-res
-        // box shows checked-but-disabled and the stored toggle is
-        // preserved. Shadow detail 1 claims "sun shadows" in the MID
-        // presets but renders none on the trunk yet (T116-12) — the
-        // bridge already records level 1 as a no-op, so no new claim is
-        // made here. The predictive-preloading toggle is stored and
-        // wired to the renderer flag, but the preloader itself is not
-        // built yet (D116-11) — the section says so instead of showing
-        // fake mip counts. Haptics is a stored pref only (D116-12).
-        // The WinUI 3 Settings · 4030 GRAPHICS section translates this
-        // section at M3.
-        var grow = graphicsFirstRow
+        // ---- General: Docked layout (O2) ----
+        dockedLayoutBox.isSelected = AppConfig.load().dockedLayoutEnabled
+        preferenceSections += buildPreferenceSection(
+            id = "docked_layout",
+            category = PcPreferenceCategory.GENERAL,
+            title = "Docked layout",
+            keywords = listOf("dock", "tabbed", "window", "floating", "panels", "workspace"),
+        ) {
+            addRow(dockedLayoutBox)
+            addNote("Replaces the session window's tab strip with docked panels around the 3D view — Chat at the bottom, Friends left, Nearby right, minimap corner, floating dialogs for Offers, Settings, Camera and Voice. Panels that have not migrated yet stay in a MORE · LEGACY strip. On by default since the 2026-12-04 modernization; uncheck to return to the tabbed window at next login.")
+            addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(dockedLayoutApplyButton) })
+            addRow(dockedLayoutStatusLabel)
+        }
+
+        // ---- General: Session exit guard ----
+        confirmSessionExitBox.isSelected = AppConfig.load().confirmSessionExit
+        confirmSessionExitBox.addActionListener {
+            setConfirmSessionExit(confirmSessionExitBox.isSelected)
+        }
+        preferenceSections += buildPreferenceSection(
+            id = "session_exit_guard",
+            category = PcPreferenceCategory.GENERAL,
+            title = "Session exit guard",
+            keywords = listOf("exit", "quit", "close", "confirm", "disconnect", "logout"),
+        ) {
+            addRow(confirmSessionExitBox)
+        }
+
+        // ---- General: Accessibility (U-74, mirror cycle 43) ----
+        val a11yAccount = AppConfig.load()
+        accessibilitySettings = AccessibilityStore.loadSettings(a11yAccount.gridKey, a11yAccount.username)
+        textScaleBox.removeAllItems()
+        TextScale.entries.forEach { textScaleBox.addItem(it.label) }
+        textScaleBox.selectedIndex = accessibilitySettings.textScale.ordinal
+        colourblindBox.removeAllItems()
+        ColourblindPreset.entries.forEach { colourblindBox.addItem(it.label) }
+        colourblindBox.selectedIndex = accessibilitySettings.colourblind.ordinal
+        highContrastBox.isSelected = false
+        highContrastBox.isEnabled = false
+        reduceMotionBox.isSelected = accessibilitySettings.reduceMotion
+        comfortFovBox.removeAllItems()
+        comfortFovBox.addItem("Standard (60°)")
+        comfortFovBox.selectedIndex = 0
+        comfortFovValueLabel.text = comfortFovLine()
+        val textScaleRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Text size:")))
+            add(textScaleBox)
+        }
+        val colourblindRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Colourblind preset:")))
+            add(colourblindBox)
+        }
+        val comfortFovRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Comfort field of view:")))
+            add(comfortFovBox)
+        }
+        textScaleBox.addActionListener { applyAccessibilitySettingsFromUi() }
+        colourblindBox.addActionListener { applyAccessibilitySettingsFromUi() }
+        reduceMotionBox.addActionListener { applyAccessibilitySettingsFromUi() }
+        comfortFovBox.addActionListener { comfortFovTouched = true }
+        remapButton.addActionListener { openRemapEditor() }
+        accessibilityApplyButton.addActionListener { applyAccessibilitySettingsFromUi() }
+        preferenceSections += buildPreferenceSection(
+            id = "accessibility",
+            category = PcPreferenceCategory.GENERAL,
+            title = "Accessibility (U-74)",
+            keywords = listOf("a11y", "font", "text size", "colourblind", "colorblind", "contrast", "motion", "remap", "fov", "screen reader", "captions"),
+        ) {
+            addRow(textScaleRow)
+            addRow(colourblindRow)
+            addRow(highContrastBox)
+            addNote(HIGH_CONTRAST_DISABLED_LINE)
+            addRow(reduceMotionBox)
+            addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(remapButton) })
+            addRow(comfortFovRow)
+            addRow(comfortFovValueLabel)
+            addNote(COMFORT_FOV_NARROW_LINE)
+            addNote(LIVE_CAPTIONS_UNAVAILABLE_LINE)
+            addNote(SCREEN_READER_INFO_LINE)
+            addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(accessibilityApplyButton) })
+            addNote("Saved for this account; the file is the record until the U-74 base half lands — nothing is pushed to a session yet.")
+        }
+
+        // ---- Graphics: quality & speed (Second Life presets, mirror cycle 116) ----
         val gfxPrefs = AppConfig.load()
         val gfxMatched = PcRenderOptimization.matchingPresetForBridge(gfxPrefs.toRenderSnapshot())
         graphicsPresetCombo.selectedIndex = gfxMatched?.level ?: -1
@@ -4244,6 +3689,10 @@ class SessionWindow(
         }
         dynamicResolutionBox.isSelected = gfxPrefs.dynamicResolutionEnabled
         batterySaverBox.isSelected = gfxPrefs.batterySaverEnabled
+        disableCameraConstraintsBox.isSelected = gfxPrefs.disableCameraConstraints
+        disableCameraConstraintsBox.addActionListener {
+            applyDisableCameraConstraintsSetting(disableCameraConstraintsBox.isSelected)
+        }
         adaptiveQualityBox.isSelected = gfxPrefs.adaptiveQualityEnabled
         for (mode in PcVSyncMode.entries) {
             val b = JRadioButton(mode.label)
@@ -4258,86 +3707,311 @@ class SessionWindow(
         refreshSavedPresetCombo()
         refreshGraphicsStatusLine()
         batterySaverBox.addActionListener { syncGraphicsDynResRow() }
-        srow(grow++, JLabel(PcStrings.desktop("Graphics — quality & speed (Second Life presets)")))
-        srow(grow++, JLabel(PcStrings.desktop("Quality presets, draw budget, dynamic resolution, battery saver and V-Sync. Presets are the official viewer's 7-step Quality & Speed ladder (Low–Ultra); Recommended is Mid.")))
-        val graphicsPresetRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        graphicsPresetRow.add(JLabel(PcStrings.desktop("Quality preset:")))
-        graphicsPresetRow.add(graphicsPresetCombo)
-        graphicsPresetRow.add(graphicsPresetApplyButton)
-        graphicsPresetRow.add(graphicsResetButton)
-        srow(grow++, graphicsPresetRow)
-        srow(grow++, JLabel(PcStrings.desktop("A preset sets draw distance, object budget, LOD factor, dynamic resolution, shadow detail and glow together — including the LOD section's sliders above.")))
-        val maxObjectsRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        maxObjectsRow.add(JLabel(PcStrings.desktop("Max drawn objects (300–2500):")))
-        maxObjectsRow.add(maxDrawnObjectsSlider)
-        maxObjectsRow.add(maxDrawnObjectsValueLabel)
-        srow(grow++, maxObjectsRow)
-        srow(grow++, JLabel(PcStrings.desktop("The object budget caps how many objects draw per frame (farthest first, beyond the draw cap). Default 1000 — the trunk's MID default.")))
-        srow(grow++, dynamicResolutionBox)
-        srow(grow++, batterySaverBox)
-        srow(grow++, adaptiveQualityBox)
-        srow(grow++, JLabel(PcStrings.desktop("Battery saver forces 50–72% render scale and a 30 FPS cap in every V-Sync mode, even with dynamic resolution off. While it is on, dynamic resolution shows checked-but-disabled and your stored toggle is kept.")))
-        val vsyncRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        vsyncRow.add(JLabel(PcStrings.desktop("V-Sync:")))
-        for (b in vsyncButtons) vsyncRow.add(b)
-        srow(grow++, vsyncRow)
-        srow(grow++, JLabel(PcStrings.desktop("Adaptive balances latency and tearing from refresh rate, power and GPU load; Strict locks every frame to V-Sync; Low Latency minimises frame queuing. Unknown stored modes fall back to Adaptive.")))
-        srow(grow++, predictivePreloadingBox)
-        srow(grow++, JLabel(PcStrings.desktop("Predictive preloading is stored and wired to the renderer, but the preloader itself is not built yet — the toggle takes effect when it lands; no mip counts are shown until then.")))
-        srow(grow++, hapticFeedbackBox)
-        srow(grow++, JLabel(PcStrings.desktop("Haptic feedback is stored only — no haptics exist on Windows yet, so the toggle changes nothing until the infra lands.")))
-        val savePresetRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        savePresetRow.add(JLabel(PcStrings.desktop("Preset name:")))
-        savePresetRow.add(savedPresetNameField)
-        savePresetRow.add(savePresetButton)
-        srow(grow++, savePresetRow)
-        val savedPresetRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        savedPresetRow.add(JLabel(PcStrings.desktop("Saved presets:")))
-        savedPresetRow.add(savedPresetCombo)
-        savedPresetRow.add(loadPresetButton)
-        savedPresetRow.add(deletePresetButton)
-        srow(grow++, savedPresetRow)
-        srow(grow++, JLabel(PcStrings.desktop("Saved presets keep the last 12 (oldest dropped first); names are trimmed to 32 characters. A corrupt presets file loads as an empty list — presets are never recovered from bad JSON.")))
-        srow(grow++, graphicsApplyButton)
-        srow(grow++, graphicsStatusLabel)
-        srow(grow++, JLabel(PcStrings.desktop("Applies to the 3D view on the next frame and is saved for this account.")))
-
-        // ---- Docked layout (O2, experimental) -------------------------------------
-        // The docked session window (spec o2-session-window-migration-spec.md):
-        // docked panels around the 3D view instead of the tab strip.
-        // Read once at session-window build time; takes effect at the
-        // next login.
-        srow(grow++, JLabel(PcStrings.desktop("Docked layout:")))
-        dockedLayoutBox.isSelected = AppConfig.load().dockedLayoutEnabled
-        srow(grow++, dockedLayoutBox)
-        srow(grow++, JLabel(PcStrings.desktop("Replaces the session window's tab strip with docked panels around the 3D view — Chat at the bottom, Friends left, Nearby right, minimap corner, floating dialogs for Offers, Settings, Camera and Voice. Panels that have not migrated yet stay in a MORE · LEGACY strip. On by default since the 2026-12-04 modernization; uncheck to return to the tabbed window at next login.")))
-        srow(grow++, dockedLayoutApplyButton)
-        srow(grow++, dockedLayoutStatusLabel)
-
-        srow(grow++, JLabel(PcStrings.desktop("Session exit guard:")))
-        confirmSessionExitBox.isSelected = AppConfig.load().confirmSessionExit
-        confirmSessionExitBox.addActionListener {
-            setConfirmSessionExit(confirmSessionExitBox.isSelected)
+        val graphicsPresetRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Quality preset:")))
+            add(graphicsPresetCombo)
+            add(graphicsPresetApplyButton)
+            add(graphicsResetButton)
         }
-        srow(grow++, confirmSessionExitBox)
+        val maxObjectsRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Max drawn objects (300–2500):")))
+            add(maxDrawnObjectsSlider)
+            add(maxDrawnObjectsValueLabel)
+        }
+        val vsyncRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("V-Sync:")))
+            for (b in vsyncButtons) add(b)
+        }
+        val savePresetRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Preset name:")))
+            add(savedPresetNameField)
+            add(savePresetButton)
+        }
+        val savedPresetRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Saved presets:")))
+            add(savedPresetCombo)
+            add(loadPresetButton)
+            add(deletePresetButton)
+        }
+        preferenceSections += buildPreferenceSection(
+            id = "graphics_quality",
+            category = PcPreferenceCategory.GRAPHICS,
+            title = "Graphics — quality & speed (Second Life presets)",
+            keywords = listOf("quality", "speed", "preset", "fps", "vsync", "battery", "dynamic resolution", "adaptive", "preloading", "haptic", "objects", "budget", "camera", "camera constraints"),
+        ) {
+            addNote("Quality presets, draw budget, dynamic resolution, battery saver and V-Sync. Presets are the official viewer's 7-step Quality & Speed ladder (Low–Ultra); Recommended is Mid.")
+            addRow(graphicsPresetRow)
+            addNote("A preset sets draw distance, object budget, LOD factor, dynamic resolution, shadow detail and glow together — including the LOD section's sliders.")
+            addRow(maxObjectsRow)
+            addNote("The object budget caps how many objects draw per frame (farthest first, beyond the draw cap). Default 1000 — the trunk's MID default.")
+            addRow(dynamicResolutionBox)
+            addRow(batterySaverBox)
+            addRow(disableCameraConstraintsBox)
+            addRow(adaptiveQualityBox)
+            addNote("Battery saver forces 50–72% render scale and a 30 FPS cap in every V-Sync mode, even with dynamic resolution off. While it is on, dynamic resolution shows checked-but-disabled and your stored toggle is kept.")
+            addRow(vsyncRow)
+            addNote("Adaptive balances latency and tearing from refresh rate, power and GPU load; Strict locks every frame to V-Sync; Low Latency minimises frame queuing. Unknown stored modes fall back to Adaptive.")
+            addRow(predictivePreloadingBox)
+            addNote("Predictive preloading is stored and wired to the renderer, but the preloader itself is not built yet — the toggle takes effect when it lands; no mip counts are shown until then.")
+            addRow(hapticFeedbackBox)
+            addNote("Haptic feedback is stored only — no haptics exist on Windows yet, so the toggle changes nothing until the infra lands.")
+            addRow(savePresetRow)
+            addRow(savedPresetRow)
+            addNote("Saved presets keep the last 12 (oldest dropped first); names are trimmed to 32 characters. A corrupt presets file loads as an empty list — presets are never recovered from bad JSON.")
+            addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(graphicsApplyButton) })
+            addRow(graphicsStatusLabel)
+            addNote("Applies to the 3D view on the next frame and is saved for this account.")
+        }
 
-        gamepadApplyButton.addActionListener { applyGamepadSettingsFromUi() }
-        textScaleBox.addActionListener { applyAccessibilitySettingsFromUi() }
-        colourblindBox.addActionListener { applyAccessibilitySettingsFromUi() }
-        reduceMotionBox.addActionListener { applyAccessibilitySettingsFromUi() }
-        comfortFovBox.addActionListener { comfortFovTouched = true }
-        remapButton.addActionListener { openRemapEditor() }
-        accessibilityApplyButton.addActionListener { applyAccessibilitySettingsFromUi() }
+        // ---- Graphics: mesh LOD (design §6, mirror cycle 14) ----
+        val lodPrefs = AppConfig.load()
+        lodFactorSlider.value = (lodPrefs.renderVolumeLodFactor * 100).toInt().coerceIn(1, 400)
+        lodFactorValueLabel.text = LodUi.formatLodFactor(lodPrefs.renderVolumeLodFactor)
+        drawDistanceSlider.value = lodPrefs.drawDistance.coerceIn(16, 512)
+        drawDistanceValueLabel.text = "${lodPrefs.drawDistance} m"
+        showLodDebugBox.isSelected = lodPrefs.showLodDebug
+        showRenderStatsBox.isSelected = lodPrefs.showRenderStats
+        showRenderStatsBox.addActionListener { toggleRenderStatsFromUi() }
+        lodFactorSlider.addChangeListener {
+            lodFactorValueLabel.text = LodUi.formatLodFactor(lodFactorSlider.value / 100f)
+        }
+        drawDistanceSlider.addChangeListener {
+            drawDistanceValueLabel.text = "${drawDistanceSlider.value} m"
+        }
+        lodResetButton.addActionListener { lodFactorSlider.value = 100 }
+        val lodFactorRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("LOD factor (0.01–4.00):")))
+            add(lodFactorSlider)
+            add(lodFactorValueLabel)
+            add(lodResetButton)
+        }
+        val avatarLodRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Avatar LOD factor (0.50, viewer default):")))
+            add(avatarLodSlider)
+            add(JLabel("0.50"))
+        }
+        val drawDistanceRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Draw distance:")))
+            add(drawDistanceSlider)
+            add(drawDistanceValueLabel)
+        }
+        val lodOverlayToggles = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.Y_AXIS)
+            add(showLodDebugBox)
+            add(showRenderStatsBox)
+        }
+        preferenceSections += buildPreferenceSection(
+            id = "mesh_lod",
+            category = PcPreferenceCategory.GRAPHICS,
+            title = "Level of detail (mesh LOD)",
+            keywords = listOf("lod", "RenderVolumeLODFactor", "draw distance", "mesh", "detail", "render stats", "debug overlay"),
+        ) {
+            addNote("Mesh LOD: how far away objects keep their detail. LOD factor 1.00 is the viewer default.")
+            addRow(lodFactorRow)
+            addNote("Cap 4.00 is a Linkpoint choice, not viewer parity — the viewer's MAX_LOD_FACTOR is unpinned (O-LOD-UI-1).")
+            addRow(avatarLodRow)
+            addNote("Avatar LOD is not modelled yet — no avatar LOD resolver exists, so this control stays off and is never wired to the mesh LOD factor.")
+            addRow(drawDistanceRow)
+            addNote("Distance cull only — frustum culling is a later chunk. Draw distance removes objects; LOD factor degrades them.")
+            addRow(lodOverlayToggles)
+            addNote("The overlay is off by default and never turns on with telemetry verbosity — the two toggles are independent.")
+            addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(lodApplyButton) })
+            addNote("Applies to the 3D view on the next frame and is saved for this account.")
+        }
 
-        // ---- Settings tab: Movement (mirror cycle 338) -----------------------
-        // The movement-preference section (Android a60b1d1c): the
-        // on-screen World movement pad mode + the joystick's
-        // horizontal-axis mapping. The last Settings section after
-        // Accept-In, so no srow number above it shifts (the
-        // mirror-78 Controls-section trap). The mode picker enables
-        // only while JOYSTICK is selected. Apply saves per account
-        // and pushes to the live 3D view at once; the stored values
-        // also apply at login (see the panel3d build below).
+        // ---- Graphics: shadow detail & glow (design §6, mirror cycles 25 & 45) ----
+        val shadowPrefs = AppConfig.load()
+        val shadowRow = JPanel(FlowLayout(FlowLayout.LEFT))
+        for ((v, label, note) in SHADOW_DETAIL_LEVELS) {
+            val b = JRadioButton(label).apply {
+                toolTipText = note
+                isSelected = shadowPrefs.shadowDetail == v
+            }
+            shadowDetailGroup.add(b)
+            shadowDetailButtons.add(b)
+            shadowRow.add(b)
+        }
+        glowOnBox.isSelected = shadowPrefs.glowOn
+        glowOnBox.toolTipText = "Filament built-in bloom (strength 0.325, resolution 512, 4 levels, ADD, 1.0 threshold). $GLOW_MISMATCH_LINE"
+        preferenceSections += buildPreferenceSection(
+            id = "shadow_detail",
+            category = PcPreferenceCategory.GRAPHICS,
+            title = "Shadow detail & glow",
+            keywords = listOf("shadow", "sun", "moon", "projectors", "glow", "bloom", "RenderShadowDetail", "RenderGlow"),
+        ) {
+            addNote("Spot lights cast shadows at level 2 (the viewer default). Level 1 carries the sun shadows (4-split CSM, E-7).")
+            addRow(shadowRow)
+            addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(shadowDetailApplyButton) })
+            addNote("Applies to the 3D view on the next light sync and is saved for this account. The bridge renders no shadow maps — this gates the sun-shadow options + spot winner selection only.")
+            addRow(glowOnBox)
+            addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(glowApplyButton) })
+        }
+
+        // ---- Graphics: avatar rendering (U-57, mirror cycle 62) ----
+        val renderState = session.renderSettings.value
+        renderOthersBox.selectedItem = renderOthersModeLabel(renderState.othersMode)
+        renderComplexityModeBox.selectedItem = renderComplexityModeLabel(renderState.complexityMode)
+        renderMaxComplexitySpinner.value = renderState.maxComplexity
+        renderMaxNonImpostorsSpinner.value = renderState.maxNonImpostors
+        renderFriendsOnlyBox.isSelected = renderState.friendsOnly
+        renderFriendsAlwaysFullBox.isSelected = renderState.friendsAlwaysFull
+        renderNearbyExceptionsBox.isSelected = renderState.nearbyExceptions
+        renderColorizeJellyBox.isSelected = renderState.colorizeJellydolls
+        renderSettingsSummaryLabel.text = formatRenderSettingsSummary(renderState)
+        renderExceptionsArea.text = session.renderExceptionsText()
+        renderExceptionsNoteLabel.text = "One per line: <avatar UUID> <0 normal | 1 never render | 2 always render>. Unknown lines are dropped, never fatal."
+        val renderOthersRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Render others as:")))
+            add(renderOthersBox)
+        }
+        val renderComplexityRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Complexity mode:")))
+            add(renderComplexityModeBox)
+            add(JLabel(PcStrings.desktop("Max complexity (0 = unlimited):")))
+            add(renderMaxComplexitySpinner)
+        }
+        val renderNonImpostorsRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Non-impostors (0–66, 66 = unlimited):")))
+            add(renderMaxNonImpostorsSpinner)
+        }
+        val renderFriendsRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(renderFriendsOnlyBox)
+            add(renderFriendsAlwaysFullBox)
+        }
+        val renderNearbyRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(renderNearbyExceptionsBox)
+            add(renderColorizeJellyBox)
+        }
+        renderSettingsApplyButton.addActionListener { applyRenderSettingsFromUi() }
+        renderExceptionsApplyButton.addActionListener { applyRenderExceptionsFromUi() }
+        preferenceSections += buildPreferenceSection(
+            id = "avatar_rendering",
+            category = PcPreferenceCategory.GRAPHICS,
+            title = "Avatar rendering (U-57)",
+            keywords = listOf("avatar", "complexity", "jellydoll", "impostor", "exceptions", "friends only", "arc"),
+        ) {
+            addRow(renderOthersRow)
+            addRow(renderComplexityRow)
+            addRow(renderNonImpostorsRow)
+            addRow(renderFriendsRow)
+            addRow(renderNearbyRow)
+            addRow(renderSettingsSummaryLabel)
+            addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(renderSettingsApplyButton) })
+            addRow(JLabel(PcStrings.desktop("Render exceptions (per avatar)")))
+            addRow(JScrollPane(renderExceptionsArea))
+            addRow(renderExceptionsNoteLabel)
+            addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(renderExceptionsApplyButton) })
+        }
+
+        // ---- Graphics: motion smoothing (U-68, mirror cycle 23) ----
+        val motionDefaults = MotionSettings.SHIPPED_DEFAULTS
+        motionVelocityBox.isSelected = motionDefaults.velocityInterpolate
+        motionPingBox.isSelected = motionDefaults.pingInterpolate
+        motionInterpolationTimeField.text = motionDefaults.interpolationTime.toString()
+        motionPhaseOutField.text = motionDefaults.phaseOut.toString()
+        motionRegionCrossingField.text = motionDefaults.regionCrossingTime.toString()
+        preferenceSections += buildPreferenceSection(
+            id = "motion_smoothing",
+            category = PcPreferenceCategory.GRAPHICS,
+            title = "Motion smoothing (interpolation)",
+            keywords = listOf("motion", "interpolation", "velocity", "ping", "region crossing"),
+        ) {
+            addNote(MOTION_HONEST_LINE)
+            addRow(motionVelocityBox)
+            addNote(MOTION_TOGGLE_HELP_LINE)
+            addRow(motionPingBox)
+            addPair("InterpolationTime (seconds):", motionInterpolationTimeField)
+            addPair("InterpolationPhaseOut (seconds):", motionPhaseOutField)
+            addPair("RegionCrossingInterpolationTime (seconds):", motionRegionCrossingField)
+            addNote("Shipped viewer defaults, shown only — nothing here is saved until the 3D view lands (M3). Full strength 0–1 s, tapering 1–3 s, hard stop past 3 s.")
+            addNote(MotionFrameContract.contractLine())
+        }
+
+        // ---- Graphics: HUD attachments (HUD contract §7) ----
+        showHudBox.isSelected = AppConfig.load().showHudAttachments
+        showHudBox.addActionListener { applyShowHudFromUi() }
+        preferenceSections += buildPreferenceSection(
+            id = "hud_attachments",
+            category = PcPreferenceCategory.GRAPHICS,
+            title = "HUD attachments",
+            keywords = listOf("hud", "overlay", "attachments", "worn"),
+        ) {
+            addRow(showHudBox)
+            addNote("Worn HUDs draw over the 3D view and take clicks before the camera does. Off: no HUD overlay, clicks pass to the world.")
+        }
+
+        // ---- Graphics: animated objects / animesh (U-58) ----
+        val animeshPrefs = AppConfig.load()
+        animeshLeftClickBox.isSelected = animeshPrefs.animeshAllowLeftClick
+        animeshOffsetSpinner.value = animeshPrefs.animeshMaxLegalOffset.toDouble()
+        animeshSizeSpinner.value = animeshPrefs.animeshMaxLegalSize.toDouble()
+        animeshDebugBox.isSelected = animeshPrefs.animeshDebug
+        val animeshButtons = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(animeshApplyButton)
+            add(animeshDefaultsButton)
+        }
+        preferenceSections += buildPreferenceSection(
+            id = "animesh",
+            category = PcPreferenceCategory.GRAPHICS,
+            title = "Animated objects (animesh)",
+            keywords = listOf("animesh", "animated", "bounding box", "offset", "debug"),
+        ) {
+            addNote("Viewer defaults: left-click off, max offset 3.0 m, max size 64.0 m.")
+            addRow(animeshLeftClickBox)
+            addPair("Max visual offset (m):", animeshOffsetSpinner)
+            addPair("Max bounding-box size (m):", animeshSizeSpinner)
+            addRow(animeshDebugBox)
+            addRow(animeshButtons)
+            addNote("Applies to this session immediately and is saved for this account.")
+        }
+
+        // ---- Audio and Voice: voice processing (U-62, mirror cycle 18) ----
+        val voicePrefs = VoiceProcessingStore.loadSettings()
+        voiceEchoBox.isSelected = voicePrefs.echoCancellation
+        voiceAgcBox.isSelected = voicePrefs.automaticGainControl
+        voiceNsSlider.value = voicePrefs.noiseSuppressionLevel.coerceIn(0, 4)
+        voiceNsValueLabel.text = noiseSuppressionLabel(voiceNsSlider.value)
+        voiceNsSlider.addChangeListener {
+            voiceNsValueLabel.text = noiseSuppressionLabel(voiceNsSlider.value)
+        }
+        val voiceNsRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Noise suppression (0–4):")))
+            add(voiceNsSlider)
+            add(voiceNsValueLabel)
+        }
+        preferenceSections += buildPreferenceSection(
+            id = "voice_processing",
+            category = PcPreferenceCategory.AUDIO_VOICE,
+            title = "Voice processing (noise suppression)",
+            keywords = listOf("voice", "audio", "microphone", "echo", "agc", "gain", "noise", "webrtc"),
+        ) {
+            addNote("Echo cancellation, gain control and noise suppression for voice. Handed to the voice engine at join and on Apply.")
+            addRow(voiceEchoBox)
+            addRow(voiceAgcBox)
+            addRow(voiceNsRow)
+            addNote("0 is off, 4 is VeryHigh (the viewer default). The engine applies these; this panel does no audio processing itself.")
+            addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(voiceProcessingApplyButton) })
+            addNote("Applies to the voice engine on the next join (and mid-session where the engine allows) and is saved for this account.")
+        }
+
+        // ---- Audio and Voice: object media / MoaP playback (mirror cycle 67) ----
+        val mediaAccount = AppConfig.load()
+        mediaAutoPlayBox.isSelected = mediaAccount.mediaAutoPlayEnable
+        mediaTentativeBox.isSelected = mediaAccount.mediaTentativeAutoPlay
+        mediaApplyButton.addActionListener { applyMediaSettingsFromUi() }
+        preferenceSections += buildPreferenceSection(
+            id = "object_media",
+            category = PcPreferenceCategory.AUDIO_VOICE,
+            title = "Object media (MoaP) playback",
+            keywords = listOf("media", "moap", "parcel", "autoplay", "video", "audio", "stream"),
+        ) {
+            addRow(mediaAutoPlayBox)
+            addRow(mediaTentativeBox)
+            addNote("No video decoder yet — frames arrive through the playback queue; a media face keeps its diffuse texture until its first frame lands.")
+            addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(mediaApplyButton) })
+        }
+
+        // ---- Controls and Input: Movement / joystick (mirror cycle 338) ----
         val movementAccount = AppConfig.load()
         movementStyleBox.selectedIndex =
             if (movementAccount.toMovementControlStyle() == PcMovementControlStyle.JOYSTICK) 1 else 0
@@ -4345,21 +4019,219 @@ class SessionWindow(
             if (movementAccount.toJoystickHorizontalMode() == PcJoystickHorizontalMode.STRAFE) 1 else 0
         joystickModeBox.isEnabled = movementStyleBox.selectedIndex == 1
         movementStyleBox.addActionListener { joystickModeBox.isEnabled = movementStyleBox.selectedIndex == 1 }
-        val movementStyleRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        movementStyleRow.add(JLabel(PcStrings.desktop("Movement control:")))
-        movementStyleRow.add(movementStyleBox)
-        val joystickModeRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        joystickModeRow.add(JLabel(PcStrings.desktop("Joystick horizontal axis:")))
-        joystickModeRow.add(joystickModeBox)
-        srow(grow++, JLabel(PcStrings.desktop("Movement (joystick)")))
-        srow(grow++, movementStyleRow)
-        srow(grow++, joystickModeRow)
-        srow(grow++, movementApplyButton)
-        srow(grow++, movementStatusLabel)
-        srow(grow++, JLabel(PcStrings.desktop("Touch Joystick shows the on-screen pad in the 3D view's toolbar — drag it with the mouse to walk, run (push to the outer ring), and turn or strafe. D-Pad is the default; the bridge has no on-screen D-pad UI yet (the WinUI 3 shell owns it), so D-Pad keeps today's keyboard/camera behaviour. Applies at once and is saved for this account.")))
+        val movementStyleRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Movement control:")))
+            add(movementStyleBox)
+        }
+        val joystickModeRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Joystick horizontal axis:")))
+            add(joystickModeBox)
+        }
         movementApplyButton.addActionListener { applyMovementSettingsFromUi() }
+        preferenceSections += buildPreferenceSection(
+            id = "movement",
+            category = PcPreferenceCategory.CONTROLS_INPUT,
+            title = "Movement (joystick)",
+            keywords = listOf("movement", "joystick", "d-pad", "dpad", "strafe", "turn", "walk", "run"),
+        ) {
+            addRow(movementStyleRow)
+            addRow(joystickModeRow)
+            addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(movementApplyButton) })
+            addRow(movementStatusLabel)
+            addNote("Touch Joystick shows the on-screen pad in the 3D view's toolbar — drag it with the mouse to walk, run (push to the outer ring), and turn or strafe. D-Pad is the default; the bridge has no on-screen D-pad UI yet (the WinUI 3 shell owns it), so D-Pad keeps today's keyboard/camera behaviour. Applies at once and is saved for this account.")
+        }
 
-        // ---- Settings tab: SLurl protocol handlers (HKCU) -------------------
+        // ---- Controls and Input: Gamepad + mapping visualizer (U-55, mirror cycles 56 & 126) ----
+        val gamepadAccount = AppConfig.load()
+        val gamepadStored = gamepadAccount.toGameControlSettings()
+        gamepadEnableBox.isSelected = gamepadStored.enabled
+        gamepadSensitivitySlider.value = (gamepadStored.sensitivity * 10).toInt().coerceIn(5, 20)
+        gamepadDeadZoneSlider.value = gamepadStored.deadZones.firstOrNull() ?: 2048
+        gamepadInvertLeftYBox.isSelected = gamepadStored.invertMask and (1 shl 1) != 0
+        gamepadInvertRightYBox.isSelected = gamepadStored.invertMask and (1 shl 3) != 0
+        gamepadModeBox.selectedIndex = when (gamepadStored.mode) {
+            app.linkpoint.core.input.GameControlMode.MOUSELOOK -> 1
+            app.linkpoint.core.input.GameControlMode.FLYCAM -> 2
+            app.linkpoint.core.input.GameControlMode.CURSOR -> 3
+            else -> 0
+        }
+        gamepadSendBox.isSelected = gamepadStored.sendToServer
+        gamepadRumbleTeleportBox.isSelected = gamepadStored.rumbleTeleport
+        gamepadRumbleImBox.isSelected = gamepadStored.rumbleIm
+        gamepadRumbleCollisionBox.isSelected = gamepadStored.rumbleCollision
+        val gamepadSensitivityRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Sensitivity:")))
+            add(gamepadSensitivitySlider)
+        }
+        val gamepadDeadZoneRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Dead zone (all axes):")))
+            add(gamepadDeadZoneSlider)
+        }
+        val gamepadModeRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Start mode:")))
+            add(gamepadModeBox)
+        }
+        gamepadApplyButton.addActionListener { applyGamepadSettingsFromUi() }
+        val gamepadMappingPanelLocal = PcGamepadMappingPanel(gamepadAccount.toGamepadMappingConfig())
+        gamepadMappingPanelLocal.onConfigChanged = { cfg ->
+            AppConfig.load().copy(gamepadMapping = cfg.serialize()).save()
+            gameControlBridge?.mappingConfig = cfg
+        }
+        gamepadMappingPanelLocal.captureSource = { gamepadMapperSession.liveState.lastButton }
+        gamepadMappingPanelLocal.addHierarchyListener { e ->
+            if (e.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L) {
+                if (gamepadMappingPanelLocal.isShowing) gamepadMapperSession.activate()
+                else gamepadMapperSession.deactivate()
+            }
+        }
+        gamepadMappingPanel = gamepadMappingPanelLocal
+        preferenceSections += buildPreferenceSection(
+            id = "gamepad",
+            category = PcPreferenceCategory.CONTROLS_INPUT,
+            title = "Gamepad (U-55)",
+            keywords = listOf("gamepad", "controller", "xinput", "xbox", "dead zone", "sensitivity", "rumble", "flycam", "mapping"),
+        ) {
+            addRow(gamepadEnableBox)
+            addRow(gamepadSensitivityRow)
+            addRow(gamepadDeadZoneRow)
+            addRow(gamepadInvertLeftYBox)
+            addRow(gamepadInvertRightYBox)
+            addRow(gamepadModeRow)
+            addRow(gamepadSendBox)
+            addRow(gamepadRumbleTeleportBox)
+            addRow(gamepadRumbleImBox)
+            addRow(gamepadRumbleCollisionBox)
+            addRow(gamepadGateLabel)
+            addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(gamepadApplyButton) })
+            addRow(gamepadMappingPanelLocal)
+            addNote("XInput only: build app/src/main/native/xinput-bridge.c on Windows for the linkpoint-xinput.dll — until then no controller is found. Collision rumble has no trigger yet (no collision event in the session).")
+        }
+
+        // ---- Chat and Privacy: Message rules + chat commands (U-65, mirror cycle 30) ----
+        val u65Account = AppConfig.load()
+        omnifilterBox.isSelected = OmnifilterStore.loadSettings(u65Account.gridKey, u65Account.username).enabled
+        cmdLineBox.isSelected = CmdLineStore.loadSettings(u65Account.gridKey, u65Account.username).enabled
+        preferenceSections += buildPreferenceSection(
+            id = "message_rules",
+            category = PcPreferenceCategory.CHAT_PRIVACY,
+            title = "Message rules + chat commands (U-65)",
+            keywords = listOf("omnifilter", "cmdline", "chat", "filter", "commands", "rules"),
+        ) {
+            addNote(OMNIFILTER_BRIDGE_LIVE_LINE)
+            addRow(omnifilterBox)
+            addRow(cmdLineBox)
+            addNote("In M2 the WinUI shell shows these rows visible-but-disabled: \"$OMNIFILTER_M2_HONEST_LINE\" / \"$CMDLINE_M2_HONEST_LINE\"")
+            addNote("Rules are edited in the MESSAGE RULES floater (FILTER beside the composer); the filter log is its tab. CmdLine words are the 20 v1 words — deferred words (rezplat, /media, /music, /zoffset, trkpos, take/package) fall through to chat.")
+        }
+
+        // ---- Chat and Privacy: Recording consent (U-67, mirror cycle 22) ----
+        val recordingPrefs = AppConfig.load()
+        recordingConsentBox.isSelected = toggleFromConsent(
+            RecordingConsentStore.loadConsent(recordingPrefs.gridKey, recordingPrefs.username),
+        )
+        preferenceSections += buildPreferenceSection(
+            id = "recording_consent",
+            category = PcPreferenceCategory.CHAT_PRIVACY,
+            title = "Privacy (recording consent)",
+            keywords = listOf("privacy", "recording", "consent", "voice", "transcript"),
+        ) {
+            addNote(RECORDING_CONSENT_SCOPE_LINE)
+            addRow(recordingConsentBox)
+            addNote("Saved for this account; pushed to the session at login. Other viewers can't see it yet — no distribution channel exists.")
+        }
+
+        // ---- Chat and Privacy: Bug reports (mirror cycle 64) ----
+        val bugReportAccount = AppConfig.load()
+        bugReportsBox.isSelected = bugReportAccount.bugReportsOn
+        bugReportEndpointField.text = bugReportAccount.bugReportEndpoint
+        val bugReportEndpointRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(JLabel(PcStrings.desktop("Reports endpoint (blank = default):")))
+            add(bugReportEndpointField)
+        }
+        val bugReportButtons = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(bugReportsApplyButton)
+            add(bugReportManualButton)
+        }
+        bugReportsApplyButton.addActionListener { applyBugReportsSettingsFromUi() }
+        bugReportManualButton.addActionListener { sendManualBugReport() }
+        preferenceSections += buildPreferenceSection(
+            id = "bug_reports",
+            category = PcPreferenceCategory.CHAT_PRIVACY,
+            title = "Bug reports (crash + error reporting)",
+            keywords = listOf("bug", "crash", "error", "telemetry", "diagnostics", "report", "tinker"),
+        ) {
+            addRow(bugReportsBox)
+            addRow(bugReportEndpointRow)
+            addNote("Reports go to Tinker. The reports endpoint is not deployed yet — until it is, reports queue on-device in bug-reports/ and send at launch or login.")
+            addRow(bugReportButtons)
+        }
+
+        // ---- Advanced and Cache: Disk cache (mirror cycle 75, C3) ----
+        val cacheSection = PcCacheSettingsSection(cacheManager, scope = appScope) { msg -> statusLabel.text = msg }
+        preferenceSections += buildPreferenceSection(
+            id = "disk_cache",
+            category = PcPreferenceCategory.ADVANCED_CACHE,
+            title = "Cache — disk cache (streaming cache)",
+            keywords = listOf("cache", "disk", "storage", "limit", "clear", "lru", "mb", "gb", "downloads", "textures"),
+        ) {
+            cacheSection.addRows(rowAdapter(), 0)
+        }
+
+        // ---- Advanced and Cache: Asset streaming (U-69, mirror cycle 28) ----
+        preferenceSections += buildPreferenceSection(
+            id = "asset_streaming",
+            category = PcPreferenceCategory.ADVANCED_CACHE,
+            title = "Asset streaming (U-69)",
+            keywords = listOf("streaming", "asset", "queue", "bandwidth", "diagnostics", "on-demand"),
+        ) {
+            addNote(STREAMING_ON_DEMAND_HONEST_LIMIT)
+            addNote("Diagnostics · 5020 shows the queue: counts live in the WinUI shell, the frame-budget and on-demand rows stay NOT CONNECTED until the U-69 base claims land. No rate, no ETA, no percentage anywhere.")
+            addNote(STREAMING_NETWORK_POINTER_LINE)
+            addNote("On-demand fetch (drag-drop / double-click) is contract-only in M2 — no drag handle, no fetch button. The M3 streaming pill reads \"STREAMING n pending\" and opens Diagnostics.")
+            addNote("No file is written, no priority is computed here — the card displays the base's numbers; where the base has none yet, it says so.")
+        }
+
+        // ---- Advanced and Cache: Automation scripts / macros (U-59) ----
+        val macroPrefs = MacroStore.loadSettings()
+        macroLslBox.isSelected = macroPrefs.acceptLslCommands
+        macroPrefixField.text = macroPrefs.commandPrefix
+        macroLslPrefixField.text = macroPrefs.lslCommandPrefix
+        macroScriptNameField.text = macroPrefs.automationScriptName
+        macroMaxStepsSpinner.value = macroPrefs.maxStepsPerRun
+        preferenceSections += buildPreferenceSection(
+            id = "macros",
+            category = PcPreferenceCategory.ADVANCED_CACHE,
+            title = "Automation scripts (macros)",
+            keywords = listOf("macro", "automation", "lua", "lsl", "script", "prefix", "llOwnerSay"),
+        ) {
+            addNote("Scripts are one command per line; the automation file runs once after login.")
+            addRow(macroLslBox)
+            addPair("Chat-bar / console prefix:", macroPrefixField)
+            addPair("In-world (llOwnerSay) prefix:", macroLslPrefixField)
+            addPair("Automation file name:", macroScriptNameField)
+            addPair("Max steps per run:", macroMaxStepsSpinner)
+            addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(macroApplyButton) })
+            addNote("Saved for this account; the LSL channel stays OFF unless you tick the box.")
+        }
+
+        // ---- Advanced and Cache: Text-only client mode (U-60) ----
+        val textPrefs = AppConfig.load()
+        textModeBox.isSelected = textPrefs.textMode
+        noAssetFetchBox.isSelected = TextModeStore.loadSettings().noAssetFetch
+        preferenceSections += buildPreferenceSection(
+            id = "text_mode",
+            category = PcPreferenceCategory.ADVANCED_CACHE,
+            title = "Text-only client mode",
+            keywords = listOf("text", "text-only", "headless", "no asset fetch", "bandwidth", "3d"),
+        ) {
+            addNote("Chat, IM, friends, groups, inventory, search and the object verbs — without the 3D view.")
+            addRow(textModeBox)
+            addRow(noAssetFetchBox)
+            addRow(JPanel(FlowLayout(FlowLayout.LEFT)).apply { add(textModeApplyButton) })
+            addNote("Text mode applies at your next login. The asset gate takes effect on the next fetch; the nearby list keeps flowing.")
+        }
+
+        // ---- Advanced and Cache: SLurl protocol handlers (HKCU) ----
         refreshProtocolStatus()
         protocolRegisterButton.addActionListener {
             val res = PcProtocolRegistrar.registerAll()
@@ -4373,15 +4245,22 @@ class SessionWindow(
             runCatching { AppConfig.load().copy(protocolAutoRegisterDone = true).save() }
             refreshProtocolStatus(res.message)
         }
-        val protocolButtonsRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        protocolButtonsRow.add(protocolRegisterButton)
-        protocolButtonsRow.add(protocolUnregisterButton)
-        srow(grow++, JLabel("SLurl protocol handlers (secondlife://, sl://, hop://)"))
-        srow(grow++, protocolStatusLabel)
-        srow(grow++, protocolButtonsRow)
-        srow(grow++, JLabel("Registers secondlife://, sl://, and hop:// under your Windows user account (HKCU\\Software\\Classes) with no administrator rights required. Clicking a browser link forwards it to this window; in-session teleports always ask for confirmation first."))
+        val protocolButtonsRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
+            add(protocolRegisterButton)
+            add(protocolUnregisterButton)
+        }
+        preferenceSections += buildPreferenceSection(
+            id = "protocol_handlers",
+            category = PcPreferenceCategory.ADVANCED_CACHE,
+            title = "SLurl protocol handlers (secondlife://, sl://, hop://)",
+            keywords = listOf("slurl", "protocol", "secondlife", "sl", "hop", "hkcu", "browser", "link", "handler", "register", "unregister"),
+        ) {
+            addRow(protocolStatusLabel)
+            addRow(protocolButtonsRow)
+            addNote("Registers secondlife://, sl://, and hop:// under your Windows user account (HKCU\\Software\\Classes) with no administrator rights required. Clicking a browser link forwards it to this window; in-session teleports always ask for confirmation first.")
+        }
 
-        val settingsTab = createSettingsTab(settingsForm)
+        val settingsTab = PcPreferencesPanel(preferenceSections)
 
         // ---- Automation tab: the /lua console (U-59) --------------------------------
         // The bridge app's console home. The WinUI 3 shell has no console
@@ -4427,6 +4306,7 @@ class SessionWindow(
             // first frame, so a returning user's glow state is live
             // from login, not only after Apply.
             panel3d.applyGlowOn(panel3dConfig.glowOn)
+            panel3d.applyDisableCameraConstraints(panel3dConfig.disableCameraConstraints)
             // Render settings (design §6, mirror cycle 116): the stored
             // graphics values apply to the fresh renderer before the
             // first frame, so a returning user's object budget, vsync
@@ -4516,6 +4396,11 @@ class SessionWindow(
                     AppConfig.load().copy(batterySaverEnabled = on).save()
                     view3d?.applyRenderSettings(AppConfig.load().toRenderSettings())
                 }
+                override val disableCameraConstraints: Boolean
+                    get() = AppConfig.load().disableCameraConstraints
+                override fun setDisableCameraConstraints(disabled: Boolean) {
+                    applyDisableCameraConstraintsSetting(disabled)
+                }
             }
             val quickPrefs = PcQuickPrefsPanel(quickPrefsHost) { msg -> statusLabel.text = msg }
             pcQuickPrefsPanel = quickPrefs
@@ -4578,7 +4463,11 @@ class SessionWindow(
             session,
             onCameraApplied = { state -> view3d?.applyCameraState(state) },
             onModeSelected = { mode -> view3d?.setCameraMode(mode) },
-        ) { msg -> statusLabel.text = msg }
+            onStatus = { msg -> statusLabel.text = msg },
+            initialDisableCameraConstraints = AppConfig.load().disableCameraConstraints,
+            onDisableCameraConstraintsChanged = { disabled -> applyDisableCameraConstraintsSetting(disabled) },
+        )
+        cameraPanelRef = cameraPanel
         view3d?.onCameraModeChanged = { cameraPanel.refreshCameraMode() }
 
         // ---- Sound (M4 Phase A): the core's SoundScene over the app's backend ---------
@@ -4754,6 +4643,9 @@ class SessionWindow(
                 // the docked entry degrades to a note instead of
                 // crashing the docked window build.
                 "quick_prefs" to quickPrefsFallback,
+                "body_shape" to { bodyShape },
+                "animation_explorer" to { animationExplorer },
+                "gestures" to { gestures },
                 "poser" to { poser },
                 "photo_tools" to { photoTools },
                 "material_editor" to { materialEditor },
@@ -4822,6 +4714,9 @@ class SessionWindow(
                 "transactions" to transactionsTab,
                 "inventory" to inventory,
                 "outfits" to outfitsPanel,
+                "body_shape" to bodyShape,
+                "animation_explorer" to animationExplorer,
+                "gestures" to gestures,
                 "animation_override" to animationOverride,
                 "ao_client" to clientAo,
                 "poser" to poser,
@@ -5638,6 +5533,30 @@ class SessionWindow(
         sessionMenuBar?.confirmExitCheckItem?.let { item ->
             if (item.isSelected != enabled) item.isSelected = enabled
         }
+    }
+
+    private fun applyDisableCameraConstraintsSetting(disabled: Boolean) {
+        AppConfig.load().copy(disableCameraConstraints = disabled).save()
+        view3d?.applyDisableCameraConstraints(disabled)
+        if (disableCameraConstraintsBox.isSelected != disabled) {
+            disableCameraConstraintsBox.isSelected = disabled
+        }
+        cameraPanelRef?.setDisableCameraConstraints(disabled)
+        pcQuickPrefsPanel?.refresh()
+        statusLabel.text = if (disabled) {
+            PcStrings.desktop("Camera constraints disabled (RLVa limits still enforced).")
+        } else {
+            PcStrings.desktop("Camera constraints enabled.")
+        }
+    }
+
+    /** Route any [PcMoreScreen] (including [PcMoreScreen.GESTURES]) to its desktop panel. */
+    fun selectMoreScreen(screen: PcMoreScreen) {
+        val targetPanelId = when (screen) {
+            PcMoreScreen.GESTURES -> "gestures"
+            else -> PcMoreScreenRoute.panelIdFor(screen)
+        }
+        selectSessionPanel(targetPanelId)
     }
 
     private fun selectSessionPanel(id: String) {
@@ -6822,7 +6741,7 @@ class SessionWindow(
         accessibilitySettings = settings
         AccessibilityStore.saveSettings(settings, account.gridKey, account.username)
         PcUiFontScale.applyToAllWindows(settings.textScale)
-        PcTheme.apply(account.paletteKey, account.layoutKey)
+        PcTheme.apply(account.paletteKey, account.layoutKey, account.activeCustomTheme())
         applyTextScaleToChatPanes()
         if (comfortFovTouched) {
             comfortFovTouched = false
@@ -7027,7 +6946,7 @@ class SessionWindow(
         val scale = accessibilitySettings.textScale
         val previousScale = PcUiFontScale.currentScale
         runCatching { PcUiFontScale.applyToAllWindows(scale) }
-        PcTheme.apply(account.paletteKey, account.layoutKey)
+        PcTheme.apply(account.paletteKey, account.layoutKey, account.activeCustomTheme())
         runCatching { PcUiFontScale.applyToTree(frame, scale, previousScale) }
         val base = chatBaseFontSize ?: run {
             val size = PcUiFontScale.baseSizeOf(localChatPane, assumedCurrentScale = previousScale)
