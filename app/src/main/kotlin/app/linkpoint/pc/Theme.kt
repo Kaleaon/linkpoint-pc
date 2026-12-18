@@ -94,8 +94,6 @@ import kotlin.math.pow
  */
 
 class PcPaletteDef(val key: String, val name: String, val light: Boolean, val note: String, val c: Map<String, Long>) {
-    @Deprecated("Use PcTheme.uiPalette() or typed PcPaletteDef swatch accessors instead")
-    internal fun color(token: String): Color = Color(c.getValue(token).toInt(), true)
     fun raw(token: String): Long = c.getValue(token)
 
     val bgSwatch: Color get() = Color(c.getValue("bg").toInt(), true)
@@ -647,8 +645,7 @@ object PcTheme {
         foreground = cachedUiPalette.secondaryText
     }
 
-    @Suppress("DEPRECATION")
-    private fun PcPaletteDef.resolveToken(token: String): Color = color(token)
+    private fun PcPaletteDef.resolveToken(token: String): Color = Color(raw(token).toInt(), true)
 
     fun resolve(palette: PcPaletteDef, layout: PcLayoutPack): PcThemeColors {
         val forceVoid = layout.useVoidBackground
