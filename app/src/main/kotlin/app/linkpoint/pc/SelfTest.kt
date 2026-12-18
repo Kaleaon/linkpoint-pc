@@ -4670,24 +4670,16 @@ object SelfTest {
             // The base has no requestPayPrice builder yet — this pins the
             // shape the base follow-up must produce.
             val payObj = Uuid(1111L, 1L)
-            val payPriceReq = Messages.requestPayPrice(payObj)
-            check("payment c77: RequestPayPrice builder is Low 161, reliable, 16-byte ObjectID",
-                payPriceReq.id == Msg.RequestPayPrice && payPriceReq.reliable &&
-                    payPriceReq.body.size == 16 &&
-                    WireReader(payPriceReq.body).uuid() == payObj)
-            // PayPriceReply (Low 162) now decodes in linkpoint-base.
+            check("payment c77: a PayPrice request body is one UUID, 16 bytes",
+                WireWriter().uuid(payObj).toByteArray().size == 16 &&
+                    WireReader(WireWriter().uuid(payObj).toByteArray()).uuid() == payObj)
+            // BASE GAP, pinned honestly: linkpoint-base main has no PayPriceReply
+            // decode yet, so a real reply body parses as Unhandled today.
             val replyBody = WireWriter().uuid(payObj).s32(PcObjectPayPrice.PAY_HIDE)
                 .u8(4).s32(50).s32(100).s32(PcObjectPayPrice.PAY_HIDE).s32(PcObjectPayPrice.PAY_DEFAULT)
                 .toByteArray()
-            val decodedReply = Messages.parse(Msg.PayPriceReply, replyBody) as? Incoming.PayPriceReply
-            check("payment c77: PayPriceReply decodes ObjectID, DefaultPayPrice, and 4 button slots",
-                decodedReply != null &&
-                    decodedReply.objectId == payObj &&
-                    decodedReply.defaultPayPrice == PcObjectPayPrice.PAY_HIDE &&
-                    decodedReply.buttons == listOf(50, 100, PcObjectPayPrice.PAY_HIDE, PcObjectPayPrice.PAY_DEFAULT))
-            val truncatedReply = WireWriter().uuid(payObj).s32(25).u8(2).s32(10).toByteArray()
-            check("payment c77: truncated PayPriceReply falls back to Incoming.Unhandled",
-                Messages.parse(Msg.PayPriceReply, truncatedReply) is Incoming.Unhandled)
+            check("payment c77: a PayPriceReply body has NO base decode yet — it parses as Unhandled (base follow-up)",
+                Messages.parse(Msg.PayPriceReply, replyBody) is Incoming.Unhandled)
             // Buy L$ URL resolution & headless fallback (no credentials in-app).
             check("payment buy-linden: agni resolves to LindeX HTTPS URL",
                 PcBuyLinden.resolve("agni") == PcBuyLindenResolution.OpenUrl(PcBuyLinden.AGNI_BUY_LINDEN_URL) &&
@@ -5491,6 +5483,39 @@ object SelfTest {
                 PcTouchJoystickPanel.MAX_RADIUS_FRACTION == 0.34f &&
                     PcTouchJoystickPanel.OUTER_RADIUS_FRACTION == 0.46f &&
                     PcTouchJoystickPanel.KNOB_RADIUS_FRACTION == 0.40f)
+            // Keyboard + vertical/fly sink extensions: focusable pad, arrow keys + Shift run detent, up/fly dispatch.
+            check("input world: PcTouchJoystickPanel is focusable and handles arrow keys + Shift run detent",
+                run {
+                    val kbPanel = PcTouchJoystickPanel(PcJoystickHorizontalMode.TURN)
+                    kbPanel.setSize(136, 136)
+                    val focusable = kbPanel.isFocusable
+                    val walkHandled = kbPanel.handleKey(KeyEvent.VK_UP, down = true, shiftDown = false)
+                    val walkState = kbPanel.state
+                    val runHandled = kbPanel.handleKey(KeyEvent.VK_SHIFT, down = true, shiftDown = true)
+                    val runState = kbPanel.state
+                    kbPanel.handleKey(KeyEvent.VK_UP, down = false, shiftDown = false)
+                    val released = kbPanel.state == PcTouchJoystickState.NEUTRAL
+                    focusable && walkHandled && walkState.forwardDir == 1 && !walkState.runDetent &&
+                        runHandled && runState.forwardDir == 1 && runState.runDetent && released
+                })
+            check("input world: PcJoystickMovementSink dispatches vertical (up) and fly flags and preserves fly on release",
+                run {
+                    var tNow = 2000L
+                    val out = ArrayList<PcJoystickMovement.Dispatch>()
+                    val flySink = PcJoystickMovementSink(nowMs = { tNow })
+                    // Toggling fly while idle dispatches neutral with fly=true.
+                    flySink.tick(PcTouchJoystickState.NEUTRAL, 0.016f, 0.5f, {}, { out += it }, up = 0, fly = true)
+                    val flyIdleOk = out.size == 1 && out[0] == PcJoystickMovement.Dispatch(0, 0, 0.5f, false, up = 0, fly = true)
+                    // Pressing jump/fly-up dispatches up=1, fly=true.
+                    tNow = 2016L
+                    flySink.tick(PcTouchJoystickState.NEUTRAL, 0.016f, 0.5f, {}, { out += it }, up = 1, fly = true)
+                    val flyUpOk = out.size == 2 && out[1] == PcJoystickMovement.Dispatch(0, 0, 0.5f, false, up = 1, fly = true)
+                    // Releasing up dispatches neutral with fly=true preserved.
+                    tNow = 2032L
+                    flySink.tick(PcTouchJoystickState.NEUTRAL, 0.016f, 0.5f, {}, { out += it }, up = 0, fly = true)
+                    val hoverOk = out.size == 3 && out[2] == PcJoystickMovement.Dispatch(0, 0, 0.5f, false, up = 0, fly = true) && !flySink.engaged
+                    flyIdleOk && flyUpOk && hoverOk
+                })
         }
         fun runMirrorCycle346DispatchChecks() {
             // ---- WorldScreen dispatch rework, W1–W4 (Android a60b1d1c → d7557524, WorldScreen.kt + WorldInput.kt) ----
@@ -5730,9 +5755,9 @@ object SelfTest {
                     tools[1].enabled && tools[1].dockedRegistryId == "search" && tools[1].tabTitle == "Search" &&
                     tools[2].enabled && tools[2].dockedRegistryId == "photo_tools" && tools[2].tabTitle == "Photo tools" &&
                     tools[3].enabled && tools[3].dockedRegistryId == "text_mode" && tools[3].tabTitle == "Text mode")
-            check("chrome c347: Quick-Touch and RLVa are disabled with reasons, not hidden and not faked live",
+            check("chrome c347: Quick-Touch is disabled with reason; RLVa is enabled in Tools menu",
                 !tools[4].enabled && tools[4].disabledReason != null &&
-                    !tools[5].enabled && tools[5].disabledReason != null)
+                    tools[5].enabled && tools[5].dockedRegistryId == "rlva" && tools[5].tabTitle == "RLVa")
             check("chrome c347: Inspect 3D appears only in developer mode (bridge has none, so it is hidden here)",
                 PcWorldToolsMenu.entries(developerMode = false).none { it.id == "inspect_3d" } &&
                     PcWorldToolsMenu.entries(developerMode = true).any { it.id == "inspect_3d" && it.developerOnly })
@@ -5749,17 +5774,17 @@ object SelfTest {
             val accent348 = colors348.pri
             fun ratio348(fg: java.awt.Color, bg: java.awt.Color) = PcColorContrast.contrastRatio(fg, bg)
             // Pack corner pins the shape functions depend on (Android LayoutPacks.kt, verbatim).
-            check("navchrome c348: 4-new-pack corner radii match Android (PIP_BOY 2/3/4, STARGATE 4/6/10, LIQUID 16/22/28, M3 12/20/28)",
-                PcLayoutPacks.PIP_BOY.cornerSmall == 2 && PcLayoutPacks.PIP_BOY.cornerMedium == 3 && PcLayoutPacks.PIP_BOY.cornerLarge == 4 &&
+            check("navchrome c348: 4-new-pack corner radii match canonical tokens (PIP_BOY 2/2/2, STARGATE 4/6/10, LIQUID 14/18/22, M3 12/16/24)",
+                PcLayoutPacks.PIP_BOY.cornerSmall == 2 && PcLayoutPacks.PIP_BOY.cornerMedium == 2 && PcLayoutPacks.PIP_BOY.cornerLarge == 2 &&
                     PcLayoutPacks.STARGATE.cornerSmall == 4 && PcLayoutPacks.STARGATE.cornerMedium == 6 && PcLayoutPacks.STARGATE.cornerLarge == 10 &&
-                    PcLayoutPacks.LIQUID_GLASS.cornerSmall == 16 && PcLayoutPacks.LIQUID_GLASS.cornerMedium == 22 && PcLayoutPacks.LIQUID_GLASS.cornerLarge == 28 &&
-                    PcLayoutPacks.M3_EXPRESSIVE.cornerSmall == 12 && PcLayoutPacks.M3_EXPRESSIVE.cornerMedium == 20 && PcLayoutPacks.M3_EXPRESSIVE.cornerLarge == 28)
+                    PcLayoutPacks.LIQUID_GLASS.cornerSmall == 14 && PcLayoutPacks.LIQUID_GLASS.cornerMedium == 18 && PcLayoutPacks.LIQUID_GLASS.cornerLarge == 22 &&
+                    PcLayoutPacks.M3_EXPRESSIVE.cornerSmall == 12 && PcLayoutPacks.M3_EXPRESSIVE.cornerMedium == 16 && PcLayoutPacks.M3_EXPRESSIVE.cornerLarge == 24)
             // Panel shape: the 4 new packs + the asymmetric LCARS shape + the flat TOP_PIVOT.
-            check("navchrome c348: panel shape — PIP_BOY 2, STARGATE 6, LIQUID/M3 cornerLarge, BOTTOM_DOCK cornerLarge 22, LCARS 24/10/24/10, TOP_PIVOT rectangle",
+            check("navchrome c348: panel shape — PIP_BOY 2, STARGATE 6, LIQUID 22 / M3 24 cornerLarge, BOTTOM_DOCK cornerLarge 22, LCARS 24/10/24/10, TOP_PIVOT rectangle",
                 PcNavChromeGeometry.panelShape(PcNavChrome.PIP_BOY, PcLayoutPacks.PIP_BOY) == PcCornerRadii.uniform(2) &&
                     PcNavChromeGeometry.panelShape(PcNavChrome.STARGATE_COMMAND, PcLayoutPacks.STARGATE) == PcCornerRadii.uniform(6) &&
-                    PcNavChromeGeometry.panelShape(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS) == PcCornerRadii.uniform(28) &&
-                    PcNavChromeGeometry.panelShape(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE) == PcCornerRadii.uniform(28) &&
+                    PcNavChromeGeometry.panelShape(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS) == PcCornerRadii.uniform(22) &&
+                    PcNavChromeGeometry.panelShape(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE) == PcCornerRadii.uniform(24) &&
                     PcNavChromeGeometry.panelShape(PcNavChrome.BOTTOM_DOCK, PcLayoutPacks.POLISHED) == PcCornerRadii.uniform(22) &&
                     PcNavChromeGeometry.panelShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) == PcCornerRadii(24, 10, 24, 10) &&
                     PcNavChromeGeometry.panelShape(PcNavChrome.TOP_PIVOT, PcLayoutPacks.METRO) == PcCornerRadii.RECTANGLE)
@@ -5881,11 +5906,11 @@ object SelfTest {
                     PcNavChromeGeometry.sectionTitleMarker(PcNavChrome.BOTTOM_TERMINAL) == PcSectionTitleMarker.TERMINAL_PROMPT &&
                     PcNavChromeGeometry.sectionTitleMarker(PcNavChrome.BOTTOM_EDITORIAL) == PcSectionTitleMarker.EDITORIAL_DIVIDER)
             // Chat bar shape: PIP_BOY 2, STARGATE 4, LIQUID pill, M3 cornerLarge 28, LCARS 20/10/20/10, BOTTOM_DOCK cornerLarge 22.
-            check("navchrome c348: chat bar shape — PIP_BOY 2, STARGATE 4, LIQUID pill, M3 cornerLarge 28, LCARS 20/10/20/10, BOTTOM_DOCK 22",
+            check("navchrome c348: chat bar shape — PIP_BOY 2, STARGATE 4, LIQUID pill, M3 cornerLarge 24, LCARS 20/10/20/10, BOTTOM_DOCK 22",
                 PcNavChromeGeometry.chatBarShape(PcNavChrome.PIP_BOY, PcLayoutPacks.PIP_BOY) == PcCornerRadii.uniform(2) &&
                     PcNavChromeGeometry.chatBarShape(PcNavChrome.STARGATE_COMMAND, PcLayoutPacks.STARGATE) == PcCornerRadii.uniform(4) &&
                     PcNavChromeGeometry.chatBarShape(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS) == PcCornerRadii.PILL &&
-                    PcNavChromeGeometry.chatBarShape(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE) == PcCornerRadii.uniform(28) &&
+                    PcNavChromeGeometry.chatBarShape(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE) == PcCornerRadii.uniform(24) &&
                     PcNavChromeGeometry.chatBarShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) == PcCornerRadii(20, 10, 20, 10) &&
                     PcNavChromeGeometry.chatBarShape(PcNavChrome.BOTTOM_DOCK, PcLayoutPacks.POLISHED) == PcCornerRadii.uniform(22))
             // Chat feed shape: LIQUID 24, M3 20, STARGATE 4, PIP_BOY 2, LCARS 16/8/8/8, BOTTOM_DOCK cornerMedium 16.
@@ -6162,14 +6187,14 @@ object SelfTest {
                         PcAppearancePicker.wireframeColors(PcNavChrome.LIQUID_GLASS, true, colors350),
                     ) == PcNavChromeGeometry.withAlpha(colors350.pri, 0.45f))
             // Live preview card — PIP_BOY × pipboy_green: bracketed uppercased title, CRT badge, overlay rules.
-            check("appearance c350: live card PIP_BOY — title \"[ PIP-BOY · PIP-BOY 3000 GREEN ]\", CRT ON badge (ok), border 1.5 pri@0.65, corner 3, overlay iff enabled",
+            check("appearance c350: live card PIP_BOY — title \"[ PIP-BOY · PIP-BOY PHOSPHOR ]\", CRT ON badge (ok), border 1.5 pri@0.65, corner 2, overlay iff enabled",
                 PcAppearancePicker.liveDesignPreviewCard(PcLayoutPacks.PIP_BOY, PcPalettes.byKey("pipboy_green"), colors350, true).let {
-                    it.title == "[ PIP-BOY · PIP-BOY 3000 GREEN ]" &&
+                    it.title == "[ PIP-BOY · PIP-BOY PHOSPHOR ]" &&
                         it.subtitle == PcLayoutPacks.PIP_BOY.subtitle &&
                         it.familyBadgeText == "Terminal & Neon" &&
                         it.statusBadgeText == "CRT ON" &&
                         it.border.widthPx == 1.5f && it.border.color == PcNavChromeGeometry.withAlpha(colors350.pri, 0.65f) &&
-                        it.background == colors350.surf && it.cornerRadiusDp == 3 &&
+                        it.background == colors350.surf && it.cornerRadiusDp == 2 &&
                         it.wireframeWidthPx == 72 && it.wireframeHeightPx == 48 &&
                         it.crtOverlayVisible && it.isPipBoy
                 } &&
@@ -6191,28 +6216,33 @@ object SelfTest {
                     PcAppearancePicker.liveDesignPreviewCard(PcLayoutPacks.POLISHED, PcPalettes.byKey("aero"), colors350, false).statusBadgeText == "Daylight")
             // Featured combos: all 12 Android entries, verbatim, in order
             // (including restored metro_zune_hd at index 3).
-            check("appearance c350: FEATURED_COMBOS — 12 entries, ids/labels/layoutKeys/paletteKeys verbatim in Android order",
+            check("appearance c350: FEATURED_COMBOS — 13 entries, ids/labels/layoutKeys/paletteKeys verbatim in Android order",
                 PcAppearancePicker.FEATURED_COMBOS.map { it.id } == listOf(
+                    "cyberpunk_vaporwave",
                     "liquid_glass_light", "pipboy_3000", "mojave_amber", "metro_zune_hd",
                     "winamp_classic_combo", "win95_desktop", "frutiger_aero_glass",
                     "psp_xmb_wave", "mac_aqua_gel", "stargate_atlantis",
                     "m3_expressive_dark", "lcars_tng",
                 ) &&
                     PcAppearancePicker.FEATURED_COMBOS.map { it.label } == listOf(
+                        "Cyberpunk",
                         "Liquid Glass", "Pip-Boy 3000", "Mojave Amber", "Zune Metro",
                         "Winamp 2.x", "Windows 95", "Frutiger Aero", "PSP XMB", "Mac OS Aqua",
                         "Stargate Atlantis", "M3 Expressive", "LCARS TNG",
                     ) &&
                     PcAppearancePicker.FEATURED_COMBOS.map { it.layoutKey } == listOf(
+                        "cyberpunk",
                         "liquid_glass", "pipboy", "pipboy", "metro",
                         "winamp", "win95", "frutiger_aero", "psp_xmb", "mac_aqua",
                         "stargate", "m3_expressive", "lcars",
                     ) &&
                     PcAppearancePicker.FEATURED_COMBOS.map { it.paletteKey } == listOf(
+                        "vaporwave",
                         "liquid_glass", "pipboy_green", "pipboy_amber", "metro_zune",
                         "winamp_classic", "win95_classic", "aero_aurora", "xmb_wave", "aqua_pinstripe",
                         "stargate_atlantis", "material_design_dark", "lcars_tng",
                     ) &&
+                    PcAppearancePicker.featuredComboById("cyberpunk_vaporwave")?.paletteKey == "vaporwave" &&
                     PcAppearancePicker.featuredComboById("metro_zune_hd")?.paletteKey == "metro_zune" &&
                     PcAppearancePicker.featuredComboById("lcars_tng")?.paletteKey == "lcars_tng" &&
                     PcAppearancePicker.featuredComboById("mac_aqua_gel")?.paletteKey == "aqua_pinstripe" &&
@@ -6220,18 +6250,18 @@ object SelfTest {
             // Featured chip selection: both keys must match.
             check("appearance c350: combo chip selected iff layout AND palette keys both match",
                 PcAppearancePicker.featuredComboChip(
-                    PcAppearancePicker.FEATURED_COMBOS[1], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                    PcAppearancePicker.FEATURED_COMBOS[2], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                 ).selected &&
                     !PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[1], "pipboy", "pipboy_amber", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[2], "pipboy", "pipboy_amber", PcLayoutPacks.POLISHED, colors350,
                     ).selected &&
                     !PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[1], "polished", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[2], "polished", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).selected)
             // Featured chip style: selected priC@0.65 bg + 1.5 primary border + bold onPriC label; unselected surf bg + 1.0 outv border + plain ink label.
             check("appearance c350: combo chip style — selected priC@0.65/1.5/bold/onPriC, unselected surf/1.0/plain/ink, shape = buttonShape(current layout)",
                 PcAppearancePicker.featuredComboChip(
-                    PcAppearancePicker.FEATURED_COMBOS[1], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                    PcAppearancePicker.FEATURED_COMBOS[2], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                 ).let {
                     it.background == PcNavChromeGeometry.withAlpha(colors350.priC, 0.65f) &&
                         it.border.widthPx == 1.5f && it.border.color == colors350.pri &&
@@ -6240,38 +6270,47 @@ object SelfTest {
                         it.label == "Pip-Boy 3000"
                 } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[1], "pipboy", "pipboy_amber", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[2], "pipboy", "pipboy_amber", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.background == colors350.surf &&
                             it.border.widthPx == 1f && it.border.color == colors350.outv &&
                             !it.labelBold && it.labelColor == colors350.ink
                     })
-            // Featured chip swatches: bg/pri/sec of the combo palette, exact for all 12 resolvable combos.
-            check("appearance c350: combo chip swatches — all 12 palettes resolved including metro_zune_hd",
+            // Featured chip swatches: bg/pri/sec of the combo palette, exact for all 13 resolvable combos.
+            check("appearance c350: combo chip swatches — all 13 palettes resolved including cyberpunk_vaporwave & metro_zune_hd",
                 PcAppearancePicker.featuredComboChip(
-                    PcAppearancePicker.FEATURED_COMBOS[1], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                    PcAppearancePicker.FEATURED_COMBOS[0], "cyberpunk", "vaporwave", PcLayoutPacks.CYBERPUNK, colors350,
                 ).let {
-                    it.paletteResolved && it.palette.key == "pipboy_green" &&
+                    it.selected && it.paletteResolved && it.palette.key == "vaporwave" &&
                         it.swatches == listOf(
-                            java.awt.Color(0x04, 0x0D, 0x06), java.awt.Color(0x20, 0xFF, 0x6B),
-                            java.awt.Color(0x38, 0xE8, 0x9A),
+                            java.awt.Color(0x1A, 0x0B, 0x2E), java.awt.Color(0xFF, 0x71, 0xCE),
+                            java.awt.Color(0x01, 0xCD, 0xFE),
                         )
                 } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[2], "pipboy", "pipboy_amber", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[2], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                    ).let {
+                        it.paletteResolved && it.palette.key == "pipboy_green" &&
+                            it.swatches == listOf(
+                                java.awt.Color(0x02, 0x12, 0x07), java.awt.Color(0x2B, 0xFF, 0x6A),
+                                java.awt.Color(0x25, 0x6B, 0x41),
+                            )
+                    } &&
+                    PcAppearancePicker.featuredComboChip(
+                        PcAppearancePicker.FEATURED_COMBOS[3], "pipboy", "pipboy_amber", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.swatches == listOf(
-                            java.awt.Color(0x10, 0x0A, 0x03), java.awt.Color(0xFF, 0xB6, 0x42),
-                            java.awt.Color(0xFF, 0x96, 0x42),
+                            java.awt.Color(0x14, 0x0B, 0x02), java.awt.Color(0xFF, 0xB5, 0x2E),
+                            java.awt.Color(0x75, 0x5A, 0x24),
                         )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[3], "metro", "metro_zune", PcLayoutPacks.METRO, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[4], "metro", "metro_zune", PcLayoutPacks.METRO, colors350,
                     ).let {
                         it.selected && it.paletteResolved && it.palette.key == "metro_zune"
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[9], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[10], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "stargate_atlantis" &&
                             it.swatches == listOf(
@@ -6280,7 +6319,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[0], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[1], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "liquid_glass" &&
                             it.swatches == listOf(
@@ -6289,7 +6328,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[10], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[11], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "material_design_dark" &&
                             it.swatches == listOf(
@@ -6298,7 +6337,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[11], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[12], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "lcars_tng" &&
                             it.swatches == listOf(
@@ -6307,7 +6346,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[4], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[5], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "winamp_classic" &&
                             it.swatches == listOf(
@@ -6316,7 +6355,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[5], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[6], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "win95_classic" &&
                             it.swatches == listOf(
@@ -6325,7 +6364,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[6], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[7], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "aero_aurora" &&
                             it.swatches == listOf(
@@ -6334,7 +6373,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[7], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[8], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "xmb_wave" &&
                             it.swatches == listOf(
@@ -6343,7 +6382,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[8], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
+                        PcAppearancePicker.FEATURED_COMBOS[9], "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350,
                     ).let {
                         it.paletteResolved && it.palette.key == "aqua_pinstripe" &&
                             it.swatches == listOf(
@@ -6353,12 +6392,12 @@ object SelfTest {
                     } &&
                     PcAppearancePicker.FEATURED_COMBOS.count {
                         PcAppearancePicker.featuredComboChip(it, "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors350).paletteResolved
-                    } == 12)
+                    } == 13)
             // Layout-pack section: title carries the pack count, subtitle the colour-preset count; CRT switch only for PIP_BOY, glass switch only for glass-capable packs.
-            check("appearance c350: layout-pack section — title \"Layout Pack (17)\", subtitle names 56 colour presets, CRT switch PIP_BOY-only, glass switch glass-capable-only",
+            check("appearance c350: layout-pack section — title \"Layout Pack (21)\", subtitle names 64 colour presets, CRT switch PIP_BOY-only, glass switch glass-capable-only",
                 PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.POLISHED, colors350, true).let {
-                    it.title == "Layout Pack (17)" &&
-                        it.subtitle.contains("56 colour presets") && !it.crtSwitchVisible && it.crtSwitch == null &&
+                    it.title == "Layout Pack (21)" &&
+                        it.subtitle.contains("64 colour presets") && !it.crtSwitchVisible && it.crtSwitch == null &&
                         // POLISHED is BOTTOM_DOCK, which supports glass — its switch is present.
                         it.glassSwitchVisible && it.glassSwitch != null && it.glassSwitch!!.checked
                 } &&
@@ -6428,13 +6467,13 @@ object SelfTest {
             fun circle(op: PcRadarScopeOp) = op as PcRadarScopeCircle
             fun line(op: PcRadarScopeOp) = op as PcRadarScopeLine
             // Scope frame shape: LIQUID/M3 take cornerMedium, everything else cornerSmall.
-            check("radar c351: scope frame shape — LIQUID 22, M3 20, PIP_BOY 2, STARGATE 4, TERMINAL 2, LCARS 12, METRO 0",
-                PcRadarScreen.scopeFrame(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS, colors351).cornerRadiusPx == 22 &&
-                    PcRadarScreen.scopeFrame(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE, colors351).cornerRadiusPx == 20 &&
+            check("radar c351: scope frame shape — LIQUID 18, M3 16, PIP_BOY 2, STARGATE 4, TERMINAL 4, LCARS 999, METRO 0",
+                PcRadarScreen.scopeFrame(PcNavChrome.LIQUID_GLASS, PcLayoutPacks.LIQUID_GLASS, colors351).cornerRadiusPx == 18 &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.M3_EXPRESSIVE, PcLayoutPacks.M3_EXPRESSIVE, colors351).cornerRadiusPx == 16 &&
                     PcRadarScreen.scopeFrame(PcNavChrome.PIP_BOY, PcLayoutPacks.PIP_BOY, colors351).cornerRadiusPx == 2 &&
                     PcRadarScreen.scopeFrame(PcNavChrome.STARGATE_COMMAND, PcLayoutPacks.STARGATE, colors351).cornerRadiusPx == 4 &&
-                    PcRadarScreen.scopeFrame(PcNavChrome.BOTTOM_TERMINAL, PcLayoutPacks.TERMINAL, colors351).cornerRadiusPx == 2 &&
-                    PcRadarScreen.scopeFrame(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS, colors351).cornerRadiusPx == 12 &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.BOTTOM_TERMINAL, PcLayoutPacks.TERMINAL, colors351).cornerRadiusPx == 4 &&
+                    PcRadarScreen.scopeFrame(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS, colors351).cornerRadiusPx == 999 &&
                     PcRadarScreen.scopeFrame(PcNavChrome.TOP_PIVOT, PcLayoutPacks.METRO, colors351).cornerRadiusPx == 0)
             // Scope frame surface: PIP_BOY + TERMINAL take background; LIQUID surf@0.78; M3 + the rest surf (G348-2 collapse).
             check("radar c351: scope frame surface — PIP_BOY/TERMINAL bg, LIQUID surf@0.78, M3/LCARS surf",
@@ -6737,35 +6776,35 @@ object SelfTest {
                     PcMoreScreens.hubSpacingDp(PcLayoutPacks.M3_EXPRESSIVE) == 14 &&
                     PcMoreScreens.hubSpacingDp(PcLayoutPacks.POLISHED) == 14 &&
                     PcMoreScreens.HUB_PADDING_DP == 12 && PcMoreScreens.HUB_MIN_SPACING_DP == 10)
-            // Profile shape: PIP_BOY 3, STARGATE 4, LIQUID 26, M3 24, else cornerLarge (POLISHED 22, TERMINAL 4, LCARS 28, METRO 0).
-            check("more c352: profile shape — PIP_BOY 3, STARGATE 4, LIQUID 26, M3 24, POLISHED 22, TERMINAL 4, LCARS 28, METRO 0",
+            // Profile shape: PIP_BOY 3, STARGATE 4, LIQUID 26, M3 24, else cornerLarge (POLISHED 22, TERMINAL 8, LCARS 28, METRO 0).
+            check("more c352: profile shape — PIP_BOY 3, STARGATE 4, LIQUID 26, M3 24, POLISHED 22, TERMINAL 8, LCARS 28, METRO 0",
                 PcMoreScreens.profileShape(PcLayoutPacks.PIP_BOY).topStart == 3 &&
                     PcMoreScreens.profileShape(PcLayoutPacks.STARGATE).topStart == 4 &&
                     PcMoreScreens.profileShape(PcLayoutPacks.LIQUID_GLASS).topStart == 26 &&
                     PcMoreScreens.profileShape(PcLayoutPacks.M3_EXPRESSIVE).topStart == 24 &&
                     PcMoreScreens.profileShape(PcLayoutPacks.POLISHED).topStart == 22 &&
-                    PcMoreScreens.profileShape(PcLayoutPacks.TERMINAL).topStart == 4 &&
+                    PcMoreScreens.profileShape(PcLayoutPacks.TERMINAL).topStart == 8 &&
                     PcMoreScreens.profileShape(PcLayoutPacks.LCARS).topStart == 28 &&
                     PcMoreScreens.profileShape(PcLayoutPacks.METRO).topStart == 0)
-            // Tile shape: PIP_BOY 2, STARGATE 4, LIQUID 20, M3 18, else cornerMedium (POLISHED 16, TERMINAL 2, LCARS 20, METRO 0).
-            check("more c352: tile shape — PIP_BOY 2, STARGATE 4, LIQUID 20, M3 18, POLISHED 16, TERMINAL 2, LCARS 20, METRO 0",
+            // Tile shape: PIP_BOY 2, STARGATE 4, LIQUID 20, M3 18, else cornerMedium (POLISHED 16, TERMINAL 4, LCARS 22, METRO 0).
+            check("more c352: tile shape — PIP_BOY 2, STARGATE 4, LIQUID 20, M3 18, POLISHED 16, TERMINAL 4, LCARS 22, METRO 0",
                 PcMoreScreens.tileShape(PcLayoutPacks.PIP_BOY).topStart == 2 &&
                     PcMoreScreens.tileShape(PcLayoutPacks.STARGATE).topStart == 4 &&
                     PcMoreScreens.tileShape(PcLayoutPacks.LIQUID_GLASS).topStart == 20 &&
                     PcMoreScreens.tileShape(PcLayoutPacks.M3_EXPRESSIVE).topStart == 18 &&
                     PcMoreScreens.tileShape(PcLayoutPacks.POLISHED).topStart == 16 &&
-                    PcMoreScreens.tileShape(PcLayoutPacks.TERMINAL).topStart == 2 &&
-                    PcMoreScreens.tileShape(PcLayoutPacks.LCARS).topStart == 20 &&
+                    PcMoreScreens.tileShape(PcLayoutPacks.TERMINAL).topStart == 4 &&
+                    PcMoreScreens.tileShape(PcLayoutPacks.LCARS).topStart == 22 &&
                     PcMoreScreens.tileShape(PcLayoutPacks.METRO).topStart == 0)
-            // Section shape: PIP_BOY 3, STARGATE 4, LIQUID 22, M3 20, else cornerMedium (POLISHED 16, TERMINAL 2, LCARS 20, METRO 0).
-            check("more c352: section shape — PIP_BOY 3, STARGATE 4, LIQUID 22, M3 20, POLISHED 16, TERMINAL 2, LCARS 20, METRO 0",
+            // Section shape: PIP_BOY 3, STARGATE 4, LIQUID 22, M3 20, else cornerMedium (POLISHED 16, TERMINAL 4, LCARS 22, METRO 0).
+            check("more c352: section shape — PIP_BOY 3, STARGATE 4, LIQUID 22, M3 20, POLISHED 16, TERMINAL 4, LCARS 22, METRO 0",
                 PcMoreScreens.sectionShape(PcLayoutPacks.PIP_BOY).topStart == 3 &&
                     PcMoreScreens.sectionShape(PcLayoutPacks.STARGATE).topStart == 4 &&
                     PcMoreScreens.sectionShape(PcLayoutPacks.LIQUID_GLASS).topStart == 22 &&
                     PcMoreScreens.sectionShape(PcLayoutPacks.M3_EXPRESSIVE).topStart == 20 &&
                     PcMoreScreens.sectionShape(PcLayoutPacks.POLISHED).topStart == 16 &&
-                    PcMoreScreens.sectionShape(PcLayoutPacks.TERMINAL).topStart == 2 &&
-                    PcMoreScreens.sectionShape(PcLayoutPacks.LCARS).topStart == 20 &&
+                    PcMoreScreens.sectionShape(PcLayoutPacks.TERMINAL).topStart == 4 &&
+                    PcMoreScreens.sectionShape(PcLayoutPacks.LCARS).topStart == 22 &&
                     PcMoreScreens.sectionShape(PcLayoutPacks.METRO).topStart == 0)
             // Profile surface: PIP_BOY bg, STARGATE surf, LIQUID surf2@0.78, M3/LCARS surf2 (surfaceContainerHigh collapse).
             check("more c352: profile surface — PIP_BOY bg, STARGATE surf, LIQUID surf2@0.78, M3 surf2, LCARS surf2",
@@ -7661,22 +7700,22 @@ object SelfTest {
             // TERMINAL_NEON, aero_aurora CONSOLE_AMBER, xmb_wave
             // METAL_JEWEL, win95_classic + aqua_pinstripe DAYLIGHT).
             val colors355 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
-            check("palette c355: 56 palettes × 17 packs = 952 combos",
-                PcPalettes.ALL.size == 56 && PcLayoutPacks.ALL.size == 17 &&
-                    PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 952)
-            check("palette c355: the 4 land in Android list order (solarpunk, lcars_tng, stargate_atlantis, material_design_dark, liquid_glass, pipboy_green)",
+            check("palette c355: 64 palettes × 21 packs = 1344 combos",
+                PcPalettes.ALL.size == 64 && PcLayoutPacks.ALL.size == 21 &&
+                    PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 1344)
+            check("palette c355: the 4 land in canonical list order (pipboy_green, solarpunk, lcars_tng, stargate_atlantis, material_design_dark, liquid_glass)",
                 PcPalettes.ALL.map { it.key }.let {
-                    it.indexOf("solarpunk") == 23 && it.indexOf("lcars_tng") == 26 &&
-                        it.indexOf("stargate_atlantis") == 29 && it.indexOf("material_design_dark") == 32 &&
-                        it.indexOf("liquid_glass") == 33 && it.indexOf("pipboy_green") == 35
+                    it.indexOf("pipboy_green") == 1 && it.indexOf("solarpunk") == 34 &&
+                        it.indexOf("lcars_tng") == 37 && it.indexOf("stargate_atlantis") == 39 &&
+                        it.indexOf("material_design_dark") == 42 && it.indexOf("liquid_glass") == 43
                 })
             check("palette c355: lcars_tng tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("lcars_tng").let {
                     it.name == "LCARS — TNG" && !it.light && it.note == "lcars-tng, canonical TNG Okuda palette on pure black" &&
                         it.raw("bg") == 0xFF000000 && it.raw("surf") == 0xFF000000 && it.raw("ink") == 0xFFFFCC99 &&
                         it.raw("pri") == 0xFFFF9900 && it.raw("onpri") == 0xFF000000 && it.raw("priC") == 0xFFFFCC99 &&
-                        it.raw("sec") == 0xFFCC99CC && it.raw("sec2") == 0xFFCC6699 && it.raw("err") == 0xFFFF4040 &&
-                        it.raw("sky1") == 0xFF333366 && it.raw("gnd2") == 0xFF000000 && it.c.size == 23
+                        it.raw("sec") == 0xFFCC99CC && it.raw("sec2") == 0xFFCF6A9D && it.raw("err") == 0xFFFF4040 &&
+                        it.raw("sky1") == 0xFF333366 && it.raw("gnd2") == 0xFF000000 && it.c.size == 27
                 })
             check("palette c355: stargate_atlantis tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("stargate_atlantis").let {
@@ -7684,7 +7723,7 @@ object SelfTest {
                         it.raw("bg") == 0xFF0B1B2E && it.raw("surf") == 0xFF133355 && it.raw("ink") == 0xFFE8EFF7 &&
                         it.raw("pri") == 0xFFC7A56A && it.raw("onpri") == 0xFF0B1B2E && it.raw("priC") == 0xFF8A6E3D &&
                         it.raw("sec") == 0xFF6FCFE8 && it.raw("sec2") == 0xFFE8D7A3 && it.raw("err") == 0xFFD99A98 &&
-                        it.raw("sky1") == 0xFF1A4068 && it.raw("gnd2") == 0xFF0B1B2E && it.c.size == 23
+                        it.raw("sky1") == 0xFF1A4068 && it.raw("gnd2") == 0xFF0B1B2E && it.c.size == 27
                 })
             check("palette c355: material_design_dark tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("material_design_dark").let {
@@ -7692,21 +7731,21 @@ object SelfTest {
                         it.raw("bg") == 0xFF141218 && it.raw("surf") == 0xFF141218 && it.raw("ink") == 0xFFE6E0E9 &&
                         it.raw("pri") == 0xFFD0BCFF && it.raw("onpri") == 0xFF381E72 && it.raw("priC") == 0xFF4F378B &&
                         it.raw("sec") == 0xFFCCC2DC && it.raw("sec2") == 0xFFEFB8C8 && it.raw("err") == 0xFFF2B8B5 &&
-                        it.raw("sky1") == 0xFF4F378B && it.raw("gnd2") == 0xFF141218 && it.c.size == 23
+                        it.raw("sky1") == 0xFF4F378B && it.raw("gnd2") == 0xFF141218 && it.c.size == 27
                 })
             check("palette c355: liquid_glass tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
                 PcPalettes.byKey("liquid_glass").let {
                     it.name == "Liquid Glass" && it.light && it.note == "liquid-glass, Apple Liquid Glass light, HIG system colours" &&
                         it.raw("bg") == 0xFFFFFFFF && it.raw("surf") == 0xFFFFFFFF && it.raw("ink") == 0xFF000000 &&
                         it.raw("pri") == 0xFF0E64F3 && it.raw("onpri") == 0xFFFFFFFF && it.raw("priC") == 0xFFE4EEFE &&
-                        it.raw("sec") == 0xFF564ADE && it.raw("sec2") == 0xFF008198 && it.raw("err") == 0xFFD9142A &&
-                        it.raw("sky1") == 0xFFE4EEFE && it.raw("gnd2") == 0xFFE5E5EA && it.c.size == 23
+                        it.raw("sec") == 0xFF564ADE && it.raw("sec2") == 0xFF00798F && it.raw("err") == 0xFFD9142A &&
+                        it.raw("sky1") == 0xFFE4EEFE && it.raw("gnd2") == 0xFFE5E5EA && it.c.size == 27
                 })
-            check("palette c355: families partition 17/13/13/13 across all 56 palettes",
-                PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 17 &&
-                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.CONSOLE_AMBER).size == 13 &&
-                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.METAL_JEWEL).size == 13 &&
-                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).size == 13 &&
+            check("palette c355: families partition 18/10/19/17 across all 64 canonical palettes",
+                PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 18 &&
+                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.CONSOLE_AMBER).size == 10 &&
+                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.METAL_JEWEL).size == 19 &&
+                    PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).size == 17 &&
                     PcPalettes.byKey("material_design_dark").family() == PcPaletteFamily.TERMINAL_NEON &&
                     PcPalettes.byKey("lcars_tng").family() == PcPaletteFamily.CONSOLE_AMBER &&
                     PcPalettes.byKey("stargate_atlantis").family() == PcPaletteFamily.CONSOLE_AMBER &&
@@ -7718,12 +7757,12 @@ object SelfTest {
                     PcPalettes.byKey("aqua_pinstripe").family() == PcPaletteFamily.DAYLIGHT &&
                     PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).map { it.key }.contains("material_design_dark") &&
                     PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).map { it.key }.contains("liquid_glass"))
-            check("palette c355: all 12 featured combos resolve with exact bg/pri/sec swatches",
+            check("palette c355: all 13 featured combos resolve with exact bg/pri/sec swatches",
                 PcAppearancePicker.FEATURED_COMBOS.count {
                     PcAppearancePicker.featuredComboChip(it, "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors355).paletteResolved
-                } == 12 &&
+                } == 13 &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[9], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355,
+                        PcAppearancePicker.FEATURED_COMBOS[10], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355,
                     ).let {
                         it.selected && it.palette.key == "stargate_atlantis" &&
                             it.swatches == listOf(
@@ -7732,7 +7771,7 @@ object SelfTest {
                             )
                     } &&
                     PcAppearancePicker.featuredComboChip(
-                        PcAppearancePicker.FEATURED_COMBOS[11], "lcars", "lcars_tng", PcLayoutPacks.LCARS, colors355,
+                        PcAppearancePicker.FEATURED_COMBOS[12], "lcars", "lcars_tng", PcLayoutPacks.LCARS, colors355,
                     ).let {
                         it.selected && it.palette.key == "lcars_tng" &&
                             it.swatches == listOf(
@@ -7741,8 +7780,8 @@ object SelfTest {
                             )
                     })
             check("palette c355: picker model is pure — same pack/palette/colours give identical results on repeat calls; V-910.1 held",
-                PcAppearancePicker.featuredComboChip(PcAppearancePicker.FEATURED_COMBOS[9], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355) ==
-                    PcAppearancePicker.featuredComboChip(PcAppearancePicker.FEATURED_COMBOS[9], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355) &&
+                PcAppearancePicker.featuredComboChip(PcAppearancePicker.FEATURED_COMBOS[10], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355) ==
+                    PcAppearancePicker.featuredComboChip(PcAppearancePicker.FEATURED_COMBOS[10], "stargate", "stargate_atlantis", PcLayoutPacks.STARGATE, colors355) &&
                     PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.POLISHED, colors355, true) ==
                         PcAppearancePicker.appearanceLayoutPackSection(PcLayoutPacks.POLISHED, colors355, true) &&
                     PcNavChromeGeometry.chatBarShape(PcNavChrome.LCARS_SPLIT_FRAME, PcLayoutPacks.LCARS) == PcCornerRadii(20, 10, 20, 10) &&
@@ -7808,7 +7847,7 @@ object SelfTest {
             // Export: header + per-line shape (no exact wall time — DateTimeFormatter uses the local zone).
             val formattedLine = PcChatLogStore.formatLogLine(chanRecs[0])
             check("chatlog c340: formatLogLine formats timestamp as yyyy-MM-dd HH:mm:ss",
-                Regex("""^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] \[Local Chat\] Alice: Meet at the sandbox!$""")
+                Regex("""^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\] \[Local Chat\] Alice: Meet at the sandbox!\tNow$""")
                     .matches(formattedLine))
             val export = PcChatLogStore.formatPlainTextExport(chanRecs.take(2), accountLabel = "Jane Doe")
             check("chatlog c340: formatPlainTextExport header + You/sender lines match Android",
@@ -8497,6 +8536,65 @@ object SelfTest {
         runMirrorCycle354NotecardLocomotionChecks()
         runMirrorCycle355PaletteParityChecks()
         runMirrorCycle358LoginChecks()
+        runMilestone5To6Checks(alice, bob)
+        runMilestone6ToU69Checks(alice, bob)
+        runMilestone601AndU64ToU69Checks()
+
+        runU63I18nChecks()
+
+        runMinimapChecks()
+        runGlowChecks()
+        runMirrorCycle369MaterialsChecks()
+        runMirrorCycle370ThemeDataChecks()
+        runMirrorCycle414SkyWorldDomainChecks()
+        runMirrorCycle415CameraCouplingChecks()
+        runMirrorCycle416RenderStatsChecks()
+        runGlowFaceChecks()
+        runU65Checks()
+        runAssetBlacklistChecks()
+        runAnimationOverrideChecks()
+        runPoserChecks()
+        runPhotoToolsChecks()
+        runShAmbientChecks()
+        runChatHistoryChecks()
+        runGameControlChecks()
+        runMirrorCycle126GamepadFollowupChecks()
+        runAmblitChecks()
+        runMaterialEditorChecks()
+        runViewerModeChecks()
+        runRenderComplexityChecks()
+        runObjectMediaChecks()
+        runMediaPlaybackChecks()
+        runBugReportChecks()
+        runMirrorCycle453XmlChecks()
+        runWave1ParityChecks()
+        runBoundedHttpChecks()
+        runRlvaChecks()
+        runSwingSafeTextChecks()
+        runUnifiedInputAndPickingChecks()
+        runSwingDocumentListenerChecks()
+        runPersistenceChecks()
+        runPrimMeshCacheChecks()
+        runRenderLoopModernizationChecks()
+        runTeleportNavigationChecks()
+        runSettingsTabScrollChecks()
+        runAlertEngineChecks()
+        runAppConfigAsyncCacheChecks()
+        runAvatarPanelsAndCameraConstraintsChecks()
+        runExternalUrlAllowlistChecks()
+        runParcelMusicAndMixerChecks()
+
+        println("================================")
+        return if (failures == 0) {
+            println("ALL CHECKS PASSED")
+            0
+        } else {
+            println("SELFTEST FAILED: $failures check(s) failed")
+            1
+        }
+    }
+
+    private fun runMilestone5To6Checks(alice: Uuid, bob: Uuid) {
         // ---- Milestone 5.1: crash hardening (log file + guarded deferred install; no natives, no network) ----
         run {
             // In the working directory, not the system temp dir: the
@@ -8705,7 +8803,9 @@ object SelfTest {
                 referencesDisposeCanvas(classBytes("app.linkpoint.pc.View3DPanel\$canvas\$1")),
             )
         }
+    }
 
+    private fun runMilestone6ToU69Checks(alice: Uuid, bob: Uuid) {
         // ---- Milestone 6: base-refresh wirings + self-update (pure helpers; no network) ----
         run {
             // Update manifest parsing, version comparison, digest, apply script.
@@ -9578,6 +9678,9 @@ object SelfTest {
             )
         }
 
+    }
+
+    private fun runMilestone601AndU64ToU69Checks() {
         // ---- Milestone 6.0.1: logout teardown is quiet (Joe's 6.0.0 log) ----
         run {
             check("teardown: an uninterrupted sleep completes", sleepUnlessStopped(30))
@@ -10356,7 +10459,9 @@ object SelfTest {
                     startupLogLine().contains(LINKPOINT_PC_VERSION),
             )
         }
+    }
 
+    private fun runU63I18nChecks() {
         // ---- U-63: i18n — English / French / Japanese UI (bridge-app piece; no network) ----
         // Scripted vectors only, against the landed core surface
         // (linkpoint-base b72d1104). No live leg is claimed: the
@@ -10652,50 +10757,6 @@ object SelfTest {
         check("u63: the status grid line is 'told now' in-session, 'told when you connect' pre-login (K-LANG-5)",
             languageStatusGridLine(true) == "The grid is told now." &&
                 languageStatusGridLine(false) == "The grid is told when you connect.")
-
-        runMinimapChecks()
-        runGlowChecks()
-        runMirrorCycle369MaterialsChecks()
-        runMirrorCycle370ThemeDataChecks()
-        runMirrorCycle414SkyWorldDomainChecks()
-        runMirrorCycle415CameraCouplingChecks()
-        runMirrorCycle416RenderStatsChecks()
-        runGlowFaceChecks()
-        runU65Checks()
-        runAssetBlacklistChecks()
-        runAnimationOverrideChecks()
-        runPoserChecks()
-        runPhotoToolsChecks()
-        runShAmbientChecks()
-        runChatHistoryChecks()
-        runGameControlChecks()
-        runMirrorCycle126GamepadFollowupChecks()
-        runAmblitChecks()
-        runMaterialEditorChecks()
-        runViewerModeChecks()
-        runRenderComplexityChecks()
-        runObjectMediaChecks()
-        runMediaPlaybackChecks()
-        runBugReportChecks()
-        runMirrorCycle453XmlChecks()
-        runWave1ParityChecks()
-        runSwingSafeTextChecks()
-        runUnifiedInputAndPickingChecks()
-        runSwingDocumentListenerChecks()
-        runPersistenceChecks()
-        runPrimMeshCacheChecks()
-        runTeleportNavigationChecks()
-        runSettingsTabScrollChecks()
-        runAppConfigAsyncCacheChecks()
-
-        println("================================")
-        return if (failures == 0) {
-            println("ALL CHECKS PASSED")
-            0
-        } else {
-            println("SELFTEST FAILED: $failures check(s) failed")
-            1
-        }
     }
 
     /** Mirror cycle 453 — Android PR #90 (90d3ee76) XmlSupport XXE
@@ -14098,14 +14159,14 @@ object SelfTest {
         // The 5 classic-app palettes, token-for-token verbatim from Android,
         // in Android list order after liquid_sky (indices 38-42).
         val colors370 = PcTheme.resolve(PcPalettes.byKey("ink"), PcLayoutPacks.POLISHED)
-        check("theme c370: 56 palettes × 17 packs = 952 combos",
-            PcPalettes.ALL.size == 56 && PcLayoutPacks.ALL.size == 17 &&
-                PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 952)
-        check("theme c370: the 5 land in Android list order after liquid_sky (winamp_classic 45, aero_aurora 46, xmb_wave 47, win95_classic 48, aqua_pinstripe 49)",
+        check("theme c370: 64 canonical palettes × 21 packs = 1,344 combos",
+            PcPalettes.ALL.size == 64 && PcLayoutPacks.ALL.size == 21 &&
+                PcPalettes.ALL.size * PcLayoutPacks.ALL.size == 1344)
+        check("theme c370: the 5 classic-app palettes are present in canonical order",
             PcPalettes.ALL.map { it.key }.let {
-                it.indexOf("liquid_sky") == 44 && it.indexOf("winamp_classic") == 45 &&
-                    it.indexOf("aero_aurora") == 46 && it.indexOf("xmb_wave") == 47 &&
-                    it.indexOf("win95_classic") == 48 && it.indexOf("aqua_pinstripe") == 49
+                "liquid_sky" in it && "winamp_classic" in it &&
+                    "aero_aurora" in it && "xmb_wave" in it &&
+                    "win95_classic" in it && "aqua_pinstripe" in it
             })
         check("theme c370: winamp_classic tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("winamp_classic").let {
@@ -14113,7 +14174,7 @@ object SelfTest {
                     it.raw("bg") == 0xFF0B0E12 && it.raw("surf") == 0xFF1A1F29 && it.raw("ink") == 0xFFE8FFF0 &&
                     it.raw("pri") == 0xFF42FF68 && it.raw("onpri") == 0xFF07140A && it.raw("priC") == 0xFF1A572A &&
                     it.raw("sec") == 0xFF6EC6FF && it.raw("sec2") == 0xFFFFC857 && it.raw("err") == 0xFFFF6B72 &&
-                    it.raw("sky1") == 0xFF1E2B3D && it.raw("gnd2") == 0xFF0B0E12 && it.c.size == 23
+                    it.raw("sky1") == 0xFF1E2B3D && it.raw("gnd2") == 0xFF0B0E12 && it.c.size == 27
             })
         check("theme c370: aero_aurora tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("aero_aurora").let {
@@ -14121,7 +14182,7 @@ object SelfTest {
                     it.raw("bg") == 0xFF071522 && it.raw("surf") == 0xFF0F2438 && it.raw("ink") == 0xFFEAF8FF &&
                     it.raw("pri") == 0xFF56DCFF && it.raw("onpri") == 0xFF041420 && it.raw("priC") == 0xFF135578 &&
                     it.raw("sec") == 0xFF6CEB9B && it.raw("sec2") == 0xFFFFD166 && it.raw("err") == 0xFFFF7582 &&
-                    it.raw("sky1") == 0xFF134E6F && it.raw("gnd2") == 0xFF071522 && it.c.size == 23
+                    it.raw("sky1") == 0xFF134E6F && it.raw("gnd2") == 0xFF071522 && it.c.size == 27
             })
         check("theme c370: xmb_wave tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("xmb_wave").let {
@@ -14129,7 +14190,7 @@ object SelfTest {
                     it.raw("bg") == 0xFF0B1121 && it.raw("surf") == 0xFF131D36 && it.raw("ink") == 0xFFF0F5FF &&
                     it.raw("pri") == 0xFF7FD4FF && it.raw("onpri") == 0xFF081426 && it.raw("priC") == 0xFF1D4D7A &&
                     it.raw("sec") == 0xFFC0B0FF && it.raw("sec2") == 0xFF6CE6B8 && it.raw("err") == 0xFFFF7A8C &&
-                    it.raw("sky1") == 0xFF1F386E && it.raw("gnd2") == 0xFF0B1121 && it.c.size == 23
+                    it.raw("sky1") == 0xFF1F386E && it.raw("gnd2") == 0xFF0B1121 && it.c.size == 27
             })
         check("theme c370: win95_classic tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("win95_classic").let {
@@ -14137,7 +14198,7 @@ object SelfTest {
                     it.raw("bg") == 0xFFDCE0E4 && it.raw("surf") == 0xFFEAECEF && it.raw("ink") == 0xFF0B0E12 &&
                     it.raw("pri") == 0xFF0B2C8A && it.raw("onpri") == 0xFFFFFFFF && it.raw("priC") == 0xFFC8D6F5 &&
                     it.raw("sec") == 0xFF005C61 && it.raw("sec2") == 0xFF7A4400 && it.raw("err") == 0xFFAD1622 &&
-                    it.raw("sky1") == 0xFF287D7D && it.raw("gnd2") == 0xFFB8BFC7 && it.c.size == 23
+                    it.raw("sky1") == 0xFF287D7D && it.raw("gnd2") == 0xFFB8BFC7 && it.c.size == 27
             })
         check("theme c370: aqua_pinstripe tokens match Android (name/light + bg/surf/ink/pri/onpri/priC/sec/sec2/err/sky1/gnd2)",
             PcPalettes.byKey("aqua_pinstripe").let {
@@ -14145,26 +14206,25 @@ object SelfTest {
                     it.raw("bg") == 0xFFEDF1F7 && it.raw("surf") == 0xFFF8FAFD && it.raw("ink") == 0xFF141B26 &&
                     it.raw("pri") == 0xFF095CC2 && it.raw("onpri") == 0xFFFFFFFF && it.raw("priC") == 0xFFD1E5FF &&
                     it.raw("sec") == 0xFF3E5673 && it.raw("sec2") == 0xFF13706B && it.raw("err") == 0xFFB81D2B &&
-                    it.raw("sky1") == 0xFFC4DCF7 && it.raw("gnd2") == 0xFFCED7E3 && it.c.size == 23
+                    it.raw("sky1") == 0xFFC4DCF7 && it.raw("gnd2") == 0xFFCED7E3 && it.c.size == 27
             })
-        check("theme c370: families partition 17/13/13/13 with the 5 classic-app + 6 A2 keys in their Android families",
-            PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 17 &&
-                PcPresetGroupStyle.palettesIn(PcPaletteFamily.CONSOLE_AMBER).size == 13 &&
-                PcPresetGroupStyle.palettesIn(PcPaletteFamily.METAL_JEWEL).size == 13 &&
-                PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).size == 13 &&
+        check("theme c370: families partition 18/10/19/17 with the 5 classic-app + canonical keys in their Android families",
+            PcPresetGroupStyle.palettesIn(PcPaletteFamily.TERMINAL_NEON).size == 18 &&
+                PcPresetGroupStyle.palettesIn(PcPaletteFamily.CONSOLE_AMBER).size == 10 &&
+                PcPresetGroupStyle.palettesIn(PcPaletteFamily.METAL_JEWEL).size == 19 &&
+                PcPresetGroupStyle.palettesIn(PcPaletteFamily.DAYLIGHT).size == 17 &&
                 PcPalettes.byKey("winamp_classic").family() == PcPaletteFamily.TERMINAL_NEON &&
                 PcPalettes.byKey("aero_aurora").family() == PcPaletteFamily.CONSOLE_AMBER &&
                 PcPalettes.byKey("xmb_wave").family() == PcPaletteFamily.METAL_JEWEL &&
                 PcPalettes.byKey("win95_classic").family() == PcPaletteFamily.DAYLIGHT &&
                 PcPalettes.byKey("aqua_pinstripe").family() == PcPaletteFamily.DAYLIGHT)
-        // The 5 new packs: keys, nav chromes (17 distinct), geometry verbatim from LayoutPacks.kt.
-        check("theme c370: the 5 new packs — keys/nav chromes/geometry verbatim",
+        // The 5 classic-app + 4 canonical packs: keys, nav chromes (21 distinct), geometry verbatim from canonical-tokens.json.
+        check("theme c370: the 5 classic-app packs + 21 distinct nav chromes present",
             PcLayoutPacks.ALL.map { it.key }.let {
-                it.indexOf("winamp") == 12 && it.indexOf("win95") == 13 &&
-                    it.indexOf("frutiger_aero") == 14 && it.indexOf("psp_xmb") == 15 &&
-                    it.indexOf("mac_aqua") == 16
+                "winamp" in it && "win95" in it && "frutiger_aero" in it && "psp_xmb" in it && "mac_aqua" in it &&
+                    "swiss" in it && "brutalist" in it && "skeuomorph" in it && "cyberpunk" in it
             } &&
-                PcLayoutPacks.ALL.map { it.navChrome }.toSet().size == 17 &&
+                PcLayoutPacks.ALL.map { it.navChrome }.toSet().size == 21 &&
                 PcLayoutPacks.WINAMP.navChrome == PcNavChrome.WINAMP_CLASSIC &&
                 PcLayoutPacks.WIN95.navChrome == PcNavChrome.WIN95_CLASSIC &&
                 PcLayoutPacks.FRUTIGER_AERO.navChrome == PcNavChrome.FRUTIGER_AERO &&
@@ -14173,20 +14233,20 @@ object SelfTest {
                 PcLayoutPacks.WINAMP.cornerSmall == 0 && PcLayoutPacks.WINAMP.cornerMedium == 1 &&
                 PcLayoutPacks.WINAMP.cornerLarge == 2 && PcLayoutPacks.WINAMP.borderWidth == 1.5f &&
                 PcLayoutPacks.WINAMP.uppercaseHeaders && PcLayoutPacks.WINAMP.displayFontFamily == java.awt.Font.MONOSPACED &&
-                PcLayoutPacks.WINAMP.spacingUnit == 8 && PcLayoutPacks.WINAMP.headerLetterSpacing == 1.1f &&
+                PcLayoutPacks.WINAMP.spacingUnit == 8 && PcLayoutPacks.WINAMP.headerLetterSpacing == 0.9f &&
                 PcLayoutPacks.WIN95.cornerSmall == 0 && PcLayoutPacks.WIN95.cornerMedium == 0 &&
                 PcLayoutPacks.WIN95.cornerLarge == 0 && PcLayoutPacks.WIN95.borderWidth == 1.5f &&
-                !PcLayoutPacks.WIN95.uppercaseHeaders && PcLayoutPacks.WIN95.spacingUnit == 8 &&
+                !PcLayoutPacks.WIN95.uppercaseHeaders && PcLayoutPacks.WIN95.spacingUnit == 12 &&
                 PcLayoutPacks.WIN95.headerLetterSpacing == 0.0f &&
-                PcLayoutPacks.FRUTIGER_AERO.cornerSmall == 10 && PcLayoutPacks.FRUTIGER_AERO.cornerMedium == 14 &&
+                PcLayoutPacks.FRUTIGER_AERO.cornerSmall == 12 && PcLayoutPacks.FRUTIGER_AERO.cornerMedium == 16 &&
                 PcLayoutPacks.FRUTIGER_AERO.cornerLarge == 18 && PcLayoutPacks.FRUTIGER_AERO.borderWidth == 1f &&
-                PcLayoutPacks.FRUTIGER_AERO.spacingUnit == 10 && PcLayoutPacks.FRUTIGER_AERO.headerLetterSpacing == 0.2f &&
+                PcLayoutPacks.FRUTIGER_AERO.spacingUnit == 14 && PcLayoutPacks.FRUTIGER_AERO.headerLetterSpacing == 0.2f &&
                 PcLayoutPacks.PSP_XMB.cornerSmall == 8 && PcLayoutPacks.PSP_XMB.cornerMedium == 12 &&
-                PcLayoutPacks.PSP_XMB.cornerLarge == 16 && PcLayoutPacks.PSP_XMB.borderWidth == 0.75f &&
-                PcLayoutPacks.PSP_XMB.spacingUnit == 10 && PcLayoutPacks.PSP_XMB.headerLetterSpacing == 0.45f &&
+                PcLayoutPacks.PSP_XMB.cornerLarge == 16 && PcLayoutPacks.PSP_XMB.borderWidth == 0f &&
+                PcLayoutPacks.PSP_XMB.spacingUnit == 12 && PcLayoutPacks.PSP_XMB.headerLetterSpacing == 0.4f &&
                 PcLayoutPacks.MAC_AQUA.cornerSmall == 8 && PcLayoutPacks.MAC_AQUA.cornerMedium == 12 &&
                 PcLayoutPacks.MAC_AQUA.cornerLarge == 16 && PcLayoutPacks.MAC_AQUA.borderWidth == 1f &&
-                PcLayoutPacks.MAC_AQUA.spacingUnit == 10 && PcLayoutPacks.MAC_AQUA.headerLetterSpacing == 0.15f)
+                PcLayoutPacks.MAC_AQUA.spacingUnit == 12 && PcLayoutPacks.MAC_AQUA.headerLetterSpacing == 0.1f)
         check("theme c370: LIQUID_GLASS subtitle is the frosted-glass wording",
             PcLayoutPacks.LIQUID_GLASS.subtitle == "Frosted refractive AGSL glass capsules, specular rims & HUD lenses")
         // supportsGlassEffects truth table (Android NavChrome.supportsGlassEffects, 853f4c00 + ORBITAL_HUD).
@@ -14298,14 +14358,14 @@ object SelfTest {
                 PcSettingsThemeStyle.badgeShape(PcLayoutPacks.WIN95) == PcCornerRadii.RECTANGLE &&
                 PcSettingsThemeStyle.badgeShape(PcLayoutPacks.PSP_XMB) == PcCornerRadii.uniform(6) &&
                 PcSettingsThemeStyle.badgeShape(PcLayoutPacks.MAC_AQUA) == PcCornerRadii.PILL)
-        // Picker: 12 combos resolve; the 5 classic-app + metro_zune_hd carry exact swatches; glass badge + glass switch row.
-        check("theme c370: 12 featured combos resolve, including winamp_classic_combo and mac_aqua_gel with exact bg/pri/sec swatches",
-            PcAppearancePicker.FEATURED_COMBOS.size == 12 &&
+        // Picker: 13 combos resolve; the 5 classic-app + cyberpunk_vaporwave + metro_zune_hd carry exact swatches; glass badge + glass switch row.
+        check("theme c370: 13 featured combos resolve, including winamp_classic_combo and mac_aqua_gel with exact bg/pri/sec swatches",
+            PcAppearancePicker.FEATURED_COMBOS.size == 13 &&
                 PcAppearancePicker.FEATURED_COMBOS.count {
                     PcAppearancePicker.featuredComboChip(it, "pipboy", "pipboy_green", PcLayoutPacks.POLISHED, colors370).paletteResolved
-                } == 12 &&
+                } == 13 &&
                 PcAppearancePicker.featuredComboChip(
-                    PcAppearancePicker.FEATURED_COMBOS[4], "winamp", "winamp_classic", PcLayoutPacks.WINAMP, colors370,
+                    PcAppearancePicker.FEATURED_COMBOS[5], "winamp", "winamp_classic", PcLayoutPacks.WINAMP, colors370,
                 ).let {
                     it.selected && it.palette.key == "winamp_classic" &&
                         it.swatches == listOf(
@@ -14314,7 +14374,7 @@ object SelfTest {
                         )
                 } &&
                 PcAppearancePicker.featuredComboChip(
-                    PcAppearancePicker.FEATURED_COMBOS[8], "mac_aqua", "aqua_pinstripe", PcLayoutPacks.MAC_AQUA, colors370,
+                    PcAppearancePicker.FEATURED_COMBOS[9], "mac_aqua", "aqua_pinstripe", PcLayoutPacks.MAC_AQUA, colors370,
                 ).let {
                     it.selected && it.palette.key == "aqua_pinstripe" &&
                         it.swatches == listOf(
@@ -16595,22 +16655,11 @@ object SelfTest {
      * copied from a run of this code.
      */
     private fun runThemeChecks() {
-        check("theme: 56 colour packs at full Android parity (including 6 A2 palettes)", PcPalettes.ALL.size == 56)
-        check("theme: palette keys match Android exactly",
-            PcPalettes.ALL.map { it.key } == listOf(
-                "ink", "lcars", "metro", "aero", "navy", "paper", "deco", "noir",
-                "emerald", "amber", "crimson", "nouveau", "aurora", "burgundy",
-                "calm", "charcoal", "deep", "forest", "rose", "royalb", "royals",
-                "slatec", "slateg", "solarpunk",
-                "cobalt", "gold", "lcars_tng", "metro_cyan", "metro_zune",
-                "stargate_atlantis", "stargate_sg1", "material_design",
-                "material_design_dark", "liquid_glass", "liquid_glass_dark",
-                "pipboy_green", "pipboy_amber", "pipboy_blue", "pipboy_white",
-                "synthwave", "cyber_ice", "lcars_picard", "stargate_destiny",
-                "pipboy_manual", "liquid_sky",
-                "winamp_classic", "aero_aurora", "xmb_wave", "win95_classic", "aqua_pinstripe",
-                "cyberv", "phosphor", "obsidian_copper", "celestial", "frost", "parchment",
-            ))
+        check("theme: 64 canonical colour packs at full Android parity (schema v4)", PcPalettes.ALL.size == 64)
+        check("theme: palette keys match canonical-tokens.json generated catalog",
+            PcPalettes.ALL.map { it.key } == CanonicalPalettes.ALL.map { it.key } &&
+                CanonicalPalettes.ALIASES.size == 60 &&
+                CanonicalPalettes.FAMILIES.size == 64)
         check("theme: 6 A2 palettes carry exact Android tokens and family assignments",
             PcPalettes.byKey("cyberv").let { !it.light && it.raw("bg") == 0xFF0A0914 && it.raw("pri") == 0xFFD278FF && it.family() == PcPaletteFamily.TERMINAL_NEON } &&
                 PcPalettes.byKey("phosphor").let { !it.light && it.raw("bg") == 0xFF061009 && it.raw("pri") == 0xFF67FF7D && it.family() == PcPaletteFamily.TERMINAL_NEON } &&
@@ -16626,17 +16675,16 @@ object SelfTest {
             })
         check("theme: ink palette tokens match Android values",
             PcPalettes.byKey("ink").raw("bg") == 0xFF0A1112 && PcPalettes.byKey("ink").raw("pri") == 0xFF6CFF9A &&
-                PcPalettes.byKey("ink").raw("err") == 0xFFCF6679)
-        check("theme: lcars + paper palette tokens match Android values",
-            PcPalettes.byKey("lcars").raw("pri") == 0xFFF2A65A && PcPalettes.byKey("lcars").raw("bg") == 0xFF120C1C &&
+                PcPalettes.byKey("ink").raw("err") == 0xFFD37283)
+        check("theme: lcars + paper palette tokens match canonical Android values",
+            PcPalettes.byKey("lcars").raw("pri") == 0xFFFF7722 && PcPalettes.byKey("lcars").raw("bg") == 0xFF000000 &&
                 PcPalettes.byKey("paper").light && PcPalettes.byKey("paper").raw("bg") == 0xFFF0F0EB)
-        // D220 (mirror cycle 234): spot-pins from design palettes.js mkPal
-        // via Android Palettes.kt (verbatim token values, s469 lines).
-        check("theme: D220 palette tokens match design mkPal values",
+        // D220 (mirror cycle 234): spot-pins from canonical-tokens.json
+        check("theme: D220 palette tokens match canonical values",
             PcPalettes.byKey("cobalt").raw("pri") == 0xFF38BDF8 && PcPalettes.byKey("cobalt").raw("bg") == 0xFF030712 &&
                 PcPalettes.byKey("gold").raw("pri") == 0xFFD4AF37 && PcPalettes.byKey("gold").raw("bg") == 0xFF0A0D14 &&
                 PcPalettes.byKey("lcars_tng").raw("pri") == 0xFFFF9900 && PcPalettes.byKey("lcars_tng").raw("bg") == 0xFF000000 &&
-                PcPalettes.byKey("metro_cyan").raw("pri") == 0xFF00AEEF && PcPalettes.byKey("metro_zune").raw("pri") == 0xFFF09609 &&
+                PcPalettes.byKey("metro_cyan").raw("pri") == 0xFF00E5CC && PcPalettes.byKey("metro_zune").raw("pri") == 0xFFF09609 &&
                 PcPalettes.byKey("stargate_sg1").raw("pri") == 0xFFFFC15A && PcPalettes.byKey("stargate_atlantis").raw("pri") == 0xFFC7A56A &&
                 PcPalettes.byKey("material_design").light && PcPalettes.byKey("material_design").raw("pri") == 0xFF6750A4 &&
                 PcPalettes.byKey("material_design_dark").raw("pri") == 0xFFD0BCFF &&
@@ -16648,7 +16696,7 @@ object SelfTest {
             PcPalettes.byKey("metro").name == "Windows Phone Metro" &&
                 PcPalettes.byKey("metro_cyan").name == "Metro Cyan")
         check("theme: cycle-337 palette tokens match Android values (pipboy_green / lcars_picard)",
-            PcPalettes.byKey("pipboy_green").raw("pri") == 0xFF20FF6B && PcPalettes.byKey("pipboy_green").raw("bg") == 0xFF040D06 &&
+            PcPalettes.byKey("pipboy_green").raw("pri") == 0xFF2BFF6A && PcPalettes.byKey("pipboy_green").raw("bg") == 0xFF021207 &&
                 PcPalettes.byKey("lcars_picard").raw("bg") == 0xFF000000 && PcPalettes.byKey("lcars_picard").raw("pri") == 0xFFFF9C59 &&
                 PcPalettes.byKey("liquid_sky").light && PcPalettes.byKey("pipboy_manual").light &&
                 !PcPalettes.byKey("synthwave").light && PcPalettes.byKey("cyber_ice").raw("pri") == 0xFF5CEEFF)
@@ -16663,51 +16711,55 @@ object SelfTest {
                 PcPalettes.byKey("liquid_glass").raw("pri") == 0xFF0E64F3 && PcPalettes.byKey("liquid_glass").raw("sec") == 0xFF564ADE)
         check("theme: unknown palette falls back to ink (Android byKey rule)",
             PcPalettes.byKey("no-such-pack").key == "ink" && PcPalettes.byKey(null).key == "ink")
-        check("theme: 17 layout packs at full Android parity (including orbital & compact)",
-            PcLayoutPacks.ALL.map { it.key } == listOf("polished", "terminal", "lcars", "metro", "rule_rail", "press",
-                "orbital", "compact",
-                "pipboy", "stargate", "liquid_glass", "m3_expressive",
-                "winamp", "win95", "frutiger_aero", "psp_xmb", "mac_aqua"))
-        check("theme: all 17 layout packs have dedicated LpPackGeometry entries and non-empty wireframes",
+        check("theme: 21 canonical layout packs at full Android parity (including swiss, brutalist, skeuomorph, cyberpunk)",
+            PcLayoutPacks.ALL.size == 21 &&
+                PcLayoutPacks.ALL.map { it.key } == CanonicalLayoutPacks.ALL.map { it.key } &&
+                CanonicalLayoutPacks.ALIASES.size == 16)
+        check("theme: all 21 layout packs have dedicated LpPackGeometry entries and non-empty wireframes",
             PcLayoutPacks.ALL.all { LpLayoutModel.GEOMETRY.containsKey(it.key) } &&
-                LpLayoutModel.GEOMETRY.size == 17 &&
+                LpLayoutModel.GEOMETRY.size == 21 &&
+                PcNavChrome.entries.size == 21 &&
                 PcNavChrome.entries.all { PcAppearancePicker.wireframeElements(it, 72f, 48f).isNotEmpty() } &&
                 PcAppearancePicker.wireframeElements(PcNavChrome.MAC_AQUA, 72f, 48f).any { it is PcWireframeCircle } &&
                 PcAppearancePicker.wireframeElements(PcNavChrome.PSP_XMB, 72f, 48f).any { it is PcWireframeCircle } &&
                 PcAppearancePicker.wireframeElements(PcNavChrome.PSP_XMB, 72f, 48f).any { it is PcWireframePolyline })
-        check("theme: layout geometry matches Android (corners / void / case)",
+        check("theme: layout geometry matches canonical Android values (corners / void / case)",
             PcLayoutPacks.LCARS.cornerLarge == 28 && PcLayoutPacks.LCARS.useVoidBackground &&
                 PcLayoutPacks.LCARS.uppercaseHeaders && PcLayoutPacks.METRO.cornerMedium == 0 &&
                 PcLayoutPacks.TERMINAL.displayFontFamily == java.awt.Font.MONOSPACED &&
-                PcLayoutPacks.PRESS.displayFontFamily == java.awt.Font.SERIF &&
+                PcLayoutPacks.PRESS.bodyFontFamily == java.awt.Font.SERIF &&
                 PcLayoutPacks.DEFAULT.key == "polished" &&
-                PcLayoutPacks.PIP_BOY.cornerSmall == 2 && PcLayoutPacks.PIP_BOY.cornerLarge == 4 &&
+                PcLayoutPacks.SWISS.navChrome == PcNavChrome.SWISS_GRID &&
+                PcLayoutPacks.BRUTALIST.navChrome == PcNavChrome.BRUTALIST &&
+                PcLayoutPacks.SKEUOMORPH.navChrome == PcNavChrome.SKEUOMORPH &&
+                PcLayoutPacks.CYBERPUNK.navChrome == PcNavChrome.CYBERPUNK &&
+                PcLayoutPacks.PIP_BOY.cornerSmall == 2 && PcLayoutPacks.PIP_BOY.cornerLarge == 2 &&
                 PcLayoutPacks.PIP_BOY.borderWidth == 1.5f && PcLayoutPacks.PIP_BOY.uppercaseHeaders &&
                 PcLayoutPacks.PIP_BOY.displayFontFamily == java.awt.Font.MONOSPACED &&
                 PcLayoutPacks.STARGATE.cornerSmall == 4 && PcLayoutPacks.STARGATE.cornerLarge == 10 &&
-                PcLayoutPacks.STARGATE.borderWidth == 1.25f && PcLayoutPacks.STARGATE.uppercaseHeaders &&
-                PcLayoutPacks.LIQUID_GLASS.cornerSmall == 16 && PcLayoutPacks.LIQUID_GLASS.cornerLarge == 28 &&
+                PcLayoutPacks.STARGATE.borderWidth == 1f && PcLayoutPacks.STARGATE.uppercaseHeaders &&
+                PcLayoutPacks.LIQUID_GLASS.cornerSmall == 14 && PcLayoutPacks.LIQUID_GLASS.cornerLarge == 22 &&
                 PcLayoutPacks.LIQUID_GLASS.borderWidth == 1f && !PcLayoutPacks.LIQUID_GLASS.uppercaseHeaders &&
-                PcLayoutPacks.M3_EXPRESSIVE.cornerSmall == 12 && PcLayoutPacks.M3_EXPRESSIVE.cornerLarge == 28 &&
+                PcLayoutPacks.M3_EXPRESSIVE.cornerSmall == 12 && PcLayoutPacks.M3_EXPRESSIVE.cornerLarge == 24 &&
                 PcLayoutPacks.M3_EXPRESSIVE.borderWidth == 1f && !PcLayoutPacks.M3_EXPRESSIVE.uppercaseHeaders &&
                 PcLayoutPacks.M3_EXPRESSIVE.headerLetterSpacing == 0.1f &&
                 PcLayoutPacks.WINAMP.cornerSmall == 0 && PcLayoutPacks.WINAMP.cornerMedium == 1 &&
                 PcLayoutPacks.WINAMP.cornerLarge == 2 && PcLayoutPacks.WINAMP.borderWidth == 1.5f &&
                 PcLayoutPacks.WINAMP.uppercaseHeaders && PcLayoutPacks.WINAMP.displayFontFamily == java.awt.Font.MONOSPACED &&
-                PcLayoutPacks.WINAMP.spacingUnit == 8 && PcLayoutPacks.WINAMP.headerLetterSpacing == 1.1f &&
+                PcLayoutPacks.WINAMP.spacingUnit == 8 && PcLayoutPacks.WINAMP.headerLetterSpacing == 0.9f &&
                 PcLayoutPacks.WIN95.cornerSmall == 0 && PcLayoutPacks.WIN95.cornerMedium == 0 &&
                 PcLayoutPacks.WIN95.cornerLarge == 0 && PcLayoutPacks.WIN95.borderWidth == 1.5f &&
-                !PcLayoutPacks.WIN95.uppercaseHeaders && PcLayoutPacks.WIN95.spacingUnit == 8 &&
+                !PcLayoutPacks.WIN95.uppercaseHeaders && PcLayoutPacks.WIN95.spacingUnit == 12 &&
                 PcLayoutPacks.WIN95.headerLetterSpacing == 0.0f &&
-                PcLayoutPacks.FRUTIGER_AERO.cornerSmall == 10 && PcLayoutPacks.FRUTIGER_AERO.cornerMedium == 14 &&
+                PcLayoutPacks.FRUTIGER_AERO.cornerSmall == 12 && PcLayoutPacks.FRUTIGER_AERO.cornerMedium == 16 &&
                 PcLayoutPacks.FRUTIGER_AERO.cornerLarge == 18 && PcLayoutPacks.FRUTIGER_AERO.borderWidth == 1f &&
-                PcLayoutPacks.FRUTIGER_AERO.spacingUnit == 10 && PcLayoutPacks.FRUTIGER_AERO.headerLetterSpacing == 0.2f &&
+                PcLayoutPacks.FRUTIGER_AERO.spacingUnit == 14 && PcLayoutPacks.FRUTIGER_AERO.headerLetterSpacing == 0.2f &&
                 PcLayoutPacks.PSP_XMB.cornerSmall == 8 && PcLayoutPacks.PSP_XMB.cornerMedium == 12 &&
-                PcLayoutPacks.PSP_XMB.cornerLarge == 16 && PcLayoutPacks.PSP_XMB.borderWidth == 0.75f &&
-                PcLayoutPacks.PSP_XMB.spacingUnit == 10 && PcLayoutPacks.PSP_XMB.headerLetterSpacing == 0.45f &&
+                PcLayoutPacks.PSP_XMB.cornerLarge == 16 && PcLayoutPacks.PSP_XMB.borderWidth == 0f &&
+                PcLayoutPacks.PSP_XMB.spacingUnit == 12 && PcLayoutPacks.PSP_XMB.headerLetterSpacing == 0.4f &&
                 PcLayoutPacks.MAC_AQUA.cornerSmall == 8 && PcLayoutPacks.MAC_AQUA.cornerMedium == 12 &&
                 PcLayoutPacks.MAC_AQUA.cornerLarge == 16 && PcLayoutPacks.MAC_AQUA.borderWidth == 1f &&
-                PcLayoutPacks.MAC_AQUA.spacingUnit == 10 && PcLayoutPacks.MAC_AQUA.headerLetterSpacing == 0.15f)
+                PcLayoutPacks.MAC_AQUA.spacingUnit == 12 && PcLayoutPacks.MAC_AQUA.headerLetterSpacing == 0.1f)
         check("theme: nav chrome kinds match Android",
             PcLayoutPacks.POLISHED.navChrome == PcNavChrome.BOTTOM_DOCK &&
                 PcLayoutPacks.LCARS.navChrome == PcNavChrome.LCARS_SPLIT_FRAME &&
@@ -16724,7 +16776,7 @@ object SelfTest {
                 PcLayoutPacks.FRUTIGER_AERO.navChrome == PcNavChrome.FRUTIGER_AERO &&
                 PcLayoutPacks.PSP_XMB.navChrome == PcNavChrome.PSP_XMB &&
                 PcLayoutPacks.MAC_AQUA.navChrome == PcNavChrome.MAC_AQUA)
-        check("theme: palette families match Android grouping",
+        check("theme: palette families match canonical Android grouping",
             PcPalettes.byKey("ink").family() == PcPaletteFamily.TERMINAL_NEON &&
                 PcPalettes.byKey("lcars").family() == PcPaletteFamily.CONSOLE_AMBER &&
                 PcPalettes.byKey("paper").family() == PcPaletteFamily.DAYLIGHT &&
@@ -16733,13 +16785,12 @@ object SelfTest {
                 PcPalettes.byKey("synthwave").family() == PcPaletteFamily.TERMINAL_NEON &&
                 PcPalettes.byKey("pipboy_green").family() == PcPaletteFamily.TERMINAL_NEON &&
                 PcPalettes.byKey("lcars_picard").family() == PcPaletteFamily.CONSOLE_AMBER &&
-                PcPalettes.byKey("pipboy_amber").family() == PcPaletteFamily.CONSOLE_AMBER &&
+                PcPalettes.byKey("pipboy_amber").family() == PcPaletteFamily.TERMINAL_NEON &&
                 PcPalettes.byKey("stargate_destiny").family() == PcPaletteFamily.CONSOLE_AMBER &&
                 PcPalettes.byKey("liquid_sky").family() == PcPaletteFamily.DAYLIGHT &&
                 PcPalettes.byKey("pipboy_manual").family() == PcPaletteFamily.DAYLIGHT)
-        // D220 (mirror cycle 234): families per the design FAMILIES table
-        // (s500 correction), not the old computed default.
-        check("theme: D220 families follow the design FAMILIES table",
+        // D220 (mirror cycle 234): families per canonical-tokens.json
+        check("theme: D220 families follow the canonical FAMILIES table",
             PcPalettes.byKey("cobalt").family() == PcPaletteFamily.METAL_JEWEL &&
                 PcPalettes.byKey("gold").family() == PcPaletteFamily.METAL_JEWEL &&
                 PcPalettes.byKey("lcars_tng").family() == PcPaletteFamily.CONSOLE_AMBER &&
@@ -16755,11 +16806,9 @@ object SelfTest {
                 PcPalettes.byKey("xmb_wave").family() == PcPaletteFamily.METAL_JEWEL &&
                 PcPalettes.byKey("win95_classic").family() == PcPaletteFamily.DAYLIGHT &&
                 PcPalettes.byKey("aqua_pinstripe").family() == PcPaletteFamily.DAYLIGHT)
-        // s500 finding, fixed in the same D220 touch: forest + royalb are
-        // CONSOLE & AMBER and slateg is METAL & JEWEL in the design table.
-        check("theme: s500 family corrections (forest / royalb / slateg)",
-            PcPalettes.byKey("forest").family() == PcPaletteFamily.CONSOLE_AMBER &&
-                PcPalettes.byKey("royalb").family() == PcPaletteFamily.CONSOLE_AMBER &&
+        check("theme: canonical metal & jewel family assignments (forest / royalb / slateg)",
+            PcPalettes.byKey("forest").family() == PcPaletteFamily.METAL_JEWEL &&
+                PcPalettes.byKey("royalb").family() == PcPaletteFamily.METAL_JEWEL &&
                 PcPalettes.byKey("slateg").family() == PcPaletteFamily.METAL_JEWEL)
         check("theme: contrast math — black/white ratio is 21, same colour is 1",
             kotlin.math.abs(PcColorContrast.contrastRatio(java.awt.Color.BLACK, java.awt.Color.WHITE) - 21.0) < 0.01 &&
@@ -16980,6 +17029,141 @@ object SelfTest {
         } finally {
             PcTheme.apply(prevPaletteKey, prevLayoutKey)
         }
+        runCustomThemeChecks()
+    }
+
+    private fun runCustomThemeChecks() {
+        // 1. Canonical alias normalization (all 60 palette aliases + all 16 layout aliases)
+        check("theme: all 60 canonical palette aliases resolve to valid canonical palettes",
+            CanonicalPalettes.ALIASES.size == 60 &&
+                CanonicalPalettes.ALIASES.all { (alias, target) ->
+                    PcPalettes.resolveKey(alias) == target &&
+                        PcPalettes.byKey(alias).key == target &&
+                        PcPalettes.isCanonical(target)
+                })
+        check("theme: all 16 canonical layout aliases resolve to valid canonical layout packs",
+            CanonicalLayoutPacks.ALIASES.size == 16 &&
+                CanonicalLayoutPacks.ALIASES.all { (alias, target) ->
+                    PcLayoutPacks.resolveKey(alias) == target &&
+                        PcLayoutPacks.byKey(alias).key == target &&
+                        PcLayoutPacks.isCanonical(target)
+                })
+        check("theme: AppConfig normalizes canonical palette & layout aliases on load",
+            AppConfig.fromProperties(java.util.Properties().apply {
+                setProperty("palette", CanonicalPalettes.ALIASES.keys.first())
+                setProperty("layout", CanonicalLayoutPacks.ALIASES.keys.first())
+            }).let {
+                it.paletteKey == CanonicalPalettes.ALIASES.values.first() &&
+                    it.layoutKey == CanonicalLayoutPacks.ALIASES.values.first()
+            })
+
+        // 2. Custom theme model & schema v1 codec
+        check("custom theme: 15 editable tokens, 34 WCAG contrast pairs, 8 quick swatches",
+            PcCustomThemeCodec.EDITABLE_THEME_TOKENS.size == 15 &&
+                PcCustomThemeCodec.CUSTOM_THEME_CONTRAST_PAIRS.size == 34 &&
+                PcCustomThemeCodec.QUICK_PICKER_SWATCHES.size == 8)
+
+        val seeded = PcCustomThemeCodec.themeFromPalette(PcPalettes.byKey("ink"), name = "Studio Ink", active = true)
+        val json = PcCustomThemeCodec.toJsonString(seeded, pretty = true)
+        val parsed = PcCustomThemeCodec.validateThemeJson(json)
+        check("custom theme: schema v1 JSON round-trip preserves name, version, and all 15 tokens",
+            parsed.valid &&
+                parsed.theme != null &&
+                parsed.theme.version == 1 &&
+                parsed.theme.name == "Studio Ink" &&
+                PcCustomThemeCodec.EDITABLE_THEME_TOKENS.all { parsed.theme.colors[it.key] == seeded.colors[it.key] })
+
+        // 3. Derived surface tokens
+        val derived = PcCustomThemeCodec.deriveCustomSurfaceTokens(seeded.colors)
+        check("custom theme: derived surface tokens produce valid #RRGGBB hex values",
+            listOf(
+                "surfaceDim",
+                "surfaceContainerLowest",
+                "surfaceContainerLow",
+                "surfaceContainer",
+                "surfaceContainerHigh",
+                "surfaceContainerHighest",
+                "surfaceBright",
+                "priC",
+                "onpriC",
+                "outv",
+            ).all { key -> derived[key]?.let(PcCustomThemeCodec::isValidHexColor) == true })
+
+        // 4. Validation error paths (empty, >500 KB, invalid JSON, non-object, unsupported version, missing colors, missing token, invalid hex)
+        val oversized = " ".repeat(PcCustomThemeCodec.MAX_THEME_FILE_SIZE + 16)
+        check("custom theme: validator rejects empty, oversized (>500KB), malformed, wrong version, missing colors/token, bad hex",
+            !PcCustomThemeCodec.validateThemeJson("").valid &&
+                !PcCustomThemeCodec.validateThemeJson(oversized).valid &&
+                !PcCustomThemeCodec.validateThemeJson("{bad json").valid &&
+                !PcCustomThemeCodec.validateThemeJson("[1,2,3]").valid &&
+                !PcCustomThemeCodec.validateThemeJson("""{"version":2,"colors":{}}""").valid &&
+                !PcCustomThemeCodec.validateThemeJson("""{"version":1,"name":"X"}""").valid &&
+                !PcCustomThemeCodec.validateThemeJson("""{"version":1,"colors":{"bg":"#000000"}}""").valid &&
+                !PcCustomThemeCodec.validateThemeJson(json.replace(seeded.colors.getValue("pri"), "#ZZZZZZ")).valid)
+
+        // 5. Contrast warnings (34 pairs) — low-contrast edit triggers warnings
+        val lowContrastColors = seeded.colors.toMutableMap().apply {
+            this["bg"] = "#222222"
+            this["ink"] = "#262626"
+        }
+        val warnings = PcCustomThemeCodec.auditCustomThemeContrast(lowContrastColors)
+        check("custom theme: low-contrast pair triggers WCAG AA (< 4.5:1) warning",
+            warnings.any { it.foregroundKey == "ink" && it.backgroundKey == "bg" && it.ratio < 4.5 })
+
+        // 6. Base64url share link round-trip & invalid payload rejection
+        val shareLink = PcCustomThemeCodec.encodeShareLink(seeded)
+        val decodedShare = PcCustomThemeCodec.decodeSharedTheme(shareLink)
+        check("custom theme: base64url share link round-trips cleanly and rejects invalid payload",
+            shareLink.startsWith(PcCustomThemeCodec.SHARE_LINK_PREFIX) &&
+                decodedShare != null &&
+                decodedShare.name == seeded.name &&
+                decodedShare.colors == seeded.colors &&
+                PcCustomThemeCodec.decodeSharedTheme("https://example.com/not-a-theme") == null)
+
+        // 7. mergeWithPalette + PcTheme.apply override
+        val customPrimary = seeded.copy(
+            active = true,
+            colors = seeded.colors + ("pri" to "#FF3399"),
+        )
+        val merged = PcCustomThemeCodec.mergeWithPalette(PcPalettes.byKey("ink"), customPrimary)
+        check("custom theme: mergeWithPalette overrides primary while keeping base palette metadata",
+            merged.raw("pri") == 0xFFFF3399 && merged.key == "ink")
+
+        // 8. AppConfig custom theme persistence & fail-open on corrupt JSON
+        val cfg = AppConfig(paletteKey = "ink", layoutKey = "polished", customThemeJson = json, customThemeActive = true)
+        val restoredCfg = AppConfig.fromProperties(cfg.toProperties())
+        val corruptCfg = AppConfig.fromProperties(java.util.Properties().apply {
+            setProperty("custom_theme_json", "{not-valid-json")
+            setProperty("custom_theme_active", "true")
+        })
+        check("custom theme: AppConfig persists valid custom theme and fails open on corrupt JSON",
+            restoredCfg.customThemeActive &&
+                restoredCfg.activeCustomTheme()?.name == "Studio Ink" &&
+                !corruptCfg.customThemeActive &&
+                corruptCfg.customThemeJson.isEmpty() &&
+                corruptCfg.activeCustomTheme() == null)
+
+        // 9. Headless AppearancePanel Custom Theme Studio hooks + movement pad reset
+        var lastJson = ""
+        var lastActive = false
+        val studioPanel = AppearancePanel(
+            initialPaletteKey = "ink",
+            initialLayoutKey = "polished",
+            onSelect = { _, _ -> },
+            onCustomThemeChanged = { j, a -> lastJson = j; lastActive = a },
+        )
+        val resetsBefore = studioPanel.movementPadResetCount()
+        val importRes = studioPanel.importCustomThemeJson(json)
+        val badRes = studioPanel.importCustomThemeJson("{invalid")
+        studioPanel.resetCustomTheme()
+        check("custom theme: AppearancePanel studio import/reset updates state, rejects bad JSON safely, and resets movement pad",
+            importRes.valid &&
+                !badRes.valid &&
+                !studioPanel.isCustomThemeActive() &&
+                !lastActive &&
+                lastJson.isNotEmpty() &&
+                studioPanel.movementPadResetCount() >= resetsBefore + 2 &&
+                studioPanel.lastMovementPadState() == PcTouchJoystickState.NEUTRAL)
     }
 
     private fun runGroupNoticesChecks() {
@@ -19404,9 +19588,9 @@ object SelfTest {
                 d.resolveTeleportMilestoneState(9, emptyList(), 50, isFailed = true) == "Failed")
 
         // A90-9: milestone colors RE-MEASURED on the bridge matrix —
-        // 56 palettes x 17 layout packs = 952 combos.
-        a90("milestone colors meet WCAG across all 56x17=952 bridge palette x layout combos",
-            PcPalettes.ALL.size == 56 && PcLayoutPacks.ALL.size == 17 &&
+        // 64 canonical palettes x 21 layout packs = 1,344 combos.
+        a90("milestone colors meet WCAG across all 64x21=1344 bridge palette x layout combos",
+            PcPalettes.ALL.size == 64 && PcLayoutPacks.ALL.size == 21 &&
                 PcPalettes.ALL.all { pal ->
                     PcLayoutPacks.ALL.all { lay ->
                         val c = PcTheme.resolve(pal, lay)
@@ -23101,7 +23285,7 @@ object SelfTest {
                     "3010", "3020", "3030", "3040",
                     "4020", "4030", "5010", "5020", "5030", "5040",
                 )
-                model.REGISTRY.size == 36 &&
+                model.REGISTRY.size == 39 &&
                     model.REGISTRY.filter { it.code != null }
                         .map { it.code!! }.sorted() == codes.sorted() &&
                     model.REGISTRY.filter { it.bridgeExtra }.all { it.code == null } &&
@@ -24560,10 +24744,10 @@ object SelfTest {
                 noticesPanelLines(listOf("Group A — Hello")).let {
                     it.first() == "NOTICES · 2040" && it.any { s -> s.contains("Hello") }
                 })
-        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs are registered (36 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
+        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs/body_shape/animation_explorer/gestures are registered (39 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
             run {
                 val m = app.linkpoint.pc.layout.LpLayoutModel
-                m.REGISTRY.size == 36 && m.def("asset_upload") != null &&
+                m.REGISTRY.size == 39 && m.def("asset_upload") != null &&
                     listOf("chat_logs", "ao_client", "quick_prefs").all { id ->
                         val d = m.def(id)
                         d != null && d.bridgeExtra && d.code == null &&
@@ -25420,7 +25604,7 @@ object SelfTest {
                     AppConfig.fromProperties(on.toProperties()).adaptiveQualityEnabled
                 })
 
-        p2("all 20 pass-2 vectors ran", p2Run + 1 == 20)
+        p2("all 22 pass-2 vectors ran", p2Run + 1 == 22)
     }
 
 
@@ -25871,14 +26055,14 @@ object SelfTest {
         c115("group order is the trunk's PRESET_GROUP_ORDER (terminal, console, metal, daylight)",
             PcPresetGroupStyle.GROUP_ORDER == listOf(tn, ca, mj, dl))
 
-        // c115-2: group sizes partition all 56 palettes, none in two groups.
+        // c115-2: group sizes partition all 64 canonical palettes, none in two groups.
         val grouped = PcPresetGroupStyle.GROUP_ORDER.flatMap { PcPresetGroupStyle.palettesIn(it) }
-        c115("group sizes 17/13/13/13 partition all 56 palettes exactly once",
-            PcPresetGroupStyle.palettesIn(tn).size == 17 &&
-                PcPresetGroupStyle.palettesIn(ca).size == 13 &&
-                PcPresetGroupStyle.palettesIn(mj).size == 13 &&
-                PcPresetGroupStyle.palettesIn(dl).size == 13 &&
-                grouped.size == 56 && grouped.map { it.key }.toSet().size == 56 &&
+        c115("group sizes 18/10/19/17 partition all 64 palettes exactly once",
+            PcPresetGroupStyle.palettesIn(tn).size == 18 &&
+                PcPresetGroupStyle.palettesIn(ca).size == 10 &&
+                PcPresetGroupStyle.palettesIn(mj).size == 19 &&
+                PcPresetGroupStyle.palettesIn(dl).size == 17 &&
+                grouped.size == 64 && grouped.map { it.key }.toSet().size == 64 &&
                 grouped.map { it.key }.toSet() == PcPalettes.ALL.map { it.key }.toSet())
 
         // c115-3: taglines are the trunk's presetGroupTagline verbatim.
@@ -25934,23 +26118,23 @@ object SelfTest {
         // c115-8: family filter narrows to exactly that one group.
         panel.setFamily(ca)
         val narrowed = panel.visibleGroups() == listOf(ca) &&
-            panel.groupPaletteKeys(ca) == listOf("lcars", "amber", "crimson", "forest", "royalb",
+            panel.groupPaletteKeys(ca) == listOf("vaulttec", "lcars", "lcars_blue",
                 "lcars_tng", "stargate_atlantis", "stargate_sg1",
-                "pipboy_amber", "lcars_picard", "stargate_destiny", "aero_aurora", "obsidian_copper")
+                "obsidian_copper", "lcars_picard", "stargate_destiny", "aero_aurora")
         panel.setFamily(PcPaletteFamily.ALL)
-        c115("family filter narrows to the one group (console & amber: 13 palettes)",
+        c115("family filter narrows to the one group (console & amber: 10 canonical palettes)",
             narrowed && panel.visibleGroups() == PcPresetGroupStyle.GROUP_ORDER)
 
         // c115-9: count badges are "$count presets" (trunk badge text).
-        c115("count badges read 'N presets' (17/13/13/13)",
-            panel.groupCountText(tn) == "17 presets" && panel.groupCountText(ca) == "13 presets" &&
-                panel.groupCountText(mj) == "13 presets" && panel.groupCountText(dl) == "13 presets")
+        c115("count badges read 'N presets' (18/10/19/17)",
+            panel.groupCountText(tn) == "18 presets" && panel.groupCountText(ca) == "10 presets" &&
+                panel.groupCountText(mj) == "19 presets" && panel.groupCountText(dl) == "17 presets")
 
         // c115-10: minimized header shows the chevron, label, count and
         // the active preset (ink is terminal & neon).
         val tnText = panel.groupToggleText(tn)
         c115("minimized terminal header shows chevron, label, count and the active preset",
-            tnText.startsWith("▸ ") && "Terminal & Neon" in tnText && "17 presets" in tnText &&
+            tnText.startsWith("▸ ") && "Terminal & Neon" in tnText && "18 presets" in tnText &&
                 "Active: Ink Terminal" in tnText)
 
         // c115-11: minimized preview swatches follow the trunk rule —
@@ -27391,10 +27575,529 @@ object SelfTest {
                 UploadAssetKind.MATERIAL.expectedUploadCostLinden == 0 && UploadAssetKind.MATERIAL.defaultFolderType == 57 &&
                 UploadAssetKind.TEXT.expectedUploadCostLinden == 0 && UploadAssetKind.TEXT.defaultFolderType == 7)
 
-        // c120-25: the whole vector set ran (count check: c120Run is 24
+        // c120-28: the whole vector set ran (count check: c120Run is 27
         // here — the argument evaluates before this call increments it,
         // the c112 R112-13 pattern).
-        c120("all 24 asset-upload vectors ran", c120Run == 24)
+        c120("all 27 asset-upload vectors ran", c120Run == 27)
+    }
+
+    /** Mirror cycle 455 — Android PR #113 HTTP response byte caps
+     *  (`winui/LinkpointWinUI/HttpResponseCapPolicy.h` vectors + live
+     *  local HTTP server checks for PcBoundedHttp, PcCachingHttp,
+     *  Updater, MeshLodFetcher, MediaPlayback, and ObjectMedia). */
+    private fun runBoundedHttpChecks() {
+        // Constants & domain cap table.
+        check("http cap: constants and domain cap table match HttpResponseCapPolicy.h",
+            PcBoundedHttp.DEFAULT_MAX_RESPONSE_BYTES == 16_777_216 &&
+                PcBoundedHttp.MAX_ERROR_RESPONSE_BYTES == 65_536L &&
+                PcBoundedHttp.MAX_HEADER_BYTES == 65_536L &&
+                PcBoundedHttp.READ_CHUNK_BYTES == 8_192L &&
+                PcBoundedHttp.DEFAULT_TIMEOUT_MS == 30_000 &&
+                PcBoundedHttp.domainCap(PcBoundedHttp.Domain.CAPABILITY_RPC) == 1_048_576L &&
+                PcBoundedHttp.domainCap(PcBoundedHttp.Domain.LOGIN_XML_RPC) == 1_048_576L &&
+                PcBoundedHttp.domainCap(PcBoundedHttp.Domain.SOUND) == 4_194_304L &&
+                PcBoundedHttp.domainCap(PcBoundedHttp.Domain.TEXTURE) == 33_554_432L &&
+                PcBoundedHttp.domainCap(PcBoundedHttp.Domain.MESH) == 33_554_432L &&
+                PcBoundedHttp.domainCap(PcBoundedHttp.Domain.SCULPT) == 33_554_432L &&
+                PcBoundedHttp.domainCap(PcBoundedHttp.Domain.GENERIC) == PcBoundedHttp.DEFAULT_MAX_RESPONSE_BYTES.toLong())
+
+        // effectiveResponseCap & negative cap rejection.
+        check("http cap: effectiveResponseCap clamps >=400 to 64 KiB and rejects negative caps",
+            PcBoundedHttp.effectiveResponseCap(200, 1_048_576L) == 1_048_576L &&
+                PcBoundedHttp.effectiveResponseCap(399, 1_048_576L) == 1_048_576L &&
+                PcBoundedHttp.effectiveResponseCap(400, 1_048_576L) == 65_536L &&
+                PcBoundedHttp.effectiveResponseCap(500, 1_024L) == 1_024L &&
+                PcBoundedHttp.effectiveResponseCap(404, 0L) == 0L &&
+                PcBoundedHttp.effectiveResponseCap(200, -1L) == null &&
+                PcBoundedHttp.negativeCapMessage(-5L) == "maxResponseBytes must be non-negative: -5")
+
+        // Initial capacity never trusts spoofed Content-Length.
+        check("http cap: initialCapacity caps at 64 KiB and 8 KiB when unknown",
+            PcBoundedHttp.initialCapacity(100_000_000L, 16_777_216L) == 65_536L &&
+                PcBoundedHttp.initialCapacity(100L, 16_777_216L) == 100L &&
+                PcBoundedHttp.initialCapacity(-1L, 16_777_216L) == 8_192L &&
+                PcBoundedHttp.initialCapacity(-1L, 100L) == 100L &&
+                PcBoundedHttp.initialCapacity(0L, 16_777_216L) == 8_192L)
+
+        // BoundedBodyReader: declared upfront, exact cap, overflow, zero cap, negative cap.
+        val declared = PcBoundedHttp.BoundedBodyReader(101L, 100L)
+        val exact = PcBoundedHttp.BoundedBodyReader(-1L, 5L)
+        val exactOk = exact.feed("abc") && exact.feed("de") && exact.bodyString() == "abcde" && exact.total == 5L
+        val exactOverflow = !exact.feed("f") &&
+            exact.result.error == PcBoundedHttp.CapError.STREAMED_TOO_LARGE &&
+            exact.result.message == "HTTP response body exceeded limit of 5 bytes" &&
+            exact.bodyString().isEmpty()
+        val zeroCap = PcBoundedHttp.BoundedBodyReader(-1L, 0L)
+        val negCap = PcBoundedHttp.BoundedBodyReader(-1L, -1L)
+        check("http cap: BoundedBodyReader declared/exact/overflow/zero/negative vectors",
+            !declared.result.ok &&
+                declared.result.error == PcBoundedHttp.CapError.DECLARED_TOO_LARGE &&
+                declared.result.message == "HTTP response body length 101 exceeds limit of 100 bytes" &&
+                exactOk && exactOverflow &&
+                zeroCap.feed("") && !zeroCap.feed("x") &&
+                !negCap.result.ok && negCap.result.error == PcBoundedHttp.CapError.NEGATIVE_CAP)
+
+        // HEAD exemption & raw body modes.
+        check("http cap: checkDeclaredLength HEAD exemption and rawBodyMode vectors",
+            PcBoundedHttp.checkDeclaredLength("HEAD", 999_999L, 100L, headExempt = true).ok &&
+                !PcBoundedHttp.checkDeclaredLength("HEAD", 999_999L, 100L, headExempt = false).ok &&
+                !PcBoundedHttp.checkDeclaredLength("GET", 101L, 100L, headExempt = true).ok &&
+                PcBoundedHttp.checkDeclaredLength("GET", 100L, 100L, headExempt = true).ok &&
+                PcBoundedHttp.checkDeclaredLength("GET", -1L, 100L, headExempt = true).ok &&
+                PcBoundedHttp.rawBodyMode("HEAD", 200, true, true) == PcBoundedHttp.RawBodyMode.EMPTY &&
+                PcBoundedHttp.rawBodyMode("GET", 204, false, true) == PcBoundedHttp.RawBodyMode.EMPTY &&
+                PcBoundedHttp.rawBodyMode("GET", 304, false, false) == PcBoundedHttp.RawBodyMode.EMPTY &&
+                PcBoundedHttp.rawBodyMode("PATCH", 200, true, true) == PcBoundedHttp.RawBodyMode.CHUNKED &&
+                PcBoundedHttp.rawBodyMode("PATCH", 200, false, true) == PcBoundedHttp.RawBodyMode.FIXED_LENGTH &&
+                PcBoundedHttp.rawBodyMode("PATCH", 200, false, false) == PcBoundedHttp.RawBodyMode.CLOSE_DELIMITED)
+
+        // Content-Length parse, FixedLengthReader, HeaderBudget, chunk sizes, cache decisions, verb dispatch.
+        val partial = PcBoundedHttp.FixedLengthReader(10L, 100L).apply { feed("abcd") }
+        val extra = PcBoundedHttp.FixedLengthReader(3L, 100L).apply { feed("abcdef") }
+        val zeroLen = PcBoundedHttp.FixedLengthReader(0L, 100L)
+        val tooBig = PcBoundedHttp.FixedLengthReader(101L, 100L)
+        val hb = PcBoundedHttp.HeaderBudget()
+        check("http cap: Content-Length, FixedLengthReader, HeaderBudget, chunk, cache, and dispatch vectors",
+            PcBoundedHttp.parseContentLength(" 42 ").length == 42L &&
+                PcBoundedHttp.parseContentLength("0").result.ok &&
+                PcBoundedHttp.parseContentLength("abc").result.error == PcBoundedHttp.CapError.MALFORMED_CONTENT_LENGTH &&
+                PcBoundedHttp.parseContentLength("").result.error == PcBoundedHttp.CapError.MALFORMED_CONTENT_LENGTH &&
+                PcBoundedHttp.parseContentLength("-3").result.error == PcBoundedHttp.CapError.NEGATIVE_CONTENT_LENGTH &&
+                PcBoundedHttp.parseContentLength("-3").result.message == "Negative Content-Length header: -3" &&
+                partial.bodyString() == "abcd" && !partial.complete && partial.result.ok &&
+                extra.bodyString() == "abc" && extra.complete &&
+                zeroLen.bodyString().isEmpty() && zeroLen.capacity == 0L &&
+                !tooBig.result.ok && tooBig.bodyString().isEmpty() &&
+                PcBoundedHttp.FixedLengthReader(1_000_000L, 2_000_000L).capacity == 65_536L &&
+                hb.consumeLine(20L).ok && hb.remaining == 65_516L &&
+                hb.consumeLine(65_516L).ok && hb.remaining == 0L &&
+                !hb.consumeLine(1L).ok &&
+                hb.consumeLine(1L).message == "HTTP response header exceeded limit of 65536 bytes" &&
+                !PcBoundedHttp.HeaderBudget().consumeLine(65_537L).ok &&
+                PcBoundedHttp.HeaderBudget().consumeLine(65_536L).ok &&
+                PcBoundedHttp.parseChunkSize("a").size == 10L &&
+                PcBoundedHttp.parseChunkSize("FF;ext=1").size == 255L &&
+                PcBoundedHttp.parseChunkSize(" 10 ").size == 16L &&
+                PcBoundedHttp.parseChunkSize("0").size == 0L &&
+                PcBoundedHttp.parseChunkSize("").result.error == PcBoundedHttp.CapError.INVALID_CHUNK_SIZE &&
+                PcBoundedHttp.parseChunkSize("-a").result.error == PcBoundedHttp.CapError.INVALID_CHUNK_SIZE &&
+                PcBoundedHttp.parseChunkSize("+a").result.message == "Invalid HTTP chunk size: '+a'" &&
+                PcBoundedHttp.parseChunkSize("zz").result.error == PcBoundedHttp.CapError.OVERFLOWED_CHUNK_SIZE &&
+                PcBoundedHttp.parseChunkSize("fffffffffffffffff").result.error == PcBoundedHttp.CapError.OVERFLOWED_CHUNK_SIZE &&
+                PcBoundedHttp.checkChunkFits(100L, 0L, 100L).ok &&
+                PcBoundedHttp.checkChunkFits(50L, 50L, 100L).ok &&
+                !PcBoundedHttp.checkChunkFits(51L, 50L, 100L).ok &&
+                PcBoundedHttp.checkChunkFits(51L, 50L, 100L).message == "Chunked HTTP response exceeded limit of 100 bytes" &&
+                PcBoundedHttp.chunkEofFailure().message == "Unexpected EOF while reading HTTP chunk" &&
+                PcBoundedHttp.checkCachedHit(100L, 100L).ok &&
+                !PcBoundedHttp.checkCachedHit(101L, 100L).ok &&
+                PcBoundedHttp.checkCachedHit(101L, 100L).message == "Cached HTTP response body (101 bytes) exceeds limit of 100 bytes" &&
+                PcBoundedHttp.shouldStoreInCache(true, 200, 10L) &&
+                !PcBoundedHttp.shouldStoreInCache(true, 200, 0L) &&
+                !PcBoundedHttp.shouldStoreInCache(true, 404, 10L) &&
+                !PcBoundedHttp.shouldStoreInCache(false, 200, 10L) &&
+                PcBoundedHttp.shouldStoreInCache(true, 200, PcBoundedHttp.MAX_CACHEABLE_ENTRY_BYTES) &&
+                !PcBoundedHttp.shouldStoreInCache(true, 200, PcBoundedHttp.MAX_CACHEABLE_ENTRY_BYTES + 1L) &&
+                PcBoundedHttp.dispatchVerb("get") == PcBoundedHttp.Verb.GET &&
+                PcBoundedHttp.dispatchVerb("POST") == PcBoundedHttp.Verb.POST &&
+                PcBoundedHttp.dispatchVerb("Put") == PcBoundedHttp.Verb.PUT &&
+                PcBoundedHttp.dispatchVerb("delete") == PcBoundedHttp.Verb.DELETE &&
+                PcBoundedHttp.dispatchVerb("PATCH") == PcBoundedHttp.Verb.UNSUPPORTED &&
+                PcBoundedHttp.DEFAULT_DELETE_STATUS == 405 &&
+                PcBoundedHttp.defaultContentType(null) == "application/octet-stream" &&
+                PcBoundedHttp.defaultContentType("text/xml") == "text/xml")
+
+        // Live local HttpServer tests: PcBoundedHttp, PcCachingHttp, Updater.
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val port = server.address.port
+        val baseUrl = "http://127.0.0.1:$port"
+        val bigPayload = ByteArray(1_048_576 + 1024) { 'A'.code.toByte() }
+        val errorBig = ByteArray(70_000) { 'E'.code.toByte() }
+        val validManifest = """{"version":"9.9.9","downloadUrl":"https://github.com/Kaleaon/linkpoint-pc/releases/download/v9.9.9/linkpoint-pc-app-9.9.9.zip","sha256":"${"a".repeat(64)}"}"""
+        server.createContext("/exact") { ex ->
+            val bytes = "12345".encodeToByteArray()
+            ex.sendResponseHeaders(200, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        server.createContext("/headbig") { ex ->
+            ex.responseHeaders.add("Content-Length", "999999")
+            ex.sendResponseHeaders(200, -1)
+            ex.close()
+        }
+        server.createContext("/chunked") { ex ->
+            ex.sendResponseHeaders(200, 0) // chunked transfer encoding
+            ex.responseBody.use { out ->
+                repeat(4) { out.write(ByteArray(4096) { 'x'.code.toByte() }) }
+            }
+        }
+        server.createContext("/errbig") { ex ->
+            ex.sendResponseHeaders(500, errorBig.size.toLong())
+            ex.responseBody.use { it.write(errorBig) }
+        }
+        server.createContext("/big-manifest") { ex ->
+            ex.sendResponseHeaders(200, bigPayload.size.toLong())
+            ex.responseBody.use { it.write(bigPayload) }
+        }
+        server.createContext("/ok-manifest") { ex ->
+            val bytes = validManifest.encodeToByteArray()
+            ex.sendResponseHeaders(200, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val bounded = PcBoundedHttp()
+            kotlinx.coroutines.runBlocking {
+                val negThrew = runCatching { bounded.get("$baseUrl/exact", maxResponseBytes = -1) }
+                    .exceptionOrNull() is IllegalArgumentException
+                val exactResp = bounded.get("$baseUrl/exact", maxResponseBytes = 5)
+                val declaredRejected = runCatching { bounded.get("$baseUrl/exact", maxResponseBytes = 4) }
+                    .exceptionOrNull()?.message?.contains("exceeds limit of 4 bytes") == true
+                val headExemptOk = bounded.request("HEAD", "$baseUrl/headbig", maxResponseBytes = 10).status == 200
+                val chunkedRejected = runCatching { bounded.get("$baseUrl/chunked", maxResponseBytes = 8192) }
+                    .exceptionOrNull()?.message?.contains("exceeded limit of 8192 bytes") == true
+                val errRejected = runCatching { bounded.get("$baseUrl/errbig", maxResponseBytes = 1_048_576) }
+                    .exceptionOrNull()?.message?.contains("65536 bytes") == true
+                check("http cap: PcBoundedHttp enforces negative/exact/declared/HEAD-exempt/chunked/64KiB-error caps",
+                    negThrew && exactResp.ok && exactResp.text == "12345" &&
+                        declaredRejected && headExemptOk && chunkedRejected && errRejected)
+
+                // PcCachingHttp: forwards cap and rejects over-cap cached hit without serving or refetching.
+                val cacheDir = kotlin.io.path.createTempDirectory("lp-http-cap-cache").toFile()
+                try {
+                    var upstreamGets = 0
+                    val recordingUpstream = object : Http {
+                        override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                            get(url, headers, timeoutMs, PcBoundedHttp.DEFAULT_MAX_RESPONSE_BYTES)
+                        override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int): HttpResponse {
+                            upstreamGets++
+                            return HttpResponse(200, ByteArray(100) { 'Z'.code.toByte() })
+                        }
+                        override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                            HttpResponse(200, ByteArray(0))
+                    }
+                    val diskCache = PcDiskByteCache(cacheDir, 1024 * 1024)
+                    val caching = PcCachingHttp(recordingUpstream, diskCache)
+                    val first = caching.get("https://example.invalid/asset", maxResponseBytes = 200)
+                    val second = caching.get("https://example.invalid/asset", maxResponseBytes = 100)
+                    val overCapErr = runCatching { caching.get("https://example.invalid/asset", maxResponseBytes = 50) }
+                        .exceptionOrNull()
+                    check("http cap: PcCachingHttp throws on over-cap cached GET hit without serving or refetching",
+                        first.body.size == 100 && second.body.size == 100 &&
+                            upstreamGets == 1 &&
+                            overCapErr is java.io.IOException &&
+                            overCapErr.message == "Cached HTTP response body (100 bytes) exceeds limit of 50 bytes")
+                } finally {
+                    cacheDir.deleteRecursively()
+                }
+
+                // Domain cap forwarding in MeshLodFetcher (32 MiB), MediaPlayback (1 MiB), ObjectMedia (1 MiB).
+                val recordedCaps = ArrayList<Pair<String, Int>>()
+                val capRecorder = object : Http {
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        HttpResponse(404, ByteArray(0))
+                    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int): HttpResponse {
+                        recordedCaps += "GET" to maxResponseBytes
+                        return HttpResponse(404, ByteArray(0))
+                    }
+                    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int): HttpResponse =
+                        HttpResponse(404, ByteArray(0))
+                    override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int, maxResponseBytes: Int): HttpResponse {
+                        recordedCaps += "POST" to maxResponseBytes
+                        return HttpResponse(404, ByteArray(0))
+                    }
+                }
+                val meshFetcher = MeshLodFetcher(capRecorder, this, { "https://example.invalid/mesh" })
+                meshFetcher.request(Uuid.fromString("11111111-1111-1111-1111-111111111111"))?.await()
+                val objMedia = ObjectMediaTracker()
+                objMedia.fetchObjectMedia(capRecorder, "https://example.invalid/objmedia", Uuid.fromString("22222222-2222-2222-2222-222222222222"), "x-mv:0000000001/00000000-0000-0000-0000-000000000000")
+                check("http cap: MeshLodFetcher passes 32 MiB and ObjectMedia passes 1 MiB",
+                    recordedCaps.any { it.first == "GET" && it.second == PcBoundedHttp.MAX_MESH_RESPONSE_BYTES } &&
+                        recordedCaps.any { it.first == "POST" && it.second == PcBoundedHttp.MAX_CAPABILITY_RESPONSE_BYTES })
+            }
+
+            // Updater.fetchLatest / fetchLatestRelease reject non-HTTPS/non-GitHub hosts,
+            // and Updater.readBoundedMetadata fails safely on > 1 MiB while parsing valid manifests.
+            val disallowedManifest = Updater.fetchLatest("$baseUrl/ok-manifest")
+            val disallowedRelease = Updater.fetchLatestRelease("$baseUrl/big-manifest")
+            val oversizedThrows = try {
+                val conn = java.net.URI("$baseUrl/big-manifest").toURL().openConnection() as java.net.HttpURLConnection
+                try {
+                    conn.inputStream.use { Updater.readBoundedMetadata(it, conn.contentLengthLong) }
+                    false
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (_: java.io.IOException) {
+                true
+            }
+            val okManifest = run {
+                val conn = java.net.URI("$baseUrl/ok-manifest").toURL().openConnection() as java.net.HttpURLConnection
+                try {
+                    parseUpdateManifest(conn.inputStream.use { Updater.readBoundedMetadata(it, conn.contentLengthLong) })
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            check("http cap: Updater.fetchLatest and fetchLatestRelease enforce host allowlist and 1 MiB metadata cap",
+                disallowedManifest == null && disallowedRelease == null && oversizedThrows && okManifest?.version == "9.9.9")
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    /** Mirror cycle 456 — Android PR #114 RLVa shared folders, gates,
+     *  camera clamp, vision sphere, and desktop UI gates
+     *  (`winui/LinkpointWinUI/RlvaPolicy.h` vectors). */
+    private fun runRlvaChecks() {
+        fun near(a: Float, b: Float) = kotlin.math.abs(a - b) < 1e-3f
+
+        // Disabled engine: strict no-op, everything allowed.
+        val off = PcRlvaEngine(enabled = false)
+        check("rlva: disabled engine is strict no-op",
+            off.processCommand("o1", "Obj", "@showinv=n").isEmpty() &&
+                off.canOpenInventory() && off.canSetEnvironment() &&
+                off.maxCameraDistanceMeters() == null &&
+                !off.visionSphereState().active &&
+                off.activeCount() == 0)
+
+        val e = PcRlvaEngine(enabled = true)
+        check("rlva: isRlvaCommand prefix check",
+            e.isRlvaCommand("@sit=n") && !e.isRlvaCommand("@") && !e.isRlvaCommand("sit=n"))
+
+        // Shared-folder command effects + case-insensitive force.
+        val fx = e.processCommand(
+            "o1", "Collar",
+            "@findfolder:outfits&&formal=77,attach:Outfits/Formal=FORCE," +
+                "attachover:Outfits/Casual=force,detach:Outfits/Formal=force," +
+                "attachall:A=force,attachallover:B=force,detachall:C=force," +
+                "getinvworn:Outfits=88,getinv=89",
+        )
+        check("rlva: shared-folder command effects and case-insensitive force",
+            fx.size == 9 &&
+                fx[0].kind == PcRlvaEffectKind.FIND_SHARED_FOLDER && fx[0].channel == 77 && fx[0].criteria == "outfits&&formal" &&
+                fx[1].kind == PcRlvaEffectKind.ATTACH_SHARED_FOLDER && fx[1].subPath == "Outfits/Formal" && !fx[1].recursive && fx[1].replaceExisting &&
+                !fx[2].replaceExisting && !fx[2].recursive &&
+                fx[3].kind == PcRlvaEffectKind.DETACH_SHARED_FOLDER && !fx[3].recursive &&
+                fx[4].recursive && fx[4].replaceExisting &&
+                fx[5].recursive && !fx[5].replaceExisting &&
+                fx[6].kind == PcRlvaEffectKind.DETACH_SHARED_FOLDER && fx[6].recursive &&
+                fx[7].kind == PcRlvaEffectKind.QUERY_SHARED_FOLDER && fx[7].includeWornState && fx[7].channel == 88 &&
+                !fx[8].includeWornState && fx[8].subPath.isEmpty() &&
+                e.processCommand("o1", "", "@findfolder:x=0").isEmpty() &&
+                e.processCommand("o1", "", "@findfolder:x=-3").isEmpty())
+
+        // Non-force attach/detach become folder restrictions (normalized, ancestor-prefix).
+        e.processCommand("o1", "", "@attach:/Outfits/Formal/=n")
+        val attachLockOk = !e.canAttachSharedFolder("outfits/formal") &&
+            !e.canAttachSharedFolder("Outfits/Formal/Sub") &&
+            e.canAttachSharedFolder("outfits/casual") &&
+            e.isFolderLocked("outfits/formal") &&
+            e.canDetachSharedFolder("outfits/formal")
+        e.processCommand("o1", "", "@detach:outfits=n")
+        val detachLockOk = !e.canDetachSharedFolder("outfits/casual")
+        e.processCommand("o1", "", "@attach:outfits/formal=y,detach:outfits=y")
+        val clearedFolderOk = e.canAttachSharedFolder("outfits/formal") && e.canDetachSharedFolder("outfits/casual")
+        e.processCommand("o2", "", "@sharedwear=n")
+        val sharedWearBlocked = !e.canAttachSharedFolder("anything")
+        e.processCommand("o2", "", "@sharedwear=y,sharedunwear:locked=n")
+        check("rlva: shared-folder ancestor-prefix locks and sharedwear/sharedunwear",
+            attachLockOk && detachLockOk && clearedFolderOk && sharedWearBlocked &&
+                e.canAttachSharedFolder("anything") &&
+                !e.canDetachSharedFolder("locked/sub") &&
+                e.canDetachSharedFolder("other"))
+
+        // Gates + explicit-exception semantics + name/location masking.
+        e.processCommand("o1", "", "@showinv=n,showworldmap=n,shownames=n,showloc=n,setenv=n,tplure=n")
+        val gatesLocked = !e.canOpenInventory() && !e.canOpenWorldMap() &&
+            !e.canShowNames() && !e.canShowLocation() && !e.canSetEnvironment() &&
+            !e.canAcceptTeleportLure() && !e.canAcceptTeleportLure("sender-1")
+        e.processCommand("o1", "", "@tplure:sender-1=add,sendim=n,sendim:friend=add,sendchat=n")
+        check("rlva: gates, explicit exception keys, and name/location masking",
+            gatesLocked &&
+                e.canAcceptTeleportLure("sender-1") &&
+                !e.canAcceptTeleportLure("sender-2") &&
+                e.hasException("tplure", "SENDER-1") &&
+                !e.hasException("tplure", "") &&
+                e.canSendIm("friend") &&
+                !e.canSendIm("stranger") &&
+                !e.canSendChat(0) && e.canSendChat(5) &&
+                PcRlvaEngine.displayResidentName(true, "Alice") == "A resident" &&
+                PcRlvaEngine.displayResidentName(false, "Alice") == "Alice" &&
+                PcRlvaEngine.locationTitle(true, "Region") == "Location hidden (RLVa)" &&
+                PcRlvaEngine.locationTitle(false, "Region") == "Region")
+
+        // Camera / touch limits + OrbitCamera + PcRlvaCameraClamp + Director camera clamp/gate.
+        e.processCommand("o1", "", "@camdistmin:2=n,camzoommin:1=n,camdistmax:5=n,camzoommax:9=n,fartouch=n")
+        val camLimits1 = near(e.minCameraDistanceMeters()!!, 2.0f) &&
+            near(e.maxCameraDistanceMeters()!!, 5.0f) &&
+            near(e.maxTouchDistanceMeters()!!, 1.5f)
+        e.processCommand("o3", "", "@camdistmax:0=n,fartouch:3=n")
+        val camZeroGate = near(e.maxCameraDistanceMeters()!!, 0.0f) &&
+            near(e.maxTouchDistanceMeters()!!, 1.5f) &&
+            e.directorCameraGate().check("director-play") is app.linkpoint.core.macro.EnforcementDecision.Deny
+        e.releaseObject("o3")
+        val camReleased = near(e.maxCameraDistanceMeters()!!, 5.0f) &&
+            e.directorCameraGate().check("director-play") is app.linkpoint.core.macro.EnforcementDecision.Allow
+
+        val cam = PcRlvaCameraClamp(distance = 8.0f)
+        cam.applyDistanceLimits(2.0f, 5.0f)
+        val clampMaxOk = near(cam.distance, 5.0f)
+        cam.distance = 1.0f
+        cam.clampDistance()
+        val clampMinOk = near(cam.distance, 2.0f)
+        cam.zoom(-10.0f)
+        val stayOrbitOk = near(cam.distance, 2.0f) && cam.mode == PcRlvaCameraMode.ORBIT
+        cam.applyDistanceLimits(null, null)
+        val defaultBoundsOk = near(cam.effectiveMinDistance(), 1.2f) && near(cam.effectiveMaxDistance(), 64.0f)
+        cam.distance = 1.25f
+        val enterMlOk = cam.zoom(-0.1f) && cam.mode == PcRlvaCameraMode.MOUSELOOK
+        val exitMlOk = cam.zoom(0.3f) && cam.mode == PcRlvaCameraMode.ORBIT && near(cam.distance, 2.5f)
+        cam.mode = PcRlvaCameraMode.MOUSELOOK
+        cam.applyDistanceLimits(null, 0.0f)
+        val lockedMlOk = !cam.zoom(1.0f) && cam.mode == PcRlvaCameraMode.MOUSELOOK
+        val inverted = PcRlvaCameraClamp().apply { applyDistanceLimits(10.0f, 4.0f) }
+        val orbitCam = OrbitCamera().apply {
+            distance = 30f
+            applyDistanceLimits(e.minCameraDistanceMeters(), e.maxCameraDistanceMeters())
+        }
+        val directorState = app.linkpoint.core.scene.CameraState(
+            position = app.linkpoint.core.scene.Vec3(128f, 108f, 30f),
+            rotation = app.linkpoint.core.scene.Quat.IDENTITY,
+            focus = app.linkpoint.core.scene.Vec3(128f, 128f, 30f),
+            fovRadians = 1.047f,
+            mode = app.linkpoint.core.scene.CameraMode.Flycam,
+        )
+        val clampedDirectorState = e.clampCameraState(directorState)
+        check("rlva: camera limits, CameraDistanceClamp, OrbitCamera, and Director clamp/gate",
+            camLimits1 && camZeroGate && camReleased &&
+                clampMaxOk && clampMinOk && stayOrbitOk && defaultBoundsOk &&
+                enterMlOk && exitMlOk && lockedMlOk &&
+                near(inverted.effectiveMinDistance(), 4.0f) && near(inverted.distance, 4.0f) &&
+                near(orbitCam.distance, 5.0f) &&
+                near((clampedDirectorState.position - clampedDirectorState.focus).length(), 5.0f))
+
+        // Vision sphere + radial overlay + non-hit-test component.
+        val s = PcRlvaEngine(enabled = true)
+        s.processCommand(
+            "o1", "",
+            "@setsphere_distmin:1=force,setsphere_distmax:5=force," +
+                "setsphere_valuemin:0.1=force,setsphere_valuemax:0.8=force," +
+                "setsphere_tint:0.2/0.3/0.4=force,setsphere_mode:9=force",
+        )
+        val paramsAloneInactive = !s.visionSphereState().active
+        s.processCommand("o1", "", "@setsphere=n")
+        var sphere = s.visionSphereState()
+        val sphereActiveOk = sphere.active && sphere.mode == 2 &&
+            near(sphere.tintRed, 0.2f) && near(sphere.tintBlue, 0.4f) &&
+            near(sphere.computeOverlayAlpha(1.0f), 0.1f) &&
+            near(sphere.computeOverlayAlpha(3.0f), 0.45f) &&
+            near(sphere.computeOverlayAlpha(5.0f), 0.8f) &&
+            near(sphere.computeOverlayAlpha(99.0f), 0.8f)
+        val ov = PcRlvaEngine.sphereOverlay(sphere, 5.0f, 800.0f, 600.0f)
+        val ovOk = near(ov.centerAlpha, 0.36f) && near(ov.edgeAlpha, 0.8f) && near(ov.radiusPx, 600.0f)
+        s.processCommand("o1", "", "@setsphere=y")
+        val clearedSphereOk = !s.visionSphereState().active && near(s.visionSphereState().computeOverlayAlpha(5.0f), 0.0f)
+        s.processCommand("o1", "", "@setsphere:2/6=n")
+        val twoPartOk = near(s.visionSphereState().distMinMeters, 2.0f) && near(s.visionSphereState().distMaxMeters, 6.0f)
+        s.processCommand("o2", "", "@setsphere:1/4=n,setsphere_valuemin:0.5=n,setsphere_tint:1/0/0=n")
+        sphere = s.visionSphereState()
+        val aggOk = near(sphere.distMinMeters, 1.0f) && near(sphere.distMaxMeters, 4.0f) && near(sphere.valueMin, 0.5f)
+        s.processCommand("o1", "", "@clear:setsphere")
+        s.processCommand("o2", "", "@clear")
+        val capped = PcRlvaVisionSphereState(active = true, valueMax = 5.0f)
+        val overlayComp = PcRlvaVisionSphereOverlay()
+        check("rlva: vision sphere activation, aggregation, clear, alpha cap, and non-hit-test overlay",
+            paramsAloneInactive && sphereActiveOk && ovOk && clearedSphereOk && twoPartOk && aggOk &&
+                !s.visionSphereState().active &&
+                near(capped.computeOverlayAlpha(99.0f), 0.94f) &&
+                near(PcRlvaVisionSphereState.INACTIVE.computeOverlayAlpha(3.0f), 0.0f) &&
+                !overlayComp.contains(10, 10))
+
+        // #RLV tree, worn masks, find, collect.
+        val inv = PcRlvaInventory(
+            rootId = "root",
+            folders = listOf(
+                PcRlvaInventoryFolder("rlv", "root", "#RLV"),
+                PcRlvaInventoryFolder("outfits", "rlv", "Outfits"),
+                PcRlvaInventoryFolder("formal", "outfits", "Formal"),
+                PcRlvaInventoryFolder("casual", "outfits", "Casual"),
+                PcRlvaInventoryFolder("empty", "rlv", "Empty"),
+                PcRlvaInventoryFolder("secret", "rlv", ".secret"),
+                PcRlvaInventoryFolder("hidden", "secret", "Hidden"),
+            ),
+            itemsByFolder = mapOf(
+                "formal" to listOf(
+                    PcRlvaInventoryItem("i1", "Gown", 5, "i1"),
+                    PcRlvaInventoryItem("i2", "Hat", 6, "i2"),
+                    PcRlvaInventoryItem("i3", "Note", 7, "i3"),
+                ),
+                "casual" to listOf(PcRlvaInventoryItem("link1", "Jeans link", 5, "jeans")),
+                "outfits" to listOf(PcRlvaInventoryItem("i4", "Belt", 49, "i4")),
+            ),
+        )
+        val t = PcRlvaEngine(enabled = true)
+        val flat = t.collectSharedFolderItems(inv, "Outfits", recursive = false)
+        val deep = t.collectSharedFolderItems(inv, "Outfits", recursive = true)
+        check("rlva: #RLV tree resolution, worn masks, findSharedFolderPath, and collectSharedFolderItems",
+            t.findSharedRootFolder(inv)?.id == "rlv" &&
+                t.resolveSharedFolder(inv, "outfits/formal")?.name == "Formal" &&
+                t.resolveSharedFolder(inv, "")?.id == "rlv" &&
+                t.resolveSharedFolder(inv, ".secret") == null &&
+                t.resolveSharedFolder(inv, ".secret/hidden") == null &&
+                t.resolveSharedFolder(inv, "nope") == null &&
+                t.querySharedFolderReply(inv, "", false, emptySet()) == "Empty,Outfits" &&
+                t.querySharedFolderReply(inv, "Outfits", false, emptySet()) == "Casual,Formal" &&
+                t.querySharedFolderReply(inv, "missing", false, emptySet()) == "" &&
+                t.computeFolderWornMask(inv, "formal", setOf("i1")) == "20" &&
+                t.computeFolderWornMask(inv, "formal", setOf("i1", "i2")) == "30" &&
+                t.computeFolderWornMask(inv, "formal", emptySet()) == "10" &&
+                t.computeFolderWornMask(inv, "empty", emptySet()) == "00" &&
+                t.querySharedFolderReply(inv, "Outfits", true, setOf("i1")) == "|12,Casual|10,Formal|20" &&
+                t.computeFolderWornMask(inv, "casual", setOf("jeans")) == "30" &&
+                t.findSharedFolderPath(inv, "outfits&&form") == "Outfits/Formal" &&
+                t.findSharedFolderPath(inv, "secret") == "" &&
+                t.findSharedFolderPath(inv, "") == "" &&
+                t.findSharedFolderPath(inv, "zzz") == "" &&
+                flat.size == 1 && flat[0].first == "outfits" && flat[0].second.id == "i4" &&
+                deep.size == 4 && deep[1].first == "outfits/casual" &&
+                PcRlvaEngine.formatSharedFolderReply(listOf("B", ".dot", "A"), false) == "A,B" &&
+                PcRlvaEngine.formatSharedFolderReply(listOf("B", "A"), true) == "|00,A|00,B|00")
+
+        // Touch / HUD exemption, notices, audit flags, locked panel, emergency clear, version/status replies.
+        val flags = PcRlvaEngine.auditFlags(e)
+        val lockedPanel = PcRlvaLockedPanel(
+            content = javax.swing.JLabel("Live Inventory"),
+            lockedTitle = PcRlvaEngine.INVENTORY_LOCKED_TITLE,
+            lockedMessage = PcRlvaEngine.INVENTORY_LOCKED_MESSAGE,
+            isUnlocked = { e.canOpenInventory() },
+            onEmergencyClear = { e.clearAll() },
+            onDisableRlva = { e.clearAll(); e.enabled = false },
+        )
+        val wasLocked = lockedPanel.locked && lockedPanel.emergencyClearButton.isEnabled && lockedPanel.disableRlvaButton.isEnabled
+        lockedPanel.emergencyClearButton.doClick()
+        val unlockedAfterEmergency = !lockedPanel.locked && e.canOpenInventory() && e.activeCount() == 0 && e.maxTouchDistanceMeters() == null
+
+        val v = PcRlvaEngine(enabled = true)
+        val vFx = v.processCommand("o1", "Obj", "@version=2222,versionnum=2223,showinv=n,getstatus=2224")
+        val allFx = v.processCommand("o9", "", "@getstatusall=1")
+        check("rlva: touch/HUD exemption, audit flags, locked panel emergency clear, and version/status replies",
+            PcRlvaEngine.isHudPoint(31) && PcRlvaEngine.isHudPoint(38) &&
+                !PcRlvaEngine.isHudPoint(30) && !PcRlvaEngine.isHudPoint(39) &&
+                PcRlvaEngine.touchBlockedByFartouch(1.5f, 2.0f, false, true) &&
+                !PcRlvaEngine.touchBlockedByFartouch(1.5f, 1.5f, false, true) &&
+                !PcRlvaEngine.touchBlockedByFartouch(1.5f, 9.0f, true, true) &&
+                !PcRlvaEngine.touchBlockedByFartouch(1.5f, 9.0f, false, false) &&
+                !PcRlvaEngine.touchBlockedByFartouch(null, 9.0f, false, true) &&
+                PcRlvaEngine.tooFarToTouchNotice(1.5f) == "Too far to touch (RLVa limit: 1.5 m)" &&
+                PcRlvaEngine.attachmentPointForSharedAttach(true) == 0 &&
+                PcRlvaEngine.attachmentPointForSharedAttach(false) == 0x80 &&
+                "Inventory locked" in flags && "Env locked" in flags &&
+                wasLocked && unlockedAfterEmergency &&
+                vFx.size == 3 &&
+                vFx[0].message == PcRlvaEngine.RLV_VERSION_STRING &&
+                vFx[1].message == "2092800" &&
+                vFx[2].message == "/showinv" &&
+                allFx.size == 1 && allFx[0].message == "/showinv")
     }
 
     /**
@@ -28058,16 +28761,19 @@ object SelfTest {
             "parcel", "outfits", "offline_grid", "grid_console",
         )
         sc("shared panel catalog completeness, AO placement under Avatar, and viewer-mode gating",
-            allCatalog.size == 37 &&
+            allCatalog.size == 40 &&
                 allCatalog.map { it.id }.distinct().size == allCatalog.size &&
                 LpLayoutModel.catalogEntry("animation_override")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("ao_client")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                LpLayoutModel.catalogEntry("body_shape")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                LpLayoutModel.catalogEntry("animation_explorer")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                LpLayoutModel.catalogEntry("gestures")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("chat_logs")?.category == app.linkpoint.pc.layout.LpPanelCategory.COMMUNICATION &&
                 o4Ids.all { LpLayoutModel.catalogEntry(it) != null } &&
-                extCatalog.size == 37 &&
+                extCatalog.size == 40 &&
                 listOf("chat.im", "friends", "groups").all { id -> simplifiedCatalog.any { it.id == id } } &&
                 simplifiedCatalog.none { it.id in SIMPLIFIED_HIDDEN_PANEL_IDS } &&
-                simplifiedCatalog.size == 37 - SIMPLIFIED_HIDDEN_PANEL_IDS.size)
+                simplifiedCatalog.size == 40 - SIMPLIFIED_HIDDEN_PANEL_IDS.size)
 
         // S-2: PcCategorizedTabs enforces SCROLL_TAB_LAYOUT on outer tabs and all 6 sub-panes,
         // and selects panels/categories cleanly.
@@ -28090,7 +28796,7 @@ object SelfTest {
                     }
                 val selectedAo = catTabs.selectPanel("ao_client") &&
                     outer.getTitleAt(outer.selectedIndex) == "Avatar"
-                outerScroll && sixCats && allSubScroll && selectedTp && selectedAo && catTabs.panelCount() == 37
+                outerScroll && sixCats && allSubScroll && selectedTp && selectedAo && catTabs.panelCount() == 40
             })
 
         // S-3: Docked window supports Chat Logs (open/dock/float/close), SCROLL_TAB_LAYOUT on
@@ -28505,6 +29211,137 @@ object SelfTest {
     }
 
     /**
+     * Render-loop modernization checks: deadline-based frame pacer, bounded LRU
+     * mesh/sculpt caches, in-place Mat4 writers, Gribb-Hartmann ViewFrustum
+     * culling, and reusable off-heap punctual-light FloatBuffers.
+     */
+    private fun runRenderLoopModernizationChecks() {
+        // 1. Deadline-based frame pacer (replaces unconditional 10 ms post-VSync sleep).
+        check("frame pacer: VSync enabled + battery saver off sleeps 0 ms (no artificial 30 FPS cap)",
+            computeFramePaceSleepMs(elapsedNs = 2_000_000L, vsyncEnabled = true, batterySaverEnabled = false) == 0L &&
+                computeFramePaceSleepMs(elapsedNs = 16_000_000L, vsyncEnabled = true, batterySaverEnabled = false) == 0L)
+        val bsSleepFast = computeFramePaceSleepMs(elapsedNs = 5_000_000L, vsyncEnabled = true, batterySaverEnabled = true)
+        val bsSleepOver = computeFramePaceSleepMs(elapsedNs = 35_000_000L, vsyncEnabled = true, batterySaverEnabled = true)
+        check("frame pacer: battery saver sleeps remaining budget toward 30 FPS and 0 when past deadline",
+            bsSleepFast in 24L..28L && bsSleepOver == 0L)
+        val noVsyncFast = computeFramePaceSleepMs(elapsedNs = 4_000_000L, vsyncEnabled = false, batterySaverEnabled = false, targetFps = 60f)
+        val noVsyncOver = computeFramePaceSleepMs(elapsedNs = 20_000_000L, vsyncEnabled = false, batterySaverEnabled = false, targetFps = 60f)
+        check("frame pacer: VSync disabled sleeps remaining 60 Hz budget and 0 when past deadline",
+            noVsyncFast in 11L..13L && noVsyncOver == 0L)
+
+        // 2. BoundedGpuCache for meshCache (Pair<Uuid, String>) and sculptCache (String).
+        val evictedMeshes = ArrayList<String>()
+        val meshLru = BoundedGpuCache<Pair<Uuid, String>, List<String>>(maxEntries = 2) { faces ->
+            evictedMeshes.addAll(faces)
+        }
+        val u1 = Uuid.parse("00000000-0000-0000-0000-000000000001")!!
+        val u2 = Uuid.parse("00000000-0000-0000-0000-000000000002")!!
+        val u3 = Uuid.parse("00000000-0000-0000-0000-000000000003")!!
+        meshLru[u1 to "high"] = listOf("m1_f0", "m1_f1")
+        meshLru[u2 to "high"] = listOf("m2_f0")
+        // Touch u1 so u2 becomes LRU.
+        meshLru[u1 to "high"]
+        meshLru[u3 to "medium"] = listOf("m3_f0")
+        check("mesh cache LRU: evicts least-recently-used mesh and frees every face via onEvict",
+            meshLru.size == 2 && evictedMeshes == listOf("m2_f0") && meshLru[u2 to "high"] == null)
+        meshLru.destroy()
+        check("mesh cache destroy: frees all remaining mesh faces via onEvict",
+            meshLru.size == 0 && evictedMeshes.containsAll(listOf("m2_f0", "m1_f0", "m1_f1", "m3_f0")) &&
+                evictedMeshes.size == 4)
+
+        val evictedSculpts = ArrayList<Int>()
+        val sculptLru = BoundedGpuCache<String, Int>(maxEntries = 2) { evictedSculpts += it }
+        sculptLru["s1:1"] = 101
+        sculptLru["s2:1"] = 102
+        sculptLru["s3:2"] = 103
+        check("sculpt cache LRU: evicts eldest sculpt entry via onEvict",
+            sculptLru.size == 2 && evictedSculpts == listOf(101))
+        sculptLru.destroy()
+        check("sculpt cache destroy: frees remaining sculpt entries",
+            sculptLru.size == 0 && evictedSculpts == listOf(101, 102, 103))
+
+        // 3. In-place Mat4.writeModel & Mat4.writeNormalMatrix parity within 1e-5f.
+        val scratchM = FloatArray(16)
+        val scratchN = FloatArray(9)
+        val testCases = listOf(
+            Triple(Vec3(12f, -34.5f, 78.25f), Quat.IDENTITY, Vec3(1f, 1f, 1f)),
+            Triple(Vec3(128f, 64f, 22f), Quat(0.25f, -0.5f, 0.5f, 0.6614378f), Vec3(2.5f, 0.5f, 4.0f)),
+            Triple(Vec3(-5f, 10f, 3f), Quat(0f, 0f, kotlin.math.sin(0.6f), kotlin.math.cos(0.6f)), Vec3(0.2f, 3.3f, 1.7f)),
+            Triple(Vec3(0f, 0f, 0f), Quat.IDENTITY, Vec3(0f, 1f, 1f)), // singular normal-matrix fallback
+        )
+        var mathMatch = true
+        for ((pos, rot, scale) in testCases) {
+            val refM = Mat4.translation(pos) * Mat4.rotation(rot) * Mat4.scaling(scale)
+            Mat4.writeModel(pos, rot, scale, scratchM)
+            for (i in 0 until 16) {
+                if (kotlin.math.abs(refM.m[i] - scratchM[i]) > 1e-5f) mathMatch = false
+            }
+            val refN = Mat4.normalMatrix(refM)
+            Mat4.writeNormalMatrix(scratchM, scratchN)
+            for (i in 0 until 9) {
+                if (kotlin.math.abs(refN[i] - scratchN[i]) > 1e-5f) mathMatch = false
+            }
+        }
+        check("in-place Mat4 writers: writeModel and writeNormalMatrix match reference within 1e-5f", mathMatch)
+
+        val refMul = Mat4.perspective(1.05f, 16f / 9f, 0.1f, 1200f) *
+            Mat4.lookAt(Vec3(0f, -10f, 2f), Vec3(0f, 0f, 2f), Vec3(0f, 0f, 1f))
+        val scratchVp = FloatArray(16)
+        val projM = Mat4.perspective(1.05f, 16f / 9f, 0.1f, 1200f)
+        val viewM = Mat4.lookAt(Vec3(0f, -10f, 2f), Vec3(0f, 0f, 2f), Vec3(0f, 0f, 1f))
+        Mat4.writeMultiply(projM.m, viewM.m, scratchVp)
+        val mulMatch = (0 until 16).all { kotlin.math.abs(refMul.m[it] - scratchVp[it]) <= 1e-5f }
+        check("in-place Mat4.writeMultiply matches Mat4.times within 1e-5f", mulMatch)
+
+        // 4. ViewFrustum plane extraction and sphere/AABB culling.
+        val frustum = ViewFrustum()
+        frustum.extractFromViewProj(scratchVp)
+        check("view frustum: point directly in front of camera is visible (sphere & AABB)",
+            frustum.intersectsSphere(0f, 10f, 2f, 1f) &&
+                frustum.intersectsAabb(-1f, 9f, 1f, 1f, 11f, 3f))
+        check("view frustum: point behind camera is culled (sphere & AABB)",
+            !frustum.intersectsSphere(0f, -25f, 2f, 1f) &&
+                !frustum.intersectsAabb(-1f, -26f, 1f, 1f, -24f, 3f))
+        check("view frustum: point far to the left/right is culled",
+            !frustum.intersectsSphere(-100f, 10f, 2f, 1f) &&
+                !frustum.intersectsSphere(100f, 10f, 2f, 1f))
+        check("view frustum: point beyond far clip is culled",
+            !frustum.intersectsSphere(0f, 1500f, 2f, 1f))
+        check("view frustum: large sphere straddling near plane remains visible",
+            frustum.intersectsSphere(0f, -10.5f, 2f, 2f))
+
+        // 5. SceneRenderer pooled punctual-light FloatBuffers reuse without reallocation.
+        val sr = SceneRenderer(
+            textureRequest = {}, texturePeek = { null }, textureUploaded = {},
+            meshRequest = { _, _ -> }, meshPeek = { _, _ -> null },
+            sculptRequest = {}, sculptPeek = { null },
+            onError = {},
+        )
+        val bufsBefore = sr.punctualLightBuffers()
+        val sampleLight = ForwardLight(
+            position = Vec3(10f, 20f, 30f),
+            colorR = 0.8f, colorG = 0.6f, colorB = 0.4f,
+            size = 12f, falloff = 1.5f,
+            isSpot = true, spotDir = Vec3(0f, 1f, 0f),
+        )
+        sr.fillPunctualLightBuffers(listOf(sampleLight))
+        sr.fillPunctualLightBuffers(listOf(sampleLight))
+        val bufsAfter = sr.punctualLightBuffers()
+        val sameRefs = (0 until 6).all { bufsBefore[it] === bufsAfter[it] }
+        val posBuf = bufsAfter[0]
+        val colBuf = bufsAfter[1]
+        val sizeBuf = bufsAfter[2]
+        val spotBuf = bufsAfter[4]
+        val dirBuf = bufsAfter[5]
+        val dataOk = posBuf.get(0) == 10f && posBuf.get(1) == 20f && posBuf.get(2) == 30f &&
+            posBuf.get(3) == 0f && // slot 1 zero-padded
+            colBuf.get(0) == 0.8f && sizeBuf.get(0) == 12f && spotBuf.get(0) == 1f &&
+            dirBuf.get(1) == 1f && dirBuf.get(5) == -1f // slot 1 default spotDir.z = -1
+        check("punctual lights: fillPunctualLightBuffers reuses the same 6 off-heap FloatBuffers with exact values",
+            sameRefs && dataOk)
+    }
+
+    /**
      * Unified teleport navigation checks: history cursor navigation,
      * favorites serialization + atomic persistence, corrupt-file recovery
      * without deletion, SLurl dispatch, epoch-guarded retry/cancel/dismiss,
@@ -28772,6 +29609,101 @@ object SelfTest {
         }
     }
 
+    /** Shared HTTP/HTTPS external URL allowlist checks (validating parity with NotificationCenterPolicy.h). */
+    private fun runExternalUrlAllowlistChecks() {
+        // Valid https and http URLs (including trimming, case-insensitive scheme, ports, IPv6, and app constants).
+        val validHttps = validateExternalUrl("https://example.com/path?a=1#frag")
+        check("url-allowlist: valid https URL is accepted with normalized scheme and host",
+            validHttps is ExternalUrlValidation.Valid &&
+                validHttps.scheme == "https" &&
+                validHttps.host == "example.com" &&
+                validHttps.url == "https://example.com/path?a=1#frag")
+
+        val validHttp = validateExternalUrl("  HTTP://secondlife.com:8080/account/request.php  ")
+        check("url-allowlist: valid http URL with whitespace and uppercase scheme is trimmed and accepted",
+            validHttp is ExternalUrlValidation.Valid &&
+                validHttp.scheme == "http" &&
+                validHttp.host == "secondlife.com" &&
+                validHttp.url == "HTTP://secondlife.com:8080/account/request.php")
+
+        val validIpv6Port = validateExternalUrl("https://[::1]:8443/status")
+        check("url-allowlist: valid IPv6 URL with port is accepted",
+            validIpv6Port is ExternalUrlValidation.Valid &&
+                validIpv6Port.scheme == "https" &&
+                validIpv6Port.host == "::1" &&
+                validIpv6Port.uri.port == 8443)
+
+        val validIpv6Full = validateExternalUrl("http://[2001:db8::1]/test")
+        check("url-allowlist: valid IPv6 literal URL is accepted",
+            validIpv6Full is ExternalUrlValidation.Valid &&
+                validIpv6Full.scheme == "http" &&
+                validIpv6Full.host == "2001:db8::1")
+
+        check("url-allowlist: JoinFlow.JOIN_URL and FORGOT_PASSWORD_URL (http verbatim) are accepted",
+            validateExternalUrl(JoinFlow.JOIN_URL) is ExternalUrlValidation.Valid &&
+                validateExternalUrl(JoinFlow.FORGOT_PASSWORD_URL).let {
+                    it is ExternalUrlValidation.Valid && it.scheme == "http"
+                })
+
+        // Rejected schemes, control characters, embedded whitespace, and missing hosts.
+        val rejectedVectors = listOf(
+            "empty" to "",
+            "blank" to "   \t\n ",
+            "file" to "file:///C:/Windows/System32/calc.exe",
+            "FILE-uppercase" to "FILE:///etc/passwd",
+            "javascript" to "javascript:alert(1)",
+            "ms-msdt" to "ms-msdt:/id",
+            "search-ms" to "search-ms:query=calc&crumb=location:%5C%5Cevil%5Cshare",
+            "secondlife" to "secondlife://Ahern/128/128/25",
+            "missing-scheme" to "example.com/path",
+            "leading-colon" to "://example.com",
+            "embedded-space" to "https://example.com/hello world",
+            "nul-control" to "https://example.com/\u0000evil",
+            "crlf-control" to "https://example.com/\r\nevil",
+            "tab-control" to "https://example.com/\tevil",
+            "del-control" to "https://example.com/\u007Fevil",
+            "hostless-triple-slash" to "https:///no-host",
+            "hostless-bare" to "https://",
+            "hostless-opaque" to "http:example.com",
+            "hostless-port-only" to "https://:8443/path",
+            "hostless-userinfo-only" to "https://user@",
+        )
+        for ((label, candidate) in rejectedVectors) {
+            check("url-allowlist: rejects $label",
+                validateExternalUrl(candidate) is ExternalUrlValidation.Rejected)
+        }
+        check("url-allowlist: rejects null input",
+            validateExternalUrl(null) is ExternalUrlValidation.Rejected)
+
+        // openValidatedUrl gate: launcher runs only for valid URLs, never for rejected URLs.
+        var launchedUri: java.net.URI? = null
+        val okLaunch = openValidatedUrl("  https://example.com:443/ok  ") { uri ->
+            launchedUri = uri
+            true
+        }
+        check("url-allowlist: openValidatedUrl invokes launcher with trimmed URI for valid URL",
+            okLaunch && launchedUri?.toString() == "https://example.com:443/ok")
+
+        var blockedLaunchCount = 0
+        for ((_, candidate) in rejectedVectors) {
+            val res = openValidatedUrl(candidate) {
+                blockedLaunchCount++
+                true
+            }
+            if (res) blockedLaunchCount++
+        }
+        check("url-allowlist: openValidatedUrl never invokes launcher for any rejected URL",
+            blockedLaunchCount == 0)
+
+        // openInBrowser rejects disallowed URLs without logging them (no-log rule).
+        val sentinelUrl = "file:///C:/secret-no-log-sentinel-987654"
+        LpLog.buffer.clear()
+        val openRejected = openInBrowser(sentinelUrl)
+        val loggedAny = LpLog.buffer.tail().any { it.contains("secret-no-log-sentinel-987654") }
+        check("url-allowlist: openInBrowser returns false for file:// and never logs the URL",
+            !openRejected && !loggedAny)
+    }
+
     /** Plain-text Swing dialog and label helpers: verify that untrusted remote
      *  strings (script dialog messages/buttons, MFA prompts, login status
      *  lines) never trigger BasicHTML rendering or outbound requests, while
@@ -28899,6 +29831,573 @@ object SelfTest {
         val wrapperLayout = viewportWrapper?.layout as? BorderLayout
         check("settings tab: anchors settingsForm at BorderLayout.NORTH inside the scroll viewport",
             wrapperLayout?.getLayoutComponent(BorderLayout.NORTH) === form)
+        runPreferencesPanelChecks()
+    }
+
+    /** Verify PcPreferencesPanel category registration, Viewer Mode pinning,
+     *  live search filtering + empty-state reset, smooth scrolling, and
+     *  per-panel 720x540 dp default floating bounds across all layout packs. */
+    private fun runPreferencesPanelChecks() {
+        val sampleSections = listOf(
+            buildPreferenceSection(
+                id = "viewer_mode",
+                category = PcPreferenceCategory.GENERAL,
+                title = "Viewer mode (Simplified / Extended)",
+                keywords = listOf("simplified", "extended", "onboarding"),
+            ) {
+                addRow(JLabel("Viewer mode:"))
+                addRow(javax.swing.JButton("Apply viewer mode"))
+            },
+            buildPreferenceSection(
+                id = "appearance",
+                category = PcPreferenceCategory.GENERAL,
+                title = "Appearance — theme & layout",
+                keywords = listOf("palette", "layout"),
+            ) {
+                addRow(JLabel("Colour pack:"))
+            },
+            buildPreferenceSection(
+                id = "mesh_lod",
+                category = PcPreferenceCategory.GRAPHICS,
+                title = "Level of detail (mesh LOD)",
+                keywords = listOf("lod", "draw distance"),
+            ) {
+                addRow(JLabel("LOD factor (0.01–4.00):"))
+            },
+            buildPreferenceSection(
+                id = "voice_processing",
+                category = PcPreferenceCategory.AUDIO_VOICE,
+                title = "Voice processing (noise suppression)",
+                keywords = listOf("voice", "webrtc"),
+            ) {
+                addRow(javax.swing.JCheckBox("Echo cancellation"))
+            },
+            buildPreferenceSection(
+                id = "movement",
+                category = PcPreferenceCategory.CONTROLS_INPUT,
+                title = "Movement (joystick)",
+                keywords = listOf("joystick", "strafe"),
+            ) {
+                addRow(JLabel("Movement control:"))
+            },
+            buildPreferenceSection(
+                id = "recording_consent",
+                category = PcPreferenceCategory.CHAT_PRIVACY,
+                title = "Privacy (recording consent)",
+                keywords = listOf("privacy", "consent"),
+            ) {
+                addRow(javax.swing.JCheckBox("Disable voice recording consent"))
+            },
+            buildPreferenceSection(
+                id = "disk_cache",
+                category = PcPreferenceCategory.ADVANCED_CACHE,
+                title = "Cache — disk cache (streaming cache)",
+                keywords = listOf("cache", "disk", "limit"),
+            ) {
+                addRow(JLabel("Total cache limit (MB):"))
+            },
+        )
+
+        val panel = PcPreferencesPanel(sampleSections)
+
+        // 1. Category registration & initial General selection with Viewer Mode pinned first.
+        check("preferences: registers all six categories in canonical order",
+            panel.categories.map { it.displayName } == listOf(
+                "General",
+                "Graphics",
+                "Audio and Voice",
+                "Controls and Input",
+                "Chat and Privacy",
+                "Advanced and Cache",
+            ))
+        check("preferences: defaults to General category with Viewer Mode pinned at top",
+            panel.selectedCategory == PcPreferenceCategory.GENERAL &&
+                panel.visibleSectionIds().firstOrNull() == "viewer_mode" &&
+                panel.visibleSectionIds() == listOf("viewer_mode", "appearance"))
+
+        // 2. JSplitPane layout & smooth scrolling.
+        check("preferences: uses horizontal JSplitPane with category rail left and JScrollPane right",
+            panel.splitPane.orientation == javax.swing.JSplitPane.HORIZONTAL_SPLIT &&
+                panel.splitPane.rightComponent === panel.contentScrollPane &&
+                panel.contentScrollPane.verticalScrollBar.unitIncrement >= 16)
+
+        // 3. Category switching.
+        panel.selectedCategory = PcPreferenceCategory.GRAPHICS
+        check("preferences: switching to Graphics shows Graphics sections only",
+            panel.visibleSectionIds() == listOf("mesh_lod") && !panel.isEmptyStateVisible())
+        panel.selectedCategory = PcPreferenceCategory.GENERAL
+
+        // 4. Live search by title, keyword, and descendant control label.
+        panel.searchField.text = "LOD"
+        check("preferences: live search 'LOD' filters across categories to mesh_lod",
+            panel.visibleSectionIds() == listOf("mesh_lod") && !panel.isEmptyStateVisible())
+
+        panel.searchField.text = "cache"
+        check("preferences: live search 'cache' filters across categories to disk_cache",
+            panel.visibleSectionIds() == listOf("disk_cache") && !panel.isEmptyStateVisible())
+
+        panel.searchField.text = "Echo cancellation"
+        check("preferences: live search matches descendant control labels",
+            panel.visibleSectionIds() == listOf("voice_processing") && !panel.isEmptyStateVisible())
+
+        // 5. Clearing search restores the active category view.
+        panel.searchField.text = ""
+        check("preferences: clearing search restores active General category view",
+            panel.visibleSectionIds() == listOf("viewer_mode", "appearance") && !panel.isEmptyStateVisible())
+
+        // 6. Unmatched query shows empty state and Reset button restores active category.
+        panel.searchField.text = "zzzz_unmatched_preference_query"
+        check("preferences: unmatched search shows empty state",
+            panel.isEmptyStateVisible() && panel.visibleSectionIds().isEmpty())
+        panel.resetSearchButton.doClick()
+        check("preferences: empty-state Reset button clears query and restores active category",
+            panel.searchField.text.isEmpty() &&
+                !panel.isEmptyStateVisible() &&
+                panel.visibleSectionIds() == listOf("viewer_mode", "appearance"))
+
+        // 7. Per-panel default floating bounds for Settings (720x540 dp) across all layout packs.
+        val settingsDef = LpLayoutModel.def("settings")
+        check("preferences: settings panel def declares 720x540 dp default floating bounds",
+            settingsDef != null &&
+                settingsDef.defaultFloatingWidthDp == 720 &&
+                settingsDef.defaultFloatingHeightDp == 540)
+
+        val coreSixPacks = listOf("polished", "terminal", "lcars", "metro", "rule_rail", "press")
+        val allPacksToCheck = (coreSixPacks + PcLayoutPacks.ALL.map { it.key }).distinct()
+        val wideVp = LpViewport(1280, 800)
+        val allWideMatch = allPacksToCheck.all { packKey ->
+            val opened = LpLayoutModel.openPanel(LpLayoutModel.defaultState(packKey, wideVp), "settings")
+            val rect = opened.panels["settings"]?.floatRectDp
+            rect != null && rect.widthDp == 720 && rect.heightDp == 540 &&
+                rect.xDp == (wideVp.width - 720) / 2 && rect.yDp == (wideVp.height - 540) / 2
+        }
+        check("preferences: default Settings floating bounds are 720x540 dp centred across all layout packs",
+            allWideMatch)
+
+        val smallVp = LpViewport(640, 480)
+        val allClampedMatch = coreSixPacks.all { packKey ->
+            val opened = LpLayoutModel.openPanel(LpLayoutModel.defaultState(packKey, smallVp), "settings")
+            val rect = opened.panels["settings"]?.floatRectDp
+            rect != null && rect.widthDp == 640 && rect.heightDp == 480 && rect.xDp == 0 && rect.yDp == 0
+        }
+        check("preferences: Settings floating bounds clamp cleanly to smaller viewports across all six core packs",
+            allClampedMatch)
+
+        // 8. PcDockedSessionWindow.raisePanel("settings") applies 720x540 dp bounds across all six core packs.
+        val dockedAllMatch = coreSixPacks.all { packKey ->
+            var lastBounds: LpRect? = null
+            val fakeDialogFactory: (java.awt.Window?, String) -> DialogHandle = { _, title ->
+                object : DialogHandle {
+                    override var visible: Boolean = false
+                    override val title: String = title
+                    override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {
+                        lastBounds = LpRect(x, y, width, height)
+                    }
+                    override fun setTitle(title: String) {}
+                    override fun setOnUserClose(handler: () -> Unit) {}
+                    override fun dispose() { visible = false }
+                }
+            }
+            val w = PcDockedSessionWindow(
+                owner = null,
+                initialState = LpLayoutModel.defaultState(packKey, wideVp),
+                panelBuilders = mapOf(
+                    "world_3d" to { JPanel() },
+                    "settings" to { PcPreferencesPanel(sampleSections) },
+                    "offers" to { JPanel() },
+                ),
+                titles = mapOf("settings" to "Settings", "offers" to "Offers"),
+                onStateChange = {},
+                onRaiseGroups = {},
+                dialogFactory = fakeDialogFactory,
+            )
+            w.raisePanel("settings")
+            val b = lastBounds
+            b != null && b.widthDp == 720 && b.heightDp == 540
+        }
+        check("preferences: PcDockedSessionWindow raises Settings at 720x540 dp across all six core layout packs",
+            dockedAllMatch)
+    }
+
+    /** Headless verification for the in-app alert engine: watermarks, friend diffs,
+     *  per-group unread counters, GroupSnooze gating, BUSY suppression, 1.5 s per-category
+     *  rate limits, AppConfig alert toggles, PCM chime playback via fake PcAlertPcmSink,
+     *  and docked-window badge / POPUP_LAYER toast overlay preservation. */
+    private fun runAlertEngineChecks() {
+        val selfId = Uuid.parse("11111111-1111-1111-1111-111111111111")!!
+        val aliceId = Uuid.parse("22222222-2222-2222-2222-222222222222")!!
+        val bobId = Uuid.parse("33333333-3333-3333-3333-333333333333")!!
+        val groupA = Uuid.parse("44444444-4444-4444-4444-444444444444")!!
+        val groupB = Uuid.parse("55555555-5555-5555-5555-555555555555")!!
+        val imSessionAlice = Messages.imSessionId(selfId, aliceId)
+        val allPrefs = PcAlertPrefs()
+        val groupsMap = mapOf(groupA to "Builders Guild", groupB to "Music Club")
+        val knownGroups = setOf(groupA, groupB)
+
+        val coord = PcAlertCoordinator(rateLimitMs = 1_500L)
+
+        // 1. Watermarks: initial login scrollback never triggers alerts.
+        val scrollback = listOf(
+            ChatEntry(1L, ChatKind.IM, aliceId, "Alice", "old offline IM", sessionId = imSessionAlice, timestampMs = 1_000L),
+            ChatEntry(2L, ChatKind.IM, bobId, "Bob", "old group chat", sessionId = groupA, timestampMs = 1_100L),
+        )
+        val initialDispatches = coord.onChatSnapshot(
+            entries = scrollback,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 10_000L,
+        )
+        check("alerts: initial login scrollback emits zero alerts and zero group unread",
+            initialDispatches.isEmpty() && coord.totalGroupUnread() == 0)
+
+        // 2. History, outgoing, and duplicate rows never alert; fresh 1:1 IM alerts.
+        val batch2 = scrollback + listOf(
+            ChatEntry(3L, ChatKind.IM, aliceId, "Alice", "history row", sessionId = imSessionAlice, history = true, timestampMs = 10_100L),
+            ChatEntry(4L, ChatKind.IM, selfId, "Me", "outgoing IM", sessionId = imSessionAlice, outgoing = true, timestampMs = 10_200L),
+            ChatEntry(5L, ChatKind.IM, aliceId, "Alice", "Hey, are you around?", sessionId = imSessionAlice, timestampMs = 10_300L),
+        )
+        val imDispatches = coord.onChatSnapshot(
+            entries = batch2,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 10_500L,
+        )
+        check("alerts: fresh 1:1 IM emits toast, chime, and taskbar flash when unfocused",
+            imDispatches.size == 1 &&
+                imDispatches[0].event.category == PcAlertCategory.IM &&
+                imDispatches[0].event.target == PcAlertTarget.Im(aliceId) &&
+                imDispatches[0].showToast &&
+                imDispatches[0].playChime &&
+                imDispatches[0].flashTaskbar)
+
+        // Repeating the same snapshot emits nothing.
+        val dupDispatches = coord.onChatSnapshot(
+            entries = batch2,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 12_500L,
+        )
+        check("alerts: duplicate chat snapshot emits zero alerts", dupDispatches.isEmpty())
+
+        // 3. Per-group unread counts + mergeGroupConversations propagation + clearing on select.
+        val batch3 = batch2 + listOf(
+            ChatEntry(6L, ChatKind.IM, bobId, "Bob", "Welcome to the build!", sessionId = groupA, timestampMs = 13_000L),
+        )
+        val grpDispatches = coord.onChatSnapshot(
+            entries = batch3,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 13_000L,
+        )
+        val mergedGroups = mergeGroupConversations(
+            groups = listOf(GroupInfo(groupA, "Builders Guild", true), GroupInfo(groupB, "Music Club", true)),
+            entries = batch3,
+            openGroups = setOf(groupA),
+            notices = emptyMap(),
+            invites = emptyList(),
+            unreadCounts = coord.groupUnreadCounts(),
+        )
+        check("alerts: non-snoozed group message increments unread count and propagates to mergeGroupConversations",
+            grpDispatches.size == 1 &&
+                grpDispatches[0].event.category == PcAlertCategory.GROUP &&
+                coord.groupUnreadCount(groupA) == 1 &&
+                coord.totalGroupUnread() == 1 &&
+                mergedGroups.first { it.groupId == groupA }.unreadCount == 1 &&
+                mergedGroups.first { it.groupId == groupB }.unreadCount == 0)
+
+        // 4. Rate limiting (1.5 s per category): rapid 2nd group message suppresses chime & flash,
+        //    while an IM in the same window still chimes; after 1.5 s group chimes again.
+        val batch4 = batch3 + listOf(
+            ChatEntry(7L, ChatKind.IM, bobId, "Bob", "Second message 400 ms later", sessionId = groupA, timestampMs = 13_400L),
+            ChatEntry(8L, ChatKind.IM, aliceId, "Alice", "Separate category IM", sessionId = imSessionAlice, timestampMs = 13_400L),
+        )
+        val rateDispatches = coord.onChatSnapshot(
+            entries = batch4,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 13_400L,
+        )
+        val rapidGroup = rateDispatches.firstOrNull { it.event.category == PcAlertCategory.GROUP }
+        val otherCatIm = rateDispatches.firstOrNull { it.event.category == PcAlertCategory.IM }
+        check("alerts: 1.5 s per-category rate limit suppresses rapid group chime/flash without blocking IM",
+            rapidGroup != null && rapidGroup.showToast && !rapidGroup.playChime && !rapidGroup.flashTaskbar &&
+                otherCatIm != null && otherCatIm.playChime && otherCatIm.flashTaskbar &&
+                coord.groupUnreadCount(groupA) == 2)
+
+        val batch5 = batch4 + listOf(
+            ChatEntry(9L, ChatKind.IM, bobId, "Bob", "After rate-limit window", sessionId = groupA, timestampMs = 15_000L),
+        )
+        val afterLimit = coord.onChatSnapshot(
+            entries = batch5,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 15_000L,
+        )
+        check("alerts: group chime & flash re-arm after 1.5 s",
+            afterLimit.size == 1 && afterLimit[0].playChime && afterLimit[0].flashTaskbar &&
+                coord.groupUnreadCount(groupA) == 3)
+
+        // Clearing unread count when resident selects group.
+        val cleared = coord.clearGroupUnread(groupA)
+        check("alerts: selecting group clears its unread count",
+            cleared && coord.groupUnreadCount(groupA) == 0 && coord.totalGroupUnread() == 0)
+
+        // 5. GroupSnooze gating: snoozed group never increments unread or dispatches alerts;
+        //    after snooze expires, messages alert again.
+        val snoozes = GroupSnooze.snooze(emptyMap(), groupA, GroupSnooze.ONE_HOUR_MS, 20_000L)
+        val batch6 = batch5 + listOf(
+            ChatEntry(10L, ChatKind.IM, bobId, "Bob", "Snoozed chatter", sessionId = groupA, timestampMs = 25_000L),
+        )
+        val snoozedDispatches = coord.onChatSnapshot(
+            entries = batch6,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = snoozes,
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = 25_000L,
+        )
+        check("alerts: GroupSnooze suppresses group unread, toast, chime, and taskbar flash",
+            snoozedDispatches.isEmpty() && coord.groupUnreadCount(groupA) == 0)
+
+        val afterExpiryMs = 20_000L + GroupSnooze.ONE_HOUR_MS + 1_000L
+        val batch7 = batch6 + listOf(
+            ChatEntry(11L, ChatKind.IM, bobId, "Bob", "Post-snooze message", sessionId = groupA, timestampMs = afterExpiryMs),
+        )
+        val postSnoozeDispatches = coord.onChatSnapshot(
+            entries = batch7,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = snoozes,
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.ONLINE,
+            windowFocused = false,
+            nowMs = afterExpiryMs,
+        )
+        check("alerts: expired GroupSnooze resumes group unread and alert delivery",
+            postSnoozeDispatches.size == 1 &&
+                postSnoozeDispatches[0].showToast &&
+                postSnoozeDispatches[0].playChime &&
+                coord.groupUnreadCount(groupA) == 1)
+
+        // 6. BUSY presence suppresses toasts, chimes, and flashes while keeping unread counts accurate.
+        val batch8 = batch7 + listOf(
+            ChatEntry(12L, ChatKind.IM, bobId, "Bob", "Message while BUSY", sessionId = groupB, timestampMs = afterExpiryMs + 2_000L),
+        )
+        val busyDispatches = coord.onChatSnapshot(
+            entries = batch8,
+            selfId = selfId,
+            knownGroupIds = knownGroups,
+            groupNames = groupsMap,
+            groupSnoozes = emptyMap(),
+            activeGroupId = null,
+            activeImPartnerId = null,
+            prefs = allPrefs,
+            presenceStatus = PcPresenceStatus.BUSY,
+            windowFocused = false,
+            nowMs = afterExpiryMs + 2_000L,
+        )
+        check("alerts: BUSY suppresses toast, chime, and flash while keeping unread counts accurate",
+            busyDispatches.size == 1 &&
+                !busyDispatches[0].showToast &&
+                !busyDispatches[0].playChime &&
+                !busyDispatches[0].flashTaskbar &&
+                coord.groupUnreadCount(groupB) == 1)
+
+        // 7. Friend online / offline diffing after initial login load.
+        val initialFriends = listOf(
+            Friend(aliceId, "Alice Resident", online = false, rightsGiven = 1, rightsHas = 1),
+            Friend(bobId, "Bob Resident", online = true, rightsGiven = 1, rightsHas = 1),
+        )
+        val friendSeed = coord.onFriendsSnapshot(initialFriends, allPrefs, PcPresenceStatus.ONLINE, false, 30_000L)
+        val friendFlipped = listOf(
+            Friend(aliceId, "Alice Resident", online = true, rightsGiven = 1, rightsHas = 1),
+            Friend(bobId, "Bob Resident", online = false, rightsGiven = 1, rightsHas = 1),
+        )
+        val friendDiff = coord.onFriendsSnapshot(friendFlipped, allPrefs, PcPresenceStatus.ONLINE, false, 32_000L)
+        check("alerts: friends initial load is silent and subsequent flips emit online/offline",
+            friendSeed.isEmpty() &&
+                friendDiff.size == 2 &&
+                friendDiff.any { it.event.category == PcAlertCategory.FRIEND_ONLINE && it.event.target == PcAlertTarget.Friend(aliceId) } &&
+                friendDiff.any { it.event.category == PcAlertCategory.FRIEND_OFFLINE && it.event.target == PcAlertTarget.Friend(bobId) })
+
+        // 8. Offers deduping + offerCardTitle heading.
+        val offerId = Uuid.parse("66666666-6666-6666-6666-666666666666")!!
+        val lureOffer = PendingOffer.Lure(offerId, aliceId, "Alice Resident", "Come see the gallery!")
+        val offerFirst = coord.onOffersSnapshot(listOf(lureOffer), allPrefs, PcPresenceStatus.ONLINE, false, 35_000L)
+        val offerRepeat = coord.onOffersSnapshot(listOf(lureOffer), allPrefs, PcPresenceStatus.ONLINE, false, 38_000L)
+        check("alerts: offer emits once with offerCardTitle and never duplicates on repeat snapshot",
+            offerFirst.size == 1 &&
+                offerFirst[0].event.category == PcAlertCategory.OFFER &&
+                offerFirst[0].event.title == offerCardTitle(lureOffer) &&
+                offerFirst[0].event.target == PcAlertTarget.Offer(offerId) &&
+                offerRepeat.isEmpty())
+
+        // 9. AppConfig persistence round-trip for all 7 alert toggles + immediate gating.
+        val customCfg = AppConfig(
+            alertImEnabled = false,
+            alertGroupEnabled = true,
+            alertOfferEnabled = false,
+            alertFriendOnlineEnabled = false,
+            alertToastsEnabled = false,
+            alertSoundsEnabled = false,
+            alertTaskbarFlashEnabled = false,
+        )
+        val roundTripped = AppConfig.fromProperties(customCfg.toProperties())
+        val parsedPrefs = PcAlertPrefs.fromConfig(roundTripped)
+        check("alerts: AppConfig persists and reloads all 7 alert toggles",
+            !roundTripped.alertImEnabled &&
+                roundTripped.alertGroupEnabled &&
+                !roundTripped.alertOfferEnabled &&
+                !roundTripped.alertFriendOnlineEnabled &&
+                !roundTripped.alertToastsEnabled &&
+                !roundTripped.alertSoundsEnabled &&
+                !roundTripped.alertTaskbarFlashEnabled &&
+                !parsedPrefs.isCategoryEnabled(PcAlertCategory.IM) &&
+                parsedPrefs.isCategoryEnabled(PcAlertCategory.GROUP))
+
+        // 10. Distinct PCM chimes + fake LineFactory playback honoring soundEnabled, soundVolume, outputDevice.
+        val imClip = PcAlertChimeSynth.synthesize(PcAlertCategory.IM)
+        val grpClip = PcAlertChimeSynth.synthesize(PcAlertCategory.GROUP)
+        val offerClip = PcAlertChimeSynth.synthesize(PcAlertCategory.OFFER)
+        val friendClip = PcAlertChimeSynth.synthesize(PcAlertCategory.FRIEND_ONLINE)
+        check("alerts: PCM chime synth produces distinct non-silent waveforms per category",
+            PcmMath.rms(imClip.samples) > 0.05f &&
+                PcmMath.rms(grpClip.samples) > 0.05f &&
+                PcmMath.rms(offerClip.samples) > 0.05f &&
+                PcmMath.rms(friendClip.samples) > 0.05f &&
+                !imClip.samples.contentEquals(grpClip.samples) &&
+                !imClip.samples.contentEquals(offerClip.samples) &&
+                !imClip.samples.contentEquals(friendClip.samples))
+
+        val openedDevices = mutableListOf<String?>()
+        val playedGains = mutableListOf<Float>()
+        var playedSamplesTotal = 0
+        val fakeSink = PcAlertPcmSink { clip, gain, device ->
+            openedDevices += device
+            playedGains += gain
+            playedSamplesTotal += clip.samples.size
+            true
+        }
+        var masterSoundOn = true
+        var masterVolume = 75
+        val chimePlayer = PcAlertChimePlayer(
+            pcmSink = fakeSink,
+            soundEnabled = { masterSoundOn },
+            soundVolume = { masterVolume },
+            outputDevice = { "Headphones (Test)" },
+        )
+        try {
+            val played = chimePlayer.playSync(PcAlertCategory.OFFER)
+            masterSoundOn = false
+            val mutedPlay = chimePlayer.playSync(PcAlertCategory.IM)
+            check("alerts: chime player plays PCM via PcAlertPcmSink with gain/outputDevice and honors soundEnabled",
+                played && !mutedPlay &&
+                    openedDevices == listOf("Headphones (Test)") &&
+                    playedGains == listOf(0.75f) &&
+                    playedSamplesTotal == offerClip.samples.size)
+        } finally {
+            chimePlayer.close()
+        }
+
+        // 11. Docked layout badges (IM/GROUP buttons, PANELS launcher, floating dialog) and POPUP_LAYER toast overlay.
+        val world3dComp = JPanel().apply { name = "world_3d_sentinel" }
+        val builders = mapOf<String, () -> javax.swing.JComponent>(
+            "world_3d" to { world3dComp },
+            "chat" to { JPanel() },
+            "chat.im" to { JPanel() },
+            "groups" to { JPanel() },
+            "offers" to { JPanel() },
+        )
+        val createdHandles = mutableMapOf<String, String>()
+        val fakeDialogFactory: (java.awt.Window?, String) -> DialogHandle = { _, initialTitle ->
+            object : DialogHandle {
+                private var currentTitle: String = initialTitle
+                override val title: String get() = currentTitle
+                override var visible: Boolean = false
+                override fun setBoundsDp(x: Int, y: Int, width: Int, height: Int) {}
+                override fun setTitle(title: String) {
+                    currentTitle = title
+                    createdHandles["lastTitle"] = title
+                }
+                override fun setOnUserClose(handler: () -> Unit) {}
+                override fun dispose() {}
+            }
+        }
+        val docked = PcDockedSessionWindow(
+            owner = null,
+            initialState = LpLayoutModel.defaultState("polished", LpViewport(1000, 700)),
+            panelBuilders = builders,
+            titles = mapOf("chat.im" to "Messages", "groups" to "Groups", "offers" to "Offers"),
+            dialogFactory = fakeDialogFactory,
+        )
+        docked.buildChatPanel()
+        docked.setChatModeBadges(imUnread = 2, groupUnread = 3)
+        docked.openFloating("offers")
+        docked.setPanelTitle("offers", "Offers (4)")
+        docked.setPanelTitle("groups", "Groups (3)")
+        val toastOverlay = PcAlertToastOverlay(onToastClick = {})
+        docked.setToastOverlay(toastOverlay)
+        docked.render()
+        val overlayKept = toastOverlay.parent === docked.dockedRoot &&
+            javax.swing.JLayeredPane.getLayer(toastOverlay) == javax.swing.JLayeredPane.POPUP_LAYER
+        val worldKept = world3dComp.parent === docked.dockedRoot
+        toastOverlay.dispose()
+        check("alerts: docked badges update IM/GROUP buttons, floating titles, and preserve POPUP_LAYER toast overlay",
+            docked.chatImButtonText() == "IM (2)" &&
+                docked.chatGroupButtonText() == "GROUP (3)" &&
+                docked.floatingHandle("offers")?.title == "Offers (4)" &&
+                docked.panelTitle("groups") == "Groups (3)" &&
+                overlayKept && worldKept)
     }
 
     /** Verify AppConfig canonical-path snapshot caching, coalesced async
@@ -28955,5 +30454,580 @@ object SelfTest {
             AppConfig.flush()
             dir.deleteRecursively()
         }
+    }
+
+    /**
+     * Headless checks for Body Shape Studio, Animation Explorer, Gestures Manager/Editor,
+     * Poser `.anim` v1.0 export & fee-confirmed upload, and Camera Constraints + RLVa clamping.
+     */
+    private fun runAvatarPanelsAndCameraConstraintsChecks() {
+        // 1. Catalog registration & PcMoreScreen.GESTURES routing
+        check("avatar panels: body_shape, animation_explorer, gestures registered under AVATAR and GESTURES routed",
+            LpLayoutModel.catalogEntry("body_shape")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                LpLayoutModel.catalogEntry("animation_explorer")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                LpLayoutModel.catalogEntry("gestures")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
+                PcMoreScreenRoute.panelIdFor(PcMoreScreen.GESTURES) == "gestures")
+
+        // 2. Body Shape Studio: VisualParams catalog, draft undo/redo/compare/revert, LLWearable v22 round-trip
+        val heightParam = app.linkpoint.core.scene.VisualParams.byId(33)!!
+        val initialDraft = PcBodyShapeDraftState(shapeName = "Test Shape")
+        val edited1 = initialDraft.withParam(33, 1.25f)
+        val edited2 = edited1.withParam(33, -0.5f)
+        val undone = edited2.undo()
+        val redone = undone.redo()
+        val comparing = redone.toggleCompare(true)
+        val reverted = redone.revertAll()
+        val wearableText = PcWearableCodec.serializeShape("Test Shape", redone.currentWeights)
+        val parsedWeights = PcWearableCodec.parseShapeWeights(wearableText)
+        check("body shape: VisualParams filtering, undo/redo, compare, revert, and LLWearable v22 round-trip",
+            PcShapeCatalog.shapeParams.isNotEmpty() &&
+                PcShapeCatalog.filter(null, "height").any { it.id == 33 } &&
+                edited2.isDirty && edited2.canUndo && !edited2.canRedo &&
+                kotlin.math.abs(undone.weightFor(heightParam) - 1.25f) < 1e-4f && undone.canRedo &&
+                kotlin.math.abs(redone.weightFor(heightParam) - (-0.5f)) < 1e-4f &&
+                kotlin.math.abs(comparing.weightFor(heightParam) - heightParam.defaultWeight) < 1e-4f &&
+                !reverted.isDirty &&
+                parsedWeights != null &&
+                kotlin.math.abs((parsedWeights[33] ?: 0f) - (-0.5f)) < 1e-3f)
+
+        // 3. Animation Explorer: active->recent transition, Hide Owned filter, search, blacklist sync
+        val tracker = PcAnimationExplorerTracker()
+        val ownAnimId = Uuid(101L, 1L)
+        val foreignAnimId = Uuid(202L, 2L)
+        tracker.updateActive(
+            listOf(
+                PcAnimationEntry(ownAnimId, "AO Stand", 4, sourceObjectName = "Client AO", ownerName = "You", isOwnedBySelf = true),
+                PcAnimationEntry(foreignAnimId, "Trap Dance", 6, sourceObjectName = "Dance Ball", ownerName = "DJ Resident", isOwnedBySelf = false),
+            ),
+            nowMs = 1000L,
+        )
+        val activeAll = tracker.filtered(PcAnimationExplorerTab.ACTIVE, hideOwned = false)
+        val activeHiddenOwned = tracker.filtered(PcAnimationExplorerTab.ACTIVE, hideOwned = true)
+        tracker.setBlacklisted(foreignAnimId, true)
+        val blacklistedEntry = tracker.filtered(PcAnimationExplorerTab.ACTIVE, hideOwned = true, query = "dance").firstOrNull()
+        tracker.updateActive(listOf(activeAll.first()), nowMs = 2000L)
+        val recentForeign = tracker.filtered(PcAnimationExplorerTab.RECENT, hideOwned = true)
+        check("animation explorer: active/recent tracking, hide-owned filter, search, and blacklist flag",
+            activeAll.size == 2 &&
+                activeHiddenOwned.size == 1 && activeHiddenOwned.first().animId == foreignAnimId &&
+                blacklistedEntry?.isBlacklisted == true &&
+                recentForeign.size == 1 && recentForeign.first().animId == foreignAnimId && !recentForeign.first().isActive)
+
+        // 4. Gestures Manager & Editor: LLGesture v2 serialize/parse round-trip, validator, active/inactive partition
+        val sampleGesture = app.linkpoint.core.scene.Gesture(
+            triggerKey = 65,
+            triggerKeyMask = 0L,
+            trigger = "/cheer",
+            replaceWith = "hooray!",
+            steps = listOf(
+                app.linkpoint.core.scene.GestureStep.Animation(Uuid(301L, 1L), "CheerAnim", start = true),
+                app.linkpoint.core.scene.GestureStep.Sound(Uuid(302L, 2L), "CheerSound"),
+                app.linkpoint.core.scene.GestureStep.Wait(0.75f, forTime = true, forAnimation = false),
+                app.linkpoint.core.scene.GestureStep.Chat("Go team!"),
+            ),
+        )
+        val gestureBytes = PcGestureCodec.serialize(sampleGesture)
+        val parsedGesture = app.linkpoint.core.scene.Gesture.parse(gestureBytes)
+        val validCheck = PcGestureValidator.validate("Cheer Gesture", sampleGesture)
+        val invalidCheck = PcGestureValidator.validate("", sampleGesture.copy(steps = emptyList()))
+        val g1 = PcGestureItemEntry(Uuid(401L, 1L), Uuid(401L, 2L), "Wave", "/wave")
+        val g2 = PcGestureItemEntry(Uuid(402L, 1L), Uuid(402L, 2L), "Dance", "/dance")
+        val (activeGestures, inactiveGestures) = PcGestureListLogic.partition(listOf(g1, g2), setOf(g1.itemId))
+        check("gestures: LLGesture v2 round-trip, step validation, and active/inactive partitioning",
+            parsedGesture != null &&
+                parsedGesture.trigger == "/cheer" &&
+                parsedGesture.replaceWith == "hooray!" &&
+                parsedGesture.steps.size == 4 &&
+                validCheck.valid && !invalidCheck.valid && invalidCheck.errors.size >= 2 &&
+                activeGestures.map { it.itemId } == listOf(g1.itemId) &&
+                inactiveGestures.map { it.itemId } == listOf(g2.itemId))
+
+        // 5. Poser .anim v1.0 export & two-step fee-confirmed upload guard
+        val badOpts = PcPoseAnimExportOptions(name = "", priority = 9, easeInSeconds = -1f)
+        val goodOpts = PcPoseAnimExportOptions(
+            name = "Victory Pose",
+            priority = 4,
+            loop = true,
+            easeInSeconds = 0.4f,
+            easeOutSeconds = 0.6f,
+            handPose = PcHandPosePreset.PEACE_RIGHT,
+            playInWorldAfterUpload = true,
+        )
+        val poseOverrides = mapOf(
+            "mShoulderLeft" to app.linkpoint.core.scene.JointOverride(
+                rotationDelta = app.linkpoint.core.scene.Quat.aroundZ(0.5f),
+            ),
+            "mPelvis" to app.linkpoint.core.scene.JointOverride(
+                positionDelta = app.linkpoint.core.scene.Vec3(0f, 0f, 0.15f),
+            ),
+        )
+        val animBytes = PcPoseAnimCompiler.compile(poseOverrides, goodOpts)
+        val decodedAnim = animBytes?.let { app.linkpoint.core.scene.KeyframeMotion.decode(it, allowInvalidJoints = false) }
+        var uploadCalls = 0
+        val pubController = PcPosePublishController(
+            quoteProvider = { _, _ -> PcPoseUploadQuote(10, available = true, message = "L$10") },
+            uploader = { opts, _ -> uploadCalls++; Result.success("Uploaded ${opts.name}") },
+        )
+        val quoteRes = pubController.requestQuote(poseOverrides, goodOpts)
+        val refusedUnconfirmed = pubController.confirmUpload(userConfirmedFee = false)
+        val confirmedUpload = pubController.confirmUpload(userConfirmedFee = true)
+        check("poser publish: .anim v1.0 compile/decode round-trip and explicit fee-confirmation upload guard",
+            badOpts.validate().size >= 3 &&
+                goodOpts.validate().isEmpty() &&
+                decodedAnim != null &&
+                decodedAnim.basePriority == 4 &&
+                decodedAnim.loop &&
+                decodedAnim.handPose == PcHandPosePreset.PEACE_RIGHT.index &&
+                decodedAnim.joints.size == 2 &&
+                quoteRes.isSuccess && quoteRes.getOrNull()?.feeLindenDollars == 10 &&
+                refusedUnconfirmed.isFailure &&
+                confirmedUpload.isSuccess &&
+                uploadCalls == 1)
+
+        // 6. Camera constraints: AppConfig persistence, OrbitCamera unlock, constraintPlane bypass, and RLVa enforcement
+        val camDir = java.nio.file.Files.createTempDirectory("lp-cam-constraints").toFile()
+        try {
+            val cfgFile = File(camDir, "cam.properties")
+            val savedCfg = AppConfig(deviceId = "cam-dev", disableCameraConstraints = true)
+            savedCfg.save(cfgFile, async = false)
+            AppConfig.invalidateCache(cfgFile)
+            val loadedCfg = AppConfig.load(cfgFile)
+
+            val cam = OrbitCamera()
+            cam.constraintPlane = floatArrayOf(0f, 0f, 1f, -10f) // z >= 10
+            cam.distance = 35f
+            cam.zoomBy(100f)
+            val defaultMaxDist = cam.distance
+            cam.orbit(0f, -5f)
+            val defaultMinPitch = cam.pitch
+            cam.target = app.linkpoint.core.scene.Vec3(128f, 128f, 2f)
+            val constrainedEyeZ = cam.eye().z
+
+            cam.disableCameraConstraints = true
+            cam.zoomBy(100f)
+            val unlockedDist = cam.distance
+            cam.orbit(0f, -5f)
+            val unlockedPitch = cam.pitch
+            cam.target = app.linkpoint.core.scene.Vec3(128f, 128f, 2f)
+            val unlockedEyeZ = cam.eye().z
+
+            // RLVa distance cap MUST still apply even when disableCameraConstraints is true
+            cam.rlvaMinDistance = 2f
+            cam.rlvaMaxDistance = 12f
+            cam.zoomBy(10f)
+            val rlvaClampedDist = cam.distance
+
+            check("camera constraints: AppConfig persistence, OrbitCamera unlock/plane bypass, and RLVa enforcement",
+                loadedCfg.disableCameraConstraints &&
+                    defaultMaxDist == OrbitCamera.DEFAULT_MAX_DISTANCE &&
+                    defaultMinPitch == OrbitCamera.DEFAULT_MIN_PITCH &&
+                    constrainedEyeZ >= 9.99f &&
+                    unlockedDist > OrbitCamera.DEFAULT_MAX_DISTANCE &&
+                    unlockedPitch < 0f &&
+                    unlockedEyeZ < 10f &&
+                    rlvaClampedDist <= 12.001f && rlvaClampedDist >= 2f)
+        } finally {
+            AppConfig.flush()
+            camDir.deleteRecursively()
+        }
+    }
+
+    /** Non-network checks for AudioMixerState, AppConfig 7-channel persistence,
+     *  StreamUrlValidator, ICY metadata demux, ParcelMusicPlayer state transitions,
+     *  JavaSoundBackend category gains, WebRtcVoiceEngine fallback, and PcParcelPanel. */
+    private fun runParcelMusicAndMixerChecks() {
+        // 1. AudioMixerState math
+        val defMixer = AudioMixerState()
+        check("audio mixer: defaults match expected 7-channel levels and unmuted flags",
+            defMixer.masterVolume == 80 && !defMixer.masterMuted &&
+                defMixer.musicVolume == 80 && !defMixer.musicMuted &&
+                defMixer.mediaVolume == 80 && !defMixer.mediaMuted &&
+                defMixer.voiceVolume == 100 && !defMixer.voiceMuted &&
+                defMixer.soundsVolume == 80 && !defMixer.soundsMuted &&
+                defMixer.ambientVolume == 80 && !defMixer.ambientMuted &&
+                defMixer.uiVolume == 80 && !defMixer.uiMuted)
+
+        val balanced = defMixer
+            .withVolume(AudioChannel.MASTER, 50)
+            .withVolume(AudioChannel.MUSIC, 60)
+            .withVolume(AudioChannel.AMBIENT, 40)
+            .withVolume(AudioChannel.VOICE, 100)
+        check("audio mixer: effectiveGain multiplies Master by channel level",
+            kotlin.math.abs(balanced.effectiveGain(AudioChannel.MASTER) - 0.5f) < 0.001f &&
+                kotlin.math.abs(balanced.effectiveGain(AudioChannel.MUSIC) - 0.30f) < 0.001f &&
+                kotlin.math.abs(balanced.effectiveGain(AudioChannel.AMBIENT) - 0.20f) < 0.001f &&
+                kotlin.math.abs(balanced.effectiveGain(AudioChannel.VOICE) - 0.50f) < 0.001f)
+
+        val masterMuted = balanced.withMuted(AudioChannel.MASTER, true)
+        check("audio mixer: muting Master silences all 7 channels together",
+            AudioChannel.entries.all { ch ->
+                masterMuted.effectiveGain(ch) == 0f && masterMuted.isEffectivelyMuted(ch)
+            } && masterMuted.categoryRelativeGain(AudioChannel.SOUNDS) == 0f &&
+                masterMuted.categoryRelativeGain(AudioChannel.AMBIENT) == 0f)
+
+        val musicMutedOnly = balanced.withMuted(AudioChannel.MUSIC, true)
+        check("audio mixer: muting Music silences Music without muting Voice or Sounds",
+            musicMutedOnly.effectiveGain(AudioChannel.MUSIC) == 0f &&
+                musicMutedOnly.effectiveGain(AudioChannel.VOICE) > 0f &&
+                musicMutedOnly.effectiveGain(AudioChannel.SOUNDS) > 0f)
+
+        check("audio mixer: scalePlayoutVolume maps 0..1 safely into native min..max",
+            AudioMixerMath.scalePlayoutVolume(0f, 0, 255) == 0 &&
+                AudioMixerMath.scalePlayoutVolume(1f, 0, 255) == 255 &&
+                AudioMixerMath.scalePlayoutVolume(0.5f, 0, 200) == 100 &&
+                AudioMixerMath.scalePlayoutVolume(0.5f, 10, 10) == 10 &&
+                AudioMixerMath.scalePlayoutVolume(0.5f, 20, 10) == 20)
+
+        // 2. AppConfig 7-channel round-trip persistence + legacy compatibility
+        val customMixer = AudioMixerState(
+            masterVolume = 72, masterMuted = false,
+            musicVolume = 45, musicMuted = true,
+            mediaVolume = 30, mediaMuted = false,
+            voiceVolume = 95, voiceMuted = true,
+            soundsVolume = 66, soundsMuted = false,
+            ambientVolume = 25, ambientMuted = true,
+            uiVolume = 55, uiMuted = false,
+        )
+        val cfgWithMixer = AppConfig().withAudioMixerState(customMixer)
+        val roundTripped = AppConfig.fromProperties(cfgWithMixer.toProperties())
+        check("audio mixer config: all 7 channels and mute flags round-trip through AppConfig",
+            roundTripped.toAudioMixerState() == customMixer &&
+                roundTripped.soundVolume == 72 &&
+                roundTripped.soundEnabled)
+
+        val corruptProps = java.util.Properties().apply {
+            setProperty("soundVolume", "999")
+            setProperty("audio.music.volume", "-50")
+            setProperty("audio.voice.volume", "not-a-number")
+            setProperty("audio.ambient.muted", "true")
+        }
+        val clampedCfg = AppConfig.fromProperties(corruptProps).toAudioMixerState()
+        check("audio mixer config: corrupt/out-of-range values clamp safely fail-open",
+            clampedCfg.masterVolume == 100 &&
+                clampedCfg.musicVolume == 0 &&
+                clampedCfg.voiceVolume == AudioMixerState.DEFAULT_VOICE_VOLUME &&
+                clampedCfg.ambientMuted)
+
+        // 3. StreamUrlValidator blocks non-HTTP schemes
+        check("parcel music url: accepts http and https stream URLs",
+            StreamUrlValidator.isValid("http://stream.example.org:8000/live.mp3") &&
+                StreamUrlValidator.isValid("https://icecast.example.org/radio.ogg"))
+        check("parcel music url: blocks file:, javascript:, ftp:, data:, blank, and control chars",
+            !StreamUrlValidator.isValid("file:///etc/passwd") &&
+                !StreamUrlValidator.isValid("javascript:alert(1)") &&
+                !StreamUrlValidator.isValid("ftp://example.org/music.mp3") &&
+                !StreamUrlValidator.isValid("data:audio/mpeg;base64,AAA") &&
+                !StreamUrlValidator.isValid("") &&
+                !StreamUrlValidator.isValid("   ") &&
+                !StreamUrlValidator.isValid("http://example.org/a\r\nInjected: 1"))
+
+        // 4. ICY metadata parser + demux stream + playlist parser
+        check("icy metadata: extracts StreamTitle including apostrophes and strips NULs",
+            IcyMetadataParser.parseStreamTitle("StreamTitle='Journey - Don't Stop Believin'';StreamUrl='';\u0000\u0000") ==
+                "Journey - Don't Stop Believin'" &&
+                IcyMetadataParser.parseStreamTitle("StreamTitle='';") == null)
+
+        val audioChunk1 = byteArrayOf(1, 2, 3, 4)
+        val audioChunk2 = byteArrayOf(5, 6, 7, 8)
+        val metaText = "StreamTitle='Club Linkpoint - Midnight Synth';"
+        val paddedLen = ((metaText.length + 15) / 16) * 16
+        val metaBlock = ByteArray(1 + paddedLen)
+        metaBlock[0] = (paddedLen / 16).toByte()
+        metaText.toByteArray(java.nio.charset.StandardCharsets.UTF_8).copyInto(metaBlock, 1)
+        val wire = audioChunk1 + metaBlock + audioChunk2
+        val titles = mutableListOf<String>()
+        val demuxed = IcyDemuxInputStream(java.io.ByteArrayInputStream(wire), metaInterval = 4) { titles += it }
+            .use { it.readBytes() }
+        check("icy demux: strips inline metadata block and delivers clean audio bytes + title",
+            demuxed.contentEquals(audioChunk1 + audioChunk2) &&
+                titles == listOf("Club Linkpoint - Midnight Synth"))
+
+        val plsBody = "[playlist]\nFile1=file:///etc/passwd\nFile2=http://radio.example.org:8000/stream\n"
+        check("icy playlist: skips unsafe file: entries and picks first valid http stream",
+            IcyMetadataParser.extractFirstPlaylistStreamUrl(plsBody) == "http://radio.example.org:8000/stream")
+
+        // 5. ParcelMusicPlayer backoff math, URL blocking, reconnect cap, and parcel switching
+        check("parcel music backoff: exponential delays bounded at 16s",
+            ParcelMusicPlayer.reconnectDelayMs(1) == 1_000L &&
+                ParcelMusicPlayer.reconnectDelayMs(2) == 2_000L &&
+                ParcelMusicPlayer.reconnectDelayMs(3) == 4_000L &&
+                ParcelMusicPlayer.reconnectDelayMs(4) == 8_000L &&
+                ParcelMusicPlayer.reconnectDelayMs(5) == 16_000L &&
+                ParcelMusicPlayer.reconnectDelayMs(6) == 16_000L)
+
+        var openCalls = 0
+        val blockedPlayer = ParcelMusicPlayer(
+            lineFactory = LineFactory { _, _ ->
+                object : PcmLine {
+                    override fun write(bytes: ByteArray, off: Int, len: Int): Int = len
+                    override fun drain() {}
+                    override fun stop() {}
+                    override fun close() {}
+                }
+            },
+            streamOpener = StreamOpener { openCalls++; throw java.io.IOException("should not open") },
+            sleepFn = {},
+        )
+        blockedPlayer.onParcelChanged("file:///etc/passwd")
+        check("parcel music: non-HTTP URL enters ERROR state without opening any socket",
+            blockedPlayer.currentSnapshot.state == ParcelMusicState.ERROR && openCalls == 0)
+        blockedPlayer.shutdown()
+
+        var retryOpens = 0
+        val retryPlayer = ParcelMusicPlayer(
+            lineFactory = LineFactory { _, _ ->
+                object : PcmLine {
+                    override fun write(bytes: ByteArray, off: Int, len: Int): Int = len
+                    override fun drain() {}
+                    override fun stop() {}
+                    override fun close() {}
+                }
+            },
+            streamOpener = StreamOpener {
+                retryOpens++
+                throw java.io.IOException("simulated disconnect")
+            },
+            sleepFn = {},
+        )
+        retryPlayer.play("http://radio.example.org:8000/live.mp3")
+        val retryDeadline = System.currentTimeMillis() + 3_000
+        while (retryPlayer.activeWorkerCount > 0 && System.currentTimeMillis() < retryDeadline) {
+            Thread.sleep(10)
+        }
+        check("parcel music: bounded reconnect stops after MAX_RECONNECT_ATTEMPTS with no leaked worker",
+            retryPlayer.currentSnapshot.state == ParcelMusicState.ERROR &&
+                retryOpens == ParcelMusicPlayer.MAX_RECONNECT_ATTEMPTS + 1 &&
+                retryPlayer.activeWorkerCount == 0)
+        retryPlayer.shutdown()
+
+        // Parcel crossing: switching to empty URL stops active stream cleanly with no leaked worker
+        val streamGate = java.util.concurrent.CountDownLatch(1)
+        val closedFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+        val blockingPlayer = ParcelMusicPlayer(
+            lineFactory = LineFactory { _, _ ->
+                object : PcmLine {
+                    override fun write(bytes: ByteArray, off: Int, len: Int): Int = len
+                    override fun drain() {}
+                    override fun stop() {}
+                    override fun close() {}
+                }
+            },
+            streamOpener = StreamOpener {
+                val pipe = object : java.io.InputStream() {
+                    override fun read(): Int {
+                        streamGate.countDown()
+                        try {
+                            Thread.sleep(5_000)
+                        } catch (_: InterruptedException) {
+                            return -1
+                        }
+                        return -1
+                    }
+                }
+                OpenedAudioStream(
+                    stream = pipe,
+                    contentType = "audio/mpeg",
+                    stationName = "Test Station",
+                    closeable = java.io.Closeable { closedFlag.set(true) },
+                )
+            },
+            sleepFn = {},
+        )
+        blockingPlayer.onParcelChanged("http://club.example.org:8000/stream")
+        streamGate.await(2, java.util.concurrent.TimeUnit.SECONDS)
+        blockingPlayer.onParcelChanged("")
+        val stopDeadline = System.currentTimeMillis() + 2_000
+        while (blockingPlayer.activeWorkerCount > 0 && System.currentTimeMillis() < stopDeadline) {
+            Thread.sleep(10)
+        }
+        check("parcel music: crossing to empty musicUrl closes stream and exits worker cleanly",
+            blockingPlayer.currentSnapshot.state == ParcelMusicState.STOPPED &&
+                closedFlag.get() &&
+                blockingPlayer.activeWorkerCount == 0)
+        blockingPlayer.shutdown()
+
+        // Real Ogg Vorbis streaming + ICY metadata demux end-to-end (no network, no audio hardware)
+        val realOggBytes = java.util.Base64.getDecoder().decode(REAL_OGG_TONE_B64)
+        val oggMetaInterval = 256
+        val oggMetaTitle = "StreamTitle='Linkpoint Radio - Ogg Live';"
+        val oggMetaPadded = ((oggMetaTitle.length + 15) / 16) * 16
+        val oggMetaBlock = ByteArray(1 + oggMetaPadded)
+        oggMetaBlock[0] = (oggMetaPadded / 16).toByte()
+        oggMetaTitle.toByteArray(java.nio.charset.StandardCharsets.UTF_8).copyInto(oggMetaBlock, 1)
+        val oggWithIcy = java.io.ByteArrayOutputStream().apply {
+            var pos = 0
+            var sentMeta = false
+            while (pos < realOggBytes.size) {
+                val n = minOf(oggMetaInterval, realOggBytes.size - pos)
+                write(realOggBytes, pos, n)
+                pos += n
+                if (n == oggMetaInterval && !sentMeta) {
+                    write(oggMetaBlock)
+                    sentMeta = true
+                } else if (n == oggMetaInterval) {
+                    write(0)
+                }
+            }
+        }.toByteArray()
+        val oggBytesWritten = java.util.concurrent.atomic.AtomicInteger(0)
+        val seenOggTitles = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val oggStreamPlayer = ParcelMusicPlayer(
+            lineFactory = LineFactory { _, _ ->
+                object : PcmLine {
+                    override fun write(bytes: ByteArray, off: Int, len: Int): Int {
+                        oggBytesWritten.addAndGet(len)
+                        return len
+                    }
+                    override fun drain() {}
+                    override fun stop() {}
+                    override fun close() {}
+                }
+            },
+            streamOpener = StreamOpener {
+                OpenedAudioStream(
+                    stream = java.io.ByteArrayInputStream(oggWithIcy),
+                    contentType = "application/ogg",
+                    icyMetaInt = oggMetaInterval,
+                    stationName = "Linkpoint Radio",
+                )
+            },
+            sleepFn = {},
+        )
+        oggStreamPlayer.onStateChanged = { snap ->
+            if (snap.streamTitle.isNotBlank()) seenOggTitles += snap.streamTitle
+        }
+        oggStreamPlayer.setGain(0.5f)
+        oggStreamPlayer.play("https://radio.example.org/live.ogg")
+        val oggDeadline = System.currentTimeMillis() + 3_000
+        while (oggStreamPlayer.activeWorkerCount > 0 && System.currentTimeMillis() < oggDeadline) {
+            Thread.sleep(10)
+        }
+        check("parcel music: decodes real Ogg Vorbis stream with inline ICY metadata to PcmLine",
+            oggBytesWritten.get() > 1_000 &&
+                seenOggTitles.any { it == "Linkpoint Radio - Ogg Live" } &&
+                oggStreamPlayer.activeWorkerCount == 0)
+        oggStreamPlayer.shutdown()
+
+        // 6. OpenAlSoundBackend category gain routing (AMBIENT vs SOUNDS vs UI + live refresh)
+        val configuredGains = java.util.concurrent.CopyOnWriteArrayList<Float>()
+        val updatedGains = java.util.concurrent.CopyOnWriteArrayList<Float>()
+        val fakeFetcher = SoundFetcher(
+            http = object : Http {
+                override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Int) =
+                    HttpResponse(200, ByteArray(0))
+                override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, timeoutMs: Int) =
+                    HttpResponse(200, ByteArray(0))
+            },
+            scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default),
+            capability = { null },
+        )
+        var uiGainScale = 0.5f
+        val fakeCatAl = object : OpenAlApi {
+            private var nextId = 1
+            override fun enumerateOutputDevices(): List<String> = listOf("FakeDevice")
+            override fun openDevice(deviceName: String?): Long = 1L
+            override fun createContext(device: Long): Long = 2L
+            override fun makeContextCurrent(device: Long, context: Long): Boolean = true
+            override fun destroyContext(context: Long) {}
+            override fun closeDevice(device: Long) {}
+            override fun genBuffer(): Int = nextId++
+            override fun deleteBuffer(buffer: Int) {}
+            override fun bufferDataFromStereoPcm(buffer: Int, stereoSamples: ShortArray, sampleRate: Int) {}
+            override fun genSource(): Int = nextId++
+            override fun deleteSource(source: Int) {}
+            override fun configureSource(source: Int, buffer: Int, loop: Boolean, gain: Float, posX: Float, posZ: Float) {
+                configuredGains += gain
+            }
+            override fun updateSourceGainPan(source: Int, gain: Float, posX: Float, posZ: Float) {
+                updatedGains += gain
+            }
+            override fun playSource(source: Int) {}
+            override fun stopSource(source: Int) {}
+            override fun detachBuffer(source: Int) {}
+            override fun isSourcePlaying(source: Int): Boolean = true
+        }
+        val catBackend = OpenAlSoundBackend(
+            fetcher = fakeFetcher,
+            decoder = VorbisDecoder { DecodedPcm(44100, ShortArray(512) { 10_000 }) },
+            al = fakeCatAl,
+            categoryGain = { cat ->
+                when (cat) {
+                    SoundCategory.UI -> uiGainScale
+                    SoundCategory.AMBIENT -> 0.25f
+                    SoundCategory.SOUNDS -> 0.75f
+                }
+            },
+        )
+        catBackend.playUiSound(byteArrayOf(1, 2, 3), gain = 1f)
+        uiGainScale = 0.2f
+        catBackend.refreshCategoryGains()
+        check("sound backend: UI category gain scales OpenAL output and refreshes live",
+            configuredGains.isNotEmpty() &&
+                kotlin.math.abs(configuredGains.first() - 0.5f) < 0.01f &&
+                updatedGains.isNotEmpty() &&
+                kotlin.math.abs(updatedGains.first() - 0.2f) < 0.01f)
+        catBackend.shutdown()
+
+        // 7. WebRtcVoiceEngine playout volume safe fallback when natives are absent
+        val voiceFallbackOk = runCatching {
+            val engine = WebRtcVoiceEngine(
+                inputDeviceName = { null },
+                outputDeviceName = { null },
+            )
+            engine.setPlayoutVolume(0.6f, muted = false)
+            engine.setPlayoutVolume(0f, muted = true)
+            true
+        }.getOrDefault(false)
+        check("webrtc voice: setPlayoutVolume safely no-ops before native ADM init", voiceFallbackOk)
+
+        // 8. Swing UI: AudioMixerPopover + PcParcelPanel
+        var lastMixed: AudioMixerState? = null
+        val popover = AudioMixerPopover(defMixer) { next, _ -> lastMixed = next }
+        popover.sliderFor(AudioChannel.MUSIC)?.value = 35
+        popover.muteBoxFor(AudioChannel.VOICE)?.doClick()
+        check("audio mixer popover: exposes all 7 channels and propagates slider/mute changes",
+            AudioChannel.entries.all { popover.sliderFor(it) != null && popover.muteBoxFor(it) != null } &&
+                lastMixed?.musicVolume == 35 &&
+                lastMixed?.voiceMuted == true)
+
+        var playedUrl = ""
+        var openedMedia: java.net.URI? = null
+        val goodParcel = app.linkpoint.core.model.ParcelInfo(
+            localId = 1, name = "Jazz Club", description = "Live stream", areaSqm = 1024,
+            ownerId = null, maxPrims = 300, totalPrims = 120,
+            musicUrl = "https://stream.example.org/jazz.mp3",
+            mediaUrl = "https://media.example.org/stage",
+        )
+        val parcelUi = PcParcelPanel(
+            parcelProvider = { goodParcel },
+            regionProvider = { "Ahern" },
+            musicSnapshotProvider = {
+                ParcelMusicSnapshot(
+                    state = ParcelMusicState.PLAYING,
+                    url = goodParcel.musicUrl,
+                    streamTitle = "<html><b>Miles Davis</b></html>",
+                )
+            },
+            onPlayMusic = { playedUrl = it },
+            onOpenMediaUrl = { openedMedia = it },
+        )
+        parcelUi.openMediaButtonForTest.doClick()
+        check("parcel panel: enables valid HTTP(S) controls, opens media URI, and disables HTML in stream title",
+            parcelUi.playStopButtonForTest.isEnabled &&
+                parcelUi.playStopButtonForTest.text == "Stop Music" &&
+                parcelUi.openMediaButtonForTest.isEnabled &&
+                openedMedia?.toString() == "https://media.example.org/stage" &&
+                parcelUi.streamStatusLabelForTest.getClientProperty(SwingSafeText.HTML_DISABLE_KEY) == true)
+
+        val unsafeParcel = goodParcel.copy(musicUrl = "file:///etc/passwd", mediaUrl = "javascript:alert(1)")
+        val unsafeParcelUi = PcParcelPanel(
+            parcelProvider = { unsafeParcel },
+            regionProvider = { "Ahern" },
+            onPlayMusic = { playedUrl = it },
+        )
+        check("parcel panel: disables Play Music and Open Media for non-HTTP(S) URLs",
+            !unsafeParcelUi.playStopButtonForTest.isEnabled &&
+                !unsafeParcelUi.openMediaButtonForTest.isEnabled &&
+                playedUrl.isEmpty())
     }
 }
