@@ -10,7 +10,10 @@ import app.linkpoint.core.scene.CameraState
 import app.linkpoint.core.scene.SculptFetcher
 import app.linkpoint.core.scene.Vec3
 import java.awt.BorderLayout
+import java.awt.CardLayout
 import java.awt.FlowLayout
+import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
 import java.awt.event.FocusAdapter
 import java.awt.event.FocusEvent
 import java.awt.event.KeyAdapter
@@ -27,6 +30,7 @@ import javax.swing.JLabel
 import javax.swing.JMenuItem
 import javax.swing.JPanel
 import javax.swing.JPopupMenu
+import javax.swing.JToggleButton
 import javax.swing.SwingUtilities
 import kotlin.math.abs
 import kotlin.math.min
@@ -67,6 +71,37 @@ internal fun sleepUnlessStopped(ms: Long): Boolean =
     } catch (e: InterruptedException) {
         false
     }
+
+/**
+ * Compute how many milliseconds the render thread should sleep at the end of a
+ * frame to meet its pacing deadline.
+ *
+ * - When [batterySaverEnabled] is true, target [PcRenderOptimization.BATTERY_SAVER_FRAME_INTERVAL_NS]
+ *   (30 FPS) minus [PcRenderOptimization.BATTERY_SAVER_FRAME_TOLERANCE_NS].
+ * - When [vsyncEnabled] is true and battery saver is off, return `0L` so hardware
+ *   VSync (`swapInterval = 1`) paces the loop at the display refresh rate without
+ *   an artificial post-swap sleep that halves 60 Hz frame rates to 30 FPS.
+ * - When [vsyncEnabled] is false, sleep only for the remaining frame budget
+ *   toward [targetFps].
+ */
+internal fun computeFramePaceSleepMs(
+    elapsedNs: Long,
+    vsyncEnabled: Boolean,
+    batterySaverEnabled: Boolean,
+    targetFps: Float = 60f,
+): Long {
+    if (batterySaverEnabled) {
+        val remainingNs = PcRenderOptimization.BATTERY_SAVER_FRAME_INTERVAL_NS -
+            PcRenderOptimization.BATTERY_SAVER_FRAME_TOLERANCE_NS -
+            elapsedNs.coerceAtLeast(0L)
+        return if (remainingNs > 0L) (remainingNs / 1_000_000L).coerceAtLeast(1L) else 0L
+    }
+    if (vsyncEnabled) return 0L
+    val fps = targetFps.coerceIn(1f, 240f)
+    val budgetNs = (1_000_000_000.0 / fps.toDouble()).toLong()
+    val remainingNs = budgetNs - elapsedNs.coerceAtLeast(0L)
+    return if (remainingNs >= 1_000_000L) remainingNs / 1_000_000L else 0L
+}
 
 /**
  * Whether the GL canvas's native drawing surface may be freed at all.
@@ -285,7 +320,21 @@ class View3DPanel(
         SwingUtilities.invokeLater { aoChipButton.text = text }
     }
 
-    @Volatile private var rendererError: String? = null
+    private val renderHealth = View3DRenderHealthTracker()
+    /**
+     * Callback invoked when the user chooses "Continue in 2D / Chat Mode"
+     * from the 3D recovery overlay. Main wires this to focus Local chat
+     * in both docked and tabbed layouts.
+     */
+    var onContinueIn2DMode: (() -> Unit)? = null
+
+    private val centerCards = CardLayout()
+    private val centerHost = JPanel(centerCards)
+    private val recoveryOverlay = View3DRecoveryOverlayPanel(
+        onRetry3D = { retry3DView() },
+        onContinue2D = { continueIn2DMode() },
+        onCopyDiagnostics = { copyDiagnosticsToClipboard() },
+    )
 
     /**
      * World input focus + single-pointer routing (mirror cycle 78 —
@@ -361,14 +410,36 @@ class View3DPanel(
         isEnabled = false
         toolTipText = PcStrings.desktop("Hover height is not applied — linkpoint-base has no setLocalHoverHeight yet (cycles 343–344).")
     }
+    private data class HudSelectorEntry(val rootLocalId: Long, val label: String) {
+        override fun toString(): String = label
+    }
+
+    private var updatingHudSelector: Boolean = false
+    private var lastHudSelectorEntries: List<HudSelectorEntry> = emptyList()
+    private val hudSelectorCombo = JComboBox<HudSelectorEntry>().apply {
+        toolTipText = PcStrings.desktop("Select worn HUD for visibility, move, scale, or reset")
+    }
+    private val hudVisibleButton = JButton(PcStrings.desktop("Hide")).apply {
+        toolTipText = PcStrings.desktop("Toggle visibility of the selected HUD")
+    }
+    private val hudEditModeButton = JToggleButton(PcStrings.desktop("Move")).apply {
+        toolTipText = PcStrings.desktop("Enable HUD pan mode (drag viewport to move the selected HUD)")
+    }
     private val hudScaleDownButton = JButton(PcStrings.desktop("HUD −"))
     private val hudScaleUpButton = JButton(PcStrings.desktop("HUD +"))
     private val hudScaleLabel = JLabel(PcStrings.desktop("HUD 1.00×"))
+    private val hudResetButton = JButton(PcStrings.desktop("Reset")).apply {
+        toolTipText = PcStrings.desktop("Reset scale and pan offsets for the selected HUD")
+    }
     private val hudScaleRow = JPanel(FlowLayout(FlowLayout.LEFT)).apply {
-        add(JLabel(PcStrings.desktop("HUD scale:")))
+        add(JLabel(PcStrings.desktop("HUD:")))
+        add(hudSelectorCombo)
+        add(hudVisibleButton)
+        add(hudEditModeButton)
         add(hudScaleDownButton)
         add(hudScaleLabel)
         add(hudScaleUpButton)
+        add(hudResetButton)
     }
     private val flyChipButton = JButton(PcStrings.shell("world_world_fly")).apply {
         toolTipText = PcStrings.desktop("Toggle flight (F / Home)")
@@ -457,20 +528,36 @@ class View3DPanel(
         // Failures (not connected, timeout) are swallowed — the prim
         // simply stays plan-less and renders normally.
         waterPrimFetch = { id -> scope.launch { runCatching { session.requestObjectProperties(listOf(id)) } } },
+        onWarning = { noteRenderWarning(it) },
     )
 
     /**
-     * Record a render failure for the status strip, and write the FIRST
-     * one this session to AppLog. Before 6.0.3 render errors lived only
-     * in this tab's status label and never reached linkpoint-pc.log, so
-     * a permanently broken 3D view left a perfectly clean log — the
-     * missing-Windlight-preset failure hid exactly that way, behind a
-     * logout log with no 3D lines at all.
+     * Record a non-fatal transient warning (e.g. fallback sky sampling)
+     * that will auto-clear after consecutive healthy frames without
+     * tripping the fatal render circuit breaker.
+     */
+    private fun noteRenderWarning(message: String) {
+        renderHealth.noteWarning(message)
+    }
+
+    /**
+     * Record a fatal render error for the recovery overlay, and write
+     * the FIRST one this session to AppLog (plus every distinct render
+     * exception logged from the render loop).
      */
     private fun noteRenderError(message: String, cause: Throwable? = null) {
-        rendererError = message
+        val rawDetail = buildString {
+            append(message)
+            if (cause != null) {
+                append(" (")
+                append(cause.javaClass.simpleName)
+                cause.message?.takeIf { it.isNotBlank() }?.let { append(": ").append(it) }
+                append(")")
+            }
+        }
+        renderHealth.noteFatalError(message, rawDetail)
         errorLogOnce.run {
-            AppLog.error("3D view render error (first this session): $message", cause ?: RuntimeException(message))
+            AppLog.error("3D view render error (first this session): $rawDetail", cause ?: RuntimeException(message))
         }
     }
 
@@ -483,7 +570,9 @@ class View3DPanel(
     @Volatile
     private var glSurfaceCreated = false
 
-    private val canvas: AWTGLCanvas = object : AWTGLCanvas(GLData().apply { swapInterval = 1 }) {
+    private val swapInterval = 1
+
+    private val canvas: AWTGLCanvas = object : AWTGLCanvas(GLData().apply { swapInterval = this@View3DPanel.swapInterval }) {
         private val disposeOnce = OnceOnly()
 
         override fun initGL() {
@@ -601,8 +690,28 @@ class View3DPanel(
             applyCameraSnapPreset(PcCameraSnapPreset.entries[idx])
             syncRlvaCameraAndSphere()
         }
+        hudSelectorCombo.addActionListener {
+            if (updatingHudSelector) return@addActionListener
+            val entry = hudSelectorCombo.selectedItem as? HudSelectorEntry ?: return@addActionListener
+            renderer.hudDisplay.selectActiveEditHud(entry.rootLocalId)
+            refreshCamCluster()
+        }
+        hudVisibleButton.addActionListener {
+            val targetId = selectedHudId() ?: return@addActionListener
+            renderer.hudDisplay.toggleVisible(targetId)
+            refreshCamCluster()
+        }
+        hudEditModeButton.addActionListener {
+            renderer.hudDisplay.hudEditMode = hudEditModeButton.isSelected && renderer.hudDisplay.visibleHudIds.isNotEmpty()
+            refreshCamCluster()
+        }
         hudScaleDownButton.addActionListener { stepHudScale(up = false) }
         hudScaleUpButton.addActionListener { stepHudScale(up = true) }
+        hudResetButton.addActionListener {
+            val targetId = selectedHudId() ?: return@addActionListener
+            renderer.hudDisplay.resetTransform(targetId)
+            refreshCamCluster()
+        }
         flyChipButton.addActionListener { toggleFly() }
         flyUpButton.addMouseListener(object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) { locomotionCoordinator.flyVerticalOverride = 1 }
@@ -625,7 +734,10 @@ class View3DPanel(
             add(visionSphereOverlay, javax.swing.JLayeredPane.PALETTE_LAYER)
             add(canvas, javax.swing.JLayeredPane.DEFAULT_LAYER)
         }
-        add(viewportLayer, BorderLayout.CENTER)
+        centerHost.add(viewportLayer, CARD_CANVAS)
+        centerHost.add(recoveryOverlay, CARD_RECOVERY)
+        centerCards.show(centerHost, CARD_CANVAS)
+        add(centerHost, BorderLayout.CENTER)
         val southStrip = JPanel(BorderLayout())
         southStrip.add(lodDebugLabel, BorderLayout.NORTH)
         southStrip.add(renderStatsStripLabel, BorderLayout.CENTER)
@@ -990,21 +1102,74 @@ class View3DPanel(
         camStrip.parent?.revalidate()
     }
 
+    private fun selectedHudId(): Long? {
+        val fromCombo = (hudSelectorCombo.selectedItem as? HudSelectorEntry)?.rootLocalId
+        return fromCombo ?: renderer.hudDisplay.activeEditHudId ?: renderer.wornHudCandidates().firstOrNull()?.rootLocalId
+    }
+
     /**
      * Refresh the expanded camera cluster (mirror cycle 347, W7):
-     * the hover chip label from the Quick-Prefs hover value, the HUD
-     * scale row's visibility (only when a HUD is worn) and label,
-     * and the fly row (always hidden on the bridge — no fly
-     * surface). No-op while collapsed; EDT-safe (callers are the
+     * the hover chip label from the Quick-Prefs hover value, the multi-HUD
+     * controls row (visible whenever at least one selectable HUD is worn),
+     * and the fly row. No-op while collapsed; EDT-safe (callers are the
      * toggle handler and the render loop's 500 ms status tick).
      */
     fun refreshCamCluster() {
         if (!camState.camExpanded) return
         val hover = hoverHeightMetersProvider?.invoke() ?: 0f
         hoverChipButton.text = "Hover ${pcFormatHoverHeight(hover)}"
-        val hudWorn = renderer.hudDisplay.selectedRootLocalId != null
+        val wornHuds = renderer.wornHudCandidates()
+        val hudWorn = wornHuds.isNotEmpty()
         hudScaleRow.isVisible = camState.hudScaleVisible(hudWorn)
-        hudScaleLabel.text = "HUD ${String.format(java.util.Locale.US, "%.2f", renderer.hudDisplay.scale)}×"
+        if (hudWorn) {
+            val entries = wornHuds.map { c ->
+                val baseName = c.name.trim().ifEmpty { "HUD #${c.rootLocalId}" }
+                val suffix = if (renderer.hudDisplay.isVisible(c.rootLocalId)) "" else " [Hidden]"
+                HudSelectorEntry(c.rootLocalId, baseName + suffix)
+            }
+            val targetId = renderer.hudDisplay.activeEditHudId
+                ?.takeIf { id -> entries.any { it.rootLocalId == id } }
+                ?: renderer.hudDisplay.visibleHudIds.lastOrNull()
+                    ?.takeIf { id -> entries.any { it.rootLocalId == id } }
+                ?: entries.first().rootLocalId
+            if (entries != lastHudSelectorEntries) {
+                updatingHudSelector = true
+                try {
+                    hudSelectorCombo.removeAllItems()
+                    for (entry in entries) hudSelectorCombo.addItem(entry)
+                    lastHudSelectorEntries = entries
+                } finally {
+                    updatingHudSelector = false
+                }
+            }
+            val desiredIndex = entries.indexOfFirst { it.rootLocalId == targetId }.coerceAtLeast(0)
+            if (hudSelectorCombo.selectedIndex != desiredIndex) {
+                updatingHudSelector = true
+                try {
+                    hudSelectorCombo.selectedIndex = desiredIndex
+                } finally {
+                    updatingHudSelector = false
+                }
+            }
+            val isTargetVisible = renderer.hudDisplay.isVisible(targetId)
+            val transform = renderer.hudDisplay.transformFor(targetId)
+            hudVisibleButton.text = if (isTargetVisible) "Hide" else "Show"
+            hudEditModeButton.isEnabled = renderer.hudDisplay.visibleHudIds.isNotEmpty()
+            hudEditModeButton.isSelected = renderer.hudDisplay.hudEditMode && hudEditModeButton.isEnabled
+            hudScaleLabel.text = "HUD ${String.format(java.util.Locale.US, "%.2f", transform.scale)}×"
+        } else {
+            if (lastHudSelectorEntries.isNotEmpty()) {
+                updatingHudSelector = true
+                try {
+                    hudSelectorCombo.removeAllItems()
+                    lastHudSelectorEntries = emptyList()
+                } finally {
+                    updatingHudSelector = false
+                }
+            }
+            hudEditModeButton.isSelected = false
+            hudScaleLabel.text = "HUD 1.00×"
+        }
         val flying = locomotionCoordinator.isFlying
         flyChipButton.text = if (flying) "Stop Flying" else "Fly"
         flyRow.isVisible = camState.flyVisible(isFlying = flying)
@@ -1181,7 +1346,9 @@ class View3DPanel(
 
     /** One HUD-scale tap (mirror cycle 347, W7): ±[PcHudControls.HUD_SCALE_STEP], clamped [0.4, 1.9]. */
     private fun stepHudScale(up: Boolean) {
-        renderer.hudDisplay.setScale(PcHudControls.hudScaleStep(renderer.hudDisplay.scale, up))
+        val targetId = selectedHudId() ?: return
+        val currentScale = renderer.hudDisplay.transformFor(targetId).scale
+        renderer.hudDisplay.setScale(PcHudControls.hudScaleStep(currentScale, up), targetId)
         refreshCamCluster()
     }
 
@@ -1423,22 +1590,16 @@ class View3DPanel(
                 // keyboard focus back (Android's onViewportTouchDown
                 // → requestViewportFocus(clearComposeFocus = true)).
                 requestViewportFocus(clearComposeFocus = true)
-                // Single-pointer split (mirror cycle 78, PcPointerRouter):
-                // disambiguation is by STATE, not region (S9) — while
-                // a HUD is displayed a left press addresses the HUD
-                // (tap = HUD touch, drag = HUD pan) and the world is
-                // unreachable until the HUD is hidden (the "Show HUD
-                // Attachments" switch, Trap T4). The HUD hit-test
-                // runs BEFORE any drag bookkeeping: a press that hits
-                // the displayed HUD is captured by the HUD and must
-                // never also start an orbit/pan. The picker is
-                // stubbed (HudPicker returns null today), so until a
-                // real ray-vs-face picker lands every press falls
-                // through to the drag bookkeeping below and no touch
-                // is ever sent.
+                // Multi-HUD hit-test-before-drag routing:
+                // Left-clicks capture PcPointerOwner.HUD ONLY when the press
+                // hits a visible HUD face (via CPU ray picking) or when HUD
+                // edit/move mode is active. Clicking empty viewport space while
+                // HUDs are visible falls through to world camera orbit.
                 val hudShown = renderer.showHudAttachments &&
-                    renderer.hudDisplay.selectedRootLocalId != null
+                    renderer.hudDisplay.visibleHudIds.isNotEmpty()
+                val hudEditMode = hudShown && renderer.hudDisplay.hudEditMode
                 val hudHit = e.button == MouseEvent.BUTTON1 &&
+                    !hudEditMode &&
                     renderer.handleHudPress(session, e.x, e.y, canvas.width, canvas.height)
                 val owner = pointerRouter.press(
                     button = e.button,
@@ -1449,6 +1610,7 @@ class View3DPanel(
                     y = e.y,
                     altDown = e.isAltDown,
                     ctrlDown = e.isControlDown,
+                    hudEditMode = hudEditMode,
                 )
                 when (owner) {
                     PcPointerOwner.HUD -> return
@@ -1483,10 +1645,17 @@ class View3DPanel(
                 val (dx, dy) = delta
                 lastX = e.x; lastY = e.y
                 if (pointerRouter.owner == PcPointerOwner.HUD) {
-                    renderer.hudDisplay.offsetX =
-                        PcHudControls.hudPanOffset(renderer.hudDisplay.offsetX, dx, canvas.height)
-                    renderer.hudDisplay.offsetY =
-                        PcHudControls.hudPanOffset(renderer.hudDisplay.offsetY, dy, canvas.height)
+                    if (renderer.hudDisplay.hudEditMode) {
+                        val targetId = selectedHudId()
+                        val cur = if (targetId != null) {
+                            renderer.hudDisplay.transformFor(targetId)
+                        } else {
+                            renderer.hudDisplay.activeTransform()
+                        }
+                        val nextX = PcHudControls.hudPanOffset(cur.offsetX, dx, canvas.height)
+                        val nextY = PcHudControls.hudPanOffset(cur.offsetY, dy, canvas.height)
+                        renderer.hudDisplay.setOffset(nextX, nextY, targetId)
+                    }
                     return
                 }
                 applyCameraDrag(dx, dy, forcePan = pointerRouter.isPan)
@@ -1558,6 +1727,7 @@ class View3DPanel(
                 val dt = ((now - last).coerceAtMost(100)) / 1000f
                 last = now
                 if (canvas.isDisplayable && canvas.isShowing) {
+                    val frameStartNs = System.nanoTime()
                     if (!centredOnAvatar) centreOnAvatar()
                     camera.applyDistanceLimits(
                         rlvaEngine.minCameraDistanceMeters(),
@@ -1571,9 +1741,34 @@ class View3DPanel(
                     try {
                         canvas.render()
                         glSurfaceCreated = true
+                        val tripped = renderHealth.onFrameRendered(renderer.isGlReady)
+                        if (tripped) {
+                            running = false
+                            worldInput.worldActive = false
+                            showRecoveryOverlay(
+                                renderHealth.fatalMessage
+                                    ?: "3D graphics shaders could not be initialized on this device.",
+                            )
+                            break
+                        }
+                        if (!renderer.isGlReady) {
+                            if (!sleepUnlessStopped(250)) break
+                            continue
+                        }
                     } catch (t: Throwable) {
-                        noteRenderError("3D render error: ${t.message ?: t.javaClass.simpleName}", t)
+                        val plain = plainRenderError(t)
+                        val diag = "${t.javaClass.simpleName}: ${t.message ?: "no detail"}"
+                        AppLog.error("3D view render exception: $diag", t)
+                        noteRenderError(plain, t)
+                        val tripped = renderHealth.onFrameException(plain, diag)
+                        if (tripped) {
+                            running = false
+                            worldInput.worldActive = false
+                            showRecoveryOverlay(plain)
+                            break
+                        }
                         if (!sleepUnlessStopped(250)) break
+                        continue
                     }
                     frames++
                     if (now - fpsStamp >= 500) {
@@ -1581,7 +1776,7 @@ class View3DPanel(
                         onFpsSample?.invoke(fps)
                         frames = 0
                         fpsStamp = now
-                        val stats = rendererError ?: renderer.lastStats
+                        val stats = renderHealth.statusSummary(renderer.lastStats)
                         val preloadTelemetry = texturePreloader.telemetry.value
                         val overlay = resolvePcRenderStatsOverlay(perfMonitorVisible, showRenderStats)
                         updateLodDebugLabel()
@@ -1625,7 +1820,17 @@ class View3DPanel(
                         }
                         onAoEvaluate?.invoke(lastAoLocomotion)
                     }
-                    if (!sleepUnlessStopped(10)) break
+                    val paceSleepMs = computeFramePaceSleepMs(
+                        elapsedNs = System.nanoTime() - frameStartNs,
+                        vsyncEnabled = swapInterval > 0,
+                        batterySaverEnabled = renderer.batterySaverEnabled,
+                        targetFps = renderer.lastVSyncDecision?.targetFps ?: 60f,
+                    )
+                    if (paceSleepMs > 0L) {
+                        if (!sleepUnlessStopped(paceSleepMs)) break
+                    } else if (Thread.interrupted()) {
+                        break
+                    }
                 } else {
                     if (!sleepUnlessStopped(120)) break
                 }
@@ -1667,5 +1872,59 @@ class View3DPanel(
         // the session frame disposes the component — landing in the
         // gated disposeCanvas override above: exactly once, and only
         // when a surface actually exists.
+    }
+
+    private fun showRecoveryOverlay(plainReason: String) {
+        SwingUtilities.invokeLater {
+            recoveryOverlay.setReason(plainReason)
+            centerCards.show(centerHost, CARD_RECOVERY)
+            statusLabel.text = "3D view paused — recovery options available"
+            centerHost.revalidate()
+            centerHost.repaint()
+        }
+    }
+
+    private fun retry3DView() {
+        stop()
+        renderHealth.resetForRetry()
+        SwingUtilities.invokeLater {
+            centerCards.show(centerHost, CARD_CANVAS)
+            statusLabel.text = "Retrying 3D view…"
+            centerHost.revalidate()
+            centerHost.repaint()
+            start()
+        }
+    }
+
+    private fun continueIn2DMode() {
+        stop()
+        SwingUtilities.invokeLater {
+            recoveryOverlay.setFeedback("Switched to 2D / Chat mode. You can retry 3D anytime.")
+            statusLabel.text = "2D / Chat mode active"
+            onContinueIn2DMode?.invoke()
+        }
+    }
+
+    private fun copyDiagnosticsToClipboard() {
+        val report = format3dDiagnostics(
+            version = LINKPOINT_PC_VERSION,
+            regionName = session.region.value?.name ?: "",
+            failureCount = renderHealth.consecutiveFailures,
+            lastError = renderHealth.lastDiagnostics.ifBlank { renderHealth.fatalMessage.orEmpty() },
+            logFilePath = AppLog.file.absolutePath,
+        )
+        runCatching {
+            Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(report), null)
+        }.onSuccess {
+            recoveryOverlay.setFeedback("Diagnostics copied to clipboard.")
+        }.onFailure { err ->
+            AppLog.error("Failed to copy 3D diagnostics to clipboard", err)
+            recoveryOverlay.setFeedback("Could not access clipboard. Full log saved at ${AppLog.file.name}.")
+        }
+    }
+
+    companion object {
+        private const val CARD_CANVAS = "canvas"
+        private const val CARD_RECOVERY = "recovery"
     }
 }
