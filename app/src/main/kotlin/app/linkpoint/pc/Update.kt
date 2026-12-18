@@ -169,6 +169,13 @@ object Updater {
     private const val MAX_REDIRECT_HOPS = 5
     private val REDIRECT_STATUS_CODES: Set<Int> = setOf(301, 302, 303, 307, 308)
 
+    internal fun readBoundedMetadata(stream: java.io.InputStream, declaredLength: Long): String =
+        PcBoundedHttp.readBoundedBytes(
+            stream,
+            declaredLength = declaredLength,
+            maxBytes = PcBoundedHttp.MAX_UPDATE_METADATA_BYTES.toLong(),
+        ).decodeToString()
+
     /** GET the manifest; null on any network or parse failure. */
     fun fetchLatest(manifestUrl: String = UPDATE_MANIFEST_URL): UpdateInfo? = try {
         val conn = openGet(manifestUrl, allowedHosts = UPDATE_METADATA_ALLOWED_HOSTS)
@@ -176,7 +183,10 @@ object Updater {
             if (conn.responseCode != 200) {
                 null
             } else {
-                parseUpdateManifest(conn.inputStream.bufferedReader().use { it.readText() })
+                val body = conn.inputStream.use { stream ->
+                    readBoundedMetadata(stream, conn.contentLengthLong)
+                }
+                parseUpdateManifest(body)
             }
         } finally {
             conn.disconnect()
@@ -197,7 +207,10 @@ object Updater {
             if (conn.responseCode != 200) {
                 null
             } else {
-                parsePcReleaseJson(conn.inputStream.bufferedReader().use { it.readText() })
+                val body = conn.inputStream.use { stream ->
+                    readBoundedMetadata(stream, conn.contentLengthLong)
+                }
+                parsePcReleaseJson(body)
             }
         } finally {
             conn.disconnect()
