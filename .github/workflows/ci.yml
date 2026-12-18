@@ -159,3 +159,37 @@ jobs:
         shell: pwsh
         run: |
           & linkpoint-pc\tools\verify-windows-bridge.ps1
+
+      - name: Read app version from Update.kt
+        id: app-version
+        shell: pwsh
+        run: |
+          $kt = Get-Content "linkpoint-pc\app\src\main\kotlin\app\linkpoint\pc\Update.kt" -Raw
+          if ($kt -notmatch 'LINKPOINT_PC_VERSION\s*=\s*"([^"]+)"') { throw "LINKPOINT_PC_VERSION not found in Update.kt" }
+          $appVersion = $Matches[1]
+          if ($appVersion -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid LINKPOINT_PC_VERSION format: '$appVersion' (expected X.Y.Z)" }
+          "version=$appVersion" >> $env:GITHUB_OUTPUT
+          Write-Host "Resolved LINKPOINT_PC_VERSION=$appVersion"
+
+      - name: Package unsigned Windows app-image and release zip
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.app-version.outputs.version }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          $pkgArgs = @{
+            Version = $env:APP_VERSION
+          }
+          if ($env:EVENT_NAME -eq "pull_request") {
+            $pkgArgs["SkipInstaller"] = $true
+          }
+          & linkpoint-pc\app\package-windows.ps1 @pkgArgs
+
+      - name: Audit the release zip payload
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.app-version.outputs.version }}
+        run: |
+          $v = $env:APP_VERSION
+          python linkpoint-pc\tools\audit-release-zip.py "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
+          if ($LASTEXITCODE -ne 0) { throw "Release zip payload audit failed ($LASTEXITCODE)" }
