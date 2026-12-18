@@ -128,8 +128,66 @@ class Mat4(val m: FloatArray = FloatArray(16)) {
         }
 
         /** Model matrix placing unit-space geometry: translate ∘ rotate ∘ scale. */
-        fun model(pos: Vec3, rot: Quat, scale: Vec3): Mat4 =
-            translation(pos) * rotation(rot) * scaling(scale)
+        fun model(pos: Vec3, rot: Quat, scale: Vec3): Mat4 {
+            val out = FloatArray(16)
+            writeModel(pos, rot, scale, out)
+            return Mat4(out)
+        }
+
+        /**
+         * Write `translate(pos) ∘ rotate(rot) ∘ scale(scale)` directly into [out]
+         * (column-major `FloatArray(16)`) with zero heap allocations.
+         */
+        fun writeModel(pos: Vec3, rot: Quat, scale: Vec3, out: FloatArray) {
+            writeModel(pos.x, pos.y, pos.z, rot, scale.x, scale.y, scale.z, out)
+        }
+
+        /**
+         * Scalar overload of [writeModel] writing `translate(px, py, pz) ∘ rotate(rot) ∘ scale(sx, sy, sz)`
+         * directly into [out] (`FloatArray(16)`) with zero heap allocations.
+         */
+        fun writeModel(
+            px: Float, py: Float, pz: Float,
+            rot: Quat,
+            sx: Float, sy: Float, sz: Float,
+            out: FloatArray,
+        ) {
+            val x = rot.x; val y = rot.y; val z = rot.z; val w = rot.w
+            val xx = x * x; val yy = y * y; val zz = z * z
+            val xy = x * y; val xz = x * z; val yz = y * z
+            val xw = x * w; val yw = y * w; val zw = z * w
+            out[0] = (1f - 2f * (yy + zz)) * sx
+            out[1] = (2f * (xy + zw)) * sx
+            out[2] = (2f * (xz - yw)) * sx
+            out[3] = 0f
+            out[4] = (2f * (xy - zw)) * sy
+            out[5] = (1f - 2f * (xx + zz)) * sy
+            out[6] = (2f * (yz + xw)) * sy
+            out[7] = 0f
+            out[8] = (2f * (xz + yw)) * sz
+            out[9] = (2f * (yz - xw)) * sz
+            out[10] = (1f - 2f * (xx + yy)) * sz
+            out[11] = 0f
+            out[12] = px
+            out[13] = py
+            out[14] = pz
+            out[15] = 1f
+        }
+
+        /**
+         * Multiply two column-major 4x4 matrices [a] * [b] directly into [out] (`FloatArray(16)`).
+         * [out] must not alias [a] or [b].
+         */
+        fun writeMultiply(a: FloatArray, b: FloatArray, out: FloatArray) {
+            for (col in 0 until 4) {
+                val c4 = col * 4
+                val b0 = b[c4]; val b1 = b[c4 + 1]; val b2 = b[c4 + 2]; val b3 = b[c4 + 3]
+                out[c4]     = a[0] * b0 + a[4] * b1 + a[8]  * b2 + a[12] * b3
+                out[c4 + 1] = a[1] * b0 + a[5] * b1 + a[9]  * b2 + a[13] * b3
+                out[c4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3
+                out[c4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3
+            }
+        }
 
         /** OpenGL perspective projection (right-handed, camera looks down -z in view space). */
         fun perspective(fovYRad: Float, aspect: Float, near: Float, far: Float): Mat4 {
@@ -160,22 +218,117 @@ class Mat4(val m: FloatArray = FloatArray(16)) {
          * non-uniform scale. Falls back to the plain rotation part when the 3x3 is singular.
          */
         fun normalMatrix(model: Mat4): FloatArray {
-            val a = model.m
-            val m00 = a[0]; val m10 = a[1]; val m20 = a[2]
-            val m01 = a[4]; val m11 = a[5]; val m21 = a[6]
-            val m02 = a[8]; val m12 = a[9]; val m22 = a[10]
+            val out = FloatArray(9)
+            writeNormalMatrix(model.m, out)
+            return out
+        }
+
+        /**
+         * In-place normal matrix writer: writes the inverse-transpose of [model]'s upper 3x3
+         * directly into [out] (`FloatArray(9)`, column-major) with zero heap allocations.
+         */
+        fun writeNormalMatrix(model: Mat4, out: FloatArray) {
+            writeNormalMatrix(model.m, out)
+        }
+
+        /**
+         * In-place normal matrix writer operating directly on a column-major 4x4 [model] array
+         * (`FloatArray(16)`) and writing into [out] (`FloatArray(9)`) with zero heap allocations.
+         */
+        fun writeNormalMatrix(model: FloatArray, out: FloatArray) {
+            val m00 = model[0]; val m10 = model[1]; val m20 = model[2]
+            val m01 = model[4]; val m11 = model[5]; val m21 = model[6]
+            val m02 = model[8]; val m12 = model[9]; val m22 = model[10]
             val det = m00 * (m11 * m22 - m12 * m21) - m01 * (m10 * m22 - m12 * m20) + m02 * (m10 * m21 - m11 * m20)
             if (kotlin.math.abs(det) < 1e-12f) {
-                return floatArrayOf(m00, m10, m20, m01, m11, m21, m02, m12, m22)
+                out[0] = m00; out[1] = m10; out[2] = m20
+                out[3] = m01; out[4] = m11; out[5] = m21
+                out[6] = m02; out[7] = m12; out[8] = m22
+                return
             }
             val inv = 1f / det
-            // Inverse of the 3x3 (row-major entries), then transposed on store.
-            val i00 = (m11 * m22 - m12 * m21) * inv; val i01 = (m02 * m21 - m01 * m22) * inv; val i02 = (m01 * m12 - m02 * m11) * inv
-            val i10 = (m12 * m20 - m10 * m22) * inv; val i11 = (m00 * m22 - m02 * m20) * inv; val i12 = (m02 * m10 - m00 * m12) * inv
-            val i20 = (m10 * m21 - m11 * m20) * inv; val i21 = (m01 * m20 - m00 * m21) * inv; val i22 = (m00 * m11 - m01 * m10) * inv
-            // Column-major 3x3 of the transpose of the inverse.
-            return floatArrayOf(i00, i01, i02, i10, i11, i12, i20, i21, i22)
+            out[0] = (m11 * m22 - m12 * m21) * inv
+            out[1] = (m02 * m21 - m01 * m22) * inv
+            out[2] = (m01 * m12 - m02 * m11) * inv
+            out[3] = (m12 * m20 - m10 * m22) * inv
+            out[4] = (m00 * m22 - m02 * m20) * inv
+            out[5] = (m02 * m10 - m00 * m12) * inv
+            out[6] = (m10 * m21 - m11 * m20) * inv
+            out[7] = (m01 * m20 - m00 * m21) * inv
+            out[8] = (m00 * m11 - m01 * m10) * inv
         }
+    }
+}
+
+/**
+ * Six-plane view frustum extracted from a column-major OpenGL `proj * view`
+ * matrix using the Gribb-Hartmann method. Reusable across frames with zero
+ * allocations.
+ *
+ * Each plane `(a, b, c, d)` is normalized so `a*x + b*y + c*z + d` is the
+ * signed distance from the plane (positive inside the frustum).
+ */
+class ViewFrustum {
+    /** Six normalized planes stored as `(a, b, c, d)` × 6: left, right, bottom, top, near, far. */
+    val planes: FloatArray = FloatArray(24)
+
+    fun extractFromViewProj(vp: Mat4) = extractFromViewProj(vp.m)
+
+    fun extractFromViewProj(m: FloatArray) {
+        // Row r of column-major matrix m is (m[r], m[4 + r], m[8 + r], m[12 + r]).
+        val r0x = m[0]; val r0y = m[4]; val r0z = m[8];  val r0w = m[12]
+        val r1x = m[1]; val r1y = m[5]; val r1z = m[9];  val r1w = m[13]
+        val r2x = m[2]; val r2y = m[6]; val r2z = m[10]; val r2w = m[14]
+        val r3x = m[3]; val r3y = m[7]; val r3z = m[11]; val r3w = m[15]
+
+        setPlane(0, r3x + r0x, r3y + r0y, r3z + r0z, r3w + r0w) // Left
+        setPlane(1, r3x - r0x, r3y - r0y, r3z - r0z, r3w - r0w) // Right
+        setPlane(2, r3x + r1x, r3y + r1y, r3z + r1z, r3w + r1w) // Bottom
+        setPlane(3, r3x - r1x, r3y - r1y, r3z - r1z, r3w - r1w) // Top
+        setPlane(4, r3x + r2x, r3y + r2y, r3z + r2z, r3w + r2w) // Near
+        setPlane(5, r3x - r2x, r3y - r2y, r3z - r2z, r3w - r2w) // Far
+    }
+
+    private fun setPlane(index: Int, a: Float, b: Float, c: Float, d: Float) {
+        val len = sqrt(a * a + b * b + c * c)
+        val inv = if (len > 1e-12f) 1f / len else 1f
+        val base = index * 4
+        planes[base] = a * inv
+        planes[base + 1] = b * inv
+        planes[base + 2] = c * inv
+        planes[base + 3] = d * inv
+    }
+
+    /** True if the sphere centered at `(cx, cy, cz)` with [radius] is at least partially inside the frustum. */
+    fun intersectsSphere(cx: Float, cy: Float, cz: Float, radius: Float): Boolean {
+        val negR = -radius
+        var i = 0
+        while (i < 24) {
+            val dist = planes[i] * cx + planes[i + 1] * cy + planes[i + 2] * cz + planes[i + 3]
+            if (dist < negR) return false
+            i += 4
+        }
+        return true
+    }
+
+    /** True if the axis-aligned bounding box `[minX..maxX, minY..maxY, minZ..maxZ]` intersects the frustum. */
+    fun intersectsAabb(
+        minX: Float, minY: Float, minZ: Float,
+        maxX: Float, maxY: Float, maxZ: Float,
+    ): Boolean {
+        var i = 0
+        while (i < 24) {
+            val a = planes[i]
+            val b = planes[i + 1]
+            val c = planes[i + 2]
+            val d = planes[i + 3]
+            val px = if (a >= 0f) maxX else minX
+            val py = if (b >= 0f) maxY else minY
+            val pz = if (c >= 0f) maxZ else minZ
+            if (a * px + b * py + c * pz + d < 0f) return false
+            i += 4
+        }
+        return true
     }
 }
 
@@ -189,6 +342,37 @@ class OrbitCamera {
     var yaw: Float = 0f
     var pitch: Float = 0.45f
     var distance: Float = 35f
+    var minDistanceLimit: Float?
+        get() = rlvaMinDistance
+        set(value) { rlvaMinDistance = value }
+
+    var maxDistanceLimit: Float?
+        get() = rlvaMaxDistance
+        set(value) { rlvaMaxDistance = value }
+
+    fun effectiveMaxDistance(
+        defaultMax: Float = if (disableCameraConstraints) UNLOCKED_MAX_DISTANCE else DEFAULT_MAX_DISTANCE,
+    ): Float =
+        rlvaMaxDistance?.coerceIn(0f, defaultMax) ?: defaultMax
+
+    fun effectiveMinDistance(
+        defaultMin: Float = if (disableCameraConstraints) UNLOCKED_MIN_DISTANCE else DEFAULT_MIN_DISTANCE,
+        defaultMax: Float = if (disableCameraConstraints) UNLOCKED_MAX_DISTANCE else DEFAULT_MAX_DISTANCE,
+    ): Float {
+        val hi = effectiveMaxDistance(defaultMax)
+        val lo = rlvaMinDistance?.coerceIn(0f, defaultMax) ?: defaultMin
+        return min(lo, hi)
+    }
+
+    fun clampDistance() {
+        distance = effectiveDistance(distance)
+    }
+
+    fun applyDistanceLimits(minMeters: Float?, maxMeters: Float?) {
+        rlvaMinDistance = minMeters
+        rlvaMaxDistance = maxMeters
+        clampDistance()
+    }
 
     /**
      * True while in first-person Mouselook mode: [eye] sits directly at
@@ -320,7 +504,8 @@ class OrbitCamera {
     /**
      * Point the orbit camera so its eye sits at [eye] looking at [target]
      * (U-61 live-camera drive): distance / pitch / yaw are derived from
-     * the eye–target vector, the inverse of [eye].
+     * the eye–target vector, the inverse of [eye]. Respects both
+     * [disableCameraConstraints] and active RLVa distance bounds.
      */
     fun lookFrom(eye: Vec3, target: Vec3) {
         val offset = eye - target
