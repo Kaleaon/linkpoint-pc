@@ -913,13 +913,15 @@ class PcPointerRouter {
 
     /**
      * Decide the owner for a press at [x], [y]. [hudHit] is true when
-     * the press hit the displayed HUD (the renderer's HUD hit-test);
-     * [hudShown] is true when any HUD is displayed — with a HUD shown
-     * a left press owns the HUD even on a miss (S9: drag pans the
-     * HUD, tap attempts a HUD touch). [shiftDown] turns a left press
-     * into a pan when no HUD is shown; [ctrlDown] + [altDown] + [shiftDown]
-     * pans; [altDown] + left starts a focus orbit ([PcPointerOwner.WORLD_ALT_ORBIT]).
-     * Returns the owner; HUD ownership means the caller must NOT start a camera drag.
+     * the press hit a visible HUD face (the renderer's CPU ray picker);
+     * [hudShown] is true when at least one HUD is visible; [hudEditMode]
+     * is true when the user has enabled HUD layout/pan edit mode.
+     * Left-clicks capture [PcPointerOwner.HUD] only when [hudHit] is true
+     * or when [hudShown] && [hudEditMode]; clicking empty viewport space
+     * while HUDs are visible falls through to world orbit.
+     * [shiftDown] turns a left press into a pan; [ctrlDown] + [altDown] +
+     * [shiftDown] pans; [altDown] + left starts a focus orbit
+     * ([PcPointerOwner.WORLD_ALT_ORBIT]).
      */
     fun press(
         button: Int,

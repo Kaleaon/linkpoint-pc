@@ -5,7 +5,6 @@ import app.linkpoint.core.env.Env
 import app.linkpoint.core.env.EnvSample
 import app.linkpoint.core.env.SkyState
 import app.linkpoint.core.env.Water
-import app.linkpoint.core.image.J2kImage
 import app.linkpoint.core.image.TextureData
 import app.linkpoint.core.scene.LlMesh
 import app.linkpoint.core.scene.MeshFace
@@ -14,7 +13,6 @@ import app.linkpoint.core.scene.PrimMesh
 import app.linkpoint.core.scene.PrimParams
 import app.linkpoint.core.scene.PrimVolume
 import app.linkpoint.core.scene.Quat
-import app.linkpoint.core.scene.Sculpt
 import app.linkpoint.core.scene.SimObject
 import app.linkpoint.core.scene.Vec3
 import app.linkpoint.core.terrain.TerrainComposition
@@ -51,8 +49,8 @@ class SceneRenderer(
     private val textureUploaded: (Uuid) -> Unit,
     private val meshRequest: (Uuid, String) -> Unit,
     private val meshPeek: (Uuid, String) -> LlMesh.Decoded?,
-    private val sculptRequest: (Uuid) -> Unit,
-    private val sculptPeek: (Uuid) -> J2kImage?,
+    private val sculptRequest: (Uuid, Int) -> Unit,
+    private val sculptPeek: (Uuid, Int) -> MeshFace?,
     private val onError: (String) -> Unit,
     /**
      * Object-media playback (design §6, Phase 5, mirror cycle 67): the
@@ -70,6 +68,17 @@ class SceneRenderer(
      * fetch every frame instead of dropping it.
      */
     private val waterPrimFetch: ((Uuid) -> Unit)? = null,
+    /**
+     * Non-fatal transient warnings (e.g. fallback sky sampling) routed
+     * separately from fatal GL/shader errors so [View3DPanel] can
+     * auto-clear them after consecutive healthy frames without tripping
+     * the fatal render circuit breaker.
+     */
+    private val onWarning: (String) -> Unit = {},
+    private val meshUploaded: (Uuid, String) -> Unit = { _, _ -> },
+    private val sculptUploaded: (Uuid, Int) -> Unit = { _, _ -> },
+    geometryBudgetBytes: Long = GpuGeometryStore.DEFAULT_BUDGET_BYTES,
+    maxGeometryUploadsPerFrame: Int = DEFAULT_MAX_GEOMETRY_UPLOADS_PER_FRAME,
 ) {
     // ---- GL resources (render thread only) ----
     private var litProg = 0
@@ -87,19 +96,27 @@ class SceneRenderer(
         for (face in faces) deleteMesh(face.gpu)
     }
     private val primDetailCache = HashMap<PrimParams, Int>()
-    private val meshCache = BoundedGpuCache<Pair<Uuid, String>, List<GpuFace>>(MESH_CACHE_CAPACITY) { faces ->
-        for (face in faces) deleteMesh(face.gpu)
-    }
-    private val sculptCache = BoundedGpuCache<String, List<GpuFace>>(SCULPT_CACHE_CAPACITY) { faces ->
+    private val maxGeometryUploadsPerFrame = maxGeometryUploadsPerFrame.coerceAtLeast(1)
+    private var geometryUploadsThisFrame = 0
+    /**
+     * Bounded frame-clock LRU store for uploaded mesh and sculpt VBOs/IBOs
+     * (modeled on [GpuTextureStore], default 96 MiB aligned with WinUI
+     * `kDefaultMaxGeometryPoolBytes`). Evicted entries delete their GL
+     * buffers via [deleteMesh].
+     */
+    private val geometryStore = GpuGeometryStore<List<GpuFace>>(
+        budgetBytes = geometryBudgetBytes,
+    ) { faces ->
         for (face in faces) deleteMesh(face.gpu)
     }
     /**
      * CPU-side sculpt faces for the water-prim feed (mirror cycle 106):
      * the trunk's 64-entry access-ordered `sculptFaceCache`, keyed
-     * `"assetId:type"` — one [MeshFace] per sculpt-map asset+type (the
-     * whole grid in one face, [Sculpt.build]). The GL-side [sculptCache]
-     * above holds uploaded faces; this one holds the CPU faces the
-     * water plan triangulates, so the plan never waits on a GL upload.
+     * `"assetId:type"` — one [MeshFace] per sculpt-map asset+type (built
+     * off the render thread by [SculptGeometryWorker]). The GL-side
+     * [geometryStore] above holds uploaded faces; this one holds the CPU
+     * faces the water plan triangulates, so the plan never waits on a GL
+     * upload.
      */
     private val waterPrimSculptCache = object : LinkedHashMap<String, List<MeshFace>>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MeshFace>>): Boolean = size > 64
@@ -133,6 +150,8 @@ class SceneRenderer(
     private val layerFallbackTex = HashMap<Int, Int>()
     private var waterGpu: GpuMesh? = null
     private var glReady = false
+    /** Whether the OpenGL shader programs initialized cleanly in [init]. */
+    val isGlReady: Boolean get() = glReady
     private var useVao = false
 
     // ---- Reusable per-frame off-heap buffers, math scratch, and draw buckets ----
@@ -730,6 +749,27 @@ class SceneRenderer(
     val mediaTextureCount: Int get() = mediaGlTex.size
     /** Exact GPU bytes currently held (sum of the uploaded mip chains). */
     val textureBytesUsed: Long get() = texStore.textureBytesUsed
+    /** Uploaded mesh and sculpt entries currently held in [geometryStore]. */
+    val geometryCount: Int get() = geometryStore.entryCount
+    /** Exact GPU VBO + IBO bytes currently held in [geometryStore]. */
+    val geometryBytesUsed: Long get() = geometryStore.bytesUsed
+    /** Tunable GPU geometry pool budget in bytes. */
+    var geometryBudgetBytes: Long
+        get() = geometryStore.budgetBytes
+        set(value) {
+            geometryStore.budgetBytes = value
+        }
+
+    internal fun tryClaimGeometryUploadSlot(): Boolean {
+        if (geometryUploadsThisFrame >= maxGeometryUploadsPerFrame) return false
+        geometryUploadsThisFrame++
+        return true
+    }
+
+    internal fun beginGeometryFrameForTest() {
+        geometryStore.beginFrame()
+        geometryUploadsThisFrame = 0
+    }
 
     /** Lights currently held in the store (0 until the base export lands). */
     val punctualLightCount: Int get() = lightStore.count()
@@ -1330,7 +1370,8 @@ class SceneRenderer(
 
     /** Called from initGL whenever a (new) context exists: (re)builds every GPU resource. */
     fun init() {
-        primCache.clear(); primDetailCache.clear(); meshCache.clear(); sculptCache.clear()
+        primCache.clear(); primDetailCache.clear(); geometryStore.clear()
+        geometryUploadsThisFrame = 0
         texStore.clear(); layerFallbackTex.clear()
         // Object-media textures die with the context too (their handles
         // are dead on a rebuild, same as the asset textures above).
@@ -1359,7 +1400,7 @@ class SceneRenderer(
         GL11.glEnable(GL11.GL_CULL_FACE)
         GL11.glCullFace(GL11.GL_BACK)
         glReady = litProg != 0 && terrainProg != 0
-        if (!glReady) onError("3D shaders failed to compile — see the log.")
+        if (!glReady) onError("3D graphics shaders failed to initialize on this device.")
     }
 
     /**
@@ -1371,8 +1412,7 @@ class SceneRenderer(
     fun dispose() {
         primCache.destroy()
         primDetailCache.clear()
-        meshCache.destroy()
-        sculptCache.destroy()
+        geometryStore.destroy()
         terrainGpu?.let { deleteMesh(it) }; terrainGpu = null
         waterGpu?.let { deleteMesh(it) }; waterGpu = null
         for (gpu in waterPrimGpu.values) deleteMesh(gpu)
@@ -1401,7 +1441,9 @@ class SceneRenderer(
         GL20.glShaderSource(id, src)
         GL20.glCompileShader(id)
         if (GL20.glGetShaderi(id, GL20.GL_COMPILE_STATUS) == 0) {
-            onError("Shader compile failed: " + GL20.glGetShaderInfoLog(id))
+            val infoLog = GL20.glGetShaderInfoLog(id)
+            AppLog.error("3D shader compile failed: $infoLog", RuntimeException("GL shader compile failed"))
+            onError("3D graphics shaders failed to compile on this device.")
             GL20.glDeleteShader(id)
             return 0
         }
@@ -1418,7 +1460,9 @@ class SceneRenderer(
         GL20.glLinkProgram(prog)
         GL20.glDeleteShader(vs); GL20.glDeleteShader(fs)
         if (GL20.glGetProgrami(prog, GL20.GL_LINK_STATUS) == 0) {
-            onError("Shader link failed: " + GL20.glGetProgramInfoLog(prog))
+            val infoLog = GL20.glGetProgramInfoLog(prog)
+            AppLog.error("3D shader link failed: $infoLog", RuntimeException("GL shader link failed"))
+            onError("3D graphics shaders failed to link on this device.")
             return 0
         }
         return prog
@@ -1860,6 +1904,8 @@ class SceneRenderer(
         // Eviction clock (design §6): one frame per render, so a burst
         // of arrivals does not stall one frame and last-used ages.
         texStore.beginFrame()
+        geometryStore.beginFrame()
+        geometryUploadsThisFrame = 0
         // Object-media frames (design §6, Phase 5 playback, mirror cycle 67):
         // drain the session's decoded frames and upload each dirty rect
         // into its media texture — the trunk's `WorldRenderer` drain.
@@ -2127,11 +2173,14 @@ class SceneRenderer(
      */
     private fun sampleEnvironment(session: ViewerSession): EnvSample {
         return try {
-            session.environment.value.sample(System.currentTimeMillis() / 1000.0)
+            val sample = session.environment.value.sample(System.currentTimeMillis() / 1000.0)
+            sampleFailureReported = false
+            sample
         } catch (t: Throwable) {
             if (!sampleFailureReported) {
                 sampleFailureReported = true
-                onError("3D environment sample failed (${t.message ?: t.javaClass.simpleName}) — drawing with the fallback sky")
+                AppLog.error("3D environment sample failed; using fallback sky", t)
+                onWarning("Using fallback sky lighting")
             }
             FALLBACK_ENV
         }
@@ -2453,10 +2502,10 @@ class SceneRenderer(
             facesFor = { o -> cpuFacesForPick(o, 0f) },
         )
         if (activation !is PcHudActivation.Touch) return false
-        val point = layers.asReversed().firstOrNull { layer ->
+        val ownerLayer = layers.asReversed().firstOrNull { layer ->
             layer.members.any { it.localId == localId }
-        }?.point ?: app.linkpoint.core.scene.AttachmentPoint.HudCenter
-        return Hud.sendHudTouch(session, hudDisplay, activation.pick, point, viewportW, centerX, centerY)
+        } ?: return false
+        return Hud.sendHudTouch(session, hudDisplay, activation.pick, ownerLayer.point, viewportW, centerX, centerY)
     }
 
     // ------------------------------------------------------------------ terrain
@@ -3798,13 +3847,14 @@ class SceneRenderer(
             if (s.kind != app.linkpoint.core.scene.SculptKind.MESH) {
                 val key = "${s.assetId}:${s.type}"
                 waterPrimSculptCache[key]?.let { return it }
-                sculptRequest(s.assetId)
-                val image = sculptPeek(s.assetId) ?: return null
-                val built = listOf(Sculpt.build(image, s.type))
+                sculptRequest(s.assetId, s.type)
+                val face = sculptPeek(s.assetId, s.type) ?: return null
+                val built = listOf(face)
                 waterPrimSculptCache[key] = built
                 return built
             }
-            val lod = meshLodFor(distance, o.scale, lodFactor)
+            val detail = meshLodDetailFor(distance, o.scale, lodFactor)
+            val lod = MeshLod.lodName(detail)
             meshRequest(s.assetId, lod)
             return meshPeek(s.assetId, lod)?.faces
         }
@@ -3835,25 +3885,35 @@ class SceneRenderer(
                     val detail = meshLodDetailFor(kotlin.math.sqrt(distanceSq(pos, eye)), o.scale, lodFactor)
                     noteLodDetail(o.localId, detail)
                     val lod = MeshLod.lodName(detail)
-                    val key = sculpt.assetId to lod
-                    meshCache[key]?.let { return it }
+                    val key = GpuGeometryKey.Mesh(sculpt.assetId, lod)
+                    geometryStore.get(key)?.let { return it }
                     meshRequest(sculpt.assetId, lod)
                     val decoded = meshPeek(sculpt.assetId, lod)
-                    if (decoded != null) {
-                        return meshCache.getOrPut(key) {
-                            decoded.faces.map { GpuFace(it.faceIndex, uploadMesh(it.positions, it.normals, it.uvs, null, it.indices)) }
+                    if (decoded != null && tryClaimGeometryUploadSlot()) {
+                        val gpuBytes = GpuGeometryStore.facesBytes(decoded.faces)
+                        geometryStore.evictFor(gpuBytes)
+                        val uploaded = decoded.faces.map {
+                            GpuFace(it.faceIndex, uploadMesh(it.positions, it.normals, it.uvs, null, it.indices))
                         }
+                        geometryStore.record(key, uploaded, gpuBytes)
+                        meshUploaded(sculpt.assetId, lod)
+                        return uploaded
                     }
                 }
                 app.linkpoint.core.scene.SculptKind.SCULPT -> {
-                    sculptRequest(sculpt.assetId)
-                    val image = sculptPeek(sculpt.assetId)
-                    if (image != null) {
-                        val key = "${sculpt.assetId}:${sculpt.type}"
-                        return sculptCache.getOrPut(key) {
-                            val face = Sculpt.build(image, sculpt.type)
-                            listOf(GpuFace(0, uploadMesh(face.positions, face.normals, face.uvs, null, face.indices)))
-                        }
+                    val key = GpuGeometryKey.Sculpt(sculpt.assetId, sculpt.type)
+                    geometryStore.get(key)?.let { return it }
+                    sculptRequest(sculpt.assetId, sculpt.type)
+                    val face = sculptPeek(sculpt.assetId, sculpt.type)
+                    if (face != null && tryClaimGeometryUploadSlot()) {
+                        val gpuBytes = GpuGeometryStore.faceBytes(face)
+                        geometryStore.evictFor(gpuBytes)
+                        val uploaded = listOf(
+                            GpuFace(0, uploadMesh(face.positions, face.normals, face.uvs, null, face.indices)),
+                        )
+                        geometryStore.record(key, uploaded, gpuBytes)
+                        sculptUploaded(sculpt.assetId, sculpt.type)
+                        return uploaded
                     }
                 }
                 else -> Unit
@@ -4144,8 +4204,6 @@ class SceneRenderer(
     }
 
     private companion object {
-        const val MESH_CACHE_CAPACITY = 1024
-        const val SCULPT_CACHE_CAPACITY = 512
         const val AVATAR_CULL_RADIUS = 1.5f
         const val TREE_CULL_RADIUS = 5.0f
         val DEFAULT_FACE_COLOR = floatArrayOf(0.78f, 0.78f, 0.78f, 1f)
