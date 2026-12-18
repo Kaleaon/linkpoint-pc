@@ -338,8 +338,8 @@ class ConnectionBannerPanel(
     private val onReturnToLogin: () -> Unit,
 ) : JPanel(BorderLayout(12, 0)) {
     val reasonLabel = JLabel("")
-    val reconnectButton = JButton("Reconnect")
-    val returnToLoginButton = JButton("Return to Login")
+    val reconnectButton = JButton(PcStrings.desktop("Reconnect"))
+    val returnToLoginButton = JButton(PcStrings.desktop("Return to Login"))
 
     init {
         isOpaque = true
@@ -368,7 +368,11 @@ class ConnectionBannerPanel(
         val update: () -> Unit = {
             reasonLabel.text = state.message
             reconnectButton.isEnabled = state.reconnectEnabled
-            reconnectButton.text = if (state.reconnecting) "Reconnecting…" else "Reconnect"
+            reconnectButton.text = if (state.reconnecting) {
+                PcStrings.desktop("Reconnecting…")
+            } else {
+                PcStrings.desktop("Reconnect")
+            }
             isVisible = state.visible
             parent?.let {
                 it.revalidate()
@@ -388,15 +392,15 @@ class View3DRecoveryOverlayPanel(
     private val onContinue2D: () -> Unit,
     private val onCopyDiagnostics: () -> Unit,
 ) : JPanel(GridBagLayout()) {
-    val titleLabel = JLabel("3D View Paused", SwingConstants.CENTER)
+    val titleLabel = JLabel(PcStrings.desktop("3D View Paused"), SwingConstants.CENTER)
     val detailLabel = JLabel(
-        "The 3D viewport encountered repeated graphics errors and was paused to keep your session responsive.",
+        PcStrings.desktop("The 3D viewport encountered repeated graphics errors and was paused to keep your session responsive."),
         SwingConstants.CENTER,
     )
     val feedbackLabel = JLabel(" ", SwingConstants.CENTER)
-    val retryButton = JButton("Retry 3D View")
-    val continue2dButton = JButton("Continue in 2D / Chat Mode")
-    val copyDiagnosticsButton = JButton("Copy Diagnostics")
+    val retryButton = JButton(PcStrings.desktop("Retry 3D View"))
+    val continue2dButton = JButton(PcStrings.desktop("Continue in 2D / Chat Mode"))
+    val copyDiagnosticsButton = JButton(PcStrings.desktop("Copy Diagnostics"))
 
     init {
         isOpaque = true
