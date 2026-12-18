@@ -34,6 +34,7 @@ import javax.swing.JToggleButton
 import javax.swing.SwingUtilities
 import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -155,6 +156,7 @@ class View3DPanel(
     // MeshLodFetcher.kt; it deletes when the base lands its own).
     private val meshFetcher = MeshLodFetcher(http, scope, { session.capabilities.value["GetMesh2"] ?: session.capabilities.value["GetMesh"] })
     private val sculptFetcher = SculptFetcher(http, scope, { session.capabilities.value["GetTexture"] })
+    private val sculptGeometryWorker = SculptGeometryWorker(sculptFetcher, scope)
 
     val camera = OrbitCamera()
 
@@ -191,7 +193,10 @@ class View3DPanel(
     private var cameraTurnPulseActive: Boolean = false
     private var lastCameraMoveDispatchMs: Long = 0L
     private val cameraModeButton = JButton("Cam: ${PcCameraMode.ORBIT.label}")
-    private val cameraPresetCombo = JComboBox(PcCameraSnapPreset.entries.map { it.label }.toTypedArray())
+    private val cameraPresetCombo = PcAccessibleControls.accessibleComboBox(
+        "Camera snap preset",
+        PcCameraSnapPreset.entries.map { it.label }.toTypedArray(),
+    )
     private val cameraPresetApplyButton = JButton(PcStrings.desktop("Snap"))
 
     // Predictive texture preloader (PcPredictiveTexturePreloader.kt): runs
@@ -273,6 +278,17 @@ class View3DPanel(
      */
     private val quickPrefsChipButton = JButton(PcStrings.desktop("Quick"))
     var onQuickPrefsChipClick: (() -> Unit)? = null
+
+    /** Snapshot floater button in the 3D toolbar (Ctrl+Shift+S parity). */
+    private val snapshotChipButton = JButton(PcStrings.desktop("Snapshot"))
+    var onSnapshotClick: (() -> Unit)? = null
+
+    private class PendingSnapshotRequest(
+        val includeHud: Boolean,
+        val onResult: (Result<PcCapturedSnapshot>) -> Unit,
+    )
+
+    private val pendingSnapshot = java.util.concurrent.atomic.AtomicReference<PendingSnapshotRequest?>(null)
 
     /** Wired by Main: focus the local chat composer and engage text-input focus gate. */
     var onFocusChat: (() -> Unit)? = null
@@ -516,8 +532,8 @@ class View3DPanel(
         textureUploaded = { textureFetcher.release(it) },
         meshRequest = { id, lod -> meshFetcher.request(id, lod) },
         meshPeek = { id, lod -> meshFetcher.peek(id, lod) },
-        sculptRequest = { sculptFetcher.request(it) },
-        sculptPeek = { sculptFetcher.peek(it) },
+        sculptRequest = { id, type -> sculptGeometryWorker.request(id, type) },
+        sculptPeek = { id, type -> sculptGeometryWorker.peek(id, type) },
         onError = { noteRenderError(it) },
         mediaPlayback = mediaPlayback,
         // Killer Frost water prims (mirror cycle 85): the tracker offers
@@ -529,6 +545,9 @@ class View3DPanel(
         // simply stays plan-less and renders normally.
         waterPrimFetch = { id -> scope.launch { runCatching { session.requestObjectProperties(listOf(id)) } } },
         onWarning = { noteRenderWarning(it) },
+        meshUploaded = { id, lod -> meshFetcher.release(id, lod) },
+        sculptUploaded = { id, type -> sculptGeometryWorker.release(id, type) },
+        geometryBudgetBytes = AppConfig.load().geometryBudgetBytes(),
     )
 
     /**
@@ -582,7 +601,39 @@ class View3DPanel(
         }
 
         override fun paintGL() {
-            renderer.frame(session, camera, framebufferWidth.coerceAtLeast(1), framebufferHeight.coerceAtLeast(1))
+            val w = framebufferWidth.coerceAtLeast(1)
+            val h = framebufferHeight.coerceAtLeast(1)
+            val snapReq = pendingSnapshot.getAndSet(null)
+            renderer.frame(
+                session = session,
+                camera = camera,
+                width = w,
+                height = h,
+                includeHudOverride = snapReq?.includeHud,
+                forceRender = snapReq != null,
+            )
+            if (snapReq != null) {
+                val capture = runCatching {
+                    val byteCount = w * h * 4
+                    val buf = org.lwjgl.BufferUtils.createByteBuffer(byteCount)
+                    org.lwjgl.opengl.GL11.glPixelStorei(org.lwjgl.opengl.GL11.GL_PACK_ALIGNMENT, 1)
+                    org.lwjgl.opengl.GL11.glReadPixels(
+                        0, 0, w, h,
+                        org.lwjgl.opengl.GL11.GL_RGBA,
+                        org.lwjgl.opengl.GL11.GL_UNSIGNED_BYTE,
+                        buf,
+                    )
+                    val bytes = ByteArray(byteCount)
+                    buf.get(bytes)
+                    PcCapturedSnapshot(
+                        rgbaBottomUp = bytes,
+                        width = w,
+                        height = h,
+                        includeHud = snapReq.includeHud,
+                    )
+                }
+                snapReq.onResult(capture)
+            }
         }
 
         /**
@@ -607,6 +658,7 @@ class View3DPanel(
         override fun disposeCanvas() {
             disposeOnce.run {
                 if (shouldFreeGlSurface(glSurfaceCreated, isDisplayable)) {
+                    runCatching { runInContext { renderer.releasePostProcessResources() } }
                     runCatching { super.disposeCanvas() }
                 } else {
                     AppLog.info(
@@ -662,6 +714,9 @@ class View3DPanel(
         // has no drawer model, so the menu is the drawer translation.
         toolsChipButton.addActionListener { showToolsMenu() }
         toolbar.add(toolsChipButton)
+        snapshotChipButton.toolTipText = PcStrings.desktop("Take Snapshot (Ctrl+Shift+S)")
+        snapshotChipButton.addActionListener { onSnapshotClick?.invoke() }
+        toolbar.add(snapshotChipButton)
         // Mirror cycle 347, W7: the Cam toggle expands/collapses the
         // camera cluster strip below the toolbar.
         camToggleButton.addActionListener { toggleCamCluster() }
@@ -1278,6 +1333,7 @@ class View3DPanel(
             PcWorldAction.TOGGLE_VOICE_MUTE -> SwingUtilities.invokeLater { onToggleVoiceMute?.invoke() }
             PcWorldAction.TOGGLE_HUD -> SwingUtilities.invokeLater { onToggleHud?.invoke() }
             PcWorldAction.OPEN_QUICK_MENU -> SwingUtilities.invokeLater { onQuickPrefsChipClick?.invoke() }
+            PcWorldAction.TAKE_SNAPSHOT -> SwingUtilities.invokeLater { onSnapshotClick?.invoke() }
             else -> Unit
         }
     }
@@ -1466,15 +1522,15 @@ class View3DPanel(
 
     /**
      * Apply a Quick-Prefs draw-distance change to the live renderer
-     * (mirror cycle 344 — Android's drawer slider, 64–256 m): the
-     * value lands in the renderer's field and takes effect on the
+     * (16–512 m, aligned with [LodUi.clampDrawDistance] and [AppConfig]):
+     * the value lands in the renderer's field and takes effect on the
      * next frame, exactly like [applyLodSettings] but for the one
      * value (the Settings LOD row still owns the full triple).
      * Safe before the first frame: the field applies whenever the
      * next frame runs.
      */
     fun applyDrawDistanceMeters(meters: Float) {
-        renderer.drawDistance = pcQuickDrawDistanceMeters(meters)
+        renderer.drawDistance = LodUi.clampDrawDistance(meters.roundToInt())
     }
 
     /**
@@ -1838,6 +1894,26 @@ class View3DPanel(
         }, "linkpoint-3d-render").apply { isDaemon = true; start() }
     }
 
+    /**
+     * Queue a render-thread snapshot capture for the next `paintGL()` pass.
+     * Fails immediately when the 3D canvas is not running or not currently showing.
+     */
+    fun requestSnapshot(includeHud: Boolean, onResult: (Result<PcCapturedSnapshot>) -> Unit) {
+        if (!running || !canvas.isDisplayable || !canvas.isShowing) {
+            onResult(
+                Result.failure(
+                    IllegalStateException("3D viewport is not currently visible — switch to the 3D view or use Docked layout to capture."),
+                ),
+            )
+            return
+        }
+        val prev = pendingSnapshot.getAndSet(PendingSnapshotRequest(includeHud, onResult))
+        prev?.onResult(Result.failure(IllegalStateException("Snapshot request superseded by a newer capture.")))
+    }
+
+    /** True when the 3D canvas is running and currently showing on screen. */
+    fun isViewportShowing(): Boolean = running && canvas.isDisplayable && canvas.isShowing
+
     fun stop() {
         running = false
         worldInput.worldActive = false
@@ -1859,6 +1935,11 @@ class View3DPanel(
                 runCatching { thread.join(1_000) }
             }
         }
+        // Release session mesh and sculpt CPU caches after the render loop
+        // exits (leaving AWT canvas disposal solely to removeNotify below).
+        meshFetcher.clear()
+        sculptGeometryWorker.clear()
+        sculptFetcher.clear()
         // Deliberately NO canvas dispose here (6.0.3). 6.0.1 funnelled
         // an explicit disposeCanvas() through the OnceOnly guard, which
         // fixed 6.0.0's double-dispose Java NPE — but on Joe's PC the
