@@ -109,13 +109,11 @@
 #include <vector>
 
 #include "AsciiStringUtils.h"
+#include "PolicyCommon.h"
 
 namespace linkpoint::notification_center {
 
-struct SelfTestResult {
-    int checks = 0;
-    int failures = 0;
-};
+using linkpoint::policy::SelfTestResult;
 
 // --- Wire / dialog ids ----------------------------------------------
 inline constexpr int kAlertMessage = 134;
