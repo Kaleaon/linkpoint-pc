@@ -441,7 +441,7 @@ fun main(args: Array<String>) {
     }
     val startupA11y = AccessibilityStore.loadSettings(startupConfig.gridKey, startupConfig.username)
     PcUiFontScale.currentScale = startupA11y.textScale
-    PcTheme.apply(startupConfig.paletteKey, startupConfig.layoutKey)
+    PcTheme.apply(startupConfig.paletteKey, startupConfig.layoutKey, startupConfig.activeCustomTheme())
     // Streaming cache (mirror cycle 75, C3): build the manager from the
     // stored prefs and expose an opt-in caching wrapper for explicitly
     // public, unauthenticated callers (map tiles, playlists, public web
@@ -2167,6 +2167,10 @@ class SessionWindow(
     // 3D view's orbit camera.
     private var pcQuickPrefsPanel: PcQuickPrefsPanel? = null
     private var poserPanel: PoserPanel? = null
+    private var bodyShapePanel: PcBodyShapePanel? = null
+    private var animationExplorerPanel: PcAnimationExplorerPanel? = null
+    private var gesturesPanel: PcGesturesPanel? = null
+    private var cameraPanelRef: CameraPanel? = null
     private var photoToolsPanel: PhotoToolsPanel? = null
     private var profileTabIndex = -1
 
@@ -2433,6 +2437,7 @@ class SessionWindow(
     private val maxDrawnObjectsValueLabel = JLabel(PcStrings.desktop("1000 objects"))
     private val dynamicResolutionBox = JCheckBox(PcStrings.desktop("Dynamic resolution (scale render resolution under GPU load)"))
     private val batterySaverBox = JCheckBox(PcStrings.desktop("Battery saver (50–72% render scale, 30 FPS cap)"))
+    private val disableCameraConstraintsBox = JCheckBox(PcStrings.desktop("Disable camera constraints (unlock orbit bounds; RLVa limits still enforced)"))
     private val vsyncGroup = ButtonGroup()
     private val vsyncButtons = ArrayList<JRadioButton>()
     private val predictivePreloadingBox = JCheckBox(PcStrings.desktop("Predictive texture preloading (preload low-res mipmaps before objects enter view)"))
@@ -3279,6 +3284,18 @@ class SessionWindow(
             session, gridKey, poserAccount.username,
         ) { msg -> statusLabel.text = msg }
         poserPanel = poser
+        val bodyShape = PcBodyShapePanel(
+            session, gridKey, poserAccount.username,
+        ) { msg -> statusLabel.text = msg }
+        bodyShapePanel = bodyShape
+        val animationExplorer = PcAnimationExplorerPanel(
+            session,
+        ) { msg -> statusLabel.text = msg }
+        animationExplorerPanel = animationExplorer
+        val gestures = PcGesturesPanel(
+            session, appScope, gridKey, poserAccount.username,
+        ) { msg -> statusLabel.text = msg }
+        gesturesPanel = gestures
         val photoTools = PhotoToolsPanel(
             session, gridKey, poserAccount.username,
         ) { msg -> statusLabel.text = msg }
@@ -4004,7 +4021,7 @@ class SessionWindow(
                 docked.switchPack(lay.key, pal.key)
             }
             docked?.setCrtEffectsEnabled(updatedConfig.crtEffectsEnabled)
-            PcTheme.apply(pal.key, lay.key)
+            PcTheme.apply(pal.key, lay.key, updatedConfig.activeCustomTheme())
             PcTheme.applyTo(frame)
             packSubtitleLabel.text = lay.subtitle
             // Keep the header quick-switcher in sync (D-O5-5); setting
@@ -4040,7 +4057,7 @@ class SessionWindow(
                     }
                     d.setCrtEffectsEnabled(updated.crtEffectsEnabled)
                 }
-                PcTheme.apply(updated.paletteKey, updated.layoutKey)
+                PcTheme.apply(updated.paletteKey, updated.layoutKey, updated.activeCustomTheme())
                 PcTheme.applyTo(frame)
             }
         }
@@ -4103,6 +4120,10 @@ class SessionWindow(
         }
         dynamicResolutionBox.isSelected = gfxPrefs.dynamicResolutionEnabled
         batterySaverBox.isSelected = gfxPrefs.batterySaverEnabled
+        disableCameraConstraintsBox.isSelected = gfxPrefs.disableCameraConstraints
+        disableCameraConstraintsBox.addActionListener {
+            applyDisableCameraConstraintsSetting(disableCameraConstraintsBox.isSelected)
+        }
         adaptiveQualityBox.isSelected = gfxPrefs.adaptiveQualityEnabled
         for (mode in PcVSyncMode.entries) {
             val b = JRadioButton(mode.label)
@@ -4134,6 +4155,7 @@ class SessionWindow(
         srow(grow++, JLabel(PcStrings.desktop("The object budget caps how many objects draw per frame (farthest first, beyond the draw cap). Default 1000 — the trunk's MID default.")))
         srow(grow++, dynamicResolutionBox)
         srow(grow++, batterySaverBox)
+        srow(grow++, disableCameraConstraintsBox)
         srow(grow++, adaptiveQualityBox)
         srow(grow++, JLabel(PcStrings.desktop("Battery saver forces 50–72% render scale and a 30 FPS cap in every V-Sync mode, even with dynamic resolution off. While it is on, dynamic resolution shows checked-but-disabled and your stored toggle is kept.")))
         val vsyncRow = JPanel(FlowLayout(FlowLayout.LEFT))
@@ -4272,6 +4294,7 @@ class SessionWindow(
             // first frame, so a returning user's glow state is live
             // from login, not only after Apply.
             panel3d.applyGlowOn(panel3dConfig.glowOn)
+            panel3d.applyDisableCameraConstraints(panel3dConfig.disableCameraConstraints)
             // Render settings (design §6, mirror cycle 116): the stored
             // graphics values apply to the fresh renderer before the
             // first frame, so a returning user's object budget, vsync
@@ -4361,6 +4384,11 @@ class SessionWindow(
                     AppConfig.load().copy(batterySaverEnabled = on).save()
                     view3d?.applyRenderSettings(AppConfig.load().toRenderSettings())
                 }
+                override val disableCameraConstraints: Boolean
+                    get() = AppConfig.load().disableCameraConstraints
+                override fun setDisableCameraConstraints(disabled: Boolean) {
+                    applyDisableCameraConstraintsSetting(disabled)
+                }
             }
             val quickPrefs = PcQuickPrefsPanel(quickPrefsHost) { msg -> statusLabel.text = msg }
             pcQuickPrefsPanel = quickPrefs
@@ -4438,7 +4466,11 @@ class SessionWindow(
             session,
             onCameraApplied = { state -> view3d?.applyCameraState(state) },
             onModeSelected = { mode -> view3d?.setCameraMode(mode) },
-        ) { msg -> statusLabel.text = msg }
+            onStatus = { msg -> statusLabel.text = msg },
+            initialDisableCameraConstraints = AppConfig.load().disableCameraConstraints,
+            onDisableCameraConstraintsChanged = { disabled -> applyDisableCameraConstraintsSetting(disabled) },
+        )
+        cameraPanelRef = cameraPanel
         view3d?.onCameraModeChanged = { cameraPanel.refreshCameraMode() }
 
         // ---- Sound (M4 Phase A): the core's SoundScene over the app's backend ---------
@@ -4645,6 +4677,9 @@ class SessionWindow(
                 // the docked entry degrades to a note instead of
                 // crashing the docked window build.
                 "quick_prefs" to quickPrefsFallback,
+                "body_shape" to { bodyShape },
+                "animation_explorer" to { animationExplorer },
+                "gestures" to { gestures },
                 "poser" to { poser },
                 "photo_tools" to { photoTools },
                 "material_editor" to { materialEditor },
@@ -4713,6 +4748,9 @@ class SessionWindow(
                 "transactions" to transactionsTab,
                 "inventory" to inventory,
                 "outfits" to outfitsPanel,
+                "body_shape" to bodyShape,
+                "animation_explorer" to animationExplorer,
+                "gestures" to gestures,
                 "animation_override" to animationOverride,
                 "ao_client" to clientAo,
                 "poser" to poser,
@@ -5473,6 +5511,30 @@ class SessionWindow(
         sessionMenuBar?.confirmExitCheckItem?.let { item ->
             if (item.isSelected != enabled) item.isSelected = enabled
         }
+    }
+
+    private fun applyDisableCameraConstraintsSetting(disabled: Boolean) {
+        AppConfig.load().copy(disableCameraConstraints = disabled).save()
+        view3d?.applyDisableCameraConstraints(disabled)
+        if (disableCameraConstraintsBox.isSelected != disabled) {
+            disableCameraConstraintsBox.isSelected = disabled
+        }
+        cameraPanelRef?.setDisableCameraConstraints(disabled)
+        pcQuickPrefsPanel?.refresh()
+        statusLabel.text = if (disabled) {
+            PcStrings.desktop("Camera constraints disabled (RLVa limits still enforced).")
+        } else {
+            PcStrings.desktop("Camera constraints enabled.")
+        }
+    }
+
+    /** Route any [PcMoreScreen] (including [PcMoreScreen.GESTURES]) to its desktop panel. */
+    fun selectMoreScreen(screen: PcMoreScreen) {
+        val targetPanelId = when (screen) {
+            PcMoreScreen.GESTURES -> "gestures"
+            else -> PcMoreScreenRoute.panelIdFor(screen)
+        }
+        selectSessionPanel(targetPanelId)
     }
 
     private fun selectSessionPanel(id: String) {
@@ -6657,7 +6719,7 @@ class SessionWindow(
         accessibilitySettings = settings
         AccessibilityStore.saveSettings(settings, account.gridKey, account.username)
         PcUiFontScale.applyToAllWindows(settings.textScale)
-        PcTheme.apply(account.paletteKey, account.layoutKey)
+        PcTheme.apply(account.paletteKey, account.layoutKey, account.activeCustomTheme())
         applyTextScaleToChatPanes()
         if (comfortFovTouched) {
             comfortFovTouched = false
@@ -6862,7 +6924,7 @@ class SessionWindow(
         val scale = accessibilitySettings.textScale
         val previousScale = PcUiFontScale.currentScale
         runCatching { PcUiFontScale.applyToAllWindows(scale) }
-        PcTheme.apply(account.paletteKey, account.layoutKey)
+        PcTheme.apply(account.paletteKey, account.layoutKey, account.activeCustomTheme())
         runCatching { PcUiFontScale.applyToTree(frame, scale, previousScale) }
         val base = chatBaseFontSize ?: run {
             val size = PcUiFontScale.baseSizeOf(localChatPane, assumedCurrentScale = previousScale)
