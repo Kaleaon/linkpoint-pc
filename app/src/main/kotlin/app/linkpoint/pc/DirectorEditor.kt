@@ -109,12 +109,12 @@ class DirectorEditorDialog(
     /** The start delay the current play is using. */
     private var playDelayMs: Long = DirectorPlaybackMachine.DEFAULT_START_DELAY_MS
 
-    private val statusLabel = JLabel("No track loaded — NEW TRACK or pick one.")
+    private val statusLabel = JLabel(PcStrings.desktop("No track loaded — NEW TRACK or pick one."))
     private val nameField = PcAccessibleControls.accessibleTextField("Track name", columns = 24)
     private val trackCombo = PcAccessibleControls.accessibleComboBox<String>("Saved track")
     private val curveCombo = PcAccessibleControls.accessibleComboBox("Curve type", arrayOf("Catmull-Rom", "Straight lines"))
-    private val evenSpeedBox = JCheckBox("Even speed")
-    private val totalDurationLabel = JLabel("Total: —")
+    private val evenSpeedBox = JCheckBox(PcStrings.desktop("Even speed"))
+    private val totalDurationLabel = JLabel(PcStrings.desktop("Total: —"))
     private val formatCombo = PcAccessibleControls.accessibleComboBox("Format", DirectorFormat.entries.map { it.label }.toTypedArray())
     private val formatLabel = JLabel()
     private val fovSlider = PcAccessibleControls.accessibleSlider("View angle", 60f, 30, 120, PcSliderValueUnit.DEGREES)
@@ -125,24 +125,24 @@ class DirectorEditorDialog(
     private val kfFovField = PcAccessibleControls.accessibleTextField("Keyframe view angle", columns = 6)
     private val kfRollField = PcAccessibleControls.accessibleTextField("Keyframe roll", columns = 6)
     private val kfDurationField = PcAccessibleControls.accessibleTextField("Segment duration (s)", columns = 8)
-    private val kfMeanSpeedLabel = JLabel("Mean speed: —")
-    private val kfStopBox = JCheckBox("Stop here (hold until RESUME)")
-    private val lockLabel = JLabel("NO LOCK")
+    private val kfMeanSpeedLabel = JLabel(PcStrings.desktop("Mean speed: —"))
+    private val kfStopBox = JCheckBox(PcStrings.desktop("Stop here (hold until RESUME)"))
+    private val lockLabel = JLabel(PcStrings.desktop("NO LOCK"))
     private val jointCombo = PcAccessibleControls.accessibleComboBox("Joint", DirectorJoint.entries.map { it.label }.toTypedArray())
     private val lockKindCombo = PcAccessibleControls.accessibleComboBox("Lock target kind", arrayOf("Avatar", "Object"))
     private val lockUuidField = PcAccessibleControls.accessibleTextField("Lock UUID", columns = 24)
-    private val playButton = JButton("PLAY")
-    private val stopButton = JButton("STOP")
-    private val resumeButton = JButton("RESUME")
-    private val loopBox = JCheckBox("Loop")
-    private val hideHudsBox = JCheckBox("Hide HUDs").apply { isSelected = true }
+    private val playButton = JButton(PcStrings.desktop("PLAY"))
+    private val stopButton = JButton(PcStrings.desktop("STOP"))
+    private val resumeButton = JButton(PcStrings.desktop("RESUME"))
+    private val loopBox = JCheckBox(PcStrings.desktop("Loop"))
+    private val hideHudsBox = JCheckBox(PcStrings.desktop("Hide HUDs")).apply { isSelected = true }
     private val delayField = PcAccessibleControls.accessibleTextField("Start delay (s)", "2", 4)
-    private val playheadLabel = JLabel("Playhead: — / —")
+    private val playheadLabel = JLabel(PcStrings.desktop("Playhead: — / —"))
     private val apertureField = PcAccessibleControls.accessibleTextField("DoF aperture", columns = 8)
     private val focusModeCombo = PcAccessibleControls.accessibleComboBox("Focus mode", arrayOf("Lock target", "Distance"))
     private val focusDistanceField = PcAccessibleControls.accessibleTextField("Focus distance (m)", columns = 8)
     private val ffmpegField = PcAccessibleControls.accessibleTextField("ffmpeg path", columns = 28)
-    private val recordButton = JButton("RECORD").apply { isEnabled = false }
+    private val recordButton = JButton(PcStrings.desktop("RECORD")).apply { isEnabled = false }
     private val strip = TimelineStrip()
     private val stripLiveRegion = PcLiveRegion(strip, preserveName = true)
     private var lastScrubTimeSeconds: Double = 0.0
@@ -190,7 +190,7 @@ class DirectorEditorDialog(
         body.add(recordingPanel())
         body.add(isolationPanel())
         body.add(freeCameraPanel())
-        body.add(JLabel("TIMELINE — click or arrow keys to scrub/select · Shift+Left/Right or Nudge buttons to move keyframe · double-click to GO TO"))
+        body.add(JLabel(PcStrings.desktop("TIMELINE — click or arrow keys to scrub/select · Shift+Left/Right or Nudge buttons to move keyframe · double-click to GO TO")))
         body.add(strip)
         body.add(
             row(
@@ -244,16 +244,16 @@ class DirectorEditorDialog(
 
     private fun trackHeaderPanel(): JPanel {
         val p = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
-        p.add(JLabel("TRACK"))
-        p.add(row(PcAccessibleControls.accessibleLabel("Name", nameField, "Track name"), nameField, JButton("NEW TRACK").apply {
+        p.add(JLabel(PcStrings.desktop("TRACK")))
+        p.add(row(PcAccessibleControls.accessibleLabel(PcStrings.shell("world_build_studio_name"), nameField, "Track name"), nameField, JButton(PcStrings.desktop("NEW TRACK")).apply {
             addActionListener { newTrack() }
-        }, JButton("SAVE").apply {
+        }, JButton(PcStrings.desktop("SAVE")).apply {
             addActionListener { saveTrack() }
-        }, JButton("DELETE").apply {
+        }, JButton(PcStrings.desktop("DELETE")).apply {
             addActionListener { deleteTrack() }
         }))
-        p.add(row(PcAccessibleControls.accessibleLabel("Saved", trackCombo, "Saved track"), trackCombo, curveCombo, evenSpeedBox, totalDurationLabel))
-        p.add(row(PcAccessibleControls.accessibleLabel("Format", formatCombo), formatCombo, formatLabel))
+        p.add(row(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Saved"), trackCombo, "Saved track"), trackCombo, curveCombo, evenSpeedBox, totalDurationLabel))
+        p.add(row(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Format"), formatCombo), formatCombo, formatLabel))
         nameField.addActionListener { renameTrack() }
         trackCombo.addActionListener { if (!populating) loadSelectedTrack() }
         curveCombo.addActionListener {
@@ -274,11 +274,11 @@ class DirectorEditorDialog(
 
     private fun liveViewPanel(): JPanel {
         val p = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
-        p.add(JLabel("LIVE VIEW — view angle + roll (the user's own camera; the return view when the window closes)"))
+        p.add(JLabel(PcStrings.desktop("LIVE VIEW — view angle + roll (the user's own camera; the return view when the window closes)")))
         fovSlider.majorTickSpacing = 30
         fovSlider.paintTicks = true
-        p.add(row(PcAccessibleControls.accessibleLabel("View angle", fovSlider), fovSlider, fovField, JLabel("° (30–120)")))
-        p.add(row(PcAccessibleControls.accessibleLabel("Roll", rollSlider), rollSlider, rollField, JLabel("° (−180–+180)"), JButton("RETURN VIEW").apply {
+        p.add(row(PcAccessibleControls.accessibleLabel(PcStrings.desktop("View angle"), fovSlider), fovSlider, fovField, JLabel("° (30–120)")))
+        p.add(row(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Roll"), rollSlider), rollSlider, rollField, JLabel("° (−180–+180)"), JButton(PcStrings.desktop("RETURN VIEW")).apply {
             addActionListener { returnToPreDirectorView() }
         }))
         fovSlider.addChangeListener {
@@ -312,29 +312,29 @@ class DirectorEditorDialog(
 
     private fun keyframePanel(): JPanel {
         val p = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
-        p.add(JLabel("SELECTED KEYFRAME"))
+        p.add(JLabel(PcStrings.desktop("SELECTED KEYFRAME")))
         p.add(row(
-            PcAccessibleControls.accessibleLabel("Time (s)", kfTimeField, "Keyframe time (s)"),
+            PcAccessibleControls.accessibleLabel(PcStrings.desktop("Time (s)"), kfTimeField, "Keyframe time (s)"),
             kfTimeField,
-            PcAccessibleControls.accessibleLabel("View angle", kfFovField, "Keyframe view angle"),
+            PcAccessibleControls.accessibleLabel(PcStrings.desktop("View angle"), kfFovField, "Keyframe view angle"),
             kfFovField,
-            PcAccessibleControls.accessibleLabel("Roll", kfRollField, "Keyframe roll"),
+            PcAccessibleControls.accessibleLabel(PcStrings.desktop("Roll"), kfRollField, "Keyframe roll"),
             kfRollField,
         ))
-        p.add(row(PcAccessibleControls.accessibleLabel("Segment duration (s)", kfDurationField), kfDurationField, kfMeanSpeedLabel, kfStopBox))
-        p.add(row(JLabel("Lock"), lockLabel, PcAccessibleControls.accessibleLabel("Joint", jointCombo), jointCombo, JButton("LOCK SELF").apply {
+        p.add(row(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Segment duration (s)"), kfDurationField), kfDurationField, kfMeanSpeedLabel, kfStopBox))
+        p.add(row(JLabel(PcStrings.desktop("Lock")), lockLabel, PcAccessibleControls.accessibleLabel(PcStrings.desktop("Joint"), jointCombo), jointCombo, JButton(PcStrings.desktop("LOCK SELF")).apply {
             addActionListener { lockSelf() }
-        }, JButton("CLEAR LOCK").apply {
+        }, JButton(PcStrings.desktop("CLEAR LOCK")).apply {
             addActionListener { clearLock() }
         }))
-        p.add(row(PcAccessibleControls.accessibleLabel("Lock UUID (avatar/object, no name shown)", lockUuidField, "Lock UUID"), lockKindCombo, lockUuidField, JButton("LOCK UUID").apply {
+        p.add(row(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Lock UUID (avatar/object, no name shown)"), lockUuidField, "Lock UUID"), lockKindCombo, lockUuidField, JButton(PcStrings.desktop("LOCK UUID")).apply {
             addActionListener { lockUuid() }
         }))
         p.add(row(
-            JButton("KEYFRAME — capture from live view").apply { addActionListener { captureKeyframe() } },
-            JButton("GO TO").apply { addActionListener { goToSelected() } },
-            JButton("UPDATE").apply { addActionListener { updateSelected() } },
-            JButton("DELETE").apply { addActionListener { deleteSelected() } },
+            JButton(PcStrings.desktop("KEYFRAME — capture from live view")).apply { addActionListener { captureKeyframe() } },
+            JButton(PcStrings.desktop("GO TO")).apply { addActionListener { goToSelected() } },
+            JButton(PcStrings.desktop("UPDATE")).apply { addActionListener { updateSelected() } },
+            JButton(PcStrings.desktop("DELETE")).apply { addActionListener { deleteSelected() } },
         ))
         kfTimeField.addActionListener { editSelectedTime() }
         kfFovField.addActionListener { editSelectedFov() }
@@ -349,8 +349,8 @@ class DirectorEditorDialog(
 
     private fun playbackPanel(): JPanel {
         val p = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
-        p.add(JLabel("PLAYBACK"))
-        p.add(row(playButton, stopButton, resumeButton, loopBox, hideHudsBox, PcAccessibleControls.accessibleLabel("Start delay (s)", delayField), delayField, JButton("GO TO START").apply {
+        p.add(JLabel(PcStrings.desktop("PLAYBACK")))
+        p.add(row(playButton, stopButton, resumeButton, loopBox, hideHudsBox, PcAccessibleControls.accessibleLabel(PcStrings.desktop("Start delay (s)"), delayField), delayField, JButton(PcStrings.desktop("GO TO START")).apply {
             addActionListener { scrubTo(0.0) }
         }))
         p.add(row(playheadLabel))
@@ -362,13 +362,13 @@ class DirectorEditorDialog(
 
     private fun lensPanel(): JPanel {
         val p = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
-        p.add(JLabel("PICTURE — LENS (track-level; the renderer's DoF values — NO RENDERER — VALUE STORED ONLY in M2)"))
+        p.add(JLabel(PcStrings.desktop("PICTURE — LENS (track-level; the renderer's DoF values — NO RENDERER — VALUE STORED ONLY in M2)")))
         p.add(row(
-            PcAccessibleControls.accessibleLabel("DoF aperture", apertureField),
+            PcAccessibleControls.accessibleLabel(PcStrings.desktop("DoF aperture"), apertureField),
             apertureField,
-            PcAccessibleControls.accessibleLabel("Focus", focusModeCombo, "Focus mode"),
+            PcAccessibleControls.accessibleLabel(PcStrings.shell("world_world_diagnostics_focus"), focusModeCombo, "Focus mode"),
             focusModeCombo,
-            PcAccessibleControls.accessibleLabel("Distance (m)", focusDistanceField, "Focus distance (m)"),
+            PcAccessibleControls.accessibleLabel(PcStrings.desktop("Distance (m)"), focusDistanceField, "Focus distance (m)"),
             focusDistanceField,
         ))
         apertureField.addActionListener {
@@ -389,20 +389,20 @@ class DirectorEditorDialog(
 
     private fun environmentPanel(): JPanel {
         val p = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
-        p.add(JLabel("ENVIRONMENT — the E-1 sun/moon + environment controls by reference"))
-        p.add(JLabel("ENVIRONMENT — NOT CONNECTED (the E-1 C-ABI surface is unlanded; this block shows the E-1 honest state)."))
+        p.add(JLabel(PcStrings.desktop("ENVIRONMENT — the E-1 sun/moon + environment controls by reference")))
+        p.add(JLabel(PcStrings.desktop("ENVIRONMENT — NOT CONNECTED (the E-1 C-ABI surface is unlanded; this block shows the E-1 honest state).")))
         return p
     }
 
     private fun recordingPanel(): JPanel {
         val p = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
-        p.add(JLabel("RECORDING — ffmpeg, user-supplied, never shipped (spec §10)"))
+        p.add(JLabel(PcStrings.desktop("RECORDING — ffmpeg, user-supplied, never shipped (spec §10)")))
         val ffmpeg = resolveFfmpeg(null)
         ffmpegField.text = ""
-        p.add(row(PcAccessibleControls.accessibleLabel("ffmpeg path (empty = on PATH)", ffmpegField, "ffmpeg path"), ffmpegField, JLabel(if (ffmpeg != null) "FOUND: ${ffmpeg.path}" else "NO FFMPEG — INSTALL OR PICK ONE")))
-        p.add(row(recordButton, JLabel("NEEDS THE 3D VIEW (M3) — RECORD is disabled until M3 AND until an ffmpeg is configured.")))
+        p.add(row(PcAccessibleControls.accessibleLabel(PcStrings.desktop("ffmpeg path (empty = on PATH)"), ffmpegField, "ffmpeg path"), ffmpegField, JLabel(if (ffmpeg != null) "FOUND: ${ffmpeg.path}" else "NO FFMPEG — INSTALL OR PICK ONE")))
+        p.add(row(recordButton, JLabel(PcStrings.desktop("NEEDS THE 3D VIEW (M3) — RECORD is disabled until M3 AND until an ffmpeg is configured."))))
         p.add(JLabel("Destination (proposed, O-U66-1): ${directorRecordDestination().path} — the toast names the exact file when a film lands."))
-        p.add(JLabel("Formats at v1: MP4 (H.264), MOV (ProRes 422/4444), WebM (VP9), MKV (FFV1); 24–60 fps; no sound at v1. A late frame is repeated — the film keeps real time."))
+        p.add(JLabel(PcStrings.desktop("Formats at v1: MP4 (H.264), MOV (ProRes 422/4444), WebM (VP9), MKV (FFV1); 24–60 fps; no sound at v1. A late frame is repeated — the film keeps real time.")))
         recordButton.addActionListener {
             statusLabel.text = "Recording needs the 3D view (M3) — the frame clock is ready, the capture is not."
         }
@@ -411,15 +411,15 @@ class DirectorEditorDialog(
 
     private fun isolationPanel(): JPanel {
         val p = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
-        p.add(JLabel("ISOLATION + GREEN SCREEN (M3)"))
-        p.add(JLabel("NEEDS THE 3D VIEW (M3) — everything / our avatar alone / chosen, on a live or flat background; key color defaults to green."))
+        p.add(JLabel(PcStrings.desktop("ISOLATION + GREEN SCREEN (M3)")))
+        p.add(JLabel(PcStrings.desktop("NEEDS THE 3D VIEW (M3) — everything / our avatar alone / chosen, on a live or flat background; key color defaults to green.")))
         return p
     }
 
     private fun freeCameraPanel(): JPanel {
         val p = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
-        p.add(JLabel("FREE CAMERA (M3 — shell-side; the orbit controller is U-66's job)"))
-        p.add(JLabel("NEEDS THE 3D VIEW (M3) — drag orbits around the focus, wheel dollies along the view axis, right-drag pans the focus."))
+        p.add(JLabel(PcStrings.desktop("FREE CAMERA (M3 — shell-side; the orbit controller is U-66's job)")))
+        p.add(JLabel(PcStrings.desktop("NEEDS THE 3D VIEW (M3) — drag orbits around the focus, wheel dollies along the view axis, right-drag pans the focus.")))
         return p
     }
 

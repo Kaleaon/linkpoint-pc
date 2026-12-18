@@ -43,7 +43,7 @@ class PcChatLogPanel(
 ) : JPanel(BorderLayout()) {
     private val searchField = PcAccessibleControls.accessibleTextField("Search", columns = 20)
     private val channelBox = PcAccessibleControls.accessibleComboBox<String>("Channel")
-    private val enabledBox = JCheckBox("Save chat logs", enabled)
+    private val enabledBox = JCheckBox(PcStrings.desktop("Save chat logs"), enabled)
     private val logArea = JTextArea().apply {
         isEditable = false
         lineWrap = true
@@ -57,18 +57,18 @@ class PcChatLogPanel(
 
     init {
         val top = JPanel(FlowLayout(FlowLayout.LEFT))
-        top.add(PcAccessibleControls.accessibleLabel("Search:", searchField))
+        top.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Search:"), searchField))
         top.add(searchField)
-        top.add(PcAccessibleControls.accessibleLabel("Channel:", channelBox))
+        top.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Channel:"), channelBox))
         top.add(channelBox)
         top.add(enabledBox)
         add(top, BorderLayout.NORTH)
         add(JScrollPane(logArea), BorderLayout.CENTER)
 
         val bottom = JPanel(FlowLayout(FlowLayout.LEFT))
-        val refreshButton = JButton("Refresh")
-        val exportButton = JButton("Export…")
-        val clearButton = JButton("Clear logs…")
+        val refreshButton = JButton(PcStrings.shell("commerce_linden_payment_modal_refresh"))
+        val exportButton = JButton(PcStrings.desktop("Export…"))
+        val clearButton = JButton(PcStrings.desktop("Clear logs…"))
         bottom.add(refreshButton)
         bottom.add(exportButton)
         bottom.add(clearButton)

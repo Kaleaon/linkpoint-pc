@@ -15,6 +15,7 @@ import java.io.File
 import javax.swing.BoxLayout
 import javax.swing.DefaultListModel
 import javax.swing.JButton
+import javax.swing.JCheckBox
 import javax.swing.JLabel
 import javax.swing.JList
 import javax.swing.JPanel
@@ -464,6 +465,8 @@ class CameraPanel(
     private val onCameraApplied: (CameraState) -> Unit = {},
     private val onModeSelected: (CameraMode) -> Unit = {},
     private val onStatus: (String) -> Unit,
+    initialDisableCameraConstraints: Boolean = false,
+    private val onDisableCameraConstraintsChanged: (Boolean) -> Unit = {},
 ) : JPanel(BorderLayout()) {
     private val presetModel = DefaultListModel<String>()
     private val presetList = JList(presetModel)
@@ -473,7 +476,7 @@ class CameraPanel(
     private val customNameField = PcAccessibleControls.accessibleTextField("Custom name", columns = 28)
     private val customCameraField = PcAccessibleControls.accessibleTextField("Camera offset x, y, z", "0, 0, 0", 18)
     private val customFocusField = PcAccessibleControls.accessibleTextField("Focus offset x, y, z", "0, 0, 0", 18)
-    private val saveCustomButton = JButton("Save custom preset")
+    private val saveCustomButton = JButton(PcStrings.desktop("Save custom preset"))
     private val customHintLabel = JLabel(" ")
 
     // Floater follow-up (mirror cycle 11): the preset editor + sliders + mode row.
@@ -500,6 +503,10 @@ class CameraPanel(
     private val fovValueLabel = JLabel(" ")
     private val sliderStatusLabel = JLabel(" ")
     private val modeLabel = JLabel(" ")
+    private val disableConstraintsBox = JCheckBox(
+        PcStrings.desktop("Disable camera constraints (RLVa limits still enforced)"),
+        initialDisableCameraConstraints,
+    )
     private var updatingSliders = false
 
     init {
@@ -512,15 +519,15 @@ class CameraPanel(
             if (!event.valueIsAdjusting) onPresetSelected()
         }
         val pickerButtons = JPanel(FlowLayout(FlowLayout.LEFT))
-        val applyButton = JButton("Apply preset")
-        val deleteButton = JButton("Delete custom")
-        val resetButton = JButton("Reset to defaults")
-        val refreshButton = JButton("Refresh")
+        val applyButton = JButton(PcStrings.desktop("Apply preset"))
+        val deleteButton = JButton(PcStrings.desktop("Delete custom"))
+        val resetButton = JButton(PcStrings.desktop("Reset to defaults"))
+        val refreshButton = JButton(PcStrings.shell("commerce_linden_payment_modal_refresh"))
         pickerButtons.add(applyButton)
         pickerButtons.add(deleteButton)
         pickerButtons.add(resetButton)
         pickerButtons.add(refreshButton)
-        pickerPane.add(JLabel("Camera presets (official viewer values + Penny Patton over-the-shoulder):"), BorderLayout.NORTH)
+        pickerPane.add(JLabel(PcStrings.desktop("Camera presets (official viewer values + Penny Patton over-the-shoulder):")), BorderLayout.NORTH)
         pickerPane.add(JScrollPane(presetList), BorderLayout.CENTER)
         val pickerSouth = JPanel(BorderLayout())
         pickerSouth.add(pickerButtons, BorderLayout.NORTH)
@@ -535,11 +542,11 @@ class CameraPanel(
 
         // ---- Custom preset form: name + offsets (FoV + zoom are the sliders below) ----
         val customPane = JPanel(FlowLayout(FlowLayout.LEFT))
-        customPane.add(PcAccessibleControls.accessibleLabel("Custom name:", customNameField))
+        customPane.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Custom name:"), customNameField))
         customPane.add(customNameField)
-        customPane.add(PcAccessibleControls.accessibleLabel("Camera offset x, y, z:", customCameraField))
+        customPane.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Camera offset x, y, z:"), customCameraField))
         customPane.add(customCameraField)
-        customPane.add(PcAccessibleControls.accessibleLabel("Focus offset x, y, z:", customFocusField))
+        customPane.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Focus offset x, y, z:"), customFocusField))
         customPane.add(customFocusField)
         customPane.add(saveCustomButton)
         add(customPane)
@@ -555,10 +562,10 @@ class CameraPanel(
         // persists them, Esc discards them. The ranges are the single named
         // CameraSliderRange constants, flagged OPEN (O-U61-UI-3).
         val sliderPane = JPanel(FlowLayout(FlowLayout.LEFT))
-        sliderPane.add(PcAccessibleControls.accessibleLabel("Zoom:", zoomSlider))
+        sliderPane.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Zoom:"), zoomSlider))
         sliderPane.add(zoomSlider)
         sliderPane.add(zoomValueLabel)
-        sliderPane.add(PcAccessibleControls.accessibleLabel("FoV:", fovSlider))
+        sliderPane.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("FoV:"), fovSlider))
         sliderPane.add(fovSlider)
         sliderPane.add(fovValueLabel)
         add(sliderPane)
@@ -589,30 +596,39 @@ class CameraPanel(
         // ---- Mode row: live mode readout + Mouselook / Flycam / Orbit switches ----
         val modePane = JPanel(FlowLayout(FlowLayout.LEFT))
         modePane.add(modeLabel)
-        val mouselookButton = JButton("Mouselook").apply {
-            toolTipText = "Switch between Mouselook (first-person) and Third Person"
+        val mouselookButton = JButton(PcStrings.desktop("Mouselook")).apply {
+            toolTipText = PcStrings.desktop("Switch between Mouselook (first-person) and Third Person")
             addActionListener { switchMode(CameraMode.Mouselook) }
         }
-        val flycamButton = JButton("Flycam").apply {
-            toolTipText = "Switch between Flycam (free camera) and Third Person"
+        val flycamButton = JButton(PcStrings.desktop("Flycam")).apply {
+            toolTipText = PcStrings.desktop("Switch between Flycam (free camera) and Third Person")
             addActionListener { switchMode(CameraMode.Flycam) }
         }
-        val orbitButton = JButton("Orbit").apply {
-            toolTipText = "Switch between Free Orbit and Third Person"
+        val orbitButton = JButton(PcStrings.desktop("Orbit")).apply {
+            toolTipText = PcStrings.desktop("Switch between Free Orbit and Third Person")
             addActionListener { switchMode(CameraMode.Orbit) }
         }
         modePane.add(mouselookButton)
         modePane.add(flycamButton)
         modePane.add(orbitButton)
+        disableConstraintsBox.addActionListener {
+            val enabled = disableConstraintsBox.isSelected
+            onDisableCameraConstraintsChanged(enabled)
+            onStatus(
+                if (enabled) PcStrings.desktop("Camera constraints disabled (RLVa limits still enforced).")
+                else PcStrings.desktop("Camera constraints enabled."),
+            )
+        }
+        modePane.add(disableConstraintsBox)
         add(modePane)
 
         // ---- LEAP getCamera read-out (read-only) ----
         val leapPane = JPanel(BorderLayout())
-        leapPane.add(JLabel("Live camera — LEAP getCamera read-out (read-only):"), BorderLayout.NORTH)
+        leapPane.add(JLabel(PcStrings.desktop("Live camera — LEAP getCamera read-out (read-only):")), BorderLayout.NORTH)
         readoutArea.isEditable = false
         leapPane.add(JScrollPane(readoutArea), BorderLayout.CENTER)
         val leapButtons = JPanel(FlowLayout(FlowLayout.LEFT))
-        val refreshReadoutButton = JButton("Refresh read-out")
+        val refreshReadoutButton = JButton(PcStrings.desktop("Refresh read-out"))
         leapButtons.add(refreshReadoutButton)
         leapPane.add(leapButtons, BorderLayout.SOUTH)
         add(leapPane)
@@ -623,6 +639,13 @@ class CameraPanel(
         refreshReadout()
         updateSaveState()
         syncSlidersFromEditor()
+    }
+
+    /** Keep the Disable Camera Constraints checkbox synced when toggled from Quick-Prefs or Settings. */
+    fun setDisableCameraConstraints(disabled: Boolean) {
+        if (disableConstraintsBox.isSelected != disabled) {
+            disableConstraintsBox.isSelected = disabled
+        }
     }
 
     /** The selected preset name, or the active preset when nothing is selected. */

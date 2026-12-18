@@ -63,13 +63,13 @@ class PcAoPanel(
     private val onStatus: (String) -> Unit = {},
 ) : JPanel(BorderLayout()) {
 
-    private val subtitleLabel = JLabel("Off · Default AO (0 anims)")
-    private val enableBox = JCheckBox("Client-Side AO Enabled")
+    private val subtitleLabel = JLabel(PcStrings.desktop("Off · Default AO (0 anims)"))
+    private val enableBox = JCheckBox(PcStrings.desktop("Client-Side AO Enabled"))
     private val setCombo = PcAccessibleControls.accessibleComboBox<String>("AO Sets")
-    private val newSetButton = JButton("New Set")
-    private val deleteSetButton = JButton("Delete Set")
-    private val nextStandButton = JButton("Next Stand")
-    private val shuffleButton = JButton("Shuffle: Off")
+    private val newSetButton = JButton(PcStrings.desktop("New Set"))
+    private val deleteSetButton = JButton(PcStrings.desktop("Delete Set"))
+    private val nextStandButton = JButton(PcStrings.desktop("Next Stand"))
+    private val shuffleButton = JButton(PcStrings.desktop("Shuffle: Off"))
     private val cycleSlider = PcAccessibleControls.accessibleSlider(
         "Stand Cycle Interval",
         30f,
@@ -77,14 +77,14 @@ class PcAoPanel(
         180,
         PcSliderValueUnit.INTEGER,
     )
-    private val cycleLabel = JLabel("30s")
-    private val overrideSitsBox = JCheckBox("Override Furniture Sits")
+    private val cycleLabel = JLabel(PcStrings.desktop("30s"))
+    private val overrideSitsBox = JCheckBox(PcStrings.desktop("Override Furniture Sits"))
     private val slotModel = DefaultListModel<String>()
     private val slotList = JList(slotModel)
     private val animModel = DefaultListModel<String>()
     private val animList = JList(animModel)
-    private val detailLabel = JLabel("No animation assigned yet.")
-    private val statusLabel = JLabel("Client-side AO is off — enable it, then assign animations to slots.")
+    private val detailLabel = JLabel(PcStrings.desktop("No animation assigned yet."))
+    private val statusLabel = JLabel(PcStrings.desktop("Client-side AO is off — enable it, then assign animations to slots."))
 
     private var selectedSlot: PcAoSlot = PcAoSlot.STAND
     private var assigned: List<PcAoAnimEntry> = emptyList()
@@ -93,45 +93,45 @@ class PcAoPanel(
     init {
         val top = JPanel(BorderLayout())
         val titleRow = JPanel(FlowLayout(FlowLayout.LEFT))
-        titleRow.add(JLabel("Animation Overrider (client-side)"))
+        titleRow.add(JLabel(PcStrings.desktop("Animation Overrider (client-side)")))
         top.add(titleRow, BorderLayout.NORTH)
         top.add(subtitleLabel, BorderLayout.CENTER)
         val enableRow = JPanel(FlowLayout(FlowLayout.LEFT))
         enableRow.add(enableBox)
-        enableRow.add(JLabel("Overrides Stand, Walk, Run, Fly, Hover, and Sit without scripted HUDs"))
+        enableRow.add(JLabel(PcStrings.desktop("Overrides Stand, Walk, Run, Fly, Hover, and Sit without scripted HUDs")))
         top.add(enableRow, BorderLayout.SOUTH)
         add(top, BorderLayout.NORTH)
 
         val middle = JPanel(BorderLayout())
-        val setsRow = PcAccessibleControls.accessibleFormRow("AO Sets:", setCombo, newSetButton, deleteSetButton)
+        val setsRow = PcAccessibleControls.accessibleFormRow(PcStrings.desktop("AO Sets:"), setCombo, newSetButton, deleteSetButton)
         middle.add(setsRow, BorderLayout.NORTH)
 
         val optionsRow = JPanel(FlowLayout(FlowLayout.LEFT))
         optionsRow.add(nextStandButton)
         optionsRow.add(shuffleButton)
-        optionsRow.add(PcAccessibleControls.accessibleLabel("Stand Cycle Interval:", cycleSlider))
+        optionsRow.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Stand Cycle Interval:"), cycleSlider))
         optionsRow.add(cycleSlider)
         optionsRow.add(cycleLabel)
         middle.add(optionsRow, BorderLayout.CENTER)
 
         val sitsRow = JPanel(FlowLayout(FlowLayout.LEFT))
         sitsRow.add(overrideSitsBox)
-        sitsRow.add(JLabel("Off yields cleanly to chairs and poseballs when seated"))
+        sitsRow.add(JLabel(PcStrings.desktop("Off yields cleanly to chairs and poseballs when seated")))
         middle.add(sitsRow, BorderLayout.SOUTH)
         add(middle, BorderLayout.CENTER)
 
         val lower = JPanel(BorderLayout())
         val slotsPane = JPanel(BorderLayout())
-        slotsPane.add(JLabel("Animation Slots"), BorderLayout.NORTH)
+        slotsPane.add(JLabel(PcStrings.desktop("Animation Slots")), BorderLayout.NORTH)
         slotList.selectionMode = ListSelectionModel.SINGLE_SELECTION
         slotsPane.add(JScrollPane(slotList), BorderLayout.CENTER)
         lower.add(slotsPane, BorderLayout.WEST)
 
         val animPane = JPanel(BorderLayout())
         val animHead = JPanel(FlowLayout(FlowLayout.LEFT))
-        val addButton = JButton("Add Animation")
-        val removeButton = JButton("Remove")
-        animHead.add(JLabel("Assigned"))
+        val addButton = JButton(PcStrings.desktop("Add Animation"))
+        val removeButton = JButton(PcStrings.shell("shell_more_remove"))
+        animHead.add(JLabel(PcStrings.desktop("Assigned")))
         animHead.add(addButton)
         animHead.add(removeButton)
         animPane.add(animHead, BorderLayout.NORTH)
@@ -245,13 +245,13 @@ class PcAoPanel(
         }
         refill()
 
-        val loadButton = JButton("Load Animations Folder")
-        val top = PcAccessibleControls.accessibleFormRow("Filter animations:", searchField, loadButton)
+        val loadButton = JButton(PcStrings.shell("world_world_ao_load_animations_folder"))
+        val top = PcAccessibleControls.accessibleFormRow(PcStrings.desktop("Filter animations:"), searchField, loadButton)
         dialog.add(top, BorderLayout.NORTH)
         dialog.add(JScrollPane(pickerList), BorderLayout.CENTER)
         val bottom = JPanel(FlowLayout(FlowLayout.RIGHT))
-        val addSelected = JButton("Add")
-        val doneButton = JButton("Done")
+        val addSelected = JButton(PcStrings.desktop("Add"))
+        val doneButton = JButton(PcStrings.shell("world_world_ao_done"))
         bottom.add(addSelected)
         bottom.add(doneButton)
         dialog.add(bottom, BorderLayout.SOUTH)

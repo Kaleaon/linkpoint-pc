@@ -54,6 +54,8 @@ interface PcQuickPrefsHost {
     fun setGlowOn(on: Boolean)
     val batterySaverEnabled: Boolean
     fun setBatterySaverEnabled(on: Boolean)
+    val disableCameraConstraints: Boolean get() = false
+    fun setDisableCameraConstraints(disabled: Boolean) {}
 }
 
 class PcQuickPrefsPanel(
@@ -102,17 +104,17 @@ class PcQuickPrefsPanel(
         }
     }
 
-    private val alwaysRunBox = JCheckBox("Always Run").apply {
+    private val alwaysRunBox = JCheckBox(PcStrings.desktop("Always Run")).apply {
         isEnabled = false
         toolTipText = PcQuickPrefsAvailability.ALWAYS_RUN_BLOCKED_REASON
     }
-    private val flyBox = JCheckBox("Flight Mode").apply {
+    private val flyBox = JCheckBox(PcStrings.desktop("Flight Mode")).apply {
         isEnabled = false
         toolTipText = PcQuickPrefsAvailability.FLY_BLOCKED_REASON
     }
 
     // Hover height (Android slider -0.50..0.50, snap 0.015, Reset > 0.004) — disabled on base.
-    private val hoverValueLabel = JLabel("+0.00 m")
+    private val hoverValueLabel = JLabel(PcStrings.desktop("+0.00 m"))
     private val hoverSlider = PcAccessibleControls.accessibleSlider(
         label = "Hover Height",
         value = 0f,
@@ -122,7 +124,7 @@ class PcQuickPrefsPanel(
         initialSliderValue = 0,
         valueTransform = { it / 100f },
     ).apply { isEnabled = false }
-    private val hoverResetButton = JButton("Reset 0.00m").apply { isEnabled = false }
+    private val hoverResetButton = JButton(PcStrings.shell("world_quick_prefs_reset_0_00m")).apply { isEnabled = false }
 
     // Camera presets (Android testTags quick_prefs_cam_<preset>).
     private val cameraButtons = PcQuickCameraPreset.entries.associateWith { preset ->
@@ -140,12 +142,24 @@ class PcQuickPrefsPanel(
             }
         }
     }
-    private val cameraResetButton = JButton("Reset").apply {
+    private val cameraResetButton = JButton(PcStrings.shell("world_lsl_script_editor_reset")).apply {
         addActionListener {
             activeCameraPreset = PcQuickCameraPreset.REAR
             host.resetCamera()
             onStatus("Camera reset — Rear view (pitch 0.32, 7.5 m).")
             refresh()
+        }
+    }
+    private val disableCameraConstraintsBox = JCheckBox(PcStrings.desktop("Disable Camera Constraints")).apply {
+        toolTipText = PcStrings.desktop("Unlock orbit distance, pitch, and target bounds (RLVa distance limits still apply)")
+        addActionListener {
+            if (!refreshing) {
+                host.setDisableCameraConstraints(isSelected)
+                onStatus(
+                    if (isSelected) "Camera constraints disabled (RLVa limits still enforced)."
+                    else "Camera constraints enabled.",
+                )
+            }
         }
     }
 
@@ -192,13 +206,13 @@ class PcQuickPrefsPanel(
             }
         }
     }
-    private val glowBox = JCheckBox("Glow / Bloom").apply {
+    private val glowBox = JCheckBox(PcStrings.desktop("Glow / Bloom")).apply {
         addActionListener {
             host.setGlowOn(isSelected)
             onStatus("Glow / bloom ${if (isSelected) "on" else "off"}.")
         }
     }
-    private val batteryBox = JCheckBox("Battery Saver (30 FPS)").apply {
+    private val batteryBox = JCheckBox(PcStrings.desktop("Battery Saver (30 FPS)")).apply {
         addActionListener {
             host.setBatterySaverEnabled(isSelected)
             onStatus("Battery saver ${if (isSelected) "on — 50–72% scale, 30 FPS cap" else "off"}.")
@@ -219,6 +233,7 @@ class PcQuickPrefsPanel(
         body.add(hoverRow())
         body.add(section("Camera Presets"))
         body.add(cameraRow())
+        body.add(checkRow(disableCameraConstraintsBox, null))
         body.add(section("Sky & Lighting"))
         body.add(chipRow(skyButtons.values.toList(), "sky"))
         body.add(noteLabel(PcQuickPrefsAvailability.SKY_BLOCKED_REASON))
@@ -272,7 +287,7 @@ class PcQuickPrefsPanel(
 
     private fun hoverRow(): JPanel =
         JPanel(FlowLayout(FlowLayout.LEFT)).apply {
-            add(PcAccessibleControls.accessibleLabel("Hover Height · ", hoverSlider, "Hover Height"))
+            add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Hover Height · "), hoverSlider, "Hover Height"))
             add(hoverValueLabel)
             add(hoverSlider)
             add(hoverResetButton)
@@ -306,6 +321,7 @@ class PcQuickPrefsPanel(
             axisRow.isVisible = host.movementStyle == PcMovementControlStyle.JOYSTICK
             axisButtons[host.joystickMode]?.isSelected = true
             cameraButtons[activeCameraPreset]?.isSelected = true
+            disableCameraConstraintsBox.isSelected = host.disableCameraConstraints
             drawSlider.value = host.drawDistanceMeters.coerceIn(
                 QUICK_DRAW_DISTANCE_MIN_METERS.toInt(),
                 QUICK_DRAW_DISTANCE_MAX_METERS.toInt(),

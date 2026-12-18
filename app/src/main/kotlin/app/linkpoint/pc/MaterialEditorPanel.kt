@@ -61,8 +61,8 @@ class MaterialEditorPanel(
 
     private val objectField = PcAccessibleControls.accessibleTextField("Object UUID", columns = 36)
     private val faceSpinner = PcAccessibleControls.accessibleSpinner("Face", SpinnerNumberModel(0, 0, 44, 1))
-    private val loadButton = JButton("Load face")
-    private val stateLabel = JLabel("No face loaded — type an object UUID and face index, then Load face.")
+    private val loadButton = JButton(PcStrings.desktop("Load face"))
+    private val stateLabel = JLabel(PcStrings.desktop("No face loaded — type an object UUID and face index, then Load face."))
 
     private val baseR = PcAccessibleControls.accessibleSpinner("Base colour, Red", SpinnerNumberModel(100, 0, 100, 1))
     private val baseG = PcAccessibleControls.accessibleSpinner("Base colour, Green", SpinnerNumberModel(100, 0, 100, 1))
@@ -103,7 +103,7 @@ class MaterialEditorPanel(
         PcSliderValueUnit.PERCENT,
         initialSliderValue = 50,
     )
-    private val doubleSidedBox = JCheckBox("Double sided")
+    private val doubleSidedBox = JCheckBox(PcStrings.desktop("Double sided"))
     private val baseColorTexField = PcAccessibleControls.accessibleTextField("Base-colour texture UUID", columns = 36)
     private val metallicRoughnessTexField = PcAccessibleControls.accessibleTextField("Metallic/roughness texture UUID", columns = 36)
     private val emissiveTexField = PcAccessibleControls.accessibleTextField("Emissive texture UUID", columns = 36)
@@ -124,9 +124,9 @@ class MaterialEditorPanel(
 
     init {
         val top = JPanel(FlowLayout(FlowLayout.LEFT))
-        top.add(PcAccessibleControls.accessibleLabel("Object UUID:", objectField))
+        top.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Object UUID:"), objectField))
         top.add(objectField)
-        top.add(PcAccessibleControls.accessibleLabel("Face:", faceSpinner))
+        top.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Face:"), faceSpinner))
         top.add(faceSpinner)
         top.add(loadButton)
         loadButton.addActionListener { loadFace() }

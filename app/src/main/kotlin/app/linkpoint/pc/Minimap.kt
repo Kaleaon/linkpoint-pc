@@ -803,13 +803,13 @@ class MinimapPanel(
     private val canvas = MinimapCanvas()
     private val statusLabel = JLabel(MINIMAP_NOT_CONNECTED_LINE)
     private val waypointRowLabel = JLabel(MINIMAP_WAYPOINT_EMPTY_LINE)
-    private val clearWaypointButton = JButton("Clear waypoint")
-    private val teleportWaypointButton = JButton("Teleport to waypoint").apply {
+    private val clearWaypointButton = JButton(PcStrings.desktop("Clear waypoint"))
+    private val teleportWaypointButton = JButton(PcStrings.desktop("Teleport to waypoint")).apply {
         isEnabled = false
         toolTipText = MINIMAP_TELEPORT_UNAVAILABLE_LINE
     }
     private val slurlField = PcAccessibleControls.accessibleTextField("SLURL", "secondlife://Region/128/128/30", 28)
-    private val setFromLinkButton = JButton("Set waypoint from link")
+    private val setFromLinkButton = JButton(PcStrings.desktop("Set waypoint from link"))
     private val markersModel = DefaultListModel<String>()
     private val markersList = JList(markersModel).apply {
         selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -819,7 +819,7 @@ class MinimapPanel(
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
         border = BorderFactory.createEmptyBorder(6, 6, 6, 6)
 
-        val titleLabel = JLabel("MINIMAP — MAP · 1030")
+        val titleLabel = JLabel(PcStrings.desktop("MINIMAP — MAP · 1030"))
         titleLabel.font = titleLabel.font.deriveFont(Font.BOLD, 13f)
         add(titleLabel)
 
@@ -843,13 +843,13 @@ class MinimapPanel(
             zoomGroup.add(button)
             zoomRow.add(button)
         }
-        val rotateButton = JToggleButton("ROTATE").apply {
+        val rotateButton = JToggleButton(PcStrings.desktop("ROTATE")).apply {
             isEnabled = false
             toolTipText = MINIMAP_ROTATE_UNAVAILABLE_LINE
         }
-        val ringsButton = JToggleButton("RINGS").apply {
+        val ringsButton = JToggleButton(PcStrings.desktop("RINGS")).apply {
             isSelected = showRangeRings
-            toolTipText = "Whisper / Chat / Shout range rings"
+            toolTipText = PcStrings.desktop("Whisper / Chat / Shout range rings")
             addActionListener {
                 showRangeRings = isSelected
                 refreshAll()
@@ -882,13 +882,13 @@ class MinimapPanel(
             }
         }
 
-        val slurlRow = PcAccessibleControls.accessibleFormRow("SLURL:", slurlField, setFromLinkButton)
+        val slurlRow = PcAccessibleControls.accessibleFormRow(PcStrings.desktop("SLURL:"), slurlField, setFromLinkButton)
         slurlRow.alignmentX = LEFT_ALIGNMENT
         add(slurlRow)
         setFromLinkButton.addActionListener { setWaypointFromSlurl(slurlField.text) }
         slurlField.addActionListener { setWaypointFromSlurl(slurlField.text) }
 
-        val markersTitle = JLabel("MARKERS")
+        val markersTitle = JLabel(PcStrings.desktop("MARKERS"))
         markersTitle.font = markersTitle.font.deriveFont(Font.BOLD, 12f)
         markersTitle.alignmentX = LEFT_ALIGNMENT
         add(markersTitle)

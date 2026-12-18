@@ -98,9 +98,9 @@ class OmnifilterEditorDialog(
     private var populating: Boolean = false
 
     private val statusLabel = JLabel()
-    private val masterToggle = JCheckBox("OMNIFILTER").apply {
+    private val masterToggle = JCheckBox(PcStrings.desktop("OMNIFILTER")).apply {
         isSelected = doc.enabled
-        toolTipText = "Shipped OFF — OFF means the matcher never runs: every message is delivered unfiltered."
+        toolTipText = PcStrings.desktop("Shipped OFF — OFF means the matcher never runs: every message is delivered unfiltered.")
     }
     private val setCombo = PcAccessibleControls.accessibleComboBox<String>("Rule set")
     private val ruleListModel = DefaultListModel<String>()
@@ -110,13 +110,13 @@ class OmnifilterEditorDialog(
     private val errorLabel = JLabel()
     private val warningLabel = JLabel()
     private val nameField = PcAccessibleControls.accessibleTextField("Name", columns = 24)
-    private val enabledBox = JCheckBox("Enabled")
+    private val enabledBox = JCheckBox(PcStrings.desktop("Enabled"))
     private val senderField = PcAccessibleControls.accessibleTextField("Sender", columns = 24)
     private val senderMatchCombo = PcAccessibleControls.accessibleComboBox("Sender match mode", arrayOf("Exact", "Substring", "Regex"))
-    private val senderAaBox = JCheckBox("Aa (case sensitive)")
+    private val senderAaBox = JCheckBox(PcStrings.desktop("Aa (case sensitive)"))
     private val contentField = PcAccessibleControls.accessibleTextField("Content", columns = 24)
     private val contentMatchCombo = PcAccessibleControls.accessibleComboBox("Content match mode", arrayOf("Exact", "Substring", "Regex"))
-    private val contentAaBox = JCheckBox("Aa (case sensitive)")
+    private val contentAaBox = JCheckBox(PcStrings.desktop("Aa (case sensitive)"))
     private val regionField = PcAccessibleControls.accessibleTextField("Region (exact, empty = any)", columns = 24)
     private val ownerField = PcAccessibleControls.accessibleTextField("Owner UUID (exact, empty = any)", columns = 24)
     private val sourceBoxes: Map<MessageSourceType, JCheckBox> =
@@ -135,7 +135,7 @@ class OmnifilterEditorDialog(
         minorTickSpacing = 1
         paintTicks = true
     }
-    private val delayLabel = JLabel("0.0 s")
+    private val delayLabel = JLabel(PcStrings.desktop("0.0 s"))
     private val logArea = JTextArea().apply { isEditable = false }
     private val logNoteLabel = JLabel()
 
@@ -156,8 +156,8 @@ class OmnifilterEditorDialog(
         add(header, BorderLayout.NORTH)
 
         val tabs = JTabbedPane()
-        tabs.addTab("Rules", rulesPanel())
-        tabs.addTab("Filter log", logPanel())
+        tabs.addTab(PcStrings.desktop("Rules"), rulesPanel())
+        tabs.addTab(PcStrings.desktop("Filter log"), logPanel())
         add(tabs, BorderLayout.CENTER)
 
         masterToggle.addActionListener {
@@ -226,15 +226,15 @@ class OmnifilterEditorDialog(
         val panel = JPanel(BorderLayout())
 
         val setRow = JPanel()
-        setRow.add(PcAccessibleControls.accessibleLabel("Rule set:", setCombo))
+        setRow.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Rule set:"), setCombo))
         setRow.add(setCombo)
-        val addSetButton = JButton("ADD SET").apply {
+        val addSetButton = JButton(PcStrings.desktop("ADD SET")).apply {
             addActionListener { addRuleSet() }
         }
-        val renameSetButton = JButton("RENAME SET").apply {
+        val renameSetButton = JButton(PcStrings.desktop("RENAME SET")).apply {
             addActionListener { renameRuleSet() }
         }
-        val deleteSetButton = JButton("DELETE SET").apply {
+        val deleteSetButton = JButton(PcStrings.desktop("DELETE SET")).apply {
             addActionListener { deleteRuleSet() }
         }
         setRow.add(addSetButton)
@@ -245,10 +245,10 @@ class OmnifilterEditorDialog(
         val listPanel = JPanel(BorderLayout())
         listPanel.add(JScrollPane(ruleList), BorderLayout.CENTER)
         val listButtons = JPanel()
-        val upButton = JButton("UP").apply { addActionListener { moveRule(-1) } }
-        val downButton = JButton("DOWN").apply { addActionListener { moveRule(1) } }
-        val addRuleButton = JButton("ADD RULE").apply { addActionListener { addRule() } }
-        val deleteRuleButton = JButton("DELETE RULE").apply { addActionListener { deleteRule() } }
+        val upButton = JButton(PcStrings.desktop("UP")).apply { addActionListener { moveRule(-1) } }
+        val downButton = JButton(PcStrings.desktop("DOWN")).apply { addActionListener { moveRule(1) } }
+        val addRuleButton = JButton(PcStrings.desktop("ADD RULE")).apply { addActionListener { addRule() } }
+        val deleteRuleButton = JButton(PcStrings.desktop("DELETE RULE")).apply { addActionListener { deleteRule() } }
         listButtons.add(upButton)
         listButtons.add(downButton)
         listButtons.add(addRuleButton)
@@ -264,9 +264,9 @@ class OmnifilterEditorDialog(
         panel.add(split, BorderLayout.CENTER)
 
         val footer = JPanel()
-        val importButton = JButton("IMPORT").apply { addActionListener { importRuleSet() } }
-        val exportButton = JButton("EXPORT").apply { addActionListener { exportRuleSet() } }
-        val closeButton = JButton("CLOSE").apply { addActionListener { dispose() } }
+        val importButton = JButton(PcStrings.desktop("IMPORT")).apply { addActionListener { importRuleSet() } }
+        val exportButton = JButton(PcStrings.desktop("EXPORT")).apply { addActionListener { exportRuleSet() } }
+        val closeButton = JButton(PcStrings.desktop("CLOSE")).apply { addActionListener { dispose() } }
         footer.add(importButton)
         footer.add(exportButton)
         footer.add(closeButton)
@@ -291,23 +291,23 @@ class OmnifilterEditorDialog(
         }
         panel.add(row("Name:", nameField))
         panel.add(enabledBox)
-        panel.add(PcAccessibleControls.accessibleLabel("Sender:", senderField))
+        panel.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Sender:"), senderField))
         panel.add(matchRow(senderField, senderMatchCombo, senderAaBox))
         panel.add(JLabel(OMNIFILTER_SENDER_REGEX_HINT))
-        panel.add(PcAccessibleControls.accessibleLabel("Content:", contentField))
+        panel.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Content:"), contentField))
         panel.add(matchRow(contentField, contentMatchCombo, contentAaBox))
         panel.add(JLabel(OMNIFILTER_CONTENT_REGEX_HINT))
         panel.add(row("Region (exact, empty = any):", regionField))
         panel.add(row("Owner UUID (exact, empty = any):", ownerField))
         val sources = JPanel(GridLayout(0, 3))
         for ((_, box) in sourceBoxes) sources.add(box)
-        panel.add(JLabel("Source types (at least one):"))
+        panel.add(JLabel(PcStrings.desktop("Source types (at least one):")))
         panel.add(sources)
         panel.add(row("Action:", actionCombo))
         panel.add(row("Value:", actionValueField))
         panel.add(actionHintLabel)
         val delayRow = JPanel()
-        delayRow.add(PcAccessibleControls.accessibleLabel("Reply Delay:", delaySlider))
+        delayRow.add(PcAccessibleControls.accessibleLabel(PcStrings.desktop("Reply Delay:"), delaySlider))
         delayRow.add(delaySlider)
         delayRow.add(delayLabel)
         panel.add(delayRow)
@@ -321,7 +321,7 @@ class OmnifilterEditorDialog(
         panel.add(JScrollPane(logArea), BorderLayout.CENTER)
         val footer = JPanel(BorderLayout())
         footer.add(logNoteLabel, BorderLayout.CENTER)
-        val clearButton = JButton("CLEAR LOG").apply {
+        val clearButton = JButton(PcStrings.desktop("CLEAR LOG")).apply {
             addActionListener {
                 session.clearFilterLog()
                 refreshLog()
