@@ -27,7 +27,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   LINKPOINT_BASE_SHA: f9daa79233e24170bab1e42f5ded162a552152f5
@@ -35,6 +35,10 @@ env:
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Resolve version
         id: ver
@@ -180,6 +184,35 @@ jobs:
           python linkpoint-pc\tools\audit-release-zip.py "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
           if ($LASTEXITCODE -ne 0) { throw "Release zip payload audit failed ($LASTEXITCODE)" }
 
+      - name: Collect release binaries for provenance attestation
+        id: attest-subjects
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          $v = $env:RELEASE_VERSION
+          $subjects = New-Object System.Collections.Generic.List[string]
+          $zip = "linkpoint-pc/dist/linkpoint-pc-app-$v.zip"
+          if (-not (Test-Path $zip)) {
+            throw "Expected release zip not found for attestation: $zip"
+          }
+          $subjects.Add($zip)
+          $installers = @(Get-ChildItem "linkpoint-pc/dist" -Filter "LinkpointPC-*.exe" -ErrorAction SilentlyContinue | Sort-Object Name)
+          foreach ($exe in $installers) {
+            $subjects.Add("linkpoint-pc/dist/$($exe.Name)")
+          }
+          "paths<<EOF" >> $env:GITHUB_OUTPUT
+          foreach ($subject in $subjects) {
+            $subject >> $env:GITHUB_OUTPUT
+          }
+          "EOF" >> $env:GITHUB_OUTPUT
+          Write-Host "Attestation subjects: $($subjects -join ', ')"
+
+      - name: Attest build provenance for release binaries
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: ${{ steps.attest-subjects.outputs.paths }}
+
       - name: Publish the GitHub Release
         shell: pwsh
         env:
@@ -189,10 +222,21 @@ jobs:
         run: |
           $v = $env:RELEASE_VERSION
           $zip = "linkpoint-pc\dist\linkpoint-pc-app-$v.zip"
-          $assets = @($zip)
+          $checksums = "linkpoint-pc\dist\SHA256SUMS.txt"
+          if (-not (Test-Path $checksums)) {
+            throw "Expected checksum manifest not found: $checksums"
+          }
+          $assets = @($zip, $checksums)
           $installer = Get-ChildItem "linkpoint-pc\dist" -Filter "LinkpointPC-*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           if ($installer) { $assets += $installer.FullName }
-          gh release create "v$v" $assets --repo $env:GITHUB_REPO --title "Linkpoint PC $v" --notes "Built on GitHub Actions (windows-latest). First install: download the LinkpointPC installer .exe and run it (per-user install, no admin needed). Manual path: download the zip, unzip, run LinkpointPC.exe. Installed copies can also use Check for Updates." --target main
+          $notes = @'
+          Built on GitHub Actions (windows-latest). First install: download the LinkpointPC installer .exe and run it (per-user install, no admin needed). Manual path: download the zip, unzip, run LinkpointPC.exe. Installed copies can also use Check for Updates.
+
+          ### Verify downloads
+          - Checksums (`SHA256SUMS.txt`): `(Get-FileHash <file> -Algorithm SHA256).Hash.ToLower()`
+          - Build provenance: `gh attestation verify <file> --repo {0}`
+          '@ -f $env:GITHUB_REPO
+          gh release create "v$v" $assets --repo $env:GITHUB_REPO --title "Linkpoint PC $v" --notes $notes --target main
 
       - name: Point update.json at the new release
         shell: pwsh
