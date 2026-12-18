@@ -171,6 +171,13 @@ object Updater {
     private const val MAX_REDIRECT_HOPS = 5
     private val REDIRECT_STATUS_CODES: Set<Int> = setOf(301, 302, 303, 307, 308)
 
+    internal fun readBoundedMetadata(stream: java.io.InputStream, declaredLength: Long): String =
+        PcBoundedHttp.readBoundedBytes(
+            stream,
+            declaredLength = declaredLength,
+            maxBytes = PcBoundedHttp.MAX_UPDATE_METADATA_BYTES.toLong(),
+        ).decodeToString()
+
     /** GET the manifest; null on any network or parse failure. */
     fun fetchLatest(manifestUrl: String = UPDATE_MANIFEST_URL): UpdateInfo? = try {
         val conn = openGet(manifestUrl, allowedHosts = UPDATE_METADATA_ALLOWED_HOSTS)
@@ -178,7 +185,10 @@ object Updater {
             if (conn.responseCode != 200) {
                 null
             } else {
-                parseUpdateManifest(conn.inputStream.bufferedReader().use { it.readText() })
+                val body = conn.inputStream.use { stream ->
+                    readBoundedMetadata(stream, conn.contentLengthLong)
+                }
+                parseUpdateManifest(body)
             }
         } finally {
             conn.disconnect()
@@ -199,7 +209,10 @@ object Updater {
             if (conn.responseCode != 200) {
                 null
             } else {
-                parsePcReleaseJson(conn.inputStream.bufferedReader().use { it.readText() })
+                val body = conn.inputStream.use { stream ->
+                    readBoundedMetadata(stream, conn.contentLengthLong)
+                }
+                parsePcReleaseJson(body)
             }
         } finally {
             conn.disconnect()
@@ -693,6 +706,11 @@ fun pcUpdateStatusText(state: PcUpdateState): String = when (state) {
  *    re-checks.
  *  - [busy] blocks overlapping check/download, mirroring Android.
  */
+/** Whether the update gate dialog should open once a newer release is found:
+ *  manual checks always prompt; automatic checks respect [canShowPrompt]. */
+fun shouldShowUpdateGatePrompt(manual: Boolean, canShowPrompt: Boolean): Boolean =
+    manual || canShowPrompt
+
 class PcUpdateController(
     private val getConfig: () -> AppConfig,
     private val saveConfig: (AppConfig) -> Unit,
@@ -712,13 +730,18 @@ class PcUpdateController(
         return nowMs - last >= AUTO_CHECK_INTERVAL_MS
     }
 
-    /** Automatic check (O-C76-4): call once, at login-window show, on a daemon thread — never blocks login. */
-    fun checkAuto(owner: java.awt.Component?) {
+    /** Automatic check (O-C76-4): call once, at login-window show, on a daemon thread — never blocks login.
+     *  [canShowPrompt] is evaluated on the EDT before opening the update gate dialog so async checks
+     *  do not interrupt an active login or pop up after the login window closes. */
+    fun checkAuto(
+        owner: java.awt.Component?,
+        canShowPrompt: () -> Boolean = { true },
+    ) {
         if (busy()) return
         val now = System.currentTimeMillis()
         if (!shouldAutoCheck(now)) return
         saveConfig(getConfig().copy(updateLastCheckMs = now))
-        runCheck(owner, manual = false)
+        runCheck(owner, manual = false, canShowPrompt = canShowPrompt)
     }
 
     /** Manual check: ignores the throttle and the skip list. Wired to both "Check for Updates" buttons. */
@@ -752,7 +775,11 @@ class PcUpdateController(
         if (listener != null) SwingUtilities.invokeLater { listener(next) }
     }
 
-    private fun runCheck(owner: java.awt.Component?, manual: Boolean) {
+    private fun runCheck(
+        owner: java.awt.Component?,
+        manual: Boolean,
+        canShowPrompt: () -> Boolean = { true },
+    ) {
         setState(PcUpdateState.Checking)
         Thread {
             val release = Updater.fetchBestRelease()
@@ -788,7 +815,9 @@ class PcUpdateController(
                     skipped && !manual -> setState(PcUpdateState.Idle)
                     else -> {
                         setState(PcUpdateState.Available(release, LINKPOINT_PC_VERSION))
-                        showUpdateGateDialog(owner, release)
+                        if (shouldShowUpdateGatePrompt(manual = manual, canShowPrompt = canShowPrompt())) {
+                            showUpdateGateDialog(owner, release)
+                        }
                     }
                 }
             }
