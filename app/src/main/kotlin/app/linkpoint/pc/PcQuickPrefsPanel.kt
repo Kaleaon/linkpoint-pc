@@ -54,6 +54,8 @@ interface PcQuickPrefsHost {
     fun setGlowOn(on: Boolean)
     val batterySaverEnabled: Boolean
     fun setBatterySaverEnabled(on: Boolean)
+    val disableCameraConstraints: Boolean get() = false
+    fun setDisableCameraConstraints(disabled: Boolean) {}
 }
 
 class PcQuickPrefsPanel(
@@ -140,6 +142,18 @@ class PcQuickPrefsPanel(
             refresh()
         }
     }
+    private val disableCameraConstraintsBox = JCheckBox(PcStrings.desktop("Disable Camera Constraints")).apply {
+        toolTipText = PcStrings.desktop("Unlock orbit distance, pitch, and target bounds (RLVa distance limits still apply)")
+        addActionListener {
+            if (!refreshing) {
+                host.setDisableCameraConstraints(isSelected)
+                onStatus(
+                    if (isSelected) "Camera constraints disabled (RLVa limits still enforced)."
+                    else "Camera constraints enabled.",
+                )
+            }
+        }
+    }
 
     // Sky presets (Android testTags quick_prefs_sky_<preset>) — disabled on base.
     private val skyButtons = PcQuickSkyPreset.entries.associateWith { preset ->
@@ -207,6 +221,7 @@ class PcQuickPrefsPanel(
         body.add(hoverRow())
         body.add(section("Camera Presets"))
         body.add(cameraRow())
+        body.add(checkRow(disableCameraConstraintsBox, null))
         body.add(section("Sky & Lighting"))
         body.add(chipRow(skyButtons.values.toList(), "sky"))
         body.add(noteLabel(PcQuickPrefsAvailability.SKY_BLOCKED_REASON))
@@ -298,6 +313,7 @@ class PcQuickPrefsPanel(
             axisRow.isVisible = host.movementStyle == PcMovementControlStyle.JOYSTICK
             axisButtons[host.joystickMode]?.isSelected = true
             cameraButtons[activeCameraPreset]?.isSelected = true
+            disableCameraConstraintsBox.isSelected = host.disableCameraConstraints
             drawSlider.value = host.drawDistanceMeters.coerceIn(
                 QUICK_DRAW_DISTANCE_MIN_METERS.toInt(),
                 QUICK_DRAW_DISTANCE_MAX_METERS.toInt(),
