@@ -243,7 +243,11 @@ object PcDesignPackShells {
         PcNavChrome.WIN95_CLASSIC,
         PcNavChrome.FRUTIGER_AERO,
         PcNavChrome.PSP_XMB,
-        PcNavChrome.MAC_AQUA -> null
+        PcNavChrome.MAC_AQUA,
+        PcNavChrome.SWISS_GRID,
+        PcNavChrome.BRUTALIST,
+        PcNavChrome.SKEUOMORPH,
+        PcNavChrome.CYBERPUNK -> null
     }
 
     /** The full dispatch mount for a chrome, or null when it is not a design-pack shell. */

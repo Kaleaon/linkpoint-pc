@@ -936,6 +936,7 @@ class PcUpdateController(
         val launched = launchRollbackScript(dir, backupDir)
         if (launched) {
             AppLog.info("rollback to the kept previous version launched; exiting so it can restore the files")
+            AppConfig.flush()
             kotlin.system.exitProcess(0)
         } else {
             JOptionPane.showMessageDialog(
@@ -1184,6 +1185,7 @@ private fun downloadAndApply(
                 }
                 if (launched) {
                     AppLog.info("apply-update.bat launched; exiting so it can swap the files")
+                    AppConfig.flush()
                     kotlin.system.exitProcess(0)
                 } else {
                     JOptionPane.showMessageDialog(

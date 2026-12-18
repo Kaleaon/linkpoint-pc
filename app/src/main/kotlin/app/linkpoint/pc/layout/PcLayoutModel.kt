@@ -39,6 +39,37 @@ data class LpRect(val xDp: Int, val yDp: Int, val widthDp: Int, val heightDp: In
 /** Viewport class (spec §3.2): WIDE >= 720 dp, NARROW below. */
 enum class LpViewportClass { WIDE, NARROW }
 
+/** Top-level session panel categories shared across tabbed mode, JMenuBar,
+ *  command palette, and the docked PANELS launcher. */
+enum class LpPanelCategory(val displayName: String) {
+    WORLD("World"),
+    COMMUNICATION("Communication"),
+    PEOPLE("People"),
+    AVATAR("Avatar"),
+    BUILD("Build"),
+    SYSTEM("System"),
+}
+
+/** Viewer-mode visibility for a cataloged session panel. */
+enum class LpPanelModeVisibility {
+    ALL,
+    EXTENDED_ONLY,
+}
+
+/** Shared session panel catalog entry: stable ID, display title, category,
+ *  and mode visibility across both tabbed and docked window modes. */
+data class LpPanelCatalogEntry(
+    val id: String,
+    val title: String,
+    val category: LpPanelCategory,
+    val visibility: LpPanelModeVisibility = LpPanelModeVisibility.ALL,
+    val tabbed: Boolean = true,
+    val docked: Boolean = true,
+) {
+    fun isVisibleInMode(extendedMode: Boolean): Boolean =
+        visibility == LpPanelModeVisibility.ALL || extendedMode
+}
+
 /** One registry entry (spec §4.1). */
 data class LpPanelDef(
     val id: String,
@@ -53,6 +84,8 @@ data class LpPanelDef(
     val canClose: Boolean,
     val canMinimise: Boolean,
     val bridgeExtra: Boolean,
+    val defaultFloatingWidthDp: Int? = null,
+    val defaultFloatingHeightDp: Int? = null,
 )
 
 /** Per-panel state. prevSlot/prevFloatRectDp remember where a closed
@@ -128,6 +161,10 @@ object LpLayoutModel {
      *  overflowed panels do not land exactly on top of each other. */
     const val FLOAT_CASCADE_DP = 24
 
+    /** Per-panel default floating bounds for the categorized Settings panel. */
+    const val SETTINGS_DEFAULT_FLOATING_WIDTH_DP = 720
+    const val SETTINGS_DEFAULT_FLOATING_HEIGHT_DP = 540
+
     // ---- Registry (spec §4.2 — the 22 design screens) ----
 
     private fun sideDef(
@@ -135,11 +172,15 @@ object LpLayoutModel {
         defaultOpen: Boolean, allowed: Set<LpDockSlot> = setOf(
             LpDockSlot.LEFT, LpDockSlot.RIGHT, LpDockSlot.FLOATING, LpDockSlot.HIDDEN,
         ),
+        defaultFloatingWidthDp: Int? = null,
+        defaultFloatingHeightDp: Int? = null,
     ) = LpPanelDef(
         id = id, code = code, title = title, defaultSlot = defaultSlot,
         allowedSlots = allowed, defaultOpen = defaultOpen,
         minWidthDp = 0, minHeightDp = 0, canFloat = true, canClose = true,
         canMinimise = true, bridgeExtra = false,
+        defaultFloatingWidthDp = defaultFloatingWidthDp,
+        defaultFloatingHeightDp = defaultFloatingHeightDp,
     )
 
     private fun extraDef(id: String, title: String) = LpPanelDef(
@@ -191,7 +232,11 @@ object LpLayoutModel {
         sideDef("profile", "3030", "PROFILE", LpDockSlot.FLOATING, false),
         sideDef("transactions", "3040", "TRANSACTIONS", LpDockSlot.FLOATING, false),
         sideDef("search", "4020", "SEARCH", LpDockSlot.FLOATING, false),
-        sideDef("settings", "4030", "SETTINGS", LpDockSlot.FLOATING, false),
+        sideDef(
+            "settings", "4030", "SETTINGS", LpDockSlot.FLOATING, false,
+            defaultFloatingWidthDp = SETTINGS_DEFAULT_FLOATING_WIDTH_DP,
+            defaultFloatingHeightDp = SETTINGS_DEFAULT_FLOATING_HEIGHT_DP,
+        ),
         // Pass 3 (O4 new-code panels): default FLOATING, not HIDDEN —
         // same reasoning as mute_list in pass 2: a HIDDEN default made
         // openPanel a no-op, so these panels could never be raised
@@ -226,10 +271,87 @@ object LpLayoutModel {
         extraDef("chat_logs", "CHAT LOGS"),
         extraDef("ao_client", "AO"),
         extraDef("quick_prefs", "QUICK-PREFS"),
+        extraDef("body_shape", "BODY SHAPE STUDIO"),
+        extraDef("animation_explorer", "ANIMATION EXPLORER"),
+        extraDef("gestures", "GESTURES"),
     )
 
-    /** Registry lookup by id. */
-    fun def(id: String): LpPanelDef? = REGISTRY.firstOrNull { it.id == id }
+    /** Catalog-only bridge extras not in REGISTRY. Since chat_logs, ao_client,
+     *  and quick_prefs were promoted into REGISTRY (entries 34-36), this list
+     *  is currently empty to avoid duplicate panel definitions in ALL_PANEL_DEFS. */
+    val CATALOG_EXTRA_DEFS: List<LpPanelDef> = emptyList()
+
+    /** All dockable panel definitions: REGISTRY plus any catalog-only extras. */
+    val ALL_PANEL_DEFS: List<LpPanelDef> = REGISTRY + CATALOG_EXTRA_DEFS
+
+    /** Shared session panel catalog: single source of truth for stable ID,
+     *  display title, category, and Basic/Extended mode visibility across
+     *  tabbed categories, JMenuBar, command palette, and docked launcher. */
+    val PANEL_CATALOG: List<LpPanelCatalogEntry> = listOf(
+        // World
+        LpPanelCatalogEntry("world_3d", "3D view", LpPanelCategory.WORLD),
+        LpPanelCatalogEntry("radar", "Nearby", LpPanelCategory.WORLD),
+        LpPanelCatalogEntry("map", "Map", LpPanelCategory.WORLD),
+        LpPanelCatalogEntry("teleport", "Teleport", LpPanelCategory.WORLD),
+        LpPanelCatalogEntry("parcel", "Parcel", LpPanelCategory.WORLD),
+        LpPanelCatalogEntry("objects", "Objects", LpPanelCategory.WORLD),
+        LpPanelCatalogEntry("search", "Search", LpPanelCategory.WORLD),
+        LpPanelCatalogEntry("area_search", "Area search", LpPanelCategory.WORLD, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("camera", "Camera", LpPanelCategory.WORLD),
+        LpPanelCatalogEntry("photo_tools", "Photo tools", LpPanelCategory.WORLD, LpPanelModeVisibility.EXTENDED_ONLY),
+        // Communication
+        LpPanelCatalogEntry("chat", "Local chat", LpPanelCategory.COMMUNICATION),
+        LpPanelCatalogEntry("chat.im", "Messages", LpPanelCategory.COMMUNICATION),
+        LpPanelCatalogEntry("chat_logs", "Chat Logs", LpPanelCategory.COMMUNICATION),
+        LpPanelCatalogEntry("voice", "Voice", LpPanelCategory.COMMUNICATION),
+        LpPanelCatalogEntry("offers", "Offers", LpPanelCategory.COMMUNICATION),
+        LpPanelCatalogEntry("notices", "Notices", LpPanelCategory.COMMUNICATION),
+        // People
+        LpPanelCatalogEntry("friends", "Friends", LpPanelCategory.PEOPLE),
+        LpPanelCatalogEntry("groups", "Groups", LpPanelCategory.PEOPLE),
+        LpPanelCatalogEntry("profile", "Profile", LpPanelCategory.PEOPLE),
+        LpPanelCatalogEntry("mute_list", "Mute", LpPanelCategory.PEOPLE),
+        LpPanelCatalogEntry("transactions", "Transactions", LpPanelCategory.PEOPLE),
+        // Avatar
+        LpPanelCatalogEntry("inventory", "Inventory", LpPanelCategory.AVATAR),
+        LpPanelCatalogEntry("outfits", "Outfits", LpPanelCategory.AVATAR),
+        LpPanelCatalogEntry("body_shape", "Body Shape Studio", LpPanelCategory.AVATAR),
+        LpPanelCatalogEntry("animation_explorer", "Animation Explorer", LpPanelCategory.AVATAR),
+        LpPanelCatalogEntry("gestures", "Gestures", LpPanelCategory.AVATAR),
+        LpPanelCatalogEntry("animation_override", "Animation override", LpPanelCategory.AVATAR, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("ao_client", "AO — client-side", LpPanelCategory.AVATAR, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("poser", "Poser", LpPanelCategory.AVATAR, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("quick_prefs", "Quick-Prefs", LpPanelCategory.AVATAR),
+        // Build
+        LpPanelCatalogEntry("material_editor", "Material editor", LpPanelCategory.BUILD, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("asset_upload", "Asset Upload", LpPanelCategory.BUILD, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("blacklist", "Blacklist", LpPanelCategory.BUILD, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("automation", "Automation", LpPanelCategory.BUILD, LpPanelModeVisibility.EXTENDED_ONLY),
+        // System
+        LpPanelCatalogEntry("settings", "Settings", LpPanelCategory.SYSTEM),
+        LpPanelCatalogEntry("cache", "Cache", LpPanelCategory.SYSTEM, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("diagnostics", "Diagnostics", LpPanelCategory.SYSTEM, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("offline_grid", "Offline Grid", LpPanelCategory.SYSTEM, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("grid_console", "Grid Console", LpPanelCategory.SYSTEM, LpPanelModeVisibility.EXTENDED_ONLY),
+        LpPanelCatalogEntry("text_mode", "Text mode", LpPanelCategory.SYSTEM, LpPanelModeVisibility.EXTENDED_ONLY),
+    )
+
+    /** Catalog lookup by panel id. */
+    fun catalogEntry(id: String): LpPanelCatalogEntry? =
+        PANEL_CATALOG.firstOrNull { it.id == id }
+
+    /** Catalog entries visible in the requested viewer mode (Basic hides EXTENDED_ONLY). */
+    fun catalogForMode(extendedMode: Boolean): List<LpPanelCatalogEntry> =
+        PANEL_CATALOG.filter { it.isVisibleInMode(extendedMode) }
+
+    /** Catalog entries grouped by category in canonical category order. */
+    fun catalogByCategory(extendedMode: Boolean): Map<LpPanelCategory, List<LpPanelCatalogEntry>> =
+        LpPanelCategory.entries.associateWith { category ->
+            PANEL_CATALOG.filter { it.category == category && it.isVisibleInMode(extendedMode) }
+        }
+
+    /** Registry lookup by id (checks O1 REGISTRY and catalog-only extras). */
+    fun def(id: String): LpPanelDef? = ALL_PANEL_DEFS.firstOrNull { it.id == id }
 
     // ---- Per-pack geometry (spec §5.2) ----
     // [S] lcars rail 76 / gap 4 (standards contract); [R] the rest are
@@ -341,24 +463,50 @@ object LpLayoutModel {
             panelGapDp = 8, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
             sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
         ),
+        "swiss" to LpPackGeometry(
+            packKey = "swiss", dockRailWidthDp = 280, dockBarHeightDp = 52,
+            chatBarHeightDp = 116, toolbarHeightDp = 52, minimapSizeDp = 192,
+            panelGapDp = 12, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
+            sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
+        ),
+        "brutalist" to LpPackGeometry(
+            packKey = "brutalist", dockRailWidthDp = 288, dockBarHeightDp = 48,
+            chatBarHeightDp = 124, toolbarHeightDp = 48, minimapSizeDp = 184,
+            panelGapDp = 4, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
+            sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
+            minMetadataDp = 12,
+        ),
+        "skeuomorph" to LpPackGeometry(
+            packKey = "skeuomorph", dockRailWidthDp = 312, dockBarHeightDp = 56,
+            chatBarHeightDp = 120, toolbarHeightDp = 56, minimapSizeDp = 192,
+            panelGapDp = 8, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
+            sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
+        ),
+        "cyberpunk" to LpPackGeometry(
+            packKey = "cyberpunk", dockRailWidthDp = 296, dockBarHeightDp = 50,
+            chatBarHeightDp = 128, toolbarHeightDp = 50, minimapSizeDp = 192,
+            panelGapDp = 4, floatingDefaultWidthDp = 480, floatingDefaultHeightDp = 360,
+            sideDockMinWidthDp = 240, sideDockMaxWidthDp = 480, zenHidesChrome = true,
+            minMetadataDp = 12,
+        ),
     )
 
-    /** Geometry for a pack key; unknown keys resolve to the polished
+    /** Geometry for a pack key (normalizing canonical aliases); unknown keys resolve to the polished
      *  default (D-O1-10/D-O1-11 — the model never throws on a pack). */
-    fun geometryFor(packKey: String): LpPackGeometry =
-        GEOMETRY[packKey] ?: GEOMETRY[PcLayoutPacks.DEFAULT.key]!!
+    fun geometryFor(packKey: String): LpPackGeometry {
+        val canonical = PcLayoutPacks.resolveKey(packKey) ?: packKey
+        return GEOMETRY[canonical] ?: GEOMETRY[PcLayoutPacks.DEFAULT.key]!!
+    }
 
     /** Resolved pack key for a possibly-unknown key (D-O1-10). */
     fun resolvedPackKey(packKey: String): String =
         PcLayoutPacks.byKey(packKey).key
 
-    /** Resolved palette key (V-O1-2): a known key is adopted; an
+    /** Resolved palette key (V-O1-2): a known key or canonical alias is adopted; an
      *  unknown key leaves the current palette unchanged — palette is
      *  orthogonal to layout, the loader never clobbers it. */
-    fun resolvedPaletteKey(paletteKey: String?, currentPaletteKey: String): String {
-        val key = paletteKey?.takeIf { it.isNotBlank() } ?: return currentPaletteKey
-        return if (PcPalettes.ALL.any { it.key == key }) key else currentPaletteKey
-    }
+    fun resolvedPaletteKey(paletteKey: String?, currentPaletteKey: String): String =
+        PcPalettes.resolveKey(paletteKey) ?: currentPaletteKey
 
     // ---- Viewport ----
 
@@ -394,7 +542,13 @@ object LpLayoutModel {
                 floatRectDp = null, stackIndex = 0,
             )
         }
-        val size = defaultSizeFor(panelDef, geometry)
+        val rawSize = defaultSizeFor(panelDef, geometry)
+        val size = if (panelDef.defaultSlot == LpDockSlot.FLOATING) {
+            rawSize.first.coerceIn(0, viewport.width.coerceAtLeast(1)) to
+                rawSize.second.coerceIn(0, viewport.height.coerceAtLeast(1))
+        } else {
+            rawSize
+        }
         // Canonical closed representation (V-O1-6): a closed panel's
         // slot is HIDDEN and it carries no float rect — the same shape
         // closePanel produces — so the persistence round-trip is exact.
@@ -420,9 +574,27 @@ object LpLayoutModel {
             geometry.sideDockMinWidthDp, geometry.sideDockMaxWidthDp,
         )
 
+    /** Default floating (width, height) in dp for [panelDef] under [geometry]:
+     *  honours the panel's per-panel default bounds when set, falling back to
+     *  the pack's floating default size. */
+    fun defaultFloatingSizeFor(panelDef: LpPanelDef, geometry: LpPackGeometry): Pair<Int, Int> =
+        (panelDef.defaultFloatingWidthDp ?: geometry.floatingDefaultWidthDp) to
+            (panelDef.defaultFloatingHeightDp ?: geometry.floatingDefaultHeightDp)
+
+    /** Default centred floating rect for [panelDef] under [geometry], clamped
+     *  to [viewport]. */
+    fun defaultFloatingRectFor(
+        panelDef: LpPanelDef,
+        geometry: LpPackGeometry,
+        viewport: LpViewport,
+    ): LpRect {
+        val (w, h) = defaultFloatingSizeFor(panelDef, geometry)
+        return centredFloatRect(w, h, viewport)
+    }
+
     /** Default (width, height) for a panel in a slot under a pack:
      *  side docks take the pack rail width, the chat bar its height,
-     *  floating panels the pack's floating default size. */
+     *  floating panels the panel's or pack's floating default size. */
     fun defaultSizeFor(panelDef: LpPanelDef, geometry: LpPackGeometry): Pair<Int, Int> =
         when (panelDef.defaultSlot) {
             LpDockSlot.LEFT, LpDockSlot.RIGHT ->
@@ -432,7 +604,7 @@ object LpLayoutModel {
             LpDockSlot.TOP ->
                 0 to geometry.dockBarHeightDp
             LpDockSlot.FLOATING ->
-                geometry.floatingDefaultWidthDp to geometry.floatingDefaultHeightDp
+                defaultFloatingSizeFor(panelDef, geometry)
             else -> 0 to 0
         }
 
@@ -464,15 +636,12 @@ object LpLayoutModel {
      *  floating rect (V-O1-3); an already-open panel is unchanged. */
     fun openPanel(state: LpLayoutState, id: String): LpLayoutState {
         val panelDef = def(id) ?: return state
-        val current = state.panels[id] ?: return state
+        val current = state.panels[id] ?: defaultPanelState(panelDef, state.geometry(), state.viewport)
         if (current.open) return state
         val slot = current.prevSlot ?: panelDef.defaultSlot
         val rect = if (slot == LpDockSlot.FLOATING) {
             current.prevFloatRectDp
-                ?: centredFloatRect(
-                    state.geometry().floatingDefaultWidthDp,
-                    state.geometry().floatingDefaultHeightDp, state.viewport,
-                )
+                ?: defaultFloatingRectFor(panelDef, state.geometry(), state.viewport)
         } else {
             null
         }
@@ -535,7 +704,7 @@ object LpLayoutModel {
         state: LpLayoutState, id: String, slot: LpDockSlot, stackIndex: Int,
     ): LpLayoutState {
         val panelDef = def(id) ?: return state
-        val current = state.panels[id] ?: return state
+        val current = state.panels[id] ?: defaultPanelState(panelDef, state.geometry(), state.viewport)
         if (panelDef.id == "world_3d") return state
         val target = if (slot in panelDef.allowedSlots) slot else panelDef.defaultSlot
         val size = defaultSizeFor(panelDef.copy(defaultSlot = target), state.geometry())
@@ -558,7 +727,7 @@ object LpLayoutModel {
     /** Float a panel at a rect (clamped to the viewport, V-O1-13). */
     fun floatPanel(state: LpLayoutState, id: String, rect: LpRect): LpLayoutState {
         val panelDef = def(id) ?: return state
-        val current = state.panels[id] ?: return state
+        val current = state.panels[id] ?: defaultPanelState(panelDef, state.geometry(), state.viewport)
         if (!panelDef.canFloat || panelDef.id == "world_3d") return state
         val clamped = clampFloatRect(rect, state.viewport)
         return state.copy(
@@ -581,7 +750,7 @@ object LpLayoutModel {
             panelDef.defaultSlot
         }
         val size = defaultSizeFor(panelDef.copy(defaultSlot = target), state.geometry())
-        val current = state.panels[id] ?: return state
+        val current = state.panels[id] ?: defaultPanelState(panelDef, state.geometry(), state.viewport)
         return state.copy(
             panels = state.panels + (id to current.copy(
                 open = true, slot = target, widthDp = size.first,
@@ -626,7 +795,7 @@ object LpLayoutModel {
      *  panel except WORLD_3D (the base layer). */
     fun visiblePanels(state: LpLayoutState): List<LpPanelDef> {
         if (state.zen) return emptyList()
-        return REGISTRY.filter { panelDef ->
+        return ALL_PANEL_DEFS.filter { panelDef ->
             panelDef.id != "world_3d" && (state.panels[panelDef.id]?.open == true)
         }
     }
@@ -692,7 +861,7 @@ object LpLayoutModel {
 
     /** Open panels in a side dock, in stack order. */
     private fun sideStack(state: LpLayoutState, slot: LpDockSlot): List<LpPanelDef> =
-        REGISTRY.filter { panelDef ->
+        ALL_PANEL_DEFS.filter { panelDef ->
             val panelState = state.panels[panelDef.id]
             panelState != null && panelState.open && panelState.slot == slot
         }.sortedBy { state.panels[it.id]?.stackIndex ?: 0 }
@@ -757,7 +926,7 @@ object LpLayoutModel {
         val total = vp.width.toLong() * vp.height.toLong()
         if (total <= 0L) return 1.0f
         val rects = chromeRects(state) +
-            REGISTRY.mapNotNull { panelRect(state, it) }
+            ALL_PANEL_DEFS.mapNotNull { panelRect(state, it) }
         val covered = unionArea(rects).coerceAtMost(total)
         return 1.0f - covered.toFloat() / total.toFloat()
     }
@@ -792,9 +961,8 @@ object LpLayoutModel {
                 if (panelState.slot == LpDockSlot.RIGHT && panelState.open &&
                     panelDef.id != "world_3d"
                 ) {
-                    val rect = centredFloatRect(
-                        geometry.floatingDefaultWidthDp,
-                        geometry.floatingDefaultHeightDp, state.viewport,
+                    val rect = defaultFloatingRectFor(
+                        panelDef, geometry, state.viewport,
                     ).let {
                         it.copy(
                             xDp = (it.xDp + cascade * FLOAT_CASCADE_DP)
@@ -834,10 +1002,15 @@ object LpLayoutModel {
             var cascade = 0
             out = out.mapValues { (id, panelState) ->
                 if (panelState.slot == LpDockSlot.RIGHT && panelState.open && id != "world_3d") {
-                    val rect = centredFloatRect(
-                        geometry.floatingDefaultWidthDp,
-                        geometry.floatingDefaultHeightDp, viewport,
-                    ).let {
+                    val panelDef = def(id)
+                    val rect = (if (panelDef != null) {
+                        defaultFloatingRectFor(panelDef, geometry, viewport)
+                    } else {
+                        centredFloatRect(
+                            geometry.floatingDefaultWidthDp,
+                            geometry.floatingDefaultHeightDp, viewport,
+                        )
+                    }).let {
                         it.copy(
                             xDp = (it.xDp + cascade * FLOAT_CASCADE_DP)
                                 .coerceAtMost((viewport.width - it.widthDp).coerceAtLeast(0)),
@@ -990,11 +1163,12 @@ object LpLayoutModel {
         val paletteKey = resolvedPaletteKey(map["layout.paletteKey"], currentPaletteKey)
         val zen = map["layout.zen"]?.toBooleanStrictOrNull() ?: false
         val geometry = geometryFor(packKey)
-        val panels = REGISTRY.associate { panelDef ->
+        val panels = mutableMapOf<String, LpPanelState>()
+        fun loadPanel(panelDef: LpPanelDef): LpPanelState {
             val prefix = "layout.pack.$packKey.panel.${panelDef.id}"
             val default = defaultPanelState(panelDef, geometry, viewport)
             if (panelDef.id == "world_3d") {
-                return@associate panelDef.id to default
+                return default
             }
             val open = map["$prefix.open"]?.toBooleanStrictOrNull() ?: default.open
             val slotRaw = map["$prefix.slot"]
@@ -1022,10 +1196,7 @@ object LpLayoutModel {
                 if (fx != null && fy != null && fw != null && fh != null) {
                     clampFloatRect(LpRect(fx, fy, fw, fh), viewport)
                 } else {
-                    centredFloatRect(
-                        geometry.floatingDefaultWidthDp,
-                        geometry.floatingDefaultHeightDp, viewport,
-                    )
+                    defaultFloatingRectFor(panelDef, geometry, viewport)
                 }
             } else {
                 null
@@ -1044,13 +1215,22 @@ object LpLayoutModel {
                     null
                 }
             }
-            panelDef.id to LpPanelState(
+            return LpPanelState(
                 open = open, slot = if (open) slotOk else LpDockSlot.HIDDEN,
                 widthDp = width, heightDp = height, floatRectDp = floatRect,
                 stackIndex = stackIndex, minimised = minimised,
                 prevSlot = if (open) null else prevSlot,
                 prevFloatRectDp = if (open) null else prevFloat,
             )
+        }
+        for (panelDef in REGISTRY) {
+            panels[panelDef.id] = loadPanel(panelDef)
+        }
+        for (panelDef in CATALOG_EXTRA_DEFS) {
+            val prefix = "layout.pack.$packKey.panel.${panelDef.id}."
+            if (map.keys.any { it.startsWith(prefix) }) {
+                panels[panelDef.id] = loadPanel(panelDef)
+            }
         }
         val state = LpLayoutState(
             packKey = packKey, paletteKey = paletteKey, zen = zen,

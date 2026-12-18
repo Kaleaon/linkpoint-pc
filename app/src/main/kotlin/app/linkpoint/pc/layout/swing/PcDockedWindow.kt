@@ -36,6 +36,7 @@ import app.linkpoint.pc.PcLayoutPacks
 import app.linkpoint.pc.PcNavChrome
 import app.linkpoint.pc.PcNavChromeGeometry
 import app.linkpoint.pc.PcPalettes
+import app.linkpoint.pc.PcStrings
 import app.linkpoint.pc.PcTheme
 import app.linkpoint.pc.PcThemeColors
 import app.linkpoint.pc.PcTitleCase
@@ -43,6 +44,7 @@ import app.linkpoint.pc.layout.LpDockSlot
 import app.linkpoint.pc.layout.LpLayoutModel
 import app.linkpoint.pc.layout.LpLayoutState
 import app.linkpoint.pc.layout.LpPackGeometry
+import app.linkpoint.pc.layout.LpPanelCategory
 import app.linkpoint.pc.layout.LpPanelDef
 import app.linkpoint.pc.layout.LpRect
 import app.linkpoint.pc.layout.LpViewport
@@ -234,6 +236,8 @@ class PcChromeHost(
 
         PcNavChrome.LCARS_SPLIT_FRAME,
         PcNavChrome.LEFT_RAIL,
+        PcNavChrome.SWISS_GRID,
+        PcNavChrome.CYBERPUNK,
         -> PcChromeSlot.LEFT
 
         PcNavChrome.BOTTOM_DOCK,
@@ -247,6 +251,8 @@ class PcChromeHost(
         PcNavChrome.FRUTIGER_AERO,
         PcNavChrome.PSP_XMB,
         PcNavChrome.MAC_AQUA,
+        PcNavChrome.BRUTALIST,
+        PcNavChrome.SKEUOMORPH,
         -> PcChromeSlot.BOTTOM
     }
 
@@ -571,7 +577,7 @@ class PcDockedSessionWindow(
     private fun renderSideDock(slot: LpDockSlot, vp: LpViewport) {
         val s = state
         val geometry = LpLayoutModel.geometryFor(s.packKey)
-        val open = LpLayoutModel.REGISTRY.filter { def ->
+        val open = LpLayoutModel.ALL_PANEL_DEFS.filter { def ->
             val ps = s.panels[def.id]
             ps != null && ps.open && ps.slot == slot
         }.sortedBy { s.panels[it.id]?.stackIndex ?: 0 }
@@ -640,14 +646,14 @@ class PcDockedSessionWindow(
         val panel = JPanel(BorderLayout())
         val local = panelComponent("chat")
         val im = try {
-            panelBuilders["chat.im"]?.invoke() ?: JLabel("Messages are not available in this build.")
+            panelBuilders["chat.im"]?.invoke() ?: JLabel(PcStrings.desktop("Messages are not available in this build."))
         } catch (t: Throwable) {
             AppLog.error("docked layout: IM panel failed to build; showing a placeholder", t)
-            JLabel("The Messages panel could not start — see linkpoint-pc.log next to the app.")
+            JLabel(PcStrings.desktop("The Messages panel could not start — see linkpoint-pc.log next to the app."))
         }
         val group = JPanel(BorderLayout()).apply {
-            add(JLabel("Group chat lives in the Groups panel — pick a group there."), BorderLayout.CENTER)
-            val raise = JButton("GROUPS")
+            add(JLabel(PcStrings.desktop("Group chat lives in the Groups panel — pick a group there.")), BorderLayout.CENTER)
+            val raise = JButton(PcStrings.desktop("GROUPS"))
             raise.addActionListener { onRaiseGroups() }
             add(raise, BorderLayout.EAST)
         }
@@ -657,11 +663,11 @@ class PcDockedSessionWindow(
             add(group, "GROUP")
         }
         val switcher = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.LEFT)).apply {
-            val localBtn = JButton("LOCAL")
+            val localBtn = JButton(PcStrings.desktop("LOCAL"))
             localBtn.addActionListener { cards.show(cardsPanel, "LOCAL") }
             val imBtn = JButton("IM")
             imBtn.addActionListener { cards.show(cardsPanel, "IM") }
-            val groupBtn = JButton("GROUP")
+            val groupBtn = JButton(PcStrings.desktop("GROUP"))
             groupBtn.addActionListener { cards.show(cardsPanel, "GROUP") }
             add(localBtn)
             add(imBtn)
@@ -723,6 +729,7 @@ class PcDockedSessionWindow(
         "notices", "teleport", "objects", "parcel", "outfits",
         "cache", "diagnostics", "offline_grid", "grid_console",
         "asset_upload", "chat_logs", "ao_client", "quick_prefs",
+        "body_shape", "animation_explorer", "gestures",
     )
 
     /**
@@ -746,17 +753,24 @@ class PcDockedSessionWindow(
      *  Extended mode so power-user tools are always one click away. */
     fun buildPanelsLauncherMenu(): javax.swing.JPopupMenu {
         val menu = javax.swing.JPopupMenu()
-        for (id in panelLauncherEntries()) {
-            val def = LpLayoutModel.def(id)
-            val title = titles[id] ?: def?.title ?: id
-            val open = state.panels[id]?.open == true
-            val item = javax.swing.JMenuItem(if (open) "Close $title" else title)
-            item.addActionListener { togglePanelFromLauncher(id) }
-            menu.add(item)
+        val groups = panelLauncherGroups()
+        for ((category, ids) in groups) {
+            if (ids.isEmpty()) continue
+            val subMenu = javax.swing.JMenu(category.displayName)
+            for (id in ids) {
+                val def = LpLayoutModel.def(id)
+                val catalogTitle = LpLayoutModel.catalogEntry(id)?.title
+                val title = titles[id] ?: catalogTitle ?: def?.title ?: id
+                val open = state.panels[id]?.open == true
+                val item = javax.swing.JMenuItem(if (open) "Close $title" else title)
+                item.addActionListener { togglePanelFromLauncher(id) }
+                subMenu.add(item)
+            }
+            menu.add(subMenu)
         }
         if (viewerMode == ViewerMode.Simplified) {
             menu.addSeparator()
-            val moreItem = javax.swing.JMenuItem("Switch to Extended mode (show all tools)")
+            val moreItem = javax.swing.JMenuItem(PcStrings.desktop("Switch to Extended mode (show all tools)"))
             moreItem.addActionListener {
                 val callback = onRequestExtendedMode
                 if (callback != null) callback()
@@ -768,8 +782,8 @@ class PcDockedSessionWindow(
     }
 
     private fun renderPanelsLauncher() {
-        val button = JButton("PANELS ▾")
-        button.toolTipText = "Open or close panels"
+        val button = JButton(PcStrings.desktop("PANELS ▾"))
+        button.toolTipText = PcStrings.desktop("Open or close panels")
         button.addActionListener {
             val menu = buildPanelsLauncherMenu()
             menu.show(button, 0, button.height)
@@ -779,7 +793,7 @@ class PcDockedSessionWindow(
     }
 
     fun buildLegacyStrip(): JTabbedPane {
-        val strip = JTabbedPane()
+        val strip = JTabbedPane(JTabbedPane.TOP, JTabbedPane.SCROLL_TAB_LAYOUT)
         val state = this.state
         val migrated = migratedPanelIds()
         val hidden = viewerModeHiddenPanelIds(viewerMode)
@@ -834,9 +848,34 @@ class PcDockedSessionWindow(
     fun panelLauncherEntries(): List<String> {
         val migrated = migratedPanelIds()
         val hidden = viewerModeHiddenPanelIds(viewerMode)
-        val registryOrder = LpLayoutModel.REGISTRY.map { it.id }.filter { it in migrated && it !in hidden }
+        val registryOrder = LpLayoutModel.ALL_PANEL_DEFS.map { it.id }.filter { it in migrated && it !in hidden }
         val extras = panelBuilders.keys.filter { it in migrated && it !in hidden && LpLayoutModel.def(it) == null }
         return (registryOrder + extras).filter { it in panelBuilders }
+    }
+
+    /**
+     * The PANELS launcher entries grouped by [LpPanelCategory] in canonical
+     * category order, respecting Simplified/Extended viewer-mode visibility.
+     */
+    fun panelLauncherGroups(): Map<LpPanelCategory, List<String>> {
+        val entries = panelLauncherEntries().toSet()
+        val isExtended = viewerMode == ViewerMode.Extended
+        val out = LinkedHashMap<LpPanelCategory, MutableList<String>>()
+        for (cat in LpPanelCategory.entries) {
+            out[cat] = mutableListOf()
+        }
+        for (entry in LpLayoutModel.catalogForMode(isExtended)) {
+            if (entry.id in entries) {
+                out[entry.category]?.add(entry.id)
+            }
+        }
+        val categorized = out.values.flatten().toSet()
+        for (id in panelLauncherEntries()) {
+            if (id !in categorized) {
+                out[LpPanelCategory.SYSTEM]?.add(id)
+            }
+        }
+        return out
     }
 
     /**
@@ -1011,7 +1050,7 @@ class PcDockedSessionWindow(
         }
         val rect = state.panels[id]?.floatRectDp
             ?: LpLayoutModel.panelRect(state, def)?.let { LpRect(it.xDp, it.yDp, it.widthDp, it.heightDp) }
-            ?: LpRect(100, 100, 480, 360)
+            ?: LpLayoutModel.defaultFloatingRectFor(def, LpLayoutModel.geometryFor(state.packKey), state.viewport)
         val title = titles[id] ?: def.title
         val handle = dialogFactory(owner, title)
         handle.setOnUserClose { closeFloating(id) }
@@ -1025,7 +1064,7 @@ class PcDockedSessionWindow(
     }
 
     private fun wrapFloatingContent(component: JComponent): JComponent =
-        if (component is javax.swing.JScrollPane) component
+        if (component is javax.swing.JScrollPane || component is app.linkpoint.pc.PcPreferencesPanel) component
         else javax.swing.JScrollPane(component).apply {
             border = javax.swing.BorderFactory.createEmptyBorder()
             verticalScrollBarPolicy = javax.swing.JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
@@ -1051,8 +1090,13 @@ class PcDockedSessionWindow(
      *  in the strip by Main.kt through [legacyStripTabIndex]. */
     fun raisePanel(id: String) {
         if (id in viewerModeHiddenPanelIds(viewerMode)) return
-        val panelState = state.panels[id] ?: return
-        if (!panelState.open) openPanel(id)
+        if (id == "chat.im") {
+            showChatMode("chat.im")
+            return
+        }
+        if (LpLayoutModel.def(id) == null) return
+        val panelState = state.panels[id]
+        if (panelState == null || !panelState.open) openPanel(id)
         // Re-read the state: openPanel() replaced it, so the captured
         // panelState still reads HIDDEN for a freshly opened floating
         // panel — without this, the first raise of a closed floating

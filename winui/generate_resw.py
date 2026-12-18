@@ -52,17 +52,40 @@ DEFAULT_BASE_SEED = PC_SEED.parents[0] / "base-seed"
 OUT_DIR = PC_SEED / "winui" / "Strings"
 LANGUAGES = ("en", "fr", "ja")
 SHELL_MANIFEST = PC_SEED / "winui" / "app-shell-catalog-manifest.json"
+JVM_BUNDLE_OUT = PC_SEED / "app" / "src" / "main" / "kotlin" / "app" / "linkpoint" / "pc" / "PcShellStringsBundle.kt"
 # Windows-shell-only strings (457B call sites in MainWindow).
 # MainTitle.Text is the x:Uid form for the title TextBlock.
 WINDOWS_SHELL_STRINGS = {
-    "MainTitle.Text": "Linkpoint",
-    "windows_shell_greeting":
-        "Linkpoint \u2014 WinUI 3 shell (unpackaged, self-contained).",
-    "windows_shell_catalogue_label": "Catalogue [screen.login]: {0}",
-    "windows_shell_source_pri":
-        "String source: Strings/en/Resources.resw via PRI (ResourceLoader)",
-    "windows_shell_source_fallback":
-        "String source: PRI lookup returned nothing",
+    "en": {
+        "MainTitle.Text": "Linkpoint",
+        "windows_shell_greeting":
+            "Linkpoint \u2014 WinUI 3 shell (unpackaged, self-contained).",
+        "windows_shell_catalogue_label": "Catalogue [screen.login]: {0}",
+        "windows_shell_source_pri":
+            "String source: Strings/en/Resources.resw via PRI (ResourceLoader)",
+        "windows_shell_source_fallback":
+            "String source: PRI lookup returned nothing",
+    },
+    "fr": {
+        "MainTitle.Text": "Linkpoint",
+        "windows_shell_greeting":
+            "Linkpoint \u2014 interface WinUI 3 (non empaquet\u00e9e, autonome).",
+        "windows_shell_catalogue_label": "Catalogue [screen.login] : {0}",
+        "windows_shell_source_pri":
+            "Source des cha\u00eenes : Strings/fr/Resources.resw via PRI (ResourceLoader)",
+        "windows_shell_source_fallback":
+            "Source des cha\u00eenes : la recherche PRI n'a rien retourn\u00e9",
+    },
+    "ja": {
+        "MainTitle.Text": "Linkpoint",
+        "windows_shell_greeting":
+            "Linkpoint \u2014 WinUI 3 \u30b7\u30a7\u30eb\uff08\u975e\u30d1\u30c3\u30b1\u30fc\u30b8\u3001\u81ea\u5df1\u5b8c\u7d50\u578b\uff09\u3002",
+        "windows_shell_catalogue_label": "\u30ab\u30bf\u30ed\u30b0 [screen.login]\uff1a{0}",
+        "windows_shell_source_pri":
+            "\u6587\u5b57\u5217\u30bd\u30fc\u30b9\uff1aPRI\uff08ResourceLoader\uff09\u7d4c\u7531\u306e Strings/ja/Resources.resw",
+        "windows_shell_source_fallback":
+            "\u6587\u5b57\u5217\u30bd\u30fc\u30b9\uff1aPRI \u691c\u7d22\u3067\u7d50\u679c\u304c\u8fd4\u3055\u308c\u307e\u305b\u3093\u3067\u3057\u305f",
+    },
 }
 
 # A Kotlin double-quoted literal, with escapes: "(?:\\.|[^"\\])*"
@@ -188,10 +211,14 @@ def android_to_resw_text(text: str, formatted: bool = True) -> str:
     return "".join(out)
 
 
+PLACEHOLDER_RE = re.compile(r"\{\d+\}")
+
+
 def read_shell_catalog() -> dict:
-    """{resw_key: en_text} for the PR #115 app-shell catalog
-    plus WINDOWS_SHELL_STRINGS. Hard-fails on count drift,
-    duplicate keys, or a plural without one+other."""
+    """{lang: {resw_key: text}} for en/fr/ja from the PR #115 app-shell
+    catalog plus WINDOWS_SHELL_STRINGS. Hard-fails on count drift,
+    duplicate keys, missing translations, placeholder mismatch, or a
+    plural without one+other."""
     manifest = json.loads(SHELL_MANIFEST.read_text(encoding="utf-8"))
     entries = manifest["entries"]
     strings = [e for e in entries if e["kind"] == "string"]
@@ -200,22 +227,128 @@ def read_shell_catalog() -> dict:
         raise SystemExit(
             f"shell manifest counts drifted: {len(strings)} strings, "
             f"{len(plurals)} plurals (expected 738/8)")
-    catalog = {}
+    catalogs = {lang: {} for lang in LANGUAGES}
     for e in strings:
-        catalog[e["key"]] = android_to_resw_text(
-            e["en"], formatted=e.get("formatted", True))
+        key = e["key"]
+        formatted = e.get("formatted", True)
+        for lang in LANGUAGES:
+            if lang not in e:
+                raise SystemExit(f"shell manifest string {key!r} missing {lang!r} translation")
+            catalogs[lang][key] = android_to_resw_text(e[lang], formatted=formatted)
     for e in plurals:
+        key = e["key"]
         if set(e["variants"]) != {"one", "other"}:
-            raise SystemExit(f"plurals {e['key']} lacks one/other")
+            raise SystemExit(f"plurals {key} lacks one/other")
         for quantity, text in e["variants"].items():
-            catalog[f"{e['key']}.{quantity}"] = android_to_resw_text(text)
-    if len(catalog) != 738 + 16:
-        raise SystemExit(f"shell catalog key collision: {len(catalog)} keys")
-    overlap = set(catalog) & set(WINDOWS_SHELL_STRINGS)
-    if overlap:
-        raise SystemExit(f"windows shell keys collide with catalog: {overlap}")
-    catalog.update(WINDOWS_SHELL_STRINGS)
-    return catalog
+            catalogs["en"][f"{key}.{quantity}"] = android_to_resw_text(text)
+        for lang in ("fr", "ja"):
+            if lang not in e or set(e[lang]) != {"one", "other"}:
+                raise SystemExit(f"plurals {key} lacks {lang} one/other")
+            for quantity, text in e[lang].items():
+                catalogs[lang][f"{key}.{quantity}"] = android_to_resw_text(text)
+    for lang in LANGUAGES:
+        if len(catalogs[lang]) != 738 + 16:
+            raise SystemExit(f"{lang} shell catalog key collision: {len(catalogs[lang])} keys")
+        win_keys = WINDOWS_SHELL_STRINGS[lang]
+        overlap = set(catalogs[lang]) & set(win_keys)
+        if overlap:
+            raise SystemExit(f"{lang} windows shell keys collide with catalog: {overlap}")
+        catalogs[lang].update(win_keys)
+    en_keys = set(catalogs["en"])
+    for lang in ("fr", "ja"):
+        if set(catalogs[lang]) != en_keys:
+            raise SystemExit(f"{lang} shell catalog keys differ from en")
+        for key in sorted(en_keys):
+            en_ph = sorted(PLACEHOLDER_RE.findall(catalogs["en"][key]))
+            tr_ph = sorted(PLACEHOLDER_RE.findall(catalogs[lang][key]))
+            if en_ph != tr_ph:
+                raise SystemExit(
+                    f"{lang} placeholder mismatch on {key!r}: en={en_ph}, {lang}={tr_ph}")
+    return catalogs
+
+
+def escape_kotlin_string(value: str) -> str:
+    out = []
+    for ch in value:
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "$":
+            out.append("\\$")
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def render_jvm_bundle(shell_catalogs: dict) -> str:
+    """Render PcShellStringsBundle.kt from the translated shell manifest so
+    Swing and WinUI share a single catalog source. Entries are populated in
+    chunks of 150 to stay well under the JVM 64 KiB method bytecode limit."""
+    lines = [
+        "// GENERATED by winui/generate_resw.py from winui/app-shell-catalog-manifest.json — DO NOT HAND-EDIT.",
+        "// Edit winui/app-shell-catalog-manifest.json or winui/generate_resw.py and regenerate.",
+        "package app.linkpoint.pc",
+        "",
+        "/**",
+        " * Generated JVM bundle of the app-shell localization catalog (738 strings +",
+        " * 16 plural variants + 5 Windows-shell keys = 759 entries per locale for",
+        " * en, fr, and ja). Keeps snake_case app-shell keys separate from the U-63",
+        " * dotted base keys in [app.linkpoint.core.i18n.StringsTable].",
+        " */",
+        "internal object PcShellStringsBundle {",
+        "    val LANGUAGES: List<String> = listOf(\"en\", \"fr\", \"ja\")",
+        f"    const val ENTRY_COUNT: Int = {len(shell_catalogs['en'])}",
+        "",
+        "    val EN: Map<String, String> by lazy { buildEn() }",
+        "    val FR: Map<String, String> by lazy { buildFr() }",
+        "    val JA: Map<String, String> by lazy { buildJa() }",
+        "",
+        "    fun tableFor(language: String): Map<String, String> = when (language) {",
+        "        \"fr\" -> FR",
+        "        \"ja\" -> JA",
+        "        else -> EN",
+        "    }",
+        "",
+    ]
+    chunk_size = 150
+    for lang, cap in (("en", "En"), ("fr", "Fr"), ("ja", "Ja")):
+        items = sorted(shell_catalogs[lang].items())
+        chunks = [items[i:i + chunk_size] for i in range(0, len(items), chunk_size)]
+        lines.append(f"    private fun build{cap}(): Map<String, String> {{")
+        lines.append(f"        val m = HashMap<String, String>({len(items) * 2})")
+        for idx in range(len(chunks)):
+            lines.append(f"        put{cap}{idx}(m)")
+        lines.append("        return m")
+        lines.append("    }")
+        lines.append("")
+        for idx, chunk in enumerate(chunks):
+            lines.append(f"    private fun put{cap}{idx}(m: MutableMap<String, String>) {{")
+            for k, v in chunk:
+                lines.append(f'        m["{escape_kotlin_string(k)}"] = "{escape_kotlin_string(v)}"')
+            lines.append("    }")
+            lines.append("")
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def check_jvm_bundle(shell_catalogs: dict) -> int:
+    expected = render_jvm_bundle(shell_catalogs)
+    if not JVM_BUNDLE_OUT.exists():
+        raise SystemExit(f"missing generated JVM bundle: {JVM_BUNDLE_OUT}")
+    actual = JVM_BUNDLE_OUT.read_text(encoding="utf-8")
+    if actual != expected:
+        raise SystemExit(
+            f"{JVM_BUNDLE_OUT} is out of date with winui/app-shell-catalog-manifest.json — "
+            "run python3 winui/generate_resw.py to regenerate"
+        )
+    return len(shell_catalogs["en"])
 
 
 def render_resw(lang: str, const_to_key, table, source_note: str, extra=None) -> str:
@@ -223,10 +356,9 @@ def render_resw(lang: str, const_to_key, table, source_note: str, extra=None) ->
         '<?xml version="1.0" encoding="utf-8"?>',
         "<root>",
         "  <!--",
-        "    GENERATED by winui/generate_resw.py from the U-63 core inventory — DO NOT HAND-EDIT.",
+        "    GENERATED by winui/generate_resw.py from the U-63 core inventory + app-shell manifest — DO NOT HAND-EDIT.",
         f"    Source: {source_note}",
-        "    French and Japanese are consumed verbatim from the core StringsTable (D63.5 first-pass);",
-        "    regenerate after the core inventory changes, never edit text here.",
+        "    Regenerate after the core inventory or app-shell-catalog-manifest.json changes; never edit text here.",
         "  -->",
     ]
     merged = {const_to_key[c]: table[c] for c in table}
@@ -290,14 +422,16 @@ def main(argv) -> int:
         i += 1
     const_to_key, tables = read_inventory(base_seed)
     count = len(tables["en"])
-    shell = read_shell_catalog()
-    extras = {"en": shell, "fr": None, "ja": None}
+    shell_catalogs = read_shell_catalog()
+    shell_count = len(shell_catalogs["en"])
     if check_only:
         for lang in LANGUAGES:
-            n = check_resw(lang, const_to_key, tables[lang], extras[lang])
+            n = check_resw(lang, const_to_key, tables[lang], shell_catalogs[lang])
             print(f"{lang}: {n} entries, all values match the source catalogs")
-        print(f"CHECK OK: {count} U-63 keys x {len(LANGUAGES)} languages "
-              f"+ {len(shell)} en app-shell keys")
+        jvm_n = check_jvm_bundle(shell_catalogs)
+        print(f"jvm bundle: {jvm_n} entries x {len(LANGUAGES)} languages verified")
+        print(f"CHECK OK: {count} U-63 keys + {shell_count} app-shell keys = "
+              f"{count + shell_count} entries x {len(LANGUAGES)} languages")
         return 0
     source_note = (
         f"StringKeys.kt + StringsTable.kt in linkpoint-base "
@@ -306,18 +440,22 @@ def main(argv) -> int:
     for lang in LANGUAGES:
         out = OUT_DIR / lang / "Resources.resw"
         out.parent.mkdir(parents=True, exist_ok=True)
-        note = source_note
-        if lang == "en":
-            note += (f" + app-shell-catalog-manifest.json "
-                     f"({len(shell)} en shell keys, mirror 458)")
+        note = (
+            f"{source_note} + app-shell-catalog-manifest.json "
+            f"({shell_count} {lang} shell keys)"
+        )
         out.write_text(render_resw(lang, const_to_key, tables[lang], note,
-                                   extras[lang]), encoding="utf-8")
-        print(f"wrote {out} ({count + len(extras[lang] or {})} entries)")
+                                   shell_catalogs[lang]), encoding="utf-8")
+        print(f"wrote {out} ({count + shell_count} entries)")
+    JVM_BUNDLE_OUT.parent.mkdir(parents=True, exist_ok=True)
+    JVM_BUNDLE_OUT.write_text(render_jvm_bundle(shell_catalogs), encoding="utf-8")
+    print(f"wrote {JVM_BUNDLE_OUT} ({shell_count} entries x {len(LANGUAGES)} languages)")
     for lang in LANGUAGES:
-        n = check_resw(lang, const_to_key, tables[lang], extras[lang])
+        n = check_resw(lang, const_to_key, tables[lang], shell_catalogs[lang])
         print(f"verified {lang}: {n} entries, all values match the source catalogs")
-    print(f"OK: {count} U-63 keys x {len(LANGUAGES)} languages "
-          f"+ {len(shell)} en app-shell keys")
+    check_jvm_bundle(shell_catalogs)
+    print(f"OK: {count} U-63 keys + {shell_count} app-shell keys = "
+          f"{count + shell_count} entries x {len(LANGUAGES)} languages")
     return 0
 
 
