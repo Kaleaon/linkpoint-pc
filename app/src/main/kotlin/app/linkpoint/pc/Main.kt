@@ -5002,11 +5002,21 @@ class SessionWindow(
                 }
             } else if (offer is PendingOffer.LoadUrl) {
                 // No wire reply exists for a page offer: accepting means
-                // the shell opens the page (the core clears the offer).
-                guarded("open offered web page") {
-                    java.awt.Desktop.getDesktop().browse(java.net.URI(offer.url))
+                // the shell validates the URL and opens it in the browser
+                // (the core clears the offer). Reject non-http/https links
+                // before reaching Desktop.browse and never log the URL.
+                when (val validated = validateExternalUrl(offer.url)) {
+                    is ExternalUrlValidation.Rejected -> {
+                        statusLabel.text = LOAD_URL_REJECTED_LINE
+                    }
+                    is ExternalUrlValidation.Valid -> {
+                        if (openInBrowser(validated.url)) {
+                            runSessionAction("Web page offer accepted") { session.acceptOffer(offer) }
+                        } else {
+                            statusLabel.text = LOAD_URL_NO_BROWSER_LINE
+                        }
+                    }
                 }
-                runSessionAction("Web page offer accepted") { session.acceptOffer(offer) }
             } else {
                 runSessionAction("${offerKindLabel(offer)} accepted") { session.acceptOffer(offer) }
             }
