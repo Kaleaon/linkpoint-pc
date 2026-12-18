@@ -123,8 +123,8 @@ class PcTransactionLedgerStore(
         fun fromHistoryEntry(entry: TransactionHistoryEntry, counterpartyName: String?): PcLedgerRecord {
             val resolvedName = counterpartyName?.takeIf { it.isNotBlank() } ?: entry.counterpartId.toString()
             val typeLabel = entry.type?.name ?: "TYPE_${entry.transaction.transactionType}"
-            // linkpoint-base TransactionHistoryEntry does not carry a separate transaction UUID;
-            // PcLedgerRecord.dedupKey() falls back to all identifying fields when blank.
+            // linkpoint-base TransactionHistoryEntry does not carry transactionId yet;
+            // dedupKey() falls back to all identifying fields when transactionId is empty.
             val tidStr = ""
             return PcLedgerRecord(
                 timestampMs = entry.atEpochMs,

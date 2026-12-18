@@ -89,6 +89,9 @@ jobs:
       - name: Check the generated .resw catalogue against the core inventory
         run: python3 linkpoint-pc/winui/generate_resw.py --check-only --base-seed linkpoint-base
 
+      - name: Check generated canonical design tokens against canonical-tokens.json
+        run: python3 linkpoint-pc/tools/generate-design-tokens.py --check-only
+
       - name: Check Swing UI localization coverage (>= 95%)
         run: python3 linkpoint-pc/tools/check-swing-localization-coverage.py
 
@@ -150,6 +153,11 @@ jobs:
           Invoke-WebRequest "https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-compiler-2.4.21.zip" -OutFile $zip
           Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP -Force
           Remove-Item $zip -Force
+
+      - name: Set up x64 MSVC toolchain
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
 
       - name: Build and run the full selftest on Windows
         shell: pwsh

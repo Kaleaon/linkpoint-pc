@@ -4,7 +4,6 @@ import app.linkpoint.core.login.CredentialPrefill
 import app.linkpoint.core.login.Grid
 import app.linkpoint.core.login.JoinFlow
 import java.awt.Desktop
-import java.net.URI
 
 /**
  * Bridge-app U-64 piece (mirror cycles 20 + 26): in-viewer account creation,
@@ -292,12 +291,10 @@ fun forgotPasswordUnavailableLine(desktopBrowseSupported: Boolean): String? =
  * (headless, unsupported). Never logs the URL (spec §3.2 no-log rule:
  * no URL ever reaches the log).
  */
-fun openInBrowser(url: String): Boolean {
-    if (!Desktop.isDesktopSupported()) return false
-    return try {
-        Desktop.getDesktop().browse(URI(url))
-        true
-    } catch (_: Exception) {
-        false
-    }
+fun openInBrowser(url: String): Boolean = openValidatedUrl(url) { uri ->
+    if (!Desktop.isDesktopSupported()) return@openValidatedUrl false
+    val desktop = Desktop.getDesktop()
+    if (!desktop.isSupported(Desktop.Action.BROWSE)) return@openValidatedUrl false
+    desktop.browse(uri)
+    true
 }
