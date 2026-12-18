@@ -157,3 +157,47 @@ fun offerDetailText(offer: PendingOffer, groups: List<GroupInfo>): String = when
     is PendingOffer.LoadUrl ->
         "Offer to open a web page, from ${offer.fromName}\n\n${offer.text}\n\n${offer.url}\n\nAccepting opens the page in your browser; declining just dismisses the offer."
 }
+
+// ---------------------------------------------------------------------------
+// ExperiencePermissionRequest offer cards
+// ---------------------------------------------------------------------------
+
+/** Card badge title for a live Second Life Experience permission prompt. */
+fun experienceOfferCardTitle(prompt: PcExperiencePermissionPrompt): String =
+    "Experience Permission — ${prompt.displayTitle}"
+
+/** Action button labels for a live Experience permission prompt (Allow / Block / Ignore). */
+fun experienceOfferActionLabels(): List<String> =
+    listOf(
+        PcExperienceDecision.ALLOW.label,
+        PcExperienceDecision.BLOCK.label,
+        PcExperienceDecision.IGNORE.label,
+    )
+
+/** Counter text for queued Experience permission prompts. */
+fun experienceOfferCounterText(selectedIndex: Int, total: Int): String =
+    if (total > 1) "${selectedIndex + 1} of $total" else ""
+
+/** Full detail text for an Experience permission card showing name, owner, description, and prompt message. */
+fun experienceOfferDetailText(prompt: PcExperiencePermissionPrompt): String {
+    val lines = mutableListOf<String>()
+    lines += "Experience: ${prompt.displayTitle}"
+    if (prompt.ownerName.isNotBlank()) {
+        lines += "Owner: ${prompt.ownerName}"
+    }
+    if (prompt.objectName.isNotBlank()) {
+        lines += "Object: ${prompt.objectName}"
+    }
+    if (prompt.description.isNotBlank()) {
+        lines += ""
+        lines += prompt.description
+    }
+    if (prompt.permissionMessage.isNotBlank()) {
+        lines += ""
+        lines += prompt.permissionMessage
+    }
+    lines += ""
+    lines += "Allow grants this Experience permission and adds it to your Allowed list; Block denies it and adds it to your Blocked list; Ignore dismisses this prompt without changing your Experience lists."
+    return lines.joinToString("\n")
+}
+
