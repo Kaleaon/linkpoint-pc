@@ -5748,16 +5748,17 @@ object SelfTest {
                 })
             // W5: the Tools menu — Camera/Search/Photo/Gestures raise tabs; Quick-Touch/RLVa are disabled with reasons; Inspect 3D is dev-only.
             val tools = PcWorldToolsMenu.entries()
-            check("chrome c347: Tools menu lists Camera, Search, Photo, Gestures, Quick-Touch, RLVa (Inspect 3D hidden — no developer mode)",
-                tools.map { it.id } == listOf("camera", "search", "photo", "gestures", "quick_touch", "rlva"))
-            check("chrome c347: Camera/Search/Photo/Gestures raise their tabs (camera/search/photo_tools/text_mode)",
+            check("chrome c347: Tools menu lists Camera, Search, Snapshot, Photo, Gestures, Quick-Touch, RLVa (Inspect 3D hidden — no developer mode)",
+                tools.map { it.id } == listOf("camera", "search", "snapshot", "photo", "gestures", "quick_touch", "rlva"))
+            check("chrome c347: Camera/Search/Snapshot/Photo/Gestures raise their tabs (camera/search/snapshot/photo_tools/text_mode)",
                 tools[0].enabled && tools[0].dockedRegistryId == "camera" && tools[0].tabTitle == "Camera" &&
                     tools[1].enabled && tools[1].dockedRegistryId == "search" && tools[1].tabTitle == "Search" &&
-                    tools[2].enabled && tools[2].dockedRegistryId == "photo_tools" && tools[2].tabTitle == "Photo tools" &&
-                    tools[3].enabled && tools[3].dockedRegistryId == "text_mode" && tools[3].tabTitle == "Text mode")
+                    tools[2].enabled && tools[2].dockedRegistryId == "snapshot" && tools[2].tabTitle == "Snapshot" &&
+                    tools[3].enabled && tools[3].dockedRegistryId == "photo_tools" && tools[3].tabTitle == "Photo tools" &&
+                    tools[4].enabled && tools[4].dockedRegistryId == "text_mode" && tools[4].tabTitle == "Text mode")
             check("chrome c347: Quick-Touch is disabled with reason; RLVa is enabled in Tools menu",
-                !tools[4].enabled && tools[4].disabledReason != null &&
-                    tools[5].enabled && tools[5].dockedRegistryId == "rlva" && tools[5].tabTitle == "RLVa")
+                !tools[5].enabled && tools[5].disabledReason != null &&
+                    tools[6].enabled && tools[6].dockedRegistryId == "rlva" && tools[6].tabTitle == "RLVa")
             check("chrome c347: Inspect 3D appears only in developer mode (bridge has none, so it is hidden here)",
                 PcWorldToolsMenu.entries(developerMode = false).none { it.id == "inspect_3d" } &&
                     PcWorldToolsMenu.entries(developerMode = true).any { it.id == "inspect_3d" && it.developerOnly })
@@ -8754,8 +8755,10 @@ object SelfTest {
         runAlertEngineChecks()
         runAppConfigAsyncCacheChecks()
         runAvatarPanelsAndCameraConstraintsChecks()
+        runPcParityDesktopAdapterChecks()
         runWave2ParityChecks()
         runExternalUrlAllowlistChecks()
+        runSnapshotAndPostProcessChecks()
         runWorldAdminSuitesChecks()
         runParcelMusicAndMixerChecks()
         runLoginLayoutFormStateModalChecks()
@@ -20324,8 +20327,118 @@ object SelfTest {
                 doneView?.milestoneStates == listOf("Completed", "Completed", "Completed", "Completed") &&
                 failedView?.milestoneStates?.get(1) == "Failed")
 
-        // A90-19: the whole vector set ran (c84 V20 pattern).
-        a90("all 18 a11y vectors ran", a90Run == 18)
+        // A90-17: shared builders for text, password, combo, and spinner expose accessibleName
+        // (and spinner propagates to its inner DefaultEditor text field for Java Access Bridge).
+        val textInput = PcAccessibleControls.accessibleTextField("Region", "Ahern", 24)
+        val passInput = PcAccessibleControls.accessiblePasswordField("Password", 24)
+        val comboInput = PcAccessibleControls.accessibleComboBox("Grid", arrayOf("Second Life", "Aditi"))
+        val spinnerInput = PcAccessibleControls.accessibleSpinner(
+            "Max steps per run",
+            javax.swing.SpinnerNumberModel(1000, 1, 100000, 100),
+        )
+        val spinnerEditorName = (spinnerInput.editor as? javax.swing.JSpinner.DefaultEditor)
+            ?.textField?.accessibleContext?.accessibleName
+        a90("shared text/password/combo/spinner builders expose accessibleName (including spinner editor)",
+            textInput.accessibleContext.accessibleName == "Region" &&
+                textInput.text == "Ahern" &&
+                passInput.accessibleContext.accessibleName == "Password" &&
+                comboInput.accessibleContext.accessibleName == "Grid" &&
+                spinnerInput.accessibleContext.accessibleName == "Max steps per run" &&
+                spinnerEditorName == "Max steps per run")
+
+        // A90-18: accessibleSlider auto-updates accessibleDescription via ChangeListener.
+        val autoPercentSlider = PcAccessibleControls.accessibleSlider(
+            "Master volume",
+            0.8f,
+            0,
+            100,
+            PcSliderValueUnit.PERCENT,
+            initialSliderValue = 80,
+        )
+        autoPercentSlider.value = 35
+        val autoLodSlider = PcAccessibleControls.accessibleSlider(
+            "LOD factor",
+            1.0f,
+            1,
+            400,
+            PcSliderValueUnit.MULTIPLIER,
+            initialSliderValue = 100,
+            valueTransform = { it / 100f },
+        )
+        autoLodSlider.value = 225
+        a90("accessibleSlider automatically updates accessibleDescription with domain units on value change",
+            autoPercentSlider.accessibleContext.accessibleName == "Master volume" &&
+                autoPercentSlider.accessibleContext.accessibleDescription == "35%" &&
+                autoLodSlider.accessibleContext.accessibleName == "LOD factor" &&
+                autoLodSlider.accessibleContext.accessibleDescription == "2.25x")
+
+        // A90-19: accessibleFormRow (FlowLayout) binds labelFor and preserves trailing components.
+        val flowField = javax.swing.JTextField(12)
+        val trailingButton = javax.swing.JButton("Apply")
+        val flowRow = PcAccessibleControls.accessibleFormRow("Preset name:", flowField, trailingButton)
+        val flowLabel = flowRow.getComponent(0) as? javax.swing.JLabel
+        a90("FlowLayout accessibleFormRow binds labelFor and sets field accessibleName",
+            flowLabel?.labelFor === flowField &&
+                flowField.accessibleContext.accessibleName == "Preset name" &&
+                flowRow.componentCount == 3)
+
+        // A90-20: accessibleFormRow (GridBagLayout) supports labelTarget inside a wrapper panel
+        // (matching the login form's Saved profile -> profileCombo binding).
+        val gbForm = javax.swing.JPanel(java.awt.GridBagLayout())
+        val innerCombo = PcAccessibleControls.accessibleComboBox<String>("Saved profile")
+        val wrapperPanel = javax.swing.JPanel(java.awt.BorderLayout()).apply {
+            add(innerCombo, java.awt.BorderLayout.CENTER)
+            add(javax.swing.JButton("Save"), java.awt.BorderLayout.EAST)
+        }
+        val gbLabel = PcAccessibleControls.accessibleFormRow(
+            container = gbForm,
+            row = 0,
+            labelText = "Saved profile",
+            field = wrapperPanel,
+            labelTarget = innerCombo,
+        )
+        a90("GridBagLayout accessibleFormRow binds labelFor directly to labelTarget inside wrapper",
+            gbLabel.labelFor === innerCombo &&
+                gbLabel.labelFor !== wrapperPanel &&
+                innerCombo.accessibleContext.accessibleName == "Saved profile")
+
+        // A90-21: multi-part field helper assigns distinct accessible names (avoiding WCAG F86).
+        val rgbLabel = javax.swing.JLabel("Colour linear RGB:")
+        val rField = javax.swing.JTextField(6)
+        val gField = javax.swing.JTextField(6)
+        val bField = javax.swing.JTextField(6)
+        PcAccessibleControls.applyMultiPartLabels(
+            "Colour linear RGB",
+            listOf("Red" to rField, "Green" to gField, "Blue" to bField),
+            groupLabelComponent = rgbLabel,
+        )
+        val baseRgbLabel = javax.swing.JLabel("Base colour R/G/B:")
+        val rSpin = javax.swing.JSpinner(javax.swing.SpinnerNumberModel(100, 0, 100, 1))
+        val gSpin = javax.swing.JSpinner(javax.swing.SpinnerNumberModel(100, 0, 100, 1))
+        val bSpin = javax.swing.JSpinner(javax.swing.SpinnerNumberModel(100, 0, 100, 1))
+        val rgbPanel = PcAccessibleControls.accessibleMultiPartRow(
+            "Base colour",
+            "Red" to rSpin,
+            "Green" to gSpin,
+            "Blue" to bSpin,
+            groupLabelComponent = baseRgbLabel,
+        )
+        val rSpinEditorName = (rSpin.editor as? javax.swing.JSpinner.DefaultEditor)
+            ?.textField?.accessibleContext?.accessibleName
+        a90("multi-part field helpers assign distinct group+part names and bind first control",
+            rgbLabel.labelFor === rField &&
+                rField.accessibleContext.accessibleName == "Colour linear RGB, Red" &&
+                gField.accessibleContext.accessibleName == "Colour linear RGB, Green" &&
+                bField.accessibleContext.accessibleName == "Colour linear RGB, Blue" &&
+                baseRgbLabel.labelFor === rSpin &&
+                rSpin.accessibleContext.accessibleName == "Base colour, Red" &&
+                rSpinEditorName == "Base colour, Red" &&
+                gSpin.accessibleContext.accessibleName == "Base colour, Green" &&
+                bSpin.accessibleContext.accessibleName == "Base colour, Blue" &&
+                rgbPanel.componentCount == 3)
+
+        // A90-22: the whole vector set ran (c84 V20 pattern).
+        a90("all 23 a11y vectors ran", a90Run == 23)
     }
 
     private fun runAccessibleStatusAndChatAnnouncerChecks() {
@@ -23895,7 +24008,7 @@ object SelfTest {
                     "3010", "3020", "3030", "3040",
                     "4020", "4030", "5010", "5020", "5030", "5040",
                 )
-                model.REGISTRY.size == 39 &&
+                model.REGISTRY.size == 40 &&
                     model.REGISTRY.filter { it.code != null }
                         .map { it.code!! }.sorted() == codes.sorted() &&
                     model.REGISTRY.filter { it.bridgeExtra }.all { it.code == null } &&
@@ -25354,11 +25467,11 @@ object SelfTest {
                 noticesPanelLines(listOf("Group A — Hello")).let {
                     it.first() == "NOTICES · 2040" && it.any { s -> s.contains("Hello") }
                 })
-        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs/body_shape/animation_explorer/gestures are registered (39 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
+        o4("registry resolution: asset_upload/chat_logs/ao_client/quick_prefs/snapshot/body_shape/animation_explorer/gestures are registered (40 entries), cache/diagnostics/offline_grid/grid_console default FLOATING",
             run {
                 val m = app.linkpoint.pc.layout.LpLayoutModel
-                m.REGISTRY.size == 39 && m.def("asset_upload") != null &&
-                    listOf("chat_logs", "ao_client", "quick_prefs").all { id ->
+                m.REGISTRY.size == 40 && m.def("asset_upload") != null &&
+                    listOf("chat_logs", "ao_client", "quick_prefs", "snapshot", "body_shape", "animation_explorer", "gestures").all { id ->
                         val d = m.def(id)
                         d != null && d.bridgeExtra && d.code == null &&
                             d.defaultSlot == app.linkpoint.pc.layout.LpDockSlot.FLOATING &&
@@ -29204,7 +29317,8 @@ object SelfTest {
                 Triple(java.awt.event.KeyEvent.VK_ESCAPE, Triple(false, false, false), PcWorldAction.RESET_CAMERA),
                 Triple(java.awt.event.KeyEvent.VK_M, Triple(false, false, false), PcWorldAction.TOGGLE_MOUSELOOK),
                 Triple(java.awt.event.KeyEvent.VK_R, Triple(false, true, false), PcWorldAction.TOGGLE_RUN),
-                Triple(java.awt.event.KeyEvent.VK_S, Triple(true, true, false), PcWorldAction.SIT_OR_STAND),
+                Triple(java.awt.event.KeyEvent.VK_S, Triple(true, false, true), PcWorldAction.SIT_OR_STAND),
+                Triple(java.awt.event.KeyEvent.VK_S, Triple(true, true, false), PcWorldAction.TAKE_SNAPSHOT),
                 Triple(java.awt.event.KeyEvent.VK_ENTER, Triple(false, false, false), PcWorldAction.FOCUS_CHAT),
                 Triple(java.awt.event.KeyEvent.VK_V, Triple(false, false, true), PcWorldAction.TOGGLE_VOICE_MUTE),
                 Triple(java.awt.event.KeyEvent.VK_H, Triple(false, true, true), PcWorldAction.TOGGLE_HUD),
@@ -29782,7 +29896,7 @@ object SelfTest {
             "parcel", "outfits", "offline_grid", "grid_console",
         )
         sc("shared panel catalog completeness, AO placement under Avatar, and viewer-mode gating",
-            allCatalog.size == 40 &&
+            allCatalog.size == 41 &&
                 allCatalog.map { it.id }.distinct().size == allCatalog.size &&
                 LpLayoutModel.catalogEntry("animation_override")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("ao_client")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
@@ -29790,11 +29904,12 @@ object SelfTest {
                 LpLayoutModel.catalogEntry("animation_explorer")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("gestures")?.category == app.linkpoint.pc.layout.LpPanelCategory.AVATAR &&
                 LpLayoutModel.catalogEntry("chat_logs")?.category == app.linkpoint.pc.layout.LpPanelCategory.COMMUNICATION &&
+                LpLayoutModel.catalogEntry("snapshot")?.category == app.linkpoint.pc.layout.LpPanelCategory.WORLD &&
                 o4Ids.all { LpLayoutModel.catalogEntry(it) != null } &&
-                extCatalog.size == 40 &&
-                listOf("chat.im", "friends", "groups").all { id -> simplifiedCatalog.any { it.id == id } } &&
+                extCatalog.size == 41 &&
+                listOf("chat.im", "friends", "groups", "snapshot").all { id -> simplifiedCatalog.any { it.id == id } } &&
                 simplifiedCatalog.none { it.id in SIMPLIFIED_HIDDEN_PANEL_IDS } &&
-                simplifiedCatalog.size == 40 - SIMPLIFIED_HIDDEN_PANEL_IDS.size)
+                simplifiedCatalog.size == 41 - SIMPLIFIED_HIDDEN_PANEL_IDS.size)
 
         // S-2: PcCategorizedTabs enforces SCROLL_TAB_LAYOUT on outer tabs and all 6 sub-panes,
         // and selects panels/categories cleanly.
@@ -29817,7 +29932,7 @@ object SelfTest {
                     }
                 val selectedAo = catTabs.selectPanel("ao_client") &&
                     outer.getTitleAt(outer.selectedIndex) == "Avatar"
-                outerScroll && sixCats && allSubScroll && selectedTp && selectedAo && catTabs.panelCount() == 40
+                outerScroll && sixCats && allSubScroll && selectedTp && selectedAo && catTabs.panelCount() == 41
             })
 
         // S-3: Docked window supports Chat Logs (open/dock/float/close), SCROLL_TAB_LAYOUT on
@@ -31833,6 +31948,107 @@ object SelfTest {
         }
     }
 
+    private fun runSnapshotAndPostProcessChecks() {
+        // 1. Keybind defaults: Ctrl+Shift+S -> TAKE_SNAPSHOT, Alt+Shift+S -> SIT_OR_STAND.
+        val defKeys = PcInputConfig.DEFAULT_SL_KEYS
+        val snapChord = PcKeyChord(java.awt.event.KeyEvent.VK_S, shift = true, ctrl = true)
+        val sitChord = PcKeyChord(java.awt.event.KeyEvent.VK_S, shift = true, alt = true)
+        check("snapshot-keybinds: Ctrl+Shift+S binds TAKE_SNAPSHOT and Alt+Shift+S binds SIT_OR_STAND by default",
+            defKeys[PcWorldAction.TAKE_SNAPSHOT] == listOf(snapChord) &&
+                defKeys[PcWorldAction.SIT_OR_STAND] == listOf(sitChord))
+
+        // 2. Legacy custom keybind file preservation: old k.SIT_OR_STAND=Ctrl+Shift+S stays SIT_OR_STAND until reset.
+        val legacyRaw = "v=1\nk.SIT_OR_STAND=${snapChord.serialize()}\n"
+        val parsedLegacy = PcInputConfig.parse(legacyRaw)
+        val legacyCtrl = PcWorldInputController(parsedLegacy).apply {
+            worldActive = true
+            viewportFocused = true
+        }
+        val legacyFired = ArrayList<PcWorldAction>()
+        legacyCtrl.onAction = { legacyFired += it }
+        legacyCtrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_S, down = true, shift = true, ctrl = true, alt = false)
+        legacyCtrl.dispatchKeyDirect(java.awt.event.KeyEvent.VK_S, down = false, shift = true, ctrl = true, alt = false)
+        check("snapshot-keybinds: legacy custom keybind file preserves SIT_OR_STAND on Ctrl+Shift+S without collision",
+            parsedLegacy.keyBindings[PcWorldAction.SIT_OR_STAND] == listOf(snapChord) &&
+                parsedLegacy.keyBindings[PcWorldAction.TAKE_SNAPSHOT].orEmpty().none { it == snapChord } &&
+                legacyFired == listOf(PcWorldAction.SIT_OR_STAND))
+
+        // 3. Pixel row flip + RGB channel order + PNG/JPEG round-trip encoding.
+        val w = 3
+        val h = 2
+        // Bottom-up OpenGL RGBA buffer:
+        //   row 0 (bottom): Red(255,0,0), Green(0,255,0), Blue(0,0,255)
+        //   row 1 (top):    White(255,255,255), Yellow(255,255,0), Cyan(0,255,255)
+        val rgba = byteArrayOf(
+            -1, 0, 0, -1, 0, -1, 0, -1, 0, 0, -1, -1,
+            -1, -1, -1, -1, -1, -1, 0, -1, 0, -1, -1, -1,
+        )
+        val upright = PcSnapshotCodec.flipRgbaRowsToBufferedImage(rgba, w, h, opaqueRgb = true)
+        val topRowOk = (upright.getRGB(0, 0) and 0xFFFFFF) == 0xFFFFFF &&
+            (upright.getRGB(1, 0) and 0xFFFFFF) == 0xFFFF00 &&
+            (upright.getRGB(2, 0) and 0xFFFFFF) == 0x00FFFF
+        val bottomRowOk = (upright.getRGB(0, 1) and 0xFFFFFF) == 0xFF0000 &&
+            (upright.getRGB(1, 1) and 0xFFFFFF) == 0x00FF00 &&
+            (upright.getRGB(2, 1) and 0xFFFFFF) == 0x0000FF
+        val snap = PcCapturedSnapshot(rgba, w, h, includeHud = false)
+        val pngBytes = PcSnapshotCodec.encodeSnapshot(snap, PcSnapshotFormat.PNG)
+        val jpgBytes = PcSnapshotCodec.encodeSnapshot(snap, PcSnapshotFormat.JPEG)
+        val pngDecoded = javax.imageio.ImageIO.read(pngBytes.inputStream())
+        val jpgDecoded = javax.imageio.ImageIO.read(jpgBytes.inputStream())
+        check("snapshot-codec: vertical row flip preserves upright RGB channel order and encodes valid PNG/JPEG",
+            topRowOk && bottomRowOk &&
+                pngDecoded != null && pngDecoded.width == w && pngDecoded.height == h &&
+                (pngDecoded.getRGB(0, 1) and 0xFFFFFF) == 0xFF0000 &&
+                jpgDecoded != null && jpgDecoded.width == w && jpgDecoded.height == h)
+
+        // 4. OpenGL 3.0 FBO fallback logs one warning and renders cleanly without crashing.
+        val warnings = ArrayList<String>()
+        val pipeline = PcPostProcessPipeline(logWarn = { warnings += it })
+        pipeline.onContextCreated(compileAndLink = { _, _ -> 0 }, openGl30Available = false)
+        val vignetteSettings = app.linkpoint.core.scene.PhotoSettings(
+            vignette = app.linkpoint.core.scene.VignetteSettings(enabled = true),
+        )
+        val bound1 = pipeline.beginSceneIfNeeded(vignetteSettings, 640, 480)
+        val bound2 = pipeline.beginSceneIfNeeded(vignetteSettings, 640, 480)
+        check("post-process: lacking OpenGL 3.0 FBO support logs one warning and falls back to direct backbuffer",
+            !pipeline.isSupported && pipeline.isFallbackActive && !bound1 && !bound2 && warnings.size == 1 &&
+                PcPostProcessPipeline.hasActivePostEffects(vignetteSettings) &&
+                !PcPostProcessPipeline.hasActivePostEffects(app.linkpoint.core.scene.PhotoSettings.DEFAULT))
+
+        // 5. SnapshotPanel graceful fallback when upload capability is absent vs enabled when present.
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val unavailPanel = SnapshotPanel(
+            captureFrame = { _, cb -> cb(Result.success(snap)) },
+            uploadSession = UnavailablePcAssetUploadSession,
+            scope = scope,
+        )
+        val fakeUploaded = java.util.concurrent.atomic.AtomicInteger(0)
+        val fakeUploadId = java.util.UUID.randomUUID()
+        val capableSession = object : PcAssetUploadSession {
+            override fun hasUploadCapability(): Boolean = true
+            override suspend fun uploadTexture(name: String, imageBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int): java.util.UUID {
+                if (imageBytes.isNotEmpty()) fakeUploaded.incrementAndGet()
+                return fakeUploadId
+            }
+            override suspend fun uploadMeshModel(name: String, llMeshBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
+            override suspend fun uploadSoundAsset(name: String, wavBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
+            override suspend fun uploadAnimationAsset(name: String, animBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
+            override suspend fun uploadMaterialAsset(name: String, gltfMaterialBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
+            override suspend fun uploadNotecardAsset(name: String, notecardBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
+            override suspend fun uploadScriptAsset(name: String, scriptBytes: ByteArray, description: String, targetFolderId: java.util.UUID?, nextOwnerMask: Int) = fakeUploadId
+        }
+        val capablePanel = SnapshotPanel(
+            captureFrame = { _, cb -> cb(Result.success(snap)) },
+            uploadSession = capableSession,
+            scope = scope,
+        )
+        check("snapshot-panel: upload button stays disabled with status note when capability absent, and reports capable when present",
+            !unavailPanel.canUploadToInventory() &&
+                !unavailPanel.uploadInventoryButton.isEnabled &&
+                unavailPanel.uploadNoteLabel.text.contains("NewFileAgentInventory") &&
+                capablePanel.canUploadToInventory())
+    }
+
     /** Wave 2 parity vectors: Notification Center + wire decoders + DND/debit caution,
      *  grid-aware World Map + wire codecs + safe slash teleport, Offline Companion Hub
      *  per-account/grid isolation, and LAN TCP nonce session-release handoff. */
@@ -32387,6 +32603,333 @@ object SelfTest {
             AppConfig.flush()
             camDir.deleteRecursively()
         }
+    }
+
+    /** Phased linkpoint-base parity with desktop adapter contracts: pure logic,
+     *  fake-adapter workflows, local-only sound preview, attachment COF
+     *  reconciler, and Swing panel/dialog smoke checks. */
+    private fun runPcParityDesktopAdapterChecks() {
+        runPcParityInventoryChecks()
+        runPcParityOutfitsAndBomChecks()
+        runPcParityMediaAndSwingChecks()
+    }
+
+    private fun runPcParityInventoryChecks() {
+        val personalRootId = Uuid(0L, 90_001L)
+        val clothingId = Uuid(0L, 90_002L)
+        val trashId = Uuid(0L, 90_003L)
+        val libRootId = Uuid(0L, 90_004L)
+        val libClothingId = Uuid(0L, 90_005L)
+        val outfitsRootId = Uuid(0L, 90_006L)
+        val outfitAId = Uuid(0L, 90_007L)
+
+        val folders = mapOf(
+            personalRootId to InventoryFolder(personalRootId, null, "My Inventory", 8, 1),
+            clothingId to InventoryFolder(clothingId, personalRootId, "Clothing", FOLDER_TYPE_CLOTHING, 1),
+            trashId to InventoryFolder(trashId, personalRootId, "Trash", FOLDER_TYPE_TRASH, 1),
+            libRootId to InventoryFolder(libRootId, null, "Library", 8, 1),
+            libClothingId to InventoryFolder(libClothingId, libRootId, "Library Clothing", FOLDER_TYPE_CLOTHING, 1),
+            outfitsRootId to InventoryFolder(outfitsRootId, personalRootId, "My Outfits", 48, 1),
+            outfitAId to InventoryFolder(outfitAId, outfitsRootId, "Casual Look", 47, 1),
+        )
+        val jacket = InventoryItem(
+            id = Uuid(0L, 91_001L), parentId = clothingId, name = "Denim Jacket",
+            assetType = PcInventoryActionLogic.ASSET_CLOTHING, invType = 18, flags = 8,
+            description = "Vintage", assetId = Uuid(0L, 92_001L),
+            ownerMask = PERM_MODIFY or PERM_COPY or PERM_TRANSFER,
+            creatorId = Uuid(0L, 99_001L),
+        )
+        val noCopyRing = InventoryItem(
+            id = Uuid(0L, 91_002L), parentId = clothingId, name = "Heirloom Ring",
+            assetType = PcInventoryActionLogic.ASSET_OBJECT, invType = 6, flags = 0,
+            description = "One of a kind", assetId = Uuid(0L, 92_002L),
+            ownerMask = PERM_TRANSFER,
+        )
+        val noTransferCoat = InventoryItem(
+            id = Uuid(0L, 91_003L), parentId = clothingId, name = "NoTrans Coat",
+            assetType = PcInventoryActionLogic.ASSET_CLOTHING, invType = 18, flags = 8,
+            description = "", assetId = Uuid(0L, 92_003L),
+            ownerMask = PERM_COPY,
+        )
+        val trashedItem = InventoryItem(
+            id = Uuid(0L, 91_004L), parentId = trashId, name = "Old Hat",
+            assetType = PcInventoryActionLogic.ASSET_OBJECT, invType = 6, flags = 0,
+            description = "", assetId = Uuid(0L, 92_004L),
+            ownerMask = PERM_TRANSFER or PERM_COPY,
+        )
+        val libShirt = InventoryItem(
+            id = Uuid(0L, 91_005L), parentId = libClothingId, name = "Starter Tee",
+            assetType = PcInventoryActionLogic.ASSET_CLOTHING, invType = 18, flags = 4,
+            description = "", assetId = Uuid(0L, 92_005L),
+            ownerMask = PERM_COPY,
+        )
+        val jacketLink = InventoryItem(
+            id = Uuid(0L, 91_006L), parentId = outfitAId, name = "Denim Jacket",
+            assetType = ASSET_LINK, invType = 0, flags = 0,
+            description = "", assetId = jacket.id,
+        )
+        val brokenLink = InventoryItem(
+            id = Uuid(0L, 91_007L), parentId = outfitAId, name = "Missing Boots",
+            assetType = ASSET_LINK, invType = 0, flags = 0,
+            description = "", assetId = Uuid(0L, 99_999L),
+        )
+        val folderLink = InventoryItem(
+            id = Uuid(0L, 91_008L), parentId = outfitAId, name = "Clothing Link",
+            assetType = ASSET_LINK_FOLDER, invType = 0, flags = 0,
+            description = "", assetId = clothingId,
+        )
+        val invState = app.linkpoint.core.model.InventoryState(
+            rootId = personalRootId,
+            folders = folders,
+            items = mapOf(
+                clothingId to listOf(jacket, noCopyRing, noTransferCoat),
+                trashId to listOf(trashedItem),
+                libClothingId to listOf(libShirt),
+                outfitAId to listOf(jacketLink, brokenLink, folderLink, jacket),
+            ),
+            loaded = setOf(clothingId, trashId, libClothingId, outfitAId),
+        )
+
+        // 1. Library logic & read-only guard
+        check("parity library: detects Library root, subtree, and personal copy destination",
+            PcLibraryLogic.libraryRootId(invState) == libRootId &&
+                PcLibraryLogic.isLibraryFolder(invState, libClothingId) &&
+                PcLibraryLogic.isLibraryItem(invState, libShirt) &&
+                !PcLibraryLogic.isLibraryFolder(invState, clothingId) &&
+                PcLibraryLogic.resolvePersonalCopyDestination(invState, libShirt) == clothingId)
+        val fullTree = buildInventoryTree(invState)
+        val libTabTree = filterInventoryTree(fullTree, "", PcInventoryFilterTab.LIBRARY, emptySet())
+        check("parity library: LIBRARY filter tab keeps only Library subtree",
+            libTabTree.size == 1 && libTabTree.first().folder.id == libRootId)
+
+        // 2. Find Original resolution
+        val foundItem = PcFindOriginalLogic.resolveFindOriginal(invState, jacketLink)
+        val foundFolder = PcFindOriginalLogic.resolveFindOriginal(invState, folderLink)
+        val broken = PcFindOriginalLogic.resolveFindOriginal(invState, brokenLink)
+        val notLink = PcFindOriginalLogic.resolveFindOriginal(invState, jacket)
+        check("parity find-original: resolves item link, folder link, broken link, and non-link",
+            foundItem is PcFindOriginalResult.FoundItem &&
+                foundItem.targetItem.id == jacket.id &&
+                foundItem.folderPath == listOf(personalRootId, clothingId) &&
+                foundFolder is PcFindOriginalResult.FoundFolder &&
+                foundFolder.targetFolder.id == clothingId &&
+                broken is PcFindOriginalResult.BrokenLink &&
+                notLink is PcFindOriginalResult.NotALink)
+
+        // 3. Share validation & creator/UUID search
+        val selfId = Uuid(0L, 95_001L)
+        val friendId = Uuid(0L, 95_002L)
+        check("parity share: blocks non-transfer, link, trash, and self; flags no-copy confirmation",
+            PcShareValidator.validateShareItem(jacket, friendId, selfId, invState) == PcShareValidation.Allowed(false) &&
+                PcShareValidator.validateShareItem(noCopyRing, friendId, selfId, invState) == PcShareValidation.Allowed(true) &&
+                PcShareValidator.validateShareItem(noTransferCoat, friendId, selfId, invState) is PcShareValidation.Blocked &&
+                PcShareValidator.validateShareItem(jacketLink, friendId, selfId, invState) is PcShareValidation.Blocked &&
+                PcShareValidator.validateShareItem(trashedItem, friendId, selfId, invState) is PcShareValidation.Blocked &&
+                PcShareValidator.validateShareItem(jacket, selfId, selfId, invState) is PcShareValidation.Blocked)
+        val creatorHits = PcShareValidator.filterShareableItems(
+            listOf(jacket, noCopyRing, noTransferCoat, jacketLink),
+            query = "99_001".replace("_", "0"),
+            onlyTransferable = false,
+        )
+        val uuidHits = PcShareValidator.filterShareableItems(
+            listOf(jacket, noCopyRing, noTransferCoat, jacketLink),
+            query = jacket.creatorId.toString(),
+            onlyTransferable = true,
+        )
+        check("parity share: search matches creator UUID and excludes links",
+            uuidHits == listOf(jacket) && creatorHits.none { PcFindOriginalLogic.isLink(it) })
+
+        // 4. Notecard embedded attachment parsing + Linden v2 encode round-trip
+        val attItemId = Uuid(0L, 96_001L)
+        val attAssetId = Uuid(0L, 96_002L)
+        val sampleNotecard = """
+            Linden text version 2
+            {
+            LLEmbeddedItems version 1
+            {
+            count 1
+            {
+            ext char index 0
+            inv_item	0
+            {
+            	item_id	$attItemId
+            	asset_id	$attAssetId
+            	type	landmark
+            	name	Welcome Hub LM|
+            	desc	Arrival point|
+            }
+            }
+            }
+            Text length 12
+            Hello world!
+            }
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val ncItem = InventoryItem(Uuid(0L, 96_003L), personalRootId, "Welcome", PcInventoryActionLogic.ASSET_NOTECARD, 0, "", Uuid(0L, 96_004L))
+        val doc = PcNotecardParser.parse(ncItem, sampleNotecard)
+        val encodedV2 = PcNotecardEncoder.encodeLindenTextV2("Line 1\r\nLine 2")
+        check("parity notecard: parses embedded attachment and round-trips Linden v2 text",
+            doc.bodyText == "Hello world!" &&
+                doc.attachments.size == 1 &&
+                doc.attachments[0].name == "Welcome Hub LM" &&
+                doc.attachments[0].assetType == PcInventoryActionLogic.ASSET_LANDMARK &&
+                doc.attachments[0].itemId == attItemId &&
+                PcNotecardEncoder.extractBodyText(encodedV2) == "Line 1\nLine 2")
+    }
+
+    private fun runPcParityOutfitsAndBomChecks() {
+        // 1. AttachmentStateReconciler: attach, detach, replace, batch outfit, permanent COF, RLVa shared link, region transition
+        val rec = PcAttachmentStateReconciler(initialCofVersion = 10)
+        val attA = Uuid(0L, 97_001L)
+        val attB = Uuid(0L, 97_002L)
+        val permHud = Uuid(0L, 97_003L)
+        val rlvaFolder = Uuid(0L, 97_004L)
+        val rlvaItem = Uuid(0L, 97_005L)
+
+        val dPerm = rec.reconcilePermanentAttachmentCof(listOf(permHud to 31))
+        val dAttach = rec.reconcileAttach(attA, point = 5)
+        val dReplace = rec.reconcileReplace(attB, point = 5)
+        val dRlva = rec.reconcileRlvaSharedLinkCof(rlvaFolder, setOf(rlvaItem))
+        val dBatch = rec.reconcileBatchOutfit(listOf(attA to 5), replace = true)
+        val dRegion = rec.onRegionTransition("SandBox Prime", setOf(attA))
+        val dDetach = rec.reconcileDetach(attA)
+        val snap = rec.snapshot()
+
+        check("parity reconciler: handles permanent COF, replace, RLVa shared link, batch outfit, region transition, detach",
+            permHud in dPerm.linksToAdd &&
+                attA in dAttach.linksToAdd &&
+                attA in dReplace.linksToRemove && attB in dReplace.linksToAdd &&
+                rlvaItem in dRlva.linksToAdd &&
+                permHud in snap.attachments &&
+                !rec.isAttached(attB) &&
+                attA in dDetach.linksToRemove &&
+                snap.lastRegionName == "SandBox Prime" &&
+                dBatch.cofVersionAfter > 10 &&
+                dRegion.cofVersionAfter >= dBatch.cofVersionAfter)
+
+        // 2. Outfit Lookbook: search, pin/unpin, batched removal restricted to ASSET_LINK
+        val rootId = Uuid(0L, 98_001L)
+        val outfitsId = Uuid(0L, 98_002L)
+        val outfit1Id = Uuid(0L, 98_003L)
+        val outfit2Id = Uuid(0L, 98_004L)
+        val link1 = InventoryItem(Uuid(0L, 98_010L), outfit1Id, "Boots Link", ASSET_LINK, 0, "", Uuid(0L, 98_020L))
+        val realItem = InventoryItem(Uuid(0L, 98_011L), outfit1Id, "Original Shirt", PcInventoryActionLogic.ASSET_CLOTHING, 4, "", Uuid(0L, 98_021L))
+        val inv = app.linkpoint.core.model.InventoryState(
+            rootId = rootId,
+            folders = mapOf(
+                rootId to InventoryFolder(rootId, null, "My Inventory", 8, 1),
+                outfitsId to InventoryFolder(outfitsId, rootId, "My Outfits", 48, 1),
+                outfit1Id to InventoryFolder(outfit1Id, outfitsId, "Cyberpunk", 47, 1),
+                outfit2Id to InventoryFolder(outfit2Id, outfitsId, "Beachwear", 47, 1),
+            ),
+            items = mapOf(outfit1Id to listOf(link1, realItem)),
+            loaded = setOf(outfit1Id),
+        )
+        val pinned = PcPinnedOutfitsStore.toggle(emptySet(), outfit2Id)
+        val cards = PcOutfitLookbookModel.savedOutfitCards(inv, pinned, query = "", pinnedOnly = false)
+        val pinnedOnlyCards = PcOutfitLookbookModel.savedOutfitCards(inv, pinned, query = "", pinnedOnly = true)
+        val removable = PcOutfitLookbookModel.removableLinkIds(listOf(link1, realItem), setOf(link1.id, realItem.id))
+        check("parity lookbook: pins sort first, pinnedOnly filters, batched removal keeps only ASSET_LINK",
+            cards.firstOrNull()?.folder?.id == outfit2Id &&
+                pinnedOnlyCards.size == 1 && pinnedOnlyCards.first().folder.id == outfit2Id &&
+                removable == listOf(link1.id))
+
+        // 3. Appearance Studio: wearable-load gating & draft guard
+        val heightParam = app.linkpoint.core.scene.VisualParams.TRANSMITTED.first { it.id == 33 }
+        val gatedState = PcAppearanceStudioState(wearablesLoaded = false)
+        val editBlocked = !gatedState.setParamWeight(heightParam, 1.0f) && !gatedState.setHoverHeight(0.25f)
+        gatedState.syncFromSession(mapOf(33 to 0.1f), 0.0f, loaded = true)
+        val editAllowed = gatedState.setParamWeight(heightParam, 1.0f) && gatedState.hasUnsavedChanges
+        gatedState.resetDraft()
+        val resetClean = !gatedState.hasUnsavedChanges && gatedState.currentWeight(heightParam) == 0.1f
+        check("parity appearance studio: gates edits until wearables load and tracks/resets drafts",
+            editBlocked && editAllowed && resetClean &&
+                PcAppearanceStudioState.filterParams("shape", "Height").any { it.id == 33 })
+
+        // 4. 11-channel BoM diagnostics & layer reorder
+        val w1 = app.linkpoint.core.net.WearableEntry(Uuid(0L, 98_101L), Uuid(0L, 98_201L), app.linkpoint.core.scene.WearableType.SHIRT.id)
+        val w2 = app.linkpoint.core.net.WearableEntry(Uuid(0L, 98_102L), Uuid(0L, 98_202L), app.linkpoint.core.scene.WearableType.JACKET.id)
+        val diags = PcBomLayerModel.diagnostics(listOf(w1, w2), app.linkpoint.core.scene.AppearanceTextures.EMPTY)
+        val reordered = PcBomLayerModel.reorderLayer(listOf(w1, w2), app.linkpoint.core.scene.BakedTexture.BAKED_UPPER, w2.itemId, -1)
+        check("parity bom: exposes all 11 channels and reorders layer stack",
+            diags.size == 11 &&
+                diags.first { it.channel == app.linkpoint.core.scene.BakedTexture.BAKED_UPPER }.layerCount == 2 &&
+                reordered.map { it.itemId } == listOf(w2.itemId, w1.itemId))
+    }
+
+    private fun runPcParityMediaAndSwingChecks() {
+        // 1. Local-only PcSoundPreviewController: decodes & writes to fake PcmLine with zero simulator packets, stops on mute/supersede
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+        try {
+            var writtenBytes = 0
+            var stopCalls = 0
+            val fakeLineFactory = LineFactory { _, _ ->
+                object : PcmLine {
+                    override fun write(bytes: ByteArray, off: Int, len: Int): Int {
+                        writtenBytes += len
+                        return len
+                    }
+                    override fun drain() {}
+                    override fun stop() { stopCalls++ }
+                    override fun close() {}
+                }
+            }
+            val fakeDecoder = VorbisDecoder { DecodedPcm(44100, ShortArray(512 * 2) { 1000 }) }
+            val ctrl = PcSoundPreviewController(
+                scope = scope,
+                byteProvider = PcSoundByteProvider { byteArrayOf(1, 2, 3, 4) },
+                decoder = fakeDecoder,
+                lineFactory = fakeLineFactory,
+            )
+            val soundAsset = Uuid(0L, 99_101L)
+            ctrl.play(soundAsset)
+            val deadline = System.currentTimeMillis() + 3000L
+            while (writtenBytes == 0 && System.currentTimeMillis() < deadline) {
+                Thread.sleep(10)
+            }
+            ctrl.setMuted(true)
+            val mutedBlocksPlay = ctrl.muted
+            ctrl.play(Uuid(0L, 99_102L))
+            check("parity sound preview: plays locally via fake PcmLine, stops on mute, blocks play while muted",
+                writtenBytes > 0 && stopCalls > 0 && mutedBlocksPlay && ctrl.state is PcSoundPreviewState.Stopped)
+        } finally {
+            scope.cancel()
+        }
+
+        // 2. Fake-adapter Swing smoke check for PcOutfitsPanel
+        val fakeOutfits = object : PcOutfitsSession {
+            override val connected = true
+            override val wearables = emptyList<app.linkpoint.core.net.WearableEntry>()
+            override val inventory = app.linkpoint.core.model.InventoryState()
+            override val cofVersion = 1
+            override val reconciler = PcAttachmentStateReconciler()
+            override suspend fun wearOutfit(folderId: Uuid, replace: Boolean) = Result.success("ok")
+            override suspend fun wearItem(item: InventoryItem, replace: Boolean) = Result.success("ok")
+            override suspend fun takeOffWearable(itemId: Uuid) = Result.success(Unit)
+            override suspend fun attachItem(item: InventoryItem, point: Int) = Result.success(Unit)
+            override suspend fun detachItem(itemId: Uuid) = Result.success(Unit)
+            override suspend fun removeFromOutfit(folderId: Uuid, itemIds: List<Uuid>) = Result.success(0)
+            override suspend fun fetchFolder(folderId: Uuid) {}
+        }
+        val fakeAppearance = object : PcAppearanceSession {
+            override val wearablesLoaded = false
+            override val visualParamWeights = emptyMap<Int, Float>()
+            override val hoverHeight = 0f
+            override suspend fun saveVisualParams(weights: Map<Int, Float>, hoverHeight: Float) = Result.success(Unit)
+        }
+        val fakeBom = object : PcBomSession {
+            override val wearables = emptyList<app.linkpoint.core.net.WearableEntry>()
+            override val textures = app.linkpoint.core.scene.AppearanceTextures.EMPTY
+            override val inventory = app.linkpoint.core.model.InventoryState()
+            override fun channelDiagnostics() = PcBomLayerModel.diagnostics(wearables, textures)
+            override fun layersForChannel(channel: app.linkpoint.core.scene.BakedTexture) = emptyList<PcBomLayerEntry>()
+            override suspend fun moveLayer(channel: app.linkpoint.core.scene.BakedTexture, itemId: Uuid, delta: Int) = Result.success(emptyList<PcBomLayerEntry>())
+            override suspend fun removeLayer(itemId: Uuid) = Result.success(Unit)
+            override suspend fun addWardrobeLayer(item: InventoryItem) = Result.success(Unit)
+        }
+        val outfitsPanel = PcOutfitsPanel(fakeOutfits, fakeAppearance, fakeBom)
+        check("parity swing: PcOutfitsPanel constructs with wearable-load-gated sliders initially disabled",
+            !outfitsPanel.isAppearanceSlidersEnabled())
+        outfitsPanel.stop()
     }
 
     /** Non-network checks for AudioMixerState, AppConfig 7-channel persistence,

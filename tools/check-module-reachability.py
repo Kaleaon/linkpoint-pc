@@ -31,11 +31,6 @@ VALID_CATEGORIES = {"blocked-on-base", "test-mirror", "spec-seam"}
 # Every unreachable non-SelfTest Kotlin file MUST appear here with a category
 # in VALID_CATEGORIES and a concise explanation.
 ALLOWLIST: dict[str, tuple[str, str]] = {
-    # Blocked on missing linkpoint-base verbs / animation subsystems
-    "PcNotecardEncoder.kt": (
-        "blocked-on-base",
-        "Waiting on linkpoint-base notecard upload verb before wiring into the bridge.",
-    ),
     # Intentional CPU test mirrors for GLSL shaders verified in SelfTest.kt
     "PcWaterCaustics.kt": (
         "test-mirror",

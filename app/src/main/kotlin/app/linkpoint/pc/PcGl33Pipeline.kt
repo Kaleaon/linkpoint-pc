@@ -372,9 +372,16 @@ class HdrFramebuffer {
         GL11.glViewport(0, 0, width, height)
     }
 
-    fun drawToneMapToScreen(prog: Int, uniforms: Map<String, Int>, exposure: Float, screenW: Int, screenH: Int) {
+    fun drawToneMapToScreen(
+        prog: Int,
+        uniforms: Map<String, Int>,
+        exposure: Float,
+        screenW: Int,
+        screenH: Int,
+        targetFbo: Int = 0,
+    ) {
         if (!isReady || prog == 0 || quadVbo == 0) return
-        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0)
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, targetFbo)
         GL11.glViewport(0, 0, screenW.coerceAtLeast(1), screenH.coerceAtLeast(1))
         GL11.glDisable(GL11.GL_DEPTH_TEST)
         GL11.glDisable(GL11.GL_CULL_FACE)
